@@ -372,7 +372,7 @@ function companionUnavailableReason(unavailable: CompanionRouteUnavailable): str
 
 type DefaultRouteTargetResolution =
   | { target: RouteTarget; missingAuth?: never }
-  | { target: null; missingAuth: ImAuthRouteStatus & { agentKind: EngineKind; model: string } };
+  | { target: null; missingAuth: ImAuthRouteStatus & { agentKind: EngineKind; model: string; agentDeviceId?: string | null } };
 
 export interface ImRunAgentTurnArgs {
   beforeProviderStart?: () => Promise<void>;
@@ -670,7 +670,12 @@ export function createTurnRunner(
     if (!auth.ok) {
       return {
         target: null,
-        missingAuth: { ...auth, agentKind: prepared.agentKind as AgentKind, model: prepared.model },
+        missingAuth: {
+          ...auth,
+          agentKind: prepared.agentKind as AgentKind,
+          model: prepared.model,
+          agentDeviceId: prepared.agentDeviceId ?? null,
+        },
       };
     }
     const row = await repo.createSession(botContextId, userId, scopeKey, prepared);
@@ -919,6 +924,18 @@ export function createTurnRunner(
     if (!target) {
       const created = await createAuthenticatedDefaultRouteTarget(botContextId, userId, scopeKey);
       if (!created.target) {
+        const remoteRejection = await formatRemoteAuthRejection(created.missingAuth.remoteError, null, {
+          modelLabel: created.missingAuth.model,
+          agentDeviceId: created.missingAuth.agentDeviceId,
+        });
+        if (remoteRejection) {
+          if (args.queueMode === 'internal') {
+            const consumed = (await args.onEarlyReject?.(remoteRejection.reason, remoteRejection.notice)) ?? false;
+            if (!consumed) await sendTextClaimingOpener(userId, remoteRejection.notice, scopeKey);
+          }
+          await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
+          return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
+        }
         if (args.queueMode === 'internal') {
           const text =
             ui.agent.authMissing?.({ ...created.missingAuth, attached: false }) ??
@@ -1239,28 +1256,26 @@ export function createTurnRunner(
         const canDeferToModelGroup =
           !cold &&
           !followTarget &&
+          (!auth.remoteError || isPreDispatchFallbackCandidateError(auth.remoteError)) &&
           Boolean(deps.acquirePendingAgentSwitch) &&
           (await deps.canUseModelGroupOverloadFallback?.(row.id).catch(() => false)) === true;
         if (canDeferToModelGroup) {
           deferAuthToModelGroup = true;
           break;
         }
-        const friendlyRemote = auth.remoteError
-          ? await formatPersonalImFailureMessage(auth.remoteError, row.id, {
-              modelLabel: authRow.model,
-              agentDeviceId: authRow.agentDeviceId,
-            })
-          : null;
-        if (friendlyRemote) {
-          const reason = remoteAgentFailureLogReason(auth.remoteError) ?? 'remote_unavailable';
+        const remoteRejection = await formatRemoteAuthRejection(auth.remoteError, row.id, {
+          modelLabel: authRow.model,
+          agentDeviceId: authRow.agentDeviceId,
+        });
+        if (remoteRejection) {
           if (args.queueMode === 'internal') {
-            const consumed = (await args.onEarlyReject?.(reason, friendlyRemote)) ?? false;
+            const consumed = (await args.onEarlyReject?.(remoteRejection.reason, remoteRejection.notice)) ?? false;
             if (!consumed) {
-              await sendTextClaimingOpener(userId, friendlyRemote, scopeKey);
+              await sendTextClaimingOpener(userId, remoteRejection.notice, scopeKey);
             }
           }
           await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
-          return { kind: 'rejected', reason, notice: friendlyRemote };
+          return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
         }
         if (args.queueMode === 'internal') {
           const authStatus = { ...auth, agentKind: authRow.agentKind as AgentKind, model: authRow.model };
@@ -1397,6 +1412,18 @@ export function createTurnRunner(
         if (deferAuthToModelGroup || (followTarget && !sameImDefaultRoute(routeOfRow(refreshed), followTarget))) {
           const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(refreshed), undefined, authCheckDeps());
           if (!auth.ok) {
+            const remoteRejection = await formatRemoteAuthRejection(auth.remoteError, row.id, {
+              modelLabel: refreshed.model,
+              agentDeviceId: refreshed.agentDeviceId,
+            });
+            if (remoteRejection) {
+              if (args.queueMode === 'internal') {
+                const consumed = (await args.onEarlyReject?.(remoteRejection.reason, remoteRejection.notice)) ?? false;
+                if (!consumed) await sendTextClaimingOpener(userId, remoteRejection.notice, scopeKey);
+              }
+              await completeTurnCallbackAfterAck(turn);
+              return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
+            }
             const authStatus = { ...auth, agentKind: refreshed.agentKind as AgentKind, model: refreshed.model };
             if (args.queueMode === 'internal') {
               const text =
@@ -1811,7 +1838,7 @@ export function createTurnRunner(
     item: QueuedSend,
     onEnqueued?: () => void,
   ): Promise<
-    { kind: 'accepted'; acceptedAt: number } | { kind: 'busy' | 'rejected'; reason: string }
+    { kind: 'accepted'; acceptedAt: number } | { kind: 'busy' | 'rejected'; reason: string; notice?: string }
   > {
     userId = item.turn.userId;
     const rowId = item.rowId;
@@ -1926,6 +1953,115 @@ export function createTurnRunner(
         ) {
           const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(landed), undefined, authCheckDeps());
           if (!auth.ok) {
+            if (auth.remoteError) {
+              if (
+                deps.tryModelGroupOverloadFallback &&
+                isPreDispatchFallbackCandidateError(auth.remoteError) &&
+                sessionStates.get(rowId) === state &&
+                !item.turn.stopRequested &&
+                !state.disposalIntent
+              ) {
+                const [modelGroupAutoSwitch, botFallback] = await Promise.all([
+                  deps.canUseModelGroupOverloadFallback
+                    ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
+                    : Promise.resolve(false),
+                  deps.canUseBotRuntimeFallback
+                    ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
+                    : Promise.resolve(false),
+                ]);
+                const decision = decideChannelFallbackRecovery({
+                  errorData: auth.remoteError,
+                  sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
+                  totalAttempt: item.turn.overloadRetryCount,
+                  hasOutput: false,
+                  hadInTurnOverloadRetry: false,
+                  canSwitchAccount: false,
+                  modelGroupAutoSwitch,
+                  botFallback,
+                  fromStartupFailure: true,
+                });
+                if (decision.action === 'switch-model-group') {
+                  showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, auth.remoteError));
+                  releaseAgentSwitchLock();
+                  releaseAgentSwitchLock = (): void => {};
+                  const hasImages =
+                    item.attachments.some((att) => att.kind === 'image') ||
+                    (Array.isArray(item.userMessage.content) &&
+                      item.userMessage.content.some((block) => block.type === 'image'));
+                  const suppression = { expectedSession: state.makerSession, anyForSession: true };
+                  expectedSessionCloses.set(rowId, suppression);
+                  let fallbackResult: ChannelModelGroupOverloadFallbackResult | null = null;
+                  try {
+                    fallbackResult = await deps.tryModelGroupOverloadFallback(rowId, {
+                      hasImages,
+                      ...(item.prePersistedUserMessage?.clientId
+                        ? { retryClientId: item.prePersistedUserMessage.clientId }
+                        : {}),
+                      accountUnavailable: decision.accountUnavailable,
+                      ...(decision.locationUnavailable ? { locationUnavailable: true } : {}),
+                      providerGroupExhausted: decision.providerGroupExhausted,
+                      fallbackReason: decision.cause,
+                      allowBotFallback: decision.allowBotFallback,
+                      isCurrent: () =>
+                        sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent,
+                    });
+                  } catch (fallbackErr) {
+                    log.warn(
+                      `[${channel}/turn] post-sync remote-auth fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+                    );
+                  } finally {
+                    expectedSessionCloses.delete(rowId);
+                  }
+                  if (
+                    sessionStates.get(rowId) !== state ||
+                    item.turn.stopRequested ||
+                    state.disposalIntent
+                  ) {
+                    await handleSendPreDispatchFailure(state, userId, {
+                      turn: item.turn,
+                      source: `${channel}-runner`,
+                      reason: 'aborted',
+                      context: buildSendContext(rowId),
+                      onEarlyReject: async () => true,
+                    });
+                    return { kind: 'rejected', reason: 'aborted' };
+                  }
+                  if (fallbackResult?.outcome === 'switched') {
+                    item.turn.overloadRetryCount += 1;
+                    item.turn.sameSourceOverloadRetryCount = 0;
+                    releaseTurnInteractionRoute(item.turn, 'overload_retry');
+                    item.turn.releaseHeadlessSetupTurn?.();
+                    item.turn.releaseHeadlessSetupTurn = null;
+                    showRecoveryNotice(
+                      item.turn,
+                      formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause),
+                    );
+                    const idx = state.queue.indexOf(item.turn);
+                    if (idx >= 0) state.queue.splice(idx, 1);
+                    await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+                    return await dispatchQueuedSend(state, userId, item);
+                  }
+                }
+              }
+              const remoteRejection = await formatRemoteAuthRejection(auth.remoteError, rowId, {
+                modelLabel: landed.model,
+                agentDeviceId: landed.agentDeviceId,
+              });
+              if (remoteRejection) {
+                if (item.turn.queueMode === 'internal') {
+                  const consumed = (await item.onEarlyReject?.(remoteRejection.reason, remoteRejection.notice)) ?? false;
+                  if (!consumed) await sendTextClaimingOpener(userId, remoteRejection.notice, item.turn.scopeKey);
+                }
+                await handleSendPreDispatchFailure(state, userId, {
+                  turn: item.turn,
+                  source: `${channel}-runner`,
+                  reason: remoteRejection.reason,
+                  context: buildSendContext(rowId),
+                  onEarlyReject: async () => true,
+                });
+                return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
+              }
+            }
             const attached = state.attached || !!state.botLane;
             const authStatus = { ...auth, agentKind: landed.agentKind as AgentKind, model: landed.model };
             if (item.turn.queueMode === 'internal') {
@@ -3994,7 +4130,7 @@ export function createTurnRunner(
 
   async function formatPersonalImFailureMessage(
     errData: unknown,
-    sessionId: string,
+    sessionId: string | null,
     fallback?: { modelLabel?: string | null; agentDeviceId?: string | null },
   ): Promise<string | null> {
     const rawInput =
@@ -4006,7 +4142,7 @@ export function createTurnRunner(
             ? String((errData as { message?: unknown }).message)
             : String(errData);
     const needsContext = isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData);
-    const context = needsContext ? await resolveSessionErrorContext(sessionId) : {};
+    const context = needsContext && sessionId ? await resolveSessionErrorContext(sessionId) : {};
     let fallbackDeviceLabel: string | null = null;
     if (!context.deviceLabel && fallback?.agentDeviceId && !isProviderShareAgentDeviceId(fallback.agentDeviceId)) {
       try {
@@ -4028,6 +4164,20 @@ export function createTurnRunner(
     };
     const formatted = terminalErrorText(errData, noticeOptions);
     return formatted !== rawInput ? formatted : null;
+  }
+
+  async function formatRemoteAuthRejection(
+    remoteError: unknown,
+    sessionId: string | null,
+    fallback?: { modelLabel?: string | null; agentDeviceId?: string | null },
+  ): Promise<{ reason: string; notice: string } | null> {
+    if (!remoteError) return null;
+    const notice = await formatPersonalImFailureMessage(remoteError, sessionId, fallback);
+    if (!notice) return null;
+    return {
+      reason: remoteAgentFailureLogReason(remoteError) ?? 'remote_unavailable',
+      notice,
+    };
   }
 
   async function handleSendPreDispatchFailure(

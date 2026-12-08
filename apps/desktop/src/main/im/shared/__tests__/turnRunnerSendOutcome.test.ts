@@ -8003,5 +8003,435 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         });
       }
     });
+
+    it('localizes remote auth failures across new default routes, warm Smart Routing sessions, and warm companion bots with lock-safe fallback', async () => {
+      const restoreBinding = bindImRuntimeFixture({
+        maker: getMaker,
+        createSession: options => getMaker().createSession(options),
+        sessionControl: control,
+        listProviders: mocks.listProviders,
+        persistUserMessage,
+        readGatewayKey: readXdGatewayApiKey,
+        interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+        pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+        readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+        resolveDeviceName: (id) => (id === 'peer-mac-mini' ? 'Cindy’s Mac mini' : null),
+        resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+      });
+      try {
+        const offlineErr = new Error(
+          '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1',
+        );
+        const timeoutErr = new Error(
+          '[REMOTE_AGENT_TIMEOUT] timed out waiting for remote response\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1',
+        );
+
+        mocks.readRemoteProviderRoute.mockRejectedValueOnce(offlineErr);
+        const newRouteRepo: ImSessionRepo = {
+          ...fakeRepo,
+          findActiveSession: vi.fn(async () => null),
+          peekSessionById: vi.fn(async () => null),
+          prepareNewSession: vi.fn(async (): Promise<ImSessionRow> => ({
+            id: 'sess-new-offline-prepared',
+            agentKind: 'claude-code',
+            workingDir: 'F:\\XDMaker',
+            model: 'claude-opus-4-6',
+            effort: '',
+            permissionMode: 'bypassPermissions',
+            fastMode: false,
+            sdkSessionId: null,
+            providerId: 'anthropic',
+            agentDeviceId: 'peer-mac-mini',
+          })),
+        };
+        const newRouteRunner = createTurnRunner(fakeAdapter, newRouteRepo, fakeCards);
+        try {
+          const dispatch = await newRouteRunner.dispatchAgentTurn({
+            botContextId: 'bot-new-offline',
+            userId: 'ou_new_offline',
+            text: '首条消息',
+            attachments: [],
+            userMessageId: 'msg-new-offline',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          expect(dispatch.kind).toBe('rejected');
+          if (dispatch.kind === 'rejected') {
+            expect(dispatch.reason).toBe('remote_agent_offline');
+            expect(dispatch.notice).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+            expect(dispatch.notice).not.toContain('REMOTE_AGENT_OFFLINE');
+          }
+          mocks.readRemoteProviderRoute.mockRejectedValueOnce(offlineErr);
+          await newRouteRunner.runAgentTurn({
+            botContextId: 'bot-new-offline',
+            userId: 'ou_new_offline',
+            text: '首条消息内部队列',
+            attachments: [],
+            userMessageId: 'msg-new-offline-internal',
+          });
+          const sent = String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1] ?? '');
+          expect(sent).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+          expect(sent).not.toContain('未连接或连接已失效');
+        } finally {
+          await newRouteRunner.disposeAllSessions();
+        }
+
+        let warmOnline = true;
+        const warmRow: ImSessionRow = {
+          id: 'sess-warm-smart-timeout',
+          agentKind: 'claude-code',
+          workingDir: 'F:\\XDMaker',
+          model: 'claude-opus-4-6',
+          effort: '',
+          permissionMode: 'bypassPermissions',
+          fastMode: false,
+          sdkSessionId: null,
+          providerId: 'anthropic',
+          agentDeviceId: 'peer-mac-mini',
+        };
+        const warmHarness = createSessionHarness(async () => ({ accepted: true }), warmRow.id);
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => warmHarness.session),
+          createSession: vi.fn(async () => warmHarness.session),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        mocks.readRemoteProviderRoute.mockImplementation(async () => {
+          if (warmOnline) return { provider: { id: 'anthropic', name: 'Anthropic' } };
+          throw timeoutErr;
+        });
+        const warmRepo: ImSessionRepo = {
+          ...fakeRepo,
+          findActiveSession: vi.fn(async () => warmRow),
+          peekSessionById: vi.fn(async () => warmRow),
+        };
+        const warmFallbackSpy = vi.fn(async () => ({ outcome: 'unchanged' as const }));
+        const warmRunner = createTurnRunner(fakeAdapter, warmRepo, fakeCards, {
+          prepareUnhealthySession: vi.fn(async () => false),
+          acquirePendingAgentSwitch: vi.fn(async () => () => {}),
+          canUseModelGroupOverloadFallback: vi.fn(async () => true),
+          tryModelGroupOverloadFallback: warmFallbackSpy,
+        });
+        try {
+          const turn1 = await warmRunner.dispatchAgentTurn({
+            botContextId: 'bot-warm',
+            userId: 'ou_warm',
+            text: '第一轮',
+            attachments: [],
+            userMessageId: 'msg-warm-1',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          expect(turn1.kind).toBe('accepted');
+          warmHarness.emit({ type: 'done', data: {} });
+          if (turn1.kind === 'accepted') await turn1.terminal;
+
+          warmOnline = false;
+          const turn2 = await warmRunner.dispatchAgentTurn({
+            botContextId: 'bot-warm',
+            userId: 'ou_warm',
+            text: '第二轮超时',
+            attachments: [],
+            userMessageId: 'msg-warm-2',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          expect(turn2.kind).toBe('rejected');
+          if (turn2.kind === 'rejected') {
+            expect(turn2.reason).toBe('remote_agent_timeout');
+            expect(turn2.notice).not.toContain('REMOTE_AGENT_TIMEOUT');
+          }
+          expect(warmFallbackSpy).not.toHaveBeenCalled();
+          await warmRunner.runAgentTurn({
+            botContextId: 'bot-warm',
+            userId: 'ou_warm',
+            text: '第二轮超时内部队列',
+            attachments: [],
+            userMessageId: 'msg-warm-2-internal',
+          });
+          const sent = String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1] ?? '');
+          expect(sent).not.toContain('未连接或连接已失效');
+          expect(sent).not.toContain('REMOTE_AGENT_TIMEOUT');
+        } finally {
+          await warmRunner.disposeAllSessions();
+        }
+
+        let companionRow: ImSessionRow = {
+          id: 'sess-warm-companion-offline',
+          agentKind: 'claude-code',
+          workingDir: 'F:\\XDMaker',
+          model: 'claude-opus-4-6',
+          effort: '',
+          permissionMode: 'bypassPermissions',
+          fastMode: false,
+          sdkSessionId: null,
+          providerId: 'anthropic',
+          agentDeviceId: 'peer-mac-mini',
+        };
+        let companionOnline = true;
+        let companionLockHeld = false;
+        const companionHarness1 = createSessionHarness(async () => ({ accepted: true }), companionRow.id);
+        const companionHarness2 = createSessionHarness(async () => ({ accepted: true }), companionRow.id);
+        let activeCompanionSession = companionHarness1.session;
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeCompanionSession),
+          createSession: vi.fn(async () => activeCompanionSession),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        mocks.readRemoteProviderRoute.mockImplementation(async () => {
+          if (companionOnline) return { provider: { id: 'anthropic', name: 'Anthropic' } };
+          throw offlineErr;
+        });
+        const companionAdapter = {
+          ...fakeAdapter,
+          companionLane: () => ({ kind: 'owner-dm' as const }),
+        };
+        const companionRepo: ImSessionRepo = {
+          ...fakeRepo,
+          findActiveSession: vi.fn(async () => null),
+          peekSessionById: vi.fn(async () => companionRow),
+        };
+        const companionFallbackSpy = vi.fn(async (_sessionId: string, opts: { locationUnavailable?: boolean; allowBotFallback?: boolean }) => {
+          expect(companionLockHeld).toBe(false);
+          expect(opts.locationUnavailable).toBe(true);
+          expect(opts.allowBotFallback).toBe(true);
+          companionRow = { ...companionRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-7' };
+          activeCompanionSession = companionHarness2.session;
+          return {
+            outcome: 'switched' as const,
+            sourceSwitch: { from: 'Claude · Mac mini', to: 'Claude · Local' },
+          };
+        });
+        const companionRunner = createTurnRunner(companionAdapter, companionRepo, fakeCards, {
+          prepareUnhealthySession: vi.fn(async () => false),
+          acquirePendingAgentSwitch: vi.fn(async () => {
+            companionLockHeld = true;
+            return () => { companionLockHeld = false; };
+          }),
+          canUseModelGroupOverloadFallback: vi.fn(async () => false),
+          canUseBotRuntimeFallback: vi.fn(async () => true),
+          tryModelGroupOverloadFallback: companionFallbackSpy,
+          companion: {
+            readBinding: () => 'bot-comp-1',
+            resolveSession: vi.fn(async () => ({ ok: true as const, sessionId: companionRow.id, created: false })),
+            archiveLane: vi.fn(async () => []),
+          },
+        });
+        try {
+          const turn1 = await companionRunner.dispatchAgentTurn({
+            botContextId: 'bot-comp',
+            userId: 'ou_comp',
+            text: '伙伴第一轮',
+            attachments: [],
+            userMessageId: 'msg-comp-1',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          expect(turn1.kind).toBe('accepted');
+          companionHarness1.emit({ type: 'done', data: {} });
+          if (turn1.kind === 'accepted') await turn1.terminal;
+
+          companionOnline = false;
+          const turn2 = await companionRunner.dispatchAgentTurn({
+            botContextId: 'bot-comp',
+            userId: 'ou_comp',
+            text: '伙伴第二轮离线切源',
+            attachments: [],
+            userMessageId: 'msg-comp-2',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          expect(turn2.kind).toBe('accepted');
+          expect(companionFallbackSpy).toHaveBeenCalledTimes(1);
+          expect(companionHarness2.send).toHaveBeenCalledTimes(1);
+          expect(companionLockHeld).toBe(false);
+        } finally {
+          await companionRunner.disposeAllSessions();
+        }
+
+        const fixedCompanionRow: ImSessionRow = {
+          ...companionRow,
+          id: 'sess-warm-companion-fixed-offline',
+          agentDeviceId: 'peer-mac-mini',
+          providerId: 'anthropic',
+          model: 'claude-opus-4-6',
+        };
+        let fixedCompanionOnline = true;
+        const fixedCompHarness = createSessionHarness(async () => ({ accepted: true }), fixedCompanionRow.id);
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => fixedCompHarness.session),
+          createSession: vi.fn(async () => fixedCompHarness.session),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        mocks.readRemoteProviderRoute.mockImplementation(async () => {
+          if (fixedCompanionOnline) return { provider: { id: 'anthropic', name: 'Anthropic' } };
+          throw offlineErr;
+        });
+        const fixedCompanionRepo: ImSessionRepo = {
+          ...fakeRepo,
+          findActiveSession: vi.fn(async () => null),
+          peekSessionById: vi.fn(async () => fixedCompanionRow),
+        };
+        const fixedCompanionRunner = createTurnRunner(companionAdapter, fixedCompanionRepo, fakeCards, {
+          prepareUnhealthySession: vi.fn(async () => false),
+          acquirePendingAgentSwitch: vi.fn(async () => () => {}),
+          canUseModelGroupOverloadFallback: vi.fn(async () => false),
+          canUseBotRuntimeFallback: vi.fn(async () => false),
+          companion: {
+            readBinding: () => 'bot-comp-fixed',
+            resolveSession: vi.fn(async () => ({ ok: true as const, sessionId: fixedCompanionRow.id, created: false })),
+            archiveLane: vi.fn(async () => []),
+          },
+        });
+        try {
+          const turn1 = await fixedCompanionRunner.dispatchAgentTurn({
+            botContextId: 'bot-comp-fixed',
+            userId: 'ou_comp_fixed',
+            text: '固定伙伴第一轮',
+            attachments: [],
+            userMessageId: 'msg-comp-fixed-1',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          expect(turn1.kind).toBe('accepted');
+          fixedCompHarness.emit({ type: 'done', data: {} });
+          if (turn1.kind === 'accepted') await turn1.terminal;
+
+          fixedCompanionOnline = false;
+          const turn2 = await fixedCompanionRunner.dispatchAgentTurn({
+            botContextId: 'bot-comp-fixed',
+            userId: 'ou_comp_fixed',
+            text: '固定伙伴第二轮离线',
+            attachments: [],
+            userMessageId: 'msg-comp-fixed-2',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          expect(turn2.kind).toBe('rejected');
+          if (turn2.kind === 'rejected') {
+            expect(turn2.reason).toBe('remote_agent_offline');
+            expect(turn2.notice).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+            expect(turn2.notice).not.toContain('REMOTE_AGENT_OFFLINE');
+          }
+          await fixedCompanionRunner.runAgentTurn({
+            botContextId: 'bot-comp-fixed',
+            userId: 'ou_comp_fixed',
+            text: '固定伙伴第二轮离线内部队列',
+            attachments: [],
+            userMessageId: 'msg-comp-fixed-2-internal',
+          });
+          const sent = String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1] ?? '');
+          expect(sent).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+          expect(sent).not.toContain('未连接或连接已失效');
+        } finally {
+          await fixedCompanionRunner.disposeAllSessions();
+        }
+
+        let preWireSyncRow: ImSessionRow = {
+          id: 'sess-prewire-sync-offline',
+          agentKind: 'claude-code',
+          workingDir: 'F:\\XDMaker',
+          model: 'claude-opus-4-6',
+          effort: '',
+          permissionMode: 'bypassPermissions',
+          fastMode: false,
+          sdkSessionId: null,
+          providerId: 'xd',
+          agentDeviceId: null,
+        };
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => undefined),
+          createSession: vi.fn(async () => { throw new Error('should not wire after remote auth failure'); }),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn(() => () => {}),
+        });
+        mocks.readRemoteProviderRoute.mockRejectedValue(offlineErr);
+        const preWireSyncRepo: ImSessionRepo = {
+          ...fakeRepo,
+          findActiveSession: vi.fn(async () => preWireSyncRow),
+          peekSessionById: vi.fn(async () => preWireSyncRow),
+        };
+        const preWireSyncRunner = createTurnRunner(fakeAdapter, preWireSyncRepo, fakeCards, {
+          channelDefaultRoute: {
+            previewSwitchTarget: vi.fn(async () => ({
+              agentKind: 'claude-code' as const,
+              model: 'claude-opus-4-7',
+              effort: '',
+              providerId: 'xd',
+              agentDeviceId: null,
+            })),
+            syncBeforeWiring: vi.fn(async () => {
+              preWireSyncRow = {
+                ...preWireSyncRow,
+                model: 'claude-opus-4-6',
+                providerId: 'anthropic',
+                agentDeviceId: 'peer-mac-mini',
+              };
+            }),
+          },
+        });
+        try {
+          const dispatch = await preWireSyncRunner.dispatchAgentTurn({
+            botContextId: 'bot-prewire-sync',
+            userId: 'ou_prewire_sync',
+            text: '同步后远端离线',
+            attachments: [],
+            userMessageId: 'msg-prewire-sync',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          expect(dispatch.kind).toBe('rejected');
+          if (dispatch.kind === 'rejected') {
+            expect(dispatch.reason).toBe('remote_agent_offline');
+            expect(dispatch.notice).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+            expect(dispatch.notice).not.toContain('REMOTE_AGENT_OFFLINE');
+          }
+          preWireSyncRow = { ...preWireSyncRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-6' };
+          await preWireSyncRunner.runAgentTurn({
+            botContextId: 'bot-prewire-sync',
+            userId: 'ou_prewire_sync',
+            text: '同步后远端离线内部队列',
+            attachments: [],
+            userMessageId: 'msg-prewire-sync-internal',
+          });
+          const sent = String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1] ?? '');
+          expect(sent).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+          expect(sent).not.toContain('未连接或连接已失效');
+        } finally {
+          await preWireSyncRunner.disposeAllSessions();
+        }
+      } finally {
+        restoreBinding();
+        bindImRuntimeFixture({
+          maker: getMaker,
+          createSession: options => getMaker().createSession(options),
+          sessionControl: control,
+          listProviders: mocks.listProviders,
+          persistUserMessage,
+          readGatewayKey: readXdGatewayApiKey,
+          interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+          pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+          readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+          resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+        });
+      }
+    });
   });
 });
