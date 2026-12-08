@@ -4909,6 +4909,11 @@ interface ElectronAPI {
     ) => () => void;
     /** 本机远程控制开关经设置页或授权弹窗变更后推送 */
     onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean; revokedControllers?: string[] }) => void) => () => void;
+    onRemoteControlConsentRequest?: (
+      cb: (request: import('../shared/deviceLinkIpc').RemoteControlConsentPrompt) => void,
+    ) => () => void;
+    onRemoteControlConsentDismissed?: (cb: (requestId: string) => void) => () => void;
+    answerRemoteControlConsent?: (requestId: string, confirmed: boolean) => Promise<boolean>;
     /** 本机远程终端显式开关变更后推送 */
     onRemoteTerminalEnabledChanged?: (cb: (payload: { remoteTerminalEnabled: boolean }) => void) => () => void;
     /** 「保持电脑唤醒」在其它共享 userData 实例被翻转后推送 */

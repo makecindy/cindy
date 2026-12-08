@@ -110,7 +110,8 @@ import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, setFo
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
-import { onBotReadStateChanged } from './botReadStateStore.js';
+import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
+import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
@@ -875,6 +876,7 @@ import { t } from '../i18n.desktop.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createSessionActionRuntime, type SessionRuntimeAction } from './sessionActionRuntime.js';
+import { hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
 import {
   desktopClaudeAuthAdapter,
   desktopCodexAuthAdapter,
@@ -15904,6 +15906,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (current()) getAgentIslandService()?.setGroupChat(groupId, input);
     },
     onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
+    readGroupFailureAcknowledgements: () => {
+      try { return loadAcknowledgedBotReadState(); } catch { return {}; }
+    },
+    onGroupFailureAcknowledged: (listener) => onBotReadStateChanged((keys) => {
+      const groupIds = new Set(keys.flatMap(key => key.startsWith(GROUP_FAILURE_READ_PREFIX)
+        ? [key.slice(GROUP_FAILURE_READ_PREFIX.length).split('.', 1)[0]] : []));
+      if (groupIds.size) listener([...groupIds]);
+    }),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;
@@ -16075,6 +16085,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
     return chat ? chat.acceptInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+  });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_HIDDEN_GROUPS, async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const chat = botGroupChatServiceHolder?.chatServer;
+    return chat?.hiddenGroups ? chat.hiddenGroups(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_MANAGE, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -21997,7 +22012,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       );
       if (!snapshot) return null;
       if (snapshot.state === 'sealed') {
-        return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+        return snapshot.plan.every((item) => item.status === 'completed')
+          ? { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId }
+          : null;
       }
       const openSteps = snapshot.plan
         .filter((item) => item.status !== 'completed')
@@ -26278,6 +26295,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const getOrResumeSessionForHistory = createSessionActionRuntime({
     getLive: (sessionId) => maker.getSession(sessionId),
     ownerGeneration: () => getActiveAppSession().generation,
+    hasPendingMessageRewind,
     load: async (sessionId) => {
       const [row] = await getDbClient().drizzle.select().from(sessions)
         .where(eq(sessions.id, sessionId)).limit(1);

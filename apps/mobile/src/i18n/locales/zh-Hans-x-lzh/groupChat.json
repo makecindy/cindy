@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "已隐群聊",
+    "empty": "并无已隐群聊",
+    "restore": "复显",
+    "loading": "载入中…",
+    "conflict": "群聊显隐有变，请重试。"
+  },
   "assistant": {
     "actingFor": "{{name}} · 代 {{person}}"
   },

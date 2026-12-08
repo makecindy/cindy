@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Chats de grupo ocultos",
+    "empty": "No hay chats de grupo ocultos",
+    "restore": "Mostrar",
+    "loading": "Cargando…",
+    "conflict": "La visibilidad del grupo cambió. Inténtalo de nuevo."
+  },
   "assistant": {
     "actingFor": "{{name}} · por {{person}}"
   },

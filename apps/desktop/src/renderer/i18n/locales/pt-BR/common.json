@@ -14722,6 +14722,9 @@
         "dissolve": "Dissolver grupo",
         "dissolveNote": "Esta ação não pode ser desfeita. O envio de mensagens será interrompido para todos, os trabalhos ativos serão interrompidos e os convites expirarão. Os membros manterão acesso ao histórico que já podem ler.",
         "hide": "Remover da minha lista",
+        "hiddenGroups": "Conversas em grupo ocultas",
+        "hiddenGroupsEmpty": "Nenhuma conversa em grupo oculta",
+        "unhide": "Mostrar",
         "hideNote": "Remova esta conversa da sua lista em todos os seus dispositivos. Isso não altera a participação no grupo, não exclui o histórico, não interrompe trabalhos em andamento nem afeta outros membros.",
         "leave": "Sair do grupo",
         "leaveNote": "Você e seus amigos sairão deste grupo. Você não receberá mais novas mensagens nem terá acesso ao histórico.",
@@ -23795,6 +23798,10 @@
       "remoteCodexNoSourceDescription": "“{{device}}” não tem uma fonte de modelos conectada para o Codex, então não é possível iniciar sessões daqui. Abra {{appName}} nesse dispositivo, entre na OpenAI ou conecte outra fonte em Configurações → Provedores e tente novamente.",
       "remoteCcNoSourceTitle": "Nenhuma fonte do Claude conectada no dispositivo remoto",
       "remoteCcNoSourceDescription": "“{{device}}” não tem uma fonte de modelos do Claude conectada, então não é possível iniciar sessões daqui. Abra {{appName}} nesse dispositivo, conecte uma fonte em Configurações → Provedores e tente novamente.",
+      "remoteModelUnavailableTitle": "Não é possível usar este modelo",
+      "remoteModelUnavailableDescription": "Não foi possível carregar este modelo agora. Tente novamente mais tarde ou escolha outro modelo para continuar.",
+      "remotePiNoSourceTitle": "Nenhuma fonte do Pi conectada no dispositivo remoto",
+      "remotePiNoSourceDescription": "“{{device}}” não tem uma fonte de modelos do Pi conectada, então não é possível iniciar sessões daqui. Abra {{appName}} nesse dispositivo, conecte uma fonte em Configurações → Provedores e tente novamente.",
       "gotIt": "Entendi"
     },
     "fileTypes": {
