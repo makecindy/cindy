@@ -255,16 +255,26 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const result = adopted?.outcome === 'routed' ? adopted : item.result;
     deps.recordDecision?.(item.selection, result);
     if (result.outcome === 'routed' && item.pick) {
-      const { routeId, rowKey, weightStep } = item.pick;
+      const { routeId, rowKey: pickedRowKey, weightStep: pickedStep } = item.pick;
       const key = `${item.scope}\u0000${routeId}`;
       const sourceKey = modelGroupCandidateKey(result.route);
+      const config = deps.config();
+      const routeNow = config.routes.find((route) => route.id === routeId);
+      const expanded = routeNow ? expandMergedSources(routeNow, config) : null;
+      const adopted = expanded && item.result.outcome === 'routed' && modelGroupCandidateKey(item.result.route) !== sourceKey
+        ? expanded.candidates.find((candidate) => modelGroupCandidateKey(candidate) === sourceKey)
+        : undefined;
+      const rowKey = adopted ? modelGroupCandidateRowKey(adopted) : pickedRowKey;
       lastPicked.set(key, { sourceKey, rowKey });
       deps.onCommitPick?.(result.route);
+      const weightStep = pickedStep && rowKey !== pickedRowKey
+        ? (pickedStep.step.participants.some((participant) => participant.key === rowKey)
+          ? { signature: pickedStep.signature, step: { ...pickedStep.step, pickedKey: rowKey } }
+          : undefined)
+        : pickedStep;
       if (weightStep) {
-        const config = deps.config();
-        const routeNow = config.routes.find((route) => route.id === routeId);
         const { signature, step } = weightStep;
-        if (routeNow?.strategy === 'weighted' && weightSignature(expandMergedSources(routeNow, config)) === signature) {
+        if (expanded?.strategy === 'weighted' && weightSignature(expanded) === signature) {
           weightCounters.set(key, { signature, counters: applyRouteWeightStep(countersFor(key, signature), step) });
         }
       }

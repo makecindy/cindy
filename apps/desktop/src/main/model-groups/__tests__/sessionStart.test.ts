@@ -170,8 +170,8 @@ describe('a mode picks the first source of a new task and is settled when its fi
       modelName: 'DSH',
       sourceName: 'OpenAI · second@example.com',
       why: 'expiring',
-      quota: null,
-      trace: [],
+      quota: { usedPercent: 10, resetAtMs: 5_000, windowMs: 1_000 },
+      trace: [{ state: 'picked', why: 'expiring', quota: { usedPercent: 10, resetAtMs: 5_000, windowMs: 1_000 }, limitedUntilMs: 5_000 } as never],
     });
     const start = createModelGroupSessionStart({
       ...base.value,
@@ -184,9 +184,12 @@ describe('a mode picks the first source of a new task and is settled when its fi
     const note = base.calls.writeNote.mock.calls[0]?.[1];
     expect(note?.modelName).toBe('DSH · OpenAI · first@example.com');
     expect(note?.modelName).not.toContain('second@example.com');
+    expect(note?.reason).not.toMatch(/10%|% left|remaining/i);
     expect(base.calls.commit).toHaveBeenCalledWith('dec-adopted', expect.objectContaining({
       route: expect.objectContaining({ accountId: 'first' }),
       sourceName: 'OpenAI · first@example.com',
+      quota: null,
+      trace: [expect.objectContaining({ state: 'picked', quota: null, limitedUntilMs: null })],
     }));
   });
 

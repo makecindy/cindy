@@ -463,6 +463,18 @@ describe('createModelGroupResolver', () => {
     });
   });
 
+  it('advances the scheduler by the adopted account, not the one the route picked', async () => {
+    const resolver = make();
+    const first = await resolver.resolve({ selection: { type: 'route', id: 'r1' } });
+    expect(first).toMatchObject({ outcome: 'routed', route: { providerId: 'a' } });
+    if (first.outcome !== 'routed') return;
+    const adopted = { ...first, route: { ...first.route, providerId: 'b' } };
+    expect(resolver.commit(first.decisionId!, adopted)).toBe(true);
+    expect(await resolver.resolve({ selection: { type: 'route', id: 'r1' } })).toMatchObject({
+      outcome: 'routed', route: { providerId: 'a' },
+    });
+  });
+
   it.each([
     ['Claude Fable', 'claude-fable-5', '我的主力', 'b'],
     ['Fable 5', 'claude-fable-5', 'Fable', 'b'],

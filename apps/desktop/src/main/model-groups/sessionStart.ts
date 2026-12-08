@@ -149,6 +149,9 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
               ...item.result,
               route: { ...route, accountId },
               ...(sourceName ? { sourceName } : {}),
+              quota: null,
+              trace: item.result.trace.map((entry) => entry.state === 'picked'
+                ? { ...entry, quota: null, limitedUntilMs: null } : entry),
             };
           }
           const routed = item.adopted?.route ?? route;
