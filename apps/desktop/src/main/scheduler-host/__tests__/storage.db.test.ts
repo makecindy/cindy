@@ -641,6 +641,20 @@ function enableLegacySessionFallback(
 }
 
 describe('DrizzleScheduleStorage (in-memory)', () => {
+  it.each([{ fastMode: true }, { fastMode: 'ultrafast' }, { modelAgentDeviceId: 'retained-device' }] as const)(
+    'warns about a standalone retained companion override %j until cleared', async override => {
+      const h = createStorageHarness();
+      try {
+        h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'acp')");
+        await h.storage.insert(baseSchedule({ targetSessionId: 'companion', ...override }));
+        expect(await h.storage.get('sch-1')).toHaveProperty('modelSelectionWarning');
+        expect(await h.storage.list()).toEqual([expect.objectContaining({ modelSelectionWarning: expect.any(String) })]);
+        await h.storage.update('sch-1', { fastMode: false, modelAgentDeviceId: undefined });
+        expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      } finally { h.close(); }
+    },
+  );
+
   it('does not warn for unused model fields on ACP companion script schedules', async () => {
     const h = createStorageHarness();
     try {

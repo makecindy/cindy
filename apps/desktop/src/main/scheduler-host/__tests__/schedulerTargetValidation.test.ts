@@ -55,7 +55,7 @@ async function fixture() {
       const selection: ScheduledModelSelection = { agentKind: schedule.modelAgentKind,
         model: schedule.model, providerId: schedule.providerId ?? null, effort: null, fastMode: false };
       await applyScheduledModelSelection(selection, {
-        getTarget: async () => { assertScheduledCompanionModelSupported(row, true); return row; }, isBusy: () => false,
+        getTarget: async () => { assertScheduledCompanionModelSupported(row, schedule); return row; }, isBusy: () => false,
         resolveSelection: async route => route, applyModel,
         switchHarness: async () => ({ engineReady: true }),
       });
@@ -91,12 +91,36 @@ const base = { name: 'Fixture automation', prompt: 'Fixture only', cronExpr: '0 
   manual: true, recurring: true, agentKind: 'codex', bindToCurrentSession: true };
 
 describe('Desktop target admission through scheduler MCP', () => {
+  it.each([true, 'ultrafast'])('rejects a standalone speed override (%s) before saving or dispatching', async fastMode => {
+    const h = await fixture();
+    try {
+      expect(await h.call('schedule_create', { ...base, fastMode })).toMatchObject({
+        ok: false, code: 'UNSUPPORTED_CAPABILITY',
+      });
+      expect(h.definitions.size).toBe(0);
+      const created = await h.call('schedule_create', { ...base, fastMode: false });
+      const id = created.data.id;
+      const saved = structuredClone(h.definitions.get(id));
+      expect(await h.call('schedule_update', { id, fastMode })).toMatchObject({
+        ok: false, code: 'UNSUPPORTED_CAPABILITY',
+      });
+      expect(h.definitions.get(id)).toEqual(saved);
+      h.definitions.set(id, { ...h.definitions.get(id)!, fastMode } as Schedule);
+      await h.call('schedule_run_now', { id });
+      expect([...h.runs.values()].at(-1)).toMatchObject({ status: 'failed', errorMsg: expect.stringContaining('Clear the model override') });
+      expect(h.fire).not.toHaveBeenCalled();
+      expect((await h.call('schedule_update', { id, fastMode: false })).ok).toBe(true);
+      await h.call('schedule_run_now', { id });
+      expect([...h.runs.values()].at(-1)).toMatchObject({ status: 'success' });
+    } finally { await h.close(); }
+  });
+
   it('preserves unused model fields on script schedules bound to an ACP companion', async () => {
     const h = await fixture();
     try {
       const created = await h.call('schedule_create', { ...base, executionMode: 'script',
         workingDir: 'D:/fixture', scriptConfig: { command: 'echo fixture', timeoutMs: 1000 },
-        modelAgentKind: 'codex', model: 'retained-model', providerId: 'retained-provider' });
+        modelAgentKind: 'codex', model: 'retained-model', providerId: 'retained-provider', fastMode: 'ultrafast' });
       expect(created.ok).toBe(true);
       const id = created.data.id;
       expect((await h.call('schedule_update', { id, name: 'Renamed script' })).ok).toBe(true);

@@ -265,7 +265,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           throw new Error('Review tasks cannot be targets of scheduled automations');
         }
         assertScheduledCompanionModelSupported(row ? { ...row, agentKind: dbToMakerEngineKind(row.agentKind) } : null,
-          selection.executionMode !== 'script' && Boolean(selection.modelAgentKind || selection.model?.trim() || selection.providerId?.trim() || selection.effort));
+          selection);
         if (selection.modelAgentKind === 'acp') {
           if (row?.remoteHostId) {
             throw new Error('SSH automation targets must keep their current Harness');

@@ -185,8 +185,10 @@ interface ScheduledModelTarget {
   orcaRemoteLead?: string | null;
 }
 
-export function assertScheduledCompanionModelSupported(target: ScheduledModelTarget | null, hasOverride: boolean): void {
-  const warning = scheduledCompanionModelWarning(target, hasOverride ? { modelAgentKind: 'acp' } : {});
+export function assertScheduledCompanionModelSupported(
+  target: ScheduledModelTarget | null, selection: Parameters<typeof scheduledCompanionModelWarning>[1],
+): void {
+  const warning = scheduledCompanionModelWarning(target, selection);
   if (warning) throwIpcError('UNSUPPORTED_CAPABILITY', warning);
 }
 

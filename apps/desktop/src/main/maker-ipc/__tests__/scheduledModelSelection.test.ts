@@ -28,14 +28,14 @@ describe('ACP companion scheduled model admission', () => {
   it.each(['codex', 'acp'] as const)('rejects an explicit %s route', (agentKind) => {
     const target = { agentKind: 'acp' as const, source: 'bot', status: 'active', providerId: 'acp-plugin:fixture:engine' };
     const route = { ...selection, agentKind, providerId: target.providerId };
-    expect(() => assertScheduledCompanionModelSupported(target, Boolean(route.agentKind)))
+    expect(() => assertScheduledCompanionModelSupported(target, { modelAgentKind: route.agentKind, model: route.model }))
       .toThrow('Clear the model override');
   });
 
   it('admits inherited companion models and explicit routes for ordinary ACP tasks', () => {
     const target = { agentKind: 'acp' as const, source: 'bot', status: 'active' };
-    expect(() => assertScheduledCompanionModelSupported(target, false)).not.toThrow();
-    expect(() => assertScheduledCompanionModelSupported({ ...target, source: 'desktop' }, true)).not.toThrow();
+    expect(() => assertScheduledCompanionModelSupported(target, { fastMode: false })).not.toThrow();
+    expect(() => assertScheduledCompanionModelSupported({ ...target, source: 'desktop' }, { fastMode: 'ultrafast' })).not.toThrow();
   });
 });
 

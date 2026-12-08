@@ -1,4 +1,5 @@
 import { isSilencedTurnEvent } from '../maker-ipc/turnNotificationState.js';
+import { hasScheduledModelOverride } from '../../shared/scheduledCompanionModel';
 import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNotice } from './billingHolds.js';
 import { isGrokBillingRejection } from '../../shared/usageLimitRecovery.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
@@ -190,11 +191,6 @@ function scheduledBuiltinAgentKind(kind: EngineKind | undefined): AgentKind | un
 function scheduledBuiltinAgentKind(kind: EngineKind | undefined): AgentKind | undefined {
   if (kind === 'acp') throw new PluginEngineUnsupportedError(SCHEDULED_TASKS_FEATURE);
   return kind;
-}
-
-function hasScheduledModelOverride(schedule: Schedule, targetAgentKind?: EngineKind): boolean {
-  return !!(schedule.model?.trim() || schedule.providerId?.trim() || schedule.effort ||
-    (schedule.fastMode !== undefined && !(targetAgentKind === 'acp' && schedule.fastMode === false)));
 }
 
 function hasScheduledRouteOverride(schedule: Schedule): boolean {
