@@ -1,7 +1,7 @@
 import { appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin, textComposerDocument, buildQueueRowPresentation, queueItemVisibleText, detectComposerTrigger, detectComposerPluginTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources,
   insertSlashCommand, insertAtResource, composerSlashInvocationName, filterMobileDesktopCommands, parseMobileDesktopCommand,
   buildLearnStartRequest, parseGoalCommand, prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer, composerDocumentFromSerializedMessage, composerDocumentProjectedText,
-  reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord } from './protocol.generated';
+  reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange } from './protocol.generated';
 import { feedbackError } from './interfaceFeedback';
 
 const unavailable = () => feedbackError('action_unavailable');
@@ -10,22 +10,35 @@ function body(row) {
   try { const value = JSON.parse(row.persistedContent); if (value && typeof value === 'object') return value; } catch {}
   return {text:row.text || ''};
 }
+export function buildTaskError(projection) {
+  const rawError = typeof projection?.error === 'string' ? projection.error.trim() : '';
+  if (!rawError) return undefined;
+  const reason = typeof projection.errorReason === 'string' && projection.errorReason.trim() ? projection.errorReason.trim() : undefined;
+  const hasRetryText = typeof projection.errorRetryText === 'string' && projection.errorRetryText.trim().length > 0;
+  const retryable = !requiresAgentErrorConfigurationChange(rawError);
+  return { rawError, ...(reason ? { reason } : {}), retryable, hasRetryText };
+}
 export function queueProjection(ws,projection) {
-  if (!Array.isArray(projection?.pendingQueue)) return;
-  ws.queueEpoch = (ws.queueEpoch || 0) + 1;
-  ws.queuedItems = projection.pendingQueue;
-  ws.queuePaused = projection.queuePaused === true;
-  const locks = {steeringQueueClientIds:list(projection.steeringQueueClientIds),queueEditLocks:list(projection.queueEditLocks),
-    queueInteractionLocks:list(projection.queueInteractionLocks)};
-  const rows = ws.queuedItems.flatMap((r,index) => {
-    if (!r.clientId) return [];
-    const {actions,syntheticKind} = buildQueueRowPresentation({item:r,originalIndex:index,queueLength:ws.queuedItems.length,projection:locks});
-    return [{id:r.clientId,title:syntheticKind ? '' : queueItemVisibleText(r) || r.files?.[0]?.name || '…',synthetic:!!syntheticKind,
-      detail:list(r.files).map(f => f.name).filter(Boolean).join(', '),edit:!actions.edit.disabled,steer:!actions.steer.disabled,
-      remove:!actions.remove.disabled,up:!actions.moveUp.disabled,down:!actions.moveDown.disabled}];
-  });
-  ws.show({queue:rows,
-    queuedInputs:ws.queuedItems.length,paused:!!projection.queuePaused && !!ws.queuedItems.length});
+  if (!projection || typeof projection !== 'object') return;
+  const patch = { taskError: buildTaskError(projection) };
+  if (Array.isArray(projection.pendingQueue)) {
+    ws.queueEpoch = (ws.queueEpoch || 0) + 1;
+    ws.queuedItems = projection.pendingQueue;
+    ws.queuePaused = projection.queuePaused === true;
+    const locks = {steeringQueueClientIds:list(projection.steeringQueueClientIds),queueEditLocks:list(projection.queueEditLocks),
+      queueInteractionLocks:list(projection.queueInteractionLocks)};
+    const rows = ws.queuedItems.flatMap((r,index) => {
+      if (!r.clientId) return [];
+      const {actions,syntheticKind} = buildQueueRowPresentation({item:r,originalIndex:index,queueLength:ws.queuedItems.length,projection:locks});
+      return [{id:r.clientId,title:syntheticKind ? '' : queueItemVisibleText(r) || r.files?.[0]?.name || '…',synthetic:!!syntheticKind,
+        detail:list(r.files).map(f => f.name).filter(Boolean).join(', '),edit:!actions.edit.disabled,steer:!actions.steer.disabled,
+        remove:!actions.remove.disabled,up:!actions.moveUp.disabled,down:!actions.moveDown.disabled}];
+    });
+    patch.queue = rows;
+    patch.queuedInputs = ws.queuedItems.length;
+    patch.paused = !!projection.queuePaused && !!ws.queuedItems.length;
+  }
+  ws.show(patch);
 }
 function triggerOf(text) {
   const basic = detectComposerTrigger(text);

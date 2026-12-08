@@ -8,7 +8,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -4693,4 +4693,150 @@ test('task list folds repeated automation runs before project collapse while inb
   assert.ok(inboxAllIds.includes('sentry-0'));
   assert.ok(inboxAllIds.includes('sentry-5'));
   assert.ok(inbox.every(section => section.rows.every(r => !r.automationGroup)));
+});
+
+test('task detail parses error rows, projects retryable errors, reads automation origin, collapses long prompts and defaults project badge', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const {
+    Workspace,
+    taskPage,
+    messageActionRows,
+    redactErrorDetails,
+    userMessageCollapseInfo,
+    defaultProjectMark,
+    projectMark,
+    managementText,
+  } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#task-detail-parity');
+
+  const task = 'task-sentry-1';
+  const rows = [
+    {
+      id: 'm-err',
+      clientId: 'c-err',
+      sessionId: task,
+      role: 'error',
+      content: JSON.stringify({ message: 'Authorization: Bearer sk-secret-1234567890 upstream failure', reason: 'stream_interrupted' }),
+      createdAt: '2026-12-08T10:01:00.000Z',
+    },
+    {
+      id: 'm-hook',
+      clientId: 'c-hook',
+      sessionId: task,
+      role: 'user',
+      content: 'From feishu hook',
+      agentMeta: { origin: { kind: 'scheduler', scheduleId: 'hook:feishu-1', scheduleName: 'Hook' } },
+      createdAt: '2026-12-08T10:00:30.000Z',
+    },
+    {
+      id: 'm-auto',
+      clientId: 'c-auto',
+      sessionId: task,
+      role: 'user',
+      content: 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5',
+      agentMeta: { origin: { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: 'Filo 三端 Sentry 每日巡检' } },
+      createdAt: '2026-12-08T10:00:00.000Z',
+    },
+  ];
+  const parsed = taskPage(rows, task);
+  assert.equal(parsed.length, 3);
+  assert.deepEqual(parsed[0].automationOrigin, { scheduleId: 'sch-1', scheduleName: 'Filo 三端 Sentry 每日巡检' });
+  assert.equal(parsed[1].automationOrigin, undefined);
+  assert.equal(parsed[2].role, 'error');
+  assert.equal(parsed[2].errorReason, 'stream_interrupted');
+  assert.ok(parsed[2].rawError.includes('upstream failure'));
+  assert.notEqual(parsed[2].title, '暂不支持显示此消息');
+  assert.ok(!redactErrorDetails(parsed[2].rawError).includes('sk-secret-1234567890'));
+
+  const withActions = messageActionRows(parsed, false, true, true);
+  assert.equal(withActions[0].actions, true);
+  assert.equal(withActions[2].actions, undefined);
+
+  const fiveLines = '1\n2\n3\n4\n5';
+  assert.deepEqual(userMessageCollapseInfo(fiveLines, true), { collapsible: true, maxLines: 3 });
+  assert.deepEqual(userMessageCollapseInfo(fiveLines, false), { collapsible: false, maxLines: 10 });
+  const sixteenLines = Array.from({ length: 16 }, (_, i) => 'line ' + (i + 1)).join('\n');
+  assert.deepEqual(userMessageCollapseInfo(sixteenLines, false), { collapsible: true, maxLines: 10 });
+
+  assert.equal(managementText('zh-CN', 'taskDetail.replyFailed'), '回复未完成');
+  assert.equal(managementText('zh-CN', 'taskDetail.retrySend'), '重试发送');
+  assert.equal(managementText('zh-CN', 'taskDetail.showErrorDetails'), '错误详情');
+  assert.equal(managementText('zh-CN', 'taskDetail.automationOriginNamed', { name: '巡检' }), '由自动化「巡检」发送');
+  assert.equal(managementText('en', 'taskDetail.expand'), 'Expand');
+
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  ws.session = { id: 'owner-1' };
+  ws.client = { isLinkReady: () => true };
+  ws.state.device = 'host-1';
+  ws.state.task = task;
+  ws.state.linked = true;
+  ws.state.account = 'owner-1';
+  ws.ready = true;
+  ws.taskRow = { id: task, workingDir: '/work/filo' };
+  const calls = [];
+  ws.invoke = async (channel, args) => {
+    calls.push([channel, args]);
+    if (channel === 'maker:input:retry-last-error') return { pendingQueue: [], queuePaused: false, error: null };
+    if (channel === 'maker:input:clear-error') return { pendingQueue: [], queuePaused: false, error: null };
+    return { pendingQueue: [], queuePaused: false, error: null };
+  };
+
+  ws.push('maker:input:projection', {
+    pendingQueue: [],
+    queuePaused: false,
+    error: 'Upstream timeout',
+    errorReason: 'stream_interrupted',
+    errorRetryText: 'retry prompt',
+  });
+  assert.deepEqual(view.taskError, {
+    rawError: 'Upstream timeout',
+    reason: 'stream_interrupted',
+    retryable: true,
+    hasRetryText: true,
+  });
+  assert.equal(view.error, '');
+
+  await ws.retryTaskError();
+  assert.deepEqual(calls[0], ['maker:input:retry-last-error', [task]]);
+  assert.equal(view.taskError, undefined);
+
+  ws.push('maker:input:projection', {
+    pendingQueue: [],
+    queuePaused: false,
+    error: 'Missing API key configuration',
+    errorReason: 'auth',
+    errorRetryText: '',
+  });
+  assert.equal(view.taskError.rawError, 'Missing API key configuration');
+  await ws.clearTaskError();
+  assert.deepEqual(calls[1], ['maker:input:clear-error', [task]]);
+  assert.equal(view.taskError, undefined);
+
+  const fallbackMark = defaultProjectMark('filo');
+  assert.equal(fallbackMark.letters, 'F');
+  assert.ok(typeof fallbackMark.color === 'string' && fallbackMark.color.length > 0);
+  const autoMark = await projectMark(
+    async ch => ch === 'sidebar-settings:get-project-aliases'
+      ? { version: 1, settingsSupported: true, settingsVersion: 4, platform: 'darwin', ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 }, aliases: [], icons: {} }
+      : { image: null, source: '', kind: 'none', candidate: false },
+    'local:/work/filo',
+    'owner-1',
+    'filo',
+  );
+  assert.deepEqual(autoMark, fallbackMark);
+  const letterMark = await projectMark(
+    async () => ({ version: 1, settingsSupported: true, settingsVersion: 4, platform: 'darwin', ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 }, aliases: [], icons: { 'local:/work/filo': 'text:AB:teal' } }),
+    'local:/work/filo',
+    'owner-1',
+    'filo',
+  );
+  assert.deepEqual(letterMark, { letters: 'AB', color: 'teal' });
+  const emojiMark = await projectMark(
+    async () => ({ version: 1, settingsSupported: true, settingsVersion: 4, platform: 'darwin', ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 }, aliases: [], icons: { 'local:/work/filo': '🚀' } }),
+    'local:/work/filo',
+    'owner-1',
+    'filo',
+  );
+  assert.deepEqual(emojiMark, { emoji: '🚀' });
 });

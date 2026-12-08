@@ -15,8 +15,8 @@ import { TaskActions } from './taskActions';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
 import { pendingQuestionLinks, questionHistoryLinks, questionFollowUpInput } from './taskQuestions';
 import { TaskTimeline } from './taskTimeline';
-import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './protocol.generated';
-import { desktopViewer, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
+import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, projectDirectoryName } from './protocol.generated';
+import { desktopViewer, defaultProjectMark, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
 import { cachedWorkRow, taskWorkRows } from './taskWork';
 import { TaskPlanStream } from './taskPlanStream';
 import { HOME_LIST_FOCUS_REUSE_MAX_MS, PeerRecoveryScheduler, isScopedPeer, isTransientRemoteError } from './protocol.generated';
@@ -38,7 +38,7 @@ import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdent
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
-const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
+const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const sortHomeDevices = rows => rows.slice().sort((a, b) =>
   (!!a.offline !== !!b.offline ? (a.offline ? 1 : -1) : compareDevicesByName({ name: a.title || '', deviceId: a.id }, { name: b.title || '', deviceId: b.id })));
@@ -1425,8 +1425,10 @@ export class Workspace {
       this.show({ completionRevision: row.lastTurnEndedAt || 0 });
       const project = homeTask(row).project;
       if (tools && project && row.workspaceKind !== 'dialogue') {
+        const projectName = projectDirectoryName(project);
+        this.show({ taskMark: defaultProjectMark(projectName) });
         const projectKey = row.remoteHostId ? 'remote:' + encodeURIComponent(row.remoteHostId) + ':' + project : 'local:' + project;
-        projectMark((ch, args) => this.invoke(ch, args, version), projectKey, this.session?.id)
+        projectMark((ch, args) => this.invoke(ch, args, version), projectKey, this.session?.id, projectName)
           .then(mark => { if (this.version === version && this.state.task === id) this.show({ taskMark: mark }); }).catch(() => {});
       }
       if (subscribe) await this.invoke('device-link:subscribe', [{ topics: ['session:' + id], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES }], version);
@@ -1507,7 +1509,6 @@ export class Workspace {
     }
     if (channel === 'maker:input:projection') {
       queueProjection(this,payload);
-      this.show({error:payload.error || ''});
     }
     if (channel === 'local-db:messages:deleted') {
       const ids = new Set(payload.clientIds || [payload.clientId]);
@@ -2287,6 +2288,24 @@ export class Workspace {
   async checkDelivery() {
     if (!this.ready || !this.state.linked) throw new Error('请先连接任务');
     await this.reconcile(this.version);
+  }
+  async retryTaskError() {
+    if (!this.ready || !this.state.task || !this.state.linked) throw feedbackError('action_unavailable');
+    const version = this.version;
+    const task = this.state.task;
+    const result = await this.invoke('maker:input:retry-last-error', [task], version);
+    this.guard(version);
+    if (result && typeof result === 'object') queueProjection(this, result);
+    else await this.reconcile(version);
+  }
+  async clearTaskError() {
+    if (!this.ready || !this.state.task || !this.state.linked) throw feedbackError('action_unavailable');
+    const version = this.version;
+    const task = this.state.task;
+    const result = await this.invoke('maker:input:clear-error', [task], version);
+    this.guard(version);
+    if (result && typeof result === 'object') queueProjection(this, result);
+    else this.show({ taskError: undefined });
   }
   async reconcile(version) {
     const pending = this.pending;

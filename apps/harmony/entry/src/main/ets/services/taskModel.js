@@ -1,4 +1,6 @@
-import { isSteerUserRow, isContinuationMessage, isOwnUserBubble, sharedTaskAuthorAccountId, sharedTaskAuthorName } from './protocol.generated';
+import { isSteerUserRow, isContinuationMessage, isOwnUserBubble, sharedTaskAuthorAccountId, sharedTaskAuthorName, isHookSchedulerOrigin, redactSensitiveText,
+  AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD, AUTOMATION_USER_MESSAGE_COLLAPSED_LINES,
+  LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD, LONG_USER_MESSAGE_COLLAPSED_LINES, shouldAutoCollapseUserMessageContent } from './protocol.generated';
 import { toolLabels } from './taskWork';
 import { editSource } from './messageEdit';
 import { readChatReplyQuote, normalizeAskQuestions, normalizeAskSkippedKeys, classifyAskUserCard, isAsyncQuestionReplyClientId,
@@ -54,8 +56,28 @@ function emptyTextContent(content) {
     (content.kind === 'thinking' || Object.keys(content).length === 1);
 }
 
+export function redactErrorDetails(text) {
+  return typeof text === 'string' && text ? redactSensitiveText(text) : '';
+}
+
+export function userMessageCollapseInfo(text, automation = false) {
+  const threshold = automation ? AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD : LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD;
+  const maxLines = automation ? AUTOMATION_USER_MESSAGE_COLLAPSED_LINES : LONG_USER_MESSAGE_COLLAPSED_LINES;
+  return { collapsible: typeof text === 'string' && shouldAutoCollapseUserMessageContent(text, threshold), maxLines };
+}
+
+function readAutomationOrigin(row) {
+  const origin = row.agentMeta?.origin;
+  if (!origin || typeof origin !== 'object' || origin.kind !== 'scheduler' || isHookSchedulerOrigin(origin)) return undefined;
+  const scheduleId = typeof origin.scheduleId === 'string' && origin.scheduleId.trim() ? origin.scheduleId.trim() : undefined;
+  const scheduleName = typeof origin.scheduleName === 'string' && origin.scheduleName.trim() ? origin.scheduleName.trim() : undefined;
+  if (!scheduleId && !scheduleName) return {};
+  return { ...(scheduleId ? { scheduleId } : {}), ...(scheduleName ? { scheduleName } : {}) };
+}
+
 export function hasMessageContent(row) {
   if (row.role === 'user' && isAnsweredAsyncQuestionClientId(row.clientId)) return false;
+  if (row.role === 'error') return true;
   return !!(row.title || row.voiceCall || row.media?.length || row.quote);
 }
 
@@ -186,6 +208,14 @@ export function taskPage(rows, task, viewer = {}) {
         ...(receipt ? { questionHistory: receipt } : {}) });
       continue;
     }
+    if (row.role === 'error') {
+      const parsed = decode(row.content);
+      const rawError = typeof parsed?.message === 'string' ? parsed.message : body(row.content);
+      const errorReason = typeof parsed?.reason === 'string' && parsed.reason.trim() ? parsed.reason.trim() : undefined;
+      page.push({ id: row.id, clientId: row.clientId || '', role: 'error', createdAt: messageTimestamp(row.createdAt),
+        title: rawError || 'error', rawError: rawError || '', ...(errorReason ? { errorReason } : {}) });
+      continue;
+    }
     let title, detail;
     if (row.role === 'permission' || row.role === 'tool_use' || row.role === 'tool_result') {
       let data = row.content;
@@ -231,6 +261,7 @@ export function taskPage(rows, task, viewer = {}) {
     if (source && source.text === (media.length ? content?.text || '' : messageText)) delete source.text;
     const emptyText = !row.systemCardType && !row.toolName && !media.length &&
       ((row.role === 'assistant' && emptyTextContent(row.content)) || (row.role === 'thinking' && emptyTextContent(content)));
+    const automationOrigin = row.role === 'user' ? readAutomationOrigin(row) : undefined;
     const questionImages = row.role === 'tool_result' ? questionToolImageRefs(row.content) : undefined;
     page.push({ createdAt: messageTimestamp(row.createdAt), turnCompleted: row.agentMeta?.turnCompleted === true,
       ...(row.role === 'tool_use' ? { workInput: row.toolInput ?? content?.input, workLabels: toolLabels(row, content, title) } : {}),
@@ -247,6 +278,7 @@ export function taskPage(rows, task, viewer = {}) {
       ...(row.agentMeta?.assistantPhase === 'commentary' ? { commentary: true } : {}),
       ...(row.agentMeta?.failedSamplingAttempt ? { failedSampling: true } : {}),
       ...(isSteerUserRow(row) ? { steer: true } : {}), ...(isContinuationMessage(row) ? { continuation: true } : {}),
+      ...(automationOrigin ? { automationOrigin } : {}),
       ...(row.role === 'user' ? { realUser, editSource: source, ownBubble: !row.systemCardType && isOwnUserBubble({
       sharedAuthorName: sharedTaskAuthorName(row.agentMeta), sharedAuthorAccountId: sharedTaskAuthorAccountId(row.agentMeta)
     }, viewer) } : {}), ...messageMetadata(row, content, messageText, media.length > 0), ...(detail ? { detail } : {}), ...(media.length ? { media, messageText: content.text || '' } : {}), id: row.id, clientId: row.clientId || '', role: row.role || '',

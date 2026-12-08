@@ -16,6 +16,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   const plugins = JSON.parse(readFileSync(resolve(directory, 'plugins.json'), 'utf8'));
   const connection = JSON.parse(readFileSync(resolve(directory, 'deviceLink.json'), 'utf8')).avatarConnection;
   const session = JSON.parse(readFileSync(resolve(directory, 'session.json'), 'utf8'));
+  const message = JSON.parse(readFileSync(resolve(directory, 'message.json'), 'utf8'));
   const group = JSON.parse(readFileSync(resolve(directory, 'groupChat.json'), 'utf8'));
   const automations = JSON.parse(readFileSync(resolve(directory, 'automations.json'), 'utf8'));
   managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
@@ -31,6 +32,20 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
     unread: plugins.unread, usageWaiting: devices.usageWaiting, usageUpdateDesktop: devices.usageUpdateDesktop,
     localScope: devices.usageOnlyDevice, allScope: devices.presentation.home.allComputers,
     preview: devices.list.preview, viewAllRuns: devices.list.viewAllRuns,
+    taskDetail: {
+      replyFailed: session.tail.replyFailed,
+      showErrorDetails: session.tail.showErrorDetails,
+      hideErrorDetails: session.tail.hideErrorDetails,
+      continueTask: session.tail.continueTask,
+      dismissNotice: session.tail.dismissNotice,
+      retrySend: message.queue.retrySend,
+      automationOriginNamed: message.renderer.automationOriginNamed,
+      automationOrigin: message.renderer.automationOrigin,
+      expand: message.renderer.expand,
+      collapse: message.renderer.collapse,
+      expandMessage: message.renderer.expandMessage,
+      collapseMessage: message.renderer.collapseMessage,
+    },
     today: session.menu.usage.today, tokenUnit: session.menu.usage.tokenUnit, lastUpdated: session.menu.usage.lastUpdated };
 }
 const bundle = await build({
@@ -78,7 +93,10 @@ const bundle = await build({
       export { PROJECT_EMOJIS, validProjectIcon } from './packages/maker-shared/src/projectIcons.ts';
       export { parseProjectDirectories } from './packages/maker-shared/src/projectDirectories.ts';
       export { parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, resolveProjectNotificationsMuted, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
-      export { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseAutomaticProjectIcon, parseProjectLetters } from './packages/maker-shared/src/projectIcons.ts';
+      export { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseAutomaticProjectIcon, parseProjectLetters, defaultProjectLetters, defaultProjectColor, projectDirectoryName } from './packages/maker-shared/src/projectIcons.ts';
+      export { redactSensitiveText, requiresAgentErrorConfigurationChange } from './packages/maker-shared/src/errorRedaction.ts';
+      export { isHookSchedulerOrigin } from './packages/maker-shared/src/messageSource.ts';
+      export { AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD, AUTOMATION_USER_MESSAGE_COLLAPSED_LINES, LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD, LONG_USER_MESSAGE_COLLAPSED_LINES, shouldAutoCollapseUserMessageContent, truncateTextToVisualLines } from './apps/mobile/src/session/userMessageCollapse.ts';
       export { projectHistoryWorkLines } from './packages/maker-shared/src/historyWorkLines.ts';
       export { projectWorkActivities } from './packages/maker-shared/src/workActivityProjection.ts';
       export { buildMessageToolResultPairing, parseMessageToolUse } from './packages/maker-shared/src/messageNormalize.ts';

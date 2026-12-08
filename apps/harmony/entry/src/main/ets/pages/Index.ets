@@ -44,7 +44,7 @@ import { TaskFilesPage } from './TaskFilesPage';
 import { TaskDesktopPage } from './TaskDesktopPage';
 import { HistorySource } from './HistorySource';
 import { MessageScrollPosition } from './MessageScroll';
-import { HistoryMessage, InteractionPanel, WorkElapsed } from './TaskContent';
+import { HistoryMessage, InteractionPanel, TaskErrorCard, WorkElapsed } from './TaskContent';
 import { TaskQuestionForm } from './TaskQuestionForm';
 import { COMPOSER_BORDER_WIDTH, COMPOSER_BUTTON_SIZE, COMPOSER_TRAILING_INSET, ComposerButton, ComposerModelButton, permissionIcon, permissionLabel } from './ComposerControls';
 import { JUMP_SIZE, JumpToBottomButton, ChoiceRow, DirectoryRow, IconAction, PillAction, OptionRow } from './Controls';
@@ -1099,7 +1099,7 @@ struct Index {
     const index = this.view.messages.findIndex((row: Item) => row.id === this.searchHit);
     if (index < 0) return;
     this.historyPosition.following = false;
-    this.scroll.scrollToIndex(index + this.lastTaskItem() - this.historySource.totalCount() + 1, false, ScrollAlign.CENTER);
+    this.scroll.scrollToIndex(index + this.historyLeadingItems(), false, ScrollAlign.CENTER);
   }
 
   private jumpFromQuestion(clientId: string): void {
@@ -1113,11 +1113,10 @@ struct Index {
     this.historyPosition.away = true;
     this.questionHit = id;
     const task = this.view.task;
-    // A collapsed execution row may have been expanded to expose the source.
     setTimeout(() => {
       if (task !== this.view.task || this.questionHit !== id) return;
       const target = this.view.messages.findIndex((row: Item) => row.id === id);
-      if (target >= 0) this.scroll.scrollToIndex(target + this.lastTaskItem() - this.historySource.totalCount() + 1, false, ScrollAlign.CENTER);
+      if (target >= 0) this.scroll.scrollToIndex(target + this.historyLeadingItems(), false, ScrollAlign.CENTER);
     }, 0);
     clearTimeout(this.questionHitTimer);
     this.questionHitTimer = setTimeout(() => { this.questionHit = ''; }, 1800);
@@ -1132,8 +1131,12 @@ struct Index {
     }
   }
 
+  private historyLeadingItems(): number {
+    return this.view.hasOlder && this.view.linked && this.view.messages.length < 10 ? 1 : 0;
+  }
+
   private lastTaskItem(): number {
-    return this.historySource.totalCount() - 1 + (this.view.hasOlder && this.view.linked && this.view.messages.length < 10 ? 1 : 0);
+    return this.historySource.totalCount() - 1 + this.historyLeadingItems() + (this.view.taskError && !this.sharingRows ? 1 : 0);
   }
 
   private shareable(item:Item):boolean {
@@ -1227,6 +1230,21 @@ struct Index {
           }.width('100%').borderWidth(this.searchHit === item.id || this.questionHit === item.id ? 1 : 0).borderColor($r('app.color.muted')).borderRadius(8)
         }.padding({ left: 16, right: 16, top: item.workStep || (index === 0 && !(this.view.hasOlder && this.view.linked && this.view.messages.length < 10)) ? 0 : 14 })
       }, (item: Item) => this.historySource.key(item))
+      if (this.view.taskError && !this.sharingRows) {
+        ListItem() {
+          TaskErrorCard({
+            cardId: 'task-projection-error',
+            rawError: this.view.taskError.rawError,
+            reason: this.view.taskError.reason || '',
+            retryable: this.view.taskError.retryable,
+            dismissable: true,
+            busy: this.busy,
+            linked: this.view.linked,
+            onRetry: () => this.run(() => this.workspace.retryTaskError()),
+            onDismiss: () => this.run(() => this.workspace.clearTaskError()),
+          })
+        }.padding({ left: 16, right: 16, top: 14, bottom: 14 })
+      }
     }.id('history').height('100%').width('100%').maintainVisibleContentPosition(true)
       .onAreaChange((_old: Area, area: Area) => {
         this.historyPosition.resize(this.scroll, this.lastTaskItem(), Number(area.height));
@@ -2010,6 +2028,23 @@ struct Index {
     return this.view.companions?.find((row: Companion) => row.key === selected.key) || selected;
   }
 
+  private projectMarkColor(color?: string): Resource {
+    switch (color) {
+      case 'red': return $r('app.color.tag_red');
+      case 'orange': return $r('app.color.tag_orange');
+      case 'yellow': return $r('app.color.tag_yellow');
+      case 'green': return $r('app.color.tag_green');
+      case 'blue': return $r('app.color.tag_blue');
+      case 'purple': return $r('app.color.tag_purple');
+      case 'gray': return $r('app.color.tag_gray');
+      case 'pink': return $r('app.color.tag_pink');
+      case 'coral': return $r('app.color.tag_coral');
+      case 'teal': return $r('app.color.tag_teal');
+      case 'indigo': return $r('app.color.tag_indigo');
+      default: return $r('app.color.ink');
+    }
+  }
+
   @Builder
   conversationTitle(cloud: boolean) {
     Row({ space: 8 }) {
@@ -2020,10 +2055,29 @@ struct Index {
       }
       else if (!cloud && this.view.taskTools && (this.view.taskDirectory || this.view.dialogue)) {
         Button({type:ButtonType.Normal}) {
-        if (this.view.taskMark?.image) { Image(this.view.taskMark.image).width(20).height(20).borderRadius(4).objectFit(ImageFit.Cover) }
-        else if (this.view.taskMark?.letters) { Text(this.view.taskMark.letters).fontSize(12).fontColor($r('app.color.muted')).maxLines(1) }
-        else { if (this.view.dialogue) { MessageActionGlyph({ icon: $r('app.media.task_dialogue'), glyphSize: 18 }) }
-          else { SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('app.color.muted')]) } }
+          if (this.view.taskMark?.image) {
+            Image(this.view.taskMark.image).width(20).height(20).borderRadius(5).objectFit(ImageFit.Cover)
+          } else if (this.view.taskMark?.emoji) {
+            Text(this.view.taskMark.emoji).fontSize(16).maxLines(1)
+          } else if (this.view.taskMark?.letters) {
+            Stack({ alignContent: Alignment.Center }) {
+              if (this.view.taskMark.color === 'white') {
+                Rect().width('100%').height('100%').fill($r('app.color.panel')).stroke($r('app.color.line')).strokeWidth(1)
+              } else {
+                Rect().width('100%').height('100%').fill(this.projectMarkColor(this.view.taskMark.color)).opacity(0.16)
+              }
+              Text(this.view.taskMark.letters)
+                .id('task-project-letters')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.view.taskMark.color === 'white' ? $r('app.color.ink') : this.projectMarkColor(this.view.taskMark.color))
+                .maxLines(1)
+            }.width(20).height(20).borderRadius(5).clip(true)
+          } else if (this.view.dialogue) {
+            MessageActionGlyph({ icon: $r('app.media.task_dialogue'), glyphSize: 18 })
+          } else {
+            SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('app.color.muted')])
+          }
         }.id('task-project-settings').width(28).height(44).padding(0).backgroundColor(Color.Transparent)
           .accessibilityText($r('app.string.session_project')).enabled(this.view.linked && !this.view.dialogue)
           .onClick(() => this.openAction('project'))

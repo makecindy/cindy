@@ -2,12 +2,23 @@ import { request as httpRequest } from './platform';
 import { openControllerLink } from './controllerLink';
 import { deviceLinkApiBaseUrl, resolveDesktopIceServers, REMOTE_DESKTOP_ICE_CONFIG_PATH, REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS, RemoteDesktopViewerSession, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_FRAME_BYTES,
   filterFileNameMatches, FILE_INLINE_MAX_BYTES, DEVICE_LINK_MEDIA_FETCH_CHANNEL, buildLegacyAttachmentOssRef, exportDeviceFile,
-  normalizeRemoteOpDirEntries, buildFileBrowserGridItems, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, resolveProjectIcon,
-  PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, PROJECT_EMOJIS, parseProjectLetters, parseAutomaticProjectIcon } from './protocol.generated';
+  normalizeRemoteOpDirEntries, buildFileBrowserGridItems, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon,
+  PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseProjectLetters, parseAutomaticProjectIcon,
+  defaultProjectLetters, defaultProjectColor, projectDirectoryName } from './protocol.generated';
 
-export async function projectMark(invoke, projectKey, owner) {
+export function defaultProjectMark(projectName = '') {
+  const name = typeof projectName === 'string' ? projectName.trim() : '';
+  if (!name) return {};
+  return { letters: defaultProjectLetters(name), color: defaultProjectColor(name) };
+}
+
+export async function projectMark(invoke, projectKey, owner, fallbackName = '') {
+  const directoryName = fallbackName || projectDirectoryName(String(projectKey || '').replace(/^(?:local:|remote:[^:]+:)/, ''));
   const info = parseHostProjectAliasesSnapshot(await invoke(PROJECT_ALIASES_GET_CHANNEL, []));
-  if (!info || (info.ownerStamp && info.ownerStamp.dataOwnerId !== owner)) return {};
+  if (!info || (info.ownerStamp && info.ownerStamp.dataOwnerId !== owner)) return defaultProjectMark(directoryName);
+  const comparison = projectAliasComparisonKey(projectKey, info.platform);
+  const alias = info.aliases.find(row => projectAliasComparisonKey(row.projectKey, info.platform) === comparison)?.alias || '';
+  const label = alias || directoryName;
   const value = resolveProjectIcon(info, projectKey);
   if (isProjectImage(value)) {
     const image = await invoke(PROJECT_ICON_IMAGE_CHANNEL, [{ projectKey }]);
@@ -16,7 +27,11 @@ export async function projectMark(invoke, projectKey, owner) {
     const result = parseAutomaticProjectIcon(await invoke(PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]));
     if (result?.image && !result.candidate) return { image: result.image };
   }
-  return { letters: PROJECT_EMOJIS.includes(value) ? value : parseProjectLetters(value)?.text };
+  const parsed = parseProjectLetters(value);
+  if (parsed) return { letters: parsed.text, color: parsed.color };
+  if (!value || isProjectImage(value) || isProjectImageDraft(value)) return defaultProjectMark(label);
+  if (value.startsWith('symbol:')) return {};
+  return { emoji: value };
 }
 
 export function desktopViewer(workspace, host = workspace.state.device, devicePageCurrent) {

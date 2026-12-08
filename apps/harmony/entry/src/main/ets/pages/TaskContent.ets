@@ -13,7 +13,8 @@ import { TaskTodoCard } from './TaskTodoCard';
 import { TaskQuestionHistory } from './TaskQuestionHistory';
 import { TaskWorkActivity } from './TaskWorkActivity';
 import { AnswerImageActions, TaskAnswerCards } from '../services/richCards';
-import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan } from '../services/taskModel';
+import { managementText } from '../services/homeManagement';
+import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan, redactErrorDetails, userMessageCollapseInfo, UserMessageCollapseInfo } from '../services/taskModel';
 
 @Component
 export struct MessageBody {
@@ -173,9 +174,136 @@ export struct WorkElapsed {
 }
 
 @Component
+export struct TaskErrorCard {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
+  @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
+  @Prop cardId: string = 'task-error';
+  @Prop @Watch('rawChanged') rawError: string = '';
+  @Prop reason: string = '';
+  @Prop retryable: boolean = false;
+  @Prop dismissable: boolean = false;
+  @Prop busy: boolean = false;
+  @Prop linked: boolean = true;
+  @State private detailsOpen: boolean = false;
+  onRetry: () => void = () => {};
+  onDismiss: () => void = () => {};
+
+  private rawChanged(): void {
+    this.detailsOpen = false;
+  }
+
+  private retryLabel(): string {
+    return managementText(
+      this.interfaceLocale,
+      this.reason === 'codex_reconnect_stalled' ? 'taskDetail.continueTask' : 'taskDetail.retrySend',
+    );
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+          .fontSize(16)
+          .fontColor([$r('app.color.status_error')])
+          .margin({ top: 2 })
+        Text(managementText(this.interfaceLocale, 'taskDetail.replyFailed'))
+          .id(this.cardId + '-title')
+          .fontSize(14 * this.uiScale)
+          .lineHeight(20 * this.uiScale)
+          .fontColor($r('app.color.ink'))
+          .copyOption(CopyOptions.InApp)
+          .layoutWeight(1)
+        if (this.dismissable) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([$r('app.color.muted')])
+          }
+          .id(this.cardId + '-dismiss')
+          .width(44)
+          .height(44)
+          .margin({ top: -12, right: -12, bottom: -12 })
+          .backgroundColor(Color.Transparent)
+          .enabled(!this.busy && this.linked)
+          .opacity(!this.busy && this.linked ? 1 : 0.5)
+          .accessibilityText(managementText(this.interfaceLocale, 'taskDetail.dismissNotice'))
+          .onClick(() => this.onDismiss())
+        }
+      }.width('100%').alignItems(VerticalAlign.Top)
+
+      if (this.retryable || this.rawError) {
+        Column({ space: 8 }) {
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            if (this.retryable) {
+              Button({ type: ButtonType.Capsule }) {
+                Text(this.retryLabel())
+                  .fontSize(14 * this.uiScale)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.ink'))
+                  .maxLines(1)
+              }
+              .id(this.cardId + '-retry')
+              .height(36)
+              .padding({ left: 14, right: 14 })
+              .margin({ right: 12, top: 2, bottom: 2 })
+              .backgroundColor($r('app.color.chip'))
+              .enabled(!this.busy && this.linked)
+              .opacity(!this.busy && this.linked ? 1 : 0.5)
+              .onClick(() => this.onRetry())
+            }
+            if (this.rawError) {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 4 }) {
+                  SymbolGlyph(this.detailsOpen ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
+                    .fontSize(13)
+                    .fontColor([$r('app.color.muted')])
+                  Text(managementText(
+                    this.interfaceLocale,
+                    this.detailsOpen ? 'taskDetail.hideErrorDetails' : 'taskDetail.showErrorDetails',
+                  ))
+                    .fontSize(14 * this.uiScale)
+                    .lineHeight(20 * this.uiScale)
+                    .fontColor($r('app.color.muted'))
+                }
+              }
+              .id(this.cardId + '-details-toggle')
+              .height(44)
+              .padding({ left: 4, right: 8 })
+              .margin({ top: -4, bottom: -4 })
+              .backgroundColor(Color.Transparent)
+              .onClick(() => { this.detailsOpen = !this.detailsOpen; })
+            }
+          }.width('100%')
+
+          if (this.detailsOpen && this.rawError) {
+            Text(redactErrorDetails(this.rawError))
+              .id(this.cardId + '-details-body')
+              .fontSize(12 * this.uiScale)
+              .lineHeight(18 * this.uiScale)
+              .fontColor($r('app.color.muted'))
+              .padding(10)
+              .borderRadius(8)
+              .backgroundColor($r('app.color.chat_code_surface'))
+              .width('100%')
+              .copyOption(CopyOptions.InApp)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+    }
+    .id(this.cardId)
+    .width('100%')
+    .padding(14)
+    .backgroundColor($r('app.color.panel'))
+    .borderWidth(0.5)
+    .borderColor($r('app.color.line'))
+    .borderRadius(12)
+    .alignItems(HorizontalAlign.Start)
+  }
+}
+
+@Component
 export struct HistoryMessage {
   @StorageProp('messageTypeScale') private messageScale: number = 1;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
+  @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   @StorageProp('userBubbleFill') private bubbleFill: string = '';
   @StorageProp('userBubbleBorder') private bubbleBorder: string = '';
 
@@ -186,14 +314,41 @@ export struct HistoryMessage {
   toggleWork: () => void = () => {};
   @Prop files: boolean = false;
   locateQuote: (clientId: string) => void = () => {};
-  @Prop item: Item = { id: '', title: '' };
+  @Prop @Watch('itemChanged') item: Item = { id: '', title: '' };
   @Prop linked: boolean = false;
 
   @State expanded: boolean = false;
+  private lastItemId: string = '';
   openLink: (url: string) => void = () => {};
   sizes?: AttachmentSizes;
   loadImage: (file: MediaInfo, visible: () => boolean, refresh: boolean) => Promise<string> = async () => '';
   preview: (file: MediaInfo, thumbnail: string) => void = () => {};
+
+  aboutToAppear(): void {
+    this.lastItemId = this.item.id;
+  }
+
+  private itemChanged(): void {
+    if (this.item.id !== this.lastItemId) {
+      this.lastItemId = this.item.id;
+      this.expanded = false;
+    }
+  }
+
+  private automationOriginText(): string {
+    const name = this.item.automationOrigin?.scheduleName?.trim() || '';
+    return name
+      ? managementText(this.interfaceLocale, 'taskDetail.automationOriginNamed', { name })
+      : managementText(this.interfaceLocale, 'taskDetail.automationOrigin');
+  }
+
+  private userBodyText(): string {
+    return this.item.messageText ?? this.item.title;
+  }
+
+  private userCollapse(): UserMessageCollapseInfo {
+    return userMessageCollapseInfo(this.userBodyText(), !!this.item.automationOrigin);
+  }
 
   @Builder
   media() {
@@ -284,14 +439,46 @@ export struct HistoryMessage {
       VoiceCallHistory({ record: this.item.voiceCall })
     } else if (this.item.role === 'user') {
       Column({ space: 6 }) {
+        if (this.item.automationOrigin) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.timer')).fontSize(12).fontColor([$r('app.color.faint')])
+            Text(this.automationOriginText())
+              .id('message-automation-origin-' + this.item.id)
+              .fontSize(12 * this.uiScale)
+              .lineHeight(16 * this.uiScale)
+              .fontColor($r('app.color.faint'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+          }.width('100%').justifyContent(FlexAlign.End).padding({ left: 24 })
+        }
         this.media()
         if (this.item.messageText !== '' || !this.item.media?.length || this.item.quote) {
           Column({ space: 6 }) {
             if (this.item.quote) { Text(this.item.quote.excerpt).fontSize(14 * this.messageScale).fontColor($r('app.color.muted')).padding({ left: 8 })
               .borderWidth({ left: 2 }).borderColor($r('app.color.line')).maxLines(2).onClick(() => this.locateQuote(this.item.quote?.clientId || '')) }
             if (this.item.messageText !== '' || !this.item.media?.length) {
-              Text(this.item.messageText ?? this.item.title).fontSize(16 * this.messageScale).lineHeight(24 * this.messageScale)
-                .fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+              if (this.userCollapse().collapsible && !this.expanded) {
+                Text(this.userBodyText()).fontSize(16 * this.messageScale).lineHeight(24 * this.messageScale)
+                  .fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+                  .maxLines(this.userCollapse().maxLines).textOverflow({ overflow: TextOverflow.Ellipsis })
+              } else {
+                Text(this.userBodyText()).fontSize(16 * this.messageScale).lineHeight(24 * this.messageScale)
+                  .fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+              }
+              if (this.userCollapse().collapsible) {
+                Button({ type: ButtonType.Normal }) {
+                  Text(managementText(this.interfaceLocale, this.expanded ? 'taskDetail.collapse' : 'taskDetail.expand'))
+                    .fontSize(13 * this.uiScale).lineHeight(18 * this.uiScale).fontColor($r('app.color.muted'))
+                }
+                .id('message-collapse-toggle-' + this.item.id)
+                .backgroundColor(Color.Transparent)
+                .padding({ top: 2, bottom: 2, left: 0, right: 8 })
+                .margin({ top: -2, bottom: -2 })
+                .constraintSize({ minHeight: 28 })
+                .accessibilityText(managementText(this.interfaceLocale, this.expanded ? 'taskDetail.collapseMessage' : 'taskDetail.expandMessage'))
+                .onClick(() => { this.expanded = !this.expanded; })
+              }
             }
           }.id('task-user-bubble-' + this.item.id).alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .backgroundColor(this.item.ownBubble && this.bubbleFill ? this.bubbleFill : $r('app.color.panel'))
@@ -307,6 +494,13 @@ export struct HistoryMessage {
             files: this.files, openLink: this.openLink, linked:this.linked, images:{load:this.loadImage, open:this.preview} })
         }
       }.alignItems(HorizontalAlign.Start).width('100%')
+    } else if (this.item.role === 'error') {
+      TaskErrorCard({
+        cardId: 'task-error-message-' + this.item.id,
+        rawError: this.item.rawError || this.item.title,
+        reason: this.item.errorReason || '',
+        linked: this.linked,
+      })
     } else {
       Column({ space: 4 }) {
         Button({ type: ButtonType.Normal }) {

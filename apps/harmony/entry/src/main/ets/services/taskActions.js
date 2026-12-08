@@ -5,7 +5,7 @@ import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJ
   parseOrcaWorkerRoles, sessionPrUrl, parseSessionPrUrl, prNumberLabel, groupUsageCostRows, normalizeUsageCostRows, createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES, ORCA_WORKER_ROLE_MAX_LENGTH,
   resolveSessionTotalMoney, normalizeRemoteMoney, formatRemoteMoney, summarizeContextUsage, readSessionMenuAccountUsage, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from './protocol.generated';
 import { TASK_TAG_COLORS, canUseLocalCodexRateLimitControl, summarizeCodexRateLimitReset, parseOrcaTeamWorkers,
-  ORCA_EXECUTION_DEVICES_CHANNEL, INDEFINITE_SNOOZE_UNTIL, taskSnoozeOptions, formatTaskSnoozeTime, parseMobilePiSessionTree } from './protocol.generated';
+  ORCA_EXECUTION_DEVICES_CHANNEL, INDEFINITE_SNOOZE_UNTIL, taskSnoozeOptions, formatTaskSnoozeTime, parseMobilePiSessionTree, projectDirectoryName } from './protocol.generated';
 import { TaskInputActions } from './taskInputActions';
 import { homeTask } from './homeList';
 import { projectMark } from './taskTools';
@@ -338,7 +338,7 @@ export class TaskActions extends TaskInputActions {
     const path = this.row.workspaceKind === 'dialogue' ? '' : homeTask(this.row).project;
     this.projectEditor = new ProjectSettings(path, this.row.remoteHostId, this.ws.session?.id,
       (ch, args) => this.call(ch, args), async key => {
-        const mark = await projectMark((ch,args) => this.call(ch,args),key,this.ws.session.id);
+        const mark = await projectMark((ch,args) => this.call(ch,args),key,this.ws.session.id,projectDirectoryName(path));
         this.guard();
         this.ws.show({ taskMark:mark });
         this.ws.home?.peers?.get(this.host)?.refreshProjects?.();
