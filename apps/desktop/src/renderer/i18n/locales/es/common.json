@@ -8121,7 +8121,26 @@
         "refusedNeedsApproval": "La identidad de Agent-Net de este dispositivo no coincide con el registro en la nube y volvió a Device Link. Intenta volver a unirte abajo, o elimina primero este dispositivo en Mis dispositivos desde otro dispositivo.",
         "refusedRejoin": "Volver a unir a Agent-Net",
         "refusedRejoining": "Volviendo a unir…",
-        "refusedRejoinRequiresRemoval": "Aún hay una identidad anterior de Agent-Net activa para este dispositivo. Elimínalo primero en Mis dispositivos desde otro dispositivo y luego selecciona Volver a unir a Agent-Net aquí."
+        "refusedRejoinRequiresRemoval": "Aún hay una identidad anterior de Agent-Net activa para este dispositivo. Elimínalo primero en Mis dispositivos desde otro dispositivo y luego selecciona Volver a unir a Agent-Net aquí.",
+        "unreadableCredentials": {
+          "bannerMessage": "No se pueden descifrar las credenciales locales de Agent-Net de este equipo. Los proveedores compartidos habituales siguen funcionando por Device Link y las funciones cifradas de Agent-Net quedan en pausa.",
+          "bannerMessageOnlyEncrypted": "No se pueden descifrar las credenciales locales de Agent-Net de este equipo. Las conexiones y usos compartidos solo cifrados permanecen en pausa hasta restablecer las credenciales locales.",
+          "bannerAction": "Respaldar y restablecer",
+          "bannerDismiss": "Cerrar aviso",
+          "cardHint": "El almacenamiento seguro del sistema no puede descifrar los archivos locales de credenciales de Agent-Net (por ejemplo, tras un cambio de credenciales de Windows). Las conexiones y proveedores compartidos por Device Link siguen activos; respalda y restablece las credenciales locales para restaurar Agent-Net.",
+          "cardHintOnlyEncrypted": "El almacenamiento seguro del sistema no puede descifrar los archivos locales de credenciales de Agent-Net. Como el modo solo cifrado está activado, las conexiones y el uso compartido permanecen en pausa hasta respaldar y restablecer las credenciales locales.",
+          "cardAction": "Respaldar y restablecer credenciales locales",
+          "dialogTitle": "Respaldar y restablecer credenciales locales de Agent-Net",
+          "dialogIntro": "El almacenamiento seguro del sistema no puede descifrar los archivos cifrados locales de Agent-Net en este equipo.",
+          "dialogStepBackup": "Los archivos cifrados ilegibles se renombran como copias .bak en este equipo y no se eliminan.",
+          "dialogStepRegenerate": "Cindy genera nuevas credenciales locales de Agent-Net y vuelve a conectar este dispositivo automáticamente.",
+          "dialogStepReshare": "Es posible que debas volver a unirte a los recursos compartidos privados cifrados; los proveedores compartidos habituales siguen funcionando.",
+          "dialogOnlyEncryptedNote": "El modo solo cifrado seguirá aplicándose hasta que se restablezcan las credenciales locales.",
+          "confirmAction": "Respaldar y restablecer credenciales",
+          "resetting": "Restableciendo…",
+          "resetDone": "Se respaldaron las credenciales ilegibles y comenzó la reconexión",
+          "resetFailed": "No se pudieron restablecer las credenciales locales de Agent-Net"
+        }
       },
       "sshAccess": {
         "title": "Permitir que mis otros dispositivos se conecten a esta computadora por SSH",
@@ -14814,6 +14833,7 @@
       "unavailableHint": "No disponible en esta computadora o destino de ejecución. Primero configura su conexión o acceso al sistema.",
       "notOnThisComputer": "No disponible en esta computadora",
       "empty_toolset": "No hay herramientas integradas disponibles en este destino de ejecución.",
+      "mcpLoadFailed": "No se pudo cargar la lista de servidores MCP.",
       "empty_mcp": "No se han agregado servidores MCP personalizados.",
       "empty_skill": "No hay habilidades disponibles para seleccionar.",
       "inputHandoff": {
@@ -15394,7 +15414,8 @@
         "standardOptionHint": "Aprox. {{price}}/min · Nivel estándar, respuesta rápida, cobro por uso",
         "proOptionHint": "Aprox. {{price}}/min · Nivel Pro, mayor comprensión, cobro por uso",
         "byokHint": "También puedes usar tu propia clave API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM o proxies compatibles).",
-        "manageByok": "Usar clave propia"
+        "manageByok": "Usar clave propia",
+        "repeatAfterReconnect": "Conexión restablecida. Repite lo que acabas de decir."
       },
       "openConversation": "Abrir conversación",
       "dragFloatingBar": "Arrastra para mover, haz doble clic para restablecer",
@@ -17596,7 +17617,13 @@
       "saveEdit": "Guardar texto"
     },
     "sharedProviderCredential": {
-      "description": "Esta tarea usa un proveedor compartido, por lo que lo que lee el Agent pasa por la computadora de quien lo comparte o por otra computadora que esa persona disponga. Este paso puede incluir credenciales (como claves o .env) y requiere tu confirmación. «Permitir siempre durante esta sesión» omite las siguientes confirmaciones de credenciales del proveedor compartido en esta tarea. Si cambias su modo de permisos o el modo Plan, o sales de Cindy, se volverá a solicitar confirmación."
+      "description": "Esta tarea usa un proveedor compartido, por lo que lo que lee el Agent pasa por la computadora de quien lo comparte o por otra computadora que esa persona disponga. Este paso puede incluir credenciales (como claves o .env) y requiere tu confirmación. «Permitir siempre durante esta sesión» omite las siguientes confirmaciones de credenciales del proveedor compartido en esta tarea. Si cambias su modo de permisos o el modo Plan, o sales de Cindy, se volverá a solicitar confirmación.",
+      "descriptionWithOwner": "Esta tarea usa un proveedor compartido por {{name}}, por lo que lo que lee el Agent pasa por su computadora o por otra computadora que disponga. Este paso puede incluir credenciales (como claves o .env) y requiere tu confirmación.",
+      "sessionApprovalHint": "Omite futuras confirmaciones de credenciales en esta tarea. Si cambias el modo de permisos o el modo Plan, o sales de Cindy, se volverá a pedir confirmación.",
+      "trustHint": "Confiar en {{name}} para no preguntar cada vez",
+      "trustHintWithProvider": "Confiar en {{name}} ({{provider}}) para no preguntar cada vez",
+      "trustScope": "Solo se aplica a este recurso compartido en esta computadora. Puedes desactivarlo en Configuración → Proveedores.",
+      "trustAction": "Confiar y permitir"
     },
     "mediaDownload": {
       "title": "¿Descargar el contenido multimedia generado?",
@@ -20192,10 +20219,11 @@
         "expand": "Expandir este dispositivo"
       },
       "deviceView": {
-        "label": "Vista de la lista",
-        "list": "Una sola lista",
         "devices": "Por dispositivo",
-        "moreDevices": "Más dispositivos"
+        "moreDevices": "Más dispositivos",
+        "deviceBar": "Barra de dispositivos",
+        "barShown": "Mostrar",
+        "barHidden": "Ocultar"
       },
       "foldAll": {
         "collapseGroups": "Contraer todos los grupos",
