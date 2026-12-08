@@ -187,6 +187,11 @@ export function ErrorMessageCard({
         )
       : t(showRetry ? 'chat.errorBanner.overloadBusy' : 'chat.errorBanner.overloadBusyNoRetry');
     explain = buildChatErrorExplain('overload', t, { providerName: externalProviderName });
+  } else if (i18nKey === 'chat.errorBanner.upstreamServerError') {
+    showRetry = canOfferRetry;
+    fallbackText = externalProviderName
+      ? t('chat.errorBanner.upstreamServerErrorWithProvider', { provider: externalProviderName })
+      : t('chat.errorBanner.upstreamServerError');
   } else if (upstreamStatusError && !remoteGuidance && !localizedReasonError) {
     showRetry = canOfferRetry;
     fallbackText = externalProviderName
