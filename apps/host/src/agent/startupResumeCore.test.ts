@@ -59,6 +59,10 @@ function seed(client: DbClient, id: string, startedAt: number, tool?: string) {
   }
 }
 
+async function drain() {
+  for (let round = 0; round < 5; round += 1) await new Promise<void>(resolve => setImmediate(resolve));
+}
+
 async function mainCandidates() {
   return (await listInterruptedResumeCandidateRows(() => false)).map(row => ({
     sessionId: row.sessionId, interruptedAt: row.interruptedAt, activity: row.lastToolUse?.toolName ?? null,
@@ -81,6 +85,13 @@ function manualTimers() {
         handle.fn();
       }
     },
+    flushDecisionTimeout() {
+      for (const handle of [...due]) {
+        if (handle.delayMs !== 60_000) continue;
+        due.delete(handle);
+        handle.fn();
+      }
+    },
     flushDispatchTimeouts() {
       for (const handle of [...due]) {
         if (handle.delayMs < 120_000) continue;
@@ -98,6 +109,7 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
     unreadable: new Set<string>(),
     ineligible: new Set<string>(),
     onReceipt: (_sessionId: string) => {},
+    receiptGates: new Map<string, { reached: PromiseWithResolvers<void>; release: Promise<void> }>(),
     outcomes: new Map<string, StartupResumeOutcome | 'lost-reply'>(),
     probeGate: null as Promise<void> | null,
     resumeGate: null as { entered: PromiseWithResolvers<void>; release: Promise<void> } | null,
@@ -117,6 +129,11 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
     async receipt(sessionId) {
       calls.receipt += 1;
       if (control.unreadable.has(sessionId)) throw new Error('receipt store unavailable');
+      const gate = control.receiptGates.get(sessionId);
+      if (gate) {
+        gate.reached.resolve();
+        await gate.release;
+      }
       control.onReceipt(sessionId);
       return store.get(sessionId) ?? null;
     },
@@ -483,4 +500,75 @@ test('a failed session patch while restored markers settle still ends the decisi
   h.timers.flushDispatchTimeouts();
   await h.state.patchSeen.promise;
   assert.equal(core.isAutoContinuePending('restored-task', 2_000), false);
+});
+
+test('a restored interruption that ends after the decision times out is not marked pending again', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'cleared-task', 2_000);
+  seed(client, 'slow-task', 1_000);
+  const h = harness(root, new Map<string, StartupResumeReceipt>([
+    ['cleared-task', { kind: 'queued', id: 'queued-cleared' }],
+    ['slow-task', { kind: 'queued', id: 'queued-slow' }],
+  ]));
+  const slow = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+  h.control.receiptGates.set('slow-task', { reached: slow.reached, release: slow.release.promise });
+  const core = h.create();
+  core.start();
+  assert.equal(core.isAutoContinuePending('cleared-task', 2_000), true);
+  await slow.reached.promise;
+  h.timers.flushDecisionTimeout();
+  assert.equal(core.isAutoContinuePending('cleared-task', 2_000), false);
+  client.drizzle.update(sessions).set({ lastTurnEndedAt: 2_000 }).where(eq(sessions.id, 'cleared-task')).run();
+  slow.release.resolve();
+
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+  assert.equal(core.isAutoContinuePending('cleared-task', 5_000), false);
+  assert.equal(core.isAutoContinuePending('slow-task', 1_000), true);
+  h.timers.flushDispatchTimeouts();
+  await drain();
+  assert.equal(core.isAutoContinuePending('slow-task', 1_000), false);
+  assert.deepEqual(h.patches.filter(event => event.sessionId === 'cleared-task').map(event => event.patch), [
+    { interruptedTurnStartedAt: 2_000, autoContinuePending: false },
+  ]);
+  assert.deepEqual(h.patches.filter(event => event.sessionId === 'slow-task').map(event => event.patch), [
+    { interruptedTurnStartedAt: null, autoContinuePending: true },
+    { interruptedTurnStartedAt: 1_000, autoContinuePending: false },
+  ]);
+  assert.deepEqual(h.calls.resume, []);
+});
+
+test('a failed clearing patch for an observed restored interruption is logged instead of escaping', async (t) => {
+  const rejections: unknown[] = [];
+  const onRejection = (reason: unknown) => { rejections.push(reason); };
+  process.on('unhandledRejection', onRejection);
+  t.after(() => { process.off('unhandledRejection', onRejection); });
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'cleared-task', 2_000);
+  seed(client, 'restored-task', 1_000);
+  const h = harness(root, new Map<string, StartupResumeReceipt>([
+    ['cleared-task', { kind: 'queued', id: 'queued-cleared' }],
+    ['restored-task', { kind: 'queued', id: 'queued-restored' }],
+  ]));
+  h.control.onReceipt = (sessionId) => {
+    if (sessionId === 'cleared-task') client.drizzle.update(sessions).set({ lastTurnEndedAt: 2_000 }).where(eq(sessions.id, sessionId)).run();
+  };
+  h.state.publishFaults.add('cleared-task');
+  const core = h.create();
+  core.start();
+  assert.equal(core.isAutoContinuePending('cleared-task', 2_000), true);
+
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+  await drain();
+  assert.deepEqual(rejections, []);
+  assert.equal(core.isAutoContinuePending('cleared-task', 5_000), false);
+  assert.equal(core.isAutoContinuePending('restored-task', 1_000), true);
+  assert.deepEqual(await core.candidates(), []);
+  h.timers.flushDispatchTimeouts();
+  await drain();
+  assert.equal(core.isAutoContinuePending('restored-task', 1_000), false);
+  assert.deepEqual(h.patches.filter(event => event.sessionId === 'restored-task').at(-1)?.patch, { interruptedTurnStartedAt: 1_000, autoContinuePending: false });
+  assert.deepEqual(rejections, []);
+  assert.deepEqual(h.calls.resume, []);
 });
