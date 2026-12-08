@@ -7,7 +7,7 @@ import {
   type GitExecutionBackend,
   type GitRunOptions,
 } from '../../../desktop/src/main/git-review/gitRunner.js';
-import { assertReadOnlyRemoteGitArgs } from '../../../desktop/src/main/git-review/sshReviewBackendCore.js';
+import { assertReadOnlyRemoteGitArgs, hardenedRemoteGitArgs } from '../../../desktop/src/main/git-review/sshReviewBackendCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { GitReadAdmission } from './git-read-admission.js';
 
@@ -65,12 +65,12 @@ export function createReadOnlyReviewBackend(
 
   return {
     async run(args, opts = {}) {
-      const result = await runLocalGit(args, await options(args, opts));
+      const result = await runLocalGit(hardenedRemoteGitArgs(args), await options(args, opts));
       admission.assertCurrent();
       return result;
     },
     async runBuffer(args, opts = {}) {
-      const result = await runLocalGitBuffer(args, await options(args, opts));
+      const result = await runLocalGitBuffer(hardenedRemoteGitArgs(args), await options(args, opts));
       admission.assertCurrent();
       return result;
     },

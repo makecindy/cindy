@@ -192,7 +192,7 @@ async function fixture(context: TestContext) {
   const gitOnly = { resolveScope: (id: string) => resolveReviewScope(id) };
   const preview = { ...gitOnly, createRemotePreviewDeps: () => { throw new Error('remote preview is out of scope'); } };
   return {
-    root, scratch, profile, repo, split, detached, featureOid, bulkOid, events, read, call, panel, gitOnly, preview, openDb,
+    root, scratch, profile, repo, split, detached, featureOid, bulkOid, events, read, call, panel, gitOnly, preview, openDb, git,
     owner: () => owner,
     setHeld: (value: boolean) => { held = value; },
     countOwnerChecks: () => ownerChecks,
@@ -362,6 +362,33 @@ test('a split index repository keeps every file under .git unchanged while the p
   await f.read('git-review:file-diff', { sessionId: 'session-split', source: 'unstaged', path: 's.txt' });
   assert.deepEqual(digest(path.join(f.split, '.git')), before);
   assert.deepEqual(fs.readdirSync(f.scratch), []);
+});
+
+test('the Host backend disables external diff and text conversion for text and buffer reads', async t => {
+  const f = await fixture(t);
+  const gitDir = path.join(f.repo, '.git');
+  fs.writeFileSync(path.join(gitDir, 'info', 'attributes'), 'tracked.txt diff=fixture\n');
+  f.git(f.repo, 'config', 'diff.external', 'false');
+  f.git(f.repo, 'config', 'diff.fixture.binary', 'true');
+  f.git(f.repo, 'config', 'diff.fixture.textconv', 'false');
+  f.git(f.repo, 'config', 'diff.fixture.cachetextconv', 'true');
+  const before = digest(gitDir);
+  const admission = { owner: f.owner(), assertCurrent() {} } as unknown as GitReadAdmission;
+  const backend = createReadOnlyReviewBackend(admission, new AbortController().signal, performance.now() + 10_000);
+  try {
+    const commands = [
+      ['diff', '--cached', '--', 'tracked.txt'],
+      ['diff-tree', '-r', '-p', f.featureOid, '--', 'tracked.txt'],
+      ['log', '-1', '-p', f.featureOid, '--', 'tracked.txt'],
+    ];
+    for (const args of commands) {
+      assert.match((await backend.run(args, { cwd: f.repo })).stdout, /Binary files .*tracked\.txt differ/);
+      assert.match((await backend.runBuffer(args, { cwd: f.repo })).stdout.toString('utf8'), /Binary files .*tracked\.txt differ/);
+    }
+    assert.deepEqual(digest(gitDir), before);
+  } finally {
+    await backend.dispose();
+  }
 });
 
 test('the index copy leaves nothing behind after a sibling git failure, a cancellation or an exhausted budget', async t => {
