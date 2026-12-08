@@ -1,6 +1,10 @@
 import type { CompanionCloudActor, CompanionCloudSnapshot } from '../../../shared/companionCloud';
 import type { RemoteBot } from './remoteBotRoster';
 
+export function isKeptLocal(cloud: CompanionCloudSnapshot, botId: string): boolean {
+  return !!cloud.localOnly?.some((entry) => entry.botId === botId);
+}
+
 export function withoutShadowedBots<T extends { id: string }>(bots: readonly T[], cloud: CompanionCloudSnapshot): T[] {
   const shadowed = new Set(cloud.demotedBotIds);
   const elsewhere = new Set(cloud.enabled && cloud.selfDeviceId ? cloud.actors.flatMap((actor) =>

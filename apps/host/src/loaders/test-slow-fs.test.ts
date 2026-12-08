@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { SLOW_FS_TIMEOUT_FACTOR } from '../test-support/slow-fs-timeout.ts';
 import { SLOW_FS_OPS, slowFsDelays } from './test-slow-fs.ts';
 
 const hostRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DELAY_MS = 30;
+const SCALE_REASON = 'probe scenario';
+const notices = (stderr: string) => stderr.split(/\r?\n/).filter(line => line.startsWith('[test-slow-fs]'));
 
 const PROBE = `
 import fs from 'node:fs';
@@ -48,17 +51,21 @@ for (const [form, call] of Object.entries(forms)) {
 // A synchronous argument error still throws from the call itself, before any callback.
 try { fs.rename(42, p('x'), () => {}); } catch (error) { report.errors.syncThrow = error.code; }
 fs.rmSync(dir, { recursive: true });
+const { slowFsScaledTimeout } = await import('./src/test-support/slow-fs-timeout.ts');
+report.scaled = slowFsScaledTimeout(1000, '${SCALE_REASON}');
 process.stdout.write(JSON.stringify({ ...report, record: record() }));
 `;
 
 function probe(env: Record<string, string | undefined>) {
   const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
   for (const [key, value] of Object.entries(env)) if (value === undefined) delete childEnv[key];
-  const out = execFileSync(process.execPath, ['--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts',
+  const child = spawnSync(process.execPath, ['--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts',
     '--input-type=module', '--eval', PROBE], {
     cwd: hostRoot, env: childEnv, encoding: 'utf8', timeout: 45_000, killSignal: 'SIGKILL',
   });
-  return JSON.parse(out) as {
+  assert.equal(child.status, 0, child.stderr);
+  return { ...JSON.parse(child.stdout), stderr: child.stderr } as {
+    stderr: string; scaled: number;
     marked: Record<string, boolean>; ms: Record<string, number>; same: boolean;
     results: Record<string, unknown>; errors: Record<string, string>;
     record: { seed: number; min: number; max: number; first: number[] } | null;
@@ -79,7 +86,7 @@ test('the delay stream is reproducible for a seed and stays within its bounds', 
   assert.deepEqual(new Set(take(3, DELAY_MS, DELAY_MS)), new Set([DELAY_MS]));
 });
 
-test('with the switch on, every form completes no earlier than the delay and keeps its result', { timeout: 60_000 }, () => {
+test('with the switch on, every form completes no earlier than the delay and keeps its result, and scaled timeouts say so', { timeout: 60_000 }, () => {
   const report = probe({
     CINDY_TEST_SLOW_FS: '1', CINDY_TEST_SLOW_FS_MIN_MS: String(DELAY_MS), CINDY_TEST_SLOW_FS_MAX_MS: String(DELAY_MS),
   });
@@ -93,6 +100,8 @@ test('with the switch on, every form completes no earlier than the delay and kee
   }
   for (const [key, ms] of Object.entries(report.ms)) assert.ok(ms >= DELAY_MS - 1, `${key} took ${ms}ms`);
   assert.equal(report.errors.syncThrow, 'ERR_INVALID_ARG_TYPE');
+  assert.equal(report.scaled, 1000 * SLOW_FS_TIMEOUT_FACTOR);
+  assert.deepEqual(notices(report.stderr), [`[test-slow-fs] timeout 1000ms -> ${1000 * SLOW_FS_TIMEOUT_FACTOR}ms: ${SCALE_REASON}`]);
 });
 
 test('the wrapped calls draw their delays from the seed in call order, 0 to 50ms by default', { timeout: 60_000 }, () => {
@@ -105,11 +114,13 @@ test('the wrapped calls draw their delays from the seed in call order, 0 to 50ms
   assert.deepEqual(record.first, record.first.map(() => next()));
 });
 
-test('without the switch nothing is wrapped', { timeout: 60_000 }, () => {
+test('without the switch nothing is wrapped and timeouts keep their plain value', { timeout: 60_000 }, () => {
   const report = probe({ CINDY_TEST_SLOW_FS: undefined });
   assert.equal(report.record, null);
   assert.equal(Object.values(report.marked).length, 4 * SLOW_FS_OPS.length);
   assert.ok(Object.values(report.marked).every(marked => marked === false));
   assert.equal(report.errors.syncThrow, 'ERR_INVALID_ARG_TYPE');
   assert.equal(report.results['named:content'], 'named');
+  assert.equal(report.scaled, 1000);
+  assert.deepEqual(notices(report.stderr), []);
 });

@@ -384,7 +384,6 @@ it('keeps useRemoteSessionScheduleInfo snapshot referentially stable after optim
     expect(first?.hasUnreadFailedRun).toBe(false);
     expect(renders).toBeLessThan(10);
 
-    // Re-committing an unrelated session list refresh must preserve the filtered object identity.
     const rendersBeforeRefresh = renders;
     act(() => {
       remoteProjectsStore.setDeviceSessions('A', 'A', [{ id: 'other-sess', status: 'active' } as Session]);
@@ -392,7 +391,6 @@ it('keeps useRemoteSessionScheduleInfo snapshot referentially stable after optim
     expect(Object.is(first, remoteProjectsStore.getSessionScheduleInfo('sched-sess', 'A'))).toBe(true);
     expect(renders).toBe(rendersBeforeRefresh);
 
-    // Reverting restores the run and stays referentially stable on subsequent reads.
     act(() => {
       remoteProjectsStore.revertScheduleRunRead('A', 'run-1');
     });

@@ -73,6 +73,7 @@ type Call = {
   pendingRealtime?: RealtimeVoiceSession;
   guideRefreshUsed?: boolean;
   realtimeProtocol?: RealtimeProtocol;
+  connectionIsGatewayNative?: true;
   realtimeMuted?: boolean;
   realtimeQuestion?: boolean;
   realtimeReconnecting?: boolean;
@@ -319,6 +320,7 @@ export class VoiceConversationService {
       exitUtterance: null,
       exitJudgment: null,
       realtimeProtocol: initialConnection.protocol,
+      connectionIsGatewayNative: initialConnection.gatewayNative,
       realtimeMuted: false,
       realtimeQuestion: false,
       realtimeReconnecting: false,
@@ -558,7 +560,7 @@ export class VoiceConversationService {
       ...(typeof call.dialogue!.manageQueue === 'function'
         ? { manageQueue: (input) => call.dialogue!.manageQueue(input) }
         : {}),
-      interrupted: (itemId) => call.dialogue!.nativeInterrupt(itemId),
+      interrupted: (itemId, omitFromResume) => call.dialogue!.nativeInterrupt(itemId, omitFromResume),
       createAudioGate: call.skipLocalAudioGate
         ? undefined
         : () =>
@@ -573,6 +575,12 @@ export class VoiceConversationService {
       emit: (event) => {
         if (this.call !== call || this.deps.owner() !== call.owner || call.realtime !== session) return;
         this.deps.emit(call.sender, { callId: call.id, inputGeneration: call.inputGeneration, event });
+        if (
+          call.realtimeProtocol === 'qwen-audio-realtime' &&
+          (event.type === 'realtime-idle-ended' || event.type === 'error')
+        ) {
+          void this.end(call.sender, call.id);
+        }
       },
       onDisconnect: (info) => {
         if (
@@ -992,7 +1000,7 @@ export class VoiceConversationService {
     if (
       this.call !== call ||
       !call.realtime ||
-      call.realtimeProtocol !== 'openai-realtime' ||
+      (call.realtimeProtocol !== 'openai-realtime' && !call.connectionIsGatewayNative) ||
       call.realtimeMuted ||
       call.suspendedForDictation ||
       call.realtimeReconnecting ||
@@ -1639,6 +1647,7 @@ export class VoiceConversationService {
     const call = this.call;
     if (!call || call.sender !== sender || (id && call.id !== id)) return;
     this.call = null;
+    call.inputGeneration += 1;
     call.replyObservation?.release();
     call.cancelRealtimeReconnect?.();
     this.clearSubtitleRestartTimer(call);

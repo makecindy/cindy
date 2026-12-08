@@ -327,6 +327,50 @@ describe('group list mirror', () => {
     stop();
   });
 
+  it.each([false, true])('keeps concurrent detail across an older list (summary present: %s)', async warm => {
+    const old = { ...summary('Atlas'), serverBacked: true, revision: 5 };
+    const detail: BotGroupDetail = { ...old, revision: 6, archived: true, members: [{
+      botId: 'self', name: 'Robin', avatar: '', avatarColor: 'gray', status: 'active',
+    }], messages: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false } };
+    if (warm) {
+      listBotGroups.mockResolvedValueOnce({ ok: true, groups: [old] });
+      refreshBotGroups();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    let finish!: (value: unknown) => void;
+    listBotGroups.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    refreshBotGroups();
+    syncBotGroupSummaryFromDetail(detail);
+    const other = { ...old, id: 'other' };
+    finish({ ok: true, groups: [old, other] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBotGroupListSnapshot().groups).toEqual([
+      expect.objectContaining({ revision: 6, archived: true, members: detail.members }), other,
+    ]);
+    const restored = { ...old, revision: 7, archived: false };
+    listBotGroups.mockResolvedValueOnce({ ok: true, groups: [restored] });
+    refreshBotGroups();
+    syncBotGroupSummaryFromDetail(detail);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBotGroupListSnapshot().groups).toEqual([restored]);
+  });
+
+  it('discards a pending room projection across owner generations', async () => {
+    let finish!: (value: unknown) => void;
+    listBotGroups.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    refreshBotGroups();
+    const old = summary('First account');
+    syncBotGroupSummaryFromDetail({ ...old, serverBacked: true, revision: 9, archived: true,
+      messages: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false } });
+    dataOwner.generation++;
+    const next = { ...old, name: 'Second account', revision: 1 };
+    listBotGroups.mockResolvedValueOnce({ ok: true, groups: [next] });
+    refreshBotGroups();
+    finish({ ok: true, groups: [old] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBotGroupListSnapshot().groups).toEqual([next]);
+  });
+
   it('hydrates an archived group summary from loaded detail without leaking detail-only fields', async () => {
     listBotGroups.mockResolvedValueOnce({
       ok: true,

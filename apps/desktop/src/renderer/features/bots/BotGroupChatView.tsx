@@ -6,6 +6,7 @@ import {
   forgetBotGroupDetail,
   preloadBotGroupDetail,
 } from './botGroupDetailCache';
+import { BotGroupRouteDetailContext, newerGroupSummary, withBotGroupMembership } from './botGroupRouteDetail';
 import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
@@ -282,10 +283,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const handledNotification = useRef<string | null>(null);
   const threadFocusNonce = useRef(0);
   const previousNavigationKey = useRef(location.key);
-  const [state, setState] = useState<GroupViewState>(() => {
+  const [timeline, setState] = useState<GroupViewState>(() => {
     const group = cachedBotGroupDetail(groupId, direct);
     return group ? { kind: 'ready', group, older: [], olderPlans: [], olderHasMore: group.hasMoreBefore, readToken: 0 } : { kind: 'loading' };
   });
+  const listed = useBotGroupSummary(timeline.kind === 'missing' || (direct && timeline.kind === 'ready') ? null : groupId);
+  const state = useMemo<GroupViewState>(() => {
+    if (timeline.kind !== 'ready' || !listed || !newerGroupSummary(listed, timeline.group)) return timeline;
+    const group = withBotGroupMembership(timeline.group, listed);
+    return { ...timeline, group };
+  }, [timeline, listed]);
   const stateRef = useRef(state); stateRef.current = state;
   const [pendingShares, setPendingShares] = useState<Array<{ sourceId: string; row: BotGroupTimelineMessage;
     revision?: string; owner: ReturnType<typeof getDataOwnerGeneration>; receiptId?: string }>>([]);
@@ -559,7 +566,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           hasTimeline = true;
           const cachedGroup = applyBufferedAttachmentsToGroup(cached, readAttachmentSeq);
           cacheDetail(cachedGroup);
-          syncBotGroupSummaryFromDetail(cachedGroup);
+          syncBotGroupSummaryFromDetail(cachedGroup, 'cache');
           setState({ kind: 'ready', group: cachedGroup, older: [], olderPlans: [], olderHasMore: cachedGroup.hasMoreBefore, readToken: 0 });
         }).catch(() => undefined);
         const shown = displayed.kind === 'ready' && displayed.readToken > 0 && displayed.group.id === groupId;
@@ -864,7 +871,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [staleSharesKey]);
 
   const group = state.kind === 'ready' ? state.group : null;
-  const listed = useBotGroupSummary(state.kind === 'loading' || state.kind === 'error' ? groupId : null);
+  const confirmed = state.kind === 'ready' && state.readToken > 0;
+  const publishDetail = useContext(BotGroupRouteDetailContext);
+  useLayoutEffect(() => {
+    if (!direct && group) publishDetail?.({ group, confirmed });
+    return () => publishDetail?.(null);
+  }, [direct, group, confirmed, publishDetail]);
   const headerGroup = group ?? listed;
   const members = useStableByKey(headerGroup?.members ?? [], JSON.stringify(headerGroup?.members ?? []));
   const memberById = useMemo(() => new Map(members.map((member) => [member.botId, member])), [members]);

@@ -112,9 +112,10 @@ vi.mock('node:https', async () => ({ request: (await import('node:http')).reques
 vi.mock('ws', async () => {
   const { EventEmitter } = await import('node:events');
   return { default: class extends EventEmitter {
-    static OPEN = 1; readyState = 0; send = vi.fn();
+    static OPEN = 1; readyState = 0; send = vi.fn(); ping = vi.fn();
     constructor(url: URL) { super(); fixture.wsUrls.push(String(url)); fixture.sockets.push(this as unknown as import('ws').WebSocket); }
     close() { this.emit('close'); }
+    terminate = vi.fn(() => { this.emit('close'); });
   } };
 });
 import { isRetiredGroupWelcomeInput, ChatResponseError, REACTION_REVISION_MESSAGE_LIMIT, splitChatMessageText, withChatServer } from '../chatServer.js';
@@ -7000,6 +7001,105 @@ describe('Chat Server result delivery and refresh', () => {
       expect(fixture.handle.mock.calls.filter(([route]) => route === '/me')).toHaveLength(1);
     });
 
+    describe('realtime socket liveness', () => {
+      let connectivityChanged: (() => void) | undefined;
+      const stopConnectivity = vi.fn();
+      function withConnectivityWatch() {
+        service.dispose();
+        connectivityChanged = undefined;
+        stopConnectivity.mockClear();
+        deps.watchConnectivity = onChange => { connectivityChanged = onChange; return stopConnectivity; };
+        service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+      }
+      async function openSocket(ready = true) {
+        await vi.advanceTimersByTimeAsync(2000);
+        const socket = fixture.sockets.at(-1)! as unknown as import('ws').WebSocket & { ping: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn> };
+        Object.defineProperty(socket, 'readyState', { value: 1 });
+        socket.emit('open');
+        if (ready) socket.emit('message', JSON.stringify({ type: 'ready', heartbeatSeconds: 20 }));
+        await vi.advanceTimersByTimeAsync(0);
+        return socket;
+      }
+
+      it('keeps a socket that hears server heartbeats and replaces one that has been silent for two missed heartbeats', async () => {
+        const socket = await openSocket();
+        for (let beat = 0; beat < 5; beat += 1) {
+          await vi.advanceTimersByTimeAsync(20_000);
+          socket.emit('ping');
+        }
+        await vi.advanceTimersByTimeAsync(44_999);
+        expect(socket.terminate).not.toHaveBeenCalled();
+        expect(fixture.sockets).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(socket.terminate).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(fixture.sockets).toHaveLength(2);
+      });
+
+      it('replaces an opened socket that never becomes ready', async () => {
+        const socket = await openSocket(false);
+        await vi.advanceTimersByTimeAsync(14_999);
+        expect(socket.terminate).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(socket.terminate).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(fixture.sockets).toHaveLength(2);
+      });
+
+      it('probes after a network change and replaces the socket only when the probe goes unanswered', async () => {
+        withConnectivityWatch();
+        const socket = await openSocket();
+        connectivityChanged!();
+        expect(socket.ping).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1_000);
+        socket.emit('pong');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(socket.terminate).not.toHaveBeenCalled();
+
+        connectivityChanged!();
+        connectivityChanged!();
+        expect(socket.ping).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(socket.terminate).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(socket.terminate).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(fixture.sockets).toHaveLength(2);
+      });
+
+      it('stops watching connectivity when the service is disposed', () => {
+        withConnectivityWatch();
+        const watched = service;
+        service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, { ...deps, watchConnectivity: undefined });
+        expect(stopConnectivity).not.toHaveBeenCalled();
+        watched.dispose();
+        expect(stopConnectivity).toHaveBeenCalledOnce();
+      });
+
+      it('reconnects at once when the network comes back during a reconnect wait', async () => {
+        withConnectivityWatch();
+        const socket = await openSocket();
+        socket.emit('close');
+        expect(fixture.sockets).toHaveLength(1);
+        connectivityChanged!();
+        expect(fixture.sockets).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(fixture.sockets).toHaveLength(2);
+      });
+
+      it('spreads reconnect attempts below the backoff ceiling', async () => {
+        const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+        try {
+          const socket = await openSocket();
+          socket.emit('close');
+          await vi.advanceTimersByTimeAsync(249);
+          expect(fixture.sockets).toHaveLength(1);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(fixture.sockets).toHaveLength(2);
+        } finally { random.mockRestore(); }
+      });
+    });
+
     it('claims for several owned companions at once', async () => {
       const otherBot = '20000000-0000-4000-8000-000000000002';
       fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }, { id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' }];
@@ -7702,6 +7802,52 @@ describe('Chat Server result delivery and refresh', () => {
         operationId: (writes()[0]![2] as { operationId: string }).operationId,
         readSeq: shares[0]!.seq,
       });
+    });
+
+    it('keeps a newer read receipt queued across reconnect until Retry-After expires', async () => {
+      let retryAt = 0;
+      const sent: string[] = [];
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [...shares, ...replies, root].sort((a, b) => Number(b.seq) - Number(a.seq)), cursor: '8', reads: [{ thread_key: 'main', read_seq: '2' }] } };
+        if (route.endsWith('/conversation-list-state') || route.startsWith('/conversation-list-state?')) return { body: [] };
+        if (route.endsWith('/read') && method === 'POST') {
+          const readSeq = String(body?.readSeq);
+          sent.push(readSeq);
+          retryAt ||= Date.now() + 65_000;
+          return Date.now() < retryAt
+            ? { status: 429, headers: { 'retry-after': '65' }, body: { error: { code: 'RATE_LIMITED' } } }
+            : { body: { readSeq } };
+        }
+        return threadResponse(route, method, body);
+      });
+      expect((await service.getGroup(roomId)).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(2000);
+      const socket = fixture.sockets.at(-1)!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: true });
+      const mark = (message: typeof shares[number]) => service.chatServer!.manage({ groupId: roomId,
+        action: { type: 'read', messageId: message.id, readSeq: message.seq } });
+      expect(await mark(shares[0]!)).toMatchObject({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(['5']);
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(500);
+      const next = fixture.sockets.at(-1)!;
+      expect(next).not.toBe(socket);
+      Object.defineProperty(next, 'readyState', { value: 1 });
+      next.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(['5']);
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: true });
+      expect(await mark(shares[1]!)).toMatchObject({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(['5']);
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect((await service.getGroup(roomId)).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(['5', '6']);
     });
 
     it('follows a Thread only when the reader switches it on, restating its read position', async () => {

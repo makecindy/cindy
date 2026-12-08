@@ -3020,7 +3020,8 @@
           "zoomOut": "Verkleinern",
           "exportFailed": "Der angepasste Avatar konnte nicht exportiert werden"
         }
-      }
+      },
+      "myQrCode": "Mein QR-Code"
     },
     "contactChange": {
       "phone": {
@@ -14957,6 +14958,30 @@
         "backupFailed": "Das ursprüngliche Profil konnte nicht gesichert werden. Die Korrektur wurde nicht angewendet. Prüfen Sie den freien Speicherplatz und versuchen Sie es erneut.",
         "saveFailed": "Der Begleiter wurde noch nicht wiederhergestellt. Ihre Änderungen bleiben hier erhalten. Versuchen Sie es erneut.",
         "reload": "Neu laden"
+      },
+      "sync": {
+        "label": "Cloud-Synchronisierung",
+        "onHint": "Bewahrt eine Kopie von Gesprächen, Profil und Erinnerungen in der Cloud auf, damit es auf einem anderen Computer oder offline weitergehen kann",
+        "offHint": "Läuft nur auf diesem Computer. Gespräche und Profil gehen nie über die Cloud",
+        "clearing": "Läuft nur auf diesem Computer · Inhalte in der Cloud werden gelöscht…",
+        "cleared": "Läuft nur auf diesem Computer · Inhalte in der Cloud wurden gelöscht",
+        "clearAction": "Inhalte in der Cloud löschen",
+        "offTitle": "Cloud-Synchronisierung für „{{name}}“ ausschalten?",
+        "offDescription": "{{name}} läuft dann nur auf diesem Computer. Gespräche, Profil, Erinnerungen und Skills werden nicht mehr hochgeladen; deine anderen Geräte erreichen es über die Geräteverbindung.",
+        "offDescriptionClear": "{{name}} läuft dann nur auf diesem Computer. Gespräche, Profil, Erinnerungen und Skills werden nicht mehr hochgeladen; deine anderen Geräte erreichen es über die Geräteverbindung. Dateien in Nachrichten werden erst vollständig entfernt, wenn der Server das unterstützt.",
+        "offLimits": "Solange die Synchronisierung aus ist, kann {{name}} keinen Gruppenchats beitreten und nicht auf einen anderen Computer umziehen. Ist dieser Computer offline, sehen deine anderen Geräte es nicht.",
+        "offClear": "Auch die Gespräche und das Profil in der Cloud löschen",
+        "offConfirm": "Ausschalten",
+        "onTitle": "Cloud-Synchronisierung für „{{name}}“ einschalten?",
+        "onDescription": "Profil, Erinnerungen und Skills werden erneut hochgeladen. Nur Gespräche ab jetzt werden mit der Cloud synchronisiert.",
+        "onConfirm": "Einschalten",
+        "clearTitle": "Inhalte von „{{name}}“ in der Cloud löschen?",
+        "clearDescription": "Löscht Gespräche, Profil, Erinnerungen und Skills in der Cloud. Die Daten auf diesem Computer bleiben. Dateien in Nachrichten werden erst vollständig entfernt, wenn der Server das unterstützt.",
+        "clearConfirm": "Löschen",
+        "notHere": "Die Cloud-Synchronisierung lässt sich nur auf dem Computer ändern, auf dem {{name}} läuft",
+        "offline": "Die Cloud ist nicht erreichbar. Versuche es später erneut",
+        "stillClearing": "Die Inhalte in der Cloud werden noch gelöscht. Schalte die Synchronisierung danach wieder ein",
+        "failed": "Die Cloud-Synchronisierung für {{name}} konnte nicht geändert werden. Versuche es später erneut"
       }
     },
     "market": {
@@ -19413,6 +19438,13 @@
       "untitled": "Unbenannte Aufgabe",
       "startedOne": "Gestartet",
       "handedToOne": "Übergeben an",
+      "orcaHandedTo": "Übergeben an",
+      "orcaSeparator": ", ",
+      "orcaAnd": " und ",
+      "orcaUnnamed_one": "{{count}} unbenannten Worker",
+      "orcaUnnamed_other": "{{count}} unbenannte Worker",
+      "orcaMore": "insgesamt {{count}} Worker",
+      "orcaCollapse": "Weniger anzeigen",
       "status": {
         "running": "Läuft",
         "needsAction": "Wartet auf dich",
@@ -19574,7 +19606,19 @@
       "costHint": "Ein größeres Fenster fasst mehr Inhalt und kann mehr kosten.",
       "technical": "Technische Details",
       "auto": "Automatische Komprimierung",
-      "autoHelp": "Codex komprimiert den Kontext automatisch, wenn die Komprimierungsschwelle fast erreicht ist."
+      "autoHelp": "Codex komprimiert den Kontext automatisch, wenn die Komprimierungsschwelle fast erreicht ist.",
+      "breakdownTitle": "Aufschlüsselung",
+      "breakdownEstimated": "Geschätzt",
+      "breakdownTopItems": "Hauptbestandteile",
+      "breakdownNote": "Kategoriewerte und Top-Einträge werden anhand des lokalen Verlaufs geschätzt. Die Gesamttokenanzahl wird von der Modell-Laufzeit gemeldet.",
+      "breakdownCategoryUser": "Benutzer",
+      "breakdownCategoryAssistant": "Assistent",
+      "breakdownCategoryTools": "Werkzeuge",
+      "breakdownCategoryMedia": "Medien",
+      "breakdownCategoryUnattributed": "Nicht zugeordnet",
+      "breakdownTruncatedBadge": "Gekürzt",
+      "breakdownTruncatedNote": "Einige gespeicherte Tool-Ausgaben wurden gekürzt und sind teilweise geschätzt; die verbleibende Laufzeitnutzung wird unter Nicht zugeordnet aufgeführt.",
+      "breakdownJumpHint": "Zur Nachricht im Chat springen"
     },
     "contextWindowBudget": {
       "menuTitle": "Kontextfenster der Aufgabe",
@@ -26945,7 +26989,32 @@
     "keepEditing": "Weiter bearbeiten",
     "discard": "Verwerfen",
     "colors": {
-      "default": "Standard (dem Design folgen)"
+      "default": "Standard (dem Design folgen)",
+      "soft": "Sanft",
+      "vivid": "Kräftig",
+      "gradient": "Verlauf",
+      "peach": "Pfirsich",
+      "apricot": "Aprikose",
+      "butter": "Buttergelb",
+      "lime": "Limette",
+      "mint": "Minze",
+      "aqua": "Aquamarin",
+      "sky": "Himmelblau",
+      "periwinkle": "Immergrün",
+      "lilac": "Flieder",
+      "orchid": "Orchidee",
+      "sakura": "Kirschblüte",
+      "rosy": "Rosé",
+      "gradient-sunset": "Sonnenuntergang",
+      "gradient-glow": "Abendrot",
+      "gradient-grape": "Traube",
+      "gradient-ocean": "Ozean",
+      "gradient-forest": "Wald",
+      "gradient-lime": "Limette",
+      "gradient-rainbow": "Regenbogen",
+      "gradient-holo": "Holografisch",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropisch"
     },
     "directories": "Projektverzeichnisse",
     "directoriesHint": "Gilt ab dem nächsten Durchlauf für alle Aufgaben dieses Projekts. Bestehende aufgabenspezifische Verzeichnisse bleiben erhalten.",

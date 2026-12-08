@@ -59,7 +59,7 @@ describe('createChatOptimisticReadStore', () => {
     expect(store.overlayReads('room-1', freshReads)).toBe(freshReads);
   });
 
-  it('coalesces advances while in flight and replays transient failures on reconnect', async () => {
+  it('coalesces in-flight advances and preserves the retry deadline for a newer cursor', async () => {
     const store = createChatOptimisticReadStore({
       current: () => 'acct-1',
       isCurrent: () => true,
@@ -92,21 +92,23 @@ describe('createChatOptimisticReadStore', () => {
     expect(store.hasPending('room-1')).toBe(true);
     expect(store.effectiveReadSeq('room-1', null, '10')).toBe('25');
 
+    store.advance('room-1', null, '26');
+    expect(store.effectiveReadSeq('room-1', null, '10')).toBe('26');
     await store.flush(async (item) => {
       sent.push(item);
       return { status: 'ok', confirmedSeq: item.readSeq };
-    }, { now: 2_000 });
+    }, { now: 5_999 });
     expect(sent).toHaveLength(2);
 
     await store.flush(async (item) => {
       sent.push(item);
       return { status: 'ok', confirmedSeq: item.readSeq };
-    }, { now: 2_000, ignoreBackoff: true });
+    }, { now: 6_000 });
     expect(sent).toHaveLength(3);
     expect(sent[2]).toMatchObject({
       roomId: 'room-1',
-      readSeq: '25',
-      operationId: chatReadOperationId('room-1', null, '25'),
+      readSeq: '26',
+      operationId: chatReadOperationId('room-1', null, '26'),
     });
     expect(store.hasPending('room-1')).toBe(false);
   });

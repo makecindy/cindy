@@ -43,7 +43,7 @@ export interface ChatOptimisticReadStore {
   effectiveReadSeq(roomId: string, threadRootId: string | null | undefined, serverReadSeq?: string): string;
   overlayReads<T extends ChatReadLike>(roomId: string, reads: readonly T[] | undefined): T[] | undefined;
   hasPending(roomId?: string): boolean;
-  flush(send: ChatOptimisticReadSend, options?: { roomId?: string; ignoreBackoff?: boolean; now?: number }): Promise<void>;
+  flush(send: ChatOptimisticReadSend, options?: { roomId?: string; now?: number }): Promise<void>;
   forgetRoom(roomId: string): void;
   subscribe(listener: () => void): () => void;
   getVersion(): number;
@@ -128,7 +128,6 @@ export function createChatOptimisticReadStore<Owner>(owners: {
       existing.readSeq = readSeq;
       existing.pending = true;
       existing.settledByServer = false;
-      existing.retryAt = 0;
       existing.touchedAt = ++touchCounter;
     } else {
       entries.set(key, {
@@ -292,7 +291,7 @@ export function createChatOptimisticReadStore<Owner>(owners: {
 
   async function flush(
     send: ChatOptimisticReadSend,
-    options: { roomId?: string; ignoreBackoff?: boolean; now?: number } = {},
+    options: { roomId?: string; now?: number } = {},
   ): Promise<void> {
     pruneStaleOwners();
     const getNow = () => options.now ?? Date.now();
@@ -302,7 +301,7 @@ export function createChatOptimisticReadStore<Owner>(owners: {
       if (!owners.isCurrent(entry.owner)) continue;
       if (options.roomId !== undefined && entry.roomId !== options.roomId) continue;
       if (!entry.pending || entry.inFlight) continue;
-      if (!options.ignoreBackoff && entry.retryAt > now) continue;
+      if (entry.retryAt > now) continue;
       tasks.push(flushEntry(key, entry, send, getNow));
     }
     if (tasks.length > 0) await Promise.all(tasks);
