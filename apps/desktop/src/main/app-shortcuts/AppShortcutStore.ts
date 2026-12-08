@@ -80,15 +80,7 @@ export class AppShortcutStore {
         const reason = this.validateOverride(id, combo, current);
         if (reason) throw new Error(`Shortcut ${reason}`);
       }
-      const effective = getEffectiveAppShortcuts(current, this.options.platform, [], this.options.linuxX11, this.options.osRelease);
-      for (const id of editableIds) {
-        if (Object.hasOwn(current, id)) continue;
-        for (const combo of effective.get(id) ?? []) {
-          if (findAppShortcutConflict(id, combo, current, this.options.platform, this.options.linuxX11, this.options.osRelease)) {
-            throw new Error('Shortcut conflict');
-          }
-        }
-      }
+      if (this.restoredDefaultConflicts(current, editableIds).length) throw new Error('Shortcut conflict');
       return Object.keys(current).length ? { set: { version: 1, overrides: current } } : { clear: ['version', 'overrides'] };
     }, options);
     this.overrides = normalizeAppShortcutOverrides(result.value.overrides, this.options.platform);
@@ -168,19 +160,32 @@ export class AppShortcutStore {
     if (!(id in current)) return;
     const next = { ...current };
     delete next[id];
+    if (this.restoredDefaultConflicts(next, [id]).length) throw new Error('Shortcut conflict');
     this.replaceOverrides(next);
+  }
+
+  private restoredDefaultConflicts(overrides: AppShortcutOverrides, ids: readonly AppShortcutId[]): AppShortcutId[] {
+    const effective = getEffectiveAppShortcuts(overrides, this.options.platform, [], true);
+    return ids.filter(id => !Object.hasOwn(overrides, id) && (effective.get(id) ?? []).some(combo =>
+      findAppShortcutConflict(id, combo, overrides, this.options.platform, true) !== null,
+    ));
   }
 
   resetAll(): void {
     const current = this.load();
     const next = { ...current };
-    let changed = false;
+    const resetIds: AppShortcutId[] = [];
     for (const id of Object.keys(current)) {
       if (!isAppShortcutId(id) || !isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11, this.options.osRelease)) continue;
       delete next[id];
-      changed = true;
+      resetIds.push(id);
     }
-    if (changed) this.replaceOverrides(next);
+    for (;;) {
+      const conflicts = this.restoredDefaultConflicts(next, resetIds);
+      if (!conflicts.length) break;
+      for (const id of conflicts) next[id] = current[id];
+    }
+    if (resetIds.some(id => !Object.hasOwn(next, id))) this.replaceOverrides(next);
   }
 
   portableSettings(): PortableOverrideSettings {

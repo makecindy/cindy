@@ -373,6 +373,61 @@ describe('AppShortcutStore', () => {
     expect(upgraded.getEffectiveCombos('toggle-sidebar')).not.toContainEqual(custom);
   });
 
+  it.each([
+    { id: 'region-screenshot' as const, binding: combo('KeyA', { ctrl: true, shift: true }), retained: true },
+    { id: 'focus-composer' as const, binding: combo('KeyJ', { meta: true }), retained: false },
+  ])('keeps the reset of $id safe when an unavailable away binding becomes available again', ({ id, binding, retained }) => {
+    const options = { getFilePath: filePath, platform: 'darwin' };
+    const newer = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(newer.setOverride(id, null)).toBeNull();
+    expect(newer.setOverride('away-guard', binding)).toBeNull();
+    const older = new AppShortcutStore({ ...options, osRelease: '22.6.0' });
+    older.resetAll();
+    expect(older.getOverrides()).toEqual(retained ? { [id]: null, 'away-guard': binding } : { 'away-guard': binding });
+    const upgraded = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(upgraded.getEffectiveCombos('away-guard')).toEqual([binding]);
+    expect(upgraded.getEffectiveCombos(id)).toEqual([]);
+    upgraded.resetAll();
+    expect(upgraded.getOverrides()).toEqual({});
+  });
+
+  it('keeps all overrides required by a retained binding without writing an unchanged reset', () => {
+    const options = { getFilePath: filePath, platform: 'darwin' };
+    const screenshot = combo('KeyB', { meta: true });
+    const away = combo('KeyA', { ctrl: true, shift: true });
+    const newer = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(newer.setOverride('toggle-sidebar', null)).toBeNull();
+    expect(newer.setOverride('region-screenshot', screenshot)).toBeNull();
+    expect(newer.setOverride('away-guard', away)).toBeNull();
+    expect(newer.setOverride('find-in-page', null)).toBeNull();
+    const onChanged = vi.fn();
+    const older = new AppShortcutStore({ ...options, osRelease: '22.6.0', onChanged });
+    older.resetAll();
+    expect(older.getOverrides()).toEqual({ 'toggle-sidebar': null, 'region-screenshot': screenshot, 'away-guard': away });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    const bytes = fs.readFileSync(filePath());
+    older.resetAll();
+    expect(fs.readFileSync(filePath())).toEqual(bytes);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    const upgraded = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(upgraded.getEffectiveCombos('toggle-sidebar')).toEqual([]);
+    expect(upgraded.getEffectiveCombos('region-screenshot')).toEqual([screenshot]);
+    expect(upgraded.getEffectiveCombos('away-guard')).toEqual([away]);
+  });
+
+  it('rejects clearing one disabling override when the restored default would steal a retained away key', () => {
+    const options = { getFilePath: filePath, platform: 'darwin' };
+    const newer = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(newer.setOverride('region-screenshot', null)).toBeNull();
+    expect(newer.setOverride('away-guard', combo('KeyA', { ctrl: true, shift: true }))).toBeNull();
+    const onChanged = vi.fn();
+    const older = new AppShortcutStore({ ...options, osRelease: '22.6.0', onChanged });
+    const bytes = fs.readFileSync(filePath());
+    expect(() => older.clearOverride('region-screenshot')).toThrow('conflict');
+    expect(fs.readFileSync(filePath())).toEqual(bytes);
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
   it('resetAll clears every override', () => {
     const store = makeStore('darwin');
     store.setOverride('toggle-sidebar', combo('KeyJ', { meta: true }));
