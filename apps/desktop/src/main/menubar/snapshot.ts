@@ -354,6 +354,40 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
   return state;
 }
 
+function pickTightestWindow(candidates: readonly WindowState[]): WindowState | null {
+  return candidates.reduce<WindowState | null>((tightest, state) => {
+    if (!tightest) return state;
+    if (state.remaining !== tightest.remaining) {
+      return state.remaining < tightest.remaining ? state : tightest;
+    }
+    if (state.remaining <= 0) {
+      return (state.window.resetsAtMs ?? Infinity) > (tightest.window.resetsAtMs ?? Infinity)
+        ? state
+        : tightest;
+    }
+    return tightest;
+  }, null);
+}
+
+function resolveWindowGroupLimits(states: readonly WindowState[]): {
+  cycleLimit: WindowState | null;
+  limit: WindowState | null;
+} {
+  const isCycle = (state: WindowState): boolean => !isShortQuotaWindow(state.window);
+  const groupCycles = states.filter(isCycle);
+  const cycleLimit = pickTightestWindow(groupCycles.length > 0 ? groupCycles : states);
+  const shortLimit = groupCycles.length > 0 ? pickTightestWindow(states.filter((state) => !isCycle(state))) : null;
+  if (cycleLimit && cycleLimit.remaining <= 0) {
+    const spent = pickTightestWindow(states.filter((state) => state.remaining <= 0));
+    return { cycleLimit, limit: spent ?? cycleLimit };
+  }
+  const shortBlocked = shortLimit !== null
+    && shortLimit.remaining <= 0
+    && cycleLimit !== null
+    && Math.round(cycleLimit.remaining) > 0;
+  return { cycleLimit, limit: shortBlocked ? shortLimit : cycleLimit };
+}
+
 function subscriptionState(
   source: MenubarSubscriptionInput,
   nowMs: number,
@@ -362,38 +396,11 @@ function subscriptionState(
   const windows = source.windows.filter((window) => isLiveQuotaWindow(window, nowMs)).map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
   const focused = options?.skipPluginFocus ? limits : focusedPluginLimits(source, limits, nowMs);
-  const tightestOf = (candidates: WindowState[]) =>
-    candidates.reduce<WindowState | null>((tightest, state) => {
-      if (!tightest) return state;
-      if (state.remaining !== tightest.remaining) {
-        return state.remaining < tightest.remaining ? state : tightest;
-      }
-      if (state.remaining <= 0) {
-        return (state.window.resetsAtMs ?? Infinity) > (tightest.window.resetsAtMs ?? Infinity)
-          ? state
-          : tightest;
-      }
-      return tightest;
-    }, null);
   const isCycle = (state: WindowState): boolean => !isShortQuotaWindow(state.window);
   const poolGroups = groupPoolWindows(source.family, focused);
   let cycleLimit: WindowState | null = null;
   let limit: WindowState | null = null;
   let limitCycleBlocked = false;
-  const resolveGroupLimits = (states: WindowState[]): { gCycle: WindowState | null; gLimit: WindowState | null } => {
-    const groupCycles = states.filter(isCycle);
-    const gCycle = tightestOf(groupCycles.length > 0 ? groupCycles : states);
-    const gShort = groupCycles.length > 0 ? tightestOf(states.filter((state) => !isCycle(state))) : null;
-    if (gCycle && gCycle.remaining <= 0) {
-      const spent = tightestOf(states.filter((state) => state.remaining <= 0));
-      return { gCycle, gLimit: spent ?? gCycle };
-    }
-    const gShortBlocked = gShort !== null
-      && gShort.remaining <= 0
-      && gCycle !== null
-      && Math.round(gCycle.remaining) > 0;
-    return { gCycle, gLimit: gShortBlocked ? gShort : gCycle };
-  };
   const prefersLimit = (
     candidate: WindowState,
     current: WindowState | null,
@@ -410,7 +417,7 @@ function subscriptionState(
   };
   if (poolGroups) {
     for (const group of poolGroups) {
-      const { gCycle, gLimit } = resolveGroupLimits(group.entries.map((entry) => entry.state));
+      const { cycleLimit: gCycle, limit: gLimit } = resolveWindowGroupLimits(group.entries.map((entry) => entry.state));
       if (gCycle && prefersLimit(gCycle, cycleLimit, isCycle(gCycle), cycleLimit ? isCycle(cycleLimit) : false)) {
         cycleLimit = gCycle;
       }
@@ -421,9 +428,9 @@ function subscriptionState(
       }
     }
   } else {
-    const resolved = resolveGroupLimits(focused);
-    cycleLimit = resolved.gCycle;
-    limit = resolved.gLimit;
+    const resolved = resolveWindowGroupLimits(focused);
+    cycleLimit = resolved.cycleLimit;
+    limit = resolved.limit;
   }
   return {
     windows,
@@ -1026,16 +1033,37 @@ class Builder {
     const scoped = state.windows.filter((item) => item.window.kind === 'scoped');
     const pick = (candidates: WindowState[]): WindowState | null => {
       if (candidates.length === 0) return null;
-      return [...candidates].sort((a, b) => a.remaining - b.remaining || a.leftMs - b.leftMs)[0]!;
+      return [...candidates].sort((a, b) => {
+        if (a.remaining !== b.remaining) return a.remaining - b.remaining;
+        if (a.remaining <= 0) {
+          const aReset = a.window.resetsAtMs ?? Infinity;
+          const bReset = b.window.resetsAtMs ?? Infinity;
+          if (aReset !== bReset) return aReset > bReset ? -1 : 1;
+          return 0;
+        }
+        return a.leftMs - b.leftMs;
+      })[0]!;
     };
     const cycleLimit = pick([...(state.cycleLimit ? [state.cycleLimit] : []), ...scoped]);
-    const limit = state.limit
+    let limit: WindowState | null;
+    if (cycleLimit && cycleLimit.remaining <= 0) {
+      const spent = [
+        ...(state.limit && state.limit.remaining <= 0 ? [state.limit] : []),
+        cycleLimit,
+        ...scoped.filter((item) => item.remaining <= 0),
+      ];
+      limit = pickTightestWindow(spent) ?? cycleLimit;
+    } else if (
+      state.limit
       && isShortQuotaWindow(state.limit.window)
       && state.limit.remaining <= 0
       && cycleLimit !== null
       && Math.round(cycleLimit.remaining) > 0
-      ? state.limit
-      : cycleLimit;
+    ) {
+      limit = state.limit;
+    } else {
+      limit = cycleLimit ?? state.limit;
+    }
     return { limit, cycleLimit, counted: [...state.counted, ...scoped], windows };
   }
 
@@ -1512,6 +1540,7 @@ class Builder {
       notation: 'compact', maximumSignificantDigits: 3,
     }).format(source.credits ?? 0);
     const cycleLimit = modelOverride === undefined ? (state.cycleLimit ?? limit) : (modelOverride.cycleLimit ?? limit);
+    const fallbackCycleResetMs = limit.remaining <= 0 ? null : cycleLimit.window.resetsAtMs;
     const seenAtMs = source.lastSeenAtMs ?? null;
     let when = '';
     if (seenAtMs !== null) {
@@ -1520,8 +1549,8 @@ class Builder {
       when = this.shortDuration(limit.window.resetsAtMs - this.input.nowMs);
     } else if (limit.window.expiresAtMs !== undefined) {
       when = this.expiryLabel(limit.window.expiresAtMs);
-    } else if (cycleLimit.window.resetsAtMs !== null) {
-      when = this.shortDuration(cycleLimit.window.resetsAtMs - this.input.nowMs);
+    } else if (fallbackCycleResetMs !== null) {
+      when = this.shortDuration(fallbackCycleResetMs - this.input.nowMs);
     }
     const unusedAtReset = limit === cycleLimit && seenAtMs === null && cycleLimit.window.resetsAtMs !== null
       && willLeaveQuotaUnused({ usedPercent: 100 - cycleLimit.remaining, windowMs: cycleLimit.window.windowMinutes * 60_000, leftMs: cycleLimit.leftMs });
@@ -1529,7 +1558,7 @@ class Builder {
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
     const resetsAtMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
-      ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
+      ? null : (limit.window.resetsAtMs ?? fallbackCycleResetMs);
     const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, resetsAtMs);
     return {
       ...base,
@@ -1996,19 +2025,9 @@ class Builder {
     const extraFacts = this.subscriptionExtraFacts(source, resets);
     const builtGroups = poolGroups.map((group) => {
       const entries = group.entries;
-      const cycleEntries = entries.filter((entry) => !isShortQuotaWindow(entry.state.window));
-      const groupCycle = (cycleEntries.length > 0 ? cycleEntries : entries).reduce((tightest, entry) =>
-        entry.state.remaining < tightest.state.remaining ? entry : tightest,
-      );
-      const shortEntries = cycleEntries.length > 0 ? entries.filter((entry) => isShortQuotaWindow(entry.state.window)) : [];
-      const groupShort = shortEntries.length > 0
-        ? shortEntries.reduce((tightest, entry) => (entry.state.remaining < tightest.state.remaining ? entry : tightest))
-        : null;
-      const groupLimit = groupShort !== null
-        && groupShort.state.remaining <= 0
-        && Math.round(groupCycle.state.remaining) > 0
-        ? groupShort
-        : groupCycle;
+      const resolved = resolveWindowGroupLimits(entries.map((entry) => entry.state));
+      const groupCycle = entries.find((entry) => entry.state === resolved.cycleLimit) ?? entries[0]!;
+      const groupLimit = entries.find((entry) => entry.state === resolved.limit) ?? groupCycle;
       const remaining = groupLimit.state.remaining;
       const level = levelOf(remaining);
       const multi = entries.length > 1;
