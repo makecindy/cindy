@@ -7,7 +7,7 @@ import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
 const mocks = vi.hoisted(() => ({
   auth: { canEnterApp: false, isInitializing: false, isAuthenticated: false, mode: 'signed-out' },
-  db: { localDbGateStatus: 'pending', coverHeld: false },
+  db: { localDbGateStatus: 'pending', coverHeld: false, startupTarget: 'splash' as string },
   env: { status: 'passed' },
   handoff: {
     brandStageMounted: false,
@@ -58,6 +58,7 @@ beforeEach(() => {
   mocks.auth.mode = 'signed-out';
   mocks.db.localDbGateStatus = 'pending';
   mocks.db.coverHeld = false;
+  mocks.db.startupTarget = 'splash';
   mocks.env.status = 'passed';
   mocks.handoff.brandStageMounted = false;
   mocks.handoff.phase = 'done';
@@ -565,6 +566,17 @@ describe('startup gate stall report', () => {
       () => {
         mocks.handoff.brandStageMounted = true;
         mocks.handoff.startSignals.loginPanelMounted = true;
+      },
+    ],
+    [
+      'a fullscreen route crash screen is already visible without splash cover',
+      () => {
+        mocks.auth.canEnterApp = true;
+        mocks.auth.isAuthenticated = true;
+        mocks.db.localDbGateStatus = 'pending';
+        mocks.db.coverHeld = false;
+        mocks.db.startupTarget = 'route-error';
+        mocks.handoff.brandStageMounted = false;
       },
     ],
     ['startup finishes before the threshold', null],

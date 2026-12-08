@@ -158,7 +158,7 @@ export async function readCodexPlanState(
     .from(sessions)
     .where(eq(sessions.id, sessionId))
     .limit(1);
-  if (row?.agentKind !== 'codex' || typeof row.planJson !== 'string') {
+  if ((row?.agentKind !== 'codex' && row?.agentKind !== 'acp') || typeof row.planJson !== 'string') {
     return null;
   }
   try {

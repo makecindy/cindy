@@ -72,6 +72,7 @@ import {
 } from '@cindy/maker-shared/device-link-contract';
 import {
   applyCodexPlanSnapshotOnDone,
+  readAcpPlanTerminal,
   getLatestMessageTodoState,
   isAgentPlanToolName,
   isSubagentParentToolUseId,
@@ -5683,6 +5684,10 @@ export function handleStreamEvent(
             )
           : -1;
       if (existingUpdatableToolIdx >= 0) {
+        const previous = finalized.messages[existingUpdatableToolIdx];
+        if (toolName === 'update_plan' && !event.source &&
+            (event.data as { runtimeActivity?: unknown })?.runtimeActivity === 'snapshot' &&
+            (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) return finalized;
         const messages = finalized.messages.slice();
         messages[existingUpdatableToolIdx] = {
           ...messages[existingUpdatableToolIdx],
@@ -5808,15 +5813,17 @@ export function handleStreamEvent(
         terminalData?.cancelled === true ||
         terminalData?.reason === 'turn_continuation_cancelled' ||
         terminalData?.reason === 'user_stop_unconfirmed_wake_tasks';
+      const acpPlan = readAcpPlanTerminal(event);
       const doneMessages =
-        event.source === 'codex'
+        event.source === 'codex' || acpPlan
           ? applyCodexPlanSnapshotOnDone(
               cleanedMessages,
               terminalData?.plan,
-              terminalTurnId,
-              terminalTurnStatus,
+              acpPlan?.turnId ?? terminalTurnId,
+              acpPlan?.status ?? terminalTurnStatus,
               Date.now(),
               terminalCancelled,
+              Boolean(acpPlan),
             ).messages
           : cleanedMessages;
 
@@ -5959,8 +5966,10 @@ export function handleStreamEvent(
       const preservedRetryText = finalized.errorRetryText || null;
       const isPlannedUpgradeClose =
         reason === 'remote_daemon_closed' && isSessionUpgrading(event.sessionId);
-      const terminalErrorMessages =
-        event.source === 'codex'
+      const acpPlan = readAcpPlanTerminal(event);
+      const terminalErrorMessages = acpPlan
+        ? applyCodexPlanSnapshotOnDone(finalized.messages, null, acpPlan.turnId, acpPlan.status, undefined, false, true).messages
+        : event.source === 'codex'
           ? markCodexPlanTurnFailed(finalized.messages).messages
           : finalized.messages;
       return {
