@@ -8954,5 +8954,50 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     });
     expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'provider-only-null')?.vendorIcon)
       .toBeUndefined();
+
+    // Live provider changes refresh the warm metadataCache so recreating a pruned/closed task
+    // via an ID-only event does not resurrect the earlier Antigravity provider.
+    service.handleUserPrompt(
+      { sessionId: 'cold-agy', agentKind: 'acp', providerId: 'acp-plugin:other:harness' },
+      'switch to other plugin',
+    );
+    service.handleSessionClosed('cold-agy');
+    service.handlePluginSetupInteraction('cold-agy', 'req-after-switch', 'Authorize other');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'cold-agy')).toMatchObject({
+      agentKind: 'acp',
+    });
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'cold-agy')?.vendorIcon)
+      .toBeUndefined();
+
+    // Even when live provider arrived before the stale Antigravity DB snapshot resolved,
+    // closing and recreating the task via an ID-only event preserves the live provider.
+    service.handleSessionClosed('live-override');
+    service.handlePluginSetupInteraction('live-override', 'req-recreated', 'Authorize other');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')).toMatchObject({
+      agentKind: 'acp',
+    });
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')?.vendorIcon)
+      .toBeUndefined();
+
+    // Switching from Antigravity to Codex without providerId clears stale cached providerId across close/recreate.
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active',
+      title: 'Switch to Codex',
+      userSendAt: null,
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    service.handleUserPrompt({ sessionId: 'switch-codex', agentKind: 'acp' }, 'start');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    service.handleUserPrompt({ sessionId: 'switch-codex', agentKind: 'codex' }, 'switch');
+    service.handleSessionClosed('switch-codex');
+    service.handlePluginSetupInteraction('switch-codex', 'req-codex', 'Authorize');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'switch-codex')).toMatchObject({
+      agentKind: 'codex',
+    });
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'switch-codex')?.vendorIcon)
+      .toBeUndefined();
   });
 });

@@ -1778,9 +1778,20 @@ export class AgentIslandService {
   }
 
   private commitMetadata(sessionId: string, meta: AgentIslandCachedMetadata): void {
-    this.metadataCache.set(sessionId, meta);
-    const { companion } = meta;
     const existing = this.state.sessions.get(sessionId);
+    const cachedAgentKind = existing && existing.agentKind !== 'agent' ? existing.agentKind : meta.agentKind;
+    const cachedProviderId = existing?.providerId !== undefined
+      ? existing.providerId
+      : (!cachedAgentKind || cachedAgentKind === 'agent' || !meta.agentKind || cachedAgentKind === meta.agentKind)
+        ? meta.providerId
+        : undefined;
+    const { agentKind: _ignoredAgentKind, providerId: _ignoredProviderId, ...restMeta } = meta;
+    this.metadataCache.set(sessionId, {
+      ...restMeta,
+      ...(cachedAgentKind !== undefined ? { agentKind: cachedAgentKind } : {}),
+      ...(cachedProviderId !== undefined ? { providerId: cachedProviderId } : {}),
+    });
+    const { companion } = meta;
     const canBackfillAgentKind = existing?.agentKind === 'agent' && Boolean(meta.agentKind);
     const effectiveAgentKind = canBackfillAgentKind ? meta.agentKind : existing?.agentKind;
     const canBackfillProvider = existing?.providerId === undefined
@@ -1820,6 +1831,15 @@ export class AgentIslandService {
           && (!effectiveAgentKind || effectiveAgentKind === 'agent' || !cached.agentKind || effectiveAgentKind === cached.agentKind)
           ? cached.providerId
           : undefined;
+    if (cached && (meta.agentKind !== undefined || meta.providerId !== undefined)) {
+      const previousCachedKind = cached.agentKind;
+      if (meta.agentKind) cached.agentKind = meta.agentKind;
+      if (meta.providerId !== undefined) {
+        cached.providerId = meta.providerId;
+      } else if (meta.agentKind && previousCachedKind && previousCachedKind !== meta.agentKind) {
+        cached.providerId = undefined;
+      }
+    }
     return {
       ...meta,
       ...(agentKind !== undefined ? { agentKind } : {}),
