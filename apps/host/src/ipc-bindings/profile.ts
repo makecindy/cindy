@@ -21,15 +21,21 @@ type Account = {
 };
 
 type Profile = Pick<Account, 'name' | 'avatar'>;
-type SaveFence = { floor: number; baseline: Profile; receipt?: Profile; sequence?: number; late?: number };
+type SaveWindow = { opened: number; baseline: Profile; closed?: number; receipt?: Profile; latest?: Profile };
 
 const profileOf = ({ name, avatar }: Profile): Profile => ({ name, avatar });
-const sameProfile = (a: Profile, b: Profile) => a.name === b.name && a.avatar === b.avatar;
 
-function reconcileWithReceipt(observed: Profile, baseline: Profile, receipt: Profile): Profile {
+export function settleSavedProfile(
+  { baseline, receipt }: { baseline: Profile; receipt: Profile }, latest?: Profile,
+): { profile: Profile; confirmed: boolean } {
+  if (!latest) return { profile: receipt, confirmed: true };
+  const keepsReceipt = (key: keyof Profile) => latest[key] === baseline[key] && receipt[key] !== baseline[key];
   return {
-    name: observed.name === baseline.name ? receipt.name : observed.name,
-    avatar: observed.avatar === baseline.avatar ? receipt.avatar : observed.avatar,
+    profile: {
+      name: keepsReceipt('name') ? receipt.name : latest.name,
+      avatar: keepsReceipt('avatar') ? receipt.avatar : latest.avatar,
+    },
+    confirmed: !keepsReceipt('name') && !keepsReceipt('avatar'),
   };
 }
 
@@ -92,7 +98,7 @@ export function createHostProfile(ports: HostProfilePorts) {
 
   const tails = new Map<string, Promise<void>>();
   const pendingReadback = new Map<string, number>();
-  const saveFences = new Map<string, SaveFence>();
+  const saveWindows = new Map<string, SaveWindow[]>();
   const unconfirmed = new Set<string>();
   let dispatched = 0;
   let adopted = { id: '', sequence: 0 };
@@ -104,14 +110,22 @@ export function createHostProfile(ports: HostProfilePorts) {
     if (adopted.id !== id || adopted.sequence <= completedThrough) pendingReadback.set(id, completedThrough);
   }
 
-  function overlappingSaveProfile(id: string, sequence: number, observed: Profile): Profile | null {
-    const fence = saveFences.get(id);
-    if (!fence?.receipt || adopted.id !== id || adopted.sequence !== fence.sequence) return null;
-    if (sequence <= Math.max(fence.floor, fence.late ?? 0)) return null;
-    fence.late = sequence;
-    const profile = reconcileWithReceipt(observed, fence.baseline, fence.receipt);
-    if (sameProfile(profile, fence.receipt)) return null;
-    unconfirmed.add(id);
+  const needsReadback = (id: string) => pendingReadback.has(id) || unconfirmed.has(id);
+
+  function windowAt(id: string, sequence: number) {
+    return saveWindows.get(id)?.find(({ opened, closed }) => sequence > opened && (closed === undefined || sequence <= closed));
+  }
+
+  function forgetSettledWindows(id: string): void {
+    const open = saveWindows.get(id)?.filter(({ closed }) => closed === undefined || closed > adopted.sequence);
+    if (open?.length) saveWindows.set(id, open);
+    else saveWindows.delete(id);
+  }
+
+  function settle(id: string, window: SaveWindow, receipt: Profile): Profile {
+    const { profile, confirmed } = settleSavedProfile({ baseline: window.baseline, receipt }, window.latest);
+    if (confirmed) unconfirmed.delete(id);
+    else unconfirmed.add(id);
     return profile;
   }
 
@@ -122,11 +136,13 @@ export function createHostProfile(ports: HostProfilePorts) {
     const { id } = observed;
     let profile: Profile | null = null;
     if (sequence > adopted.sequence) {
-      profile = profileOf(observed);
       adopted = { id, sequence };
-      if (source !== 'session') unconfirmed.delete(id);
-    } else {
-      profile = overlappingSaveProfile(id, sequence, observed);
+      profile = profileOf(observed);
+      const window = windowAt(id, sequence);
+      if (window) window.latest = profile;
+      if (window?.receipt) profile = settle(id, window, window.receipt);
+      else if (source !== 'session') unconfirmed.delete(id);
+      forgetSettledWindows(id);
     }
     const authIsCurrent = source !== 'profile' && sequence > adoptedAuth;
     if (!profile && !authIsCurrent) return false;
@@ -138,16 +154,28 @@ export function createHostProfile(ports: HostProfilePorts) {
     return true;
   }
 
-  function adoptReceipt(id: string, fence: SaveFence, receipt: Profile, current: Profile): void {
-    const sequence = dispatchProjection();
-    const overlapped = adopted.id === id && adopted.sequence > fence.floor;
-    const profile = overlapped ? reconcileWithReceipt(current, fence.baseline, receipt) : receipt;
-    Object.assign(fence, { receipt, sequence, late: overlapped ? adopted.sequence : fence.floor });
-    adopted = { id, sequence };
-    if (sameProfile(profile, receipt)) unconfirmed.delete(id);
-    else unconfirmed.add(id);
+  function openSaveWindow(id: string, baseline: Profile): SaveWindow {
+    const window = { opened: dispatchProjection(), baseline };
+    saveWindows.set(id, [...(saveWindows.get(id) ?? []), window]);
+    return window;
+  }
+
+  function dropSaveWindow(id: string, window: SaveWindow): void {
+    const rest = saveWindows.get(id)?.filter(entry => entry !== window);
+    if (rest?.length) saveWindows.set(id, rest);
+    else saveWindows.delete(id);
+  }
+
+  function adoptReceipt(id: string, window: SaveWindow, receipt: Profile): void {
+    Object.assign(window, { receipt, closed: dispatched });
+    if (adopted.id !== id || adopted.sequence < window.opened) {
+      adopted = { id, sequence: window.opened };
+      window.latest = undefined;
+    }
+    const profile = settle(id, window, receipt);
+    forgetSettledWindows(id);
     ports.applyProfile({ id, ...profile });
-    if (sequence > (pendingReadback.get(id) ?? sequence)) pendingReadback.delete(id);
+    if (window.opened > (pendingReadback.get(id) ?? window.opened)) pendingReadback.delete(id);
   }
 
   function serialize<T>(id: string, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
@@ -195,12 +223,12 @@ export function createHostProfile(ports: HostProfilePorts) {
 
   async function readAccount({ owner, signal, registerReplyCheck }: HostIpcHandlerContext) {
     const { account, current } = accountFor(owner);
-    if (!pendingReadback.has(account.id)) return current();
+    if (!needsReadback(account.id)) return current();
     registerReplyCheck?.(() => { current(); return true; });
     return serialize(account.id, signal, async () => {
       const latest = current();
       signal.throwIfAborted();
-      if (!pendingReadback.has(account.id)) return latest;
+      if (!needsReadback(account.id)) return latest;
       let sequence = 0;
       let membership: AuthMembership | undefined;
       try {
@@ -237,7 +265,6 @@ export function createHostProfile(ports: HostProfilePorts) {
     return serialize(ingress.id, signal, async () => {
       const account = currentAccount();
       assertWritable();
-      const forcePatch = pendingReadback.has(account.id) || unconfirmed.has(account.id);
       let accepted = false;
       const beforeDispatch = () => {
         currentAccount();
@@ -280,7 +307,7 @@ export function createHostProfile(ports: HostProfilePorts) {
         },
         async patchProfile(patch) {
           const { token } = currentAccount();
-          let fence: SaveFence | undefined;
+          let window: SaveWindow | undefined;
           let completedThrough = 0;
           try {
             const response = await fetchProfile(account.authBaseUrl + '/api/me/profile', {
@@ -290,13 +317,13 @@ export function createHostProfile(ports: HostProfilePorts) {
             }, signal, () => {
               beforeDispatch();
               accepted = true;
-              fence = { floor: dispatched, baseline: profileOf(currentAccount()) };
-              saveFences.set(account.id, fence);
+              window = openSaveWindow(account.id, profileOf(currentAccount()));
             }).finally(() => { completedThrough = dispatched; });
             const body = await response.json().catch(() => null);
             currentAccount();
             if (response.status >= 500) throwIpcError('RESULT_UNKNOWN', 'The profile save reply could not be verified');
             if (!response.ok) {
+              dropSaveWindow(account.id, window!);
               const code = body?.error?.code;
               if (response.status === 401 && code === 'ACCOUNT_UNAVAILABLE') ports.invalidateAccount();
               return { ok: false, status: response.status,
@@ -306,17 +333,20 @@ export function createHostProfile(ports: HostProfilePorts) {
             if (!parsed.success || parsed.data.id !== account.id) {
               throwIpcError('RESULT_UNKNOWN', 'Profile changed without a verifiable receipt');
             }
-            adoptReceipt(account.id, fence!, profileOf(mapMembershipToAuthUser(parsed.data)), profileOf(currentAccount()));
+            adoptReceipt(account.id, window!, profileOf(mapMembershipToAuthUser(parsed.data)));
             return { ok: true };
           } catch (error) {
-            if (fence) markUnknown(account.id, completedThrough);
+            if (window) {
+              dropSaveWindow(account.id, window);
+              markUnknown(account.id, completedThrough);
+            }
             currentAccount();
             if (isIpcError(error)) throw error;
-            if (fence) throwIpcError('RESULT_UNKNOWN', 'The profile save reply did not arrive');
+            if (window) throwIpcError('RESULT_UNKNOWN', 'The profile save reply did not arrive');
             return { ok: false, status: 0 };
           }
         },
-      }, decodeProfileInput(input as WireInput), { forcePatch });
+      }, decodeProfileInput(input as WireInput), { forcePatch: true });
     });
   }
 

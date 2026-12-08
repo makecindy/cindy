@@ -8,7 +8,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
 import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
 import { createEventHub } from '../events.mjs';
-import { createHostProfile } from './profile.js';
+import { createHostProfile, settleSavedProfile } from './profile.js';
 import { ownerLocationIpcBindings } from './owner-location-reads.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
@@ -286,7 +286,7 @@ test('profile save validates and uploads original cropped bytes before updating 
   assert.equal(state.name, 'Updated');
   assert.match(state.avatarUrl, /^http:\/\/127\.0\.0\.1:\d+\/avatar$/);
   assert.deepEqual(await f.update({ name: 'Updated', avatar: { type: 'keep' } }), { ok: true });
-  assert.deepEqual(f.calls, ['POST', 'PUT', 'PATCH']);
+  assert.deepEqual(f.calls, ['POST', 'PUT', 'PATCH', 'PATCH']);
 });
 
 test('profile update body limit applies to native avatar save without accepting invalid or browser bytes', async t => {
@@ -392,11 +392,11 @@ test('a second save waits for the first receipt to be applied', async t => {
   assert.equal(f.remoteName(), 'Second');
   assert.deepEqual(await f.get(), { name: 'Second', avatarUrl: null });
   assert.deepEqual(await f.update(rename('Second')), { ok: true });
-  assert.deepEqual(f.dispatched, ['First', 'Second']);
+  assert.deepEqual(f.dispatched, ['First', 'Second', 'Second']);
   assert.deepEqual(await f.update(rename('First')), { ok: true });
   assert.equal(f.remoteName(), 'First');
   assert.deepEqual(await f.get(), { name: 'First', avatarUrl: null });
-  assert.deepEqual(f.dispatched, ['First', 'Second', 'First']);
+  assert.deepEqual(f.dispatched, ['First', 'Second', 'Second', 'First']);
 });
 
 for (const transition of ['holdCycle', 'switchAwayAndBack', 'revoke'] as const) {
@@ -540,75 +540,179 @@ for (const firstReply of ['profile', 'auth'] as const) {
   });
 }
 
-async function overlapSave(t: TestContext, firstReply: 'auth' | 'profile', pauseSave: 'commit' | 'reply',
-  editElsewhere: (f: Awaited<ReturnType<typeof fixture>>) => void) {
-  const f = await fixture(t);
-  const save = pauseSave === 'commit' ? f.pausePatchCommit() : f.pausePatchReply('Saved');
-  const write = f.update(rename('Saved'));
-  void write.catch(() => undefined);
-  await save.reached.promise;
-  editElsewhere(f);
-  const snapshot = f.pauseReadback();
-  const refresh = f.refreshProjection();
-  void refresh.catch(() => undefined);
-  await snapshot.reached.promise;
-  if (firstReply === 'auth') {
-    snapshot.release.resolve();
-    await refresh;
+test('a save receipt settles each field against the latest overlapping read', () => {
+  const baseline = { name: 'Original', avatar: null };
+  const receipt = { name: 'Saved', avatar: 'https://avatar.invalid/other-device.png' };
+  const cases = [
+    [undefined, receipt, true],
+    [baseline, receipt, false],
+    [receipt, receipt, true],
+    [{ name: 'Other', avatar: null }, { name: 'Other', avatar: receipt.avatar }, false],
+    [{ name: 'Other', avatar: receipt.avatar }, { name: 'Other', avatar: receipt.avatar }, true],
+    [{ name: 'Saved', avatar: null }, receipt, false],
+    [{ name: 'Original', avatar: 'https://avatar.invalid/third.png' },
+      { name: 'Saved', avatar: 'https://avatar.invalid/third.png' }, false],
+  ] as const;
+  for (const [latest, profile, confirmed] of cases) {
+    assert.deepEqual(settleSavedProfile({ baseline, receipt }, latest), { profile, confirmed });
   }
-  save.release.resolve();
-  assert.deepEqual(await write, { ok: true });
-  snapshot.release.resolve();
-  await refresh;
-  return f;
+  assert.deepEqual(settleSavedProfile({ baseline: receipt, receipt }, baseline), { profile: baseline, confirmed: true });
+});
+
+type MatrixStep = 'patch' | 'commit' | 'receipt' | 'dispatch0' | 'arrive0' | 'dispatch1' | 'arrive1';
+type MatrixCase = { order: MatrixStep[]; reads: string[] };
+
+function* interleave(chains: MatrixStep[][]): Generator<MatrixStep[]> {
+  if (chains.every(chain => chain.length === 0)) {
+    yield [];
+    return;
+  }
+  for (const [index, [head, ...rest]] of chains.entries()) {
+    if (!head) continue;
+    for (const tail of interleave(chains.map((chain, other) => other === index ? rest : chain))) yield [head, ...tail];
+  }
 }
 
-for (const firstReply of ['auth', 'profile'] as const) {
-  test(`a confirmed save survives a stale overlapping auth GET when the ${firstReply} reply arrives first`, async t => {
-    const email = 'refreshed@example.invalid';
-    const f = await overlapSave(t, firstReply, 'commit', f => f.setRemoteName('Original', email));
-    assert.deepEqual(await f.get(), { name: 'Saved', avatarUrl: null });
-    assert.equal(f.projectedEmail(), email);
-    assert.deepEqual(await f.update(rename('Original')), { ok: true });
-    assert.equal(f.remoteName(), 'Original');
-    assert.deepEqual(f.dispatched, ['Saved', 'Original']);
-
-    f.setRemoteName('Fresh');
-    await f.refreshProjection();
-    assert.deepEqual(await f.get(), { name: 'Fresh', avatarUrl: null });
-    assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH', 'GET']);
-  });
-
-  test(`an edit from another device after the save commits stays visible when the ${firstReply} reply arrives first`, async t => {
-    const f = await overlapSave(t, firstReply, 'reply', f => f.setRemoteName('Other device', 'new@example.invalid'));
-    assert.equal(f.projectedEmail(), 'new@example.invalid');
-    assert.deepEqual(await f.get(), { name: 'Other device', avatarUrl: null });
-    assert.deepEqual(await f.update(rename('Saved')), { ok: true });
-    assert.equal(f.remoteName(), 'Saved');
-    assert.deepEqual(f.dispatched, ['Saved', 'Saved']);
-    assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH']);
-  });
-
-  test(`a read that cannot be ordered against the save forces the next explicit save when the ${firstReply} reply arrives first`, async t => {
-    const f = await overlapSave(t, firstReply, 'commit', f => f.setRemoteName('Other device'));
-    assert.equal(f.remoteName(), 'Saved');
-    assert.deepEqual(await f.get(), { name: 'Other device', avatarUrl: null });
-    assert.deepEqual(await f.update(rename('Other device')), { ok: true });
-    assert.equal(f.remoteName(), 'Other device');
-    assert.deepEqual(await f.update(rename('Other device')), { ok: true });
-    assert.deepEqual(f.dispatched, ['Saved', 'Other device']);
-    assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH']);
-  });
-
-  test(`a read before the save commits keeps the saved name and another device avatar when the ${firstReply} reply arrives first`, async t => {
-    const avatar = 'https://avatar.invalid/other-device.png';
-    const f = await overlapSave(t, firstReply, 'commit', f => f.setRemoteAvatar(avatar));
-    assert.deepEqual(await f.get(), { name: 'Saved', avatarUrl: avatar });
-    assert.deepEqual(await f.update(rename('Saved')), { ok: true });
-    assert.deepEqual(f.dispatched, ['Saved']);
-    assert.deepEqual(f.calls, ['PATCH', 'GET']);
-  });
+function matrixCases(): MatrixCase[] {
+  const names = ['Original', 'Saved', 'Other'];
+  const cases: MatrixCase[] = [];
+  for (const gets of [0, 1, 2]) {
+    const chains: MatrixStep[][] = [['patch', 'commit', 'receipt']];
+    if (gets > 0) chains.push(['dispatch0', 'arrive0']);
+    if (gets > 1) chains.push(['dispatch1', 'arrive1']);
+    for (const order of interleave(chains)) {
+      if (gets > 1 && order.indexOf('dispatch1') < order.indexOf('dispatch0')) continue;
+      const reads = gets === 0 ? [[]] : gets === 1 ? names.map(name => [name]) : names.flatMap(a => names.map(b => [a, b]));
+      for (const read of reads) cases.push({ order, reads: read });
+    }
+  }
+  return cases;
 }
+
+function expectedSettlement({ order, reads }: MatrixCase) {
+  const at = (step: MatrixStep) => order.indexOf(step);
+  const gets = reads.map((name, k) => ({
+    name, email: `get${k}@example.invalid`,
+    sent: at(`dispatch${k}` as MatrixStep), seen: at(`arrive${k}` as MatrixStep),
+  }));
+  const newest = (list: typeof gets) => list.reduce<(typeof gets)[number] | undefined>(
+    (best, get) => best && best.sent > get.sent ? best : get, undefined);
+  const baseline = newest(gets.filter(get => get.seen < at('patch')))?.name ?? 'Original';
+  const afterReceipt = newest(gets.filter(get => get.sent > at('receipt')));
+  const overlapping = newest(gets.filter(get => get.sent > at('patch') && get.sent < at('receipt')));
+  const email = newest(gets)?.email ?? null;
+  if (afterReceipt) return { name: afterReceipt.name, unconfirmed: false, email };
+  if (!overlapping) return { name: 'Saved', unconfirmed: false, email };
+  const stale = overlapping.name === baseline && baseline !== 'Saved';
+  return { name: stale ? 'Saved' : overlapping.name, unconfirmed: stale, email };
+}
+
+async function runMatrixCase({ order, reads }: MatrixCase) {
+  const owner = { dataOwnerId: 'profile-a', ownerGeneration: 1, canEnterApp: true };
+  let profile = { id: owner.dataOwnerId, name: 'Original', avatar: null as string | null };
+  let email: string | null = null;
+  let remoteName = profile.name;
+  const patches: string[] = [];
+  let readbacks = 0;
+  const gates = {
+    sent: Promise.withResolvers<void>(), commit: Promise.withResolvers<void>(),
+    committed: Promise.withResolvers<void>(), reply: Promise.withResolvers<void>(),
+  };
+  let gated = true;
+  const service = createHostProfile({
+    account: () => ({ ...profile, authEpoch: 1, token: 'synthetic-matrix', authBaseUrl: 'http://matrix.invalid' }),
+    readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
+    profileHoldGeneration: () => 0, assertWritable() {},
+    async fetch(_url: string, init: RequestInit, beforeDispatch: () => void) {
+      beforeDispatch();
+      if (init.method === 'GET') {
+        readbacks++;
+        return new Response('{}', { status: 503 });
+      }
+      const { displayName } = JSON.parse(String(init.body));
+      patches.push(displayName);
+      const pause = gated;
+      gated = false;
+      if (pause) {
+        gates.sent.resolve();
+        await gates.commit.promise;
+      }
+      remoteName = displayName ?? remoteName;
+      const receipt = { id: owner.dataOwnerId, kind: 'personal', role: 'owner', email: null, orgId: null, orgName: null,
+        displayName: remoteName, avatarUrl: null };
+      if (pause) {
+        gates.committed.resolve();
+        await gates.reply.promise;
+      }
+      return new Response(JSON.stringify({ membership: receipt }), { headers: { 'content-type': 'application/json' } });
+    },
+    applyProfile(value) { profile = value; },
+    invalidateAccount() {},
+  });
+  const ctx = { owner, signal: new AbortController().signal, caller: 'local' as const };
+  const save = (name: string) => service.bindings['profile:update']([rename(name)], ctx);
+  const sequences: number[] = [];
+  let write: Promise<unknown> | undefined;
+  for (const step of order) {
+    if (step === 'patch') {
+      write = save('Saved');
+      await gates.sent.promise;
+    } else if (step === 'commit') {
+      gates.commit.resolve();
+      await gates.committed.promise;
+    } else if (step === 'receipt') {
+      gates.reply.resolve();
+      assert.deepEqual(await write, { ok: true });
+    } else {
+      const k = Number(step.at(-1));
+      if (step.startsWith('dispatch')) {
+        sequences[k] = service.dispatchProjection();
+      } else {
+        service.adoptProjection({ id: owner.dataOwnerId, name: reads[k]!, avatar: null }, sequences[k]!, adopted => {
+          email = `get${k}@example.invalid`;
+          if (adopted) profile = { id: owner.dataOwnerId, ...adopted };
+        }, 'auth');
+      }
+    }
+  }
+  const shown = profile.name;
+  await service.readAccount(ctx);
+  const unconfirmed = readbacks === 1;
+  assert.equal(profile.name, shown);
+  assert.deepEqual(await save(shown), { ok: true });
+  const saved = { patches: [...patches], remoteName, name: profile.name };
+  await service.readAccount(ctx);
+  return { name: shown, unconfirmed, email, saved, readbacksAfterSave: readbacks - Number(unconfirmed) };
+}
+
+test('every interleaving of a save with up to two auth reads settles to the latest-dispatch rule', async () => {
+  const cases = matrixCases();
+  assert.equal(cases.length, 1 + 10 * 3 + 105 * 9);
+  const key = ({ order, reads }: MatrixCase) => order.join(',') + '|' + reads.join(',');
+  const keys = new Set(cases.map(key));
+  const reviewed: [MatrixCase, { name: string; unconfirmed: boolean }][] = [
+    [{ order: ['patch', 'dispatch0', 'arrive0', 'commit', 'receipt'], reads: ['Original'] }, { name: 'Saved', unconfirmed: true }],
+    [{ order: ['patch', 'dispatch0', 'commit', 'receipt', 'arrive0'], reads: ['Original'] }, { name: 'Saved', unconfirmed: true }],
+    [{ order: ['patch', 'commit', 'dispatch0', 'arrive0', 'receipt'], reads: ['Other'] }, { name: 'Other', unconfirmed: false }],
+    [{ order: ['patch', 'commit', 'dispatch0', 'receipt', 'arrive0'], reads: ['Other'] }, { name: 'Other', unconfirmed: false }],
+    [{ order: ['patch', 'dispatch0', 'arrive0', 'commit', 'dispatch1', 'receipt', 'arrive1'], reads: ['Other', 'Saved'] },
+      { name: 'Saved', unconfirmed: false }],
+    [{ order: ['patch', 'commit', 'dispatch0', 'arrive0', 'receipt'], reads: ['Original'] }, { name: 'Saved', unconfirmed: true }],
+  ];
+  for (const [probe, outcome] of reviewed) {
+    assert.ok(keys.has(key(probe)), key(probe));
+    const { name, unconfirmed } = expectedSettlement(probe);
+    assert.deepEqual({ name, unconfirmed }, outcome, key(probe));
+  }
+  for (const scenario of cases) {
+    const expected = expectedSettlement(scenario);
+    const actual = await runMatrixCase(scenario);
+    assert.deepEqual({ name: actual.name, unconfirmed: actual.unconfirmed, email: actual.email }, expected, key(scenario));
+    assert.deepEqual(actual.saved, { patches: ['Saved', expected.name], remoteName: expected.name, name: expected.name },
+      key(scenario));
+    assert.equal(actual.readbacksAfterSave, 0, key(scenario));
+  }
+});
 
 test('an auth GET dispatched during an unknown PATCH cannot clear its readback requirement', async t => {
   const f = await fixture(t);
@@ -628,15 +732,17 @@ test('an auth GET dispatched during an unknown PATCH cannot clear its readback r
   assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH']);
 });
 
-test('auth refresh after an unknown PATCH enables same-value saves without a PATCH', async t => {
+test('auth refresh after an unknown PATCH settles readback while an explicit save still writes', async t => {
   const f = await fixture(t);
   f.rejectPatchOnce();
   await assert.rejects(f.update(rename('Unknown')), { code: 'RESULT_UNKNOWN' });
   f.setRemoteName('Fresh');
   await f.refreshProjection();
   assert.deepEqual(await f.get(), { name: 'Fresh', avatarUrl: null });
-  assert.deepEqual(await f.update(rename('Fresh')), { ok: true });
   assert.deepEqual(f.calls, ['PATCH', 'GET']);
+  assert.deepEqual(await f.update(rename('Fresh')), { ok: true });
+  assert.deepEqual(f.dispatched, ['Unknown', 'Fresh']);
+  assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH']);
 });
 
 for (const email of ['account@example.invalid', null]) {
