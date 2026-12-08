@@ -1,6 +1,7 @@
-import { app, ipcMain, BrowserWindow, dialog } from 'electron';
+import { app, ipcMain, BrowserWindow } from 'electron';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop.js';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -1557,22 +1558,18 @@ export function registerRemoteSshIpc(): void {
         getHost: () => getPool().get(id),
         store,
         isWindowAlive: () => !parent.isDestroyed(),
-        confirm: async (mismatch) => {
-          const result = await dialog.showMessageBox(parent, {
-            type: 'warning',
+        confirm: async (mismatch) =>
+          confirmInWindow(parent, {
             title: t('settings.remote.hostKey.title'),
             message: t('settings.remote.hostKey.explanation').replace('{{host}}', () => mismatch.host),
             detail: t('settings.remote.hostKey.details')
               .replace('{{trusted}}', () => mismatch.trusted)
               .replace('{{presented}}', () => mismatch.presented)
               .replace('{{file}}', () => store.filePath),
-            buttons: [t('settings.remote.hostKey.cancel'), t('settings.remote.hostKey.trust')],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true,
-          });
-          return result.response === 1;
-        },
+            confirmText: t('settings.remote.hostKey.trust'),
+            cancelText: t('settings.remote.hostKey.cancel'),
+            confirmVariant: 'destructive',
+          }),
       });
       return { updated };
     } catch {
