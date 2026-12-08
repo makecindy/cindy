@@ -131,6 +131,7 @@ export async function resolveSessionPlanReconcileDecision(
   if (!shouldReconcileSessionPlan(row?.agentKind, isCindyTodoWriteEnabled())) return null;
   const snapshot = await readCodexPlanState(sessionId);
   if (snapshot) {
+    if (snapshot.engine && row?.agentKind && snapshot.engine !== row.agentKind) return null;
     if (snapshot.state === 'sealed') {
       if (snapshot.consumed) return null;
       return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };

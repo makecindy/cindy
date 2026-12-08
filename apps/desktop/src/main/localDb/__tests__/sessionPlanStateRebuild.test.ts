@@ -342,4 +342,37 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     const decision = await resolveSessionPlanReconcileDecision('page');
     expect(decision?.note).toContain('深尾未完成');
   });
+
+  it('引擎切换后旧引擎写入的快照不参与新引擎对账', async () => {
+    insertSession('switched', null, 'pi');
+    sqlite
+      .prepare("UPDATE sessions SET codex_plan_json = ? WHERE id = 'switched'")
+      .run(
+        JSON.stringify({
+          turnId: 'plan:acp-origin',
+          plan: [{ step: 'ACP 未完成步骤', status: 'in_progress' }],
+          state: 'active',
+          engine: 'acp',
+        }),
+      );
+
+    expect(await resolveSessionPlanReconcileDecision('switched')).toBeNull();
+  });
+
+  it('同一引擎写入的快照照常参与对账', async () => {
+    insertSession('same', null, 'acp');
+    sqlite
+      .prepare("UPDATE sessions SET codex_plan_json = ? WHERE id = 'same'")
+      .run(
+        JSON.stringify({
+          turnId: 'plan:acp-own',
+          plan: [{ step: 'ACP 待收尾步骤', status: 'in_progress' }],
+          state: 'active',
+          engine: 'acp',
+        }),
+      );
+
+    const decision = await resolveSessionPlanReconcileDecision('same');
+    expect(decision?.note).toContain('ACP 待收尾步骤');
+  });
 });

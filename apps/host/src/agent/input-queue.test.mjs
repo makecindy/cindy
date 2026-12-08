@@ -5753,7 +5753,7 @@ for (const reason of ['end_turn', 'cancelled']) {
     if (reason === 'end_turn') assert.equal(content.terminalPlanSnapshot, true);
     else assert.equal(content.turnCompleted, false);
     const snapshot = JSON.parse(db.db.prepare("SELECT codex_plan_json FROM sessions WHERE id = ?").get(id).codex_plan_json);
-    assert.deepEqual(snapshot, { turnId: owner, plan, state: reason === 'end_turn' ? 'sealed' : 'interrupted' });
+    assert.deepEqual(snapshot, { turnId: owner, plan, state: reason === 'end_turn' ? 'sealed' : 'interrupted', engine: 'acp' });
     const note = buildPlanReconcileNote({ openSteps: ['Ship'], totalSteps: 2 });
     await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({ sessionId: id }));
     await waitFor(() => session.sent.length === 2);

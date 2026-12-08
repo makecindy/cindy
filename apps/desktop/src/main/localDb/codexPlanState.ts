@@ -16,6 +16,7 @@ export interface CodexPlanStateSnapshot {
   turnId: string;
   plan: CodexPlanEntry[];
   state: CodexPlanLifecycle;
+  engine?: string;
   consumed?: boolean;
 }
 
@@ -105,6 +106,7 @@ export async function writeCodexPlanUpdate(
   sessionId: string,
   update: { turnId: string; plan: CodexPlanEntry[] },
   lifecycle: CodexPlanLifecycle = 'active',
+  engine?: string,
 ): Promise<void> {
   const db = getDbClient().drizzle;
   if (update.plan.length === 0) {
@@ -114,10 +116,27 @@ export async function writeCodexPlanUpdate(
       .where(eq(sessions.id, sessionId));
     return;
   }
+  const originEngine = engine ?? await readSessionPlanEngine(sessionId);
   await db
     .update(sessions)
-    .set({ codexPlanJson: snapshotJson({ turnId: update.turnId, plan: update.plan, state: lifecycle }) })
+    .set({ codexPlanJson: snapshotJson({
+      turnId: update.turnId,
+      plan: update.plan,
+      state: lifecycle,
+      ...(originEngine ? { engine: originEngine } : {}),
+    }) })
     .where(eq(sessions.id, sessionId));
+}
+
+async function readSessionPlanEngine(sessionId: string): Promise<string | undefined> {
+  const [row] = await getDbClient()
+    .drizzle
+    .select({ agentKind: sessions.agentKind })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  const kind = row?.agentKind;
+  return kind === 'codex' || kind === 'pi' || kind === 'cc' || kind === 'acp' ? kind : undefined;
 }
 
 export interface CodexPlanTerminalData {
@@ -148,6 +167,7 @@ export function parseCodexPlanTerminal(
 export async function writeCodexPlanTerminal(
   sessionId: string,
   terminal: { turnId: string; plan: CodexPlanEntry[] | null; state: 'interrupted' | 'sealed' },
+  engine?: string,
 ): Promise<void> {
   const db = getDbClient().drizzle;
   if (terminal.plan?.length === 0) {
@@ -157,6 +177,7 @@ export async function writeCodexPlanTerminal(
       .where(and(eq(sessions.id, sessionId), samePlanTurn(terminal.turnId)));
     return;
   }
+  const originEngine = engine ?? await readSessionPlanEngine(sessionId);
   if (terminal.plan === null) {
     await db
       .update(sessions)
@@ -167,7 +188,12 @@ export async function writeCodexPlanTerminal(
   await db
     .update(sessions)
     .set({
-      codexPlanJson: snapshotJson({ turnId: terminal.turnId, plan: terminal.plan, state: terminal.state }),
+      codexPlanJson: snapshotJson({
+        turnId: terminal.turnId,
+        plan: terminal.plan,
+        state: terminal.state,
+        ...(originEngine ? { engine: originEngine } : {}),
+      }),
     })
     .where(and(eq(sessions.id, sessionId), samePlanTurn(terminal.turnId)));
 }
@@ -217,6 +243,7 @@ export async function readCodexPlanState(
           turnId: snapshot.turnId,
           plan,
           state: snapshot.state,
+          ...(typeof snapshot.engine === 'string' && snapshot.engine ? { engine: snapshot.engine } : {}),
           ...(snapshot.consumed ? { consumed: true } : {}),
         }
       : null;
@@ -239,6 +266,7 @@ export async function rebuildSessionPlanStateFromLedger(sessionId: string): Prom
   type PlanCandidateRow = {
     content: string;
     agentMeta: string | null;
+    agentKind: string | null;
     createdAt: number;
     rowid: number;
   };
@@ -247,6 +275,7 @@ export async function rebuildSessionPlanStateFromLedger(sessionId: string): Prom
       .select({
         content: messages.content,
         agentMeta: messages.agentMeta,
+        agentKind: messages.agentKind,
         createdAt: messages.createdAt,
         rowid: sql<number>`rowid`,
       })
@@ -296,6 +325,7 @@ export async function rebuildSessionPlanStateFromLedger(sessionId: string): Prom
       sessionId,
       update,
       await derivePlanLifecycle(db, sessionId, row, clearedAt, planFullyCompleted(update.plan)),
+      current?.engine ?? row.agentKind ?? undefined,
     );
     return;
   }
