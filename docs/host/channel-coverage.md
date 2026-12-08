@@ -65,6 +65,7 @@
 | B | 过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端 | `^device-link:` | — |
 | C-专项设计（安全边界） | 安全边界待专项设计：用户填写的值只交给宿主执行（input-handoff）；方案出来前不动 | `^input-handoff:` | — |
 | C-后台 | 终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次） | `^terminal:` | — |
+| B | 文件浏览的远端文件缓存与目录监视：缓存只由桌面写，监视绑定发起窗口，设备分支随 Desktop；客户端模式下照常注册，SSH 请求不受理 | <code>^maker:file-browser:(fetch-remote&#124;cache-put&#124;read-cached&#124;start-watch&#124;stop-watch)$</code> | — |
 | C-后台 | 任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时 | <code>^(maker:file-browser&#124;maker:chat-file&#124;maker:chat-folder&#124;maker:html-preview&#124;maker:search:&#124;file-browser:remote-op$)</code> | — |
 | C-窗口本地 | 用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册 | <code>^(fs:&#124;read-file-bytes&#124;read-file-for-attachment&#124;peek-file-header&#124;text-file:&#124;file:thumbnail&#124;process-monitor:(?:subscribe&#124;unsubscribe)$)</code> | <code>^fsBrowse&#92;b</code> |
 | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | <code>(^&#124;:)(choose&#124;pick)([A-Z-]&#124;$)</code> | — |
@@ -213,18 +214,18 @@
 | `billing:create-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-balance` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-catalog` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-credit-usage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-current-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-gift-card-purchase-policy` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-order` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:list-orders` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:list-payment-history` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:list-purchased-gift-cards` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:get-balance` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-catalog` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-credit-usage` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-current-subscription` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-gift-card-purchase-policy` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-order` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:list-orders` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:list-payment-history` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:list-purchased-gift-cards` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:open-payment-redirect` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `billing/index.ts` |
 | `billing:open-subscription-portal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `billing/index.ts` |
-| `billing:preview-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:preview-gift-card` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:quote-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:redeem-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:refresh-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
@@ -812,6 +813,7 @@
 | `maker:chat-server:acceptInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:createInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:followThread` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:chat-server:hiddenGroups` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:listThreads` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:manage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:mask` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -874,19 +876,19 @@
 | `maker:cross-agent:detect` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cross-agent-convert/ipc.ts` |
 | `maker:execute-desktop-command` | invoke | W（窗口斜杠命令目录与界面动作） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `commands/clientIpc.ts` 等 2 个文件 |
 | `maker:export-session-html` | invoke | C-两段式（窗口做界面动作，数据调 Host）（任务、消息与输入队列，但处理函数用到窗口 API：BrowserWindow.fromWebContents、BrowserWindow.getFocusedWindow、dialog、shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `maker-ipc/register.ts` |
-| `maker:file-browser:cache-put` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
+| `maker:file-browser:cache-put` | invoke | B（文件浏览的远端文件缓存与目录监视：缓存只由桌面写，监视绑定发起窗口，设备分支随 Desktop；客户端模式下照常注册，SSH 请求不受理） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `file-browser/index.ts` |
 | `maker:file-browser:create-file` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:file-browser:create-folder` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:file-browser:delete-entry` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
-| `maker:file-browser:fetch-remote` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
+| `maker:file-browser:fetch-remote` | invoke | B（文件浏览的远端文件缓存与目录监视：缓存只由桌面写，监视绑定发起窗口，设备分支随 Desktop；客户端模式下照常注册，SSH 请求不受理） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `file-browser/index.ts` |
 | `maker:file-browser:list-all` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:file-browser:list-dir` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
-| `maker:file-browser:read-cached` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
+| `maker:file-browser:read-cached` | invoke | B（文件浏览的远端文件缓存与目录监视：缓存只由桌面写，监视绑定发起窗口，设备分支随 Desktop；客户端模式下照常注册，SSH 请求不受理） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `file-browser/index.ts` |
 | `maker:file-browser:read-file` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:file-browser:rename-entry` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
-| `maker:file-browser:start-watch` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
+| `maker:file-browser:start-watch` | invoke | B（文件浏览的远端文件缓存与目录监视：缓存只由桌面写，监视绑定发起窗口，设备分支随 Desktop；客户端模式下照常注册，SSH 请求不受理） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `file-browser/index.ts` |
 | `maker:file-browser:stat` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
-| `maker:file-browser:stop-watch` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
+| `maker:file-browser:stop-watch` | invoke | B（文件浏览的远端文件缓存与目录监视：缓存只由桌面写，监视绑定发起窗口，设备分支随 Desktop；客户端模式下照常注册，SSH 请求不受理） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `file-browser/index.ts` |
 | `maker:file-browser:write-file` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:fork` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/fork.ts` |
 | `maker:fork-strip-encrypted` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/fork.ts` |
@@ -1067,7 +1069,7 @@
 | `maker:plugins:set-enabled` | invoke | contract | — | 0 | `maker-ipc/pluginEnableHandlers.ts` |
 | `maker:plugins:set-project-enabled` | invoke | contract | — | 0 | `maker-ipc/projectPluginPolicyHandlers.ts` |
 | `maker:predict-prompt` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
-| `maker:project-automation:list-consents` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
+| `maker:project-automation:list-consents` | invoke | contract | — | 0 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:pending-imports` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:reconcile` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:remove-schedule` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
@@ -1168,17 +1170,17 @@
 | `maker:schedule:group-delivery` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:group-delivery-targets` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:list` | invoke | contract | — | 1 | `maker-ipc/schedule.ts` |
-| `maker:schedule:list-cost-summaries` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:list-cost-summaries` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:list-runs` | invoke | contract | — | 1 | `maker-ipc/schedule.ts` |
 | `maker:schedule:list-sidebar-index-runs` | invoke | contract | — | 2 | `maker-ipc/schedule.ts` |
-| `maker:schedule:list-templates` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:list-templates` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:mark-all-runs-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:mark-run-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:mark-schedule-runs-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:pause` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:resume` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:run-now` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
-| `maker:schedule:script-capability-status` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
+| `maker:schedule:script-capability-status` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:test-pre-run-hook` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:update` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:webhook-account` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
@@ -1249,7 +1251,7 @@
 | `maker:sync-new-maker-draft` | event | A（未登记前缀，处理函数没有用到窗口 API） | — | 4 | `maker-ipc/register.ts` |
 | `maker:sync-provider-model-memory` | event | A（供应商与模型） | — | 1 | `maker-ipc/register.ts` |
 | `maker:sync-session-model-pref` | event | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
-| `maker:sync-worker-creation-prefs` | event | A（Orca） | — | 5 | `maker-ipc/workerCreationPrefsIpc.ts` |
+| `maker:sync-worker-creation-prefs` | event | contract | — | 5 | `maker-ipc/workerCreationPrefsIpc.ts` |
 | `maker:team:end` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:turn-change-set:apply` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:turn-change-sets:get` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
@@ -1811,13 +1813,13 @@
 | `worktree-recycle:control` | invoke | A（git 与工作树） | — | 0 | `bootstrap-electron.ts` |
 | `worktree-recycle:list` | invoke | A（git 与工作树） | — | 1 | `bootstrap-electron.ts` |
 | `worktree:branch-sync-status` | invoke | contract | — | 0 | `worktree/index.ts` |
-| `worktree:cancel-precreated` | invoke | A（git 与工作树） | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
+| `worktree:cancel-precreated` | invoke | contract | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
 | `worktree:checkout` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:cleanup-candidates` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:cleanup-idle` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:create` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:create` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:detect-cwd` | invoke | contract | — | 0 | `worktree/index.ts` |
-| `worktree:discard-precreated` | invoke | A（git 与工作树） | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
+| `worktree:discard-precreated` | invoke | contract | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
 | `worktree:generate-name` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:get-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:get-for-session` | invoke | contract | — | 2 | `worktree/index.ts` |
