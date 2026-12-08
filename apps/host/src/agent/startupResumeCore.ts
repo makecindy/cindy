@@ -184,7 +184,8 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       } catch (error) {
         ports.log('startup resume restored marker failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
       }
-      if (startedAt === null || !isCurrent(b)) {
+      if (!isCurrent(b)) return;
+      if (startedAt === null) {
         markers.release(sessionId);
         continue;
       }

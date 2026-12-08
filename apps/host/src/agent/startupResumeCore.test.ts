@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { eq } from 'drizzle-orm';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
@@ -63,6 +64,14 @@ async function drain() {
   for (let round = 0; round < 5; round += 1) await new Promise<void>(resolve => setImmediate(resolve));
 }
 
+async function patchArrives(patches: Array<{ sessionId: string; patch: Record<string, unknown> }>, sessionId: string, patch: Record<string, unknown>) {
+  const deadline = Date.now() + 2_000;
+  while (!patches.some(event => event.sessionId === sessionId && isDeepStrictEqual(event.patch, patch))) {
+    if (Date.now() > deadline) assert.fail(`missing session patch for ${sessionId}: ${JSON.stringify(patch)}`);
+    await new Promise<void>(resolve => setTimeout(resolve, 5));
+  }
+}
+
 async function mainCandidates() {
   return (await listInterruptedResumeCandidateRows(() => false)).map(row => ({
     sessionId: row.sessionId, interruptedAt: row.interruptedAt, activity: row.lastToolUse?.toolName ?? null,
@@ -84,6 +93,9 @@ function manualTimers() {
         due.delete(handle);
         handle.fn();
       }
+    },
+    pending(delayMs: number) {
+      return [...due].filter(handle => handle.delayMs === delayMs).length;
     },
     flushDecisionTimeout() {
       for (const handle of [...due]) {
@@ -165,7 +177,9 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
 function harness(root: string, store: Map<string, StartupResumeReceipt>) {
   const state = {
     scope: 'owner-a:1', held: false, holdGeneration: 0,
-    heldSeen: Promise.withResolvers<void>(), patchSeen: Promise.withResolvers<void>(),
+    heldSeen: Promise.withResolvers<void>(),
+    interruptionGates: new Map<string, { reached: PromiseWithResolvers<void>; release: Promise<void> }>(),
+    failDispatchTimer: false,
     unreadableInterruption: new Set<string>(), publishFaults: new Set<string>(),
   };
   const timers = manualTimers();
@@ -183,7 +197,6 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
       publish: (event) => {
         if (state.publishFaults.has(event.sessionId)) throw new Error('session patch publish failed');
         patches.push(event);
-        state.patchSeen.resolve();
       },
       log: quiet,
     });
@@ -191,11 +204,20 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
       ...ports,
       readInterruption: async (sessionId) => {
         if (state.unreadableInterruption.has(sessionId)) throw new Error('interruption row unreadable');
+        const gate = state.interruptionGates.get(sessionId);
+        if (gate) {
+          state.interruptionGates.delete(sessionId);
+          gate.reached.resolve();
+          await gate.release;
+        }
         return ports.readInterruption(sessionId);
       },
       dispatcher,
       scope: () => state.scope,
-      setTimer: timers.setTimer,
+      setTimer: (fn, delayMs) => {
+        if (state.failDispatchTimer && delayMs === 120_000) throw new Error('timer registration failed');
+        return timers.setTimer(fn, delayMs);
+      },
       clearTimer: timers.clearTimer,
     });
   };
@@ -262,7 +284,7 @@ test('one batch result drives the summary, the pending marker and the manual can
   assert.deepEqual(await core.candidates(), [{ sessionId: 'failed-task', interruptedAt: 2_001, activity: 'Edit' }]);
   assert.equal(core.isAutoContinuePending('accepted-task', 1_000), true);
   assert.equal(core.isAutoContinuePending('failed-task', 2_000), false);
-  await h.state.patchSeen.promise;
+  await patchArrives(h.patches, 'failed-task', { interruptedTurnStartedAt: 2_000, autoContinuePending: false });
   assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
   assert.equal(h.calls.models, 1);
   assert.equal(h.calls.resume.length, 2);
@@ -449,7 +471,7 @@ test('a restored continuation whose interruption ends before its marker is read 
   assert.equal(core.isAutoContinuePending('cleared-task', 5_000), false);
   assert.equal(core.isAutoContinuePending('kept-task', 2_000), true);
   h.timers.flushDispatchTimeouts();
-  await h.state.patchSeen.promise;
+  await patchArrives(h.patches, 'kept-task', { interruptedTurnStartedAt: 2_000, autoContinuePending: false });
   assert.equal(core.isAutoContinuePending('kept-task', 2_000), false);
   assert.deepEqual(h.patches, [{ type: 'session_changed', sessionId: 'kept-task', patch: { interruptedTurnStartedAt: 2_000, autoContinuePending: false } }]);
   assert.deepEqual(h.calls.resume, []);
@@ -498,7 +520,7 @@ test('a failed session patch while restored markers settle still ends the decisi
   assert.equal(core.isAutoContinuePending('manual-task', 3_000), false);
   assert.equal(core.isAutoContinuePending('restored-task', 2_000), true);
   h.timers.flushDispatchTimeouts();
-  await h.state.patchSeen.promise;
+  await patchArrives(h.patches, 'restored-task', { interruptedTurnStartedAt: 2_000, autoContinuePending: false });
   assert.equal(core.isAutoContinuePending('restored-task', 2_000), false);
 });
 
@@ -570,5 +592,54 @@ test('a failed clearing patch for an observed restored interruption is logged in
   assert.equal(core.isAutoContinuePending('restored-task', 1_000), false);
   assert.deepEqual(h.patches.filter(event => event.sessionId === 'restored-task').at(-1)?.patch, { interruptedTurnStartedAt: 1_000, autoContinuePending: false });
   assert.deepEqual(rejections, []);
+  assert.deepEqual(h.calls.resume, []);
+});
+
+test('a superseded restore that finishes reading late leaves the new batch marker for the same task alone', async (t) => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'same-task', 1_000);
+  const store = new Map<string, StartupResumeReceipt>([['same-task', { kind: 'queued', id: 'queued-old' }]]);
+  const h = harness(root, store);
+  const stale = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+  h.state.interruptionGates.set('same-task', { reached: stale.reached, release: stale.release.promise });
+  const core = h.create();
+  core.start();
+  const staleSummary = core.summary();
+  await stale.reached.promise;
+
+  const swapped = await open('owner-a');
+  swapped.drizzle.update(sessions).set({ activeTurnStartedAt: 2_000 }).where(eq(sessions.id, 'same-task')).run();
+  store.set('same-task', { kind: 'queued', id: 'queued-new' });
+  core.resumeAfterHold();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  assert.equal(core.receiptId('same-task'), 'queued-new');
+  assert.equal(core.isAutoContinuePending('same-task', 2_000), true);
+  assert.equal(h.timers.pending(120_000), 1);
+  const patchesBefore = h.patches.length;
+
+  stale.release.resolve();
+  await staleSummary;
+  await drain();
+  assert.equal(core.receiptId('same-task'), 'queued-new');
+  assert.equal(core.isAutoContinuePending('same-task', 2_000), true);
+  assert.equal(h.timers.pending(120_000), 1);
+  assert.equal(h.patches.length, patchesBefore);
+  assert.deepEqual(h.calls.resume, []);
+});
+
+test('an unexpected failure while settling restored markers still returns the summary and the manual candidates', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'restored-task', 2_000);
+  seed(client, 'manual-task', 3_000);
+  const h = harness(root, new Map([['restored-task', { kind: 'queued', id: 'queued-restored' }]]));
+  h.control.ineligible.add('manual-task');
+  h.state.failDispatchTimer = true;
+  const core = h.create();
+  core.start();
+
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  assert.deepEqual(await core.candidates(), (await mainCandidates()).filter(row => row.sessionId === 'manual-task'));
+  assert.equal(core.receiptId('restored-task'), 'queued-restored');
   assert.deepEqual(h.calls.resume, []);
 });
