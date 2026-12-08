@@ -12135,11 +12135,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await reconcileBotModelRoute(sessionId, true);
       if (beforeApply) {
         stage = 'direct-send:beforeApply';
+        const pendingBeforeImSync = agentSwitchPending.get(sessionId);
         // 回调(IM 渠道默认跟随对齐)返回 true = 跟随切换被暂缓(会话有后台工作 / 待处理
         // 交互): 本次不能再走通用意图应用 —— 那里只看 isTurnRunning, 会把刚登记的意图
         // 立即应用, 跨引擎时关闭并重建仍在承载后台工作的 Session, 绕过跟随自己的安全
         // 边界(PR #5155 review P1)。意图留待安全边界 / 下一条消息。
         deferPendingApply = (await beforeApply()) === true;
+        // IM route sync swallows failed follow errors after withdrawing its system intent.
+        // The initial restore above was intentionally skipped while that intent existed,
+        // so retry it now that the failed intent no longer blocks the scope. A successful
+        // complete route retires the baseline when it lands; this restores only a baseline
+        // that still belongs to the owner after a withdrawn configuration intent.
+        if (
+          !selection && !scheduledModelOverride &&
+          pendingBeforeImSync?.configStaged === true &&
+          pendingBeforeImSync.cindyAutoRelocation === undefined &&
+          !agentSwitchPending.get(sessionId)
+        ) {
+          await scheduledModelScope.restore(sessionId);
+        }
       }
       stage = 'direct-send:applyPendingAgentSwitchIfIdle';
       if (!deferPendingApply) {
