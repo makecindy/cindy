@@ -326,12 +326,23 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       assertOwnerUnchanged();
       await deps.onBeforeDelete?.(request.botId);
       assertOwnerUnchanged();
-      await deleteProfileAndDetachSessions(
-        request.botId,
-        sessionIds,
-        request.keepTaskHistory === true,
-        projectSessionIds,
-      );
+      try {
+        await deleteProfileAndDetachSessions(
+          request.botId,
+          sessionIds,
+          request.keepTaskHistory === true,
+          projectSessionIds,
+        );
+      } catch (error) {
+        assertOwnerUnchanged();
+        const remaining = await getDbClient().drizzle.select({ id: botProfiles.id })
+          .from(botProfiles).where(eq(botProfiles.id, request.botId)).limit(1)
+          .catch(() => { throw error; });
+        assertOwnerUnchanged();
+        if (remaining.length) throw error;
+        preparationWarnings.push('DELETED_BOT_TASK_CLEANUP_PENDING');
+        log.warn('Bot task cleanup failed after committed deletion', { botId: request.botId, error: String(error) });
+      }
       try {
         await cancelPending();
       } catch {

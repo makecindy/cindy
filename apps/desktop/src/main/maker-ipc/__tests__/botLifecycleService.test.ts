@@ -169,7 +169,7 @@ describe('Bot lifecycle coordinator', () => {
     });
   }
 
-  it.each(['success', 'rollback', 'journal-write-failure'])(
+  it.each(['success', 'rollback', 'journal-write-failure', 'postcommit-failure'])(
     'coordinates permanent deletion with pending workspace relocation: %s', async (scenario) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-buddy-delete-move-'));
     const owner = path.join(root, 'owner');
@@ -182,6 +182,14 @@ describe('Bot lifecycle coordinator', () => {
       vi.mocked(removeBotProfileFolder).mockImplementation(() => fs.rm(home, { recursive: true }));
       await requestWorkspaceMove(owner, 'bot-1', target, () => {});
       if (scenario === 'rollback') deleteProfileAndDetachSessions.mockRejectedValueOnce(new Error('deletion rolled back'));
+      if (scenario === 'postcommit-failure') {
+        const commit = deleteProfileAndDetachSessions.getMockImplementation()!;
+        deleteProfileAndDetachSessions.mockImplementationOnce(async (botId: string, sessionIds: string[], keepTaskHistory: boolean) => {
+          await commit(botId, sessionIds, keepTaskHistory);
+          expect(row(sqlite, 'bot_profiles', botId)).toBeUndefined();
+          throw new Error('task cleanup failed after commit');
+        });
+      }
       if (scenario === 'journal-write-failure') {
         const rename = fs.rename.bind(fs);
         vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
@@ -200,8 +208,9 @@ describe('Bot lifecycle coordinator', () => {
       const result = await deletion;
       expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
       await expect(fs.lstat(home)).rejects.toMatchObject({ code: 'ENOENT' });
-      expect((await workspaceMoveStatus(owner, 'bot-1')).phase).toBe(scenario === 'success' ? 'cancelled' : 'pending');
+      expect((await workspaceMoveStatus(owner, 'bot-1')).phase).toBe(scenario === 'journal-write-failure' ? 'pending' : 'cancelled');
       if (scenario === 'journal-write-failure') expect(result.warnings).toContain('WORKSPACE_MOVE_CANCELLATION_PENDING');
+      if (scenario === 'postcommit-failure') expect(result.warnings).toContain('DELETED_BOT_TASK_CLEANUP_PENDING');
       await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       vi.mocked(removeBotProfileFolder).mockReset();
