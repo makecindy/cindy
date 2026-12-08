@@ -21,6 +21,7 @@ export default {
     'return-reenable': { about: 'Checked previously disabled model survives wizard back and custom save' },
     'custom-port': { about: 'Azure and Vertex custom ports stay custom and are saved unchanged' },
     'local-noauth': { about: 'Local empty key remains editable; key changes affect test auth and saving keeps no-auth' },
+    'realtime-http': { about: 'The provider form explains why a model added as Realtime cannot use non-loopback HTTP and clears the hint for HTTPS' },
     reenable: { about: 'A checked model with an old disabled draft is enabled in the saved payload' },
     empty: { about: 'HTML design: one default connection, collapsed manual entry and bottom actions' },
     return: { about: 'Return from the identified wizard with inputs preserved and no automatic navigation' },
@@ -147,6 +148,25 @@ export default {
       await page.getByRole('button', { name: await ui.t('settings.providers.connection.saveProvider'), exact: true }).click();
       await page.waitForFunction(() => window.providerP1Evidence?.saved);
       assert.equal(await page.evaluate(() => window.providerP1Evidence.saved.auth.method), 'none');
+      return;
+    }
+    if (ui.case === 'realtime-http') {
+      const dialog = page.getByRole('dialog');
+      await dialog.getByPlaceholder(await ui.t('settings.providers.custom.fields.namePlaceholder')).fill('Example Gateway');
+      const url = dialog.getByLabel(await ui.t('settings.providers.custom.fields.baseUrl'), { exact: true });
+      await url.fill('http://gateway.example/v1');
+      await dialog.getByRole('button', { name: await ui.t('settings.providers.connection.manualAdd'), exact: true }).click();
+      await dialog.getByLabel(await ui.t('settings.providers.connection.manualId'), { exact: true }).fill('example-voice');
+      await dialog.getByRole('combobox', { name: await ui.t('settings.providers.custom.fields.modelType'), exact: true }).click();
+      await page.getByRole('option', { name: await ui.t('newChat.modelSelector.category.realtime'), exact: true }).click();
+      await dialog.getByRole('button', { name: await ui.t('settings.providers.custom.fields.addModel'), exact: true }).click();
+      await dialog.getByRole('button', { name: await ui.t('settings.providers.connection.manualAdd'), exact: true }).click();
+      const hint = dialog.getByText(await ui.t('settings.providers.connection.realtimeHttpsRequired'), { exact: true });
+      if (ui.role === 'after') await hint.waitFor({ state: 'visible' });
+      await ui.capture('blocked-http', { locator: dialog });
+      await url.fill('https://gateway.example/v1');
+      await hint.waitFor({ state: 'hidden' });
+      await ui.capture('https', { locator: dialog });
       return;
     }
     if (ui.case === 'empty') {

@@ -5277,6 +5277,7 @@
         "manualModel": "Model ID (isi jika tidak bisa dideteksi otomatis)",
         "modelTypeAutomatic": "Deteksi otomatis",
         "manualModelTypeHint": "ID yang sama bisa dipakai untuk memperbarui tipenya. Deteksi otomatis memulihkan tipe dari katalog.",
+        "realtimeHttpsRequired": "Alamat HTTP ini bukan alamat loopback, jadi tidak dapat digunakan untuk suara real-time. Masukkan URL HTTPS dari penyedia Anda.",
         "mediaOnlyTestHint": "Koneksi ini hanya berisi model non-obrolan. Ambil daftar model untuk memeriksa akses katalog; eksekusi model tidak diuji di sini.",
         "manualAdd": "Tambah model secara manual",
         "manualId": "Model ID",

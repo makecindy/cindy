@@ -5368,6 +5368,7 @@
         "manualModel": "ID de modèles (si la détection n'est pas disponible)",
         "modelTypeAutomatic": "Détecter automatiquement",
         "manualModelTypeHint": "Utilisez le même ID pour mettre à jour son type. La détection automatique restaure le type du catalogue.",
+        "realtimeHttpsRequired": "Cette adresse HTTP n’est pas une adresse de bouclage et ne peut donc pas servir à la voix en temps réel. Saisissez l’URL HTTPS de votre fournisseur.",
         "mediaOnlyTestHint": "Cette connexion ne contient que des modèles autres que de conversation. Récupérez la liste des modèles pour vérifier l'accès au catalogue ; l'exécution des modèles n'est pas testée ici.",
         "manualAdd": "Ajouter un modèle manuellement",
         "manualId": "ID du modèle",

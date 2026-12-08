@@ -5229,6 +5229,7 @@
         "manualModel": "モデル ID（自動取得できない場合）",
         "modelTypeAutomatic": "自動判別",
         "manualModelTypeHint": "同じ ID で種類を更新できます。自動判別を選ぶと、カタログの種類に戻ります。",
+        "realtimeHttpsRequired": "この HTTP アドレスはループバックアドレスではないため、リアルタイム音声には使用できません。プロバイダーの HTTPS URL を入力してください。",
         "mediaOnlyTestHint": "この接続にはチャット以外のモデルのみが含まれています。モデル一覧の取得でカタログへのアクセスを確認できます。ここではモデルの実行はテストしません。",
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",

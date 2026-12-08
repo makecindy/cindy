@@ -5368,6 +5368,7 @@
         "manualModel": "IDs dos modelos (se a descoberta estiver indisponível)",
         "modelTypeAutomatic": "Detectar automaticamente",
         "manualModelTypeHint": "Use o mesmo ID para atualizar seu tipo. A detecção automática restaura o tipo do catálogo.",
+        "realtimeHttpsRequired": "Este endereço HTTP não é de loopback e não pode ser usado para voz em tempo real. Insira a URL HTTPS do seu provedor.",
         "mediaOnlyTestHint": "Esta conexão tem apenas modelos que não são de conversa. Busque a lista de modelos para verificar o acesso ao catálogo; a execução dos modelos não é testada aqui.",
         "manualAdd": "Adicionar um modelo manualmente",
         "manualId": "ID do modelo",

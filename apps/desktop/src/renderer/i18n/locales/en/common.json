@@ -5291,6 +5291,7 @@
         "manualModel": "Model IDs (if discovery is unavailable)",
         "modelTypeAutomatic": "Detect Automatically",
         "manualModelTypeHint": "Use the same ID to update its type. Automatic detection restores the catalog type.",
+        "realtimeHttpsRequired": "This HTTP address isn’t a loopback address, so it can’t be used for realtime voice. Enter your provider’s HTTPS URL.",
         "mediaOnlyTestHint": "This connection has only non-chat models. Fetch the model list to check catalog access; model execution is not tested here.",
         "manualAdd": "Add a model manually",
         "manualId": "Model ID",

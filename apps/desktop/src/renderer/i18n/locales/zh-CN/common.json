@@ -5229,6 +5229,7 @@
         "manualModel": "模型 ID（无法自动获取时填写）",
         "modelTypeAutomatic": "自动识别",
         "manualModelTypeHint": "同一 ID 可更新类型；自动识别会恢复目录中的类型。",
+        "realtimeHttpsRequired": "此 HTTP 地址不是回环地址，无法用于实时语音。请填写供应商提供的 HTTPS 地址。",
         "mediaOnlyTestHint": "此连接仅含非对话模型。可获取模型列表检查目录访问，此处不验证模型调用。",
         "manualAdd": "手动添加模型",
         "manualId": "模型 ID",

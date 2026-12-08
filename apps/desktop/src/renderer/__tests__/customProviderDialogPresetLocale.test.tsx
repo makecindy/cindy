@@ -753,3 +753,41 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect((await saved())[1]).toEqual({ 'claude-code': 'fake-cc-new-key', codex: 'fake-pi-new-key', pi: 'fake-pi-new-key' });
   });
 });
+
+describe('ProviderConnectionDialog realtime voice URL guidance', () => {
+  const hint = 'settings.providers.connection.realtimeHttpsRequired';
+  const http = 'http://gateway.example/v1';
+  const modalities = { input: ['audio'], output: ['audio'] };
+
+  async function open(models: NonNullable<CustomProviderConfig['runtimes']['codex']>['models']) {
+    vi.mocked(readCustomProviderKey).mockResolvedValue('fixture-key');
+    await act(async () => {
+      render(<ProviderConnectionDialog
+        initial={{ id: 'gateway', name: 'Example Gateway', runtimes: { codex: { baseUrl: http, models } } }}
+        focusAgent="codex" onSaved={vi.fn()} onClose={vi.fn()}
+      />);
+    });
+    return screen.getByLabelText('settings.providers.custom.fields.baseUrl');
+  }
+
+  it('explains the non-loopback HTTP block and removes the hint for HTTPS and loopback HTTP', async () => {
+    const input = await open([{ id: 'voice', name: 'Voice', mode: 'realtime', modalities }]);
+    expect(input.getAttribute('aria-describedby')).toBe(screen.getByText(hint).id);
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    for (const url of ['https://gateway.example/v1', 'http://localhost:8080/v1', 'http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1']) {
+      fireEvent.change(input, { target: { value: url } });
+      expect(screen.queryByText(hint)).toBeNull();
+    }
+    fireEvent.change(input, { target: { value: http } });
+    expect(screen.getByText(hint)).toBeTruthy();
+  });
+
+  it('does not show realtime voice guidance for unrelated models on the same HTTP connection', async () => {
+    await open([
+      { id: 'chat', name: 'Chat', mode: 'chat' },
+      { id: 'dictation', name: 'Dictation', mode: 'realtime', modalities: { input: ['audio'], output: ['text'] } },
+      { id: 'speech', name: 'Speech', mode: 'audio_speech' },
+    ]);
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+});

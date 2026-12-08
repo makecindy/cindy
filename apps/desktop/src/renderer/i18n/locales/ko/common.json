@@ -5229,6 +5229,7 @@
         "manualModel": "모델 ID (자동으로 가져올 수 없는 경우)",
         "modelTypeAutomatic": "자동 감지",
         "manualModelTypeHint": "같은 ID로 유형을 변경할 수 있습니다. 자동 감지를 선택하면 카탈로그의 유형으로 돌아갑니다.",
+        "realtimeHttpsRequired": "이 HTTP 주소는 루프백 주소가 아니므로 실시간 음성에 사용할 수 없습니다. 제공자의 HTTPS URL을 입력하세요.",
         "mediaOnlyTestHint": "이 연결에는 채팅 이외의 모델만 있습니다. 모델 목록을 가져와 카탈로그 접근을 확인할 수 있습니다. 여기서는 모델 실행을 테스트하지 않습니다.",
         "manualAdd": "모델 직접 추가",
         "manualId": "모델 ID",

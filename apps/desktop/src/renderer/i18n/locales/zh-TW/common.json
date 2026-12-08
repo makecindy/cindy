@@ -5229,6 +5229,7 @@
         "manualModel": "模型 ID（無法自動取得時填寫）",
         "modelTypeAutomatic": "自動辨識",
         "manualModelTypeHint": "相同 ID 可更新類型；自動辨識會恢復目錄中的類型。",
+        "realtimeHttpsRequired": "此 HTTP 位址不是迴路位址，無法用於即時語音。請輸入供應商提供的 HTTPS 位址。",
         "mediaOnlyTestHint": "此連線僅含非對話模型。可取得模型列表檢查目錄存取，此處不驗證模型呼叫。",
         "manualAdd": "手動新增模型",
         "manualId": "模型 ID",
