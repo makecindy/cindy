@@ -15,6 +15,7 @@ import { remoteSessionStore } from '@/session/remoteSessionStore';
 import {
   getOptimisticallyReadMobileRunIds,
   hasMobilePendingRemoteReadsForDevice,
+  markMobileScheduleRunsReadOptimistically,
   replayMobilePendingRemoteReadsForDevice,
   resetMobileRemoteReadReplayForTests,
   subscribeMobileReplayedScheduleReads,
@@ -694,6 +695,34 @@ describe('task list mark-read', () => {
     if (hostRead) expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
     else expect(remoteSessionStore.getSessionLiveActivity('task')).toMatchObject(activity);
     expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false);
+  });
+
+  it.each(['success', 'permanent failure'] as const)('preserves a replacement schedule scan when an old lookup settles with %s', async outcome => {
+    const enqueueScan = (completionToken: string) => {
+      remoteSessionStore.applySessionActivity('host', { sessionId: 'task', phase: 'completed', attention: true, completionToken });
+      markMobileScheduleRunsReadOptimistically('host', 'task', [], {
+        needsIndexScan: true,
+        incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch('task'),
+      });
+    };
+    const index = (runId: string) => new Map([['task', { scheduleId: 'schedule', unreadRunIds: [runId] }]]);
+    const firstLookup = Promise.withResolvers<ReturnType<typeof index>>();
+    const loadScheduleIndex = vi.fn().mockReturnValueOnce(firstLookup.promise).mockResolvedValue(index('new-run'));
+    mocks.invoke.mockResolvedValue(undefined);
+    enqueueScan('turn-1');
+    const replay = replayMobilePendingRemoteReadsForDevice({
+      deviceId: 'host', invoke: mocks.invoke as RemoteInvoke, isStillCurrent: () => true, loadScheduleIndex,
+    });
+    expect(loadScheduleIndex).toHaveBeenCalledTimes(1);
+    enqueueScan('turn-2');
+    if (outcome === 'success') firstLookup.resolve(index('old-run'));
+    else firstLookup.reject(new Error('PERMISSION_DENIED'));
+    await replay;
+    await vi.waitFor(() => expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false));
+    expect(loadScheduleIndex).toHaveBeenCalledTimes(2);
+    expect(mocks.invoke.mock.calls.map(call => call.slice(0, 3))).toEqual([
+      ['host', 'maker:schedule:mark-run-read', ['new-run']],
+    ]);
   });
 
   it.each([false, true])('replays a replacement receipt after the old invocation settles (old rejected: %s)', async rejectOld => {

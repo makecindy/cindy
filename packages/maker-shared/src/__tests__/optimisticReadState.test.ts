@@ -273,7 +273,7 @@ describe('Device-Link remote attention suppression & pending read queue', () => 
     queue.revertScheduleRunRead('dev-1', 'run-2');
     expect([...queue.getOptimisticallyReadRunIds('dev-1')]).toEqual(['run-1']);
     expect(queue.getPendingScheduleReads('dev-1')).toEqual([
-      { deviceId: 'dev-1', sessionId: 'sess-1', runIds: [], needsIndexScan: true, incomingEpoch: 1 },
+      { deviceId: 'dev-1', sessionId: 'sess-1', runIds: [], indexScan: { incomingEpoch: 1 } },
     ]);
 
     queue.reconcileDeviceUnreadRuns('dev-1', new Set(['run-3']));
@@ -289,6 +289,21 @@ describe('Device-Link remote attention suppression & pending read queue', () => 
     owner = 'acct-2';
     expect(queue.hasPendingForDevice('dev-1')).toBe(false);
     unsub();
+  });
+
+  it('only settles the captured schedule scan, even when its replacement has the same epoch', () => {
+    const queue = createPendingRemoteReadQueue({ current: () => 'acct', isCurrent: owner => owner === 'acct' });
+    queue.markScheduleRunsRead('dev', 'sess', [], { needsIndexScan: true, incomingEpoch: 1 });
+    const original = queue.getPendingScheduleReads('dev')[0]!.indexScan!;
+    queue.noteSessionSuperseded('dev', 'sess');
+    queue.markScheduleRunsRead('dev', 'sess', [], { needsIndexScan: true, incomingEpoch: 1 });
+    const replacement = queue.getPendingScheduleReads('dev')[0]!.indexScan!;
+
+    expect(queue.settlePendingIndexScan('dev', 'sess', original)).toBe(false);
+    expect(queue.settlePendingIndexScan('dev', 'sess', original, ['old-run'])).toBe(false);
+    expect(queue.settlePendingIndexScan('dev', 'sess', replacement, ['new-run'])).toBe(true);
+    expect([...queue.getOptimisticallyReadRunIds('dev')]).toEqual(['new-run']);
+    expect(queue.getPendingScheduleReads('dev')[0]).toMatchObject({ runIds: ['new-run'], indexScan: undefined });
   });
 
   it('prunes permanent mention failures on re-acknowledge/reconcile and preserves in-flight batch order on concurrent retry', async () => {

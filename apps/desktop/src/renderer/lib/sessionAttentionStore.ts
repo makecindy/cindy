@@ -135,6 +135,7 @@ const inflightReceiptSessions = new Map<string, {
 }>();
 
 const RECEIPT_SUPERSEDED = 'RECEIPT_SUPERSEDED';
+const RECEIPT_TARGET_UNINDEXED = Symbol('RECEIPT_TARGET_UNINDEXED');
 
 let remoteTerminalErrorProbe: ((sessionId: string) => boolean) | null = null;
 
@@ -224,7 +225,7 @@ function flushPendingRemoteReceipt(sessionId: string): void {
   if (!pending) return;
   const deviceId = getSessionDeviceId(sessionId);
   if (deviceId === undefined) return;
-  if (pending.transportRetry && !isRemoteReceiptTargetCurrent(sessionId, pending.transportRetry)) {
+  if (pending.transportRetry && remoteReceiptTargetState(sessionId, pending.transportRetry) === 'stale') {
     pendingRemoteReceipts.delete(sessionId);
     return;
   }
@@ -242,9 +243,11 @@ function flushPendingRemoteReceipt(sessionId: string): void {
   sendRemoteReceipt(sessionId, pending.receiptClass);
 }
 
-function isRemoteReceiptTargetCurrent(sessionId: string, target: { deviceId: string; era: number }): boolean {
+function remoteReceiptTargetState(sessionId: string, target: { deviceId: string; era: number }): 'current' | 'unindexed' | 'stale' {
+  if (attentionEraOf(sessionId) !== target.era) return 'stale';
   const deviceId = getSessionDeviceId(sessionId);
-  return (deviceId === undefined || deviceId === target.deviceId) && attentionEraOf(sessionId) === target.era;
+  if (deviceId === undefined) return 'unindexed';
+  return deviceId === target.deviceId ? 'current' : 'stale';
 }
 
 function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass): void {
@@ -277,23 +280,26 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
     if (!isDataOwnerGenerationCurrent(owner)) {
       throw new Error('OWNER_CHANGED');
     }
-    if (!isCurrentAttempt() || !isRemoteReceiptTargetCurrent(sessionId, attempt)) {
+    const target = remoteReceiptTargetState(sessionId, attempt);
+    if (!isCurrentAttempt() || target === 'stale') {
       throw new Error(RECEIPT_SUPERSEDED);
     }
+    if (target === 'unindexed') throw RECEIPT_TARGET_UNINDEXED;
     return invoke(deviceId, 'notification:clear-session-attention', [sessionId, wireIntent]);
   }).then(
     () => {
-      if (!releaseInflight() || !isRemoteReceiptTargetCurrent(sessionId, attempt)) return;
+      if (!releaseInflight() || remoteReceiptTargetState(sessionId, attempt) === 'stale') return;
       settleActivity?.(true);
     },
     (err) => {
       if (!releaseInflight()) return;
-      if (!isRemoteReceiptTargetCurrent(sessionId, attempt) || String(err).includes(RECEIPT_SUPERSEDED)) return;
-      if (!isTransientRemoteError(err)) {
+      if (remoteReceiptTargetState(sessionId, attempt) === 'stale' || String(err).includes(RECEIPT_SUPERSEDED)) return;
+      if (err !== RECEIPT_TARGET_UNINDEXED && !isTransientRemoteError(err)) {
         settleActivity?.(formatRemoteError(err).includes('CHANNEL_NOT_ALLOWED'));
         return;
       }
       const prev = pendingRemoteReceipts.get(sessionId);
+      if (prev && !prev.transportRetry) return;
       pendingRemoteReceipts.set(sessionId, {
         receiptClass:
           prev && RECEIPT_CLASS_RANK[prev.receiptClass] > RECEIPT_CLASS_RANK[receiptClass]
@@ -322,15 +328,22 @@ export function clearSystemSessionAttention(
   if (typeof window === 'undefined') return;
   const clear = window.electronAPI?.notificationClearSessionAttention;
   if (clear) void clear(sessionId, intent).catch(() => undefined);
+  const deviceId = getSessionDeviceId(sessionId);
+  const pending = pendingRemoteReceipts.get(sessionId);
   const knownRemote =
-    getSessionDeviceId(sessionId) !== undefined
+    deviceId !== undefined
+    || pending !== undefined
+    || inflightReceiptSessions.has(sessionId)
     || remoteReceiptReadySessionIds.has(sessionId)
     || remoteReceiptSyncGens.has(sessionId);
   if (!knownRemote) return;
   const receiptClass: RemoteReceiptClass = intent === 'explicit' ? 'explicit-action' : 'passive';
   const releaseGen = syncGenOf(sessionId).startedGen + 1;
-  const pending = pendingRemoteReceipts.get(sessionId);
-  const prev = pending?.transportRetry && !isRemoteReceiptTargetCurrent(sessionId, pending.transportRetry) ? undefined : pending;
+  const retryState = pending?.transportRetry && remoteReceiptTargetState(sessionId, pending.transportRetry);
+  if (intent === 'explicit' && deviceId === undefined) {
+    inflightReceiptSessions.delete(sessionId);
+  }
+  const prev = retryState === 'stale' || (retryState === 'unindexed' && intent === 'explicit') ? undefined : pending;
   pendingRemoteReceipts.set(sessionId, {
     receiptClass:
       prev && RECEIPT_CLASS_RANK[prev.receiptClass] > RECEIPT_CLASS_RANK[receiptClass]

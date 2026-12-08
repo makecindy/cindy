@@ -281,7 +281,7 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     }
   });
 
-  it.each(['backoff', 'queued'] as const)('does not inherit a %s receipt when the owning device changes', async stage => {
+  it.each(['backoff', 'queued'] as const)('keeps a new explicit clear separate from a %s receipt during device reindexing', async stage => {
     vi.useFakeTimers();
     try {
       seedRemote();
@@ -291,17 +291,44 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       if (stage === 'queued') await vi.advanceTimersByTimeAsync(30_000);
 
       remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
+      deviceLinkInvokeMock.mockClear();
+      deviceLinkInvokeMock.mockResolvedValue(undefined);
+      clearSystemSessionAttention('rs1', 'explicit');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+
       remoteProjectsStore.setDeviceSessions('dev2', 'Other device', [{ id: 'rs1' } as never]);
+      flushPendingRemoteReceiptsForDevice('dev2');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev2', 'notification:clear-session-attention', ['rs1', 'explicit']);
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      remoteProjectsStore.setDeviceSessions('dev2', 'Other device', []);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['dev1', 'dev2'])('suspends backoff without a device and only resumes for the original device (%s)', async nextDevice => {
+    vi.useFakeTimers();
+    try {
+      seedRemote();
+      deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
+      clearSystemSessionAttention('rs1', 'explicit');
+      remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
       deviceLinkInvokeMock.mockClear();
       deviceLinkInvokeMock.mockResolvedValue(undefined);
       await vi.advanceTimersByTimeAsync(30_000);
       expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
 
-      clearSystemSessionAttention('rs1', 'explicit');
-      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev2', 'notification:clear-session-attention', ['rs1', 'explicit']);
+      remoteProjectsStore.setDeviceSessions(nextDevice, nextDevice, [{ id: 'rs1' } as never]);
+      flushPendingRemoteReceiptsForDevice(nextDevice);
+      if (nextDevice === 'dev1') {
+        expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', 'explicit']);
+      } else {
+        expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+      }
       await vi.advanceTimersByTimeAsync(0);
     } finally {
-      remoteProjectsStore.setDeviceSessions('dev2', 'Other device', []);
+      remoteProjectsStore.setDeviceSessions(nextDevice, nextDevice, []);
       vi.useRealTimers();
     }
   });

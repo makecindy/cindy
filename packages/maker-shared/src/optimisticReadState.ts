@@ -708,8 +708,11 @@ export interface PendingRemoteScheduleReadReplay {
   deviceId: string;
   sessionId: string;
   runIds: string[];
-  needsIndexScan: boolean;
-  incomingEpoch?: number;
+  indexScan?: RemoteScheduleIndexScan;
+}
+
+interface RemoteScheduleIndexScan {
+  readonly incomingEpoch?: number;
 }
 
 export interface PendingRemoteReadQueue {
@@ -729,7 +732,7 @@ export interface PendingRemoteReadQueue {
   noteSessionSuperseded(deviceId: string, sessionId: string): void;
   getPendingAttention(deviceId: string): PendingRemoteAttentionReplay[];
   getPendingScheduleReads(deviceId: string): PendingRemoteScheduleReadReplay[];
-  clearPendingIndexScan(deviceId: string, sessionId: string): void;
+  settlePendingIndexScan(deviceId: string, sessionId: string, scan: RemoteScheduleIndexScan, runIds?: readonly string[]): boolean;
   hasPendingForDevice(deviceId: string): boolean;
   clearDevice(deviceId: string): void;
   subscribe(listener: () => void): () => void;
@@ -751,7 +754,7 @@ interface RemoteScheduleDeviceState<Owner> {
   owner: Owner;
   optimisticRunIds: Set<string>;
   pendingRunIdsBySession: Map<string, Set<string>>;
-  pendingIndexScanBySession: Map<string, number | undefined>;
+  pendingIndexScanBySession: Map<string, RemoteScheduleIndexScan>;
 }
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -882,9 +885,9 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
       }
     }
     if (options.needsIndexScan) {
-      if (!state.pendingIndexScanBySession.has(sessionId)
-        || state.pendingIndexScanBySession.get(sessionId) !== options.incomingEpoch) {
-        state.pendingIndexScanBySession.set(sessionId, options.incomingEpoch);
+      const pendingScan = state.pendingIndexScanBySession.get(sessionId);
+      if (!pendingScan || pendingScan.incomingEpoch !== options.incomingEpoch) {
+        state.pendingIndexScanBySession.set(sessionId, { incomingEpoch: options.incomingEpoch });
         changed = true;
       }
     }
@@ -987,17 +990,18 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
         deviceId,
         sessionId,
         runIds: [...(state.pendingRunIdsBySession.get(sessionId) ?? [])],
-        needsIndexScan: state.pendingIndexScanBySession.has(sessionId),
-        incomingEpoch: state.pendingIndexScanBySession.get(sessionId),
+        indexScan: state.pendingIndexScanBySession.get(sessionId),
       });
     }
     return out;
   }
 
-  function clearPendingIndexScan(deviceId: string, sessionId: string): void {
+  function settlePendingIndexScan(deviceId: string, sessionId: string, scan: RemoteScheduleIndexScan, runIds: readonly string[] = []): boolean {
     const state = scheduleByDevice.get(deviceId);
-    if (!state || !owners.isCurrent(state.owner)) return;
-    if (state.pendingIndexScanBySession.delete(sessionId)) emit();
+    if (!state || !owners.isCurrent(state.owner) || state.pendingIndexScanBySession.get(sessionId) !== scan) return false;
+    state.pendingIndexScanBySession.delete(sessionId);
+    if (!runIds.length || !markScheduleRunsRead(deviceId, sessionId, runIds, { pendingReplay: true })) emit();
+    return true;
   }
 
   function hasPendingForDevice(deviceId: string): boolean {
@@ -1035,7 +1039,7 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
     noteSessionSuperseded,
     getPendingAttention,
     getPendingScheduleReads,
-    clearPendingIndexScan,
+    settlePendingIndexScan,
     hasPendingForDevice,
     clearDevice,
     subscribe(listener) {

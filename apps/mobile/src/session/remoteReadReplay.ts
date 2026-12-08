@@ -247,7 +247,7 @@ export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplay
   const run = (async () => {
     const scheduleEntries = remoteReadQueue.getPendingScheduleReads(deviceId);
     const attentionEntries = remoteReadQueue.getPendingAttention(deviceId);
-    const scanSessions = scheduleEntries.filter(entry => entry.needsIndexScan).map(entry => entry.sessionId);
+    const scanSessions = scheduleEntries.filter(entry => entry.indexScan).map(entry => entry.sessionId);
     let activityReady = !params.reconcileActivity || (attentionEntries.length === 0 && scanSessions.length === 0);
     if (!activityReady) {
       const sessionIds = new Set([...attentionEntries.map(entry => entry.sessionId), ...scanSessions]);
@@ -281,29 +281,25 @@ export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplay
     for (const entry of scheduleEntries) {
       if (!valid()) return;
       const runIdsToSend = new Set(entry.runIds);
-      if (entry.needsIndexScan && activityReady) {
-        const currentEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(entry.sessionId) ?? 0;
-        if (entry.incomingEpoch !== undefined && currentEpoch !== entry.incomingEpoch) {
-          remoteReadQueue.clearPendingIndexScan(deviceId, entry.sessionId);
+      const scan = entry.indexScan;
+      if (scan && activityReady) {
+        const epochMatches = () => scan.incomingEpoch === undefined
+          || (remoteSessionStore.getSessionActivityIncomingEpoch?.(entry.sessionId) ?? 0) === scan.incomingEpoch;
+        const settleScan = (runIds?: readonly string[]) => remoteReadQueue.settlePendingIndexScan(deviceId, entry.sessionId, scan, runIds);
+        if (!epochMatches()) {
+          settleScan();
         } else if (loadScheduleIndex) {
           try {
             const index = await loadScheduleIndex(deviceId, maker, valid);
             if (!valid()) return;
-            const afterEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(entry.sessionId) ?? 0;
-            if (entry.incomingEpoch !== undefined && afterEpoch !== entry.incomingEpoch) {
-              remoteReadQueue.clearPendingIndexScan(deviceId, entry.sessionId);
-            } else {
-              const discovered = index.get(entry.sessionId)?.unreadRunIds ?? [];
+            const discovered = epochMatches() ? index.get(entry.sessionId)?.unreadRunIds ?? [] : [];
+            if (settleScan(discovered)) {
               for (const runId of discovered) runIdsToSend.add(runId);
-              if (discovered.length > 0) {
-                remoteReadQueue.markScheduleRunsRead(deviceId, entry.sessionId, discovered, { pendingReplay: true });
-              }
-              remoteReadQueue.clearPendingIndexScan(deviceId, entry.sessionId);
             }
           } catch (error) {
             if (!valid() || (error instanceof Error && error.message === 'OWNER_CHANGED')) return;
             if (!isRetryableReadError(error)) {
-              remoteReadQueue.clearPendingIndexScan(deviceId, entry.sessionId);
+              settleScan();
             }
           }
         }
