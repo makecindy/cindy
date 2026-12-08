@@ -185,6 +185,27 @@ it.each([true, false])('reserves deferred route input as a draft (custom route: 
   }
 });
 
+it.each([true, false])('persists the voice dictation marker only for a dictated first message (%s)', async (dictated) => {
+  const { bindings } = harness();
+  const releases: Array<() => void> = [];
+  try {
+    const prepared = await prepareNewSessionCreation({
+      ...bindings, effectiveDraft: {
+        ...bindings.effectiveDraft, workspaceKind: 'dialogue', ...(dictated ? { voiceDictation: true as const } : {}),
+      },
+      creatingWorktree: false, allowDialogueRecovery: true, sendAttachments: [],
+      worktreeIntent: { ...bindings.worktreeIntent, applicable: false },
+      onHoldDurableCreation: release => releases.push(release), onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+    expect(await prepared!.persistSubmittedDialogue!(prepared!.effectiveDraft)).toBe(true);
+    const item = getCurrentMobileOutboxRecords()[0]!.item;
+    if (dictated) expect(item.voiceDictation).toBe(true);
+    else expect('voiceDictation' in item).toBe(false);
+  } finally {
+    for (const release of releases) release();
+  }
+});
+
 it('retracts a persisted needsHostCreation record when the target device changes before handoff', async () => {
   const { bindings } = harness();
   let deviceChecks = 0;

@@ -584,3 +584,12 @@ export function buildClientDeviceNote(
   const hostRef = formatSourceRef(host.name, 'device_id', host.deviceId);
   return `${CLIENT_NOTE_PREAMBLE}本轮用户在${where}${deviceRef} 上远程操作本机${hostRef}。`;
 }
+
+export const VOICE_DICTATION_INPUT_NOTE =
+  '[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
+  + '本条消息全部或部分由语音转写而来，可能有同音字、专有名词或标点识别错误，请按上下文理解用户意图；'
+  + '不必指出转写错误，关键内容拿不准时再向用户确认。';
+
+export function buildVoiceDictationInputNote(marked: unknown): string | null {
+  return marked === true ? VOICE_DICTATION_INPUT_NOTE : null;
+}
