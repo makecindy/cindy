@@ -50,6 +50,7 @@ import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
 import { PluginModelPickerHost } from '@/cindy-brain/PluginModelPickerHost';
 import { LocalAgentConfirmationHost } from '@/components/LocalAgentConfirmationHost';
+import { MainConfirmationHost } from '@/components/MainConfirmationHost';
 import { ForgeOidcInstallConfirmHost } from '@/cindy-brain/ForgeOidcInstallConfirmHost';
 import { GhostInstallConsentHost } from '@/cindy-brain/GhostInstallConsentHost';
 const PluginUiHost = lazy(() => import('@/cindy-brain/PluginUiHost').then(module => ({ default: module.PluginUiHost })));
@@ -500,6 +501,7 @@ export function App() {
                               <GhostFormDialogHost />
                               <PluginModelPickerHost />
                               <LocalAgentConfirmationHost />
+                              <MainConfirmationHost />
                               <ForgeOidcInstallConfirmHost />
                               <GhostInstallConsentHost />
                               {!isSecondaryWindow() && !isSidebarWindow() && <SetupMigrationHost />}

@@ -41,6 +41,14 @@ import {
 } from '../shared/orgSplash';
 import { REMOTE_PLUGIN_SETTINGS_STATUS } from '../shared/remotePluginSettings.js';
 import {
+  MAIN_CONFIRMATION_ANSWER_CHANNEL,
+  MAIN_CONFIRMATION_DISMISSED_CHANNEL,
+  MAIN_CONFIRMATION_REQUEST_CHANNEL,
+  type MainConfirmationApi,
+  type MainConfirmationChoice,
+  type MainConfirmationRequest,
+} from '../shared/mainConfirmation';
+import {
   COPY_PNG_TO_CLIPBOARD_CHANNEL,
   type CopyPngToClipboardParams,
 } from '../shared/pngClipboard';
@@ -1200,6 +1208,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener('local-agent:connections-changed', receive);
     },
   },
+  mainConfirmation: {
+    onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) => {
+      const receive = (_event: Electron.IpcRendererEvent, request: MainConfirmationRequest) => listener(request);
+      ipcRenderer.on(MAIN_CONFIRMATION_REQUEST_CHANNEL, receive);
+      return () => ipcRenderer.removeListener(MAIN_CONFIRMATION_REQUEST_CHANNEL, receive);
+    },
+    onDismissed: (listener: (requestId: string) => void): (() => void) => {
+      const receive = (_event: Electron.IpcRendererEvent, requestId: string) => listener(requestId);
+      ipcRenderer.on(MAIN_CONFIRMATION_DISMISSED_CHANNEL, receive);
+      return () => ipcRenderer.removeListener(MAIN_CONFIRMATION_DISMISSED_CHANNEL, receive);
+    },
+    answer: (requestId: string, choice: MainConfirmationChoice): Promise<boolean> =>
+      ipcRenderer.invoke(MAIN_CONFIRMATION_ANSWER_CHANNEL, requestId, choice),
+  } satisfies MainConfirmationApi,
   modelFavoritesHost: {
     ready: () => ipcRenderer.send(FAVORITE_HOST_READY),
     changed: (stamp) => ipcRenderer.send(FAVORITE_HOST_CHANGED, stamp),

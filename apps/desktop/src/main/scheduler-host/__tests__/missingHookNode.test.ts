@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { warnMissingHookNode } from '../missing-hook-node.desktop.js';
 
 const ports = vi.hoisted(() => ({
-  node: vi.fn(), notify: vi.fn(), enabled: vi.fn(), sheet: vi.fn(),
+  node: vi.fn(), notify: vi.fn(), enabled: vi.fn(), confirmInWindow: vi.fn(), isHostWindow: vi.fn(() => true),
 }));
 vi.mock('../pre-run-hook.js', async importOriginal => ({
   ...await importOriginal<typeof import('../pre-run-hook.js')>(), legacyNodeExecutable: ports.node,
@@ -11,8 +11,12 @@ vi.mock('../pre-run-hook.js', async importOriginal => ({
 vi.mock('../../notificationService.js', () => ({ getDesktopNotificationsEnabled: ports.enabled }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
+vi.mock('../../mainConfirmation.js', () => ({
+  confirmInWindow: ports.confirmInWindow,
+  isMainConfirmationHostWindow: ports.isHostWindow,
+}));
 vi.mock('electron', () => ({
-  dialog: { showMessageBox: ports.sheet }, Notification: class {
+  Notification: class {
     static isSupported() { return true; }
     constructor(readonly options: unknown) {}
     show() { ports.notify(this.options); }
