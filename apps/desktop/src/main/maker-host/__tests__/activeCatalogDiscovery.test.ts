@@ -420,6 +420,41 @@ describe('active-catalog discovered augment', () => {
     });
   });
 
+  // Test value
+  // - Production entry and observable result: getActiveCatalog feeds Pi media execution from imageModels.
+  // - Bug basis: PR #6333 review P1; a Codex-only local patch must not alter a Pi media route.
+  // - Existing coverage gap: prior cases tested patch precedence but not patch.agents harness scope.
+  // - Minimal failure input: a Pi image model with image input enabled and a Codex-scoped false patch.
+  // - Tier: unit; in-memory custom provider and local override state.
+  it('does not apply a local media patch outside its agent scope', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    setLocalCatalogOverrides({
+      version: 1,
+      additions: {},
+      patches: {
+        'custom-image:image-model': {
+          agents: ['codex'],
+          base: { supportsImageInput: false },
+        },
+      },
+    });
+    setCustomProviderConfigs([{
+      id: 'custom-image',
+      name: 'Custom image provider',
+      auth: { method: 'apiKey' },
+      runtimes: { pi: {
+        baseUrl: 'https://image.example.invalid/v1',
+        imageApi: 'openai-images',
+        models: [{ id: 'image-model', name: 'Image model', mode: 'image_generation', supportsImageInput: true }],
+      } },
+    }]);
+
+    const mediaModel = getActiveCatalog().providers.find((provider) => provider.id === 'custom-image')
+      ?.imageModels?.find((model) => model.id === 'image-model');
+    expect(mediaModel?.sourceAgent).toBe('pi');
+    expect(mediaModel?.modalities?.input).toContain('image');
+  });
+
   it('keeps native subscription maxima through Registry refresh and Claude projection', () => {
     for (const window of [272000, 400000]) {
       const catalog = structuredClone(BUNDLED_CATALOG);
