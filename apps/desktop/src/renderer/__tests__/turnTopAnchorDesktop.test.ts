@@ -13,7 +13,7 @@ import type { ChatMessage } from '@/lib/makerChatStore';
 
 function createMessageItem(
   key: string,
-  message: Partial<ChatMessage> & { role: 'user' | 'assistant'; content: string },
+  message: Partial<ChatMessage> & { role: 'user' | 'assistant' | 'ask_user'; content: string },
 ): RenderItem {
   return {
     type: 'message',

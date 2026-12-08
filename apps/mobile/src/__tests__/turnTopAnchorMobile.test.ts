@@ -1331,5 +1331,12 @@ function productionHarness(options: {
       const visible = visibleMarkdownTextForHeightEstimate(codeBlock);
       expect(visible.length).toBeGreaterThan(5000);
     });
+
+    it('does not count image syntax inside fenced code blocks as rendered images', () => {
+      const codeWithImages = '```markdown\n' + Array.from({ length: 6 }, (_, i) => `![doc${i}](https://example.com/pic${i}.png)`).join('\n') + '\n```';
+      const item = makeMessageItem('a-code', 'assistant', `Here is code:\n\n${codeWithImages}`);
+      const reply = findMobileLatestTurnReply([makeMessageItem('u1', 'user', 'Show snippet'), item]);
+      expect(reply?.imageCount ?? 0).toBe(0);
+    });
   });
 });

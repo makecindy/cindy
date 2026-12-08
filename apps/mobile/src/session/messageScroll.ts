@@ -530,7 +530,8 @@ export function findMobileLatestTurnReply(
     const visibleText = visibleMarkdownTextForHeightEstimate(body);
     textLength += visibleText.length;
     lineCount += visibleText ? visibleText.split('\n').length : 0;
-    const imgMatches = body.match(/!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)/g);
+    const bodyWithoutCode = body.replace(/(?:```[\s\S]*?```|`[^`\n]+`)/g, '');
+    const imgMatches = bodyWithoutCode.match(/!\[[^\]\n]*\]\([^)\s]+(?:\s+"[^"]*")?\)/g);
     if (imgMatches) {
       imageCount += imgMatches.length;
     }

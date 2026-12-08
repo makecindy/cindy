@@ -3088,7 +3088,13 @@ export function MessageRenderer({
     if (!canUseReadingTail()) return;
     const saved = entryBookmarkRef.current;
     entryBookmarkRef.current = null;
-    if (!saved || shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) return;
+    if (!saved) return;
+    if (shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) {
+      if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+        anchoredTurnTopKeyRef.current = null;
+      }
+      return;
+    }
     if (!nearBottomRef.current) {
       const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
         ? checkTurnTopAnchorRef.current
