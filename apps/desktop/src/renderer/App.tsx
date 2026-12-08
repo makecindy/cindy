@@ -51,6 +51,7 @@ import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
 import { PluginModelPickerHost } from '@/cindy-brain/PluginModelPickerHost';
 import { LocalAgentConfirmationHost } from '@/components/LocalAgentConfirmationHost';
+import { MainConfirmationHost } from '@/components/MainConfirmationHost';
 import { RemoteControlConsentHost } from '@/components/RemoteControlConsentHost';
 import { ForgeOidcInstallConfirmHost } from '@/cindy-brain/ForgeOidcInstallConfirmHost';
 import { GhostInstallConsentHost } from '@/cindy-brain/GhostInstallConsentHost';
@@ -503,6 +504,7 @@ export function App() {
                               <GhostFormDialogHost />
                               <PluginModelPickerHost />
                               <LocalAgentConfirmationHost />
+                              <MainConfirmationHost />
                               <RemoteControlConsentHost />
                               <ForgeOidcInstallConfirmHost />
                               <GhostInstallConsentHost />

@@ -128,6 +128,7 @@ import type {
 import { normalizeAgentInputClearBoundaryMs } from '../../shared/agentInputQueue';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
+import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
 import { readBotCollaborationMeta } from '../../shared/botCollaboration';
 import { readBotDirectMessageMeta } from '../../shared/botDirectMessage';
 import {
@@ -670,6 +671,7 @@ export interface PendingPermission {
   displayName?: string;
   description?: string;
   suggestions?: unknown[];
+  sharedProviderTrust?: SharedProviderCredentialTrustInfo;
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   autoReviewReason?: string;
@@ -6099,6 +6101,7 @@ export function handleStreamEvent(
         displayName?: string;
         description?: string;
         suggestions?: unknown[];
+        sharedProviderTrust?: SharedProviderCredentialTrustInfo;
         autoReviewUnavailable?: boolean;
         autoReviewQuotaExhausted?: boolean;
         autoReviewReason?: string;
@@ -6114,6 +6117,7 @@ export function handleStreamEvent(
           description: data.description,
           sourceDescription: data.sourceDescription,
           suggestions: data.suggestions,
+          ...(data.sharedProviderTrust ? { sharedProviderTrust: data.sharedProviderTrust } : {}),
           autoReviewUnavailable: data.autoReviewUnavailable === true,
           ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
           autoReviewReason: data.autoReviewReason,
@@ -8047,6 +8051,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         });
         return;
       }
+      const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
       const data: CCAgentPermissionRequestPayload = {
         sessionId,
         requestId: request.requestId,
@@ -8056,6 +8061,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         displayName: typeof request.displayName === 'string' ? request.displayName : undefined,
         description: typeof request.description === 'string' ? request.description : undefined,
         suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
+        ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
         autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
         ...(metadata?.autoReviewUnavailable === true && metadata?.autoReviewUnavailableReason === 'quota_exhausted' ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: typeof metadata?.autoReviewReason === 'string' && metadata.autoReviewReason.trim()

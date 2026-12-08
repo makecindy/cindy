@@ -7568,6 +7568,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!composerShowSendButton) sendButtonFrameRef.current = null;
   const renderSessionPermissionButton = () => {
     if (isSharedTaskPeer(deviceId)) return null;
+    if (currentSession?.localAppToolPolicy) {
+      const label = t(currentSession.localAppToolPolicy === 'native' ? 'models.picker.nativePermissions' : 'models.picker.clientPermissions');
+      return (
+        <Text accessibilityLabel={label} numberOfLines={1} ellipsizeMode="tail"
+          style={[styles.composerActivityMetaText, styles.appPermissionLabel]} testID="session.permissionIndicator">
+          {label}
+        </Text>
+      );
+    }
     const presentation = permissionPresentation(displayPermissionMode, displayPermissionLabel);
     const accent = presentation.accent !== 'neutral'
       ? permissionAccentColor(presentation.accent, colors)
@@ -8943,7 +8952,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ?? displayPermissionMode;
   const selectSessionPermissionMode = useCallback((mode: string) => {
     void (async () => {
-      if (!currentSession) return;
+      if (!currentSession || currentSession.localAppToolPolicy) return;
       await runControlAction(
         () => maker.setPermissionMode(sessionId, mode),
         { permissionMode: mode },
@@ -12512,7 +12521,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ) : null}</MountOnFirstOpen>
         {currentSession && runtimeOptions ? (
           <NativePermissionSheet
-            visible={permissionSheetOpen && canUseRemoteSessionControls}
+            visible={permissionSheetOpen && canUseRemoteSessionControls && !currentSession.localAppToolPolicy}
             onClose={() => setPermissionSheetOpen(false)}
             activeMode={displayPermissionMode}
             disabled={controlBusy || !canUseRemoteSessionControls}
@@ -15893,6 +15902,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: 4,
     minWidth: 0,
   },
+  appPermissionLabel: { flexShrink: 1, minWidth: 0 },
   composerActivityMetaText: {
     color: colors.textSecondary,
     fontSize: typeScale.caption,

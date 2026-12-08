@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Aplikasi lokal · Akses penuh",
+    "clientPermissions": "Aplikasi lokal · Hanya alat aplikasi",
+    "permissionsManaged": "Aplikasi lokal mengontrol izin untuk tugas ini.",
     "createVisibleSessions": "Buat sesi yang terlihat di Cindy",
     "createVisibleSessionsHint": "Hanya berlaku untuk sesi yang dibuka aplikasi ini mulai sekarang. Pesan disimpan di Cindy; sesi yang sudah ada tetap disimpan saat dimatikan.",
     "saveFailed": "Gagal menyimpan pengaturan ini. Coba lagi.",
@@ -8015,7 +8018,26 @@
         "refusedNeedsApproval": "Identitas Agent-Net perangkat ini tidak cocok dengan catatan cloud sehingga beralih kembali ke Device Link. Coba gabung ulang di bawah, atau hapus perangkat ini di Perangkat Saya dari perangkat lain terlebih dahulu.",
         "refusedRejoin": "Gabung ulang ke Agent-Net",
         "refusedRejoining": "Menggabung ulang…",
-        "refusedRejoinRequiresRemoval": "Identitas Agent-Net lama untuk perangkat ini masih aktif. Hapus perangkat ini terlebih dahulu dari Perangkat Saya di perangkat lain, lalu pilih Gabung ulang ke Agent-Net di sini."
+        "refusedRejoinRequiresRemoval": "Identitas Agent-Net lama untuk perangkat ini masih aktif. Hapus perangkat ini terlebih dahulu dari Perangkat Saya di perangkat lain, lalu pilih Gabung ulang ke Agent-Net di sini.",
+        "unreadableCredentials": {
+          "bannerMessage": "Kredensial Agent-Net terenkripsi lokal di komputer ini tidak dapat didekripsi. Penyedia bersama reguler tetap berjalan lewat Device Link, sedangkan fitur Agent-Net terenkripsi dijeda.",
+          "bannerMessageOnlyEncrypted": "Kredensial Agent-Net terenkripsi lokal di komputer ini tidak dapat didekripsi. Koneksi dan berbagi khusus terenkripsi tetap dijeda hingga kredensial lokal direset.",
+          "bannerAction": "Cadangkan & reset",
+          "bannerDismiss": "Tutup pemberitahuan",
+          "cardHint": "Penyimpanan aman sistem tidak dapat mendekripsi berkas kredensial Agent-Net lokal (misalnya setelah perubahan kredensial Windows). Koneksi Device Link dan penyedia bersama reguler tetap berfungsi; cadangkan lalu reset kredensial lokal untuk memulihkan Agent-Net.",
+          "cardHintOnlyEncrypted": "Penyimpanan aman sistem tidak dapat mendekripsi berkas kredensial Agent-Net lokal. Karena mode khusus terenkripsi aktif, koneksi dan berbagi tetap dijeda hingga kamu mencadangkan dan mereset kredensial lokal.",
+          "cardAction": "Cadangkan & reset kredensial lokal",
+          "dialogTitle": "Cadangkan & reset kredensial Agent-Net lokal",
+          "dialogIntro": "Penyimpanan aman sistem tidak dapat mendekripsi berkas Agent-Net terenkripsi lokal di komputer ini.",
+          "dialogStepBackup": "Berkas terenkripsi yang tidak terbaca diganti nama menjadi cadangan .bak di komputer ini dan tidak dihapus.",
+          "dialogStepRegenerate": "Cindy membuat kredensial Agent-Net lokal baru dan menyambungkan ulang perangkat ini secara otomatis.",
+          "dialogStepReshare": "Berbagi terenkripsi privat yang sebelumnya diikuti mungkin perlu diikuti ulang; penyedia bersama reguler tetap berfungsi.",
+          "dialogOnlyEncryptedNote": "Mode khusus terenkripsi tetap diberlakukan hingga kredensial lokal direset.",
+          "confirmAction": "Cadangkan & reset kredensial",
+          "resetting": "Mereset…",
+          "resetDone": "Kredensial yang tidak terbaca dicadangkan dan penyambungan ulang dimulai",
+          "resetFailed": "Tidak dapat mereset kredensial Agent-Net lokal"
+        }
       },
       "sshAccess": {
         "title": "Izinkan perangkat lain terhubung ke komputer ini lewat SSH",
@@ -14596,6 +14618,15 @@
           "release": "Rilis",
           "repo": "Repositori"
         }
+      },
+      "failureHint": {
+        "title": "Rekan gagal membalas",
+        "one": "{{name}} tidak dapat membalas",
+        "oneAnonymous": "Rekan tidak dapat membalas",
+        "many_one": "{{count}} kegagalan balasan",
+        "many_other": "{{count}} kegagalan balasan",
+        "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
+        "dismissAll": "Hapus semua"
       }
     },
     "joined": {
@@ -14651,6 +14682,7 @@
       "unavailableHint": "Belum tersedia di komputer ini atau di target eksekusi saat ini. Atur koneksi atau izin sistemnya dulu.",
       "notOnThisComputer": "Tidak tersedia di komputer ini",
       "empty_toolset": "Tidak ada alat bawaan yang tersedia di target eksekusi ini.",
+      "mcpLoadFailed": "Daftar server MCP gagal dimuat.",
       "empty_mcp": "Belum ada server MCP kustom yang ditambahkan.",
       "empty_skill": "Belum ada Skill yang bisa dipilih.",
       "inputHandoff": {
@@ -17415,7 +17447,13 @@
       "saveEdit": "Simpan teks"
     },
     "sharedProviderCredential": {
-      "description": "Tugas ini memakai penyedia yang dibagikan, jadi isi yang dibaca Agent melewati komputer pembagi atau komputer lain yang mereka atur. Langkah ini mungkin melibatkan kredensial (seperti kunci atau .env) dan perlu konfirmasimu. Setelah memilih “Selalu izinkan untuk sesi ini”, operasi kredensial berikutnya dalam sesi ini tidak perlu konfirmasi tambahan; mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi."
+      "description": "Tugas ini memakai penyedia yang dibagikan, jadi isi yang dibaca Agent melewati komputer pembagi atau komputer lain yang mereka atur. Langkah ini mungkin melibatkan kredensial (seperti kunci atau .env) dan perlu konfirmasimu. Setelah memilih “Selalu izinkan untuk sesi ini”, operasi kredensial berikutnya dalam sesi ini tidak perlu konfirmasi tambahan; mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi.",
+      "descriptionWithOwner": "Tugas ini memakai penyedia yang dibagikan oleh {{name}}, jadi isi yang dibaca Agent melewati komputer mereka atau komputer lain yang mereka atur. Langkah ini mungkin melibatkan kredensial (seperti kunci atau .env) dan perlu konfirmasimu.",
+      "sessionApprovalHint": "Melewati konfirmasi kredensial berikutnya di tugas ini. Mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi.",
+      "trustHint": "Percayai {{name}} agar tidak ditanya setiap kali",
+      "trustHintWithProvider": "Percayai {{name}} ({{provider}}) agar tidak ditanya setiap kali",
+      "trustScope": "Hanya berlaku untuk berbagi ini di komputer ini. Bisa dimatikan kapan saja di Pengaturan → Penyedia model.",
+      "trustAction": "Percayai & izinkan"
     },
     "mediaDownload": {
       "title": "Izinkan mengunduh media yang dihasilkan?",
@@ -18242,6 +18280,7 @@
       "acpImagePromptTooLarge": "Pesan kamu tidak terkirim. Kirim lebih sedikit gambar sekaligus atau perkecil ukurannya, lalu coba lagi.",
       "piRetryHistoryTooLarge": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mencoba lagi setelah satu frame melewati batas lokal 16 MiB. Kamu bisa melanjutkan di tugas baru.",
       "piRetryHistoryUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mengirimnya. Kamu bisa mencoba lagi, atau melanjutkan di tugas baru.",
+      "upstreamServerError": "Layanan penyedia model mengembalikan galat (server_error). Balasan ini tidak selesai.",
       "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
       "messageNotSent": "Pesanmu tidak terkirim.",
       "sharedTurnBusy": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent masih memproses pesan sebelumnya. Coba lagi sebentar lagi.",
@@ -18342,6 +18381,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} sedang sibuk sementara dan tidak ada kapasitas. Coba lagi nanti atau beralih ke model lain.",
       "streamInterruptedWithProvider": "Aliran balasan dari {{provider}} terputus di tengah respons. Klik Coba lagi untuk mencoba.",
       "streamInterruptedNoRetryWithProvider": "Aliran balasan dari {{provider}} terputus di tengah respons. Coba lagi nanti.",
+      "upstreamServerErrorWithProvider": "{{provider}} mengembalikan galat (server_error). Balasan ini tidak selesai.",
       "upstreamStatusErrorWithProvider": "{{provider}} mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
       "modelAccessDeniedWithProvider": "Akun {{provider}}-mu tidak punya akses ke model ini. Ganti model atau periksa akses model.",
       "providerQuotaExhaustedWithProvider": "Akun {{provider}}-mu kekurangan kuota atau saldo. Periksa akunmu.",

@@ -2648,10 +2648,18 @@ function currentProfileSettings() {
   return readProfileSettings(hostProfileInput());
 }
 
-function writeProfileAppearance(patch: unknown) {
-  const applied = writeAppearanceSettingsPatch(
+async function writeProfileAppearance(patch: unknown) {
+  const owner = runtime.owner ?? null;
+  const generation = inputQueue.profileHoldGeneration();
+  const applied = await writeAppearanceSettingsPatch(
     hostProfileInput(),
     patch && typeof patch === 'object' ? (patch as Record<string, unknown>) : {},
+    () => {
+      assertHostIpcWritable();
+      if ((runtime.owner ?? null) !== owner || generation !== inputQueue.profileHoldGeneration()) {
+        throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+      }
+    },
   );
   eventHub.publish({ type: 'appearance_changed', appearance: applied });
   eventHub.publish({ type: 'settings_changed', domain: 'appearance', value: applied });
