@@ -14,6 +14,7 @@ import {
   releaseRemoteTaskActionReceipt,
 } from '../maker-ipc/remoteTaskActionReceipt.js';
 import { TASK_ACTION_LEASE_VERSION } from '../maker-ipc/taskActionLease.js';
+import { captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
 
 export type ReplyAccessBlock = 'remote-control' | 'controller-revoked';
 
@@ -199,6 +200,8 @@ export function createRemoteSessionHandoff(deps: {
     let taskActionReceipt: string | undefined;
     let replyAccess: ReplyAccessBlock | undefined;
     let mutationStarted = false;
+    let actionExpiredBeforeSend = false;
+    const assertActionSync = captureTaskActionSyncGuard();
     const releaseReceipt = () => {
       if (taskActionReceipt) releaseRemoteTaskActionReceipt(taskActionReceipt);
     };
@@ -274,9 +277,21 @@ export function createRemoteSessionHandoff(deps: {
       };
       mutationStarted = true;
       response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
-        preSend: assertCurrent,
+        preSend: () => {
+          assertCurrent();
+          try {
+            assertActionSync?.();
+          } catch (error) {
+            actionExpiredBeforeSend = true;
+            throw error;
+          }
+        },
       });
     } catch (error) {
+      if (actionExpiredBeforeSend) {
+        releaseReceipt();
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
+      }
       if (creation && !mutationStarted) {
         return error instanceof DeviceLinkError ? capabilityProbeFailure(error.code, error.message)
           : capabilityProbeFailure('IPC_ERROR', error instanceof Error ? error.message : '');
