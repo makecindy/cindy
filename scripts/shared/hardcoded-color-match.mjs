@@ -46,6 +46,124 @@ function skipJsxClosingTag(source, start) {
   return source[cursor] === '>' ? cursor + 1 : -1;
 }
 
+function skipJsxOpeningTag(source, start) {
+  if (source[start] !== '<') return -1;
+  let cursor = start + 1;
+  if (source[cursor] === '>') return cursor + 1; // JSX fragment <>
+  if (!/[A-Za-z_$]/.test(source[cursor] ?? '')) return -1;
+  cursor++;
+  while (/[A-Za-z0-9_$:.-]/.test(source[cursor] ?? '')) cursor++;
+  let quote = null;
+  let expressionDepth = 0;
+  while (cursor < source.length) {
+    const ch = source[cursor];
+    if (quote) {
+      if (ch === '\\') { cursor += 2; continue; }
+      if (ch === quote) quote = null;
+      cursor++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; cursor++; continue; }
+    if (ch === '{') { expressionDepth++; cursor++; continue; }
+    if (ch === '}' && expressionDepth > 0) { expressionDepth--; cursor++; continue; }
+    if (ch === '>' && expressionDepth === 0) return cursor + 1;
+    cursor++;
+  }
+  return -1;
+}
+
+function skipJsxExpression(source, start, end) {
+  if (source[start] !== '{') return start;
+  let depth = 1;
+  let quote = null;
+  for (let cursor = start + 1; cursor < end; cursor++) {
+    const ch = source[cursor];
+    if (quote) {
+      if (ch === '\\') { cursor++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === '/' && source[cursor + 1] === '/') {
+      while (cursor < end && source[cursor] !== '\n') cursor++;
+      continue;
+    }
+    if (ch === '/' && source[cursor + 1] === '*') {
+      cursor += 2;
+      while (cursor < end && !(source[cursor] === '*' && source[cursor + 1] === '/')) cursor++;
+      cursor++;
+      continue;
+    }
+    if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return cursor + 1;
+  }
+  return end;
+}
+
+function markdownLinksInText(source, start, end) {
+  const ranges = [];
+  const opens = [];
+  let cursor = start;
+  while (cursor < end) {
+    const ch = source[cursor];
+    if (ch === '\\') {
+      cursor += 2;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r') {
+      opens.length = 0;
+      cursor++;
+      continue;
+    }
+    if (ch === '{') {
+      cursor = skipJsxExpression(source, cursor, end);
+      continue;
+    }
+    if (ch === '[') {
+      opens.push(cursor++);
+      continue;
+    }
+    if (ch !== ']') { cursor++; continue; }
+    const open = opens.pop();
+    const followsDestination = source[cursor + 1] === '(';
+    if (open === undefined || !followsDestination || open + 1 === cursor) {
+      cursor++;
+      continue;
+    }
+
+    let depth = 1;
+    let titleQuote = null;
+    let destinationEnd = cursor + 2;
+    while (destinationEnd < end && depth > 0) {
+      const targetChar = source[destinationEnd];
+      if (targetChar === '\\') {
+        destinationEnd += 2;
+        continue;
+      }
+      if (titleQuote) {
+        if (targetChar === titleQuote) titleQuote = null;
+        destinationEnd++;
+        continue;
+      }
+      if ((targetChar === '"' || targetChar === "'") && /\s/.test(source[destinationEnd - 1] ?? '')) {
+        titleQuote = targetChar;
+        destinationEnd++;
+        continue;
+      }
+      if (targetChar === '(') depth++;
+      else if (targetChar === ')') depth--;
+      destinationEnd++;
+    }
+    if (depth === 0) {
+      ranges.push([open + 1, cursor]);
+      cursor = destinationEnd;
+    } else {
+      cursor++;
+    }
+  }
+  return ranges;
+}
+
 /** Skip a JavaScript RegExp literal, including escaped slashes and character classes. */
 function skipRegexLiteral(source, start) {
   let inCharacterClass = false;
@@ -92,6 +210,12 @@ const MAX_DECLARATION_CONTEXT = 65536;
  * brackets are discarded as they are seen instead of rescanning the tail. */
 function markdownLinkLabels(source) {
   const ranges = [];
+  // Bare Markdown input is also passed directly to this matcher. Avoid running
+  // the prose parser over obvious program text; source strings are handled by
+  // the lexical loop below and JSX text by the markup branch.
+  const rawText = !/[;={}]/.test(source)
+    && !/\b(?:const|let|var|function|class|import|export|return|interface|type)\b/.test(source);
+  if (rawText) ranges.push(...markdownLinksInText(source, 0, source.length));
   let i = 0;
   let previousToken = null;
 
@@ -106,13 +230,25 @@ function markdownLinkLabels(source) {
       continue;
     }
 
-    // JSX/HTML closing tags contain a slash immediately after "<". Consume
-    // the whole closing tag before RegExp detection so a later slash cannot
-    // make the scanner skip intervening string attributes.
+    // JSX/HTML tags delimit raw text nodes. Link labels in those nodes are
+    // prose even though they are not wrapped in a JavaScript string literal.
     if (ch === '<') {
       const tagEnd = skipJsxClosingTag(source, i);
       if (tagEnd >= 0) {
         i = tagEnd;
+        setToken('value');
+        continue;
+      }
+      const openingTagEnd = skipJsxOpeningTag(source, i);
+      if (openingTagEnd >= 0) {
+        const selfClosing = source[openingTagEnd - 2] === '/';
+        i = openingTagEnd;
+        if (!selfClosing) {
+          let textEnd = source.indexOf('<', i);
+          if (textEnd < 0) textEnd = source.length;
+          ranges.push(...markdownLinksInText(source, i, textEnd));
+          i = textEnd;
+        }
         setToken('value');
         continue;
       }
@@ -154,55 +290,7 @@ function markdownLinkLabels(source) {
       // literal as a Markdown label could exempt style code such as "{ color:
       // '#fff' }". Fail closed for label exemptions in that template.
       const interpolatedTemplate = quote === '`' && source.slice(contentStart, contentEnd).includes('${');
-      const opens = [];
-      let cursor = contentStart;
-      while (!interpolatedTemplate && cursor < contentEnd) {
-        const contentChar = source[cursor];
-        if (contentChar === '\\') {
-          cursor += 2;
-          continue;
-        }
-        if (contentChar === '\n' || contentChar === '\r') {
-          opens.length = 0;
-          cursor++;
-          continue;
-        }
-        if (contentChar === '[') {
-          opens.push(cursor++);
-          continue;
-        }
-        if (contentChar !== ']' || source[cursor + 1] !== '(') {
-          cursor++;
-          continue;
-        }
-
-        const open = opens.pop();
-        if (open === undefined || open + 1 === cursor) {
-          cursor++;
-          continue;
-        }
-
-        // Match a balanced destination entirely within this literal. Brackets
-        // inside URLs are data and must not become label openings.
-        let depth = 1;
-        let destinationEnd = cursor + 2;
-        while (destinationEnd < contentEnd && depth > 0) {
-          const targetChar = source[destinationEnd];
-          if (targetChar === '\\') {
-            destinationEnd += 2;
-            continue;
-          }
-          if (targetChar === '(') depth++;
-          else if (targetChar === ')') depth--;
-          destinationEnd++;
-        }
-        if (depth === 0) {
-          ranges.push([open + 1, cursor]);
-          cursor = destinationEnd;
-        } else {
-          cursor++;
-        }
-      }
+      if (!interpolatedTemplate) ranges.push(...markdownLinksInText(source, contentStart, contentEnd));
 
       // A template's interpolation code is deliberately not scanned as a link
       // label, but the entire literal is one expression token for slash parsing.
@@ -376,5 +464,6 @@ export function findBareColors(text) {
 export function matchBareColors(text) {
   return findBareColors(text).map((hit) => hit.value);
 }
+
 
 
