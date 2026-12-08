@@ -55,6 +55,7 @@ export type RichPart = {
   key: number;
   source: string;
   complete: boolean;
+  bodyStart?: number;
 };
 const ID = /^[a-zA-Z0-9_-]{1,80}$/;
 const MAX_SOURCE = 2_000_000;
@@ -126,7 +127,7 @@ export function splitRichAnswer(source: string): RichPart[] {
   let cursor = 0,
     start = 0,
     richStart = -1;
-  let richInlinePrefix = "";
+  let richBodyStart = 0;
   let fence: { char: string; count: number; rich: boolean } | undefined;
   for (const line of source.split(/(?<=\n)/)) {
     const body = line.replace(/\r?\n$/, "");
@@ -150,6 +151,7 @@ export function splitRichAnswer(source: string): RichPart[] {
               parts.push({
                 kind: "rich",
                 key: cursor,
+                bodyStart: cursor + body.indexOf("{"),
                 source: inlineRich[1].slice(0, closeStart),
                 complete: true,
               });
@@ -157,9 +159,9 @@ export function splitRichAnswer(source: string): RichPart[] {
               cursor += line.length;
               continue;
             }
-            richInlinePrefix = inlineRich[1] + (line.endsWith("\n") ? "\n" : "");
+            richBodyStart = cursor + body.indexOf("{");
           } else {
-            richInlinePrefix = "";
+            richBodyStart = cursor + line.length;
           }
           fence = {
             char: open[1][0],
@@ -183,12 +185,12 @@ export function splitRichAnswer(source: string): RichPart[] {
         parts.push({
           kind: "rich",
           key: richStart,
-          source: richInlinePrefix + source.slice(start, cursor),
+          bodyStart: richBodyStart,
+          source: source.slice(richBodyStart, cursor),
           complete: true,
         });
         start = cursor + line.length;
         richStart = -1;
-        richInlinePrefix = "";
       }
       fence = undefined;
     }
@@ -198,7 +200,8 @@ export function splitRichAnswer(source: string): RichPart[] {
     parts.push({
       kind: "rich",
       key: richStart,
-      source: richInlinePrefix + source.slice(start),
+      bodyStart: richBodyStart,
+      source: source.slice(richBodyStart),
       complete: false,
     });
   else if (start < source.length)
@@ -1757,10 +1760,7 @@ export function richAnswerText(source: string): string {
   }
   return rendered.join("\n\n");
 }
-export function compactRichAnswer(
-  source: string,
-  projectProps: (node: RichNode) => RichNode["props"] = (node) => node.props,
-): string {
+export function compactRichAnswer(source: string): string {
   return splitRichAnswer(source)
     .map((part) => {
       if (part.kind === "markdown") return part.source;
@@ -1777,7 +1777,7 @@ export function compactRichAnswer(
             id,
             kind: node.kind,
             ...(parent ? { parent } : {}),
-            props: projectProps(node),
+            props: node.props,
           }),
         );
         node.children.forEach((child) => visit(child, id));

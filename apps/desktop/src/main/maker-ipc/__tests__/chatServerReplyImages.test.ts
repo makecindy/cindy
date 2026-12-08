@@ -46,6 +46,37 @@ describe('generated reply image attachments', () => {
     expect(await prepareChatReplyImages(text, 'lane', vi.fn())).toEqual({ text, attachments: [] });
     expect(f.stat).not.toHaveBeenCalled(); expect(f.canRead).not.toHaveBeenCalled();
   });
+  it.each([true, false])('preserves a near-limit rich reply with no private sources verbatim (uploads enabled: %s)', async allowUploads => {
+    const events = Array.from({ length: 170 }, (_, index) => JSON.stringify({
+      seq: index + 1, op: 'create', id: `node-${index}`, kind: 'text', props: { text: 'Daily update.' },
+    }));
+    const source = 'Before\r\n~~~CINDY-UI  \r\n' + events.join('\r\n') + '\r\n~~~\r\nAfter';
+    expect(source.length).toBeGreaterThan(15_000);
+    expect(source.length).toBeLessThanOrEqual(16_000);
+    expect(await prepareChatReplyImages(source, 'lane', vi.fn(), [], undefined, [], allowUploads))
+      .toEqual({ text: source, attachments: [] });
+  });
+
+  it('keeps an incomplete form invalid while removing its image source', async () => {
+    const source = rich(
+      { seq: 2, kind: 'button', props: { label: 'Send', send: 'Confirm' } },
+      { seq: 3, kind: 'image', props: { src: url, alt: 'Diagram' } },
+    );
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn());
+    expect(components(result.text).issues).toBe(components(source).issues);
+    expect(components(result.text).nodes.get('n0')?.props).toEqual({ label: 'Send', send: 'Confirm' });
+    expect(result.text).not.toContain(url);
+    expect(result.attachments).toEqual([]);
+  });
+
+  it('preserves an unchanged incomplete rich block and redacts a separate inline rich block', async () => {
+    const incomplete = rich({ seq: 2, kind: 'button', props: { send: 'Confirm' } });
+    const image = JSON.stringify({ seq: 1, op: 'create', id: 'image', kind: 'image', props: { src: url } });
+    const source = incomplete + '\r\n\r\n~~~cindy-ui ' + image + '  ~~~\r\nAfter';
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn(), [], undefined, [], false);
+    expect(result.text).toBe(incomplete + '\r\n\r\n~~~cindy-ui ' + image.replace(JSON.stringify({ src: url }), '{}') + '  ~~~\r\nAfter');
+    expect(components(result.text).issues).toBeGreaterThan(0);
+  });
   it.each(['foreign', 'invalid', 'video', 'legacy', 'unimported'])('skips an unavailable image and preserves alt text: %s', async kind => {
     if (kind === 'foreign') f.canRead.mockResolvedValue(false);
     if (kind === 'video') f.resolve.mockReturnValue({ absPath: path.resolve('fixture', 'video.mp4'), mimeType: 'video/mp4' });
@@ -164,6 +195,22 @@ describe('generated reply image attachments', () => {
     expect(result.text).not.toContain('cindy-media://');
     expect(f.canRead.mock.calls.map(call => call[0])).toEqual(['a'.repeat(64), 'b'.repeat(64)]);
   });
+  it('neutralizes private media in nested drafts and clears earlier public sources when patched', async () => {
+    const privateSource = 'file:///fake/private.png';
+    const source = rich(
+      { kind: 'stack', props: { children: [{ kind: 'stack', children: [
+        { id: 'nested', kind: 'image', props: { src: privateSource, alt: 'Nested image' } },
+      ] }] } },
+      { kind: 'image', props: { src: 'https://example.test/public.png', alt: 'Published image' } },
+      { op: 'patch', id: 'n1', props: { src: privateSource } },
+    );
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn(), [], undefined, [], false);
+    const doc = components(result.text);
+    expect(doc.issues).toBe(0);
+    expect(doc.nodes.get('nested')?.props).toEqual({ alt: 'Nested image' });
+    expect(doc.nodes.get('n1')?.props).toEqual({ src: '', alt: 'Published image' });
+    expect(result.text).not.toContain(privateSource);
+  });
   it('delivers a task-owned video once and omits it when the task loses ownership', async () => {
     const video = url.replace('.png', '.mp4');
     const source = rich({ kind: 'video', props: { src: video } }, { kind: 'video', props: { src: video } });
@@ -173,7 +220,7 @@ describe('generated reply image attachments', () => {
     f.canRead.mockResolvedValue(false);
     expect(await prepareChatReplyImages(source, 'lane', vi.fn())).toEqual({
       attachments: [],
-      text: rich({ kind: 'video', props: {} }, { kind: 'video', props: {} }) + '\n',
+      text: rich({ kind: 'video', props: {} }, { kind: 'video', props: {} }),
       unavailableImages: 1,
     });
   });

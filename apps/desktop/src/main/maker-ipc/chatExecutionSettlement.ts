@@ -14,7 +14,7 @@ import {
 } from './chatServerErrors.js';
 import type { ChatUploadAttachment } from './chatServerMediaCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
-import { mergeChatReplyAttachments, stripReplyComponentMediaSources } from './chatServerReplyAttachments.js';
+import { mergeChatReplyAttachments, stripReplyComponentMediaSources, trimGroupReplyText } from './chatServerReplyAttachments.js';
 import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
 import { localTaskImagePath, rewriteTaskImageReferences, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
 
@@ -255,7 +255,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 const named = run.mentionable?.length ? resolveBotGroupMentions(contentText, { members: run.mentionable, allLabels: [] }).botIds.filter(target => target !== run.execution.bot_id) : [];
                 return named.length ? { mentions: named } : {};
               })(),
-              content: [{ type: 'text', text: contentText.slice(0, 16000) || '已完成' }, ...files, botGroupProcessCard({ groupId: run.execution.conversation_id, executionId: run.execution.id, sessionId: run.sessionId, clientId: run.clientId, durationMs: run.durationMs, ...(ports.selfDeviceId ? { deviceId: ports.selfDeviceId } : {}) })] }),
+              content: [{ type: 'text', text: trimGroupReplyText(contentText, 16000) || '已完成' }, ...files, botGroupProcessCard({ groupId: run.execution.conversation_id, executionId: run.execution.id, sessionId: run.sessionId, clientId: run.clientId, durationMs: run.durationMs, ...(ports.selfDeviceId ? { deviceId: ports.selfDeviceId } : {}) })] }),
               ...(ports.singleSpeaker || run.execution.mask_owner_id ? {} : { continueDiscussion: !run.plan && !isBotGroupNoReplyText(text) }) };
           const blocks = pending.payload.content;
           if (!pending.cancelled && run.replyQuote && Array.isArray(blocks) && !readBotGroupQuote(blocks)) {
@@ -264,8 +264,8 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
             if (quote) {
               if (multiple) {
                 const body = blocks.find(block => block.type === 'text');
-                if (body) body.text = t('bots.groupChat.assistant.replyingTo').replace(/{{(name|text)}}/g,
-                  (_, field: string) => field === 'name' ? quote.authorName : body.text).slice(0, 16000);
+                if (body) body.text = trimGroupReplyText(t('bots.groupChat.assistant.replyingTo').replace(/{{(name|text)}}/g,
+                  (_, field: string) => field === 'name' ? quote.authorName : body.text), 16000);
               }
               const card = buildBotGroupQuoteCard(quote);
               if (Buffer.byteLength(JSON.stringify([card, ...blocks])) <= 64 * 1024) {

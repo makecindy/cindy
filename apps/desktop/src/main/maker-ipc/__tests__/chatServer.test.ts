@@ -1,4 +1,5 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
+import { RichAnswerStream, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -3582,6 +3583,22 @@ describe('Chat Server result delivery and refresh', () => {
     expect(text).toContain('Report ready');
     expect(text).toContain('Diagram');
     expect(text).not.toContain('file:');
+  });
+
+  it('caps group delivery between rich operations and keeps truncated controls inactive', async () => {
+    const first = JSON.stringify({ seq: 1, op: 'create', id: 'send', kind: 'button', props: { send: 'Confirm' } });
+    const last = JSON.stringify({ seq: 2, op: 'create', id: 'partial', kind: 'text', props: { text: 'ending'.repeat(500) } });
+    const leadingText = 'a'.repeat(15_500) + '\n';
+    const resultText = leadingText + '```cindy-ui\n' + first + '\n' + last + '\n```';
+    replyImages.mockResolvedValue({ text: resultText, attachments: [] });
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    const text = deliveries()[0][2].content[0].text;
+    expect(text).toBe(leadingText + '```cindy-ui\n' + first + '\n?');
+    const part = splitRichAnswer(text).find(part => part.kind === 'rich')!;
+    const doc = new RichAnswerStream().update(part.source, true);
+    expect(doc.issues).toBeGreaterThan(0);
+    expect([...doc.nodes.keys()]).toEqual(['send']);
   });
 
   it.each([undefined, 30_000, 120_000])('waits for PUT 429 cooldown %s before retrying the same reply', async delay => {

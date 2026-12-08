@@ -1,4 +1,4 @@
-import { compactRichAnswer, richEvaluate } from '@cindy/maker-shared/rich-answer';
+import { RichAnswerStream, richEvaluate, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { fileRefusedHere } from './chatServerErrors.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 
@@ -37,12 +37,65 @@ function canShareMediaSource(source: unknown): boolean {
   return constant === undefined || isPublicMediaSource(constant);
 }
 
-export function stripReplyComponentMediaSources(text: string): string {
-  return compactRichAnswer(text, ({ kind, props }) => {
-    if (kind !== 'image' && kind !== 'video' && kind !== 'audio') return props;
-    const { src, ...description } = props;
-    return canShareMediaSource(src) ? props : description;
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+function stripMediaFromOperation(operation: Record<string, unknown>): boolean {
+  const props = asRecord(operation.props);
+  const patch = operation.op === 'patch';
+  let changed = false;
+  if (props && 'src' in props && (patch || ['image', 'video', 'audio'].includes(String(operation.kind)))
+    && !canShareMediaSource(props.src)) {
+    if (patch) props.src = '';
+    else delete props.src;
+    changed = true;
+  }
+  for (const children of [operation.children, props?.children]) {
+    if (!Array.isArray(children)) continue;
+    for (const child of children) {
+      const draft = asRecord(child);
+      if (draft && stripMediaFromOperation(draft)) changed = true;
+    }
+  }
+  return changed;
+}
+
+function stripMediaFromRichBody(body: string): string {
+  const edited = body.replace(/[^\n]+/g, line => {
+    if (!line.trim()) return line;
+    const ending = line.endsWith('\r') ? '\r' : '';
+    try {
+      const operation = asRecord(JSON.parse(line));
+      return operation && stripMediaFromOperation(operation) ? JSON.stringify(operation) + ending : line;
+    } catch {
+      return '{}' + ending;
+    }
   });
+  if (edited === body || !new RichAnswerStream().update(body, true).issues
+    || new RichAnswerStream().update(edited, true).issues) return edited;
+  return edited.endsWith('\n') ? edited + '?\n' : edited + '\n?\n';
+}
+
+export function stripReplyComponentMediaSources(text: string): string {
+  const parts = splitRichAnswer(text);
+  return parts.map((part, index) => {
+    const end = parts[index + 1]?.key ?? text.length;
+    if (part.bodyStart === undefined) return text.slice(part.key, end);
+    return text.slice(part.key, part.bodyStart) + stripMediaFromRichBody(part.source)
+      + text.slice(part.bodyStart + part.source.length, end);
+  }).join('');
+}
+
+export function trimGroupReplyText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const parts = splitRichAnswer(text);
+  const cut = parts.find((part, index) => part.bodyStart !== undefined
+    && part.key < limit && (parts[index + 1]?.key ?? text.length) > limit);
+  if (cut?.bodyStart === undefined) return text.slice(0, limit);
+  const lastWholeLine = text.lastIndexOf('\n', limit - 2);
+  return lastWholeLine >= cut.bodyStart ? text.slice(0, lastWholeLine + 1) + '?' : text.slice(0, cut.key);
 }
 
 export function mergeChatReplyAttachments(images: ChatUploadAttachment[], files: ChatUploadAttachment[]): ChatUploadAttachment[] {
