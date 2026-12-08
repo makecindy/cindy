@@ -31,7 +31,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { ChevronRight, Layers, Sparkles, Terminal } from 'lucide-react';
+import { ChevronRight, Sparkles, Terminal } from 'lucide-react';
 import {
   TOOL_ROW_VERB_I18N_KEY,
   INTENT_ROW_VERB_KEY,
@@ -552,10 +552,12 @@ function TeammateProcessBlock({
   if (!expandable)
     return (
       <div className="min-w-0" data-teammate-process="" data-expandable="false">
-        <div className="flex min-h-8 w-fit max-w-full items-center gap-2 py-1 text-left text-14 text-[var(--text-secondary)]">
-          <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>
-            {isStreaming ? <Spinner size={14} /> : <Layers size={14} />}
-          </span>
+        <div className="inline-flex min-h-7 w-fit max-w-full items-center gap-1.5 py-1 text-left text-12 text-[var(--text-tertiary)]">
+          {isStreaming ? (
+            <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden>
+              <Spinner size={12} />
+            </span>
+          ) : null}
           <span className="min-w-0 break-words">{title}</span>
         </div>
       </div>
@@ -571,14 +573,16 @@ function TeammateProcessBlock({
           memory.setExpanded(!expanded);
           manual.setExpanded(true);
         }}
-        className="flex min-h-8 w-fit max-w-full items-center gap-2 rounded-none py-1 text-left text-14 text-[var(--text-secondary)] focus-ring"
+        className="-ml-2 inline-flex min-h-7 w-fit max-w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-ring"
       >
-        <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>
-          {isStreaming || loadingDetails ? <Spinner size={14} /> : <Layers size={14} />}
-        </span>
+        {isStreaming || loadingDetails ? (
+          <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden>
+            <Spinner size={12} />
+          </span>
+        ) : null}
         <span className="min-w-0 break-words">{title}</span>
         <ChevronRight
-          size={14}
+          size={13}
           className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')}
         />
       </button>

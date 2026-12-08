@@ -1,0 +1,7 @@
+{
+  "maker:remote-ssh:connect": "a4450a4ba138d3e4",
+  "maker:remote-ssh:disconnect": "13b6980eaef9a2d8",
+  "maker:remote-ssh:install-agent": "6639b4c0840f81ff",
+  "maker:remote-ssh:list-codex-models": "9eb252ac436accfd",
+  "maker:remote-ssh:prepare-codex-daemon": "04c6b2bc8e9fae60"
+}

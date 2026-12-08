@@ -59,6 +59,7 @@ export interface RemoteOptimisticDraftFragment {
   text: JSONContent | null;
   attachments: readonly AttachedFile[];
   browserComments: readonly BrowserCommentDraftItem[];
+  voiceDictation?: boolean;
 }
 
 export interface RemoteOptimisticDraftSnapshot {
@@ -536,6 +537,7 @@ function saveDraftAtKey(
 export function clearDraft(sessionId: string): void {
   const key = draftKey(sessionId);
   drafts.delete(key);
+  voiceDictatedDraftKeys.delete(key);
   remoteOptimisticRecoveries.delete(key);
   dropPersistedDraft(sessionId, key);
   recomputeDraftPresence(sessionId);
@@ -572,10 +574,25 @@ export function clearDraftAndNotify(sessionId: string): void {
     }
   }
   drafts.delete(key);
+  voiceDictatedDraftKeys.delete(key);
   remoteOptimisticRecoveries.delete(key);
   dropPersistedDraft(sessionId, key);
   recomputeDraftPresence(sessionId);
   syncDraftUrlsToMain();
+}
+
+const voiceDictatedDraftKeys = new Set<string>();
+
+export function markComposerVoiceDictation(sessionId: string | undefined): void {
+  if (sessionId) voiceDictatedDraftKeys.add(draftKey(sessionId));
+}
+
+export function hasComposerVoiceDictation(sessionId: string | undefined): boolean {
+  return !!sessionId && voiceDictatedDraftKeys.has(draftKey(sessionId));
+}
+
+export function clearComposerVoiceDictation(sessionId: string | undefined): void {
+  if (sessionId) voiceDictatedDraftKeys.delete(draftKey(sessionId));
 }
 
 function normalizedDraftBlocks(document: JSONContent | null | undefined): JSONContent[] {
@@ -775,6 +792,7 @@ export function restoreRemoteOptimisticDraft(
     silent: effectiveOverride !== undefined,
     preserveRemoteOptimisticRecovery: true,
   });
+  if (fragment.voiceDictation && tiptapDocHasContent(fragment.text)) voiceDictatedDraftKeys.add(key);
   const saved = drafts.get(key) ?? restored;
   rememberBatchSnapshot(saved);
   return saved;

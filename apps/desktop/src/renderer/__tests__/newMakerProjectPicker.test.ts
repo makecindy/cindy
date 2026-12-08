@@ -66,7 +66,7 @@ describe('Shared create project picker', () => {
     expect(projectPickerOptionsHookSource).toContain('extractDisplayName(');
     expect(projectPickerOptionsHookSource).toContain('getProjectPickerEmptyLabelKey');
     expect(newMakerDraftRouteSource).toContain(
-      'const projectPickerOptions = useProjectPickerOptions()',
+      'const recentProjectOptions = useProjectPickerOptions()',
     );
     expect(newMakerDraftRouteSource).not.toContain('groupSessions(projectCandidates).projects');
     expect(newMakerDraftRouteSource).not.toContain('sortProjectsForSidebar(');
@@ -573,11 +573,9 @@ describe('Shared create project picker', () => {
     expect(newMakerDraftRouteSource).not.toContain('if (selectableDevices.length === 0) return;');
   });
 
-  it('strips filesystem mention chips when switching devices', () => {
-    expect(newMakerDraftRouteSource).toContain(
-      'const composerDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);',
-    );
-    expect(newMakerDraftRouteSource).toContain('text: stripLocalMentionChips(composerDraft.text, deviceChanged),');
+  it('uses the current composer key for project-relative mention cleanup', () => {
+    expect(newMakerDraftRouteSource).toContain('stripDraftProjectMentions(NEW_MAKER_DRAFT_KEY, deviceChanged)');
+    expect(newMakerDraftRouteSource).toContain('useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY)');
   });
 
   it('ignores reselecting the current device before touching either draft store', () => {
