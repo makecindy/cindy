@@ -14511,6 +14511,25 @@
               "resume": "再開"
             }
           }
+        },
+        "edit": {
+          "bannerTitle": "メッセージを編集",
+          "placeholder": "メッセージを編集…",
+          "save": "保存",
+          "cancel": "キャンセル",
+          "edited": "編集済み",
+          "activeWorkWarning": "保存すると進行中のタスクを停止し、更新内容で再実行します。",
+          "conflictNotice": "このメッセージは別のデバイスで編集されました。",
+          "reloadLatest": "最新を読み込む",
+          "overwrite": "上書き保存",
+          "deleted": "元のメッセージは削除されたため、編集を保存できません。",
+          "notEditable": "このメッセージは編集できません。",
+          "tooLong": "編集後のメッセージが長すぎます。",
+          "empty": "メッセージを入力してください。",
+          "attachmentsUnsupported": "メッセージの編集中は添付ファイルを変更できません。",
+          "rerunPending": "編集は保存されましたが、前のタスクが停止処理中です。自動で再開しない場合は少し待って再試行してください。",
+          "activeWorkStopOnly": "保存すると進行中のタスクを停止します（自動再実行はしません）。",
+          "rerunBlockedByPlan": "編集は保存されましたが、グループ内に進行中のプランがあるため自動再実行はスキップされました。"
         }
       },
       "lifecycle": {

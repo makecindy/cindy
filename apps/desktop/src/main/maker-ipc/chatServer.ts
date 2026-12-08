@@ -7,7 +7,7 @@ import {
 } from './chatServerGroupCore.js';
 import { hostname } from 'node:os';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
-import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_EDIT_TEXT_MAX_CHARS, BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildEditedBotGroupContent, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
 import { isOwnBotGroupFailure, latestRelevantBotGroupFailureAt, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
@@ -1311,6 +1311,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                       }
                       threadIndexCache.save(roomId, { ...cachedIndex, entries: nextEntries });
                     }
+                    if (planning.get(roomId)?.sourceMessageId === entityId) retirePlanning(roomId);
+                    executionCore.checkRoomLeases(roomId);
                   }
                 }
                 if (change.type === 'reaction.changed' && typeof change.entityId === 'string') bumpMessageReactions(roomId, change.entityId);
@@ -2911,6 +2913,165 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (following === undefined) throw new Error('CHAT_UNAVAILABLE');
       return { following };
     }),
+    editMessage: async input => {
+      try {
+        const i = z.object({
+          groupId: id,
+          messageId: id,
+          text: z.string().max(BOT_GROUP_EDIT_TEXT_MAX_CHARS),
+          expectedRevision: z.number().int().positive(),
+          clientId: operationId,
+          rerunIfActive: z.boolean().optional(),
+        }).strict().parse(input);
+        const room = await groupRoom(i.groupId);
+        if (!selfId) await ensureRegistered();
+        const invalidateMessage = (messageId: string, threadRootId: string | null | undefined, deleted: boolean) => {
+          threads.invalidate(room, messageId);
+          backfilledThreadMessages.get(room)?.delete(messageId);
+          mentionThreadMessages.get(room)?.delete(messageId);
+          const cachedIndex = threadIndexCache.peek(room);
+          if (cachedIndex && (messageId in cachedIndex.entries || (threadRootId && threadRootId in cachedIndex.entries))) {
+            const nextEntries = { ...cachedIndex.entries };
+            if (messageId in nextEntries) {
+              if (deleted) delete nextEntries[messageId];
+              else nextEntries[messageId] = { ...nextEntries[messageId]!, dirty: true, rootResolved: false };
+            } else if (threadRootId) {
+              nextEntries[threadRootId] = { ...nextEntries[threadRootId]!, dirty: true };
+            }
+            threadIndexCache.save(room, { ...cachedIndex, entries: nextEntries });
+          }
+        };
+        const source = await api<Message>(`/conversations/${room}/messages/${i.messageId}`);
+        if (source.deleted) {
+          await history()?.mergeMessage(room, source).catch(() => undefined);
+          invalidateMessage(i.messageId, source.threadRootId, true);
+          changed(room);
+          return { ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true };
+        }
+        if (source.origin === 'system') return { ok: false, errorCode: 'SYSTEM_MESSAGE_READ_ONLY' };
+        if (source.authorId !== selfId) return { ok: false, errorCode: 'AUTHOR_REQUIRED' };
+        const currentRevision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision > 0
+          ? source.revision : 1;
+        const built = buildEditedBotGroupContent(source.content, i.text);
+        if (currentRevision !== i.expectedRevision) {
+          await history()?.mergeMessage(room, source).catch(() => undefined);
+          invalidateMessage(i.messageId, source.threadRootId, false);
+          changed(room);
+          // Retry after a timed-out PATCH whose write already committed on the server:
+          // content already matches the user's submission, so treat it as idempotent success.
+          if (currentRevision > i.expectedRevision && built.ok && built.unchanged) {
+            return { ok: true, revision: currentRevision, unchanged: true };
+          }
+          return {
+            ok: false,
+            errorCode: 'REVISION_CONFLICT',
+            latestRevision: currentRevision,
+            latestText: displayText(source),
+          };
+        }
+        if (!built.ok) return { ok: false, errorCode: built.errorCode };
+        if (built.unchanged) return { ok: true, revision: currentRevision, unchanged: true };
+        const hasLocalPlanning = planning.get(room)?.sourceMessageId === i.messageId;
+        const wantsRerun = i.rerunIfActive === true
+          || (i.rerunIfActive !== false && (hasLocalPlanning || executionCore.hasActiveSource(room, i.messageId)));
+        // Re-check authoritative server executions right before PATCH so a turn that finished
+        // moments before save, was already manually stopped, is awaiting computer choice
+        // (`needs_input`), or belongs to a plan never gets spuriously re-run.
+        const shouldRerun = wantsRerun && (
+          hasLocalPlanning
+          || await api<Execution[]>(`/conversations/${room}/executions`)
+            .then(list => list.some(e => e.source_message_id === i.messageId && !e.plan_id && ['queued', 'running'].includes(e.status)))
+            .catch(() => executionCore.hasActiveSource(room, i.messageId))
+        );
+        try {
+          const patched = z.object({ id, revision: z.number().int().positive() }).parse(
+            await api(`/conversations/${room}/messages/${i.messageId}`, 'PATCH', {
+              operationId: i.clientId,
+              expectedRevision: i.expectedRevision,
+              content: built.content,
+            }),
+          );
+          const updated: Message = { ...source, content: built.content, revision: patched.revision };
+          await history()?.mergeMessage(room, updated).catch(() => undefined);
+          if (!connected || !rooms.has(room)) history()?.invalidate(room);
+          invalidateMessage(i.messageId, source.threadRootId, false);
+          if (planning.get(room)?.sourceMessageId === i.messageId) retirePlanning(room);
+          executionCore.checkRoomLeases(room);
+          changed(room);
+          if (!shouldRerun) return { ok: true, revision: patched.revision };
+          // Mirror session edit: once the edited message's old execution finishes stopping,
+          // re-queue a fresh round on the updated message via the server's continue endpoint.
+          const continueOpId = randomUUID();
+          const deadline = Date.now() + 12_000;
+          const delays = [150, 250, 400, 500];
+          let attempt = 0;
+          let rerun: 'restarted' | 'stop_timeout' | 'blocked_by_plan' | 'skipped' = 'stop_timeout';
+          while (current()) {
+            try {
+              await api(`/conversations/${room}/messages/${i.messageId}/continue`, 'POST', { operationId: continueOpId });
+              rerun = 'restarted';
+              changed(room);
+              break;
+            } catch (continueError) {
+              if (continueError instanceof ChatResponseError && continueError.message === 'PLAN_OPEN') {
+                rerun = 'blocked_by_plan';
+                break;
+              }
+              const waitingStop = continueError instanceof ChatResponseError && continueError.message === 'DISCUSSION_ACTIVE';
+              const transient = !(continueError instanceof ChatResponseError) || retryableResponse(continueError);
+              if (!waitingStop && !transient) {
+                rerun = 'skipped';
+                break;
+              }
+              const remaining = deadline - Date.now();
+              if (remaining <= 0) {
+                rerun = 'stop_timeout';
+                break;
+              }
+              if (waitingStop) executionCore.checkRoomLeases(room);
+              const waitMs = Math.min(delays[Math.min(attempt, delays.length - 1)]!, remaining);
+              attempt += 1;
+              await new Promise(resolve => setTimeout(resolve, waitMs));
+            }
+          }
+          if (!current() && rerun !== 'restarted') rerun = 'skipped';
+          return { ok: true, revision: patched.revision, rerun };
+        } catch (error) {
+          if (error instanceof ChatResponseError && error.message === 'REVISION_CONFLICT') {
+            const fresh = await api<Message>(`/conversations/${room}/messages/${i.messageId}`).catch(() => undefined);
+            if (fresh) {
+              await history()?.mergeMessage(room, fresh).catch(() => undefined);
+              invalidateMessage(i.messageId, fresh.threadRootId, fresh.deleted);
+              changed(room);
+              if (fresh.deleted) return { ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true };
+              return {
+                ok: false,
+                errorCode: 'REVISION_CONFLICT',
+                latestRevision: typeof fresh.revision === 'number' && Number.isSafeInteger(fresh.revision) && fresh.revision > 0 ? fresh.revision : 1,
+                latestText: displayText(fresh),
+              };
+            }
+            history()?.invalidate(room);
+            changed(room);
+            return { ok: false, errorCode: 'REVISION_CONFLICT' };
+          }
+          if (error instanceof ChatResponseError && error.message === 'MESSAGE_DELETED') {
+            invalidateMessage(i.messageId, source.threadRootId, true);
+            history()?.invalidate(room);
+            changed(room);
+            return { ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true };
+          }
+          throw error;
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          errorCode: error instanceof z.ZodError
+            ? 'INVALID_INPUT'
+            : error instanceof Error ? missingGroupCode(error.message) : 'REQUEST_FAILED',
+        };
+      }
+    },
     shareToMain: input => result(async () => {
       const i = z.object({ groupId: id, messageId: id }).strict().parse(input);
       const room = await groupRoom(i.groupId);

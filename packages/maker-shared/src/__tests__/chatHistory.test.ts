@@ -592,4 +592,17 @@ describe('durable chat history', () => {
     expect(f.api.mock.calls.filter(([route]) => route.endsWith('/snapshot'))).toHaveLength(1);
     expect(snap.cursor).toBe('999');
   });
+
+  // Unit: mergeMessage applies a local PATCH edit immediately by revision without advancing cursor
+  // or regressing a newer revision already received via realtime changes.
+  it('merges a single edited message in place without moving cursor or regressing revision', async () => {
+    const f = fixture(); const cache = f.open();
+    await cache.page('room', f.page);
+    const cursorBefore = cache.cursor('room');
+    await cache.mergeMessage('room', { ...f.message('1', 2), content: [{ type: 'text', text: 'edited' }] } as never);
+    expect(cache.cursor('room')).toBe(cursorBefore);
+    expect((await cache.page('room', f.page)).find(m => m.id === '1')).toMatchObject({ id: '1', revision: 2, content: [{ type: 'text', text: 'edited' }] });
+    await cache.mergeMessage('room', { ...f.message('1', 1), content: [{ type: 'text', text: 'stale' }] } as never);
+    expect((await cache.page('room', f.page)).find(m => m.id === '1')).toMatchObject({ id: '1', revision: 2, content: [{ type: 'text', text: 'edited' }] });
+  });
 });

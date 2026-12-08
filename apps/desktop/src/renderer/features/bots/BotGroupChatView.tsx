@@ -65,7 +65,8 @@ import type {
   BotGroupQuoteDisplay,
   BotGroupQuoteView,
 } from '../../../shared/botGroupChat';
-import { botGroupQuoteFromMessage, isBotGroupMessageQuotable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
+import { botGroupQuoteFromMessage, isBotGroupMessageEditable, isBotGroupMessageQuotable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
+import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
 import { canMentionAllInBotGroup } from './botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { BotChatContentActions } from './BotChatContentActions';
@@ -151,7 +152,7 @@ import {
   openBotGroupPlan,
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
-import { botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import { botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, refreshBotGroups, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
 import {
   isRecoverableOnAuthStateChange,
   isSameOwnerAuthenticatedState,
@@ -1754,6 +1755,31 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     void actionsRef.current.editPlanStep(planId, step, action, botId), []);
   const onPlanAutoContinue = useCallback((_planId: string, on: boolean) => void actionsRef.current.setAutoContinue(on), []);
   const onChanged = useCallback((messageId: string) => loadRef.current([], [messageId]), []);
+  const onEditSaved = useCallback(() => {
+    loadRef.current();
+    refreshBotGroups();
+  }, []);
+  const {
+    editingMessageId,
+    startEdit: startEditMessage,
+    editSession,
+  } = useBotGroupMessageEdit({
+    groupId: group?.id ?? groupId,
+    scopeKey: group?.id ?? groupId,
+    messages: realMessages,
+    enabled: Boolean(group?.serverBacked && !direct),
+    readOnly: Boolean(group?.archived || group?.dissolvedAt),
+    sharing,
+    speakers: group?.round.speakers,
+    assistantDeviceWaits: group?.assistantDeviceWaits,
+    hasOpenPlan: Boolean(group && openBotGroupPlan({ openPlan: group.openPlan, plans: group.plans })),
+    onSaved: onEditSaved,
+  });
+  const onEdit = useCallback((messageId: string) => {
+    const message = messageByIdRef.current.get(messageId);
+    if (!message) return;
+    startEditMessage(message);
+  }, [startEditMessage]);
   const onQuote = useCallback((messageId: string) => {
     const message = messageByIdRef.current.get(messageId);
     if (!message) return;
@@ -2104,6 +2130,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const owned = isOtherHuman ? botGroupOwnedBotNames(member, members).join(separator) : '';
             const isOpenPlanCard = isPlanCard && openPlan !== null && openPlan.id === message.planId;
             const quotable = canQuote && isBotGroupMessageQuotable(message);
+            const editable = canQuote && !direct && isBotGroupMessageEditable(message);
             return (
               <div key={item.key} data-render-item-key={item.key} className="flex flex-col">
                 {rowLayout?.dateDivider != null ? <BotGroupDateDivider timestamp={rowLayout.dateDivider} locale={locale} timelineDay={timelineDay} /> : null}
@@ -2137,6 +2164,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   quoteDisplay={quoteDisplays.get(message.id)?.display}
                   onLocateQuote={onLocateQuote}
                   onQuote={quotable ? onQuote : undefined}
+                  onEdit={editable ? onEdit : undefined}
+                  edit={editingMessageId === message.id ? editSession ?? undefined : undefined}
                   onOpenThread={group.serverBacked && !direct ? onOpenThread : undefined}
                   onChanged={onChanged}
                   highlighted={highlightId === message.id}

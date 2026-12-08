@@ -537,4 +537,192 @@ describe('server group feature parity', () => {
     expect(fixture.urls.some(url => url.endsWith('before=151'))).toBe(true);
   });
 
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：通过 `service.chatServer.editMessage` 验证群消息编辑全链路：保留 quote/media 块发 PATCH、
+   *   revision 冲突（预检与 409 竞态）返回最新正文/版本、已删消息与非作者/系统消息拒绝、未改动跳过 PATCH、以及编辑进行中任务消息后立即检查租约。
+   * - Bug／规则依据：docs/product-rules/bot-group-chat.md（显式编辑按 revision 更新正文，不破坏非文本块、同步中止旧执行）。
+   * - 现有覆盖缺口：此前 chatServer 无 editMessage 通道与冲突/任务联动覆盖。
+   * - 最小失败输入：带 quote+media 的消息编辑正文；expectedRevision 落后于服务端；PATCH 返回 409 REVISION_CONFLICT；editing 正在执行的 sourceMessageId。
+   * - tier：unit（内存 mock HTTP/WS，无真实外部网络）。
+   */
+  it('edits own message while preserving quote/media blocks, handles revision conflicts/deletions, and checks active execution leases', async () => {
+    arrange();
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const base = fixture.handle.getMockImplementation()!;
+    const msgId = execution.source_message_id;
+    const otherMsgId = '50000000-0000-4000-8000-000000000099';
+    const mediaId = '60000000-0000-4000-8000-000000000009';
+    const quoteBlock = {
+      type: 'card',
+      namespace: 'cindy.quote',
+      schemaRevision: 1,
+      fallback: '> Alice: hi',
+      data: { messageId: otherMsgId, authorName: 'Alice', authorKind: 'user', excerpt: 'hi', attachmentCount: 0, attachmentName: null, seq: '1' },
+    };
+    let storedMessage = {
+      id: msgId,
+      seq: '10',
+      authorId: selfId,
+      author: { kind: 'human', name: 'Me' },
+      content: [quoteBlock, { type: 'text', text: 'original text' }, { type: 'media', mediaId, caption: 'spec.png' }],
+      createdAt: '2026-10-03T00:00:00Z',
+      deleted: false,
+      threadRootId: null,
+      revision: 1,
+      origin: 'user',
+    };
+    let forcePatchConflict = false;
+    let editedOnce = false;
+    const patchCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
+    const continueCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
+    let continueAttempts = 0;
+    let continueErrorMode: 'normal' | 'plan_open' = 'normal';
+    let serverExecutions: Array<{ id: string; source_message_id: string; status: string; plan_id: string | null }> = [
+      { id: execution.id, source_message_id: msgId, status: 'running', plan_id: null },
+    ];
+    const leaseChecksAfterEdit: string[] = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route.includes('/messages?') && method === 'GET') {
+        return { body: [storedMessage] };
+      }
+      if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+        return { body: serverExecutions };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
+        return { body: storedMessage };
+      }
+      if (route === `/conversations/${roomId}/messages/${otherMsgId}` && method === 'GET') {
+        return { body: { ...storedMessage, id: otherMsgId, authorId: '30000000-0000-4000-8000-000000000002' } };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        patchCalls.push({ route, body: body as Record<string, unknown> });
+        if (forcePatchConflict) {
+          forcePatchConflict = false;
+          storedMessage = { ...storedMessage, revision: 3, content: [quoteBlock, { type: 'text', text: 'concurrent edit' }, { type: 'media', mediaId, caption: 'spec.png' }] };
+          return { status: 409, body: { error: { code: 'REVISION_CONFLICT' } } };
+        }
+        editedOnce = true;
+        storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
+        return { body: { id: msgId, revision: storedMessage.revision } };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}/continue` && method === 'POST') {
+        continueCalls.push({ route, body: body as Record<string, unknown> });
+        if (continueErrorMode === 'plan_open') {
+          return { status: 409, body: { error: { code: 'PLAN_OPEN' } } };
+        }
+        continueAttempts += 1;
+        if (continueAttempts === 1) {
+          return { status: 409, body: { error: { code: 'DISCUSSION_ACTIVE' } } };
+        }
+        return { body: { round: 2 } };
+      }
+      if (route === `/conversations/${roomId}/executions/${execution.id}` && method === 'POST' && (body as { action?: string } | undefined)?.action === 'heartbeat') {
+        if (editedOnce) {
+          leaseChecksAfterEdit.push(route);
+          return { status: 409, body: { error: { code: 'STOP_REQUESTED' } } };
+        }
+        return { body: { ok: true } };
+      }
+      return base(route, method, body);
+    });
+
+    // Claim an active execution tied to msgId so editing triggers an immediate lease check and auto-rerun.
+    fixture.download.mockImplementation(async (_room, id) => ({ id, name: 'spec.png', category: 'file', path: '/test/spec.png', url: null }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).toHaveBeenCalledOnce();
+
+    // Unchanged text skips PATCH completely.
+    const unchanged = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'original text', expectedRevision: 1, clientId: 'edit-op-unchanged-1',
+    });
+    expect(unchanged).toEqual({ ok: true, revision: 1, unchanged: true });
+    expect(patchCalls).toHaveLength(0);
+
+    // Editing a message with active work preserves quote + media, aborts the old run, retries DISCUSSION_ACTIVE, and restarts via /continue.
+    const editedPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'updated text', expectedRevision: 1, clientId: 'edit-op-normal-1',
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    const edited = await editedPromise;
+    expect(edited).toEqual({ ok: true, revision: 2, rerun: 'restarted' });
+    expect(patchCalls).toHaveLength(1);
+    expect(patchCalls[0]!.body).toEqual({
+      operationId: 'edit-op-normal-1',
+      expectedRevision: 1,
+      content: [quoteBlock, { type: 'text', text: 'updated text' }, { type: 'media', mediaId, caption: 'spec.png' }],
+    });
+    expect(continueCalls).toHaveLength(2);
+    expect(continueCalls[0]!.body.operationId).toBe(continueCalls[1]!.body.operationId);
+    await vi.waitFor(() => expect(leaseChecksAfterEdit.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(deps.abortLane).toHaveBeenCalled());
+
+    // Idempotent retry after a timed-out PATCH whose write already committed (rev 2 has identical text) succeeds without spurious conflict.
+    const idempotentRetry = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'updated text', expectedRevision: 1, clientId: 'edit-op-normal-1',
+    });
+    expect(idempotentRetry).toEqual({ ok: true, revision: 2, unchanged: true });
+    expect(patchCalls).toHaveLength(1);
+
+    // Stale expectedRevision with different text returns REVISION_CONFLICT with latest revision & text without issuing PATCH.
+    const precheckConflict = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'stale edit', expectedRevision: 1, clientId: 'edit-op-stale-1',
+    });
+    expect(precheckConflict).toEqual({
+      ok: false,
+      errorCode: 'REVISION_CONFLICT',
+      latestRevision: 2,
+      latestText: 'updated text',
+    });
+    expect(patchCalls).toHaveLength(1);
+
+    // Stale renderer rerunIfActive=true skips /continue when server executions already finished, are stopping, or are needs_input.
+    serverExecutions = [
+      { id: execution.id, source_message_id: msgId, status: 'succeeded', plan_id: null },
+      { id: '90000000-0000-4000-8000-000000000002', source_message_id: msgId, status: 'needs_input', plan_id: null },
+      { id: '90000000-0000-4000-8000-000000000003', source_message_id: msgId, status: 'stopping', plan_id: null },
+    ];
+    const finishedNoRerun = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'after finish edit', expectedRevision: 2, clientId: 'edit-op-finished-1', rerunIfActive: true,
+    });
+    expect(finishedNoRerun).toEqual({ ok: true, revision: 3 });
+    expect(continueCalls).toHaveLength(2);
+
+    // When /continue hits 409 PLAN_OPEN, edit still succeeds and explicitly reports blocked_by_plan without retrying.
+    serverExecutions = [{ id: execution.id, source_message_id: msgId, status: 'running', plan_id: null }];
+    continueErrorMode = 'plan_open';
+    const planBlocked = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'plan blocked edit', expectedRevision: 3, clientId: 'edit-op-plan-1', rerunIfActive: true,
+    });
+    expect(planBlocked).toEqual({ ok: true, revision: 4, rerun: 'blocked_by_plan' });
+    expect(continueCalls).toHaveLength(3);
+    continueErrorMode = 'normal';
+    serverExecutions = [];
+
+    // Concurrent 409 from server PATCH re-reads authoritative copy and returns latestRevision & latestText.
+    forcePatchConflict = true;
+    const raceConflict = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'race edit', expectedRevision: 4, clientId: 'edit-op-race-1',
+    });
+    expect(raceConflict).toEqual({
+      ok: false,
+      errorCode: 'REVISION_CONFLICT',
+      latestRevision: 3,
+      latestText: 'concurrent edit',
+    });
+
+    // Author check rejects editing someone else's message.
+    const notAuthor = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: otherMsgId, text: 'hack', expectedRevision: 1, clientId: 'edit-op-other-1',
+    });
+    expect(notAuthor).toEqual({ ok: false, errorCode: 'AUTHOR_REQUIRED' });
+
+    // Deleted message returns MESSAGE_DELETED.
+    storedMessage = { ...storedMessage, deleted: true };
+    const deleted = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'after delete', expectedRevision: 3, clientId: 'edit-op-del-1',
+    });
+    expect(deleted).toEqual({ ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true });
+  });
+
 });

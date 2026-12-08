@@ -14511,6 +14511,25 @@
               "resume": "恢复"
             }
           }
+        },
+        "edit": {
+          "bannerTitle": "改订此言",
+          "placeholder": "改订此言…",
+          "save": "存",
+          "cancel": "罢",
+          "edited": "已改",
+          "activeWorkWarning": "存改则止今务，复依新言重行",
+          "conflictNotice": "此言已于他器更易。",
+          "reloadLatest": "取新文",
+          "overwrite": "覆存",
+          "deleted": "原言已删，不可存改。",
+          "notEditable": "此言不可改订。",
+          "tooLong": "所改过长，请约之而后存。",
+          "empty": "言不可为空。",
+          "attachmentsUnsupported": "改言之际，暂不可易附件。",
+          "rerunPending": "改已存，然旧务未竟止，若未自复请少顷再试",
+          "activeWorkStopOnly": "存改则止今务，不自复行",
+          "rerunBlockedByPlan": "改已存，然群中尚有未竟之署，故未自复行"
         }
       },
       "lifecycle": {

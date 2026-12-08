@@ -12,7 +12,7 @@ const SETTLEMENT_RETRY_MS = 2_000;
 const MAX_PARALLEL_ACTIONS = 4;
 const MAX_ROOM_SCANS_PER_PASS = 4;
 const AVAILABILITY_BATCH = 128;
-const ROOM_AUTHORITY_CHANGES = new Set(['execution.changed', 'membership.changed', 'conversation.updated', 'plan.changed']);
+const ROOM_AUTHORITY_CHANGES = new Set(['execution.changed', 'membership.changed', 'conversation.updated', 'plan.changed', 'message.updated', 'message.deleted']);
 const workHint = z.object({ botId: chatId, conversationId: chatId });
 const availability = z.object({ items: z.array(z.object({ botId: chatId, enabled: z.boolean(), pending: z.boolean() })).max(AVAILABILITY_BATCH) });
 

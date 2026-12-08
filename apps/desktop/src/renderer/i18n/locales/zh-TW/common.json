@@ -14511,6 +14511,25 @@
               "resume": "恢復"
             }
           }
+        },
+        "edit": {
+          "bannerTitle": "編輯訊息",
+          "placeholder": "編輯訊息…",
+          "save": "儲存",
+          "cancel": "取消",
+          "edited": "已編輯",
+          "activeWorkWarning": "儲存將中止目前任務並依新內容重新執行",
+          "conflictNotice": "這則訊息已在其他裝置修改。",
+          "reloadLatest": "載入最新",
+          "overwrite": "覆蓋儲存",
+          "deleted": "原訊息已刪除，無法儲存編輯。",
+          "notEditable": "這則訊息不支援編輯。",
+          "tooLong": "編輯內容過長，請精簡後再儲存。",
+          "empty": "訊息內容不能為空。",
+          "attachmentsUnsupported": "編輯訊息時暫不支援修改附件。",
+          "rerunPending": "編輯已儲存，但原任務仍在停止中，若未自動重跑請稍後重試",
+          "activeWorkStopOnly": "儲存將中止目前任務，不會自動重跑",
+          "rerunBlockedByPlan": "編輯已儲存，但群內仍有進行中的安排或分工，未自動重跑"
         }
       },
       "lifecycle": {

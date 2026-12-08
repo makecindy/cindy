@@ -19,7 +19,8 @@ import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
-import { patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
+import { isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
+import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
 import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
 import { refreshBotGroups } from './botGroupStore';
 import { canMentionAllInBotGroup, mergeBotGroupMessages, projectBotGroupExecutionFailures } from './botGroupPresentation';
@@ -650,6 +651,30 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     return result;
   };
   const onSent = useCallback(() => { refreshRef.current(); refreshBotGroups(); }, []);
+  const threadMessages = useMemo(
+    () => (root ? [root, ...realReplies] : realReplies),
+    [root, realReplies],
+  );
+  const {
+    editingMessageId,
+    startEdit: startEditThreadMessage,
+    editSession,
+  } = useBotGroupMessageEdit({
+    groupId: group.id,
+    scopeKey: `${group.id}:${rootId}`,
+    messages: threadMessages,
+    enabled: true,
+    readOnly,
+    sharing,
+    speakers: group.round?.speakers,
+    assistantDeviceWaits: group.assistantDeviceWaits,
+    hasOpenPlan: Boolean(
+      (group.openPlan && ['proposed', 'running', 'waiting'].includes(group.openPlan.status))
+      || group.plans?.some(plan => ['proposed', 'running', 'waiting'].includes(plan.status)),
+    ),
+    onSaved: onSent,
+  });
+  // A component reply belongs to this thread; the composer's “also send” choice and draft stay intact.
   const sendRichAnswer = async (text: string, sourceMessageId: string) => {
     if (readOnly || sharing) return false;
     const owner = getDataOwnerGeneration();
@@ -707,6 +732,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const postAction = readOnly || message.pending || message.id === root?.id || message.deleted || message.kind !== 'message' ? undefined
       : shared?.bySelf ? onReveal && { key: 'reveal-in-main', label: t(key('thread.viewInMain')), icon: <CornerDownRight size={14} strokeWidth={2} className="shrink-0" />, onSelect: onReveal }
       : { key: 'post-to-main', label: t(key('thread.postToMain')), disabled: posting.has(message.id), icon: <MessageSquareShare size={14} strokeWidth={2} className="shrink-0" />, onSelect: () => void postToMain(message.id, false) };
+    const editable = !readOnly && isBotGroupMessageEditable(message);
     return (
       <BotGroupTimelineItem
         firstRow={isRoot}
@@ -728,6 +754,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         shareScope={shareScope}
         sharing={sharing}
         readOnly={readOnly}
+        onEdit={editable ? () => startEditThreadMessage(message) : undefined}
+        edit={editingMessageId === message.id ? editSession ?? undefined : undefined}
         onRichSend={text => sendRichAnswer(text, message.id)}
         reactionGroupId={group.id}
         readersEnabled={group.supportsMessageReaders === true}

@@ -289,6 +289,28 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (run && (epoch === undefined || run.execution.epoch === epoch)) return cancelExecution(run);
   }
   const plans = createChatExecutionPlans(ports, cancelLocalRun);
+  const isSessionRestartInProgress = (error: unknown) =>
+    error instanceof Error && (error.name === 'SessionRestartInProgressError' || error.message.includes('Session restart is still in progress'));
+
+  // An aborted run's native runtime can take a brief moment to finish closing after the server marks
+  // it cancelled; wait through that short restart fence before failing a newly claimed follow-up run.
+  async function dispatchWithRestartRetry(run: Running, input: Parameters<typeof deps.dispatch>[0]) {
+    const deadline = Date.now() + 8_000;
+    let attempt = 0;
+    while (true) {
+      try {
+        return await deps.dispatch(input);
+      } catch (error) {
+        if (!isSessionRestartInProgress(error) || !current() || running.get(run.execution.id) !== run || run.settlement) {
+          throw error;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw error;
+        await new Promise(resolve => setTimeout(resolve, Math.min(200 + attempt * 150, 600, remaining)));
+        attempt += 1;
+      }
+    }
+  }
 
   const claimable = (a: Actor) => a.kind === 'bot' && !a.disabled && ports.localBot(a.id)?.status === 'active'
     && !(ports.companionHome && a.homeDeviceId !== ports.selfDeviceId)
@@ -515,7 +537,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const speaker = s.members.find(m => m.id === source.authorId);
     const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId };
     Object.assign(run, { sessionId: card.taskId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch) });
-    const dispatched = await deps.dispatch({ targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: message,
+    const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: message,
       ...(attachments.length ? { attachments } : {}),
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
       origin: { kind: 'session', senderSessionId: '', displayText: message, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
@@ -726,7 +748,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           ? t('bots.groupChat.assistant.modelFallback').replaceAll('{{model}}', () => name)
           : t('bots.groupChat.assistant.modelFallbackUnnamed');
       }
-      const dispatched = await deps.dispatch({ groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
+      const dispatched = await dispatchWithRestartRetry(run, { groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
+        // The requester's own words are the request this turn speaks for; the group's messages are background.
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
@@ -1272,7 +1295,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const rootTitleText = !run.plan && lane.name.topic ? await quotes.titleSubject(thread?.root) : '';
       if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
       const stillContinuous = previous && laneContext(lane.sessionId)?.key === runtime?.key;
-      const dispatched = await deps.dispatch({ targetSessionId: lane.sessionId, clientId: run.clientId, message: stillContinuous ? prompt : fullPrompt,
+      const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: lane.sessionId, clientId: run.clientId, message: stillContinuous ? prompt : fullPrompt,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${fullPrompt}`, autoReviewUserText,
         attachments, toolsDisabled: toolsOff,
         assertDispatchCurrent: () => {
@@ -1644,6 +1667,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         if (run.execution.conversation_id === roomId
           && (mask === undefined || (mask === 'own' ? run.execution.mask_owner_id === ports.selfId : !!run.execution.mask_owner_id))) void checkLease(run);
       }
+    },
+    hasActiveSource(roomId: string, sourceMessageId: string) {
+      for (const run of running.values()) {
+        if (run.execution.conversation_id === roomId && run.execution.source_message_id === sourceMessageId && !run.execution.plan_id) {
+          return true;
+        }
+      }
+      return false;
     },
     failureSnapshot, readMessage, settleLaneTurn,
     ...plans,
