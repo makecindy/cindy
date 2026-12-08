@@ -72,7 +72,11 @@ vi.mock('../../../worktree/piSubagentReferences', () => ({
   readPiSubagentWorktreeReferences: vi.fn(async () => new Map<string, string[]>()),
 }));
 
-import { recycleSessionWorktreeForStatusChange } from '../sessions.js';
+import {
+  recycleSessionWorktreeForStatusChange,
+  withAutomationBindingWorktreeLock,
+} from '../sessions.js';
+import { withWorktreeResourceLock } from '../../../worktree/resourceLock.js';
 
 describe('archive runtime close with active bound automations', () => {
   let sqlite: Database.Database;
@@ -87,7 +91,8 @@ describe('archive runtime close with active bound automations', () => {
         status TEXT NOT NULL DEFAULT 'active',
         source TEXT NOT NULL DEFAULT 'desktop',
         working_dir TEXT,
-        worktree_path TEXT
+        worktree_path TEXT,
+        remote_host_id TEXT
       );
       CREATE TABLE schedules (
         id TEXT PRIMARY KEY,
@@ -150,5 +155,34 @@ describe('archive runtime close with active bound automations', () => {
     expect(h.closeSession).toHaveBeenCalledExactlyOnceWith('task-no-wt');
     expect(h.recycleCindyMakeTask).toHaveBeenCalledOnce();
     expect(h.removeWorktreeForSession).not.toHaveBeenCalled();
+  });
+
+  it('serializes active automation binding writes against in-flight worktree resource locks on archived tasks', async () => {
+    sqlite.prepare('INSERT INTO sessions (id, status, source, working_dir, worktree_path, remote_host_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('task-lock', 'archived', 'desktop', WORKTREE_PATH, WORKTREE_PATH, null);
+
+    const events: string[] = [];
+    const lockAcquired = Promise.withResolvers<void>();
+    const releaseRecycle = Promise.withResolvers<void>();
+
+    const recycleHolder = withWorktreeResourceLock(WORKTREE_PATH, async () => {
+      events.push('recycle:start');
+      lockAcquired.resolve();
+      await releaseRecycle.promise;
+      events.push('recycle:end');
+    });
+
+    await lockAcquired.promise;
+    const activation = withAutomationBindingWorktreeLock(h.db as never, 'task-lock', async () => {
+      events.push('activate:write');
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toEqual(['recycle:start']);
+
+    releaseRecycle.resolve();
+    await Promise.all([recycleHolder, activation]);
+    expect(events).toEqual(['recycle:start', 'recycle:end', 'activate:write']);
   });
 });

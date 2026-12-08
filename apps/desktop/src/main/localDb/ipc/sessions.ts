@@ -40,7 +40,7 @@ import {
 } from '../provisionalSessions.js';
 import { emitSessionCreated, emitSessionListChangedLocally } from './sessionCreatedBroadcast.js';
 
-import { physicalWorktreeKey } from '../../worktree/resourceLock';
+import { physicalWorktreeKey, withWorktreeResourceLock } from '../../worktree/resourceLock';
 import { managedWorktreeRoot } from '../../worktree/managedResourcePath.js';
 import { queueSessionWorktreeRecycle } from '../../worktree/recycleQueue';
 import { notifyWorktreeRecycleOpportunity } from '../../worktree/recycleEvents';
@@ -160,7 +160,7 @@ import {
   isTrustedAppRendererWindow,
 } from '../../security/trustedAppRenderer.js';
 import { removeTurnChangeSetsForSession } from '../../turn-change-set/store.js';
-import { hasActiveBoundAutomationInDb } from '../activeAutomationLookup.js';
+import { hasActiveBoundAutomationInDb, isMissingSchemaError } from '../activeAutomationLookup.js';
 import { quiesceSessionBeforeWorktreeRecycle } from './sessionRemovalOperations.js';
 import { withSessionRouteLock, withSessionRouteLocks } from '../sessionRouteLock.js';
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
@@ -887,6 +887,44 @@ export async function recycleArchivedSessionWorktreeAfterAutomationRelease(
   if (!shouldTriggerRecycle || !ownerIsCurrent()) return;
   for (const resource of physicalResources) notifyWorktreeRecycleOpportunity(resource);
   await recycleSessionWorktreeForStatusChange(sessionId, 'archived', scope);
+}
+
+export async function withAutomationBindingWorktreeLock<T>(
+  db: DbClient['drizzle'],
+  sessionId: string | null | undefined,
+  work: () => Promise<T>,
+): Promise<T> {
+  const trimmedId = sessionId?.trim();
+  if (!trimmedId) return work();
+  let row:
+    | {
+        status: string;
+        workingDir: string | null;
+        worktreePath: string | null;
+        remoteHostId: string | null;
+      }
+    | undefined;
+  try {
+    [row] = await db
+      .select({
+        status: sessions.status,
+        workingDir: sessions.workingDir,
+        worktreePath: sessions.worktreePath,
+        remoteHostId: sessions.remoteHostId,
+      })
+      .from(sessions)
+      .where(eq(sessions.id, trimmedId))
+      .limit(1);
+  } catch (error) {
+    if (isMissingSchemaError(error)) return work();
+    throw error;
+  }
+  if (!row || row.status !== 'archived' || row.remoteHostId) return work();
+  const root =
+    (row.worktreePath ? managedWorktreeRoot(row.worktreePath) : null) ??
+    (row.workingDir ? managedWorktreeRoot(row.workingDir) : null);
+  if (!root) return work();
+  return withWorktreeResourceLock(root, work);
 }
 
 export function scheduleWorktreeRecycleAfterAutomationRelease(

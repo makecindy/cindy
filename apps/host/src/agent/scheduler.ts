@@ -273,12 +273,19 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         assertOwner();
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
       };
+      const hostQuietArchive = createHostQuietRunArchive({
+        ...ports.quietArchive,
+        assertOwner,
+        isProfileHeld: () => Boolean(ports.profileHold()),
+      });
       const notifier = { async notify() {} };
       return {
         notifier,
         promptRunner: new MakerScheduleRunner({
           ...deps,
           hookEnv: buildHostScheduleHookEnv,
+          readTargetArchivedAt: hostQuietArchive.targetArchivedAt,
+          rearchiveDeferredTarget: hostQuietArchive.archiveIfUntouched,
           modelGroupStart: ports.modelGroupStart,
           ...(ports.recoverBoundModelGroup ? {
             recoverBoundModelGroup: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => {

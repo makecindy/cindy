@@ -24,6 +24,10 @@ export function collectErrorMessages(err: unknown): string {
   return parts.join('\n');
 }
 
+export function isMissingSchemaError(err: unknown): boolean {
+  return /no such (?:table|column):/i.test(collectErrorMessages(err));
+}
+
 export async function hasActiveBoundAutomationInDb(
   sessionId: string,
   db: DbClient['drizzle'],

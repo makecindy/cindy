@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   isSessionRecycleScopeCurrent: vi.fn(() => true),
   assertSessionRecycleScopeCurrent: vi.fn(),
   scheduleWorktreeRecycleAfterAutomationRelease: vi.fn(),
+  withAutomationBindingWorktreeLock: vi.fn(async (_db: unknown, _id: string | null | undefined, work: () => Promise<unknown>) => work()),
   broadcastSessionPatched: vi.fn(),
 }));
 
@@ -22,6 +23,7 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
   captureSessionRecycleScope: h.captureSessionRecycleScope,
   isSessionRecycleScopeCurrent: h.isSessionRecycleScopeCurrent,
   scheduleWorktreeRecycleAfterAutomationRelease: h.scheduleWorktreeRecycleAfterAutomationRelease,
+  withAutomationBindingWorktreeLock: h.withAutomationBindingWorktreeLock,
 }));
 
 import { DrizzleScheduleStorage } from '../storage.desktop';
@@ -135,6 +137,9 @@ describe('DrizzleScheduleStorage worktree recycle trigger on automation release'
     h.captureSessionRecycleScope.mockReturnValue(scope);
     h.isSessionRecycleScopeCurrent.mockReturnValue(true);
     h.assertSessionRecycleScopeCurrent.mockImplementation(() => {});
+    h.withAutomationBindingWorktreeLock.mockImplementation(
+      async (_db: unknown, _id: string | null | undefined, work: () => Promise<unknown>) => work(),
+    );
     setCurrentDbClient({ drizzle: db } as unknown as DbClient, 'owner-a');
     storage = new DrizzleScheduleStorage(() => db as never);
   });
@@ -182,18 +187,22 @@ describe('DrizzleScheduleStorage worktree recycle trigger on automation release'
     );
   });
 
-  it('triggers release outside the active write context without locking schedule activation', async () => {
+  it('triggers release outside the active write context and acquires the binding worktree lock when activating', async () => {
     const otherDb = createSqlite();
     try {
       let currentDb = db;
       const switchingStorage = new DrizzleScheduleStorage(() => currentDb as never);
       await switchingStorage.insert(makeSchedule({ id: 'sch-active', status: 'active', targetSessionId: 'task-a' }));
+      expect(h.withAutomationBindingWorktreeLock).toHaveBeenCalledWith(db, 'task-a', expect.any(Function));
+      h.withAutomationBindingWorktreeLock.mockClear();
+
       let lookupOutsideContext: Promise<Schedule | null> | null = null;
       h.scheduleWorktreeRecycleAfterAutomationRelease.mockImplementationOnce(() => {
         currentDb = otherDb.db;
         lookupOutsideContext = switchingStorage.get('sch-active');
       });
       await switchingStorage.update('sch-active', { targetSessionId: 'task-b' });
+      expect(h.withAutomationBindingWorktreeLock).toHaveBeenCalledWith(db, 'task-b', expect.any(Function));
       expect(lookupOutsideContext).not.toBeNull();
       expect(await lookupOutsideContext!).toBeNull();
       expect(h.scheduleWorktreeRecycleAfterAutomationRelease).toHaveBeenCalledExactlyOnceWith('task-a', scope);

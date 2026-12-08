@@ -12,6 +12,7 @@ import {
   captureSessionRecycleScope,
   isSessionRecycleScopeCurrent,
   scheduleWorktreeRecycleAfterAutomationRelease,
+  withAutomationBindingWorktreeLock,
   type SessionRecycleScope,
 } from '../localDb/ipc/sessions.js';
 import {
@@ -156,7 +157,16 @@ export class DrizzleScheduleStorage extends FeishuScheduleStorage {
   }
 
   override async insert(...args: Parameters<FeishuScheduleStorage['insert']>) {
-    return runScopedWrite(this, () => super.insert(...args));
+    const [schedule] = args;
+    return runScopedWrite(this, async (ctx) => {
+      if (ctx.recycleScope && schedule.status === 'active' && schedule.targetSessionId) {
+        return withAutomationBindingWorktreeLock(ctx.db, schedule.targetSessionId, () => {
+          ctx.assertCurrent();
+          return super.insert(...args);
+        });
+      }
+      return super.insert(...args);
+    });
   }
 
   override async update(...args: Parameters<FeishuScheduleStorage['update']>) {
@@ -166,7 +176,20 @@ export class DrizzleScheduleStorage extends FeishuScheduleStorage {
     const { saved, pendingRelease } = await runScopedWrite(this, async (ctx) => {
       const previous = ctx.recycleScope && mayAffectTarget ? await this.get(id) : null;
       ctx.assertCurrent();
-      const result = await super.update(...args);
+      const nextTargetId = Object.hasOwn(patch, 'targetSessionId')
+        ? patch.targetSessionId
+        : previous?.targetSessionId;
+      const activatesTarget =
+        Boolean(ctx.recycleScope)
+        && mayAffectTarget
+        && (patch.status ?? previous?.status) === 'active'
+        && Boolean(nextTargetId);
+      const result = activatesTarget
+        ? await withAutomationBindingWorktreeLock(ctx.db, nextTargetId, () => {
+            ctx.assertCurrent();
+            return super.update(...args);
+          })
+        : await super.update(...args);
       const release =
         ctx.recycleScope
         && result

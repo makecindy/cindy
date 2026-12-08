@@ -529,6 +529,314 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     );
   });
 
+  it('resolves explicit model selection without providerId before unarchiving even when archived target has a different provider', async () => {
+    const target = {
+      status: 'archived',
+      workingDir: '/repo/.cindy-worktrees/task',
+      agentKind: 'codex',
+      providerId: 'openai-codex',
+    };
+    let currentMeta = {
+      workDir: target.workingDir,
+      agentKind: 'codex',
+      model: 'gpt-5.2',
+      sdkSessionId: 'codex-thread-1',
+    };
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => {
+      target.status = 'active';
+    });
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'passed',
+      decision: 'run',
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 4,
+      stdout: 'ok',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      aborted: false,
+    });
+    const listeners: Array<(event: AgentEvent) => void> = [];
+    const session = {
+      id: 'owner',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      workDir: target.workingDir,
+      send: vi.fn(async (_message, opts?: { onAccepted?: () => Promise<void> | void }): Promise<SessionSendResult> => {
+        await opts?.onAccepted?.();
+        queueMicrotask(() => {
+          for (const listener of [...listeners]) listener({ type: 'done', data: {} });
+        });
+        return { accepted: true };
+      }),
+      onEvent(listener: (event: AgentEvent) => void) {
+        listeners.push(listener);
+        return () => { listeners.splice(0, listeners.length); };
+      },
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(async () => session),
+      getSession: vi.fn(() => undefined),
+      getSessionMeta: vi.fn(async () => ({ ...currentMeta })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const acquirePendingAgentSwitch = vi.fn(async (_id: string, _signal: AbortSignal | undefined, selection?: {
+      agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+      agentDeviceId?: string | null;
+      model: string;
+      providerId: string | null;
+      effort: null;
+      fastMode: boolean;
+    }) => {
+      if (target.status === 'archived') {
+        return { release: vi.fn(), selection: selection! };
+      }
+      target.agentKind = 'claude-code';
+      target.providerId = 'anthropic';
+      currentMeta = {
+        workDir: target.workingDir,
+        agentKind: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        sdkSessionId: undefined as unknown as string,
+      };
+      return {
+        release: vi.fn(),
+        selection: {
+          ...selection!,
+          providerId: 'anthropic',
+        },
+      };
+    });
+    const resolveModelSelection = vi.fn(async (selection) => ({
+      ...selection,
+      providerId: 'anthropic',
+    }));
+    const runner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      acquirePendingAgentSwitch: acquirePendingAgentSwitch as never,
+      resolveModelSelection: resolveModelSelection as never,
+    });
+
+    resolveModelSelection.mockRejectedValueOnce(new Error('model unavailable'));
+    await expect(
+      runner.fire(
+        baseSchedule({
+          targetSessionId: 'owner',
+          modelAgentKind: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          providerId: undefined,
+        }),
+        createFireContext(),
+      ),
+    ).rejects.toThrow('model unavailable');
+    expect(target.status).toBe('archived');
+    expect(mocks.restoreArchivedSessionForSend).not.toHaveBeenCalled();
+
+    await runner.fire(
+      baseSchedule({
+        targetSessionId: 'owner',
+        modelAgentKind: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        providerId: undefined,
+      }),
+      createFireContext(),
+    );
+    expect(target.status).toBe('active');
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(maker.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'owner',
+        agentKind: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+      }),
+    );
+  });
+
+  it('captures original model preferences after unarchive and before backfilling a legacy override', async () => {
+    const target = { status: 'archived', workingDir: '/repo/.cindy-worktrees/task', agentKind: 'codex' };
+    const order: string[] = [];
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => {
+      order.push('unarchive');
+      target.status = 'active';
+    });
+    mocks.backfillSessionMeta.mockImplementation(async () => {
+      order.push(`backfill:${target.status}`);
+    });
+    mocks.executePreRunHook.mockImplementation(async () => {
+      order.push(`hook:${target.status}`);
+      return {
+        status: 'passed',
+        decision: 'run',
+        exitCode: 0,
+        timedOut: false,
+        durationMs: 4,
+        stdout: 'ok',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        aborted: false,
+      };
+    });
+    const listeners: Array<(event: AgentEvent) => void> = [];
+    const session = {
+      id: 'owner',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      workDir: target.workingDir,
+      setModel: vi.fn(async () => undefined),
+      send: vi.fn(async (_message, opts?: { onAccepted?: () => Promise<void> | void }): Promise<SessionSendResult> => {
+        order.push(`send:${target.status}`);
+        await opts?.onAccepted?.();
+        queueMicrotask(() => {
+          for (const listener of [...listeners]) listener({ type: 'done', data: {} });
+        });
+        return { accepted: true };
+      }),
+      onEvent(listener: (event: AgentEvent) => void) {
+        listeners.push(listener);
+        return () => { listeners.splice(0, listeners.length); };
+      },
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(async () => session),
+      getSession: vi.fn(() => undefined),
+      getSessionMeta: vi.fn(async () => ({ workDir: target.workingDir, agentKind: 'codex', model: 'gpt-5.2' })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const prepareModelPreferences = vi.fn(async (_id: string, override: boolean) => {
+      order.push(`prepareModelPreferences:${target.status}:override=${override}`);
+    });
+    const runner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      prepareModelPreferences,
+    });
+
+    await runner.fire(
+      baseSchedule({ targetSessionId: 'owner', model: 'gpt-6-astra' }),
+      createFireContext(),
+    );
+
+    expect(order).toEqual([
+      'hook:archived',
+      'unarchive',
+      'prepareModelPreferences:active:override=true',
+      'backfill:active',
+      'send:active',
+    ]);
+  });
+
+  it('rolls back archived status and closes newly created runtime when explicit-selection fails or defers before dispatch', async () => {
+    const target = { status: 'archived', workingDir: '/repo/.cindy-worktrees/task', agentKind: 'codex' };
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => {
+      target.status = 'active';
+    });
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'passed',
+      decision: 'run',
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 4,
+      stdout: 'ok',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      aborted: false,
+    });
+    const session = {
+      id: 'owner',
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      workDir: target.workingDir,
+      send: vi.fn(),
+      onEvent: vi.fn(() => () => {}),
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(async () => session),
+      getSession: vi.fn(() => undefined),
+      getSessionMeta: vi.fn(async () => ({ workDir: target.workingDir, agentKind: 'codex', model: 'gpt-5.2' })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const rearchiveDeferredTarget = vi.fn(async () => {
+      target.status = 'archived';
+    });
+    const readTargetArchivedAt = vi.fn(async () => 12_345);
+    const acquirePendingAgentSwitch = vi
+      .fn()
+      .mockImplementationOnce(async (_id: string, _signal: AbortSignal | undefined, selection: Record<string, unknown>) => ({
+        release: vi.fn(),
+        selection,
+      }))
+      .mockRejectedValueOnce(new ScheduledModelSelectionBusyError('owner'));
+
+    const runner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      acquirePendingAgentSwitch: acquirePendingAgentSwitch as never,
+      readTargetArchivedAt,
+      rearchiveDeferredTarget,
+    });
+
+    const busyResult = await runner.fire(
+      baseSchedule({ targetSessionId: 'owner', modelAgentKind: 'claude-code', model: 'claude-sonnet-4-6' }),
+      createFireContext(),
+    );
+    expect(busyResult).toMatchObject({ deferred: true });
+    expect(target.status).toBe('archived');
+    expect(rearchiveDeferredTarget).toHaveBeenCalledExactlyOnceWith('owner', 1_700_000_000_100, 12_345);
+
+    rearchiveDeferredTarget.mockClear();
+    acquirePendingAgentSwitch.mockReset().mockImplementation(async (_id: string, _signal: AbortSignal | undefined, selection: Record<string, unknown>) => ({
+      release: vi.fn(),
+      selection,
+    }));
+    let confirmCalls = 0;
+    const invalidatedResult = await runner.fire(
+      baseSchedule({ targetSessionId: 'owner', modelAgentKind: 'claude-code', model: 'claude-sonnet-4-6' }),
+      {
+        ...createFireContext(),
+        confirmDispatch: vi.fn(async () => {
+          confirmCalls += 1;
+          return confirmCalls <= 2;
+        }),
+      },
+    );
+    expect(invalidatedResult).toMatchObject({ deferred: true, deferReason: 'routine-dispatch-invalidated' });
+    expect(maker.closeSession).toHaveBeenCalledWith('owner');
+    expect(target.status).toBe('archived');
+    expect(rearchiveDeferredTarget).toHaveBeenCalledExactlyOnceWith('owner', 1_700_000_000_100, 12_345);
+  });
+
   it.each([
     { source: 'bot' },
     { orcaRole: 'worker' },
