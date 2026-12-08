@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import manifest from '../shared/wallpaper-video-manifest.json';
-import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { WallpaperDownloadProgress } from '../shared/appearanceSettings.js';
 import { ingestClientWallpaper } from './cindy-media/ingest.js';
 import { resolveHashRef, blobUrl } from './cindy-media/blobStore.js';
@@ -30,20 +29,31 @@ const pending = new Map<string, Transfer>();
 const download = createDownloader();
 const log = createLogger('wallpaper-assets');
 
-/** Preserve the network-layer code/cause for this one guarded request without logging raw credentials. */
+/** Map low-level failures to fixed categories; never log the error message or address. */
 function safeOutboundFailureReason(error: unknown): string {
-  const parts: string[] = [];
+  const seen = new Set<unknown>();
   let current: unknown = error;
-  for (let depth = 0; depth < 3 && current && typeof current === 'object'; depth++) {
-    const record = current as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown };
-    const name = typeof record.name === 'string' ? record.name : 'Error';
-    const code = typeof record.code === 'string' ? ` [${record.code}]` : '';
+  for (let depth = 0; depth < 3 && current && typeof current === 'object' && !seen.has(current); depth++) {
+    seen.add(current);
+    const record = current as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+    const name = typeof record.name === 'string' ? record.name : '';
+    const code = typeof record.code === 'string' ? record.code.toUpperCase() : '';
     const message = typeof record.message === 'string' ? record.message : '';
-    parts.push(`${name}${code}: ${message}`);
+    if (name === 'AbortError' || code === 'ABORT_ERR' || code === 'UND_ERR_ABORTED')
+      return 'request aborted';
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || /unable to resolve hostname/i.test(message))
+      return 'DNS resolution failed';
+    if (code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'UND_ERR_HEADERS_TIMEOUT')
+      return 'network request timed out';
+    if (/^(?:ERR_TLS|ERR_SSL|CERT_|ERR_CERT)/.test(code) || /certificate|tls handshake/i.test(message))
+      return 'TLS connection failed';
+    if (['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH'].includes(code))
+      return 'connection failed';
+    if (/special[- ]use|private network|outbound.*(?:policy|blocked)|hostname resolves to/i.test(message))
+      return 'blocked by outbound network policy';
     current = record.cause;
   }
-  if (parts.length === 0) parts.push(String(error));
-  return redactSensitiveText(parts.join(' <- ')).slice(0, 1000);
+  return 'network request failed';
 }
 
 function isOfficialWallpaper(id: unknown): id is OfficialWallpaper {
