@@ -10,6 +10,7 @@ import { buildTeammateGuide as buildBotCapabilityContextPrompt } from './teammat
 import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
@@ -22,6 +23,8 @@ import {
   type BotSystemPromptInput,
 } from './botSystemPrompt.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { ownerScopedPath } from '../ownerContext.js';
+import { botGroupAttachmentsPath } from './botGroupWorkDir.js';
 import {
   botProfileVersions,
   botProfiles,
@@ -156,7 +159,6 @@ export interface BotProfileRuntimeDeps {
   }>;
   listLinkedProjectDirs?: (input: { botId: string }) => Promise<string[]>;
   readGroupBotSettings?: (input: { groupId: string; botId: string }) => GroupBotSettings | null;
-  ensureGroupAttachmentsDir?: (groupId: string) => Promise<string>;
 }
 
 function runtimeFailureMetadata(
@@ -519,7 +521,7 @@ export async function hydrateBotProfileRuntime(
   );
   const isGuestGroupLane = row.role === 'group' && !isOwnerGroupLane;
   const chatOnly = row.role === 'group' && groupLaneUsesChatWorkspace(row.routeKey ?? '');
-  const readOnlyProject = row.role === 'group' && isReadOnlyProjectGroupLane(row.routeKey);
+  const readOnlyProject = groupId !== null && isReadOnlyProjectGroupLane(row.routeKey);
   const restrictedGuest = chatOnly || readOnlyProject;
   const rawCapabilities = parseObject(version.capabilitiesJson);
   const groupSettings = groupId
@@ -537,9 +539,9 @@ export async function hydrateBotProfileRuntime(
     opts.makerMemoryScopeKey = undefined;
   } else if (readOnlyProject) {
     opts.readOnlyTools = true;
-    opts.extraDirs = groupId && deps.ensureGroupAttachmentsDir
-      ? [await deps.ensureGroupAttachmentsDir(groupId)]
-      : [];
+    const attachmentsDir = botGroupAttachmentsPath(ownerScopedPath(), groupId);
+    await mkdir(attachmentsDir, { recursive: true });
+    opts.extraDirs = [attachmentsDir];
     opts.writableDirs = [];
     opts.makerMemoryIndexSnapshot = '';
     opts.makerMemoryScopeKey = undefined;

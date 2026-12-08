@@ -1,11 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ rows: [] as unknown[][] }));
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+const state = vi.hoisted(() => ({ rows: [] as unknown[][], ownerRoot: '' }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: { select: () => {
   const q: Record<string, unknown> = {};
   for (const method of ['from', 'innerJoin', 'where', 'orderBy']) q[method] = () => q;
   q.limit = async () => state.rows.shift() ?? [];
   return q;
 } } }) }));
+vi.mock('../../ownerContext.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../ownerContext.js')>(),
+  ownerScopedPath: () => state.ownerRoot,
+}));
 import { hydrateBotProfileRuntime } from '../botProfileRuntime';
 import { chatGroupLaneRouteKey, groupLaneGuestPolicy, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../../shared/botGroupChat';
 import { DEFAULT_GROUP_BOT_SETTINGS } from '../../../shared/groupBotSettings';
@@ -110,6 +117,9 @@ describe('chat-only group runtime', () => {
 });
 
 describe('read-only bound project guest lane (:policy:ro)', () => {
+  beforeEach(async () => { state.ownerRoot = await mkdtemp(path.join(tmpdir(), 'cindy-group-privacy-')); });
+  afterEach(async () => { await rm(state.ownerRoot, { recursive: true, force: true }); });
+
   it('enforces hard readOnlyTools, ask permission, no writes/skills/MCP, and mounts linked projects in follow mode', async () => {
     const routeKey = chatGroupLaneRouteKey('test', { mode: 'tools', revision: 3, guestPolicy: 'ro' });
     state.rows = [
@@ -154,7 +164,7 @@ describe('read-only bound project guest lane (:policy:ro)', () => {
     expect(opts.permissionMode).toBe('ask');
     expect(opts.makerMemoryEnabled).toBe(false);
     expect(opts.writableDirs).toEqual([]);
-    expect(opts.extraDirs).toEqual(['/repos/cindy-official-plugins']);
+    expect(opts.extraDirs).toEqual([path.join(state.ownerRoot, 'bot-groups/test/attachments'), '/repos/cindy-official-plugins']);
     expect(opts.botRuntimeProfile?.skillPolicy.configured).toEqual([]);
     expect(opts.botRuntimeProfile?.mcpPolicy.configured).toEqual([]);
     expect(opts.botRuntimeProfile?.toolsetPolicy.configured).toEqual([]);
@@ -197,7 +207,7 @@ describe('read-only bound project guest lane (:policy:ro)', () => {
     } as MakerSessionCreateOpts;
     await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
     expect(opts.readOnlyTools).toBe(true);
-    expect(opts.extraDirs).toEqual([]);
+    expect(opts.extraDirs).toEqual([path.join(state.ownerRoot, 'bot-groups/test/attachments')]);
     expect(deps.listLinkedProjectDirs).not.toHaveBeenCalled();
   });
 
@@ -210,7 +220,6 @@ describe('read-only bound project guest lane (:policy:ro)', () => {
       [],
     ];
     const deps = {
-      ensureGroupAttachmentsDir: vi.fn(async (groupId: string) => `/owner/bot-groups/${groupId}/attachments`),
       listLinkedProjectDirs: vi.fn(async () => ['/repos/cindy-official-plugins']),
       readProfileFolder: vi.fn(async () => ({
         homeDir: '/private/home',
@@ -233,10 +242,9 @@ describe('read-only bound project guest lane (:policy:ro)', () => {
       writableDirs: ['/private/leak'],
     } as MakerSessionCreateOpts;
     await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
-    expect(deps.ensureGroupAttachmentsDir).toHaveBeenCalledWith('feedback-group');
     expect(opts.readOnlyTools).toBe(true);
     expect(opts.writableDirs).toEqual([]);
-    expect(opts.extraDirs).toEqual(['/owner/bot-groups/feedback-group/attachments', '/repos/cindy-official-plugins']);
+    expect(opts.extraDirs).toEqual([path.join(state.ownerRoot, 'bot-groups/feedback-group/attachments'), '/repos/cindy-official-plugins']);
   });
 });
 
