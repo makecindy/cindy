@@ -16,6 +16,7 @@ export interface RsbPluginFileOpenerAuth {
   ownerStamp: DataOwnerPushStamp;
   approvalToken: string;
   prefRevision?: number;
+  prefEpoch?: string;
 }
 export interface RsbWindowState {
   detached: boolean;

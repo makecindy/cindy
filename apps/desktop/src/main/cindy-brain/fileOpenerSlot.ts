@@ -131,6 +131,7 @@ export interface PluginSidebarFilePreviewDeps {
   instanceId(ghost: InstalledGhost): string;
   isEnabledByUser(instanceId: string): boolean;
   prefRevision?(): number;
+  prefEpoch?(): string;
   ownerStamp(): DataOwnerPushStamp;
   isRequestCurrent(): boolean;
   resolveTarget(filePathOrUrl: string): string | null;
@@ -173,10 +174,12 @@ export async function resolvePluginSidebarFilePreview(
   }
   if (candidates.length === 0 || !deps.isRequestCurrent()) return null;
   const prefRevision = deps.prefRevision?.();
+  const prefEpoch = deps.prefEpoch?.();
   return {
     filePath: resolvedPath,
     ownerStamp: deps.ownerStamp(),
     ...(prefRevision !== undefined ? { prefRevision } : {}),
+    ...(prefEpoch !== undefined ? { prefEpoch } : {}),
     candidates,
   };
 }

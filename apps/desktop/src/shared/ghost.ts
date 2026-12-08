@@ -7867,6 +7867,7 @@ export interface PluginFileOpenerPreviewResolution {
   filePath: string;
   ownerStamp: import('./dataOwnerPush.js').DataOwnerPushStamp;
   prefRevision?: number;
+  prefEpoch?: string;
   candidates: PluginFileOpenerPreviewCandidate[];
 }
 
@@ -7874,4 +7875,5 @@ export interface PluginFileOpenerChangedPayload {
   instanceId: string;
   enabled: boolean;
   revision: number;
+  epoch?: string;
 }

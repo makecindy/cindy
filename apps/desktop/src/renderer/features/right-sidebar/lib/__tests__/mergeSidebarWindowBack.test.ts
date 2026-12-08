@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   getSingleTabSnapshot: vi.fn(),
   getBucket: vi.fn(),
   findGlobalTab: vi.fn(),
+  getGlobalTabs: vi.fn(),
+  getActiveGlobalTabId: vi.fn(),
   isSidebarTabWindow: vi.fn(() => false),
 }));
 
@@ -31,6 +33,8 @@ vi.mock('../../store', () => ({
 
 vi.mock('../../globalTabs', () => ({
   findGlobalTab: mocks.findGlobalTab,
+  getGlobalTabs: mocks.getGlobalTabs,
+  getActiveGlobalTabId: mocks.getActiveGlobalTabId,
 }));
 
 describe('mergeSidebarWindowBack', () => {
@@ -41,8 +45,10 @@ describe('mergeSidebarWindowBack', () => {
     ephemeralTesting.reset();
     mocks.getTabSnapshot.mockReset();
     mocks.getSingleTabSnapshot.mockReset().mockReturnValue(null);
-    mocks.getBucket.mockReset().mockReturnValue({ tabs: [] });
+    mocks.getBucket.mockReset().mockReturnValue({ tabs: [], activeTabId: null });
     mocks.findGlobalTab.mockReset().mockReturnValue(null);
+    mocks.getGlobalTabs.mockReset().mockReturnValue([]);
+    mocks.getActiveGlobalTabId.mockReset().mockReturnValue(null);
     mocks.isSidebarTabWindow.mockReset().mockReturnValue(false);
     setDetached = vi.fn().mockResolvedValue({ detached: false, lastOpen: true, open: false });
     mergeBack = vi.fn().mockResolvedValue(undefined);
@@ -257,5 +263,45 @@ describe('mergeSidebarWindowBack', () => {
         resourceViewId: 'board',
       }),
     ).not.toBeNull();
+  });
+
+  it('prioritizes the active and live hosted previews when more than 20 ephemeral entries exist', async () => {
+    mocks.getTabSnapshot.mockReturnValue(null);
+    const makeAuth = (idx: number) => ({
+      filePath: `/repo/docs/file-${idx}.docx`,
+      workingDir: '/repo',
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      approvalToken: 'approved:v1',
+    });
+    for (let i = 1; i <= 25; i++) {
+      setEphemeralPluginResourceInput(
+        taskPluginResourceKey(`session-${i}`, 'sim', 'board'),
+        'sim',
+        { path: `docs/file-${i}.docx`, filePath: `/repo/docs/file-${i}.docx` },
+        'approved:v1',
+        makeAuth(i),
+      );
+    }
+    mocks.getBucket.mockReturnValue({
+      activeTabId: 'tab-active-3',
+      tabs: [
+        {
+          id: 'tab-active-3',
+          kind: 'plugin-task',
+          state: { instanceId: 'sim', resourceViewId: 'board' },
+        },
+      ],
+    });
+
+    await mergeSidebarWindowBack('session-3');
+
+    expect(setDetached).toHaveBeenCalledTimes(1);
+    const [, handoff] = setDetached.mock.calls[0] as [
+      boolean,
+      { snapshots: unknown[]; pluginFilePreviews: Array<{ sessionId: string | null }> },
+    ];
+    expect(handoff.pluginFilePreviews).toHaveLength(20);
+    expect(handoff.pluginFilePreviews[0]?.sessionId).toBe('session-3');
+    expect(handoff.pluginFilePreviews[1]?.sessionId).toBe('session-25');
   });
 });

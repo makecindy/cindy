@@ -39,6 +39,12 @@ vi.mock('@/cindy-brain/GhostMediaLightboxHost', () => ({ GhostMediaLightboxHost:
 vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSidebarCommand: vi.fn() }));
 import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
+import {
+  __testing as ephemeralTesting,
+  readEphemeralPluginFilePreviewPayload,
+  setEphemeralPluginResourceInput,
+  taskPluginResourceKey,
+} from '@/features/right-sidebar/lib/ephemeralPluginResourceInput';
 import { importTabSnapshot } from '@/features/right-sidebar/store';
 import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared/secondaryWindow';
 
@@ -105,6 +111,63 @@ it('answers a task-window yield with the detached renderer’s own tab snapshot'
     reveal: true,
     snapshot,
   });
+
+  ephemeralTesting.reset();
+  const previewAuth = {
+    filePath: '/repo/docs/spec.docx',
+    workingDir: '/repo',
+    ownerStamp: { dataOwnerId: null, ownerGeneration: 0 },
+    approvalToken: 'approved:v1',
+  };
+  const taskSnapshot = {
+    sessionId: 'remote-detached-doc',
+    tabs: [
+      {
+        id: 'plugin-doc-tab',
+        kind: 'plugin-task',
+        state: { instanceId: 'sim', resourceViewId: 'studio' },
+      },
+    ],
+    activeTabId: 'plugin-doc-tab',
+    persistable: false as const,
+  };
+  importTabSnapshot(taskSnapshot);
+  setEphemeralPluginResourceInput(
+    taskPluginResourceKey('remote-detached-doc', 'sim', 'studio'),
+    'sim',
+    { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+    'approved:v1',
+    previewAuth,
+  );
+  handoffToSecondaryWindow.mockClear();
+  await act(async () => {
+    requestYield?.({ sessionId: 'remote-detached-doc', targetWindowId: 15 });
+    await Promise.resolve();
+  });
+  expect(handoffToSecondaryWindow).toHaveBeenCalledExactlyOnceWith({
+    sessionId: 'remote-detached-doc',
+    targetWindowId: 15,
+    reveal: true,
+    snapshot: taskSnapshot,
+    pluginFilePreviews: [
+      {
+        sessionId: 'remote-detached-doc',
+        instanceId: 'sim',
+        resourceViewId: 'studio',
+        scope: 'task',
+        resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+        fileOpenerAuth: previewAuth,
+      },
+    ],
+  });
+  expect(
+    readEphemeralPluginFilePreviewPayload({
+      sessionId: 'remote-detached-doc',
+      instanceId: 'sim',
+      resourceViewId: 'studio',
+    }),
+  ).toBeNull();
+  ephemeralTesting.reset();
 });
 
 it('unmounts SidebarTabWindowLayout shell before replying teardown-done', async () => {

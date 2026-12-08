@@ -118,6 +118,7 @@ import type { PluginTaskTabState } from '@/features/right-sidebar/plugins/plugin
 import {
   clearEphemeralPluginResourceInput,
   globalPluginResourceKey,
+  listEphemeralPluginFilePreviewHandoffs,
   readEphemeralPluginFilePreviewPayload,
   taskPluginResourceKey,
 } from '@/features/right-sidebar/lib/ephemeralPluginResourceInput';
@@ -478,6 +479,34 @@ export function MainLayout() {
               applySecondaryWindowRightSidebarHandoff(sessionId, result, {
                 currentSessionId: rightSidebarSessionIdRef.current,
                 importTabSnapshot,
+                applyPluginFilePreviews: (targetSessionId, previews) => {
+                  for (const preview of previews) {
+                    if (preview.scope !== 'task' || preview.sessionId !== targetSessionId) continue;
+                    const handoffKey = taskPluginResourceKey(
+                      targetSessionId,
+                      preview.instanceId,
+                      preview.resourceViewId,
+                    );
+                    void applyPoppedOutPluginFilePreview({
+                      tabId: `secondary-handoff:${handoffKey}`,
+                      sessionId: targetSessionId,
+                      payload: {
+                        instanceId: preview.instanceId,
+                        resourceViewId: preview.resourceViewId,
+                        scope: preview.scope,
+                        resourceInput: preview.resourceInput,
+                        fileOpenerAuth: preview.fileOpenerAuth,
+                      },
+                    }).catch((err) => {
+                      log.warn('apply claimed secondary window plugin file preview failed', {
+                        sessionId: targetSessionId,
+                        instanceId: preview.instanceId,
+                        resourceViewId: preview.resourceViewId,
+                        err,
+                      });
+                    });
+                  }
+                },
                 revealCurrentSessionSidebar: (targetSessionId) => {
                   writeCollapsedFor(targetSessionId, false);
                   setIsRightSidebarCollapsed(false);
@@ -1207,6 +1236,25 @@ export function MainLayout() {
         isDetached: rsbDetachedRef.current,
         getTabSnapshot,
         getSessionTabs: (sessionId) => getBucket(sessionId).tabs,
+        getSessionPluginFilePreviews: (sessionId) => {
+          const bucket = getBucket(sessionId);
+          const liveKeys = new Set<string>();
+          let activeTabKey: string | null = null;
+          for (const tab of bucket.tabs) {
+            if (tab.kind !== 'plugin-task') continue;
+            const state = tab.state as PluginTaskTabState | null;
+            if (!state?.instanceId || !state?.resourceViewId) continue;
+            const key = taskPluginResourceKey(sessionId, state.instanceId, state.resourceViewId);
+            liveKeys.add(key);
+            if (bucket.activeTabId && tab.id === bucket.activeTabId) activeTabKey = key;
+          }
+          return listEphemeralPluginFilePreviewHandoffs({
+            sessionId,
+            activeSessionId: sessionId,
+            activeTabKey,
+            ...(liveKeys.size > 0 ? { liveKeys } : {}),
+          });
+        },
         releaseBrowserWebview: (tabId) => browserWebviewPool.release(tabId),
         markTerminalPtyDetached: markPtyDetached,
         ensurePersistedExpanded: (sessionId) => writeCollapsedFor(sessionId, false),
@@ -1217,6 +1265,18 @@ export function MainLayout() {
         sendHandoff: (handoff) => {
           void window.electronAPI?.maker
             ?.handoffSecondaryWindowRightSidebar?.(handoff)
+            .then((accepted) => {
+              if (!accepted || !handoff.pluginFilePreviews?.length) return;
+              for (const preview of handoff.pluginFilePreviews) {
+                clearEphemeralPluginResourceInput(
+                  taskPluginResourceKey(
+                    handoff.sessionId,
+                    preview.instanceId,
+                    preview.resourceViewId,
+                  ),
+                );
+              }
+            })
             .catch((err) => {
               log.warn('handoff right sidebar to secondary window failed', {
                 sessionId: handoff.sessionId,
@@ -1232,16 +1292,49 @@ export function MainLayout() {
     if (!isSecondaryWindow()) return;
     const onHandoff = window.electronAPI?.maker?.onSecondaryWindowRightSidebarHandoff;
     if (!onHandoff) return;
-    return onHandoff((payload) => {
+    const previewAbort = new AbortController();
+    const off = onHandoff((payload) => {
       applySecondaryWindowRightSidebarHandoff(
         payload.sessionId,
         {
           reveal: payload.reveal,
           snapshot: payload.snapshot ?? null,
+          ...(payload.pluginFilePreviews && payload.pluginFilePreviews.length > 0
+            ? { pluginFilePreviews: payload.pluginFilePreviews }
+            : {}),
         },
         {
           currentSessionId: rightSidebarSessionIdRef.current,
           importTabSnapshot,
+          applyPluginFilePreviews: (targetSessionId, previews) => {
+            for (const preview of previews) {
+              if (preview.scope !== 'task' || preview.sessionId !== targetSessionId) continue;
+              const handoffKey = taskPluginResourceKey(
+                targetSessionId,
+                preview.instanceId,
+                preview.resourceViewId,
+              );
+              void applyPoppedOutPluginFilePreview({
+                tabId: `secondary-handoff:${handoffKey}`,
+                sessionId: targetSessionId,
+                payload: {
+                  instanceId: preview.instanceId,
+                  resourceViewId: preview.resourceViewId,
+                  scope: preview.scope,
+                  resourceInput: preview.resourceInput,
+                  fileOpenerAuth: preview.fileOpenerAuth,
+                },
+                signal: previewAbort.signal,
+              }).catch((err) => {
+                log.warn('apply secondary window plugin file preview handoff failed', {
+                  sessionId: targetSessionId,
+                  instanceId: preview.instanceId,
+                  resourceViewId: preview.resourceViewId,
+                  err,
+                });
+              });
+            }
+          },
           revealCurrentSessionSidebar: (targetSessionId) => {
             writeCollapsedFor(targetSessionId, false);
             setIsRightSidebarCollapsed(false);
@@ -1252,6 +1345,10 @@ export function MainLayout() {
         },
       );
     });
+    return () => {
+      previewAbort.abort();
+      off();
+    };
   }, []);
 
   useEffect(() => {

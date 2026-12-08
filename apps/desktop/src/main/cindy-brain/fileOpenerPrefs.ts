@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
@@ -16,10 +18,20 @@ const store = createOverrideSettingsFile<Record<string, boolean>>({
   preserveUnreadableFile: true,
 });
 
+let fileOpenerPrefEpoch = randomUUID();
 let fileOpenerPrefRevision = 0;
+
+export function getPluginFileOpenerEpoch(): string {
+  return fileOpenerPrefEpoch;
+}
 
 export function getPluginFileOpenerRevision(): number {
   return fileOpenerPrefRevision;
+}
+
+export function _resetPluginFileOpenerRuntimeForTests(): void {
+  fileOpenerPrefEpoch = randomUUID();
+  fileOpenerPrefRevision = 0;
 }
 
 export function isPluginFileOpenerEnabled(instance: string): boolean {

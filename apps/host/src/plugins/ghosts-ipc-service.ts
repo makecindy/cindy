@@ -38,6 +38,7 @@ import {
 } from '../../../desktop/src/shared/pluginTasks.js';
 import { prepareGhostCardHeightUpdate } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import {
+  getPluginFileOpenerEpoch,
   getPluginFileOpenerRevision,
   isPluginFileOpenerEnabled,
   setPluginFileOpenerEnabled,
@@ -589,6 +590,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         instanceId: installedGhostStoragePart,
         isEnabledByUser: isPluginFileOpenerEnabled,
         prefRevision: getPluginFileOpenerRevision,
+        prefEpoch: getPluginFileOpenerEpoch,
         ownerStamp: () => ({
           dataOwnerId: owner.dataOwnerId,
           ownerGeneration: owner.ownerGeneration,
@@ -618,7 +620,11 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         }
         const instanceId = installedGhostStoragePart(ghost);
         const revision = setPluginFileOpenerEnabled(instanceId, enabled);
-        publishPush('ghosts:file-opener-changed', { instanceId, enabled, revision }, owner);
+        publishPush(
+          'ghosts:file-opener-changed',
+          { instanceId, enabled, revision, epoch: getPluginFileOpenerEpoch() },
+          owner,
+        );
         return { declared: true, enabled };
       } finally {
         release();

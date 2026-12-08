@@ -74,6 +74,22 @@ export function SidebarTabWindowLayout() {
   const [teardownSeq, setTeardownSeq] = useState(0);
   const tearingDown = teardownSeq > 0;
   const tearingDownRef = useRef(false);
+  const previewHydrationAbortRef = useRef<AbortController | null>(null);
+  if (previewHydrationAbortRef.current === null) {
+    previewHydrationAbortRef.current = new AbortController();
+  }
+  useEffect(() => {
+    const controller = previewHydrationAbortRef.current ?? new AbortController();
+    previewHydrationAbortRef.current = controller;
+    return () => {
+      controller.abort();
+    };
+  }, []);
+  useEffect(() => {
+    if (tearingDown) {
+      previewHydrationAbortRef.current?.abort();
+    }
+  }, [tearingDown]);
 
   const applyAssignment = useCallback((next: SidebarTabWindowAssignmentPayload) => {
     if (tearingDownRef.current) return;
@@ -112,6 +128,7 @@ export function SidebarTabWindowLayout() {
           sessionId: revealRef.sessionId,
           payload: next.revealPluginFilePreview,
           isCancelled: () => tearingDownRef.current,
+          signal: previewHydrationAbortRef.current?.signal,
         }).catch((err) =>
           log.warn('apply popped-out plugin file preview failed', { tabId: next.revealTabId, err }),
         );

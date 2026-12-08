@@ -1524,4 +1524,84 @@ describe('multi-tab window handoff merge (memory-only sessions)', () => {
     expect(stub.close).not.toHaveBeenCalled();
     expect(store.isTabClosing('tab-b')).toBe(false);
   });
+
+  it('clears ephemeral plugin file preview when closing or locally removing a plugin-task tab', async () => {
+    store = await import('../store');
+    const ephemeral = await import('../lib/ephemeralPluginResourceInput');
+    store._resetStore();
+    ephemeral.__testing.reset();
+    const stub = makeIpcStub();
+    installIpc(stub);
+    const auth = {
+      filePath: '/repo/docs/spec.docx',
+      workingDir: '/repo',
+      ownerStamp: { dataOwnerId: null, ownerGeneration: 0 },
+      approvalToken: 'approved:v1',
+    };
+
+    store.importTabSnapshot({
+      sessionId: 'remote-plugin-close',
+      persistable: false,
+      activeTabId: 'tab-doc',
+      tabs: [
+        {
+          id: 'tab-doc',
+          kind: 'plugin-task',
+          state: { instanceId: 'sim', resourceViewId: 'studio' },
+        },
+      ],
+    });
+    ephemeral.setEphemeralPluginResourceInput(
+      ephemeral.taskPluginResourceKey('remote-plugin-close', 'sim', 'studio'),
+      'sim',
+      { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      'approved:v1',
+      auth,
+    );
+    expect(
+      ephemeral.readEphemeralPluginFilePreviewPayload({
+        sessionId: 'remote-plugin-close',
+        instanceId: 'sim',
+        resourceViewId: 'studio',
+      }),
+    ).not.toBeNull();
+
+    await store.closeTab('remote-plugin-close', 'tab-doc');
+    expect(
+      ephemeral.readEphemeralPluginFilePreviewPayload({
+        sessionId: 'remote-plugin-close',
+        instanceId: 'sim',
+        resourceViewId: 'studio',
+      }),
+    ).toBeNull();
+
+    store.importTabSnapshot({
+      sessionId: 'remote-plugin-remove',
+      persistable: false,
+      activeTabId: 'tab-doc-2',
+      tabs: [
+        {
+          id: 'tab-doc-2',
+          kind: 'plugin-task',
+          state: { instanceId: 'sim', resourceViewId: 'studio' },
+        },
+      ],
+    });
+    ephemeral.setEphemeralPluginResourceInput(
+      ephemeral.taskPluginResourceKey('remote-plugin-remove', 'sim', 'studio'),
+      'sim',
+      { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      'approved:v1',
+      auth,
+    );
+    store.removeTabLocally('remote-plugin-remove', 'tab-doc-2');
+    expect(
+      ephemeral.readEphemeralPluginFilePreviewPayload({
+        sessionId: 'remote-plugin-remove',
+        instanceId: 'sim',
+        resourceViewId: 'studio',
+      }),
+    ).toBeNull();
+    ephemeral.__testing.reset();
+  });
 });

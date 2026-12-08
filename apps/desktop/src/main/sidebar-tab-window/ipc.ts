@@ -213,7 +213,11 @@ function parseOptionalPluginFilePreview(
     (auth.prefRevision !== undefined &&
       (typeof auth.prefRevision !== 'number' ||
         !Number.isSafeInteger(auth.prefRevision) ||
-        auth.prefRevision < 0))
+        auth.prefRevision < 0)) ||
+    (auth.prefEpoch !== undefined &&
+      (typeof auth.prefEpoch !== 'string' ||
+        auth.prefEpoch.length === 0 ||
+        auth.prefEpoch.length > 128))
   ) {
     throwIpcError('INVALID_PARAMS', `${name}.fileOpenerAuth is invalid`);
   }
@@ -240,6 +244,7 @@ function parseOptionalPluginFilePreview(
       ownerStamp: { dataOwnerId, ownerGeneration },
       approvalToken: auth.approvalToken,
       ...(auth.prefRevision !== undefined ? { prefRevision: auth.prefRevision } : {}),
+      ...(auth.prefEpoch !== undefined ? { prefEpoch: auth.prefEpoch } : {}),
     },
   };
 }

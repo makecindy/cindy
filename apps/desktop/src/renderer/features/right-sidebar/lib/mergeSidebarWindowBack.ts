@@ -1,5 +1,10 @@
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
-import { findGlobalTab, type PluginViewTabState } from '../globalTabs';
+import {
+  findGlobalTab,
+  getActiveGlobalTabId,
+  getGlobalTabs,
+  type PluginViewTabState,
+} from '../globalTabs';
 import type { PluginTaskTabState } from '../plugins/plugin-task';
 import { browserWebviewPool } from './browserWebviewPool';
 import {
@@ -74,7 +79,36 @@ export async function mergeSidebarWindowBack(
     return;
   }
   const snapshot = getTabSnapshot(sessionId);
-  const pluginFilePreviews = listEphemeralPluginFilePreviewHandoffs();
+  const liveKeys = new Set<string>();
+  let activeTabKey: string | null = null;
+  const activeGlobalId = typeof getActiveGlobalTabId === 'function' ? getActiveGlobalTabId() : null;
+  const globalTabs = typeof getGlobalTabs === 'function' ? getGlobalTabs() : [];
+  for (const globalTab of globalTabs) {
+    if (globalTab.kind !== 'plugin-view') continue;
+    const state = globalTab.state as PluginViewTabState | null;
+    if (!state?.instanceId || !state?.resourceViewId) continue;
+    const key = globalPluginResourceKey(state.instanceId, state.resourceViewId);
+    liveKeys.add(key);
+    if (activeGlobalId && globalTab.id === activeGlobalId) activeTabKey = key;
+  }
+  if (sessionId) {
+    const bucket = getBucket(sessionId);
+    for (const tab of bucket.tabs) {
+      if (tab.kind !== 'plugin-task') continue;
+      const state = tab.state as PluginTaskTabState | null;
+      if (!state?.instanceId || !state?.resourceViewId) continue;
+      const key = taskPluginResourceKey(sessionId, state.instanceId, state.resourceViewId);
+      liveKeys.add(key);
+      if (!activeTabKey && bucket.activeTabId && tab.id === bucket.activeTabId) {
+        activeTabKey = key;
+      }
+    }
+  }
+  const pluginFilePreviews = listEphemeralPluginFilePreviewHandoffs({
+    activeSessionId: sessionId ?? null,
+    activeTabKey,
+    ...(liveKeys.size > 0 ? { liveKeys } : {}),
+  });
   const handoff =
     snapshot || pluginFilePreviews.length > 0
       ? {

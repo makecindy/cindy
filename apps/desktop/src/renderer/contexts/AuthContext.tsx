@@ -133,7 +133,7 @@ const log = createLogger('AuthContext');
 function publishDataOwnerGeneration(
   dataOwnerId: string | null,
   ownerGeneration?: number,
-  options?: { finalizeSessions?: boolean },
+  options?: { finalizeSessions?: boolean; hydrated?: boolean },
 ): void {
   const previousOwnerId = getDataOwnerGeneration().dataOwnerId;
   const ownerChanged = previousOwnerId !== dataOwnerId;
@@ -149,7 +149,9 @@ function publishDataOwnerGeneration(
     if (options) cancelRemoteOptimisticSendsForDataOwnerBoundary(options);
     else cancelRemoteOptimisticSendsForDataOwnerBoundary();
   }
-  setDataOwnerGeneration(dataOwnerId, ownerGeneration);
+  setDataOwnerGeneration(dataOwnerId, ownerGeneration, {
+    hydrated: options?.hydrated,
+  });
   recentWorkdirsStore.setDataOwner(getDataOwnerGeneration());
   setSelectedMachineOwner(dataOwnerId);
   if (previousOwnerId !== dataOwnerId) invalidateProvidersSnapshot();
@@ -290,7 +292,10 @@ export function AuthProvider({
       publishDataOwnerGeneration(
         state.dataOwnerId,
         state.ownerGeneration,
-        { finalizeSessions: ownerBoundaryCommitted && !initialOwnerHydration },
+        {
+          finalizeSessions: ownerBoundaryCommitted && !initialOwnerHydration,
+          hydrated: !pendingSignedOutProjection && state.ownerBoundaryPending !== true,
+        },
       );
       if (ownerBoundaryCommitted) {
         pendingOwnerProjectionRef.current = false;

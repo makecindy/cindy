@@ -12,6 +12,7 @@ let current: DataOwnerGeneration = {
   dataOwnerId: null,
   generation: 0,
 };
+let hydrated = false;
 
 const listeners = new Set<() => void>();
 export function subscribeDataOwnerGeneration(listener: () => void): () => void {
@@ -19,16 +20,28 @@ export function subscribeDataOwnerGeneration(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
-export function setDataOwnerGeneration(dataOwnerId: string | null, generation?: number): void {
+export function isDataOwnerGenerationHydrated(): boolean {
+  return hydrated;
+}
+
+export function setDataOwnerGeneration(
+  dataOwnerId: string | null,
+  generation?: number,
+  options?: { hydrated?: boolean },
+): void {
   const nextGeneration =
     typeof generation === 'number' && Number.isInteger(generation) && generation >= 0
       ? generation
       : current.generation + 1;
-  if (current.dataOwnerId === dataOwnerId && current.generation === nextGeneration) return;
+  const nextHydrated = options?.hydrated === undefined ? true : options.hydrated;
+  const ownerChanged = current.dataOwnerId !== dataOwnerId || current.generation !== nextGeneration;
+  const hydrationChanged = hydrated !== nextHydrated;
+  if (!ownerChanged && !hydrationChanged) return;
   current = {
     dataOwnerId,
     generation: nextGeneration,
   };
+  hydrated = nextHydrated;
   for (const listener of listeners) listener();
 }
 
@@ -64,5 +77,6 @@ export function isDataOwnerPushCurrent(ownerStamp: unknown): boolean {
 export const __testing = {
   reset(): void {
     current = { dataOwnerId: null, generation: 0 };
+    hydrated = false;
   },
 };

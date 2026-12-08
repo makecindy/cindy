@@ -141,7 +141,11 @@ async function revalidatePluginFilePreviewDetailed(params: {
   fileOpenerAuth: RsbPluginFileOpenerAuth;
   resourceInput?: Record<string, unknown>;
   workingDir?: string | null;
-}): Promise<{ input: AuthorizedPluginFilePreviewInput; prefRevision?: number } | null> {
+}): Promise<{
+  input: AuthorizedPluginFilePreviewInput;
+  prefRevision?: number;
+  prefEpoch?: string;
+} | null> {
   const {
     instanceId,
     resourceViewId,
@@ -172,7 +176,12 @@ async function revalidatePluginFilePreviewDetailed(params: {
   ) {
     return null;
   }
+  const sameEpoch =
+    fileOpenerAuth.prefEpoch === undefined ||
+    resolved.prefEpoch === undefined ||
+    fileOpenerAuth.prefEpoch === resolved.prefEpoch;
   if (
+    sameEpoch &&
     fileOpenerAuth.prefRevision !== undefined &&
     resolved.prefRevision !== undefined &&
     resolved.prefRevision < fileOpenerAuth.prefRevision
@@ -200,6 +209,7 @@ async function revalidatePluginFilePreviewDetailed(params: {
   return {
     input: buildAuthorizedPluginFilePreviewInput(resolved.filePath, effectiveWorkingDir),
     ...(resolved.prefRevision !== undefined ? { prefRevision: resolved.prefRevision } : {}),
+    ...(resolved.prefEpoch !== undefined ? { prefEpoch: resolved.prefEpoch } : {}),
   };
 }
 
@@ -217,21 +227,90 @@ export async function revalidateQueuedPluginFilePreviewCommand(params: {
 }
 
 const poppedOutPreviewGen = new Map<string, number>();
+const pendingHydrationCancels = new Map<string, () => void>();
+
+function waitForDataOwnerHydrationForPreview(
+  tabId: string,
+  ownerStamp: RsbPluginFileOpenerAuth['ownerStamp'],
+  shouldStop: () => boolean,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (
+    dataOwnerGenerationModule.isDataOwnerGenerationHydrated() ||
+    dataOwnerGenerationModule.isDataOwnerPushStampCurrent(ownerStamp)
+  ) {
+    return Promise.resolve(true);
+  }
+  if (shouldStop() || signal?.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ready: boolean) => {
+      if (settled) return;
+      settled = true;
+      unsubscribe();
+      signal?.removeEventListener('abort', onAbort);
+      if (pendingHydrationCancels.get(tabId) === cancel) {
+        pendingHydrationCancels.delete(tabId);
+      }
+      resolve(ready);
+    };
+    const cancel = () => finish(false);
+    const onAbort = () => finish(false);
+    const unsubscribe = dataOwnerGenerationModule.subscribeDataOwnerGeneration(() => {
+      if (shouldStop() || signal?.aborted) {
+        finish(false);
+        return;
+      }
+      if (
+        dataOwnerGenerationModule.isDataOwnerGenerationHydrated() ||
+        dataOwnerGenerationModule.isDataOwnerPushStampCurrent(ownerStamp)
+      ) {
+        finish(true);
+      }
+    });
+    pendingHydrationCancels.set(tabId, cancel);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (shouldStop() || signal?.aborted) {
+      finish(false);
+    } else if (
+      dataOwnerGenerationModule.isDataOwnerGenerationHydrated() ||
+      dataOwnerGenerationModule.isDataOwnerPushStampCurrent(ownerStamp)
+    ) {
+      finish(true);
+    }
+  });
+}
 
 export async function applyPoppedOutPluginFilePreview(params: {
   tabId: string;
   sessionId: string | null;
   payload: SidebarTabPluginFilePreviewPayload;
   isCancelled?: () => boolean;
+  signal?: AbortSignal;
 }): Promise<boolean> {
-  const { tabId, sessionId, payload, isCancelled } = params;
+  const { tabId, sessionId, payload, isCancelled, signal } = params;
   if (payload.scope === 'task' ? !sessionId : sessionId !== null) return false;
   const ephemeralKey =
     payload.scope === 'task'
       ? taskPluginResourceKey(sessionId!, payload.instanceId, payload.resourceViewId)
       : globalPluginResourceKey(payload.instanceId, payload.resourceViewId);
+  pendingHydrationCancels.get(tabId)?.();
   const gen = (poppedOutPreviewGen.get(tabId) ?? 0) + 1;
   poppedOutPreviewGen.set(tabId, gen);
+  if (
+    !dataOwnerGenerationModule.isDataOwnerGenerationHydrated() &&
+    !dataOwnerGenerationModule.isDataOwnerPushStampCurrent(payload.fileOpenerAuth.ownerStamp)
+  ) {
+    const ready = await waitForDataOwnerHydrationForPreview(
+      tabId,
+      payload.fileOpenerAuth.ownerStamp,
+      () => Boolean(isCancelled?.()) || poppedOutPreviewGen.get(tabId) !== gen,
+      signal,
+    );
+    if (!ready || isCancelled?.() || signal?.aborted || poppedOutPreviewGen.get(tabId) !== gen) {
+      return false;
+    }
+  }
   const revalidated = await revalidatePluginFilePreviewDetailed({
     instanceId: payload.instanceId,
     resourceViewId: payload.resourceViewId,
@@ -241,7 +320,7 @@ export async function applyPoppedOutPluginFilePreview(params: {
     resourceInput: payload.resourceInput,
     workingDir: payload.fileOpenerAuth.workingDir,
   });
-  if (isCancelled?.() || poppedOutPreviewGen.get(tabId) !== gen) {
+  if (isCancelled?.() || signal?.aborted || poppedOutPreviewGen.get(tabId) !== gen) {
     return false;
   }
   if (!revalidated) {
@@ -256,6 +335,7 @@ export async function applyPoppedOutPluginFilePreview(params: {
     {
       ...payload.fileOpenerAuth,
       ...(revalidated.prefRevision !== undefined ? { prefRevision: revalidated.prefRevision } : {}),
+      ...(revalidated.prefEpoch !== undefined ? { prefEpoch: revalidated.prefEpoch } : {}),
     },
   );
   return true;
@@ -296,6 +376,7 @@ export async function tryOpenLocalFileInPluginSidebar(
       ownerStamp: resolved.ownerStamp,
       approvalToken: candidate.approvalToken,
       ...(resolved.prefRevision !== undefined ? { prefRevision: resolved.prefRevision } : {}),
+      ...(resolved.prefEpoch !== undefined ? { prefEpoch: resolved.prefEpoch } : {}),
     };
     const candidateSessionId = candidate.scope === 'task' ? (request.sessionId ?? null) : null;
     try {

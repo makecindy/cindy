@@ -480,6 +480,7 @@ import {
   type PluginSidebarFilePreviewDeps,
 } from './fileOpenerSlot.js';
 import {
+  getPluginFileOpenerEpoch,
   getPluginFileOpenerRevision,
   isPluginFileOpenerEnabled,
   setPluginFileOpenerEnabled,
@@ -1571,6 +1572,7 @@ export function resolvePluginFileOpenerSidebarPreview(
     instanceId: installedGhostStoragePart,
     isEnabledByUser: isPluginFileOpenerEnabled,
     prefRevision: getPluginFileOpenerRevision,
+    prefEpoch: getPluginFileOpenerEpoch,
     ownerStamp: getActiveDataOwnerPushStamp,
     ...guards,
   });
@@ -10882,7 +10884,7 @@ export function registerGhostIpc(
       const revision = setPluginFileOpenerEnabled(instanceId, enabled);
       broadcastGhostWindowPush(
         'ghosts:file-opener-changed',
-        { instanceId, enabled, revision },
+        { instanceId, enabled, revision, epoch: getPluginFileOpenerEpoch() },
         getGhostOwnerPushStamp(),
       );
       return { declared: true, enabled };

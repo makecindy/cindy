@@ -82,6 +82,7 @@ function makeMainResolution(overrides: Record<string, unknown> = {}) {
 describe('openPluginFilePreview', () => {
   beforeEach(() => {
     dataOwnerTesting.reset();
+    ephemeralInputTesting.reset();
     setDataOwnerGeneration('owner-1', 1);
     mocks.ghosts = [];
     mocks.remoteDeviceIds.clear();
@@ -741,5 +742,170 @@ describe('openPluginFilePreview', () => {
     }
 
     expect(await tryOpenSharedPluginFilePreview(ctx, '/repo/index.html', { skipPluginOpener: true })).toBe('fallback');
+  });
+
+  it('waits for cold-window dataOwnerGeneration hydration before revalidating an initial popped-out handoff', async () => {
+    dataOwnerTesting.reset();
+    const ghost = makeGhost();
+    mocks.ghosts = [ghost];
+    mocks.resolveFileOpenerPreview.mockResolvedValue(
+      makeMainResolution({
+        ownerStamp: { dataOwnerId: 'owner-2', ownerGeneration: 3 },
+      }),
+    );
+    const payload = {
+      instanceId: '_ns__local__doc-editor',
+      resourceViewId: 'studio',
+      scope: 'task' as const,
+      resourceInput: { path: 'docs/report.docx', filePath: '/repo/docs/report.docx' },
+      fileOpenerAuth: {
+        filePath: '/repo/docs/report.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-2', ownerGeneration: 3 },
+        approvalToken: 'approved:rev-1',
+      },
+    };
+
+    const pending = applyPoppedOutPluginFilePreview({
+      tabId: 'cold-tab-1',
+      sessionId: 'sess-1',
+      payload,
+    });
+    await Promise.resolve();
+    expect(mocks.resolveFileOpenerPreview).not.toHaveBeenCalled();
+
+    setDataOwnerGeneration('owner-2', 3, { hydrated: true });
+    expect(await pending).toBe(true);
+    expect(mocks.resolveFileOpenerPreview).toHaveBeenCalledTimes(1);
+    expect(
+      readEphemeralPluginResourceInput(
+        taskPluginResourceKey('sess-1', '_ns__local__doc-editor', 'studio'),
+        ghost as never,
+      ),
+    ).toEqual(payload.resourceInput);
+
+    dataOwnerTesting.reset();
+    const wrongOwnerPending = applyPoppedOutPluginFilePreview({
+      tabId: 'cold-tab-2',
+      sessionId: 'sess-1',
+      payload,
+    });
+    setDataOwnerGeneration('owner-other', 9, { hydrated: true });
+    expect(await wrongOwnerPending).toBe(false);
+
+    dataOwnerTesting.reset();
+    const abortController = new AbortController();
+    const abortedPending = applyPoppedOutPluginFilePreview({
+      tabId: 'cold-tab-3',
+      sessionId: 'sess-1',
+      payload,
+      signal: abortController.signal,
+    });
+    abortController.abort();
+    expect(await abortedPending).toBe(false);
+  });
+
+  it('scopes prefRevision to the Host runtime prefEpoch so reconnecting to a restarted Host accepts revision 0', async () => {
+    const ghost = makeGhost();
+    mocks.ghosts = [ghost];
+    const key = taskPluginResourceKey('sess-1', '_ns__local__doc-editor', 'studio');
+
+    applyPluginFileOpenerPreferenceChange(
+      { instanceId: '_ns__local__doc-editor', enabled: false, revision: 1, epoch: 'host-epoch-1' },
+      { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+    );
+    applyPluginFileOpenerPreferenceChange(
+      { instanceId: '_ns__local__doc-editor', enabled: true, revision: 2, epoch: 'host-epoch-1' },
+      { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+    );
+
+    setEphemeralPluginResourceInput(
+      key,
+      '_ns__local__doc-editor',
+      { path: 'docs/stale.docx', filePath: '/repo/docs/stale.docx' },
+      'approved:rev-1',
+      {
+        filePath: '/repo/docs/stale.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:rev-1',
+        prefRevision: 1,
+        prefEpoch: 'host-epoch-1',
+      },
+    );
+    expect(readEphemeralPluginResourceInput(key, ghost as never)).toBeUndefined();
+
+    setEphemeralPluginResourceInput(
+      key,
+      '_ns__local__doc-editor',
+      { path: 'docs/file-a.docx', filePath: '/repo/docs/file-a.docx' },
+      'approved:rev-1',
+      {
+        filePath: '/repo/docs/file-a.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:rev-1',
+        prefRevision: 2,
+        prefEpoch: 'host-epoch-1',
+      },
+    );
+    expect(readEphemeralPluginResourceInput(key, ghost as never)).toEqual({
+      path: 'docs/file-a.docx',
+      filePath: '/repo/docs/file-a.docx',
+    });
+
+    setEphemeralPluginResourceInput(
+      key,
+      '_ns__local__doc-editor',
+      { path: 'docs/file-b.docx', filePath: '/repo/docs/file-b.docx' },
+      'approved:rev-1',
+      {
+        filePath: '/repo/docs/file-b.docx',
+        workingDir: '/repo',
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+        approvalToken: 'approved:rev-1',
+        prefRevision: 0,
+        prefEpoch: 'host-epoch-2',
+      },
+    );
+    expect(readEphemeralPluginResourceInput(key, ghost as never)).toEqual({
+      path: 'docs/file-b.docx',
+      filePath: '/repo/docs/file-b.docx',
+    });
+
+    applyPluginFileOpenerPreferenceChange(
+      { instanceId: '_ns__local__doc-editor', enabled: false, revision: 9, epoch: 'host-epoch-1' },
+      { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+    );
+    expect(readEphemeralPluginResourceInput(key, ghost as never)).toEqual({
+      path: 'docs/file-b.docx',
+      filePath: '/repo/docs/file-b.docx',
+    });
+
+    mocks.resolveFileOpenerPreview.mockResolvedValueOnce({
+      ...makeMainResolution({ filePath: '/repo/docs/file-b.docx' }),
+      prefRevision: 0,
+      prefEpoch: 'host-epoch-3',
+    });
+    expect(
+      await applyPoppedOutPluginFilePreview({
+        tabId: 'restarted-host-tab',
+        sessionId: 'sess-1',
+        payload: {
+          instanceId: '_ns__local__doc-editor',
+          resourceViewId: 'studio',
+          scope: 'task',
+          resourceInput: { path: 'docs/file-b.docx', filePath: '/repo/docs/file-b.docx' },
+          fileOpenerAuth: {
+            filePath: '/repo/docs/file-b.docx',
+            workingDir: '/repo',
+            ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+            approvalToken: 'approved:rev-1',
+            prefRevision: 2,
+            prefEpoch: 'host-epoch-2',
+          },
+        },
+      }),
+    ).toBe(true);
   });
 });

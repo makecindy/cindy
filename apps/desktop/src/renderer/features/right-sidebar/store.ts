@@ -6,6 +6,10 @@ import { MAX_STATE_JSON_BYTES } from '../../../shared/rightSidebarTabState';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { getTabKind } from './registry';
 import { browserWebviewPool } from './lib/browserWebviewPool';
+import {
+  clearEphemeralPluginResourceInput,
+  taskPluginResourceKey,
+} from './lib/ephemeralPluginResourceInput';
 import { unmarkPopupSpawnedTab } from './lib/popupTabs';
 import { closeNativePopupForTab } from './lib/nativePopupTabs';
 import { isTabHostedHere } from './lib/tabHosting';
@@ -419,6 +423,36 @@ export function isTabClosing(tabId: string): boolean {
   return closingTabIds.has(tabId);
 }
 
+function clearTaskPluginPreviewIfUnreferenced(
+  sessionId: string,
+  removedTab: TabState,
+  remainingTabs: readonly TabState[],
+): void {
+  if (removedTab.kind !== 'plugin-task') return;
+  const removedState = removedTab.state as { instanceId?: unknown; resourceViewId?: unknown } | null;
+  if (
+    typeof removedState?.instanceId !== 'string' ||
+    !removedState.instanceId ||
+    typeof removedState.resourceViewId !== 'string' ||
+    !removedState.resourceViewId
+  ) {
+    return;
+  }
+  const stillReferenced = remainingTabs.some((candidate) => {
+    if (candidate.kind !== 'plugin-task') return false;
+    const state = candidate.state as { instanceId?: unknown; resourceViewId?: unknown } | null;
+    return (
+      state?.instanceId === removedState.instanceId &&
+      state?.resourceViewId === removedState.resourceViewId
+    );
+  });
+  if (!stillReferenced) {
+    clearEphemeralPluginResourceInput(
+      taskPluginResourceKey(sessionId, removedState.instanceId, removedState.resourceViewId),
+    );
+  }
+}
+
 export function removeTabLocally(sessionId: string, tabId: string): void {
   const bucket = cache.get(sessionId);
   const tab = bucket?.tabs.find((candidate) => candidate.id === tabId);
@@ -426,6 +460,7 @@ export function removeTabLocally(sessionId: string, tabId: string): void {
   const tabs = bucket.tabs.filter((candidate) => candidate.id !== tabId);
   const activeTabId = bucket.activeTabId === tabId ? (tabs[0]?.id ?? null) : bucket.activeTabId;
   setBucket(sessionId, { tabs, activeTabId });
+  clearTaskPluginPreviewIfUnreferenced(sessionId, tab, tabs);
   forgetClosedTab(sessionId, tabId, tab.kind);
 }
 
@@ -886,7 +921,8 @@ export async function closeTab(
     const prev = getBucket(sessionId);
     const idx = prev.tabs.findIndex((t) => t.id === tabId);
     if (idx < 0) return;
-    const closingKind = prev.tabs[idx].kind;
+    const closingTab = prev.tabs[idx];
+    const closingKind = closingTab.kind;
     const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
     let nextActiveId = prev.activeTabId;
     if (tabId === prev.activeTabId) {
@@ -894,6 +930,7 @@ export async function closeTab(
     }
 
     setBucket(sessionId, { tabs: nextTabs, activeTabId: nextActiveId });
+    clearTaskPluginPreviewIfUnreferenced(sessionId, closingTab, nextTabs);
     const pendingCreate = pendingTabCreates.get(tabId);
     if (pendingCreate && !(await pendingCreate)) {
       await settleTabStateWrites(sessionId, tabId);

@@ -254,6 +254,7 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
           },
         },
         prefRevision: { type: 'number', integer: true, optional: true },
+        prefEpoch: { type: 'string', optional: true },
         candidates: {
           type: 'array',
           items: {

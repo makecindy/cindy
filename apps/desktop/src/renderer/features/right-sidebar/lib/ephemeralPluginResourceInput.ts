@@ -56,6 +56,7 @@ interface EphemeralPluginResourceEntry {
   input: Record<string, unknown>;
   ownerGeneration: DataOwnerGeneration;
   approvalToken: string;
+  touchSeq: number;
   fileOpenerAuth?: RsbPluginFileOpenerAuth;
 }
 
@@ -63,7 +64,11 @@ const entries = new Map<string, EphemeralPluginResourceEntry>();
 const instanceClearRevisions = new Map<string, number>();
 const latestPrefRevisions = new Map<string, number>();
 const disabledInstances = new Set<string>();
+const retiredPrefEpochs = new Set<string>();
 const listeners = new Set<() => void>();
+let activePrefEpoch: string | null = null;
+let lastKnownOwner: DataOwnerGeneration = getDataOwnerGeneration();
+let entryTouchSeq = 0;
 let version = 0;
 let fileOpenerPushSubscribedOn: unknown = null;
 let fileOpenerPushUnsubscribe: (() => void) | null = null;
@@ -85,6 +90,22 @@ function ensureFileOpenerPushSubscribed(): void {
   });
 }
 
+function reconcilePrefEpoch(incomingEpoch: string | undefined): boolean {
+  if (typeof incomingEpoch !== 'string' || incomingEpoch.length === 0) return true;
+  if (retiredPrefEpochs.has(incomingEpoch)) return false;
+  if (activePrefEpoch === null) {
+    activePrefEpoch = incomingEpoch;
+    return true;
+  }
+  if (activePrefEpoch !== incomingEpoch) {
+    retiredPrefEpochs.add(activePrefEpoch);
+    activePrefEpoch = incomingEpoch;
+    latestPrefRevisions.clear();
+    disabledInstances.clear();
+  }
+  return true;
+}
+
 export function applyPluginFileOpenerPreferenceChange(
   payload: PluginFileOpenerChangedPayload,
   ownerStamp?: DataOwnerPushStamp,
@@ -96,11 +117,14 @@ export function applyPluginFileOpenerPreferenceChange(
     typeof payload.enabled !== 'boolean' ||
     typeof payload.revision !== 'number' ||
     !Number.isSafeInteger(payload.revision) ||
-    payload.revision < 0
+    payload.revision < 0 ||
+    (payload.epoch !== undefined &&
+      (typeof payload.epoch !== 'string' || payload.epoch.length === 0))
   ) {
     return;
   }
   if (ownerStamp !== undefined && !isDataOwnerPushStampCurrent(ownerStamp)) return;
+  if (!reconcilePrefEpoch(payload.epoch)) return;
   const prevRev = latestPrefRevisions.get(payload.instanceId) ?? -1;
   if (payload.revision < prevRev) return;
   latestPrefRevisions.set(payload.instanceId, payload.revision);
@@ -115,7 +139,12 @@ export function applyPluginFileOpenerPreferenceChange(
 function isEntryRevokedByPreference(entry: EphemeralPluginResourceEntry): boolean {
   if (disabledInstances.has(entry.instanceId)) return true;
   const entryPrefRev = entry.fileOpenerAuth?.prefRevision;
-  if (entryPrefRev !== undefined) {
+  const entryPrefEpoch = entry.fileOpenerAuth?.prefEpoch;
+  const sameEpoch =
+    entryPrefEpoch === undefined ||
+    activePrefEpoch === null ||
+    entryPrefEpoch === activePrefEpoch;
+  if (sameEpoch && entryPrefRev !== undefined) {
     const knownRev = latestPrefRevisions.get(entry.instanceId);
     if (knownRev !== undefined && knownRev > entryPrefRev) return true;
   }
@@ -131,6 +160,14 @@ function subscribe(listener: () => void): () => void {
 }
 
 subscribeDataOwnerGeneration(() => {
+  const nextOwner = getDataOwnerGeneration();
+  const ownerChanged =
+    nextOwner.dataOwnerId !== lastKnownOwner.dataOwnerId ||
+    nextOwner.generation !== lastKnownOwner.generation;
+  lastKnownOwner = nextOwner;
+  if (!ownerChanged) return;
+  activePrefEpoch = null;
+  retiredPrefEpochs.clear();
   disabledInstances.clear();
   latestPrefRevisions.clear();
   if (entries.size === 0) return;
@@ -158,6 +195,7 @@ export function setEphemeralPluginResourceInput(
   fileOpenerAuth?: RsbPluginFileOpenerAuth,
 ): void {
   ensureFileOpenerPushSubscribed();
+  if (!reconcilePrefEpoch(fileOpenerAuth?.prefEpoch)) return;
   const incomingPrefRev = fileOpenerAuth?.prefRevision;
   const knownRev = latestPrefRevisions.get(instanceId);
   if (incomingPrefRev !== undefined) {
@@ -170,11 +208,13 @@ export function setEphemeralPluginResourceInput(
   } else if (disabledInstances.has(instanceId)) {
     return;
   }
+  entryTouchSeq += 1;
   entries.set(key, {
     instanceId,
     input,
     ownerGeneration: getDataOwnerGeneration(),
     approvalToken,
+    touchSeq: entryTouchSeq,
     ...(fileOpenerAuth ? { fileOpenerAuth } : {}),
   });
   notify();
@@ -251,23 +291,56 @@ export function readEphemeralPluginFilePreviewPayload(params: {
   return buildValidatedPreviewPayload(entry, scope, resourceViewId);
 }
 
+export interface ListEphemeralPluginFilePreviewOptions {
+  maxItems?: number;
+  sessionId?: string;
+  activeSessionId?: string | null;
+  activeTabKey?: string | null;
+  liveKeys?: ReadonlySet<string>;
+}
+
 export function listEphemeralPluginFilePreviewHandoffs(
-  maxItems = 20,
+  options: number | ListEphemeralPluginFilePreviewOptions = 20,
 ): RsbWindowPluginFilePreviewHandoff[] {
   ensureFileOpenerPushSubscribed();
-  const results: RsbWindowPluginFilePreviewHandoff[] = [];
+  const opts: ListEphemeralPluginFilePreviewOptions =
+    typeof options === 'number' ? { maxItems: options } : options;
+  const maxItems = opts.maxItems ?? 20;
+  const ranked: Array<{
+    tier: number;
+    touchSeq: number;
+    handoff: RsbWindowPluginFilePreviewHandoff;
+  }> = [];
   for (const [key, entry] of entries) {
-    if (results.length >= maxItems) break;
     const target = parseEphemeralPluginResourceTarget(key, entry.instanceId);
     if (!target) continue;
+    if (opts.sessionId !== undefined) {
+      if (target.scope !== 'task' || target.sessionId !== opts.sessionId) continue;
+    }
     const payload = buildValidatedPreviewPayload(entry, target.scope, target.resourceViewId);
     if (!payload) continue;
-    results.push({
-      sessionId: target.sessionId,
-      ...payload,
+    const isActive = opts.activeTabKey !== undefined && opts.activeTabKey !== null && key === opts.activeTabKey;
+    const isLive = opts.liveKeys?.has(key) === true;
+    const isActiveSession =
+      target.scope === 'task' &&
+      opts.activeSessionId !== undefined &&
+      opts.activeSessionId !== null &&
+      target.sessionId === opts.activeSessionId;
+    let tier = 3;
+    if (isActive) tier = 0;
+    else if (isActiveSession && (!opts.liveKeys || isLive)) tier = 1;
+    else if (isLive) tier = 2;
+    ranked.push({
+      tier,
+      touchSeq: entry.touchSeq,
+      handoff: {
+        sessionId: target.sessionId,
+        ...payload,
+      },
     });
   }
-  return results;
+  ranked.sort((a, b) => (a.tier !== b.tier ? a.tier - b.tier : b.touchSeq - a.touchSeq));
+  return ranked.slice(0, maxItems).map((item) => item.handoff);
 }
 
 export function clearEphemeralPluginResourceInput(key: string): void {
@@ -318,6 +391,10 @@ export const __testing = {
     instanceClearRevisions.clear();
     latestPrefRevisions.clear();
     disabledInstances.clear();
+    retiredPrefEpochs.clear();
+    activePrefEpoch = null;
+    lastKnownOwner = getDataOwnerGeneration();
+    entryTouchSeq = 0;
     fileOpenerPushUnsubscribe?.();
     fileOpenerPushUnsubscribe = null;
     fileOpenerPushSubscribedOn = null;

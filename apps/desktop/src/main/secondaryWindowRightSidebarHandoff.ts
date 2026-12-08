@@ -1,7 +1,10 @@
 import type { BrowserWindow } from 'electron';
 
 import { MAX_STATE_JSON_BYTES } from '../shared/rightSidebarTabState.js';
-import type { RsbWindowTabSnapshot } from '../shared/rightSidebarWindow.js';
+import type {
+  RsbWindowPluginFilePreviewHandoff,
+  RsbWindowTabSnapshot,
+} from '../shared/rightSidebarWindow.js';
 import {
   SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL,
   SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
@@ -9,6 +12,7 @@ import {
   type SecondaryWindowRightSidebarHandoffPayload,
   type SecondaryWindowYieldRightSidebarPayload,
 } from '../shared/secondaryWindow.js';
+import { parseTabHandoffPluginFilePreviews } from './right-sidebar-window/ipc.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
 
 const MAX_SESSION_ID_LENGTH = 128;
@@ -114,11 +118,23 @@ export function parseRightSidebarHandoffPayload(
     throwIpcError('INVALID_PARAMS', 'reveal must be boolean');
   }
   const snapshot = parseOptionalTabSnapshot(obj.snapshot, sessionId);
+  const pluginFilePreviews = parseTabHandoffPluginFilePreviews(obj.pluginFilePreviews);
+  if (pluginFilePreviews) {
+    for (const preview of pluginFilePreviews) {
+      if (preview.scope !== 'task' || preview.sessionId !== sessionId) {
+        throwIpcError(
+          'INVALID_PARAMS',
+          'secondary window handoff pluginFilePreviews must be task-scoped to sessionId',
+        );
+      }
+    }
+  }
   return {
     targetWindowId: obj.targetWindowId,
     sessionId,
     reveal: obj.reveal,
     snapshot,
+    ...(pluginFilePreviews && pluginFilePreviews.length > 0 ? { pluginFilePreviews } : {}),
   };
 }
 
@@ -181,8 +197,12 @@ export class SecondaryWindowRightSidebarCoordinator {
     }
 
     const snapshot = payload.snapshot ?? null;
+    const pluginFilePreviews =
+      payload.pluginFilePreviews && payload.pluginFilePreviews.length > 0
+        ? payload.pluginFilePreviews
+        : undefined;
     if (!state.claimed) {
-      this.mergePending(state, payload.sessionId, payload.reveal, snapshot);
+      this.mergePending(state, payload.sessionId, payload.reveal, snapshot, pluginFilePreviews);
       return true;
     }
     this.deps.sendToWindow(targetWin, SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, {
@@ -190,6 +210,7 @@ export class SecondaryWindowRightSidebarCoordinator {
       sessionId: payload.sessionId,
       reveal: payload.reveal,
       snapshot,
+      ...(pluginFilePreviews ? { pluginFilePreviews } : {}),
     } satisfies SecondaryWindowRightSidebarHandoffPayload);
     return true;
   }
@@ -223,11 +244,26 @@ export class SecondaryWindowRightSidebarCoordinator {
     sessionId: string,
     reveal: boolean,
     snapshot: RsbWindowTabSnapshot | null,
+    pluginFilePreviews?: readonly RsbWindowPluginFilePreviewHandoff[],
   ): void {
     const existing = state.pendingBySession.get(sessionId);
+    let mergedPreviews = existing?.pluginFilePreviews;
+    if (pluginFilePreviews && pluginFilePreviews.length > 0) {
+      const byView = new Map<string, RsbWindowPluginFilePreviewHandoff>();
+      for (const item of existing?.pluginFilePreviews ?? []) {
+        byView.set(`${item.instanceId}:${item.resourceViewId}`, item);
+      }
+      for (const item of pluginFilePreviews) {
+        const key = `${item.instanceId}:${item.resourceViewId}`;
+        byView.delete(key);
+        byView.set(key, item);
+      }
+      mergedPreviews = [...byView.values()].slice(-MAX_HANDOFF_TABS);
+    }
     state.pendingBySession.set(sessionId, {
       reveal: Boolean(existing?.reveal || reveal),
       snapshot: snapshot ?? existing?.snapshot ?? null,
+      ...(mergedPreviews && mergedPreviews.length > 0 ? { pluginFilePreviews: mergedPreviews } : {}),
     });
   }
 
