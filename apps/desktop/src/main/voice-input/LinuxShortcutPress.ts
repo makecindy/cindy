@@ -1,5 +1,11 @@
 import { ShortcutHoldPhaseController, type ShortcutHoldPhase } from './ShortcutHoldPhaseController.js';
 
+export interface LinuxShortcutState {
+  pressed: boolean;
+  targetDown: boolean;
+  extraKeyDown: boolean;
+}
+
 export class LinuxShortcutPress {
   private generation = 0;
   private active = false;
@@ -7,7 +13,7 @@ export class LinuxShortcutPress {
   private readonly hold: ShortcutHoldPhaseController;
 
   constructor(
-    private readonly readState: (accelerator: string) => Promise<{ pressed: boolean; targetDown: boolean }>,
+    private readonly readState: (accelerator: string) => Promise<LinuxShortcutState>,
     onTrigger: (phase: ShortcutHoldPhase) => void,
   ) {
     this.hold = new ShortcutHoldPhaseController({ onTrigger });
@@ -32,7 +38,8 @@ export class LinuxShortcutPress {
     try {
       const state = await this.readState(accelerator);
       if (generation !== this.generation) return;
-      if (!state.pressed) this.hold.setPressed(false);
+      if (state.extraKeyDown) this.hold.releaseIfPressed();
+      else if (!state.pressed) this.hold.setPressed(false);
       if (state.targetDown) {
         this.timer = setTimeout(() => void this.checkRelease(accelerator, generation), 16);
       } else {

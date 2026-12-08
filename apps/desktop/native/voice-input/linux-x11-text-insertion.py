@@ -127,6 +127,10 @@ TERMINAL_WM_CLASSES: frozenset[str] = frozenset(
 )
 
 
+class XModifierKeymap(Structure):
+    _fields_ = [("max_keypermod", c_int), ("modifiermap", POINTER(c_ubyte))]
+
+
 class XErrorEvent(Structure):
     _fields_ = [
         ("type", c_int),
@@ -384,6 +388,10 @@ class X11Backend:
         x11.XSendEvent.restype = c_int
         x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
         x11.XStringToKeysym.restype = c_ulong
+        x11.XGetModifierMapping.argtypes = [c_void_p]
+        x11.XGetModifierMapping.restype = POINTER(XModifierKeymap)
+        x11.XFreeModifiermap.argtypes = [POINTER(XModifierKeymap)]
+        x11.XFreeModifiermap.restype = c_int
         x11.XQueryKeymap.argtypes = [c_void_p, POINTER(c_ubyte)]
         x11.XQueryKeymap.restype = c_int
         x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
@@ -752,13 +760,30 @@ class X11Backend:
             return {"ok": False, "reason": "shortcut_key_unmapped"}
         keymap = (c_ubyte * 32)()
         self._x11.XQueryKeymap(self.display, keymap)
-        target_down = bool(keymap[code // 8] & (1 << (code % 8)))
-        masks = {"Ctrl": CONTROL_MASK, "Shift": SHIFT_MASK, "Alt": MOD1_MASK, "Super": MOD4_MASK}
-        state = self.get_modifier_mask()
+        held = {keycode for keycode in range(8, 256) if keymap[keycode // 8] & (1 << (keycode % 8))}
+        target_down = code in held
+        held.discard(code)
+        modifier_slots = {"Shift": 0, "Ctrl": 2, "Alt": 3, "Super": 6}
+        mapping = self._x11.XGetModifierMapping(self.display)
+        if not mapping:
+            return {"ok": False, "reason": "modifier_map_unavailable"}
+        try:
+            width = mapping.contents.max_keypermod
+            complete = True
+            for name in modifiers:
+                offset = modifier_slots[name] * width
+                matching = held.intersection(mapping.contents.modifiermap[offset:offset + width])
+                if matching:
+                    held.difference_update(matching)
+                else:
+                    complete = False
+        finally:
+            self._x11.XFreeModifiermap(mapping)
         return {
             "ok": True,
-            "pressed": target_down and all(state & masks[name] for name in modifiers),
+            "pressed": target_down and complete and not held,
             "targetDown": target_down,
+            "extraKeyDown": bool(held),
         }
 
     def get_modifier_mask(self) -> int:

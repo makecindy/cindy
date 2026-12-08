@@ -14526,9 +14526,9 @@ function SessionComposerInput({
                   compactComposer && !composerCardActive && styles.composerSurfaceCompact,
                 ]}>
                   <ResizableComposerInputRow resize={composerResize}
+                    key={sessionId}
                     onKeyboardVoice={onKeyboardVoice}
                     keyboardVoiceEnabled={canUseComposer && voiceUiAvailable}
-                    key={sessionId}
                     frameOutside={nativeComposerFrameAvailable}
                     bodyScrollGesture={composerResize.scrollGesture}
                     bodyScrollRef={composerScrollViewRef}

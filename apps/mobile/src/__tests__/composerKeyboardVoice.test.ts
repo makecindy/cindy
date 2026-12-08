@@ -3,14 +3,16 @@ import { createComposerKeyboardVoice } from '@/session/composerKeyboardVoice';
 
 function recorder() {
   let active = false;
+  let generation = 0;
   let finishStartup = () => {};
   const actions = {
     active: () => active,
     start: vi.fn(() => new Promise<void>(resolve => {
-      finishStartup = () => { active = true; resolve(); };
+      const startup = ++generation;
+      finishStartup = () => { active = startup === generation; resolve(); };
     })),
     stop: vi.fn(() => { active = false; }),
-    cancel: vi.fn(() => { active = false; }),
+    cancel: vi.fn(() => { generation++; active = false; }),
   };
   const handle = createComposerKeyboardVoice();
   return {
@@ -33,6 +35,18 @@ describe('external composer keyboard voice', () => {
     voice.down();
     voice.up(20);
     expect(voice.actions.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels pending hands-free startup when the second press loses focus', async () => {
+    const voice = recorder();
+    voice.down();
+    voice.up(50);
+    voice.down();
+    voice.cancel();
+    await voice.ready();
+    expect(voice.actions.cancel).toHaveBeenCalledTimes(1);
+    expect(voice.actions.active()).toBe(false);
+    expect(voice.actions.stop).not.toHaveBeenCalled();
   });
 
   it('finishes a hold released during startup once the recorder is ready', async () => {

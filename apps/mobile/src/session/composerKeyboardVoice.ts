@@ -27,9 +27,10 @@ export function createComposerKeyboardVoice() {
   return (event: ComposerVoiceShortcutEvent, actions: ComposerKeyboardVoiceActions) => {
     if (event.phase === 'cancel') {
       held = false;
+      const cancelRecording = owned || pending !== undefined;
       pending = undefined;
       stopWhenReady = false;
-      if (owned) actions.cancel();
+      if (cancelRecording) actions.cancel();
       owned = false;
     } else if (event.phase === 'down') {
       if (held) return;
