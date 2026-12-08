@@ -21,9 +21,7 @@ function waitForAbort(signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
 }
 
-function notifyUnlessFocused(window: BrowserWindow | null): void {
-  const focused = Boolean(window && !window.isDestroyed() && !window.isMinimized() && window.isFocused());
-  if (focused) return;
+function notifyScheduledRelaunch(): void {
   try {
     if (!Notification.isSupported()) return;
     showLocalDesktopNotification(new Notification({
@@ -44,7 +42,7 @@ export async function promptScheduledRelaunch(
   options.signal.addEventListener('abort', stopCountdown, { once: true });
   try {
     if (options.signal.aborted) return 'aborted';
-    notifyUnlessFocused(options.window);
+    notifyScheduledRelaunch();
     if (isMainConfirmationHostReady(options.window)) {
       const choice = await confirmThreeInWindow(
         options.window,

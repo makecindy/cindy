@@ -3411,11 +3411,11 @@ describe('daily scheduled forced relaunch', () => {
     }
   });
 
-  it('does not catch up when the scheduled time passed while the computer slept', async () => {
+  it('does not catch up when the computer slept across the scheduled time, even briefly', async () => {
     const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
     try {
       expect(await service.checkForUpdate(updateManifest())).toBe('ready');
-      vi.setSystemTime(new Date(2026, 11, 8, 3, 10, 0));
+      vi.setSystemTime(new Date(2026, 11, 8, 3, 2, 0));
       await vi.advanceTimersByTimeAsync(60_000);
       expect(promptScheduledRelaunch).not.toHaveBeenCalled();
       expect(spawnProcess).not.toHaveBeenCalled();

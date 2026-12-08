@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 describe('promptScheduledRelaunch', () => {
-  it('offers restart now and skip today without a cancel button', async () => {
+  it('offers restart now and skip today without a cancel button and always notifies', async () => {
     confirmThreeInWindow.mockResolvedValue('confirm');
     const outcome = await promptScheduledRelaunch({
       window: hostWindow(true),
@@ -67,7 +67,7 @@ describe('promptScheduledRelaunch', () => {
       showCancel: false,
       bringToFront: true,
     });
-    expect(showLocalDesktopNotification).not.toHaveBeenCalled();
+    expect(showLocalDesktopNotification).toHaveBeenCalledOnce();
   });
 
   it('skips today only when the user chooses it', async () => {

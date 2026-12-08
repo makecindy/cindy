@@ -64,6 +64,7 @@ export const aboutSettings = defineSettings({
     targetId: 'settings-search-settings-about-scheduledRelaunchLabel',
     titleKey: 'settings.about.scheduledRelaunchLabel',
     descriptionKey: 'settings.about.scheduledRelaunchDescription',
+    keywordKeys: ['settings.about.scheduledRelaunchConfirmTitle', 'settings.about.scheduledRelaunchConfirmDescription'],
     aliases: ['定时更新', '定时重启', '强制更新', '强制重启', 'scheduled update', 'force restart'],
     sectionKey: 'settings.tabs.about',
   },

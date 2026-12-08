@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   getScheduledRelaunchBlockReason,
   nextScheduledRelaunchAtMs,
-  SCHEDULED_RELAUNCH_LATE_TOLERANCE_MS,
+  SCHEDULED_RELAUNCH_MAX_CHECK_GAP_MS,
   stepScheduledRelaunch,
   type ScheduledRelaunchReadinessInput,
 } from '../updateScheduledRelaunch';
@@ -38,46 +38,74 @@ describe('scheduled relaunch hour', () => {
 });
 
 describe('stepScheduledRelaunch', () => {
+  const originalTimeZone = process.env.TZ;
+  afterEach(() => {
+    process.env.TZ = originalTimeZone;
+  });
+
   it('stays idle while the switch is off', () => {
-    expect(stepScheduledRelaunch({ hour: 3, dueAtMs: at(3) }, null, at(3))).toEqual({ arm: null, decision: 'wait' });
+    expect(stepScheduledRelaunch({ hour: 3, dueAtMs: at(3), checkedAtMs: at(2, 59) }, null, at(3)))
+      .toEqual({ arm: null, decision: 'wait' });
   });
 
   it('arms for the next occurrence before it can fire', () => {
     expect(stepScheduledRelaunch(null, 3, at(3))).toEqual({
-      arm: { hour: 3, dueAtMs: at(3, 0, 9) },
+      arm: { hour: 3, dueAtMs: at(3, 0, 9), checkedAtMs: at(3) },
       decision: 'wait',
     });
   });
 
-  it('fires once when the scheduled time arrives and re-arms for the next day', () => {
+  it('fires once when regular checks reach the scheduled time and re-arms for the next day', () => {
     const armed = stepScheduledRelaunch(null, 3, at(2, 59)).arm;
-    expect(stepScheduledRelaunch(armed, 3, at(2, 59) + 30_000)).toMatchObject({ decision: 'wait' });
-    const fired = stepScheduledRelaunch(armed, 3, at(3, 0));
-    expect(fired).toEqual({ arm: { hour: 3, dueAtMs: at(3, 0, 9) }, decision: 'fire' });
-    expect(stepScheduledRelaunch(fired.arm, 3, at(3, 0) + 30_000).decision).toBe('wait');
+    const beforeDue = stepScheduledRelaunch(armed, 3, at(2, 59) + 30_000);
+    expect(beforeDue.decision).toBe('wait');
+    const fired = stepScheduledRelaunch(beforeDue.arm, 3, at(3) + 30_000);
+    expect(fired).toEqual({ arm: { hour: 3, dueAtMs: at(3, 0, 9), checkedAtMs: at(3) + 30_000 }, decision: 'fire' });
+    expect(stepScheduledRelaunch(fired.arm, 3, at(3) + 60_000).decision).toBe('wait');
   });
 
-  it('still fires when the check runs a little late', () => {
-    const armed = { hour: 3, dueAtMs: at(3) };
-    expect(stepScheduledRelaunch(armed, 3, at(3) + SCHEDULED_RELAUNCH_LATE_TOLERANCE_MS).decision).toBe('fire');
+  it('still fires when a check is a little late', () => {
+    const armed = { hour: 3, dueAtMs: at(3), checkedAtMs: at(2, 59, 8) };
+    expect(stepScheduledRelaunch(armed, 3, at(2, 59) + SCHEDULED_RELAUNCH_MAX_CHECK_GAP_MS).decision).toBe('fire');
   });
 
-  it('skips the day instead of catching up after a long gap such as sleep', () => {
-    const armed = { hour: 3, dueAtMs: at(3) };
-    expect(stepScheduledRelaunch(armed, 3, at(3, 10))).toEqual({
-      arm: { hour: 3, dueAtMs: at(3, 0, 9) },
+  it('skips the day when the computer slept across the scheduled time, even for a short sleep', () => {
+    const armed = { hour: 3, dueAtMs: at(3), checkedAtMs: at(2, 59) };
+    expect(stepScheduledRelaunch(armed, 3, at(3, 2))).toEqual({
+      arm: { hour: 3, dueAtMs: at(3, 0, 9), checkedAtMs: at(3, 2) },
       decision: 'missed',
     });
+    expect(stepScheduledRelaunch(armed, 3, at(3, 10)).decision).toBe('missed');
   });
 
   it('re-arms when the hour changes', () => {
-    const armed = { hour: 3, dueAtMs: at(3) };
-    expect(stepScheduledRelaunch(armed, 5, at(3, 1))).toEqual({ arm: { hour: 5, dueAtMs: at(5) }, decision: 'wait' });
+    const armed = { hour: 3, dueAtMs: at(3), checkedAtMs: at(2, 59) };
+    expect(stepScheduledRelaunch(armed, 5, at(3, 1))).toEqual({
+      arm: { hour: 5, dueAtMs: at(5), checkedAtMs: at(3, 1) },
+      decision: 'wait',
+    });
   });
 
-  it('re-arms when the clock moved back by more than a day', () => {
-    const armed = { hour: 3, dueAtMs: at(3, 0, 12) };
-    expect(stepScheduledRelaunch(armed, 3, at(2, 0))).toEqual({ arm: { hour: 3, dueAtMs: at(3) }, decision: 'wait' });
+  it('re-arms when the clock moves backwards', () => {
+    const armed = { hour: 3, dueAtMs: at(3, 0, 12), checkedAtMs: at(2, 0, 12) };
+    expect(stepScheduledRelaunch(armed, 3, at(2, 0))).toEqual({
+      arm: { hour: 3, dueAtMs: at(3), checkedAtMs: at(2, 0) },
+      decision: 'wait',
+    });
+  });
+
+  it('follows the current local time zone after the computer changes time zones', () => {
+    process.env.TZ = 'Asia/Shanghai';
+    const armed = stepScheduledRelaunch(null, 3, Date.UTC(2026, 11, 8, 17, 0)).arm;
+    expect(armed?.dueAtMs).toBe(Date.UTC(2026, 11, 8, 19, 0));
+    process.env.TZ = 'Asia/Tokyo';
+    const moved = stepScheduledRelaunch(armed, 3, Date.UTC(2026, 11, 8, 17, 30));
+    expect(moved).toEqual({
+      arm: { hour: 3, dueAtMs: Date.UTC(2026, 11, 8, 18, 0), checkedAtMs: Date.UTC(2026, 11, 8, 17, 30) },
+      decision: 'wait',
+    });
+    const beforeTokyoThree = stepScheduledRelaunch(moved.arm, 3, Date.UTC(2026, 11, 8, 17, 59, 45));
+    expect(stepScheduledRelaunch(beforeTokyoThree.arm, 3, Date.UTC(2026, 11, 8, 18, 0, 15)).decision).toBe('fire');
   });
 });
 
