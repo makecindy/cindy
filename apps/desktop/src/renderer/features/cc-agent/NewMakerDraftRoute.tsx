@@ -119,7 +119,8 @@ import {
   type RemoteProjectTarget,
 } from '@/components/new-chat/AddRemoteProjectDialog';
 import { useHasAnyRemoteTarget } from '@/hooks/useHasAnyReadyRemoteHost';
-import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
@@ -966,6 +967,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
   const hasAnyRemoteTarget = useHasAnyRemoteTarget();
   const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
+  const deviceDirectory = useDeviceLinkDeviceList();
   const [addRemoteProjectOpen, setAddRemoteProjectOpen] = useState(false);
   const [addRemoteProjectDeviceId, setAddRemoteProjectDeviceId] = useState<string | null>(null);
   const outletContext = useOutletContext<{
@@ -4378,9 +4380,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             toast.error(
               getCollaborationStartErrorMessage(err, t, {
                 continueAsSingleSession: true,
-                executionDeviceName: effectiveCollab.workerConfig?.executionDeviceId
-                  ? selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)?.name
-                  : undefined,
+                executionDeviceName: deviceLinkDisplayName(
+                  deviceDirectory,
+                  effectiveCollab.workerConfig?.executionDeviceId,
+                ),
               }),
             );
           }
@@ -4410,7 +4413,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       localProvidersLoading,
       localProvidersLoadFailed,
       effectiveCollab,
-      selectableDevices,
+      deviceDirectory,
       capabilityAgentKind,
       effectivePlanMode,
       attachmentState,
@@ -7865,9 +7868,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     toast.error(
                       getCollaborationStartErrorMessage(err, t, {
                         continueAsSingleSession: true,
-                        executionDeviceName: effectiveCollab.workerConfig?.executionDeviceId
-                          ? selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)?.name
-                          : undefined,
+                        executionDeviceName: deviceLinkDisplayName(
+                          deviceDirectory,
+                          effectiveCollab.workerConfig?.executionDeviceId,
+                        ),
                       }),
                     );
                   }
@@ -8284,9 +8288,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               toast.error(
                 getCollaborationStartErrorMessage(err, t, {
                   continueAsSingleSession: true,
-                  executionDeviceName: effectiveCollab.workerConfig?.executionDeviceId
-                    ? selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)?.name
-                    : undefined,
+                  executionDeviceName: deviceLinkDisplayName(
+                    deviceDirectory,
+                    effectiveCollab.workerConfig?.executionDeviceId,
+                  ),
                 }),
               );
             }
@@ -8575,6 +8580,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveCollab.team,
       teamReviewNotice,
       selectableDevices,
+      deviceDirectory,
       localProviders,
       localProvidersLoading,
       vendorAuthGate,
@@ -9333,9 +9339,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             toast.error(
               getCollaborationStartErrorMessage(err, t, {
                 continueAsSingleSession: true,
-                executionDeviceName: effectiveCollab.workerConfig?.executionDeviceId
-                  ? selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)?.name
-                  : undefined,
+                executionDeviceName: deviceLinkDisplayName(
+                  deviceDirectory,
+                  effectiveCollab.workerConfig?.executionDeviceId,
+                ),
               }),
             );
           }
@@ -9492,6 +9499,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effectiveCollab,
       teamReviewNotice,
       selectableDevices,
+      deviceDirectory,
       collabPolicyEligible,
       collabPolicy.loading,
       collabPolicy.refresh,

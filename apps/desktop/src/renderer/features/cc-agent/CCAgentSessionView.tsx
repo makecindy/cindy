@@ -314,7 +314,8 @@ import {
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { canAccessBillingSettings } from '@/components/settings/billingVisibility';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
-import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import {
@@ -2269,8 +2270,9 @@ function CCAgentSessionContent({
   });
   const agentDeviceId = remoteDeviceId ? undefined : (session?.agentDeviceId ?? undefined);
   const { devices: selectableDevices } = useSelectableDevices();
-  const selectableDevicesRef = useRef(selectableDevices);
-  selectableDevicesRef.current = selectableDevices;
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const deviceDirectoryRef = useRef(deviceDirectory);
+  deviceDirectoryRef.current = deviceDirectory;
   const pendingAgentDeviceId = storedAgentSwitchIntent?.agentDeviceId;
   const {
     devices: providerShareDevices,
@@ -6003,7 +6005,10 @@ function CCAgentSessionContent({
                 getCollaborationStartErrorMessage(err, t, {
                   remoteDevice: true,
                   continueAsSingleSession: true,
-                  executionDeviceName: selectableDevicesRef.current.find((device) => device.deviceId === pending.remoteCollab?.options.executionDeviceId)?.name,
+                  executionDeviceName: deviceLinkDisplayName(
+                    deviceDirectoryRef.current,
+                    pending.remoteCollab?.options.executionDeviceId,
+                  ),
                 }),
               ),
             onAssignmentUnconfirmed: () => toast.error(t('newChat.collaboration.assignmentFailed')),
@@ -6194,7 +6199,10 @@ function CCAgentSessionContent({
                 getCollaborationStartErrorMessage(err, t, {
                   remoteDevice: true,
                   continueAsSingleSession: true,
-                  executionDeviceName: selectableDevicesRef.current.find((device) => device.deviceId === pendingGoal.remoteCollab?.options.executionDeviceId)?.name,
+                  executionDeviceName: deviceLinkDisplayName(
+                    deviceDirectoryRef.current,
+                    pendingGoal.remoteCollab?.options.executionDeviceId,
+                  ),
                 }),
               ),
             onAssignmentUnconfirmed: () => toast.error(t('newChat.collaboration.assignmentFailed')),

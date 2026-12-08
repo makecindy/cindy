@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { TFunction } from 'i18next';
 import { throwOrcaServiceFailure } from '../../main/maker-ipc/orcaServiceFailure';
 import { getCollaborationStartErrorMessage, getWorkerCreationErrorMessage } from '../features/cc-agent/collaborationErrors';
+import { deviceLinkDisplayName } from '../hooks/useControllableDevices';
 
 const source = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'NewMakerDraftRoute.tsx'),
@@ -81,6 +82,15 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
         /getCollaborationStartErrorMessage\(err, t, \{\s*continueAsSingleSession: true,\s*executionDeviceName:/g,
       ) ?? [];
     expect(mappedFallbacks).toHaveLength(4);
+
+    // selectableDevices 过滤了 isSelf：本机作为 Worker 时远端工作目录失败会被显示成
+    // unknownDevice，取名必须走含本机的设备目录（Codex P2，PR #16579）。
+    expect(source).not.toContain(
+      'selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)',
+    );
+    expect(source.match(/deviceLinkDisplayName\(\s*deviceDirectory,/g) ?? []).toHaveLength(4);
+    expect(sessionViewSource).not.toContain('.find((device) => device.deviceId === pending');
+    expect(sessionViewSource.match(/deviceLinkDisplayName\(\s*deviceDirectoryRef\.current/g) ?? []).toHaveLength(2);
 
     expect(source).not.toContain('remoteDevice: true');
     expect(source).not.toContain("toast.error(t('newChat.collaboration.startFailed'");
@@ -364,5 +374,31 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
         body.indexOf('takeRecoverableHandoffPayload(sessionId, kind)'),
       );
     });
+  });
+});
+
+describe('deviceLinkDisplayName resolves names from the self-inclusive device directory', () => {
+  const directory = [
+    { deviceId: 'work-pc', name: 'Work PC', selfName: null, isSelf: false },
+    { deviceId: 'studio', name: 'Studio Mac', selfName: 'Michael 的电脑', isSelf: true },
+    { deviceId: 'laptop', name: 'Old Laptop', selfName: undefined, isSelf: true },
+  ] as unknown as Parameters<typeof deviceLinkDisplayName>[0];
+
+  it('uses the device name for remote devices', () => {
+    expect(deviceLinkDisplayName(directory, 'work-pc')).toBe('Work PC');
+  });
+
+  it('prefers selfName for the current computer', () => {
+    expect(deviceLinkDisplayName(directory, 'studio')).toBe('Michael 的电脑');
+  });
+
+  it('falls back to the device name when selfName is missing', () => {
+    expect(deviceLinkDisplayName(directory, 'laptop')).toBe('Old Laptop');
+  });
+
+  it('returns undefined for unknown, missing id or unloaded directory', () => {
+    expect(deviceLinkDisplayName(directory, 'nope')).toBeUndefined();
+    expect(deviceLinkDisplayName(directory, undefined)).toBeUndefined();
+    expect(deviceLinkDisplayName(null, 'work-pc')).toBeUndefined();
   });
 });
