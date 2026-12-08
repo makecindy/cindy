@@ -495,7 +495,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       log.info('pty exit', {
         safe: { id: session.id, code: exitInfo.code, signal: exitInfo.signal },
       });
-      if (this.platform === 'win32' && !session.killed) {
+      if (this.platform === 'win32' && (!session.killed || isWindowsTerminalPendingReady(session.pty))) {
         session.killed = true;
         try {
           session.exitDisposer.dispose();
@@ -549,12 +549,36 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
   }
 }
 
+interface WindowsPtySocketLike {
+  destroyed?: boolean;
+  destroy?: () => void;
+  once?: (event: string, listener: () => void) => unknown;
+  off?: (event: string, listener: () => void) => unknown;
+  removeListener?: (event: string, listener: () => void) => unknown;
+}
+
 interface WindowsPtyAgentLike {
-  _inSocket?: { destroyed?: boolean; destroy?: () => void };
+  _inSocket?: WindowsPtySocketLike;
+  _outSocket?: WindowsPtySocketLike;
   _ptyNative?: { kill?: (pty: unknown, useConptyDll?: unknown) => void };
   _pty?: unknown;
   _useConptyDll?: unknown;
   _conoutSocketWorker?: { dispose?: () => void };
+}
+
+interface WindowsTerminalLike {
+  _agent?: WindowsPtyAgentLike;
+  _socket?: WindowsPtySocketLike;
+  _isReady?: boolean;
+  _deferNoArgs?: (fn: () => void) => void;
+  _deferreds?: Array<{ run: () => void }>;
+}
+
+const releasedWindowsPtys = new WeakSet<IPty>();
+const scheduledWindowsPtys = new WeakSet<IPty>();
+
+function getWindowsTerminal(pty: IPty): WindowsTerminalLike {
+  return pty as unknown as WindowsTerminalLike;
 }
 
 function getWindowsPtyAgent(pty: IPty): WindowsPtyAgentLike | null {
@@ -563,22 +587,104 @@ function getWindowsPtyAgent(pty: IPty): WindowsPtyAgentLike | null {
   return candidate as WindowsPtyAgentLike;
 }
 
-function releaseWindowsConPtyResources(pty: IPty, closePseudoConsole: boolean): void {
-  const agent = getWindowsPtyAgent(pty);
-  if (!agent) {
-    if (closePseudoConsole) pty.kill();
-    return;
-  }
+function isWindowsTerminalPendingReady(pty: IPty): boolean {
+  return getWindowsTerminal(pty)._isReady === false;
+}
+
+function destroyWindowsInSocket(agent: WindowsPtyAgentLike): void {
   if (agent._inSocket && !agent._inSocket.destroyed) {
     agent._inSocket.destroy?.();
   }
-  if (!closePseudoConsole) return;
+}
+
+function closeWindowsPseudoConsole(pty: IPty, agent: WindowsPtyAgentLike): void {
   if (typeof agent._ptyNative?.kill === 'function' && agent._pty !== undefined) {
     agent._ptyNative.kill(agent._pty, agent._useConptyDll);
     agent._conoutSocketWorker?.dispose?.();
     return;
   }
   pty.kill();
+}
+
+function scheduleDeferredWindowsRelease(pty: IPty, agent: WindowsPtyAgentLike): void {
+  if (scheduledWindowsPtys.has(pty) || releasedWindowsPtys.has(pty)) return;
+  const terminal = getWindowsTerminal(pty);
+  const outSocket = agent._outSocket ?? terminal._socket;
+  if (outSocket?.destroyed) {
+    releasedWindowsPtys.add(pty);
+    destroyWindowsInSocket(agent);
+    closeWindowsPseudoConsole(pty, agent);
+    return;
+  }
+  const hasDeferHook = typeof terminal._deferNoArgs === 'function' || Array.isArray(terminal._deferreds);
+  const hasCloseHook = typeof outSocket?.once === 'function';
+  if (!hasDeferHook && !hasCloseHook) {
+    releasedWindowsPtys.add(pty);
+    destroyWindowsInSocket(agent);
+    return;
+  }
+  scheduledWindowsPtys.add(pty);
+  const detachClose = () => {
+    if (!outSocket) return;
+    if (typeof outSocket.off === 'function') outSocket.off('close', onSocketClose);
+    else if (typeof outSocket.removeListener === 'function') outSocket.removeListener('close', onSocketClose);
+  };
+  const onDeferredReady = () => {
+    detachClose();
+    if (releasedWindowsPtys.has(pty)) return;
+    releasedWindowsPtys.add(pty);
+    try {
+      destroyWindowsInSocket(agent);
+    } catch (err) {
+      log.warn('windows conpty deferred cleanup failed', {
+        safe: {},
+        sensitive: { error: err },
+      });
+    }
+  };
+  const onSocketClose = () => {
+    if (releasedWindowsPtys.has(pty)) return;
+    releasedWindowsPtys.add(pty);
+    try {
+      destroyWindowsInSocket(agent);
+      if (isWindowsTerminalPendingReady(pty)) {
+        closeWindowsPseudoConsole(pty, agent);
+      }
+    } catch (err) {
+      log.warn('windows conpty close cleanup failed', {
+        safe: {},
+        sensitive: { error: err },
+      });
+    }
+  };
+  if (hasCloseHook) {
+    outSocket!.once!('close', onSocketClose);
+  }
+  if (typeof terminal._deferNoArgs === 'function') {
+    terminal._deferNoArgs(onDeferredReady);
+  } else if (Array.isArray(terminal._deferreds)) {
+    terminal._deferreds.push({ run: onDeferredReady });
+  }
+}
+
+function releaseWindowsConPtyResources(pty: IPty, closePseudoConsole: boolean): void {
+  if (releasedWindowsPtys.has(pty)) return;
+  const agent = getWindowsPtyAgent(pty);
+  if (!agent) {
+    if (closePseudoConsole) {
+      releasedWindowsPtys.add(pty);
+      pty.kill();
+    }
+    return;
+  }
+  if (!closePseudoConsole && isWindowsTerminalPendingReady(pty)) {
+    scheduleDeferredWindowsRelease(pty, agent);
+    return;
+  }
+  releasedWindowsPtys.add(pty);
+  destroyWindowsInSocket(agent);
+  if (!closePseudoConsole) return;
+  closeWindowsPseudoConsole(pty, agent);
 }
 
 export function ensureMacTerminalUtf8Locale(
