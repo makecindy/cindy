@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.2.0/ghost.schema.json",
+  "$id": "https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.4.0/ghost.schema.json",
   "title": "Cindy ghost.json (v3)",
   "type": "object",
   "required": [
@@ -2203,6 +2203,21 @@
         },
         "file": {
           "type": "string"
+        },
+        "assetRoot": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",
+          "not": {
+            "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\..*)?(?:/|$)"
+          },
+          "allOf": [
+            {
+              "not": {
+                "pattern": "\\.(?:/|$)"
+              }
+            }
+          ]
         },
         "csp": {
           "type": "object",

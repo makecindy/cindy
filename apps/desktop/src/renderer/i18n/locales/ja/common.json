@@ -13337,7 +13337,8 @@
       "unread": "未読の結果",
       "outputs": "成果物",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "ファイルを開けませんでした"
+      "openFailed": "ファイルを開けませんでした",
+      "tabTitle": "近況"
     },
     "remoteSettings": {
       "empty": "まだ項目がありません。",
@@ -15210,7 +15211,8 @@
         "standardOptionHint": "目安 {{price}}/分 · 標準プラン、高速応答・従量課金",
         "proOptionHint": "目安 {{price}}/分 · Pro プラン、理解力重視・従量課金",
         "byokHint": "OpenAI、Alibaba Cloud Model Studio、Zhipu GLM、または互換プロキシの独自 API キーも利用できます。",
-        "manageByok": "独自 API キー"
+        "manageByok": "独自 API キー",
+        "repeatAfterReconnect": "接続が復旧しました。先ほどの音声を補完できなかったため、もう一度お話しください。"
       },
       "openConversation": "会話を開く",
       "dragFloatingBar": "ドラッグして移動、ダブルクリックで位置をリセット",
@@ -15404,6 +15406,48 @@
       "aria": "仲間の壁紙を選択",
       "followApp": "アプリに従う",
       "followAppHint": "現在はアプリの壁紙に従っています：{{name}}"
+    },
+    "workspace": {
+      "needsYou": "対応待ち",
+      "inProgress": "進行中",
+      "openInMain": "メイン画面で開く",
+      "prevTask": "前のタスク",
+      "nextTask": "次のタスク",
+      "summaryNeedsYou_other": "対応待ち {{count}} 件",
+      "summaryInProgress_other": "進行中 {{count}} 件",
+      "summaryTotal_other": "最近のタスク {{count}} 件",
+      "summaryIdle": "進行中のタスクはありません",
+      "emptyTitle": "関連タスクはまだありません",
+      "emptyHint": "チャットで任せたタスクはここにまとまり、会話を離れずに進捗確認や返信ができます。",
+      "showMoreCount_other": "他 {{count}} 件を表示",
+      "nestedCount_other": "タスク {{count}} 件",
+      "viewAllTasks_other": "全 {{count}} 件を見る",
+      "collapseNested": "タスクを折りたたむ",
+      "separateWindowNotice": "リアルタイムの進捗はメインウィンドウで確認してください。",
+      "addAutomation": "新規",
+      "noAutomations": "関連する自動化はありません",
+      "channelsSubtitle": "{{name}} に接続されたメッセージプラットフォーム",
+      "manage": "管理",
+      "channelsEmptyTitle": "メッセージプラットフォーム未接続",
+      "channelsEmptyHint": "Feishu、WeChat、Telegram、Discord を接続すると外部チャットから連携できます。",
+      "connectChannel": "接続する",
+      "memorySubtitle": "{{name}} が記憶している好みと文脈",
+      "memorySearchPlaceholder": "記憶を検索…",
+      "memoryEmptyTitle": "保存された記憶はまだありません",
+      "memoryEmptyHint": "会話から蓄積されたルールや好みがここに保存されます。",
+      "outputsEmptyTitle": "出力はまだありません",
+      "outputsEmptyHint": "関連する PR や生成されたファイルがここにまとまります。",
+      "viewAllShort": "すべて",
+      "prevShort": "前へ",
+      "nextShort": "次へ",
+      "homeChat": "メインチャット",
+      "homeChatWithPartner": "{{name}} メインチャット",
+      "done": "完了",
+      "planned": "未開始",
+      "summaryDone_other": "{{count}} 件完了",
+      "metaSource": "元",
+      "metaWorkspace": "ワークスペース",
+      "metaGoal": "目標"
     }
   },
   "common": {
@@ -19298,6 +19342,10 @@
       "expandFields": "展開",
       "collapseFields": "折りたたむ",
       "formSyncFailed": "カードの変更を同期できませんでした。接続を確認して編集を続けてください。メッセージは未送信です。",
+      "actionSlow": "通信が遅くなっています。処理を続けています…",
+      "actionUnconfirmed": "前回のクリックを確認できませんでした。もう一度お試しください。",
+      "actionRejected": "この操作は実行されませんでした。もう一度お試しください。",
+      "actionNotSent": "この操作を送信できませんでした。接続を確認してもう一度お試しください。",
       "attachmentNotAdded": "添付ファイルを追加できませんでした。もう一度ファイルを選択してください。",
       "linkOpenFailed": "リンクを開けませんでした",
       "modelSelectFailed": "モデルを変更できませんでした。もう一度選択してください。",
@@ -19308,7 +19356,6 @@
       "mailRemoveAttachment": "{{name}}を削除",
       "mailUpdated": "更新済みの下書き（読み取り専用）",
       "mailLegacy": "下書きの履歴（読み取り専用）",
-      "mailSending": "送信中…",
       "taskAutoArchived": "「{{title}}」をアーカイブしました",
       "taskAutoArchivedUndo": "元に戻す",
       "taskAutoArchivePending": "このタスクを離れると自動アーカイブします",
@@ -19398,6 +19445,17 @@
         "needsAction": "確認待ち",
         "error": "エラー",
         "idle": "待機中"
+      },
+      "replyAccess": {
+        "offSent": "メッセージは送信されましたが、このコンピュータは同一アカウントのデバイスによる操作を許可していないため、返信が届きません。",
+        "offNotSent": "送信されていません。相手のコンピュータのバージョンが古いため、このコンピュータで同一アカウントのデバイスによる操作を許可する必要があります。",
+        "revokedSent": "メッセージは送信されましたが、相手のコンピュータによるこのコンピュータの操作を取り消しているため、返信が届きません。",
+        "revokedNotSent": "送信されていません。相手のコンピュータのバージョンが古いため、このコンピュータの操作権限を元に戻す必要があります。",
+        "allow": "操作を許可",
+        "restore": "操作権限を戻す",
+        "grantedSent": "許可しました。今後の返信はここに届きます。",
+        "grantedNotSent": "許可しました。このタスクにもう一度送信するよう依頼してください。",
+        "failed": "設定を変更できませんでした。しばらくしてからもう一度お試しください。"
       }
     },
     "botTaskLetter": {
@@ -19908,10 +19966,11 @@
         "expand": "このデバイスを展開"
       },
       "deviceView": {
-        "label": "リストの表示方法",
-        "list": "1 つのリスト",
         "devices": "デバイスごとに表示",
-        "moreDevices": "その他のデバイス"
+        "moreDevices": "その他のデバイス",
+        "deviceBar": "デバイスバー",
+        "barShown": "表示",
+        "barHidden": "非表示"
       },
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",
@@ -21045,6 +21104,9 @@
     "remotePiNotFoundHint": "選択したリモートコンピューターの Pi セッションが、このターンの実行中にエラーを報告しました。そのコンピューターで Pi のログとモデルの接続を確認してください。",
     "billingWait": "クレジットまたはサブスクリプションの回復を待っています。回復後、この接続でメッセージを送信すると、スケジュールされたタスクが再開します。",
     "prTrigger": {
+      "githubReviewHint": "レビューの動きには PR の会話欄の通常コメントが含まれません。GitHub App のイベントがない場合は、既存のレビューのスレッドへの新しい返信も見逃す可能性があります。",
+      "githubHookTimedHint": "定期チェックでは PR の状態のみを確認します。前置チェックスクリプトは選択した変化があったときに実行されます。毎回実行するには「更新時」を選択します。",
+      "githubHookEventHint": "前置チェックスクリプトは選択した変化があったときのみ実行されます。「更新時」を選ぶとスクリプトで PR イベントを絞り込めます。定期実行には定期チェックも有効にします。",
       "fallback": "GitHub App の通知を受け取れない間も定期チェックは続きます。",
       "label": "PR / MR",
       "url": "PR または MR の URL",
@@ -21286,6 +21348,7 @@
       "boundPluginEngineTaskLocationRecovery": "紐づけたタスクのプラグインエンジンの実行場所では、この自動化を実行できません。タスクのエンジンを対応するコンピューターに移すか、対応するタスクに紐づけてください。",
       "boundPluginEngineModelRecovery": "自動化のモデル設定が、紐づけたタスクのプラグインエンジンに対応していません。自動化でタスクのモデルを使うように設定してください。",
       "queueWaitTimeoutRecovery": "待機時間を超えたため、プロンプトは送信されませんでした。対象のセッションが空いたら「{{action}}」で実行できます。",
+      "prHookStatusOnlyRecovery": "今回は PR の状態のみを確認し、前置チェックスクリプトは実行していません。選択した変化があったときに実行されます。毎回実行するには、トリガー条件を「更新時」に変更します。",
       "automationHost": {
         "notSelected": "このプラグインの自動化用コンピューターが選択されていません。",
         "mismatch": "実行を試みたコンピューターは、選択された自動化用コンピューターではありません。",
@@ -23539,10 +23602,10 @@
         "dirUnavailable": "{{device}} のフォルダーは一時的に使用できません。接続やネットワークドライブを確認して再試行してください。Worker は作成されていません。"
       },
       "memberLabel": "メンバー",
-      "temporaryWorker": "一時 Worker",
+      "plainWorker": "Worker",
       "companionHint": "この仲間のモデル、メモリ、スキル、能力を引き継ぎます。",
       "enableBotCollabTitle": "{{name}} で共同作業を開始",
-      "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または一時 Worker を選んで参加させます。",
+      "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または Worker を選んで参加させます。",
       "companionLeadDefaultTitle": "{{name}} · 共同作業",
       "companionGoalLabel": "今回の共同作業の内容",
       "carrySourceContext": "{{name}} との直近の会話を引き継ぐ（{{count}} 件）",
@@ -25627,6 +25690,7 @@
     "pluginRevoked": "プラグインが無効化または変更されたため、このページは使用できません。",
     "invalidCspDomain": "アプリのコンテンツセキュリティポリシーに無効なドメインが含まれているため、プレビューをブロックしました。",
     "pluginCspRejected": "ページが未宣言のドメインを要求したため、読み込みを拒否しました。",
+    "openOnPluginComputer": "このプラグインを実行しているパソコンでこのページを開いてください。",
     "filesOnExecutionComputer": "ファイルの内容は実行側のコンピューターで確認してください",
     "awaitingApproval": "確認を待っています",
     "pendingApprovals": "{{count}} 件の確認待ち",

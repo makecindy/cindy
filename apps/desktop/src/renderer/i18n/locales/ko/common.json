@@ -13337,7 +13337,8 @@
       "unread": "읽지 않은 결과",
       "outputs": "결과물",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "파일을 열지 못했습니다"
+      "openFailed": "파일을 열지 못했습니다",
+      "tabTitle": "근황"
     },
     "remoteSettings": {
       "empty": "아직 항목이 없습니다.",
@@ -15210,7 +15211,8 @@
         "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
         "proOptionHint": "약 {{price}}/분 · Pro 등급, 더 높은 이해력·사용량 과금",
         "byokHint": "OpenAI, Alibaba Cloud Model Studio, Zhipu GLM 또는 호환 프록시의 자체 API 키도 사용할 수 있습니다.",
-        "manageByok": "자체 API 키"
+        "manageByok": "자체 API 키",
+        "repeatAfterReconnect": "연결이 복구되었습니다. 방금 말씀을 이어서 보내지 못했으니 다시 말씀해 주세요."
       },
       "openConversation": "대화 열기",
       "dragFloatingBar": "드래그하여 이동, 더블클릭하여 위치 초기화",
@@ -15404,6 +15406,48 @@
       "aria": "동반자 배경화면 선택",
       "followApp": "앱 따르기",
       "followAppHint": "현재 앱 배경화면을 따르는 중: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "확인 필요",
+      "inProgress": "진행 중",
+      "openInMain": "메인 화면에서 열기",
+      "prevTask": "이전 작업",
+      "nextTask": "다음 작업",
+      "summaryNeedsYou_other": "확인 필요 {{count}}건",
+      "summaryInProgress_other": "진행 중 {{count}}건",
+      "summaryTotal_other": "최근 작업 {{count}}건",
+      "summaryIdle": "진행 중인 작업 없음",
+      "emptyTitle": "연결된 작업이 없습니다",
+      "emptyHint": "대화에서 맡긴 작업이 여기에 모여, 채팅을 떠나지 않고 진행 상황을 보거나 답장할 수 있습니다.",
+      "showMoreCount_other": "{{count}}개 더 보기",
+      "nestedCount_other": "작업 {{count}}개",
+      "viewAllTasks_other": "전체 {{count}}개 보기",
+      "collapseNested": "작업 접기",
+      "separateWindowNotice": "실시간 진행 상황은 메인 창에서 확인해 주세요.",
+      "addAutomation": "새로 만들기",
+      "noAutomations": "연결된 자동화가 없습니다",
+      "channelsSubtitle": "{{name}}에 연결된 메시징 플랫폼",
+      "manage": "관리",
+      "channelsEmptyTitle": "연결된 메시징 플랫폼 없음",
+      "channelsEmptyHint": "Feishu, WeChat, Telegram 또는 Discord를 연결해 외부 채팅에서 협업할 수 있습니다.",
+      "connectChannel": "연결하기",
+      "memorySubtitle": "{{name}}이(가) 기억하는 선호와 맥락",
+      "memorySearchPlaceholder": "기억 검색…",
+      "memoryEmptyTitle": "저장된 기억이 없습니다",
+      "memoryEmptyHint": "대화에서 쌓인 규칙과 선호가 여기에 저장됩니다.",
+      "outputsEmptyTitle": "출력 내용이 없습니다",
+      "outputsEmptyHint": "연결된 PR과 생성된 파일이 여기에 모입니다.",
+      "viewAllShort": "전체",
+      "prevShort": "이전",
+      "nextShort": "다음",
+      "homeChat": "메인 대화",
+      "homeChatWithPartner": "{{name}} 메인 대화",
+      "done": "완료됨",
+      "planned": "예정됨",
+      "summaryDone_other": "{{count}}개 완료됨",
+      "metaSource": "출처",
+      "metaWorkspace": "작업 공간",
+      "metaGoal": "목표"
     }
   },
   "common": {
@@ -19298,6 +19342,10 @@
       "expandFields": "펼치기",
       "collapseFields": "접기",
       "formSyncFailed": "카드 변경 사항이 동기화되지 않았습니다. 연결을 확인한 후 편집을 계속하세요. 메시지는 전송되지 않았습니다.",
+      "actionSlow": "네트워크가 느립니다. 계속 처리하는 중…",
+      "actionUnconfirmed": "지난번 클릭을 확인하지 못했습니다. 다시 시도할 수 있습니다.",
+      "actionRejected": "이 작업이 실행되지 않았습니다. 다시 시도하세요.",
+      "actionNotSent": "이 작업을 보내지 못했습니다. 연결을 확인한 후 다시 시도하세요.",
       "attachmentNotAdded": "첨부 파일을 추가하지 못했습니다. 파일을 다시 선택하세요.",
       "linkOpenFailed": "링크를 열지 못했습니다",
       "modelSelectFailed": "모델을 바꾸지 못했습니다. 다시 선택하세요.",
@@ -19308,7 +19356,6 @@
       "mailRemoveAttachment": "{{name}} 삭제",
       "mailUpdated": "업데이트된 초안 (읽기 전용)",
       "mailLegacy": "초안 기록 (읽기 전용)",
-      "mailSending": "전송 중…",
       "taskAutoArchived": "\"{{title}}\"을(를) 보관했습니다",
       "taskAutoArchivedUndo": "실행 취소",
       "taskAutoArchivePending": "이 작업을 나가면 자동으로 보관됩니다",
@@ -19398,6 +19445,17 @@
         "needsAction": "확인 대기 중",
         "error": "오류",
         "idle": "대기 중"
+      },
+      "replyAccess": {
+        "offSent": "메시지를 보냈지만 이 컴퓨터가 같은 계정 기기의 제어를 허용하지 않아 답장을 받을 수 없습니다.",
+        "offNotSent": "보내지 못했습니다. 상대 컴퓨터의 버전이 오래되어 이 컴퓨터에서 같은 계정 기기의 제어를 먼저 허용해야 합니다.",
+        "revokedSent": "메시지를 보냈지만 상대 컴퓨터의 이 컴퓨터 제어 권한을 취소해 두어 답장을 받을 수 없습니다.",
+        "revokedNotSent": "보내지 못했습니다. 상대 컴퓨터의 버전이 오래되어 이 컴퓨터 제어 권한을 먼저 복원해야 합니다.",
+        "allow": "제어 허용",
+        "restore": "제어 복원",
+        "grantedSent": "허용했습니다. 이제 답장을 여기서 받을 수 있습니다.",
+        "grantedNotSent": "허용했습니다. 이 작업에 다시 보내 달라고 요청하세요.",
+        "failed": "설정을 변경하지 못했습니다. 잠시 후 다시 시도하세요."
       }
     },
     "botTaskLetter": {
@@ -19908,10 +19966,11 @@
         "expand": "이 기기 펼치기"
       },
       "deviceView": {
-        "label": "리스트 표시 방식",
-        "list": "하나의 리스트",
         "devices": "기기별로 보기",
-        "moreDevices": "기기 더 보기"
+        "moreDevices": "기기 더 보기",
+        "deviceBar": "기기 탭 바",
+        "barShown": "표시",
+        "barHidden": "숨기기"
       },
       "foldAll": {
         "collapseGroups": "모든 그룹 접기",
@@ -21045,6 +21104,9 @@
     "remotePiNotFoundHint": "선택한 원격 컴퓨터의 Pi 세션이 이번 실행 중에 이 오류를 보고했습니다. 해당 컴퓨터에서 Pi 로그와 모델 연결을 확인하세요.",
     "billingWait": "크레딧 또는 구독 복구를 기다리는 중입니다. 복구 후 이 연결로 메시지를 보내면 예약 작업이 재개됩니다.",
     "prTrigger": {
+      "githubReviewHint": "리뷰 활동에는 PR 대화의 일반 댓글이 포함되지 않습니다. GitHub App 이벤트가 없으면 기존 리뷰 스레드의 새 답글도 놓칠 수 있습니다.",
+      "githubHookTimedHint": "예약 확인에서는 PR 상태만 확인합니다. 선택한 변경이 발생할 때 사전 확인 스크립트를 실행합니다. 매번 실행하려면 새 활동을 선택하세요.",
+      "githubHookEventHint": "선택한 변경이 발생할 때만 사전 확인 스크립트를 실행합니다. 새 활동을 선택하면 스크립트로 PR 이벤트를 필터링할 수 있으며, 주기적으로 실행하려면 예약 확인도 켜세요.",
       "fallback": "GitHub App 알림을 받을 수 없어도 정기 확인은 계속됩니다.",
       "label": "PR / MR",
       "url": "PR 또는 MR URL",
@@ -21286,6 +21348,7 @@
       "boundPluginEngineTaskLocationRecovery": "연결된 작업의 플러그인 엔진 위치에서는 이 자동화를 실행할 수 없습니다. 작업의 엔진을 지원되는 컴퓨터로 옮기거나 지원되는 작업을 연결하세요.",
       "boundPluginEngineModelRecovery": "자동화의 모델 설정이 연결된 작업의 플러그인 엔진과 맞지 않습니다. 자동화가 작업의 모델을 따르도록 설정하세요.",
       "queueWaitTimeoutRecovery": "대기 시간이 초과되어 프롬프트가 전송되지 않았습니다. 대상 세션이 유휴 상태가 되면 {{action}}을 선택하여 실행하세요.",
+      "prHookStatusOnlyRecovery": "이번에는 PR 상태만 확인했으며 사전 확인 스크립트는 실행하지 않았습니다. 선택한 변경이 발생할 때 실행됩니다. 매번 실행하려면 트리거 조건을 새 활동으로 변경하세요.",
       "automationHost": {
         "notSelected": "이 플러그인의 자동화 호스트를 아직 선택하지 않았습니다.",
         "mismatch": "실행을 시도한 컴퓨터가 선택된 자동화 호스트가 아닙니다.",
@@ -23539,10 +23602,10 @@
         "dirUnavailable": "{{device}}의 폴더를 일시적으로 사용할 수 없습니다. 연결 또는 네트워크 드라이브를 확인한 후 다시 시도하세요. Worker가 생성되지 않았습니다."
       },
       "memberLabel": "멤버",
-      "temporaryWorker": "임시 Worker",
+      "plainWorker": "Worker",
       "companionHint": "이 동반자의 모델, 메모리, 스킬 및 기능을 그대로 사용합니다.",
       "enableBotCollabTitle": "{{name}}와 협업 시작",
-      "enableBotCollabDescription": "{{name}}님이 이끄는 독립 협업 작업을 만들고, 참여할 동반자 또는 임시 Worker를 선택하세요.",
+      "enableBotCollabDescription": "{{name}}님이 이끄는 독립 협업 작업을 만들고, 참여할 동반자 또는 Worker를 선택하세요.",
       "companionLeadDefaultTitle": "{{name}} · 협업",
       "companionGoalLabel": "함께 진행할 작업",
       "carrySourceContext": "{{name}}님과의 최근 대화 맥락 포함 ({{count}}개)",
@@ -25627,6 +25690,7 @@
     "pluginRevoked": "플러그인이 비활성화되거나 변경되어 이 페이지를 사용할 수 없습니다.",
     "invalidCspDomain": "앱의 콘텐츠 보안 정책에 잘못된 도메인이 포함되어 있어 미리보기가 차단되었습니다.",
     "pluginCspRejected": "페이지에서 선언되지 않은 도메인을 요청하여 로드를 차단했습니다.",
+    "openOnPluginComputer": "이 플러그인이 실행 중인 컴퓨터에서 이 페이지를 여세요.",
     "filesOnExecutionComputer": "파일 내용은 실행 컴퓨터에서 확인하세요",
     "awaitingApproval": "승인을 기다리고 있어요",
     "pendingApprovals": "승인 대기 {{count}}개",

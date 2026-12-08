@@ -13337,7 +13337,8 @@
       "unread": "未读之果",
       "outputs": "所出",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "不能启卷"
+      "openFailed": "不能启卷",
+      "tabTitle": "近况"
     },
     "remoteSettings": {
       "empty": "空空如也",
@@ -15210,7 +15211,8 @@
         "standardOptionHint": "通常约每分钟 {{price}} · 常阶，应答迅捷、按实耗计费",
         "proOptionHint": "通常约每分钟 {{price}} · 上阶，听辨解意尤精、按实耗计费",
         "byokHint": "亦许自备 OpenAI、阿里云百炼、智谱 GLM 及诸兼容驿站之密钥。",
-        "manageByok": "自备密钥"
+        "manageByok": "自备密钥",
+        "repeatAfterReconnect": "连接已复，方才所言未尽录，烦再言之。"
       },
       "openConversation": "启言谈",
       "dragFloatingBar": "曳以移位，再击复原",
@@ -15404,6 +15406,48 @@
       "aria": "同伴壁纸之择",
       "followApp": "从应用",
       "followAppHint": "今从应用壁纸：{{name}}"
+    },
+    "workspace": {
+      "needsYou": "待君裁夺",
+      "inProgress": "方行",
+      "openInMain": "于主堂启之",
+      "prevTask": "前一务",
+      "nextTask": "后一务",
+      "summaryNeedsYou_other": "待裁 {{count}} 事",
+      "summaryInProgress_other": "方行 {{count}} 事",
+      "summaryTotal_other": "近务 {{count}} 事",
+      "summaryIdle": "此刻无行务",
+      "emptyTitle": "尚无所系之务",
+      "emptyHint": "凡托付伙伴之务皆聚于此，启之即可于侧览其进退并续问之。",
+      "showMoreCount_other": "展其余 {{count}} 事",
+      "nestedCount_other": "{{count}} 事",
+      "viewAllTasks_other": "览全数 {{count}} 事",
+      "collapseNested": "敛伙伴之务",
+      "separateWindowNotice": "请于主堂观实时进退。",
+      "addAutomation": "新设",
+      "noAutomations": "尚无所系之常行",
+      "channelsSubtitle": "{{name}} 所通之讯息诸道",
+      "manage": "治之",
+      "channelsEmptyTitle": "尚未通接讯息平台",
+      "channelsEmptyHint": "通接飞书、微信、Telegram 或 Discord 后，即可假外道共事。",
+      "connectChannel": "往接之",
+      "memorySubtitle": "{{name}} 所识之好恶与旧事",
+      "memorySearchPlaceholder": "寻记忆…",
+      "memoryEmptyTitle": "尚无所记",
+      "memoryEmptyHint": "平日对谈所定之规矩与情由皆录于此。",
+      "outputsEmptyTitle": "尚无所出",
+      "outputsEmptyHint": "伙伴所系 PR 与所成之卷帙皆聚于此。",
+      "viewAllShort": "尽览",
+      "prevShort": "前一项",
+      "nextShort": "后一项",
+      "homeChat": "主谈",
+      "homeChatWithPartner": "{{name}} 主谈",
+      "done": "已竟",
+      "planned": "待启",
+      "summaryDone_other": "{{count}} 事已竟",
+      "metaSource": "所出",
+      "metaWorkspace": "治所",
+      "metaGoal": "所期"
     }
   },
   "common": {
@@ -19289,6 +19333,10 @@
       "expandFields": "展",
       "collapseFields": "收",
       "formSyncFailed": "卡之修改尚未同步，请察连接后续修；讯尚未遣。",
+      "actionSlow": "网路迟缓，犹在处置…",
+      "actionUnconfirmed": "前番所点未得回音，可再试之。",
+      "actionRejected": "此番之事未行，请再试之。",
+      "actionNotSent": "此番之事未能遣出，请察连接后再试。",
       "attachmentNotAdded": "附件未入，请重择其档",
       "linkOpenFailed": "链接未能启",
       "modelSelectFailed": "模型未易，请复择",
@@ -19299,7 +19347,6 @@
       "mailRemoveAttachment": "除 {{name}}",
       "mailUpdated": "草稿已更（唯读）",
       "mailLegacy": "旧稿（唯读）",
-      "mailSending": "方遣…",
       "taskAutoArchived": "「{{title}}」已封存",
       "taskAutoArchivedUndo": "撤",
       "taskAutoArchivePending": "离此差事后自封存",
@@ -19398,6 +19445,17 @@
         "needsAction": "候君示下",
         "error": "有误",
         "idle": "闲"
+      },
+      "replyAccess": {
+        "offSent": "书已发，然此机未许同名籍设备控之，彼之回书不得返。",
+        "offNotSent": "书未发：彼机版本旧，须此机先许同名籍设备控之。",
+        "revokedSent": "书已发，然汝尝撤彼机控此机之权，彼之回书不得返。",
+        "revokedNotSent": "书未发：彼机版本旧，须先复其控此机之权。",
+        "allow": "许控此机",
+        "restore": "复其控权",
+        "grantedSent": "已许，彼后之回书可返矣。",
+        "grantedNotSent": "已许，可令此差事再发之。",
+        "failed": "设置未改，稍后再试。"
       }
     },
     "botTaskLetter": {
@@ -19908,10 +19966,11 @@
         "expand": "展此设备"
       },
       "deviceView": {
-        "label": "陈列之式",
-        "list": "合为一列",
         "devices": "分机而观",
-        "moreDevices": "余机"
+        "moreDevices": "余机",
+        "deviceBar": "分机签列",
+        "barShown": "显",
+        "barHidden": "隐"
       },
       "foldAll": {
         "collapseGroups": "尽收诸组",
@@ -21045,6 +21104,9 @@
     "remotePiNotFoundHint": "所选远端之机，Pi 于此轮报错。请阅彼机 Pi 日志，并查模型连接。",
     "billingWait": "待筹或订阅恢复。恢复后，以此连接发讯成功，定时任务即复行。",
     "prTrigger": {
+      "githubReviewHint": "评审之变不含 PR 对话寻常之评。未通 GitHub App 事件，亦或漏既有讨论之新答。",
+      "githubHookTimedHint": "定期仅核 PR 之态，不行前置检查脚本。遇所选之变方行。欲每次行之，请选「有变」。",
+      "githubHookEventHint": "唯遇所选之变方行前置检查脚本。选「有变」，可由脚本择 PR 事件；欲每次核查，须启定时检查。",
       "fallback": "GitHub App 消息未通，仍依时查验。",
       "label": "PR / MR",
       "url": "PR 或 MR 之链",
@@ -21286,6 +21348,7 @@
       "boundPluginEngineTaskLocationRecovery": "所系差事之法器引擎所在不可行此自运。宜移其引擎至可用之电脑，或另系相容差事。",
       "boundPluginEngineModelRecovery": "自运所设模型与所系差事之法器引擎不合。宜设自运循差事之模型。",
       "queueWaitTimeoutRecovery": "排候逾时，提示词未发。待所系任务闲，按「{{action}}」补行。",
+      "prHookStatusOnlyRecovery": "此轮仅核 PR 之态，未行前置检查脚本。遇所选之变方行；欲每轮行之，请改触发之条件为「有变」。",
       "automationHost": {
         "notSelected": "此法器尚未择定自动化主机。",
         "mismatch": "本轮拟行之机非所择自动化主机。",
@@ -23539,10 +23602,10 @@
         "dirUnavailable": "{{device}} 上之目录暂不可达。请察相通或网络磁盘后再试。Worker 未立。"
       },
       "memberLabel": "与事者",
-      "temporaryWorker": "临时 Worker",
+      "plainWorker": "Worker",
       "companionHint": "沿用此伙伴之模型、记忆、技能与诸能。",
       "enableBotCollabTitle": "由 {{name}} 启协同",
-      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或临时 Worker 与事。",
+      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或 Worker 与事。",
       "companionLeadDefaultTitle": "{{name}} · 协同",
       "companionGoalLabel": "此番协同所谋何事",
       "carrySourceContext": "携与{{name}}近语脉络（{{count}}则）",
@@ -25627,6 +25690,7 @@
     "pluginRevoked": "法器已禁用或已变更，此页已失效",
     "invalidCspDomain": "此应用之内容安全策略所列网域有误，故止其预览。",
     "pluginCspRejected": "此页请求未声明之网域，已拒其加载",
+    "openOnPluginComputer": "请于运行此法器之机启此页。",
     "filesOnExecutionComputer": "卷之内容请于运行之机览之",
     "awaitingApproval": "候君确认",
     "pendingApprovals": "{{count}} 项待确",

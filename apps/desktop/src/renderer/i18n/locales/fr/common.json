@@ -13524,7 +13524,8 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "Impossible d'ouvrir le fichier",
       "offlineCount_many": "{{count}} hors ligne",
-      "doneCount_many": "{{count}} terminées"
+      "doneCount_many": "{{count}} terminées",
+      "tabTitle": "Aperçu"
     },
     "remoteSettings": {
       "empty": "Rien pour l'instant.",
@@ -15416,7 +15417,8 @@
         "standardOptionHint": "Env. {{price}}/min · Niveau standard, réponse rapide, facturé à l’usage",
         "proOptionHint": "Env. {{price}}/min · Niveau Pro, meilleure compréhension, facturé à l’usage",
         "byokHint": "Vous pouvez aussi utiliser votre propre clé API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxys compatibles).",
-        "manageByok": "Clé API personnelle"
+        "manageByok": "Clé API personnelle",
+        "repeatAfterReconnect": "Connexion rétablie. Répétez ce que vous venez de dire."
       },
       "openConversation": "Ouvrir la conversation",
       "dragFloatingBar": "Glisser pour déplacer, double-cliquer pour réinitialiser",
@@ -15610,6 +15612,62 @@
       "aria": "Sélection du fond d'écran de l'ami",
       "followApp": "Suivre l'app",
       "followAppHint": "Suit actuellement le fond d'écran de l'application : {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Action requise",
+      "inProgress": "En cours",
+      "openInMain": "Ouvrir dans la vue principale",
+      "prevTask": "Tâche précédente",
+      "nextTask": "Tâche suivante",
+      "summaryNeedsYou_one": "{{count}} action requise",
+      "summaryNeedsYou_other": "{{count}} actions requises",
+      "summaryNeedsYou_many": "{{count}} actions requises",
+      "summaryInProgress_one": "{{count}} en cours",
+      "summaryInProgress_other": "{{count}} en cours",
+      "summaryInProgress_many": "{{count}} en cours",
+      "summaryTotal_one": "{{count}} tâche récente",
+      "summaryTotal_other": "{{count}} tâches récentes",
+      "summaryTotal_many": "{{count}} tâches récentes",
+      "summaryIdle": "Aucune tâche active",
+      "emptyTitle": "Aucune tâche pour le moment",
+      "emptyHint": "Les tâches confiées apparaîtront ici pour suivre leur avancée ou répondre sans quitter la discussion.",
+      "showMoreCount_one": "Afficher {{count}} de plus",
+      "showMoreCount_other": "Afficher {{count}} de plus",
+      "showMoreCount_many": "Afficher {{count}} de plus",
+      "nestedCount_one": "{{count}} tâche",
+      "nestedCount_other": "{{count}} tâches",
+      "nestedCount_many": "{{count}} tâches",
+      "viewAllTasks_one": "Voir tout ({{count}})",
+      "viewAllTasks_other": "Voir tout ({{count}})",
+      "viewAllTasks_many": "Voir tout ({{count}})",
+      "collapseNested": "Replier les tâches",
+      "separateWindowNotice": "Ouvrez cette tâche dans la fenêtre principale pour voir la progression en direct.",
+      "addAutomation": "Nouveau",
+      "noAutomations": "Aucune automatisation",
+      "channelsSubtitle": "Plateformes de messagerie connectées pour {{name}}",
+      "manage": "Gérer",
+      "channelsEmptyTitle": "Aucune plateforme connectée",
+      "channelsEmptyHint": "Connectez Feishu, WeChat, Telegram ou Discord pour collaborer depuis un chat externe.",
+      "connectChannel": "Connecter",
+      "memorySubtitle": "Préférences et contexte mémorisés par {{name}}",
+      "memorySearchPlaceholder": "Rechercher dans la mémoire…",
+      "memoryEmptyTitle": "Aucune mémoire enregistrée",
+      "memoryEmptyHint": "Les règles et préférences apprises au fil des échanges apparaîtront ici.",
+      "outputsEmptyTitle": "Aucune sortie",
+      "outputsEmptyHint": "Les pull requests et fichiers générés apparaîtront ici.",
+      "viewAllShort": "Tout",
+      "prevShort": "Préc.",
+      "nextShort": "Suiv.",
+      "homeChat": "Discussion principale",
+      "homeChatWithPartner": "Discussion principale de {{name}}",
+      "done": "Terminées",
+      "planned": "Prévues",
+      "summaryDone_one": "{{count}} terminée",
+      "summaryDone_other": "{{count}} terminées",
+      "summaryDone_many": "{{count}} terminées",
+      "metaSource": "Source",
+      "metaWorkspace": "Espace",
+      "metaGoal": "Objectif"
     }
   },
   "common": {
@@ -19566,6 +19624,10 @@
       "expandFields": "Développer",
       "collapseFields": "Réduire",
       "formSyncFailed": "Les modifications de la carte n'ont pas été synchronisées. Vérifiez la connexion et continuez la modification ; le message n'a pas été envoyé.",
+      "actionSlow": "Le réseau est lent. Traitement en cours…",
+      "actionUnconfirmed": "Le dernier clic n’a pas été confirmé. Vous pouvez réessayer.",
+      "actionRejected": "Cette action n’a pas abouti. Réessayez.",
+      "actionNotSent": "Impossible d’envoyer cette action. Vérifiez la connexion et réessayez.",
       "attachmentNotAdded": "La pièce jointe n'a pas été ajoutée. Sélectionnez de nouveau le fichier.",
       "linkOpenFailed": "Impossible d'ouvrir le lien",
       "modelSelectFailed": "Le modèle n'a pas été changé. Choisissez-le à nouveau.",
@@ -19576,7 +19638,6 @@
       "mailRemoveAttachment": "Retirer {{name}}",
       "mailUpdated": "Brouillon mis à jour (lecture seule)",
       "mailLegacy": "Historique du brouillon (lecture seule)",
-      "mailSending": "Envoi…",
       "taskAutoArchived": "« {{title}} » archivée",
       "taskAutoArchivedUndo": "Annuler",
       "taskAutoArchivePending": "Archivage automatique en quittant cette tâche",
@@ -19705,6 +19766,17 @@
         "needsAction": "Attend votre action",
         "error": "Erreur",
         "idle": "Inactive"
+      },
+      "replyAccess": {
+        "offSent": "Message envoyé, mais cet ordinateur n’autorise pas le contrôle par les appareils du même compte : les réponses ne peuvent pas revenir.",
+        "offNotSent": "Non envoyé. L’autre ordinateur utilise une ancienne version et ne peut le recevoir que si cet ordinateur autorise le contrôle par les appareils du même compte.",
+        "revokedSent": "Message envoyé, mais vous avez révoqué le contrôle de cet ordinateur par l’autre : les réponses ne peuvent pas revenir.",
+        "revokedNotSent": "Non envoyé. L’autre ordinateur utilise une ancienne version et ne pourra le recevoir qu’après le rétablissement de son contrôle sur cet ordinateur.",
+        "allow": "Autoriser le contrôle",
+        "restore": "Rétablir le contrôle",
+        "grantedSent": "Autorisé. Les réponses peuvent désormais revenir ici.",
+        "grantedNotSent": "Autorisé. Demandez à cette tâche de le renvoyer.",
+        "failed": "Impossible de modifier le réglage. Réessayez plus tard."
       }
     },
     "botTaskLetter": {
@@ -20220,10 +20292,11 @@
         "expand": "Développer cet appareil"
       },
       "deviceView": {
-        "label": "Affichage de la liste",
-        "list": "Une seule liste",
         "devices": "Par appareil",
-        "moreDevices": "Autres appareils"
+        "moreDevices": "Autres appareils",
+        "deviceBar": "Barre d’appareils",
+        "barShown": "Afficher",
+        "barHidden": "Masquer"
       },
       "foldAll": {
         "collapseGroups": "Réduire tous les groupes",
@@ -21420,6 +21493,9 @@
     "remotePiNotFoundHint": "La session Pi sur l’ordinateur distant sélectionné a signalé cette erreur pendant le tour. Vérifiez les journaux Pi et la connexion au modèle sur cet ordinateur.",
     "billingWait": "En attente du rétablissement du crédit ou de l’abonnement. Une fois l’accès rétabli, envoyez un message via cette connexion pour reprendre les tâches planifiées.",
     "prTrigger": {
+      "githubReviewHint": "L’activité de revue n’inclut pas les commentaires ordinaires de la conversation de la PR. Sans événements GitHub App, de nouvelles réponses à des fils de revue existants peuvent aussi passer inaperçues.",
+      "githubHookTimedHint": "Les vérifications planifiées lisent uniquement l’état de la PR. Le script préalable s’exécute lors du changement sélectionné. Choisissez Activité pour l’exécuter à chaque vérification planifiée.",
+      "githubHookEventHint": "Le script préalable s’exécute uniquement lors du changement sélectionné. Choisissez Activité pour que le script filtre les événements de PR et activez les vérifications planifiées pour une exécution régulière.",
       "fallback": "Les vérifications planifiées continuent sans les notifications GitHub App.",
       "label": "PR / MR",
       "url": "URL de la PR ou de la MR",
@@ -21661,6 +21737,7 @@
       "boundPluginEngineTaskLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin de la tâche liée. Déplacez le moteur de la tâche vers un ordinateur pris en charge ou liez une tâche compatible.",
       "boundPluginEngineModelRecovery": "Les réglages du modèle de l’automatisation sont incompatibles avec le moteur de plugin de la tâche liée. Configurez l’automatisation pour qu’elle utilise le modèle de la tâche.",
       "queueWaitTimeoutRecovery": "L’attente a expiré avant l’envoi du message. Une fois la session cible libre, choisissez {{action}} pour l’exécuter.",
+      "prHookStatusOnlyRecovery": "Seul l’état de la PR a été vérifié durant ce cycle, sans exécuter le script préalable. Il s’exécute lors du changement sélectionné. Pour l’exécuter à chaque cycle, choisissez Activité comme déclencheur.",
       "automationHost": {
         "notSelected": "Aucun ordinateur d’automatisation n’a été sélectionné pour ce plugin.",
         "mismatch": "Cet ordinateur n’est pas l’ordinateur d’automatisation sélectionné.",
@@ -23934,10 +24011,10 @@
         "dirUnavailable": "Le dossier sur {{device}} est temporairement indisponible. Vérifiez la connexion ou le lecteur réseau, puis réessayez. Le Worker n'a pas été créé."
       },
       "memberLabel": "Collaborateur",
-      "temporaryWorker": "Worker temporaire",
+      "plainWorker": "Worker",
       "companionHint": "Utilise le modèle, la mémoire, les compétences et les capacités de ce compagnon.",
       "enableBotCollabTitle": "Démarrer la collaboration avec {{name}}",
-      "enableBotCollabDescription": "Crée une tâche de collaboration dirigée par {{name}} avec un compagnon ou un Worker temporaire.",
+      "enableBotCollabDescription": "Crée une tâche de collaboration dirigée par {{name}} avec un compagnon ou un Worker.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "Sur quoi travailler ensemble ?",
       "carrySourceContext": "Inclure les derniers échanges avec {{name}} ({{count}})",
@@ -26049,6 +26126,7 @@
     "pluginRevoked": "Le plugin a été désactivé ou modifié. Cette page n'est plus disponible.",
     "invalidCspDomain": "L’aperçu a été bloqué car la politique de sécurité du contenu de l’application contient un domaine invalide.",
     "pluginCspRejected": "La page a demandé un domaine non déclaré et a été bloquée.",
+    "openOnPluginComputer": "Ouvrez cette page sur l’ordinateur qui exécute ce plugin.",
     "filesOnExecutionComputer": "Afficher le contenu du fichier sur l'ordinateur d'exécution",
     "awaitingApproval": "En attente de votre approbation",
     "pendingApprovals": "{{count}} demandes en attente d’approbation",

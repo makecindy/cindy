@@ -611,6 +611,7 @@ export type GhostUiNeeds = {
 export type GhostUiResource = {
   uri: string;
   file: string;
+  assetRoot?: string;
   csp?: {
     connectDomains?: Array<string>;
     resourceDomains?: Array<string>;

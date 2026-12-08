@@ -13524,7 +13524,8 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "Não foi possível abrir o ficheiro",
       "offlineCount_many": "{{count}} offline",
-      "doneCount_many": "{{count}} concluídos"
+      "doneCount_many": "{{count}} concluídos",
+      "tabTitle": "Resumo"
     },
     "remoteSettings": {
       "empty": "Ainda não há nada aqui.",
@@ -15416,7 +15417,8 @@
         "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
         "proOptionHint": "Cerca de {{price}}/min · Nível Pro, compreensão mais forte, cobrado por uso",
         "byokHint": "Também pode utilizar a sua própria chave de API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxies compatíveis).",
-        "manageByok": "Chave API própria"
+        "manageByok": "Chave API própria",
+        "repeatAfterReconnect": "Ligação restabelecida. Repita o que acabou de dizer."
       },
       "openConversation": "Abrir conversa",
       "dragFloatingBar": "Arraste para mover, faça duplo clique para repor",
@@ -15610,6 +15612,62 @@
       "aria": "Seleção de imagem de fundo do amigo",
       "followApp": "Seguir aplicação",
       "followAppHint": "Atualmente a seguir a imagem de fundo da aplicação: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Precisa de si",
+      "inProgress": "Em curso",
+      "openInMain": "Abrir na vista principal",
+      "prevTask": "Tarefa anterior",
+      "nextTask": "Tarefa seguinte",
+      "summaryNeedsYou_one": "{{count}} precisa de si",
+      "summaryNeedsYou_other": "{{count}} precisam de si",
+      "summaryNeedsYou_many": "{{count}} precisam de si",
+      "summaryInProgress_one": "{{count}} em curso",
+      "summaryInProgress_other": "{{count}} em curso",
+      "summaryInProgress_many": "{{count}} em curso",
+      "summaryTotal_one": "{{count}} tarefa recente",
+      "summaryTotal_other": "{{count}} tarefas recentes",
+      "summaryTotal_many": "{{count}} tarefas recentes",
+      "summaryIdle": "Sem tarefas ativas",
+      "emptyTitle": "Ainda sem tarefas",
+      "emptyHint": "As tarefas delegadas aparecem aqui para acompanhar o progresso ou responder sem sair da conversa.",
+      "showMoreCount_one": "Mostrar mais {{count}}",
+      "showMoreCount_other": "Mostrar mais {{count}}",
+      "showMoreCount_many": "Mostrar mais {{count}}",
+      "nestedCount_one": "{{count}} tarefa",
+      "nestedCount_other": "{{count}} tarefas",
+      "nestedCount_many": "{{count}} tarefas",
+      "viewAllTasks_one": "Ver todas ({{count}})",
+      "viewAllTasks_other": "Ver todas ({{count}})",
+      "viewAllTasks_many": "Ver todas ({{count}})",
+      "collapseNested": "Recolher tarefas",
+      "separateWindowNotice": "Abra esta tarefa na janela principal para ver o progresso em direto.",
+      "addAutomation": "Nova",
+      "noAutomations": "Sem automatizações ainda",
+      "channelsSubtitle": "Plataformas de mensagens ligadas para {{name}}",
+      "manage": "Gerir",
+      "channelsEmptyTitle": "Nenhuma plataforma ligada",
+      "channelsEmptyHint": "Ligue Feishu, WeChat, Telegram ou Discord para colaborar a partir de chats externos.",
+      "connectChannel": "Ligar",
+      "memorySubtitle": "Preferências e contexto memorizados por {{name}}",
+      "memorySearchPlaceholder": "Pesquisar memória…",
+      "memoryEmptyTitle": "Sem memórias guardadas ainda",
+      "memoryEmptyHint": "Regras e preferências aprendidas nas conversas aparecem aqui.",
+      "outputsEmptyTitle": "Sem saídas ainda",
+      "outputsEmptyHint": "Pull requests e ficheiros gerados aparecem aqui.",
+      "viewAllShort": "Tudo",
+      "prevShort": "Anterior",
+      "nextShort": "Seguinte",
+      "homeChat": "Chat principal",
+      "homeChatWithPartner": "Chat principal de {{name}}",
+      "done": "Concluídas",
+      "planned": "Planeadas",
+      "summaryDone_one": "{{count}} concluída",
+      "summaryDone_other": "{{count}} concluídas",
+      "summaryDone_many": "{{count}} concluídas",
+      "metaSource": "Origem",
+      "metaWorkspace": "Espaço",
+      "metaGoal": "Objetivo"
     }
   },
   "common": {
@@ -19566,6 +19624,10 @@
       "expandFields": "Expandir",
       "collapseFields": "Recolher",
       "formSyncFailed": "As alterações ao cartão não foram sincronizadas. Verifique a ligação e continue a editar; a mensagem não foi enviada.",
+      "actionSlow": "A rede está lenta. Ainda a processar…",
+      "actionUnconfirmed": "O último clique não foi confirmado. Pode tentar novamente.",
+      "actionRejected": "Essa ação não foi concluída. Tente novamente.",
+      "actionNotSent": "Não foi possível enviar essa ação. Verifique a ligação e tente novamente.",
       "attachmentNotAdded": "O anexo não foi adicionado. Selecione novamente o ficheiro.",
       "linkOpenFailed": "Não foi possível abrir a ligação",
       "modelSelectFailed": "O modelo não foi alterado. Escolha novamente.",
@@ -19576,7 +19638,6 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (só de leitura)",
       "mailLegacy": "Histórico de rascunhos (só de leitura)",
-      "mailSending": "A enviar…",
       "taskAutoArchived": "«{{title}}» arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",
@@ -19705,6 +19766,17 @@
         "needsAction": "A aguardar por si",
         "error": "Erro",
         "idle": "Inativa"
+      },
+      "replyAccess": {
+        "offSent": "Mensagem enviada, mas este computador não permite o controlo por dispositivos da mesma conta, por isso as respostas não conseguem voltar.",
+        "offNotSent": "Não enviada. O outro computador usa uma versão antiga e só a pode receber se este computador permitir o controlo por dispositivos da mesma conta.",
+        "revokedSent": "Mensagem enviada, mas revogou o controlo desse computador sobre este, por isso as respostas não conseguem voltar.",
+        "revokedNotSent": "Não enviada. O outro computador usa uma versão antiga e só a pode receber depois de restaurar o controlo dele sobre este computador.",
+        "allow": "Permitir controlo",
+        "restore": "Restaurar controlo",
+        "grantedSent": "Permitido. As respostas já podem voltar para aqui.",
+        "grantedNotSent": "Permitido. Peça a esta tarefa para enviar novamente.",
+        "failed": "Não foi possível alterar a definição. Tente novamente mais tarde."
       }
     },
     "botTaskLetter": {
@@ -20220,10 +20292,11 @@
         "expand": "Expandir este dispositivo"
       },
       "deviceView": {
-        "label": "Vista da lista",
-        "list": "Uma única lista",
         "devices": "Por dispositivo",
-        "moreDevices": "Mais dispositivos"
+        "moreDevices": "Mais dispositivos",
+        "deviceBar": "Barra de dispositivos",
+        "barShown": "Mostrar",
+        "barHidden": "Ocultar"
       },
       "foldAll": {
         "collapseGroups": "Recolher todos os grupos",
@@ -21420,6 +21493,9 @@
     "remotePiNotFoundHint": "A sessão do Pi no computador remoto selecionado comunicou este erro durante o turno. Verifique os registos do Pi e a ligação ao modelo nesse computador.",
     "billingWait": "A aguardar a reposição dos créditos ou da subscrição. Quando o acesso for reposto, envie uma mensagem através desta ligação para retomar as tarefas agendadas.",
     "prTrigger": {
+      "githubReviewHint": "A atividade de revisão não inclui comentários comuns na conversa do PR. Sem os eventos do GitHub App, novas respostas em discussões de revisão existentes também podem passar despercebidas.",
+      "githubHookTimedHint": "As verificações agendadas apenas consultam o estado do PR. O script de pré-verificação é executado quando ocorre a alteração selecionada. Escolha Atividade para o executar em todas as verificações agendadas.",
+      "githubHookEventHint": "O script de pré-verificação só é executado para a alteração selecionada. Escolha Atividade para que o script filtre eventos do PR e ative as verificações agendadas para o executar periodicamente.",
       "fallback": "As verificações agendadas continuam sem notificações da GitHub App.",
       "label": "PR / MR",
       "url": "URL de PR ou MR",
@@ -21661,6 +21737,7 @@
       "boundPluginEngineTaskLocationRecovery": "A automatização não pode ser executada na localização do motor de plugin da tarefa associada. Mova o motor da tarefa para um computador compatível ou associe uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As definições de modelo da automatização não são compatíveis com o motor de plugin da tarefa associada. Configure a automatização para usar o modelo da tarefa.",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes de a mensagem ser enviada. Quando a sessão de destino estiver livre, escolhe {{action}} para a executar.",
+      "prHookStatusOnlyRecovery": "Neste ciclo, apenas o estado do PR foi consultado; o script de pré-verificação não foi executado. É executado quando ocorre a alteração selecionada. Para o executar em todos os ciclos, altere a condição para Atividade.",
       "automationHost": {
         "notSelected": "Ainda não foi selecionado um computador de automação para este plugin.",
         "mismatch": "Este computador não é o computador de automação selecionado.",
@@ -23934,10 +24011,10 @@
         "dirUnavailable": "A pasta em {{device}} está temporariamente indisponível. Verifique a ligação ou a unidade de rede e tente novamente. O Worker não foi criado."
       },
       "memberLabel": "Colaborador",
-      "temporaryWorker": "Worker temporário",
+      "plainWorker": "Worker",
       "companionHint": "Utiliza o modelo, a memória, as competências e as capacidades deste parceiro.",
       "enableBotCollabTitle": "Iniciar colaboração com {{name}}",
-      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker temporário.",
+      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker.",
       "companionLeadDefaultTitle": "{{name}} · Colaboração",
       "companionGoalLabel": "No que vamos trabalhar em conjunto?",
       "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",
@@ -26049,6 +26126,7 @@
     "pluginRevoked": "O plugin foi desativado ou alterado. Esta página já não está disponível.",
     "invalidCspDomain": "A pré-visualização foi bloqueada porque a política de segurança de conteúdos da aplicação inclui um domínio inválido.",
     "pluginCspRejected": "A página solicitou um domínio não declarado e foi bloqueada.",
+    "openOnPluginComputer": "Abra esta página no computador que está a executar este plugin.",
     "filesOnExecutionComputer": "Ver o conteúdo do ficheiro no computador de execução",
     "awaitingApproval": "A aguardar a sua aprovação",
     "pendingApprovals": "{{count}} aprovações pendentes",

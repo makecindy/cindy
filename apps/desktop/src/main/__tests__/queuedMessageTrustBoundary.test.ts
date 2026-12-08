@@ -15,30 +15,59 @@ function visit(node: ts.Node): void {
 }
 visit(ast);
 if (!validator) throw new Error('Queued IPC validator not found');
-const compiled = ts.transpileModule(`(${validator})`, {
+const compile = (expression: string) => ts.transpileModule(`(${expression})`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
+const compiled = compile(validator);
+const releasedCompiled = compile(readFileSync(
+  new URL('./fixtures/released-v0.1.160-requireQueuedMessage.ts.txt', import.meta.url),
+  'utf8',
+));
+
+function validatorFor(code: string, remote: boolean) {
+  return runInNewContext(code, {
+    isDeviceLinkInvoke: () => remote,
+    requireSessionRefs: () => undefined,
+    sanitizeSessionRefDevices,
+    requireTrustedReferenceContexts: () => undefined,
+    throwIpcError: (_code: string, message: string) => { throw new Error(message); },
+  }) as (input: unknown) => Record<string, unknown>;
+}
+
+const ordinary = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  clientId: 'ordinary', text: 'Hello', persistedContent: 'Hello',
+  chatMessage: { clientId: 'ordinary', role: 'user', content: 'Hello' },
+  createOpts: { agentKind: 'pi' }, ...extra,
+});
 
 describe('queued IPC host policy boundary', () => {
   it.each([false, true])('strips caller tool policy with device-link=%s', (remote) => {
-    const validate = runInNewContext(compiled, {
-      isDeviceLinkInvoke: () => remote,
-      requireSessionRefs: () => undefined,
-      sanitizeSessionRefDevices,
-      requireTrustedReferenceContexts: () => undefined,
-      throwIpcError: (_code: string, message: string) => { throw new Error(message); },
-    });
+    const validate = validatorFor(compiled, remote);
     for (const toolsDisabled of [true, false, 'true']) {
-      const input = {
-        clientId: 'ordinary', text: 'Hello', persistedContent: 'Hello',
-        chatMessage: { clientId: 'ordinary', role: 'user', content: 'Hello' },
-        createOpts: { agentKind: 'pi' }, toolsDisabled,
-      };
+      const input = ordinary({ toolsDisabled });
       const result = validate(input);
       expect(result).not.toHaveProperty('toolsDisabled');
       expect(result.text).toBe(input.text);
       expect(result.createOpts).toEqual(input.createOpts);
       expect(input.toolsDisabled).toBe(toolsDisabled);
     }
+  });
+
+  it.each([false, true])('keeps only a literal true voice dictation marker with device-link=%s', (remote) => {
+    const validate = validatorFor(compiled, remote);
+    expect(validate(ordinary({ voiceDictation: true }))).toMatchObject({ voiceDictation: true });
+    for (const voiceDictation of [false, 'true', 1, { on: true }]) {
+      expect(validate(ordinary({ voiceDictation }))).not.toHaveProperty('voiceDictation');
+    }
+    expect(validate(ordinary())).toEqual(ordinary());
+  });
+
+  it('lets a released host accept a dictated item from a newer controller unchanged', () => {
+    const validate = validatorFor(releasedCompiled, true);
+    const typed = validate(ordinary());
+    const dictated = validate(ordinary({ voiceDictation: true }));
+    const { voiceDictation, ...rest } = dictated;
+    expect(voiceDictation).toBe(true);
+    expect(rest).toEqual(typed);
   });
 });

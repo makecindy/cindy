@@ -13406,7 +13406,8 @@
       "unread": "Ungelesenes Ergebnis",
       "outputs": "Ergebnisse",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "Datei konnte nicht geöffnet werden"
+      "openFailed": "Datei konnte nicht geöffnet werden",
+      "tabTitle": "Überblick"
     },
     "remoteSettings": {
       "empty": "Hier ist noch nichts.",
@@ -15280,7 +15281,8 @@
         "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",
         "proOptionHint": "Ca. {{price}}/Min. · Pro-Stufe, besseres Verständnis, nutzungsbasiert",
         "byokHint": "Du kannst auch deinen eigenen API-Schlüssel nutzen (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM oder kompatible Proxys).",
-        "manageByok": "Eigener API-Schlüssel"
+        "manageByok": "Eigener API-Schlüssel",
+        "repeatAfterReconnect": "Verbindung wiederhergestellt. Sag das eben Gesagte noch einmal."
       },
       "openConversation": "Gespräch öffnen",
       "dragFloatingBar": "Zum Verschieben ziehen, zum Zurücksetzen doppelklicken",
@@ -15474,6 +15476,55 @@
       "aria": "Auswahl des Hintergrundbilds für den Freund",
       "followApp": "Wie App",
       "followAppHint": "Folgt derzeit dem App-Hintergrundbild: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Benötigt dich",
+      "inProgress": "In Arbeit",
+      "openInMain": "In Hauptansicht öffnen",
+      "prevTask": "Vorherige Aufgabe",
+      "nextTask": "Nächste Aufgabe",
+      "summaryNeedsYou_one": "{{count}} benötigt dich",
+      "summaryNeedsYou_other": "{{count}} benötigen dich",
+      "summaryInProgress_one": "{{count}} in Arbeit",
+      "summaryInProgress_other": "{{count}} in Arbeit",
+      "summaryTotal_one": "{{count}} aktuelle Aufgabe",
+      "summaryTotal_other": "{{count}} aktuelle Aufgaben",
+      "summaryIdle": "Keine aktiven Aufgaben",
+      "emptyTitle": "Noch keine Aufgaben",
+      "emptyHint": "Aufgaben dieses Partners erscheinen hier, damit du Fortschritt verfolgen oder direkt antworten kannst.",
+      "showMoreCount_one": "{{count}} weitere anzeigen",
+      "showMoreCount_other": "{{count}} weitere anzeigen",
+      "nestedCount_one": "{{count}} Aufgabe",
+      "nestedCount_other": "{{count}} Aufgaben",
+      "viewAllTasks_one": "Alle {{count}} anzeigen",
+      "viewAllTasks_other": "Alle {{count}} anzeigen",
+      "collapseNested": "Partneraufgaben einklappen",
+      "separateWindowNotice": "Öffne diese Aufgabe im Hauptfenster für Live-Fortschritt.",
+      "addAutomation": "Neu",
+      "noAutomations": "Noch keine Automatisierungen",
+      "channelsSubtitle": "Verbundene Messaging-Plattformen für {{name}}",
+      "manage": "Verwalten",
+      "channelsEmptyTitle": "Keine Messaging-Plattformen verbunden",
+      "channelsEmptyHint": "Verbinde Feishu, WeChat, Telegram oder Discord für externe Chats.",
+      "connectChannel": "Verbinden",
+      "memorySubtitle": "Gemerkte Präferenzen und Kontext von {{name}}",
+      "memorySearchPlaceholder": "Erinnerungen durchsuchen…",
+      "memoryEmptyTitle": "Noch keine Erinnerungen",
+      "memoryEmptyHint": "Regeln und Kontext aus Gesprächen erscheinen hier.",
+      "outputsEmptyTitle": "Noch keine Ausgaben",
+      "outputsEmptyHint": "Verknüpfte Pull Requests und erzeugte Dateien erscheinen hier.",
+      "viewAllShort": "Alle",
+      "prevShort": "Zurück",
+      "nextShort": "Weiter",
+      "homeChat": "Hauptchat",
+      "homeChatWithPartner": "{{name}} Hauptchat",
+      "done": "Abgeschlossen",
+      "planned": "Geplant",
+      "summaryDone_one": "{{count}} abgeschlossen",
+      "summaryDone_other": "{{count}} abgeschlossen",
+      "metaSource": "Quelle",
+      "metaWorkspace": "Arbeitsbereich",
+      "metaGoal": "Ziel"
     }
   },
   "common": {
@@ -19364,6 +19415,10 @@
       "expandFields": "Aufklappen",
       "collapseFields": "Einklappen",
       "formSyncFailed": "Kartenänderungen wurden nicht synchronisiert. Prüfe die Verbindung und bearbeite weiter; die Nachricht wurde nicht gesendet.",
+      "actionSlow": "Das Netzwerk ist langsam. Wird weiter bearbeitet…",
+      "actionUnconfirmed": "Der letzte Klick wurde nicht bestätigt. Du kannst es erneut versuchen.",
+      "actionRejected": "Diese Aktion wurde nicht ausgeführt. Versuche es erneut.",
+      "actionNotSent": "Diese Aktion konnte nicht gesendet werden. Prüfe die Verbindung und versuche es erneut.",
       "attachmentNotAdded": "Anhang wurde nicht hinzugefügt. Wähle die Datei erneut aus.",
       "linkOpenFailed": "Link konnte nicht geöffnet werden",
       "modelSelectFailed": "Das Modell wurde nicht geändert. Bitte erneut auswählen.",
@@ -19374,7 +19429,6 @@
       "mailRemoveAttachment": "{{name}} entfernen",
       "mailUpdated": "Entwurf aktualisiert (schreibgeschützt)",
       "mailLegacy": "Entwurfsverlauf (schreibgeschützt)",
-      "mailSending": "Wird gesendet…",
       "taskAutoArchived": "„{{title}}“ archiviert",
       "taskAutoArchivedUndo": "Rückgängig",
       "taskAutoArchivePending": "Wird beim Verlassen dieser Aufgabe archiviert",
@@ -19501,6 +19555,17 @@
         "needsAction": "Wartet auf dich",
         "error": "Fehler",
         "idle": "Inaktiv"
+      },
+      "replyAccess": {
+        "offSent": "Nachricht gesendet, aber dieser Computer erlaubt keine Steuerung durch Geräte mit demselben Konto, daher können keine Antworten zurückkommen.",
+        "offNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie nur empfangen, wenn dieser Computer die Steuerung durch Geräte mit demselben Konto erlaubt.",
+        "revokedSent": "Nachricht gesendet, aber du hast diesem Computer die Steuerung entzogen, daher können keine Antworten zurückkommen.",
+        "revokedNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie erst empfangen, wenn du seine Steuerung dieses Computers wiederherstellst.",
+        "allow": "Steuerung erlauben",
+        "restore": "Steuerung wiederherstellen",
+        "grantedSent": "Erlaubt. Antworten können jetzt hier ankommen.",
+        "grantedNotSent": "Erlaubt. Bitte diese Aufgabe, es erneut zu senden.",
+        "failed": "Die Einstellung konnte nicht geändert werden. Versuche es später erneut."
       }
     },
     "botTaskLetter": {
@@ -20011,10 +20076,11 @@
         "expand": "Dieses Gerät ausklappen"
       },
       "deviceView": {
-        "label": "Listenansicht",
-        "list": "Eine Liste",
         "devices": "Nach Gerät",
-        "moreDevices": "Weitere Geräte"
+        "moreDevices": "Weitere Geräte",
+        "deviceBar": "Geräteleiste",
+        "barShown": "Einblenden",
+        "barHidden": "Ausblenden"
       },
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",
@@ -21173,6 +21239,9 @@
     "remotePiNotFoundHint": "Die Pi-Sitzung auf dem ausgewählten Remotecomputer hat diesen Fehler während des Durchlaufs gemeldet. Prüfe dort die Pi-Protokolle und die Modellverbindung.",
     "billingWait": "Guthaben oder Abonnement noch nicht wieder verfügbar. Sende nach der Wiederherstellung über diese Verbindung eine Nachricht, damit geplante Aufgaben fortgesetzt werden.",
     "prTrigger": {
+      "githubReviewHint": "Review-Aktivität umfasst keine gewöhnlichen Kommentare in der PR-Unterhaltung. Ohne GitHub-App-Ereignisse können auch Antworten in bestehenden Review-Diskussionen fehlen.",
+      "githubHookTimedHint": "Geplante Prüfungen lesen nur den PR-Status. Das Prüfskript läuft bei der gewählten Änderung. Wähle Aktivität, um es bei jeder geplanten Prüfung auszuführen.",
+      "githubHookEventHint": "Das Prüfskript läuft nur bei der gewählten Änderung. Wähle Aktivität, damit das Skript PR-Ereignisse filtert, und aktiviere geplante Prüfungen für regelmäßige Durchläufe.",
       "fallback": "Ohne GitHub-App-Benachrichtigungen wird weiterhin regelmäßig geprüft.",
       "label": "PR / MR",
       "url": "PR- oder MR-URL",
@@ -21414,6 +21483,7 @@
       "boundPluginEngineTaskLocationRecovery": "Die Automatisierung kann am Standort der Plug-in-Engine der verknüpften Aufgabe nicht ausgeführt werden. Verschiebe die Engine der Aufgabe auf einen unterstützten Computer oder verknüpfe eine kompatible Aufgabe.",
       "boundPluginEngineModelRecovery": "Die Modelleinstellungen der Automatisierung passen nicht zur Plug-in-Engine der verknüpften Aufgabe. Stelle die Automatisierung so ein, dass sie das Modell der Aufgabe verwendet.",
       "queueWaitTimeoutRecovery": "Die Wartezeit ist abgelaufen, bevor die Eingabe gesendet wurde. Sobald die Zielsitzung frei ist, wähle {{action}}, um sie auszuführen.",
+      "prHookStatusOnlyRecovery": "In diesem Durchlauf wurde nur der PR-Status geprüft; das Prüfskript wurde nicht ausgeführt. Es läuft bei der gewählten Änderung. Wähle Aktivität als Auslöser, um es in jedem Durchlauf auszuführen.",
       "automationHost": {
         "notSelected": "Für dieses Plugin wurde noch kein Automatisierungsrechner ausgewählt.",
         "mismatch": "Dieser Rechner ist nicht der ausgewählte Automatisierungsrechner.",
@@ -23669,10 +23739,10 @@
         "dirUnavailable": "Der Ordner auf {{device}} ist vorübergehend nicht verfügbar. Prüfe die Verbindung oder das Netzlaufwerk und versuche es erneut. Der Worker wurde nicht erstellt."
       },
       "memberLabel": "Mitglied",
-      "temporaryWorker": "Temporärer Worker",
+      "plainWorker": "Worker",
       "companionHint": "Nutzt Modell, Speicher, Skills und Fähigkeiten dieses Partners.",
       "enableBotCollabTitle": "Zusammenarbeit mit {{name}} starten",
-      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder temporären Worker.",
+      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder Worker.",
       "companionLeadDefaultTitle": "{{name}} · Zusammenarbeit",
       "companionGoalLabel": "Woran wollt ihr gemeinsam arbeiten?",
       "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",
@@ -25769,6 +25839,7 @@
     "pluginRevoked": "Das Plugin wurde deaktiviert oder geändert. Diese Seite ist nicht mehr verfügbar.",
     "invalidCspDomain": "Die Vorschau wurde blockiert, weil die Inhaltssicherheitsrichtlinie der App eine ungültige Domain enthält.",
     "pluginCspRejected": "Die Seite hat eine nicht deklarierte Domain angefordert und wurde blockiert.",
+    "openOnPluginComputer": "Öffne diese Seite auf dem Computer, auf dem dieses Plugin läuft.",
     "filesOnExecutionComputer": "Dateiinhalt auf dem ausführenden Computer anzeigen",
     "awaitingApproval": "Wartet auf deine Genehmigung",
     "pendingApprovals": "{{count}} ausstehende Genehmigungen",

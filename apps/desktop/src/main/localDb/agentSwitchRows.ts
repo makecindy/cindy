@@ -69,6 +69,7 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
     agentKind: patch.agentKind,
     model: patch.model,
     sdkSessionId: nextSdkSessionId,
+    ...(nextSdkSessionId === null ? { contextTokens: 0 } : {}),
     updatedAt: Date.now(),
   };
   if (patch.providerId !== undefined) setObj.providerId = patch.providerId;
@@ -102,6 +103,7 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
       agentKind: patch.agentKind,
       model: patch.model,
       sdkSessionId: nextSdkSessionId,
+      ...(nextSdkSessionId === null ? { contextTokens: 0 } : {}),
       ...(patch.providerId !== undefined ? { providerId: patch.providerId } : {}),
       ...(patch.agentDeviceId !== undefined ? { agentDeviceId: patch.agentDeviceId } : {}),
       ...(persistableEffort !== undefined ? { effort: persistableEffort } : {}),
@@ -139,7 +141,7 @@ export async function applyAgentSwitchResumeFallbackAtomicallyWithPorts<OwnerSco
     updatedAt: Date.now(),
   });
   if (!isOwnerScopeCurrent(ownerScope)) return;
-  broadcastSessionPatched(sessionId, { sdkSessionId: null }, ownerScope);
+  broadcastSessionPatched(sessionId, { sdkSessionId: null, contextTokens: 0 }, ownerScope);
   await rebroadcastAgentSwitchBoundary(sessionId, boundaryClientId, ownerScope).catch((err) => {
     log.warn('agent-switch fallback boundary broadcast failed', {
       sessionId,
@@ -153,6 +155,8 @@ export interface ParkedEngineSession {
   sdkSessionId: string;
   watermarkCreatedAt: number;
   watermarkRowid: number;
+  parkedContextTokens?: number | null;
+  parkedProviderId?: string | null;
 }
 
 export async function findParkedEngineSession(
@@ -198,6 +202,8 @@ export async function findParkedEngineSession(
       fromSdkSessionId?: unknown;
       fromAgentDeviceId?: unknown;
       toAgentDeviceId?: unknown;
+      fromContextTokens?: unknown;
+      fromProviderId?: unknown;
     };
     try {
       parsed = JSON.parse(row.content) as typeof parsed;
@@ -230,10 +236,24 @@ export async function findParkedEngineSession(
     if (typeof parsed.fromSdkSessionId !== 'string' || parsed.fromSdkSessionId.length === 0) {
       return null;
     }
+    const parkedContextTokens =
+      typeof parsed.fromContextTokens === 'number' &&
+      Number.isFinite(parsed.fromContextTokens) &&
+      parsed.fromContextTokens >= 0
+        ? parsed.fromContextTokens
+        : undefined;
+    const parkedProviderId =
+      parsed.fromProviderId === null
+        ? null
+        : typeof parsed.fromProviderId === 'string'
+          ? parsed.fromProviderId
+          : undefined;
     return {
       sdkSessionId: parsed.fromSdkSessionId,
       watermarkCreatedAt: row.createdAt,
       watermarkRowid: row.rowid,
+      ...(parkedContextTokens !== undefined ? { parkedContextTokens } : {}),
+      ...(parkedProviderId !== undefined ? { parkedProviderId } : {}),
     };
   }
   return null;
