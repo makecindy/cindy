@@ -105,6 +105,7 @@ import {
 import { createAsyncQueue, type AsyncQueue } from '../shared/async-queue.js';
 import {
   assertReviewMessageContentPaths,
+  confineReadOnlyMessageContent,
   buildReviewReadGrants,
 } from '../shared/review-read-scope.js';
 import { REVIEW_READ_TOOLS, callReviewReadTool, isWindowsReviewLocalPath, reviewReadDenied } from './review-read-tools.js';
@@ -6472,8 +6473,14 @@ assertRouteCurrent();
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation is not allowed in review mode');
         }
-        await assertReviewMessageContentPaths(content, opts.workingDir, reviewReadGrants);
-        return toAppServerInput(content, opts.workingDir);
+        if (reviewMode) {
+          await assertReviewMessageContentPaths(content, opts.workingDir, reviewReadGrants);
+          return toAppServerInput(content, opts.workingDir);
+        }
+        return toAppServerInput(
+          await confineReadOnlyMessageContent(content, opts.workingDir, reviewReadGrants),
+          opts.workingDir,
+        );
       }
       if (typeof content !== 'string') {
         if (pinnedSkill) {

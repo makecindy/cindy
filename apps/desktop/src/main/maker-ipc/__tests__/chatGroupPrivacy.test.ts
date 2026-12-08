@@ -200,6 +200,44 @@ describe('read-only bound project guest lane (:policy:ro)', () => {
     expect(opts.extraDirs).toEqual([]);
     expect(deps.listLinkedProjectDirs).not.toHaveBeenCalled();
   });
+
+  it('lets the guest lane read only this group\'s attachment folder besides its projects', async () => {
+    const routeKey = chatGroupLaneRouteKey('feedback-group', { mode: 'tools', revision: 3, guestPolicy: 'ro' });
+    state.rows = [
+      [{ botId: 'bot', role: 'group', routeKey, profileVersion: 1 }],
+      [{ displayName: 'Ask Cindy', description: 'Support bot' }],
+      [{ identitySource: 'ASK_CINDY_SOUL', capabilitiesJson: JSON.stringify({ memory: true }) }],
+      [],
+    ];
+    const deps = {
+      ensureGroupAttachmentsDir: vi.fn(async (groupId: string) => `/owner/bot-groups/${groupId}/attachments`),
+      listLinkedProjectDirs: vi.fn(async () => ['/repos/cindy-official-plugins']),
+      readProfileFolder: vi.fn(async () => ({
+        homeDir: '/private/home',
+        systemPromptOverride: '',
+        workspaceRules: '',
+        coreMemorySummary: '',
+      })),
+      readGroupBotSettings: vi.fn(() => ({
+        ...DEFAULT_GROUP_BOT_SETTINGS,
+        projectMode: 'follow' as const,
+        guestPermission: 'read-only-project' as const,
+      })),
+    };
+    const opts = {
+      id: 'ro-attachments',
+      agentKind: 'codex',
+      workingDir: '/repos/cindy',
+      model: 'gpt-5',
+      extraDirs: ['/private/leak'],
+      writableDirs: ['/private/leak'],
+    } as MakerSessionCreateOpts;
+    await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+    expect(deps.ensureGroupAttachmentsDir).toHaveBeenCalledWith('feedback-group');
+    expect(opts.readOnlyTools).toBe(true);
+    expect(opts.writableDirs).toEqual([]);
+    expect(opts.extraDirs).toEqual(['/owner/bot-groups/feedback-group/attachments', '/repos/cindy-official-plugins']);
+  });
 });
 
 describe('group project lane companion continuity', () => {

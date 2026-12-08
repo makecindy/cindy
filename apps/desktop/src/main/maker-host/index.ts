@@ -108,6 +108,7 @@ import { createOrcaRemoteWorkerBridge } from '../maker-ipc/orcaRemoteWorkerBridg
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { makerStartupGate } from './startup-gate.js';
 import { cleanupSessionTempAttachments } from '../maker-ipc/normalizeAttachments.desktop.js';
+import { botGroupAttachmentsPath } from '../maker-ipc/botGroupWorkDir.js';
 import { resolveGhostFsSessionSnapshot } from '../maker-ipc/ghostFsSessionSnapshot.js';
 import { ghostNativeRecoveryObserver, ghostToolLifecycleControl } from '../cindy-brain/index.js';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
@@ -2141,6 +2142,11 @@ export function getMaker(): Maker {
       },
       readGroupBotSettings: ({ groupId, botId }) =>
         readGroupBotSettingsEntry(groupId, botId, ownerScopedUserDataPath()).settings,
+      ensureGroupAttachmentsDir: async (groupId) => {
+        const dir = botGroupAttachmentsPath(ownerScopedUserDataPath(), groupId);
+        await fs.mkdir(dir, { recursive: true });
+        return dir;
+      },
       listLinkedProjectDirs: async ({ botId }) => {
         const linked = await readBotLinkedProjects(ownerScopedUserDataPath(), botId);
         const dirs: string[] = [];

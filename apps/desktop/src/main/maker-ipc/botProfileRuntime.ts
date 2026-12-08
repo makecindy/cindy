@@ -156,6 +156,7 @@ export interface BotProfileRuntimeDeps {
   }>;
   listLinkedProjectDirs?: (input: { botId: string }) => Promise<string[]>;
   readGroupBotSettings?: (input: { groupId: string; botId: string }) => GroupBotSettings | null;
+  ensureGroupAttachmentsDir?: (groupId: string) => Promise<string>;
 }
 
 function runtimeFailureMetadata(
@@ -536,7 +537,9 @@ export async function hydrateBotProfileRuntime(
     opts.makerMemoryScopeKey = undefined;
   } else if (readOnlyProject) {
     opts.readOnlyTools = true;
-    opts.extraDirs = [];
+    opts.extraDirs = groupId && deps.ensureGroupAttachmentsDir
+      ? [await deps.ensureGroupAttachmentsDir(groupId)]
+      : [];
     opts.writableDirs = [];
     opts.makerMemoryIndexSnapshot = '';
     opts.makerMemoryScopeKey = undefined;
