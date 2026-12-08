@@ -78,6 +78,28 @@ describe('AppShortcutStore', () => {
     expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toEqual({ version: 1, overrides: { 'save-file': null }, future: true });
   });
 
+  it.each([
+    { format: 'bare', file: { 'toggle-sidebar': null, future: true } },
+    { format: 'versioned with legacy keys', file: { version: 1, overrides: { 'toggle-sidebar': null }, 'toggle-sidebar': null, future: true } },
+  ])('does not restore cleared legacy shortcuts from a $format file', async ({ file }) => {
+    const store = makeStore('darwin');
+    fs.writeFileSync(filePath(), JSON.stringify(file));
+    const before = store.inspectHost();
+    if (before.status !== 'ready') throw new Error('fixture');
+    expect(before.value.overrides).toEqual({ 'toggle-sidebar': null });
+
+    const saved = await store.commitHost({}, ['toggle-sidebar'], { expectedRevision: before.revision });
+
+    expect(saved.value.overrides).toEqual({});
+    expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toMatchObject({ future: true });
+    const reopened = makeStore('darwin');
+    expect(reopened.inspectHost()).toMatchObject({ status: 'ready', value: { overrides: {} } });
+    expect(reopened.getOverrides()).toEqual({});
+    expect(reopened.getEffectiveCombos('toggle-sidebar')).toEqual([
+      expect.objectContaining({ code: 'KeyB', meta: true }),
+    ]);
+  });
+
   it('returns registry defaults when no overrides exist', () => {
     const store = makeStore('darwin');
     expect(store.getEffectiveCombos('toggle-sidebar')).toEqual([
