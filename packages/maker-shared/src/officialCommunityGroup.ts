@@ -1,11 +1,5 @@
 import type { CindyRegion } from './brandIdentity.js';
 
-/**
- * Single source of truth for the official Cindy feedback & community group.
- *
- * Regions map independently so CN / Global can split into separate groups or
- * rotate to a successor group before hitting the 1,000-member Chat Server cap.
- */
 export const OFFICIAL_COMMUNITY_GROUP_ADDRESS_BY_REGION: Readonly<Record<CindyRegion, string>> =
   Object.freeze({
     cn: 'cindy',

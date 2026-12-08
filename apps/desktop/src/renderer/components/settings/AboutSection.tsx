@@ -27,7 +27,8 @@ import { useAnalyticsSettings } from '@/hooks/useAnalyticsSettings';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
 import { OpenLogsRow, UploadLogsRow } from '@/components/log-support/LogSupportActions';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
-import { requestPublicGroup } from '@/features/bots/ChatInviteHost';
+import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { PiKernelVersionRow } from './PiKernelVersionRow';
 import {
   HARNESS_MENU_ITEM_CLASS,
@@ -452,6 +453,7 @@ function LegalLinkRow({ label, url }: { label: string; url: string }) {
 function SocialLinksPanel() {
   const { t } = useTranslation();
   const authUser = useOptionalAuthUser();
+  const canOpenInApp = Boolean(authUser) && !isSecondaryWindow();
   const officialGroupAddress = officialCommunityGroupAddress(CURRENT_CINDY_REGION);
   const officialGroupShareUrl = officialCommunityGroupShareUrl(CURRENT_CINDY_REGION);
 
@@ -467,7 +469,7 @@ function SocialLinksPanel() {
   };
 
   const handleOfficialGroupClick = () => {
-    if (authUser) {
+    if (canOpenInApp) {
       requestPublicGroup(officialGroupAddress);
       return;
     }
@@ -509,7 +511,7 @@ function SocialLinksPanel() {
               {t('settings.about.social.officialGroupDescription')}
             </span>
           </span>
-          {authUser ? (
+          {canOpenInApp ? (
             <ChevronRight
               aria-hidden
               className="shrink-0 text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast,150ms)] group-hover:text-[var(--settings-section-sublabel)]"

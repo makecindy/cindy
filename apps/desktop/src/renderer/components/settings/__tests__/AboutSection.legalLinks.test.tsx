@@ -30,7 +30,7 @@ vi.mock('@/lib/toast', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => authUserRef.current,
 }));
-vi.mock('@/features/bots/ChatInviteHost', () => ({
+vi.mock('@/features/bots/chatInviteQueue', () => ({
   requestPublicGroup,
 }));
 
@@ -84,6 +84,21 @@ describe('AboutSection legal links', () => {
       ),
     );
     expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it('falls back to opening the official community group URL externally in secondary windows', async () => {
+    authUserRef.current = { id: 'user-1' };
+    const originalUrl = window.location.href;
+    window.history.replaceState({}, '', '/?secondaryWindow=1');
+    try {
+      render(<AboutSection />);
+      const officialUrl = officialCommunityGroupShareUrl(CURRENT_CINDY_REGION);
+      fireEvent.click(screen.getByTitle(officialUrl));
+      await waitFor(() => expect(openExternal).toHaveBeenCalledExactlyOnceWith(officialUrl));
+      expect(requestPublicGroup).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState({}, '', originalUrl);
+    }
   });
 
   it.each(['rejected', 'unsuccessful'])('shows the social failure message for a %s browser action', async mode => {
