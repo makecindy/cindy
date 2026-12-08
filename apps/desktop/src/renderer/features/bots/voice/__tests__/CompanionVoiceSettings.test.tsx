@@ -2476,7 +2476,7 @@ it('keeps unlocked custom BYOK model in draft when switching to qwen-audio-realt
     ),
   );
   expect(setGlobalRealtimePreference).not.toHaveBeenCalled();
-  expect(screen.queryByText('bots.voiceMode.errors.save')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByRole('slider')).toBeNull();
 
   const manualInput = await screen.findByLabelText('bots.voiceMode.voiceId');
