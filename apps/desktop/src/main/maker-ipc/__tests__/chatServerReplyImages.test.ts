@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { RichAnswerStream, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
+import { RichAnswerStream, richMediaSource, richRepeat, richRepeatScope, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
 const f = vi.hoisted(() => ({ realpath: vi.fn(), stat: vi.fn(), canRead: vi.fn(), resolve: vi.fn(), materialize: vi.fn(), db: {} }));
 vi.mock('node:fs/promises', () => ({ default: { stat: f.stat, realpath: f.realpath } }));
 vi.mock('../../cindy-media/taskImageDelivery.js', () => ({ materializeTaskImageTextResult: f.materialize }));
@@ -111,6 +111,34 @@ describe('generated reply image attachments', () => {
     f[operation].mockRejectedValueOnce(error);
     const source = operation === 'realpath' ? path.resolve('fixture', 'image.png') : url;
     await expect(prepareChatReplyImages(`![image](${source})`, 'lane', vi.fn())).rejects.toBe(error);
+  });
+
+  it.each([true, false])('keeps public rich-media bindings without reading or uploading them (uploads enabled: %s)', async allowUploads => {
+    const publicBase = 'https://example.test';
+    const binding = { ref: 'item.image' };
+    const video = { op: 'concat', args: [publicBase, '/', { ref: 'item.video' }] };
+    const privateLiteral = 'file://user:pass@localhost/image.png';
+    const source = rich(
+      { kind: 'repeat', props: { items: [{ image: `${publicBase}/chart.png`, video: 'clip.mp4', audio: 'track.mp3' }], as: 'item' } },
+      { kind: 'image', parent: 'n0', props: { src: binding } },
+      { kind: 'video', parent: 'n0', props: { src: video } },
+      { kind: 'audio', parent: 'n0', props: { src: { op: 'concat', args: [`${publicBase}/`, { ref: 'item.audio' }] } } },
+      { kind: 'image', parent: 'n0', props: { src: { op: 'if', args: [{ ref: 'useLocal' }, privateLiteral, `${publicBase}/safe.png`] } } },
+    );
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn(), [], undefined, [], allowUploads);
+    const doc = components(result.text);
+    const { items, as } = richRepeat(doc.nodes.get('n0')!, {});
+    const values = richRepeatScope({}, as, items[0]!, 0, items.length);
+    expect(doc.nodes.get('n1')?.props.src).toEqual(binding);
+    expect(doc.nodes.get('n2')?.props.src).toEqual(video);
+    expect(['n1', 'n2', 'n3'].map(id => richMediaSource(doc.nodes.get(id)!, values))).toEqual(
+      ['chart.png', 'clip.mp4', 'track.mp3'].map(name => `${publicBase}/${name}`),
+    );
+    expect(doc.nodes.get('n4')?.props.src).toBeUndefined();
+    expect(result.text).not.toContain(privateLiteral);
+    expect(result.attachments).toEqual([]);
+    expect(f.realpath).not.toHaveBeenCalled();
+    expect(f.materialize).not.toHaveBeenCalled();
   });
 
   it('delivers the same managed image from Markdown, components, or both without duplication', async () => {

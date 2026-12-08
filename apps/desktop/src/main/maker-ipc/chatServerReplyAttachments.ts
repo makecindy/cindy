@@ -1,4 +1,4 @@
-import { compactRichAnswer } from '@cindy/maker-shared/rich-answer';
+import { compactRichAnswer, richEvaluate } from '@cindy/maker-shared/rich-answer';
 import { fileRefusedHere } from './chatServerErrors.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 
@@ -15,13 +15,33 @@ export function missingReplyFile(error: unknown): null {
   return null;
 }
 
+function isPublicMediaSource(value: unknown): boolean {
+  const url = typeof value === 'string' ? URL.parse(value) : null;
+  return !!url && (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
+}
+
+function hasPrivateMediaLiteral(value: unknown): boolean {
+  if (typeof value === 'string') {
+    const source = value.trim();
+    return /^(?:file:|sandbox:|xdt-(?:file|image|audio|video):|cindy-(?:remote-)?media:|[a-z]:[\\/]|\\\\)/i.test(source)
+      || (/^https?:\/\/[^/]/i.test(source) && !isPublicMediaSource(source));
+  }
+  return value !== null && typeof value === 'object' && Object.values(value).some(hasPrivateMediaLiteral);
+}
+
+function canShareMediaSource(source: unknown): boolean {
+  if (source === null || typeof source !== 'object' || Array.isArray(source)) return isPublicMediaSource(source);
+  if (!('ref' in source && typeof source.ref === 'string') && !('args' in source && Array.isArray(source.args))) return false;
+  if (hasPrivateMediaLiteral(source)) return false;
+  const constant = richEvaluate(source, {});
+  return constant === undefined || isPublicMediaSource(constant);
+}
+
 export function stripReplyComponentMediaSources(text: string): string {
   return compactRichAnswer(text, ({ kind, props }) => {
     if (kind !== 'image' && kind !== 'video' && kind !== 'audio') return props;
     const { src, ...description } = props;
-    const url = typeof src === 'string' ? URL.parse(src) : null;
-    return url && (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
-      ? props : description;
+    return canShareMediaSource(src) ? props : description;
   });
 }
 
