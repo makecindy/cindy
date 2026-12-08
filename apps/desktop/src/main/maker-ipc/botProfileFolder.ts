@@ -1,4 +1,4 @@
-import { constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
@@ -6,7 +6,6 @@ import {
   provisionDecoupledWorkspace,
 } from '../workspace-migration/service.js';
 import { readBuddyWorkspaceRootForOwner } from '../buddy-workspace-settings.js';
-import { readImportSkillInterpreterAliases } from '../bot-import/skillFileStreams.js';
 import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { BOT_SKILL_SLOTS, botSkillSlot, isBotSkillTouched, logBotSkillMigrationConflict } from './botSkillMigrationState.js';
@@ -372,53 +371,30 @@ export async function migrateLegacyBotProfileFolder(
       changed = (await mergeMissingTree(staging, target)) > 0;
     }
     const skillsChanged = await migrateHostBotSkillHome(ownerRoot, legacyUserDataDir, botId, undefined, () => {}, undefined, true);
-    if (await fs.lstat(path.join(target, BOT_SKILL_HOME_RECEIPT)).catch(missingLegacyPath)) {
-      await writeBotHomeMigrationReceipt(receipt);
-    }
+    await writeBotHomeMigrationReceipt(receipt);
     return changed || skillsChanged;
   } finally {
     await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-async function copyRegularTree(source: string, target: string, skip?: (relative: string) => boolean,
-  copyLink?: (from: string, to: string) => Promise<boolean>): Promise<boolean> {
+async function copyRegularTree(source: string, target: string, skip?: (relative: string) => boolean): Promise<void> {
   const sourceStat = await fs.lstat(source);
   if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
     throw new BotProfileFolderError('INVALID_ARGS', 'legacy Bot Home must be a real directory');
   }
   await fs.mkdir(target, { recursive: true });
   for (const entry of await fs.readdir(source, { withFileTypes: true })) {
-    if (skip?.(entry.name) || (!entry.isSymbolicLink() && isLegacyOwnerClaimFile(entry.name))) continue;
+    if (isLegacyOwnerClaimFile(entry.name) || skip?.(entry.name)) continue;
+    if (entry.isSymbolicLink()) continue;
     const sourcePath = path.join(source, entry.name);
     const targetPath = path.join(target, entry.name);
-    if (entry.isSymbolicLink()) {
-      if (copyLink && !await copyLink(sourcePath, targetPath)) return false;
-    } else if (entry.isDirectory()) {
-      if (!await copyRegularTree(sourcePath, targetPath, skip && (relative => skip(`${entry.name}/${relative}`)), copyLink)) return false;
+    if (entry.isDirectory()) {
+      await copyRegularTree(sourcePath, targetPath, skip && (relative => skip(`${entry.name}/${relative}`)));
     } else if (entry.isFile()) {
       await fs.copyFile(sourcePath, targetPath);
     }
   }
-  return true;
-}
-
-async function stageLegacySkill(source: string, stage: string): Promise<boolean> {
-  let aliases: Map<string, string> | undefined;
-  const stagedAliases = new Map<string, string>();
-  const complete = await copyRegularTree(source, stage, undefined, async (from, to) => {
-    aliases ??= await readImportSkillInterpreterAliases(source).catch(() => new Map<string, string>());
-    const verified = aliases.get(from);
-    if (!verified) return false;
-    await fs.symlink(await fs.readlink(from), to, 'file');
-    stagedAliases.set(to, verified);
-    return true;
-  });
-  if (!complete) return false;
-  for (const [alias, verified] of stagedAliases) {
-    if (await fs.realpath(alias).catch(() => undefined) !== verified) return false;
-  }
-  return true;
 }
 
 function legacyOwnerClaimValue(ownerRoot: string): string {
@@ -543,10 +519,10 @@ function isRealSkillSlot(home: string, slot: string): boolean {
 
 async function mergeLegacySkillSlots(
   source: string, home: string, assertWritable: () => void, projectMode?: boolean, workspace?: string,
-): Promise<{ changed: boolean; deferred: boolean }> {
-  if (!isRealLegacyDirectory(home)) return { changed: false, deferred: false };
+): Promise<{ changed: boolean; deferredForWorkspace: boolean }> {
+  if (!isRealLegacyDirectory(home)) return { changed: false, deferredForWorkspace: false };
   let changed = false;
-  let deferred = false;
+  let deferredForWorkspace = false;
   for (const slot of BOT_SKILL_SLOTS) {
     if (!isRealSkillSlot(source, slot)) continue;
     const incoming = path.join(source, slot);
@@ -569,7 +545,7 @@ async function mergeLegacySkillSlots(
       assertWritable();
       const [targetRoot, targetRelative] = botSkillSlot(home, targetSlot, workspace);
       if (!isRealLegacyDirectory(targetRoot)) {
-        if (projectMode && targetSlot === PROJECT_SKILLS_SLOT) deferred = true;
+        if (projectMode && targetSlot === PROJECT_SKILLS_SLOT) deferredForWorkspace = true;
         continue;
       }
       let cursor = targetRoot;
@@ -583,16 +559,9 @@ async function mergeLegacySkillSlots(
         if (!isRealSkillSlot(source, slot)) continue;
         const sourceDir = path.join(incoming, entry.name);
         if (!isRealLegacyDirectory(sourceDir)) continue;
-        if (!await stageLegacySkill(sourceDir, stage)) {
-          deferred = true;
-          continue;
-        }
+        await copyRegularTree(sourceDir, stage);
         assertWritable();
-        if (occupied()) continue;
-        if (!isRealSkillSlot(targetRoot, targetRelative) || !isRealLegacyDirectory(stage)) {
-          deferred = true;
-          continue;
-        }
+        if (occupied() || !isRealSkillSlot(targetRoot, targetRelative) || !isRealLegacyDirectory(stage)) continue;
         renameSync(stage, path.join(cursor, entry.name));
         changed = true;
       } finally {
@@ -600,7 +569,7 @@ async function mergeLegacySkillSlots(
       }
     }
   }
-  return { changed, deferred };
+  return { changed, deferredForWorkspace };
 }
 
 export async function readLegacyBotSkillHomes(ownerRoot: string, profileRoot: string, botId: string) {
@@ -610,7 +579,11 @@ export async function readLegacyBotSkillHomes(ownerRoot: string, profileRoot: st
     if (await fs.lstat(receipt).catch(missingLegacyPath)) continue;
     if (homeSource && await fs.lstat(path.join(botProfileDir(ownerRoot, botId), '.cindy-home-migration-v1.json')).catch(missingLegacyPath)) continue;
     if (!isRealLegacyDirectory(path.dirname(directory)) || !isRealLegacyDirectory(directory)) continue;
-    const claim = requiresClaim ? await legacyOwnerClaimStatus(directory, ownerRoot) : 'current';
+    const claim = await legacyOwnerClaimStatus(directory, ownerRoot);
+    if (!requiresClaim && claim === 'unconfirmed') {
+      homes.push(directory);
+      continue;
+    }
     if (claim === 'current') homes.push(directory);
     pendingOwnerClaim ||= isPendingLegacyClaim(claim);
   }
@@ -627,18 +600,44 @@ export async function migrateHostBotSkillHome(
     if (await fs.lstat(receipt).catch(missingLegacyPath)) continue;
     if (homeSource && await fs.lstat(path.join(home, '.cindy-home-migration-v1.json')).catch(missingLegacyPath)) continue;
     if (!isRealLegacyDirectory(path.dirname(source)) || !isRealLegacyDirectory(source)) continue;
-    const claim = requiresClaim ? await claimLegacyOwner(source, ownerRoot, assertWritable) : 'current';
-    if (claim === 'current') {
+    const claim = requiresClaim ? await claimLegacyOwner(source, ownerRoot, assertWritable) : await legacyOwnerClaimStatus(source, ownerRoot);
+    if (!requiresClaim && claim !== 'current' && claim !== 'unconfirmed') continue;
+    if (claim === 'current' || !requiresClaim) {
       assertWritable();
       mkdirSync(home, { recursive: true });
-      const { changed: imported, deferred } = await mergeLegacySkillSlots(source, home, assertWritable, projectMode, workspace);
+      if (!requiresClaim && (projectMode === false || (projectMode === undefined && path.resolve(ownerRoot) === path.resolve(profileRoot)))) {
+        const move = moveScopedLegacySkills(source, home, assertWritable);
+        if (move) {
+          changed = true;
+          if (move === 'moved') writeSourceReceipt(receipt, assertWritable);
+          continue;
+        }
+      }
+      const { changed: imported, deferredForWorkspace } = await mergeLegacySkillSlots(source, home, assertWritable, projectMode, workspace);
       changed ||= imported;
       if (!homeSource && !await importLegacySkillPlugin(source, home, assertWritable)) continue;
-      if (deferred) continue;
+      if (deferredForWorkspace) continue;
     }
-    if (claim === 'current' || claim === 'foreign') writeSourceReceipt(receipt, assertWritable);
+    if (claim === 'current' || claim === 'foreign' || !requiresClaim) writeSourceReceipt(receipt, assertWritable);
   }
   return changed;
+}
+
+function moveScopedLegacySkills(source: string, home: string, assertWritable: () => void): 'moved' | 'plugin-pending' | false {
+  const plugin = path.join(source, '.claude-plugin');
+  const targetPlugin = path.join(home, '.claude-plugin');
+  assertWritable();
+  if (!isRealLegacyDirectory(path.dirname(source)) || !isRealLegacyDirectory(home) || !isRealSkillSlot(source, 'skills')
+    || BOT_SKILL_SLOTS.some(slot => lstatSync(path.join(home, slot), { throwIfNoEntry: false }))
+    || BOT_SKILL_SLOTS.some(slot => slot !== 'skills' && isRealSkillSlot(source, slot))) return false;
+  const pluginInfo = lstatSync(plugin, { throwIfNoEntry: false });
+  renameSync(path.join(source, 'skills'), path.join(home, 'skills'));
+  if (pluginInfo) {
+    if (!pluginInfo.isDirectory() || lstatSync(targetPlugin, { throwIfNoEntry: false })) return 'plugin-pending';
+    try { renameSync(plugin, targetPlugin); } catch { return 'plugin-pending'; }
+  }
+  try { rmdirSync(source); } catch {}
+  return 'moved';
 }
 
 async function importLegacySkillPlugin(source: string, home: string, assertWritable: () => void): Promise<boolean> {
@@ -709,19 +708,6 @@ export async function migrateBotSkillsIntoProfileFolder(
   legacyUserDataDir?: string,
 ): Promise<boolean> {
   await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId);
-  const home = botProfileDir(userDataDir, botId);
   const profileRoot = path.resolve(legacyUserDataDir ?? userDataDir);
-  const legacyRoot = path.join(profileRoot, 'bot-skills', botDirName(botId));
-  const skillsTarget = resolveInside(userDataDir, botId, 'skills');
-  if (profileRoot === path.resolve(userDataDir) && isRealSkillSlot(legacyRoot, 'skills')
-    && !(await fs.lstat(path.join(home, BOT_SKILL_SCOPED_RECEIPT)).catch(missingLegacyPath))
-    && !BOT_SKILL_SLOTS.some(slot => lstatSync(path.join(home, slot), { throwIfNoEntry: false }))
-    && !BOT_SKILL_SLOTS.some(slot => slot !== 'skills' && isRealSkillSlot(legacyRoot, slot))) {
-    await fs.mkdir(home, { recursive: true });
-    await fs.rename(path.join(legacyRoot, 'skills'), skillsTarget);
-    await fs.rename(path.join(legacyRoot, '.claude-plugin'), resolveInside(userDataDir, botId, '.claude-plugin')).catch(() => {});
-    await fs.rm(legacyRoot, { recursive: true, force: true }).catch(() => {});
-    return true;
-  }
   return migrateHostBotSkillHome(userDataDir, profileRoot, botId, undefined, () => {});
 }
