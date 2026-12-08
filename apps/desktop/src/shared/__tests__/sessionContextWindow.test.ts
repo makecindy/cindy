@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel, Provider } from '@cindy/model-providers';
-import { clampManagedOllamaContextWindow, projectSessionContextWindow, resolvePiNativeModelContextCapacity, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
+import { clampManagedOllamaContextWindow, clampManagedOllamaModelContextWindow, projectSessionContextWindow, resolvePiNativeModelContextCapacity, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
 import { shouldRebuildForModelWindowSwitch } from '../../main/maker-ipc/contextOverflowRollover';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../localModelRuntime';
 
@@ -159,6 +159,22 @@ describe('route context window bounds', () => {
       )).toBe(4_096);
     }
   });
+
+  it.each(['pi', 'claude-code', 'codex'] as const)(
+    'clamps %s model compaction budgets to the Ollama request window',
+    (agent) => {
+      // Smallest failing case: a saved 64K model budget with Ollama num_ctx=32K.
+      const row = { ...model, contextWindow: 32_768, contextWindowMax: 65_536 };
+      const catalog = { providers: [provider(MANAGED_OLLAMA_PROVIDER_ID, row)] };
+      expect(clampManagedOllamaModelContextWindow(
+        catalog, agent, MANAGED_OLLAMA_PROVIDER_ID, row.id, 65_536,
+      )).toBe(32_768);
+      // Other providers retain their explicit model-level budget semantics.
+      expect(clampManagedOllamaModelContextWindow(
+        catalog, agent, 'custom-provider', row.id, 65_536,
+      )).toBe(65_536);
+    },
+  );
 
   it('preserves explicit non-Ollama Pi model limits above the catalog window', () => {
     expect(clampManagedOllamaContextWindow('custom-pi', 256_000, 128_000)).toBe(256_000);
