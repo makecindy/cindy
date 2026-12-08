@@ -275,6 +275,15 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
 const setAvatar = (data: Uint8Array) =>
   ({ name: 'Updated', avatar: { type: 'set', data, mimeType: 'image/png' } });
 
+test('keeping the avatar with a blank name succeeds without an upstream request', async t => {
+  const f = await fixture(t);
+  for (const name of [null, '   ']) {
+    assert.deepEqual(await f.update({ name, avatar: { type: 'keep' } }), { ok: true });
+  }
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.writes(), 0);
+});
+
 test('profile save validates and uploads original cropped bytes before updating the read projection', async t => {
   const f = await fixture(t);
   const bytes = await png();

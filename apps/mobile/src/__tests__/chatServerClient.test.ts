@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveRemoteText } from '@cindy/device-link';
+import { projectChatActivity } from '@cindy/maker-shared/teammate-status';
 import { i18n } from '@/i18n';
 import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
@@ -249,7 +250,7 @@ describe('group list activity', () => {
   it('only fetches missing plans for failures that can still produce an alert', async () => {
     const value = { ...snapshot(), messages: [{ ...message(1), createdAt: '2026-10-10T00:00:00Z' }] };
     const executions = [
-      { status: 'failed', plan_id: id(40), updated_at: '2026-10-09T00:00:00Z' },
+      { status: 'failed', plan_id: id(40), mask_owner_id: id(12), updated_at: '2026-10-09T00:00:00Z' },
       { status: 'failed', plan_id: id(41), updated_at: 'invalid' },
     ];
     const request = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions') ? executions
@@ -272,16 +273,16 @@ describe('group list activity', () => {
   });
 
   it('settles a stopped plan from server records even when there is no local Session', async () => {
-    const failed = { status: 'failed', plan_id: id(40), updated_at: '2026-10-10T00:00:00Z' };
+    const failed = { id: id(50), epoch: 1, status: 'failed', requester_id: id(11), plan_id: id(40), updated_at: '2026-10-10T00:00:00Z' };
     let planStatus = 'stopped';
     let executions = [failed];
     const request = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions') ? executions
       : path.includes(`/plans?ids=${id(40)}`) || planStatus === 'waiting' ? [{ id: id(40), status: planStatus }] : []);
-    const client = createChatServerClient(request);
+    const client = createChatServerClient(request, undefined, undefined, undefined, { known: { id: id(11), at: 0, capabilities: {} } });
     expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'idle' });
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/plans?ids=${id(40)}`);
     executions = [failed, { ...failed, plan_id: id(41) }];
-    expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'error' });
+    expect(await client.rosterActivity(id(1), snapshot())).toMatchObject({ phase: 'error' });
     planStatus = 'waiting';
     expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'needs-interaction' });
   });
@@ -340,6 +341,62 @@ describe('group list activity', () => {
       .rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
   });
 
+  it.each([false, true])('projects a paged-out standalone failure after reading its source (deleted: %s)', async deleted => {
+    const source = { ...message(41), deleted };
+    const request = vi.fn().mockImplementation(async (path: string) => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.endsWith('/executions')) return [{ id: id(51), epoch: 1, requester_id: id(11), source_message_id: source.id,
+        status: 'failed', updated_at: '2026-10-10T00:05:00Z' }];
+      if (path.endsWith('/messages/' + source.id)) return source;
+      return [];
+    });
+    const client = createChatServerClient(request);
+    await client.me();
+    expect((await client.rosterActivity(id(1), snapshot()))?.phase).toBe(deleted ? 'idle' : 'error');
+  });
+
+  it('scopes group failure alerts to relevant executions and clears them once acknowledged', async () => {
+    const failedAt = '2026-10-10T00:05:00Z';
+    let executions: Record<string, unknown>[] = [];
+    const request = vi.fn().mockImplementation(async (path: string) => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.endsWith('/executions')) return executions;
+      return [];
+    });
+    const client = createChatServerClient(request);
+    await client.me();
+    const value: ChatSnapshot = {
+      ...snapshot(),
+      messages: [{ ...message(1), createdAt: '2026-10-10T00:00:00Z' }],
+      members: [
+        { id: id(11), kind: 'human', name: 'Self', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'owner' },
+        { id: id(12), kind: 'human', name: 'Peer', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
+        { id: id(20), kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', ownerActorId: '', ownerName: '', avatar: null, role: 'member' },
+        { id: id(21), kind: 'bot', name: 'MyBot', state: 'joined', ownerActorId: id(11), ownerName: 'Self', avatar: null, role: 'member' },
+        { id: id(22), kind: 'bot', name: 'PeerBot', state: 'joined', ownerActorId: id(12), ownerName: 'Peer', avatar: null, role: 'member' },
+      ],
+    };
+    executions = [{ status: 'failed', bot_id: id(22), requester_id: id(12), updated_at: failedAt }];
+    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
+
+    executions = [{ status: 'failed', bot_id: id(20), requester_id: id(12), updated_at: failedAt }];
+    expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
+
+    executions = [
+      { id: id(51), epoch: 1, status: 'failed', bot_id: id(21), requester_id: id(12), updated_at: failedAt },
+      { id: id(52), epoch: 1, status: 'failed', bot_id: id(22), requester_id: id(11), updated_at: '2026-10-10T00:06:00Z' },
+    ];
+    const evidence = (await client.rosterActivity(value.room.id, value))!;
+    expect(projectChatActivity(evidence)).toEqual({ phase: 'error' });
+    request.mockClear();
+    const acknowledged = new Set([id(52)]);
+    const isAcknowledged = (row: { id?: string; epoch?: number }) => row.epoch === 1 && acknowledged.has(row.id ?? '');
+    expect(projectChatActivity(evidence, isAcknowledged)).toEqual({ phase: 'error' });
+    acknowledged.add(id(51));
+    expect(projectChatActivity(evidence, isAcknowledged)).toEqual({ phase: 'idle' });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it.each([
     { bound: null, choice: true, code: 'GROUP_ASSISTANT_DEVICE_REQUIRED' },
     { bound: 'mac', choice: false, code: 'GROUP_ASSISTANT_UNAVAILABLE' },
@@ -364,6 +421,17 @@ describe('group list activity', () => {
     const fresh = chatRoomRow({ ...room(2), created_at: '2026-10-11T12:00:00Z' }, { ...snapshot(), messages: [] });
     const topic = chatRoomRow(room(3), { ...snapshot(), messages: [message(19), { ...message(21), threadRootId: id(19), createdAt: '2026-10-12T12:00:00Z' }] });
     expect(orderedBotGroups([old, fresh, topic], '', 'zh-CN').map(row => row.item.ref.id)).toEqual([id(2), id(1), id(3)]);
+  });
+
+  it('carries an HTTPS group picture to the list row and the group view, and ignores other values', () => {
+    const picture = 'https://cdn.example.invalid/group.png';
+    const pictured = { ...room(), avatar: picture };
+    expect(chatRoomRow(pictured, { ...snapshot(), room: pictured }).item.display.avatar).toEqual({ kind: 'image', value: picture, fallbackText: 'D' });
+    expect(chatGroupView({ snapshot: { ...snapshot(), room: pictured }, messages: [], before: null }, id(10)).avatarUrl).toBe(picture);
+    for (const other of [{ ...room(), avatar: 'http://cdn.example.invalid/group.png' }, { ...room(), avatar: null }, { ...room(), kind: 'direct', avatar: picture }]) {
+      expect(chatRoomRow(other, { ...snapshot(), room: other }).item.display.avatar).toBeUndefined();
+      expect(chatGroupView({ snapshot: { ...snapshot(), room: other }, messages: [], before: null }, id(10))).not.toHaveProperty('avatarUrl');
+    }
   });
 
   it('orders a new empty group by creation, without inventing a creation message or bumping on edits', () => {
@@ -942,6 +1010,29 @@ describe('group lifecycle contract', () => {
     const { client, request } = lifecycle(options);
     await expect(client.dissolve(id(1), 1, 'fixture-dissolve')).rejects.toThrow(code);
     expect(request.mock.calls.some(([, method]) => method === 'POST' || method === 'PATCH')).toBe(false);
+  });
+  it('restores a hidden group to the ordinary mobile roster with the existing visibility write', async () => {
+    let hidden = true;
+    const request = vi.fn(async (path: string, method?: string, body?: unknown) => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+      if (path === '/conversations?limit=100&includeHidden=true') {
+        return [{ ...room(), state: 'joined', list_hidden: hidden, list_revision: hidden ? 1 : 2 }];
+      }
+      if (path === '/conversations/' + id(1) + '/list-state' && method === 'POST') {
+        expect(body).toEqual({ operationId: 'restore-fixture', hidden: false, expectedRevision: 1 });
+        hidden = false;
+        return { conversationId: id(1), hidden, revision: 2 };
+      }
+      if (path === '/conversations?limit=100') return hidden ? [] : [{ ...room(), state: 'joined' }];
+      throw new Error(path);
+    });
+    const client = createChatServerClient(request as any);
+    expect(await client.list()).toEqual([]);
+    const [group] = await client.listHiddenGroups();
+    expect(group).toMatchObject({ id: id(1), revision: 1 });
+    await client.restoreHiddenGroup(group!.id, group!.revision, 'restore-fixture');
+    expect(await client.list()).toEqual([expect.objectContaining({ id: id(1) })]);
+    expect(await client.listHiddenGroups()).toEqual([]);
   });
   it('hides after leave without snapshot access and does not hide a failed write', async () => {
     const failed = lifecycle({ reject: true });

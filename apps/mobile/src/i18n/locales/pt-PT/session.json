@@ -428,6 +428,7 @@
     "discardQueueEdit": "Descartar a edição da mensagem em fila",
     "savingHint": "A guardar alterações; aguarde até terminar.",
     "composerPlaceholder": "Escrever uma mensagem remota",
+    "holdToTalkPlaceholder": "Continue a conversa ou mantenha premido para falar",
     "openSessionMenu": "Abrir o menu da tarefa",
     "searchTitle": "Pesquisar nesta tarefa",
     "searchPlaceholder": "Pesquisar mensagens nesta tarefa",
@@ -479,6 +480,7 @@
     "workspaceProject": "Projeto",
     "selectProject": "Selecionar um projeto",
     "composerPlaceholder": "Em que vamos trabalhar hoje?",
+    "holdToTalkPlaceholder": "Em que vamos trabalhar hoje? Ou mantenha premido para falar",
     "voiceSelectDeviceFirst": "Selecione um dispositivo antes de utilizar a entrada de voz.",
     "creatingSession": "A criar tarefa",
     "slowSend": {

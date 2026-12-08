@@ -1,4 +1,6 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
+import { groupFailureReadKey } from '@cindy/maker-shared/teammate-status';
+import { RichAnswerStream, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -448,6 +450,78 @@ describe('Chat Server result delivery and refresh', () => {
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
   });
 
+  it.each([false, true])('ignores peer-only failures and clears exact acknowledgements (legacy timestamp: %s)', async legacyTimestamp => {
+    const peerId = '10000000-0000-4000-8000-000000000099';
+    const peerBotId = '20000000-0000-4000-8000-000000000099';
+    const cindyId = '20000000-0000-4000-8000-000000000098';
+    const acknowledged: Record<string, number> = {};
+    let notifyAck: ((groupIds: readonly string[]) => void) | undefined;
+    const onChanged = vi.fn();
+    service.dispose();
+    deps = {
+      ...deps,
+      onChanged,
+      readGroupFailureAcknowledgements: () => acknowledged,
+      onGroupFailureAcknowledged: listener => { notifyAck = listener; return () => { notifyAck = undefined; }; },
+    };
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    let executions: Record<string, unknown>[] = [];
+    let mainRead = '0';
+    const failedAt = '2026-10-03T00:05:00Z';
+    const newerAt = '2026-10-03T00:10:00Z';
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: cindyId } };
+      if (route.endsWith('/read') && method === 'POST') {
+        mainRead = body.readSeq;
+        return { body: { readSeq: mainRead, following: false, muted: false } };
+      }
+      if (route.endsWith('/executions')) return { body: executions };
+      if (route.endsWith('/snapshot')) return { body: { ...response(route).body,
+        members: [
+          { id: selfId, kind: 'human', name: 'Dash', state: 'joined', ownerActorId: selfId },
+          { id: peerId, kind: 'human', name: 'YC', state: 'joined', ownerActorId: peerId },
+          { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId },
+          { id: peerBotId, kind: 'bot', name: 'Ask Cindy', state: 'joined', ownerActorId: peerId },
+          { id: cindyId, kind: 'bot', name: 'Cindy', assistant: true, state: 'joined', ownerActorId: '' },
+        ],
+        messages: [{ id: execution.source_message_id, seq: '1', authorId: peerId, author: { kind: 'human', name: 'YC' },
+          content: [{ type: 'text', text: 'Question' }], origin: 'user', createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null }],
+        reads: [{ thread_key: 'main', read_seq: mainRead }] } };
+      return response(route);
+    });
+
+    executions = [{ ...execution, bot_id: peerBotId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const bystander = await service.getGroup(roomId);
+    expect(bystander.ok && bystander.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, bot_id: cindyId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const peerAssistant = await service.getGroup(roomId);
+    expect(peerAssistant.ok && peerAssistant.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, bot_id: botId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const ownBotFailed = await service.getGroup(roomId);
+    expect(ownBotFailed.ok && ownBotFailed.group.teammateActivity?.phase).toBe('error');
+
+    expect((await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: execution.source_message_id,
+      ...(legacyTimestamp ? { failureReadAt: Date.parse(failedAt) } : {}) } })).ok).toBe(true);
+    expect(mainRead).toBe('1');
+    const afterLegacyRead = await service.getGroup(roomId);
+    expect(afterLegacyRead.ok && afterLegacyRead.group.readSequence).toBe('1');
+    expect(afterLegacyRead.ok && afterLegacyRead.group.teammateActivity?.phase).toBe('error');
+
+    onChanged.mockClear();
+    acknowledged[groupFailureReadKey(roomId, execution.id, execution.epoch)] = Date.parse('2026-10-03T00:00:00Z');
+    notifyAck?.([roomId]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onChanged).toHaveBeenCalledWith({ groupId: roomId, change: 'messages' }, undefined);
+    const cleared = await service.getGroup(roomId);
+    expect(cleared.ok && cleared.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, id: '40000000-0000-4000-8000-000000000009', bot_id: botId, requester_id: peerId, status: 'failed', updated_at: newerAt }];
+    const fresh = await service.getGroup(roomId);
+    expect(fresh.ok && fresh.group.teammateActivity?.phase).toBe('error');
+  });
+
   it('keeps the displayed talk execution identity across a refreshed plan revision', async () => {
     const planId = '60000000-0000-4000-8000-000000000001';
     const plan = { id: planId, revision: 4, kind: 'talk', source_message_id: execution.source_message_id,
@@ -885,6 +959,37 @@ describe('Chat Server result delivery and refresh', () => {
       if (['keep', 'reset', 'invalid', 'unsupported'].includes(mode)) expect(avatarUpload).not.toHaveBeenCalled();
       expect(fixture.urls.some(url => url.includes('/api/me/profile'))).toBe(false);
     });
+  it.each(['set', 'reset', 'unsupported', 'upload-failure'] as const)('changes the group picture (%s) as the group manager', async mode => {
+    service.dispose();
+    service = withChatServer({ listGroups: async () => ({ ok: true, groups: [] }), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    const current = 'https://example.com/current-group.png';
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAvatar: mode === 'unsupported' ? undefined : 1 } } };
+      if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), revision: 7, avatar: current }, members: [
+        { id: selfId, kind: 'human', name: 'Me', ownerActorId: selfId, state: 'joined', role: 'owner', avatar: null },
+      ], messages: [], cursor: '1' } };
+      return response(route);
+    });
+    avatarUpload.mockImplementation(async () => mode === 'upload-failure'
+      ? { ok: false, stage: 'put', status: 500 } : { ok: true, publicUrl: 'https://example.com/new-group.png' });
+    const bytes = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6sQAAAABJRU5ErkJggg==', 'base64'));
+    const avatar = mode === 'reset' ? { type: 'reset' as const } : { type: 'set' as const, data: bytes, mimeType: 'image/png' };
+    const detail = await service.getGroup(roomId);
+    expect(detail.ok && detail.group.avatarUrl).toBe(mode === 'unsupported' ? undefined : current);
+    expect(detail.ok && detail.group.supportsGroupAvatar).toBe(mode === 'unsupported' ? undefined : true);
+    const result = await service.chatServer!.manage({ groupId: roomId, action: { type: 'groupAvatar', avatar } });
+    const writes = fixture.handle.mock.calls.filter(([route, method]) => route === `/conversations/${roomId}` && method === 'PATCH');
+    if (mode === 'set' || mode === 'reset') {
+      expect(result).toEqual({ ok: true });
+      expect(writes).toEqual([[`/conversations/${roomId}`, 'PATCH', {
+        operationId: expect.any(String), expectedRevision: 7, avatar: mode === 'reset' ? null : 'https://example.com/new-group.png',
+      }]]);
+    } else {
+      expect(result.ok).toBe(false);
+      expect(writes).toEqual([]);
+    }
+    if (mode !== 'set' && mode !== 'upload-failure') expect(avatarUpload).not.toHaveBeenCalled();
+  });
   it('preserves a server revision conflict after the host precheck', async () => {
     fixture.handle.mockImplementation((route, method) => method === 'PATCH'
       ? { status: 409, body: { error: { code: 'REVISION_CONFLICT', message: 'private server detail' } } }
@@ -3559,14 +3664,79 @@ describe('Chat Server result delivery and refresh', () => {
     ['upload', Object.assign(new Error('denied'), { code: 'EACCES', syscall: 'open' })],
     ['upload', new ChatResponseError('UPLOAD_QUOTA', 413)],
     ['upload', Object.assign(new Error('MEDIA_UPLOAD_FAILED'), { status: 400 })],
+    ['upload', Object.assign(new Error('MEDIA_UPLOAD_FAILED'), { status: 403 })],
     ['upload', Object.assign(new TypeError('invalid URL'), { code: 'ERR_INVALID_URL' })],
-  ] as const)('settles permanent image refusal at %s: %s', async (phase, error) => {
+  ] as const)('delivers completed text when a permanent image refusal occurs at %s: %s', async (phase, error) => {
     replyImages.mockResolvedValue({ text: 'image', attachments: [replyImage] });
     if (phase === 'prepare') replyImages.mockRejectedValue(error); else fixture.upload.mockRejectedValue(error);
-    await start(); await service.settleLaneTurn(terminal);
+    await start(); await service.settleLaneTurn({ ...terminal, resultText: 'Reply with ![image](cindy-media://blobs/a.png)' });
     const failures = () => fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
-    expect(failures()).toHaveLength(1); expect(deliveries()).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(16000); expect(failures()).toHaveLength(1); expect(deps.dispatch).toHaveBeenCalledOnce();
+    expect(failures()).toHaveLength(0); expect(deliveries()).toHaveLength(1);
+    expect(deliveries()[0][2].content[0].text).not.toContain('cindy-media://');
+    await vi.advanceTimersByTimeAsync(16000); expect(deliveries()).toHaveLength(1); expect(deps.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('strips private Markdown and component image sources when file preparation falls back to the original reply', async () => {
+    replyFiles.prepare.mockRejectedValueOnce(new Error('ATTACHMENT_UNAVAILABLE'));
+    const resultText = 'Report ready. See ![Diagram](file://fake-user:fake-pass@localhost/image.png), '
+      + '![Draft](sandbox:/fake/private.png), ![Share](//fake-server/share.png) and ![Web](https://example.test/web.png).\n```cindy-ui\n'
+      + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'image', kind: 'image',
+        props: { src: 'file:///fake/component.png', alt: 'Component' } }) + '\n```';
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    expect(deliveries()).toHaveLength(1);
+    const text = deliveries()[0][2].content[0].text;
+    expect(text).toContain('Report ready. See Diagram, Draft, Share and ![Web](https://example.test/web.png).');
+    expect(text).toContain('Component');
+    expect(text).not.toContain('file:');
+    expect(text).not.toContain('fake-pass');
+  });
+
+  it('caps group delivery between rich operations and keeps truncated controls inactive', async () => {
+    const first = JSON.stringify({ seq: 1, op: 'create', id: 'send', kind: 'button', props: { send: 'Confirm' } });
+    const last = JSON.stringify({ seq: 2, op: 'create', id: 'partial', kind: 'text', props: { text: 'ending'.repeat(500) } });
+    const leadingText = 'a'.repeat(15_500) + '\n';
+    const resultText = leadingText + '```cindy-ui\n' + first + '\n' + last + '\n```';
+    replyImages.mockResolvedValue({ text: resultText, attachments: [] });
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    const text = deliveries()[0][2].content[0].text;
+    expect(text).toBe(leadingText + '```cindy-ui\n' + first + '\n?');
+    const part = splitRichAnswer(text).find(part => part.kind === 'rich')!;
+    const doc = new RichAnswerStream().update(part.source, true);
+    expect(doc.issues).toBeGreaterThan(0);
+    expect([...doc.nodes.keys()]).toEqual(['send']);
+  });
+
+  it.each([
+    ['```cindy-ui ', ' ```', 1],
+    ['~~~cindy-ui\n', '\r\n~~~', 1],
+    ['```cindy-ui ', ' ```', 2],
+  ])('delivers the complete rich body when only its closing fence crosses the cap (%j, %j, seq %d)', async (startFence, endFence, seq) => {
+    const content = { text: '' };
+    const operation = { seq, op: 'create', id: 'answer', kind: 'text', props: content };
+    content.text = 'a'.repeat(16_000 - startFence.length - JSON.stringify(operation).length);
+    const completeBody = startFence + JSON.stringify(operation);
+    const resultText = completeBody + endFence + '\n';
+    replyImages.mockResolvedValue({ text: resultText, attachments: [] });
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    const text = deliveries()[0][2].content[0].text;
+    const part = splitRichAnswer(text).find(part => part.kind === 'rich')!;
+    const doc = new RichAnswerStream().update(part.source, true);
+    expect(text).toBe(completeBody);
+    expect(text).toHaveLength(16_000);
+    expect(doc.issues).toBe(seq - 1);
+    expect(doc.nodes.get('answer')?.props.text).toBe(content.text);
+  });
+
+  it('drops an inline operation when its JSON crosses the reply cap', async () => {
+    const leadingText = 'Here is the summary.\n';
+    const operation = { seq: 1, op: 'create', id: 'answer', kind: 'text', props: { text: 'a'.repeat(16_000) } };
+    const resultText = leadingText + '```cindy-ui ' + JSON.stringify(operation) + ' ```';
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    expect(deliveries()[0][2].content[0].text).toBe(leadingText);
   });
 
   it.each([undefined, 30_000, 120_000])('waits for PUT 429 cooldown %s before retrying the same reply', async delay => {
@@ -3704,17 +3874,25 @@ describe('Chat Server result delivery and refresh', () => {
     expect(received.size).toBe(bytes.length);
   });
 
-  it('keeps the relative image label and surrounding text in a chat-only lane', async () => {
+  it('delivers completed text with stripped file and image links in a chat-only lane without reading disk', async () => {
     replyScope.snapshot = null;
     vi.mocked(deps.ensureLane).mockResolvedValue({ ok: true, sessionId: 'lane', workingDir: os.tmpdir() });
-    replyFiles.prepare.mockImplementation((text, id, check, fallback, omit, dir) =>
-      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, omit, dir));
+    replyFiles.prepare.mockImplementation((text, id, check, fallback, allow, dir) =>
+      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, allow, dir));
     replyImages.mockImplementation((await vi.importActual<typeof import('../chatServerReplyImages.js')>('../chatServerReplyImages.js')).prepareChatReplyImages);
-    await start();
-    await service.settleLaneTurn({ ...terminal, resultText: 'Before ![picture](secret.jpg) after' });
-    const content = deliveries()[0]?.[2].content;
-    expect(content).toContainEqual({ type: 'text', text: 'Before picture after' });
-    expect(content).not.toContainEqual(expect.objectContaining({ type: 'media' }));
+    const open = vi.spyOn((await import('node:fs/promises')).default, 'open');
+    try {
+      await start();
+      await service.settleLaneTurn({
+        ...terminal,
+        resultText: 'Check [README.md](./README.md), [settlement](apps/desktop/src/main/maker-ipc/chatExecutionSettlement.ts#L183), and ![picture](secret.jpg) done.',
+      });
+      const content = deliveries()[0]?.[2].content;
+      expect(content).toContainEqual({ type: 'text', text: 'Check README.md, settlement, and picture done.' });
+      expect(content).not.toContainEqual(expect.objectContaining({ type: 'media' }));
+      expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
+      expect(open).not.toHaveBeenCalled();
+    } finally { open.mockRestore(); }
   });
 
   it.each(['component', 'file', 'revoked'] as const)('checks delivery of a playable MP4 (%s)', async form => {
@@ -3851,23 +4029,31 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deps.dispatch).toHaveBeenCalledOnce();
   });
 
-  it('refuses mixed attachments exceeding the shared twenty-file limit before upload', async () => {
-    replyFiles.prepare.mockResolvedValue({ text: 'Report', attachments: [{ id: 'pdf' }] });
+  it('caps mixed attachments at twenty and still delivers completed text with notice', async () => {
+    replyFiles.prepare.mockResolvedValue({ text: 'Report', attachments: [{ id: 'pdf', name: 'report.pdf' }] });
     replyImages.mockResolvedValue({ text: 'Images', attachments: Array.from({ length: 20 }, (_, i) => ({ ...replyImage, id: `image-${i}` })) });
+    fixture.upload.mockImplementation(async (_room, _source, attachments) =>
+      attachments.map(file => ({ type: 'media', mediaId: file.id })));
     await startFileReply();
     const uploads = fixture.upload.mock.calls.length;
     await service.settleLaneTurn({ ...terminal, resultText: 'Images and PDF' });
-    expect(fixture.upload.mock.calls.length).toBe(uploads);
-    expect(deliveries()).toHaveLength(0);
-    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(1);
+    expect(fixture.upload.mock.calls.length).toBe(uploads + 1);
+    expect(fixture.upload.mock.lastCall?.[2]).toHaveLength(20);
+    expect(deliveries()).toHaveLength(1);
+    expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesUnavailable'));
+    expect(deliveries()[0][2].content[0].text).toContain('Images');
+    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
   });
 
-  it('fails a refused reply file instead of publishing a successful local path', async () => {
+  it('delivers sanitized completed text instead of failing when reply file preparation refuses', async () => {
     replyFiles.prepare.mockRejectedValue(new Error('ATTACHMENT_UNAVAILABLE'));
     await startFileReply();
-    await service.settleLaneTurn({ ...terminal, resultText: '[Report](./report.pdf)' });
-    expect(deliveries()).toHaveLength(0);
-    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(1);
+    await service.settleLaneTurn({ ...terminal, resultText: 'See [Report](./report.pdf) now.' });
+    expect(deliveries()).toHaveLength(1);
+    expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesUnavailable'));
+    expect(deliveries()[0][2].content[0].text).toContain('See Report now.');
+    expect(deliveries()[0][2].content[0].text).not.toContain('./report.pdf');
+    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
   });
 
   it.each(['plain', 'mixed', 'persisted', 'thread', 'retry', 'revoked', 'owner-changed', 'expired'] as const)
@@ -3958,13 +4144,15 @@ describe('Chat Server result delivery and refresh', () => {
     }
   });
 
-  it.each([400, 413, 415, 422])('reports a file rejected by the media service (%s)', async status => {
+  it.each([400, 413, 415, 422])('delivers completed text when the media service permanently rejects a file (%s)', async status => {
     replyFiles.prepare.mockResolvedValue({ text: 'Report', attachments: [{ id: 'pdf', name: 'report.pdf' }] });
     fixture.upload.mockRejectedValueOnce(new ChatResponseError('FILE_REFUSED', status));
     await startFileReply();
     await service.settleLaneTurn({ ...terminal, resultText: '[Report](./report.pdf)' });
-    expect(deliveries()).toHaveLength(0);
-    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(1);
+    expect(deliveries()).toHaveLength(1);
+    expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesUnavailable'));
+    expect(deliveries()[0][2].content[0].text).toContain('Report');
+    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
   });
 
   it('retries a transient file upload without preparing files or running the Agent again', async () => {
@@ -4342,11 +4530,12 @@ describe('Chat Server result delivery and refresh', () => {
       content: [], origin: 'user', deleted, threadRootId: null, createdAt: '2026-10-03T00:00:00Z' };
     fixture.handle.mockImplementation((route, method, body) => {
       if (route.includes('/messages?')) return { body: deleted ? [source] : [] };
-      if (route.endsWith('/executions') || route.includes('/execution-failures?')) return { body: [{ ...execution, status: 'failed', failure_code: 'IMAGE_INPUT_UNSUPPORTED' }] };
+      if (route.endsWith('/executions') || route.includes('/execution-failures?')) return { body: [{ ...execution, requester_id: selfId, updated_at: source.createdAt, status: 'failed', failure_code: 'IMAGE_INPUT_UNSUPPORTED' }] };
       return response(route);
     });
     const result = await service.getGroup(roomId);
     if (!result.ok) throw new Error('group missing');
+    expect(result.group.teammateActivity?.phase).toBe(deleted ? 'idle' : 'error');
     expect(projectBotGroupExecutionFailures(result.group.messages, result.group.executionFailures).some(message => message.kind === 'notice')).toBe(false);
   });
 
@@ -4706,6 +4895,35 @@ describe('Chat Server result delivery and refresh', () => {
       const [delivery] = deliveries();
       expect(delivery[2].content).toEqual([{ type: 'text', text: 'My view.' }, processRecord]);
       expect(delivery[2]).not.toHaveProperty('continueDiscussion');
+    });
+
+    it('retains the rich fence after the prefix for a reply to several messages', async () => {
+      const planId = '80000000-0000-4000-8000-000000000001';
+      const source = message(execution.source_message_id, 'Write a report');
+      const noteId = '50000000-0000-4000-8000-000000000012';
+      const note = message(noteId, 'Add the conclusion', { seq: '2' });
+      const plan = { id: planId, revision: 1, source_message_id: source.id, organizer_id: botId,
+        creator_id: selfId, note_message_ids: [noteId], status: 'running', current_step: 0, kind: 'talk',
+        steps: [{ position: 0, botId, botName: 'Bot', task: 'report', status: 'running' }] };
+      singleSpeaker(route => {
+        if (route === '/executions/claim' && !claimed) {
+          claimed = true;
+          return { body: { execution: { ...execution, context_seq: '2', access_mode: 'owner', plan_id: planId, plan_step: 0 } } };
+        }
+        if (route.includes('/plans?ids=')) return { body: [plan] };
+        if (route.includes('/messages?all=true')) return { body: [note, source] };
+        if (route.endsWith('/messages/' + source.id)) return { body: source };
+        if (route.endsWith('/messages/' + note.id)) return { body: note };
+        return undefined;
+      });
+      const operation = JSON.stringify({ seq: 1, op: 'create', id: 'answer', kind: 'text', props: { text: 'Conclusion' } });
+      const resultText = '```cindy-ui ' + operation + ' ```';
+      await start();
+      await service.settleLaneTurn({ ...terminal, resultText });
+      const blocks = deliveries()[0][2].content;
+      expect(groupChatContract.readBotGroupQuote(blocks)?.messageId).toBe(noteId);
+      const text = blocks.find((block: { type: string }) => block.type === 'text').text;
+      expect(splitRichAnswer(text).find(part => part.kind === 'rich')?.source).toBe(operation);
     });
 
     it.each(['talk', 'work'] as const)('gives a %s step the context of its kind', async (kind) => {
@@ -7717,6 +7935,35 @@ describe('Chat Server result delivery and refresh', () => {
       expect(writes()).toHaveLength(1);
     });
 
+    it.each([
+      { following: false, mainUnread: 5, before: 6, after: 5 },
+      { following: true, mainUnread: 5, before: 7, after: 5 },
+      { following: true, mainUnread: 99, before: 99, after: 99 },
+    ])('projects group unread from read cursors, not thread counts ($following, $mainUnread main)', async ({ following, mainUnread, before, after }) => {
+      const mainMessages = Array.from({ length: mainUnread }, (_, index) => msg(
+        `70000000-0000-4000-8000-00000009${String(index).padStart(4, '0')}`, index + 10, aliceId,
+      ));
+      const threadPage = replies.filter(reply => !reply.deleted).map(reply => reply.id === aliceReply ? { ...reply, mentions: [selfId] } : reply);
+      const messages = [...mainMessages].reverse().concat([...threadPage].reverse(), root);
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages, cursor: String(mainUnread + 9), reads: [
+          { thread_key: 'main', read_seq: '1' }, { thread_key: rootId, read_seq: '1', following },
+        ] } };
+        if (route.includes('threadRootId=')) return { body: [...threadPage].reverse() };
+        if (route.endsWith('/read') && method === 'POST') return { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } };
+        return threadResponse(route, method, body);
+      });
+      const unread = async () => {
+        const result = await service.listGroups();
+        if (!result.ok) throw new Error(JSON.stringify(result));
+        return result.groups.find(group => group.id === roomId)?.serverUnread;
+      };
+      expect(await unread()).toEqual({ count: before, mentioned: true });
+      expect(await service.chatServer!.thread({ groupId: roomId, rootId, markRead: true })).toMatchObject({ ok: true, readBefore: 1 });
+      expect(await unread()).toEqual({ count: after, mentioned: false });
+    });
+
     it('exposes the server main readSequence on group detail when reads are present', async () => {
       fixture.handle.mockImplementation((route, method, body) => {
         if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [...shares, ...replies, root].sort((a, b) => Number(b.seq) - Number(a.seq)), cursor: '8', reads: [{ thread_key: 'main', read_seq: '2' }] } };
@@ -7724,6 +7971,101 @@ describe('Chat Server result delivery and refresh', () => {
       });
       const detail = await service.getGroup(roomId);
       expect(detail.ok && detail.group.readSequence).toBe('2');
+    });
+
+    it('applies optimistic main read immediately on transient failure and replays with same operationId on recovery', async () => {
+      let serverReadSeq = '2';
+      let readFailing = true;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId),
+              members,
+              messages: [...shares, ...replies, root].sort((a, b) => Number(b.seq) - Number(a.seq)),
+              cursor: '8',
+              reads: [{ thread_key: 'main', read_seq: serverReadSeq }],
+            },
+          };
+        }
+        if (route === `/conversations/${roomId}/read` && method === 'POST') {
+          if (readFailing) return { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } };
+          serverReadSeq = String((body as { readSeq: string }).readSeq);
+          return { body: { readSeq: serverReadSeq } };
+        }
+        return threadResponse(route, method, body);
+      });
+      const before = await service.getGroup(roomId);
+      expect(before.ok && before.group.readSequence).toBe('2');
+
+      const marked = await service.chatServer!.manage({
+        groupId: roomId,
+        action: { type: 'read', messageId: shares[0]!.id, readSeq: shares[0]!.seq },
+      });
+      expect(marked.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const writes = () => fixture.handle.mock.calls.filter(([route, method]) => route === `/conversations/${roomId}/read` && method === 'POST');
+      expect(writes()).toHaveLength(1);
+      expect(serverReadSeq).toBe('2');
+
+      const optimisticDetail = await service.getGroup(roomId);
+      expect(optimisticDetail.ok && optimisticDetail.group.readSequence).toBe(shares[0]!.seq);
+
+      readFailing = false;
+      await service.getGroup(roomId);
+      await vi.waitFor(() => expect(serverReadSeq).toBe(shares[0]!.seq));
+      expect(writes().length).toBeGreaterThanOrEqual(2);
+      expect(writes().at(-1)![2]).toMatchObject({
+        operationId: (writes()[0]![2] as { operationId: string }).operationId,
+        readSeq: shares[0]!.seq,
+      });
+    });
+
+    it('keeps a newer read receipt queued across reconnect until Retry-After expires', async () => {
+      let retryAt = 0;
+      const sent: string[] = [];
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [...shares, ...replies, root].sort((a, b) => Number(b.seq) - Number(a.seq)), cursor: '8', reads: [{ thread_key: 'main', read_seq: '2' }] } };
+        if (route.endsWith('/conversation-list-state') || route.startsWith('/conversation-list-state?')) return { body: [] };
+        if (route.endsWith('/read') && method === 'POST') {
+          const readSeq = String(body?.readSeq);
+          sent.push(readSeq);
+          retryAt ||= Date.now() + 65_000;
+          return Date.now() < retryAt
+            ? { status: 429, headers: { 'retry-after': '65' }, body: { error: { code: 'RATE_LIMITED' } } }
+            : { body: { readSeq } };
+        }
+        return threadResponse(route, method, body);
+      });
+      expect((await service.getGroup(roomId)).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(2000);
+      const socket = fixture.sockets.at(-1)!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: true });
+      const mark = (message: typeof shares[number]) => service.chatServer!.manage({ groupId: roomId,
+        action: { type: 'read', messageId: message.id, readSeq: message.seq } });
+      expect(await mark(shares[0]!)).toMatchObject({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(['5']);
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(500);
+      const next = fixture.sockets.at(-1)!;
+      expect(next).not.toBe(socket);
+      Object.defineProperty(next, 'readyState', { value: 1 });
+      next.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(['5']);
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: true });
+      expect(await mark(shares[1]!)).toMatchObject({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(['5']);
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect((await service.getGroup(roomId)).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(['5', '6']);
     });
 
     it('follows a Thread only when the reader switches it on, restating its read position', async () => {

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import { z } from 'zod';
-import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
+import { groupFailureReadKey, isRelevantBotGroupFailure, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import { getActiveAppSession, LOCAL_DATA_OWNER_ID } from '../appSessionState.js';
 import { isUiMockDataEnabled } from '../localDb/uiMockSeed.js';
 import type { BotGroupDetail, BotGroupMessageView, ChatServerApi } from '../../shared/botGroupChat.js';
@@ -10,7 +10,10 @@ import type { BotGroupChatService, BotGroupChatServiceDeps } from './botGroupCha
 
 const groupId = 'ui-mock-group-alert';
 const planId = 'ui-mock-group-alert-plan';
+const selfActorId = 'ui-mock-self';
+const peerActorId = 'ui-mock-peer';
 const input = z.object({ status: z.enum(['waiting', 'stopped']), newFailure: z.boolean().default(false),
+  peerFailure: z.boolean().default(false),
   pending: z.boolean().default(false), composer: z.boolean().default(false) });
 type Input = z.infer<typeof input>;
 const at = Date.parse('2026-10-03T00:00:00Z');
@@ -19,23 +22,44 @@ function read() {
   if (app.isPackaged || !isUiMockDataEnabled() || process.env.XDT_ISOLATED !== '1'
     || getActiveAppSession().dataOwnerId !== LOCAL_DATA_OWNER_ID) return undefined;
   const file = path.join(app.getPath('userData'), 'ui-mock', 'group-alert.json');
-  try { return { file, data: input.parse(JSON.parse(fs.readFileSync(file, 'utf8'))) }; } catch { return undefined; }
+  try {
+    const raw = fs.readFileSync(file, 'utf8');
+    return { file, raw, data: input.parse(JSON.parse(raw)) };
+  } catch { return undefined; }
 }
 
-function detail(data: Input): BotGroupDetail {
+function mockFailureData(data: Input) {
+  const plans = [{ id: planId, status: data.status, creator_id: selfActorId }];
+  const executions = [{ id: 'plan-run', epoch: 1, status: 'failed', plan_id: planId, bot_id: 'ui-mock-member', requester_id: selfActorId, updated_at: new Date(at + 1000).toISOString() },
+    ...(data.newFailure ? [{ id: 'new-run', epoch: 1, status: 'failed', bot_id: 'ui-mock-member', requester_id: selfActorId, updated_at: new Date(at + 2000).toISOString() }] : []),
+    ...(data.peerFailure ? [{ id: 'peer-run', epoch: 1, status: 'failed', bot_id: 'ui-mock-peer-member', requester_id: peerActorId, updated_at: new Date(at + 3000).toISOString() }] : []),
+    ...(data.pending ? [{ status: 'needs_input', bot_id: 'ui-mock-member', requester_id: selfActorId }] : [])];
+  return { plans, executions };
+}
+
+function detail(data: Input, acknowledgements: Readonly<Record<string, number>>): BotGroupDetail {
   const steps = [{ position: 0, botId: 'ui-mock-member', botName: 'Nova', task: '整理检查结果', status: 'failed' as const },
     { position: 1, botId: 'ui-mock-member', botName: 'Nova', task: '复核结果', status: 'pending' as const }];
   const plans = [{ id: planId, status: data.status, organizerBotId: 'ui-mock-member', organizerName: 'Nova',
     steps, currentStep: 0, workDir: null, branch: null, kind: 'work' as const, canManage: true, canAdd: false,
     createdAt: at, updatedAt: at + 1000 }];
-  const executions = [{ status: 'failed', plan_id: planId, updated_at: new Date(at + 1000).toISOString() },
-    ...(data.newFailure ? [{ status: 'failed', updated_at: new Date(at + 2000).toISOString() }] : []),
-    ...(data.pending ? [{ status: 'needs_input' }] : [])];
+  const { executions, plans: activityPlans } = mockFailureData(data);
+  const members = [
+    { botId: 'ui-mock-member', name: 'Nova', avatar: '🧭', avatarColor: 'violet', status: 'active' as const, isOwned: true },
+    ...(data.peerFailure ? [{ botId: 'ui-mock-peer-member', name: 'Echo', avatar: '🛰️', avatarColor: 'blue', status: 'active' as const, isOwned: false }] : []),
+  ];
   return { id: groupId, name: '群告警验收', serverBacked: true, singleSpeaker: true,
     replyMode: 'all', speakingMode: 'auto', organizerBotId: 'ui-mock-member', projectDir: null,
-    members: [{ botId: 'ui-mock-member', name: 'Nova', avatar: '🧭', avatarColor: 'violet', status: 'active' }],
+    members,
     serverUnread: { count: 0, mentioned: false },
-    teammateActivity: teammateChatActivity({ executions, plans, lastMessageAt: at }),
+    teammateActivity: teammateChatActivity({ executions, plans: activityPlans, lastMessageAt: at,
+      isRelevantFailure: row => isRelevantBotGroupFailure(row, { selfId: selfActorId, member: members.find(member => member.botId === row.bot_id) }),
+      isAcknowledgedFailure: row => !!row.id && row.epoch !== undefined && !!acknowledgements[groupFailureReadKey(groupId, row.id, row.epoch)] }),
+    executionFailures: executions.flatMap(row => row.status === 'failed' && row.id && row.epoch !== undefined ? [{
+      executionId: row.id, epoch: row.epoch, sourceMessageId: 'ui-mock-plan-card', botId: row.bot_id,
+      botName: row.bot_id === 'ui-mock-member' ? 'Nova' : 'Echo', code: 'RUNTIME_ERROR', planId: row.plan_id ?? null,
+      updatedAt: Date.parse(row.updated_at!),
+    }] : []),
     lastMessage: { authorKind: 'bot', authorName: 'Nova', preview: '检查步骤失败，等待处理。', createdAt: at },
     lastReplyAt: at, speakingBotIds: [], planningBotId: null,
     openPlan: data.status === 'waiting' ? { id: planId, status: 'waiting', kind: 'work', currentStep: 0,
@@ -51,9 +75,12 @@ function detail(data: Input): BotGroupDetail {
 export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
   const changed = () => deps.onChanged?.({ groupId, change: 'plan' }, deps.captureOwnerScope?.());
   const sent = new Map<string, BotGroupMessageView>();
-  const project = (data: Input): BotGroupDetail => ({ ...detail(data), messages: [
-    ...detail(data).messages, ...[...sent.values()].filter(message => !message.threadRootId),
-  ] });
+  const project = (fixture: { data: Input }): BotGroupDetail => {
+    const base = detail(fixture.data, deps.readGroupFailureAcknowledgements?.() ?? {});
+    return { ...base, messages: [
+      ...base.messages, ...[...sent.values()].filter(message => !message.threadRootId),
+    ] };
+  };
   const accept = (request: { clientId: string; text: string; rootId?: string }) => {
     const previous = sent.get(request.clientId);
     if (previous) return { ok: true as const, messageId: previous.id };
@@ -78,7 +105,8 @@ export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupC
     get chatServer(): ChatServerApi | undefined {
       const chat = service.chatServer;
       return chat && { ...chat, manage: async request => {
-        if (request.groupId === groupId && read() && request.action.type === 'read') return { ok: true as const };
+        const fixture = request.groupId === groupId ? read() : undefined;
+        if (fixture && request.action.type === 'read') return { ok: true as const };
         return chat.manage(request);
       }, thread: async request => {
         if (request.groupId !== groupId || !read()?.data.composer) return chat.thread(request);
@@ -91,11 +119,11 @@ export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupC
     get agentTools() { return service.agentTools; },
     listGroups: async () => {
       const fixture = read();
-      return fixture ? { ok: true, groups: [project(fixture.data)] } : service.listGroups();
+      return fixture ? { ok: true, groups: [project(fixture)] } : service.listGroups();
     },
     getGroup: async (id, options) => {
       const fixture = id === groupId ? read() : undefined;
-      return fixture ? { ok: true, group: project(fixture.data) } : service.getGroup(id, options);
+      return fixture ? { ok: true, group: project(fixture) } : service.getGroup(id, options);
     },
     dismissPlan: async request => {
       const fixture = read();

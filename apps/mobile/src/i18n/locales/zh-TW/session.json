@@ -426,6 +426,7 @@
     "discardQueueEdit": "放棄編輯排隊訊息",
     "savingHint": "正在儲存修改，完成後再操作。",
     "composerPlaceholder": "輸入遠端訊息",
+    "holdToTalkPlaceholder": "繼續聊一聊，或按住說話",
     "openSessionMenu": "開啟任務選單",
     "searchTitle": "搜尋當前任務",
     "searchPlaceholder": "搜尋當前任務的訊息",
@@ -476,6 +477,7 @@
     "workspaceProject": "專案",
     "selectProject": "選擇專案",
     "composerPlaceholder": "今天我們做點什麼呢~",
+    "holdToTalkPlaceholder": "今天做點什麼，或按住說話",
     "voiceSelectDeviceFirst": "請選擇裝置後再使用語音輸入。",
     "creatingSession": "正在建立任務",
     "slowSend": {

@@ -14307,6 +14307,9 @@
           "myProfile": "我在本群的資料",
           "groupAvatar": "修改本群頭像",
           "groupAvatarHint": "僅在本群顯示，不影響帳號或其他群。恢復預設後使用帳號頭像。",
+          "groupPicture": "群頭像",
+          "changeGroupPicture": "更換群頭像",
+          "groupPictureHint": "群成員都能看到。恢復預設後顯示成員頭像。",
           "editProfile": "修改暱稱與頭像",
           "nickname": "我在本群的暱稱",
           "nicknameHint": "僅在本群顯示；留空使用個人暱稱。",
@@ -14517,6 +14520,9 @@
         "dissolve": "解散群聊",
         "dissolveNote": "解散後無法恢復。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效。成員仍可查看原本有權存取的歷史訊息。",
         "hide": "從我的列表移除",
+        "hiddenGroups": "已隱藏的群聊",
+        "hiddenGroupsEmpty": "沒有已隱藏的群聊",
+        "unhide": "取消隱藏",
         "hideNote": "從你所有裝置的列表中移除此群聊。不改變成員關係，不刪除歷史訊息、不停止進行中的工作，也不影響其他成員。",
         "leave": "退出群組",
         "leaveNote": "你和你的夥伴將退出此群聊，不再接收新訊息，也無法查看群歷史。",
@@ -19259,6 +19265,7 @@
       "mailRemoveAttachment": "移除 {{name}}",
       "mailUpdated": "草稿已更新（唯讀）",
       "mailLegacy": "歷史草稿（唯讀）",
+      "mailSending": "傳送中…",
       "taskAutoArchived": "已歸檔「{{title}}」",
       "taskAutoArchivedUndo": "撤銷",
       "taskAutoArchivePending": "離開此任務後將自動歸檔",
@@ -19933,6 +19940,7 @@
       "taskInfo": {
         "harness": "Harness 圖示",
         "project": "專案圖示",
+        "projectPinnedHint": "置頂始終顯示",
         "projectName": "專案名稱",
         "automation": "自動化圖示",
         "teammate": "夥伴頭像",
@@ -20952,6 +20960,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "未知",
     "off": "關閉",
     "minimal": "最小",
     "low": "低",
@@ -26297,6 +26306,7 @@
     "refresh": "重新整理配額"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "重新整理餘額",
     "managementUnavailable": "此視窗暫不支援管理訂閱帳號。",
     "pluginLoginTimeout": "登入逾時，請重新登入。",
     "pluginLoginBusy": "正在登入，請等候本次登入結束。",

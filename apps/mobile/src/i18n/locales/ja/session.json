@@ -426,6 +426,7 @@
     "discardQueueEdit": "キュー内メッセージの編集を破棄",
     "savingHint": "変更を保存中です。完了してから操作してください。",
     "composerPlaceholder": "リモートメッセージを入力",
+    "holdToTalkPlaceholder": "続きを入力、または長押しで話す",
     "openSessionMenu": "タスクメニューを開く",
     "searchTitle": "このタスクを検索",
     "searchPlaceholder": "このタスクのメッセージを検索",
@@ -476,6 +477,7 @@
     "workspaceProject": "プロジェクト",
     "selectProject": "プロジェクトを選択",
     "composerPlaceholder": "今日は何をしましょうか〜",
+    "holdToTalkPlaceholder": "今日は何をしましょう？長押しで話すこともできます",
     "voiceSelectDeviceFirst": "デバイスを選択してから音声入力を使用してください。",
     "creatingSession": "タスクを作成中",
     "slowSend": {

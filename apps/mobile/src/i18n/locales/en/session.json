@@ -424,6 +424,7 @@
     "discardQueueEdit": "Discard queued message edit",
     "savingHint": "Saving changes; wait until it finishes.",
     "composerPlaceholder": "Type a remote message",
+    "holdToTalkPlaceholder": "Continue chatting, or hold to talk",
     "openSessionMenu": "Open session menu",
     "searchTitle": "Search this session",
     "searchPlaceholder": "Search messages in this session",
@@ -476,6 +477,7 @@
     "workspaceProject": "Project",
     "selectProject": "Select a project",
     "composerPlaceholder": "What should we work on today?",
+    "holdToTalkPlaceholder": "What should we work on today? Or hold to talk",
     "voiceSelectDeviceFirst": "Select a device before using voice input.",
     "creatingSession": "Creating session…",
     "slowSend": {

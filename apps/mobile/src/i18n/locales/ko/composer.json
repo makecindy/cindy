@@ -127,5 +127,25 @@
     "noMatches": "일치하는 대상이 없습니다",
     "clearSearch": "검색 지우기",
     "loadingDevices": "컴퓨터를 불러오는 중…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "손을 떼면 전송",
+    "releaseToCancel": "손을 떼면 취소",
+    "releaseToEdit": "손을 떼면 편집",
+    "secondsLeft": "{{seconds}}초 남음",
+    "tapToSend": "다 말했으면 「전송」을 탭하세요",
+    "tapLimitReached": "{{seconds}}초가 다 됐어요. 「전송」을 탭하세요",
+    "cancel": "취소",
+    "edit": "편집",
+    "send": "전송",
+    "listening": "듣는 중",
+    "preparing": "음성 인식을 준비하는 중…",
+    "accessibilityAction": "길게 눌러 말하기",
+    "notice": {
+      "notHeard": "잘 듣지 못했어요. 다시 말해 주세요",
+      "micDenied": "먼저 마이크 접근을 허용해 주세요",
+      "unsupported": "이 기기에서는 기기 내 음성 인식을 사용할 수 없어요",
+      "failed": "듣기를 시작하지 못했어요. 다시 길게 눌러 주세요"
+    }
   }
 }

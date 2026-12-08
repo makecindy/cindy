@@ -2,43 +2,23 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { and, eq, isNull, ne } from 'drizzle-orm';
 
-import {
-  clearSnapshotRef,
-  getRestorableAutoStashSha,
-  getRestorableSnapshotSha,
-  markSnapshotConsumed,
-} from './dirty';
+import { getRestorableAutoStashSha, getRestorableSnapshotSha } from './dirty';
 import { readAttachedWorktreeBranch } from './attachedBranch';
-import { gitExec, GitExecError } from './gitExec';
-import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
-import {
-  buildMultiboxGitEnv,
-  buildMultiboxRestoreArgs,
-  deferCarriedMultiboxConfig,
-  logMultiboxAddResult,
-  parseMultiboxAddResult,
-  shouldUseMultibox,
-} from './multibox';
-import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
-import { applyWorktreeIncludeFile } from './includePatternsEngine';
+import { gitExec } from './gitExec';
 import { pathKey } from './liveSessionRefs';
 import {
   getWorktreeRestoreMutation,
   getWorktreeRestoreMutationVersion,
   withWorktreeRestoreMutation,
 } from './restoreLock';
-import { copyClaudeSiviDirs } from './WorktreeManager';
-import { clearBackgroundCheckoutFailure } from './backgroundCheckoutFailure';
-import { restoreRecordedWorktree } from './restoreRecovery';
 import { refreshMergedTaskBranch } from './mergedBranchRefresh';
+import { restoreRecordedWorktree } from './restoreRecovery';
 import { readRecycleRecord } from './recycleJournal';
 import {
-  findPendingSnapshot,
   getWorktreeRestorePlan,
   localBranchRef,
   originBranchRef,
   parseManagedWorktreePath,
-  type ParsedManagedPath,
   type WorktreeRestorePlanReads,
   type WorktreeRestoreStatus,
 } from './restorePlanCore';
@@ -47,13 +27,11 @@ import * as store from './worktreeStore';
 import { getDbClient } from '../localDb/client/current';
 import { sessions } from '../localDb/schema';
 import { createLogger } from '../logger';
-import {
-  getManagedWorktreeBranchCandidates,
-  isManagedWorktreeBranchForName,
-} from '../../shared/managedWorktreeBranches';
+import { getManagedWorktreeBranchCandidates, isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 
-import type { WorktreeMeta } from './types';
 
+import { refExists, restoreWorktreeFromPlan, type WorktreeRestoreResult } from './restoreMutation';
+export type { WorktreeRestoreResult } from './restoreMutation';
 export type { WorktreeRestoreStatus } from './restorePlanCore';
 
 const log = createLogger('worktreeRestore');
@@ -65,25 +43,6 @@ interface InFlightRestore {
 
 const restoreInFlight = new Map<string, InFlightRestore>();
 const sendReadyWorktrees = new Map<string, number>();
-
-interface RestoredWorktreeExtras {
-  multibox?: boolean;
-  multiboxEnv?: Record<string, string>;
-  multiboxWarnings?: string[];
-}
-
-const pendingRestoredExtras = new Map<string, RestoredWorktreeExtras>();
-
-function pendingExtrasKey(sessionId: string, worktreePath: string): string {
-  return `${sessionId}\0${pathKey(worktreePath)}`;
-}
-
-export interface WorktreeRestoreResult {
-  ok: boolean;
-  snapshotApplied?: boolean;
-  reason?: 'gone' | 'no-worktree' | 'git-error';
-  detail?: string;
-}
 
 type RestoreAttempt = WorktreeRestoreResult & { rebuilt?: true };
 
@@ -163,136 +122,6 @@ async function readWorktreeOwnerSessionId(worktreePath: string): Promise<string 
   return matchingRows.find((row) => row.status === 'active')?.id ?? matchingRows[0]?.id ?? null;
 }
 
-async function refExists(baseRepo: string, ref: string): Promise<boolean> {
-  try {
-    const { stdout } = await gitExec(['rev-parse', '--verify', '--quiet', ref], baseRepo);
-    return stdout.trim().length > 0;
-  } catch {
-    return false;
-  }
-}
-
-async function ensureLocalBranchForRestore(baseRepo: string, branch: string): Promise<void> {
-  if (await refExists(baseRepo, localBranchRef(branch))) return;
-  const remoteRef = originBranchRef(branch);
-  if (!(await refExists(baseRepo, remoteRef))) {
-    throw new Error(`restorable branch not found: ${branch}`);
-  }
-  try {
-    await gitExec(['branch', branch, remoteRef], baseRepo);
-  } catch (err) {
-    if (await refExists(baseRepo, localBranchRef(branch))) return;
-    throw err;
-  }
-}
-
-async function addRestoredWorktree(
-  baseRepo: string,
-  worktreePath: string,
-  branch: string,
-  snapshot?: string,
-): Promise<RestoredWorktreeExtras> {
-  await ensureManagedWorktreeExcluded(baseRepo, worktreePath);
-  if (await shouldUseMultibox(baseRepo, { purpose: 'restore' })) {
-    const { stdout } = await withMultiboxHeavyOpQueue(
-      () => gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo, { extraEnv: buildMultiboxGitEnv() }),
-      { baseRepo },
-    );
-    const parsed = parseMultiboxAddResult(stdout);
-    logMultiboxAddResult(worktreePath, stdout, parsed);
-    if (snapshot) await deferCarriedMultiboxConfig(baseRepo, worktreePath, snapshot);
-    const multiboxEnv = parsed && Object.keys(parsed.environment).length > 0 ? parsed.environment : undefined;
-    const multiboxWarnings = parsed && parsed.warnings.length > 0 ? parsed.warnings : undefined;
-    return {
-      multibox: true,
-      ...(multiboxEnv ? { multiboxEnv } : {}),
-      ...(multiboxWarnings ? { multiboxWarnings } : {}),
-    };
-  }
-  const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', worktreePath, branch];
-  try {
-    await gitExec(addArgs, baseRepo);
-  } catch (err) {
-    if (!(err instanceof GitExecError) || !/filename too long|core\.longpaths/i.test(err.stderr)) {
-      throw err;
-    }
-    await gitExec(['config', '--global', 'core.longpaths', 'true']);
-    await gitExec(addArgs, baseRepo);
-  }
-  return {};
-}
-
-async function applyPendingSnapshot(
-  baseRepo: string,
-  worktreePath: string,
-  sessionId: string,
-  worktreeName: string,
-): Promise<boolean> {
-  const pending = await findPendingSnapshot(restorePlanReads, baseRepo, sessionId, worktreeName);
-  if (!pending) return true;
-  try {
-    await gitExec(['stash', 'apply', pending.sha], worktreePath);
-    if (pending.source === 'snapshot') {
-      await clearSnapshotRef(baseRepo, sessionId);
-    }
-    await markSnapshotConsumed(baseRepo, sessionId, pending.sha);
-    return true;
-  } catch (err) {
-    log.warn(
-      `[restore] snapshot apply failed for ${worktreePath} (${pending.sha.slice(0, 12)}):`,
-      err instanceof Error ? err.message : String(err),
-    );
-    return false;
-  }
-}
-
-function restoredWorktreeMeta(
-  sessionId: string,
-  parsed: ParsedManagedPath,
-  worktreePath: string,
-  branch: string,
-  extras?: RestoredWorktreeExtras,
-): WorktreeMeta {
-  return {
-    sessionId,
-    name: parsed.name,
-    path: worktreePath,
-    baseRepo: parsed.baseRepo,
-    branch,
-    sourceBranch: branch,
-    createdAt: new Date().toISOString(),
-    ...(extras?.multibox ? { multibox: true } : {}),
-    ...(extras?.multiboxEnv ? { multiboxEnv: extras.multiboxEnv } : {}),
-    ...(extras?.multiboxWarnings?.length ? { multiboxWarnings: extras.multiboxWarnings } : {}),
-  };
-}
-
-async function finishRestoredWorktree(
-  sessionId: string,
-  parsed: ParsedManagedPath,
-  worktreePath: string,
-  branch: string,
-  extras?: RestoredWorktreeExtras,
-): Promise<void> {
-  await copyClaudeSiviDirs(parsed.baseRepo, worktreePath, {
-    overwriteExisting: false,
-  }).catch((err) => {
-    log.warn(
-      `[restore] copy .claude/.sivi failed for ${worktreePath}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-  });
-  await applyWorktreeIncludeFile(parsed.baseRepo, worktreePath, {
-    overwriteExisting: false,
-  }).catch((err) => {
-    log.warn(
-      `[restore] apply worktree include files failed for ${worktreePath}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-  });
-  await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras));
-}
-
 const restorePlanReads: WorktreeRestorePlanReads = {
   getRegisteredWorktree: id => store.get(id),
   readSessionBinding: readSessionWorktreeBinding,
@@ -317,99 +146,7 @@ export async function getWorktreeRestoreStatus(sessionId: string): Promise<Workt
 
 async function restoreWorktreeForSessionOnce(sessionId: string): Promise<RestoreAttempt> {
   const plan = await getWorktreeRestorePlan(sessionId, restorePlanReads);
-  const { status } = plan;
-  if ('worktreePath' in status && !plan.recordUnreadable) {
-    try {
-      const restored = await restoreRecordedWorktree(sessionId, status.worktreePath);
-      if (restored !== null) {
-        return {
-          ok: restored,
-          snapshotApplied: restored,
-          ...(restored ? (status.state === 'restorable' ? { rebuilt: true } : {}) : { reason: 'git-error' as const }),
-        };
-      }
-    } catch (error) {
-      return { ok: false, reason: 'git-error', detail: error instanceof Error ? error.message : String(error) };
-    }
-  }
-  if (status.state === 'present') {
-    if (plan.recordUnreadable) return { ok: true, snapshotApplied: status.hasSnapshot === false };
-    const parsed = plan.parsed ?? parseManagedWorktreePath(status.worktreePath);
-    if (!parsed) return { ok: true, snapshotApplied: true };
-    const extrasKey = pendingExtrasKey(sessionId, status.worktreePath);
-    if (!status.hasSnapshot) {
-      if (!store.get(sessionId) && plan.branch) {
-        const extras = pendingRestoredExtras.get(extrasKey);
-        await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras);
-        pendingRestoredExtras.delete(extrasKey);
-      }
-      return { ok: true, snapshotApplied: true };
-    }
-    if (!plan.branch) {
-      log.warn(
-        `[restore] preserved pending snapshot for ${status.worktreePath}: ` +
-          'cannot confirm the expected managed HEAD branch',
-      );
-      return { ok: true, snapshotApplied: false };
-    }
-    const snapshotApplied = await applyPendingSnapshot(
-      parsed.baseRepo,
-      status.worktreePath,
-      sessionId,
-      parsed.name,
-    );
-    if (!snapshotApplied) {
-      await store.del(sessionId);
-      return { ok: true, snapshotApplied: false };
-    }
-    if (!store.get(sessionId) && plan.branch) {
-      const extras = pendingRestoredExtras.get(extrasKey);
-      await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras);
-      pendingRestoredExtras.delete(extrasKey);
-    }
-    return { ok: true, snapshotApplied };
-  }
-  if (status.state !== 'restorable') {
-    return { ok: false, reason: status.state === 'gone' ? 'gone' : 'no-worktree' };
-  }
-  const parsed = plan.parsed!;
-  const branch = plan.branch!;
-  let snapshotApplied: boolean;
-
-  try {
-    await gitExec(['worktree', 'prune'], parsed.baseRepo).catch(() => undefined);
-    await ensureLocalBranchForRestore(parsed.baseRepo, branch);
-    const pending = await findPendingSnapshot(restorePlanReads, parsed.baseRepo, sessionId, parsed.name);
-    const restoredExtras = await addRestoredWorktree(parsed.baseRepo, status.worktreePath, branch, pending?.sha);
-    const extrasKey = pendingExtrasKey(sessionId, status.worktreePath);
-    snapshotApplied = await applyPendingSnapshot(
-      parsed.baseRepo,
-      status.worktreePath,
-      sessionId,
-      parsed.name,
-    );
-    if (!snapshotApplied) {
-      if (restoredExtras.multibox || restoredExtras.multiboxEnv || restoredExtras.multiboxWarnings?.length) {
-        pendingRestoredExtras.set(extrasKey, restoredExtras);
-      } else {
-        pendingRestoredExtras.delete(extrasKey);
-      }
-      await store.del(sessionId);
-      return { ok: true, snapshotApplied: false };
-    }
-    await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch, restoredExtras);
-    pendingRestoredExtras.delete(extrasKey);
-    clearBackgroundCheckoutFailure(sessionId);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.warn(`[restore] worktree add failed for ${status.worktreePath}:`, msg);
-    return { ok: false, reason: 'git-error', detail: msg };
-  }
-
-  log.info(
-    `[restore] worktree restored at ${status.worktreePath} (session ${sessionId}, snapshotApplied=${snapshotApplied})`,
-  );
-  return { ok: true, snapshotApplied, rebuilt: true };
+  return restoreWorktreeFromPlan(sessionId, plan, restoreRecordedWorktree);
 }
 
 export interface WorktreeFreshStartNotice {

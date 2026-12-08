@@ -327,6 +327,7 @@ export interface BotGroupTimelineItemProps {
   showActions?: boolean;
   reactionGroupId?: string;
   attachmentGroupId?: string;
+  failureReadGroupId?: string;
   readersEnabled?: boolean;
   readReceiptMessageId?: string;
   readReceiptRead?: boolean;
@@ -493,6 +494,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       return (
         <Row {...rowProps} block="system">
           <BotGroupRuntimeFailureNotice
+            groupId={props.failureReadGroupId} noticeId={message.id} updatedAt={message.createdAt}
             name={name}
             code={message.runtimeFailureCode}
             reason={message.runtimeFailureReason}

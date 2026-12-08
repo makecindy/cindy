@@ -127,5 +127,25 @@
     "noMatches": "一致する送信先がありません",
     "clearSearch": "検索をクリア",
     "loadingDevices": "コンピューターを読み込み中…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "指を離して送信",
+    "releaseToCancel": "指を離してキャンセル",
+    "releaseToEdit": "指を離して編集",
+    "secondsLeft": "残り {{seconds}} 秒",
+    "tapToSend": "話し終えたら「送信」をタップ",
+    "tapLimitReached": "{{seconds}} 秒に達しました。「送信」をタップ",
+    "cancel": "キャンセル",
+    "edit": "編集",
+    "send": "送信",
+    "listening": "聞いています",
+    "preparing": "音声認識を準備しています…",
+    "accessibilityAction": "長押しで話す",
+    "notice": {
+      "notHeard": "聞き取れませんでした。もう一度どうぞ",
+      "micDenied": "先にマイクへのアクセスを許可してください",
+      "unsupported": "この端末ではオンデバイス音声認識を使えません",
+      "failed": "聞き取りを開始できませんでした。もう一度長押ししてください"
+    }
   }
 }

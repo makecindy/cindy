@@ -16,6 +16,7 @@ import type {
   McpProvider,
   PiExtraSpawnConfig,
   PiExtraSpawnConfigContext,
+  PluginEngineBriefingSkill,
   StartSessionOptions,
 } from '@cindy/maker-core';
 import {
@@ -101,6 +102,7 @@ export interface DeviceAgentServiceDeps {
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   onRemotePluginEngineReset?(sessionId: string): void;
+  listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   logger: Logger;
 }
 
@@ -771,6 +773,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       ...(deps.onRemotePluginEngineReset
         ? { onRemotePluginEngineReset: (sid: string) => deps.onRemotePluginEngineReset?.(sid) }
         : {}),
+      ...(deps.listPluginEngineSkills ? { listPluginEngineSkills: deps.listPluginEngineSkills } : {}),
       invoke: poller.invoke,
       poller,
       pool: poolFor(target),
@@ -836,7 +839,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           noteOpaqueWrite: () => deps.noteOpaqueTurnChange({ sessionId, provider, cwd: startOpts.workingDir }),
         };
       },
-      collectProjectFiles: (workingDir) => collectProjectInstructionFiles(workingDir, collect),
+      collectProjectFiles: async (workingDir) => {
+        const disabledSkillPaths = isolatedBot
+          ? undefined
+          : [...(await deps.disabledSkillPaths?.(agentKind) ?? [])];
+        return collectProjectInstructionFiles(workingDir, {
+          ...collect,
+          ...(disabledSkillPaths?.length ? { disabledSkillPaths } : {}),
+        });
+      },
       collectAncestorFiles: agentKind === 'codex'
         ? undefined
         : (workingDir) => collectAncestorInstructionFiles(workingDir, collect),
@@ -858,6 +869,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         }
         return collectPersonalConfig(kind, projectFiles, {
           ...collect,
+          workingDir: opts.workingDir,
           ...(isolatedBot ? {} : { disabledSkillPaths }),
           ...(managedSkills ? { managedSkills } : {}),
           ...(managedSkills && agent?.managedSkillDigests ? { agentDigests: agent.managedSkillDigests } : {}),

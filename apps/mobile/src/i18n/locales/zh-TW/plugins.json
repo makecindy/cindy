@@ -52,6 +52,7 @@
   "notConnected": "未連線",
   "loadFailed": "無法載入插件資訊，請稍後重試。",
   "actionFailed": "操作未完成，請檢查連線後重試。",
+  "mailSending": "傳送中…",
   "reinstallCleanupPending": "上次插件解除安裝未完成，請稍後重試安裝",
   "reinstallStartupCleanupPending": "上次解除安裝尚未完成。Cindy 會在下次啟動時繼續清理，清理完成後即可重新安裝",
   "noResults": "沒有符合的插件。",

@@ -52,6 +52,7 @@
   "notConnected": "未接続",
   "loadFailed": "詳細を読み込めませんでした。再試行してください。",
   "actionFailed": "操作が完了しませんでした。接続を確認して再試行してください。",
+  "mailSending": "送信中…",
   "reinstallCleanupPending": "前回のプラグインのアンインストールが完了していません。しばらくしてから再度インストールしてください。",
   "reinstallStartupCleanupPending": "前回のプラグインのアンインストールが完了していません。次回の起動時に Cindy がクリーンアップを再開します。完了後にプラグインを再インストールできます。",
   "noResults": "一致するプラグインはありません。",

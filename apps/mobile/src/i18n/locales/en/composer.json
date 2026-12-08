@@ -127,5 +127,25 @@
     "noMatches": "No matching destinations",
     "clearSearch": "Clear search",
     "loadingDevices": "Loading computers…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "Release to send",
+    "releaseToCancel": "Release to cancel",
+    "releaseToEdit": "Release to edit",
+    "secondsLeft": "{{seconds}}s left",
+    "tapToSend": "Tap Send when you’re done",
+    "tapLimitReached": "{{seconds}}s limit reached. Tap Send",
+    "cancel": "Cancel",
+    "edit": "Edit",
+    "send": "Send",
+    "listening": "Listening",
+    "preparing": "Preparing speech recognition…",
+    "accessibilityAction": "Hold to talk",
+    "notice": {
+      "notHeard": "Didn’t catch that. Try again",
+      "micDenied": "Allow microphone access first",
+      "unsupported": "On-device speech recognition isn’t available on this device",
+      "failed": "Couldn’t start listening. Hold to try again"
+    }
   }
 }
