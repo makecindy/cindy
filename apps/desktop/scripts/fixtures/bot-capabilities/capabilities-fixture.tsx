@@ -40,7 +40,7 @@ mountPage({
   host: (ctx) => {
     const learned = ctx.case === 'empty' || ctx.case === 'official' ? [] : LEARNED;
     let payloadPluginEnabled = false;
-    let mcpUnavailable = ctx.case === 'mcp-retry';
+    let mcpUnavailable = ctx.case === 'mcp-retry' || ctx.case === 'mcp-unavailable';
     return {
       ghosts: {
         listControlPointCandidates: async () => [
@@ -87,7 +87,7 @@ mountPage({
     };
   },
   render: ctx => <Page payload={ctx.case === 'payload'} initial={{
-    projectMode: ctx.case === 'mcp-retry',
+    projectMode: ctx.case === 'mcp-retry' || ctx.case === 'mcp-unavailable',
     modelChain: [], modelChainOverride: null, skillMode: 'allowlist', skillsExcluded: [], mcpMode: 'inherit', mcpServers: [],
     toolsetMode: 'inherit', toolsets: [], memory: true, permissions: 'ask',
   } as unknown as BotCapabilities} />,

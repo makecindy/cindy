@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Chat grup tersembunyi",
+    "empty": "Tidak ada chat grup tersembunyi",
+    "restore": "Tampilkan",
+    "loading": "Memuat…",
+    "conflict": "Visibilitas grup berubah. Coba lagi."
+  },
   "assistant": {
     "actingFor": "{{name}} · untuk {{person}}"
   },

@@ -1,3 +1,4 @@
+import { useGroupFailurePaneFocus } from './useGroupFailurePaneFocus';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
 import {
@@ -1055,15 +1056,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     [rows, unreadBoundary, cachedReadSequence, latestSequence, start],
   );
   const messageNavigationVisible = !sharing && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
-  const readRequest = useRef<{ groupId: string; messageId: string; hadError: boolean; failureAt: number } | null>(null);
+  const readRequest = useRef<{ groupId: string; messageId: string } | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
-  const latestFailureAt = state.kind === 'ready' ? state.group.latestFailureAt : undefined;
-  const hasGroupError = state.kind === 'ready' && state.group.teammateActivity?.phase === 'error';
-  useEffect(() => {
-    if (state.kind === 'ready' && !hasGroupError && readRequest.current?.groupId === groupId) {
-      readRequest.current.hadError = false;
-    }
-  }, [groupId, state.kind, hasGroupError]);
   const acknowledge = useCallback(() => {
     if (separate || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const element = scrollRef.current;
@@ -1076,25 +1070,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       acknowledgeVisibleGroupTaskResults(current.group, readMessages.current, element);
     }
     const latest = latestBotGroupMainReadMessage(readMessages.current);
-    const currentError = current.kind === 'ready' && current.group.teammateActivity?.phase === 'error';
-    const currentFailureAt = current.kind === 'ready' ? current.group.latestFailureAt ?? 0 : 0;
     const previous = readRequest.current;
-    const needsRead = Boolean(latest) && (
-      !previous
-      || previous.groupId !== groupId
-      || previous.messageId !== latest!.id
-      || (currentError && (!previous.hadError || currentFailureAt > previous.failureAt))
-    );
-    if (current.kind === 'ready' && (current.group.serverUnread || (current.group.serverBacked && currentError)) && latest && needsRead) {
-      const next = { groupId, messageId: latest.id, hadError: currentError, failureAt: currentFailureAt };
+    if (current.kind === 'ready' && current.group.serverUnread && latest
+      && (previous?.groupId !== groupId || previous.messageId !== latest.id)) {
+      const next = { groupId, messageId: latest.id };
       readRequest.current = next;
-      const optimisticSeq = current.group.serverUnread
-        ? (latest.serverSequence ?? (Number.isSafeInteger(latest.sequence) && latest.sequence > 0 ? String(latest.sequence) : undefined))
-        : undefined;
+      const optimisticSeq = latest.serverSequence
+        ?? (Number.isSafeInteger(latest.sequence) && latest.sequence > 0 ? String(latest.sequence) : undefined);
       const settleOptimistic = optimisticSeq ? applyOptimisticBotGroupMainRead?.(groupId, optimisticSeq) : undefined;
       void window.electronAPI.maker.chatServer.manage({ groupId, action: { type: 'read', messageId: latest.id,
-        ...(latest.serverSequence ? { readSeq: latest.serverSequence } : {}),
-        ...(direct ? { conversationKind: 'direct' as const } : { failureReadAt: currentError ? currentFailureAt : 0 }) } })
+        ...(latest.serverSequence ? { readSeq: latest.serverSequence } : {}), ...(direct ? { conversationKind: 'direct' as const } : {}) } })
         .then(result => {
           settleOptimistic?.(result.ok);
           if (!result.ok && readRequest.current === next) readRequest.current = null;
@@ -1127,7 +1112,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     window.addEventListener('focus', acknowledge);
     document.addEventListener('visibilitychange', acknowledge);
     return () => { cancelAnimationFrame(frame); window.removeEventListener('focus', acknowledge); document.removeEventListener('visibilitychange', acknowledge); };
-  }, [acknowledge, latestIncomingAt, latestSequence, latestFailureAt, hasGroupError]);
+  }, [acknowledge, latestIncomingAt, latestSequence]);
 
   const plans = useMemo(
     () => (state.kind === 'ready' ? mergeBotGroupPlans([...page.plans, ...state.olderPlans], state.group.plans) : []),
@@ -1177,10 +1162,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => (nativeSidebarSessionId ? getSidebarTabBucket(nativeSidebarSessionId) : null),
     () => null,
   );
-  const visibleTopicTabId = useRightSidebarVisibleTabId(rightSidebarHost, nativeSidebarSessionId);
-  const nativeActiveTab = !rightSidebarCollapsed
-    ? nativeSidebarBucket?.tabs.find((tab) => tab.id === (visibleTopicTabId === undefined ? nativeSidebarBucket.activeTabId : visibleTopicTabId))
-    : undefined;
+  const visibleTabId = useRightSidebarVisibleTabId(rightSidebarHost, nativeSidebarSessionId);
+  const nativePanelId = rightSidebarCollapsed ? null
+    : (visibleTabId === undefined ? nativeSidebarBucket?.activeTabId : visibleTabId) ?? null;
+  const nativeActiveTab = nativeSidebarBucket?.tabs.find(tab => tab.id === nativePanelId);
   const nativeOpenThreadRootId =
     nativeActiveTab?.kind === 'group-thread'
       ? hydrateGroupThreadTabState(nativeActiveTab.state).rootId || null
@@ -1199,6 +1184,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const effectiveThreadPanelKey = useNativeSidebar
     ? nativeOpenThreadRootId ?? (nativeThreadListActive ? '__list__' : null)
     : threadPanelKey;
+  const mainFailurePaneFocused = useGroupFailurePaneFocus(scrollRef, 'main', useNativeSidebar ? nativePanelId : threadPanelKey);
   const [threadFocus, setThreadFocus] = useState<{ messageId: string; nonce: number } | null>(null);
   const threadOpenerRef = useRef<HTMLElement | null>(null);
   const threadLayoutRef = useRef<HTMLDivElement>(null);
@@ -2147,6 +2133,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 {rowLayout?.dateDivider != null ? <BotGroupDateDivider timestamp={rowLayout.dateDivider} locale={locale} timelineDay={timelineDay} /> : null}
                 {message.id === firstUnreadId ? <BotGroupUnreadDivider ref={unreadDividerRef} /> : null}
                 <BotGroupTimelineItem
+                  failureReadGroupId={group.serverBacked && !direct && focused && mainFailurePaneFocused && !sharing && !waitingForServerRead
+                    && isDataOwnerGenerationCurrent(readOwner.current) ? group.id : undefined}
                   pluginUi={pluginUi}
                   message={message}
                   firstRow={timelineIndex === 0}

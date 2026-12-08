@@ -63,7 +63,7 @@ import { createHostContextRecoveryRollover } from './context-recovery-assembly.t
 import { createHostAgentHandoffPending } from './handoff-pending.ts';
 import { createHostSessionHandoff } from './session-handoff.ts';
 import { markCodexPlanInterrupted, writeCodexPlanUpdate } from '../../../desktop/src/main/localDb/codexPlanState.ts';
-import { buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/planReconcile.ts';
+import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/planReconcile.ts';
 import { buildGoalInactiveNote } from '../../../desktop/src/main/goal-host/inactiveNote.ts';
 import { createSessionStderrOptions } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -5765,6 +5765,7 @@ for (const reason of ['end_turn', 'cancelled']) {
     assert.deepEqual(JSON.parse(rows()[0].content), content);
     await enqueueUntilSent(h, id, { clientId: 'ordinary', text: 'continue' }, 3);
     assert.equal(session.sent.at(-1).includes(note), reason === 'cancelled');
+    assert.ok(!session.sent.at(-1).includes(buildCompletedPlanGuardNote()));
   });
 }
 
