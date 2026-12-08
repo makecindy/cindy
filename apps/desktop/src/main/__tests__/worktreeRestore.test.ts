@@ -63,6 +63,7 @@ vi.mock('../worktree/WorktreeManager', () => ({
 
 vi.mock('../localDb/client/current', () => ({
   getDbClient: () => ({
+    queryOne: async () => undefined,
     drizzle: {
       select: (selection: Record<string, unknown>) => ({
         from: () => ({

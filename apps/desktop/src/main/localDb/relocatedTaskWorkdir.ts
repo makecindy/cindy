@@ -4,9 +4,11 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current.js';
 
+export const storedTaskWorkdir = Symbol('storedTaskWorkdir');
+
 export async function verifyRelocatedTaskWorkdir(
   sessionId: string,
-  requestedDir: string | null | undefined,
+  requestedDir: string | null | undefined | typeof storedTaskWorkdir,
   client: DbClient = getDbClient(),
 ): Promise<boolean> {
   const binding = await client.queryOne<{
@@ -21,6 +23,10 @@ export async function verifyRelocatedTaskWorkdir(
     [sessionId],
   );
   if (!binding) return false;
+  if (requestedDir === storedTaskWorkdir) {
+    if (!binding.relocated) return false;
+    requestedDir = binding.workingDir;
+  }
   if (!binding.relocated) {
     if (!binding.identity && requestedDir && binding.projectDir && binding.projectIdentity &&
       workingDirEquals(requestedDir, binding.workingDir) && !workingDirEquals(requestedDir, binding.projectDir)) {
