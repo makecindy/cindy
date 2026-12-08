@@ -82,6 +82,14 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
   - `CINDY_HOST_MODEL_CONTEXT_WINDOW`、`CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`：可选，分别是已确认的上下文窗口和最大输出，十进制 token 数。没有已确认值时不设置，不要猜测。
 - **安全边界**：真实 OAuth token 与 API Key 永不离开 Cindy 主进程；代理严格把请求体 `model` 钉死到本会话授权的单个模型，并仅放行对应协议的推理路径；会话结束、取消、切换模型或切换 Cindy 账号时立即吊销 token 并关闭代理。入口只需把外部 CLI 指向 `CINDY_HOST_MODEL_PROXY_URL` 并使用 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为 API Key 即可。
 
+### 自有模型连接的请求处理
+
+本机 ACP 引擎通过自身公开的推理扩展点接入时，可以复用 `will-model-request`。Cindy 在 `initialize` 请求的 `_meta.cindy.prepareModelRequest` 中公布协议版本 `1`。入口进程可提前读取环境变量 `CINDY_ACP_PREPARE_MODEL_REQUEST=1` 来加载适配模块。引擎以握手字段为准，没有收到该版本时直接使用原请求。
+
+引擎在活跃会话的普通轮次里，发送客户端扩展请求 `_cindy/prepareModelRequest`，参数为 `{ sessionId, request }`。使用当前 ACP 原生会话 ID。只交付推理 JSON 正文，凭据、连接头和地址留在引擎中。对于并行辅助调用、原生压缩调用以及仅带增量的续接，应沿用引擎自己的传输逻辑。
+
+结果是 `{ action: "allow" }`、`{ action: "transform", request }` 或 `{ action: "skip" | "block", reason }`。改写只用于本次出站调用，原生历史照旧保存。引擎应沿用本次调用的凭据、端点与模型。在请求超时、会话结束、接口缺失或无法应用正文时保留原请求。宿主管理模型代理已经调用同一控制点，这类引擎不会同时收到扩展能力。
+
 ### 安装确认
 
 安装确认单列一项「提供执行引擎:<名称>」,说明引擎可以在用户的任务里读写工作目录、执行命令,并使用与

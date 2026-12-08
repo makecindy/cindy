@@ -208,6 +208,7 @@ export type AcpVerificationRecovery = (
 
 export interface OpenAcpSessionOptions {
   recoverVerification?: AcpVerificationRecovery;
+  prepareModelRequest?(request: AcpRecord, isCurrent: () => boolean, signal: AbortSignal): Promise<AcpModelRequestDecision>;
   transport: AcpLineTransport;
   cwd: string;
   clientInfo: AcpClientInfo;
@@ -266,6 +267,14 @@ export interface OpenAcpSessionOptions {
   commandListGraceMs?: number;
   now?: () => number;
 }
+
+export type AcpModelRequestDecision =
+  | { action: 'allow' }
+  | { action: 'transform'; request: AcpRecord }
+  | { action: 'skip' | 'block'; reason: string };
+
+const ACP_PREPARE_MODEL_REQUEST = '_cindy/prepareModelRequest';
+const ACP_MAX_MODEL_REQUEST_CHARS = 4_194_304;
 
 export type AcpResumeOutcome = 'new' | 'resumed' | 'loaded';
 
@@ -469,6 +478,8 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         ...(!opts.hostToolsOnly ? { subagents: {}, elicitation: { form: {} } } : {}),
       },
       clientInfo: { name: opts.clientInfo.name, version: opts.clientInfo.version, ...(opts.clientInfo.title ? { title: opts.clientInfo.title } : {}) },
+      ...(opts.prepareModelRequest && !opts.hostToolsOnly && !opts.reviewMode
+        ? { _meta: { cindy: { prepareModelRequest: 1 } } } : {}),
     }));
     if (init.protocolVersion !== ACP_PROTOCOL_VERSION) throw new AcpProtocolVersionError(init.protocolVersion);
     if (opts.reviewMode && !init.permissionGate) {
@@ -762,6 +773,8 @@ export class AcpSession {
   readonly initializeResult: AcpInitializeResult;
 
   private readonly recoverVerification?: AcpVerificationRecovery;
+  private readonly prepareModelRequest?: OpenAcpSessionOptions['prepareModelRequest'];
+  private modelRequestTurn: ActiveTurn | undefined;
   private readonly connection: AcpConnection;
   private readonly cwd: string;
   private readonly reviewMode: boolean;
@@ -917,6 +930,7 @@ export class AcpSession {
     this.observeContextWindow = init.options.observeContextWindow;
     this.onPromptSent = init.options.onPromptSent;
     this.recoverVerification = init.options.recoverVerification;
+    this.prepareModelRequest = this.reviewMode || this.hostToolsOnly ? undefined : init.options.prepareModelRequest;
     this.onEnded = init.options.onEnded;
     this.now = init.options.now ?? Date.now;
     this.generationTiming = new AcpGenerationTiming(this.model, this.now, () => {
@@ -1817,6 +1831,23 @@ export class AcpSession {
   }
 
   async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
+    if (method === ACP_PREPARE_MODEL_REQUEST && this.prepareModelRequest) {
+      const turn = this.turn;
+      if (params.sessionId !== this.id || !turn || turn.compaction || this.modelRequestTurn === turn) return { action: 'allow' };
+      const request = params.request;
+      if (!request || typeof request !== 'object' || Array.isArray(request)) {
+        throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'Expected a model request object');
+      }
+      const isCurrent = () => this.turn === turn && !turn.settled && !turn.cancelTimer && !this.closing && !this.ended && !signal.aborted;
+      if (!isCurrent() || JSON.stringify(request).length > ACP_MAX_MODEL_REQUEST_CHARS) return { action: 'allow' };
+      this.modelRequestTurn = turn;
+      try {
+        const decision = await this.prepareModelRequest(request as AcpRecord, isCurrent, signal);
+        return isCurrent() ? decision : { action: 'allow' };
+      } finally {
+        if (this.modelRequestTurn === turn) this.modelRequestTurn = undefined;
+      }
+    }
     if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       if (this.hostToolsOnly && (this.closing || !this.isApplicationToolCall(params.toolCall, true))) {
         return { outcome: selected(firstOfKind(normalizePermissionOptions(params.options), ['reject_once'])) };

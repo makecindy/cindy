@@ -106,6 +106,7 @@ export interface AcpEndpointConnectOptions {
   hostToolsOnly?: boolean;
   accountDir?: string;
   hostModelRoute?: { providerId: string; model?: string };
+  prepareModelRequest?: true;
   sessionId?: string;
 }
 
@@ -117,6 +118,7 @@ export interface AcpEndpointLauncher {
 export interface AcpAgentDeps extends AgentDeps {
   endpoints: AcpEndpointLauncher;
   verificationForTask?(key: string, sessionId: string): AcpVerificationRecovery | undefined;
+  modelRequestPreparationForTask?(key: string, sessionId: string, providerId: string): OpenAcpSessionOptions['prepareModelRequest'];
   clientInfo: AcpClientInfo;
   onSessionCapabilities?: (harnessKey: string, capabilities: Capabilities) => void;
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
@@ -432,7 +434,11 @@ export class AcpAgent extends BaseAgent {
     const libraryRoot = reviewMode || hosted ? undefined : opts[LIBRARY_READ_ROOT];
     const account = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     const accountDir = account && !account.defaultProfile && account.configDir ? account.configDir : undefined;
+    const prepareModelRequest = !hosted && !application && !reviewMode && !hostProviderId && opts.sessionId
+      ? this.acpDeps.modelRequestPreparationForTask?.(harnessKey, opts.sessionId, opts.providerId ?? '')
+      : undefined;
     const connectOptions: AcpEndpointConnectOptions = {
+      ...(prepareModelRequest ? { prepareModelRequest: true } : {}),
       ...(hosted ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
       ...(application ? { hostToolsOnly: true } : {}),
@@ -454,6 +460,7 @@ export class AcpAgent extends BaseAgent {
           cwd: opts.workingDir,
           clientInfo: this.acpDeps.clientInfo,
           ...(!hosted && opts.sessionId ? { recoverVerification: this.acpDeps.verificationForTask?.(harnessKey, opts.sessionId) } : {}),
+          ...(prepareModelRequest ? { prepareModelRequest } : {}),
           mcpServers,
           ...(application ? { hostToolsOnly: application } : {}),
           requiredMcpServers: [...(application ? [application.mcpName] : hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],

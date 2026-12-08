@@ -168,6 +168,13 @@ function createFakeAgent(options: FakeAgentOptions = {}) {
         toClient({ jsonrpc: '2.0', id, method: 'session/request_permission', params: { sessionId: 'sess-1', ...params } });
       });
     },
+    requestModelPreparation(params: AcpRecord): Promise<AcpRecord> {
+      const id = nextAgentRequestId++;
+      return new Promise((resolve) => {
+        pendingAgentRequests.set(id, resolve);
+        toClient({ jsonrpc: '2.0', id, method: '_cindy/prepareModelRequest', params: { sessionId: 'sess-1', ...params } });
+      });
+    },
     requestElicitation(params: AcpRecord): Promise<AcpRecord> {
       const id = nextAgentRequestId++;
       return new Promise((resolve) => {
@@ -233,6 +240,40 @@ async function open(agent: FakeAgent, extra: Partial<OpenAcpSessionOptions> = {}
 
 const SHOT = resolve('attachments', 'shot.png');
 const NOTES = resolve('attachments', 'notes.md');
+
+it('only prepares the bound ACP session during its live model turn', async () => {
+  const agent = createFakeAgent();
+  const deferredDecision = deferred<{ action: 'transform'; request: AcpRecord }>();
+  const prepare = vi.fn(async () => deferredDecision.promise);
+  const { session, events } = await open(agent, { prepareModelRequest: prepare });
+  const request = { model: 'fixture', messages: [{ role: 'user', content: 'original' }] };
+  try {
+    expect(agent.sent.find(message => message.method === 'initialize')?.params).toMatchObject({
+      _meta: { cindy: { prepareModelRequest: 1 } },
+    });
+    expect(await agent.requestModelPreparation({ request })).toMatchObject({ result: { action: 'allow' } });
+    await session.send({ type: 'user', content: 'hello' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    expect(await agent.requestModelPreparation({ sessionId: 'some-other-session', request }))
+      .toMatchObject({ result: { action: 'allow' } });
+    expect(await agent.requestModelPreparation({ request: [] })).toMatchObject({ error: { code: -32602 } });
+    const pending = agent.requestModelPreparation({ request });
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    expect(await agent.requestModelPreparation({ request })).toMatchObject({ result: { action: 'allow' } });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    const folded = { ...request, messages: [] };
+    deferredDecision.resolve({ action: 'transform', request: folded });
+    expect(await pending).toMatchObject({ result: { action: 'allow' } });
+
+    await session.send({ type: 'user', content: 'next' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect(await agent.requestModelPreparation({ request })).toMatchObject({ result: { action: 'transform', request: folded } });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+  } finally {
+    await session.close();
+  }
+});
 
 it('refuses oversized image prompts before writing and accepts a smaller retry', async () => {
   const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: true } } });

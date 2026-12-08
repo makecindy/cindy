@@ -1400,6 +1400,7 @@ export class GhostNodeRuntimeBroker {
       hostToolsOnly?: boolean;
       accountDir?: string;
       hostModelProxy?: import('./pluginHarnesses.js').PluginHarnessHostModelProxyConfig;
+      prepareModelRequest?: true;
     },
   ): Promise<NodeWorkerProcess> {
     const readGhostSafely = (): InstalledGhost | null => {
@@ -1525,6 +1526,9 @@ export class GhostNodeRuntimeBroker {
         ...(hostModelProxy.maxOutputTokens !== undefined
           ? { [GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV]: String(hostModelProxy.maxOutputTokens) } : {}),
       } : {};
+      if (options?.prepareModelRequest && isLocalWorkspace && !options.hostToolsOnly && !hostModelProxy) {
+        hostModelEnv.CINDY_ACP_PREPARE_MODEL_REQUEST = '1';
+      }
       proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
         ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv, hostModelEnv);
     } catch (error) {
