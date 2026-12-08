@@ -19480,6 +19480,17 @@
         "needsAction": "候君示下",
         "error": "有誤",
         "idle": "閑"
+      },
+      "replyAccess": {
+        "offSent": "書已發，然此機未許同名籍裝置控之，彼之回書不得返。",
+        "offNotSent": "書未發：彼機版本舊，須此機先許同名籍裝置控之。",
+        "revokedSent": "書已發，然汝嘗撤彼機控此機之權，彼之回書不得返。",
+        "revokedNotSent": "書未發：彼機版本舊，須先復其控此機之權。",
+        "allow": "許控此機",
+        "restore": "復其控權",
+        "grantedSent": "已許，彼後之回書可返矣。",
+        "grantedNotSent": "已許，可令此差事再發之。",
+        "failed": "設置未改，稍後再試。"
       }
     },
     "botTaskLetter": {
@@ -21128,6 +21139,9 @@
     "remotePiNotFoundHint": "所選遠端之機，Pi 於此輪報錯。請閱彼機 Pi 誌，並查模型連線。",
     "billingWait": "待籌或訂閱恢復。恢復後，以此連線發訊成功，定時任務即復行。",
     "prTrigger": {
+      "githubReviewHint": "評審之變不含 PR 對話尋常之評。未通 GitHub App 事件，亦或漏既有討論之新答。",
+      "githubHookTimedHint": "定期僅核 PR 之態，不行前置檢查腳本。遇所選之變方行。欲每次行之，請選「有變」。",
+      "githubHookEventHint": "唯遇所選之變方行前置檢查腳本。選「有變」，可由腳本擇 PR 事件；欲每次核查，須啟定時檢查。",
       "fallback": "GitHub App 消息未通，仍依時查驗。",
       "label": "PR / MR",
       "url": "PR 或 MR 之鏈",
@@ -21369,6 +21383,7 @@
       "boundPluginEngineTaskLocationRecovery": "所繫差事之法器引擎所在不可行此自運。宜移其引擎至可用之電腦，或另繫相容差事。",
       "boundPluginEngineModelRecovery": "自運所設模型與所繫差事之法器引擎不合。宜設自運循差事之模型。",
       "queueWaitTimeoutRecovery": "排候逾時，提示詞未發。待所繫任務閒，按「{{action}}」補行。",
+      "prHookStatusOnlyRecovery": "此輪僅核 PR 之態，未行前置檢查腳本。遇所選之變方行；欲每輪行之，請改觸發之條件為「有變」。",
       "automationHost": {
         "notSelected": "此插件尚未擇定自動化主機。",
         "mismatch": "本輪擬行之機非所擇自動化主機。",
@@ -23622,10 +23637,10 @@
         "dirUnavailable": "{{device}} 上之目錄暫不可達。請察相通或網路磁碟後再試。Worker 未立。"
       },
       "memberLabel": "與事者",
-      "temporaryWorker": "臨時 Worker",
+      "plainWorker": "Worker",
       "companionHint": "沿用此夥伴之模型、記憶、技能與諸能。",
       "enableBotCollabTitle": "由 {{name}} 啟協同",
-      "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同任務，擇一夥伴或臨時 Worker 與事。",
+      "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同任務，擇一夥伴或 Worker 與事。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "此番協同所謀何事",
       "carrySourceContext": "攜與{{name}}近語脈絡（{{count}}則）",
@@ -25710,6 +25725,7 @@
     "pluginRevoked": "法器已停用或已變更，此頁已失效",
     "invalidCspDomain": "此應用之內容安全策略所列網域有誤，故止其預覽。",
     "pluginCspRejected": "此頁請求未宣告之網域，已拒其載入",
+    "openOnPluginComputer": "請於運行此法器之機啟此頁。",
     "filesOnExecutionComputer": "卷之內容請於執行之機覽之",
     "awaitingApproval": "候君確認",
     "pendingApprovals": "{{count}} 項待確",

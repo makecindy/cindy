@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions } from '../useBotWorkspaceData';
+import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { parseQualifiedSessionRef } from '../botFollowScopes';
 import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared/sessionOrigin';
@@ -797,4 +798,37 @@ describe('BotSidebarNestedTasks', () => {
 
     expect(grouped.get('group-live')?.map((s) => s.id)).toEqual(['group-cindy-ws']);
   });
+});
+
+it('returns a snoozed task to the inbox when its snooze ends without any other change', () => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-06T10:00:00Z') });
+  try {
+    const task = makeSession({ id: 't-wake', title: 'Wake later', agentKind: 'cc', snoozedUntil: '2026-12-06T10:05:00Z', snoozedAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T09:00:00Z' });
+    const sessions = [task];
+    const { result } = renderHook(() => useTaskSnoozeClock(sessions));
+    const bucketAt = (nowMs: number) => {
+      const summary = classifyBotWorkspaceTasks(sessions, new Set(), new Map([['t-wake', 'done']]), new Map(), () => null, undefined, undefined, undefined, { nowMs });
+      return [...summary.inbox.map(() => 'inbox'), ...summary.working.map(() => 'working'), ...summary.snoozed.map(() => 'snoozed')];
+    };
+    expect(bucketAt(result.current)).toEqual(['snoozed']);
+    act(() => { vi.advanceTimersByTime(4 * 60_000); });
+    expect(bucketAt(result.current)).toEqual(['snoozed']);
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(bucketAt(result.current)).toEqual(['inbox']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rechecks snooze deadlines when the window regains focus after sleep', () => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-06T10:00:00Z') });
+  try {
+    const sessions = [makeSession({ id: 't-sleep', title: 'Wake after sleep', agentKind: 'cc', snoozedUntil: '2026-12-06T10:05:00Z', snoozedAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T09:00:00Z' })];
+    const { result } = renderHook(() => useTaskSnoozeClock(sessions));
+    vi.setSystemTime(Date.parse('2026-12-06T11:00:00Z'));
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(result.current).toBe(Date.parse('2026-12-06T11:00:00Z'));
+  } finally {
+    vi.useRealTimers();
+  }
 });

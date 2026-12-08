@@ -19573,6 +19573,17 @@
         "needsAction": "Menunggu kamu",
         "error": "Galat",
         "idle": "Menganggur"
+      },
+      "replyAccess": {
+        "offSent": "Pesan terkirim, tetapi komputer ini tidak mengizinkan kontrol dari perangkat dengan akun yang sama, jadi balasan tidak bisa kembali.",
+        "offNotSent": "Tidak terkirim. Komputer lain memakai versi lama dan hanya bisa menerimanya jika komputer ini mengizinkan kontrol dari perangkat dengan akun yang sama.",
+        "revokedSent": "Pesan terkirim, tetapi Anda telah mencabut kontrol komputer itu atas komputer ini, jadi balasan tidak bisa kembali.",
+        "revokedNotSent": "Tidak terkirim. Komputer lain memakai versi lama dan baru bisa menerimanya setelah Anda memulihkan kontrolnya atas komputer ini.",
+        "allow": "Izinkan kontrol",
+        "restore": "Pulihkan kontrol",
+        "grantedSent": "Diizinkan. Balasan kini bisa kembali ke sini.",
+        "grantedNotSent": "Diizinkan. Minta tugas ini mengirim ulang.",
+        "failed": "Tidak dapat mengubah pengaturan. Coba lagi nanti."
       }
     },
     "botTaskLetter": {
@@ -21231,6 +21242,9 @@
     "remotePiNotFoundHint": "Sesi Pi di komputer jarak jauh yang dipilih melaporkan galat ini selama giliran. Periksa log Pi dan koneksi model di komputer itu.",
     "billingWait": "Menunggu kredit atau pemulihan langganan. Setelah akses pulih, kirim pesan memakai koneksi ini untuk melanjutkan jalan terjadwal.",
     "prTrigger": {
+      "githubReviewHint": "Aktivitas tinjauan tidak mencakup komentar biasa dalam percakapan PR. Tanpa peristiwa GitHub App, balasan baru di utas tinjauan yang ada juga dapat terlewat.",
+      "githubHookTimedHint": "Pemeriksaan terjadwal hanya membaca status PR. Skrip pemeriksaan awal dijalankan ketika perubahan yang dipilih terjadi. Pilih “Ada aktivitas baru di PR” untuk menjalankannya pada setiap pemeriksaan terjadwal.",
+      "githubHookEventHint": "Skrip pemeriksaan awal hanya berjalan untuk perubahan yang dipilih. Pilih “Ada aktivitas baru di PR” agar skrip menyaring peristiwa PR dan aktifkan pemeriksaan terjadwal untuk menjalankannya secara berkala.",
       "fallback": "Notifikasi GitHub App belum terhubung; pemeriksaan tetap berjalan sesuai jadwal.",
       "label": "PR",
       "url": "Tautan PR",
@@ -21472,6 +21486,7 @@
       "boundPluginEngineTaskLocationRecovery": "Lokasi mesin plugin tugas tertaut tidak dapat menjalankan otomasi ini. Pindahkan mesin tugas ke komputer yang didukung atau hubungkan tugas yang kompatibel.",
       "boundPluginEngineModelRecovery": "Pengaturan model otomasi tidak cocok dengan mesin plugin tugas tertaut. Atur otomasi agar mengikuti model tugas.",
       "queueWaitTimeoutRecovery": "Waktu tunggu dalam antrean habis dan prompt tidak terkirim. Setelah tugas tujuan menganggur, klik “{{action}}” untuk menjalankannya lagi.",
+      "prHookStatusOnlyRecovery": "Putaran ini hanya memeriksa status PR; skrip pemeriksaan awal tidak dijalankan. Skrip berjalan saat perubahan yang dipilih terjadi. Untuk menjalankannya setiap putaran, pilih “Ada aktivitas baru di PR”.",
       "automationHost": {
         "notSelected": "Belum ada komputer Otomasi yang dipilih untuk Plugin ini.",
         "mismatch": "Komputer ini bukan komputer Otomasi yang dipilih.",
@@ -23722,10 +23737,10 @@
         "dirUnavailable": "Direktori di {{device}} sementara tidak bisa diakses. Periksa koneksi atau drive jaringan, lalu coba lagi. Worker tidak dibuat."
       },
       "memberLabel": "Kolaborator",
-      "temporaryWorker": "Worker Sementara",
+      "plainWorker": "Worker",
       "companionHint": "Menggunakan model, memori, Skill, dan kemampuan rekan ini.",
       "enableBotCollabTitle": "Mulai kolaborasi dengan {{name}}",
-      "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker sementara.",
+      "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker.",
       "companionLeadDefaultTitle": "{{name}} · Kolaborasi",
       "companionGoalLabel": "Apa yang ingin dikerjakan bersama?",
       "carrySourceContext": "Sertakan percakapan terbaru dengan {{name}} ({{count}} pesan)",
@@ -25822,6 +25837,7 @@
     "pluginRevoked": "Plugin dinonaktifkan atau berubah. Halaman ini sudah tidak berlaku.",
     "invalidCspDomain": "Aplikasi mendeklarasikan domain yang tidak valid dalam kebijakan keamanan kontennya. Pratinjau diblokir.",
     "pluginCspRejected": "Halaman meminta domain yang tidak dideklarasikan dan diblokir.",
+    "openOnPluginComputer": "Buka halaman ini di komputer yang menjalankan plugin ini.",
     "filesOnExecutionComputer": "Lihat isi berkas di komputer eksekutor",
     "awaitingApproval": "Menunggu persetujuanmu",
     "pendingApprovals": "{{count}} menunggu persetujuan",

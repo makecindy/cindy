@@ -8475,12 +8475,13 @@ describe('DeviceLinkClient', () => {
 
   it('suspendConnectionsForSystemSleep 正常关闭 relay、保持期内不重连，唤醒或清醒满保持期后重连', async () => {
     vi.useFakeTimers();
+    const onSystemSuspendHoldExpired = vi.fn();
     const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10, pingIntervalMs: 600_000 } });
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
       expect(h.client.getStatus()).toBe('online');
       const asleep = h.current();
-      h.client.suspendConnectionsForSystemSleep('system-suspend');
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onSystemSuspendHoldExpired);
       expect(asleep.closed).toEqual({ code: 1001, reason: 'system-suspend' });
       expect(h.client.getStatus()).toBe('connecting');
       const count = h.sockets.length;
@@ -8490,13 +8491,15 @@ describe('DeviceLinkClient', () => {
       h.client.restartConnections('system-resume');
       await vi.advanceTimersByTimeAsync(0);
       expect(h.sockets.length).toBe(count + 1);
+      expect(onSystemSuspendHoldExpired).not.toHaveBeenCalled();
       h.current().ack();
       expect(h.client.getStatus()).toBe('online');
 
-      h.client.suspendConnectionsForSystemSleep('system-suspend');
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onSystemSuspendHoldExpired);
       const held = h.sockets.length;
       await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
       expect(h.sockets.length).toBe(held + 1);
+      expect(onSystemSuspendHoldExpired).toHaveBeenCalledOnce();
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 

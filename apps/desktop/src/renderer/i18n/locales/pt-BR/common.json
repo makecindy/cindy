@@ -19801,6 +19801,17 @@
         "needsAction": "Aguardando você",
         "error": "Erro",
         "idle": "Inativa"
+      },
+      "replyAccess": {
+        "offSent": "Mensagem enviada, mas este computador não permite o controle por dispositivos da mesma conta, então as respostas não conseguem voltar.",
+        "offNotSent": "Não enviada. O outro computador usa uma versão antiga e só pode recebê-la se este computador permitir o controle por dispositivos da mesma conta.",
+        "revokedSent": "Mensagem enviada, mas você revogou o controle daquele computador sobre este, então as respostas não conseguem voltar.",
+        "revokedNotSent": "Não enviada. O outro computador usa uma versão antiga e só pode recebê-la depois que você restaurar o controle dele sobre este computador.",
+        "allow": "Permitir controle",
+        "restore": "Restaurar controle",
+        "grantedSent": "Permitido. As respostas já podem voltar para cá.",
+        "grantedNotSent": "Permitido. Peça a esta tarefa para enviar de novo.",
+        "failed": "Não foi possível alterar a configuração. Tente novamente mais tarde."
       }
     },
     "botTaskLetter": {
@@ -21517,6 +21528,9 @@
     "remotePiNotFoundHint": "A sessão do Pi no computador remoto selecionado informou este erro durante o turno. Verifique os registros do Pi e a conexão com o modelo nesse computador.",
     "billingWait": "Aguardando a recuperação dos créditos ou da assinatura. Quando o acesso voltar, envie uma mensagem por esta conexão para retomar as tarefas agendadas.",
     "prTrigger": {
+      "githubReviewHint": "A atividade de revisão não inclui comentários comuns na conversa do PR. Sem os eventos do GitHub App, novas respostas em discussões de revisão existentes também podem passar despercebidas.",
+      "githubHookTimedHint": "As verificações agendadas apenas consultam o estado do PR. O script de pré-verificação é executado quando ocorre a alteração selecionada. Escolha Atividade para executá-lo em todas as verificações agendadas.",
+      "githubHookEventHint": "O script de pré-verificação só é executado para a alteração selecionada. Escolha Atividade para que o script filtre eventos do PR e ative as verificações agendadas para executá-lo periodicamente.",
       "fallback": "As verificações agendadas continuam sem notificações do GitHub App.",
       "label": "PR / MR",
       "url": "URL de PR ou MR",
@@ -21758,6 +21772,7 @@
       "boundPluginEngineTaskLocationRecovery": "A automação não pode ser executada no local do mecanismo de plug-in da tarefa vinculada. Mova o mecanismo da tarefa para um computador compatível ou vincule uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As configurações de modelo da automação são incompatíveis com o mecanismo de plug-in da tarefa vinculada. Configure a automação para usar o modelo da tarefa.",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes do envio da mensagem. Quando a sessão de destino estiver livre, escolha {{action}} para executá-la.",
+      "prHookStatusOnlyRecovery": "Neste ciclo, apenas o estado do PR foi consultado; o script de pré-verificação não foi executado. Ele é executado quando ocorre a alteração selecionada. Para executá-lo em todos os ciclos, altere a condição para Atividade.",
       "automationHost": {
         "notSelected": "Nenhum computador de automação foi selecionado para este plugin.",
         "mismatch": "Este computador não é o computador de automação selecionado.",
@@ -24031,10 +24046,10 @@
         "dirUnavailable": "A pasta em {{device}} está temporariamente indisponível. Verifique a conexão ou a unidade de rede e tente novamente. O Worker não foi criado."
       },
       "memberLabel": "Colaborador",
-      "temporaryWorker": "Worker temporário",
+      "plainWorker": "Worker",
       "companionHint": "Usa o modelo, a memória, as habilidades e os recursos deste parceiro.",
       "enableBotCollabTitle": "Iniciar colaboração com {{name}}",
-      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker temporário.",
+      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker.",
       "companionLeadDefaultTitle": "{{name}} · Colaboração",
       "companionGoalLabel": "No que vamos trabalhar juntos?",
       "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",
@@ -26146,6 +26161,7 @@
     "pluginRevoked": "O plugin foi desativado ou alterado. Esta página não está mais disponível.",
     "invalidCspDomain": "A prévia foi bloqueada porque a política de segurança de conteúdo do aplicativo inclui um domínio inválido.",
     "pluginCspRejected": "A página solicitou um domínio não declarado e foi bloqueada.",
+    "openOnPluginComputer": "Abra esta página no computador que está executando este plugin.",
     "filesOnExecutionComputer": "Ver o conteúdo do arquivo no computador de execução",
     "awaitingApproval": "Aguardando sua aprovação",
     "pendingApprovals": "{{count}} aprovações pendentes",

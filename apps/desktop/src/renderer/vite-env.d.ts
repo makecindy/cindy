@@ -4923,7 +4923,7 @@ interface ElectronAPI {
       }) => void,
     ) => () => void;
     /** 本机远程控制开关经设置页或授权弹窗变更后推送 */
-    onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean }) => void) => () => void;
+    onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean; revokedControllers?: string[] }) => void) => () => void;
     onRemoteControlConsentRequest?: (
       cb: (request: import('../shared/deviceLinkIpc').RemoteControlConsentPrompt) => void,
     ) => () => void;
