@@ -62,6 +62,7 @@ export async function restoreHostWorktree(
     const store = await createCredentialStore({
       userDataDir: profile, keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
     });
+    assertCurrent();
     const key = Buffer.from(store.decrypt(archive.encryptedKey), 'base64');
     try { await task(key); } finally { key.fill(0); }
   }
