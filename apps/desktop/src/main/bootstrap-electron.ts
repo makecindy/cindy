@@ -195,6 +195,7 @@ import {
 import { prewarmMacComputerPermissionGuideHelper } from './computer-permission-guide/MacComputerPermissionGuideNativeHost.js';
 import { handleOpenChatGPTApp } from './chatgpt-app.js';
 import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
+import { notifyLocalProvidersChanged } from './provider-sync/localProviderChanges.js';
 import {
   setTurnChangeSetWindowBroadcast,
   waitForTurnChangeSetActions,
@@ -6818,6 +6819,7 @@ const registerIpcHandlers = () => {
         }
       }
     }
+    notifyLocalProvidersChanged();
   };
 
   ipcMain.handle(
