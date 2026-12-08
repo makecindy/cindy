@@ -277,6 +277,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     mentions: parseMentions(record.mentions),
     noticeCode,
     ...(isBotGroupRuntimeFailureCode(record.runtimeFailureCode) ? { runtimeFailureCode: record.runtimeFailureCode } : {}),
+    ...(id(record.failureSourceMessageId) ? { failureSourceMessageId: id(record.failureSourceMessageId)! } : {}),
     ...(runtimeFailureReason ? { runtimeFailureReason } : {}),
     ...(runtimeFailureDiagnostic ? { runtimeFailureDiagnostic } : {}),
     ...(kind === 'notice' && authorKind === 'bot' && record.deleted !== true && isBotGroupCapabilityNoticeCode(record.capabilityNoticeCode)
@@ -486,6 +487,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     } : {}),
     supportsOwnBotRemoval: record.supportsOwnBotRemoval === true,
     supportsReadReceipts: record.supportsReadReceipts === true,
+    supportsFailureNoticeRead: record.supportsFailureNoticeRead === true,
     ...(record.supportsLocalReadSync === true ? { supportsLocalReadSync: true } : {}),
     supportsPersonalMask: record.supportsPersonalMask === true,
     replyMode: record.replyMode === 'mentioned' ? 'mentioned' : 'all',

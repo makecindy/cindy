@@ -144,6 +144,7 @@ export async function resolveSessionPlanReconcileDecision(
     if (isForeignEnginePlanSnapshot(snapshot, row?.agentKind)) return null;
     if (snapshot.state === 'sealed') {
       if (snapshot.consumed) return null;
+      if (!snapshot.plan.every((item) => item.status === 'completed')) return null;
       return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
     }
     const openSteps = snapshot.plan

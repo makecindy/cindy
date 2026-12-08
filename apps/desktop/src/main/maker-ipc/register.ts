@@ -110,7 +110,8 @@ import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, setFo
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
-import { onBotReadStateChanged } from './botReadStateStore.js';
+import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
+import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
@@ -604,6 +605,7 @@ import {
 import { MAC_ACCESSIBILITY_SETTINGS_URL, parseComputerPermissionGrantRequest } from '../computer-permission-guide/request.js';
 import { getComputerPermissionGuideMode } from './computerPermissionGuideEligibility.js';
 import {
+  readVisibleSessionQueueBlock,
   resolveSessionQueueCounts,
   type SessionQueueInspectionEntry,
 } from './sessionQueueInspection.js';
@@ -15904,6 +15906,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (current()) getAgentIslandService()?.setGroupChat(groupId, input);
     },
     onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
+    readGroupFailureAcknowledgements: () => {
+      try { return loadAcknowledgedBotReadState(); } catch { return {}; }
+    },
+    onGroupFailureAcknowledged: (listener) => onBotReadStateChanged((keys) => {
+      const groupIds = new Set(keys.flatMap(key => key.startsWith(GROUP_FAILURE_READ_PREFIX)
+        ? [key.slice(GROUP_FAILURE_READ_PREFIX.length).split('.', 1)[0]] : []));
+      if (groupIds.size) listener([...groupIds]);
+    }),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;
@@ -16075,6 +16085,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
     return chat ? chat.acceptInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+  });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_HIDDEN_GROUPS, async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const chat = botGroupChatServiceHolder?.chatServer;
+    return chat?.hiddenGroups ? chat.hiddenGroups(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_MANAGE, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -20310,7 +20325,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (entry) schedulePendingPermissionTimeout(requestId, entry);
     },
   };
+  const readQueueBlock = (id: string) => {
+    const scope = captureDataOwnerBroadcastScope();
+    return readVisibleSessionQueueBlock(
+      () => isDataOwnerBroadcastScopeCurrent(scope) ? inputCoordinator.getVisibleQueueBlock(id) : undefined,
+      () => getSessionRowSnapshotStrict(id),
+    );
+  };
   const sessionControlService = createSessionControlService({
+    readQueueBlock,
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
       interactions: sessionExecutionInteractions,
@@ -20753,6 +20776,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return staged ? { ...result, runtime: { ...result.runtime, pendingMutation: staged } } : result;
   };
   const readSessionRuntimeWithAcp = createLocalSessionRuntimeReader({
+    readQueueBlock,
     readAcpTask: async (id) => {
       const [row] = await getDbClient().drizzle.select({
         model: sessions.model, providerId: sessions.providerId, effort: sessions.effort,

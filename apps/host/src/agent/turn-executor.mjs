@@ -1115,6 +1115,7 @@ export function createTurnExecutor(deps) {
       if (isForeignEnginePlanSnapshot(snapshot, row?.agentKind ?? null)) return null;
       if (snapshot.state === 'sealed') {
         if (snapshot.consumed) return null;
+        if (!snapshot.plan.every(item => item.status === 'completed')) return null;
         return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
       }
       const openSteps = snapshot.plan.filter(item => item.status !== 'completed').map(item => item.step);
