@@ -392,11 +392,8 @@ import { fetchRemoteMediaImageBytes, openRemoteMediaForSave } from './device-lin
 import { saveMediaStream } from './mediaSaveStream';
 import * as imageCacheStore from './imageCacheStore.desktop';
 import { readCachedImage } from './cindy-media/readCachedImage';
-import {
-  collectStreamWithLimit,
-  createLightboxMediaHandlers,
-  REMOTE_IMAGE_MAX_BYTES,
-} from './lightboxMediaActions';
+import { registerLightboxMediaIpc } from './lightboxMediaIpc';
+import { collectStreamWithLimit, REMOTE_IMAGE_MAX_BYTES } from './lightboxMediaActions';
 import { createChatAttachmentSaveHandler } from './chatAttachmentSave';
 import { createChatAttachmentStageHandler } from './chatAttachmentStage';
 import {
@@ -1398,7 +1395,7 @@ import {
 } from './appearance-settings-ipc.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
-import { registerBillingIpc } from './billing/index.js';
+import { openHostBillingPortal, registerBillingIpc } from './billing/index.js';
 import {
   initModelAccess,
   noteModelAccessAgentBinariesReady,
@@ -1745,6 +1742,15 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (entry.channel === 'billing:open-subscription-portal') {
+        return openHostBillingPortal({
+          request: () => ipcProxy.invoke(entry, args, document),
+          readOwner: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+            ? null : projectWindowOwnerStamp(),
+          admit: () => admitBillingMainWindowFrame(() => mainWindowRef)(event),
+          signal: document.signal, openExternal: url => shell.openExternal(url),
+        });
+      }
       if (entry.channel === 'ghosts:ui-prompts') {
         const owner = projectWindowOwnerStamp();
         const result = await ipcProxy.invoke(entry, args, document);
@@ -9095,7 +9101,7 @@ const registerIpcHandlers = () => {
       }
     });
 
-    const lightboxMedia = createLightboxMediaHandlers({
+    registerLightboxMediaIpc({
       isPathAllowed,
       realpath: (absPath) => fs.promises.realpath(absPath),
       resolveImageCacheUrl: (url) =>
@@ -9104,16 +9110,6 @@ const registerIpcHandlers = () => {
           : url.startsWith('xdt-video://')
             ? videoCacheStore.resolveSafe(url)
             : imageCacheStore.resolveSafe(url),
-      cacheImageFromPath: (params) =>
-        cindyChatAttachments.ingestChatImageFromPath({
-          sourcePath: params.sourcePath,
-          originalName: params.originalName,
-        }),
-      cacheImageFromBuffer: (params) =>
-        cindyChatAttachments.ingestChatImageBuffer({
-          buffer: params.buffer,
-          mimeType: params.mimeType,
-        }),
       showSaveDialog: async (opts) => {
         const targetWin = getWindow() ?? BrowserWindow.getFocusedWindow();
         const result = targetWin
@@ -9168,19 +9164,6 @@ const registerIpcHandlers = () => {
       now: () => Date.now(),
     });
 
-    ipcMain.handle('media:open-with-default-app', (_event, params: { url: string }) =>
-      lightboxMedia.openWithDefaultApp(params),
-    );
-    ipcMain.handle('media:save-as', (_event, params: { url: string }) =>
-      lightboxMedia.saveAs(params),
-    );
-    ipcMain.handle(
-      'media:cache-for-session',
-      (_event, params: { url: string; sessionId: string }) => lightboxMedia.cacheForSession(params),
-    );
-    ipcMain.handle('media:read-image-bytes', (_event, params: { url: string }) =>
-      lightboxMedia.readImageBytes(params),
-    );
   }
 
   ipcMain.handle('file:system-preview', (event, filePath: unknown) => {
@@ -10540,6 +10523,7 @@ app.on('ready', async () => {
   });
   registerGitContextIpc({ readGitlabPluginToken });
   registerGitReviewIpc({
+    hostClientMode,
     isSessionRunning: (sessionId) => {
       try {
         return getMakerIfReady()?.getSession(sessionId)?.isTurnRunning() === true;

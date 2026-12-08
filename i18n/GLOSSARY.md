@@ -53,6 +53,7 @@
 | **Organization app** | 组织自建应用 | 組織自建應用程式 | 組織のカスタムアプリ | 조직 자체 앱 | Application de l’organisation | Aplicación de la organización | Organisations-App | Aplicação da organização | Aplicativo da organização | 組織自建應用 | 组织自建应用 | Aplikasi organisasi | — |
 | **Store app** | 商店应用 | 商店應用程式 | ストアアプリ | 스토어 앱 | Application de la boutique | Aplicación de la tienda | Store-App | Aplicação da loja | Aplicativo da loja | 商店應用 | 商店应用 | Aplikasi toko | — |
 | **MR** | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | — |
+| **Interactive view** | 交互视图 | 互動視圖 | インタラクティブビュー | 대화형 보기 | Vue interactive | Vista interactiva | Interaktive Ansicht | Vista interativa | Visualização interativa | 互動視圖 | 交互视图 | Tampilan interaktif | — |
 | **Subtle reminders** | 轻提醒 | 輕提醒 | 控えめな通知 | 은은한 알림 | Alertes discrètes | Avisos discretos | Dezente Hinweise | Avisos discretos | Avisos discretos | 輕提醒 | 轻提醒 | Pengingat halus | — |
 | **Issue** | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | 이슈 | issue | Incidencia | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | zh-CN: 工单；zh-CN: 议题；zh-TW: 工單；zh-TW: 議題；zh-Hant-x-lzh: 工單；zh-Hant-x-lzh: 議題；zh-Hans-x-lzh: 工单；zh-Hans-x-lzh: 议题；ja: 課題（仅当英文含 Issue） |
 | **Lark** | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | — |
@@ -64,6 +65,7 @@
 | **Responses** | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | — |
 | **OpenClaw** | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | — |
 | **Plugin** | 插件 | 插件 | プラグイン | 플러그인 | plugin | Complemento | `Plugin`（保留英文） | plugin | plugin | 法器 | 法器 | `Plugin`（保留英文） | zh-CN: Plugin；zh-CN: plugin；zh-TW: Plugin；zh-TW: plugin；zh-TW: 外掛；zh-Hant-x-lzh: 外掛；zh-Hans-x-lzh: 插件 |
+| **Plugin view** | 插件交互视图 | 插件互動視圖 | プラグインビュー | 플러그인 보기 | Vue de plugin | Vista de complemento | Plugin-Ansicht | Vista de plugin | Visualização de plugin | 法器互動視圖 | 法器交互视图 | Tampilan plugin | — |
 | **Privacy Policy** | 隐私政策 | 隱私政策 | プライバシーポリシー | 개인정보 처리방침 | Politique de confidentialité | Política de privacidad | Datenschutzerklärung | Política de Privacidade | Política de Privacidade | 隱私政策 | 隐私政策 | Kebijakan Privasi | zh-TW: 隱私協議（仅当英文含 Privacy Policy）；zh-CN: 隐私协议（仅当英文含 Privacy Policy） |
 | **Project** | 项目 | 專案 | プロジェクト | 프로젝트 | projet | Proyecto | Projekt | Projeto | Projeto | 案 | 案 | Proyek | zh-CN: Project；zh-TW: Project |
 | **Provider** | 供应商 | 供應商 | プロバイダー | 제공자 | fournisseur | Proveedor | Anbieter | Fornecedor | Provedor | 供方 | 供方 | Penyedia | zh-CN: 提供方；zh-CN: 提供商；zh-TW: 提供方；zh-TW: 提供商；ja: 提供元（仅当英文含 Provider）；ja: 事業者（仅当英文含 Provider）；ko: 공급자；ko: 제공업체 |
@@ -511,6 +513,7 @@
 - **Organization app** — 飞书应用类型标识，供组织切换提示识别新旧机器人；不同于 Cindy 个人/组织身份。用户确认不展示 App ID。
 - **Store app** — 飞书应用类型标识，供组织切换提示识别新旧机器人；不同于 Cindy 个人/组织身份。用户确认不展示 App ID。
 - **MR** — GitLab Merge Request 的平台名称，界面保留 MR 与 !编号；不同于 GitHub PR。
+- **Interactive view** — 插件和自定义 MCP 都可提供交互视图。卡片默认标题、版本提示等两种来源共用的界面文案用此词。
 - **Subtle reminders** — 灵动岛设置：新消息、待回复和错误通过图标变化提示，不向下弹出通知卡片；手动点击展开完整任务列表保持不变。
 - **Issue** — 保留英文（2026-07 裁决）。现状「工单」32 /「议题」4 是既有 bug 的来源：列表按钮写「新建议题」、点进去页面标题写「新建工单」。「问题」不入 forbidden——它在「修复问题和失败」这类泛指语境下是正常中文，不是 Issue 的误译。checkCase 关闭：issue 同时是常用英语单词，prompt 模板里的 "fix the issue" 是正常用法，做大小写约束会制造 9 处假阳性。（2026-07 修正：ko 原声明 Issue 仅 3 处，实测 이슈 45 处才是主流，改随本语言主流；ja 的 Issue 43:2 保持不变。）ja 的「課題」同样是多义词（问题 / 课题），按 whenEn=Issue 条件禁用——插件创建 prompt 里的 "define the problem" 用「課題」是正确的。豁免两个 Jira capability:那里指的是 Jira 自己的记录类型,日文 UI 的既定叫法是「課題」,保留英文反而与用户实际看到的 Jira 界面对不上。产品自身的 Issue 不受影响。 菜单入口(titleBar.menuItems.issues 与系统菜单 labels.issues)刻意不用术语:那里回答的是「点这里能干什么」,邻居全是动作短语(帮助 / 检查更新 / 最新更新介绍),夹一个英文名词既断风格,也让不熟悉 GitHub 的用户不知道该不该点 —— zh-CN 用「问题反馈」、ja 用「フィードバック」(ja 同级项同样全是日文,原先的 Issue 一样孤立)。这不是把 Issue 译成那些词:指代该类对象的位置(页面标题、正文、提示)仍写 Issue,因为点进去就跳 GitHub,名字必须对得上 —— 判据与 ja 的 Jira 豁免同源(跟用户实际看到的外部界面一致)。en 保持 Issues、ko 保持 이슈(各自在本语言里本就是自然的入口词)。
   - 豁免范围：`desktop:scheduler.editor.script.capabilityDescs.jira_comment`、`desktop:scheduler.editor.script.capabilityDescs.jira_read`
@@ -524,6 +527,7 @@
 - **OpenClaw** — 腾讯授权页可能展示的外部产品名称，客户端仅按原品牌名展示；先登记为 proposed，待产品术语评审后再决定是否固化。
 - **Plugin** — 中文一律「插件」，不保留英文原词（现状 94:4）。历史上 Ghost / Plugin 两种叫法并存，对外统一为「插件」。
   - 豁免范围：`desktop:settings.ghosts.market.sources.sourcePlaceholder`、`desktop:settings.ghosts.market.sources.sparsePlaceholder`
+- **Plugin view** — 仅指插件提供的交互视图。适用于能确定来源是插件的文案；与自定义 MCP 共用的文案用 Interactive view。
 - **Privacy Policy** — Privacy Policy 是同一份法律文件。简中统一使用「隐私政策」，繁中统一使用「隱私政策」（此前简中桌面设置页与登录弹窗曾混用「隐私协议」）。禁用项按英文源限定，避免误伤真正指 Agreement 的文案。
 - **Project** — 中文一律「项目」（现状 119:15）。同一个侧边栏里筛选叫「项目」、批量操作提示叫「Project」是既有 bug。小写 project 不入 forbidden——它常出现在路径与文件名里（project.json）。
 - **Provider** — 中文用「供应商」（现状 36:18 领先简称）。全称「模型供应商」在需要消歧的位置仍可用。「提供商」「提供方」是同义漂移，禁用——设置页标题写「模型供应商」、它自己的表单写「提供商」是既有 bug。豁免 ssoVerificationSubtitle：那里的「身份提供方」是 SSO / SAML 领域 Identity Provider 的标准中文术语，与模型供应商是两个概念。该文案在 desktop locale 与 mobile 影子 catalog 各有一份副本，两处都要豁免。（2026-07 修正：ko 原声明 제공업체 仅 6 处，实测 제공자 32 处为主流，改随主流。）ja 的「提供元」是多义词——同时表示 "source"（来源），因此按 whenEn=Provider 条件禁用；无条件禁会把「共有元の提供元を信頼できるか」这类 source 语境一并换掉。豁免 creditParity 两条:那里的 third-party providers 指支付渠道/收单机构,不是模型供应商——ja 用「事業者」、zh-CN 用「第三方渠道」都对,套上「プロバイダー」反而会让用户以为是模型服务商在收钱。(2026-07 更新:billing 弃用「点数」概念改用金额/余额,creditParityCny/Usd 两条文案已删除,对应豁免一并移除。)
@@ -858,10 +862,6 @@ Apple 的实时活动（ActivityKit）。沿用 Apple 各地区官方译名；Ci
 ### Black Cat
 
 灵动岛角色皮肤名(设置页「图标皮肤」列表)。角色本体是黑猫形象,四语先采用直译并登记为待讨论,避免后续界面出现「ブラックキャット / 블랙캣」等音译与直译混用。
-
-### MCP App
-
-标准 MCP Apps 协议提供的交互应用；卡片标题与消息来源沿用协议名称，各语言保留 MCP App，待术语评审后固化。
 
 ### Merge conflict
 

@@ -201,6 +201,27 @@ function createHarness(overrides = {}) {
   return { maker, events, persisted, queue, onHubEvent };
 }
 
+test('companion resource refresh retires the old runtime on the next send', { timeout: 30_000 }, async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'refresh-companion-resources';
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const before = h.maker.getSession(id);
+  h.queue.refreshCompanionResources(id);
+  assert.equal(h.maker.getSession(id), before);
+  const delivered = Promise.withResolvers();
+  t.after(h.maker.onSent(sessionId => {
+    if (sessionId === id && h.maker.getSession(id)?.sent.includes('second')) delivered.resolve();
+  }));
+  before.emit({ type: 'done', data: {} });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' });
+  await delivered.promise;
+  const after = h.maker.getSession(id);
+  assert.notEqual(after, before);
+  assert.deepEqual(before.sent, ['first']);
+  assert.deepEqual(after.sent, ['second']);
+});
+
 test('an input written while the task is paused keeps the user pause', async t => {
   const h = createHarness();
   t.after(() => h.queue.dispose());

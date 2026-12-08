@@ -170,7 +170,7 @@ export function assertReadOnlyRemoteGitArgs(
   }
 }
 
-function hardenedRemoteGitArgs(args: readonly string[]): readonly string[] {
+export function hardenedRemoteGitArgs(args: readonly string[]): readonly string[] {
   if (args[0] === 'diff' || args[0] === 'diff-tree' || args[0] === 'log') {
     return [args[0], '--no-ext-diff', '--no-textconv', ...args.slice(1)];
   }

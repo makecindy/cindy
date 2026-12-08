@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { lstatSync, readlinkSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 
@@ -11,7 +11,7 @@ import {
   type DesktopProcessIdentity,
 } from '../desktopProcessIdentity.js';
 import type { WorkspaceMigrationPhase } from '../../shared/workspaceMigration.js';
-import { copyTree, directoryIdentity, entry, inside, inspectTree } from './tree.js';
+import { copyTree, directoryIdentity, entry, inside, inspectTree, workspaceEntryIdentity } from './tree.js';
 import {
   beginWorkspaceMigrationStartupProgress,
   type WorkspaceMigrationStartupProgressJob,
@@ -827,6 +827,49 @@ export async function assertWorkspaceMoveReady(ownerRoot: string, botId: string)
       ? 'MOVED_WORKSPACE_UNAVAILABLE'
       : 'WORKSPACE_MOVE_RECOVERY_REQUIRED',
   );
+}
+
+export class WorkspaceResourceError extends Error {}
+
+export async function captureWorkspaceResources(ownerRoot: string, botId: string) {
+  const { source, journal } = locations(ownerRoot, botId);
+  const stat = (file: string) => lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  const message = 'Companion workspace is unavailable or changed; reconnect it and retry';
+  try {
+    const journalDir = stat(path.dirname(journal));
+    if (journalDir && !journalDir.isDirectory()) throw new WorkspaceResourceError(message);
+    const receipt = await read(ownerRoot, botId);
+    const redirect = activeRedirect(source, receipt);
+    const logical = stat(source);
+    const link = redirect && logical?.isSymbolicLink() ? readlinkSync(source) : undefined;
+    if (receipt && (redirect || !['pending', 'cancelled'].includes(receipt.phase)) && !await usableWorkspace(ownerRoot, receipt)) {
+      throw new WorkspaceResourceError(message);
+    }
+    if (logical && (redirect ? !logical.isSymbolicLink() : !logical.isDirectory())) throw new WorkspaceResourceError(message);
+    if (redirect && !logical) throw new WorkspaceResourceError(message);
+    const directory = redirect ?? source;
+    const expected = receipt?.phase === 'completed' ? receipt.targetIdentity : redirect ? receipt?.sourceIdentity
+      : logical ? workspaceEntryIdentity(logical) : undefined;
+    const logicalId = logical ? workspaceEntryIdentity(logical) : undefined;
+    const assertCurrent = () => {
+      try {
+        const current = stat(source);
+        const target = redirect ? stat(directory) : current;
+        if ((current && (redirect ? !current.isSymbolicLink() : !current.isDirectory())) ||
+          (logicalId && (!current || workspaceEntryIdentity(current) !== logicalId)) ||
+          (expected && (!target?.isDirectory() || workspaceEntryIdentity(target) !== expected)) ||
+          (redirect && (!current || readlinkSync(source) !== link))) {
+          throw new WorkspaceResourceError(message);
+        }
+        for (const relative of ['.agents', '.agents/skills']) {
+          const child = stat(path.join(directory, relative));
+          if (child && !child.isDirectory()) throw new WorkspaceResourceError(message);
+        }
+      } catch { throw new WorkspaceResourceError(message); }
+    };
+    assertCurrent();
+    return { directory, assertCurrent };
+  } catch { throw new WorkspaceResourceError(message); }
 }
 
 export async function provisionDecoupledWorkspace(
