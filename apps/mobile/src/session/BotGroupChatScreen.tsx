@@ -148,6 +148,7 @@ import {
   type BotGroupIdentityLookup,
   type BotGroupPlanCardAction,
 } from './BotGroupPlan';
+import { hasActiveNativeModal, useHasActiveNativeModal } from './nativeModalPresentation';
 import { BotGroupSettingsSheet } from './BotGroupSettingsSheet';
 import { MessageScrollToBottomButton } from './MessageScrollToBottomButton';
 import { BotGroupWorkArea } from './BotGroupWorkArea';
@@ -208,6 +209,7 @@ const REPLY_AVATAR_GAP = 10;
 const COMPACT_BUBBLE_MAX_CHARS = 140;
 
 type BotGroupChatScreenProps = {
+  drawerCoveringChat?: boolean;
   deviceId: string; deviceName: string; groupId: string; messageId?: string; notificationResponse?: string; threadRootId?: string;
 };
 
@@ -239,7 +241,7 @@ function UnsupportedRemoteThread({ deviceId, deviceName, groupId }: BotGroupChat
   </SafeAreaView>;
 }
 
-function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notificationResponse, threadRootId }: BotGroupChatScreenProps) {
+function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId, messageId, notificationResponse, threadRootId }: BotGroupChatScreenProps) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -417,12 +419,12 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const latestPreviewVisibility = useScrollViewMessageVisibility(
     `${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? ''}:latest`,
     useMemo(() => latestGroup?.messages.map(message => message.id) ?? [], [latestGroup?.messages]),
-    focused && foreground,
+    focused && foreground, floatingHeader ? headerHeight : 0,
   );
   const readingPreviewVisibility = useScrollViewMessageVisibility(
     `${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? ''}:reading`,
     useMemo(() => start !== null ? page.messages.map(message => message.id) : [], [start, page.messages]),
-    focused && foreground,
+    focused && foreground, floatingHeader ? headerHeight : 0,
   );
   const previewVisibility = start !== null ? readingPreviewVisibility : latestPreviewVisibility;
   const viewportOwner = `${user?.id ?? ''}:${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? 'main'}`;
@@ -503,7 +505,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     });
     return () => { active = false; };
   }, [visit, restoringLocalRead, user?.id, deviceId, groupId]);
-  const waitingForRead = mainGroupTimeline && (serverGroup && chat.verified === false
+  const waitingForRead = mainGroupTimeline && (serverGroup && chat.online && chat.verified === false
     || restoringLocalRead);
   if (mainGroupTimeline && group && visit.boundary === undefined) {
     if (chat.verified !== false) visit.throughSequence ??= BigInt(latestSequence);
@@ -586,15 +588,15 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const warmLatestKey = `${viewportOwner}:${latestGroup?.historyRevision ?? ''}`;
   const [warmLatestOwner, setWarmLatestOwner] = useState<string | null>(null);
   const [dismissedReadingOwner, setDismissedReadingOwner] = useState<string | null>(null);
-  const messageLayoutRef = useRef<(id: string, y: number, height: number) => void>(() => {});
+  const messageLayoutRef = useRef<GroupMessageLayout>(() => {});
   const messageUnmountRef = useRef<(id: string) => void>(() => {});
-  const latestMessageLayout = useCallback((id: string, y: number, height: number) => {
-    latestPreviewVisibility.setLayout(id, { y, height });
+  const latestMessageLayout = useCallback((id: string, y: number, height: number, contentHeight: number) => {
+    latestPreviewVisibility.setLayout(id, { y, height: contentHeight });
     if (readingModeRef.current) {
       warmLatestViewport.current.messagePositions.set(id, y);
       warmLatestViewport.current.messageHeights.set(id, height);
     } else {
-      messageLayoutRef.current(id, y, height);
+      messageLayoutRef.current(id, y, height, contentHeight);
     }
   }, [latestPreviewVisibility]);
   const latestMessageUnmount = useCallback((id: string) => {
@@ -747,6 +749,23 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     read();
     return unsubscribe;
   }, [readTarget, catchup, focused, foreground, previewVisibility, mask.markRead, mask.mentions]);
+  const modalPresented = useHasActiveNativeModal();
+  const timelineCovered = drawerCoveringChat || modalPresented || settings || threadsOpen || maskSettings || !!catchup || (diagramAvailable && diagram?.owner === viewportOwner);
+  const markFailureRead = chat.markFailureRead;
+  useEffect(() => {
+    if (!focused || !foreground || timelineCovered || !markFailureRead || !group) return;
+    const subscriptions = group.messages.filter(message => message.runtimeFailureCode && message.id.startsWith('execution-failure:'))
+      .map(message => {
+        const read = () => {
+          if (hasActiveNativeModal() || AppState.currentState !== 'active' || !previewVisibility.isVisible(message.id)) return;
+          markFailureRead(message.id, message.createdAt, message.failureSourceMessageId);
+        };
+        const unsubscribe = previewVisibility.subscribe(message.id, read);
+        read();
+        return unsubscribe;
+      });
+    return () => subscriptions.forEach(unsubscribe => unsubscribe());
+  }, [focused, foreground, timelineCovered, group, previewVisibility, markFailureRead]);
   const loadForJump = useRef(false);
   const [jumpPass, setJumpPass] = useState(0);
   useEffect(() => {
@@ -920,8 +939,8 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     setReplyTo(botGroupQuoteFromMessage(original));
     composerRef.current?.replyToAuthor(original.authorBotId);
   }, []);
-  const messageLayout = useCallback((id: string, y: number, height: number) => {
-    previewVisibility.setLayout(id, { y, height });
+  const messageLayout = useCallback((id: string, y: number, height: number, contentHeight: number) => {
+    previewVisibility.setLayout(id, { y, height: contentHeight });
     messagePositions.current.set(id, y); messageHeights.current.set(id, height);
     const anchor = pagingAnchor.current;
     if (anchor?.id === id && group?.messages.some(message => message.threadRootId === threadRootId && !anchor.ids.has(message.id)
@@ -1340,7 +1359,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       onOpenTopic: !deviceId && chat.server ? openTopic : undefined,
       onRevealShare: revealShare,
       onShare: chat.shareToMain ? shareToMain : undefined,
-      onReact: !deviceId && chat.server && !direct && chat.react ? react : undefined,
+      onReact: !deviceId && chat.server && !direct ? react : undefined,
       onLoadReactors: chat.reactors,
       selectedImages,
       imageShareBusy,
@@ -1633,33 +1652,34 @@ type GroupTimelineScrollConfig = {
 };
 const GroupTimelineScrollContext = createContext<GroupTimelineScrollConfig | null>(null);
 
+type GroupMessageLayout = (id: string, y: number, height: number, contentHeight: number) => void;
+
 type GroupCellGeometry = {
   listRef: RefObject<LegendListRef | null>;
   top: number;
-  layout?: (id: string, y: number, height: number) => void;
+  layout?: GroupMessageLayout;
   unmount?: (id: string) => void;
 };
 const GroupCellLayout = createContext<GroupCellGeometry | null>(null);
 
 function BotGroupTimelineCell({ id, itemKey, bottomSpacing = spacing.xl, children }: { id: string; itemKey: string; bottomSpacing?: number; children: ReactNode }) {
   const geometry = useContext(GroupCellLayout);
-  const height = useRef(0);
+  const height = useRef<number | null>(null);
   const latest = useRef(geometry); latest.current = geometry;
+  const report = useCallback(() => {
+    const current = latest.current;
+    const y = current?.listRef.current?.getState().positionByKey(itemKey);
+    if (!current || y === undefined || height.current === null) return;
+    current.layout?.(id, y + current.top, height.current, Math.max(0, height.current - bottomSpacing));
+  }, [id, itemKey, bottomSpacing]);
   useLayoutEffect(() => {
-    const state = geometry?.listRef.current?.getState();
-    const report = () => {
-      const y = latest.current?.listRef.current?.getState().positionByKey(itemKey);
-      if (y !== undefined && height.current > 0) latest.current?.layout?.(id, y + latest.current.top, height.current);
-    };
     report();
-    const unsubscribe = state?.listenToPosition(itemKey, report);
-    return unsubscribe;
-  }, [id, itemKey, geometry]);
+    return geometry?.listRef.current?.getState().listenToPosition(itemKey, report);
+  }, [itemKey, geometry, report]);
   useLayoutEffect(() => () => latest.current?.unmount?.(id), [id]);
   return <View testID={'botGroup.row.' + id} style={{ paddingBottom: bottomSpacing }} onLayout={event => {
     height.current = event.nativeEvent.layout.height;
-    const y = geometry?.listRef.current?.getState().positionByKey(itemKey);
-    if (y !== undefined) geometry?.layout?.(id, y + geometry.top, height.current);
+    report();
   }}>{children}</View>;
 }
 
@@ -1670,7 +1690,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
   keyExtractor: NonNullable<LegendListProps<GroupTimelineEntry>['keyExtractor']>;
   bottomSpacingFor?: (entry: GroupTimelineEntry, index: number) => number;
   header: ReactNode; footer: ReactNode;
-  onMessageLayout?: (id: string, y: number, height: number) => void;
+  onMessageLayout?: GroupMessageLayout;
 }) {
   const scroll = useContext(GroupTimelineScrollContext);
   const localRef = useRef<LegendListRef>(null);
@@ -1742,7 +1762,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onContinue(): void;
   onPlanAction(action: MobilePlanAction, planId: string, revision?: number, autoContinue?: boolean): void;
   onEditStep(planId: string, step: BotGroupPlanStepView, action: 'reassign' | 'remove' | 'skip', botId?: string, revision?: number): void;
-  onMessageLayout?: (id: string, y: number, height: number) => void;
+  onMessageLayout?: GroupMessageLayout;
   onLocateMessage?: (id: string) => void;
   highlightId?: string;
   onReply?: (message: BotGroupMessageView) => void;

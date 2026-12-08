@@ -135,6 +135,15 @@ describe('createWorktree naming authority', () => {
     });
   }
 
+  it('reports the occupied managed directory without modifying the conflicting file', async () => {
+    const occupied = path.join(baseRepo, '.cindy-worktrees');
+    fs.writeFileSync(occupied, 'keep');
+    await expect(create('first')).resolves.toEqual({
+      ok: false, error: { kind: 'unknown', message: '项目中的 .cindy-worktrees 已被占用，无法创建工作树目录' },
+    });
+    expect(fs.readFileSync(occupied, 'utf8')).toBe('keep');
+  });
+
   it('appends the managed directory exclusion once without changing existing rules or .gitignore', async () => {
     const exclude = path.join(baseRepo, '.git', 'info', 'exclude');
     fs.mkdirSync(path.dirname(exclude), { recursive: true });

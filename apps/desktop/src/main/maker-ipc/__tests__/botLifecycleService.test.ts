@@ -56,7 +56,8 @@ function createDatabase(): Database.Database {
     CREATE TABLE messages (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-      content TEXT NOT NULL
+      content TEXT NOT NULL,
+      client_id TEXT, role TEXT, agent_kind TEXT, agent_meta TEXT
     );
     CREATE TABLE mcp_app_view_states (
       message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -417,6 +418,33 @@ describe('Bot lifecycle coordinator', () => {
       [],
     );
     expect(result).toMatchObject({ action: 'delete', status: 'deleted' });
+  });
+
+  it.each([
+    { name: 'only the Host opening', retain: false },
+    { name: 'real user history', retain: true, role: 'user' },
+    { name: 'real assistant history', retain: true, role: 'assistant' },
+    { name: 'unknown legacy history', retain: true, legacy: true },
+  ])('preserves the opening identity through the full archive and delete lifecycle: $name', async testCase => {
+    const text = 'Hi, I can help.';
+    const agentMeta = testCase.legacy ? null : JSON.stringify({ botOpening: { botId: 'bot-1', invitationId: 'inv-1', text } });
+    sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, agent_meta)
+      VALUES ('opening', 'canonical', 'bot-opening:inv-1', 'assistant', ?, ?)`).run(text, agentMeta);
+    if (testCase.role) sqlite.prepare(`INSERT INTO messages (id, session_id, role, content)
+      VALUES ('real-history', 'canonical', ?, 'Keep this history')`).run(testCase.role);
+    const before = sqlite.prepare('SELECT * FROM messages ORDER BY id').all();
+    const deletion = vi.fn(async (botId: string, sessionIds: string[], keepTaskHistory: boolean, projectSessionIds?: string[]) => {
+      expect(row(sqlite, 'bot_session_links', 'link-canonical')).toMatchObject({ role: 'history' });
+      await runWorkerTx(sqlite, { name: 'bots.deleteProfile', args: { botId, sessionIds, keepTaskHistory, projectSessionIds, at: 10 } });
+    });
+    await service({ deleteProfileAndDetachSessions: deletion }).run({
+      botId: 'bot-1', action: 'delete', confirmName: 'Helper', keepTaskHistory: true,
+    });
+    expect(deletion).toHaveBeenCalledOnce();
+    expect(row(sqlite, 'sessions', 'canonical')).toMatchObject({
+      source: testCase.retain ? 'desktop' : 'bot', status: testCase.retain ? 'archived' : 'deleted',
+    });
+    expect(sqlite.prepare('SELECT * FROM messages ORDER BY id').all()).toEqual(before);
   });
 
   it('takes the teammate project and the tasks in it along when deleting', async () => {

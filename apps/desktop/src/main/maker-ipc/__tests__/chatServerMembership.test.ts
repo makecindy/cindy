@@ -7,7 +7,7 @@ vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ re
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('../chatInviteShares.js', () => ({ chatInviteShareBase: () => 'https://share.example',
   createChatInviteShare: async () => 'https://share.example/chat-invite/test', notifyChatInviteRevoked: vi.fn(), resolveChatInviteShare: vi.fn() }));
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay: () => false, read: () => null, save: vi.fn(), forget: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
 vi.mock('node:fs', async (importOriginal) => {
@@ -132,9 +132,10 @@ describe('Chat Server membership notices', () => {
     for (const room of [roomId, other]) {
       expect(await service.chatServer!.manage({ groupId: room, action: { type: 'read', messageId: bodies[room]!.id } })).toEqual({ ok: true });
     }
-    const operations = fixture.handle.mock.calls.filter(([route]) => String(route).endsWith('/read')).map(([, , body]) => body.operationId);
-    expect(operations).toEqual([`read-main:${roomId}:5`, `read-main:${other}:5`]);
-    expect(new Set(operations).size).toBe(2);
+    await vi.waitFor(() => {
+      const operations = fixture.handle.mock.calls.filter(([route]) => String(route).endsWith('/read')).map(([, , body]) => body.operationId);
+      expect(operations).toEqual([`read-main:${roomId}:5`, `read-main:${other}:5`]);
+    });
   });
 
   it('reads a persisted join into the main timeline and sidebar using its name snapshot', async () => {
@@ -215,6 +216,34 @@ describe('Chat Server membership notices', () => {
     expect(changed).toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
     expect(fixture.handle.mock.calls.some(([route, method]) => method === 'POST' && route.includes('/messages'))).toBe(false);
+  });
+
+  it('restores a hidden joined group through the desktop service and reopens it', async () => {
+    lifecycle();
+    const original = fixture.handle.getMockImplementation()!;
+    let hidden = true;
+    let revision = 1;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route.startsWith('/conversation-list-state?')) return { body: [{ conversationId: roomId, hidden, revision }] };
+      if (route === '/conversations?limit=100&includeHidden=true') return {
+        body: [{ id: roomId, name: 'Group', kind: 'group', state: 'joined', archived: false, list_hidden: hidden, list_revision: revision }],
+      };
+      if (route === '/conversations/' + roomId + '/list-state') {
+        hidden = body.hidden;
+        return { body: { conversationId: roomId, hidden, revision: ++revision } };
+      }
+      return original(route, method, body);
+    });
+    expect(await service.listGroups()).toEqual({ ok: true, groups: [] });
+    expect(await service.chatServer!.hiddenGroups!({ type: 'list' })).toMatchObject({
+      ok: true, groups: [{ id: roomId, name: 'Group', revision: 1 }],
+    });
+    expect(await service.chatServer!.hiddenGroups!({ type: 'restore', id: roomId, revision: 1 })).toMatchObject({ ok: true });
+    expect(fixture.handle).toHaveBeenCalledWith('/conversations/' + roomId + '/list-state', 'POST', {
+      operationId: expect.any(String), hidden: false, expectedRevision: 1,
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ change: 'list', listState: { conversationId: roomId, hidden: false, revision: 2 } }), undefined);
   });
 
   it('resyncs personal state and resumes actor events at the reset head', async () => {
