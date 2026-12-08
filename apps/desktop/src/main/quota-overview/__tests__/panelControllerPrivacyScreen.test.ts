@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   canActivate: false,
-  activateAwayGuardNow: vi.fn(async () => ({ ok: true as const })),
+  activateAwayGuardFromNativeMenu: vi.fn(async () => ({ ok: true as const })),
 }));
 
 vi.mock('electron', () => ({
@@ -16,7 +16,7 @@ vi.mock('electron', () => ({
 
 vi.mock('../../remote-desktop/awayGuardService.js', () => ({
   canActivateAwayGuard: () => mocks.canActivate,
-  activateAwayGuardNow: mocks.activateAwayGuardNow,
+  activateAwayGuardFromNativeMenu: mocks.activateAwayGuardFromNativeMenu,
 }));
 vi.mock('../../remote-desktop/privacyScreenPresence.js', () => ({
   isLocalPrivacyScreenActive: () => false,
@@ -133,7 +133,7 @@ function makeView(gate?: 'sign-in'): MenubarView {
 
 afterEach(() => {
   mocks.canActivate = false;
-  mocks.activateAwayGuardNow.mockClear();
+  mocks.activateAwayGuardFromNativeMenu.mockClear();
 });
 
 describe('QuotaPanelController privacy screen integration', () => {
@@ -175,8 +175,7 @@ describe('QuotaPanelController privacy screen integration', () => {
     expect(published.at(-1)?.privacyScreenAvailable).toBe(true);
 
     controller.handle({ type: 'activate-privacy-screen' });
-    expect(mocks.activateAwayGuardNow).toHaveBeenCalledTimes(1);
-    expect(mocks.activateAwayGuardNow).toHaveBeenCalledWith({ notifyOnFailure: true });
+    expect(mocks.activateAwayGuardFromNativeMenu).toHaveBeenCalledTimes(1);
 
     controller.stop();
   });

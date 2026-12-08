@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { release as osRelease } from 'node:os';
-import { app, BrowserWindow, ipcMain, powerMonitor, powerSaveBlocker, screen } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, screen, shell } from 'electron';
 import type { DesktopPermissionStatus } from '@cindy/device-link';
+import { MAC_ACCESSIBILITY_SETTINGS_URL } from '../computer-permission-guide/request';
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop';
@@ -100,9 +101,8 @@ async function readWindowsDisplayOff(): Promise<number[]> {
 }
 
 let controller: AwayGuardController | null = null;
-let notifyAwayGuardFailure: ((reason: AwayGuardFailure) => void) | null = null;
 let pendingActivation: Promise<AwayGuardActivateResult> | null = null;
-let pendingActivationShouldNotify = false;
+let nativeFailureDialogOpen = false;
 let hostPolicy: { enabled(): boolean; awayAfterMs(): number; needsDisplay(): boolean } | null =
   null;
 
@@ -111,26 +111,20 @@ export function canActivateAwayGuard(): boolean {
 }
 
 export function activateAwayGuardNow(options?: {
-  notifyOnFailure?: boolean;
   delayMs?: number;
 }): Promise<AwayGuardActivateResult> {
-  if (options?.notifyOnFailure) pendingActivationShouldNotify = true;
   if (pendingActivation) return pendingActivation;
-  pendingActivationShouldNotify = Boolean(options?.notifyOnFailure);
   const delayMs = options?.delayMs ?? AWAY_GUARD_ACTIVATE_DELAY_MS;
   const run = (async (): Promise<AwayGuardActivateResult> => {
     const target = controller;
     if (!supportsAwayGuard() || !target) {
-      if (pendingActivationShouldNotify) notifyAwayGuardFailure?.('unavailable');
       return { ok: false, reason: 'unavailable' };
     }
     const permission = await prepareAwayGuardPermission();
     if (permission === 'missing') {
-      if (pendingActivationShouldNotify) notifyAwayGuardFailure?.('permission');
       return { ok: false, reason: 'permission' };
     }
     if (permission === 'unknown') {
-      if (pendingActivationShouldNotify) notifyAwayGuardFailure?.('unavailable');
       return { ok: false, reason: 'checkFailed' };
     }
     if (!target.inputShielded && delayMs > 0) {
@@ -141,18 +135,64 @@ export function activateAwayGuardNow(options?: {
       return { ok: true };
     } catch (error) {
       log.warn('away guard activation failed', error);
-      const reason = awayGuardFailure(error);
-      if (pendingActivationShouldNotify) notifyAwayGuardFailure?.(reason);
-      return { ok: false, reason };
+      return { ok: false, reason: awayGuardFailure(error) };
     }
   })().finally(() => {
     if (pendingActivation === run) {
       pendingActivation = null;
-      pendingActivationShouldNotify = false;
     }
   });
   pendingActivation = run;
   return run;
+}
+
+async function presentNativeActivationFailure(
+  reason: Extract<AwayGuardActivateResult, { ok: false }>['reason'],
+): Promise<void> {
+  if (nativeFailureDialogOpen) return;
+  nativeFailureDialogOpen = true;
+  try {
+    app.focus({ steal: true });
+    if (reason === 'permission') {
+      const { response } = await dialog.showMessageBox({
+        type: 'warning',
+        message: t('settings.windowBehavior.awayGuard.permissionMissing'),
+        detail: t('settings.windowBehavior.awayGuard.permission'),
+        buttons: [
+          t('regionScreenshot.permission.openSettings'),
+          t('regionScreenshot.permission.later'),
+        ],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (response === 0) await shell.openExternal(MAC_ACCESSIBILITY_SETTINGS_URL);
+      return;
+    }
+    await dialog.showMessageBox({
+      type: 'warning',
+      message: t(
+        reason === 'checkFailed'
+          ? 'settings.windowBehavior.awayGuard.checkFailed'
+          : 'settings.windowBehavior.awayGuard.previewUnavailable',
+      ),
+      noLink: true,
+    });
+  } catch (error) {
+    log.warn('away guard failure dialog failed', error);
+  } finally {
+    nativeFailureDialogOpen = false;
+  }
+}
+
+export async function activateAwayGuardFromNativeMenu(options?: {
+  delayMs?: number;
+}): Promise<AwayGuardActivateResult> {
+  const result = await activateAwayGuardNow(options);
+  if (!result.ok) {
+    await presentNativeActivationFailure(result.reason);
+  }
+  return result;
 }
 
 export function privacyScreenEnabled(): boolean {
@@ -381,7 +421,6 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     return awayAfterMs;
   }
   hostPolicy = { enabled: deps.enabled, awayAfterMs: currentAwayAfterMs, needsDisplay: deps.needsDisplay };
-  notifyAwayGuardFailure = deps.notifyFailure;
   keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
 
   controller = new AwayGuardController({
@@ -448,7 +487,6 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     stopUnlockScreen();
     stopLockScreen();
     monitor?.lockOnExit();
-    notifyAwayGuardFailure = null;
   });
 }
 

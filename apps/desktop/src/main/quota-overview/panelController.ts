@@ -1,7 +1,7 @@
 import { app, Notification } from 'electron';
 import { QUOTA_PANEL_DESIGN } from '../../shared/quotaPanelDesign.js';
 import { dismissLocalDesktopNotification, showLocalDesktopNotification } from '../localDesktopNotification.js';
-import { activateAwayGuardNow, canActivateAwayGuard } from '../remote-desktop/awayGuardService.js';
+import { activateAwayGuardFromNativeMenu, canActivateAwayGuard } from '../remote-desktop/awayGuardService.js';
 import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 
 import type {
@@ -227,7 +227,7 @@ export class QuotaPanelController {
         openMainWindowDeviceManagement();
         return;
       case 'activate-privacy-screen':
-        void activateAwayGuardNow({ notifyOnFailure: true });
+        void activateAwayGuardFromNativeMenu();
         return;
       case 'settings':
         this.updateSettings(command.patch);

@@ -761,7 +761,7 @@ import {
 } from './remote-desktop';
 import { registerLocalNetworkIpc } from './local-network/index.js';
 import {
-  activateAwayGuardNow,
+  activateAwayGuardFromNativeMenu,
   isAwayCoverUp,
   registerAwayGuardIpc,
   startAwayGuard,
@@ -3862,7 +3862,7 @@ function installApplicationMenu(
               {
                 label: labels.openPrivacyScreen,
                 click: () => {
-                  void activateAwayGuardNow({ notifyOnFailure: true });
+                  void activateAwayGuardFromNativeMenu();
                 },
               },
             ]
