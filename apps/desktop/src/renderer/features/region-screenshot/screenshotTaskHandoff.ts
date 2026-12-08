@@ -13,6 +13,7 @@ import {
   captureDraftRecoveryScope,
   flushDraft,
   getDraft,
+  hasComposerVoiceDictation,
   plainTextToTiptapDoc,
   saveDraft,
   type ComposerDraft,
@@ -48,6 +49,7 @@ function restoreAfterSend(
   previous: ComposerDraft,
   url: string | null,
   storageKey = NEW_MAKER_DRAFT_KEY,
+  previousVoiceDictation = false,
 ): void {
   const startedAt = Date.now();
   const owner = getDataOwnerGeneration();
@@ -59,26 +61,29 @@ function restoreAfterSend(
     if (isDataOwnerIdCurrent(owner)) takeComposerSubmitRequest(storageKey);
     const current = scope.get();
     if (!draftHasContent(current)) {
-      scope.save(previous);
+      scope.save(previous, { voiceDictation: previousVoiceDictation });
       return;
     }
-    scope.save({
-      ...previous,
-      text: {
-        type: 'doc',
-        content: [...(previous.text?.content ?? []), ...(current?.text?.content ?? [])],
+    scope.save(
+      {
+        ...previous,
+        text: {
+          type: 'doc',
+          content: [...(previous.text?.content ?? []), ...(current?.text?.content ?? [])],
+        },
+        attachments: [
+          ...new Map(
+            [...previous.attachments, ...(current?.attachments ?? [])].map((file) => [
+              file.url ?? file.path,
+              file,
+            ]),
+          ).values(),
+        ],
+        quotes: [...(previous.quotes ?? []), ...(current?.quotes ?? [])],
+        browserComments: [...(previous.browserComments ?? []), ...(current?.browserComments ?? [])],
       },
-      attachments: [
-        ...new Map(
-          [...previous.attachments, ...(current?.attachments ?? [])].map((file) => [
-            file.url ?? file.path,
-            file,
-          ]),
-        ).values(),
-      ],
-      quotes: [...(previous.quotes ?? []), ...(current?.quotes ?? [])],
-      browserComments: [...(previous.browserComments ?? []), ...(current?.browserComments ?? [])],
-    });
+      { voiceDictation: previousVoiceDictation },
+    );
   };
   finishPendingRestore = restore;
   const check = () => {
@@ -202,21 +207,27 @@ export function applyScreenshotComposeRequest(
   if (request.action === 'remote-hand-back') {
     const { storageKey, targetPath } = resolveRemoteTargetDraftKey(request, pathname);
     takeComposerSubmitRequest(storageKey);
+    flushDraft(storageKey);
     const existing = getDraft(storageKey);
+    const existingVoiceDictation = hasComposerVoiceDictation(storageKey);
     const prompt = i18n.t('remoteDesktop.aiBar.handBackPrompt');
+    clearComposerVoiceDictation(storageKey);
     saveDraft(storageKey, {
       text: plainTextToTiptapDoc(prompt),
       attachments: [],
     });
     navigate(targetPath);
+    if (existing && draftHasContent(existing)) {
+      restoreAfterSend(existing, null, storageKey, existingVoiceDictation);
+    }
     requestComposerSubmit({ storageKey });
-    if (existing && draftHasContent(existing)) restoreAfterSend(existing, null, storageKey);
     return;
   }
 
   takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
   const attachment = screenshotAttachment(request);
   const existing = getDraft(NEW_MAKER_DRAFT_KEY);
+  const existingVoiceDictation = hasComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
   if (request.action === 'ask') {
     saveDraft(
       NEW_MAKER_DRAFT_KEY,
@@ -246,6 +257,8 @@ export function applyScreenshotComposeRequest(
     attachments: [attachment],
   });
   navigate('/cc-agent/new');
+  if (existing && draftHasContent(existing)) {
+    restoreAfterSend(existing, request.url, NEW_MAKER_DRAFT_KEY, existingVoiceDictation);
+  }
   requestComposerSubmit({ storageKey: NEW_MAKER_DRAFT_KEY, attachmentUrl: request.url });
-  if (existing && draftHasContent(existing)) restoreAfterSend(existing, request.url);
 }

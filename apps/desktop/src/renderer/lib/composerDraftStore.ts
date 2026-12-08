@@ -482,11 +482,14 @@ export function captureDraftRecoveryScope(sessionId: string) {
   const token = captureDraftDiscardToken(sessionId);
   return {
     get: () => drafts.get(token.ownerScopedKey),
-    save: (draft: ComposerDraft) => {
+    save: (draft: ComposerDraft, opts?: { voiceDictation?: boolean }) => {
       if (!isDraftDiscardTokenCurrent(token)) return;
       saveDraftAtKey(sessionId, token.ownerScopedKey, draft, {
         silent: token.ownerScopedKey !== draftKey(sessionId),
       });
+      if (opts?.voiceDictation && tiptapDocHasContent(draft.text)) {
+        voiceDictatedDraftKeys.add(token.ownerScopedKey);
+      }
     },
   };
 }
