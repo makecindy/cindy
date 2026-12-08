@@ -2819,14 +2819,25 @@ describe('Bot canonical Session lifecycle', () => {
       botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: acpRoute,
     });
     expect(ownerLane.ok).toBe(true);
+  });
 
-    const roLane = await ensureBotGroupLaneSession({
-      botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development',
-    });
+  it.each([['acp', null], ['codex', 'device-2']])('reuses a read-only guest lane with stale %s route fields after the default returns to a local engine', async (agentKind, agentDeviceId) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ harness: 'codex', model: 'gpt-5-primary' }));
+    const input = {
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', projectDir: '/development',
+      chatAccess: { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const },
+    };
+    const roLane = await ensureBotGroupLaneSession(input);
     if (!roLane.ok) throw new Error(roLane.message);
-    h.sqlite!.prepare("UPDATE sessions SET agent_kind = 'acp' WHERE id = ?").run(roLane.sessionId);
+    h.sqlite!.prepare('UPDATE sessions SET agent_kind = ?, agent_device_id = ? WHERE id = ?')
+      .run(agentKind, agentDeviceId, roLane.sessionId);
+    await expect(ensureBotGroupLaneSession(input)).resolves.toMatchObject({
+      ok: true, created: false, sessionId: roLane.sessionId, permissionSynced: true,
+    });
     await expect(ensureBotGroupLaneSession({
-      botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development',
+      ...input, modelRoute: { agentKind: 'acp', model: 'default', providerId: 'acp-plugin:gemini:gemini' },
     })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
   });
 

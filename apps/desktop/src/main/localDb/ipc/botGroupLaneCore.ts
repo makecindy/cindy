@@ -159,7 +159,12 @@ export async function ensureBotGroupLane(
     ? existing.workingDir !== chatDir || priorProject !== wantedProject || modelChanged
     : (!input.plan && (priorProject !== wantedProject || legacyHome)) || modelChanged);
   if (existing && !moves) {
-    if (readOnlyLaneEngineUnsupported(routeKey, existing)) return READ_ONLY_ENGINE_UNSUPPORTED;
+    if (readOnlyLaneEngineUnsupported(routeKey, existing)) {
+      const loaded = await loadProfileRoute();
+      owner.assertCurrent();
+      if (!loaded.ok) return loaded;
+      if (readOnlyLaneEngineUnsupported(routeKey, botSessionRouteFields(loaded.config, loaded.primaryRoute))) return READ_ONLY_ENGINE_UNSUPPORTED;
+    }
     await ports.syncLanePermission(existing.sessionId);
     owner.assertCurrent();
     return { ok: true, sessionId: existing.sessionId, workingDir: existing.workingDir ?? undefined, created: false, permissionSynced: true };

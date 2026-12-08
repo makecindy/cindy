@@ -1306,8 +1306,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     } catch (error) {
       if (error instanceof ReadOnlyEngineUnsupportedError) {
         await postCapabilityNotice(run, 'READ_ONLY_ENGINE_UNSUPPORTED', error.threadRootId);
-        await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
-        return;
+        if (!run.plan) {
+          await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
+          return;
+        }
       }
       await settleExecution(run, {
         sessionId: run.sessionId,
