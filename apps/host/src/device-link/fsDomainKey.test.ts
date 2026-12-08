@@ -3,9 +3,12 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { captureDirIdentity, isPhysicallyWithin, lockDomainKey, sameFsTarget, verifyDirIdentity } from './fsDomainKey.ts';
+import {
+  captureDirIdentity, createFsDomainTools, isPhysicallyWithin, lockDomainKey, sameFsTarget, verifyDirIdentity,
+} from './fsDomainKey.ts';
 
 const sensitiveMount = process.env.CINDY_TEST_FS_DOMAIN_SENSITIVE_DIR;
+const hfsMount = process.env.CINDY_TEST_FS_DOMAIN_HFS_DIR;
 const localApfs = process.platform === 'darwin' && fs.statfsSync(tmpdir(), { bigint: true }).type === 26n;
 const apfs = { skip: !localApfs && 'requires local APFS' };
 const resource = 'schedules';
@@ -129,7 +132,7 @@ test('a stable root lock survives intermediate directory creation and hard-link 
   assert.equal(verifyDirIdentity(held.anchor).kind, 'current');
 });
 
-test('case evidence rechecks both spellings and rebuilds after a contradictory lookup', apfs, async t => {
+test('case evidence rechecks both spellings and rebuilds after a contradictory lookup', apfs, t => {
   const root = fixture(t);
   if (!fs.existsSync(alternateRoot(root))) return t.skip('requires a case-insensitive APFS volume');
   const a = path.join(root, 'Target');
@@ -142,7 +145,7 @@ test('case evidence rechecks both spellings and rebuilds after a contradictory l
   assert.equal(sameFsTarget(a, b).kind, 'different');
   hideAlternate = false;
   assert.deepEqual(sameFsTarget(a, b), { kind: 'uncertain', reason: 'case_probe_changed' });
-  const cold: typeof import('./fsDomainKey.ts') = await import(new URL('./fsDomainKey.ts?cold', import.meta.url).href);
+  const cold = createFsDomainTools();
   assert.deepEqual(sameFsTarget(a, b), cold.sameFsTarget(a, b));
   assert.equal(sameFsTarget(a, b).kind, 'same');
   fs.writeFileSync(a, 'payload', { flag: 'wx' });
@@ -166,11 +169,12 @@ test('nonzero synthetic and zero inode identities fail closed', t => {
   });
   t.mock.method(fs, 'statfsSync', (name: string) => Object.assign(statfs(name, { bigint: true }), { type }));
   assert.equal(sameFsTarget(a, b).kind, 'uncertain');
-  assert.equal(lockDomainKey(root, resource).kind, 'uncertain');
+  assert.equal(lockDomainKey(root, resource).kind, 'key');
   assert.equal(sameFsTarget(path.join(root, 'missing'), path.join(root, 'Missing')).kind, 'uncertain');
   type = 26n;
   forgedIno = 0n;
-  assert.deepEqual(sameFsTarget(a, b), { kind: 'uncertain', reason: 'identity_unavailable' });
+  assert.equal(sameFsTarget(a, b).kind, 'uncertain');
+  if (localApfs) assert.deepEqual(sameFsTarget(a, b), { kind: 'uncertain', reason: 'identity_unavailable' });
   const slowFs = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs'));
   if (process.env.CINDY_TEST_SLOW_FS === '1') assert.ok(slowFs?.first.some((delay: number) => delay > 0));
   t.diagnostic(`slow-fs ${JSON.stringify(slowFs ?? null)}`);
@@ -228,6 +232,7 @@ test('6H-2b-1 classifies physical ancestry through APFS Data aliases and rejects
   if (fs.existsSync(alias)) {
     t.diagnostic(`APFS Data alias lexicalPathsDiffer=${fs.realpathSync.native(ssh) !== fs.realpathSync.native(alias)}`);
     assert.deepEqual(inode(alias), inode(ssh));
+    assert.equal(lock(alias).key, lock(ssh).key);
     assert.equal(isPhysicallyWithin(state, alias).kind, 'within');
     assert.equal(isPhysicallyWithin(path.join(alias, 'State'), ssh).kind, 'within');
   }
@@ -250,4 +255,175 @@ test('6H-2b-1 classifies physical ancestry through APFS Data aliases and rejects
   });
   assert.equal(isPhysicallyWithin(state, ssh).kind, 'uncertain');
   assert.equal(swapped, true);
+});
+
+const linuxTypes = [0xef53n, 0x58465342n, 0x9123683en, 0x01021994n];
+
+test('native state directory locks, known-volume comparisons and replacement checks', t => {
+  const root = fixture(t, hfsMount);
+  const state = path.join(root, 'Café State');
+  const link = path.join(root, 'Linked');
+  fs.mkdirSync(state);
+  fs.symlinkSync(state, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const held = lock(state);
+  assert.equal(lock(link).key, held.key);
+  for (const spelling of ['café state', 'Cafe\u0301 State']) {
+    const alias = path.join(root, spelling);
+    if (fs.existsSync(alias)) {
+      assert.deepEqual(inode(alias), inode(state));
+      assert.equal(lock(alias).key, held.key);
+    }
+  }
+  assert.equal(verifyDirIdentity(held.anchor).kind, 'current');
+  const type = fs.statfsSync(root, { bigint: true }).type;
+  if (hfsMount) assert.equal(type, 25n);
+  const trusted = process.platform === 'darwin' ? type === 25n || type === 26n
+    : process.platform === 'linux' && linuxTypes.includes(type);
+  const { dev, ino } = held.anchor.identity;
+  t.diagnostic(`native ${process.platform} statfs.type=${type}, trusted=${trusted}, hasDeviceAndInode=${!!(dev && ino)}`);
+  assert.equal(sameFsTarget(state, link).kind, trusted ? 'same' : 'uncertain');
+  assert.equal(isPhysicallyWithin(state, root).kind, trusted ? 'within' : 'uncertain');
+  if (process.platform === 'win32') {
+    const longName = path.join(root, 'Folder Long Name');
+    const shortName = path.join(root, 'FOLDER~1');
+    fs.mkdirSync(longName);
+    const shortAlias = fs.existsSync(shortName);
+    t.diagnostic(`native Windows 8.3 alias available=${shortAlias}`);
+    if (shortAlias) {
+      assert.deepEqual(inode(shortName), inode(longName));
+      assert.equal(lock(shortName).key, lock(longName).key);
+    }
+  }
+  fs.renameSync(state, path.join(root, 'Previous'));
+  fs.mkdirSync(state);
+  assert.equal(verifyDirIdentity(held.anchor).kind, 'changed');
+});
+
+function simulatedFs(platform: NodeJS.Platform, cwd: string, type: bigint) {
+  const template = fs.lstatSync(tmpdir(), { bigint: true });
+  const syntax = platform === 'win32' ? path.win32 : path.posix;
+  const entries = new Map<string, { identity: typeof template; physical: string }>();
+  function put(name: string, ino: bigint, { physical = name, dev = 7n, birthtimeNs = 100n, link = false } = {}) {
+    const identity: typeof template = Object.assign(
+      Object.create(Object.getPrototypeOf(template)), template,
+      { dev, ino, birthtimeNs, isDirectory: () => !link, isSymbolicLink: () => link },
+    );
+    entries.set(name, { identity, physical });
+  }
+  function at(name: string) {
+    const entry = entries.get(name) ?? entries.get(syntax.normalize(name));
+    if (!entry) throw Object.assign(new Error('missing ' + name), { code: 'ENOENT' });
+    return entry;
+  }
+  const source = {
+    entry: (name: string) => at(name).identity,
+    realpath: (name: string) => at(name).physical,
+    volumeType: () => type,
+    openDirectory: () => { throw new Error('no directory probe expected'); },
+  };
+  return { tools: createFsDomainTools({ platform, cwd: () => cwd, source }), put, source };
+}
+
+test('injected Linux ext4, XFS, Btrfs and tmpfs accept stable physical identities', () => {
+  for (const type of linuxTypes) {
+    const { tools, put } = simulatedFs('linux', '/state', type);
+    put('/state', 11n);
+    put('/state/child', 12n);
+    put('/alias', 21n, { physical: '/state', dev: 8n, link: true });
+    put('/state-link', 22n, { physical: '/state', link: true });
+    const held = tools.lockDomainKey('.', resource);
+    assert.ok(held.kind === 'key');
+    const alias = tools.lockDomainKey('/alias', resource);
+    assert.ok(alias.kind === 'key');
+    assert.equal(alias.key, held.key);
+    assert.equal(tools.verifyDirIdentity(held.anchor).kind, 'current');
+    assert.equal(tools.sameFsTarget('/state', '/state-link').kind, 'same');
+    assert.equal(tools.sameFsTarget('/state', '/alias').kind, 'uncertain');
+    assert.equal(tools.sameFsTarget('/state', '/state/child').kind, 'different');
+    assert.equal(tools.isPhysicallyWithin('/state/child', '/state').kind, 'within');
+    assert.equal(tools.sameFsTarget('/state/Absent', '/state/absent').kind, 'uncertain');
+  }
+});
+
+test('injected Windows NTFS locks unify casing, short names, junctions and Windows path forms', () => {
+  const { tools, put } = simulatedFs('win32', 'C:\\Host', 0x5346544en);
+  const state = 'C:\\Host\\Long State';
+  const driveRoot = 'C:\\';
+  const link = 'C:\\Host\\Alias';
+  const fileIndex = 9007199254740992n;
+  put(state, fileIndex);
+  put('c:\\host\\long state', fileIndex, { physical: state });
+  put('C:\\Host\\LONGST~1', fileIndex, { physical: state });
+  put(link, 29n, { physical: state, link: true });
+  put(driveRoot, 2n);
+  const first = tools.lockDomainKey(state, resource);
+  assert.ok(first.kind === 'key');
+  for (const name of ['C:/Host/Long State', 'c:\\host\\long state', 'C:\\Host\\LONGST~1',
+    '/Host/Long State', 'Long State', link]) {
+    const result = tools.lockDomainKey(name, resource);
+    assert.ok(result.kind === 'key', name);
+    assert.equal(result.key, first.key, name);
+  }
+  assert.equal(tools.captureDirIdentity(driveRoot).kind, 'directory');
+  assert.equal(tools.captureDirIdentity(link + '\\.').kind, 'uncertain');
+  assert.throws(() => tools.lockDomainKey('C:Long State', resource), TypeError);
+  assert.equal(tools.sameFsTarget(state, state).kind, 'uncertain');
+  assert.equal(tools.isPhysicallyWithin(state, driveRoot).kind, 'uncertain');
+  assert.equal(tools.verifyDirIdentity(first.anchor).kind, 'current');
+  put(state, fileIndex + 1n);
+  assert.equal(tools.verifyDirIdentity(first.anchor).kind, 'changed');
+});
+
+test('Windows UNC fallback locks use the canonical path with absent device and inode numbers', () => {
+  const { tools, put } = simulatedFs('win32', 'C:\\Host', 0n);
+  const share = '\\\\server\\share\\';
+  const directory = share + 'Café';
+  const alias = '\\\\?\\UNC\\SERVER\\Share\\Cafe\u0301';
+  const shortPath = share + 'CAFE~1';
+  put(share, 0n, { dev: 0n });
+  put(directory, 0n, { dev: 0n });
+  put(alias, 0n, { dev: 0n });
+  put(shortPath, 0n, { dev: 0n, physical: directory });
+  const first = tools.lockDomainKey(directory, resource);
+  assert.ok(first.kind === 'key');
+  for (const spelling of [alias, shortPath, '//server/share/Café']) {
+    const result = tools.lockDomainKey(spelling, resource);
+    assert.ok(result.kind === 'key', spelling);
+    assert.equal(result.key, first.key, spelling);
+  }
+  assert.equal(tools.captureDirIdentity(share).kind, 'directory');
+  assert.equal(tools.verifyDirIdentity(first.anchor).kind, 'current');
+  put(directory, 0n, { dev: 0n, birthtimeNs: 101n });
+  assert.equal(tools.verifyDirIdentity(first.anchor).kind, 'changed');
+});
+
+test('unknown, network and synthetic-ID volumes still lock while strict comparisons fail closed', () => {
+  for (const type of [0n, 0x6969n, 0x65735546n, 0x4d44n, 0x2011bab0n]) {
+    const { tools, put, source } = simulatedFs('linux', '/state', type);
+    put('/state', 11n);
+    put('/state/child', 12n);
+    let volumeReads = 0;
+    source.volumeType = () => { volumeReads += 1; return type; };
+    const result = tools.lockDomainKey('/state', resource);
+    assert.ok(result.kind === 'key');
+    assert.equal(tools.verifyDirIdentity(result.anchor).kind, 'current');
+    assert.equal(volumeReads, 0);
+    assert.deepEqual(tools.sameFsTarget('/state', '/state'), { kind: 'uncertain', reason: 'unsupported_filesystem' });
+    assert.equal(tools.isPhysicallyWithin('/state/child', '/state').kind, 'uncertain');
+  }
+});
+
+test('a change of native resolution invalidates a lock even with no inode available', () => {
+  const { tools, put, source } = simulatedFs('win32', 'C:\\State', 0n);
+  const aliased = 'C:\\Alias';
+  const before = 'C:\\Before';
+  const after = 'C:\\After';
+  put(aliased, 0n, { physical: before, link: true, dev: 0n });
+  put(before, 0n, { dev: 0n });
+  put(after, 0n, { dev: 0n });
+  const resolve = source.realpath;
+  let reads = 0;
+  source.realpath = (name: string) => name === aliased && reads++ > 0 ? after : resolve(name);
+  assert.deepEqual(tools.lockDomainKey(aliased, resource), { kind: 'uncertain', reason: 'path_changed' });
+  assert.equal(tools.lockDomainKey('C:\\Missing', resource).kind, 'uncertain');
 });
