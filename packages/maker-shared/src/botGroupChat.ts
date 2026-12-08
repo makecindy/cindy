@@ -42,6 +42,21 @@ export const BOT_GROUP_CAPABILITY_NOTICE_CODES = [
   'GROUP_ASSISTANT_UNAVAILABLE', 'GROUP_ASSISTANT_DEVICE_REQUIRED', 'GROUP_ASSISTANT_DEVICE_OFFLINE',
 ] as const;
 export type BotGroupCapabilityNoticeCode = typeof BOT_GROUP_CAPABILITY_NOTICE_CODES[number];
+export const BOT_GROUP_PICTURE_AVATAR_KIND = 'image';
+
+export function botGroupPictureUrl(value: unknown): string | null {
+  return typeof value === 'string' && value.startsWith('https://') ? value : null;
+}
+
+export function botGroupPictureAvatar(name: string, url: string | null | undefined) {
+  const picture = botGroupPictureUrl(url);
+  return picture ? { kind: BOT_GROUP_PICTURE_AVATAR_KIND, value: picture, fallbackText: Array.from(name.trim())[0] ?? '' } : undefined;
+}
+
+export function botGroupPictureFromAvatar(avatar: { kind: string; value: string } | undefined): string | null {
+  return avatar?.kind === BOT_GROUP_PICTURE_AVATAR_KIND ? botGroupPictureUrl(avatar.value) : null;
+}
+
 export function isBotGroupCapabilityNoticeCode(value: unknown): value is BotGroupCapabilityNoticeCode {
   return BOT_GROUP_CAPABILITY_NOTICE_CODES.some(code => code === value);
 }
@@ -943,6 +958,8 @@ export interface BotGroupSummary {
   supportsOwnBotRemoval?: boolean;
   supportsListRemoval?: boolean;
   supportsMemberAvatar?: boolean;
+  supportsGroupAvatar?: boolean;
+  avatarUrl?: string | null;
   assistantDeviceId?: string | null;
   assistantComputers?: Array<{ id: string; name: string }>;
   assistantSelfDeviceId?: string | null;
@@ -1402,6 +1419,7 @@ export type ChatGroupAction =
   | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: { type: 'keep' | 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
+  | { type: 'groupAvatar'; avatar: { type: 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
   | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'ban' | 'unban' | 'role'; role?: 'admin' | 'member' }
   | { type: 'transfer'; actorId: string }
   | { type: 'botAccess'; actorId: string; access: 'none' | 'chat' | 'tools'; expectedRevision: number }
