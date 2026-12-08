@@ -923,6 +923,29 @@ it('re-checks CarPlay launch gate when the phone app becomes active after unlock
   expect(view.result.current).toBe(true);
 });
 
+it('checks credentials when CarPlay connects after startup and waits for unlock', async () => {
+  native.enabled = false;
+  h.readable = false;
+  const view = renderHook(() => useCarPlayLaunchGate());
+  expect(view.result.current).toBeNull();
+  expect(native.prepareConnectionCredentials).not.toHaveBeenCalled();
+
+  await act(async () => {
+    native.enabled = true;
+    h.events.get('enabledChanged')?.(undefined);
+  });
+  expect(view.result.current).toBe(false);
+  expect(native.prepareConnectionCredentials).toHaveBeenCalledTimes(1);
+  expect(native.bootStatus).toHaveBeenLastCalledWith('unlock');
+
+  await act(async () => {
+    h.readable = true;
+    h.events.get('protectedData')?.(undefined);
+  });
+  expect(view.result.current).toBe(true);
+  expect(native.bootStatus).toHaveBeenLastCalledWith('connecting');
+});
+
 it('allows migrated locked cold startup, but holds startup when Keychain rejects reads', async () => {
   h.prepared = true;
   h.readable = false;

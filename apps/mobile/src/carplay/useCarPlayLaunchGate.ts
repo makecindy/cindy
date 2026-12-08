@@ -7,7 +7,7 @@ import { useCarPlayEnabled } from './useCarPlayEnabled';
 
 export function useCarPlayLaunchGate(): boolean | null {
   const enabled = useCarPlayEnabled();
-  const [ready, setReady] = useState(MOBILE_VISUAL_MOCK_ENABLED || !enabled);
+  const [ready, setReady] = useState(MOBILE_VISUAL_MOCK_ENABLED);
   useEffect(() => {
     if (ready || !enabled || !native) return;
     const car = native;
