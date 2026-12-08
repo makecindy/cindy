@@ -49,7 +49,11 @@ function clientMode(offerSync: boolean, local?: (event: unknown, ...args: unknow
       on: (channel, fn) => { listeners.set(channel, [...listeners.get(channel) ?? [], fn as (event: unknown, ...args: unknown[]) => void]); },
     },
     proxy,
-    admit: { 'trusted-app-renderer': admit, 'trusted-main-shell-renderer': admit },
+    admit: {
+      'trusted-app-renderer': admit,
+      'trusted-main-shell-renderer': admit,
+      'trusted-main-window-main-frame': () => { throw new Error('No main window in worker preference test'); },
+    },
   });
   const sender = new EventEmitter();
   return { posted, handles, sender, forwarded, listeners,
