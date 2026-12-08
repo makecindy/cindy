@@ -1,6 +1,6 @@
 import { trackMobileNotification, mobileNotificationDismissalBatch, acknowledgeMobileNotificationDismissals, onMobileNotificationDismissalsChanged } from './notificationDismissalHost.js';
 import { RemoteControlConsent, REMOTE_CONTROL_CONSENT_CHANNEL, consentDeviceName } from './remoteControlConsent.js';
-import { promptRemoteControlConsent } from './remoteControlConsentPrompt.js';
+import { cancelRemoteControlConsentPrompts, promptRemoteControlConsent } from './remoteControlConsentPrompt.js';
 import { PROVIDER_SHARE_AVAILABILITY_CAPABILITY, readShareAvailabilityCatalog } from './providerShareAvailability.js';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from './providerShareAvailabilityModels.js';
 import { pluginDeviceSync } from '../cindy-brain/index.js';
@@ -244,7 +244,7 @@ import { normalizeAgentNetReportedName, providerShareGuestPeer, providerShareHos
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
 import { broadcast } from './windowBroadcast.js';
 export { broadcast };
-import { parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
+import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
 import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
@@ -1608,7 +1608,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     });
     return handlers;
   } });
-  setFilePeerStreamTransport((peer) => !isScopedPeer(peer) && outboundOnSession(routedClient, sessionLinks, peer));
+  setFilePeerStreamTransport(
+    (peer) => !isScopedPeer(peer) && outboundOnSession(routedClient, sessionLinks, peer),
+    (peer) => agentNetPeerRoute(peer).path,
+  );
   setLinkedShareControlTransport((peer) => parseProviderSharePeer(peer)?.role === 'host'
     ? outboundOnSession(routedClient, sessionLinks, peer) : sessionLinks.ownsInbound(peer));
   setAgentNetPendingScopedSocket({
@@ -2071,8 +2074,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
       primaryPeerRestartObserver.onLinkClose(env.src, reason);
       if (reason !== 'transport-timeout') {
-        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
+        const closeEpoch = getRemoteLinkCloseEpoch(env.src) + 1;
+        openLinkCloseEpochs.set(env.src, closeEpoch);
         invalidateProviderMetadataContinuity(env.src);
+        if (reason !== 'revoked') {
+          broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: env.src, closeEpoch });
+        }
       }
       if (reason === 'revoked') {
         if (!revokedByRemote.has(env.src)) peerAccessRevision++;
@@ -2472,6 +2479,7 @@ function teardownActiveLink(): void {
   pluginDeviceSync.reset();
   pluginSyncAccess.reset();
   remoteControlConsent.reset();
+  cancelRemoteControlConsentPrompts();
   invalidatePluginOauth();
   void stopSharedTaskRuntime().catch((error) => log.warn('sharedTask runtime teardown failed', error));
   stopProviderShareRuntime();
@@ -3257,7 +3265,7 @@ export function readDesktopWolPeerLinkIdentity(deviceId: string): WolPeerLinkIde
   return readWolPeerLinkIdentity(client, deviceId);
 }
 
-export function closeRemoteLink(deviceId: string): void {
+export function closeRemoteLink(deviceId: string, closeToken?: string): number {
   orcaCatalogAuthority.noteChanged(deviceId);
   invalidateProviderMetadataContinuity(deviceId);
   stopFilePeers(deviceId);
@@ -3265,8 +3273,10 @@ export function closeRemoteLink(deviceId: string): void {
   linkedShareUpgrade?.cancelPeer(deviceId);
   transportTimeoutReopen.cancel(deviceId);
   cancelSubscriptionReplay(deviceId);
-  openLinkCloseEpochs.set(deviceId, (openLinkCloseEpochs.get(deviceId) ?? 0) + 1);
+  const closeEpoch = getRemoteLinkCloseEpoch(deviceId) + 1;
+  openLinkCloseEpochs.set(deviceId, closeEpoch);
   openLinkInFlight.delete(deviceId);
+  broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId, closeEpoch, ...(closeToken && { closeToken }) });
   for (const listener of [...(remoteLinkCloseListeners.get(deviceId) ?? [])]) {
     try { listener(); } catch { }
   }
@@ -3275,6 +3285,7 @@ export function closeRemoteLink(deviceId: string): void {
     closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
   }
   client?.closeLink(deviceId, 'user');
+  return closeEpoch;
 }
 
 function assertRemoteControlTargetEnabledAfterReopen(deviceId: string): void {
@@ -3534,12 +3545,15 @@ export async function remoteBackgroundInvoke(
       ?? { ok: false, error: { code: 'IPC_ERROR', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE } };
   }
 
+  const liveShareCatalog = peer?.role === 'host' && isLiveShareCatalogRead(channel, args);
+  const ownerArgs = liveShareCatalog ? [] : args;
+  const ownerOptions = liveShareCatalog ? { ...options, liveProviderMetadata: true as const } : options;
   const refusedOwnerShare = peer?.role === 'host' && getReceivedShares({ retainUnavailable: true }).some(share =>
     share.shareId === peer.shareId && share.hostDeviceId === peer.deviceId) ? peer.shareId : undefined;
   try {
     const result = isCrossRegionProviderShareTarget(deviceId)
-      ? await crossRegionInvoke(deviceId, channel, args, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), options)
-      : await backgroundInvokeDevice(deviceId, channel, args, options);
+      ? await crossRegionInvoke(deviceId, channel, ownerArgs, resolveRemoteInvokeTimeoutMs(channel, ownerArgs, 'desktop'), ownerOptions)
+      : await backgroundInvokeDevice(deviceId, channel, ownerArgs, ownerOptions);
     assertCurrent();
     options?.preSend?.();
     if (result.ok) return result;

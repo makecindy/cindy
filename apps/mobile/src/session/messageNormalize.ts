@@ -1,3 +1,4 @@
+import { projectOrcaDispatchReceipt, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
 import {
   answerKey,
@@ -70,8 +71,8 @@ import {
   formatPayloadToolUseSummary,
 } from '@/session/messagePayload';
 import {
-  buildOrcaDispatchCard,
   parseOrcaPersistedMessage,
+  buildOrcaDispatchCard,
   type OrcaCollabCard,
 } from '@/session/orcaCollab';
 import { isMobileImPlatform, orcaAutoBridgeBatchCount, type MobileImPlatform } from '@/session/messageSourceLabels';
@@ -155,6 +156,7 @@ export interface NormalizedRemoteMessage {
   };
   companion?: { kind: 'task'; meta: BotCollaborationMeta } | { kind: 'direct'; meta: BotDirectMessageMeta };
   botStartedTasks?: readonly MobileBotStartedTask[];
+  orcaDispatchEvidence?: OrcaDispatchEvidence;
   toolSettled?: boolean;
   toolInputProjection?: MobileToolInputProjection;
   agentTaskStatus?: AgentTaskTerminalStatus;
@@ -301,6 +303,7 @@ export function normalizeRemoteMessages(
   );
   const toolResultPairing = buildMessageToolResultPairing(ordered, {
     contentToPreview: toolResultContentToPreview,
+    keepRawResults: true,
   });
 
   const result: NormalizedRemoteMessage[] = [];
@@ -356,7 +359,12 @@ export function normalizeRemoteMessages(
       );
       const interactionTool = tool.toolName === 'AskUserQuestion' || tool.toolName === 'ExitPlanMode';
       if (interactionTool && !options.includeInteractionTools) continue;
-      const dispatchCard = buildOrcaDispatchCard(tool.toolName, tool.input);
+      const identity = parseMessageToolUse(message);
+      const dispatchTool = orcaDispatchToolFromCall(identity.mcpToolName ?? identity.toolName, identity.input);
+      const orcaDispatchEvidence = dispatchTool && identity.toolUseId
+        ? projectOrcaDispatchReceipt(dispatchTool, toolResultPairing.rawResultsByToolUseId?.get(identity.toolUseId))
+        : undefined;
+      const dispatchCard = buildOrcaDispatchCard(dispatchTool?.tool ?? tool.toolName, dispatchTool?.input ?? tool.input);
       if (dispatchCard) {
         result.push({
           key: messageNormalizeKey(message),
@@ -366,8 +374,10 @@ export function normalizeRemoteMessages(
           label: dispatchCard.title,
           body: dispatchCard.body,
           orcaCard: dispatchCard,
+          orcaDispatchEvidence,
           align: 'agent',
           createdAt: message.createdAt,
+          settledAt: toolResultPairing.resultCreatedAtFor(message, tool),
         });
         continue;
       }
@@ -380,6 +390,7 @@ export function normalizeRemoteMessages(
         label: tool.toolName || 'tool_use',
         body: interactionTool ? contentToPreview(tool.input) : tool.summary,
         secondaryBody,
+        ...(orcaDispatchEvidence && { orcaDispatchEvidence }),
         media: extractToolResultMedia(secondaryBody ?? ''),
         files: extractPayloadToolResultFiles(secondaryBody ?? ''),
         cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),

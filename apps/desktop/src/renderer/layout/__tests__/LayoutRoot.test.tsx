@@ -622,6 +622,35 @@ it('expands the saved standalone window when the initial session restores an ope
 });
 
 describe('LayoutRoot · 窄副窗多面板下限让步', () => {
+  it('浏览器放大期间不自动收起，还原后再次缩窄窗口仍可自动收起', () => {
+    const onAutoCollapse = vi.fn();
+    const originalWidth = window.innerWidth;
+    window.innerWidth = 1000;
+    try {
+      const view = (maximized: boolean) => (
+        <BuiltinPanelBridgeProvider value={bridge}>
+          <LayoutRoot rightTabsMaximized={maximized} onRightTabsAutoCollapse={onAutoCollapse} />
+        </BuiltinPanelBridgeProvider>
+      );
+      const rendered = render(view(false));
+      const root = screen.getByTestId('layout-root-content');
+      let width = 1000;
+      root.getBoundingClientRect = () => ({ width, height: 600 }) as DOMRect;
+      act(() => window.dispatchEvent(new Event('resize')));
+      rendered.rerender(view(true));
+      width = window.innerWidth = 650;
+      act(() => window.dispatchEvent(new Event('resize')));
+      expect(onAutoCollapse).not.toHaveBeenCalled();
+      width = window.innerWidth = 1000;
+      rendered.rerender(view(false));
+      width = window.innerWidth = 650;
+      act(() => window.dispatchEvent(new Event('resize')));
+      expect(onAutoCollapse).toHaveBeenCalledTimes(1);
+    } finally {
+      window.innerWidth = originalWidth;
+    }
+  });
+
   it('effectiveChatMinPx 在宽窗保持 400px，窄窗按兄弟下限之和让步且不小于 0', () => {
     expect(effectiveChatMinPx(800, 121)).toBe(400);
     expect(effectiveChatMinPx(521, 121)).toBe(400);
@@ -686,5 +715,48 @@ describe('LayoutRoot · 窄副窗多面板下限让步', () => {
       </BuiltinPanelBridgeProvider>,
     );
     expect(root.style.getPropertyValue('--layout-chat-min')).toBe('min(400px, 100cqw)');
+  });
+
+  it('窗口本身拉窄低于 680px 时自动收起右栏，仅内容区变窄（如展开左栏）不误收', () => {
+    const onAutoCollapse = vi.fn();
+    const expand = vi.fn(async () => 0);
+    window.electronAPI.windowSidebarExpansion = expand;
+    const origInnerWidth = window.innerWidth;
+    window.innerWidth = 1000;
+    try {
+      const view = (collapsed: boolean) => (
+        <BuiltinPanelBridgeProvider value={bridge}>
+          <LayoutRoot rightTabsCollapsed={collapsed} onRightTabsAutoCollapse={onAutoCollapse} />
+        </BuiltinPanelBridgeProvider>
+      );
+      const rendered = render(view(false));
+      const root = screen.getByTestId('layout-root-content');
+
+      root.getBoundingClientRect = () =>
+        ({ width: 1000, height: 600, top: 0, right: 1000, bottom: 600, left: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).not.toHaveBeenCalled();
+
+      root.getBoundingClientRect = () =>
+        ({ width: 650, height: 600, top: 0, right: 650, bottom: 600, left: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).not.toHaveBeenCalled();
+
+      window.innerWidth = 650;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).toHaveBeenCalledTimes(1);
+
+      expand.mockClear();
+      rendered.rerender(view(true));
+      expect(expand).not.toHaveBeenCalled();
+    } finally {
+      window.innerWidth = origInnerWidth;
+    }
   });
 });

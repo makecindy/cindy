@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Aplicación local · Acceso completo",
+    "clientPermissions": "Aplicación local · Solo herramientas de la aplicación",
+    "permissionsManaged": "La aplicación local controla los permisos de esta tarea.",
     "createVisibleSessions": "Crear sesiones visibles en Cindy",
     "createVisibleSessionsHint": "Se aplica a las sesiones que esta aplicación abra a partir de ahora. Los mensajes se guardan en Cindy; al desactivarlo, las sesiones existentes se conservan.",
     "saveFailed": "No se pudo guardar esta configuración. Inténtalo de nuevo.",
@@ -1522,6 +1525,7 @@
     "openPermissionInNewWindow": "Abrir en otra ventana"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Se ha alcanzado el límite de terminales en ejecución. Cierra uno y vuelve a intentarlo.",
     "taskActionSourceControlOff": "El control remoto está desactivado en el ordenador que inició esta acción. Abre la tarea de destino y realiza la acción allí.",
     "DEVICE_LINK_STANDBY": "Otra instancia de Cindy en esta computadora está usando la conexión remota. Ciérrala y esta instancia tomará el control automáticamente.",
     "DEVICE_LINK_NOT_CONNECTED": "La conexión remota no está lista. Revisa tu red e inténtalo de nuevo.",
@@ -3068,7 +3072,8 @@
           "zoomOut": "Alejar",
           "exportFailed": "No se pudo exportar el avatar ajustado"
         }
-      }
+      },
+      "myQrCode": "Mi código QR"
     },
     "contactChange": {
       "phone": {
@@ -4562,8 +4567,6 @@
           "apiKeyEditPlaceholder": "Sin cambios (guardado)",
           "apiKeyHelp": "Opcional. Déjalo en blanco si administras la autenticación mediante encabezados de solicitud.",
           "apiKeySaved": "Guardado",
-          "models": "Modelos",
-          "modelIdPlaceholder": "ID del modelo",
           "modelNamePlaceholder": "Nombre para mostrar",
           "modelContextWindowPlaceholder": "Contexto (tokens)",
           "modelType": "Tipo de modelo",
@@ -5089,7 +5092,6 @@
       "wizard": {
         "title": "Agregar proveedor",
         "titleWith": "Añadir · {{name}}",
-        "closeAria": "Cerrar",
         "stepPick": "Elige proveedor",
         "stepConnect": "Conectar",
         "stepModels": "Elige modelos",
@@ -5103,14 +5105,12 @@
           "subscription": "Cuenta de suscripción"
         },
         "groupApiKey": "Más proveedores",
-        "groupCustom": "Personalizado",
         "metaOAuth": "Cuenta de suscripción",
         "metaApiKey": "Clave API",
         "metaNoAuth": "Local/autohospedado · sin autenticación",
         "customAction": "¿No aparece? Añadir personalizado",
         "oauthDesc": "Inicie sesión a través de su navegador. No se requiere clave API.",
         "deviceOAuthDesc": "Autorizar en la página de verificación del proveedor con un código de dispositivo único",
-        "authorizeInBrowser": "Autorizar en el navegador",
         "authorizeWithDeviceCode": "Usar código de dispositivo",
         "copilot": {
           "hostLabel": "Tipo de cuenta de GitHub",
@@ -8121,7 +8121,26 @@
         "refusedNeedsApproval": "La identidad de Agent-Net de este dispositivo no coincide con el registro en la nube y volvió a Device Link. Intenta volver a unirte abajo, o elimina primero este dispositivo en Mis dispositivos desde otro dispositivo.",
         "refusedRejoin": "Volver a unir a Agent-Net",
         "refusedRejoining": "Volviendo a unir…",
-        "refusedRejoinRequiresRemoval": "Aún hay una identidad anterior de Agent-Net activa para este dispositivo. Elimínalo primero en Mis dispositivos desde otro dispositivo y luego selecciona Volver a unir a Agent-Net aquí."
+        "refusedRejoinRequiresRemoval": "Aún hay una identidad anterior de Agent-Net activa para este dispositivo. Elimínalo primero en Mis dispositivos desde otro dispositivo y luego selecciona Volver a unir a Agent-Net aquí.",
+        "unreadableCredentials": {
+          "bannerMessage": "No se pueden descifrar las credenciales locales de Agent-Net de este equipo. Los proveedores compartidos habituales siguen funcionando por Device Link y las funciones cifradas de Agent-Net quedan en pausa.",
+          "bannerMessageOnlyEncrypted": "No se pueden descifrar las credenciales locales de Agent-Net de este equipo. Las conexiones y usos compartidos solo cifrados permanecen en pausa hasta restablecer las credenciales locales.",
+          "bannerAction": "Respaldar y restablecer",
+          "bannerDismiss": "Cerrar aviso",
+          "cardHint": "El almacenamiento seguro del sistema no puede descifrar los archivos locales de credenciales de Agent-Net (por ejemplo, tras un cambio de credenciales de Windows). Las conexiones y proveedores compartidos por Device Link siguen activos; respalda y restablece las credenciales locales para restaurar Agent-Net.",
+          "cardHintOnlyEncrypted": "El almacenamiento seguro del sistema no puede descifrar los archivos locales de credenciales de Agent-Net. Como el modo solo cifrado está activado, las conexiones y el uso compartido permanecen en pausa hasta respaldar y restablecer las credenciales locales.",
+          "cardAction": "Respaldar y restablecer credenciales locales",
+          "dialogTitle": "Respaldar y restablecer credenciales locales de Agent-Net",
+          "dialogIntro": "El almacenamiento seguro del sistema no puede descifrar los archivos cifrados locales de Agent-Net en este equipo.",
+          "dialogStepBackup": "Los archivos cifrados ilegibles se renombran como copias .bak en este equipo y no se eliminan.",
+          "dialogStepRegenerate": "Cindy genera nuevas credenciales locales de Agent-Net y vuelve a conectar este dispositivo automáticamente.",
+          "dialogStepReshare": "Es posible que debas volver a unirte a los recursos compartidos privados cifrados; los proveedores compartidos habituales siguen funcionando.",
+          "dialogOnlyEncryptedNote": "El modo solo cifrado seguirá aplicándose hasta que se restablezcan las credenciales locales.",
+          "confirmAction": "Respaldar y restablecer credenciales",
+          "resetting": "Restableciendo…",
+          "resetDone": "Se respaldaron las credenciales ilegibles y comenzó la reconexión",
+          "resetFailed": "No se pudieron restablecer las credenciales locales de Agent-Net"
+        }
       },
       "sshAccess": {
         "title": "Permitir que mis otros dispositivos se conecten a esta computadora por SSH",
@@ -8394,7 +8413,35 @@
         "activityTasksAndBackground_other": "Hay {{count}} tareas en curso y procesos en segundo plano (comandos, generación o programaciones). Las tareas podrán reanudarse tras actualizar, pero los comandos y generaciones en curso se detendrán.",
         "activityBackgroundOnly": "No hay tareas de conversación en curso, pero hay comandos, generaciones o ejecuciones programadas en segundo plano que se detendrán al reiniciar.",
         "activityTasksOnly_many": "Hay {{count}} tareas en curso. Reiniciar para actualizar las pausará temporalmente y podrás reanudarlas con «Continuar tarea» al terminar.",
-        "activityTasksAndBackground_many": "Hay {{count}} tareas en curso y procesos en segundo plano (comandos, generación o programaciones). Las tareas podrán reanudarse tras actualizar, pero los comandos y generaciones en curso se detendrán."
+        "activityTasksAndBackground_many": "Hay {{count}} tareas en curso y procesos en segundo plano (comandos, generación o programaciones). Las tareas podrán reanudarse tras actualizar, pero los comandos y generaciones en curso se detendrán.",
+        "cloudHost": {
+          "statusUpdating": "Actualizando",
+          "statusBlocked": "No se puede actualizar ahora",
+          "availableNote": "Se puede actualizar de {{current}} a {{target}}. La actualización reinicia el servicio en segundo plano de Cindy durante unos 1–2 minutos.",
+          "availableNoteNoCurrent": "Se puede actualizar a {{target}}. La actualización reinicia el servicio en segundo plano de Cindy durante unos 1–2 minutos.",
+          "updatingNote": "Actualizando a {{version}}. El servicio en segundo plano de Cindy se reiniciará. Puedes cerrar esta ventana y esperar.",
+          "updatingNoteNoVersion": "Actualizando. El servicio en segundo plano de Cindy se reiniciará. Puedes cerrar esta ventana y esperar.",
+          "readFailed": "No se pudo obtener el estado de la actualización. Inténtalo más tarde.",
+          "reasonNotRunning": "Inicia el equipo en la nube para actualizarlo.",
+          "reasonNotDelivered": "Podrás actualizarlo cuando se haya entregado el equipo en la nube.",
+          "reasonExpired": "El periodo pagado del equipo en la nube ha terminado. Renuévalo para actualizarlo.",
+          "reasonReleaseUnavailable": "La nueva versión no está disponible ahora. Inténtalo más tarde.",
+          "reasonUnsupported": "Este equipo en la nube aún no se puede actualizar desde aquí.",
+          "outcomeUpdated": "Actualizado a {{version}}.",
+          "outcomeAlreadyCurrent": "Ya está actualizado.",
+          "outcomeBusy": "Había una tarea en curso, así que no se actualizó.",
+          "outcomeNotChanged": "La actualización no se completó. Sigue funcionando la versión actual.",
+          "outcomeRolledBack": "La nueva versión no se inició correctamente, así que se restauró la anterior.",
+          "outcomeFailed": "La actualización falló. Inténtalo más tarde.",
+          "outcomeUnreachable": "No se pudo conectar con este equipo en la nube. Comprueba que esté encendido e inténtalo de nuevo.",
+          "forceUpdate": "Actualizar de todos modos",
+          "confirmDescription": "Se actualizará de {{from}} a {{to}}. El servicio en segundo plano de Cindy se reinicia durante unos 1–2 minutos; no se actualiza mientras haya una tarea en curso.",
+          "confirmDescriptionNoCurrent": "Se actualizará a {{to}}. El servicio en segundo plano de Cindy se reinicia durante unos 1–2 minutos; no se actualiza mientras haya una tarea en curso.",
+          "forceConfirmDescription": "El servicio en segundo plano de Cindy se reiniciará de inmediato y se interrumpirán las tareas en curso.",
+          "toastUnavailable": "No se puede actualizar ahora. Vuelve a comprobarlo e inténtalo de nuevo.",
+          "toastResultUnknown": "Es posible que la actualización ya se haya solicitado. Revisa el resultado en un momento.",
+          "toastFailed": "No se pudo solicitar la actualización. Inténtalo más tarde."
+        }
       },
       "remotePowerControl": "Permitir suspensión y reinicio remotos",
       "remotePowerControlHint": "Desactivado de forma predeterminada para evitar cortes de energía accidentales. Si lo activas, otros dispositivos de tu cuenta podrán solicitar que este equipo entre en suspensión o se reinicie tras confirmar. Wake-on-LAN funciona sin activar esta opción.",
@@ -10216,6 +10263,8 @@
         "agentModelPreferencesDetail": "Puede leer los modelos favoritos y los usados recientemente en esta computadora, incluida la intensidad de razonamiento y Fast, y añadir, cambiar o quitar favoritos. Los cambios también aparecen en el selector de modelo de Cindy. Los modelos elegidos en el complemento no se añaden a los recientes. No incluye modelos de tus otras computadoras ni compartidos contigo, y no comparte credenciales.",
         "harnesses": "Proporciona motores de ejecución: {{names}}",
         "harnessesDetail": "En tus tareas, puede leer y escribir en el directorio de trabajo, ejecutar comandos y usar las mismas herramientas de Cindy que el Pi integrado.",
+        "byokModelRelay": "Usar modelos BYOK de la empresa: {{names}}",
+        "byokModelRelayDetail": "Estos motores de tareas pueden usar a través de Cindy los modelos BYOK que tu empresa ha configurado para ti. El uso se registra en la tarea actual. El plugin no recibe la clave.",
         "runtimeDefaultOn": "Activado por defecto en todas las tareas de este equipo",
         "runtimeDefaultOnDetail": "En todas las tareas de este equipo puede leer y ajustar lo que se envía al modelo, incluidos el prompt del sistema y el historial de la conversación. Si falla o agota el tiempo, la solicitud se envía sin cambios. Deja de aplicarse cuando desactivas o desinstalas el complemento.",
         "agentErrand": "Crear tareas, realizar trabajos y leer resultados",
@@ -12673,6 +12722,7 @@
       "processExited": "El proceso terminó (código {{code}})",
       "processKilled": "El proceso se finalizó (señal {{signal}})",
       "restart": "Reiniciar",
+      "capacityReached": "Se alcanzó el límite de terminales en ejecución. Cierra uno y vuelve a intentarlo.",
       "shellNotFound": "No se encontró el shell: {{detail}}",
       "spawnFailed": "No se pudo iniciar la terminal: {{detail}}",
       "restoreFailed": "No se pudo recuperar la salida de la terminal.",
@@ -13485,7 +13535,8 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "No se pudo abrir el archivo",
       "offlineCount_many": "{{count}} sin conexión",
-      "doneCount_many": "{{count}} completados"
+      "doneCount_many": "{{count}} completados",
+      "tabTitle": "Resumen"
     },
     "remoteSettings": {
       "empty": "Nada aquí todavía.",
@@ -14477,6 +14528,9 @@
           "myProfile": "Mi perfil en este grupo",
           "groupAvatar": "Cambiar avatar del grupo",
           "groupAvatarHint": "Solo se muestra en este grupo. Tu cuenta y los demás grupos no cambian. Restablécelo para usar el avatar de tu cuenta.",
+          "groupPicture": "Foto del grupo",
+          "changeGroupPicture": "Cambiar foto del grupo",
+          "groupPictureHint": "Todos los miembros del grupo la ven. Restablécela para mostrar los avatares de los miembros.",
           "editProfile": "Editar nombre y foto",
           "nickname": "Mi nombre en este grupo",
           "nicknameHint": "Solo se muestra aquí. Déjalo vacío para usar el nombre de tu perfil.",
@@ -14704,6 +14758,9 @@
         "dissolve": "Disolver grupo",
         "dissolveNote": "Esto no se puede deshacer. Los mensajes se detendrán para todos, el trabajo activo se detendrá y las invitaciones caducarán. Los miembros mantienen el acceso al historial que ya pueden leer.",
         "hide": "Quitar de mi lista",
+        "hiddenGroups": "Chats de grupo ocultos",
+        "hiddenGroupsEmpty": "No hay chats de grupo ocultos",
+        "unhide": "Mostrar",
         "hideNote": "Elimina este chat de tu lista en todos tus dispositivos. Esto no cambia la membresía, no elimina el historial, no detiene el trabajo en curso ni afecta a otros miembros.",
         "leave": "Dejar grupo",
         "leaveNote": "Saldrás de este grupo junto con tus amigos. Ya no recibirás mensajes nuevos ni tendrás acceso a su historial.",
@@ -14725,6 +14782,16 @@
           "release": "Versión",
           "repo": "Repositorio"
         }
+      },
+      "failureHint": {
+        "title": "Respuestas fallidas",
+        "one": "{{name}} no pudo responder",
+        "oneAnonymous": "1 respuesta fallida",
+        "many_one": "{{count}} respuesta fallida",
+        "many_many": "{{count}} respuestas fallidas",
+        "many_other": "{{count}} respuestas fallidas",
+        "inlineMany": "{{names}} y {{count}} amigos no pudieron responder",
+        "dismissAll": "Borrar todo"
       }
     },
     "joined": {
@@ -14780,6 +14847,7 @@
       "unavailableHint": "No disponible en esta computadora o destino de ejecución. Primero configura su conexión o acceso al sistema.",
       "notOnThisComputer": "No disponible en esta computadora",
       "empty_toolset": "No hay herramientas integradas disponibles en este destino de ejecución.",
+      "mcpLoadFailed": "No se pudo cargar la lista de servidores MCP.",
       "empty_mcp": "No se han agregado servidores MCP personalizados.",
       "empty_skill": "No hay habilidades disponibles para seleccionar.",
       "inputHandoff": {
@@ -15024,6 +15092,7 @@
       "switchDescription": "De ahora en adelante, {{name}} se ejecuta en “{{device}}” y el historial de chat se traslada con él. Los directorios de trabajo, las conexiones y los archivos locales permanecen en la computadora en la que se encuentran.",
       "switchAction": "Mover a “{{device}}”",
       "switched": "{{name}} ahora se ejecuta en “{{device}}”",
+      "operationResultUnknown": "No se pudo confirmar el resultado. Actualiza el estado del amigo antes de volver a intentarlo.",
       "switchConflict": "La computadora principal de {{name}} ya cambió, por lo que no fue movida",
       "switchOffline": "No se pudo conectar. La computadora principal de {{name}} no cambió",
       "switchFailed": "No se pudo mover a {{name}} a “{{device}}”",
@@ -15078,6 +15147,30 @@
         "backupFailed": "No se pudo guardar una copia del perfil original y no se aplicó la corrección. Comprueba el espacio libre y reintenta.",
         "saveFailed": "El amigo aún no se ha restaurado. Tus cambios siguen aquí; inténtalo de nuevo.",
         "reload": "Volver a cargar"
+      },
+      "sync": {
+        "label": "Sincronización en la nube",
+        "onHint": "Guarda una copia de las conversaciones, el perfil y los recuerdos en la nube para seguir desde otro ordenador o cuando este esté sin conexión",
+        "offHint": "Funciona solo en este ordenador. Las conversaciones y el perfil nunca pasan por la nube",
+        "clearing": "Solo en este ordenador · Borrando lo guardado en la nube…",
+        "cleared": "Solo en este ordenador · Se borró lo guardado en la nube",
+        "clearAction": "Borrar lo guardado en la nube",
+        "offTitle": "¿Desactivar la sincronización en la nube de «{{name}}»?",
+        "offDescription": "{{name}} funcionará solo en este ordenador. Las conversaciones, el perfil, los recuerdos y las habilidades dejarán de subirse; tus otros dispositivos lo encontrarán mediante la conexión entre dispositivos.",
+        "offDescriptionClear": "{{name}} funcionará solo en este ordenador. Las conversaciones, el perfil, los recuerdos y las habilidades dejarán de subirse; tus otros dispositivos lo encontrarán mediante la conexión entre dispositivos. Los archivos adjuntos de los mensajes se eliminarán por completo cuando el servidor lo admita.",
+        "offLimits": "Mientras esté desactivada, {{name}} no podrá unirse a chats de grupo ni cambiar de ordenador, y tus otros dispositivos no lo verán cuando este ordenador esté sin conexión.",
+        "offClear": "Borrar también las conversaciones y el perfil guardados en la nube",
+        "offConfirm": "Desactivar",
+        "onTitle": "¿Activar la sincronización en la nube de «{{name}}»?",
+        "onDescription": "El perfil, los recuerdos y las habilidades se vuelven a subir. Solo se sincronizan las conversaciones a partir de ahora.",
+        "onConfirm": "Activar",
+        "clearTitle": "¿Borrar lo que la nube guardó de «{{name}}»?",
+        "clearDescription": "Borra las conversaciones, el perfil, los recuerdos y las habilidades guardados en la nube. Los registros de este ordenador se conservan. Los archivos adjuntos de los mensajes se eliminarán por completo cuando el servidor lo admita.",
+        "clearConfirm": "Borrar",
+        "notHere": "La sincronización en la nube solo se puede cambiar en el ordenador donde funciona {{name}}",
+        "offline": "No se puede conectar con la nube. Inténtalo más tarde",
+        "stillClearing": "Todavía se está borrando lo guardado en la nube. Vuelve a activar la sincronización cuando termine",
+        "failed": "No se pudo cambiar la sincronización en la nube de {{name}}. Inténtalo más tarde"
       }
     },
     "market": {
@@ -15335,7 +15428,8 @@
         "standardOptionHint": "Aprox. {{price}}/min · Nivel estándar, respuesta rápida, cobro por uso",
         "proOptionHint": "Aprox. {{price}}/min · Nivel Pro, mayor comprensión, cobro por uso",
         "byokHint": "También puedes usar tu propia clave API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM o proxies compatibles).",
-        "manageByok": "Usar clave propia"
+        "manageByok": "Usar clave propia",
+        "repeatAfterReconnect": "Conexión restablecida. Repite lo que acabas de decir."
       },
       "openConversation": "Abrir conversación",
       "dragFloatingBar": "Arrastra para mover, haz doble clic para restablecer",
@@ -15529,6 +15623,62 @@
       "aria": "Selección del fondo de pantalla del amigo",
       "followApp": "Seguir la app",
       "followAppHint": "Siguiendo actualmente el fondo de pantalla de la aplicación: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Te necesita",
+      "inProgress": "En curso",
+      "openInMain": "Abrir en vista principal",
+      "prevTask": "Tarea anterior",
+      "nextTask": "Siguiente tarea",
+      "summaryNeedsYou_one": "{{count}} te necesita",
+      "summaryNeedsYou_other": "{{count}} te necesitan",
+      "summaryNeedsYou_many": "{{count}} te necesitan",
+      "summaryInProgress_one": "{{count}} en curso",
+      "summaryInProgress_other": "{{count}} en curso",
+      "summaryInProgress_many": "{{count}} en curso",
+      "summaryTotal_one": "{{count}} tarea reciente",
+      "summaryTotal_other": "{{count}} tareas recientes",
+      "summaryTotal_many": "{{count}} tareas recientes",
+      "summaryIdle": "No hay tareas en progreso",
+      "emptyTitle": "Aún no hay tareas",
+      "emptyHint": "Las tareas delegadas aparecerán aquí para ver su progreso o responder sin salir del chat.",
+      "showMoreCount_one": "Mostrar {{count}} más",
+      "showMoreCount_other": "Mostrar {{count}} más",
+      "showMoreCount_many": "Mostrar {{count}} más",
+      "nestedCount_one": "{{count}} tarea",
+      "nestedCount_other": "{{count}} tareas",
+      "nestedCount_many": "{{count}} tareas",
+      "viewAllTasks_one": "Ver las {{count}}",
+      "viewAllTasks_other": "Ver las {{count}}",
+      "viewAllTasks_many": "Ver las {{count}}",
+      "collapseNested": "Contraer tareas",
+      "separateWindowNotice": "Abre esta tarea en la ventana principal para ver el progreso en directo.",
+      "addAutomation": "Nueva",
+      "noAutomations": "Aún no hay automatizaciones",
+      "channelsSubtitle": "Plataformas de mensajería conectadas para {{name}}",
+      "manage": "Gestionar",
+      "channelsEmptyTitle": "Sin plataformas conectadas",
+      "channelsEmptyHint": "Conecta Feishu, WeChat, Telegram o Discord para colaborar desde chats externos.",
+      "connectChannel": "Conectar",
+      "memorySubtitle": "Preferencias y contexto recordados por {{name}}",
+      "memorySearchPlaceholder": "Buscar memoria…",
+      "memoryEmptyTitle": "Aún no hay recuerdos guardados",
+      "memoryEmptyHint": "Las reglas y preferencias aprendidas en el chat aparecerán aquí.",
+      "outputsEmptyTitle": "Aún no hay resultados",
+      "outputsEmptyHint": "Los pull requests y archivos generados aparecerán aquí.",
+      "viewAllShort": "Todo",
+      "prevShort": "Anterior",
+      "nextShort": "Siguiente",
+      "homeChat": "Chat principal",
+      "homeChatWithPartner": "Chat principal de {{name}}",
+      "done": "Completadas",
+      "planned": "Pendientes",
+      "summaryDone_one": "{{count}} completada",
+      "summaryDone_other": "{{count}} completadas",
+      "summaryDone_many": "{{count}} completadas",
+      "metaSource": "Origen",
+      "metaWorkspace": "Espacio",
+      "metaGoal": "Objetivo"
     }
   },
   "common": {
@@ -16306,6 +16456,7 @@
         },
         "agent": {
           "completedNoText": "✅ Listo (el Agent no dijo nada en este turno)",
+          "deliveryUnconfirmed": "No se pudo confirmar la entrega en Feishu. El resultado permanece en esta tarea. Comprueba el chat original y el acuse de recibo antes de volver a enviarlo.",
           "runtimeError": "⚠️ El Agent tuvo un problema: {{error}}",
           "sendInternalError": "❌ Error interno: {{error}}",
           "apiKeyMissing": "⚠️ Todavía no has configurado la Cindy AI Key~\nConecta Cindy AI en la app de escritorio, en Configuración → Proveedores, y vuelve a escribirme",
@@ -17536,7 +17687,13 @@
       "saveEdit": "Guardar texto"
     },
     "sharedProviderCredential": {
-      "description": "Esta tarea usa un proveedor compartido, por lo que lo que lee el Agent pasa por la computadora de quien lo comparte o por otra computadora que esa persona disponga. Este paso puede incluir credenciales (como claves o .env) y requiere tu confirmación. «Permitir siempre durante esta sesión» omite las siguientes confirmaciones de credenciales del proveedor compartido en esta tarea. Si cambias su modo de permisos o el modo Plan, o sales de Cindy, se volverá a solicitar confirmación."
+      "description": "Esta tarea usa un proveedor compartido, por lo que lo que lee el Agent pasa por la computadora de quien lo comparte o por otra computadora que esa persona disponga. Este paso puede incluir credenciales (como claves o .env) y requiere tu confirmación. «Permitir siempre durante esta sesión» omite las siguientes confirmaciones de credenciales del proveedor compartido en esta tarea. Si cambias su modo de permisos o el modo Plan, o sales de Cindy, se volverá a solicitar confirmación.",
+      "descriptionWithOwner": "Esta tarea usa un proveedor compartido por {{name}}, por lo que lo que lee el Agent pasa por su computadora o por otra computadora que disponga. Este paso puede incluir credenciales (como claves o .env) y requiere tu confirmación.",
+      "sessionApprovalHint": "Omite futuras confirmaciones de credenciales en esta tarea. Si cambias el modo de permisos o el modo Plan, o sales de Cindy, se volverá a pedir confirmación.",
+      "trustHint": "Confiar en {{name}} para no preguntar cada vez",
+      "trustHintWithProvider": "Confiar en {{name}} ({{provider}}) para no preguntar cada vez",
+      "trustScope": "Solo se aplica a este recurso compartido en esta computadora. Puedes desactivarlo en Configuración → Proveedores.",
+      "trustAction": "Confiar y permitir"
     },
     "mediaDownload": {
       "title": "¿Descargar el contenido multimedia generado?",
@@ -18351,11 +18508,13 @@
       "acpImagePromptTooLarge": "No se ha enviado tu mensaje. Envía menos imágenes a la vez o reduce su tamaño y vuelve a intentarlo.",
       "piRetryHistoryTooLarge": "Tu mensaje no se envió. Al leer el historial para reintentar, Pi encontró una trama que superaba el límite local de 16 MiB. Puedes continuar en una tarea nueva.",
       "piRetryHistoryUnavailable": "Tu mensaje no se envió. Pi no pudo leer el historial necesario para enviarlo. Puedes volver a intentarlo o continuar en una tarea nueva.",
+      "upstreamServerError": "El servicio del proveedor de modelos devolvió un error (server_error). Esta respuesta no se completó.",
       "upstreamStatusError": "El servicio del proveedor de modelos devolvió un error (HTTP {{status}}). Esta respuesta no se completó.",
       "messageNotSent": "Tu mensaje no se envió.",
       "sharedTurnBusy": "Tu mensaje no se envió. La computadora que ejecuta el Agent todavía está procesando el mensaje anterior. Vuelve a intentarlo en un momento.",
       "sharedTurnStopped": "Tu mensaje no se envió. La computadora que ejecuta el Agent lo detuvo antes de enviarlo.",
       "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
+      "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "replyFailed": "No se pudo completar la respuesta",
       "queuedSendRecovery": "Tu mensaje no se envió. Selecciona «Reintentar» para enviarlo tal cual. Si envías un mensaje nuevo, reemplazará al anterior.",
       "retryTitle": "Reenviar el último mensaje",
@@ -18450,6 +18609,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} está ocupado temporalmente y sin capacidad disponible. Vuelve a intentarlo más tarde o cambia de modelo.",
       "streamInterruptedWithProvider": "La respuesta de {{provider}} se interrumpió a mitad de transmisión. Pulsa «Reintentar».",
       "streamInterruptedNoRetryWithProvider": "La respuesta de {{provider}} se interrumpió a mitad de transmisión. Inténtalo de nuevo más tarde.",
+      "upstreamServerErrorWithProvider": "El servicio de {{provider}} devolvió un error (server_error). Esta respuesta no se completó.",
       "upstreamStatusErrorWithProvider": "El servicio de {{provider}} devolvió un error (HTTP {{status}}). Esta respuesta no se completó.",
       "modelAccessDeniedWithProvider": "Tu cuenta de {{provider}} no tiene acceso a este modelo. Cambia de modelo o verifica los permisos de acceso.",
       "providerQuotaExhaustedWithProvider": "Tu cuenta de {{provider}} no tiene suficiente cuota o saldo. Revisa el estado de la cuenta.",
@@ -19485,6 +19645,7 @@
       "mailRemoveAttachment": "Quitar {{name}}",
       "mailUpdated": "Borrador actualizado (solo lectura)",
       "mailLegacy": "Historial de borradores (solo lectura)",
+      "mailSending": "Enviando…",
       "taskAutoArchived": "Se archivó «{{title}}»",
       "taskAutoArchivedUndo": "Deshacer",
       "taskAutoArchivePending": "Se archivará al salir de esta tarea",
@@ -19600,6 +19761,14 @@
       "untitled": "Tarea sin título",
       "startedOne": "Iniciada",
       "handedToOne": "Encargada a",
+      "orcaHandedTo": "Encargado a",
+      "orcaSeparator": ", ",
+      "orcaAnd": " y ",
+      "orcaUnnamed_one": "{{count}} Worker sin nombre",
+      "orcaUnnamed_many": "{{count}} Workers sin nombre",
+      "orcaUnnamed_other": "{{count}} Workers sin nombre",
+      "orcaMore": "{{count}} Workers en total",
+      "orcaCollapse": "Mostrar menos",
       "status": {
         "running": "En ejecución",
         "needsAction": "Esperando tu acción",
@@ -19761,7 +19930,19 @@
       "costHint": "Una ventana más grande admite más contenido y puede costar más.",
       "technical": "Detalles técnicos",
       "auto": "Compactación automática",
-      "autoHelp": "Codex compacta automáticamente el contexto cuando se acerca a su umbral de compactación."
+      "autoHelp": "Codex compacta automáticamente el contexto cuando se acerca a su umbral de compactación.",
+      "breakdownTitle": "Desglose",
+      "breakdownEstimated": "Estimado",
+      "breakdownTopItems": "Elementos principales",
+      "breakdownNote": "Las categorías y elementos principales se estiman a partir del historial local. Los tokens totales son reportados por el entorno del modelo.",
+      "breakdownCategoryUser": "Usuario",
+      "breakdownCategoryAssistant": "Asistente",
+      "breakdownCategoryTools": "Herramientas",
+      "breakdownCategoryMedia": "Medios",
+      "breakdownCategoryUnattributed": "No atribuido",
+      "breakdownTruncatedBadge": "Truncado",
+      "breakdownTruncatedNote": "Algunas salidas de herramientas guardadas se truncaron y se estiman parcialmente; el uso restante en ejecución se muestra en No atribuido.",
+      "breakdownJumpHint": "Ir al mensaje en el chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Ventana de contexto de la tarea",
@@ -20108,10 +20289,11 @@
         "expand": "Expandir este dispositivo"
       },
       "deviceView": {
-        "label": "Vista de la lista",
-        "list": "Una sola lista",
         "devices": "Por dispositivo",
-        "moreDevices": "Más dispositivos"
+        "moreDevices": "Más dispositivos",
+        "deviceBar": "Barra de dispositivos",
+        "barShown": "Mostrar",
+        "barHidden": "Ocultar"
       },
       "foldAll": {
         "collapseGroups": "Contraer todos los grupos",
@@ -20182,6 +20364,7 @@
       "taskInfo": {
         "harness": "Icono del harness",
         "project": "Icono del proyecto",
+        "projectPinnedHint": "Siempre visible en Fijados",
         "projectName": "Nombre del proyecto",
         "automation": "Icono de automatización",
         "teammate": "Avatar del amigo",
@@ -21264,6 +21447,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Desconocido",
     "off": "Desactivado",
     "minimal": "Mínimo",
     "low": "Bajo",
@@ -23716,6 +23900,10 @@
       "remoteCodexNoSourceDescription": "“{{device}}” no tiene ninguna fuente de modelos conectada para Codex, por lo que no se pueden iniciar sesiones desde aquí. Abre {{appName}} en ese dispositivo, inicia sesión en OpenAI o conecta otra fuente en Configuración → Proveedores y vuelve a intentarlo.",
       "remoteCcNoSourceTitle": "No hay ninguna fuente de Claude conectada en el dispositivo remoto",
       "remoteCcNoSourceDescription": "“{{device}}” no tiene ninguna fuente de modelos de Claude conectada, por lo que no se pueden iniciar sesiones desde aquí. Abre {{appName}} en ese dispositivo, conecta una fuente en Configuración → Proveedores y vuelve a intentarlo.",
+      "remoteModelUnavailableTitle": "No se puede usar este modelo",
+      "remoteModelUnavailableDescription": "No se ha podido cargar este modelo en este momento. Inténtalo de nuevo más tarde o elige otro modelo para continuar.",
+      "remotePiNoSourceTitle": "No hay ninguna fuente de Pi conectada en el dispositivo remoto",
+      "remotePiNoSourceDescription": "“{{device}}” no tiene ninguna fuente de modelos de Pi conectada, por lo que no se pueden iniciar sesiones desde aquí. Abre {{appName}} en ese dispositivo, conecta una fuente en Configuración → Proveedores y vuelve a intentarlo.",
       "gotIt": "Entendido"
     },
     "fileTypes": {
@@ -26688,6 +26876,7 @@
     "refresh": "Actualizar cuota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Actualizar la cuota restante",
     "managementUnavailable": "Las cuentas de suscripción no se pueden gestionar en esta ventana.",
     "pluginLoginTimeout": "Se agotó el tiempo de inicio de sesión. Vuelve a intentarlo.",
     "pluginLoginBusy": "Ya hay un inicio de sesión en curso. Espera a que termine.",
@@ -27245,7 +27434,32 @@
     "keepEditing": "Seguir editando",
     "discard": "Descartar",
     "colors": {
-      "default": "Predeterminado (según el tema)"
+      "default": "Predeterminado (según el tema)",
+      "soft": "Suave",
+      "vivid": "Intenso",
+      "gradient": "Degradado",
+      "peach": "Melocotón",
+      "apricot": "Albaricoque",
+      "butter": "Mantequilla",
+      "lime": "Lima",
+      "mint": "Menta",
+      "aqua": "Aguamarina",
+      "sky": "Cielo",
+      "periwinkle": "Bígaro",
+      "lilac": "Lila",
+      "orchid": "Orquídea",
+      "sakura": "Sakura",
+      "rosy": "Rosa",
+      "gradient-sunset": "Atardecer",
+      "gradient-glow": "Resplandor",
+      "gradient-grape": "Uva",
+      "gradient-ocean": "Océano",
+      "gradient-forest": "Bosque",
+      "gradient-lime": "Lima",
+      "gradient-rainbow": "Arcoíris",
+      "gradient-holo": "Holográfico",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Directorios del proyecto",
     "directoriesHint": "Se aplica a todas las tareas de este proyecto a partir del siguiente turno. Se conservan los directorios propios de cada tarea.",

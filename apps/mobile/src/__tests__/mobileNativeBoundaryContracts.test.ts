@@ -175,6 +175,10 @@ describe('mobile native boundary contracts', () => {
       resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlaySceneDelegate.swift'),
       'utf8',
     );
+    const carPlayBootstrap = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlayBootstrap.swift'),
+      'utf8',
+    );
     const carPlayModule = readFileSync(
       resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlayModule.swift'),
       'utf8',
@@ -183,7 +187,42 @@ describe('mobile native boundary contracts', () => {
     expect(carPlayStrings).not.toMatch(/=\s*"[^"]*companions?/i);
     expect(carPlayModule).toContain('AsyncFunction("setTranscript")');
     expect(carPlayModule).toContain('CarPlayTranscriptPayloadRecord');
+    expect(carPlayModule).toContain('CindyCarPlayBootstrap.hasConnectedScene');
+    expect(carPlayModule).toContain('Property("enabled") { Self.isCarPlayEnabled() }');
+    expect(carPlayBootstrap).toContain('connectingSceneSession.role == .carTemplateApplication');
+    expect(carPlayBootstrap).toContain('CindyCarPlaySceneDelegate.self');
+    expect(carPlayBootstrap).toContain('CindyCarPlayUnsupportedSceneDelegate.self');
+    expect(carPlayDelegate).toContain('CindyCarPlayUnsupportedSceneDelegate');
+    expect(carPlayDelegate.match(/CindyCarPlayBootstrap\.markSceneConnected\(\)/g)).toHaveLength(2);
+    expect(carPlayDelegate).toContain('sections: [CPListSection(items: [item])]');
     expect(carPlayDelegate).toContain('Self.liveCallStates.contains(self.state)');
+
+    const usageWidgets = readFileSync(
+      resolve(process.cwd(), 'plugins/usage-widgets/CindyUsageWidgets.swift'),
+      'utf8',
+    );
+    const timelineBlock = usageWidgets.slice(
+      usageWidgets.indexOf('func timeline('),
+      usageWidgets.indexOf('private static func resolveState('),
+    );
+    expect(timelineBlock).toContain('let resolved = Self.resolveState(configuration)');
+    expect(timelineBlock).not.toContain('Self.entry(');
+
+    const watchAudio = readFileSync(
+      resolve(process.cwd(), 'plugins/watch-voice/WatchVoiceAudioEngine.swift'),
+      'utf8',
+    );
+    const removeTapIndex = watchAudio.indexOf('inputNode.removeTap(onBus: 0)');
+    const installTapIndex = watchAudio.indexOf('inputNode.installTap(onBus: 0');
+    expect(removeTapIndex).toBeGreaterThan(-1);
+    expect(installTapIndex).toBeGreaterThan(removeTapIndex);
+
+    const incomingShare = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
+      'utf8',
+    );
+    expect(incomingShare).toContain('beginBackgroundTask(withName: "CindyIncomingShareLock")');
+    expect(incomingShare).toContain('endBackgroundTask(');
     expect(carPlayDelegate).not.toContain('AVAudioSession.interruptionNotification');
     expect(carPlayDelegate).toContain('isPoppingToRoot');
     expect(carPlayDelegate).toContain('contentStyleDidChange');

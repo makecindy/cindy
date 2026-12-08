@@ -1,18 +1,26 @@
 import { createHash } from 'node:crypto';
 import { CATALOG_SOURCE_PUSH_CHANNELS, MetadataContinuityReader, PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_GROUP_STATUS_REQUEST, parseProviderSharePeer,
-  readProviderMetadataContinuity, isProviderAccessDeniedError,
+  readProviderMetadataContinuity,
   PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS,
   type Envelope, type InvokeResultPayload, type MetadataContinuityScope } from '@cindy/device-link';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import {
+  isProviderMetadataCapabilityRefusal, isProviderMetadataDenial, isTemporaryProviderMetadataFailure,
+} from './providerMetadataFailureCore.js';
+
+export { isTemporaryProviderMetadataFailure };
+import {
   CONTROLLED_MODEL_CATALOG_CHANNEL,
   CONTROLLED_MODEL_CATALOG_CHANGED,
   MODEL_CATALOG_READ_CHANNELS,
+  isLiveShareCatalogRead,
   modelCatalogKey,
   parseModelCatalogKey,
 } from '../../shared/controlledModelCatalog.js';
+
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 
 const log = createLogger('device-link:metadata');
 const READ_CHANNELS = new Set<string>(MODEL_CATALOG_READ_CHANNELS);
@@ -25,6 +33,7 @@ interface ResolvedMetadataRead {
   hostTarget?: string;
   channel: string;
   freshEligible: boolean;
+  liveShareCatalog?: boolean;
 }
 
 function isShareGroupStatusRead(channel: string, args: unknown[]): boolean {
@@ -55,13 +64,17 @@ function resolveMetadataRead(target: string, channel: string, args: unknown[]): 
       || !Array.isArray(request.args)) {
       return null;
     }
+    const liveShareCatalog = isProviderShareAgentDeviceId(request.agentDeviceId)
+      && isLiveShareCatalogRead(request.channel, request.args);
     const routedTarget = modelCatalogKey(request.agentDeviceId, target);
     if (!routedTarget || routedTarget === request.agentDeviceId) return null;
     return {
       target: routedTarget,
       hostTarget: target,
       channel: request.channel,
-      freshEligible: FRESH_WINDOW_CHANNELS.has(request.channel) && !isShareGroupStatusRead(request.channel, request.args),
+      freshEligible: !liveShareCatalog && FRESH_WINDOW_CHANNELS.has(request.channel)
+        && !isShareGroupStatusRead(request.channel, request.args),
+      liveShareCatalog,
     };
   }
   return null;
@@ -72,32 +85,8 @@ function sourceDeviceId(peer: string): string {
   return share?.role === 'host' ? `share:${share.shareId}` : peer;
 }
 
-const TEMPORARY_CODES = new Set([
-  'NETWORK_ERROR', 'NOT_CONNECTED', 'DEVICE_LINK_NOT_CONNECTED', 'DEVICE_OFFLINE',
-  'DEVICE_UNRESPONSIVE', 'TIMEOUT', 'INVOKE_TIMEOUT', 'BACKPRESSURE', 'PEER_RESET',
-  'LINK_CLOSED', 'LINK_NOT_OPEN', 'RATE_LIMITED', 'SERVICE_UNAVAILABLE',
-]);
-
-export function isTemporaryProviderMetadataFailure(error: unknown): boolean {
-  const row = error && typeof error === 'object' ? error as { code?: unknown; status?: unknown; statusCode?: unknown; message?: unknown } : {};
-  const code = row.code === undefined || row.code === 'IPC_ERROR'
-    ? typeof row.message === 'string' ? /^\[([A-Z_]+)\]/.exec(row.message)?.[1] : undefined : row.code;
-  if (typeof code === 'string' && /REVOKED|DENIED|REMOVED|PAUSED|DISABLED|UNAUTHORIZED|FORBIDDEN|INVALID|SCOPE_CHANGED/.test(code)) return false;
-  if (typeof code === 'string' && TEMPORARY_CODES.has(code)) return true;
-  if (code === 'UNAVAILABLE') return !/Fast policy/i.test(String(row.message ?? ''));
-  const status = row.statusCode ?? row.status;
-  return status === 0 || status === 429 || (typeof status === 'number' && status >= 500 && status < 600);
-}
-
-function isCapabilityRefusal(error: unknown): boolean {
-  const row = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : {};
-  const code = row.code === undefined || row.code === 'IPC_ERROR'
-    ? typeof row.message === 'string' ? /^\[([A-Z_]+)\]/.exec(row.message)?.[1] : undefined : row.code;
-  return typeof code === 'string'
-    && /^(DEVICE_LINK_)?CHANNEL_NOT_ALLOWED$|^INVALID_PARAMS$|^UNKNOWN_CHANNEL$|(^|_)(UNSUPPORTED|NOT_SUPPORTED)$/.test(code);
-}
 function retireAfterFailure(target: string, error: unknown): void {
-  if (isTemporaryProviderMetadataFailure(error) || isCapabilityRefusal(error)) return;
+  if (isTemporaryProviderMetadataFailure(error) || isProviderMetadataCapabilityRefusal(error)) return;
   invalidateProviderMetadataContinuity(target, { keepDenialNotifications: true });
 }
 
@@ -111,10 +100,7 @@ export function onProviderDirectoryDenied(listener: () => void): () => void {
 const directoryReader = new MetadataContinuityReader({
   retryable: isTemporaryProviderMetadataFailure,
   onDenied: (_resource, error) => {
-    const status = error && typeof error === 'object'
-      ? (error as { status?: unknown; statusCode?: unknown }).statusCode ?? (error as { status?: unknown }).status
-      : undefined;
-    if (!isProviderAccessDeniedError(error) && status !== 401 && status !== 403) return;
+    if (!isProviderMetadataDenial(error)) return;
     directoryDenialGeneration += 1;
     directoryReader.clear();
     for (const listener of directoryDenialListeners) {
@@ -373,13 +359,6 @@ function fenceTarget(target: string): void {
   if (current !== undefined) targetGenerations.set(target, { ...current, permission: current.permission + 1 });
 }
 
-function isDeniedError(error: unknown): boolean {
-  const status = error && typeof error === 'object'
-    ? (error as { status?: unknown; statusCode?: unknown }).statusCode
-      ?? (error as { status?: unknown }).status
-    : undefined;
-  return isProviderAccessDeniedError(error) || status === 401 || status === 403;
-}
 
 class ProviderMetadataBudgetExpiredError extends Error {
   readonly code = 'MODEL_VISIBILITY_NOT_READY';
@@ -608,13 +587,13 @@ async function readProviderMetadataOnce(
         result = await request();
       } catch (error) {
         if (!capturedScope.current() || fence.invalidated) throw new Error('Metadata scope changed');
-        if (isDeniedError(error)) notifyTargetDenial(target, resource);
+        if (isProviderMetadataDenial(error)) notifyTargetDenial(target, resource);
         else retireAfterFailure(target, error);
         throw error;
       }
       if (!capturedScope.current() || fence.invalidated) throw new Error('Metadata scope changed');
       if (!result.ok) {
-        if (isDeniedError(result.error)) notifyTargetDenial(target, resource);
+        if (isProviderMetadataDenial(result.error)) notifyTargetDenial(target, resource);
         else {
           const failure = Object.assign(new Error(result.error.message), { code: result.error.code });
           retireAfterFailure(target, failure);
@@ -646,7 +625,7 @@ async function readProviderMetadataOnce(
   }
   capturedScope.remainingTrustMs = (value: unknown): number => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
-    return readProviderMetadataContinuity(value)?.remainingMs ?? 0;
+    return resolved.liveShareCatalog ? 0 : (readProviderMetadataContinuity(value)?.remainingMs ?? 0);
   };
   if (freshEligible && !options?.ownFreshness) capturedScope.freshForMs = REMOTE_CATALOG_FRESH_MS;
   let failure: InvokeResultPayload | undefined;
@@ -664,7 +643,7 @@ async function readProviderMetadataOnce(
         }
         return result.result;
       } catch (error) {
-        if (capturedScope.current() && isDeniedError(error)) notifyTargetDenial(target, resource);
+        if (capturedScope.current() && isProviderMetadataDenial(error)) notifyTargetDenial(target, resource);
         throw error;
       }
     });

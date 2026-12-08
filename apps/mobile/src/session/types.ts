@@ -24,6 +24,7 @@ export type RemoteMessageRole =
   | 'agent_switch';
 
 export interface RemoteSession {
+  localAppToolPolicy?: 'native' | 'client-only' | null;
   pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
   pluginPageActivityPhase?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['pluginPageActivityPhase'];
   projectDir?: string | null;
@@ -88,6 +89,8 @@ export interface RemoteSession {
     deviceName?: string;
     botId?: string;
     botName?: string;
+    groupId?: string;
+    groupName?: string;
   } | null;
   parentSessionId?: string | null;
   forkedAtMessageId?: string | null;

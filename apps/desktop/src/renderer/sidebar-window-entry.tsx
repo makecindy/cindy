@@ -24,6 +24,7 @@ import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { themeService } from './themes/theme-service';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
 import { PluginModelPickerHost } from './cindy-brain/PluginModelPickerHost';
+import { MainConfirmationHost } from './components/MainConfirmationHost';
 
 document.documentElement.dataset.platform = window.electronAPI.platform;
 installHiddenAnimationGate();
@@ -53,6 +54,7 @@ createRoot(rootElement).render(
             <WallpaperSettingsProvider desktopBackground={false} onAppearanceChange={presentAppearance}>
               {isSidebarTabWindow() ? <SidebarTabWindowLayout /> : <SidebarWindowLayout />}
               <PluginModelPickerHost bootstrapCatalog />
+              <MainConfirmationHost />
             </WallpaperSettingsProvider>
           </Tooltip.Provider>
         </AuthProvider>

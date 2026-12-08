@@ -28,7 +28,7 @@ import {
   sumTurnUsageSegments,
 } from '../usage/turnCostCalculator.js';
 import { isExclusiveXaiModelId } from '../../shared/subscriptionModels.js';
-import { isCodexGatewayWireModel } from '@cindy/model-providers';
+import { isByokProviderId, isCodexGatewayWireModel } from '@cindy/model-providers';
 import { sumMoneyByCurrency, type MoneyCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
 import { recordProviderAccountActivity, recordSubscriptionCapacityTurn, triggerClaudeSubscriptionUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './turnUsagePorts.js';
 import { isClaudeSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
@@ -39,6 +39,7 @@ import {
   recordTurnSpend,
 } from './turnUsagePorts.js';
 import { broadcastSchedulerChanged } from './turnUsagePorts.js';
+import type { TurnUsageSegment } from '../usage/turnCostCalculator.js';
 
 export interface RecordSessionCodexTurnUsageDeps {
   readonly turnUsageContextBySession: Map<string, TurnUsageContext>;
@@ -53,6 +54,31 @@ function safeGetReferenceModelPricing(): ReturnType<typeof getReferenceModelPric
   } catch {
     return null;
   }
+}
+
+function priceByokSegments(
+  pricing: Parameters<typeof getModelPriceQuote>[0],
+  providerId: string,
+  pricingModel: string,
+  segments: readonly TurnUsageSegment[],
+): RegionalMoney | null {
+  if (!segments.length) return null;
+  const groups = new Map<string, TurnUsageSegment[]>();
+  for (const segment of segments) {
+    const requestModel = segment.requestModel ?? pricingModel;
+    const group = groups.get(requestModel) ?? [];
+    group.push(segment);
+    groups.set(requestModel, group);
+  }
+  const amounts: RegionalMoney[] = [];
+  for (const [requestModel, group] of groups) {
+    const price = getModelPriceQuote(pricing, providerId, requestModel, 'codex');
+    const money = computePriceQuoteTurnMoney(sumTurnUsageSegments(group), price, group);
+    if (!money) return null;
+    amounts.push(money);
+  }
+  const summed = sumMoneyByCurrency(amounts);
+  return summed.length === 1 ? summed[0] : null;
 }
 
 const sharedContinuations = new WeakMap<Session, {
@@ -235,6 +261,7 @@ export function recordSessionCodexTurnUsage(
         !isRemoteCodexSession &&
         !hasEffectiveGatewayRoute &&
         Boolean(sessionProvider && sessionProvider !== 'xd');
+      const isByokReferencePrice = usesReferencePriceEstimate && isByokProviderId(sessionProvider);
       if (
         !isRemoteCodexSession &&
         execution?.credentialMode !== 'gateway-key' &&
@@ -365,13 +392,15 @@ export function recordSessionCodexTurnUsage(
             const quoteModel = rowIsBudgetRoute ? rowModel : isCodexBudgetRoute ? pricingModel : rowModel;
             const price = hasEffectiveGatewayRoute
               ? getModelPriceQuote(pricing, 'xd', quoteModel)
-              : usesReferencePriceEstimate
+              : usesReferencePriceEstimate && !isByokReferencePrice
                 ? getModelPriceQuote(pricing, sessionProvider, quoteModel, 'codex')
                 : undefined;
             const rowSegments = newSegments.filter(
               (segment) => (segment.model ?? turnModel) === row.model,
             );
-            const money = computePriceQuoteTurnMoney(row, price, rowSegments);
+            const money = isByokReferencePrice
+              ? priceByokSegments(pricing, sessionProvider, pricingModel, rowSegments)
+              : computePriceQuoteTurnMoney(row, price, rowSegments);
             if (!isRemoteCodexSession && usesReferencePriceEstimate) {
               recordSubscriptionCapacityTurn({
                 sessionId: session.id,
@@ -550,6 +579,7 @@ export function recordSessionCodexTurnUsage(
           !isRemoteCodexSession &&
           !hasEffectiveGatewayRoute &&
           Boolean(sessionProvider && sessionProvider !== 'xd');
+        const isByokReferencePrice = usesReferencePriceEstimate && isByokProviderId(sessionProvider);
         if (!allSegmentsAlreadyRecorded && !isRemoteCodexSession && execution?.credentialMode !== 'gateway-key' &&
             !hasEffectiveGatewayRoute && sessionProvider !== 'xd' &&
             (isCodexSubscriptionAccessRoute || codexAuthInjection === 'oauth-bearer' || isCustomProviderRoute)) {
@@ -667,7 +697,7 @@ export function recordSessionCodexTurnUsage(
                 ? getCodexProviderSubscriptionValuePrice(subscriptionValueProviderId, quoteModel, pricing)
                 : hasEffectiveGatewayRoute
                   ? getModelPriceQuote(pricing, 'xd', quoteModel)
-                  : usesReferencePriceEstimate
+                  : usesReferencePriceEstimate && !isByokReferencePrice
                     ? getModelPriceQuote(pricing, sessionProvider, quoteModel, 'codex')
                     : undefined;
             const segments = codexSegmentsReliable
@@ -675,7 +705,12 @@ export function recordSessionCodexTurnUsage(
                 ? codexUsageSegments.filter(segment => (segment.model ?? turnModel) === row.model)
                 : codexUsageSegments
               : [];
-            const money = computePriceQuoteTurnMoney(row, price, segments);
+            const money = isByokReferencePrice
+              ? segments.length
+                ? priceByokSegments(pricing, sessionProvider, pricingModel, segments)
+                : computePriceQuoteTurnMoney(row,
+                    getModelPriceQuote(pricing, sessionProvider, quoteModel, 'codex'))
+              : computePriceQuoteTurnMoney(row, price, segments);
             if (!allSegmentsAlreadyRecorded && !partialReceiptOverlap && !isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
               recordSubscriptionCapacityTurn({
                 sessionId: session.id,
@@ -717,13 +752,18 @@ export function recordSessionCodexTurnUsage(
                   ? getCodexProviderSubscriptionValuePrice(subscriptionValueProviderId, quoteModel, pricing)
                   : hasEffectiveGatewayRoute
                     ? getModelPriceQuote(pricing, 'xd', quoteModel)
-                    : usesReferencePriceEstimate
+                    : usesReferencePriceEstimate && !isByokReferencePrice
                       ? getModelPriceQuote(pricing, sessionProvider, quoteModel, 'codex')
                       : undefined;
               const segments = execution
                 ? unrecordedSegments.filter(segment => (segment.model ?? turnModel) === row.model)
                 : unrecordedSegments;
-              const money = computePriceQuoteTurnMoney(row, price, segments);
+              const money = isByokReferencePrice
+                ? segments.length
+                  ? priceByokSegments(pricing, sessionProvider, pricingModel, segments)
+                  : computePriceQuoteTurnMoney(row,
+                      getModelPriceQuote(pricing, sessionProvider, quoteModel, 'codex'))
+                : computePriceQuoteTurnMoney(row, price, segments);
               if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
                 recordSubscriptionCapacityTurn({
                   sessionId: session.id,
@@ -756,7 +796,9 @@ export function recordSessionCodexTurnUsage(
           const values = perModelCost.map(row => row.money);
           const actualAmounts = isSubscriptionValue ? [] : sumMoneyByCurrency(values.filter(m => m.kind === 'actual-cost'));
           const ledgerActualAmounts = isSubscriptionValue ? [] : sumMoneyByCurrency(ledgerCostValues.filter(m => m.kind === 'actual-cost'));
-          const estimatedAmounts = sharedAmounts ?? sumMoneyByCurrency(values.filter(value => value.kind === 'value-estimate'));
+          const estimatedAmounts = isByokReferencePrice && perModelCost.length !== tokenRows.length
+            ? []
+            : sharedAmounts ?? sumMoneyByCurrency(values.filter(value => value.kind === 'value-estimate'));
           const money = actualAmounts[0] ?? estimatedAmounts[0];
           if (money && money.amount > 0) {
             if (turnUsageDetails && perModelCost.length) turnUsageDetails.perModelCost = perModelCost;
