@@ -25,6 +25,7 @@ const away = vi.hoisted(() => ({
   helperLock: vi.fn<() => Promise<boolean>>(),
 }));
 vi.mock('../awayGuardShortcut', () => ({ installAwayGuardShortcut: () => () => {} }));
+vi.mock('../awayGuardLockKeys', () => ({ installAwayGuardLockKeys: () => ({ sync: () => {}, stop: () => {} }) }));
 vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../logger', () => ({
@@ -136,7 +137,7 @@ import {
   onLocalPrivacyScreenChange,
   resetLocalPrivacyScreenPresenceForTests,
 } from '../privacyScreenPresence';
-import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL, AWAY_GUARD_PREVIEW_DELAY_MS } from '../../../shared/awayGuard';
+import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL } from '../../../shared/awayGuard';
 import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
@@ -766,7 +767,6 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     const displays = state.displays;
     state.displays = [];
     const result = preview(event);
-    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
     expect(await result).toEqual({ ok: false, reason: 'unavailable' });
     state.displays = displays;
     await vi.advanceTimersByTimeAsync(30_000);

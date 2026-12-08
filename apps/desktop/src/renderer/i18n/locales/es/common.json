@@ -2870,7 +2870,7 @@
         "hint": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con Touch ID o tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
         "permission": "Permite a Cindy en Ajustes del Sistema > Privacidad y seguridad > Accesibilidad para que pueda bloquear la pantalla en cuanto alguien toque esta Mac. Hasta entonces, la pantalla se apaga y se bloquea como siempre.",
         "preview": "Probar ahora",
-        "previewStarting": "Preparando la pantalla de privacidad. Suelta el ratón y el teclado. Cuando la pantalla quede cubierta, pulsa una tecla para probar el bloqueo.",
+        "previewStarting": "Abriendo la pantalla de privacidad. Cuando cubra la pantalla, pulsa cualquier tecla para probar el bloqueo.",
         "previewUnavailable": "No se pudo activar la pantalla de privacidad. Es posible que la pantalla de la computadora siga visible.",
         "delay": {
           "30": "30 s",
@@ -2885,7 +2885,14 @@
         "hintLinux": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
         "permissionMissing": "La pantalla de privacidad está desactivada. Cindy necesita permiso para bloquear el Mac cuando alguien haga clic o pulse una tecla.",
         "checkFailed": "Cindy no pudo comprobar los permisos de la pantalla de privacidad en este equipo.",
-        "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad."
+        "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad.",
+        "shortcut": {
+          "label": "Atajo de la pantalla de privacidad",
+          "hint": "Púlsalo al ausentarte para cubrir la pantalla al instante, aunque la opción de arriba esté desactivada. La IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac.",
+          "change": "Cambiar",
+          "set": "Configurar",
+          "lockKeys": "El botón Touch ID y ⌃⌘Q abren primero la pantalla de privacidad. Vuelve a pulsar para bloquear."
+        }
       }
     },
     "agentIsland": {
@@ -9161,7 +9168,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir pantalla de privacidad",
-          "description": "Cubre las pantallas tras 3 segundos para seguir trabajando en tu ausencia. La entrada local bloquea el Mac. Requiere macOS 14 o posterior."
+          "description": "Cubre al instante todas las pantallas. La IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac."
         },
         "region-screenshot": {
           "label": "Captura de pantalla",

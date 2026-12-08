@@ -2819,7 +2819,7 @@
         "hint": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan Touch ID atau kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
         "permission": "Izinkan Cindy di “Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas” agar layar langsung terkunci begitu ada yang menyentuh komputer. Sebelum diizinkan, layar tetap akan mati dan terkunci seperti biasa.",
         "preview": "Coba sekarang",
-        "previewStarting": "Lepaskan tangan dari mouse dan keyboard; 3 detik kemudian penutup layar muncul. Tekan tombol apa saja untuk mengunci, lalu coba buka lagi.",
+        "previewStarting": "Membuka penutup layar. Setelah layar tertutup, tekan tombol apa saja untuk menguji penguncian.",
         "previewUnavailable": "Tidak dapat menampilkan penutup layar. Mulai ulang Cindy lalu coba lagi.",
         "delay": {
           "30": "30 detik",
@@ -2834,7 +2834,14 @@
         "hintLinux": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
         "permissionMissing": "Layar privasi belum aktif. Cindy butuh izin sistem untuk mengunci Mac saat ada orang menekan tombol atau mengklik.",
         "checkFailed": "Belum bisa memastikan izin Layar privasi di komputer ini.",
-        "saveFailed": "Pengaturan Layar privasi gagal disimpan."
+        "saveFailed": "Pengaturan Layar privasi gagal disimpan.",
+        "shortcut": {
+          "label": "Pintasan penutup layar",
+          "hint": "Tekan saat Anda pergi sebentar untuk langsung menutupi layar, meski opsi di atas nonaktif. AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac.",
+          "change": "Ubah",
+          "set": "Atur",
+          "lockKeys": "Tombol Touch ID dan ⌃⌘Q membuka penutup layar terlebih dahulu. Tekan sekali lagi untuk mengunci."
+        }
       }
     },
     "agentIsland": {
@@ -9051,7 +9058,7 @@
       "items": {
         "away-guard": {
           "label": "Buka Layar privasi",
-          "description": "Tutupi layar agar pekerjaan tetap berjalan saat Anda pergi. Aktif setelah 3 detik; input di komputer ini mengunci Mac. macOS 14+."
+          "description": "Langsung tutupi semua layar. AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac."
         },
         "region-screenshot": {
           "label": "Tangkapan layar",

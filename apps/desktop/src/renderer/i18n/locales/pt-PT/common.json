@@ -2870,7 +2870,7 @@
         "hint": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com Touch ID ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
         "permission": "Permita o Cindy em Definições do Sistema > Privacidade e segurança > Acessibilidade para que possa bloquear o ecrã assim que alguém tocar neste Mac. Até lá, o ecrã desliga-se e bloqueia como habitualmente.",
         "preview": "Experimentar agora",
-        "previewStarting": "A preparar o ecrã de privacidade. Solte o rato e o teclado. Quando o ecrã estiver tapado, prima uma tecla para testar o bloqueio.",
+        "previewStarting": "A abrir o ecrã de privacidade. Quando o ecrã estiver tapado, prima qualquer tecla para testar o bloqueio.",
         "previewUnavailable": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
         "delay": {
           "30": "30 s",
@@ -2885,7 +2885,14 @@
         "hintLinux": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
         "permissionMissing": "O ecrã de privacidade está desativado. A Cindy precisa de autorização para bloquear o Mac quando alguém clica ou prime uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões do ecrã de privacidade neste computador.",
-        "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade."
+        "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade.",
+        "shortcut": {
+          "label": "Atalho do ecrã de privacidade",
+          "hint": "Prima-o quando se ausentar para tapar o ecrã de imediato, mesmo com a opção acima desativada. A IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac.",
+          "change": "Alterar",
+          "set": "Definir",
+          "lockKeys": "O botão Touch ID e ⌃⌘Q abrem primeiro o ecrã de privacidade. Prima novamente para bloquear."
+        }
       }
     },
     "agentIsland": {
@@ -9161,7 +9168,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir ecrã de privacidade",
-          "description": "Oculta os ecrãs após 3 segundos para continuar a trabalhar na sua ausência. A entrada local bloqueia o Mac. Requer macOS 14 ou posterior."
+          "description": "Tapa de imediato todos os ecrãs. A IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac."
         },
         "region-screenshot": {
           "label": "Captura de ecrã",

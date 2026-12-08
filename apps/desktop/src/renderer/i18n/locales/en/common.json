@@ -2822,7 +2822,7 @@
         "hint": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Touch ID or your password. After a remote session ends, the privacy screen protects this computer too.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
-        "previewStarting": "Preparing the privacy screen. Let go of the mouse and keyboard. Once the screen is covered, press a key to test locking.",
+        "previewStarting": "Opening the privacy screen. Once it covers the screen, press any key to test locking.",
         "previewUnavailable": "Couldn't turn on the privacy screen. The computer's screen may still be visible.",
         "delay": {
           "30": "30 sec",
@@ -2837,7 +2837,14 @@
         "hintLinux": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with your password. After a remote session ends, the privacy screen protects this computer too.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
-        "saveFailed": "Could not save the privacy screen setting."
+        "saveFailed": "Could not save the privacy screen setting.",
+        "shortcut": {
+          "label": "Privacy screen shortcut",
+          "hint": "Press it when you step away to cover the screen right away, even with the option above off. AI keeps working; a key press or click locks the Mac.",
+          "change": "Change",
+          "set": "Set",
+          "lockKeys": "The Touch ID button and ⌃⌘Q open the privacy screen first. Press again to lock."
+        }
       }
     },
     "agentIsland": {
@@ -9065,7 +9072,7 @@
       "items": {
         "away-guard": {
           "label": "Open privacy screen",
-          "description": "Cover the displays so work can continue while you are away. Starts after 3 seconds; local input locks the Mac. macOS 14+."
+          "description": "Cover every display right away. AI keeps working; a key press or click locks the Mac."
         },
         "region-screenshot": {
           "label": "Screenshot",

@@ -43,7 +43,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Toggle file browser** — Mod+O
 - **Previous / Next right sidebar tab** — macOS: ⌘⇧[ / ⌘⇧] or Ctrl+Shift+Tab / Ctrl+Tab; Windows / Linux: Ctrl+PageUp / Ctrl+PageDown or Ctrl+Shift+Tab / Ctrl+Tab
 - **Screenshot (Global)** — macOS: ⌃⇧A; Windows / Linux: Alt+Shift+A
-- **Open privacy screen (Global)** — macOS 14+: ⌃⇧L (see below)
+- **Open privacy screen (Global)** — macOS 14+: ⌃⌘L (see below)
 - **Close tab or window** — Mod+W (system default, read-only; closes the active right-panel tab when focused there, otherwise closes the window on macOS)
 - **Zoom in / Zoom out / Reset zoom** — Windows / Linux: Ctrl+= / Ctrl+- / Ctrl+0
 - Optional (unset by default): **Switch split pane**, **Open browser tab**
@@ -76,8 +76,10 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 
 **Open privacy screen (macOS 14+):**
 
-- **Open privacy screen** (default **Control+Shift+L**) works even when Cindy is in the background. About 3 seconds after you press it, the privacy screen covers every display so AI can keep working while you're away.
-- It stays up until someone at the computer presses a key or clicks. That locks the Mac right away; unlock with Touch ID or your password. Pressing the shortcut again counts as input too.
-- It doesn't turn on **Use privacy screen instead of locking** or change its wait time, and it has no two-minute limit like **Try it now**.
+- **Open privacy screen** (default **Control+Command+L**: the same modifier keys as the macOS lock shortcut, with L for "lock") works even when Cindy is in the background. The privacy screen covers every display as soon as you press it, so AI can keep working while you're away.
+- It stays up until someone at the computer presses a key or clicks. That locks the Mac right away; unlock with Touch ID or your password. Pressing the shortcut again counts as input too. Keys you're still holding when you press it don't count.
+- It works whether or not **Use privacy screen instead of locking** is on, keeps the display awake while it covers, and has no two-minute limit like **Try it now**.
 - It needs the same Accessibility permission as the automatic privacy screen. Without it, nothing is covered and Cindy tells you why.
+- **Settings > General > When You're Away** shows the current shortcut under **Privacy screen shortcut**; **Change** or **Set** opens it here.
 - Change or clear it in **Settings > Keyboard Shortcuts**. If you've already given the default combination to another shortcut or to voice input, it gives way and stays unassigned until you choose a combination.
+- While **Use privacy screen instead of locking** is on, the macOS lock keys open the privacy screen first: a single tap on the **Touch ID** button, or **Control+Command+Q**. Press either again while the privacy screen is up to lock the Mac. If the privacy screen can't appear, the Mac locks as usual. Quitting Cindy or turning the option off gives both keys back to macOS.

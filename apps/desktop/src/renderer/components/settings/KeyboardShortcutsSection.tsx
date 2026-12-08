@@ -116,6 +116,7 @@ const CONTEXTUAL_HINT_SHORTCUT_IDS = new Set<AppShortcutId>([
   'open-terminal',
   'close-tab-or-window',
   'search-in-project',
+  'away-guard',
 ]);
 
 const EMPTY_MODIFIERS: AppShortcutModifiers = {

@@ -1,3 +1,4 @@
+import { isAwayGuardSupportedPlatform } from '../../../shared/awayGuard';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
 export const awayFromComputerSettings = defineSettings({
@@ -50,6 +51,17 @@ export const awayFromComputerSettings = defineSettings({
       { value: 'system', labelKey: 'settings.windowBehavior.awayGuard.delay.system' },
     ],
     isVisible: ({ platform }) => ['darwin', 'linux'].includes(platform),
+  },
+  awayGuardShortcut: {
+    id: 'settings.windowBehavior.awayGuard.shortcut.label',
+    fallbackTargetId: 'settings-away-from-computer',
+    tab: 'general',
+    targetId: 'settings-search-away-guard-shortcut',
+    titleKey: 'settings.windowBehavior.awayGuard.shortcut.label',
+    sectionKey: 'settings.awayFromComputer.title',
+    descriptionKey: 'settings.windowBehavior.awayGuard.shortcut.hint',
+    aliases: ['隐私屏快捷键', '锁屏快捷键', 'privacy screen shortcut', 'lock shortcut'],
+    isVisible: ({ platform, osRelease }) => isAwayGuardSupportedPlatform(platform, osRelease ?? ''),
   },
 });
 

@@ -6,8 +6,21 @@ export default {
   viewport: { width: 640, height: 600 },
   real: 'AwayFromComputerSection and its preview failure, permission action and focus recheck.',
   notCovered: 'The OS permission decision and the input helper are simulated.',
-  cases: { default: { about: 'The running Cindy copy is denied access on macOS 27.3.' } },
+  cases: {
+    default: { about: 'The running Cindy copy is denied access on macOS 27.3.' },
+    shortcut: { about: 'Privacy screen on with access granted: the shortcut row with ⌃⌘L and the Touch ID and ⌃⌘Q note.' },
+  },
   async check(page, ui) {
+    const shortcutLabel = await ui.t('settings.windowBehavior.awayGuard.shortcut.label');
+    await page.getByText(shortcutLabel).waitFor();
+    if (ui.case === 'shortcut') {
+      await page.getByText(await ui.t('settings.windowBehavior.awayGuard.shortcut.lockKeys')).waitFor();
+      await page.getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.shortcut.change') }).waitFor();
+      assert.equal(await page.getByRole('alert').count(), 0);
+      await ui.capture('shortcut-row');
+      return;
+    }
+    assert.equal(await page.getByRole('alert').count(), 0);
     await page.getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.preview') }).click();
     const alert = page.getByRole('alert');
     await alert.getByText(await ui.t('settings.windowBehavior.awayGuard.permissionMissing')).waitFor();

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getEffectiveAppShortcuts, type AppShortcutCombo, type AppShortcutOverrides } from '../../../shared/appShortcuts';
 import type { VoiceInputShortcut } from '../../../shared/voiceInputData';
 const state = vi.hoisted(() => ({
-  combo: { code: 'KeyL', ctrl: true, shift: true, alt: false, meta: false },
+  combo: { code: 'KeyL', ctrl: true, shift: false, alt: false, meta: true },
   overrides: {} as AppShortcutOverrides,
   voice: null as VoiceInputShortcut | null,
   voiceChanged: () => {},
@@ -48,7 +48,7 @@ afterEach(() => {
   state.voice = null;
   state.voiceChanged = () => {};
   state.recording = false;
-  state.combo = { code: 'KeyL', ctrl: true, shift: true, alt: false, meta: false };
+  state.combo = { code: 'KeyL', ctrl: true, shift: false, alt: false, meta: true };
 });
 describe('away shortcut', () => {
   it('does not install the away shortcut when global shortcuts are disabled', () => {
@@ -152,7 +152,7 @@ describe('away shortcut', () => {
     state.register.mockReturnValue(true);
     dispose = installAwayGuardShortcut(async () => {});
     const oldKey = state.register.mock.lastCall?.[0];
-    state.voice = { code: 'KeyL', key: 'l', modifiers: { meta: false, ctrl: true, shift: true, alt: false, fn: false } };
+    state.voice = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, shift: false, alt: false, fn: false } };
     state.ownerCommitted();
     await Promise.resolve();
     expect(state.unregister).toHaveBeenCalledWith(oldKey);
@@ -165,7 +165,7 @@ describe('away shortcut', () => {
 
   it('reclaims the key when the previous owner voice registration releases it later', async () => {
     let voiceOwnsKey = true;
-    state.voice = { code: 'KeyL', key: 'l', modifiers: { meta: false, ctrl: true, shift: true, alt: false, fn: false } };
+    state.voice = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, shift: false, alt: false, fn: false } };
     state.register.mockImplementation(() => !voiceOwnsKey);
     dispose = installAwayGuardShortcut(async () => {});
     state.voice = null;
@@ -188,7 +188,7 @@ describe('away shortcut', () => {
     state.overrides = { 'away-guard': state.combo };
     state.register.mockReturnValue(true);
     dispose = installAwayGuardShortcut(async () => {});
-    await withPendingVoiceShortcutCandidate({ code: 'KeyL', key: 'l', modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false } }, async () => {
+    await withPendingVoiceShortcutCandidate({ code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, alt: false, shift: false, fn: false } }, async () => {
       expect(state.unregister).not.toHaveBeenCalled();
     });
     expect(state.unregister).not.toHaveBeenCalled();

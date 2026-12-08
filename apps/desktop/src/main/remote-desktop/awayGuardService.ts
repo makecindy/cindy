@@ -21,12 +21,12 @@ import { watchAwayGuardInput, type AwayGuardInputMonitor } from './privacyInput'
 import { keepAwakeController } from '../device-link/power-blocker';
 import { PrivacyScreen } from './privacyScreen';
 import { installAwayGuardShortcut } from './awayGuardShortcut';
+import { answerLockKey, installAwayGuardLockKeys, type AwayGuardLockKeys } from './awayGuardLockKeys';
 import { privacyScreenHtml } from './privacyScreenHtml';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
 import {
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
-  AWAY_GUARD_PREVIEW_DELAY_MS,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
   isAwayGuardDelaySeconds,
@@ -119,6 +119,7 @@ export async function coverRemoteDesktopExit(): Promise<void> {
   await controller.coverRemoteExit();
 }
 
+let lockKeys: AwayGuardLockKeys | null = null;
 let holdLockFailure: (() => void) | null = null;
 export async function coverDesktopLockFailure(): Promise<void> {
   const target = controller;
@@ -382,29 +383,53 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     log: (event, detail) => log.info(event, detail ?? {}),
   });
 
-  let shortcutTimer: ReturnType<typeof setTimeout> | null = null;
-  const stopShortcut = installAwayGuardShortcut(async () => {
-    if (shortcutTimer || controller?.masked || deps.screenLocked()) return;
-    await prepareAwayGuardPermission();
-    if ((await readDesktopInputPermission()) !== 'granted') {
+  const coverNow = async (): Promise<void> => {
+    const target = controller;
+    if (!target || target.masked || deps.screenLocked()) return;
+    if ((await prepareAwayGuardPermission()) !== 'granted') {
       deps.notifyFailure('permission');
       return;
     }
-    shortcutTimer = setTimeout(() => {
-      shortcutTimer = null;
-      void controller?.activate().catch((error) => {
-        log.warn('manual away cover failed', error);
-        deps.notifyFailure(awayGuardFailure(error));
-      });
-    }, AWAY_GUARD_PREVIEW_DELAY_MS);
-  });
+    try {
+      await target.activate();
+    } catch (error) {
+      log.warn('manual away cover failed', error);
+      deps.notifyFailure(awayGuardFailure(error));
+    }
+  };
+  const stopShortcut = installAwayGuardShortcut(coverNow);
+
+  lockKeys = installAwayGuardLockKeys(
+    () => process.platform === 'darwin' && supportsAwayGuard() && deps.enabled(),
+    (source) => {
+      const target = controller;
+      if (!target) return;
+      void answerLockKey({
+        screenLocked: deps.screenLocked,
+        covered: () => target.masked,
+        lockCover: () => target.lockCover('lock-key'),
+        canCover: async () => (await readDesktopInputPermission()) !== 'missing',
+        cover: () => target.activate(),
+        lockScreen: lockNow,
+      })
+        .then((outcome) => log.info('lock key answered', { source, outcome }))
+        .catch(async (error) => {
+          log.warn('lock key answer failed; locking instead', error);
+          await lockNow();
+        });
+    },
+  );
 
   screen.on('display-added', () => void controller?.displaysChanged());
-  const timer = setInterval(() => void controller?.tick(), TICK_MS);
+  const timer = setInterval(() => {
+    void controller?.tick();
+    lockKeys?.sync();
+  }, TICK_MS);
   timer.unref();
   onQuit('away-guard', () => {
     stopShortcut();
-    if (shortcutTimer) clearTimeout(shortcutTimer);
+    lockKeys?.stop();
+    lockKeys = null;
     clearInterval(timer);
     stopUnlockScreen();
     stopLockScreen();
@@ -465,6 +490,7 @@ export function registerAwayGuardIpc(settings: {
     settings.writeEnabled(next);
     keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
     void controller?.tick();
+    lockKeys?.sync();
     return readAwayGuardState(settings.read(), permission);
   });
   ipcMain.handle(AWAY_GUARD_SET_DELAY_CHANNEL, async (event, delaySeconds: unknown) => {
@@ -481,7 +507,6 @@ export function registerAwayGuardIpc(settings: {
     if (permission === 'missing') return { ok: false, reason: 'permission' };
     if (permission === 'unknown') return { ok: false, reason: 'checkFailed' };
     const target = controller;
-    await new Promise<void>((resolve) => setTimeout(resolve, AWAY_GUARD_PREVIEW_DELAY_MS));
     try {
       return await target.preview() ? { ok: true } : { ok: false, reason: 'unavailable' };
     } catch (error) {

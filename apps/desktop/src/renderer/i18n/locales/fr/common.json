@@ -2870,7 +2870,7 @@
         "hint": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Touch ID ou votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
         "permission": "Autorisez Cindy dans Réglages Système > Confidentialité et sécurité > Accessibilité pour qu'elle verrouille l'écran dès que quelqu'un touche ce Mac. En attendant, l'écran se met en veille et se verrouille comme d'habitude.",
         "preview": "Essayer maintenant",
-        "previewStarting": "Préparation de l’écran de confidentialité. Relâchez la souris et le clavier. Une fois l’écran masqué, appuyez sur une touche pour tester le verrouillage.",
+        "previewStarting": "Ouverture de l’écran de confidentialité. Une fois l’écran masqué, appuyez sur n’importe quelle touche pour tester le verrouillage.",
         "previewUnavailable": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
         "delay": {
           "30": "30 s",
@@ -2885,7 +2885,14 @@
         "hintLinux": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
         "permissionMissing": "L’écran de confidentialité est inactif. Cindy a besoin de votre autorisation pour verrouiller le Mac en cas de clic ou de pression sur une touche.",
         "checkFailed": "Cindy n’a pas pu vérifier les autorisations de l’écran de confidentialité sur cet ordinateur.",
-        "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité."
+        "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité.",
+        "shortcut": {
+          "label": "Raccourci de l’écran de confidentialité",
+          "hint": "Appuyez dessus quand vous vous absentez pour masquer l’écran aussitôt, même si l’option ci-dessus est désactivée. L’IA continue de travailler ; une touche ou un clic verrouille le Mac.",
+          "change": "Modifier",
+          "set": "Définir",
+          "lockKeys": "Le bouton Touch ID et ⌃⌘Q ouvrent d’abord l’écran de confidentialité. Appuyez à nouveau pour verrouiller."
+        }
       }
     },
     "agentIsland": {
@@ -9161,7 +9168,7 @@
       "items": {
         "away-guard": {
           "label": "Ouvrir l’écran de confidentialité",
-          "description": "Masque les écrans après 3 secondes pour poursuivre le travail en votre absence. Une saisie locale verrouille le Mac. macOS 14 ou ultérieur requis."
+          "description": "Masque immédiatement tous les écrans. L’IA continue de travailler ; une touche ou un clic verrouille le Mac."
         },
         "region-screenshot": {
           "label": "Capture d'écran",

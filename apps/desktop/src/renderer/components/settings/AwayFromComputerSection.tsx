@@ -12,6 +12,7 @@ import { useKeepAwakeSetting } from '@/hooks/useKeepAwakeSetting';
 import { useRemotePowerControlSetting } from '@/hooks/useRemotePowerControlSetting';
 import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
+import { AwayGuardShortcutRow, useAwayGuardShortcutAvailable } from './AwayGuardShortcutRow';
 import { BehaviorRow } from './BehaviorRow';
 
 export function AwayFromComputerSection() {
@@ -22,6 +23,7 @@ export function AwayFromComputerSection() {
   const privacyOn = awayGuard.available && awayGuard.state?.enabled === true;
   const platform = window.electronAPI?.platform;
   const canPreview = platform !== 'linux';
+  const shortcutAvailable = useAwayGuardShortcutAvailable() && awayGuard.available && platform === 'darwin';
 
   const idle = awayGuard.preview === 'idle';
   const permissionUnknown = awayGuard.preview === 'checkFailed' ||
@@ -39,6 +41,46 @@ export function AwayFromComputerSection() {
       toast.error(t('settings.computerUse.directControl.toast.openPermissionSettingsFailed'));
     }
   };
+
+  const permissionNotice = permissionMissing ? (
+    <ErrorNotice
+      className="min-w-0 max-w-full break-words"
+      role="alert"
+      message={t('settings.windowBehavior.awayGuard.permissionMissing')}
+      description={<span className="whitespace-pre-line">{modernPermissions
+        ? t('macControlPermission.review', { app: appPath?.split('/').pop() ?? 'Cindy' })
+        : t('settings.windowBehavior.awayGuard.permission')}</span>}
+      actions={
+        <Button
+          data-settings-search-action="Opens macOS System Settings for the privacy screen control permission"
+          variant="secondary"
+          size="sm"
+          onClick={() => void openPermission()}
+        >
+          {t('regionScreenshot.permission.openSettings')}
+        </Button>
+      }
+    >
+      {appPath && (
+        <p className={`${SETTINGS_HINT} mt-1 select-all font-mono [overflow-wrap:anywhere]`}>{appPath}</p>
+      )}
+    </ErrorNotice>
+  ) : permissionUnknown || failed ? (
+    <ErrorNotice
+      role="alert"
+      message={t(permissionUnknown ? 'settings.windowBehavior.awayGuard.checkFailed' : 'settings.windowBehavior.awayGuard.previewUnavailable')}
+      actions={permissionUnknown && (
+        <Button
+          data-settings-search-action="Checks the current system permission again after a failed read"
+          variant="secondary"
+          size="sm"
+          onClick={() => void awayGuard.refresh()}
+        >
+          {t('remoteDesktop.recheckPermissions')}
+        </Button>
+      )}
+    />
+  ) : null;
 
   const rows: { key: string; node: ReactNode }[] = [
     {
@@ -97,45 +139,10 @@ export function AwayFromComputerSection() {
           ariaLabel={t(awayFromComputerSettings.awayGuard.titleKey)}
           note={
             <div className="flex flex-col items-start gap-2 pt-1">
-              {permissionMissing ? (
-                <ErrorNotice
-                  className="min-w-0 max-w-full break-words"
-                  role="alert"
-                  message={t('settings.windowBehavior.awayGuard.permissionMissing')}
-                  description={<span className="whitespace-pre-line">{modernPermissions
-                    ? t('macControlPermission.review', { app: appPath?.split('/').pop() ?? 'Cindy' })
-                    : t('settings.windowBehavior.awayGuard.permission')}</span>}
-                  actions={
-                    <Button
-                      data-settings-search-action="Opens macOS System Settings for the privacy screen control permission"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void openPermission()}
-                    >
-                      {t('regionScreenshot.permission.openSettings')}
-                    </Button>
-                  }
-                >
-                  {appPath && (
-                    <p className={`${SETTINGS_HINT} mt-1 select-all font-mono [overflow-wrap:anywhere]`}>{appPath}</p>
-                  )}
-                </ErrorNotice>
-              ) : permissionUnknown || failed ? (
-                <ErrorNotice
-                  role="alert"
-                  message={t(permissionUnknown ? 'settings.windowBehavior.awayGuard.checkFailed' : 'settings.windowBehavior.awayGuard.previewUnavailable')}
-                  actions={permissionUnknown && (
-                    <Button
-                      data-settings-search-action="Checks the current system permission again after a failed read"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void awayGuard.refresh()}
-                    >
-                      {t('remoteDesktop.recheckPermissions')}
-                    </Button>
-                  )}
-                />
-              ) : null}
+              {privacyOn && shortcutAvailable && (
+                <span>{t('settings.windowBehavior.awayGuard.shortcut.lockKeys')}</span>
+              )}
+              {permissionNotice}
               {canPreview && (
                 <div className="flex flex-wrap items-center gap-2" aria-live="polite">
                   <Button
@@ -192,6 +199,13 @@ export function AwayFromComputerSection() {
           }
         />
       ),
+    });
+  }
+
+  if (shortcutAvailable) {
+    rows.push({
+      key: 'away-guard-shortcut',
+      node: <AwayGuardShortcutRow />,
     });
   }
 
