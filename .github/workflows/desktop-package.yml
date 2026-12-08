@@ -51,6 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           lfs: true
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
         with:
@@ -61,7 +62,13 @@ jobs:
       - if: runner.os == 'Windows'
         run: rustup toolchain install stable --profile minimal
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fakeroot dpkg desktop-file-utils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            fakeroot dpkg desktop-file-utils build-essential pkg-config \
+            libwayland-bin libwayland-dev libxkbcommon-dev libjson-c-dev libpng-dev \
+            libx11-dev libxtst-dev libxfixes-dev libxext-dev libxcomposite-dev \
+            libglib2.0-dev libpipewire-0.3-dev libxcursor-dev
       - run: pnpm install --frozen-lockfile
       - id: build
         run: pnpm --filter desktop package:ci build
