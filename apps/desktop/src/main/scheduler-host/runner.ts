@@ -1889,11 +1889,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 schedule, selection, resolvedSelection ?? deferredPreviewSelection, meta, row, sessionId,
               );
               if (queuedBaseline) {
-                holder.releaseAgentSwitchLock?.();
-                holder.releaseAgentSwitchLock = undefined;
                 const deferredOutcome = await unarchiveDeferredTargetForDispatch();
                 if (deferredOutcome) return deferredOutcome;
                 await prepareDeferredModelPreferencesAndBackfill(sessionId);
+                holder.releaseAgentSwitchLock?.();
+                holder.releaseAgentSwitchLock = undefined;
                 return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, queuedBaseline, {
                   enqueuePrompt,
                   onDispatched: markDeferredTargetDispatched,
@@ -1929,11 +1929,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
             holder.releaseAgentSwitchLock = undefined;
             return await this.settleDuplicateQueuedFire(schedule, ctx, sessionId);
           }
-          holder.releaseAgentSwitchLock?.();
-          holder.releaseAgentSwitchLock = undefined;
           const deferredOutcome = await unarchiveDeferredTargetForDispatch();
           if (deferredOutcome) return deferredOutcome;
           await prepareDeferredModelPreferencesAndBackfill(sessionId);
+          holder.releaseAgentSwitchLock?.();
+          holder.releaseAgentSwitchLock = undefined;
           return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, {
             agentKind: meta?.agentKind,
             model: meta?.model,
@@ -2923,11 +2923,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
 
     if (this.deps.schedulerQueue) {
-      holder.releaseAgentSwitchLock?.();
-      holder.releaseAgentSwitchLock = undefined;
       const deferredOutcome = await unarchiveDeferredTargetForDispatch();
       if (deferredOutcome) return deferredOutcome;
       await prepareDeferredModelPreferencesAndBackfill(session.id);
+      holder.releaseAgentSwitchLock?.();
+      holder.releaseAgentSwitchLock = undefined;
       return this.fireHeartbeatViaQueue(
         schedule,
         ctx,

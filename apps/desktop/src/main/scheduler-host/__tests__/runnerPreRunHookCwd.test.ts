@@ -1453,6 +1453,148 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     expect(schedulerQueue.enqueuePrompt).toHaveBeenCalledOnce();
   });
 
+  it('holds the route lock through deferred unarchive, baseline capture, and metadata backfill on queued legacy override dispatch', async () => {
+    const events: string[] = [];
+    let routeLockHeld = false;
+    let wakeCompetingWriter: (() => void) | null = null;
+    const target = {
+      status: 'archived',
+      workingDir: '/repo/.cindy-worktrees/task',
+      agentKind: 'codex',
+      providerId: 'openai-codex',
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    };
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async (_id: string, opts?: { routeLockHeld?: boolean }) => {
+      events.push(`unarchive:held=${routeLockHeld}:opt=${Boolean(opts?.routeLockHeld)}`);
+      target.status = 'active';
+    });
+    mocks.backfillSessionMeta.mockImplementation(async () => {
+      events.push(`backfill:held=${routeLockHeld}`);
+    });
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'passed',
+      decision: 'run',
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 4,
+      stdout: 'ok',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      aborted: false,
+    });
+    const listeners: Array<(event: AgentEvent) => void> = [];
+    const session = {
+      id: 'owner',
+      agentKind: 'codex',
+      model: 'gpt-5-codex',
+      workDir: target.workingDir,
+      stablePermissionModeState: { mode: 'ask', enabled: false },
+      stablePlanModeState: { enabled: false },
+      setModel: vi.fn(async (nextModel: string) => {
+        session.model = nextModel;
+      }),
+      setEffort: vi.fn(async () => undefined),
+      onEvent(listener: (event: AgentEvent) => void) {
+        listeners.push(listener);
+        return () => { listeners.splice(0, listeners.length); };
+      },
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session & { model: string };
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(async () => session),
+      getSession: vi.fn(() => session),
+      getSessionMeta: vi.fn(async () => ({
+        workDir: target.workingDir,
+        agentKind: 'codex' as const,
+        model: 'gpt-5-codex',
+        effort: 'low',
+      })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const acquirePendingAgentSwitch = vi.fn(async () => {
+      routeLockHeld = true;
+      events.push('lock:acquired');
+      return () => {
+        routeLockHeld = false;
+        events.push('lock:released');
+        wakeCompetingWriter?.();
+      };
+    });
+    const competingRouteWriter = new Promise<void>((resolve) => {
+      wakeCompetingWriter = () => {
+        events.push('competing-writer:entered');
+        resolve();
+      };
+    });
+    const prepareModelPreferences = vi.fn(async (_sessionId: string, override: boolean) => {
+      events.push(`prepareModelPreferences:${override}:held=${routeLockHeld}`);
+    });
+    const schedulerQueue = {
+      ensureQueueRestored: vi.fn(async () => true),
+      isSessionBusy: vi.fn(() => false),
+      hasQueuedPrompt: vi.fn(() => false),
+      enqueuePrompt: vi.fn(async (req: {
+        onAccepted: (perms?: { permissionMode?: string; planMode?: boolean }) => Promise<void>;
+      }) => {
+        events.push(`enqueue:held=${routeLockHeld}`);
+        queueMicrotask(async () => {
+          events.push('onAccepted:start');
+          await req.onAccepted({ permissionMode: 'ask', planMode: false });
+          for (const listener of [...listeners]) {
+            listener({
+              type: 'done',
+              data: {},
+              turnOrigin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'hook task', runId: 'run-1' },
+            } as unknown as AgentEvent);
+          }
+        });
+        return { clientId: 'queued-legacy-1' };
+      }),
+      removeQueuedPrompt: vi.fn(),
+      releasePrompt: vi.fn(),
+      isPromptTracked: vi.fn(() => true),
+    };
+    const runner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      schedulerQueue: schedulerQueue as never,
+      acquirePendingAgentSwitch,
+      prepareModelPreferences,
+    });
+
+    await runner.fire(
+      baseSchedule({
+        targetSessionId: 'owner',
+        model: 'gpt-6-astra',
+        effort: 'high',
+      }),
+      createFireContext(),
+    );
+    await competingRouteWriter;
+
+    expect(events).toEqual([
+      'lock:acquired',
+      'unarchive:held=true:opt=true',
+      'prepareModelPreferences:true:held=true',
+      'backfill:held=true',
+      'lock:released',
+      'competing-writer:entered',
+      'enqueue:held=false',
+      'onAccepted:start',
+      'backfill:held=false',
+    ]);
+  });
+
   it.each([
     { source: 'bot' },
     { orcaRole: 'worker' },
