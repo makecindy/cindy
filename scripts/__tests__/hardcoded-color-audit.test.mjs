@@ -66,6 +66,12 @@ test('nested image label remains inside its enclosing Markdown link label', () =
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
 });
 
+test('long source-string link labels stay excluded beyond the bounded context window', () => {
+  const source = 'const label = "[#4022' + ' text'.repeat(220) + '](https://example.org)";';
+  assert.deepEqual(matchBareColors(source), [], source);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
+});
+
 test('unquoted Markdown and JSX text links remain excluded', () => {
   for (const source of ['See [#4022](pr.md)', 'const view = <p>[#4022](pr.md)</p>;']) {
     assert.deepEqual(matchBareColors(source), [], source);
