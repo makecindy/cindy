@@ -60,6 +60,7 @@ vi.mock('../runners/_shared', () => ({
   backfillSessionMeta: mocks.backfillSessionMeta,
 }));
 
+import { clearAllSessionProviders } from '../../maker-host/session-provider-store.js';
 import { ScheduledModelSelectionBusyError } from '../../maker-ipc/scheduledModelSelection';
 import { MakerScheduleRunner } from '../runner.desktop';
 
@@ -130,6 +131,7 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
   });
   beforeEach(() => {
     vi.clearAllMocks();
+    clearAllSessionProviders();
     mocks.getSessionRowSnapshot.mockReset();
     mocks.restoreArchivedSessionForSend.mockReset();
     mocks.getManagedWorktreeReadinessForSession.mockResolvedValue('ready');
@@ -1318,6 +1320,137 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     expect(maker.closeSession).toHaveBeenCalledWith('owner');
     expect(target.status).toBe('archived');
     expect(rearchiveDeferredTarget).toHaveBeenCalledExactlyOnceWith('owner', 1_700_000_000_100, 88_000, expect.any(Function));
+  });
+
+  it('restores a saved baseline on an archived bound plugin-engine target before route admission', async () => {
+    const target: {
+      status: string;
+      workingDir: string;
+      agentKind: string;
+      providerId: string;
+      scheduledModelBaseline: string | null;
+      permissionMode: string;
+      planModeEnabled: boolean;
+    } = {
+      status: 'archived',
+      workingDir: '/repo/.cindy-worktrees/task',
+      agentKind: 'acp',
+      providerId: 'plugin-temp-disabled',
+      scheduledModelBaseline: JSON.stringify({
+        agentKind: 'acp',
+        model: 'plugin-baseline-model',
+        providerId: 'plugin-baseline-provider',
+        effort: null,
+        fastMode: false,
+        scopeId: 'scope-acp',
+      }),
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    };
+    let currentMeta = {
+      workDir: target.workingDir,
+      agentKind: 'acp' as const,
+      model: 'plugin-temp-model',
+    };
+    mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...target }));
+    mocks.restoreArchivedSessionForSend.mockImplementation(async () => {
+      target.status = 'active';
+    });
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'passed',
+      decision: 'run',
+      exitCode: 0,
+      timedOut: false,
+      durationMs: 4,
+      stdout: 'ok',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      aborted: false,
+    });
+    const listeners: Array<(event: AgentEvent) => void> = [];
+    const liveAcpSession = {
+      id: 'owner',
+      agentKind: 'acp',
+      model: 'plugin-baseline-model',
+      workDir: target.workingDir,
+      stablePermissionModeState: { mode: 'ask', enabled: false },
+      stablePlanModeState: { enabled: false },
+      onEvent(listener: (event: AgentEvent) => void) {
+        listeners.push(listener);
+        return () => { listeners.splice(0, listeners.length); };
+      },
+      abort: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    } as unknown as Session;
+    const notifier: Notifier = { notify: vi.fn(async () => undefined) };
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const maker = {
+      createSession: vi.fn(),
+      getSession: vi.fn(() => liveAcpSession),
+      getSessionMeta: vi.fn(async () => ({ ...currentMeta })),
+      isSessionAlive: vi.fn(() => false),
+      closeSession: vi.fn(async () => undefined),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+    } as unknown as Maker;
+    const prepareModelPreferences = vi.fn(async () => {
+      target.providerId = 'plugin-baseline-provider';
+      target.scheduledModelBaseline = null;
+      currentMeta = { ...currentMeta, model: 'plugin-baseline-model' };
+    });
+    const admitPluginEngine = vi.fn(async (route: { providerId: string | null; model: string }) => {
+      if (route.providerId === 'plugin-temp-disabled') {
+        throw new Error('temporary plugin route disabled');
+      }
+      return { model: route.model, effort: '' };
+    });
+    const schedulerQueue = {
+      ensureQueueRestored: vi.fn(async () => true),
+      isSessionBusy: vi.fn(() => false),
+      hasQueuedPrompt: vi.fn(() => false),
+      enqueuePrompt: vi.fn(async (req: {
+        onAccepted: (perms?: { permissionMode?: string; planMode?: boolean }) => Promise<void>;
+      }) => {
+        queueMicrotask(async () => {
+          await req.onAccepted({ permissionMode: 'ask', planMode: false });
+          for (const listener of [...listeners]) {
+            listener({
+              type: 'done',
+              data: {},
+              turnOrigin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'hook task', runId: 'run-1' },
+            } as unknown as AgentEvent);
+          }
+        });
+        return { clientId: 'queued-acp-1' };
+      }),
+      removeQueuedPrompt: vi.fn(),
+      releasePrompt: vi.fn(),
+      isPromptTracked: vi.fn(() => true),
+    };
+    const runner = new MakerScheduleRunner({
+      maker,
+      getDb: () => ({}) as never,
+      notifier,
+      logger,
+      schedulerQueue: schedulerQueue as never,
+      prepareModelPreferences,
+      admitPluginEngine,
+    });
+
+    await runner.fire(
+      baseSchedule({ targetSessionId: 'owner', model: undefined, providerId: undefined }),
+      createFireContext(),
+    );
+
+    expect(prepareModelPreferences).toHaveBeenCalledExactlyOnceWith('owner', false);
+    expect(admitPluginEngine).toHaveBeenCalled();
+    for (const [route] of admitPluginEngine.mock.calls) {
+      expect(route).toMatchObject({
+        providerId: 'plugin-baseline-provider',
+        model: 'plugin-baseline-model',
+      });
+    }
+    expect(schedulerQueue.enqueuePrompt).toHaveBeenCalledOnce();
   });
 
   it.each([

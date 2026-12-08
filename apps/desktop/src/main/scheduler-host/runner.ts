@@ -2136,7 +2136,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     let model = pluginEngineRoute
       ? pluginEngineRoute.model
-      : followsNewTaskDefault ? (dynamicDefaultRoute?.model ?? '') : rawModel!;
+      : followsNewTaskDefault
+        ? (dynamicDefaultRoute?.model ?? '')
+        : (rawModel ?? (pluginEngineRun ? 'default' : ''));
     if (!model) {
       const err = new Error(`schedule route unavailable: ${effectiveAgentKind} has no connected model source`);
       await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, confirmedBoundSessionId);
@@ -2237,7 +2239,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       ? ((resolvedSelection ?? deferredPreviewSelection)!.effort ?? undefined)
       : pluginEngineRoute
         ? ((pluginEngineRoute.effort || undefined) as Effort | undefined)
-        : this.reconcileEffortForModel(builtinKind(), model, schedule.effort || heartbeatEffort, schedule.id);
+        : pluginEngineRun
+          ? ((schedule.effort || heartbeatEffort || undefined) as Effort | undefined)
+          : this.reconcileEffortForModel(builtinKind(), model, schedule.effort || heartbeatEffort, schedule.id);
     if (!resolvedSelection && reroutedProviderId && this.deps.resolveRouteCopyCapabilities) {
       try {
         const copy = await this.deps.resolveRouteCopyCapabilities(
@@ -2544,6 +2548,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         pluginEngineRoute = null;
         if (!schedule.model?.trim() && heartbeatModel) {
           model = heartbeatModel;
+        } else if (!schedule.model?.trim() && pluginEngineRun) {
+          model = 'default';
         }
         if (!explicitProviderId) {
           createProviderId = heartbeatProviderId ?? dynamicDefaultRoute?.providerId ?? null;
