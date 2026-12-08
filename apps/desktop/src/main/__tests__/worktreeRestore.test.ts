@@ -94,6 +94,21 @@ function argsOf(call: unknown[]): string[] {
 }
 
 describe('worktree restore', () => {
+  it('stops a legacy restore when write admission changes during the journal lookup', async () => {
+    const { restoreWorktreeFromPlan } = await import('../worktree/restoreMutation');
+    const worktreePath = path.join(os.tmpdir(), '.cindy-worktrees', 'legacy');
+    let writable = true;
+    const lookup = async () => { writable = false; return null; };
+    await expect(restoreWorktreeFromPlan('s1', {
+      status: { state: 'restorable', worktreePath, hasSnapshot: true },
+      parsed: { baseRepo: os.tmpdir(), name: 'legacy' }, branch: 'cindy/legacy',
+    }, lookup, 'fixture-owner', () => {
+      if (!writable) throw new Error('Profile hold changed');
+    })).rejects.toThrow('Profile hold changed');
+    expect(gitExecMock).not.toHaveBeenCalled();
+    expect(storeSetMock).not.toHaveBeenCalled();
+  });
+
   let tmpRoot: string;
   let baseRepo: string;
   let wtPath: string;
