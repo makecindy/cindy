@@ -53,6 +53,19 @@ function permission(suggestions?: unknown[]): PendingPermission {
 }
 
 describe('PermissionPrompt 的会话级授权按钮', () => {
+  it('hides internal diagnostics for unavailable auto-review handoffs', () => {
+    const reason = 'Host could not verify the current authorization state because the session context could not be prepared.';
+    render(
+      <PermissionPrompt
+        permission={{ ...permission(), autoReviewUnavailable: true, autoReviewReason: reason }}
+        onRespond={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText(`newChat.permissionPrompt.autoReviewReason:${JSON.stringify({ reason })}`)).toBeNull();
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+
   it('供应商分享的凭证确认提供本任务允许，并回传本机提供的授权标记', () => {
     const onRespond = vi.fn();
     render(<PermissionPrompt permission={permission([PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL])} onRespond={onRespond} />);
