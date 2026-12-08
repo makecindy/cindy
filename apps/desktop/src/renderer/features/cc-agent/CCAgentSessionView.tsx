@@ -456,6 +456,7 @@ import {
   restoreRemoteOptimisticDraft,
   type BuiltInSkillDraftIntent,
   clearComposerVoiceDictation,
+  hasComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { setLastWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
@@ -4292,7 +4293,11 @@ function CCAgentSessionContent({
           content,
           slashDispatch.message,
         );
-        const updated = await updateQueueItemContent(clientId, { content: contentForSave, files });
+        const updated = await updateQueueItemContent(clientId, {
+          content: contentForSave,
+          files,
+          ...(hasComposerVoiceDictation(edit.draftKey) ? { voiceDictation: true } : {}),
+        });
         if (!updated) {
           rowDisappeared = !makerChatStore
             .getSnapshot(edit.sessionId)

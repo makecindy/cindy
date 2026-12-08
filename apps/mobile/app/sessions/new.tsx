@@ -2235,12 +2235,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const end = action.text.length;
     holdToTalkCreatePendingRef.current = action.type === 'send' ? action.text : null;
     patchDraft({ firstMessage: action.text });
+    voiceDictationMarks.mark(NEW_SESSION_VOICE_DICTATION_SCOPE);
     firstMessageSelectionRef.current = { start: end, end };
     setFirstMessageSelection({ start: end, end });
     if (action.type !== 'edit') return;
     if (composerPillOpen.onCollapsedPress) composerPillOpen.onCollapsedPress();
     else requestAnimationFrame(() => firstMessageInputRef.current?.focus());
-  }, [composerPillOpen.onCollapsedPress, patchDraft]);
+  }, [composerPillOpen.onCollapsedPress, patchDraft, voiceDictationMarks]);
   const holdToTalk = useComposerHoldToTalk({
     enabled: canHoldToTalk({
       editable: !creating && !creationPending,

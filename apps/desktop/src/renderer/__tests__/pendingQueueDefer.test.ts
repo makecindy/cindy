@@ -433,6 +433,31 @@ describe('renderer input queue facade', () => {
     expect('voiceDictation' in replacements.find((item) => item.clientId === 'q-typed')!).toBe(false);
   });
 
+  it('marks a typed queued row once the edit adds dictated text', async () => {
+    const typed = queued('q-typed-then-voice', 'typed text');
+    const sid = `voice-edit-added-${Math.random().toString(36).slice(2, 8)}`;
+
+    makerChatStore.initGlobalListeners();
+    projectionHandler?.(projection(sid, { pendingQueue: [typed] }));
+    await makerChatStore.updateQueueItemContent(sid, typed.clientId, {
+      content: {
+        text: 'typed text plus dictated words',
+        mentions: [],
+        hasQuotes: false,
+        agentReferences: [],
+        pastedTextRanges: [],
+        slashCommandRanges: [],
+      },
+      files: [],
+      voiceDictation: true,
+    });
+
+    const replacement = input.updateContent.mock.calls
+      .map((call) => call[2] as AgentInputQueuedMessage)
+      .find((item) => item.clientId === typed.clientId);
+    expect(replacement?.voiceDictation).toBe(true);
+  });
+
   it('clears first-message state when main broadcasts the persisted user row', () => {
     const sid = `db-user-${Math.random().toString(36).slice(2, 8)}`;
 

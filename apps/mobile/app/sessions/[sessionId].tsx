@@ -3410,6 +3410,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [prewarmAgentOnTyping, setComposerDraft]);
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
     setTypedComposerDraft(action.text);
+    voiceDictationMarks.mark(voiceDictationScope());
     if (action.type === 'send') {
       void sendLatestRef.current?.({ draftOverride: action.text });
       return;
@@ -3421,7 +3422,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         input.applyDocumentAndFocusSelection(composerDocumentRef.current, action.text.length);
       }
     });
-  }, [setTypedComposerDraft]);
+  }, [setTypedComposerDraft, voiceDictationMarks, voiceDictationScope]);
 
   const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (
     { voiceRun, ...update }: ComposerVoiceDraftUpdate & { voiceRun: ComposerVoiceDictationRun },
@@ -6559,6 +6560,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     documentOverride?: ComposerDocument;
     independentText?: string;
     messageEditResend?: boolean;
+    voiceDictation?: boolean;
   } = {}) {
     const clickedAt = Date.now();
     const independent = options.independentText !== undefined;
@@ -6629,7 +6631,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const pastedTextRangesAtSend = queueEditSubmission?.pastedTextRanges ?? serializedAtSend.pastedTextRanges;
     const slashCommandRangesAtSend = independent ? [] : (queueEditSubmission?.slashCommandRanges ?? serializedAtSend.slashCommandRanges);
     const voiceDictationScopeAtSend = voiceDictationScope();
-    const voiceDictationAtSend = !independent && voiceDictationMarks.has(voiceDictationScopeAtSend);
+    const voiceDictationAtSend = !independent
+      && (options.voiceDictation ?? voiceDictationMarks.has(voiceDictationScopeAtSend));
     if (!canUseComposer) {
       if (options.documentOverride) applyComposerDocument(options.documentOverride);
       else if (options.draftOverride !== undefined) setComposerDraft(options.draftOverride);
@@ -8192,6 +8195,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     };
     messageEditSeqRef.current += 1;
     messageEditingRef.current = next;
+    voiceDictationMarks.clear(voiceDictationScope());
     setMessageEditing(next);
     setError(null);
     applyComposerDocument(editDocument, { persist: false });
@@ -8200,7 +8204,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setAttachments(files);
     setAttachmentError(null);
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(editDocument);
-  }, [applyComposerDocument, canUseComposer, deviceId, getPendingUploadCount, sessionId, t]);
+  }, [applyComposerDocument, canUseComposer, deviceId, getPendingUploadCount, sessionId, t, voiceDictationMarks, voiceDictationScope]);
 
   const messageEditPreviewSeqRef = useRef(-1);
   useEffect(() => {
@@ -8304,6 +8308,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
         return;
       }
+      const editVoiceDictationScope = voiceDictationScope();
+      const editVoiceDictation = voiceDictationMarks.has(editVoiceDictationScope);
+      voiceDictationMarks.clear(editVoiceDictationScope);
       messageEditSeqRef.current += 1;
       messageEditingRef.current = null;
       setMessageEditing(null);
@@ -8314,7 +8321,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         );
         applyComposerDocument(resendDocument, { persist: false });
       }
-      const accepted = await send({ documentOverride: resendDocument, messageEditResend: true });
+      const accepted = await send({
+        documentOverride: resendDocument,
+        messageEditResend: true,
+        voiceDictation: editVoiceDictation,
+      });
       await requestSync({ reason: 'rewind-commit', replaceMessages: true }).catch(() => undefined);
       if (outboxSessionAliveRef.current !== sessionId) {
         persistMessageEditDraft(sessionId, {
