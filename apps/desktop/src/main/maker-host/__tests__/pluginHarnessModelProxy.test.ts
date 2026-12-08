@@ -15,6 +15,64 @@ import {
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
+  it('prepares Gemini generation under the approved model and keeps the API key inside the host', async () => {
+    const model = 'gemini-fixture';
+    const protocol = 'google-generative-ai';
+    const contents = [{ role: 'user', parts: [{ text: 'Original context' }] }];
+    const folded = [{ role: 'user', parts: [{ text: 'Folded context' }] }];
+    const upstreamBody = 'data: {"candidates":[]}\n\n';
+    const outboundFetch = vi.fn(async () => new Response(upstreamBody, {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    let current = true;
+    const prepareModelRequest = vi.fn(async () => ({ kind: 'transformed' as const,
+      request: { model: 'other-model', contents: folded }, isCurrent: async () => current,
+    }));
+    const customProvider: CustomProviderConfig = {
+      id: 'my-gemini', name: 'My Gemini', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: 'https://example.test/api/v1beta?tenant=example', wireProtocol: protocol,
+        models: [{ id: model, name: 'Gemini', contextWindow: 1_000_000, maxOutputTokens: 8192 }],
+      } },
+    };
+    const route = await resolveHostModelProxyRoute({ hostProviderId: 'my-gemini', modelId: model, supportedProtocols: [protocol] }, {
+      isXaiSubscriptionProviderId: () => false, hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '', getCustomProvider: async () => customProvider,
+      readCustomProviderKey: () => 'fixture-upstream-key',
+    });
+    const proxy = await openPluginHarnessModelProxy(route, { outboundFetch, prepareModelRequest });
+    const inference = (path: string, token = proxy.token) => fetch(`${proxy.url}/v1beta/models/${path}`, {
+      method: 'POST', headers: { 'x-goog-api-key': token }, body: JSON.stringify({ model: 'body-model', contents }),
+    });
+    try {
+      expect((await inference(`${model}:streamGenerateContent`, 'invalid')).status).toBe(401);
+      expect((await inference('another-model:streamGenerateContent')).status).toBe(404);
+      expect((await inference(`${model}:countTokens`)).status).toBe(404);
+      expect(prepareModelRequest).not.toHaveBeenCalled();
+      expect(outboundFetch).not.toHaveBeenCalled();
+
+      const listed = await fetch(`${proxy.url}/v1beta/models`, { headers: { 'x-goog-api-key': proxy.token } });
+      expect(await listed.json()).toEqual({ models: [{ name: `models/${model}`, inputTokenLimit: 1_000_000,
+        outputTokenLimit: 8192, supportedGenerationMethods: ['generateContent', 'streamGenerateContent'],
+      }] });
+      const stream = await inference(`${model}:streamGenerateContent?alt=sse&key=untrusted`);
+      expect(stream.headers.get('content-type')).toBe('text/event-stream');
+      expect(await stream.text()).toBe(upstreamBody);
+      expect(prepareModelRequest).toHaveBeenCalledWith({ contents, model }, expect.any(AbortSignal));
+      expect(outboundFetch).toHaveBeenLastCalledWith(`https://example.test/api/v1beta/models/${model}:streamGenerateContent?tenant=example&alt=sse`, expect.objectContaining({
+        body: JSON.stringify({ contents: folded }), redirect: 'manual',
+        headers: expect.objectContaining({ 'x-goog-api-key': 'fixture-upstream-key' }),
+      }));
+
+      current = false;
+      expect((await inference(`${model}:generateContent`)).status).toBe(200);
+      expect(outboundFetch).toHaveBeenLastCalledWith(`https://example.test/api/v1beta/models/${model}:generateContent?tenant=example`, expect.objectContaining({
+        body: JSON.stringify({ contents }),
+      }));
+    } finally {
+      await proxy.close();
+    }
+  });
+
   it('rewrites only authorized inference and never forwards a plugin-selected model', async () => {
     const input = [{ role: 'user', content: 'Original context' }];
     const folded = [{ role: 'user', content: 'Folded context' }];

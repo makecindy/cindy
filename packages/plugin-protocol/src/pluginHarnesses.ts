@@ -156,6 +156,7 @@ export const GHOST_HARNESS_MODEL_PROTOCOLS = [
   'openai-responses',
   'openai-chat',
   'anthropic-messages',
+  'google-generative-ai',
 ] as const;
 export type GhostHarnessModelProtocol = (typeof GHOST_HARNESS_MODEL_PROTOCOLS)[number];
 

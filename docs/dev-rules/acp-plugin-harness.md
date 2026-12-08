@@ -13,6 +13,10 @@
 
 Desktop 在本机普通会话的客户端握手中公布 `_meta.cindy.prepareModelRequest: 1`。托管执行、应用工具限定、只读评审以及已使用宿主模型代理的会话省略此字段。支持的引擎可在活跃普通轮次内调用 `_cindy/prepareModelRequest`，宿主按原生会话 ID 和当前轮次核验请求，再以 Cindy 自己绑定的业务会话查验授权。每轮最多一个并发请求。连接关闭、轮次结束、授权变化或未匹配授权时返回原样放行。旧引擎和旧 Host 可继续原来的请求流程。
 
+## 本机 Gemini API 模型转发
+
+`hostModelRouting.protocols` 可声明 `google-generative-ai`，用于使用原生 Gemini API 的本机自定义供应商。`CINDY_HOST_MODEL_PROXY_URL` 为回环地址根路径，入口可将 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为 `x-goog-api-key` 提交。代理提供 `/v1beta/models` 及当次授权模型的 `generateContent`、`streamGenerateContent`，流式调用使用 SSE。宿主在准备请求时提供模型标识，出站模型从路径确定，凭据在宿主内注入。旧宿主忽略未知协议，旧引擎沿用既有地址和授权方式。
+
 ## 本机企业 BYOK 模型转发
 
 `byokModelRelay` 仅申请 BYOK 安装授权；引擎须经 `PUT /harnesses` 上报 `available: true`，且生效的 `hostModelRouting.protocols` 包含 `anthropic-messages`。运行时路由整份覆盖静态声明，省略路由时使用静态声明，与普通宿主路由一致。插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。要显示企业 BYOK 模型行，生效的路由须省略 `providers` 或在名单中包含 `byok`。`["byok"]` 只配企业 BYOK，不含个人自定义供应商或 xAI；和其他条目按并集匹配。不能逐个列企业 BYOK ID，显式空数组仍会被拒绝。

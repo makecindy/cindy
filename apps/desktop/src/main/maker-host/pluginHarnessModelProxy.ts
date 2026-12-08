@@ -10,7 +10,7 @@ import {
   type CustomProviderConfig,
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
-import type { GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
+import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
 import { matchesHostModelProviderAllowlist } from '../../shared/pluginEngines.js';
 import { getActiveCatalog } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
@@ -106,11 +106,11 @@ function bearerTokenMatches(authHeader: string | undefined, expectedToken: strin
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export function apiKeyHeaderMatches(headers: IncomingMessage['headers'], expectedToken: string): boolean {
+export function apiKeyHeaderMatches(headers: IncomingMessage['headers'], expectedToken: string, keyHeader = 'x-api-key'): boolean {
   const auth = typeof headers.authorization === 'string' ? headers.authorization : undefined;
   if (bearerTokenMatches(auth, expectedToken)) return true;
-  const xApiKey = typeof headers['x-api-key'] === 'string' ? headers['x-api-key'] : undefined;
-  if (!xApiKey) return false;
+  const xApiKey = headers[keyHeader];
+  if (typeof xApiKey !== 'string' || !xApiKey) return false;
   const a = Buffer.from(xApiKey, 'utf8');
   const b = Buffer.from(expectedToken, 'utf8');
   return a.length === b.length && timingSafeEqual(a, b);
@@ -151,7 +151,7 @@ async function readRequestBody(req: IncomingMessage, signal: AbortSignal): Promi
   }
 }
 
-function allowedInferencePath(protocol: GhostHarnessModelProtocol): string {
+function allowedInferencePath(protocol: GhostHarnessModelProtocol): string | undefined {
   switch (protocol) {
     case 'openai-responses':
       return '/v1/responses';
@@ -159,7 +159,17 @@ function allowedInferencePath(protocol: GhostHarnessModelProtocol): string {
       return '/v1/chat/completions';
     case 'anthropic-messages':
       return '/v1/messages';
+    case 'google-generative-ai':
+      return undefined;
   }
+}
+
+const GEMINI_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function geminiInferencePath(pathname: string, modelId: string): string | undefined {
+  const match = /^\/v1beta\/models\/([A-Za-z0-9][A-Za-z0-9._-]*):(generateContent|streamGenerateContent)$/.exec(pathname);
+  if (match?.[1] !== modelId) return undefined;
+  return match[2] === 'streamGenerateContent' ? `${pathname}?alt=sse` : pathname;
 }
 
 function resolveUpstreamEndpointUrl(
@@ -174,6 +184,10 @@ function resolveUpstreamEndpointUrl(
   }
   const parsedBase = new URL(baseUrl);
   const normalizedBasePath = parsedBase.pathname.replace(/\/+$/, '');
+  if (route.protocol === 'google-generative-ai') {
+    const targetPath = /\/v\d+(?:beta\d*)?$/i.test(normalizedBasePath) ? incomingPath.slice('/v1beta'.length) : incomingPath;
+    return appendProviderRequestPath(baseUrl, targetPath);
+  }
   const suffix = incomingPath.startsWith('/v1/') ? incomingPath.slice('/v1'.length) : incomingPath;
   const targetPath = /\/v\d+$/i.test(normalizedBasePath)
     ? suffix
@@ -198,6 +212,10 @@ export async function openPluginHarnessModelProxy(
   route: PluginHarnessModelProxyRoute,
   ports: PluginHarnessModelProxyPorts,
 ): Promise<PluginHarnessModelProxyHandle> {
+  const gemini = route.protocol === 'google-generative-ai';
+  if (gemini && (!GEMINI_MODEL_ID.test(route.upstreamModelId) || route.requestPath)) {
+    throw new Error('Gemini harness routing requires a model id and a Gemini API base URL');
+  }
   const token = randomBytes(32).toString('hex');
   let closed = false;
   let closePromise: Promise<void> | null = null;
@@ -269,7 +287,7 @@ export async function openPluginHarnessModelProxy(
       sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
       return;
     }
-    if (!apiKeyHeaderMatches(req.headers, token)) {
+    if (!apiKeyHeaderMatches(req.headers, token, gemini ? 'x-goog-api-key' : undefined)) {
       sendJson(res, 401, { error: { message: 'Invalid session proxy token' } });
       return;
     }
@@ -282,7 +300,15 @@ export async function openPluginHarnessModelProxy(
       sendJson(res, 200, { ok: true });
       return;
     }
-    if (method === 'GET' && (pathname === '/v1/models' || pathname === '/models')) {
+    if (gemini && method === 'GET' && pathname === '/v1beta/models') {
+      sendJson(res, 200, { models: [{ name: `models/${route.upstreamModelId}`,
+        ...(route.contextWindow !== undefined ? { inputTokenLimit: route.contextWindow } : {}),
+        ...(route.maxOutputTokens !== undefined ? { outputTokenLimit: route.maxOutputTokens } : {}),
+        supportedGenerationMethods: ['generateContent', 'streamGenerateContent'],
+      }] });
+      return;
+    }
+    if (!gemini && method === 'GET' && (pathname === '/v1/models' || pathname === '/models')) {
       sendJson(res, 200, {
         object: 'list',
         data: [{ id: route.upstreamModelId, object: 'model', owned_by: route.providerId }],
@@ -290,8 +316,10 @@ export async function openPluginHarnessModelProxy(
       return;
     }
 
-    const alternatePath = expectedPath.startsWith('/v1/') ? expectedPath.slice('/v1'.length) : expectedPath;
-    if (method !== 'POST' || (pathname !== expectedPath && pathname !== alternatePath)) {
+    const alternatePath = expectedPath?.startsWith('/v1/') ? expectedPath.slice('/v1'.length) : expectedPath;
+    const inferencePath = gemini ? geminiInferencePath(pathname, route.upstreamModelId)
+      : pathname === expectedPath || pathname === alternatePath ? expectedPath : undefined;
+    if (method !== 'POST' || !inferencePath) {
       sendJson(res, 404, { error: { message: `Unsupported route ${method} ${pathname}` } });
       return;
     }
@@ -381,7 +409,7 @@ export async function openPluginHarnessModelProxy(
       }
 
       const resolvedBaseUrl = route.resolveUpstreamBaseUrl?.(upstreamHeaders) ?? route.upstreamBaseUrl;
-      const upstreamUrl = resolveUpstreamEndpointUrl(route, expectedPath, resolvedBaseUrl);
+      const upstreamUrl = resolveUpstreamEndpointUrl(route, inferencePath, resolvedBaseUrl);
       const prepared = ports.prepareModelRequest ? await ports.prepareModelRequest(parsed, controller.signal) : undefined;
       if (controller.signal.aborted || closed) throw new RequestBodyAbortedError();
       if (prepared && !(await enforceAuthorized(res))) return;
@@ -395,10 +423,13 @@ export async function openPluginHarnessModelProxy(
       const forwarded = prepared?.kind === 'transformed' && (!prepared.isCurrent || await prepared.isCurrent())
         ? prepared.request : parsed;
       if (controller.signal.aborted || closed) throw new RequestBodyAbortedError();
+      const outboundBody = { ...forwarded, model: route.upstreamModelId };
+      if (gemini) Reflect.deleteProperty(outboundBody, 'model');
       const upstreamRes = await ports.outboundFetch(upstreamUrl, {
         method: 'POST',
         headers: forwardHeaders,
-        body: JSON.stringify({ ...forwarded, model: route.upstreamModelId }),
+        body: JSON.stringify(outboundBody),
+        ...(gemini ? { redirect: 'manual' as const } : {}),
         signal: controller.signal,
       });
 
@@ -494,7 +525,7 @@ export async function openPluginHarnessModelProxy(
   }
 
   return {
-    url: `http://127.0.0.1:${address.port}/v1`,
+    url: `http://127.0.0.1:${address.port}${gemini ? '' : '/v1'}`,
     token,
     protocol: route.protocol,
     modelId: route.upstreamModelId,
@@ -538,6 +569,16 @@ function resolveCustomRuntimeTarget(
   agent: AgentKind,
   wireModel: string | undefined,
 ): ResolvedCustomRuntimeTarget | null {
+  const routing = provider.routing[agent];
+  const model = wireModel ? provider.models[agent]?.find(entry => entry.id === wireModel) : undefined;
+  if (agent === 'pi' && routing && !routing.disabled && !model?.interfaceUnavailable &&
+    (model?.api ?? model?.piApi ?? model?.route?.wireProtocol ?? routing.wireProtocol) === 'google-generative-ai') {
+    const modelRoute = model?.route?.wireProtocol === 'google-generative-ai' ? model.route : undefined;
+    if (!modelRoute && routing.wireProtocol !== 'google-generative-ai') return null;
+    const baseUrl = (modelRoute?.baseUrl ?? routing.upstream)?.trim();
+    if (!baseUrl || (modelRoute ? modelRoute.requestPath : routing.requestPath)) return null;
+    return { agent, protocol: 'google-generative-ai', baseUrl };
+  }
   let descriptor;
   try {
     descriptor = providerRoutingForModel(provider, agent, wireModel);
@@ -554,12 +595,13 @@ function resolveCustomRuntimeTarget(
         ? 'anthropic-messages'
         : undefined
   );
-  if (rawWire !== 'openai-responses' && rawWire !== 'openai-chat' && rawWire !== 'anthropic-messages') {
+  const protocol = GHOST_HARNESS_MODEL_PROTOCOLS.find(value => value === rawWire);
+  if (!protocol || (protocol === 'google-generative-ai' && descriptor.requestPath)) {
     return null;
   }
   return {
     agent,
-    protocol: rawWire,
+    protocol,
     baseUrl,
     ...(descriptor.requestPath ? { requestPath: descriptor.requestPath } : {}),
   };
@@ -781,6 +823,8 @@ export async function resolveHostModelProxyRoute(
           headers['x-api-key'] = apiKey;
           headers.authorization = `Bearer ${apiKey}`;
           if (!headers['anthropic-version']) headers['anthropic-version'] = '2023-06-01';
+        } else if (protocol === 'google-generative-ai') {
+          headers['x-goog-api-key'] = apiKey;
         } else {
           headers.authorization = `Bearer ${apiKey}`;
         }
