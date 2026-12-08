@@ -752,7 +752,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         <ProviderSourceMark filter={item} color={ink} />
       </InlineMark>
     );
-  const sourceTile = (item: SourceFilter) => {
+  const sourceTile = (item: SourceFilter, sourceLabel?: string) => {
     const selected = activeFilter === item.id;
     const remaining = item.quota?.remaining;
     return (
@@ -774,7 +774,20 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           accessibilityAddTraits(selected ? ["isSelected"] : []),
         ]}
       >
-        <HStack modifiers={[frame({ width: SOURCE_TILE, height: SOURCE_TILE }), contentShape(shapes.rectangle())]}>
+        <HStack spacing={0} modifiers={[frame({ minWidth: SOURCE_TILE }), frame({ height: SOURCE_TILE }), contentShape(shapes.rectangle())]}>
+          {sourceLabel ? (
+            <Text
+              modifiers={[
+                font({ textStyle: "caption2" }),
+                foregroundStyle(colors.textTertiary),
+                lineLimit(1),
+                frame({ maxWidth: 88 }),
+                padding({ trailing: 4 }),
+              ]}
+            >
+              {sourceLabel}
+            </Text>
+          ) : null}
           <ZStack
             alignment="bottom"
             modifiers={[
@@ -810,22 +823,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       modifiers={[scrollPosition(railPosition, { anchor: "center" })]}
     >
       <HStack spacing={2} modifiers={[padding({ horizontal: 14 }), frame({ height: SOURCE_TILE }), scrollTargetLayout()]}>
-        {[...sources.pinned, ...sources.routes, ...sources.local].map(sourceTile)}
+        {[...sources.pinned, ...sources.routes, ...sources.local].map((item) => sourceTile(item))}
         {sources.devices.map((device) => (
           <Fragment key={device.deviceId}>
             <Divider modifiers={[frame({ height: 20 }), padding({ horizontal: 8 })]} />
-            <Text
-              modifiers={[
-                font({ textStyle: "caption2" }),
-                foregroundStyle(colors.textTertiary),
-                lineLimit(1),
-                frame({ maxWidth: 88 }),
-                padding({ trailing: 4 }),
-              ]}
-            >
-              {device.name}
-            </Text>
-            {device.filters.map(sourceTile)}
+            {device.filters.map((item, index) => sourceTile(item, index === 0 ? device.name : undefined))}
           </Fragment>
         ))}
       </HStack>

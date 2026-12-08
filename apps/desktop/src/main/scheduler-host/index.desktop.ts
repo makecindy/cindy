@@ -50,6 +50,7 @@ import {
   removeQueuedSchedulerPrompt,
 } from '../maker-ipc/register.js';
 import { DrizzleScheduleStorage } from './storage.desktop';
+import { scheduledReplyRequest, shouldSendScheduleOwnerNotification } from './replyOrigin.desktop';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
@@ -96,6 +97,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   createStorage: getDb => new DrizzleScheduleStorage(getDb),
   createRunners(deps, storage) {
     const notifier = new DesktopNotifier({
+      shouldSendFeishuOwnerNotification: shouldSendScheduleOwnerNotification,
       hasUnrecoveredMatchingFailure: (run) => storage.hasUnrecoveredMatchingFailure(run),
       sendFeishuSessionNotification: async (sessionId, text) => {
         await sendFeishuSessionNotification(deps.feishuIm, sessionId, text);
@@ -109,6 +111,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       wecomGroupPublisher: wecomGroupNotificationService,
     });
     const promptRunner = new MakerScheduleRunner({
+      replyRequest: scheduledReplyRequest,
       projectForNewTask,
       modelGroupStart: modelGroupSessionStart,
       recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),

@@ -217,6 +217,7 @@ it('waits for a cold skill before saving a queue edit and rebases its metadata',
     queueComposerEditSavingRef: { current: false }, queueComposerEditCleanupRef: { current: null },
     rebaseQueueComposerEditContentAfterSlashCommandRewrite, updateQueueItemContent: update,
     clearComposerDraftAndNotify: vi.fn(), isCurrentQueueComposerEdit: () => false,
+    hasComposerVoiceDictation: () => false,
   });
   const submission = h.bind('submitQueueComposerEdit')('queued', {
     text: '/demo hello', pastedTextRanges: [{ start: 6, end: 11 }], agentReferences: [], slashCommandRanges: [],

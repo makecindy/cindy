@@ -3,17 +3,21 @@ import { useTranslation } from 'react-i18next';
 import type { BotGroupQuoteDisplay } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import { playHaptic } from '@/platform/haptics';
-import { useThemedStyles, type ThemeColors } from '@/theme';
+import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+import { isWallpaperActive, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { useTriggerMessageLongPress } from './botGroupMessageGestureContext';
 
-export function BotGroupQuote({ display, align = 'left', surface = 'plain', onPress }: {
+export function BotGroupQuote({ display, align = 'left', surface = 'plain', standalone = false, onPress }: {
   display: BotGroupQuoteDisplay;
   align?: 'left' | 'right';
   surface?: 'plain' | 'card' | 'inline';
+  standalone?: boolean;
   onPress?: () => void;
 }) {
   const { t } = useTranslation();
+  const { colors, mode } = useTheme();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const styles = useThemedStyles(makeStyles);
   const triggerMessageLongPress = useTriggerMessageLongPress();
   const deleted = display.state === 'deleted';
@@ -42,7 +46,13 @@ export function BotGroupQuote({ display, align = 'left', surface = 'plain', onPr
     </>
   );
   const label = t('groupChat.quote.label', { name: display.authorName, summary });
-  const containerStyle = plain ? styles.plain : surface === 'inline' ? styles.inline : styles.card;
+  const containerStyle = plain
+    ? styles.plain
+    : surface === 'inline'
+      ? styles.inline
+      : standalone && isWallpaperActive(wallpaper, paperAppearance)
+        ? [styles.card, { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance) }]
+        : styles.card;
   return onPress ? (
     <Pressable
       accessibilityLabel={label}

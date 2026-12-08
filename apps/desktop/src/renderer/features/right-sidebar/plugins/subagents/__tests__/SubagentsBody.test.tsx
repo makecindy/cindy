@@ -678,13 +678,14 @@ describe('SubagentsBody', () => {
     },
   );
 
-  it.each(['claude-code', 'codex'] as const)(
+  it.each(['claude-code', 'codex', 'pi'] as const)(
     'restores the supported read-only provider detail for a persisted %s selection',
     async (provider) => {
       currentDetail = {
         ...detail('legacy summary'),
         provider,
         description: 'legacy assignment',
+        reasoningEffort: 'high',
         status: 'completed',
         capabilities: { ...detail('unused').capabilities, viewReturnedResult: true },
         returnedResult: 'legacy result',
@@ -702,6 +703,7 @@ describe('SubagentsBody', () => {
       );
       expect(await screen.findByText('legacy assignment')).toBeTruthy();
       expect(screen.getByText('legacy result')).toBeTruthy();
+      expect(Boolean(screen.queryByText('effortLevels.unknown'))).toBe(provider === 'pi');
       expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeTruthy();
       expect(screen.queryByLabelText('rightSidebar.subagents.sendDirection')).toBeNull();
     },

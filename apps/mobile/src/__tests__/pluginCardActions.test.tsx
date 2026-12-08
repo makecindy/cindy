@@ -1277,6 +1277,87 @@ describe("native plugin card deliberate actions", () => {
     expect(sendButton().disabled).toBe(true);
     expect(sendButton().style.opacity).toBe('0.45');
   });
+
+  it('keeps Send and Send now processing until the computer reports, then explains a slow or unconfirmed click', async () => {
+    const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
+    h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+      if (args[0].actionId === 'open-interaction') return { result: { pageId: 'mail-page' } };
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const key = '22345678-1234-1234-1234-123456789abc';
+    const fields = ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name }));
+    const sendId = `mail:send:${key}`;
+    const cancelId = `mail:cancel:${key}`;
+    const nowId = `mail:now:${key}`;
+    const baseMail = { accountId: 'a', draftId: 'd', key, from: 'a@example.test', fields, sendLabel: 'Send', fromLabel: 'From', attachments: [] };
+    const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent === text);
+    const draft = (pending: unknown) => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'mail-smooth', callId: 'draft-smooth',
+      data: {
+        pluginId: 'google-gmail', revision: '1', form: fields, changeAction: `mail:change:${key}`, pending,
+        items: [{ id: sendId, label: 'Send', pendingLabel: 'Sending…', disabled: false, submit: true }],
+        mail: { ...baseMail, state: 'draft', status: 'Synced to Gmail' },
+      },
+    }));
+
+    await act(async () => draft(null));
+    await act(async () => button('Send')!.click());
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(button('Send')).toBeUndefined();
+    expect(button('Sending…')!.disabled).toBe(true);
+    expect(container.textContent).toContain('Synced to Gmail');
+    await act(async () => draft({ clickId: 'phonesend01', actionId: sendId, label: 'Sending…', phase: 'pending' }));
+    expect(button('Sending…')!.disabled).toBe(true);
+
+    const pendingSend = { deadline: Date.now() + 10000, label: 'Sending in {seconds}s', cancelLabel: 'Undo', sendNowLabel: 'Send now' };
+    const countdown = (pending: unknown) => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'mail-smooth', callId: 'draft-smooth',
+      data: {
+        pluginId: 'google-gmail', revision: '2', form: fields, pending,
+        items: [
+          { id: cancelId, label: 'Undo', disabled: false },
+          { id: nowId, label: 'Send now', pendingLabel: 'Sending…', disabled: false },
+        ],
+        mail: { ...baseMail, state: 'sending', status: 'Sending in 10s', pendingSend },
+      },
+    }));
+    await act(async () => countdown(null));
+    expect(button('Send now')!.disabled).toBe(false);
+    await act(async () => button('Send now')!.click());
+    expect(button('Sending…')!.disabled).toBe(true);
+    expect(button('Undo')!.disabled).toBe(true);
+
+    await act(async () => countdown({ clickId: 'phonenow001', actionId: nowId, label: 'Sending…', phase: 'slow' }));
+    expect(button('Sending…')!.disabled).toBe(true);
+    expect(container.textContent).toContain('plugins.actionSlow');
+
+    await act(async () => countdown({ clickId: 'phonenow001', actionId: nowId, label: 'Sending…', phase: 'unconfirmed' }));
+    expect(button('Send now')!.disabled).toBe(false);
+    expect(button('Undo')!.disabled).toBe(false);
+    expect(container.textContent).toContain('plugins.actionUnconfirmed');
+    expect(container.textContent).not.toContain('plugins.actionSlow');
+  });
+
+  it('on a computer that does not report clicks keeps the earlier behavior: a plain button frees once delivered', async () => {
+    const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
+    h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+      if (args[0].actionId === 'open-interaction') return { result: { pageId: 'legacy-page' } };
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'legacy-click', callId: 'legacy-card',
+      data: { pluginId: 'cindy-github', revision: '1', items: [{ id: 'pr:publish', label: 'Publish', pendingLabel: 'Publishing…', disabled: false }] },
+    })));
+    await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Publish')!.click());
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect([...container.querySelectorAll('button')].find(b => b.textContent === 'Publish')!.disabled).toBe(false);
+  });
 });
 
 it('hides empty recipient add controls in sent mail but keeps existing addresses readable', async () => {

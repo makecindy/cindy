@@ -193,6 +193,24 @@ it('retains a companion queue head when its explicit cross-engine target becomes
   expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
 });
 
+it('retains the original clientId across rehydrate failure and explicit retry', async () => {
+  const h = createHarness(), sid = 'rehydrate-unsent-retry';
+  await h.coordinator.ensureQueueRestored(sid);
+  h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', 'Could not complete the project operation.'));
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await flush();
+  expect(h.coordinator.getProjection(sid)).toMatchObject({
+    recovery: { kind: 'queue-head', clientId: 'original-client' },
+    pendingQueue: [{ clientId: 'original-client' }],
+  });
+  expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+  await h.coordinator.retryLastError(sid, 'original-client');
+  await flush();
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(h.onUserMessagePersisted).toHaveBeenCalledOnce();
+});
+
 describe('session delivery deadline', () => {
   it.each([{ progress: false, batch: false }, { progress: true, batch: false }, { progress: false, batch: true }])
     ('recovers accepted input after its deadline (%j)', async ({ progress, batch }) => {
@@ -1687,6 +1705,11 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     }
     await flush();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId)).toEqual(['first', 'second']);
+    const block = { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' };
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toEqual(block);
+    h.coordinator.setExecutionPaused(sid, true);
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
+    expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
     expect(await control('resume')).toMatchObject({ ok: true, result: {
       queuePaused: false, executionPaused: false,
       queueBlock: { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' },
@@ -1698,6 +1721,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     h.coordinator.onTurnEvent(sid, 'done');
     await flush();
     expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.clientId)).toEqual(['first', 'second']);
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([]);
   });
   const orcaItem = (clientId: string, text: string) =>
@@ -1997,6 +2021,40 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     const row = mocks.createMessage.mock.calls.find((call) => (call[1] as { clientId?: string }).clientId === 'source-steer-input')?.[1] as
       { agentMeta: Record<string, unknown> } | undefined;
     expect(row?.agentMeta).toMatchObject({ sourceDevice, sourcePlugin: { pluginId: 'gh-1' }, origin });
+  });
+
+  it('carries the voice dictation marker through drain, steer and queued-row steer', async () => {
+    const h = createHarness();
+    await h.coordinator.ensureQueueRestored('voice-drain');
+    h.coordinator.enqueue('voice-drain', makeItem('voice-drain-input', '查下天气', { voiceDictation: true }));
+    h.coordinator.enqueue('voice-typed', makeItem('voice-typed-input', '手打的'));
+    await flush();
+    const drained = h.sendToAgent.mock.calls.find((call) => call[0] === 'voice-drain')?.[3];
+    expect(drained?.persistUserMessage).toMatchObject({ voiceDictation: true });
+    expect(drained).not.toHaveProperty('voiceDictation');
+    const typed = h.sendToAgent.mock.calls.find((call) => call[0] === 'voice-typed')?.[3];
+    expect(typed?.persistUserMessage).not.toHaveProperty('voiceDictation');
+
+    h.setRunning(true);
+    h.steerToAgent.mockImplementation(async (sid, _message, sendOpts) => {
+      if (sid !== 'voice-slash') sendOpts.onVoiceDictationNoteApplied?.();
+    });
+    await h.coordinator.steer('voice-steer', makeItem('voice-steer-input', '改成周五', { voiceDictation: true }));
+    await h.coordinator.steer('voice-slash', makeItem('voice-slash-input', '/compact', { voiceDictation: true }));
+    const queued = h.coordinator.enqueue('voice-queued', makeItem('voice-queued-input', '再加一项', { voiceDictation: true }));
+    const { voiceDictation: _projectionCopy, ...projected } = queued.pendingQueue[0]!;
+    await expect(h.coordinator.steer('voice-queued', projected, { removeFromQueue: true })).resolves.toBe(true);
+    await flush();
+    for (const sid of ['voice-steer', 'voice-queued']) {
+      expect(h.steerToAgent.mock.calls.find((call) => call[0] === sid)?.[2]).toMatchObject({ voiceDictation: true });
+    }
+    const steerRow = mocks.createMessage.mock.calls.find((call) => (call[1] as { clientId?: string }).clientId === 'voice-steer-input')?.[1] as
+      { agentMeta: Record<string, unknown> } | undefined;
+    expect(steerRow?.agentMeta).toMatchObject({ voiceDictation: true });
+    const slashRow = mocks.createMessage.mock.calls.find((call) => (call[1] as { clientId?: string }).clientId === 'voice-slash-input')?.[1] as
+      { agentMeta: Record<string, unknown> } | undefined;
+    expect(slashRow?.agentMeta).toBeDefined();
+    expect(slashRow?.agentMeta).not.toHaveProperty('voiceDictation');
   });
 
   it('tells the host the owner wrote, but not when a shared-task guest did or the input is automatic', async () => {
@@ -11653,7 +11711,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     h.setTurnSessionIdentity(live);
     const service = createSessionControlService({
       sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
-      getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
+      getSessionActivitySnapshot: vi.fn(), readQueueBlock: async () => undefined, getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
       detachSessionModelGroup: async () => false, readSessionContextWindow: async () => null, commitSessionContextWindowBudget: async () => undefined,
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {
@@ -11729,7 +11787,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     h.setTurnSessionIdentity(live);
     const service = createSessionControlService({
       sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
-      getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
+      getSessionActivitySnapshot: vi.fn(), readQueueBlock: async () => undefined, getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
       detachSessionModelGroup: async () => false, readSessionContextWindow: async () => null, commitSessionContextWindowBudget: async () => undefined,
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {
@@ -15376,9 +15434,12 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
   });
 
   it.each([false, true])('resumeRestoredQueueForStartup unlocks unpaused restored queue (headHeld=%s)', async (headHeld) => {
-    const h = createHarness();
+    const now = 10_000_000;
+    const h = createHarness({ now: () => now });
     const sid = `startup-unlock-restored-${headHeld}`;
-    h.setLoadQueueSnapshot(async () => [{ ...makeItem('r-1', 'queued before restart'), ...(headHeld ? { held: true } : {}) }]);
+    h.setLoadQueueSnapshot(async () => [makeItem('r-1', 'queued before restart', {
+      hostAcceptedAtMs: now - 3_600_000, held: headHeld || undefined,
+    })]);
 
     await h.coordinator.ensureQueueRestored(sid);
     await flush();
@@ -15387,6 +15448,7 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
     await flush();
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+    expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
     if (headHeld) {
       expect(h.sendToAgent).not.toHaveBeenCalled();
       expect(h.coordinator.getProjection(sid).pendingQueue.map((q) => q.clientId)).toEqual(['r-1']);
@@ -15396,7 +15458,36 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     }
   });
 
-  it('unlocks pre-restart unpaused queued messages after a restored bypass turn finishes cleanly', async () => {
+  it.each([undefined, NaN, Infinity, -1, 0, 'recent', 1, 10_000_001, 10_000_000 - 3_600_001])(
+    'preserves the whole restored queue until resumed when a trailing host timestamp is %s',
+    async hostAcceptedAtMs => {
+      const now = 10_000_000;
+      const sid = 'mixed-restored-queue';
+      const h = createHarness({ now: () => now });
+      h.setLoadQueueSnapshot(async () => [
+        makeItem('first', 'first', { hostAcceptedAtMs: now }),
+        makeItem('second', 'second', { hostAcceptedAtMs: hostAcceptedAtMs as number | undefined }),
+      ]);
+      await h.coordinator.ensureQueueRestored(sid);
+      expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+      await flush();
+      const projection = h.coordinator.getProjection(sid);
+      expect(projection.queuePaused).toBe(true);
+      expect(projection.pendingQueue.map(item => item.clientId)).toEqual(['first', 'second']);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+
+      h.coordinator.resume(sid);
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent.mock.calls.map(call => call[1])).toEqual([
+        { type: 'user', content: 'first' }, { type: 'user', content: 'second' },
+      ]);
+    },
+  );
+
+  it.each([true, false])('only unlocks recent queued input after a restored bypass turn finishes (recent=%s)', async recent => {
     const h = createHarness({ canRestoreOrcaReport: async () => true });
     const sid = 'unlock-after-restored-turn-done';
     const report = {
@@ -15404,7 +15495,9 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
       origin: { kind: 'orca' as const, senderLabel: 'worker-1' },
       orcaReportDelivery: { workerId: 'worker-1' },
     };
-    h.setLoadQueueSnapshot(async () => [report, makeItem('user-queued', 'queued before restart')]);
+    h.setLoadQueueSnapshot(async () => [report, makeItem('user-queued', 'queued before restart', {
+      hostAcceptedAtMs: recent ? Date.now() : 1,
+    })]);
 
     await h.coordinator.ensureQueueRestored(sid);
     await flush();
@@ -15416,9 +15509,9 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     h.coordinator.onTurnEvent(sid, 'done');
     await flush();
 
-    expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
-    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-    expect(h.sendToAgent.mock.calls[1]?.[1]).toMatchObject({ content: 'queued before restart' });
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(!recent);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(recent ? 2 : 1);
+    if (recent) expect(h.sendToAgent.mock.calls[1]?.[1]).toMatchObject({ content: 'queued before restart' });
   });
 
   it('keeps the persistence gate closed when loading fails, then retries on the next entry point', async () => {
@@ -21230,7 +21323,8 @@ describe('usage-limit wait (ordinary tasks)', () => {
     h.setHasAssistantProgressAfter(async () => false);
     h.setLoadQueueSnapshot(async () => {
       token = h.coordinator.restoreUsageLimitRecovery(sid, snapshot, h.coordinator.getGeneration(sid))!;
-      return [makeItem('tail-1', 'next work'), makeItem('tail-2', 'last work')];
+      const hostAcceptedAtMs = Date.now();
+      return [makeItem('tail-1', 'next work', { hostAcceptedAtMs }), makeItem('tail-2', 'last work', { hostAcceptedAtMs })];
     });
     await h.coordinator.ensureQueueRestored(sid);
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);

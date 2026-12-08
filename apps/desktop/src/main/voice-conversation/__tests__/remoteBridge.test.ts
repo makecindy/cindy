@@ -1384,4 +1384,67 @@ describe('RemoteVoiceCallBridge', () => {
     });
     expect(effective.realtimeSelection).toMatchObject({ voice: 'marin', speed: 1.25 });
   });
+
+  it('filters Desktop-only DashScope notice events from the versioned mobile wire while forwarding ended', async () => {
+    const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
+    const realtimeModel: RealtimeVoiceModel = {
+      id: 'cindy/realtime',
+      name: 'Cindy Realtime',
+      providerId: 'xd',
+      providerName: 'Cindy AI',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+    };
+    const service = {
+      isBusy: () => false,
+      start: vi.fn(async () => ({ callId: 'call-native-filter' })),
+      end: vi.fn(async () => {}),
+      audio: vi.fn(),
+      finishUtterance: vi.fn(),
+      setInputMuted: vi.fn(async () => ({ inputGeneration: 1 })),
+      setRealtimeQuestion: vi.fn(),
+      interrupt: vi.fn(),
+      models: () => [],
+      voices: vi.fn(async () => ({ source: 'reference' as const, voices: [] })),
+    } as unknown as VoiceConversationService;
+    const bridge = new RemoteVoiceCallBridge({
+      service,
+      assertCompanion: async () => {},
+      assertSession: async () => {},
+      isChangingAccount: () => false,
+      readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
+      realtimeModels: () => [realtimeModel],
+      speechModels: () => [],
+    });
+    bridges.push(bridge);
+
+    await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'start', callId: 'call-native-filter', sessionId: 'sess-1' },
+      (channel, payload) => pushed.push({ channel, payload }),
+    );
+    bridge.handleServiceEvent('remote:mobile-1', {
+      callId: 'call-native-filter',
+      inputGeneration: 0,
+      event: { type: 'realtime-request-rejected' },
+    });
+    bridge.handleServiceEvent('remote:mobile-1', {
+      callId: 'call-native-filter',
+      inputGeneration: 0,
+      event: { type: 'realtime-idle-ended' },
+    });
+    bridge.handleServiceEvent('remote:mobile-1', {
+      callId: 'call-native-filter',
+      inputGeneration: 0,
+      event: { type: 'realtime-reconnect-audio-lost' },
+    });
+    expect(pushed).toEqual([]);
+
+    bridge.handleServiceEvent('remote:mobile-1', {
+      callId: 'call-native-filter',
+      inputGeneration: 0,
+      event: { type: 'ended' },
+    });
+    expect(pushed.map((entry) => entry.payload.event)).toEqual([{ type: 'ended' }]);
+  });
 });

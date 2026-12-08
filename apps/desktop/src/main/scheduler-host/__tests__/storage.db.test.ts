@@ -107,6 +107,7 @@ const SCHEDULER_DDL = [
       model TEXT,
       provider_id TEXT,
       sdk_session_id TEXT,
+      context_tokens INTEGER NOT NULL DEFAULT 0,
       agent_device_id TEXT,
       effort TEXT,
       fast_mode INTEGER,

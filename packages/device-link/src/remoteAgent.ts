@@ -65,6 +65,7 @@ export const REMOTE_AGENT_ERROR_CODES = [
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
   'REMOTE_AGENT_RESHARE_NOT_ALLOWED',
   'REMOTE_AGENT_FORK_FAILED',
+  'REMOTE_AGENT_WORKER_UNCLOSED',
 ] as const;
 export type RemoteAgentErrorCode = (typeof REMOTE_AGENT_ERROR_CODES)[number];
 
@@ -122,7 +123,7 @@ export type RemoteAgentRequest =
   | { op: 'caps' }
   | { op: 'company-reporting-challenge'; runId: string }
   | { op: 'company-reporting-grant'; runId: string; grant: string }
-  | { op: 'worker-archive'; sessionId: string; runId?: string }
+  | { op: 'worker-archive'; sessionId: string; runId?: string; acceptsArchiveReasons?: true }
   | { op: 'native-history'; sessionId: string; command: unknown }
   | { op: 'direct-locate'; sessionId: string }
   | { op: 'allocate'; agentKind: RemoteAgentKind; model: string; sessionId: string;
@@ -246,6 +247,8 @@ export interface RemoteAgentCaps {
   sharedBuiltinOpenAiImage?: true;
   pluginEngines?: true;
   pluginEngineLocalApplication?: true;
+  pluginEngineHostedSkills?: true;
+  pluginEngineGroupAssigned?: true;
   version: number;
   agents: Array<{ kind: RemoteAgentKind; available: boolean }>;
   maxRuns: number;
@@ -422,10 +425,12 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
   switch (v.op) {
     case 'caps':
       return { op: 'caps' };
-    case 'worker-archive':
+    case 'worker-archive': {
       if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
-      if (v.runId === undefined) return { op: 'worker-archive', sessionId: v.sessionId };
-      return { op: 'worker-archive', sessionId: v.sessionId, runId: id(v.runId) };
+      const reasons = v.acceptsArchiveReasons === true ? { acceptsArchiveReasons: true as const } : {};
+      if (v.runId === undefined) return { op: 'worker-archive', sessionId: v.sessionId, ...reasons };
+      return { op: 'worker-archive', sessionId: v.sessionId, runId: id(v.runId), ...reasons };
+    }
     case 'native-history': {
       if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
       return { op: 'native-history', sessionId: v.sessionId as string, command: record(v.command) };
@@ -829,6 +834,8 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
     ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
+    ...(v.pluginEngineHostedSkills === true ? { pluginEngineHostedSkills: true as const } : {}),
+    ...(v.pluginEngineGroupAssigned === true ? { pluginEngineGroupAssigned: true as const } : {}),
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
     ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),
     ...(v.directGuestStandby === true ? { directGuestStandby: true as const } : {}),

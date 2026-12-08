@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import type { JSONContent } from '@tiptap/core';
+import { stripDraftProjectMentions } from '../lib/draftProjectMentions';
 import { clearDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
 
 import type { Effort, ProviderView } from '@cindy/model-providers';
@@ -185,10 +185,7 @@ function harness(options: {
     wtBranchSyncRef: { current: null }, wtBranchPreferenceErrorRef: { current: false },
     wtPreferenceWriteSeqRef: { current: 0 }, wtPreferenceSavingRef: { current: false },
     stripProjectRelativeMentions: callback<(deviceChanged?: boolean) => void>('stripProjectRelativeMentions', {
-      getComposerDraft: getDraft, saveComposerDraft: saveDraft, NEW_MAKER_DRAFT_KEY: 'target-roster-regression',
-      stripLocalMentionChips: compile<(node: JSONContent | null, deviceChanged?: boolean) => JSONContent | null>(
-        'stripLocalMentionChips', node => ts.isFunctionDeclaration(node)
-          && node.name?.text === 'stripLocalMentionChips' ? node : undefined, {}),
+      stripDraftProjectMentions, NEW_MAKER_DRAFT_KEY: 'target-roster-regression',
     }),
     evictDeviceCapabilities: vi.fn(), evictDeviceProviders: vi.fn(), evictDeviceGitSafetySettings: vi.fn(),
     prefetchDeviceCapabilities: vi.fn(), prefetchDeviceProviders: vi.fn(), prefetchDeviceGitSafetySettings: vi.fn(),
@@ -212,6 +209,7 @@ function harness(options: {
       effectiveWorkingDir: bindings.draft.workingDir,
       getLastDeviceTaskWorkspace: () => null,
       resolveDeviceSwitchWorkspace: () => ({ workingDir: null, remoteHostId: null, explicitNoProject: true }),
+      visibleWorkingDir: (workingDir: string | null) => workingDir,
       getDefaultNewTaskWorkingDir: () => null,
     })('target-device', 'Target'),
     current: () => current,
@@ -314,6 +312,7 @@ describe('remote project draft catalog ownership', () => {
         getLastDeviceTaskWorkspace,
         rememberDeviceTaskWorkspace,
         resolveDeviceSwitchWorkspace,
+        visibleWorkingDir: (workingDir: string | null) => workingDir,
         getDefaultNewTaskWorkingDir: () => null,
         applyDraftTarget,
       };
@@ -450,8 +449,9 @@ describe('Agent location chosen on a controlled new-task draft', () => {
     const dlSeedKeyRef = { current: null as string | null };
     const dlRuntimeTouchedRef = { current: false };
     const patchDraft = vi.fn();
+    const pushActiveDraftPref = vi.fn();
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
-      localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(), usesDeviceCatalog: true,
+      localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(), usesDeviceCatalog: true, pushActiveDraftPref,
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(), setDlSel: vi.fn(),
       setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
@@ -466,6 +466,11 @@ describe('Agent location chosen on a controlled new-task draft', () => {
       favoriteUid: null, agentDevice: { deviceId: 'controller-device', name: 'Controller' },
     });
     expect(patchDraft).toHaveBeenCalledWith({ agentDeviceId: 'controller-device', agentDeviceName: 'Controller' });
+    expect(pushActiveDraftPref).toHaveBeenCalledWith(
+      { effort: 'high', fast: false },
+      { explicitModelChoice: true, agent: 'codex', providerId: 'source', modelId: 'chosen', effort: 'high' },
+      { agentDevice: { deviceId: 'controller-device', name: 'Controller' } },
+    );
     expect(shouldReseedDeviceLinkDraftDefaults({
       currentSeedKey: dlSeedKeyRef.current,
       nextSeedKey: `${modelCatalogKey('controller-device', 'task-device')}:codex`,
@@ -1706,6 +1711,7 @@ describe('the seed keeps a restored explicit choice', () => {
       dlSeedDefaultsRef: { current: null as unknown },
       dlSeedProvidersRef: { current: null as unknown },
       deviceProvidersError: null,
+      controlledLeadAgentPending: false,
       isCloudDeviceId,
       dlRuntimeTouchedRef,
       dlExplicitChoiceRef,
