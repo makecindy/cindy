@@ -48,7 +48,7 @@ test('a Host change made while Desktop holds the sidebar lock for a read-modify-
   assert.deepEqual(saved, { pinnedOrder: [PINNED], hiddenProjectKeys: [normalizeProjectKey(ALPHA)], hiddenMainViewGhostIds: [] });
 });
 
-test('a Host change waits for the sidebar lock held by the Desktop process, and both changes are kept', async t => {
+test('a Host change waits for the sidebar lock held by the Desktop process, and both changes are kept', { timeout: 30_000 }, async t => {
   const { root, read } = setup(t);
   const writer = fileURLToPath(new URL('./test-support/sidebar-desktop-writer.ts', import.meta.url));
   const desktop = spawn(process.execPath, [...process.execArgv.filter(arg => !arg.startsWith('--test')), writer, root, ALPHA], {
