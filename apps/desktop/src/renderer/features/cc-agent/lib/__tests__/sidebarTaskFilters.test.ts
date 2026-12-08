@@ -449,6 +449,11 @@ describe('isSessionHiddenBySidebarRules', () => {
       deviceLinkDeviceId: 'dev-1',
       createdBySession: childOrigin,
     });
+    const remoteCollidingLocalUrgent = makeSession({
+      id: 'child-urgent',
+      deviceLinkDeviceId: 'dev-1',
+      createdBySession: childOrigin,
+    });
     const autoAwaiting = makeSession({ id: 'auto-awaiting', source: 'scheduler' });
     const imError = makeSession({ id: 'im-error', source: 'feishu' });
 
@@ -496,6 +501,7 @@ describe('isSessionHiddenBySidebarRules', () => {
       remoteFailedSchedule,
       remoteError,
       remoteDone,
+      remoteCollidingLocalUrgent,
       autoAwaiting,
       imError,
     ];
@@ -507,23 +513,23 @@ describe('isSessionHiddenBySidebarRules', () => {
       now,
       attention,
     );
-    expect(kept.map((s) => s.id)).toEqual([
-      'child-perm',
-      'child-question',
-      'child-error',
-      'child-urgent',
-      'child-interrupted',
-      'child-failed-worktree',
-      'child-issue-confirm',
-      'remote-child-awaiting',
-      'remote-child-waiting-row',
-      'remote-child-failed-schedule',
-      'remote-child-error',
+    expect(kept.map((s) => `${s.deviceLinkDeviceId ?? 'local'}:${s.id}`)).toEqual([
+      'local:child-perm',
+      'local:child-question',
+      'local:child-error',
+      'local:child-urgent',
+      'local:child-interrupted',
+      'local:child-failed-worktree',
+      'local:child-issue-confirm',
+      'dev-1:remote-child-awaiting',
+      'dev-1:remote-child-waiting-row',
+      'dev-1:remote-child-failed-schedule',
+      'dev-1:remote-child-error',
     ]);
 
     for (const mode of ['tasks', 'inbox'] as const) {
       const hidden = collectSidebarHiddenSessionIds(
-        allSessions,
+        allSessions.filter((s) => s !== remoteCollidingLocalUrgent),
         baseContext({
           rules: {
             ...baseContext().rules,

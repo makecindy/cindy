@@ -65,6 +65,7 @@ export type SidebarTaskLiveActivity = Omit<NonNullable<SidebarRightStatusInput['
 
 export interface SidebarTaskAttentionSignals {
   attentionKinds?: ReadonlyMap<string, AttentionKind>;
+  orcaLeadAttentionKinds?: ReadonlyMap<string, AttentionKind>;
   urgentSessionIds?: ReadonlySet<string>;
   localActivities?: ReadonlyMap<string, SidebarTaskLiveActivity | null>;
   remoteActivities?: (
@@ -103,9 +104,11 @@ export function resolveSidebarTaskRightStatus(
   const remoteFailedSchedule = isRemote && signals?.remoteFailedScheduleRows?.has(rowKey) === true;
   const hasNotification = attentionKind !== undefined || remoteWaiting;
   const isUrgent =
-    signals?.urgentSessionIds?.has(session.id) === true
-    || remoteFailedSchedule
-    || (!isRemote && signals?.failedWorktreeSessionIds?.has(session.id) === true);
+    remoteFailedSchedule
+    || (!isRemote && (
+      signals?.urgentSessionIds?.has(session.id) === true
+      || signals?.failedWorktreeSessionIds?.has(session.id) === true
+    ));
   const pendingIssueConfirm =
     !isRemote && !session.remoteHostId && signals?.pendingIssueConfirmSessionIds?.has(session.id) === true;
   return resolveSidebarRightStatus(projectSidebarSessionActivity({

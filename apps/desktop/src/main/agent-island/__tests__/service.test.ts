@@ -8954,4 +8954,89 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('child-perm');
     expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
   }, 20_000);
+
+  it('re-hides a task-created session after approval and completion even if renderer pushed a snapshot during wait and main window stays open or closes', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    for (const closeMainWindowBeforeApproval of [false, true]) {
+      const published: AgentIslandDisplayState[] = [];
+      const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+      let mainWindow: BrowserWindow | null = {
+        webContents: { send: vi.fn() },
+        isDestroyed: () => false,
+        isFocused: () => false,
+        isVisible: () => true,
+      } as unknown as BrowserWindow;
+      const service = new AgentIslandService({
+        getMainWindow: () => mainWindow,
+        nativeHost: {
+          failed: false,
+          headless: false,
+          publish: (display) => {
+            published.push(display);
+            return true;
+          },
+          playSound,
+          suspend: () => undefined,
+        },
+      });
+      service.setEnabled(true);
+      service.setSoundSettings({
+        enabled: true,
+        sounds: {
+          ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+          attention: customSound('attention.wav'),
+          complete: customSound('complete.wav'),
+        },
+      });
+      service.setSidebarVisibility({
+        hiddenSessionIds: ['child-perm'],
+        knownSessionIds: ['child-perm'],
+        taskCreatedOnlyHiddenSessionIds: ['child-perm'],
+        fallbackRules: { hideAutomations: false, hideIm: false, hideTaskCreated: true, hideTeammates: false },
+      });
+
+      service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, {
+        type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+      });
+      playSound.mockClear();
+
+      handleInteractionRequestForTest(service, { sessionId: 'child-perm', agentKind: 'codex' }, {
+        requestId: 'req-child-perm',
+        kind: 'permission',
+        toolName: 'Bash',
+        input: { command: 'ls' },
+      });
+      expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-perm');
+      expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'));
+
+      playSound.mockClear();
+      service.setSidebarVisibility({
+        hiddenSessionIds: ['child-perm', 'other-child'],
+        knownSessionIds: ['child-perm', 'other-child'],
+        taskCreatedOnlyHiddenSessionIds: ['child-perm', 'other-child'],
+        fallbackRules: { hideAutomations: false, hideIm: false, hideTaskCreated: true, hideTeammates: false },
+      });
+      expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-perm');
+      expect(playSound).not.toHaveBeenCalled();
+
+      if (closeMainWindowBeforeApproval) {
+        mainWindow = null;
+      }
+
+      service.handleInteractionDismissed('child-perm', 'req-child-perm');
+      service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, doneEvent());
+      expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('child-perm');
+      expect(published.at(-1)?.displaySurface).not.toBe('completionCard');
+      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+
+      playSound.mockClear();
+      service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, {
+        type: 'status', source: 'codex', data: { isRunning: true, status: 'Running next turn' },
+      });
+      service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, doneEvent());
+      expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('child-perm');
+      expect(published.at(-1)?.displaySurface).not.toBe('completionCard');
+      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+    }
+  }, 20_000);
 });

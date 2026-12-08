@@ -493,6 +493,17 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       localPlatform: 'darwin',
       now: 2_000,
       attention: {
+        attentionKinds: new Map([
+          ['l-child-perm', 'awaiting'],
+          ['l-child-err', 'error'],
+          ['l-child-lead-q', 'awaiting'],
+        ]),
+        orcaLeadAttentionKinds: new Map([
+          ['l-child-lead-q', 'awaiting'],
+        ]),
+        urgentSessionIds: new Set(['l-child-sched-err']),
+        failedWorktreeSessionIds: new Set(['l-child-worktree-err']),
+        pendingIssueConfirmSessionIds: new Set(['l-child-issue-confirm']),
         localActivities: new Map([
           ['l-child-perm', { phase: 'needs-interaction', interactionKind: 'permission', attention: true }],
           ['l-child-err', { phase: 'error', attention: true }],
@@ -528,17 +539,30 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
         { id: 'l-child-perm', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
         { id: 'l-child-err', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
         { id: 'l-child-done', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-lead-q', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-sched-err', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-worktree-err', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-issue-confirm', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
         { id: 'l-auto-child', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'scheduler', createdBySession: childOrigin } as Session,
       ],
       { ...context, rules: { ...context.rules, hideAutomations: true } },
       { dataOwnerId: 'owner-1', ownerGeneration: 3 },
     );
-    expect(localVisibility.hiddenSessionIds).toEqual(['l-child-done', 'l-auto-child']);
-    expect(localVisibility.taskCreatedOnlyHiddenSessionIds).toEqual(['l-child-done']);
-    expect(localVisibility.knownSessionIds).toEqual(['l-child-perm', 'l-child-err', 'l-child-done', 'l-auto-child']);
+    expect(localVisibility.hiddenSessionIds).toEqual(['l-child-perm', 'l-child-err', 'l-child-done', 'l-auto-child']);
+    expect(localVisibility.taskCreatedOnlyHiddenSessionIds).toEqual(['l-child-perm', 'l-child-err', 'l-child-done']);
+    expect(localVisibility.knownSessionIds).toEqual([
+      'l-child-perm',
+      'l-child-err',
+      'l-child-done',
+      'l-child-lead-q',
+      'l-child-sched-err',
+      'l-child-worktree-err',
+      'l-child-issue-confirm',
+      'l-auto-child',
+    ]);
     expect(parseAgentIslandSidebarVisibility(localVisibility)).toMatchObject({
-      hiddenSessionIds: ['l-child-done', 'l-auto-child'],
-      taskCreatedOnlyHiddenSessionIds: ['l-child-done'],
+      hiddenSessionIds: ['l-child-perm', 'l-child-err', 'l-child-done', 'l-auto-child'],
+      taskCreatedOnlyHiddenSessionIds: ['l-child-perm', 'l-child-err', 'l-child-done'],
     });
     expect(parseAgentIslandSidebarVisibility({ ...localVisibility, taskCreatedOnlyHiddenSessionIds: [123] })).toBeNull();
   });

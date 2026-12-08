@@ -28,6 +28,7 @@ import {
 import { projectKeyFromPinnedEntryId } from '@/features/cc-agent/lib/pinnedSidebarOrder';
 import {
   createSidebarVisibilityMatcher,
+  type SidebarTaskAttentionSignals,
   type SidebarVisibilityContext,
 } from '@/features/cc-agent/lib/sidebarTaskFilters';
 import { useTaskCreatedHideAttentionSignals } from '@/features/cc-agent/lib/useTaskCreatedHideAttentionSignals';
@@ -96,15 +97,34 @@ export function buildAgentIslandRemoteSessionInputs(
   return inputs;
 }
 
+function rendererOnlyLocalAttentionSignals(
+  attention?: SidebarTaskAttentionSignals,
+): SidebarTaskAttentionSignals | undefined {
+  if (!attention) return undefined;
+  return {
+    ...(attention.orcaLeadAttentionKinds ? { attentionKinds: attention.orcaLeadAttentionKinds } : {}),
+    ...(attention.urgentSessionIds ? { urgentSessionIds: attention.urgentSessionIds } : {}),
+    ...(attention.failedWorktreeSessionIds ? { failedWorktreeSessionIds: attention.failedWorktreeSessionIds } : {}),
+    ...(attention.pendingIssueConfirmSessionIds
+      ? { pendingIssueConfirmSessionIds: attention.pendingIssueConfirmSessionIds }
+      : {}),
+  };
+}
+
 export function buildAgentIslandSidebarVisibilityInput(
   localSessions: readonly Session[],
   context: SidebarVisibilityContext,
   ownerStamp: DataOwnerPushStamp,
 ): AgentIslandSidebarVisibilityInput {
-  const isHidden = createSidebarVisibilityMatcher(context);
+  const localAttention = rendererOnlyLocalAttentionSignals(context.attention);
+  const isHidden = createSidebarVisibilityMatcher({
+    ...context,
+    attention: localAttention,
+  });
   const isHiddenWithoutTaskCreated = context.rules.hideTaskCreated
     ? createSidebarVisibilityMatcher({
       ...context,
+      attention: undefined,
       rules: { ...context.rules, hideTaskCreated: false },
     })
     : null;

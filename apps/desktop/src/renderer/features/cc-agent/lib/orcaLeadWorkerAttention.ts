@@ -322,11 +322,13 @@ export function useOrcaLeadWorkerAttentionKind(
   return useSyncExternalStore(subscribeOrcaLeadWorkerAttention, getSnapshot, getSnapshot);
 }
 
-export function useOrcaLeadWorkerAttention(): ReadonlyMap<string, OrcaLeadWorkerAttentionKind> {
+export function useOrcaLeadWorkerAttention(
+  enabled = true,
+): ReadonlyMap<string, OrcaLeadWorkerAttentionKind> {
   return useSyncExternalStore(
-    subscribeOrcaLeadWorkerAttention,
-    getOrcaLeadWorkerAttention,
-    getOrcaLeadWorkerAttention,
+    enabled ? subscribeOrcaLeadWorkerAttention : subscribeNever,
+    enabled ? getOrcaLeadWorkerAttention : getEmptyLeadAttention,
+    enabled ? getOrcaLeadWorkerAttention : getEmptyLeadAttention,
   );
 }
 

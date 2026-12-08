@@ -10,6 +10,7 @@ import { useLocalFailedScheduleSessionIds } from '../hooks/useAutomationSchedule
 import { usePendingIssueConfirmSessionIds } from '../sidebar/useSidebarIssueConfirm';
 import {
   useActionableAttentionKindsWithOrcaLeads,
+  useOrcaLeadWorkerAttention,
   useRemoteOrcaQuestionLeadRows,
 } from './orcaLeadWorkerAttention';
 import type { SidebarTaskAttentionSignals } from './sidebarTaskFilters';
@@ -18,6 +19,7 @@ export function useTaskCreatedHideAttentionSignals(
   enabled: boolean,
 ): SidebarTaskAttentionSignals | undefined {
   const attentionKinds = useActionableAttentionKindsWithOrcaLeads(enabled);
+  const orcaLeadAttentionKinds = useOrcaLeadWorkerAttention(enabled);
   const localFailedSchedules = useLocalFailedScheduleSessionIds(enabled);
   const localActivities = useActionableAgentIslandActivities(enabled);
   const remoteActivities = useActionableRemoteSessionActivities(enabled);
@@ -30,6 +32,7 @@ export function useTaskCreatedHideAttentionSignals(
     if (!enabled) return undefined;
     return {
       attentionKinds,
+      orcaLeadAttentionKinds,
       urgentSessionIds: localFailedSchedules,
       localActivities,
       remoteActivities: (sessionId, deviceId) =>
@@ -42,6 +45,7 @@ export function useTaskCreatedHideAttentionSignals(
   }, [
     enabled,
     attentionKinds,
+    orcaLeadAttentionKinds,
     localFailedSchedules,
     localActivities,
     remoteActivities,

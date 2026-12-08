@@ -1077,7 +1077,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
         'Read user/assistant transcript rows from your owning Lead without waking or modifying the Lead. Use only when an [Orca UI Assignment] depends on Lead context, or pass report_id to read one teammate report the Lead cited. You MUST pass your worker_id.',
         {
           worker_id: z.string().min(1).describe('Required. Your assigned worker_id.'),
-          report_id: z.string().min(1).max(256).optional()
+          report_id: z.string().trim().min(1).max(256).optional()
             .describe('Read only this report (full text, paged by offset) instead of transcript rows.'),
           offset: z.number().int().nonnegative().optional().describe('With report_id: next_offset from the previous page.'),
           from_ms: z
@@ -1101,17 +1101,18 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
         async ({ worker_id, report_id, offset, from_ms, limit, cursor, order }) => {
           const resolved = await resolveWorkerLink(deps, ctx, worker_id);
           if (!resolved.ok) return text(resolved.error, true);
-          if (report_id) {
+          const trimmedReportId = report_id?.trim() ?? '';
+          if (trimmedReportId) {
             if (!deps.readLeadReport) return text({ error: 'report reading unavailable' }, true);
             try {
               const page = await deps.readLeadReport({
-                leadSessionId: resolved.link.leadSessionId, reportId: report_id, offset: offset ?? 0,
+                leadSessionId: resolved.link.leadSessionId, reportId: trimmedReportId, offset: offset ?? 0,
               });
               return page
                 ? text({ worker_id: resolved.link.workerId, ...page })
-                : text({ error: 'report not found in your Lead', report_id }, true);
+                : text({ error: 'report not found in your Lead', report_id: trimmedReportId }, true);
             } catch {
-              return text({ error: 'report read failed', report_id }, true);
+              return text({ error: 'report read failed', report_id: trimmedReportId }, true);
             }
           }
           if (!deps.readLeadHistory) {
@@ -1330,11 +1331,12 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
         }
         const forwarded = await deps.forwardRemoteWorkerTool?.(runtime, name, args);
         if (forwarded) {
-          const requestedReportId = (args as Record<string, unknown>).report_id;
+          const requestedReportId = typeof (args as Record<string, unknown>).report_id === 'string'
+            ? ((args as Record<string, unknown>).report_id as string).trim()
+            : '';
           if (
             name === 'read_lead_history'
-            && typeof requestedReportId === 'string'
-            && requestedReportId.trim().length > 0
+            && requestedReportId.length > 0
             && !forwarded.isError
           ) {
             const payloadText = forwarded.content[0]?.text;

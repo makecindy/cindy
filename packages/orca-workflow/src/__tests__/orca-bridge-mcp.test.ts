@@ -575,6 +575,12 @@ describe('orca_worker_bridge MCP helpers', () => {
       .toMatchObject({ error: 'report not found in your Lead', report_id: 'missing' });
     expect(expectToolError(await tool.handler({ worker_id: 'forged-worker', report_id: 'report-1' })))
       .toMatchObject({ error: 'worker identity mismatch' });
+    await expect(provider.invokeTool({
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'worker-session-1',
+      vendorOptions: { orcaRole: 'worker', orcaWorkerId: 'worker-1', orcaWorkerSessionId: 'worker-session-1' },
+    }, 'read_lead_history', { worker_id: 'worker-1', report_id: '   ' })).rejects.toThrow();
     expect(readLeadReport).toHaveBeenCalledTimes(2);
     expect(readLeadHistory).not.toHaveBeenCalled();
   });
@@ -2027,6 +2033,10 @@ describe('orca_worker_bridge MCP helpers', () => {
       worker_id: 'worker-1',
       messages: [{ role: 'user', text: 'transcript row' }],
     });
+
+    await expect(
+      provider.invokeTool(ctx, 'read_lead_history', { worker_id: 'worker-1', report_id: '   ' }),
+    ).rejects.toThrow();
   });
 });
 
