@@ -283,7 +283,7 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
       key: 'mac-1:group:group-live',
       host: { deviceId: 'mac-1', deviceName: 'Mac' },
       item: {
-        ref: { kind: 'group', id: 'group-live' },
+        ref: { kind: 'bot-group', id: 'group-live' },
         title: 'QA Group',
         updatedAt: now,
         links: [{ rel: 'assistant-session', target: { kind: 'session', sessionId: 'group-cindy-idle' } }],
@@ -418,7 +418,7 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
       key: 'mac-1:group-1',
       host: { deviceId: 'mac-1', deviceName: 'Mac' },
       item: {
-        ref: { collectionId: 'bot-groups', kind: 'group', id: 'group-1' },
+        ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group-1' },
         display: { title: 'Dev Group' },
         links: [{ rel: 'assistant-session', target: { kind: 'session', sessionId: 'group-cindy-main' } }],
         revision: '1',
@@ -442,6 +442,14 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
       userSendAt: '2026-12-06T09:51:00Z',
       createdBySession: { kind: 'session', sessionId: 'group-cindy-main' },
     });
+    const groupSnoozed = makeSession({
+      ...groupChild,
+      id: 'group-cindy-snoozed',
+      title: 'Snoozed group task',
+      snoozedUntil: '2026-12-06T18:00:00Z',
+      snoozedAt: '2026-12-06T09:55:00Z',
+    });
+    const groupHandled = makeSession({ ...groupChild, id: 'group-cindy-handled', status: 'archived' });
     const partnerGroupTask = makeSession({
       id: 'partner-group-child',
       title: 'Partner Group Child',
@@ -471,8 +479,8 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
       createdBySession: { kind: 'session', sessionId: 'main-bot-1', botId: 'bot-1' },
     });
 
-    const grouped = groupHomeTeammateTasks({
-      sessions: [groupMain, groupChild, partnerGroupTask, partnerSnoozed, partnerPinned],
+    const classifyAt = (nowMs: number) => groupHomeTeammateTasks({
+      sessions: [groupMain, groupChild, groupSnoozed, groupHandled, partnerGroupTask, partnerSnoozed, partnerPinned],
       teammates: [teammateRow],
       groups: [groupRow],
       cloudIds: new Set(),
@@ -481,9 +489,10 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
         runningSessionIds: new Set(),
         getLiveActivity: () => null,
       },
-      nowMs: now,
+      nowMs,
     });
 
+    const grouped = classifyAt(now);
     const groupSummary = grouped.byGroupId.get('group-1');
     expect(groupSummary?.sidebarTasks.map((t) => t.session.id).sort()).toEqual([
       'group-cindy-child',
@@ -500,5 +509,12 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(grouped.claimedSessionKeys.has('mac-1:partner-group-child')).toBe(true);
     expect(grouped.claimedSessionKeys.has('mac-1:partner-snoozed')).toBe(true);
     expect(grouped.claimedSessionKeys.has('mac-1:partner-pinned')).toBe(false);
+    expect(groupSummary?.snoozed.map(({ session }) => session.id)).toEqual(['group-cindy-snoozed']);
+    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(false);
+    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-handled')).toBe(false);
+    const expired = classifyAt(Date.parse('2026-12-06T18:00:00Z'));
+    expect(expired.byGroupId.get('group-1')?.sidebarTasks.map(({ session }) => session.id)).toContain('group-cindy-snoozed');
+    expect(expired.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
+
   });
 });

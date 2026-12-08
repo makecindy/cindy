@@ -35,6 +35,7 @@ export interface PartnerTaskSignals {
   following?: boolean;
   quietRun?: boolean;
   projectMuted?: boolean;
+  groupAssistant?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
 }
 
@@ -105,7 +106,7 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
       waiting,
       running: isRunningRaw,
       unread: unreadRaw,
-      teammate: isTeammateOwnInboxTask(session),
+      teammate: !signals.groupAssistant && isTeammateOwnInboxTask(session),
       following: signals.following,
       quietRun: signals.quietRun,
       projectMuted: signals.projectMuted,

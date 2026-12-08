@@ -18,7 +18,6 @@ import {
 } from './handoffWorktree.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
-import { captureBotCreatedTaskResponsibility } from './botTaskCreation.js';
 import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
@@ -27,6 +26,7 @@ export type DedicatedScheduleSessionSourceRow = typeof sessions.$inferSelect;
 
 export interface DedicatedScheduleSessionPorts {
   captureOwner(): () => void;
+  captureBotCreation(sourceSessionId: string, botId: string, assertOwner: () => void): Promise<((sessionId: string) => Promise<void>) | null>;
   assertActionCurrent?: () => Promise<void> | void;
   assertSourceAllowed?: (
     row: DedicatedScheduleSessionSourceRow,
@@ -208,8 +208,8 @@ export function createDedicatedScheduleSessionProvisioner(
         messageClientId: sourceMessageClientId,
       }) ?? undefined;
     const recordBotCreation =
-      sourceBotId && !ports.getDb
-        ? await captureBotCreatedTaskResponsibility(sourceRow.id).catch(() => null)
+      sourceBotId
+        ? await ports.captureBotCreation(sourceRow.id, sourceBotId, assertOwner).catch(() => null)
         : null;
     const sessionTitle = request.title?.trim() || undefined;
 

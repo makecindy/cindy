@@ -814,6 +814,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       },
       getSessionProject: readCurrentSessionProject,
       provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
+        captureBotCreation: (sourceSessionId) => captureBotCreatedTaskResponsibility(sourceSessionId),
         captureOwner: () => {
           const owner = getCurrentDbClientSnapshot();
           const ownerScope = activeOwnerScopeKey();

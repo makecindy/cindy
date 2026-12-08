@@ -116,6 +116,7 @@ import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
 import {
   createMobileTeammateKeyResolver,
+  collectMobileOrcaLeadFollowingKeys,
   groupHomeTeammateTasks,
   omitClaimedTeammateTasks,
 } from './teammateWorkspaceTasks';
@@ -307,8 +308,6 @@ import {
   startHostProjectOrderLoad,
 } from '@/session/remoteProjectOrder';
 import {
-  getActiveOrcaWorkersForLead,
-  indexActiveOrcaWorkersByLead,
   orcaLeadSessionKey,
 } from '@cindy/maker-shared/orca-team';
 import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from '@/session/orcaLeadRunning';
@@ -2658,21 +2657,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [messageSearchVersion, normalizedSearchQuery, sessions]);
   const messagePreviewIndex = useStableValue(messagePreviewIndexRaw, mapContentEqual);
   const { pendingInteractionIndex, visibleWorkerIds, workerTargets } = useOrcaQuestionRows(sessions, homeStatusVersion);
-  const orcaLeadFollowingKeysRaw = useMemo(() => {
-    const keys = new Set<string>();
-    const workerIndex = indexActiveOrcaWorkersByLead(sessions);
-    for (const session of sessions) {
-      if (session.status !== 'active' || session.orcaRole !== 'lead') continue;
-      const workers = getActiveOrcaWorkersForLead(workerIndex, session);
-      if (workers.some((worker) => scheduleIndex.get(worker.sessionId)?.hasActiveFollowUp === true)) {
-        keys.add(orcaLeadSessionKey(session.id, session.deviceLinkDeviceId));
-        if (session.canonicalDeviceId && session.canonicalDeviceId !== session.deviceLinkDeviceId) {
-          keys.add(orcaLeadSessionKey(session.id, session.canonicalDeviceId));
-        }
-      }
-    }
-    return keys;
-  }, [sessions, scheduleIndex]);
+  const orcaLeadFollowingKeysRaw = useMemo(
+    () => collectMobileOrcaLeadFollowingKeys(sessions, id => scheduleIndex.get(id)?.hasActiveFollowUp === true),
+    [sessions, scheduleIndex],
+  );
   const orcaLeadFollowingKeys = useStableValue(
     orcaLeadFollowingKeysRaw,
     (a, b) => a.size === b.size && [...a].every((key) => b.has(key)),
@@ -2968,9 +2956,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             (pendingInteractionIndex.get(sessionId) ?? 0) > 0 ||
             remoteSessionStore.getPendingInteractions(sessionId).length > 0,
           isDeviceOnline: (deviceId) => onlineDeviceIds.size === 0 || onlineDeviceIds.has(deviceId),
-          isFollowing: (session) =>
-            scheduleIndex.get(session.id)?.hasActiveFollowUp === true ||
-            orcaLeadFollowingKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`),
+          isFollowing: (session) => scheduleIndex.get(session.id)?.hasActiveFollowUp === true,
+          inboxContext: { projectAliases, orcaLeadFollowingKeys },
         },
         nowMs: inboxNow,
       });
@@ -2987,6 +2974,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       onlineDeviceIds,
       scheduleIndex,
       orcaLeadFollowingKeys,
+      projectAliases,
       homeStatusVersion,
       inboxNow,
     ],

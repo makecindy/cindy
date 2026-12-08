@@ -1,5 +1,7 @@
-import { BOT_GROUP_ASSISTANT_SESSION_LINK_REL } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_ASSISTANT_SESSION_LINK_REL, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import { isSessionProjectNotificationsMuted, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
+import { getActiveOrcaWorkersForLead, indexActiveOrcaWorkersByLead, orcaLeadSessionKey } from '@cindy/maker-shared/orca-team';
 import {
   classifyPartnerTaskList,
   partnerSessionIdentityKey,
@@ -30,7 +32,42 @@ export interface MobileTeammateTaskSignals {
   isDeviceOnline?(deviceId: string): boolean;
   isFollowing?(session: RemoteSession): boolean;
   isQuietRun?(session: RemoteSession): boolean;
-  isProjectMuted?(session: RemoteSession): boolean;
+  inboxContext?: MobileTaskInboxContext;
+}
+
+export function collectMobileOrcaLeadFollowingKeys(
+  sessions: readonly RemoteSession[],
+  hasActiveFollowUp: (sessionId: string, deviceId?: string | null) => boolean,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  const workerIndex = indexActiveOrcaWorkersByLead(sessions);
+  for (const session of sessions) {
+    if (session.status !== 'active' || session.orcaRole !== 'lead') continue;
+    const workers = getActiveOrcaWorkersForLead(workerIndex, session);
+    if (!workers.some(worker => hasActiveFollowUp(worker.sessionId, worker.deviceId))) continue;
+    keys.add(orcaLeadSessionKey(session.id, session.deviceLinkDeviceId));
+    if (session.canonicalDeviceId) keys.add(orcaLeadSessionKey(session.id, session.canonicalDeviceId));
+  }
+  return keys;
+}
+
+export interface MobileTaskInboxContext {
+  projectAliases?: ProjectAliasesByDevice;
+  orcaLeadFollowingKeys?: ReadonlySet<string>;
+}
+
+export function mobileTaskInboxContextSignals(
+  session: Pick<RemoteSession, 'id' | 'deviceLinkDeviceId' | 'canonicalDeviceId' | 'projectDir' | 'workingDir' | 'workspaceKind' | 'companion' | 'remoteHostId'>,
+  hasActiveFollowUp = false,
+  context?: MobileTaskInboxContext,
+) {
+  const followingKeys = context?.orcaLeadFollowingKeys;
+  return {
+    following: hasActiveFollowUp ||
+      followingKeys?.has(orcaLeadSessionKey(session.id, session.deviceLinkDeviceId)) === true ||
+      (!!session.canonicalDeviceId && followingKeys?.has(orcaLeadSessionKey(session.id, session.canonicalDeviceId)) === true),
+    projectMuted: isSessionProjectNotificationsMuted(session, context?.projectAliases),
+  };
 }
 
 export function mobileSessionIdentityKey(
@@ -51,7 +88,7 @@ export function classifyMobileTeammateTasks(
   sessions: readonly RemoteSession[],
   signals: MobileTeammateTaskSignals,
   nowMs: number,
-  options?: { historyLimit?: number },
+  options?: { historyLimit?: number; groupAssistant?: boolean },
 ): MobileTeammateTasksSummary {
   const entries = sessions.map((session) => {
     const deviceId = session.deviceLinkDeviceId ?? undefined;
@@ -76,9 +113,9 @@ export function classifyMobileTeammateTasks(
         hasError,
         isRunning,
         hasUnreadCompletion,
-        following: signals.isFollowing?.(session),
+        ...mobileTaskInboxContextSignals(session, signals.isFollowing?.(session), signals.inboxContext),
         quietRun: signals.isQuietRun?.(session),
-        projectMuted: signals.isProjectMuted?.(session),
+        groupAssistant: options?.groupAssistant,
         turnInboxPolicy: activity?.turnInboxPolicy,
       },
     };
@@ -187,26 +224,15 @@ export function createMobileTeammateKeyResolver(input: {
   return { visibleKeys, mainSessionKeys, resolveKey, isExplicitPartnerSession };
 }
 
-export function groupHomeTeammateTasks(input: {
-  sessions: readonly RemoteSession[];
-  teammates: readonly HostedRemoteCollectionItem[];
-  groups?: readonly HostedRemoteCollectionItem[];
-  cloudIds: ReadonlySet<string>;
-  cindyIds: ReadonlySet<string>;
-  signals: MobileTeammateTaskSignals;
-  nowMs: number;
-}): MobileHomeTeammateTasksGrouping {
-  const { sessions, teammates, groups = [], cloudIds, cindyIds, signals, nowMs } = input;
-  const { visibleKeys, mainSessionKeys, resolveKey, isExplicitPartnerSession } = createMobileTeammateKeyResolver({
-    teammates,
-    cloudIds,
-    cindyIds,
-  });
-
+export function collectMobileGroupAssistantSessions(
+  sessions: readonly RemoteSession[],
+  groups: readonly HostedRemoteCollectionItem[],
+  isExplicitPartnerSession: (session: RemoteSession) => boolean,
+) {
   const validGroupIds = new Set<string>();
   const groupOwnerBySessionKey = new Map<string, string>();
   for (const row of groups) {
-    if (row.item.ref.kind !== 'group') continue;
+    if (row.item.ref.kind !== BOT_GROUP_REMOTE_RESOURCE_KIND) continue;
     const groupId = row.item.ref.id;
     validGroupIds.add(groupId);
     for (const link of row.item.links) {
@@ -222,20 +248,7 @@ export function groupHomeTeammateTasks(input: {
     }
   }
 
-  if (visibleKeys.size === 0 && validGroupIds.size === 0) {
-    return { byTeammateKey: new Map(), byGroupId: new Map(), claimedSessionKeys: new Set() };
-  }
-
-  const eligibleSessions: RemoteSession[] = [];
-  const groupCandidateSessions: RemoteSession[] = [];
-  for (const session of sessions) {
-    if (session.status === 'deleted' || session.orcaRole === 'worker') continue;
-    if (mainSessionKeys.has(mobileSessionIdentityKey(session))) continue;
-    eligibleSessions.push(session);
-    if (!isExplicitPartnerSession(session)) {
-      groupCandidateSessions.push(session);
-    }
-  }
+  const groupCandidateSessions = sessions.filter(session => !isExplicitPartnerSession(session));
 
   for (const session of groupCandidateSessions) {
     const key = mobileSessionIdentityKey(session);
@@ -280,6 +293,33 @@ export function groupHomeTeammateTasks(input: {
     else sessionsByGroupId.set(groupId, [session]);
   }
 
+  return { sessionsByGroupId, claimedByGroup };
+}
+
+export function groupHomeTeammateTasks(input: {
+  sessions: readonly RemoteSession[];
+  teammates: readonly HostedRemoteCollectionItem[];
+  groups?: readonly HostedRemoteCollectionItem[];
+  cloudIds: ReadonlySet<string>;
+  cindyIds: ReadonlySet<string>;
+  signals: MobileTeammateTaskSignals;
+  nowMs: number;
+}): MobileHomeTeammateTasksGrouping {
+  const { sessions, teammates, groups = [], cloudIds, cindyIds, signals, nowMs } = input;
+  const { mainSessionKeys, resolveKey, isExplicitPartnerSession } = createMobileTeammateKeyResolver({
+    teammates,
+    cloudIds,
+    cindyIds,
+  });
+
+  const eligibleSessions = sessions.filter(session =>
+    session.status !== 'deleted' && session.orcaRole !== 'worker' &&
+    !mainSessionKeys.has(mobileSessionIdentityKey(session)),
+  );
+  const { sessionsByGroupId, claimedByGroup } = collectMobileGroupAssistantSessions(
+    eligibleSessions, groups, isExplicitPartnerSession,
+  );
+
   const sessionsByKey = new Map<string, RemoteSession[]>();
   for (const session of eligibleSessions) {
     if (claimedByGroup.has(mobileSessionIdentityKey(session))) continue;
@@ -305,21 +345,10 @@ export function groupHomeTeammateTasks(input: {
   }
 
   for (const [groupId, list] of sessionsByGroupId) {
-    const rawSummary = classifyMobileTeammateTasks(list, signals, nowMs);
-    const sidebarIds = new Set(rawSummary.sidebarTasks.map((item) => item.session.id));
-    const remainingActive = rawSummary.allTasks.filter(
-      (item) =>
-        item.session.status === 'active' &&
-        !item.session.pinnedAt &&
-        !sidebarIds.has(item.session.id),
-    );
-    const summary: MobileTeammateTasksSummary = {
-      ...rawSummary,
-      sidebarTasks: [...rawSummary.sidebarTasks, ...remainingActive],
-    };
+    const summary = classifyMobileTeammateTasks(list, signals, nowMs, { groupAssistant: true });
     byGroupId.set(groupId, summary);
-    for (const item of [...summary.allTasks, ...summary.sidebarTasks]) {
-      if (item.session.status === 'active' && !item.session.pinnedAt) {
+    for (const item of summary.sidebarTasks) {
+      if (!item.session.pinnedAt) {
         claimedSessionKeys.add(mobileSessionIdentityKey(item.session));
       }
     }

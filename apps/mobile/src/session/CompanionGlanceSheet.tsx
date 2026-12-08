@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Linking, View } from 'react-native';
 import { Check, ChevronDown, ChevronUp, Monitor, ScanSearch, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import type { BotDelegationListResult } from '@cindy/maker-shared/botDelegation';
+import { BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { prNumberLabel, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
@@ -26,6 +27,10 @@ import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { remoteSessionStore, useRemoteHomeSessions } from './remoteSessionStore';
 import { taskTeammateKey, isTeammateTask } from './teammateTaskSource';
 import type { RemoteSession } from './types';
+import type { RemoteSessionScheduleInfo } from './sessionList';
+import { useRemoteProjectAliases } from './remoteProjectAliases';
+import { loadDeviceSessionScheduleIndex } from './scheduleIndex';
+import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents';
 import { useHomeSessionPr } from './HomeSessionInfoMeta';
 import type { HomeSessionPrInfo } from './homeSessionPrStore';
 import { prStatusVisual } from './prStatusVisual';
@@ -33,6 +38,10 @@ import { readTeammateTasks } from './readTeammateTasks';
 import { MobileTaskStatusGlyph } from './HomeTeammateTasks';
 import {
   classifyMobileTeammateTasks,
+  collectMobileGroupAssistantSessions,
+  collectMobileOrcaLeadFollowingKeys,
+  createMobileTeammateKeyResolver,
+  mobileSessionIdentityKey,
   type MobileTeammateTaskItem,
 } from './teammateWorkspaceTasks';
 
@@ -202,7 +211,12 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
   const cloudIds = new Set(cloud.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId));
   const cindyIds = new Set(cloud.cindyIds);
   const target = taskTeammateKey(botId, deviceId, cloudIds, cindyIds);
-  for (const row of readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, 'teammates')) {
+  const cacheScope = `${user?.id ?? ''}:${accountGeneration}`;
+  const roster = readRemoteCollectionCache(cacheScope, 'teammates');
+  const groups = readRemoteCollectionCache(cacheScope, BOT_GROUP_REMOTE_COLLECTION_ID);
+  const projectAliases = useRemoteProjectAliases();
+  const { status, getPresenceAvailability, presenceVersion } = useDeviceLink();
+  for (const row of roster) {
     if (row.item.ref.kind === 'bot' && taskTeammateKey(row.item.ref.id, row.host.deviceId, cloudIds, cindyIds) === target)
       hosts.set(row.host.deviceId, row.host.deviceName);
   }
@@ -220,9 +234,14 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     const cindyIds = new Set(cloud.cindyIds);
     const target = taskTeammateKey(botId, deviceId, cloudIds, cindyIds);
     const expectedFolder = teammateFolderName(botId);
-    return sessions.filter(task => {
-      if (task.id === sessionId || task.orcaRole === 'worker') return false;
-      if (task.status !== 'active' && task.status !== 'archived') return false;
+    const { isExplicitPartnerSession } = createMobileTeammateKeyResolver({ teammates: roster, cloudIds, cindyIds });
+    const eligible = sessions.filter(task =>
+      task.orcaRole !== 'worker' && task.id !== sessionId &&
+      (task.status === 'active' || task.status === 'archived'),
+    );
+    const { claimedByGroup } = collectMobileGroupAssistantSessions(eligible, groups, isExplicitPartnerSession);
+    return eligible.filter(task => {
+      if (claimedByGroup.has(mobileSessionIdentityKey(task))) return false;
       const taskDeviceId = task.deviceLinkDeviceId ?? '';
       if (isTeammateTask(task) && task.companion?.id) {
         if (taskTeammateKey(task.companion.id, taskDeviceId, cloudIds, cindyIds) === target) return true;
@@ -237,7 +256,22 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       return taskTeammateKey(creator, ownerDeviceId, cloudIds, cindyIds) === target
         || taskTeammateKey(creator, taskDeviceId, cloudIds, cindyIds) === target;
     }).sort((a, b) => Date.parse(getSessionListActivityAt(b) ?? '') - Date.parse(getSessionListActivityAt(a) ?? '')).slice(0, 30);
-  }, [sessions, cloud.actors, cloud.cindyIds, botId, deviceId, sessionId]);
+  }, [sessions, cloud.actors, cloud.cindyIds, botId, deviceId, sessionId, roster, groups]);
+  const [schedules, setSchedules] = useState<ReadonlyMap<string, ReadonlyMap<string, RemoteSessionScheduleInfo>>>(() => new Map());
+  const receiveSchedules = useCallback((id: string, index: ReadonlyMap<string, RemoteSessionScheduleInfo>) => {
+    setSchedules(previous => previous.get(id) === index ? previous : new Map(previous).set(id, index));
+  }, []);
+  const scheduleHosts = new Set(tasks.flatMap(task => task.deviceLinkDeviceId ? [task.deviceLinkDeviceId] : []));
+  if (tasks.some(task => task.orcaRole === 'lead')) {
+    for (const row of cached) {
+      if (row.orcaRole === 'worker' && row.deviceLinkDeviceId) scheduleHosts.add(row.deviceLinkDeviceId);
+    }
+  }
+  const isDeviceOnline = useCallback((id: string) => {
+    void presenceVersion;
+    return id === deviceId ? online :
+      remoteResourceConnectionState(status, getPresenceAvailability(id)) !== false;
+  }, [deviceId, online, status, getPresenceAvailability, presenceVersion]);
   const [allSnoozed, setAllSnoozed] = useState(false);
   const [allArchived, setAllArchived] = useState(false);
   const statusVersion = useSyncExternalStore(
@@ -248,12 +282,15 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     () => {
       void statusVersion;
       const runningIds = new Set<string>();
+      const hasActiveFollowUp = (id: string, host?: string | null) => !!host && schedules.get(host)?.get(id)?.hasActiveFollowUp === true;
+      const orcaLeadFollowingKeys = collectMobileOrcaLeadFollowingKeys([...cached, ...tasks], hasActiveFollowUp);
       const storeWithRunning = remoteSessionStore as {
         isSessionRunning?: (id: string, devId?: string) => boolean;
         getPendingInteractions?: (id: string, devId?: string) => unknown[];
       };
       for (const task of tasks) {
-        if (storeWithRunning.isSessionRunning?.(task.id, task.deviceLinkDeviceId ?? undefined)) {
+        if (storeWithRunning.isSessionRunning?.(task.id, task.deviceLinkDeviceId ?? undefined) ||
+            schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id)?.running) {
           runningIds.add(task.id);
         }
       }
@@ -265,12 +302,14 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             remoteSessionStore.getSessionLiveActivity(id, devId) ?? null,
           hasPendingInteraction: (id) =>
             (storeWithRunning.getPendingInteractions?.(id)?.length ?? 0) > 0,
-          isDeviceOnline: (devId) => (devId === deviceId ? online : true),
+          isDeviceOnline,
+          isFollowing: (task) => hasActiveFollowUp(task.id, task.deviceLinkDeviceId),
+          inboxContext: { projectAliases, orcaLeadFollowingKeys },
         },
         Date.now(),
       );
     },
-    [tasks, statusVersion, deviceId, online],
+    [tasks, cached, statusVersion, schedules, projectAliases, isDeviceOnline],
   );
   const [results, setResults] = useState<Record<string, HomeSessionPrInfo | null>>({});
   const receive = useCallback((id: string, value: HomeSessionPrInfo | null) =>
@@ -297,6 +336,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
   const archivedRows = archivedVisible.map(renderTaskRow);
   return <>
     {[...hosts].map(([id, name]) => <TaskReader key={id} deviceId={id} deviceName={name} receive={receiveTasks} />)}
+    {[...scheduleHosts].filter(isDeviceOnline).map(id => <TaskScheduleReader key={id} deviceId={id} receive={receiveSchedules} />)}
     {tasks.map(task => <PrReader key={taskKey(task)} task={task} receive={receive} />)}
     {inboxRows.length ? (
       <Section label={t('devices.list.menu.inbox.inbox')}>
@@ -363,6 +403,22 @@ function TaskReader({ deviceId, deviceName, receive }: {
     });
     return () => { disposed = true; };
   }, [value, cause, invoke, accountGeneration, connectionEpoch, deviceId, deviceName, receive]);
+  return null;
+}
+
+function TaskScheduleReader({ deviceId, receive }: {
+  deviceId: string;
+  receive(id: string, index: ReadonlyMap<string, RemoteSessionScheduleInfo>): void;
+}) {
+  const { invoke, connectionEpoch } = useDeviceLink();
+  const { version } = useRemoteScheduleEventSnapshot(deviceId);
+  useEffect(() => {
+    let active = true;
+    void loadDeviceSessionScheduleIndex(deviceId, invoke, () => active).then(index => {
+      if (active) receive(deviceId, index);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [deviceId, invoke, connectionEpoch, version, receive]);
   return null;
 }
 

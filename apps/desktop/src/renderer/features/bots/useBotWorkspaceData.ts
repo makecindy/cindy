@@ -239,6 +239,7 @@ export function classifyBotWorkspaceTasks(
   localRunningSnapshot: ReadonlyMap<string, SessionStatusInfo> = EMPTY_RUNNING_SNAPSHOT,
   historyLimit = Infinity,
   inboxContext?: BotWorkspaceInboxContext,
+  options?: { groupAssistant?: boolean; nowMs?: number },
 ): BotWorkspaceTasksSummary {
   const metaBySession = new Map<
     Session,
@@ -255,10 +256,10 @@ export function classifyBotWorkspaceTasks(
       inboxContext,
     );
     metaBySession.set(session, built.meta);
-    return built.input;
+    return { ...built.input, signals: { ...built.input.signals, groupAssistant: options?.groupAssistant } };
   });
 
-  const shared = classifyPartnerTaskList(inputs, Date.now(), { historyLimit });
+  const shared = classifyPartnerTaskList(inputs, options?.nowMs ?? Date.now(), { historyLimit });
   const toDesktopItem = (
     classified: ReturnType<typeof classifyPartnerTaskItem<Session>>,
   ): BotWorkspaceTaskItem => {
@@ -727,7 +728,7 @@ export function collectGroupAssistantSessions(
 
 export function useGroupNestedTasksMap(
   groups: readonly BotGroupSummary[],
-  extraGroupSessionKeys?: ReadonlyMap<string, ReadonlySet<string>>,
+  nowMs?: number,
 ): ReadonlyMap<string, BotWorkspaceTasksSummary> {
   const { sessions: local } = useCCSessions({ includeArchived: 'active' });
   const remote = useRemoteProjectSessions();
@@ -763,7 +764,6 @@ export function useGroupNestedTasksMap(
       allSessions,
       groups,
       creators,
-      extraGroupSessionKeys,
     );
     for (const [groupId, matched] of byGroup) {
       if (matched.length === 0) continue;
@@ -776,23 +776,14 @@ export function useGroupNestedTasksMap(
         localRunningSnapshot,
         Infinity,
         inboxContext,
+        { groupAssistant: true, nowMs },
       );
-      const sidebarIds = new Set(summary.sidebarTasks.map((item) => item.session.id));
-      const remainingActive = summary.allTasks.filter(
-        (item) =>
-          item.session.status === 'active' &&
-          !item.session.pinnedAt &&
-          !sidebarIds.has(item.session.id),
-      );
-      result.set(groupId, {
-        ...summary,
-        sidebarTasks: [...summary.sidebarTasks, ...remainingActive],
-      });
+      result.set(groupId, summary);
     }
     return result;
   }, [
     groups,
-    extraGroupSessionKeys,
+    nowMs,
     allSessions,
     creators,
     displayRunningSessionIds,

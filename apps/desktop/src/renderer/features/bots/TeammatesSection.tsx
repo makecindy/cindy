@@ -158,7 +158,10 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
   return width > 0 ? Math.max(1, Math.floor((width + 4) / AVATAR_SLOT_PX)) : Number.POSITIVE_INFINITY;
 }
 
-export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (keys: ReadonlySet<string>) => void } = {}) {
+export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
+  onNestedTaskKeys?: (keys: ReadonlySet<string>) => void;
+  inboxNow?: number;
+} = {}) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const navigate = useNavigate();
@@ -602,11 +605,11 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
         .map((entry) => entry.group),
     [visibleChats],
   );
-  const nestedTasksByGroup = useGroupNestedTasksMap(visibleActiveGroups);
+  const nestedTasksByGroup = useGroupNestedTasksMap(visibleActiveGroups, inboxNow);
   const groupOwnedSessionKeys = useMemo(() => {
     const keys = new Set<string>();
     for (const summary of nestedTasksByGroup.values()) {
-      for (const { session } of [...summary.allTasks, ...summary.sidebarTasks]) {
+      for (const { session } of summary.allTasks) {
         keys.add(`${session.deviceLinkDeviceId ?? ''}:${session.id}`);
       }
     }
@@ -620,8 +623,8 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
         .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
     ),
     ...[...nestedTasksByGroup.values()].flatMap((summary) =>
-      [...summary.allTasks, ...summary.sidebarTasks]
-        .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
+      summary.sidebarTasks
+        .filter(({ session }) => !session.pinnedAt)
         .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
     ),
   ])].sort());
