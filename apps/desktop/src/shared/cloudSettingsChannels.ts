@@ -1,7 +1,3 @@
-/**
- * IPC channel names of the cloud settings client. Kept apart from its schemas so the main
- * window's preload takes only these names; Main validates every request.
- */
 export const CLOUD_CLIENT_CHANNELS = {
   instanceAccess: 'cloud-settings-client:instance-access',
   instanceList: 'cloud-settings-client:instance-list',

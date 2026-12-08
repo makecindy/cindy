@@ -23,8 +23,6 @@ export function readSshHostPrefs(): SshHostPrefs {
     log.info('ssh host prefs loaded', { hosts: Object.keys(prefs).length });
     return prefs;
   } catch {
-    // Keep a corrupt or temporarily unreadable original in place. A write
-    // re-reads it and surfaces the error instead of committing an empty map.
     log.warn('SSH host preferences could not be read');
     return Object.create(null);
   }

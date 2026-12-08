@@ -45,7 +45,6 @@ describe('desktop account preferences', () => {
     expect(h.fetch.mock.calls.map(([, init]) => (init.headers as Record<string, string>).authorization))
       .toEqual(['Bearer token-1', 'Bearer token-2']);
 
-    // Still rejected after renewing: report it instead of renewing again.
     h.fetch.mockReset().mockImplementation(async () => json(401, { error: { code: 'INVALID_TOKEN' } }));
     await expect(createDesktopAccountPreferences('test').read('k')).rejects.toMatchObject({ code: 'INVALID_TOKEN', status: 401 });
     expect(h.fetch).toHaveBeenCalledTimes(2);

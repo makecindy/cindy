@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * ProvidersSection — 深链定位(?connect / ?wizard)关键不变量:
- *   1. connect=<内置未占行渠道> → 向导以 builtin entry 直达授权步;URL 参数消费后被清除。
- *   2. connect=<左栏占行供应商>(如已连接的 anthropic)→ 直接选中,不开向导。
- *   3. connect=<目录外 id> → 视为 preset id,向导以 preset entry 打开。
- *   4. wizard=1 → 向导目录第一步(entry undefined)。
- */
-
 import { cleanup, fireEvent, act, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -17,6 +9,8 @@ import { SettingsSearchNavigationContext } from '../components/settings/Settings
 import { providersSettings } from '../components/settings/ProvidersSection.settings-search';
 import { SettingsEscapeHarness } from '../components/settings/__tests__/SettingsEscapeHarness';
 import type { ProviderShareReceived } from '@cindy/device-link';
+import { checkHostIpcArgs, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { toast } from '@/lib/toast';
 import type { ProviderView } from '@cindy/model-providers';
 import { AUXILIARY_MODEL_SETTINGS_DEFAULTS } from '../../shared/auxiliaryModelSettings';
 import { SUBAGENT_MODEL_SETTINGS_DEFAULTS } from '../../shared/subagentModelSettings';
@@ -34,7 +28,6 @@ const {
   providerRefetch,
   routingState,
 } = vi.hoisted(() => ({
-  // 智能路由的配置：默认还没读到(与没有 modelGroups 接口时一样)，个别用例改它。
   routingState: { useReal: false, loaded: false, loadFailed: false, config: { routes: [] } as { routes: unknown[]; sourceRoutes?: unknown[] } },
   wizardSpy: vi.fn(),
   wizardPropsSpy: vi.fn(),
@@ -61,7 +54,6 @@ const taskState = vi.hoisted(() => ({
   useAttribution: false,
 }));
 import { attributeProviderTask, providerTaskSummary, type ProviderTaskRouteIndex } from '../components/settings/providerTaskRows';
-// Keep the task-store fixture isolated from the existing settings regressions.
 vi.mock('@/components/settings/useProviderTasksInUse', () => ({
   useProviderTasksInUse: (key: string, _providers: unknown, index: ProviderTaskRouteIndex) => {
     const rows = taskState.useAttribution ? taskState.rows.filter(row => attributeProviderTask(row.session, index)?.key === key) : taskState.rows;
@@ -116,8 +108,8 @@ vi.mock('@/lib/toast', () => ({
   toast: { error: toastError, success: vi.fn() },
 }));
 
-vi.mock('@/lib/customProviders', () => ({
-  deleteCustomProvider: vi.fn(),
+vi.mock('@/lib/customProviders', async (importOriginal) => ({
+  deleteCustomProvider: (await importOriginal<typeof import('@/lib/customProviders')>()).deleteCustomProvider,
   providerViewToCustomProviderConfig: (provider: ProviderView) => ({
     id: provider.id,
     name: provider.name,
@@ -156,8 +148,6 @@ vi.mock('@/components/settings/AddProviderWizard', () => ({
   },
 }));
 
-// The share management sub-page is a boundary here: which provider it opens for and where its
-// 「返回」 lands are this page's state; the page itself has its own tests (ProviderShareManagePage.test.tsx).
 vi.mock('@/features/provider-share/ProviderShareManagePage', () => ({
   ProviderShareManagePage: (props: { providerId: string; providerName: string; deviceId?: string; deviceName?: string; onBack: () => void }) =>
     React.createElement('div', {
@@ -186,7 +176,6 @@ vi.mock('@/components/settings/LlamaCppProviderDetail', () => ({ LlamaCppProvide
 
 vi.mock('@/components/settings/OllamaProviderDetail', () => ({ OllamaProviderDetail: () => null }));
 
-// Other computers of this account; empty unless a test opts in (the real list needs device-link presence).
 const controllableDevices = vi.hoisted(() => ({ value: [] as Array<{ deviceId: string; name: string; platform: string | null }> }));
 vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>();
@@ -252,6 +241,7 @@ beforeEach(() => {
   providerRefetch.mockReset().mockResolvedValue(undefined);
   vi.mocked(useProviderSubscriptionCard).mockReset().mockReturnValue(null);
   confirmSpy.mockReset().mockResolvedValue(true);
+  codexAuthActions.logout.mockReset().mockResolvedValue(undefined);
   codexAuthState.state = { kind: 'unauthenticated' };
   codexAuthState.reconnectCredentialScope = undefined;
   codexAuthState.recoveryCheck = 'idle';
@@ -277,9 +267,11 @@ beforeEach(() => {
       onChanged: vi.fn(() => () => undefined),
     },
     maker: {
-      listProviders: vi.fn(async () => ({ providers: providersState.providers, dataOwnerId: 'owner', ownerGeneration: 1 })),
+      listProviders: vi.fn(async () => ({ providers: providersState.providers, providerOrder: providersState.order, dataOwnerId: 'owner', ownerGeneration: 1 })),
       setProviderPresentation: vi.fn(async () => ({ ok: true })),
       providerOAuthLogout: vi.fn(async () => ({ ok: true })),
+      disconnectCustomProvider: vi.fn(),
+      deleteCustomProvider: vi.fn(),
       onProviderOAuthProgress: vi.fn(() => () => undefined),
       auth: { logout: codexAuthActions.logout },
       scanLocalCli: vi.fn(async () => ({ detections: [] })),
@@ -300,11 +292,6 @@ afterEach(() => {
 });
 
 describe('ProvidersSection — 深链定位', () => {
-  // 2026-11-14 recording, unit: the account list can finish reading before its header.
-  // Existing reconnect tests only inspected the settled page, missing the header's later
-  // legacy-to-pool remount that erased already-visible rows and flashed a loading spinner.
-  // The catalog already identifies the pool. Defer the header read and assert DOM continuity.
-  // Targeted run: 11.47s wall time, 486ms assertions; the existing page graph and jsdom dominate startup.
   it.each(['openai', 'anthropic'] as const)('keeps loaded %s accounts mounted when the header confirms the catalog pool', async kind => {
     providersState.providers = [makeProvider(kind, {
       name: kind, connected: true, subscriptionAccountPool: kind,
@@ -332,7 +319,30 @@ describe('ProvidersSection — 深链定位', () => {
     expect(row.isConnected).toBe(true);
   });
 
-  // Unit regression: the header tried to reauthenticate a missing default account in an empty pool.
+  it('keeps the pre-confirmation owner when disconnecting a pooled subscription', async () => {
+    const provider = makeProvider('openai', {
+      connected: true, subscriptionAccountPool: 'openai', agents: ['codex'],
+      auth: { method: 'oauth', native: 'codex' },
+    });
+    providersState.providers = [provider];
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
+      providerId: 'openai', configured: true, strategy: 'expiring', accounts: [{
+        id: 'default', status: 'ready', paused: false, limit: 4, weight: 1, running: 0, directory: '/fixture/account',
+      }],
+    });
+    confirmSpy.mockImplementationOnce(async () => {
+      vi.mocked(window.electronAPI.maker.listProviders).mockResolvedValue({
+        providers: [provider], providerOrder: ['openai'], dataOwnerId: 'next-owner', ownerGeneration: 2,
+      });
+      return true;
+    });
+    renderAt('?tab=providers&connect=openai');
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' }));
+    await waitFor(() => expect(codexAuthActions.logout).toHaveBeenCalledExactlyOnceWith(
+      'codex', { dataOwnerId: 'owner', ownerGeneration: 1 },
+    ));
+  });
+
   it('starts adding an account when signing in to an empty subscription pool', async () => {
     providersState.providers = [makeProvider('openai', { removed: false, subscriptionAccountPool: 'openai', agents: ['codex'],
       auth: { method: 'oauth', native: 'codex' } })];
@@ -368,8 +378,6 @@ describe('ProvidersSection — 深链定位', () => {
     }));
   });
 
-  // #9517 review, unit: exercise the real provider header's saved-account
-  // reconnect. Wizard/account-list tests do not cover this independent catch.
   it.each([
     ['SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'subscriptionAccounts.providerManagedAuth'],
     ['SUBSCRIPTION_LOGIN_CANCELLED', null],
@@ -397,9 +405,6 @@ describe('ProvidersSection — 深链定位', () => {
     else expect(toastError).not.toHaveBeenCalled();
   });
 
-  // 2026-11-18 user report, unit: every account read timed out on a bad DNS answer, and the header
-  // turned "Not connected" with a sign-in button, so a valid login looked lost. Previous header
-  // cases only used ready or empty pools. Minimal input: the only account is unavailable.
   it('offers a re-read, not sign-in, when the pool accounts cannot be read', async () => {
     providersState.providers = [makeProvider('openai', { name: 'OpenAI', connected: true, agents: ['codex'] })];
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
@@ -502,7 +507,6 @@ describe('ProvidersSection — 深链定位', () => {
       expect(
         within(scroll).getByTestId('provider-model-toolbar').classList.contains('sticky'),
       ).toBe(true);
-      // No nested scrolling surface may trap wheel input above or below the model list.
       expect(scroll.querySelector('.overflow-y-auto')).toBeNull();
     },
   );
@@ -510,8 +514,6 @@ describe('ProvidersSection — 深链定位', () => {
   it.each(['subscriptionAccount', 'openAiAccount'] as const)(
     'shows usage windows without a details disclosure across %s changes',
     async (identityField) => {
-      // Each row owns its quota, including the CLI-origin account. A successful empty pool
-      // must never display an unrelated provider-wide card.
       vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
         providerId: 'openai', configured: true, strategy: 'expiring', accounts: [{
           id: 'default', directory: 'fixture', status: 'ready', paused: false,
@@ -584,7 +586,6 @@ describe('ProvidersSection — 深链定位', () => {
     expect(customDialogSpy).not.toHaveBeenCalled();
   });
 
-  // Unit: selecting a mark in Settings must target just that saved connection.
   it('sets the selected connection icon from its detail menu', async () => {
     providersState.providers = [makeProvider('glm-team', { source: 'user', name: 'GLM', connected: true })];
     renderAt('?tab=providers&connect=glm-team');
@@ -789,21 +790,25 @@ describe('ProvidersSection — 深链定位', () => {
     });
     expect((disconnect as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(disconnect);
-    await waitFor(() => expect(codexAuthActions.logout).toHaveBeenCalled());
+    await waitFor(() => expect(codexAuthActions.logout).toHaveBeenCalledExactlyOnceWith('codex', { dataOwnerId: 'owner', ownerGeneration: 1 }));
+    expect(window.electronAPI.maker.setProviderPresentation).toHaveBeenCalledExactlyOnceWith({
+      action: 'restore', providerId: 'openai', dataOwnerId: 'owner', ownerGeneration: 1,
+    });
     expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
   });
 
-  it.each(['none', 'restore', 'subscription', 'image-key'])('OpenAI deletion disconnects before revoking the legacy image key (failure=%s)', async (failure) => {
+  it.each(['none', 'cancel', 'restore', 'subscription', 'image-key'])('OpenAI deletion disconnects before revoking the legacy image key (failure=%s)', async (failure) => {
     codexAuthState.state = { kind: 'authenticated', authSource: 'oauth' };
     providersState.providers = [makeProvider('openai', {
       name: 'OpenAI', connected: true, agents: ['codex'], models: { codex: [] },
     })];
+    confirmSpy.mockResolvedValueOnce(failure !== 'cancel');
     const events: string[] = [];
     vi.mocked(window.electronAPI.builtinApiKeyRemove).mockImplementationOnce(async () => {
       events.push('image-key');
       if (failure === 'image-key') throw new Error('remove failed');
     });
-    codexAuthActions.logout.mockImplementation(async () => {
+    codexAuthActions.logout.mockImplementationOnce(async () => {
       events.push('subscription');
       if (failure === 'subscription') throw new Error('disconnect failed');
     });
@@ -814,19 +819,82 @@ describe('ProvidersSection — 深链定位', () => {
     renderAt('?tab=providers&connect=openai');
     fireEvent.keyDown(await screen.findByRole('button', { name: 'settings.providers.detail.moreActionsAria' }), { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.providers.custom.deleteAria' }));
+    if (failure === 'cancel') {
+      await waitFor(() => expect(confirmSpy).toHaveBeenCalledOnce());
+      expect(window.electronAPI.maker.setProviderPresentation).not.toHaveBeenCalled();
+      expect(codexAuthActions.logout).not.toHaveBeenCalled();
+      expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
+      return;
+    }
     if (failure !== 'none') {
       await waitFor(() => expect(toastError).toHaveBeenCalledWith('settings.providers.custom.toast.deleteFailed'));
       expect(events).toEqual(failure === 'restore' ? [] : failure === 'subscription' ? ['subscription'] : ['subscription', 'image-key']);
     } else {
-      await waitFor(() => expect(events).toEqual(['subscription', 'image-key', 'hide']));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('settings.providers.custom.toast.deleted'));
+      expect(events).toEqual(['subscription', 'image-key', 'hide']);
+      for (const args of vi.mocked(window.electronAPI.maker.setProviderPresentation).mock.calls) {
+        expect(checkHostIpcArgs(findHostIpcEntry('maker:provider:presentation:set')!, args)).toBeNull();
+      }
+      expect(checkHostIpcArgs(findHostIpcEntry('builtin-api-key-remove')!, vi.mocked(window.electronAPI.builtinApiKeyRemove).mock.calls[0])).toBeNull();
     }
     if (failure === 'restore' || failure === 'subscription') {
       expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
     } else {
       expect(window.electronAPI.builtinApiKeyRemove).toHaveBeenCalledWith(
-        'openai-images', expect.objectContaining({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+        'openai-images', { dataOwnerId: 'owner', ownerGeneration: 1 },
       );
     }
+  });
+
+  it.each([false, true])('disconnects the builtin Gemini key only on confirmation (%s)', async confirmed => {
+    providersState.providers = [makeProvider('gemini', { connected: true, auth: { method: 'apiKey' } })];
+    confirmSpy.mockResolvedValueOnce(confirmed);
+    renderAt('?tab=providers&connect=gemini');
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' }));
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledOnce());
+    if (confirmed) {
+      await waitFor(() => expect(window.electronAPI.builtinApiKeyRemove).toHaveBeenCalledExactlyOnceWith(
+        'gemini', { dataOwnerId: 'owner', ownerGeneration: 1 },
+      ));
+      expect(window.electronAPI.maker.setProviderPresentation).toHaveBeenCalledExactlyOnceWith({
+        action: 'restore', providerId: 'gemini', dataOwnerId: 'owner', ownerGeneration: 1,
+      });
+    } else {
+      expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
+      expect(window.electronAPI.maker.setProviderPresentation).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['disconnect', 'delete'] as const)('sends only the confirmed owner scope to the custom provider %s bridge', async (action) => {
+    const id = 'fixture-custom';
+    providersState.providers = [makeProvider(id, {
+      source: 'user', connected: true, auth: { method: 'apiKey' },
+      models: { 'claude-code': [{ id: 'test-model', name: 'Test', contextWindow: 100, efforts: [], defaultEffort: null }] },
+    })];
+    const maker = window.electronAPI.maker;
+    const bridge = vi.mocked(action === 'disconnect' ? maker.disconnectCustomProvider : maker.deleteCustomProvider);
+    bridge.mockResolvedValueOnce({ ok: false, confirmationRequired: 'codex-image-generation-reload', busyCount: 1 })
+      .mockResolvedValueOnce({ ok: true });
+    confirmSpy.mockResolvedValueOnce(false);
+    renderAt(`?tab=providers&connect=${id}`);
+    async function clickAction() {
+      if (action === 'disconnect') {
+        fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' }));
+      } else {
+        fireEvent.keyDown(await screen.findByRole('button', { name: 'settings.providers.detail.moreActionsAria' }), { key: 'ArrowDown' });
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.providers.custom.deleteAria' }));
+      }
+    }
+    await clickAction();
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    expect(bridge).not.toHaveBeenCalled();
+    await clickAction();
+    const scope = { dataOwnerId: 'owner', ownerGeneration: 1 };
+    await waitFor(() => expect(bridge.mock.calls).toEqual([
+      [id, scope, { source: 'manual-settings' }],
+      [id, scope, { source: 'manual-settings', codexImageGenerationRestartPolicy: 'interrupt' }],
+    ]));
+    expect(confirmSpy).toHaveBeenCalledTimes(3);
   });
 
   it.each([false, true])('busy disconnect retries only after explicit task interruption confirmation (%s)', async (interrupt) => {
@@ -840,7 +908,7 @@ describe('ProvidersSection — 深链定位', () => {
     await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(window.electronAPI.maker.providerOAuthLogout).toHaveBeenCalledTimes(interrupt ? 2 : 1));
     expect(confirmSpy).toHaveBeenLastCalledWith(expect.objectContaining({ description: 'settings.providers.custom.imageGenerationReload.description' }));
-    if (interrupt) expect(window.electronAPI.maker.providerOAuthLogout).toHaveBeenLastCalledWith('fixture-oauth', expect.objectContaining({ dataOwnerId: 'owner', ownerGeneration: 1 }), { source: 'manual-settings', codexImageGenerationRestartPolicy: 'interrupt' });
+    if (interrupt) expect(window.electronAPI.maker.providerOAuthLogout).toHaveBeenLastCalledWith('fixture-oauth', { dataOwnerId: 'owner', ownerGeneration: 1 }, { source: 'manual-settings', codexImageGenerationRestartPolicy: 'interrupt' });
   });
 
   it.each(['none', 'managed', 'apiKey', 'oauth'] as const)('unsupported builtin %s has no connection or delete action', async (method) => {
@@ -875,7 +943,7 @@ describe('ProvidersSection — 深链定位', () => {
       await waitFor(() => expect(toastError).toHaveBeenCalledWith('settings.providers.custom.toast.deleteFailed'));
     }
     await waitFor(() => expect(events).toEqual(action === 'delete' ? ['restore', 'oauth-logout', 'remove'] : ['restore', 'oauth-logout']));
-    expect(window.electronAPI.maker.providerOAuthLogout).toHaveBeenCalledWith('fixture-oauth', expect.objectContaining({ dataOwnerId: 'owner', ownerGeneration: 1 }), { source: 'manual-settings' });
+    expect(window.electronAPI.maker.providerOAuthLogout).toHaveBeenCalledWith('fixture-oauth', { dataOwnerId: 'owner', ownerGeneration: 1 }, { source: 'manual-settings' });
     expect(window.electronAPI.builtinApiKeyRemove).not.toHaveBeenCalled();
   });
 
@@ -1010,7 +1078,6 @@ describe('ProvidersSection — 深链定位', () => {
     ];
     renderAt('?tab=providers&connect=anthropic');
 
-    // 详情头切到 anthropic(默认是置顶的 xd;title key 只在详情头出现)。向导不打开。
     await waitFor(() =>
       expect(screen.getByTestId('provider-detail-identity').textContent).toContain('Anthropic'),
     );
@@ -1123,7 +1190,6 @@ describe('ProvidersSection — 深链定位', () => {
       </MemoryRouter>,
     );
 
-    // 引导行 + 右栏登录引导(connect=xd 深链选中;列表为空时它也是默认选中)。
     expect(await screen.findByText('settings.providers.xdSignin.badge')).not.toBeNull();
     await waitFor(() =>
       expect(screen.getByText('settings.providers.xdSignin.desc')).not.toBeNull(),
@@ -1131,7 +1197,6 @@ describe('ProvidersSection — 深链定位', () => {
     expect(screen.queryByTestId('wizard-stub')).toBeNull();
 
     fireEvent.click(screen.getByText('settings.providers.xdSignin.cta'));
-    // local 模式:先 exitLocalMode 再进 /login(直跳会被 GuestRoute 弹回)。
     await waitFor(() => expect(screen.getByTestId('login-page')).not.toBeNull());
   });
 
@@ -1215,7 +1280,7 @@ describe('ProvidersSection — 深链定位', () => {
         onChanged: vi.fn(() => () => undefined),
       },
       maker: {
-        listProviders: vi.fn(async () => ({ providers: providersState.providers, dataOwnerId: 'owner', ownerGeneration: 1 })),
+        listProviders: vi.fn(async () => ({ providers: providersState.providers, providerOrder: providersState.order, dataOwnerId: 'owner', ownerGeneration: 1 })),
       setProviderPresentation: vi.fn(async () => ({ ok: true })),
       auth: { logout: codexAuthActions.logout },
       scanLocalCli: vi.fn(async () => ({ detections: [] })),
@@ -1252,9 +1317,6 @@ describe('ProvidersSection — 深链定位', () => {
 describe('ProvidersSection — 允许被远程调用与供应商组', () => {
   afterEach(() => localProviderGroupsTesting.reset());
 
-  // Test value: the real settings rail must separate established outgoing shares and keep local
-  // reordering within that section. Existing deep-link tests never render an owned share.
-  // Minimal input: two shared providers interleaved with one ordinary provider; tier: unit.
   it('separates outgoing shares, preserves selection and reorders within the shared section', async () => {
     resetProviderShareStoreForTests();
     let changed!: () => void;
@@ -1336,13 +1398,11 @@ describe('ProvidersSection — 允许被远程调用与供应商组', () => {
       </MemoryRouter>
     );
     const view = render(page(0));
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'list' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'list', includeKeyChecks: true }));
     await waitFor(() => expect(window.electronAPI.deviceLink.getState).toHaveBeenCalled());
-    // 等「允许远程控制」读完，只剩组设置没读到。
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    // 组设置还没读到：整行先不出现，不先显示「远程与分享」再跳成组。
     expect(screen.queryByTestId('provider-remote-access')).toBeNull();
 
     await act(async () => {
@@ -1359,16 +1419,12 @@ describe('ProvidersSection — 允许被远程调用与供应商组', () => {
       await list;
     });
     const row = await screen.findByTestId('provider-remote-access');
-    // 组的状态写在入口按钮上，不再单独占一行；有组时说明 Agent 由组选电脑运行。
     expect(within(row).getByTestId('provider-share-entry').textContent).toBe('settings.providers.remote.groupBadge');
     expect(within(row).getByText('settings.providers.detail.remoteAccess.descriptionGroup')).toBeTruthy();
     expect(within(row).getByRole('switch', { name: 'settings.providers.detail.remoteAccess.ariaLabel' })).toBeTruthy();
     expect(screen.queryByTestId('provider-group-row')).toBeNull();
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'get' }));
 
-    // Unit regression: a round trip from a scrolled provider to sharing used to
-    // lose both panes. The deep-link cases only checked the selected provider.
-    // The held detail must retain the chosen model filter when its effects reconnect.
     const imageFilter = () => screen.getByRole('radio', { name: 'newChat.modelSelector.category.image' });
     fireEvent.click(imageFilter());
     screen.getByTestId('provider-list-scroll').scrollTop = 75;
@@ -1395,7 +1451,6 @@ describe('ProvidersSection — 允许被远程调用与供应商组', () => {
   });
 });
 
-// 模型面板底部「配置模型」在分享来的供应商上带 receivedShare，设置页直接选中那一条。
 describe('ProvidersSection — 分享来的供应商深链', () => {
   const share: ProviderShareReceived = {
     shareId: 'share-1',
@@ -1405,13 +1460,11 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
     hostDeviceId: 'host-1',
     deviceName: "Magi's Mac Mini",
     owner: { displayName: 'Magi', avatarUrl: null, region: 'global' },
-    // 暂停中的分享不读对方目录，详情页不依赖 device-link。
     status: 'paused',
     hostOnline: true,
     hostCapable: true,
   };
 
-  /** 返回推送新名单的函数(模拟 main 的 RECEIVED_CHANGED)。 */
   function stubReceived(received: ProviderShareReceived[]) {
     resetProviderShareStoreForTests();
     let push: ((list: ProviderShareReceived[]) => void) | null = null;
@@ -1433,10 +1486,6 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
 
   afterEach(() => resetProviderShareStoreForTests());
 
-  // #8065 r4430950535: unit/jsdom, real parent selection and deferred refetch.
-  // The earlier completion test protected an edit draft but not the detail pane.
-  // Minimal race: complete a wizard, select a local/shared row while refreshing,
-  // then settle the old refresh; the newer detail selection must remain visible.
   it.each(['local', 'shared'] as const)('keeps a newer %s provider selection after wizard refresh', async target => {
     stubReceived([{ ...share, providerLabel: 'Shared fixture' }]);
     providersState.providers = [
@@ -1475,9 +1524,6 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  // Unit/jsdom, review r4814525520: the rail keeps a share folded into a group visible while it
-  // is selected, so its own detail must count its tasks instead of the group row. No other case
-  // renders a grouped share. Minimal input: a local group with the selected share as a member.
   it('counts a grouped share’s tasks on its own detail while it is selected', async () => {
     localProviderGroupsTesting.reset();
     stubReceived([share]);
@@ -1496,7 +1542,7 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
     try {
       renderAt('?tab=providers&receivedShare=share-1');
       const detail = await screen.findByTestId('provider-share-received-detail');
-      await waitFor(() => expect(groupCommand).toHaveBeenCalledWith({ action: 'list' }));
+      await waitFor(() => expect(groupCommand).toHaveBeenCalledWith({ action: 'list', includeKeyChecks: true }));
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
       fireEvent.click(await within(detail).findByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' }));
       expect(within(await screen.findByRole('dialog')).getByText('Grouped share task')).toBeTruthy();
@@ -1559,10 +1605,6 @@ it('routes a custom-name search through the existing wizard and resumes its draf
   expect(customDialogSpy.mock.lastCall![0].suspended).toBe(false);
 });
 
-// #8065 r4435752676: unit/jsdom, real parent state with child boundary stubs.
-// Prior deferred-refresh coverage kept drafts/selections but did not reopen a wizard.
-// Complete, reopen through the add entry while refreshing, then settle the old refresh:
-// the completed instance must unmount and the new instance must survive.
 it('mounts a fresh wizard from add while the completed wizard refreshes', async () => {
   providersState.providers.push(makeProvider('openai', { name: 'OpenAI' }));
   renderAt('?tab=providers&wizard=1');
@@ -1580,9 +1622,6 @@ it('mounts a fresh wizard from add while the completed wizard refreshes', async 
   expect(screen.getByTestId('wizard-stub')).toBe(reopenedWizard);
 });
 
-// #8065 r4430752284: the existing cancel test never deferred completion/refetch.
-// Renderer unit: real parent state, mocked child boundaries; a newly opened edit
-// and its unsaved input must survive the old search wizard's refresh completion.
 it('keeps a newly opened edit draft when the completed search wizard refresh settles', async () => {
   providersState.providers = [makeProvider('existing-endpoint', {
     name: 'Existing endpoint', source: 'user', connected: false, auth: { method: 'apiKey' },
@@ -1607,10 +1646,6 @@ it('keeps a newly opened edit draft when the completed search wizard refresh set
   expect(customDialogSpy.mock.lastCall![0].initial.id).toBe('existing-endpoint');
 });
 
-// #8065 r4430831420: real parent state with child boundary stubs (unit/jsdom).
-// Prior cancel coverage did not distinguish connection failures from stale targets.
-// The smallest caller reason must restore the same draft, with a catalog toast
-// only when the target is unavailable; connector errors are already shown upstream.
 it.each(['connection-failed', 'target-unavailable'] as const)(
   'resumes the search draft with the correct toast policy for %s', async reason => {
     renderAt('?tab=providers&wizard=1');
@@ -1631,11 +1666,6 @@ it.each(['connection-failed', 'target-unavailable'] as const)(
   },
 );
 
-// 2026-11-22 用户要求：插件供应商和普通供应商出现在同一个列表里、带单独标识，插件停用或卸载后消失，
-// 且不能影响现有供应商。unit/jsdom：真实的 ProvidersSection 与插件行 / 详情，引擎列表来自预加载接口的替身。
-// 此前页面测试只覆盖普通供应商、其他电脑与分享来的供应商；没有插件引擎时左栏的既有断言由本文件其余用例守着。
-// 最小失败输入：插件行没出现或抢走默认选中；隐藏 / 停用的插件行不进对应分组；插件关掉后右栏留空而不是回到普通供应商；
-// 从插件供应商进「远程与分享」后点返回，落到别的供应商而不是它自己。
 it('lists providers that plugins offer beside the ordinary ones and falls back when the plugin is turned off', async () => {
   providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
   const engine = (key: string, name: string, extra: Record<string, unknown> = {}) => ({
@@ -1660,11 +1690,9 @@ it('lists providers that plugins offer beside the ordinary ones and falls back w
   const railGroup = (group: string) => document.querySelector<HTMLElement>(`[data-provider-rail-group="${group}"]`);
   try {
     renderAt('?tab=providers');
-    // Only the one still in the model picker sits in the main list; the others are counted in their groups.
     await waitFor(() => expect(engineRows()).toEqual(['dsh-plugin:dsh']));
     expect(railGroup('hidden')?.textContent).toContain('1');
     expect(railGroup('suspended')?.textContent).toContain('1');
-    // An ordinary provider stays the default selection: the plugin row does not take the page over.
     const anthropicCurrent = () => screen.getByRole('button', { name: 'Anthropic' }).getAttribute('aria-current');
     expect(anthropicCurrent()).toBe('true');
     expect(screen.queryByTestId('plugin-engine-provider-detail')).toBeNull();
@@ -1685,7 +1713,6 @@ it('lists providers that plugins offer beside the ordinary ones and falls back w
     expect(anthropicCurrent()).toBe('false');
     expect(within(screen.getByTestId('plugin-engine-provider-detail')).getByTestId('provider-detail-identity').textContent).toContain('DeepSeek Harness');
 
-    // 「远程与分享」 opens the share page for this engine, and 「返回」 comes back to it, not to Anthropic.
     fireEvent.click(await within(await screen.findByTestId('plugin-engine-remote-access')).findByTestId('provider-share-entry'));
     const sharePage = screen.getByTestId('share-manage-stub');
     expect(sharePage.getAttribute('data-provider')).toBe('acp-plugin:dsh-plugin:dsh');
@@ -1696,19 +1723,16 @@ it('lists providers that plugins offer beside the ordinary ones and falls back w
     expect(isInaccessible(within(screen.getByTestId('plugin-engine-provider-detail')).getByText('DeepSeek Harness'))).toBe(false);
     expect(screen.getByTestId('plugin-engine-provider-row').getAttribute('aria-current')).toBe('true');
 
-    // The one being viewed is hidden: it moves to the hidden group, which opens once so it stays in view.
     act(() => push([{ ...dsh, hidden: true }, hidden, suspended]));
     expect(within(railGroup('hidden')!).getAllByTestId('plugin-engine-provider-row').map((row) => row.getAttribute('data-plugin-engine')))
       .toEqual(['dsh-plugin:dsh', 'agy-plugin:agy']);
     expect(screen.getByTestId('plugin-engine-hidden')).toBeTruthy();
 
-    // Its plugin is turned off or removed: the row is gone and the page shows an ordinary provider again.
     act(() => push([hidden, suspended]));
     expect(screen.queryByTestId('plugin-engine-provider-detail')).toBeNull();
     expect(screen.getByTestId('provider-detail-identity')).toBeTruthy();
     expect(anthropicCurrent()).toBe('true');
 
-    // No plugin provides an engine any more: the rail is the ordinary one again.
     act(() => push([]));
     expect(engineRows()).toEqual([]);
     expect(railGroup('hidden')).toBeNull();
@@ -1719,11 +1743,6 @@ it('lists providers that plugins offer beside the ordinary ones and falls back w
   }
 });
 
-// 2026-11-23 user report: a plugin provider shared with four people stayed in the ordinary list and never
-// showed under 「我分享的供应商」, while ordinary providers did. unit/jsdom: real ProvidersSection, the
-// shared ids and engine list come from preload stand-ins. The outgoing-share test above only renders
-// ordinary providers. Minimal failing input: one engine whose providerId is in shared-provider-ids; it
-// is also hidden, so it must not land in the hidden group either, and it returns there when unshared.
 it('lists a shared plugin provider under my shared providers instead of the ordinary or hidden list', async () => {
   resetProviderShareStoreForTests();
   providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
@@ -1762,7 +1781,6 @@ it('lists a shared plugin provider under my shared providers instead of the ordi
     expect(screen.getAllByTestId('plugin-engine-provider-row')).toHaveLength(1);
     expect(document.querySelector('[data-provider-rail-group="hidden"]')).toBeNull();
 
-    // No one uses the share any more: it goes back to the (collapsed) hidden group like any hidden engine.
     sharedIds = [];
     await act(async () => changed());
     expect(screen.queryByTestId('provider-share-owned')).toBeNull();
@@ -1775,11 +1793,6 @@ it('lists a shared plugin provider under my shared providers instead of the ordi
   }
 });
 
-// 2026-11-27 user report: the Antigravity plugin on my other computer (XDMacS) was shared out, yet it
-// stayed at the top instead of under 「我分享的供应商」, and opening it offered no 「远程与分享」 management
-// entry. unit/jsdom: real ProvidersSection; the other computer answers through device-link / remote-manage
-// stand-ins. Minimal failing input: one computer offering only a shared engine; verifies rail grouping,
-// remote share management navigation and return, and returning to the ordinary list once nobody uses the share.
 it('lists my other computer’s shared plugin provider under my shared providers and opens its remote share management', async () => {
   resetProviderShareStoreForTests();
   resetPluginEnginesStoreForTests();
@@ -1868,7 +1881,6 @@ it('lists my other computer’s shared plugin provider under my shared providers
     expect(screen.queryByTestId('share-manage-stub')).toBeNull();
     expect(await screen.findByTestId('own-remote-plugin-engine-detail')).toBeTruthy();
 
-    // Nobody uses the share any more: the next read of that computer puts it back in the ordinary list.
     remoteSharedIds = [];
     await act(async () => document.dispatchEvent(new Event('visibilitychange')));
     await waitFor(() => expect(screen.queryByTestId('provider-share-owned')).toBeNull());
@@ -1881,13 +1893,6 @@ it('lists my other computer’s shared plugin provider under my shared providers
   }
 });
 
-// 2026-11-27 用户要求：插件设置页的「在模型供应商里管理账号」要直接落到那个插件引擎的页面，而不是让用户自己去找。
-// unit/jsdom：真实的 ProvidersSection 与真实的引擎列表仓，引擎列表来自预加载接口的替身并晚于首帧返回。此前的深链
-// 用例只覆盖 connect／import／receivedShare，没有任何参数能选中插件引擎。
-// 最小失败输入：?pluginEngine=<key> 而引擎列表后到——默认选中的普通供应商不让位，或一次性参数留在 URL 里；
-// 点名一个不在列表里的引擎(插件刚停用)时把别的引擎选了出来。
-// PR #13383 评审补充的两种输入：列表仓留着上次访问的旧列表(刚启用的引擎不在里面)时，不能拿旧列表就把参数丢掉；
-// 本次读到的就是空列表时，参数不能一直留在 URL 里等以后某个引擎出现时再触发。
 describe('ProvidersSection — pluginEngine=<key>', () => {
   const engine = (key: string, name: string) => ({
     key, providerId: `acp-plugin:${key}`, ghostId: key.split(':')[0], harnessId: key.split(':')[1], name,
@@ -1918,7 +1923,6 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
     serveEngines(() => new Promise((resolve) => { deliver = resolve; }));
     try {
       renderAt(`?tab=providers&pluginEngine=${encodeURIComponent(key)}`);
-      // Until the engines are known the page shows what it would show anyway and keeps the request.
       await waitFor(() => expect(anthropicCurrent()).toBe('true'));
       expect(screen.getByTestId('search').textContent).toContain('pluginEngine=');
       await act(async () => deliver(list));
@@ -1939,13 +1943,11 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
   it('waits for the current list when the one kept from an earlier visit does not have the engine yet', async () => {
     providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
     try {
-      // An earlier visit to the page: only DeepSeek Harness existed then. The store keeps that list.
       serveEngines(async () => [dsh]);
       renderAt('?tab=providers');
       await waitFor(() => expect(screen.getAllByTestId('plugin-engine-provider-row')).toHaveLength(1));
       cleanup();
 
-      // Antigravity was enabled since; its settings page sends the user here before the new read returns.
       let deliver!: (engines: unknown[]) => void;
       serveEngines(() => new Promise((resolve) => { deliver = resolve; }));
       renderAt('?tab=providers&pluginEngine=agy-plugin%3Aagy');
@@ -1961,9 +1963,6 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
     }
   });
 
-  // 2026-12-06 用户要求：纯宿主路由 Harness（如 Grok Harness，含未安装 CLI 态）不进入「模型供应商」列表
-  // 且不响应 ?pluginEngine= 深链；自带账号/模型的 Antigravity（Google Gemini）与 DeepSeek Harness 照常保留。
-  // tier: unit。
   it('excludes pure host-routed harnesses (even when unavailable) while keeping Antigravity accounts and standalone engines', async () => {
     providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
     const grokUnavailable = {
@@ -2009,12 +2008,6 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
   });
 });
 
-/**
- * 2026-11-29 用户裁决：打开模型供应商页时，智能路由里有路由就默认选中智能路由。
- * 真实入口：ProvidersSection 挂载 + 地址参数 + 智能路由配置。
- * 失效后果：有路由时仍先落在某个供应商；或带着「连接某个供应商」之类的深链、在页面里已经点了别的，还被拉去智能路由；
- * 或智能路由是空的也被拉过去。最小输入：一条按供应商合并的路由，分别配上深链、空配置与配置晚到前用户已点击。Tier: unit。
- */
 describe('opening the providers page on Smart routing', () => {
   const ROUTE = { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: [{ providerId: 'anthropic' }] };
   beforeEach(() => {
@@ -2043,7 +2036,6 @@ describe('opening the providers page on Smart routing', () => {
   }
 
   it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
-    // Keep cold module transforms out of the assertion timeout while still rendering the real lazy panels.
     await Promise.all([
       import('../components/settings/ModelGroupsSection'),
       import('../components/settings/OtherModelSettings'),
@@ -2059,10 +2051,8 @@ describe('opening the providers page on Smart routing', () => {
     await waitFor(() => expect(onRoutingChange).toHaveBeenCalledTimes(1));
     expect(onRoutingChange).toHaveBeenCalledWith(true);
 
-    // Wait for the lazy model settings to appear before leaving Smart routing.
     expect(await screen.findByRole('region', { name: 'settings.sections.subagentModels' })).toBeTruthy();
 
-    // 点击左栏供应商即使在父组件 routing 还没翻成 true 时也能立即退出智能路由。
     const firstProvider = within(list).getByRole('button', { name: 'settings.providers.xd.title' });
     fireEvent.click(firstProvider);
     expect(onRoutingChange).toHaveBeenCalledWith(false);
@@ -2086,7 +2076,6 @@ describe('opening the providers page on Smart routing', () => {
 
     view.unmount();
 
-    // 读取路由失败时不能卡在加载态，需回退到供应商列表。
     routingState.loaded = false;
     routingState.loadFailed = true;
     routingState.config = { routes: [] };
@@ -2127,12 +2116,10 @@ describe('opening the providers page on Smart routing', () => {
     const second = renderPage('?tab=providers');
     expect(screen.getByTestId('provider-routing-loading')).toBeTruthy();
     expect(screen.getByTestId('provider-list-scroll').querySelector('[aria-current="true"]')).toBeNull();
-    // Count the failed read and retry before the mounted settings start their own reads.
     await waitFor(() => expect(getRoutes).toHaveBeenCalledTimes(2));
     await act(async () => retry.resolve(config));
     expect(screen.getByRole('button', { name: 'modelGroups.title' }).getAttribute('aria-current')).toBe('true');
     expect(second.onRoutingChange).toHaveBeenCalledWith(true);
-    // Exercise the real lazy page's preload effect before the test cleans up.
     await waitFor(() => expect(window.electronAPI.modelGroups.decisions).toHaveBeenCalled());
   });
 
@@ -2147,15 +2134,7 @@ describe('opening the providers page on Smart routing', () => {
   });
 });
 
-// Test value: real ProvidersSection header/menu/dialog; protects provider-settings §1
-// (one entry at each width, progressive list loading, Esc/focus). Existing settings tests
-// had no tasks in use. Minimal fixture is two statuses and 21 rows with a narrow detail;
-// ResizeObserver and IntersectionObserver are platform visibility inputs, not a copy
-// of the implementation. Unit tier, no IPC. Targeted case 1.47s execution;
-// the existing settings suite has a large import/mount graph (21s wall clock).
 describe('provider tasks in use', () => {
-  // Real dialog -> existing route deep link. Two bindings cover the wrong-target
-  // regression and prevent navigating to a foreign device's route (unit tier).
   it('opens the task’s bound local route and leaves other-device labels noninteractive', async () => {
     providersState.providers = [makeProvider('anthropic', { connected: true })];
     const routeId = 'fixture/route:local';
@@ -2237,9 +2216,6 @@ describe('provider tasks in use', () => {
       fireEvent.keyDown(dialog, { key: 'Escape' });
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       await waitFor(() => expect(document.activeElement).toBe(pill));
-      // The browser delivers ResizeObserver before paint, not in React's event
-      // batch. The entry must have moved when the callback returns, before a
-      // frame can display the wrapped header. Do not wrap this crossing in act.
       width = 420;
       for (const callback of [...resizeCallbacks]) callback([], {} as ResizeObserver);
       expect(screen.queryByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' })).toBeNull();

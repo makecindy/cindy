@@ -90,8 +90,6 @@ it.each(['peer', 'unresponsive'])('retains favorites and refreshes after %s reco
   expect(h.view.items[0].effort).toBe('low');
   expect(h.view.error).toBeNull();
 });
-// 回归:任务页 / 新建页每次挂载选择器都从空列表开始，等读回来「收藏」才出现。
-// 重新挂载时先显示上次读到的收藏，后台读到新的再替换。
 it("a freshly mounted picker shows the last favorites while the fresh read is in flight", async () => {
   await act(async () => root.render(createElement(Probe, {})));
   act(() => root.unmount());
@@ -134,7 +132,6 @@ it("maps engine spelling and treats unchanged field order as no operation", () =
     expected: item,
   });
 });
-// 回归：保存或编辑 ultrafast 收藏时，写入必须带原档位。收成 true 后星标对不上，再点会再加一条。
 it("preserves ultrafast when a favorite is saved or edited", () => {
   const stored = { ...item, fast: "ultrafast" as const };
   const mobile = mobileFavorite(stored);
@@ -222,7 +219,6 @@ it("commits apply result when follow-up refresh fails, rejects if apply omits sn
   await act(async () => h.view.save([{ ...mobileFavorite(item), effort: "low" }]));
   expect(h.view.items[0].effort).toBe("low");
 
-  // If host apply response does not contain a parseable list and follow-up refresh fails, save must reject.
   h.invoke.mockImplementation(async (_device, channel) => {
     if (channel.endsWith(":apply")) return undefined;
     throw new Error("refresh down");
@@ -232,7 +228,6 @@ it("commits apply result when follow-up refresh fails, rejects if apply omits sn
   });
   expect(h.view.error).toBeTruthy();
 
-  // Switching device/binding immediately clears the previous binding's error.
   h.invoke.mockImplementation(() => new Promise(() => {}));
   await act(async () => {
     root.render(createElement(Probe, { device: "b" }));
@@ -246,7 +241,6 @@ it("keeps hook order stable across empty, valid, and malformed scope transitions
     return null;
   }
 
-  // Empty deviceId: no RPC, not ready.
   await act(async () => {
     root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", ""]) }));
   });
@@ -254,7 +248,6 @@ it("keeps hook order stable across empty, valid, and malformed scope transitions
   expect(h.view.ready).toBe(false);
   expect(h.view.items).toEqual([]);
 
-  // Same mounted component transitions to a valid deviceId: real useUnresponsiveDevices hook order stays stable.
   await act(async () => {
     root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", "a"]) }));
   });
@@ -262,7 +255,6 @@ it("keeps hook order stable across empty, valid, and malformed scope transitions
   expect(h.view.ready).toBe(true);
   expect(h.view.items).toEqual([mobileFavorite(item)]);
 
-  // Transition back to empty deviceId: no hook mismatch error, no extra RPC.
   await act(async () => {
     root.render(createElement(ScopeProbe, { scope: JSON.stringify(["user", ""]) }));
   });
@@ -270,7 +262,6 @@ it("keeps hook order stable across empty, valid, and malformed scope transitions
   expect(h.view.ready).toBe(false);
   expect(h.view.items).toEqual([]);
 
-  // Transition to malformed scope and back to valid deviceId on the same mount.
   await act(async () => {
     root.render(createElement(ScopeProbe, { scope: "{bad-json" }));
   });

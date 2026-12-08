@@ -18,7 +18,6 @@ export interface CreateBotCanonicalSessionInput {
   botId: string;
   expectedCanonicalSessionId: string | null;
   expectedProfileVersion: number;
-  /** Repair a dangling profile pointer only; never renew a task that still exists. */
   recoverMissingOnly?: boolean;
 }
 
@@ -26,12 +25,10 @@ export type CreateBotCanonicalSessionResult = {
   created: boolean;
   canonicalSessionId: string;
   session: ReturnType<typeof sessionToCamel>;
-  /** True when created via the trusted host-only take-over path without a usable model route yet. */
   missingModel?: boolean;
 };
 
 export type CreateBotCanonicalSessionHostOptions = {
-  /** Host-only flag for explicit cloud take-over; never accepted from renderer IPC payloads. */
   allowMissingModel?: boolean;
 };
 
@@ -68,8 +65,6 @@ export async function reconcileBotCanonicalLink(
       now: Date.now(),
     });
   } catch (error) {
-    // A failed reconciliation must never make us guess a Session. Consumers
-    // treat this as a closed recovery state and surface health/repair UI.
     warn('canonical link reconciliation failed closed', { botId, error: String(error) });
     return { status: 'conflict', canonicalSessionId: null };
   }
@@ -146,8 +141,6 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       .limit(1);
     if (!profileVersion) throwIpcError('PRECONDITION_FAILED', 'Bot 当前 Profile 版本不存在');
 
-    // Ensure the Profile-owned workspace before opening the SQLite write
-    // transaction. It survives every Session generation and every lost CAS.
     const now = Date.now();
     const sessionId = resolveBusinessSessionId(undefined);
     const config = parseJson(profileVersion.capabilitiesJson);
@@ -186,7 +179,6 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     if (archivedCanonicalSessionId) {
       await ports.closeSession(archivedCanonicalSessionId)
         .catch(() => undefined);
-      // The Profile workspace survives recovery of a missing/deleted task.
     }
     const [canonical] = await db
       .select()
@@ -215,9 +207,6 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     beforeCommit?: () => Promise<void>,
     hostOptions?: CreateBotCanonicalSessionHostOptions,
   ) => {
-    // Bring legacy pointer-only profiles into the link registry before any
-    // create/replace CAS. Once a canonical link exists, the worker transaction
-    // compares against that link rather than trusting the compatibility mirror.
     owner.assertCurrent();
     await reconcileBotCanonicalLink(input.botId, owner.client, ports.warn);
     owner.assertCurrent();
@@ -231,21 +220,10 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
   return async (input: CreateBotCanonicalSessionInput, beforeCommit?: () => Promise<void>,
     hostOptions?: CreateBotCanonicalSessionHostOptions): Promise<CreateBotCanonicalSessionResult> => {
     const owner = ports.captureOwner();
-    /*
-      解析主任务前先把家里的文件收进来。用户拿编辑器改完 SOUL.md、
-      或者伙伴自己改完自己的灵魂,都在这一刻变成一个新版本;现有主任务
-      的下一轮会按新版本组装，不需要更换任务。
-
-      放在锁外面:它只读文件、按需派生版本,不碰 canonical 指针,与替换协调器
-      要保护的东西不重叠。失败已在内部吞掉并记一笔,最坏是这一轮还用旧身份。
-    */
     owner.assertCurrent();
     const derived = await ports.reconcileProfileFolder(input.botId, owner.assertCurrent);
     owner.assertCurrent();
     if (!derived) return createBotCanonicalSessionPrepared(input, owner, beforeCommit, hostOptions);
-    // The host itself just folded the user's file edit into a new version. A caller
-    // that saw the version before it is not racing a concurrent change; any other
-    // mismatch still loses the create CAS.
     ports.onChanged(input.botId);
     return createBotCanonicalSessionPrepared(input.expectedProfileVersion === derived.from
       ? { ...input, expectedProfileVersion: derived.to }

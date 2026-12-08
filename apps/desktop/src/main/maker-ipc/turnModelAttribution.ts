@@ -8,7 +8,6 @@ import { isAutoResumeUserMessage } from './interruptedTurnAutoResume.js';
 import { recordTurnModelChange, type TurnModelIdentity } from './turnModelChange.js';
 import type { EngineKind } from '@cindy/maker-core';
 
-/** What the turn-model attribution reads and writes through (the desktop: register.ts send transaction). */
 export interface TurnModelAttributionPorts<Owner> {
   maker: { getSession(sessionId: string): { agentKind: EngineKind; model: string; remoteHostId?: string | null; agentDeviceId?: string | null } | undefined | null };
   captureModelChoice?(model: string, harness?: string, providerId?: string | null, group?: string): ((automatic?: boolean) => Promise<void>) | undefined;
@@ -25,8 +24,6 @@ export interface TurnModelAttributionPorts<Owner> {
   log: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
-// resolvedImDefaultFingerprint wraps the raw settings fingerprint when a channel
-// picked the model automatically. A manual override or a different live route wins.
 function channelChoseModel(raw: string | null, current: TurnModelIdentity) {
   const record = parseImDefaultRouteRecord(raw);
   if (!record || record.manual || record.route.model !== current.model || record.route.agentKind !== current.agentKind
@@ -40,10 +37,6 @@ function channelChoseModel(raw: string | null, current: TurnModelIdentity) {
   }
 }
 
-/**
- * The send transaction's onModelDispatched: once a user turn is dispatched, record which model ran
- * it and, when it differs from the previous turn's, a model-change card (turnModelChange.ts).
- */
 export function createTurnModelAttribution<Owner>({
   maker, captureModelChoice, pluginTokenAttribution, getSessionProvider, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
   enqueueDurableWrite, patchMessageAgentMeta, createDbMessage, log,

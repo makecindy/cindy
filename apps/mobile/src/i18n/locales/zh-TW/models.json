@@ -1,5 +1,7 @@
 {
   "picker": {
+    "nativePermissions": "本機應用程式 · 完整存取",
+    "clientPermissions": "本機應用程式 · 僅限應用程式工具",
     "adjust": "調整",
     "chooseToAdjust": "選擇要調整的模型",
     "useModel": "使用模型",

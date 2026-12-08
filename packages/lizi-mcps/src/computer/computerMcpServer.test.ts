@@ -29,7 +29,6 @@ const canLinkFile = (() => {
   }
 })();
 
-/** Temp session workingDir for path-boundary-constrained tools (recording/replay). */
 async function makeWorkingDir(): Promise<string> {
   return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'computer-wd-')));
 }
@@ -75,8 +74,6 @@ async function makeHarness(
 }
 
 describe('createComputerMcpServer', () => {
-  // #9887 acceptance: status items are outside AXWindow. Unit coverage through
-  // the real MCP entry; existing tests only cover window-scoped pointer input.
   it('dispatches explicit desktop capture/click/drag without inventing a window target', async () => {
     const capture = { capture_id: 'desktop-capture', screenshot_frame_valid: true };
     const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn(async () => capture) };
@@ -119,8 +116,6 @@ describe('createComputerMcpServer', () => {
     } finally { await h.cleanup(); }
   });
 
-  // Audit regression: discovery returned every schema even when only one was
-  // needed. Exercise the real MCP list entry with no driver/process side effects.
   it('returns only requested schemas for focused discovery', async () => {
     const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn() };
     const h = await makeHarness(deps);
@@ -544,9 +539,6 @@ describe('createComputerMcpServer', () => {
     await h.cleanup();
   });
 
-  // CU-018: driver errors suggested unsupported x/y or a foreground retry.
-  // Unit: real MCP entry, both returned refusals and thrown adapter errors;
-  // verify guidance and partial-delivery evidence without dispatching another input.
   it.each(['throw', 'return'] as const)('normalizes input failure advice (%s)', async mode => {
     for (const code of ['background_unavailable', 'type_text_incomplete']) {
       const progress = { completed_chars: 2, remaining_chars: 3 };
@@ -559,7 +551,6 @@ describe('createComputerMcpServer', () => {
         const refusal = { ok: false, code, message: rawMessage, hint: rawMessage,
           next_call: { tool: 'type_text', arguments: { x: 1, y: 2 } },
           outcome_unknown: true, input_progress: progress };
-        // Chunked long text nests the raw refused chunk under lastResult.
         return { ...refusal, lastResult: refusal };
       }) };
       const h = await makeHarness(deps);
@@ -582,10 +573,6 @@ describe('createComputerMcpServer', () => {
     }
   });
 
-  // CU-019 (2026-11-06, Xcode on macOS 27): a background click result told the
-  // Agent to retry in the foreground, which USER_INPUT_ACTIVE refused while the
-  // person worked; an AXSelected-only row write was reported as confirmed although
-  // Xcode never opened the row. Unit: real MCP entry, one dispatch per case.
   it.each([
     ['foreground retry advice', { effect: 'unverifiable', route: 'synthetic_events',
       summary: '✅ Posted click to pid 1 (not driver-verified — confirm via screenshot and retry with delivery_mode:"foreground" if nothing changed).' },
@@ -868,10 +855,6 @@ describe('createComputerMcpServer', () => {
     await h.cleanup();
   });
 
-  // #9695 acceptance: Windows falls back to the window center when an indexed
-  // button has no UIA ScrollPattern. Exercise the real MCP entry so a screenshot
-  // point reaches the driver unchanged; the direction-only case above missed
-  // this strict-schema rejection. Unit tier, no native input or real waiting.
   it('discovers and dispatches window-local scroll coordinates in the owning session', async () => {
     const deps: ComputerMcpDeps = {
       getStatus: vi.fn(),
@@ -1046,8 +1029,6 @@ describe('createComputerMcpServer', () => {
       getStatus: vi.fn(),
       callTool: vi.fn(async () => ({ ok: true })),
     };
-    // output_dir is a local write path → constrained to the session workingDir;
-    // a relative arg resolves to an absolute path inside it before dispatch.
     const root = await makeWorkingDir();
     const h = await makeHarness(deps, {
       getSessionContext: () => ({
@@ -2081,20 +2062,13 @@ describe('createComputerMcpServer', () => {
   });
 });
 
-/**
- * 2026-10-31 audit (CU-014/017/018): session-level shortcuts, unexplained
- * observation failures and discovery-flooded errors. Each case drives the
- * public call_tool entry; gap: none of these outcomes existed before.
- */
 describe('createComputerMcpServer desktop guards', () => {
   it('refuses lock / log-out / sleep chords before the driver sees them', async () => {
     const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn(async () => ({ ok: true })) };
     const h = await makeHarness(deps, { sessionId: 'hotkey-guard' });
     try {
       for (const keys of [['ctrl', 'cmd', 'q'], ['Command', 'Shift', 'Q'], ['win', 'l'],
-        // review: restart / shut down chords reached the driver
         ['ctrl', 'cmd', 'power'], ['ctrl', 'alt', 'cmd', 'power'], ['control', 'option', 'command', 'eject'], ['ctrl', 'power'],
-        // review: one canonical form (repeats, "a+b" entries, stray spaces, case)
         ['ctrl', 'ctrl', 'cmd', 'q'], ['ctrl+cmd', 'q'], [' Ctrl ', 'CMD', 'Q'], ['cmd', 'q', 'ctrl', 'q']]) {
         const blocked = textPayload(await h.client.callTool({ name: 'call_tool', arguments: {
           name: 'hotkey', args: { pid: 1, window_id: 2, keys },
@@ -2108,7 +2082,6 @@ describe('createComputerMcpServer desktop guards', () => {
       expect(deps.callTool).not.toHaveBeenCalledWith('hotkey', expect.anything(), expect.anything());
       expect(deps.callTool).not.toHaveBeenCalledWith('press_key', expect.anything(), expect.anything());
 
-      // an ordinary chord that shares keys with a blocked one stays allowed
       await h.client.callTool({ name: 'call_tool', arguments: { name: 'hotkey', args: { pid: 1, window_id: 2, keys: ['ctrl', 'q'] } } });
       expect(deps.callTool).toHaveBeenCalledWith('hotkey', expect.objectContaining({ keys: ['ctrl', 'q'] }), expect.anything());
       await h.client.callTool({ name: 'call_tool', arguments: { name: 'hotkey', args: { pid: 1, window_id: 2, keys: ['cmd', 'c'] } } });
@@ -2175,8 +2148,6 @@ describe('createComputerMcpServer desktop guards', () => {
 });
 
 describe('unavailable observations get window state without an identity error', () => {
-  // Review (#8227 round 14): a minimized or other-Space window still has an AX tree, so the
-  // failed capture carries no window_id_not_found; window_not_on_screen must still be reachable.
   const captureFailed = { degraded: true, elements: [], tree_markdown: '', screenshot_frame_valid: false,
     screenshot_error: { code: 'px_capture_unavailable' } };
 
@@ -2208,16 +2179,12 @@ describe('unavailable observations get window state without an identity error', 
 });
 
 describe('a target app macOS refuses to the driver is named as a permission problem', () => {
-  // macOS 27.3 lets the person allow CuaDriver to control only chosen apps. A target outside
-  // that list answers AX with kAXErrorAPIDisabled while CGWindowList still shows the window,
-  // so the old classification sent the model to rediscover a window that was never missing.
   const denied = "ax_window_unresolved: window_id 9 exists and is owned by pid 7, but reading that pid's AXWindows failed with AXError -25211 (kAXErrorAPIDisabled). The tree is returned EMPTY on purpose";
   const onScreen = { windows: [{ pid: 7, window_id: 9, app_name: 'Notes', is_on_screen: true }] };
 
   it.each([
     ['a degraded read', () => ({ degraded: true, degraded_reason: denied, elements: [], tree_markdown: '' }), 'app_control_not_allowed'],
     ['a thrown read', () => { throw Object.assign(new Error(denied), { code: 'ax_window_unresolved' }); }, 'app_control_not_allowed'],
-    // Other AX errors mean the app did not answer, not that macOS refused it.
     ['an unanswered read', () => ({ degraded: true, degraded_reason: denied.replace('-25211 (kAXErrorAPIDisabled)', '-25204 (kAXErrorCannotComplete)'), elements: [], tree_markdown: '' }), 'driver_error'],
   ])('get_window_state: %s', async (_label, read, reason) => {
     const callTool = vi.fn(async (name: string) => name === 'list_windows' ? onScreen : read());
@@ -2227,7 +2194,6 @@ describe('a target app macOS refuses to the driver is named as a permission prob
         name: 'get_window_state', args: { pid: 7, window_id: 9, include_screenshot: false },
       } })) as { reason?: string; hint?: string; data?: { hint?: string; next_step?: string }; recovery?: unknown };
       expect(result.reason).toBe(reason);
-      // #12506 review: denied reads cannot be recovered by re-enumerating windows (unit).
       expect(callTool.mock.calls.map(([name]) => name)).toEqual(
         reason === 'app_control_not_allowed' ? ['get_window_state'] : ['get_window_state', 'list_windows'],
       );
@@ -2257,8 +2223,6 @@ describe('a target app macOS refuses to the driver is named as a permission prob
 });
 
 describe('thrown window identity failures carry the same reason', () => {
-  // 2026-10-31 dev-build run: a dead window_id made the driver throw
-  // window_id_not_found, which skipped the CUA_UNAVAILABLE classification.
   it('names window_gone for a thrown window_id_not_found with discovery', async () => {
     const callTool = vi.fn(async (name: string) => {
       if (name === 'list_windows') return { windows: [{ pid: 7, window_id: 99, is_on_screen: true }] };
@@ -2294,7 +2258,6 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
         expect(res.ok, `${name} should succeed`).toBe(true);
       }
 
-      // Invalid click.action such as "raise" is rejected at schema validation before dispatch.
       const badAction = textPayload(await h.client.callTool({
         name: 'call_tool',
         arguments: { name: 'click', args: { pid: 7, window_id: 9, x: 10, y: 10, action: 'raise' } },
@@ -2361,7 +2324,6 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
         observation: { ok: true },
       });
       expect(batch.observation?.snapshot_id).toBeTruthy();
-      // Only initial read + set_value + click + ONE final observe (no intermediate auto postcheck).
       expect(dispatched.map((call) => call.name)).toEqual([
         'get_window_state',
         'set_value',
@@ -2370,20 +2332,14 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
       ]);
       expect(dispatched[1]?.args).toMatchObject({ pid: 7, window_id: 9, session_goal: 'Submit form', value: 'Alice' });
       expect(dispatched[2]?.args).not.toHaveProperty('session_goal');
-      // Final observe inherits the initial explicit read scope.
       expect(dispatched[3]?.args).toMatchObject({ pid: 7, window_id: 9, query: 'AXTextField', include_screenshot: false });
     } finally {
       await h.cleanup();
     }
   });
 
-  // Bench 2026-12-05 (Calculator/Finder/TextEdit, 112 calls): background keys and most
-  // AXPress clicks return effect "unverifiable", so stopping at the first uncertain step
-  // turned every batch into single calls (32 lone key presses). Production MCP entry, unit
-  // tier: a step delivered in full continues; a partial or suspected no-op input still stops.
   it.each([
     { result: { effect: 'unverifiable', hint: 'The key was sent but its effect is not confirmed.' }, continues: true, unverified: [0, 1] },
-    // Only the row click is selection-only; the same result for a key press is a confirmed key.
     { result: { effect: 'confirmed', summary: 'Selected nearest AXRow; confirmed AXSelected=true.' }, continues: true, unverified: [0] },
     { result: { effect: 'suspected_noop' }, continues: false, unverified: [] },
     { result: { effect: 'partial' }, continues: false, unverified: [] },
@@ -2440,9 +2396,6 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
     }
   });
 
-  // cua-driver batch_nudge.rs appends a ready call in its own step shape
-  // ({click:{role,name}}), which Cindy's run_steps schema rejects; the bench agent copied
-  // it. Production MCP entry, unit tier: direct results show Cindy's shape, batch steps drop it.
   it('rewrites the driver batching advice into run_steps steps Cindy accepts', async () => {
     const nudge = 'Send known next actions in one run_steps call with observe:{} (no separate read): it runs them in order, stops at the first failure and returns what changed. Ready: run_steps({pid:7,window_id:9,steps:[{click:{role,name}},{type_text:{text}}],observe:{}})';
     const callTool = vi.fn(async (name: string) => name === 'get_window_state'
@@ -2467,12 +2420,6 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
     }
   });
 
-  // Real-task audit 2026-09..12: after select_menu_would_raise_window only 5 of 49 refusals
-  // moved to set_value; "ArrowDown" and "*" were rejected as unknown key names and retried.
-  // Bench smoke run 2026-12-05: a Safari <select> set_value failed on the browser's JavaScript
-  // setting and the Agent then tried the menu option and arrow keys, both dead ends.
-  // Production MCP entry, unit tier: browser key names reach the driver as its own names, and
-  // refusals with a known supported route carry it as a ready call (thrown or returned).
   it.each([
     {
       label: 'thrown dropdown refusal',
@@ -2545,7 +2492,6 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
     });
     const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'batch-guard' });
     try {
-      // Upfront rejection: blocked hotkey in step 2 prevents step 1 from executing.
       const blocked = textPayload(await h.client.callTool({
         name: 'call_tool',
         arguments: {
@@ -2563,7 +2509,6 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
       expect(blocked).toMatchObject({ ok: false, errorCode: 'HOTKEY_BLOCKED' });
       expect(callTool).not.toHaveBeenCalled();
 
-      // Upfront rejection: desktop target and mismatched window_id cannot run.
       for (const badSteps of [
         [{ tool: 'click', args: { target: { kind: 'desktop', display_id: 'primary' }, x: 1, y: 1, delivery_mode: 'foreground', capture_id: 'c1' } }],
         [{ tool: 'click', args: { window_id: 99, x: 1, y: 1 } }],
@@ -2576,7 +2521,6 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
       }
       expect(callTool).not.toHaveBeenCalled();
 
-      // Runtime halt: step 2 hits SECURE_FIELD, so step 3 is never dispatched.
       await h.client.callTool({
         name: 'call_tool',
         arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9, include_screenshot: false } },

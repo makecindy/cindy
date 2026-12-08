@@ -18,21 +18,14 @@ export function sshDirectoryPaths(profileDir: string, homeDir: string) {
 }
 
 interface LaunchFence {
-  /** All registered profile locations covered by the launch exclusion. */
   profileDirs: readonly string[];
-  /** Synchronous check that the same exclusion still covers these paths. */
   assertCurrent(): void;
 }
 
 interface TakeoverOptions {
   homeDir: string;
   profileDir: string;
-  /** Capture the current owner, DB and hold admission once for this operation. */
   captureWriteAdmission(): () => void;
-  /**
-   * Supplied only after a launch fence prevents old writers from re-entering
-   * this home. Per-profile discovery alone cannot establish this guarantee.
-   */
   captureLaunchFence?: (sshDir: string) => LaunchFence | null;
 }
 
@@ -52,8 +45,6 @@ interface DirectoryWriteLease {
   ): ReturnType<typeof commitSshHostPrefs>;
 }
 
-// Unlike the database coexistence policy, the SSH directory scan treats older
-// client-mode Desktop instances as writers too. Keep stale evidence intact.
 const readOnlyScanPorts = { ...nodeProfileScanPorts, async unlink() {} };
 
 async function refuseLegacyWriters(profileDirs: readonly string[]): Promise<void> {
@@ -63,11 +54,6 @@ async function refuseLegacyWriters(profileDirs: readonly string[]): Promise<void
   }
 }
 
-/**
- * Proves a scoped write lease for the existing files. The lock belongs to the
- * physical SSH directory, so distinct profiles using the same HOME contend.
- * No production launcher supplies the positive launch exclusion in this batch.
- */
 export async function withSshDirectoryWriteLease<T>(
   options: TakeoverOptions,
   run: (lease: DirectoryWriteLease) => Promise<T>,

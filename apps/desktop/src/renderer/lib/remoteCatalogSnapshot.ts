@@ -1,6 +1,3 @@
-/** Remote catalog invalidations use the same refresh scheduling as local reads.
- * Existing device generations remain the authority for disconnect/owner changes.
- */
 import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { readProviderMetadataContinuity } from '@cindy/device-link';
@@ -67,19 +64,15 @@ export function retryProviderShareCatalog(deviceId: string): Promise<void> {
         }]);
         result = { receivedChangeSequence: readReceivedCatalogChangeSequence(receipt) };
       } catch (error) {
-        // Old task hosts rejected this operation before reaching model discovery.
-        // Keep their ordinary catalog read, including the host's permission checks.
         const failure = extractIpcError(error);
         if (failure?.code !== 'INVALID_PARAMS' || failure.message !== 'Invalid model catalog read') throw error;
       }
     } else {
       result = await window.electronAPI?.providerShare?.command({ action: 'retry-model-catalog', agentDeviceId: deviceId });
     }
-    // A push or eviction during the directory refresh owns the newer catalog.
     if (isDataOwnerGenerationCurrent(owner) && endpointsAreCurrent()
       && isDeviceProvidersGenerationCurrent(deviceId, generation)) {
       const refresh = refreshRemoteCatalogSnapshot(deviceId);
-      // The matching received snapshot may arrive after this catalog read finishes.
       if (result?.receivedChangeSequence !== undefined) {
         shareCatalogRecoverySequences.set(deviceId, result.receivedChangeSequence);
       }
@@ -99,8 +92,6 @@ function captureRouteEndpoints(deviceId: string): () => boolean {
     providers: getRoutedProviderGeneration(key),
     capabilities: getRoutedCapabilityGeneration(key),
   })) : [];
-  // A detached route can disappear from the caches while its refresh is still queued.
-  // Direct-only eviction must leave the forwarded read alive.
   return () => endpoints.every(({ key, providers, capabilities }) =>
     getRoutedProviderGeneration(key) === providers
     && getRoutedCapabilityGeneration(key) === capabilities);
@@ -125,7 +116,6 @@ async function scheduleRefresh(
   refreshes.set(deviceId, refresh);
   try {
     await schedule(async () => {
-      // A queued refresh must not reopen reads after disconnect or account change.
       if (!isDeviceProvidersGenerationCurrent(deviceId, generation)
         || getDeviceCapabilitiesGeneration(deviceId) !== capabilitiesGeneration
         || !endpointsAreCurrent() || refreshes.get(deviceId)?.schedule !== schedule) return;
@@ -136,7 +126,6 @@ async function scheduleRefresh(
   }
 }
 
-/** A catalog notification invalidates display data while locations are being rediscovered. */
 export function invalidateControlledCatalogRoutes(
   taskDeviceId: string, catalogChanged: boolean, receivedChangeSequence?: number,
 ): ReadonlySet<string> {
@@ -157,7 +146,6 @@ export function invalidateControlledCatalogRoutes(
       continue;
     }
     if (!refresh || refreshes.get(key) !== refresh) continue;
-    // Preserve the active reader until discovery can schedule the replacement.
     refresh.generation = getDeviceProvidersGeneration(key);
     refresh.capabilitiesGeneration = getDeviceCapabilitiesGeneration(key);
     refresh.needsRead = true;
@@ -183,7 +171,6 @@ export function refreshDiscoveredCatalogRoutes(taskDeviceId: string, recovered?:
   }
 }
 
-/** 分享 ID 跨账号相同；切换账号时不能复用目录，也不能接收旧账号的在途结果。 */
 export function invalidateRemoteCatalogSnapshots(): void {
   evictAllDeviceProviders();
   evictAllRemoteCapabilities();
@@ -194,16 +181,10 @@ export function invalidateRemoteCatalogSnapshots(): void {
 
 export async function refreshRemoteCatalogSnapshot(deviceId: string, notification?: unknown,
   options?: { retireOnly?: boolean }): Promise<void> {
-  // A Main-observed denial or an expired forwarded budget retires the mounted
-  // copy without reopening the target. Callers pass retireOnly for that case;
-  // a regular refresh still clears stale display copies before its live read.
   const retainDisplaySnapshot = !options?.retireOnly
     && readProviderMetadataContinuity(notification)?.remainingMs !== 0;
   const retireOnly = options?.retireOnly === true;
   shareCatalogRecoverySequences.delete(deviceId);
-  // Capture in-flight-only consumers before eviction removes their request keys.
-  // The direct source and every affected task-host route retain separate caches
-  // and refresh generations; never reopen aliases for a denial/retirement.
   const routedTargets = retireOnly ? [] : [...new Set([
     ...getInterestedDeviceProviderTargets(deviceId),
     ...getInterestedDeviceCapabilityTargets(deviceId),
@@ -212,9 +193,6 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
   const generation = evictDeviceProviders(deviceId, { retainDisplaySnapshot });
   evictDeviceCapabilities(deviceId, { retainDisplaySnapshot });
   if (retireOnly) {
-    // Invalidate any queued refresh for this exact target. Its callback still
-    // checks the device generation, and deleting the entry prevents it from
-    // being reused by a later read. Do not schedule a replacement read here.
     refreshes.delete(deviceId);
     return;
   }
@@ -227,20 +205,15 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
     const endpointsAreCurrent = captureRouteEndpoints(key);
     const read = () => Promise.all([prefetchDeviceProviders(key), prefetchDeviceCapabilities(key)]);
     if (target.previous) {
-      // The cascade already evicted this route. Queue its trailing read now so
-      // another source's active refresh cannot delay or duplicate it.
       activeRoutes.push(scheduleRefresh(key, providers, capabilities, target.previous.schedule, read));
     } else {
       idleRoutes.push(async () => {
-        // The task host can be retired independently before its source reads.
         if (!isDeviceProvidersGenerationCurrent(key, providers)
           || getDeviceCapabilitiesGeneration(key) !== capabilities || !endpointsAreCurrent()) return;
         await scheduleRefresh(key, providers, capabilities, createCoalescedRefresh<void>(), read);
       });
     }
   }
-  // An intervening eviction retires the old link. A new link starts its own
-  // refresh without waiting for requests still timing out on the old link.
   const direct = scheduleRefresh(
     deviceId, generation, getDeviceCapabilitiesGeneration(deviceId),
     previous?.schedule ?? createCoalescedRefresh<void>(),

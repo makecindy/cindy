@@ -1,15 +1,3 @@
-/**
- * useMultiDeviceSchedules — 自动化页多设备调度聚合与实时同步 hook。
- * ---------------------------------------------------------------------------
- * - 本机数据完全复用既有 useSchedules()（零回归、共享 schedulesStore）。
- * - 远程数据按需拉取：
- *   - scope === 'local'：不向任何远程设备发请求。
- *   - scope === 'all'：并行向所有在线可控设备发 { summaryOnly: true } 列表请求 + runtime-state，
- *     快设备先渲染，慢/失败设备独立呈态，不阻塞本机或其它在线设备。
- *   - scope === <deviceId>：只拉取该目标设备；若目标离线则保留会话内已缓存的只读快照。
- * - 监听 deviceLink.onRemotePush 的 'maker:schedule:event'，按设备防抖静默刷新，不暴露手动刷新按钮。
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Schedule, SchedulerEvent, SchedulerRuntimeSnapshot } from '@cindy/maker-scheduler';
 import { isCindyApp, isMobilePlatform } from '@cindy/maker-shared/device-list';
@@ -78,12 +66,6 @@ function isSummarySchedule(schedule: Schedule): boolean {
   return (schedule as Schedule & { summaryOnly?: boolean }).summaryOnly === true;
 }
 
-/**
- * 与某台远程设备的最新列表对齐完整定义缓存：
- * - 非摘要条目直接写入完整缓存，避免编辑时多打一次 get；
- * - 摘要条目若 updatedAt 变化则失效旧缓存；
- * - 从列表消失（已删除/不可见）的条目立即淘汰，防止长期会话内存无界增长。
- */
 export function reconcileRemoteFullScheduleCache(
   cache: Map<string, Map<string, Schedule>>,
   deviceId: string,
@@ -118,12 +100,6 @@ export function reconcileRemoteFullScheduleCache(
   }
 }
 
-/**
- * 同步解析远程任务的完整定义缓存：
- * - 本机任务或已含完整字段的非摘要任务直接返回；
- * - 摘要任务命中同 updatedAt 的完整缓存时直接返回，无需发起远程 RPC（支持离线复制与详情预览）；
- * - 未命中或版本已过期时返回 null，交由调用方决定走在线水合或离线提示。
- */
 export function resolveCachedRemoteFullSchedule(
   cache: ReadonlyMap<string, ReadonlyMap<string, Schedule>>,
   deviceId: string | null,
@@ -137,10 +113,6 @@ export function resolveCachedRemoteFullSchedule(
   return null;
 }
 
-/**
- * 筛选当前范围允许汇聚到任务列表中的远程设备：
- * 无论单机还是「全部设备」视图，都必须排除已被撤销控制权限的设备。
- */
 export function selectAggregatedRemoteDevices<
   T extends Pick<SchedulerRemoteDeviceInfo, 'deviceId' | 'revoked'>,
 >(remoteDevices: readonly T[], effectiveScope: SchedulerDeviceScope): T[] {
@@ -151,9 +123,6 @@ export function selectAggregatedRemoteDevices<
   );
 }
 
-/**
- * 剔除已解绑或被撤销控制权限的远程设备桶（纯函数，无变化时原样返回以跳过重渲染）。
- */
 export function pruneDisallowedRemoteBuckets<TBucket>(
   buckets: Record<string, TBucket>,
   isAllowed: (deviceId: string) => boolean,
@@ -168,9 +137,6 @@ export function pruneDisallowedRemoteBuckets<TBucket>(
   return next ?? buckets;
 }
 
-/**
- * 清理已解绑或被撤销控制权限的远程设备完整定义缓存，并递增序号令在途请求失效。
- */
 export function pruneDisallowedRemoteRefs(
   fullCache: Map<string, Map<string, Schedule>>,
   seqByDevice: Map<string, number>,
@@ -189,29 +155,19 @@ export function pruneDisallowedRemoteRefs(
 }
 
 export interface UseMultiDeviceSchedulesResult {
-  /** 归一化后的实际生效设备范围（已移除/被拒设备在加载完成后自动回落到 'local'）。 */
   effectiveScope: SchedulerDeviceScope;
-  /** 当前展示范围内合并后的任务列表（已过滤 bot 专属调度）。 */
   items: ScopedSchedule[];
-  /** 本机任务快照（用于空态、计数、菜单展示）。 */
   localSchedules: Schedule[];
   localLoading: boolean;
   localError: string | null;
   localRuntimeSnapshot: SchedulerRuntimeSnapshot | null;
   localDevice: { deviceId: string | null; name: string | null; platform: string | null };
-  /** 全部可展示远程设备（在线优先，其次离线，末尾被拒）。 */
   remoteDevices: SchedulerRemoteDeviceInfo[];
-  /** 远程设备列表是否已完成首次加载（用于安全归一化持久化 scope）。 */
   devicesLoaded: boolean;
-  /** 设备 ID → 运行时快照（key 为 deviceId 或 'local'）。 */
   runtimeSnapshotsByDevice: ReadonlyMap<string, SchedulerRuntimeSnapshot>;
-  /** 刷新指定设备（null = 本机）。 */
   refreshDevice: (deviceId: string | null) => Promise<void>;
-  /** 刷新当前范围内所有在线设备。 */
   refreshScope: () => Promise<void>;
-  /** 同步读取本机/非摘要/同版本已缓存的完整 Schedule；未命中时返回 null。 */
   getCachedFullSchedule: (deviceId: string | null, schedule: Schedule) => Schedule | null;
-  /** 编辑前按需水合完整 Schedule（含 prompt / preRunHook 等字段）。 */
   hydrateSchedule: (deviceId: string | null, schedule: Schedule) => Promise<Schedule>;
 }
 
@@ -296,7 +252,6 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
     [peerDescriptors],
   );
 
-  // 对端设备解绑、移除或被撤销控制权限时，立即清理该设备的桶缓存与完整定义缓存，并令在途拉取失效。
   useEffect(() => {
     const isAllowed = (id: string) =>
       !revokedSet.has(id) && (deviceList === null || availableRemoteIds.has(id));
@@ -379,14 +334,11 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
     }
   }, []);
 
-  // 设备列表就绪后，若当前 scope 指向已解绑或被撤销控制权的设备，立即回落到本机，
-  // 保证 items、远程同步和顶部选择器始终使用同一份 effectiveScope。
   const effectiveScope = useMemo(
     () => resolveEffectiveDeviceScope(scope, availableRemoteIds, devicesLoaded),
     [availableRemoteIds, devicesLoaded, scope],
   );
 
-  // 需要活跃同步的在线远程设备 ID 列表
   const activeRemoteDeviceIds = useMemo(() => {
     if (effectiveScope === LOCAL_SCHEDULE_DEVICE) return [];
     if (effectiveScope === ALL_SCHEDULE_DEVICES) {
@@ -406,7 +358,6 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
     }
   }, [activeRemoteSignature, fetchRemoteDevice]);
 
-  // 订阅远程 maker:schedule:event，防抖刷新对应设备列表、实时更新 runtimeSnapshot
   useEffect(() => {
     const onRemotePush = window.electronAPI?.deviceLink?.onRemotePush;
     if (!onRemotePush || !activeRemoteSignature) return;

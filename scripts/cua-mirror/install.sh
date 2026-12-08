@@ -1,5 +1,4 @@
 #!/bin/bash
-# Release source: @SOURCE@
 set -euo pipefail
 export CUA_DRIVER_RS_DOWNLOAD_BASE_URL='@BASE@/releases/download'
 export CUA_DRIVER_RS_VERSION="${CUA_DRIVER_RS_VERSION:-${CUA_DRIVER_VERSION:-@VERSION@}}"

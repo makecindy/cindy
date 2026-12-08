@@ -103,7 +103,6 @@ vi.mock('@/session/ContextSheet', () => {
         {typeof trailing !== 'string' ? trailing : null}
       </div>
     ),
-    // 模型入口现在是任务框里工具行右侧的按钮。
     ContextSheetTextField: ({ testID, value, onChange, toolbar }: { testID?: string; value: string; onChange(v: string): void; toolbar?: { action: { testID?: string; onPress(): void } } }) => (
       <div>
         <input data-testid={testID} value={value} onChange={event => onChange(event.target.value)} />
@@ -115,9 +114,6 @@ vi.mock('@/session/ContextSheet', () => {
   };
 });
 
-// PR #6787, unit: render the production form through its controls. The existing
-// hook tests mock this component, so they cannot detect its mutual-exclusion gate.
-// This DOM fixture needs a separate file from the hook's module/native mocks.
 it.each([false, true])('keeps the work computer editable after choosing a model computer (work chosen first=%s)', async workFirst => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const changed = vi.fn();
@@ -141,7 +137,6 @@ it.each([false, true])('keeps the work computer editable after choosing a model 
   try {
     await act(async () => root.render(<Form />));
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="collab.modelRow"]')!.click());
-    // 运行设备收在「更多设置」里：没选运行设备时要先展开，已选(workFirst)时摘要行点开同样展开。
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="collab.moreSettings"]')!.click());
     const selector = container.querySelector<HTMLSelectElement>('[data-testid="collab.executionDevice"]');
     expect(selector).not.toBeNull();
@@ -154,9 +149,6 @@ it.each([false, true])('keeps the work computer editable after choosing a model 
   } finally { await act(async () => root.unmount()); }
 });
 
-// 依据：手机端 Orca 团队编排新增显式管理入口、跨机不可达保护、身份编辑门控与派单表单；
-// 缺口：此前无组件级测试覆盖 OrcaTeamPanelView 管理按钮与 OrcaWorkerManageView 条件显隐；
-// 最小失败输入：1 个跨机不可达 Worker 与 1 个本机运行中 Worker；tier: unit。
 it('exposes explicit Worker management controls and enforces capability/reachability gates', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const managed: string[] = [];
@@ -210,12 +202,10 @@ it('exposes explicit Worker management controls and enforces capability/reachabi
     ));
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="collab.workerManage.w-1"]')!.click());
     expect(managed).toEqual(['w-1']);
-    // 不可达跨机 Worker：隐藏右侧状态词（不显示「空闲」），但仍保留「…」管理入口方便归档。
     expect(container.querySelector('[data-testid="collab.workerStatus.w-2"]')).toBeNull();
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="collab.workerManage.w-2"]')!.click());
     expect(managed).toEqual(['w-1', 'w-2']);
 
-    // 可达运行中 Worker 且支持编辑：派发、编辑、置闲、归档均可用。
     await act(async () => root.render(
       <OrcaWorkerManageView
         busy={false}
@@ -235,7 +225,6 @@ it('exposes explicit Worker management controls and enforces capability/reachabi
     expect(edited).toHaveBeenCalledTimes(1);
     expect(idled).toHaveBeenCalledTimes(1);
 
-    // 跨机不可达且不支持编辑的旧端：隐藏编辑与置闲(已 idle)，派发按钮禁用。
     await act(async () => root.render(
       <OrcaWorkerManageView
         busy={false}
@@ -252,7 +241,6 @@ it('exposes explicit Worker management controls and enforces capability/reachabi
     expect(container.querySelector('[data-testid="collab.workerAction.idle"]')).toBeNull();
     expect(container.querySelector<HTMLButtonElement>('[data-testid="collab.workerAction.dispatch"]')!.disabled).toBe(true);
 
-    // 派发视图与编辑视图正确绑定输入。
     const onTask = vi.fn();
     await act(async () => root.render(
       <OrcaWorkerDispatchView busy={false} onChangeTask={onTask} task="" worker={runningWorker} />,

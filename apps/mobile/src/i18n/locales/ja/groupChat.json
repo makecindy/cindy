@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "非表示のグループチャット",
+    "empty": "非表示のグループチャットはありません",
+    "restore": "再表示",
+    "loading": "読み込み中…",
+    "conflict": "グループの表示状態が変わりました。もう一度お試しください。"
+  },
   "assistant": {
     "actingFor": "{{name}} · {{person}} の代わり"
   },
@@ -649,6 +656,8 @@
     "nickname": "このグループでの名前",
     "nicknameHint": "このグループだけに表示。空欄ならプロフィール名を使用します。",
     "groupAvatarHint": "このグループにのみ表示されます。アカウントや他のグループには影響しません。リセットするとアカウントのアバターに戻ります。",
+    "changeGroupPicture": "グループ画像を変更",
+    "resetGroupPicture": "メンバーのアバターを表示",
     "companionTitle": "このグループでの {{name}}",
     "accessQuestion": "ほかのメンバーは {{name}} をどう使えますか？",
     "accessNoneTitle": "自分だけ",
@@ -678,6 +687,7 @@
     "changeAvatar": "このグループのアイコンを変更",
     "resetAvatar": "デフォルトに戻す",
     "avatarFailed": "このグループのアイコンを変更できませんでした。もう一度お試しください。",
+    "groupPictureFailed": "グループ画像を変更できませんでした。もう一度お試しください。",
     "inviteLinkNote": "リンクを友だちに送ると、相手が確認して参加します。",
     "publicAddressHint": "このグループの公開リンクです。メンバー全員が同じリンクを共有します。",
     "copy": "コピー",
@@ -749,5 +759,14 @@
     "unknownMember": "メンバー",
     "you": "あなた",
     "formerMember": "退出済み"
+  },
+  "failureHint": {
+    "title": "返信に失敗",
+    "one": "{{name}} の返信に失敗",
+    "oneAnonymous": "1 件の返信に失敗",
+    "many_one": "{{count}} 件の返信に失敗",
+    "many_other": "{{count}} 件の返信に失敗",
+    "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
+    "dismissAll": "すべてクリア"
   }
 }

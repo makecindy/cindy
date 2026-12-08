@@ -1,7 +1,6 @@
 import { normalizeTurnUsageSegments } from './turnCostCalculator.js';
 import { companyModelTokens, type CaptureCompanyUsage, type CompanyModelTokens } from './companyTokenFacts.js';
 
-/** Only Pi root requests inherit the execution route verified for this turn. */
 export function recordCompanyPiRoots(record: CaptureCompanyUsage, receipts: unknown) {
   const samples: CompanyModelTokens[] = [];
   const seen = new Set<string>();

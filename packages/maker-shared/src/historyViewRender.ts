@@ -14,7 +14,6 @@ function historyArtifactsFor<T extends HistoryMessageSource>(snapshot: HistoryVi
   return cached;
 }
 
-/** The original renderer owns all grouping. References only substitute unread bodies. */
 export function renderHistoryView<T extends HistoryMessageSource, TItem>(options: {
   view: HistoryViewController<T>;
   snapshot: HistoryViewSnapshot<T>;
@@ -22,16 +21,11 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   build(messages: readonly T[], streaming: boolean, artifacts?: readonly HistoryFileArtifact[]): TItem[];
   streaming: boolean;
   isLive?(message: T): boolean;
-  /** Already displayed assistant identities in observation order, awaiting history. */
   pendingHandoff?: ReadonlySet<string>;
-  /** A message overlay at the end of the actual source order, before UI grouping. */
   onOrderedOverlayTail?(row: T): void;
-  /** Local send-time evidence for assistant rows still missing from history. */
   precedingAssistantIds?(message: T): readonly string[] | undefined;
-  /** Durable rows newer than a stale snapshot (`HistoryViewHandoff` tail), awaiting history. */
   staleTail?: ReadonlySet<string>;
   isLocalUser?(message: T): boolean;
-  /** Ephemeral UI rows that never enter persisted history; retain their local position. */
   isLocalMessage?(message: T): boolean;
   structure: {
     placeholder(summary: HistoryWorkSummary): T;
@@ -41,16 +35,10 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   };
 }): TItem[] {
   const { view, snapshot, structure } = options;
-  // An expanded full range owns the display. A running range read can split into
-  // a group that requests the folded preview; if that request switched this range
-  // to the preview, the split group would vanish, release it and reappear (React #185).
   const readsPreview = (summary: HistoryWorkSummary, current: HistoryViewSnapshot<T>) => {
     const preview = summary.preview;
     if (!preview || current.expanded.has(summary.key)) return false;
     if (current.expanded.has(preview.key)) return true;
-    // A card can replace the last activity in a group and release its preview
-    // hold. Keep the finished read visible so the placeholder cannot remount
-    // the group and start the same cycle again. New revisions still need a hold.
     const cached = current.details.get(preview.key);
     return summary.isStreaming && !summary.lines && cached?.complete === true
       && cached.revision === preview.revision;
@@ -105,13 +93,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       || (id.startsWith('history-live:') && row.clientId === id.slice('history-live:'.length));
     const first = cached.findIndex((row) => matchesReference(row, range.firstMessageId));
     const last = cached.findIndex((row) => matchesReference(row, range.lastMessageId));
-    // A running preview is a sliding tail: new activities move both endpoints
-    // past the cached window. Until that tail is read, keep showing the previous
-    // window — a partial slice would collapse the live list for one read and
-    // shift a bottom-pinned stream up and down.
     const slidingPreview = preview && last < 0 && cached.length > 0;
-    // A visible result can split a previously cached range. Retain only this
-    // reference's prefix while its replacement pages are being fetched.
     const body = (slidingPreview ? cached : first < 0 ? [] : cached.slice(first, last < first ? undefined : last + 1))
       .filter((row) => !sourceIds.has(row.clientId));
     const placeholder = structure.placeholder(summary);
@@ -127,9 +109,6 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     }
     endMs = Math.max(endMs, summary.endedAtMs);
   }
-  // Durable pushes can change a pending row's provisional timestamp before the
-  // history page includes it. Preserve the handoff's observation order for those
-  // rows, without moving other live rows or changing authoritative history order.
   const pendingTail = [...(options.pendingHandoff ?? [])].flatMap((id) => {
     const row = live.get(id);
     return row?.role === 'assistant' && !seen.has(id) ? [row] : [];
@@ -159,16 +138,10 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     if (anchor !== undefined) {
       rows.splice(rows.findIndex(known => known.clientId === anchor), 0, row);
     } else if (isStaleTail(row) && !isPendingHandoff(row) && createdAt < endMs) {
-      // The receipt already proves this body arrived after the page read. A
-      // delayed/persisted timestamp cannot veto that proof. Insert missing durable
-      // rows in time order without reordering the authoritative page itself.
       const before = rows.findIndex((known) => Date.parse(known.createdAt) > createdAt);
       rows.splice(before < 0 ? rows.length : before, 0, row);
     } else if (isStaleTail(row) || createdAt >= endMs || isPendingHandoff(row)) rows.push(row);
   }
-  // Local pending/blocked user bubbles and ephemeral UI rows belong to the
-  // current UI store, not persisted history. Anchor them to the reordered slots,
-  // without trusting device clocks or changing their order relative to each other.
   const renderedIds = new Set(rows.map((row) => row.clientId));
   let beforeClientId: string | undefined;
   for (let index = orderedLiveMessages.length - 1; index >= 0; index--) {
@@ -204,8 +177,6 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       const ids = structure.sourceIds(child);
       for (const id of ids) {
         const summary = references.get(id);
-        // A platform that only shows a subagent summary has no child-detail
-        // surface. Its enclosing work group must not fetch those hidden bodies.
         if (summary && !summary.parentToolUseId) refs.set(summary.key, summary);
       }
       if (!ids.some((id) => placeholders.has(id))) next.push(child);
@@ -216,8 +187,6 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     const states = summaries.map((summary) => snapshot.details.get(
       readsPreview(summary, snapshot) ? summary.preview!.key : summary.key));
     const lines = [...summaries].reverse().find((summary) => summary.lines)?.lines;
-    // A read preview can end in prose that seals this group in the regrouped render.
-    // Deciding from that render would collapse and reopen the preview without end.
     const livePreview = !lines && summaries.some((summary) => summary.isStreaming && summary.preview);
     const setVisible = (full: boolean, preview: boolean) => view.retainExpanded(summaries.flatMap((summary) =>
       full ? [summary.key]
@@ -225,6 +194,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     return structure.rebuild(item, next, {
       owner: view, key: summaries.map((summary) => summary.key).join('|'), expanded,
       revision: summaries.map((summary) => summary.revision).join('|'),
+      timelineBoundaries: summaries,
       previewComplete: summaries.every((summary) => summary.preview?.firstMessageId === summary.firstMessageId),
       ...(lines ? { lines } : {}),
       livePreview,

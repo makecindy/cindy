@@ -1,16 +1,3 @@
-/**
- * auto-update-settings-store —— application update auto-apply settings.
- *
- * File: <userData>/auto-update-settings.json
- *
- * Defaults:
- *  - autoRelaunchOnIdle: false
- *
- * The app may still check and download updates automatically. This setting only
- * controls whether a downloaded update can be applied by relaunching the app
- * after the machine has been idle and no tasks are running.
- */
-
 import { app } from 'electron';
 import path from 'node:path';
 import { parseAutoUpdateWindow, type AutoUpdateWindow } from '@cindy/device-link';
@@ -30,7 +17,6 @@ function isSettingAutoUpdateWindow(value: unknown): boolean {
   return value === null || parseAutoUpdateWindow(value) !== null;
 }
 
-/** 只读偏好，不检查、下载、应用更新，也不探测系统空闲状态。 */
 export function inspectAutoUpdateSettings() {
   return inspectSettingsFile({
     filePath: settingsFilePath,
@@ -46,7 +32,6 @@ export function inspectAutoUpdateSettings() {
 
 export interface AutoUpdateSettings {
   autoRelaunchOnIdle: boolean;
-  /** Optional local-time window when idle auto-relaunch is allowed; `null` means anytime while idle. */
   autoUpdateWindow: AutoUpdateWindow | null;
 }
 
@@ -106,5 +91,4 @@ export function resetAutoUpdateSettings(): AutoUpdateSettings {
 
 export const __testing = { normalize };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const autoUpdatePortableSettings = portableOverrideSettings(store);

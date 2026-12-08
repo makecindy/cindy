@@ -79,7 +79,7 @@ function harness(route: Route, opts: { omitGuard?: boolean; githubProbe?: boolea
   const notice = vi.fn();
   const broadcast = vi.fn();
   const lock = vi.fn(async (_ghostId: string, task: () => unknown) => task());
-  const showMessageBox = vi.fn(async () => ({ response: 0 }));
+  const confirmInWindow = vi.fn(async () => true);
   const probeAvailability = vi.fn(async () => true);
   const listLoggedInHosts = vi.fn(async () => ['gitlab.com']);
   const handler = loadCallback(route.setter, {
@@ -102,7 +102,7 @@ function harness(route: Route, opts: { omitGuard?: boolean; githubProbe?: boolea
     getSharedGhCliTokenSource: () => ({ probeAvailability }),
     glabCliTokenSource: { listLoggedInHosts },
     GHOST_NETWORK_MAX_CONNECTIONS_PER_DECL: 2,
-    dialog: { showMessageBox }, t: (key: string) => key,
+    confirmInWindow, getDeepLinkMainWindow: () => ({ isDestroyed: () => false }), t: (key: string) => key,
     log: { warn: vi.fn() },
   }, opts.omitGuard);
   const isCurrent = vi.fn(() => installed.approval.state === 'approved' && installed.approval.revision === 'original-receipt');
@@ -113,7 +113,7 @@ function harness(route: Route, opts: { omitGuard?: boolean; githubProbe?: boolea
     installed = { ...installed, approval: state === 'invalid'
       ? { state: 'invalid' } : { state: 'approved', revision: 'replacement-receipt' } };
   };
-  return { ghostId, request, change, isCurrent, data, store, remove, emit, notice, broadcast, lock, showMessageBox, probeAvailability, listLoggedInHosts };
+  return { ghostId, request, change, isCurrent, data, store, remove, emit, notice, broadcast, lock, confirmInWindow, probeAvailability, listLoggedInHosts };
 }
 
 describe('Credential protocol wiring through actual index callbacks', () => {
@@ -181,12 +181,12 @@ describe('Credential protocol wiring through actual index callbacks', () => {
   it('keeps the forwarded connection guard after the production host confirmation', async () => {
     const target = harness(routes[2]);
     const entered = deferred<void>();
-    const confirmation = deferred<{ response: number }>();
-    target.showMessageBox.mockImplementationOnce(() => { entered.resolve(); return confirmation.promise; });
+    const confirmation = deferred<boolean>();
+    target.confirmInWindow.mockImplementationOnce(() => { entered.resolve(); return confirmation.promise; });
     const pending = target.request(async () => routes[2].body);
     await entered.promise;
     target.change('replacement');
-    confirmation.resolve({ response: 0 });
+    confirmation.resolve(true);
     expect(await pending).toEqual({ status: 403 });
     expect(target.store).not.toHaveBeenCalled();
     expect(target.emit).not.toHaveBeenCalled();
@@ -222,8 +222,6 @@ describe('Credential protocol wiring through actual index callbacks', () => {
   });
 });
 
-// The production callback and real account manager must keep a phone-owned exchange
-// on the remote path even when its controller rejects or cancels authorization.
 describe('Original settings OAuth remote routing', () => {
   it.each(['denied', 'cancelled'] as const)('never opens the Host browser after remote %s', async (outcome) => {
     const openExternal = vi.fn();

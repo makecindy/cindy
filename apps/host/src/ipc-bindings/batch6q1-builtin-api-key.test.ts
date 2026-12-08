@@ -1,11 +1,3 @@
-/*
- * Production path: window IPC proxy -> loopback Host route -> credential binding
- * -> the owner-bound provider config and encrypted credential reader.
- * Minimal regression inputs: a builtin key, an unrelated secret slot, and a
- * retired DB snapshot. These distinguish read-through from a constant answer,
- * a broad secret oracle, and a stale owner's presence bit.
- * Tier: in-process integration with a temporary profile and a synthetic key.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
@@ -70,7 +62,6 @@ async function fixture(context: TestContext) {
   const credentials = await createPreparedLinuxCredentialStore({
     userDataDir: profile, keyPromise: Promise.resolve(Buffer.alloc(16, 7)),
   });
-  // A non-builtin credential exists for A, and the absent builtin slot exists for B.
   credentials.write(physicalKey('gemini'), syntheticSecret);
   credentials.write(physicalKey('xd'), syntheticSecret);
   credentials.write(physicalKey('openai-images', 'synthetic-owner-b'), syntheticSecret);
@@ -184,9 +175,9 @@ test('provider credential presence rejects a replaced DB or changed owner before
   assert.equal(f.replies.at(-1)![0], 409);
   assert.equal(f.replies.at(-1)![1].error.code, 'OWNER_CHANGED');
   f.onCredentialRead(undefined);
-  // The config captured the old snapshot, so this lookup cannot read the slot again.
   await assert.rejects(f.read('gemini'), { code: 'OWNER_CHANGED' });
   assert.deepEqual(f.reads, [physicalKey('gemini')]);
+  assert.equal(f.replies.at(-1)![1].error.code, 'OWNER_CHANGED');
   configureHostOwner({ userDataDir: f.profile, ownerId: 'synthetic-owner-b' });
   await assert.rejects(f.read('gemini'), { code: 'OWNER_CHANGED' });
   assert.equal(f.replies.at(-1)![0], 409);
@@ -206,7 +197,6 @@ for (const [boundary, change] of Object.entries(replyBoundaries)) {
   test('credential presence discards the reply after a late ' + boundary, async t => {
     const f = await fixture(t);
     const before = fingerprint(f.profile);
-    // Suspend the wrapper after the route accepted the result, before HTTP writes it.
     const reply = f.pauseNextReply();
     const rejected = assert.rejects(f.read('gemini'), { code: 'OWNER_CHANGED' });
     let release: void | (() => void) = undefined;

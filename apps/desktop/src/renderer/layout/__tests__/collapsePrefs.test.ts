@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * collapsePrefs 单测(B2a)—— 折叠态统一读写按注册表 collapseMemory 声明分发:
- * global → 布局树;per-session → 会话桶(right-tabs 沿用历史键);none/未注册 → 惰性。
- * 外加旧左栏全局键的一次性迁移(memo 幂等 + 首帧同步返回)。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDefaultLayout, type Layout } from '../../../shared/layoutTree';
@@ -65,7 +59,6 @@ beforeEach(() => {
   (window as unknown as { electronAPI: { layout: unknown } }).electronAPI = {
     layout: layoutStub.api,
   };
-  // registry 重置后由 collapsePrefs 内部按需补注册(scopeOf 里的幂等 registerBuiltinPanels)。
   __resetPanelRegistryForTest();
   __resetBuiltinPanelsForTest();
   __resetCollapsePrefsForTests();

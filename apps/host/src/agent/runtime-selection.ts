@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import type { AgentKind, Effort, EngineKind, Maker, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
@@ -26,7 +27,11 @@ import {
   rebroadcastAgentSwitchBoundaryWith,
 } from '../../../desktop/src/main/localDb/agentSwitchRows.ts';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
-import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { readAgentHandoffHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { listBotRecallSessionIds } from '../../../desktop/src/main/localDb/botHistoryScope.ts';
+import { readContextRecoverySessionWithPorts } from '../../../desktop/src/main/maker-ipc/contextRecoveryAssembly.ts';
+import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import {
   createHandleSetModel,
   type InternalRuntimeSelectionOptions,
@@ -126,7 +131,7 @@ import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconcile
 import { createSessionRuntimeFallback } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.ts';
 import { createChannelModelGroupOverloadFallback } from '../../../desktop/src/main/maker-ipc/channelModelGroupFallback.ts';
 import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.ts';
-import type { AgentHandoffPendingRegistry } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
+import { COMPANION_SESSION_IDS_LIMIT, type AgentHandoffPendingRegistry } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.ts';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createPendingSessionRuntimeControlSettlement } from '../../../desktop/src/main/maker-ipc/pendingSessionRuntimeControlSettlement.ts';
@@ -173,23 +178,16 @@ interface HostPendingSwitchOptions {
   expectedPiModel?: string;
   assertPreparationCurrent?: () => void;
   assertRouteCurrent?: () => void;
-  /** A scheduler-held lease is not recorded in the queue's AsyncLocalStorage. */
   routeLockHeld?: true;
 }
 
-/** What the Host's runtime selection reads from the rest of the Host (main.ts binds it). */
 export interface HostRuntimeSelectionDeps {
   agentLocation?: Pick<ReturnType<typeof createHostScheduleAgentLocation>, 'captureAccess' | 'readRuntimeCatalog'>;
   getMaker(): Maker;
-  /** The Maker once the agent runtime is ready, else null (the desktop's getMakerIfReady). */
   getMakerIfReady(): Maker | null;
-  /** Publishes a Host event (the event hub). */
   publish(event: Record<string, unknown>): void;
-  /** Cancel any in-flight worktree provisioning when a task is archived or deleted. */
   cancelWorktreeProvisioning?(sessionId: string): void;
-  /** Writes a message row of a task (the Host's message store). */
   createDbMessage(sessionId: string, body: Record<string, unknown>): Promise<unknown>;
-  /** The pending handoff summary registry (one for the Host process). */
   pendingHandoff: {
     set(
       sessionId: string,
@@ -200,19 +198,13 @@ export interface HostRuntimeSelectionDeps {
     readGeneration(sessionId: string): number;
     peek?(sessionId: string, retryClientId?: string): Promise<string | null>;
   };
-  /** The providers the Host can route to, as its model settings list them. */
   listProviderViews(): Promise<ProviderView[]>;
   getSshCodex?(): { listProviders(hostId: string): Promise<ProviderView[]> } | undefined;
-  /** The Host's profile directory (the desktop's app.getPath('userData')). */
   userDataDir: string;
-  /** A route's configured window with a task's window budget (start-options). */
   resolveConfiguredContextWindow: SessionRuntimeSelectionPorts['resolveConfiguredContextWindow'];
   readStoredSessionContextWindowBudget: SessionRuntimeSelectionPorts['readStoredSessionContextWindowBudget'];
-  /** Whether a budget change changes a route's effective window (start-options, the budget core). */
   contextWindowBudgetChangesEffectiveWindow: SessionContextWindowBudgetReconcilePorts['contextWindowBudgetChangesEffectiveWindow'];
-  /** The Codex proxy's credential injection state (codex-runtime.ts). */
   codexProxyAuthInjectionState(): ReturnType<SessionRuntimeSelectionPorts['getCodexProxyAuthInjectionState']>;
-  /** The current owner runtime's input queue: its rollover, coordinator and executor facts. */
   inputQueue: {
     contextRecoveryRollover(): SessionRuntimeSelectionPorts['contextOverflowRolloverHolder'];
     sessionDbAgentKind(sessionId: string): 'cc' | 'codex' | 'pi' | null;
@@ -225,15 +217,11 @@ export interface HostRuntimeSelectionDeps {
     wakeSession: AgentInputCoordinator['wakeSession'];
     refreshQueuedRoute: AgentInputCoordinator['refreshQueuedRoute'];
     cancelUsageLimitWait(sessionId: string): void;
-    /** Forgets a task's working-directory recovery (turn-executor.mjs discardWorkingDirectoryRecovery). */
     discardWorkingDirectoryRecovery(sessionId: string): void;
-    /** Starting a task's runtime outside a turn, as a send starts it (turn-executor.mjs startPorts). */
     startPorts(): HostRuntimeStartPorts;
   };
-  /** A task's provider group binding and a group (the Host's provider group stores, main.ts). */
   readProviderGroupBinding: Parameters<typeof createSubscriptionFastPolicies>[0]['readProviderGroupBinding'];
   readProviderGroup: Parameters<typeof createSubscriptionFastPolicies>[0]['readProviderGroup'];
-  /** Smart Routing (model-groups) runtime ports for projection, fallback and pre-send evaluation. */
   modelGroups?: {
     projectBinding(
       sessionId: string,
@@ -248,11 +236,6 @@ export interface HostRuntimeSelectionDeps {
   log: Logger;
 }
 
-/**
- * The input queue members the runtime selection calls. input-queue.mjs has no types, so main.ts casts
- * its api to HostRuntimeSelectionDeps['inputQueue']; this list must name every one of those members
- * (the type below fails to compile otherwise), and input-queue.test.mjs checks a real queue has each.
- */
 export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
   'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute',
   'cancelUsageLimitWait', 'discardWorkingDirectoryRecovery', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
@@ -261,7 +244,6 @@ export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
 type UnlistedQueueMembers = Exclude<keyof HostRuntimeSelectionDeps['inputQueue'], typeof HOST_RUNTIME_SELECTION_QUEUE_MEMBERS[number]>;
 const everyQueueMemberListed: [UnlistedQueueMembers] extends [never] ? true : never = true;
 void everyQueueMemberListed;
-/** The runtime start functions startPorts() returns (HostRuntimeStartPorts), checked the same way. */
 export const HOST_RUNTIME_START_PORTS = [
   'buildCreateOptsWithStderr', 'checkWorkDirExists', 'synthesizeOrcaVendorOptionsFromDb', 'readSessionExtraDirsFromDb',
   'readSessionWritableDirsFromDb', 'ensureRemoteReadyForSessionStart', 'bootstrapSession', 'broadcastSessionCreated',
@@ -270,9 +252,7 @@ type UnlistedStartPorts = Exclude<keyof HostRuntimeStartPorts, typeof HOST_RUNTI
 const everyStartPortListed: [UnlistedStartPorts] extends [never] ? true : never = true;
 void everyStartPortListed;
 
-/** The executor's runtime start functions (turn-executor.mjs startPorts), as the desktop's send transaction has them. */
 export interface HostRuntimeStartPorts {
-  /** Returns the options with the stderr capture (the desktop's CreateOpts, whose remoteHostId is optional). */
   buildCreateOptsWithStderr<O extends object>(opts: O): O & { remoteHostId?: string | null };
   checkWorkDirExists(sessionId: string, workingDir: string | undefined, agentKind: string, remoteHostId: string | null | undefined): Promise<boolean>;
   synthesizeOrcaVendorOptionsFromDb(sessionId: string, opts: object): Promise<unknown>;
@@ -285,13 +265,6 @@ export interface HostRuntimeStartPorts {
 
 type OwnerScope = ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope> | null;
 
-/**
- * A model or engine change of a task on the Host, with the desktop's steps: the shared pending
- * switch registry (an intent until the next send), the desktop's engine switch
- * (performSessionAgentSwitch) and model change (handleSetModel, sessionRuntimeSelectionApply.ts), and
- * the send-time landing in the shared send transaction. Ports are bound here; each binding that is
- * not the desktop's own function names why (design: checkpoint 3 port table).
- */
 export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const maker = () => deps.getMaker();
   const pendingSwitches = createPendingAgentSwitchRegistry();
@@ -304,7 +277,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     applyControl: id => settleRuntimeControl(id, 'host-turn-settled'),
     onControlError: (sessionId, error) => deps.log.warn('runtime settlement delivery failed', { sessionId, error }),
   });
-  // As sessionSpendBroadcaster.ts and localDb/ipc/sessions.ts bind them: the same broadcast tap.
   const captureOwnerScope = (): OwnerScope => broadcastTap.captureDataOwnerBroadcastScope?.() ?? null;
   const isOwnerScopeCurrent = (scope: OwnerScope) =>
     scope === null || broadcastTap.isDataOwnerBroadcastScopeCurrent?.(scope) !== false;
@@ -312,7 +284,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     if (ownerScope !== undefined && !isOwnerScopeCurrent(ownerScope ?? null)) return;
     deps.publish({ type: 'session_changed', sessionId, patch });
   };
-  // The provider service's member the shared bodies call (listProviders), over the Host's listing.
   const providerService: SessionRuntimeSelectionPorts['getDesktopProviderService'] =
     () => ({ listProviders: () => deps.listProviderViews() });
   const verdictForModelRoute = (agent: AgentKind, model: string, providerId: string | null) =>
@@ -328,11 +299,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       listSshCodexProviders,
       verdictForModelRoute,
     }), agent, model, providerId, remoteHostId, unavailableCode);
-  // register.ts bootstrapSession's start admission of a runtime (localRouteAdmission.ts), with the
-  // route check above and the Host's provider listing.
   const admitLocalRoute = createLocalRouteAdmission(explicitPorts<Parameters<typeof createLocalRouteAdmission>[0]>({
-    // The Host has no managed local model runtime (Ollama, llama.cpp): it answers as the desktop's
-    // preflight answers when that runtime is not ready (pi-native-providers.ts).
     ensureManagedOllamaReadyForSession: input =>
       hostManagedLocalModelNotReady({ providerId: input.providerId ?? '', remoteHostId: input.remoteHostId ?? null }),
     getUserDataDir: () => deps.userDataDir,
@@ -354,21 +321,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     settlement.observeControl(id);
     return publishProjection(id, baseline, opts);
   };
-  // The task read projector (register.ts setSessionRuntimeProjector), which bindHostSessionRuntimeHooks
-  // installs: every task read shows what the task runs on, an accepted runtime override included.
   const sessionRuntimeProjector = createSessionRuntimeProjector(explicitPorts<Parameters<typeof createSessionRuntimeProjector>[0]>({
     projectScheduledPreferences,
     runtimePluginsSelected: id => !!readRuntimePluginSettings(id),
-    pendingWorkerQuestion: undefined, // Worker execution is owned by the desktop.
+    pendingWorkerQuestion: undefined,
     projectModelGroupBinding,
   }));
-  // The cleanup at a task's archive or delete (register.ts setSessionRuntimeCleanup), which
-  // bindHostSessionRuntimeHooks installs: the task's runtime override and axes do not outlive it.
   const sessionRuntimeCleanup = createSessionRuntimeCleanup(explicitPorts<Parameters<typeof createSessionRuntimeCleanup>[0]>({
     forgetPendingModelSelection: (sessionId) => pendingSwitches.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchService.clearDeferredSelection(sessionId),
-    // The desktop stops a start still in progress on another computer; the Host starts no task on
-    // another computer (send-preflight.ts refuses remote tasks), so none is ever waiting.
     cancelPendingRemoteStart: () => {},
     cancelWorktreeProvisioning: sessionId => deps.cancelWorktreeProvisioning?.(sessionId),
     discardWorkingDirectoryRecovery: sessionId => deps.inputQueue.discardWorkingDirectoryRecovery(sessionId),
@@ -388,12 +349,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }));
   const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch(explicitPorts<Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]>({
     getDesktopProviderService: providerService,
-    // Host never executes an Agent on another computer; remote pending routes are unreachable here.
     readAgentDeviceProviders: undefined,
     log: deps.log,
   }));
-  // As register.ts: the same-engine pick an intent lands as, through applySessionRuntimeSelection
-  // (handleSetModel without a revision), read at call time because handleSetModel is assigned below.
   const applySessionRuntimeSelection: Parameters<typeof createSelectSameAgentModel>[0]['applySessionRuntimeSelection'] =
     (sessionId, model, providerId, selection, options) =>
       handleSetModel(sessionId, model, providerId, undefined, selection, options);
@@ -404,13 +362,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const coordinatorWake: Pick<AgentInputCoordinator, 'wakeSession'> = {
     wakeSession: (...args) => deps.inputQueue.wakeSession(...args),
   };
-  // The Maker members the pending credential switch reads; the owner runtime's Maker at each call.
   const pendingSwitchMaker = {
     listActiveSessions: () => maker().listActiveSessions(),
     closeSession: (sessionId: string, reason?: 'runtime-refresh') => maker().closeSession(sessionId, reason),
   };
-  // As register.ts: the pending credential switch service, assembled before handleSetModel exists;
-  // its Pi transaction is read at call time (createApplyPiPendingSelection below).
   let applyPiPendingSelection: ReturnType<typeof createApplyPiPendingSelection> | null = null;
   const pendingCredentialSwitchService = createPendingCredentialSwitchService(explicitPorts<Parameters<typeof createPendingCredentialSwitchService>[0]>({
     settlementPermit: settlement.permit,
@@ -420,7 +375,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       if (!applyPiPendingSelection) throw new Error('Pi model selection is not ready');
       return applyPiPendingSelection(sessionId, target, resolved, isCurrent);
     },
-    // The desktop broadcasts these to its windows; the Host sends them on its event stream.
     broadcastToAllWindows: (channel, payload) => deps.publish({ type: 'plugin_push', channel, payload }),
     inputCoordinator: {
       wakeSession(id, reason) {
@@ -437,20 +391,14 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionPatched,
     log: deps.log,
   }));
-  // As register.ts: the proxy's synchronous routing reads a task's pending switch.
   setPendingCredentialSwitchReader(createPendingCredentialSwitchRouteReader(pendingCredentialSwitchService));
-  // The shared register / clear / wake / read of a pending switch (register.ts pendingCredentialSwitchPorts).
   const accessPorts = (): PendingCredentialSwitchAccessPorts => explicitPorts<PendingCredentialSwitchAccessPorts>({
     pendingCredentialSwitchHolder: pendingCredentialSwitchService,
     agentInputCoordinatorHolder: coordinatorWake,
     getSessionDbAgentKind: sessionId => deps.inputQueue.sessionDbAgentKind(sessionId),
     getMaker: maker,
   });
-  // Host also considers a runtime with an unacknowledged permission change busy. The desktop
-  // reads its foreground turn activity tracker here (release table, section 7).
   const isSessionInTurn = (sessionId: string) => maker().getSession(sessionId)?.isTurnRunning?.() === true;
-  // register.ts's binding (createColdPiRehydrationBinding), with the Host's runtime start functions
-  // (the ones its send transaction uses) in place of the desktop's.
   const bindColdPiRehydration = (onRehydrated?: (session: Session) => void, assertAccess?: () => void, signal?: AbortSignal) => createColdPiRehydrationBinding(explicitPorts<Parameters<typeof createColdPiRehydrationBinding>[0]>({
     maker: { getSession: sessionId => maker().getSession(sessionId) },
     buildCreateOptsWithStderr: opts => deps.inputQueue.startPorts().buildCreateOptsWithStderr(opts),
@@ -476,16 +424,11 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     return key ? listPluginEngineViews().find((engine) => engine.key === key)?.name ?? null : null;
   };
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
-    // Ports for moving a task to or between other computers (release table, B5): the Host refuses a
-    // switch with a non-empty agentDeviceId at its entry and refuses tasks running elsewhere at send,
-    // so these are never reached; written out so a new one is a decision (explicit-ports.ts).
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
     assertAgentDeviceRouteUsable: undefined,
     describeAgentDevice: undefined,
     cancelPendingRemoteStart: undefined,
-    // Task switching onto a local plugin engine (docs/plans/acp-plugin-bridge.md), using the same
-    // live admission and engine display name as Desktop (register.ts).
     canSwitchCompletedAutomationSession: undefined,
     resolveBuiltinPermissionMode: undefined,
     admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
@@ -497,18 +440,46 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       return deps.resolveConfiguredContextWindow(getActiveCatalog(), agent, providerId, model, budget, 'required');
     },
     resolveLocalPluginHandoffWindow: (providerId, modelId) => getPluginEngineHandoffWindow(providerId, modelId),
-    // Host does not assemble companion lanes for runtime handoffs.
-    listCompanionSessionIds: undefined,
+    listCompanionSessionIds: async (sessionId) => {
+      const row = await readContextRecoverySessionWithPorts({
+        getDbClient,
+        sessions,
+        botSessionLinks,
+        botProfiles,
+        eq: (left, right) => eq(left, right),
+      }, sessionId);
+      if (row?.botRole !== 'canonical') return undefined;
+      try {
+        return await listBotRecallSessionIds(sessionId, COMPANION_SESSION_IDS_LIMIT);
+      } catch {
+        return { sessionIds: [], chatsTruncated: false };
+      }
+    },
     relocateNativeHistory: undefined,
     readOwnerGeneration: () => getActiveAppSession().generation,
     peekPendingHandoff: deps.pendingHandoff.peek ? sessionId => deps.pendingHandoff.peek!(sessionId) : undefined,
     withSessionLock: withSendToSessionLock,
-    // A task whose Agent runs on another computer is refused on the Host (send-preflight.ts).
     assertModelRouteUsable: async (agent, model, providerId) => assertModelRouteUsable(agent, model, providerId),
     getSessionRow: readAgentSwitchSessionRow,
     getLiveSession: sessionId => maker().getSession(sessionId),
+    hasCindyHelper: (sessionId, target) => {
+      if (target.agentKind !== 'acp') return undefined;
+      const live = maker().getSession(sessionId);
+      if (live?.agentKind === 'acp' && getSessionProvider(sessionId) === target.providerId) {
+        return live.hasAcceptedMcpServer('cindy_helper');
+      }
+      return undefined;
+    },
     closeSession: sessionId => maker().closeSession(sessionId, 'agent-switch'),
-    listMessagesForHandoff: (sessionId, after, visibleProgressOnly) => listMessagesForAgentHandoff(sessionId, null, after, visibleProgressOnly ? 'visible-progress' : 'replay'),
+    listMessagesForHandoff: async (sessionId, after) => {
+      const page = await readAgentHandoffHistoryPage(sessionId, {
+        limit: 2000,
+        after,
+        role: 'replay',
+        detectTruncation: true,
+      });
+      return { messages: page.messages, truncated: !page.complete, overflowCursor: page.overflowCursor };
+    },
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId),
     applyAgentSwitchToDb: createAgentSwitchDbApply(
@@ -521,8 +492,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     applyResumeFallbackAtomically: (sessionId, boundaryClientId, content) =>
       applyAgentSwitchResumeFallbackAtomicallyWithPorts(sessionId, boundaryClientId, content, {
         captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
-        // The desktop's rebroadcastAgentSwitchBoundary (localDb/ipc/messages.ts): the boundary row
-        // as stored, shown only to the owner of the moment of the write, as the Host's message event.
         rebroadcastAgentSwitchBoundary: (sessionId, boundaryClientId, ownerScope) =>
           rebroadcastAgentSwitchBoundaryWith(explicitPorts<Parameters<typeof rebroadcastAgentSwitchBoundaryWith>[0]>({
             isOwnerBroadcastScopeCurrent: scope => isOwnerScopeCurrent(scope ?? null),
@@ -534,11 +503,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     setPendingHandoff: (sessionId, handoff, expectedGeneration, replay) =>
       deps.pendingHandoff.set(sessionId, handoff, expectedGeneration, replay),
     readPendingHandoffGeneration: sessionId => deps.pendingHandoff.readGeneration(sessionId),
-    // As register.ts: the committed switch's runtime from its row. A landing at the send skips it
-    // (the send transaction starts the runtime), but a switch back to an engine with a parked native
-    // session starts it at once to see whether the resume holds (sessionAgentSwitchHandler.ts). The
-    // Start functions are the executor's (its send transaction's). Keep a
-    // Telegram task's channel tools when an engine switch rebuilds it.
     bootstrapSwitchedSession: createSwitchedSessionBootstrap(explicitPorts<Parameters<typeof createSwitchedSessionBootstrap>[0]>({
       getActiveAppSession,
       buildCreateOptsWithStderr: opts => deps.inputQueue.startPorts().buildCreateOptsWithStderr(opts),
@@ -559,11 +523,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       broadcastSessionCreated: sessionId => deps.inputQueue.startPorts().broadcastSessionCreated(sessionId),
       log: deps.log,
     })),
-    // As register.ts: an engine pick replaces a credential switch registered before it.
     supersedePendingCredentialSwitch: sessionId => clearPendingCredentialSwitchWith(accessPorts(), sessionId),
     projectDeferredCredentialSwitchIntent: projectCredentialSwitch,
-    // As register.ts: a committed switch's thinking choice goes to the preference mirror the next
-    // runtime start reads (start-options.ts getThinkingEnabledFromMemory), and to the clients' memory.
     rememberThinkingIntent: createRememberThinkingIntent(explicitPorts<Parameters<typeof createRememberThinkingIntent>[0]>({
       broadcastToAllWindows: (channel, payload) => deps.publish({ type: 'plugin_push', channel, payload }),
     })),
@@ -584,20 +545,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   });
 
-  // As the desktop: a review task's settings follow its source task. Taking over a local Agent's
-  // visible session is the desktop's local-agent (release table, gap A 6); the Host has no such runtime.
   const assertReviewSettingsUnlocked: SessionRuntimeSelectionPorts['assertReviewSettingsUnlocked'] = async sessionId => {
     if ((await readSessionSource(sessionId)) === 'review') {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
     }
   };
-  // The Host's entries are not a shared task's guest (no Device Link invoke context).
   const captureSharedTaskSettingGuard: SessionRuntimeSelectionPorts['captureSharedTaskSettingGuard'] =
     sessionId => createSharedTaskSettingGuard(undefined, sessionId, { admitted: false });
-  // register.ts's budget reconcile, applier and replay (sessionContextWindowBudgetReconcile.ts), on the
-  // Host's ports: the runtime mutation dependencies are register.ts's runtimeMutationDeps, member for
-  // member. The applier takes the task's send lock itself; inside the Host's /sessions/update, which
-  // already holds it, it re-enters (sendToSessionLock.ts).
   const contextWindowBudgetReconcile = createSessionContextWindowBudgetReconcile(explicitPorts<Parameters<typeof createSessionContextWindowBudgetReconcile>[0]>({
     getMakerIfReady: deps.getMakerIfReady,
     readStoredSessionContextWindowBudget: deps.readStoredSessionContextWindowBudget,
@@ -617,7 +571,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }));
   const persistSessionFields: SessionRuntimeSelectionPorts['persistSessionFields'] = (sessionId, patch, options) => persistSessionFieldsWith(explicitPorts<Parameters<typeof persistSessionFieldsWith>[0]>({
     captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
-    // The session settings' budget hook, as the desktop registers it (bootstrap-electron.ts).
     applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
   }), sessionId, patch, options);
   function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
@@ -693,10 +646,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     resolvePendingRuntimeAxisPatch,
     rehydrateColdPiRuntimeForWindowVerification,
     updateScheduledPreference,
-    // A teammate's task is refused on the Host; the reconciler only acts on teammate tasks.
     reconcileBotModelRoute,
     log: deps.log,
-    // Host Device Link serializes the same typed error through its own registry.
     localModelWindowSwitchErrorCode: code => code,
     wakeSessionInputAfterCredentialSwitch: wakeAfterSelection,
     pendingCredentialSwitchHolder: pendingCredentialSwitchService,
@@ -711,7 +662,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getSessionDbAgentKind: sessionId => deps.inputQueue.sessionDbAgentKind(sessionId),
     broadcastSessionPatched,
     persistSessionFields,
-    // A Device Link set-model's write-back marker: the Host has no Device Link set-model.
     markRemoteSettingPersistedInsideHandler: () => {},
     getDesktopProviderService: providerService,
     resolveConfiguredContextWindow: deps.resolveConfiguredContextWindow,
@@ -730,9 +680,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
 
   class HostRouteAdmissionError extends Error {}
 
-  // The plugin route guard checks again after Pi has acknowledged a live change.
-  // A rejected selection at that point has changed the runtime but not the task row.
-  // Restore the snapshot while this selection still holds the task's send lock.
   async function recoverRejectedRoute<T>(
     id: string,
     sameOwner: () => boolean,
@@ -741,8 +688,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     routeLockHeld?: true,
   ): Promise<T> {
     const apply = async () => {
-      // If admission changed while waiting for the lock, the live instance can
-      // already belong to another owner. There is nothing from this call to undo.
       assertTurnAdmission();
       const ownerMaker = maker();
       const initialInstance = ownerMaker.getSession(id);
@@ -756,8 +701,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       let originalModel = instance?.model;
       try {
         return await run(session => {
-          // Window verification can create an instance within this same mutation.
-          // Capture its exact identity at bootstrap, before the engine accepts a route.
           if (!instance) {
             instance = session;
             originalModel = session.model;
@@ -782,8 +725,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 });
               },
               restoreControlStores() {
-                // The Host's app-session commit hook clears providers, axes and runtime
-                // control state. Its outgoing runtime disposal clears credential registrations.
                 const live = ownerMaker.getSession(id);
                 if (!sameOwner() || isAppSessionBoundaryPending() || (live && live !== instance) ||
                     getSessionRuntimeControlSnapshot(id).generation !== generation) return;
@@ -802,8 +743,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               },
             });
           } catch (cleanupError) {
-            // An allow-on-failure plugin must never deliver through a runtime
-            // whose rejected route is still installed.
             deps.log.error('rejected Host route left its runtime registered', { sessionId: id, error: cleanupError });
             throw new RuntimePluginControlError('block', '', true, 'rejected-route-still-live');
           }
@@ -867,7 +806,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       throw error;
     }
-    // The shared cross-engine path can retain a failed pick and return normally.
     if (rejected) throw rejected.cause;
   }
 
@@ -897,12 +835,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const recoverRenamedSessionModelOnSend = createRecoverRenamedSessionModelOnSend(explicitPorts<Parameters<typeof createRecoverRenamedSessionModelOnSend>[0]>({
     agentSwitchPending: pendingSwitches, getDesktopProviderService: providerService, readSessionRuntimeProfiles, handleSetModel,
   }));
-  // The desktop's effort, Fast mode and thinking handlers (register.ts SET_EFFORT, SET_FAST_MODE,
-  // SET_THINKING_ENABLED) and the closures they use, from sessionRuntimeAxisSettings.ts. The desktop
-  // checks the IPC sender first; the Host's entries authenticate their caller themselves.
   const readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders = async (deviceId, agent, model, providerId) =>
     (await readUsableAgentDeviceCatalog(deviceId, agent, model, providerId)).views;
-  // The Maker members the handlers call; the owner runtime's Maker at each call.
   const axisMaker = {
     getSession: (sessionId: string) => maker().getSession(sessionId),
     closeSession: (...args: Parameters<Maker['closeSession']>) => maker().closeSession(...args),
@@ -929,7 +863,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     maker: axisMaker, updateScheduledPreference, agentSwitchPending: pendingSwitches, stagePendingUserRuntimeAxis,
     updateSavedScheduledAxis, resolvePendingRuntimeAxisPatch, readSessionRuntimeProfiles, recoverRemoteRuntimeAxisPersistence,
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
-    // Called only inside a Device Link invoke (remoteResponse); the Host's entries are never one.
     markRemoteSettingPersistedInsideHandler: () => {},
     persistSessionFields,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchService,
@@ -945,57 +878,38 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const setSessionThinkingEnabled = createSetSessionThinkingEnabled(explicitPorts<Parameters<typeof createSetSessionThinkingEnabled>[0]>({
     maker: axisMaker, assertReviewSettingsUnlocked, captureSharedTaskSettingGuard,
   }));
-  // A task's permission mode and Plan mode (sessionPermissionSettings.ts): the desktop's commit with the
-  // Host's Maker, review-task check, patch broadcast and session field write. The entries run outside the
-  // task's send lock, as the desktop's do: the permission queues come first, the send lock after.
   const permissionMaker = { getSession: (sessionId: string) => maker().getSession(sessionId) };
-  // botPermissionSync.ts's lane sync: a Bot's other lanes follow a permission save.
   const botPermissionSync = createBotPermissionSync(explicitPorts<Parameters<typeof createBotPermissionSync>[0]>({
     getMakerIfReady: () => deps.getMakerIfReady(),
     broadcastSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
   }));
   const commitSessionPermissionMode = (sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) =>
     commitSessionPermissionModeWith(explicitPorts<Parameters<typeof commitSessionPermissionModeWith>[0]>({
-      maker: permissionMaker, assertReviewSettingsUnlocked,
+      maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked,
       broadcastSessionPatched: (patchedSessionId, patch) => broadcastSessionPatched(patchedSessionId, patch),
       syncBotLinkedLanePermissions: botPermissionSync.syncBotLinkedLanePermissions,
-      // Called only inside a Device Link invoke (remote); the Host's entries are never one.
       markRemoteSettingPersistedInsideHandler: () => {},
       log: deps.log,
     }), sessionId, mode, remote, beforeMutation);
   const setSessionPermissionMode = createSetSessionPermissionMode(explicitPorts<Parameters<typeof createSetSessionPermissionMode>[0]>({ commitSessionPermissionMode }));
   const setSessionPlanMode = createSetSessionPlanMode(explicitPorts<Parameters<typeof createSetSessionPlanMode>[0]>({
-    maker: permissionMaker, assertReviewSettingsUnlocked, persistSessionFields,
+    maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked, persistSessionFields,
     markRemoteSettingPersistedInsideHandler: () => {}, log: deps.log,
   }));
-  /**
-   * A runtime of a task closed (the Maker's session:closed, from the session's own close), finalized
-   * in the desktop's order: finalizeClosedSession keeps its last live usage for a cold Pi model
-   * change's window check (sessionLastLiveUsage.ts), read from the closed session as the desktop reads
-   * it; then cleanupClosedSessionRuntime settles its pending credential switch.
-   */
   const onSessionClosed = (sessionId: string, session: Pick<Session, 'getUsageSnapshot'>) => {
     rememberSessionLastLiveUsage(sessionId, session.getUsageSnapshot());
     if (deps.inputQueue.canSettleTurnControls()) pendingCredentialSwitchService.onSessionClosed(sessionId);
-    // As the desktop's cleanupClosedSessionRuntime (register.ts), after the pending switch: a closed
-    // runtime's budget bookkeeping goes, so its replacement starts from the stored budget.
     appliedContextWindowBudgets.delete(sessionId);
     pendingSessionContextWindowBudgetReconciles.delete(sessionId);
   };
 
-  // The route change an interrupted-turn auto-resume tries first (sessionRuntimeFallback.ts), as
-  // register.ts assembles it: a task with the user's fallback setting on moves to another provider's
-  // candidate on its second attempt. The rebuild leases it marks are the auto-resume's own (read on an
-  // unexpected close on the desktop; the Host does not tear a resume down when a runtime closes).
   const pendingSessionRuntimeFallbackRebuilds = new WeakMap<Session, number>();
   const fallbackSettings = createSessionRuntimeFallbackSettingsFile(() => getUserDataDir());
   const maybeApplySessionRuntimeFallback = createSessionRuntimeFallback<Session>(explicitPorts<Parameters<typeof createSessionRuntimeFallback<Session>>[0]>({
     maker: { getSession: sessionId => maker().getSession(sessionId), closeSession: sessionId => maker().closeSession(sessionId) },
     readSessionRuntimeProfiles, canApplyAutomaticRuntimeSelection,
-    // Teammate tasks are refused at Host admission: no task has a Teammate route to fall back along.
     readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
     readModelGroupFallbackCandidate: deps.modelGroups?.readFallbackCandidate,
-    // Agents on another computer are refused at Host admission (send-preflight.ts): every task runs here.
     readSessionAgentDeviceId: async () => null,
     readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
     getDesktopProviderService: providerService as Parameters<typeof createSessionRuntimeFallback<Session>>[0]['getDesktopProviderService'],
@@ -1006,8 +920,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionRuntimeProjection,
     agentSwitchDeps,
     performSessionAgentSwitch,
-    // As register.ts (runtimeSelectionRequiresModelWindowConfirmation): a pick that needs the user to
-    // confirm a smaller context window is not applied automatically.
     runtimeSelectionRequiresModelWindowConfirmation: result =>
       result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
     log: deps.log,
@@ -1158,9 +1070,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           },
           runtimeSelectionRequiresModelWindowConfirmation: result =>
             result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
-          // The Host never runs remote-agent sessions; explicit device IDs are never this computer.
           isSelfDeviceId: () => false,
-          // Accepted controls land through the Host's own turn settlement (createHostTurnSettlement).
           settlePendingRuntimeControlIfIdle: undefined,
           applyModelGroup: async ({ targetSessionId, modelGroup, expectedGeneration, beforeMutation, effort: requestedEffort, fastMode: requestedFastMode, writeConcrete }) => {
             const bridge = getModelGroupStartBridge();
@@ -1351,22 +1261,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
     pendingSwitches,
     agentSwitchDeps,
-    /** The task read projector and the archive/delete cleanup (bindHostSessionRuntimeHooks installs them, as register.ts). */
     sessionRuntimeProjector,
     sessionRuntimeCleanup,
-    /** The interrupted-turn auto-resume's route change (auto-resume.ts), and the rebuild leases it marks. */
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
-    /**
-     * The start admission of a task runtime (register.ts bootstrapSession's admitLocalRoute): a start
-     * that is not a verified resume of the task's stored route is refused on a disabled, retired or
-     * payment-required route, or rerouted to an enabled copy; it changes `providerId` in place.
-     */
     admitLocalRoute,
-    /** The intent of a task as clients see it (session_changed, the task snapshot). */
     projectIntent: (sessionId: string) =>
       projectPendingAgentSwitchIntent(pendingSwitches.get(sessionId)) ?? projectCredentialSwitch(sessionId),
-    /** Freeze the actual executor and pending target at the shared send's acceptance boundary on mismatch. */
     readDispatchRoute: (session: Pick<Session, 'id' | 'agentKind' | 'agentDeviceId'> & { readonly model?: string }) => {
       const intent = pendingSwitches.get(session.id);
       if (!intent) return undefined;
@@ -1392,7 +1293,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         intent.preparationError,
       );
     },
-    /** The desktop's set-effort (an effort change of a task, live or staged into a pending pick). */
     setEffort: async (sessionId: unknown, effort: unknown, options?: unknown) => {
       const result = await setSessionEffort(sessionId, effort);
       if (
@@ -1404,25 +1304,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       return result;
     },
-    /** The desktop's set-fast-mode. */
     setFastMode: (sessionId: unknown, requestedSpeed: unknown) => setSessionFastMode(sessionId, requestedSpeed),
-    /** The desktop's set-thinking-enabled. */
     setThinkingEnabled: (sessionId: unknown, enabled: unknown) => setSessionThinkingEnabled(sessionId, enabled),
-    /** The desktop's set-permission-mode (its arguments checked, then the commit). */
     setPermissionMode: (sessionId: unknown, mode: unknown) => setSessionPermissionMode(sessionId, mode),
-    /** The desktop's set-plan-mode. */
     setPlanMode: (sessionId: unknown, enabled: unknown) => setSessionPlanMode(sessionId, enabled),
-    /**
-     * A Plan mode a runtime changed itself (its plan_mode_changed event), saved as the desktop's
-     * emitWiredSessionEvent saves it; the executor gives the owner it wired the runtime under and its
-     * session bindings.
-     */
     persistAgentPlanModeChange: (
       ports: Pick<Parameters<typeof persistAgentPlanModeChangeWith>[0], 'ownerDb' | 'sessionBindings'>,
       session: Parameters<typeof persistAgentPlanModeChangeWith>[1],
       event: Parameters<typeof persistAgentPlanModeChangeWith>[2],
     ) => persistAgentPlanModeChangeWith(explicitPorts<Parameters<typeof persistAgentPlanModeChangeWith>[0]>({ ...ports, persistSessionFields, log: deps.log }), session, event),
-    /** A model change a client asks for: the desktop's set-model (source 'user'). */
     setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown,
       settings?: Pick<InternalRuntimeSelectionOptions, 'useStoredRoute'>) {
       deps.inputQueue.cancelUsageLimitWait(sessionId);
@@ -1432,15 +1322,11 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       };
       return handleSetModel(sessionId, model, providerId, revision, selection, options);
     },
-    /** An engine change a client asks for: the desktop's switch-session-agent, under the task's lock. */
     switchAgent(params: Parameters<typeof performSessionAgentSwitch>[1]) {
-      // As the desktop's handler: the shared task guard of this entry (no Device Link guest on the
-      // Host), and the task's lock when the session id is a string.
       const guard = createSharedTaskSettingGuard(undefined, String(params.sessionId), { admitted: false });
       const run = () => performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent: guard.admit });
       return typeof params.sessionId === 'string' && params.sessionId ? withSendToSessionLock(params.sessionId, run) : run();
     },
-    /** The scheduler's direct bound send already holds the task's send lock. */
     async prepareBoundScheduleForSend(sessionId: string, options: {
       signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
     }) {
@@ -1452,8 +1338,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       };
       assertCurrent();
       if (pendingSwitches.get(sessionId)) {
-        // Land the choice under the current lease. The scheduler refreshes the
-        // session from the committed route and boots it before sending.
         await applyPendingPick(sessionId, { scheduled: true, signal: options.signal, routeLockHeld: true },
           assertCurrent, pendingSwitches.revision?.(sessionId));
       }
@@ -1491,18 +1375,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         return result.switched;
       });
     },
-    /**
-     * The send transaction's landing of a picked model or engine, with the steps of the desktop's
-     * transaction binding (register.ts, createMakerSendTransaction's applyPendingAgentSwitch) in its
-     * order: the landing (with the send's signal and next input size), then, for a send
-     * that is not scheduled, the recovery of a renamed model, then the replay of a window budget rebuild
-     * still owed (under the send lock the transaction holds). The desktop's other steps are not on the
-     * Host yet (release table: the scheduled model scope, the Orca pending check, the provider group
-     * check).
-     */
     async applyPendingAgentSwitch(sessionId: string, options?: HostPendingSwitchOptions) {
-      // A context recovery can replay its interrupted input while a desktop owns the profile.
-      // Leave independent user selections and model-renaming writes for the next normal send.
       const intent = pendingSwitches.get(sessionId);
       const assertPreparation = options?.assertPreparationCurrent;
       if (options && assertPreparation) {
@@ -1516,8 +1389,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         if (pendingSwitches.get(sessionId)) {
           throwIpcError('PRECONDITION_FAILED', 'The selected Pi route is not ready');
         }
-        // The shared switch normally retires the old engine. A non-owner pick
-        // can take a local landing path, so confirm the old runtime is gone.
         const live = maker().getSession(sessionId);
         if (intent.deviceLinkModelSelectionOrigin !== 'owner' && live && live === originalRuntime && live.agentKind !== 'pi') {
           await maker().closeSessionIfCurrent(live, 'runtime-refresh');
@@ -1554,9 +1425,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastBindingProjection(sessionId: string): void {
       void broadcastSessionRuntimeProjection(sessionId).catch(() => undefined);
     },
-    /** The session settings write with the budget hook (persistSessionFieldsWith): /sessions/update's budget. */
     persistSessionFields,
-    /** Apply edited per-model context-limit or compaction overrides to live sessions (register.ts refreshContextSettings). */
     refreshContextSettings: (() => {
       let contextRefresh: Promise<void> = Promise.resolve();
       return (
@@ -1617,23 +1486,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     disposeTurnSettlements: settlement.dispose,
     holdTurnSettlements: settlement.hold,
     deferredTurnSettlements: settlement.pendingIds,
-    /**
-     * register.ts registerPendingCredentialSwitchForSession: a credential switch that waits for the task's
-     * turn to end. The Agent, system, IM card and scheduled model changes register through it on the
-     * desktop; on the Host they are not wired yet (release table, B2), so only tests call it today.
-     */
     registerPendingCredentialSwitch: (
       sessionId: string,
       target: Parameters<typeof registerPendingCredentialSwitchWith>[2],
     ) => registerPendingCredentialSwitchWith(accessPorts(), sessionId, target),
-    /** Whether a credential switch waits for this task's turn to end (the coordinator and idle-release gates). */
     hasPendingCredentialSwitch: (sessionId: string) => pendingCredentialSwitchService.has(sessionId),
     clearIntent(sessionId: string) {
       pendingSwitches.clear(sessionId);
     },
     onSessionClosed,
-    /** Subscribes to a Maker's session-closed events (each session's own close); returns the unsubscribe. */
-    /** register.ts's cold Pi window check (createColdPiRehydrationBinding); the context rollover binds it too. */
     rehydrateColdPiRuntimeForWindowVerification,
     attachMaker(target: Pick<Maker, 'on'>): () => void {
       return target.on(event => {
@@ -1645,33 +1506,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
 
 type HostRuntimeSelection = ReturnType<typeof createHostRuntimeSelection>;
 
-/**
- * The process-wide runtime selection slots the desktop fills at startup, filled for the Host: main.ts
- * calls this once, after the runtime selection is built and before the first owner commit
- * (configureHostOwner in ensureRuntime). Returns the undo, for tests.
- *
- * The task read projector (mapper.ts setSessionRuntimeProjector; the desktop's, register.ts): every task
- * read (the task list, a single task) shows the route the task runs on, an accepted runtime override
- * (an automatic fallback) included, with runtimeEffective, runtimePending and runtimeGeneration, as the
- * route change pushes already do.
- *
- * The cleanup at a task's archive or delete (sessionRuntimeCleanup.ts setSessionRuntimeCleanup; the
- * desktop's, register.ts): the status writers call cleanupSessionRuntimeForTerminalStatus, which runs it,
- * so a task archived after an automatic fallback starts on its saved route once restored.
- *
- * The app session commit boundary (appSessionState.ts setAppSessionCommitBoundaryHook; the desktop's
- * hook, bootstrap-electron.ts): when the owner changes, before the new owner is visible, every task's
- * provider, runtime axes and runtime control state go (clearOwnerScopedSessionRuntimeSelection, which
- * also advances the owner epoch). The desktop's other steps of that hook, on the Host:
- * - local Agent confirmations (cancelLocalAgentConfirmations): the Host runs no local Agent service
- *   (release table row 29); its own tool confirmations close in disposeOwnerRuntime (main.ts), which
- *   every owner commit follows;
- * - a Claude Code login in progress (cancelClaudeCliLogin): disposeOwnerRuntime closes the provider
- *   configuration, whose cancelLogins aborts it and kills the CLI child; every commit of another owner
- *   follows that dispose (ensureRuntime refuses an owner switch while an owner runtime is up);
- * - task attention badges, remote desktop viewers, popped-out tab windows: window state, which the
- *   Host does not have.
- */
 export function bindHostSessionRuntimeHooks(selection: {
   sessionRuntimeProjector: SessionRuntimeProjector;
   sessionRuntimeCleanup(sessionId: string): void;
@@ -1686,14 +1520,6 @@ export function bindHostSessionRuntimeHooks(selection: {
   };
 }
 
-/**
- * The input queue's hooks the runtime selection answers (main.ts passes them to createInputQueue; the
- * input-queue tests use the same function): a pick lands at the send, the coordinator and idle-release
- * gates of a pending credential switch (with the gateway restart, deferredRestartQueueWiring.ts), a
- * turn's end landing that switch before the rest of the settle work, a runtime's own Plan change, and
- * the start admission of a runtime.
- * The selection is read at call time: main.ts creates it after the queue.
- */
 export function hostRuntimeSelectionQueueHooks(
   getSelection: () => Pick<HostRuntimeSelection,
     'applyPendingAgentSwitch' | 'hasPendingCredentialSwitch' | 'onTurnSettled' | 'deferredTurnSettlements' | 'holdTurnSettlements' | 'disposeTurnSettlements' | 'persistAgentPlanModeChange'
@@ -1717,14 +1543,12 @@ export function hostRuntimeSelectionQueueHooks(
     afterTurnSettled: ports.afterTurnSettled,
     persistAgentPlanModeChange: (...args: Parameters<HostRuntimeSelection['persistAgentPlanModeChange']>) =>
       getSelection().persistAgentPlanModeChange(...args),
-    // The interrupted-turn auto-resume's route change and its rebuild leases (auto-resume.ts).
     maybeApplySessionRuntimeFallback: (...args: Parameters<HostRuntimeSelection['maybeApplySessionRuntimeFallback']>) =>
       getSelection().maybeApplySessionRuntimeFallback(...args),
     pendingSessionRuntimeFallbackRebuilds: {
       set: (session: Session, attemptToken: number) => getSelection().pendingSessionRuntimeFallbackRebuilds.set(session, attemptToken),
       delete: (session: Session) => getSelection().pendingSessionRuntimeFallbackRebuilds.delete(session),
     },
-    /** Every runtime start of the executor takes this admission before its runtime is created. */
     admitLocalRoute: (...args: Parameters<HostRuntimeSelection['admitLocalRoute']>) => getSelection().admitLocalRoute(...args),
   };
 }

@@ -1,11 +1,3 @@
-// RsbWebviewBackend dispatch matrix:
-//  - status / start / stop / profiles / doctor return shape-stable ok results
-//  - tabs reads from TabRegistry + safeTabMeta on each WebContents
-//  - open / focus / close round-trip through dispatchTabOp (renderer bridge)
-//  - navigate / screenshot / pdf go straight to the guest WebContents
-//  - snapshot / non-evaluate act actions use the bounded CDP automation helper
-//  - advanced unsupported actions yield a structured error (no throw)
-
 import fs from 'node:fs/promises';
 import { writeFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
@@ -25,10 +17,6 @@ import type {
 import * as rendererBridge from '../../../rsb-browser-bridge/renderer-bridge.js';
 import { RsbWebviewBackend } from '../rsb-webview-backend.js';
 
-// Build a minimal fake TabRegistry — we only call a handful of methods.
-// pinHistory captures the pin/unpin call order so tests can assert that a
-// tab-scoped action wraps its body in pin → … → unpin, regardless of success
-// or failure of the body.
 interface FakeRegistry extends TabRegistry {
   pinHistory: Array<{ op: 'pin' | 'unpin'; tabId: string }>;
   activePinLeases: Set<symbol>;
@@ -91,14 +79,12 @@ function fakeWc(opts?: { url?: string; title?: string }): WebContents & {
   wc.on.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
     if (event === 'console-message') wc.consoleListeners.push(fn);
   });
-  // Expose mocks on the cast object so tests can assert on them.
   const result = wc as unknown as WebContents & {
     loadURLMock: typeof wc.loadURL;
     capturePageMock: typeof wc.capturePage;
     printToPDFMock: typeof wc.printToPDF;
     consoleListeners: typeof wc.consoleListeners;
   };
-  // The mock vi.fn references go through; alias them for readability.
   Object.assign(result, {
     loadURLMock: wc.loadURL,
     capturePageMock: wc.capturePage,
@@ -153,11 +139,6 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
     } finally { await backend.dispose(); }
   });
 
-  // Tool layer joined to this backend (unit tier, real MCP entry and real backend, fake guest).
-  // Rule: docs/dev-rules/browser-use.md, shared-layer work must hold on every backend that supports
-  // it. Gap: the tool-layer tests script the runtime and the test above drives the backend alone, so
-  // nothing proved the agent-facing cdp action speaks this backend's session contract (begin returns
-  // no tab id here; every command must stay on the same guest and the session must be released).
   it('carries the agent cdp action through to the owning guest and releases the session', async () => {
     const wc = fakeWc();
     const sent: Array<[string, Record<string, unknown> | undefined]> = [];
@@ -187,7 +168,6 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
         action: 'cdp', targetId: 't', commands: [{ method: 'nodes' }, { method: 'click', params: { node: 41 } }],
       } } });
       const reply = await run();
-      // The tab's network monitor keeps its own listeners; a finished call must not add to them.
       const afterFirst = listeners.size;
       const body = JSON.parse((reply.content as Array<{ text: string }>)[0].text);
       expect(body).toMatchObject({ ok: true, data: { results: [
@@ -373,8 +353,6 @@ describe('RsbWebviewBackend — tabs', () => {
     const wcA = fakeWc({ url: 'https://static-a.example/page', title: 'Static A' });
     const wcB = fakeWc({ url: 'https://static-b.example/page', title: 'Static B' });
     const ensureHost = vi.fn(async () => undefined);
-    // Original tab t-orig had its guest reclaimed (no longer in TabRegistry),
-    // while t-a and t-b are mounted live guests in session s1.
     const registry = fakeRegistry(
       [
         { sessionId: 's1', tabId: 't-a', webContentsId: 101 },
@@ -442,7 +420,6 @@ describe('RsbWebviewBackend — tabs', () => {
   });
 
   it('drops explicitly closed tabs even before async registry release lands and strips unsafe logical metadata', async () => {
-    // Registry still holds t-closed (async release race) and another session's t-s2.
     const registry = fakeRegistry(
       [
         { sessionId: 's1', tabId: 't-closed', webContentsId: 101 },
@@ -469,7 +446,6 @@ describe('RsbWebviewBackend — tabs', () => {
           url: 'javascript:alert(1)',
           title: 'Untrusted Scheme',
         },
-        // Duplicate tabId must be deduplicated cleanly.
         {
           tabId: 't-cred',
           url: 'https://dup.example',
@@ -570,10 +546,6 @@ describe('RsbWebviewBackend — tabs', () => {
     });
   });
 
-  // Real MCP tool entry (`browser` action='tabs') + real TabRegistry + RsbWebviewBackend.
-  // Verifies Issue #16277 end-to-end at the main-process MCP boundary: after opening A and B
-  // and releasing the original tab's guest from TabRegistry, MCP `tabs` still lists orig + A + B
-  // with the original tabId/safe metadata, and drops orig after explicit close.
   it('MCP browser tabs tool retains evicted original tab after opening A and B and drops it on close', async () => {
     const wcMap = new Map<number, WebContents>();
     const makeLiveWc = (url: string, title: string) =>
@@ -592,7 +564,6 @@ describe('RsbWebviewBackend — tabs', () => {
     registry.report({ sessionId: 's1', tabId: 't-orig', webContentsId: 10 });
     registry.report({ sessionId: 's1', tabId: 't-a', webContentsId: 11 });
     registry.report({ sessionId: 's1', tabId: 't-b', webContentsId: 12 });
-    // Simulate pool LRU or watchdog guest reclamation releasing t-orig from TabRegistry.
     registry.release('t-orig', 10);
     expect(registry.listBySession('s1').map((r) => r.tabId)).toEqual(['t-a', 't-b']);
 
@@ -644,7 +615,6 @@ describe('RsbWebviewBackend — tabs', () => {
         { targetId: 't-b', url: 'https://b.example/static', title: 'Static B' },
       ]);
 
-      // Explicit close removes t-orig from subsequent MCP `tabs` calls.
       const closeReply = await client.callTool({
         name: 'call_tool',
         arguments: { name: 'browser', args: { action: 'close', targetId: 't-orig' } },
@@ -728,8 +698,6 @@ describe('RsbWebviewBackend — tabs', () => {
       { hostWebContents: poppedHostWc },
     ) as unknown as WebContents;
 
-    // t-pop-created and t-pop-navigated have NO TabRegistry records (evicted by LRU/watchdog);
-    // t-pop-closed still briefly sits in TabRegistry owned by poppedHostWc after explicit close.
     const registry = fakeRegistry(
       [{ sessionId: 's1', tabId: 't-pop-closed', webContentsId: 205 }],
       new Map([['t-pop-closed', closedInPopoutWc]]),
@@ -741,11 +709,8 @@ describe('RsbWebviewBackend — tabs', () => {
           reqId: 'list-popout',
           ok: true,
           tabs: [
-            // Hosted by poppedHostWc and navigated before eviction — must override primary's stale copy.
             { tabId: 't-pop-navigated', url: 'https://after-nav.example/path', title: 'After Nav' },
-            // Created via '+' inside poppedHostWc in a memory-only session, now evicted from TabRegistry.
             { tabId: 't-pop-created', url: 'https://user:secret@plus.example/doc', title: 'Plus Tab' },
-            // Stale non-hosted tab lingering in poppedHostWc's bucket — must be filtered out by tabIds.
             { tabId: 't-stale-main-closed', url: 'https://stale.example', title: 'Stale Closed' },
           ],
         };
@@ -1035,8 +1000,6 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
       url: 'x',
     } as never);
     expect(res.ok).toBe(false);
-    // resolveTabInActiveSession returns "not in active session" for a tabId
-    // that doesn't appear in the registry for the active session.
     expect(res.message).toMatch(/t-ghost not in active session s1/);
   });
 
@@ -1127,10 +1090,6 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
     });
   });
 
-  // Regression (P0-2): capturePage() and printToPDF() on a hidden guest webview previously had
-  // no timeout, keeping the tab pinned forever (exempting its OS PID from BrowserGuestResourceWatchdog)
-  // and leaking activeCalls.
-  // Production entry: RsbWebviewBackend.call({ action: 'screenshot' | 'pdf' }); unit tier, fake timers.
   it.each([
     ['screenshot', 'capturePageMock', 'captureTimeoutMs', 'capturePage timed out'],
     ['pdf', 'printToPDFMock', 'pdfTimeoutMs', 'printToPDF timed out'],
@@ -1273,9 +1232,6 @@ describe('RsbWebviewBackend — act:evaluate', () => {
         fn: '() => ({ posts: [1, 2, 3] })',
       },
     } as never);
-    // The wrapper mirrors the vendored runtime's evaluator: eval("(" + JSON.stringified-fn + ")")
-    // → call it → wrap in Promise.resolve. The injected fn text is a JS string
-    // LITERAL, so multi-statement payloads can't escape the IIFE.
     expect(sendCommand).toHaveBeenCalledWith('Runtime.evaluate', expect.anything());
     const callArg = sendCommand.mock.calls.find(([method]) => method === 'Runtime.evaluate')?.[1]
       ?.expression as string;
@@ -1292,7 +1248,6 @@ describe('RsbWebviewBackend — act:evaluate', () => {
 
   it('escapes embedded quotes/backslashes in fn so multi-stmt payload cannot escape IIFE', async () => {
     const { backend, sendCommand } = buildEvalEnv(null);
-    // Adversarial payload: try to close the string + run a second statement.
     const adversarial = '() => {}; window.__pwned = 1; (() => null';
     await backend.call({
       action: 'act',
@@ -1301,12 +1256,7 @@ describe('RsbWebviewBackend — act:evaluate', () => {
     } as never);
     const callArg = sendCommand.mock.calls.find(([method]) => method === 'Runtime.evaluate')?.[1]
       ?.expression as string;
-    // The whole payload is a JSON.stringified literal — `"` inside got escaped,
-    // and the literal sits inside `eval("(" + LITERAL + ")")` so any "statement
-    // separator" the attacker tries (a quote + `;`) stays inside the literal.
     expect(callArg).toContain(JSON.stringify(adversarial));
-    // Sanity: the wrapper itself doesn't accidentally include a raw window
-    // reference outside the literal (which would be a successful escape).
     expect(callArg.indexOf('window.__pwned')).toBeGreaterThan(callArg.indexOf(JSON.stringify(adversarial).slice(0, 10)));
   });
 
@@ -1422,20 +1372,15 @@ describe('RsbWebviewBackend — snapshot automation', () => {
 });
 
 describe('RsbWebviewBackend — cross-session isolation (P2-1)', () => {
-  // Reproduces the race: agent holds a tabId from session A. User switches to
-  // session B. Without `resolveTabInActiveSession` the backend would happily
-  // operate session A's tab while UI is on B. Guard refuses the action.
 
   it('navigate refuses a tabId that does not belong to the active session', async () => {
     const wc = fakeWc();
-    // Tab belongs to session A.
     const registry = fakeRegistry(
       [{ sessionId: 'A', tabId: 't1', webContentsId: 101 }],
       new Map([['t1', wc]]),
     );
     const backend = new RsbWebviewBackend({
       registry,
-      // But the user has switched focus to B.
       getActiveSessionId: () => 'B',
       bridge: { getHostWebContents: () => null, logger: logger() },
       logger: logger(),
@@ -1521,10 +1466,6 @@ describe('RsbWebviewBackend — cross-session isolation (P2-1)', () => {
 });
 
 describe('RsbWebviewBackend — per-action automation pin', () => {
-  // Verifies the lifecycle policy: each tab-scoped action pins the tab on
-  // entry, unpins on exit (success OR failure). Between actions the tab is
-  // bare — normal LRU / user-close rules apply, surfacing clear errors on the
-  // next call if the tab is gone.
 
   function buildBackend(wc: WebContents, disposeGraceMs?: number) {
     const registry = fakeRegistry(
@@ -1755,7 +1696,6 @@ describe('RsbWebviewBackend — per-action automation pin', () => {
 
   it('screenshot / pdf / console / act:evaluate all wrap with pin', async () => {
     const wc = fakeWc();
-    // Make executeJavaScript available too — handleAct uses it.
     (wc as unknown as { executeJavaScript: ReturnType<typeof vi.fn> }).executeJavaScript = vi.fn(
       async () => 'result',
     );
@@ -1771,7 +1711,6 @@ describe('RsbWebviewBackend — per-action automation pin', () => {
       request: { kind: 'evaluate', fn: '() => 1' },
     } as never);
 
-    // 4 actions × (pin, unpin) = 8 entries, all on t1, all paired.
     expect(registry.pinHistory).toHaveLength(8);
     for (let i = 0; i < registry.pinHistory.length; i += 2) {
       expect(registry.pinHistory[i]).toEqual({ op: 'pin', tabId: 't1' });
@@ -1815,13 +1754,11 @@ describe('RsbWebviewBackend — per-action automation pin', () => {
   it('cross-session-rejected action does NOT pin (gate fires first)', async () => {
     const wc = fakeWc();
     const registry = fakeRegistry(
-      // Tab is in session A
       [{ sessionId: 'A', tabId: 't1', webContentsId: 101 }],
       new Map([['t1', wc]]),
     );
     const backend = new RsbWebviewBackend({
       registry,
-      // But active session is B — resolveTabInActiveSession refuses.
       getActiveSessionId: () => 'B',
       bridge: { getHostWebContents: () => null, logger: logger() },
       logger: logger(),
@@ -1837,23 +1774,15 @@ describe('RsbWebviewBackend — per-action automation pin', () => {
 });
 
 describe('RsbWebviewBackend — MCP session id injection', () => {
-  // The @cindy/mcps `cindy_browser` provider injects `__mcpSessionId` on every
-  // request so the backend operates against the AGENT'S session, not the
-  // UI's current focus. This is the fix for: user submits a prompt in
-  // session A → switches to B → agent (running in A) calls backend → backend
-  // would otherwise read "UI focus = B" and corrupt B's bucket.
 
   it('uses __mcpSessionId from req when present, IGNORES getActiveSessionId', async () => {
     const wc = fakeWc();
-    // Tab belongs to session "agent-A"
     const registry = fakeRegistry(
       [{ sessionId: 'agent-A', tabId: 't1', webContentsId: 101 }],
       new Map([['t1', wc]]),
     );
     const backend = new RsbWebviewBackend({
       registry,
-      // UI focus claims session B — backend MUST IGNORE this since req carries
-      // the authoritative agent session.
       getActiveSessionId: () => 'ui-focus-B',
       bridge: { getHostWebContents: () => null, logger: logger() },
       logger: logger(),
@@ -1866,9 +1795,6 @@ describe('RsbWebviewBackend — MCP session id injection', () => {
       __mcpSessionId: 'agent-A',
     } as never);
 
-    // The action MUST succeed — tab is in agent-A and req carries agent-A.
-    // If backend had used getActiveSessionId (ui-focus-B), this would fail
-    // with "tab not in active session ui-focus-B".
     expect(res.ok).toBe(true);
     expect(wc.loadURLMock).toHaveBeenCalled();
   });
@@ -1886,7 +1812,6 @@ describe('RsbWebviewBackend — MCP session id injection', () => {
       logger: logger(),
     });
 
-    // No __mcpSessionId → fallback to UI focus.
     const res = await backend.call({
       action: 'navigate',
       targetId: 't1',
@@ -1914,7 +1839,6 @@ describe('RsbWebviewBackend — MCP session id injection', () => {
 
     expect(res.data).toMatchObject({
       sessionId: 'agent-A',
-      // tabCount reflects agent-A's bucket (1 tab), not ui-focus-B's (0)
       tabCount: 1,
     });
   });
@@ -1963,7 +1887,6 @@ describe('RsbWebviewBackend — MCP session id injection', () => {
       logger: logger(),
     });
 
-    // Empty string — defense against malformed injection.
     const res1 = await backend.call({
       action: 'navigate',
       targetId: 't1',
@@ -1972,7 +1895,6 @@ describe('RsbWebviewBackend — MCP session id injection', () => {
     } as never);
     expect(res1.ok).toBe(true);
 
-    // Wrong type — same defense.
     const res2 = await backend.call({
       action: 'navigate',
       targetId: 't1',
@@ -2731,9 +2653,6 @@ describe('RsbWebviewBackend — unsupported actions', () => {
 });
 
 describe('RsbWebviewBackend — detached-window ensure/wait for direct actions', () => {
-  // 场景:detached 偏好开 + 侧边栏子窗口关着 → webview guests 已销毁、registry
-  // 记录被 prune。直连动作(navigate / screenshot / ...)必须跟 open/focus/close
-  // 一样先 ensureHost 拉起子窗口,再有界等待 renderer 重新注册 tab。
 
   it('direct action runs ensureHost before resolving (no-op host already up)', async () => {
     const ensureHost = vi.fn(async () => undefined);
@@ -2799,7 +2718,6 @@ describe('RsbWebviewBackend — detached-window ensure/wait for direct actions',
       logger: logger(),
       reattachWait: { totalMs: 1000, pollMs: 10 },
     });
-    // 模拟重开的子窗口 renderer 在 ~30ms 后 hydrate + report 完成
     const wc = fakeWc();
     setTimeout(() => {
       rows.push({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
@@ -2812,8 +2730,6 @@ describe('RsbWebviewBackend — detached-window ensure/wait for direct actions',
     } as never);
     expect(res.ok).toBe(true);
     expect(wc.loadURLMock).toHaveBeenCalledWith('https://example.com');
-    // 恢复路径必须先请求 renderer 主动物化(ensure),不能只被动轮询 ——
-    // 跨会话 tab 在重开的窗口里不会自然重注册。
     expect(dispatchTabOpSpy).toHaveBeenCalledWith(
       { op: 'ensure', sessionId: 's1', tabId: 't1' },
       expect.any(Object),
@@ -2822,15 +2738,12 @@ describe('RsbWebviewBackend — detached-window ensure/wait for direct actions',
   });
 
   it('targetless direct action recovers via targetless ensure (registry pruned)', async () => {
-    // detached 收起后 registry 空,targetless navigate 不能死在 'targetId required':
-    // 先发无 tabId 的 ensure,由 renderer 从 bucket 选默认浏览器 tab 物化并回传 tabId。
     const rows: TabRecord[] = [];
     const wcMap = new Map<string, WebContents>();
     const registry = fakeRegistry(rows, wcMap);
     const ensureHost = vi.fn(async () => undefined);
     const wc = fakeWc();
     dispatchTabOpSpy.mockImplementation(async () => {
-      // renderer 物化后 report 先于 ack 落地 —— 模拟为:ack 前 registry 已有记录
       if (!rows.some((r) => r.tabId === 't-active')) {
         rows.push({ sessionId: 's1', tabId: 't-active', webContentsId: 202 });
         wcMap.set('t-active', wc);
@@ -2889,7 +2802,6 @@ describe('RsbWebviewBackend — detached-window ensure/wait for direct actions',
   });
 
   it('fails with the original clear error after the bounded wait expires', async () => {
-    // ensure 声称成功但 registry 始终没等到 report(如 dom-ready 超时后 report 失败)
     dispatchTabOpSpy.mockResolvedValue({ reqId: 'x', ok: true, tabId: 't-ghost' });
     const ensureHost = vi.fn(async () => undefined);
     const backend = new RsbWebviewBackend({
@@ -2938,8 +2850,6 @@ describe('RsbWebviewBackend — detached-window ensure/wait for direct actions',
   });
 
   it('embedded mode (isDetached false) → resolve miss fails fast, no polling', async () => {
-    // 生产环境 ensureHost 恒有值(内嵌时是即时 no-op),不能只靠它的存在与否
-    // 判断要不要等 —— gate 在 isDetached 上,内嵌 miss 即真失效。
     const ensureHost = vi.fn(async () => undefined);
     const backend = new RsbWebviewBackend({
       registry: fakeRegistry([], new Map()),

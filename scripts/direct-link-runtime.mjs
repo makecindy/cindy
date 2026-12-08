@@ -1,4 +1,3 @@
-// The browser source is bundled before Hermes; shared implementation remains ordinary TS.
 import { createRequire } from 'node:module';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

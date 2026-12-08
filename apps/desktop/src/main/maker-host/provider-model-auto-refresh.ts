@@ -1,13 +1,3 @@
-/**
- * Process-wide built-in provider model refresh coordination.
- *
- * Automatic hints are intentionally cheap for callers: Main filters disconnected
- * providers, applies a per-provider cooldown, joins in-flight work, and swallows
- * source failures after logging. Manual refresh bypasses only the cooldown; it
- * still joins an existing request so two windows cannot refresh the same source
- * concurrently.
- */
-
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
@@ -28,7 +18,6 @@ export const PROVIDER_MODEL_FOREGROUND_BACKGROUND_THRESHOLD_MS = 15 * 60_000;
 export interface ProviderModelAutoRefreshDeps {
   listProviders(options: { allowSideEffects: true }): Promise<ProviderView[]>;
   refreshProvider(providerId: BuiltinRefreshableProviderId): Promise<void>;
-  /** Refresh the shared public Catalog independently of any provider connection state. */
   refreshCatalog?: () => Promise<void>;
   getScopeKey?: () => string | number;
   now(): number;
@@ -55,11 +44,9 @@ export function createProviderModelRefreshCoordinator(
       promise: Promise<void>;
       scopeGeneration: number;
       providerGeneration: number;
-      /** 这次在途请求是否无视冷却(见 refresh 里 forced-follow-up 分支的理由)。 */
       forced: boolean;
     }
   >();
-  /** 排在非强制在途请求之后的强制补跑链(按 provider 去重,见 refresh)。 */
   const forcedFollowUp = new Map<BuiltinRefreshableProviderId, Promise<void>>();
   const lastAttemptAt = new Map<BuiltinRefreshableProviderId, number>();
   const lastFailureAt = new Map<BuiltinRefreshableProviderId, number>();
@@ -79,8 +66,6 @@ export function createProviderModelRefreshCoordinator(
     lastAttemptAt.clear();
     lastFailureAt.clear();
     inFlight.clear();
-    // 补跑链跟着在途请求一起作废:它排在**上一个 scope** 的那次请求之后,把新 scope 的
-    // 强制请求 join 进去等于让它等一件与自己无关的事。
     forcedFollowUp.clear();
     providerGenerations.clear();
     catalogInflight = null;
@@ -114,9 +99,6 @@ export function createProviderModelRefreshCoordinator(
   ): Promise<void> {
     if (!deps.refreshCatalog) return;
     syncScope();
-    // splash 已经 await ensureActiveCatalogLoaded；startup 不重复请求。加载器对 bundled
-    // 兜底同样返回成功，故这里不能武断地压 30 分钟——只给 5 分钟启动宽限，服务器刚
-    // 恢复时不必等半小时；首次后续成功再进入正常 30 分钟冷却。
     if (trigger === 'startup') {
       catalogStartupGraceUntil =
         deps.now() + PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS;
@@ -126,7 +108,6 @@ export function createProviderModelRefreshCoordinator(
       return catalogInflight.promise;
     }
     const now = deps.now();
-    // Network recovery: the startup load may have fallen back to a saved copy while offline.
     const retryFailed = isFailureRetryProviderModelAutoRefreshTrigger(trigger);
     if (catalogStartupGraceUntil !== undefined) {
       if (now < catalogStartupGraceUntil && !retryFailed) {
@@ -178,12 +159,6 @@ export function createProviderModelRefreshCoordinator(
     await flight;
   }
 
-  /**
-   * @param bypassJoin 跳过「合并到在途请求」这一步,直接发起新的一次刷新。只由下方
-   *   forced-follow-up 链内部使用(它已经等过那次在途请求),外部调用方一律不传 ——
-   *   传了就会绕过 in-flight 合并、可能并发起两个 codex app-server。
-   * @param retryFailed 只跳过失败冷却:上次失败的来源立刻重试,上次成功的仍服从正常冷却。
-   */
   function refresh(
     providerId: BuiltinRefreshableProviderId,
     force: boolean,
@@ -198,12 +173,7 @@ export function createProviderModelRefreshCoordinator(
       existing?.scopeGeneration === scopeGeneration &&
       existing.providerGeneration === providerGeneration
     ) {
-      // 同语义(都不强制,或在途那次本来就是强制的)→ 合并,这是 in-flight 去重的本意。
       if (!force || existing.forced) return existing.promise;
-      // 强制请求撞上**非强制**在途:不能就这么合并。那次在途可能正是启动早期发起的
-      // ——owner 绑定还没认领、网关凭证还没下发,它什么都发现不到 —— 合并进去等于这次
-      // 强制刷新从未发生,首启清单不全的问题原样保留到下一个触发时机(PR #1076 review)。
-      // 正确做法是排在它后面真跑一次:等它 settle(成败都算 settle),再发起新的一次。
       const pendingFollowUp = forcedFollowUp.get(providerId);
       if (pendingFollowUp) return pendingFollowUp;
       const followUp = existing.promise
@@ -286,9 +256,6 @@ export function createProviderModelRefreshCoordinator(
         return;
       }
 
-      // Provider discovery may use the public registry to fill context windows and effort
-      // defaults omitted by the provider response. Apply the catalog snapshot first so a
-      // concurrent discovery cannot permanently derive capabilities from the previous one.
       await catalogRefresh;
       syncScope();
       const connectedIds = new Set<BuiltinRefreshableProviderId>();
@@ -305,11 +272,7 @@ export function createProviderModelRefreshCoordinator(
       }
 
       const requestedIds = providerIds ?? BUILTIN_REFRESHABLE_PROVIDER_IDS;
-      // Public Catalog refreshes metadata; each connected account still refreshes its own
-      // authoritative membership independently, including xAI `/user` → `/models`.
       const ids = requestedIds.filter((id) => connectedIds.has(id));
-      // 启动期无视冷却（见 `'startup'` trigger 注释）；in-flight 合并仍生效，所以并发的
-      // 启动触发与手动刷新不会各起一次 codex app-server。
       const force = isForcedProviderModelAutoRefreshTrigger(trigger);
       const retryFailed = isFailureRetryProviderModelAutoRefreshTrigger(trigger);
       const results = await Promise.allSettled(
@@ -329,8 +292,6 @@ export function createProviderModelRefreshCoordinator(
     },
 
     async refreshManually(providerId): Promise<void> {
-      // Subscription media declarations can change independently of chat discovery.
-      // Automatic refresh already loads the shared catalog before calling the provider hook.
       if ((providerId === 'xai' || providerId === 'openai') && deps.refreshCatalog) {
         return refreshModelsWithCatalog({
           refreshCatalog: deps.refreshCatalog,
@@ -364,10 +325,6 @@ export function resetProviderModelAutoRefreshCooldowns(
   configuredCoordinator?.resetCooldowns(providerId);
 }
 
-/**
- * Safe during early bootstrap: focus events can arrive before Maker IPC has
- * configured provider services, in which case the hint is simply ignored.
- */
 export async function requestProviderModelAutoRefresh(
   trigger: ProviderModelAutoRefreshTrigger,
   providerIds?: readonly BuiltinRefreshableProviderId[],
@@ -388,10 +345,6 @@ export interface AppFocusAutoRefreshTracker {
   sync(appFocused: boolean): void;
 }
 
-/**
- * Converts global app-focus transitions into a single foreground refresh hint.
- * The first observation establishes state and never refreshes.
- */
 export function createAppFocusAutoRefreshTracker(deps: {
   now(): number;
   onMeaningfulForeground(): void;

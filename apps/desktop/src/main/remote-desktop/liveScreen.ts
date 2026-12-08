@@ -1,17 +1,3 @@
-/**
- * One live screen lease's connection to the plugin that provides the screen.
- *
- * Frames: the plugin serves a one-time loopback stream of
- * `[u32 length][type][payload]` messages (H.264 avcC / key / delta, a still
- * image fallback, or a `screen` JSON describing size and rotation). The
- * capture page pulls them in order and decodes them; it never sees the URL.
- * A backlog the page cannot drain is dropped up to the next keyframe, so the
- * picture recovers instead of falling further behind.
- *
- * Input: viewer events are mapped to the plugin's event shapes and sent one
- * batch at a time, in order; whatever arrives meanwhile is merged into the next
- * batch, and typing the device cannot keep up with is dropped.
- */
 import http from 'node:http';
 import {
   isLiveScreenOnlyInput,
@@ -36,7 +22,6 @@ export interface LiveScreenSource {
   close(plugin: string, id: string, identity?: string): Promise<void>;
 }
 
-/** The plugin host that lists live screens; injected at registration, never imported here. */
 export interface LiveScreenProvider extends LiveScreenSource {
   list(): Promise<RemoteLiveScreen[]>;
 }
@@ -52,11 +37,8 @@ export const LIVE_SCREEN_MESSAGE = {
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
 const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
 const KEEPALIVE_MS = 20_000;
-/** Events queued behind the batch in flight; touches and buttons beyond this refuse the input. */
 const MAX_WAITING_INPUT = 512;
-/** Keys and text queued behind the batch in flight; more are dropped rather than typed late. */
 const MAX_WAITING_TYPING = 32;
-/** The plugin protocol's largest input batch. */
 const MAX_BATCH_EVENTS = 64;
 const isTyping = (event: LiveScreenEvent) => event.kind === 'key' || event.kind === 'text';
 const MODIFIERS: Record<string, string> = {
@@ -66,7 +48,6 @@ const MODIFIERS: Record<string, string> = {
   MetaLeft: 'command',
 };
 
-/** Splits a byte stream into whole messages; throws on a message no plugin may send. */
 export class LiveScreenFramer {
   private buffer: Buffer = Buffer.alloc(0);
   push(chunk: Buffer): Uint8Array[] {
@@ -76,7 +57,6 @@ export class LiveScreenFramer {
       const length = this.buffer.readUInt32BE(0);
       if (length < 1 || length > MAX_MESSAGE_BYTES) throw new Error('DESKTOP_SCREEN_FRAME_INVALID');
       if (this.buffer.length < 4 + length) break;
-      // Own copy (never Node's shared pool): IPC serializes the whole backing buffer.
       messages.push(new Uint8Array(this.buffer.subarray(4, 4 + length)));
       this.buffer = this.buffer.subarray(4 + length);
     }
@@ -84,10 +64,8 @@ export class LiveScreenFramer {
   }
 }
 
-/** Viewer input for a live screen; desktop pointer kinds have no meaning there. */
 export class LiveScreenInputMapper {
   private held = new Set<string>();
-  /** Forgets held modifiers, as a release does. */
   reset(): void {
     this.held.clear();
   }
@@ -124,11 +102,9 @@ export class LiveScreenSession {
   private queuedBytes = 0;
   private waiter: ((messages: Uint8Array[] | null) => void) | null = null;
   private streamEnded = false;
-  /** Deltas are useless until the next keyframe after a drop or a decoder reset. */
   private awaitingKey = false;
   private connectGeneration = 0;
   private closed = false;
-  /** Upright picture size from the plugin's last `screen` message. */
   private uprightShape: { width: number; height: number } | null = null;
   private readonly shapeListeners = new Set<(shape: { width: number; height: number }) => void>();
   private inputChain = Promise.resolve();
@@ -164,12 +140,10 @@ export class LiveScreenSession {
     this.keepalive.unref?.();
   }
 
-  /** Starts a fresh frame stream for a new offer, replacing any previous one. */
   async connect(): Promise<void> {
     if (this.closed) throw new Error('DESKTOP_SCREEN_ENDED');
     this.disconnect();
     const generation = ++this.connectGeneration;
-    // One open at a time: a reopen after the plugin ended the stream is used here.
     await this.reopening;
     if (this.closed || generation !== this.connectGeneration)
       throw new Error('DESKTOP_SCREEN_ENDED');
@@ -177,13 +151,11 @@ export class LiveScreenSession {
     try {
       opened = this.opened ?? (await this.source.open(this.plugin, this.id));
     } catch (error) {
-      // The device was shut down or removed: end now rather than after the
-      // keepalive gives up, so the viewer can say so.
       if (error instanceof Error && /DESKTOP_SCREEN_NOT_(RUNNING|FOUND)/.test(error.message))
         this.end();
       throw error;
     }
-    this.opened = null; // one GET per URL
+    this.opened = null;
     if (this.closed || generation !== this.connectGeneration)
       throw new Error('DESKTOP_SCREEN_ENDED');
     this.streamEnded = false;
@@ -195,7 +167,6 @@ export class LiveScreenSession {
           reject(new Error('DESKTOP_SCREEN_UNAVAILABLE'));
           return;
         }
-        // Frames arrive only when the screen changes; a still screen is silent.
         request.setTimeout(0);
         resolve();
         response.on('data', (chunk: Buffer) => {
@@ -220,15 +191,10 @@ export class LiveScreenSession {
     });
   }
 
-  /**
-   * The picture's current upright size: the device as it shows now, turned by
-   * the plugin's reported rotation. Null until the plugin has described it.
-   */
   get shape(): { width: number; height: number } | null {
     return this.uprightShape;
   }
 
-  /** Calls `listener` whenever the upright size changes; returns the unsubscribe. */
   onShape(listener: (shape: { width: number; height: number }) => void): () => void {
     this.shapeListeners.add(listener);
     return () => this.shapeListeners.delete(listener);
@@ -246,7 +212,6 @@ export class LiveScreenSession {
     if (type === LIVE_SCREEN_MESSAGE.key) this.awaitingKey = false;
     if (type === LIVE_SCREEN_MESSAGE.delta && this.awaitingKey) return;
     if (this.queuedBytes + message.length > MAX_QUEUED_BYTES) {
-      // Keep configuration and geometry; drop pictures until the next keyframe.
       this.queue = this.queue.filter(
         (item) =>
           item[0] === LIVE_SCREEN_MESSAGE.description || item[0] === LIVE_SCREEN_MESSAGE.screen,
@@ -279,12 +244,6 @@ export class LiveScreenSession {
     });
   }
 
-  /**
-   * The plugin ended the stream: the device stopped, or the plugin restarted.
-   * Open it again now (kept for the viewer's next offer) instead of waiting
-   * for the viewer to notice the still picture, so a stopped device ends the
-   * session at once.
-   */
   private async reopen(): Promise<void> {
     if (this.closed || this.opened) return;
     try {
@@ -301,18 +260,12 @@ export class LiveScreenSession {
     void this.source.control(this.plugin, this.id, { keyframe: true }).catch(() => {});
   }
 
-  /**
-   * The capture page's next messages, waiting up to `waitMs` for one; `[]`
-   * when none arrived, null once the stream ended. `keyframe` means the page
-   * lost its decoder state and needs a new keyframe before any delta.
-   */
   pull(waitMs: number, keyframe = false): Promise<Uint8Array[] | null> {
     if (keyframe) {
       this.queue = this.queue.filter((item) => item[0] !== LIVE_SCREEN_MESSAGE.delta);
       this.queuedBytes = this.queue.reduce((sum, item) => sum + item.length, 0);
       this.requestKeyframe();
     }
-    // Only one capture page pulls; a newer pull supersedes an older one.
     this.waiter?.([]);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -330,7 +283,6 @@ export class LiveScreenSession {
     });
   }
 
-  /** Stops the current frame stream; the lease and the plugin's view stay. */
   disconnect(): void {
     this.connectGeneration++;
     this.request?.destroy();
@@ -342,7 +294,6 @@ export class LiveScreenSession {
     this.flush();
   }
 
-  /** Queues events behind the batch in flight; throws only for malformed or excessive viewer input. */
   input(events: DesktopInput[]): void {
     const mapped = this.mapper.map(events);
     if (!mapped.length || this.closed) return;
@@ -353,8 +304,6 @@ export class LiveScreenSession {
       if (event.kind === 'touch')
         this.touching = event.touches.some((t) => t.phase !== 'ended' && t.phase !== 'cancelled');
       else if (event.kind === 'release') this.touching = false;
-      // Typing faster than the device takes keys (or a held key repeating) drops the excess
-      // instead of typing on long after the viewer stopped.
       if (isTyping(event)) {
         if (this.waitingTyping >= MAX_WAITING_TYPING) {
           dropped++;
@@ -362,9 +311,6 @@ export class LiveScreenSession {
         }
         this.waitingTyping++;
       }
-      // Only the latest position of a moving finger matters: a phone samples
-      // touches at up to 120 Hz, faster than a device takes them, and queued
-      // moves would replay seconds after the finger stopped.
       const last = this.waiting.at(-1);
       if (last && isTouchMove(event) && isTouchMove(last) && sameFingers(last, event)) {
         this.waiting[this.waiting.length - 1] = event;
@@ -378,9 +324,7 @@ export class LiveScreenSession {
     this.inputChain = this.drain();
   }
 
-  /** Everything that arrived while a batch was with the plugin goes together in the next one. */
   private async drain(): Promise<void> {
-    // Accepted before close (including the final release): still delivered.
     while (this.waiting.length) {
       const batch = this.waiting.splice(0, MAX_BATCH_EVENTS);
       this.waitingTyping -= batch.filter(isTyping).length;
@@ -393,9 +337,7 @@ export class LiveScreenSession {
     this.sending = false;
   }
 
-  /** Lifts held contacts when control ends, so nothing stays pressed on the device. */
   release(): void {
-    // Whatever was held when control ended is not held when it resumes.
     this.mapper.reset();
     if (this.touching) this.input([{ kind: 'release' }]);
   }
@@ -406,12 +348,6 @@ export class LiveScreenSession {
     this.ended();
   }
 
-  /**
-   * Ends the session. The plugin closes a screen by device id alone, so the
-   * returned promise (input in flight delivered, then the plugin's close)
-   * must settle before the same device is opened again: a late close would
-   * end the new screen.
-   */
   close(): Promise<void> {
     if (this.closing) return this.closing;
     this.release();
@@ -424,23 +360,16 @@ export class LiveScreenSession {
   }
 }
 
-/**
- * Every live screen session that is closing, whichever path ended it. The
- * plugin closes a screen by device id, so no device may be opened again until
- * all of them are done: a late close would end the new screen.
- */
 export class LiveScreenRetirement {
   private pending: Promise<unknown> = Promise.resolve();
   retire(session: LiveScreenSession | null): void {
     if (session) this.pending = Promise.all([this.pending, session.close()]);
   }
-  /** Settles once every retired session has delivered its input and closed. */
   async settled(): Promise<void> {
     await this.pending;
   }
 }
 
-/** `{"type":"screen","width","height","rotation"}` as the upright size it shows. */
 function uprightShape(message: Uint8Array): { width: number; height: number } | null {
   let value: { type?: unknown; width?: unknown; height?: unknown; rotation?: unknown };
   try {
@@ -463,7 +392,6 @@ function uprightShape(message: Uint8Array): { width: number; height: number } | 
     : { width: width as number, height: height as number };
 }
 
-/** A touch event in which every finger only moves (or holds still). */
 function isTouchMove(event: LiveScreenEvent): event is Extract<LiveScreenEvent, { kind: 'touch' }> {
   return (
     event.kind === 'touch' &&

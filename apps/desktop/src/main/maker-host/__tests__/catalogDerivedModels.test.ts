@@ -1,15 +1,3 @@
-/**
- * catalog → availableModels 派生契约(2026-07-19 模型列表统一重构后)。
- *
- * 历史:本文件曾是「迁移前硬编码清单的逐字快照」守卫(规则 10 no-break)。统一重构后
- * 静态清单**按设计**退役——anthropic/openai/xd 的清单运行时动态注入(SDK 发现 /
- * codex 注册表 / 网关下发,见 active-catalog + model-discovery),bundled 的 xai 仅作离线 fallback。
- * 冻结快照随之退役;本守卫改为守派生机制本身的契约:
- *   1. bundled 派生 = xai 离线 fallback(账号发现成功后由账号快照收缩成员);
- *   2. 注入后的目录按 provider 序 flatMap + id 首见去重,per-agent 分叉字段透传;
- *   3. refreshCatalogDerivedModels 原地 splice(已建会话持引用可见新目录)。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
@@ -32,7 +20,6 @@ function model(id: string, extra: Partial<CatalogModel> = {}): CatalogModel {
   return { id, name: id, contextWindow: 200_000, efforts: [], defaultEffort: null, ...extra };
 }
 
-/** 模拟 active-catalog 注入动态清单后的目录。 */
 function injectedCatalog(): Catalog {
   const clone = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
   for (const p of clone.providers) {
@@ -72,7 +59,6 @@ function injectedCatalog(): Catalog {
     }
     if (p.id === 'xd') {
       p.models['claude-code'] = [
-        // 同 id 跨 provider:anthropic first-wins,xd 的这条在派生时被去重掉。
         model('claude-opus-4-8', {
           name: 'Opus 4.8',
           contextWindow: 1_000_000,
@@ -80,7 +66,6 @@ function injectedCatalog(): Catalog {
           group: 'anthropic',
           sortOrder: 1,
         }),
-        // per-agent 分叉:同 id 在 cc=1M / codex=272k。
         model('gpt-5.5', {
           name: 'GPT-5.5',
           contextWindow: 1_000_000,
@@ -146,7 +131,6 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     ['default outside efforts', { reasoningEfforts: ['low'], reasoningDefaultEffort: 'medium' }],
   ])('does not invent Pi tiers for %s in either descriptor', (_label, fields) => {
     const catalog = structuredClone(BUNDLED_CATALOG);
-    // Remote JSON can violate the static CatalogModel type at runtime.
     const entry = {
       ...model('legacy-reasoner', { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }),
       ...fields,
@@ -258,7 +242,6 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
       efforts: ['low'],
       defaultEffort: 'low',
     });
-    // The target's exact manufacturer declaration outranks a previous generation.
     expect(flatModels.find((m) => m.id === 'grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
       defaultEffort: 'medium',
@@ -446,8 +429,6 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     expect(openai.models.codex[0]).not.toHaveProperty('effortsUnknown');
   });
 
-  // availableModels 是跨 provider 去重后的扁平表 —— provenance 刻意**不**进这份 descriptor:
-  // 归属已丢,按 id 回查可能命中另一条路由。收敛改走 resolveVerifiedContextWindow。
   it('toDescriptor 不透传 contextWindowVerified(provenance 只留在 host 侧)', () => {
     const catalog = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
     for (const p of catalog.providers) {
@@ -465,7 +446,6 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     const cc = deriveAvailableModels(injectedCatalog(), 'claude-code');
     const ids = cc.map((m) => m.id);
     expect(new Set(ids).size).toBe(ids.length);
-    // provider 序:anthropic → openai → xai → xd。
     expect(ids).toEqual([
       'claude-opus-4-8',
       'chatgpt/gpt-5.5',
@@ -481,7 +461,6 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
       'xai/grok-code-fast',
       'gpt-5.5',
     ]);
-    // 首见胜出:opus 取 anthropic 条目(supportsFastMode=true),不是 xd 的 false。
     expect(cc.find((m) => m.id === 'claude-opus-4-8')?.supportsFastMode).toBe(true);
   });
 
@@ -552,7 +531,7 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     xd.models['claude-code'] = [
       ...(xd.models['claude-code'] ?? []),
       model('gpt-image-2', { name: 'GPT Image 2', mode: 'image_generation', group: undefined }),
-      model('text-embedding-3-large', { name: 'Embedding 3 Large' }), // 无 mode,靠 id 正则兜底判定为 embedding
+      model('text-embedding-3-large', { name: 'Embedding 3 Large' }),
     ];
     xd.models.codex = [
       ...(xd.models.codex ?? []),
@@ -564,7 +543,6 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     expect(cc.some((m) => m.id === 'gpt-image-2')).toBe(false);
     expect(cc.some((m) => m.id === 'text-embedding-3-large')).toBe(false);
     expect(codex.some((m) => m.id === 'gpt-image-2')).toBe(false);
-    // 完整 catalog(设置页消费的那份)不受 availableModels 派生过滤影响,模型仍在。
     expect(xd.models['claude-code']!.some((m) => m.id === 'gpt-image-2')).toBe(true);
     expect(xd.models['claude-code']!.some((m) => m.id === 'text-embedding-3-large')).toBe(true);
   });
@@ -747,7 +725,6 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
 });
 
 describe('resolveVerifiedContextWindow — 按路由解析已核实窗口', () => {
-  /** 常见双 provider 目录:订阅直连发现的无前缀 id(live-list 兜底 272K,未核实) + 网关下发的同 id(已核实 372K)。 */
   function dualProviderCatalog(): Catalog {
     const catalog = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
     for (const p of catalog.providers) {
@@ -764,12 +741,9 @@ describe('resolveVerifiedContextWindow — 按路由解析已核实窗口', () =
     return catalog;
   }
 
-  // 这是本 PR 的核心场景:会话明确路由到 xd 时,必须拿到网关声明的 372K —— 不能因为
-  // openai 也暴露同一个无前缀 id 就放弃收敛(那会让 app-server 的 1M 原样留下)。
   it('给了 providerId 时只认该路由的条目', () => {
     const catalog = dualProviderCatalog();
     expect(resolveVerifiedContextWindow(catalog, 'codex', 'xd', 'gpt-5.6-sol')).toBe(372_000);
-    // openai 那条是 live-list 兜底、未核实 → 不可作上限。
     expect(resolveVerifiedContextWindow(catalog, 'codex', 'openai', 'gpt-5.6-sol')).toBeNull();
   });
 
@@ -874,8 +848,6 @@ describe('resolveModelDefaultContextWindow — settings defaults configure the s
   });
 });
 
-// Regression: the CC runtime must use this connection's maxOutput, not the
-// first same-ID descriptor. Existing projections only tested display metadata.
 describe('resolveModelMaxOutputTokens', () => {
   it('uses the selected connection and harness, including user overrides', () => {
     const catalog = injectedCatalog();

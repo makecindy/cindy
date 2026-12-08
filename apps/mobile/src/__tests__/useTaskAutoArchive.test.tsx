@@ -70,7 +70,6 @@ afterEach(() => {
 const patches: Array<{ session: Record<string, unknown>; patch: { status: string } }> = [];
 const session = { id: 's', status: 'active', title: 'Fix login', source: 'cc', deviceLinkDeviceId: 'mac' };
 
-/** Like the real list transaction: an archived task leaves the phone's active list. */
 const patchSession = vi.fn(async (target: Record<string, unknown>, patch: { status: string }) => {
   patches.push({ session: target, patch });
   h.sessions = patch.status === 'active' ? [{ ...target, status: 'active' }] : [];
@@ -88,7 +87,6 @@ const Page = ({ id, messages = [], historyLoaded = true }: { id: string; message
 };
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-/** Opens the task page with the merged card on screen, then leaves it. Returns the archive writes. */
 async function leaveAfterSeeing(): Promise<unknown[]> {
   patches.length = 0;
   h.sessions = [session];
@@ -101,7 +99,6 @@ async function leaveAfterSeeing(): Promise<unknown[]> {
 }
 
 describe('auto-archive when leaving the phone task page', () => {
-  // A task visit before merge is sufficient even if the list never mounted the PR card.
   it('archives a visited task after leaving when the PR merged while it was open', async () => {
     patches.length = 0;
     h.sessions = [session];
@@ -115,7 +112,6 @@ describe('auto-archive when leaving the phone task page', () => {
     expect(patches.map(({ patch }) => patch)).toEqual([{ status: 'archived' }]);
   });
 
-  // #14888, unit: the earlier visit test doesn't send a message before cleanup.
   it.each([true, 'waiting', 'unconfirmed'] as const)('protects a continued task until an unmerged PR is confirmed (%s)', async (initial) => {
     vi.useFakeTimers();
     try {
@@ -139,8 +135,6 @@ describe('auto-archive when leaving the phone task page', () => {
     }
   });
 
-  // #14888, unit: a reply cancels the current merged cycle even without a card.
-  // Only an authoritative loss of eligibility ends the cancelled cycle, not a generic disabled response.
   it.each(['waiting', 'opted-out', 'card-merge'] as const)('preserves cancellation across visits until confirmed %s', async (reset) => {
     vi.useFakeTimers();
     try {
@@ -171,7 +165,6 @@ describe('auto-archive when leaving the phone task page', () => {
       if (reset === 'card-merge') {
         const root = createRoot(document.createElement('div'));
         await act(async () => root.render(createElement(Page, { id: 's' })));
-        // The post-cancellation revisit observes an open PR, then its merge.
         taskAutoArchive.setArmed('s', 'card', false);
         taskAutoArchive.setArmed('s', 'card', true, true);
         await act(async () => root.unmount());
@@ -190,8 +183,6 @@ describe('auto-archive when leaving the phone task page', () => {
     }
   });
 
-  // #14888, unit: the first sync can already contain the just-sent message.
-  // With no mounted card there is no earlier transcript baseline to compare.
   it.each([false, true])('keeps a task only when the initial history includes an explicit new send (%s)', async (sent) => {
     h.sessions = [session];
     patches.length = 0;
@@ -205,7 +196,6 @@ describe('auto-archive when leaving the phone task page', () => {
     expect(patches.map(({ patch }) => patch.status)).toEqual(sent ? [] : ['archived']);
   });
 
-  // The phone already left before the PR merged. No card component was mounted in either phase.
   it.each([false, true])('checks human input after leaving when a scheduled run reports the merge (human=%s)', async (human) => {
     vi.useFakeTimers();
     try {
@@ -216,7 +206,6 @@ describe('auto-archive when leaving the phone task page', () => {
       await act(async () => root.render(createElement(Page, { id: 's' })));
       await act(async () => root.unmount());
       expect(patches).toEqual([]);
-      // A scheduler result advances the host activity timestamp without human input.
       h.sessions = [{ ...session, userSendAt: '2026-12-04T09:00:00Z' }];
       if (human) h.humanRevision = 'after-human';
       h.hostAuto = true;
@@ -227,8 +216,6 @@ describe('auto-archive when leaving the phone task page', () => {
     }
   });
 
-  // #14888, unit: an archived-only list can omit a live task. The same miss
-  // must still stop when the host confirms the task is archived or deleted.
   it.each(['active', 'archived', 'deleted', null] as const)('checks the host when the filtered list drops the task (%s)', async (status) => {
     vi.useFakeTimers();
     try {
@@ -250,7 +237,6 @@ describe('auto-archive when leaving the phone task page', () => {
     }
   });
 
-  // #14888, unit: the same visit must survive an offline read from either preflight.
   it.each(['maker:schedule:list', 'worktree:removal-preview'] as const)('rechecks after a transient %s failure', async (channel) => {
     vi.useFakeTimers();
     try {
@@ -272,7 +258,6 @@ describe('auto-archive when leaving the phone task page', () => {
     }
   });
 
-  // #14888, unit: a card that becomes pending after a pre-merge reply starts a new baseline.
   it.each([true, false])('only releases a pre-card reply when the card observed a merge (%s)', async (observedMerge) => {
     h.sessions = [session];
     patches.length = 0;
@@ -291,8 +276,6 @@ describe('auto-archive when leaving the phone task page', () => {
     expect(patches.map(({ patch }) => patch.status)).toEqual(observedMerge ? ['archived'] : []);
   });
 
-  // #14888, unit: an already waiting visit survives a lost read but never forgets the
-  // original human revision. Exercise the first status read and the final pre-write read.
   it.each([
     [0, false, 'DEVICE_OFFLINE', true],
     [1, false, 'NOT_CONNECTED', true],
@@ -326,18 +309,14 @@ describe('auto-archive when leaving the phone task page', () => {
     expect(await leaveAfterSeeing()).toEqual([{ status: 'archived' }]);
   });
 
-  // Rule: same leave-time conditions as Desktop (useGhostCardTaskArchive); the phone had no auto-archive at all.
   it('archives silently and offers undo once the host still allows it and nothing would be lost', async () => {
     expect(await leaveAfterSeeing()).toEqual([{ status: 'archived' }]);
     expect(h.undo).toHaveBeenCalledWith('Fix login', expect.any(Function));
-    // The archived task already left the list; undo restores it from the snapshot taken before archiving.
     expect(h.sessions).toEqual([]);
     h.undo.mock.calls[0][1]();
     expect(patches[1]).toMatchObject({ session: { id: 's' }, patch: { status: 'active' } });
   });
 
-  // Bug (review of #9325): the task drawer switches A to B inside one mounted page; B's render ran before A's cleanup,
-  // so A was never archived. Minimal input: re-render the same page with another task id.
   it('archives the task left by an in-place switch to another task', async () => {
     patches.length = 0;
     h.sessions = [session];
@@ -350,8 +329,6 @@ describe('auto-archive when leaving the phone task page', () => {
     await act(async () => root.unmount());
   });
 
-  // Bug (review of #9325): messages from other tasks, Orca and auto-resume were taken for the user typing, which
-  // cancelled a pending auto-archive for good. Minimal input: one such row after the card became pending.
   it('keeps a pending auto-archive through internal messages and cancels it for a real one', async () => {
     const row = (clientId: string, agentMeta: Record<string, unknown> | null) => ({ role: 'user', clientId, agentMeta });
     const root = createRoot(document.createElement('div'));
@@ -370,14 +347,11 @@ describe('auto-archive when leaving the phone task page', () => {
       await render([...before, row(`internal-${i}`, meta)]);
       expect(taskAutoArchive.getState('s')).toBe('pending');
     }
-    // A person's message through an IM hook counts, like one typed on the phone.
     await render([...before, row('hook', { origin: { kind: 'scheduler', scheduleId: 'hook:slack' } })]);
     expect(taskAutoArchive.getState('s')).toBe('cancelled');
     await act(async () => root.unmount());
   });
 
-  // Bug (review of #9325): a task link or origin task opens with router.push, so the page blurs but stays mounted and
-  // was never "left". Minimal input: blur the page while the focused route is another task, vs. a non-task route.
   it('treats a blur to another task as leaving, and a blur to a non-task screen as staying', async () => {
     const root = createRoot(document.createElement('div'));
     const render = () => act(async () => root.render(createElement(Page, { id: 's' })));
@@ -400,7 +374,6 @@ describe('auto-archive when leaving the phone task page', () => {
     await act(async () => root.unmount());
   });
 
-  // #14888: a departed view stays mounted beneath another task and its files.
   it('continues the merge check when the next task pushes a file screen', async () => {
     vi.useFakeTimers();
     try {
@@ -423,8 +396,6 @@ describe('auto-archive when leaving the phone task page', () => {
     }
   });
 
-  // #14888, unit: after blur a mounted page can lose its message window, but
-  // no new human revision was persisted on the host. The archive must still finish.
   it('does not cancel a departed task when its mounted page loses cached messages', async () => {
     vi.useFakeTimers();
     try {
@@ -481,7 +452,6 @@ describe('auto-archive when leaving the phone task page', () => {
     expect(patches.map(({ patch }) => patch)).toEqual([{ status: 'archived' }]);
     expect(invoke).not.toHaveBeenCalledWith('mac', 'local-db:sessions:get', ['s']);
 
-    // Already archived on the stale shard: must stop before any archive write.
     patches.length = 0;
     invoke.mockClear();
     h.sessions = [{ ...relinked, status: 'archived' }];

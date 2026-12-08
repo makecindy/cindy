@@ -10,8 +10,6 @@ const state: AwayGuardState = {
   permissionAppPath: '/Applications/Cindy Personal.app',
 };
 
-// Simulate the owner's separate decision in System Settings. Opening the pane
-// alone must leave the preview failure visible, even with the preference off.
 subscription('systemGrant')(() => { state.permission = 'granted'; });
 
 void mountPage({

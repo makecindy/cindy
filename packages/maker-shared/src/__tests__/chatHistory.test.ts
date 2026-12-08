@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createChatHistory, type ChatHistoryBatch, type ChatHistoryState, type ChatHistoryStore } from '../chatHistory.js';
 
-// Unit tier: UI history previously refetched pages and lost edits outside the latest page.
-// Exercise the actual cache entry points with restart, durable failure and ordered wire events.
 function fixture() {
   const disk = new Map<string, ChatHistoryState>();
   const store: ChatHistoryStore = {
@@ -23,7 +21,6 @@ function fixture() {
   return { disk, store, api, open, message, page, setBatch: (value: ChatHistoryBatch) => { batch = value; }, leave: () => { live = false; } };
 }
 
-// Unit: an unrelated join used to discard the opened topic and its older pages.
 it('retains an open topic across a verified peer join and drops it on a reader membership change', async () => {
   const f = fixture();
   const cache = f.open('self');
@@ -44,7 +41,6 @@ it('retains an open topic across a verified peer join and drops it on a reader m
   expect(cache.committedSnapshot('room')).toBeUndefined();
 });
 
-// Unit: rejecting receive() interrupts the shared push connection on a single room's HTTP failure.
 it('invalidates only the unverified room when its join snapshot is throttled', async () => {
   const f = fixture();
   const cache = f.open('self');
@@ -59,8 +55,6 @@ it('invalidates only the unverified room when its join snapshot is throttled', a
   expect(await cache.receive('other', { cursor: '11', changes: [] }, '10')).toBe('11');
 });
 
-// Unit tier, phone group-open latency: a store that rewrites the whole room per commit was
-// asked to commit after every step of one read (delta, metadata, page, each root lookup).
 describe('one commit per room operation (coalesceWrites)', () => {
   const coalesced = (f: ReturnType<typeof fixture>) => createChatHistory({ api: f.api as <T>(route: string) => Promise<T>, store: f.store,
     current: () => true, newGeneration: () => 'generation', coalesceWrites: true });
@@ -68,7 +62,6 @@ describe('one commit per room operation (coalesceWrites)', () => {
     const f = fixture(); const cache = coalesced(f);
     await cache.snapshot('room');
     expect(f.store.write).toHaveBeenCalledTimes(1);
-    // The same cursor comes back: there is nothing to make durable.
     cache.invalidate('room'); await cache.snapshot('room');
     expect(f.store.write).toHaveBeenCalledTimes(1);
     f.setBatch({ cursor: '11', changes: [{ type: 'message.updated', data: { message: f.message('9', 2) } }, { type: 'conversation.updated' }] });
@@ -85,7 +78,6 @@ describe('one commit per room operation (coalesceWrites)', () => {
     cache.invalidate('room', true);
     await expect(cache.snapshot('room')).rejects.toThrow('disk full');
     const before = f.api.mock.calls.filter(([route]) => route.endsWith('/snapshot')).length;
-    // The failed commit consumed nothing: the next read refreshes the metadata again.
     await cache.snapshot('room');
     expect(f.api.mock.calls.filter(([route]) => route.endsWith('/snapshot')).length).toBe(before + 1);
     await cache.snapshot('room');
@@ -106,7 +98,6 @@ describe('one commit per room operation (coalesceWrites)', () => {
     expect([...found.keys()]).toEqual(['3', '4', 'gone']);
     expect(found.get('3')).toMatchObject({ message: { id: '3' } });
     expect(found.get('gone')).toMatchObject({ error: { code: 'MESSAGE_NOT_FOUND' } });
-    // Bootstrap, then the whole batch: two commits, and the room's verified state survives the miss.
     expect(f.store.write).toHaveBeenCalledTimes(2);
     expect(cache.hasFreshMessages('room')).toBe(true);
     const calls = f.api.mock.calls.length;
@@ -115,7 +106,6 @@ describe('one commit per room operation (coalesceWrites)', () => {
     await expect(cache.lookup('room', ['5', 'denied'])).rejects.toMatchObject({ code: 'NOT_MEMBER' });
     expect(f.disk.has('room')).toBe(false);
   });
-  // Review finding: one history per account kept every room it had ever read in memory.
   it('lets go of idle rooms over the memory budget and restores them from the store unchanged', async () => {
     const f = fixture();
     const read = vi.spyOn(f.store, 'read');
@@ -129,22 +119,17 @@ describe('one commit per room operation (coalesceWrites)', () => {
       newGeneration: () => 'generation', coalesceWrites: true, maxIdleMessages: 4 });
     const page = new URLSearchParams('limit=100');
     for (const room of ['a', 'b']) { await cache.snapshot(room); await cache.page(room, page); }
-    // Three messages each: the room used last stays, the older one is only on disk now.
     expect(cache.cursor('a')).toBeUndefined();
     expect(cache.cursor('b')).toBe('10');
     const requests = f.api.mock.calls.length, restores = read.mock.calls.length;
     expect((await cache.page('a', page)).map(message => message.id)).toEqual(['2', '1']);
     expect(read.mock.calls.length).toBe(restores + 1);
-    // Still within its verified window: restoring it asks the server nothing.
     expect(f.api.mock.calls.length).toBe(requests);
     expect(cache.cursor('b')).toBeUndefined();
   });
 });
 
 describe('durable chat history', () => {
-  // Unit, topic latency reproduction: each new head kept an overlapping page;
-  // one reply then re-downloaded every copy of the root before either UI could refresh.
-  // Exercise receive/page/projection with two windows and one changed reply count.
   it('refreshes a changed root once across overlapping head windows', async () => {
     const f = fixture(); const cache = f.open(); let head = 4, replies = 0;
     const root = () => ({ ...f.message('1'), replyCount: replies });
@@ -173,7 +158,6 @@ describe('durable chat history', () => {
     expect((await cache.projection('room', ['1', '2'])).messages).toHaveLength(2);
     expect(f.api.mock.calls.map(([route]) => route)).toEqual(['/conversations/room/messages?limit=100']);
     const legacy = f.disk.get('room')!;
-    // A rolled-back old writer preserves the unknown empty target list while setting stale pages.
     legacy.staleAggregates = []; legacy.stalePages = Object.keys(legacy.pages); replies = 2;
     const reopened = f.open(); f.setBatch({ cursor: '13', changes: [] });
     const original = f.api.getMockImplementation()!;
@@ -181,13 +165,11 @@ describe('durable chat history', () => {
     expect((await reopened.projection('room', ['1'])).messages[0]).toMatchObject({ replyCount: 2 });
     expect(f.api.mock.calls.some(([route]) => route.includes('limit=100'))).toBe(true);
     await reopened.receive('room', { cursor: '14', changes: [{ type: 'reaction.changed', data: { message: root() } }] }, '13');
-    // The exact row disappearing is a visibility boundary, never permission to keep stale content.
     f.api.mockImplementation(async route => route.endsWith('/snapshot')
       ? { room: { id: 'room' }, cursor: '14', messages: [] } : []);
     expect((await reopened.projection('room', ['1'])).messages).toEqual([]);
   });
 
-  // Unit: unrelated room activity must not evict another topic's downloaded head page.
   it('updates only the latest pages whose filter includes a new message', async () => {
     const f = fixture(); const cache = f.open();
     const topic = new URLSearchParams('threadRootId=root&limit=50');
@@ -201,8 +183,6 @@ describe('durable chat history', () => {
     expect(f.api).not.toHaveBeenCalled();
   });
 
-  // Unit: old topic roots need durable single-message coverage and aggregate refreshes,
-  // while edits/tombstones must share the room cursor and survive a process restart.
   it('retains topic roots across restarts and repairs them from the room change stream', async () => {
     const f = fixture(); let replies = 0;
     const original = f.api.getMockImplementation()!;
@@ -238,8 +218,6 @@ describe('durable chat history', () => {
     expect((await cache.projection('room', ['1', '2'])).messages).toEqual([f.message('1', 2), f.message('2', 2, true)]);
   });
 
-  // Unit: another mounted cache can win between actor-read invalidation and save.
-  // A retry must still refresh personal metadata before callers acknowledge that event.
   it('retains personal metadata invalidation across a concurrent writer conflict', async () => {
     const f = fixture(); let readSeq = '0';
     const original = f.api.getMockImplementation()!;
@@ -251,8 +229,6 @@ describe('durable chat history', () => {
     vi.mocked(f.store.write).mockRejectedValueOnce(new Error('CHAT_CACHE_CONFLICT'));
     expect(await cache.snapshot('room')).toMatchObject({ reads: [{ read_seq: '9' }] });
     expect(f.disk.get('room')?.snapshot).toMatchObject({ reads: [{ read_seq: '9' }] });
-    // A second notice arriving during the metadata read must outlive the first
-    // refresh's successful commit as well, rather than being cleared with it.
     const responding = f.api.getMockImplementation()!;
     let finish!: () => void;
     f.api.mockImplementation(async route => {
@@ -267,7 +243,6 @@ describe('durable chat history', () => {
     expect(await cache.snapshot('room')).toMatchObject({ reads: [{ read_seq: '10' }] });
   });
 
-  // Unit, #13325: in-order pushes exercise shifted cursors but miss a late row inside saved coverage.
   it('retains late messages in exact and stitched history pages across restart', async () => {
     const f = fixture();
     const cache = f.open();
@@ -286,10 +261,9 @@ describe('durable chat history', () => {
     expect(await read('limit=3')).toEqual(['26', '24', '22']);
     expect(await read('limit=3&before=22')).toEqual(['20', '19', '18']);
     expect(await read('limit=3&before=21')).toEqual(['20', '19', '18']);
-    expect(f.api).toHaveBeenCalledTimes(1); // Only the restart cursor check.
+    expect(f.api).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: newer pushes must leave a full unread page reusable in server (ascending) order.
   it('reopens the unread page from cache after a new tail message and a late insert', async () => {
     const f = fixture();
     const cache = f.open();
@@ -365,18 +339,13 @@ describe('durable chat history', () => {
     expect(f.disk.get('room')?.cursor).toBe('12');
     await fresh.page('room', new URLSearchParams('limit=100&before=8'));
     expect(f.api.mock.calls.at(-1)?.[0]).toBe('/conversations/room/messages?limit=100&before=8');
-    // A late page carrying revision 1 never resurrects revision 2.
     expect((await fresh.projection('room', ['2'])).messages).toEqual([f.message('2', 2, true)]);
   });
 
-  // PR #7242, unit: one new head at the 500-page limit used to evict each next
-  // page during a forward scan. Existing shifted-boundary coverage never filled the cache.
   it('retains the next cached pages during a full scan at capacity after a new message', async () => {
     const f = fixture();
     const state: ChatHistoryState = { generation: 'saved', snapshot: { room: { id: 'room' }, messages: [], cursor: '10' },
       cursor: '10', messages: {}, pages: {}, metadataDirty: false };
-    // One message per page keeps the capacity/eviction regression small while using
-    // the same production page, persistence and coverage-stitching entry points.
     for (let seq = 500; seq >= 1; seq--) {
       state.messages[String(seq)] = f.message(String(seq));
       state.pages[seq === 500 ? 'limit=1' : `limit=1&before=${seq + 1}`] = [String(seq)];
@@ -388,7 +357,6 @@ describe('durable chat history', () => {
       const before = new URL(`https://fixture${route}`).searchParams.get('before');
       return [f.message(before ? String(Number(before) - 1) : '501')];
     });
-    // receive() does not mark the restored cache checked; retain its real empty delta read.
     const messagesApi = f.api.getMockImplementation()!;
     f.api.mockImplementation(async route => route.startsWith('/changes?')
       ? { cursor: '11', changes: [] } : messagesApi(route));
@@ -398,12 +366,10 @@ describe('durable chat history', () => {
     }
     expect(f.api.mock.calls.filter(([route]) => route.includes('/messages?'))).toHaveLength(0);
     expect(Object.keys(f.disk.get('room')!.pages)).toHaveLength(500);
-    // Evicting old coverage must not prune the very page the caller is receiving.
     expect(await cache.page('room', new URLSearchParams('limit=1&before=2'))).toEqual([f.message('1')]);
     expect(Object.keys(f.disk.get('room')!.pages)).toHaveLength(500);
   });
 
-  // Personal read positions have an actor cursor, separate from room message changes.
   it('reauthorizes personal snapshot metadata after reconnect even when room changes are empty', async () => {
     const f = fixture(); let readSeq = '0';
     const original = f.api.getMockImplementation()!;
@@ -415,13 +381,10 @@ describe('durable chat history', () => {
     expect(await cache.snapshot('room')).toMatchObject({ reads: [{ read_seq: '9' }] });
     f.api.mockClear(); cache.invalidate('room'); await cache.snapshot('room');
     expect(f.api.mock.calls.map(([route]) => route)).toEqual(['/changes?scope=conversation:room&after=10&limit=100']);
-    // A room loaded from disk after the connection is restored needs the same calibration.
     const restarted = f.open(); readSeq = '10'; restarted.reconnect();
     expect(await restarted.snapshot('room')).toMatchObject({ reads: [{ read_seq: '10' }] });
   });
 
-  // Unit: each ordinary read previously invalidated the full room snapshot, blocking
-  // message deltas behind a 100-message download. Use real receipt/event cache entry points.
   it('applies read receipts without a snapshot and keeps a newer preference event over a late HTTP receipt', async () => {
     const f = fixture(); const original = f.api.getMockImplementation()!;
     f.api.mockImplementation(async route => route.endsWith('/snapshot')
@@ -465,8 +428,6 @@ describe('durable chat history', () => {
     expect(f.api.mock.calls.map(([route]) => route)).toEqual(['/conversations/room/messages?limit=1&before=2']);
   });
 
-  // Unit: snapshot() must expose refreshed reactions after reaction.changed; the wire body has no aggregates.
-  // Message 9 has no page coverage, so the page regression above misses the stale second snapshot and absent refetch.
   it('refreshes snapshot-only reaction aggregates on the next snapshot read', async () => {
     const f = fixture(); let reactions: unknown[] = [];
     const original = f.api.getMockImplementation()!;
@@ -510,8 +471,6 @@ describe('durable chat history', () => {
     expect((await cache.page('room', f.page))[0]).toEqual(f.message('1', 3, true));
   });
 
-  // PR #7242, unit: a stale deletion conflict must not hide the permission error
-  // that makes the caller clear its UI; the next read still has to reauthorize.
   it('preserves a revocation error when another mount wins the cleanup CAS', async () => {
     const f = fixture(); const cache = f.open(); await cache.page('room', f.page);
     vi.mocked(f.store.write).mockImplementationOnce(async () => {
@@ -536,32 +495,25 @@ describe('durable chat history', () => {
     expect(f.disk.has('room')).toBe(false);
   });
 
-  // Unit, PR #15099 Codex P2 (track historical edits and deleted roots without firing on in-window top-level edits):
-  // Existing ChatHistory tests did not verify historicalMutationCursor / deletedRootIds after save() drops out-of-window bodies.
-  // Minimal input: in-window edit (no cursor bump) -> out-of-window edit (cursor advances) -> out-of-window root delete (deletedRootIds + cursor).
   it('tracks out-of-window edits and deleted roots while ignoring in-window streaming edits', async () => {
     const f = fixture(); const cache = f.open();
     const initial = await cache.snapshot('room');
     expect(initial.historicalMutationCursor).toBeUndefined();
     expect(initial.deletedRootIds).toBeUndefined();
 
-    // In-window message.updated (e.g. bot streaming process card in snapshot) must NOT bump historicalMutationCursor.
     const inWindowId = initial.messages[0]!.id;
     await cache.receive('room', { cursor: '11', changes: [{ type: 'message.updated', data: { message: f.message(inWindowId, 2) } }] }, '10');
     expect(cache.committedSnapshot('room')?.historicalMutationCursor).toBeUndefined();
 
-    // Out-of-window message.updated advances historicalMutationCursor even though save() drops its body.
     await cache.receive('room', { cursor: '12', changes: [{ type: 'message.updated', data: { message: { id: 'hist-root', seq: '1', revision: 2, threadRootId: null } } }] }, '11');
     expect(cache.committedSnapshot('room')?.historicalMutationCursor).toBe('12');
 
-    // Out-of-window root deletion records deletedRootIds and advances historicalMutationCursor.
     await cache.receive('room', { cursor: '13', changes: [{ type: 'message.deleted', data: { message: { id: 'hist-root', seq: '1', revision: 3, deleted: true, threadRootId: null } } }] }, '12');
     expect(cache.committedSnapshot('room')).toMatchObject({
       historicalMutationCursor: '13',
       deletedRootIds: ['hist-root'],
     });
 
-    // Reply deletion advances historicalTailCursor (revalidating retained older pages) without adding to deletedRootIds.
     await cache.receive('room', { cursor: '14', changes: [{ type: 'message.deleted', data: { message: { id: 'hist-reply', seq: '2', revision: 2, deleted: true, threadRootId: 'root-older' } } }] }, '13');
     expect(cache.committedSnapshot('room')).toMatchObject({
       historicalMutationCursor: '14',
@@ -569,7 +521,6 @@ describe('durable chat history', () => {
       deletedRootIds: ['hist-root'],
     });
 
-    // A thread reply creation followed by 100 main-chat messages evicts the reply from snapshot, yet historicalMutationCursor survives.
     const burst = [
       { type: 'message.created', data: { message: { id: 'evicted-reply', seq: '15', threadRootId: 'root-older' } } },
       ...Array.from({ length: 100 }, (_, i) => ({
@@ -583,7 +534,6 @@ describe('durable chat history', () => {
     expect(afterBurst?.historicalMutationCursor).toBe('115');
     expect(afterBurst?.historicalTailCursor).toBe('14');
 
-    // A reply may still be in the live window even when its topic is on a retained server page.
     const reply = { id: 'recent-reply', seq: '116', threadRootId: 'root-older', revision: 1 };
     await cache.receive('room', { cursor: '116', changes: [{ type: 'message.created', data: { message: reply } }] }, '115');
     expect(cache.committedSnapshot('room')?.messages).toContainEqual(reply);
@@ -596,8 +546,6 @@ describe('durable chat history', () => {
     });
   });
 
-  // Unit, PR #15099 Codex P2: a root and its reply are in the snapshot without reply-count aggregates.
-  // Editing the root must invalidate retained thread pages even if its latest reply is unchanged.
   it('invalidates retained thread pages after editing a root with a live reply in the snapshot', async () => {
     const f = fixture();
     const cache = f.open();

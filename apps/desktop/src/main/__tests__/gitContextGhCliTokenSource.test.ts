@@ -1,8 +1,4 @@
 import { createGlabCliTokenSource } from '../git-context/glabCliTokenSource';
-/**
- * git-context/ghCliTokenSource 单测 — gh 二进制探测、token 读取、
- * 正/负缓存与 in-flight 去重。execFile / exists 全 mock,零子进程。
- */
 
 import { describe, it, expect, vi } from 'vitest';
 
@@ -67,11 +63,9 @@ describe('createGhCliTokenSource', () => {
       negativeCacheTtlMs: 100,
       now: () => now,
     });
-    // 负缓存:两次调用只 spawn 一次
     expect(await src.readToken()).toBeNull();
     expect(await src.readToken()).toBeNull();
     expect(execFileFn).toHaveBeenCalledTimes(1);
-    // TTL 过期 + 用户已登录 → 重新探测拿到 token
     now = 200;
     result = 'gho_new';
     expect(await src.readToken()).toBe('gho_new');
@@ -92,11 +86,9 @@ describe('createGhCliTokenSource', () => {
       now: () => now,
     });
     expect(await src.readToken()).toBeNull();
-    // 负缓存 100ms 过期后(远早于正缓存 10s),登录态立即被发现
     now = 150;
     result = 'gho_fresh';
     expect(await src.readToken()).toBe('gho_fresh');
-    // 正缓存生效:之后的调用不再 spawn
     now = 200;
     expect(await src.readToken()).toBe('gho_fresh');
     expect(execFileFn).toHaveBeenCalledTimes(2);
@@ -116,7 +108,6 @@ describe('createGhCliTokenSource', () => {
   });
 
   it('没有 github.com 账号时返回完整的空列表', async () => {
-    // 未登录任何账号时 gh 输出 `{"hosts":{}}` 并正常退出:这是「确实没有」,不是读不到。
     const execFileFn = vi.fn(
       (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
         cb(null, JSON.stringify({ hosts: {} }), ''),
@@ -127,9 +118,6 @@ describe('createGhCliTokenSource', () => {
   });
 
   it('零退出但带 state=error 的账号时保留可用账号并标记列表不完整', async () => {
-    // `gh auth status --json` 在个别账号校验失败时仍以 0 退出,只把那个账号标成 error。
-    // 读得到的账号必须照样探测(否则一个无关坏账号会永久拦住恢复);
-    // 同时这份列表不完整,不能据此写「没有账号能读」的失败记忆。
     const execFileFn = vi.fn(
       (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
         cb(
@@ -151,8 +139,6 @@ describe('createGhCliTokenSource', () => {
   });
 
   it('没查完的账号(state=timeout)也算列表不完整,不能当成没有账号能读', async () => {
-    // gh 2.101 会给没在规定时间内查完的账号返回 state=timeout。把这种条目当成「读不到」
-    // 会让调用方写出「本机没有账号能读这个仓库」的失败记忆,把一条读得到的 PR 钉成不存在。
     const execFileFn = vi.fn(
       (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
         cb(
@@ -170,9 +156,6 @@ describe('createGhCliTokenSource', () => {
     expect(await src.listLogins()).toEqual({ logins: ['me'], complete: false, activeLogin: 'me' });
   });
 
-  // 审查 P2：企业托管用户（EMU）的登录名是 `alice_acme`，带下划线；按旧形状采信会把
-  // 一个 state=success 的账号静默丢掉，还标 complete=true，活跃账号 404 时就会把一条
-  // 读得到的私有 PR 钉成 not-found（10 分钟失败记忆）。
   it('采信企业托管用户的下划线登录名', async () => {
     const execFileFn = vi.fn(
       (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
@@ -195,8 +178,6 @@ describe('createGhCliTokenSource', () => {
       .toEqual({ logins: ['alice_acme', 'bob'], complete: true, activeLogin: 'alice_acme' });
   });
 
-  // 状态说 success 但登录名读不出来时，不能把列表当完整：备用账号被静默丢掉会让调用方
-  // 写下「没有账号能读」的失败记忆。
   it('读不出登录名的成功账号会让列表不完整', async () => {
     const execFileFn = vi.fn(
       (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) =>
@@ -229,8 +210,6 @@ describe('createGhCliTokenSource', () => {
   });
 
   it('gh 二进制不存在(ENOENT)时按读完的空账号列表收口', async () => {
-    // 用插件 PAT / GitHub App 授权、又没装 gh 的机器:本机确实没有本地账号源。
-    // 仍记成「没读准」会让每次刷新都重跑失败的探测,PR 状态停在 fetch-failed。
     const err = Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
     const execFileFn = vi.fn(
       (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) => cb(err, '', ''),
@@ -260,12 +239,10 @@ describe('createGhCliTokenSource', () => {
       execFileFn.mock.calls.filter((call) => call[1].includes('--user') && call[1].includes('work')).length;
 
     expect(await src.listLogins()).toEqual({ logins: ['me', 'work'], complete: true, activeLogin: 'me' });
-    // 读 work 的 token 是在列表快照之后(它的 TTL 比列表晚到期)。
     now = 5 * 60_000;
     expect(await src.readTokenForLogin('work')).toBe('token-work');
     expect(tokenProbes()).toBe(1);
 
-    // work 在 Cindy 外面登出:下一次列表读准后,缓存里不该再留它的 token。
     hosts = [{ login: 'me', state: 'success', active: true }];
     now = 11 * 60_000;
     expect(await src.listLogins()).toEqual({ logins: ['me'], complete: true, activeLogin: 'me' });
@@ -277,7 +254,6 @@ describe('createGhCliTokenSource', () => {
     const execFileFn = vi.fn(
       (_file: string, args: string[], opts: { timeout: number }, cb: ExecCb) => {
         if (args[0] === 'api') {
-          // A healthy account can take two seconds to respond.
           cb(opts.timeout < 2_000 ? new Error('deadline exceeded') : null, '', '');
         } else {
           expect(opts.timeout).toBe(3_000);
@@ -387,8 +363,6 @@ describe('createGhCliTokenSource', () => {
   });
 });
 
-// Unit: GitLab host-bound credentials must not inherit another host's CLI token.
-// Existing gh tests do not exercise per-host caches, glab errors or focus invalidation.
 describe('GitLab CLI credentials', () => {
   it('uses each host config, isolates caches and retries negative results after invalidation', async () => {
     let signedIn = false;

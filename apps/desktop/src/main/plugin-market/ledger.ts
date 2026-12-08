@@ -21,12 +21,9 @@ import {
 const LEDGER_SCHEMA_VERSION = 1;
 export const LEDGER_PENDING_FILE = 'ledger.v1.pending.json';
 
-/** 自定义市场溯源的独立账本文件名（与 ledger.v1.json 同目录）。 */
 const CUSTOM_LEDGER_FILE = 'custom-ledger.v1.json';
-/** 同 ghostId 跨 namespace 共存时，企业记录进这个旧客户端不会碰的文件。 */
 export const NS_LEDGER_FILE = 'ns-ledger.v1.json';
 
-/** 服务端市场安装的溯源来源（旧版本也认识的封闭集合）。 */
 const SERVER_SOURCES = new Set(['market', 'legacy-adopted']);
 
 export interface PluginMarketInstallationRecord {
@@ -37,93 +34,31 @@ export interface PluginMarketInstallationRecord {
   sha256: string;
   scope: PluginScope;
   organizationId: string | null;
-  /** Missing is a pre-namespace record. null is root; a string is an organization. */
   namespace?: string | null;
   source: 'market' | 'legacy-adopted' | 'git-market' | 'local-market';
   defaultInstall?: boolean;
   installed: boolean;
   updatedAt: string;
-  /**
-   * 自定义来源的规范化指纹（marketSourceKey）。市场名可复用——移除来源后添加
-   * 同名异源的市场会得到相同 pluginId,所有权校验必须同时对上这个指纹。
-   * 仅自定义安装记录携带;服务端记录没有此字段。
-   */
   sourceKey?: string;
-  /**
-   * 安装落位那一刻的 manifest 规范化摘要（ghostManifestDigest）。账本记录只是
-   * "我装过"的声明,运行时的包在降级窗口可以被旧版换成任何东西(旧版不认识
-   * custom 账本,卸载/本地重装都不会更新它)——认领运行时安装必须同时对上这个
-   * 摘要,只凭 ghostId 存在就恢复所有权会把别人的包错误归属给本来源并放行其
-   * 更新覆盖。新写入的市场、自定义市场和 legacy adoption 记录均应携带。
-   */
   manifestDigest?: string;
-  /**
-   * SHA-256 of the exact installed ghost.json bytes. New clients use this
-   * serialization-exact identity; manifestDigest remains unchanged for released
-   * clients that still interpret it as a normalized digest.
-   */
   rawManifestSha256?: string;
-  /** Verified delivery endpoint; absent legacy records require catalog verification before reporting. */
   serverRoot?: string;
-  /**
-   * 仅自定义市场安装：这次落位的包所用来源的不透明标识（sourceId，见 sources/sourceId.ts），连同它是为哪个
-   * `sourceKey`、哪份已装 `ghost.json` 字节（`rawManifestSha256`）算的。市场条目投影 `installedSourceId`、
-   * 换源判断与任务页来源授权均要求三者及 `approval` 仍等于本记录与当前已提交回执的值，否则缺省；任何保留了旧值、
-   * 但来源、包或已提交回执已变的写入都不会让它误配。
-   * `keyId` 是算出 sourceId 的那把本机密钥的标识：与当前密钥不同即无法核实（不是换源），见 sourceId.ts。
-   * `approval` 是本次落位提交的安装批准令牌（`approved:<revision>`，每次落位新铸）：市场投影、换源判断与任务页
-   * 来源授权须与当前已提交回执一致，避免同清单重装后账本写入失败时把旧证明误用于新安装。
-   *
-   * 存量兼容：只增可选字段，`validRecord` 不检查它（形状不对在投影时当缺省，绝不因此丢记录）；旧记录
-   * 不迁移。降级时旧版本的 `validRecord` 同样只认已知键，读到的记录对象原样写回，所以字段会被保留；
-   * 旧版本重写安装记录（重新安装或更新）时写出不含此字段的新记录，结果是缺省（控制端未确认）。
-   */
   sourceIdBinding?: {
     sourceId: string;
     sourceKey: string;
     rawManifestSha256: string;
     keyId: string;
-    /** 本次落位提交的安装批准令牌（`approved:<revision>`）；市场详情、换源判断与任务页来源授权均须与当前已提交回执对齐。 */
     approval?: string;
   };
-  /**
-   * 远程管理操作的安装证据（契约 V2.9，服务端与自定义市场记录都可能带）：这条记录是哪一次远程
-   * `management:begin` 安装／更新提交的。`controller` 是发起方设备身份的本机不可逆标识（不存原始设备号），
-   * `keyId` 是算它的密钥，`rawManifestSha256` 是当次装入的包，`approval` 是那次落位后实例的批准令牌。投影时要求
-   * 包摘要仍等于记录当前的值、keyId 等于当前密钥、controller 等于请求方、当前实例的批准令牌等于 `approval`，否则缺省。
-   * 批准令牌每次落位都新铸，所以无论哪条路径（包括旧版本客户端）整条复制记录、把绑定带了过去，只要实例被重新
-   * 落位过，绑定就对不上；只有那次落位本身还在时才会成立。
-   * 契约 V2.10：继承来的绑定清除，本次事务新生成的绑定保留。
-   * - markRemovedRecord、restoreDisconnectedInstallation、replaceManifestIdentityAfterPackageCommit 的调用方都只持有
-   *   继承的旧记录，不会生成新绑定，所以一律经 withoutRemoteOperationBinding 清除。
-   * - migrateSimulatorInstallation 一律清除（中断迁移的恢复只复制旧记录）。
-   * - 本次远程操作的新证据不在提交时写：整次安装成功收尾后（此后回执只会是 succeeded）才经
-   *   attachRemoteOperationBinding 补进提交时写下的那条记录，所以「读到 'self' ⇒ 回执是 succeeded」。
-   * - 换装失败时原样恢复整条旧记录（restoreInstallation）会保留，因为包也回到了那一份。
-   * - 只补元数据、不换包的写回（backfillServerRoot、stampNamespaceIfAbsent、backfillMissingNamespacesFromCatalog、
-   *   首次补 raw 摘要）保留绑定：那次落位仍在，归属不变。namespace 补写改变记录键，进行中的读取会重读一次。
-   * - 提交时写下的整条新记录（upsertInstallation／upsertInstallationAndClearOptOut）都不含证据。
-   * 这样「操作号相等 ⇒ 当前包就是那次操作装的」才成立。
-   *
-   * 存量兼容同 `sourceIdBinding`：只增可选字段，`validRecord` 不检查它；旧记录缺省。降级后旧版本有的写回整条
-   * 复制记录（保留绑定），有的整条重写（丢弃）；升级回来后，保留下来的绑定只在那次落位仍在时成立，实例被重新落位过
-   * 就因批准令牌对不上而按未确认处理。
-   */
   remoteOperationBinding?: {
     operationId: string;
     controller: string;
     keyId: string;
     rawManifestSha256: string;
-    /** 契约 V2.10：那次落位后实例的批准令牌（每次落位新铸）；缺省的旧证据不投影。 */
     approval?: string;
   };
 }
 
-/**
- * 契约 V2.10：去掉操作证据。用于沿用旧记录、但不再是「那次远程操作提交的那份包」的写回。`sourceIdBinding` 不动：
- * 它绑定的是来源指纹与 raw manifest 摘要，换包或换来源后投影自然失效，而且这些路径不改记录的来源与包摘要
- * （或只对从不带它的服务端记录生效）。
- */
 function withoutRemoteOperationBinding(record: PluginMarketInstallationRecord): PluginMarketInstallationRecord {
   if (record.remoteOperationBinding === undefined) return record;
   const copy = { ...record };
@@ -131,19 +66,10 @@ function withoutRemoteOperationBinding(record: PluginMarketInstallationRecord): 
   return copy;
 }
 
-/**
- * 比较并写入（CAS）时判断「仍是捕获时那条安装记录」。远程操作证据不参与比较：它在安装成功收尾后才补写（契约 V2.10），
- * 只说明是哪次操作落位的，不改变安装本身；把它算进去会让恰好在补写前捕获记录的卸载、迁移、信任补写永久比对失败。
- * 这些写入方写回时都会按各自规则处理证据（清除或沿用当前记录）。
- */
 function sameInstallationRecord(current: PluginMarketInstallationRecord, expected: PluginMarketInstallationRecord): boolean {
   return canonicalJson(withoutRemoteOperationBinding(current)) === canonicalJson(withoutRemoteOperationBinding(expected));
 }
 
-/**
- * 本进程内账本写入的次数（任何实例、任何 owner；写盘结束或日志重放后前进，写失败也算）。市场读取用它判断「在途读取是否早于某次安装
- * 记录的变化」：发起后计数变了的在途读取，之后的请求不再并入（见 PluginMarketService.installGeneration）。
- */
 let ledgerWriteRevision = 0;
 export function pluginMarketLedgerRevision(): number {
   return ledgerWriteRevision;
@@ -161,7 +87,6 @@ export type PluginMarketNamespaceMigrationLookup =
   | { kind: 'found'; records: PluginMarketInstallationRecord[] }
   | { kind: 'invalid' };
 
-/** 递归按键排序的规范化 JSON(摘要必须与对象键序无关,两侧独立算也一致)。 */
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value && typeof value === 'object') {
@@ -173,7 +98,6 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-/** manifest 的稳定摘要:语义相同的 manifest 无论键序/来源如何,摘要一致。 */
 export function ghostManifestDigest(manifest: unknown): string {
   return crypto
     .createHash('sha256')
@@ -181,11 +105,6 @@ export function ghostManifestDigest(manifest: unknown): string {
     .digest('hex');
 }
 
-/**
- * Exact digest emitted by the released capability-decoupling build before v2
- * rollback projection was restored. Migration-only: normal writers must keep
- * using ghostManifestDigest so released clients can read the ledger.
- */
 export function legacyNoSlotsGhostManifestDigest(manifest: unknown): string {
   return crypto.createHash('sha256').update(canonicalJson(manifest)).digest('hex');
 }
@@ -205,7 +124,6 @@ interface LedgerWriteJournal {
   };
 }
 
-/** The three snapshots of a pending write; null when the journal is not one this version wrote. */
 function parsePendingLedgerWrite(text: string): LedgerWriteJournal['targets'] | null {
   let parsed: unknown;
   try {
@@ -242,7 +160,6 @@ function isLedgerSnapshotText(value: unknown): value is string {
   }
 }
 
-/** 从该用户的默认下发退订名单里移除 pluginId（名单清空即删键）；返回是否确有移除。 */
 function removeDefaultInstallOptOut(
   data: PluginMarketLedgerData,
   userId: string,
@@ -301,12 +218,6 @@ function isCustomRecord(record: PluginMarketInstallationRecord): boolean {
   return record.source === 'git-market' || record.source === 'local-market';
 }
 
-/**
- * 同一 ghostId 在两个账本文件里都有记录时的消解规则(只在降级窗口出现):
- * 仍在安装中的记录优先于已卸载的;同为安装中(或同为已卸载)按 updatedAt 新者
- * 胜(ISO 字符串可直接比较);完全平手保第一个参数(调用方传主账本记录——冲突
- * 本身即意味着旧版本操作过主账本,它是最后被真实写入过的一侧)。
- */
 function preferRecord(
   main: PluginMarketInstallationRecord,
   custom: PluginMarketInstallationRecord,
@@ -360,13 +271,6 @@ interface CachedParsedInstallationsFile {
   result: InstallationsFileRead;
 }
 
-/**
- * 内容精确校验的已解析账本复用表（按 `path.resolve(filePath)` 索引）。
- *
- * 每次查询仍经 `readAtomicFileSync` 新鲜读盘，绝不凭 mtime/inode 或时间窗口跳过读盘；
- * 只有新鲜读出的完整文本与上次已解析的原始文本完全一致时，才复用深度冻结的解析结果，
- * 避免热路径反复 `JSON.parse` 与逐条记录校验。
- */
 const parsedLedgerFileCache = new Map<string, CachedParsedInstallationsFile>();
 let cachedParsedLedgerBytes = 0;
 
@@ -408,15 +312,8 @@ function storeParsedLedgerFile(
   return frozen;
 }
 
-/**
- * 读取并解析一个账本 JSON 文件的 installations 段;文件不存在返回空。
- * `repair: false`:只剩 `.bak` 时就地读备份,不改名(held profile 上的显示读)。
- */
 function readInstallationsFile(filePath: string, { repair = true }: { repair?: boolean } = {}): InstallationsFileRead {
   const cacheKey = path.resolve(filePath);
-  // 读失败与解析失败分开处理:文件不存在(ENOENT)才是空;文件在但读不到(文件锁/
-  // 权限/瞬时 I/O)或备份救不回来时由 readAtomicFileSync **上抛**——降级成空会让
-  // 紧接着的写入把真实记录覆盖掉；损坏的文件也必须留给上层处理。
   let text: string | null;
   try {
     text = readAtomicFileSync(filePath, { repair });
@@ -427,7 +324,6 @@ function readInstallationsFile(filePath: string, { repair = true }: { repair?: b
   return parseInstallationsText(cacheKey, text);
 }
 
-/** 解析一份账本文本(文件内容或 pending journal 里的快照);null = 文件不存在。 */
 function parseInstallationsText(cacheKey: string, text: string | null): InstallationsFileRead {
   if (text === null) {
     evictParsedLedgerFile(cacheKey);
@@ -492,29 +388,9 @@ function rawMentionsGhost(file: InstallationsFileRead, ghostId: string): boolean
   );
 }
 
-/**
- * Plugin 市场来源账本。包目录仍是 runtime 安装事实；本账本只记录 server
- * Plugin ID、Release 溯源和 defaultInstall 退订，不复制 manifest/凭证。
- *
- * **存储分两个文件（存量兼容红线）**：
- * - `ledger.v1.json`:服务端安装（market / legacy-adopted）与 defaultInstall 退订。
- *   schema 与旧版本完全一致——旧版 `validRecord()` 是封闭枚举,任何它不认识的
- *   source 都会在下一次写入时被过滤并重写落盘。
- * - `custom-ledger.v1.json`:自定义市场安装（git-market / local-market）。旧版本
- *   不认识也不会触碰这个文件,用户降级再升级,自定义安装的溯源原样还在。
- * 若把自定义记录混进主账本,降级后旧版的任意一次写入都会把它们永久丢掉,该插件
- * 再升级后会被投影成"占用 ghostId 的本地冲突项"、无法从原市场更新。
- *
- * 早期开发版把自定义记录写进了主账本:读取时兼容合并,任意一次写入即按 source
- * 归位迁移（写路径本来就整份重写两个文件）。
- */
 export class PluginMarketLedger {
   constructor(private readonly filePathSource: string | (() => string)) {}
 
-  /**
-   * Binds a dynamic owner-scoped ledger to the path captured at operation start.
-   * Static test/isolated ledgers keep their instance so callers can inspect them.
-   */
   bind(filePath: string): PluginMarketLedger {
     return typeof this.filePathSource === 'function'
       ? new PluginMarketLedger(filePath)
@@ -527,7 +403,6 @@ export class PluginMarketLedger {
       : this.filePathSource;
   }
 
-  /** 自定义溯源账本与主账本同目录（同一 owner 作用域）。 */
   private customFilePath(): string {
     return path.join(path.dirname(this.filePath()), CUSTOM_LEDGER_FILE);
   }
@@ -550,7 +425,6 @@ export class PluginMarketLedger {
       atomicWriteFileSync(this.customFilePath(), snapshot.custom);
       atomicWriteFileSync(this.filePath(), snapshot.main);
     } finally {
-      // 重放让日志里的变更此刻才对读取可见，同样算一次记录变化。
       ledgerWriteRevision++;
     }
     try {
@@ -573,11 +447,6 @@ export class PluginMarketLedger {
     };
   }
 
-  /**
-   * The files as the next repairing read would see them, without changing any: a pending
-   * journal's snapshots stand in for all three files (what its replay writes), and a lone `.bak`
-   * is read in place. Null when the journal cannot be read: no evidence either way.
-   */
   private readFilesReadOnly(): ReturnType<PluginMarketLedger['readFiles']> | null {
     const pending = readAtomicFileSync(this.pendingFilePath(), { repair: false });
     if (pending !== null) {
@@ -603,17 +472,10 @@ export class PluginMarketLedger {
   ): PluginMarketLedgerData {
     const installations: Record<string, PluginMarketInstallationRecord> = {};
     for (const [key, record] of Object.entries(main.installations)) {
-      // 主账本里的自定义记录是早期开发版写入的存量,一并纳入(下次写入时归位)。
       installations[key] = record;
     }
     for (const [key, record] of Object.entries(custom.installations)) {
-      if (!isCustomRecord(record)) continue; // 自定义账本只承载自定义溯源
-      // 两个文件出现同一 ghostId 只发生在降级窗口:旧版本只写主账本(比如降级后
-      // 卸载了自定义安装、又从服务端装了同 ghostId),custom 账本里留着它不认识、
-      // 也不会清理的陈旧记录。无条件让 custom 覆盖会把服务端安装错误归属给自定义
-      // 来源,并允许该来源提供更新 —— 必须按"实际安装状态 + 时间"消解,平手保
-      // 主账本(冲突本身即意味着旧版操作过主账本)。胜出后由任意一次写入按 source
-      // 归位,败方记录随整份重写被清掉。
+      if (!isCustomRecord(record)) continue;
       const existing = installations[key];
       installations[key] = existing ? preferRecord(existing, record) : record;
     }
@@ -656,7 +518,6 @@ export class PluginMarketLedger {
     return this.createNamespaceMigrationLookup()(ghostId);
   }
 
-  /** Facts for one synchronous scan; never retain this across an await or use it for authorization. */
   createNamespaceMigrationLookup(): (ghostId: string) => PluginMarketNamespaceMigrationLookup {
     const { main, custom, namespaced } = this.readFiles();
     const files = [main, custom, namespaced];
@@ -713,11 +574,8 @@ export class PluginMarketLedger {
   markRemovedRecordIfUnchanged(record: PluginMarketInstallationRecord, userId: string | null): boolean {
     const current = this.installationForPlugin(record);
     if (!current) return false;
-    // A verified reporting-root backfill does not replace the captured installation.
-    // Provenance fields (and an already pinned root) still participate in CAS.
     const expected = record.serverRoot === undefined && current.serverRoot
       ? { ...record, serverRoot: current.serverRoot } : record;
-    // Default placement policy is metadata, not an installation replacement.
     if (!sameInstallationRecord(current, { ...expected, defaultInstall: current.defaultInstall })) return false;
     this.markRemovedRecord(current, userId);
     return true;
@@ -733,10 +591,6 @@ export class PluginMarketLedger {
     return this.installationLookup(this.readFiles())(target);
   }
 
-  /**
-   * installationForAuthorization for a display read on a held profile: the same answer, but the
-   * ledger is only read (readFilesReadOnly). An unreadable pending journal counts as unreadable.
-   */
   installationForAuthorizationReadOnly(target: PluginMarketAuthorizationTarget): PluginMarketInstallationRecord | null {
     const files = this.readFilesReadOnly();
     const lookup = files ? this.installationLookup(files)(target) : { kind: 'invalid' as const };
@@ -744,7 +598,6 @@ export class PluginMarketLedger {
     return lookup.kind === 'found' ? lookup.record : null;
   }
 
-  /** Display facts for one scan only. Authorization always reads current files. */
   createListingLookup(): {
     lookup: (target: PluginMarketAuthorizationTarget) => PluginMarketAuthorizationLookup;
     isDefaultInstallSuppressed: (userId: string, pluginId: string) => boolean;
@@ -757,8 +610,6 @@ export class PluginMarketLedger {
       lookup: this.installationLookup(files),
       isDefaultInstallSuppressed: (userId, pluginId) =>
         optOuts[userId]?.includes(pluginId) ?? false,
-      // An async scan yields between plugins. Compare all parsed/raw facts before
-      // publishing so external edits, corruption and recovery also invalidate it.
       isCurrent: () => {
         try { return captured === JSON.stringify(this.readFiles()); }
         catch { return false; }
@@ -805,11 +656,6 @@ export class PluginMarketLedger {
     };
   }
 
-  /**
-   * Connection OIDC lookup. Missing files are absent; a present but unreadable
-   * or schema-invalid ledger is a hard failure so callers cannot treat
-   * corruption as "no market record".
-   */
   lookupInstallationForOidc(
     target: string | PluginMarketAuthorizationTarget,
     namespace?: string | null,
@@ -825,11 +671,6 @@ export class PluginMarketLedger {
     this.write(data);
   }
 
-  /**
-   * 用户显式从市场安装／更新落位成功：视为重新订阅默认下发。安装记录与清除该用户
-   * 对此插件的退订在同一次账本写入里完成，不会出现「记录已写、退订未清」的中间态。
-   * 返回是否确有退订被清除。
-   */
   upsertInstallationAndClearOptOut(record: PluginMarketInstallationRecord, userId: string): boolean {
     const data = this.read();
     this.putRecord(data, record);
@@ -838,11 +679,6 @@ export class PluginMarketLedger {
     return cleared;
   }
 
-  /**
-   * 历史遗留「已安装 + 退订」的对账修复（旧版本重装不清退订，或误把短暂缺失、
-   * 换源当成卸载）。compare-and-write：expected 记录必须原样仍在、仍为已安装的服务端
-   * 市场来源才清；并发卸载会原子写 installed=false 并补退订，比对失败即保持不变。
-   */
   clearOptOutIfStillInstalled(expected: PluginMarketInstallationRecord, userId: string): boolean {
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
@@ -859,11 +695,6 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /**
-   * The simulator keeps its server resource; replace both local route keys in one ledger write.
-   * 契约 V2.10：`next` 上带来的 `remoteOperationBinding` 一律丢弃，所以中断迁移的恢复复制旧记录时不会带回旧操作号；
-   * 远程更新的新证据在整次安装成功后经 attachRemoteOperationBinding 补上。
-   */
   migrateSimulatorInstallation(
     expected: PluginMarketInstallationRecord,
     next: PluginMarketInstallationRecord,
@@ -881,11 +712,6 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /**
-   * 契约 V2.10：远程操作的安装成功收尾后，把它的证据补进提交时写下的那条记录。只在那条记录原样还在时写：同一插件、
-   * 同一实例键（提交时未定 namespace 的，允许之后被补写成确定值）、同一写入时刻与包摘要、已安装、尚无证据，且只有
-   * 唯一一条。此期间任何重装、卸载、换源或另一次操作都会让它对不上，于是放弃（读成未证实）。
-   */
   attachRemoteOperationBinding(
     expected: PluginMarketInstallationRecord,
     binding: NonNullable<PluginMarketInstallationRecord['remoteOperationBinding']>,
@@ -906,7 +732,6 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /** Compare the complete record so a concurrent install or route change wins. */
   updateDefaultInstall(expected: PluginMarketInstallationRecord, defaultInstall: boolean): boolean {
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
@@ -926,10 +751,6 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /**
-   * Stamp namespace onto a pre-namespace market row. Known namespace is never
-   * replaced; a mismatch leaves the existing value in place.
-   */
   stampNamespaceIfAbsent(ghostId: string, namespace: string | null): boolean {
     if (namespace !== null && !isValidPluginNamespace(namespace)) return false;
     const data = this.read();
@@ -943,11 +764,6 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /**
-   * An old client rewrites an installed market row without namespace.
-   * Fill that field from the server catalog only when pluginId, ghostId,
-   * scope, and organizationId already match, and only when the field is absent.
-   */
   backfillMissingNamespacesFromCatalog(plugins: readonly {
     id: string;
     ghostId: string;
@@ -960,8 +776,6 @@ export class PluginMarketLedger {
     for (const plugin of plugins) {
       if (!hasDeliveryNamespace(plugin)) continue;
       const namespace = plugin.namespace ?? null;
-      // An organization row with an explicit null is not root. Invalid slugs
-      // must not be written: the next read would treat the ledger as corrupt.
       if (namespace === null) {
         if (plugin.scope === 'organization') continue;
       } else if (!isValidPluginNamespace(namespace)) continue;
@@ -984,11 +798,6 @@ export class PluginMarketLedger {
     return recordsForGhostId(this.read().installations, ghostId).some((record) => record.installed);
   }
 
-  /**
-   * Add the serialization-exact manifest identity without changing
-   * routing order or any legacy field. Full-record comparison makes this a CAS:
-   * an install/update/source change that won the race is never overwritten.
-   */
   backfillRawManifestSha256(
     expected: PluginMarketInstallationRecord,
     rawManifestSha256: string,
@@ -1005,12 +814,6 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /**
-   * Replace both Manifest identities after an authorized package commit. Unlike
-   * migration backfill, this may replace an existing raw hash because the
-   * package itself was just atomically replaced. Full-record CAS prevents a
-   * concurrent route change from being overwritten.
-   */
   replaceManifestIdentityAfterPackageCommit(
     expected: PluginMarketInstallationRecord,
     manifestDigest: string,
@@ -1031,7 +834,6 @@ export class PluginMarketLedger {
     return true;
   }
 
-  /** 换源落位前失败时，将旧路由和原有默认安装退订状态一起原子恢复。 */
   restoreInstallation(
     record: PluginMarketInstallationRecord,
     optOut?: { userId: string; suppressed: boolean },
@@ -1051,15 +853,6 @@ export class PluginMarketLedger {
     this.write(data);
   }
 
-  /**
-   * Reconnect a historical server update route after the approved receipt proves
-   * its original package identity. That receipt does not attest the current
-   * directory bytes, so an organization-scoped market record is demoted to
-   * legacy-adopted until a verified market update installs fresh bytes. This
-   * keeps automatic updates available without restoring Connection JWT trust
-   * from historical source evidence. The compare-and-write prevents a concurrent
-   * uninstall or source replacement from being overwritten by a stale snapshot.
-   */
   restoreDisconnectedInstallation(
     expected: PluginMarketInstallationRecord,
     userId: string,
@@ -1162,12 +955,6 @@ export class PluginMarketLedger {
         throw new Error('Plugin market ledger is unreadable');
       }
     }
-    // 按 source 分仓落盘:主账本只出现旧版本认识的 source,自定义溯源全部进
-    // 独立文件。混写过的存量(早期开发版)由此在任意一次写入时自动归位。
-    // 同 ghostId 的企业记录在会与 root 或其他 namespace 撞车时写入 ns 账本,
-    // 避免旧客户端按 ghostId 键覆盖掉另一份身份。
-    // 撞车时企业行从 v1 搬到 sidecar:先把三份目标快照写进 durable journal,
-    // 再写 sidecar(只加不减)和 v1;任一中断都由下一次读取重放整组快照。
     const server: Record<string, PluginMarketInstallationRecord> = {};
     const custom: Record<string, PluginMarketInstallationRecord> = {};
     const namespaced: Record<string, PluginMarketInstallationRecord> = {};
@@ -1233,7 +1020,6 @@ export class PluginMarketLedger {
       atomicWriteFileSync(this.customFilePath(), targets.custom);
       atomicWriteFileSync(this.filePath(), targets.main);
     } finally {
-      // 日志已落盘：这次变更要么现在写完，要么由下一次读取重放，都算一次记录变化（宁可多算）。
       ledgerWriteRevision++;
     }
     try {

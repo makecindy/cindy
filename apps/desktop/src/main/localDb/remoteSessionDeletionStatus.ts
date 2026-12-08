@@ -5,7 +5,6 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDbClient } from './client/current.js';
 import { sessions } from './schema.js';
 
-/** The remote dispatcher enforces same-account access. This read matches only the exact ID and deleted status. */
 export async function readRemoteSessionDeletionStatus(args: unknown[]): Promise<SessionDeletionStatus | null> {
   const source = getDeviceLinkInvokeContext();
   if (!source || source.channel !== SESSION_DELETE_STATUS_CHANNEL || source.sharedTask || isScopedPeer(source.controllerDeviceId))

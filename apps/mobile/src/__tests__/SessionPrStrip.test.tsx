@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:`SessionPrStrip`(真实 hook、homeSessionPrStore 与 sessionPrStripModel 加载器),
- *   只替换 device-link 的 invoke;断言用户看到的卡片数量、顺序、状态图标、分段 CI 条、点按打开的链接,
- *   以及发往电脑的 PR 状态查询条数。
- * - 规则依据:P5-2 手机端关联 PR 横条规格(0 条不占位、最多 10 张、进行中置前、分段 CI、点按打开);
- *   docs/dev-rules/server-channel-review.md(已合并 PR 不随轮询重查)。
- * - 现有覆盖缺口:新组件;菜单 PR 入口(SessionMenuPrLinks)只取 3 条、无 CI 条,相邻测试不覆盖。
- * - 最小失败输入:任务没有关联 PR;12 条关联引用(含固定、已合并、已关闭、草稿无检查);第二轮轮询。
- *   最近 10 条已结束、更早 1 条仍开放;移除关联;列表或 GitHub 状态请求在失焦时尚未返回。
- * - tier:unit(jsdom,内存 fake invoke,fake timers)。
- * - 实测耗时:见 PR 描述。
- */
 import { act, createElement as el, Fragment } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -227,7 +214,6 @@ describe('SessionPrStrip', () => {
     h.statuses.set(109, { status: 'draft', checks: null });
     await renderStrip();
     expect(node.querySelector('[data-testid="session.prStrip"]')?.getAttribute('data-horizontal')).toBe('true');
-    // #101 / #102 fall outside the 10 most relevant; the removed #99 and duplicate #111 are ignored.
     expect(cardIds()).toEqual(['pr-100', 'pr-109', 'pr-108', 'pr-107', 'pr-106', 'pr-105', 'pr-104', 'pr-103', 'pr-111', 'pr-110']);
     expect(statusQueries).toHaveLength(1);
     expect(statusQueries[0]).toHaveLength(10);

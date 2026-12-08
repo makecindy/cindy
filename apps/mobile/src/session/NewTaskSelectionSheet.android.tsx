@@ -30,7 +30,6 @@ import {
 import { newSessionText } from "./newSessionMessages";
 import type { NewTaskSelectionSheetProps } from "./NewTaskSelectionSheet";
 
-/** Same remote callbacks as iOS; the UI never reads the phone's local filesystem. */
 export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -38,13 +37,11 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
   const insets = useSafeAreaInsets();
   const browsing = p.page === "directory";
   const nativePresentation = useRef(false);
-  // Keep the presentation kind through the closing animation, when page becomes null.
   if (p.page !== null) nativePresentation.current = p.page === "device";
   const unavailable = p.busy || p.loading;
   const workspaceUnavailable = p.busy || !!p.workspaceLoading;
   const displayError = p.error || p.actionError;
   const [surfaceEpoch, setSurfaceEpoch] = useState(0);
-  // A rejected drag-dismiss must restore the height already collapsed by SheetSurface.
   const dismiss = () => { if (p.busy) setSurfaceEpoch(value => value + 1); else p.onClose(); };
   const [snap, setSnap] = useState<ContextSheetSnap>("half");
   useEffect(() => setSnap(browsing ? "full" : "half"), [p.page, browsing]);

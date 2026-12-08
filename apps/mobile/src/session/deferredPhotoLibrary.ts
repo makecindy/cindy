@@ -21,8 +21,6 @@ interface DeferredPhotoPicker {
 
 function throwLocalizedPhotoError(error: unknown, isVideo = false): never {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  // Native/provider messages can use the OS language and contain internal file
-  // paths. Only translate this boundary, preserving downstream conversion errors.
   throw new Error(i18n.t(code === 'ERR_PHOTO_CANCELLED'
     ? 'composer.upload.cancelled'
     : isVideo ? 'composer.upload.noFileRead' : 'composer.upload.noImageRead'), { cause: error });
@@ -35,17 +33,11 @@ async function cleanupLocalUris(uris: readonly string[]): Promise<void> {
   await Promise.all(files.map((uri) => deleteAsync(uri, { idempotent: true })));
 }
 
-/** null means an older native binary; preserve its Expo picker as a fallback.
- * Selection returns before any original is downloaded. The existing upload
- * queue owns resolution, cancellation, retry, outbox handoff and file cleanup.
- */
 export async function pickDeferredLibraryPhotos(
   limit: number,
 ): Promise<MobileLocalAttachmentUploadCandidate[] | null> {
   const { requireOptionalNativeModule } = await import('expo-modules-core');
   const native = requireOptionalNativeModule<DeferredPhotoPicker>('CindyPhotoPicker');
-  // Older native binaries cannot mix videos. Use the existing Expo picker there
-  // instead of silently showing a photos-only picker under the combined label.
   if (!native?.pickMedia) return null;
   const selected = await native.pickMedia(limit).catch((error) => throwLocalizedPhotoError(error));
   return selected.map((photo, index) => {
@@ -84,8 +76,6 @@ export async function pickDeferredLibraryPhotos(
           const candidate = buildMobileImageAttachmentCandidate({ ...photo, ...asset }, index);
           if (!candidate.resolve) return candidate;
           const converted = await candidate.resolve();
-          // Conversion creates a second owned file; only it needs to enter the
-          // controller's temporary-file set. Preserve the provider for retries.
           if (uri && converted.uri !== uri) void cleanupLocalUris([uri]).catch(() => undefined);
           return { ...candidate, ...converted };
         } catch (error) {

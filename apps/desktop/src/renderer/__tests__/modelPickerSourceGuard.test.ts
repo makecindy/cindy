@@ -1,8 +1,3 @@
-/**
- * 所有模型选择器必须包含远程模型；只有运行时确实不能跑到别的电脑的入口才能列为例外。
- * 类型要求每个入口声明来源，这里再把例外锁成清单：新增例外必须同时改这里和
- * docs/product-rules/model-selector-unified.md。
- */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -11,7 +6,6 @@ const ROOT = resolve(__dirname, '..');
 
 const LOCAL_ONLY_ENTRIES: Record<string, string[]> = {
   'cindy-brain/OneshotModelPinPicker.tsx': ['one-shot-local-request'],
-  // 只有快问快答、不能建任务的插件仍只限本机；能建任务的插件与普通任务一样列远程来源。
   'cindy-brain/PluginTaskPrefs.tsx': ['one-shot-local-request'],
   'components/settings/SubagentModelSection.tsx': ['subagent-in-parent-task'],
 };
@@ -46,15 +40,10 @@ describe('模型选择器的来源声明', () => {
   });
 });
 
-/**
- * 每个入口声明用途(model-selector-unified §1.2 入口表)，界面由用途决定。类型要求必填；
- * 这里把「哪个文件是哪种用途」锁成清单，改用途或新增入口必须同时改这里和规格里的入口表。
- */
 const ENTRY_PURPOSES: Record<string, string[]> = {
   'cindy-brain/GhostFormDialogHost.tsx': ['one-shot'],
   'cindy-brain/OneshotModelPinPicker.tsx': ['model-only'],
   'cindy-brain/PluginModelPickerHost.tsx': ['one-shot'],
-  // 能建任务的插件存完整配置；只有快问快答的插件只选模型。
   'cindy-brain/PluginTaskPrefs.tsx': ['model-only', 'task-config'],
   'components/chat/ForkTargetPicker.tsx': ['task-config'],
   'components/chat/GhostCardModelSelect.tsx': ['one-shot'],

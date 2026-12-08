@@ -126,7 +126,6 @@ describe('SchedulerDevicePicker', () => {
       />,
     );
 
-    // 默认态：显示 全部设备 + 本机 + 在线设备 + 离线设备折叠头；离线设备不展开。
     expect(screen.getByRole('menuitem', { name: /MacBook Pro/ })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: /Cloud Linux/ })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: /Old Mac/ })).toBeNull();
@@ -136,30 +135,25 @@ describe('SchedulerDevicePicker', () => {
     });
     expect(offlineToggle.getAttribute('aria-expanded')).toBe('false');
 
-    // 点击在线项正常切换
     fireEvent.click(screen.getByRole('menuitem', { name: /scheduler\.devicePicker\.allDevices/ }));
     expect(onSelect).toHaveBeenCalledWith(ALL_SCHEDULE_DEVICES);
 
     fireEvent.click(screen.getByRole('menuitem', { name: /MacBook Pro/ }));
     expect(onSelect).toHaveBeenCalledWith('mac-1');
 
-    // 点击离线设备分组头展开（不触发 onSelect）
     onSelect.mockClear();
     fireEvent.click(offlineToggle);
     expect(onSelect).not.toHaveBeenCalled();
     expect(offlineToggle.getAttribute('aria-expanded')).toBe('true');
 
-    // 展开后可点击离线设备查看其离线/缓存态
     fireEvent.click(screen.getByRole('menuitem', { name: /Cloud Linux/ }));
     expect(onSelect).toHaveBeenCalledWith('linux-1');
 
-    // 被拒设备仍弹提示不切入
     onSelect.mockClear();
     fireEvent.click(screen.getByRole('menuitem', { name: /Old Mac/ }));
     expect(onSelect).not.toHaveBeenCalled();
     expect(toastInfo).toHaveBeenCalledWith('scheduler.devicePicker.revokedHint:Old Mac');
 
-    // 再次点击可重新折叠
     fireEvent.click(offlineToggle);
     expect(offlineToggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('menuitem', { name: /Cloud Linux/ })).toBeNull();
