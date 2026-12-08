@@ -294,8 +294,16 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/messages/create') {
         const message = { ...(body.message ?? {}) };
-        if (message.agentMeta && typeof message.agentMeta === 'object' && !Array.isArray(message.agentMeta)) {
-            message.agentMeta = { ...message.agentMeta };
+        let agentMeta = message.agentMeta;
+        if (typeof agentMeta === 'string') {
+            try {
+                agentMeta = JSON.parse(agentMeta);
+            } catch {
+                agentMeta = null;
+            }
+        }
+        if (agentMeta && typeof agentMeta === 'object' && !Array.isArray(agentMeta)) {
+            message.agentMeta = { ...agentMeta };
             delete message.agentMeta.botOpening;
         }
         return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), message) };
