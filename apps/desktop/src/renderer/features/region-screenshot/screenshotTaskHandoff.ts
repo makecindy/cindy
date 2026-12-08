@@ -207,20 +207,9 @@ export function applyScreenshotComposeRequest(
   if (request.action === 'remote-hand-back') {
     const { storageKey, targetPath } = resolveRemoteTargetDraftKey(request, pathname);
     takeComposerSubmitRequest(storageKey);
-    flushDraft(storageKey);
-    const existing = getDraft(storageKey);
-    const existingVoiceDictation = hasComposerVoiceDictation(storageKey);
     const prompt = i18n.t('remoteDesktop.aiBar.handBackPrompt');
-    clearComposerVoiceDictation(storageKey);
-    saveDraft(storageKey, {
-      text: plainTextToTiptapDoc(prompt),
-      attachments: [],
-    });
     navigate(targetPath);
-    if (existing && draftHasContent(existing)) {
-      restoreAfterSend(existing, null, storageKey, existingVoiceDictation);
-    }
-    requestComposerSubmit({ storageKey });
+    requestComposerSubmit({ storageKey, independentText: prompt });
     return;
   }
 

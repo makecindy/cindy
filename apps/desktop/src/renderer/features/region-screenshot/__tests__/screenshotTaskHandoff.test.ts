@@ -308,21 +308,33 @@ describe('screenshot draft restoration', () => {
     expect(getDraft('task-a')?.attachments.map((file) => file.url)).toEqual(['image:unlock']);
   });
 
-  it('clears voiceDictation for remote-hand-back send and restores it with the original task draft', async () => {
+  it('submits remote-hand-back as independentText without mutating draft text, attachments, or voiceDictation', () => {
     const taskId = 'task-b';
-    saveDraft(taskId, original);
+    const draftAttachment = {
+      id: 'att-1',
+      name: 'unsent.png',
+      path: 'clipboard://unsent',
+      ext: '.png',
+      size: 64,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: 'cindy-media://blobs/unsent.png',
+    };
+    saveDraft(taskId, {
+      ...original,
+      attachments: [draftAttachment],
+    });
     markComposerVoiceDictation(taskId);
     expect(hasComposerVoiceDictation(taskId)).toBe(true);
 
-    const submissions: Array<{ text: string; voiceDictation: boolean }> = [];
+    const submissions: Array<{ independentText?: string; attachmentUrl?: string }> = [];
     const unsubscribe = subscribeComposerSubmitRequest(taskId, () => {
       const submitReq = takeComposerSubmitRequest(taskId);
       if (!submitReq) return;
       submissions.push({
-        text: JSON.stringify(getDraft(taskId)?.text),
-        voiceDictation: hasComposerVoiceDictation(taskId),
+        independentText: submitReq.independentText,
+        attachmentUrl: submitReq.attachmentUrl,
       });
-      clearDraft(taskId);
     });
     const navigate = vi.fn();
 
@@ -343,15 +355,11 @@ describe('screenshot draft restoration', () => {
 
       expect(navigate).toHaveBeenCalledWith('/cc-agent/task-b');
       expect(submissions).toHaveLength(1);
-      expect(submissions[0]?.voiceDictation).toBe(false);
-      expect(submissions[0]?.text).not.toContain('my original draft');
-      expect(hasComposerVoiceDictation(taskId)).toBe(false);
+      expect(submissions[0]?.independentText).toBe(i18n.t('remoteDesktop.aiBar.handBackPrompt'));
+      expect(submissions[0]?.attachmentUrl).toBeUndefined();
       expect(takeComposerSubmitRequest(taskId)).toBeNull();
-
-      await vi.advanceTimersByTimeAsync(500);
-
-      expect(submissions).toHaveLength(1);
       expect(JSON.stringify(getDraft(taskId)?.text)).toContain('my original draft');
+      expect(getDraft(taskId)?.attachments).toEqual([draftAttachment]);
       expect(hasComposerVoiceDictation(taskId)).toBe(true);
     } finally {
       unsubscribe();
@@ -362,54 +370,41 @@ describe('screenshot draft restoration', () => {
   });
 
   it.each(['account', 'discard'] as const)(
-    'respects %s recovery boundary when restoring remote-hand-back voiceDictation',
+    'respects %s recovery boundary when restoring quick-action screenshot voiceDictation',
     async (change) => {
-      const taskId = `task-b-${change}`;
-      saveDraft(taskId, original);
-      markComposerVoiceDictation(taskId);
+      drafts.current = original;
+      markComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
 
       try {
-        applyScreenshotComposeRequest(
-          {
-            ...request(`hand-back-${change}`, 'remote-hand-back'),
-            url: '',
-            filename: '',
-            bytes: 0,
-            width: 0,
-            height: 0,
-            targetSessionId: taskId,
-          },
-          vi.fn(),
-          `/cc-agent/${taskId}`,
-        );
+        applyScreenshotComposeRequest(request(`quick-${change}`, 'translate'), vi.fn(), '/');
 
-        expect(hasComposerVoiceDictation(taskId)).toBe(false);
+        expect(hasComposerVoiceDictation(NEW_MAKER_DRAFT_KEY)).toBe(false);
         if (change === 'account') {
           setDataOwnerGeneration('owner-b', 2);
           setComposerDraftOwner('owner-b');
         } else {
-          discardDraft(taskId);
+          discardDraft(NEW_MAKER_DRAFT_KEY);
         }
 
         await vi.advanceTimersByTimeAsync(500);
 
         if (change === 'account') {
-          expect(getDraft(taskId)).toBeUndefined();
-          expect(hasComposerVoiceDictation(taskId)).toBe(false);
+          expect(drafts.current).toBeUndefined();
+          expect(hasComposerVoiceDictation(NEW_MAKER_DRAFT_KEY)).toBe(false);
           setDataOwnerGeneration('owner-a', 1);
           setComposerDraftOwner('owner-a');
-          expect(JSON.stringify(getDraft(taskId)?.text)).toContain('my original draft');
-          expect(hasComposerVoiceDictation(taskId)).toBe(true);
+          expect(JSON.stringify(drafts.current?.text)).toContain('my original draft');
+          expect(hasComposerVoiceDictation(NEW_MAKER_DRAFT_KEY)).toBe(true);
         } else {
-          expect(getDraft(taskId)).toBeUndefined();
-          expect(hasComposerVoiceDictation(taskId)).toBe(false);
+          expect(drafts.current).toBeUndefined();
+          expect(hasComposerVoiceDictation(NEW_MAKER_DRAFT_KEY)).toBe(false);
         }
       } finally {
         setDataOwnerGeneration('owner-a', 1);
         setComposerDraftOwner('owner-a');
-        clearDraft(taskId);
-        clearComposerVoiceDictation(taskId);
-        takeComposerSubmitRequest(taskId);
+        clearDraft(NEW_MAKER_DRAFT_KEY);
+        clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+        takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
       }
     },
   );

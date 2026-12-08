@@ -18,7 +18,17 @@ import { SessionSubscriptionAccountProvider } from '../SessionSubscriptionAccoun
 import * as providerMemory from '@/state/providerModelMemory';
 import * as draftMemory from '@/state/newMakerDraft';
 import { getEffortChangeCoordinator } from '../effortChangeQueue';
-import { clearDraft, getDraft as getComposerDraft, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
+import {
+  clearComposerVoiceDictation,
+  clearDraft,
+  getDraft as getComposerDraft,
+  hasComposerVoiceDictation,
+  markComposerVoiceDictation,
+  plainTextToTiptapDoc,
+  saveDraft as saveComposerDraft,
+  setComposerDraftOwner,
+} from '@/lib/composerDraftStore';
+import { applyScreenshotComposeRequest } from '@/features/region-screenshot/screenshotTaskHandoff';
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
@@ -1194,6 +1204,151 @@ it.each(['metadata', 'disabled'] as const)('retains screenshot submission until 
     takeComposerSubmitRequest(key);
     clearDraft(key);
     vi.useRealTimers();
+  }
+});
+
+it('sends remote-hand-back once as pure text without leaking mounted draft attachments or voiceDictation', async () => {
+  const key = 'remote-hand-back-mounted-task-b';
+  const prevOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration('owner-hand-back', 1);
+  setComposerDraftOwner('owner-hand-back');
+  const draftAttachment = {
+    id: 'draft-att-1',
+    name: 'unsent-draft.png',
+    path: 'clipboard://unsent-draft',
+    ext: '.png',
+    size: 128,
+    category: 'image' as const,
+    url: 'cindy-media://blobs/unsent-draft.png',
+    mimeType: 'image/png',
+  };
+  const onSend = vi.fn().mockResolvedValue(true);
+  const clearFiles = vi.fn();
+  const restoreFiles = vi.fn();
+  saveComposerDraft(key, {
+    text: plainTextToTiptapDoc('my unsent dictated draft'),
+    attachments: [draftAttachment],
+  });
+  markComposerVoiceDictation(key);
+
+  const inputProps = {
+    ...props,
+    sessionId: key,
+    draftKey: key,
+    deviceLinkDeviceId: 'remote-pc-1',
+    initialModel: 'gpt-6-astra',
+    initialProviderId: 'openai',
+    initialEffort: 'medium' as const,
+    onSend,
+    attachmentState: {
+      ...attachments,
+      hasAttachments: true,
+      attachments: [draftAttachment],
+      clearFiles,
+      restoreFiles,
+    },
+  };
+  const view = render(<ChatInput {...inputProps} />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>my unsent dictated draft</p>');
+  });
+
+  try {
+    const navigate = vi.fn();
+    await act(async () => {
+      applyScreenshotComposeRequest(
+        {
+          id: 'hand-back-mounted-1',
+          ownerStamp: { dataOwnerId: 'owner-hand-back', ownerGeneration: 1 },
+          action: 'remote-hand-back',
+          url: '',
+          filename: '',
+          bytes: 0,
+          width: 0,
+          height: 0,
+          targetSessionId: key,
+        },
+        navigate,
+        `/cc-agent/${key}`,
+      );
+    });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toBeTruthy();
+    expect(onSend.mock.calls[0][0]).not.toContain('my unsent dictated draft');
+    expect(onSend.mock.calls[0][4]).toBeUndefined();
+    expect(onSend.mock.calls[0][6]?.voiceDictation).toBeUndefined();
+    expect(clearFiles).not.toHaveBeenCalled();
+    expect(h.editor!.getText()).toBe('my unsent dictated draft');
+    expect(JSON.stringify(getComposerDraft(key)?.text)).toContain('my unsent dictated draft');
+    expect(getComposerDraft(key)?.attachments).toEqual([draftAttachment]);
+    expect(hasComposerVoiceDictation(key)).toBe(true);
+    expect(peekComposerSubmitRequest(key)).toBeNull();
+  } finally {
+    view.unmount();
+    takeComposerSubmitRequest(key);
+    clearDraft(key);
+    clearComposerVoiceDictation(key);
+    setDataOwnerGeneration(prevOwner.dataOwnerId, prevOwner.generation);
+    setComposerDraftOwner(prevOwner.dataOwnerId);
+  }
+});
+
+it('sends remote-hand-back once even when the mounted composer is completely empty', async () => {
+  const key = 'remote-hand-back-empty-task';
+  const prevOwner = getDataOwnerGeneration();
+  setDataOwnerGeneration('owner-hand-back-empty', 1);
+  setComposerDraftOwner('owner-hand-back-empty');
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = render(
+    <ChatInput
+      {...props}
+      sessionId={key}
+      draftKey={key}
+      deviceLinkDeviceId="remote-pc-1"
+      initialModel="gpt-6-astra"
+      initialProviderId="openai"
+      initialEffort="medium"
+      onSend={onSend}
+    />,
+  );
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.clearContent();
+  });
+
+  try {
+    await act(async () => {
+      applyScreenshotComposeRequest(
+        {
+          id: 'hand-back-empty-1',
+          ownerStamp: { dataOwnerId: 'owner-hand-back-empty', ownerGeneration: 1 },
+          action: 'remote-hand-back',
+          url: '',
+          filename: '',
+          bytes: 0,
+          width: 0,
+          height: 0,
+          targetSessionId: key,
+        },
+        vi.fn(),
+        `/cc-agent/${key}`,
+      );
+    });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toBeTruthy();
+    expect(onSend.mock.calls[0][4]).toBeUndefined();
+    expect(onSend.mock.calls[0][6]?.voiceDictation).toBeUndefined();
+    expect(h.editor!.getText()).toBe('');
+    expect(getComposerDraft(key)).toBeUndefined();
+  } finally {
+    view.unmount();
+    takeComposerSubmitRequest(key);
+    clearDraft(key);
+    setDataOwnerGeneration(prevOwner.dataOwnerId, prevOwner.generation);
+    setComposerDraftOwner(prevOwner.dataOwnerId);
   }
 });
 
