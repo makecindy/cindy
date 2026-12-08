@@ -20950,6 +20950,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "不明",
     "off": "オフ",
     "minimal": "最小",
     "low": "低",

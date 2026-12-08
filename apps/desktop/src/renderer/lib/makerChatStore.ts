@@ -624,6 +624,7 @@ export interface AgentTaskUpdate {
   workflowName?: string;
   model?: string | null;
   reasoningEffort?: string;
+  observedThinking?: string | null;
   receiverThreadIds?: string[];
   workflowProgress?: WorkflowProgressEntry[];
   createdAt?: string;
@@ -5102,6 +5103,8 @@ function normalizeAgentTaskUpdate(
       : typeof raw.model === 'string' && raw.model
         ? { model: raw.model }
         : {}),
+    ...(raw.observedThinking === null || typeof raw.observedThinking === 'string'
+      ? { observedThinking: raw.observedThinking } : {}),
     ...(typeof raw.reasoningEffort === 'string' && raw.reasoningEffort
       ? { reasoningEffort: raw.reasoningEffort }
       : {}),

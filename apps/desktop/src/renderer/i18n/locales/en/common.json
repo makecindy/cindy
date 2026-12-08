@@ -21076,6 +21076,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Unknown",
     "off": "Off",
     "minimal": "Minimal",
     "low": "Low",

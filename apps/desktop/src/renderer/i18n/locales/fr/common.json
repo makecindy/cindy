@@ -21324,6 +21324,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Inconnu",
     "off": "Désactivé",
     "minimal": "Minimal",
     "low": "Faible",

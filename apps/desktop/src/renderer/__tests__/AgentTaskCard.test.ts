@@ -250,7 +250,11 @@ describe('AgentTaskCard', () => {
     expect(modelChip(container)).toBeNull();
   });
 
-  it('renders PI thinking from the durable task update', () => {
+  it.each([
+    ['off', 'effortLevels.off'],
+    ['medium', 'effortLevels.medium'],
+    [undefined, 'effortLevels.unknown'],
+  ])('renders the observed Pi thinking level %s', (observedThinking, expected) => {
     const { container } = render(
       React.createElement(AgentTaskCard, {
         update: {
@@ -259,10 +263,11 @@ describe('AgentTaskCard', () => {
           status: 'running',
           taskType: 'pi_subagent',
           reasoningEffort: 'high',
+          observedThinking,
         },
       }),
     );
-    expect(modelChip(container)?.textContent).toBe('effortLevels.high');
+    expect(modelChip(container)?.textContent).toBe(expected);
   });
 
   it('does not present a Claude Agent request model as the actual model', () => {
