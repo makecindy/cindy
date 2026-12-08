@@ -1074,7 +1074,7 @@ export function TeammatesSection() {
                     >
                       <span data-teammate-selected={selected || undefined} className={cn('relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full', selected && 'ring-1 ring-[var(--text-tertiary)] ring-offset-2 ring-offset-sidebar')}>
                         {entry.kind === 'group' ? (
-                          <BotGroupSidebarAvatar members={entry.group.members} compact />
+                          <BotGroupSidebarAvatar members={entry.group.members} group={entry.group} compact />
                         ) : (entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) ? (
                           <BotAvatar bot={(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot)!} size="strip" />
                         ) : null}

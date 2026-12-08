@@ -55,7 +55,7 @@ function desktopGroupSummary(
   snapshot: Snapshot,
   mainChat: readonly Message[],
 ) {
-  const summary = projection.summary(snapshot, false, capabilities, mainChat);
+  const { avatarUrl: _avatarUrl, supportsGroupAvatar: _supportsGroupAvatar, ...summary } = projection.summary(snapshot, false, capabilities, mainChat);
   return {
     ...summary,
     ...(inactiveRoom(snapshot.room) ? {

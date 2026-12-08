@@ -126,6 +126,7 @@ export interface CcMeta {
   totalCostUsd?: number;
   fastModeState?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;

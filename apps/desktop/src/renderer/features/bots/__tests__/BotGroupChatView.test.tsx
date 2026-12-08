@@ -150,7 +150,7 @@ vi.mock('../BotGroupTaskCard', () => ({
   ),
 }));
 vi.mock('../BotAvatar', () => ({
-  BotAvatar: ({ bot }: { bot: { name: string } }) => <span data-avatar={bot.name} />,
+  BotAvatar: ({ bot }: { bot: { name: string; avatarUrl?: string | null } }) => <span data-avatar={bot.name} data-avatar-url={bot.avatarUrl} />,
 }));
 vi.mock('../BotGenerationLabel', () => ({
   BotGenerationLabel: ({ phase }: { phase?: string }) => <span>{`phase:${phase}`}</span>,
@@ -354,6 +354,24 @@ function groupView() {
 function renderView() {
   return render(groupView());
 }
+
+it('refreshes the open group header when only the group photo changes', async () => {
+  const group = detail({ serverBacked: true, avatarUrl: null });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+  renderView();
+  await screen.findByText('周六 8:10 有票');
+  const header = screen.getByTestId('content-header');
+  const avatars = () => Array.from(header.querySelectorAll('[data-avatar]'));
+  expect(avatars().map(avatar => avatar.getAttribute('data-avatar'))).toEqual(['咪咪', '小满']);
+
+  for (const avatarUrl of ['https://cdn.example.com/first.png', 'https://cdn.example.com/second.png', null]) {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...group, avatarUrl } });
+    act(() => { mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'updated' })); });
+    await waitFor(() => {
+      expect(avatars().map(avatar => avatar.getAttribute('data-avatar-url'))).toEqual(avatarUrl ? [avatarUrl] : [null, null]);
+    });
+  }
+});
 
 beforeEach(() => {
   clearBotGroupDetails();

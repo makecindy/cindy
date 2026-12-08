@@ -14492,6 +14492,9 @@
           "myProfile": "Meu perfil neste grupo",
           "groupAvatar": "Alterar avatar do grupo",
           "groupAvatarHint": "Exibido apenas neste grupo. Sua conta e os outros grupos não serão alterados. Redefina para usar o avatar da sua conta.",
+          "groupPicture": "Foto do grupo",
+          "changeGroupPicture": "Alterar foto do grupo",
+          "groupPictureHint": "Todos no grupo veem. Redefina para mostrar os avatares dos membros.",
           "editProfile": "Editar nome e foto",
           "nickname": "Meu nome neste grupo",
           "nicknameHint": "Exibido apenas aqui. Deixe em branco para usar o nome do seu perfil.",
@@ -21326,6 +21329,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Desconhecido",
     "off": "Desativado",
     "minimal": "Mínimo",
     "low": "Baixo",

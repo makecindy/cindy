@@ -14307,6 +14307,9 @@
           "myProfile": "このグループでのプロフィール",
           "groupAvatar": "グループ内のアバターを変更",
           "groupAvatarHint": "このグループにのみ表示されます。アカウントや他のグループには影響しません。リセットするとアカウントのアバターに戻ります。",
+          "groupPicture": "グループ画像",
+          "changeGroupPicture": "グループ画像を変更",
+          "groupPictureHint": "グループの全員に表示されます。リセットするとメンバーのアバターを表示します。",
           "editProfile": "名前と画像を編集",
           "nickname": "このグループでの名前",
           "nicknameHint": "このグループだけに表示。空欄ならプロフィール名を使用します。",
@@ -20952,6 +20955,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "不明",
     "off": "オフ",
     "minimal": "最小",
     "low": "低",
