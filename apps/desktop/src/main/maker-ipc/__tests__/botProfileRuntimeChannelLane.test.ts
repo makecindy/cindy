@@ -49,19 +49,29 @@ describe('IM channel lanes hydrate the full Bot profile', () => {
       const text = prompt(opts);
       expect(text).toContain('我是小满');
       expect(text, role).not.toContain('cannot post to a Cindy group');
+      expect(text, role).not.toContain('text the user can paste');
       for (const parameter of ['as_teammate=true', 'mention_actor_ids', 'group_id', 'reply_group_thread', 'target_message_id']) {
         expect(text.includes(parameter), role).toBe(privateChat);
       }
     }
   });
 
-  it('omits group posting guidance when the remote private chat has no helper', async () => {
-    seed('canonical', null);
+  it.each([
+    ['canonical', null, true],
+    ['thread', 'thread:t1', true],
+    ['group', 'group:g1:access:owner:1', false],
+    ['group', 'group:g1:access:chat:1', false],
+    ['routine', null, false],
+  ] as const)('scopes the missing-helper fallback to private chats (%s, %s)', async (role, routeKey, privateChat) => {
+    seed(role, routeKey);
     const opts: MakerSessionCreateOpts = {
-      id: 'private', agentKind: 'codex', workingDir: '/workspace', model: 'm', remoteHostId: 'ssh',
+      id: 'lane', agentKind: 'codex', workingDir: '/workspace', model: 'm', remoteHostId: 'ssh',
     };
     await hydrateBotProfileRuntime(opts, { listToolsets: async () => [] }, { persistSnapshot: false });
-    expect(prompt(opts)).not.toContain('as_teammate=true');
+    const text = prompt(opts);
+    expect(text).not.toContain('as_teammate=true');
+    expect(text.includes('nothing was sent')).toBe(privateChat);
+    expect(text.includes('text the user can paste in the target group')).toBe(privateChat);
   });
 
   it.each([
