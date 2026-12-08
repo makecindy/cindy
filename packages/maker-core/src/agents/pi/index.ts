@@ -2348,13 +2348,8 @@ export class PiAgent extends BaseAgent {
     const makerMemoryPromptEnabled =
       sessionMemoryEnabled &&
       (opts.makerMemoryIndexSnapshot !== undefined || (!!this.deps.makerMemory && !opts.deviceHosted));
-    const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
     const memoryScopeKey = makerMemoryPromptEnabled
-      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(
-          opts.workingDir,
-          opts.remoteHostId,
-          memoryScopeProjectDir ? { projectDir: memoryScopeProjectDir } : undefined,
-        )))
+      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
     const remote = Boolean(opts.remoteHostId);
     const hosted = opts.deviceHosted && !remote ? opts.deviceHosted : undefined;

@@ -47,13 +47,7 @@ export async function prepareRemoteMemorySnapshot(
   log: Pick<Logger, 'warn'>,
 ): Promise<void> {
   if (opts.makerMemoryEnabled === true) {
-    const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
-    const scopeKey = opts.makerMemoryScopeKey
-      ?? await resolveMemoryScopeKey(
-        opts.workingDir,
-        undefined,
-        memoryScopeProjectDir ? { projectDir: memoryScopeProjectDir } : undefined,
-      );
+    const scopeKey = opts.makerMemoryScopeKey ?? await resolveMemoryScopeKey(opts.workingDir, undefined);
     requireCurrent();
     opts.makerMemoryScopeKey = scopeKey;
     try {

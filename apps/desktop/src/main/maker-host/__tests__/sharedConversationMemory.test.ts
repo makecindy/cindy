@@ -63,29 +63,33 @@ describe('withholdAccountMemoryIndexInSharedConversation', () => {
     expect(opts.makerMemoryIndexSnapshot).toContain('[project_arch.md]');
     expect(opts.makerMemoryIndexSnapshot).not.toContain('home-address');
     expect(opts.makerMemoryIndexSnapshot).toContain('memory_list');
-    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: false });
+    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: false, shared: true });
   });
 
   it('passes resumed: true when restarting an existing native session so ACP/Codex scrub tracks it accurately', async () => {
     const opts: SharedConversationMemoryOpts = { workingDir, resumeSessionId: 'native-1' };
     await run(opts, true);
 
-    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: true });
+    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: true, shared: true });
   });
 
-  it('treats explicitly disabled memory as not including the account index', async () => {
-    const opts: SharedConversationMemoryOpts = { workingDir, makerMemoryEnabled: false };
-    await run(opts, false);
+  it('treats explicitly disabled memory as not including the account index and preserves shared state', async () => {
+    const privateOpts: SharedConversationMemoryOpts = { workingDir, makerMemoryEnabled: false };
+    await run(privateOpts, false);
+    expect(privateOpts.makerMemoryIndexSnapshot).toBeUndefined();
+    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: false, shared: false });
 
-    expect(opts.makerMemoryIndexSnapshot).toBeUndefined();
-    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: false });
+    const sharedOpts: SharedConversationMemoryOpts = { workingDir, makerMemoryEnabled: false };
+    await run(sharedOpts, true);
+    expect(sharedOpts.makerMemoryIndexSnapshot).toBeUndefined();
+    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: false, shared: true });
   });
 
   it('leaves the owner\'s own tasks to load the full index as before', async () => {
     const opts: SharedConversationMemoryOpts = { workingDir };
     await run(opts, false);
     expect(opts.makerMemoryIndexSnapshot).toBeUndefined();
-    expect(noteStart).toHaveBeenCalledWith('task-1', true, { resumed: false });
+    expect(noteStart).toHaveBeenCalledWith('task-1', true, { resumed: false, shared: false });
   });
 
   it('does not touch a teammate task, which carries its own memory', async () => {
@@ -96,7 +100,7 @@ describe('withholdAccountMemoryIndexInSharedConversation', () => {
     const botScope: SharedConversationMemoryOpts = { workingDir, makerMemoryScopeKey: 'bot:helper' };
     await run(botScope, true);
     expect(botScope.makerMemoryIndexSnapshot).toBeUndefined();
-    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: false });
+    expect(noteStart).toHaveBeenCalledWith('task-1', false, { resumed: false, shared: false });
   });
 
   it('starts with an empty index, not the full one, when the index cannot be read', async () => {

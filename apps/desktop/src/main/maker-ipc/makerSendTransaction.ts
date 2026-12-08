@@ -100,7 +100,14 @@ import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
 import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
-import { noteSharedChannelSession, sharedSessionCarriesAccountIndex } from '../im/shared/channelSessionLanes.js';
+import {
+  SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
+  SharedMemoryScrubBlockedError,
+  isNotedSharedChannelSessionInProcess,
+  noteSharedChannelSession,
+  sharedNativeSessionNeedsAccountIndexScrub,
+  sharedSessionCarriesAccountIndex,
+} from '../im/shared/channelSessionLanes.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
@@ -970,6 +977,28 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, createOpts);
     await loadExtraDirsIfNeeded(sessionId, createOpts, 'lazy-create');
     assertStartupCurrent?.();
+    const isSharedForCreate = isSessionSharedTaskActive(sessionId) || isNotedSharedChannelSessionInProcess(sessionId);
+    if (
+      isSharedForCreate
+      && !createOpts.remoteHostId
+      && createOpts.resumeSessionId
+      && sharedNativeSessionNeedsAccountIndexScrub(
+        sessionId,
+        {
+          agentKind: createOpts.agentKind,
+          sdkSessionId: createOpts.resumeSessionId,
+          remoteHostId: createOpts.remoteHostId,
+        },
+        isSharedForCreate,
+      )
+    ) {
+      return {
+        kind: 'failure',
+        result: toCompatibleMakerSendResult(
+          createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+        ),
+      };
+    }
     try {
       createOpts.preserveStartupStoppedError = true;
       const {
@@ -1191,14 +1220,19 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const sharedTaskGuestTurn = Boolean(requestedSendOpts.persistUserMessage?.sharedTaskAuthor);
       const isSharedTask = sharedTaskGuestTurn || isSessionSharedTaskActive(sessionId);
       if (isSharedTask) {
-        noteSharedChannelSession(sessionId);
+        await noteSharedChannelSession(sessionId);
       }
       let retryHandoff: { full: string; forRetry: string } | undefined;
       const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
-      await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
-        userClientId: retrySource,
-        onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-      } : undefined);
+      try {
+        await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
+          userClientId: retrySource,
+          onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
+        } : undefined);
+      } catch (error) {
+        if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
+        return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));
+      }
       let sess = deps.getSession(sessionId);
       let awaitingExistingClose = false;
       if (sess?.getStatus?.() === 'error') {
@@ -1215,8 +1249,28 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         deps.log.info('send: project resources drifted, recycling runtime before dispatch', { sessionId });
         sess = undefined;
       }
-      if (createOpts && sess && !sess.isTurnRunning() && sharedSessionCarriesAccountIndex(sessionId, isSharedTask)) {
-        await deps.closeSessionIfCurrent(sessionId);
+      if (sess && !sess.isTurnRunning() && sharedSessionCarriesAccountIndex(sessionId, isSharedTask)) {
+        if (!createOpts) {
+          return toCompatibleMakerSendResult(
+            createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+          );
+        }
+        try {
+          await deps.closeSessionIfCurrent(sessionId);
+        } catch (error) {
+          deps.log.warn('send: could not restart shared task without the account memory index; pausing send', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return toCompatibleMakerSendResult(
+            createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+          );
+        }
+        if (deps.getSession(sessionId) === sess) {
+          return toCompatibleMakerSendResult(
+            createHostSendFailure('SEND_FAILED', SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE),
+          );
+        }
         deps.log.info('send: restarted shared task without the account memory index before dispatch', { sessionId });
         sess = undefined;
       }

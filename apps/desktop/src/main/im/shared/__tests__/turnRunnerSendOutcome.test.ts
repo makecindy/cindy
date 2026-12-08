@@ -2194,7 +2194,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     };
     mocks.getMaker.mockReturnValue(maker);
     forgetNotedChannelSessionsForTest();
-    noteSessionStartAccountIndex('feishu-session', startedWithIndex);
+    await noteSessionStartAccountIndex('feishu-session', startedWithIndex);
     const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
       acquirePendingAgentSwitch: vi.fn(async () => vi.fn()),
     });
@@ -2216,6 +2216,38 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         expect(maker.closeSessionIfCurrent).not.toHaveBeenCalled();
         expect(order).toEqual(['send-old']);
       }
+    } finally {
+      localRunner.disposeAllSessions();
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it('refuses to send a shared channel turn when a running session carrying the account index cannot be recycled', async () => {
+    const oldSession = createSessionHarness(async () => ({ accepted: true }));
+    const maker = {
+      createSession: vi.fn(async () => oldSession.session),
+      recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+      closeSessionIfCurrent: vi.fn(async () => { throw new Error('close failed'); }),
+      getSession: vi.fn(() => oldSession.session),
+      on: vi.fn(() => () => {}),
+    };
+    mocks.getMaker.mockReturnValue(maker);
+    forgetNotedChannelSessionsForTest();
+    await noteSessionStartAccountIndex('feishu-session', true);
+    const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+      acquirePendingAgentSwitch: vi.fn(async () => vi.fn()),
+    });
+
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot',
+        userId: 'ou_user',
+        userMessageId: 'msg-shared-close-failed',
+        text: 'what do you know about the owner?',
+        attachments: [],
+        channelNoteSource: { chatKind: 'group' },
+      });
+      expect(oldSession.session.send).not.toHaveBeenCalled();
     } finally {
       localRunner.disposeAllSessions();
       forgetNotedChannelSessionsForTest();

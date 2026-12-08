@@ -2,8 +2,6 @@ import { resolveMemoryScopeKey, type MakerMemoryManager } from '@cindy/maker-cor
 
 export interface SharedConversationMemoryOpts {
   workingDir?: string;
-  projectDir?: string | null;
-  workspaceKind?: string;
   remoteHostId?: string | null;
   resumeSessionId?: string;
   makerMemoryEnabled?: boolean;
@@ -18,32 +16,34 @@ export async function withholdAccountMemoryIndexInSharedConversation(
     isSharedSession(sessionId: string): boolean;
     manager: Pick<MakerMemoryManager, 'getPromptIndex'>;
     warn(message: string, fields?: Record<string, unknown>): void;
-    noteStart?(sessionId: string, includesAccountIndex: boolean, options?: { resumed?: boolean }): void;
+    noteStart?(
+      sessionId: string,
+      includesAccountIndex: boolean,
+      options?: { resumed?: boolean; shared?: boolean },
+    ): void | Promise<void>;
   },
 ): Promise<void> {
   const resumed = Boolean(opts.resumeSessionId);
   if (
-    opts.makerMemoryEnabled === false
-    || opts.makerMemoryIndexSnapshot !== undefined
+    opts.makerMemoryIndexSnapshot !== undefined
     || opts.makerMemoryScopeKey?.startsWith('bot:')
     || !opts.workingDir
   ) {
-    deps.noteStart?.(sessionId, false, { resumed });
+    await deps.noteStart?.(sessionId, false, { resumed, shared: false });
     return;
   }
-  if (!deps.isSharedSession(sessionId)) {
-    deps.noteStart?.(sessionId, true, { resumed });
+  const shared = deps.isSharedSession(sessionId);
+  if (opts.makerMemoryEnabled === false) {
+    await deps.noteStart?.(sessionId, false, { resumed, shared });
     return;
   }
-  deps.noteStart?.(sessionId, false, { resumed });
+  if (!shared) {
+    await deps.noteStart?.(sessionId, true, { resumed, shared: false });
+    return;
+  }
   try {
-    const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
     const scopeKey = opts.makerMemoryScopeKey
-      ?? await resolveMemoryScopeKey(
-        opts.workingDir,
-        opts.remoteHostId ?? undefined,
-        memoryScopeProjectDir ? { projectDir: memoryScopeProjectDir } : undefined,
-      );
+      ?? await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId ?? undefined);
     opts.makerMemoryIndexSnapshot = await deps.manager.getPromptIndex(scopeKey, { withholdUser: true });
   } catch (error) {
     opts.makerMemoryIndexSnapshot = '';
@@ -51,4 +51,5 @@ export async function withholdAccountMemoryIndexInSharedConversation(
       error: error instanceof Error ? error.message : String(error),
     });
   }
+  await deps.noteStart?.(sessionId, false, { resumed, shared: true });
 }

@@ -7,6 +7,8 @@ import { CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON, CODEX_HISTORY_OVERSIZED_REAS
 import {
   CODEX_HISTORY_CONTINUE_MESSAGE,
   canContinueContextRecovery,
+  SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
+  SharedMemoryScrubBlockedError,
   createContextOverflowRollover,
   effectiveContextWindow,
   effectivePiContextWindow,
@@ -488,6 +490,59 @@ describe('createContextOverflowRollover', () => {
     expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
     expect(deps.setPendingHandoff.mock.calls[0][0]).toBe('s1');
     expect(deps.setPendingHandoff.mock.calls[0][1]).toContain('Here is the API summary.');
+  });
+
+  it('fails closed instead of replaying full history when shared memory scrub cannot locate a pending user turn', async () => {
+    const deps = makeDeps([
+      msg('user', 'Earlier turn', 'u1'),
+      msg('assistant', 'Earlier reply', 'a1'),
+      msg('user', 'Pending turn missing from replay', 'u-missing'),
+    ]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'acp',
+      sdkSessionId: 'acp-private-native-1',
+      contextTokens: 500,
+    });
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      getRuntimeSession: () => undefined,
+      needsSharedAccountIndexRebuild: () => true,
+      listReplayMessages: async () => [
+        msg('user', 'Earlier turn', 'u1'),
+        msg('assistant', 'Earlier reply', 'a1'),
+        msg('user', 'Later message that must not be copied', 'u-later'),
+      ],
+    });
+    await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
+    await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when a shared ACP session cannot be inspected or is busy during scrub', async () => {
+    const deps = makeDeps([
+      msg('user', 'Summarize', 'u1'),
+      msg('assistant', 'Done', 'a1'),
+    ]);
+    deps.getSessionRow.mockResolvedValue({
+      ...(await deps.getSessionRow()),
+      agentKind: 'acp',
+      sdkSessionId: 'acp-private-native-1',
+    });
+    const noRuntimeLookup = createContextOverflowRollover({
+      ...deps,
+      needsSharedAccountIndexRebuild: () => true,
+    });
+    await expect(noRuntimeLookup.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
+
+    const busyRuntime = createContextOverflowRollover({
+      ...deps,
+      getRuntimeSession: () => ({ isTurnRunning: () => true }),
+      needsSharedAccountIndexRebuild: () => true,
+    });
+    await expect(busyRuntime.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
   });
 
   it.each(['cc', 'pi'])('recovers a full %s companion through the ordinary Session guard, retaining outcomes without replay', async (agentKind) => {

@@ -17,6 +17,7 @@ import {
 } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { botLearningTracker, createBotLearningTracker } from '../../../desktop/src/main/maker-ipc/botLearningTracker.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -230,6 +231,7 @@ test('createHostMemoryReceipts persists botLearning and memoryReads and strips u
 
   const receipts = createHostMemoryReceipts({
     isSharedSession: (id) => id === 'task-shared',
+    tracker: createBotLearningTracker(),
   });
 
   const makeSession = (id: string) => ({
@@ -267,4 +269,62 @@ test('createHostMemoryReceipts persists botLearning and memoryReads and strips u
   const meta2 = JSON.parse(row2.agent_meta) as { memoryReads?: Array<{ key: string; scope?: string }> };
   assert.deepEqual(meta2.memoryReads, [{ key: 'project_public.md', title: 'Current repo rule', scope: 'project' }]);
   assert.ok(published.length >= 2);
+});
+
+test('createHostMemoryReceipts shares the global botLearningTracker so V2 teammate native file edits emit saved receipts', async (t) => {
+  const f = await setupFixture(t);
+  f.sqlite.exec(`
+    INSERT INTO bot_profiles(id, display_name, current_version, created_at, updated_at) VALUES ('bot-1', 'Bot', 1, 1, 1);
+    INSERT INTO sessions(id, source, status, created_at, updated_at) VALUES ('bot-v2-task', 'bot', 'active', 1, 1);
+    INSERT INTO bot_session_links(id, bot_id, session_id, role, created_at) VALUES ('link-bot-1', 'bot-1', 'bot-v2-task', 'canonical', 1);
+    INSERT INTO messages(id, client_id, session_id, role, content, agent_meta, created_at)
+      VALUES ('m-bot', 'reply-bot-1', 'bot-v2-task', 'assistant', 'saved', '{}', 1000);
+  `);
+
+  const published: unknown[] = [];
+  const history = createHostEventPersistence({
+    isCurrent: () => true,
+    persistMessage: async () => { throw new Error('unused'); },
+    publish: (event) => published.push(event),
+    onPersistenceError: () => {},
+  });
+
+  const receipts = createHostMemoryReceipts({ isSharedSession: () => false });
+  const memoryFile = '/bot/workspace/.cindy/memory/project_deploy.md';
+  let observedPaths: readonly string[] = [];
+  botLearningTracker.markProjectTeammate('bot-v2-task', async (writtenPaths) => {
+    observedPaths = writtenPaths;
+    if (!writtenPaths.includes(memoryFile)) return [];
+    return [{ kind: 'memory', key: 'project_deploy.md', title: 'Deploy rules', action: 'created', scope: 'project' }];
+  });
+  t.after(() => botLearningTracker.markProjectTeammate('bot-v2-task'));
+
+  const session = {
+    id: 'bot-v2-task',
+    instanceId: 'inst-bot-v2',
+    agentKind: 'acp',
+    remoteHostId: null,
+    getTurnGeneration: () => 1,
+  } as unknown as Session;
+
+  receipts.observeTurn(session, 1, history);
+  receipts.observeEvent(session, {
+    type: 'tool_use',
+    sessionTurnGeneration: 1,
+    data: { toolUseId: 'tu-1', toolName: 'Write', acpKind: 'edit', input: { file_path: memoryFile } },
+  } as unknown as AgentEvent, history);
+  receipts.observeEvent(session, {
+    type: 'tool_result_full',
+    sessionTurnGeneration: 1,
+    data: { toolUseId: 'tu-1', isError: false },
+  } as unknown as AgentEvent, history);
+  receipts.sealTurn(session, { type: 'done', sessionTurnGeneration: 1 } as unknown as AgentEvent, 'reply-bot-1');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await history.drain();
+
+  assert.deepEqual(observedPaths, [memoryFile]);
+  const row = f.sqlite.prepare('SELECT agent_meta FROM messages WHERE client_id = ?').get('reply-bot-1') as { agent_meta: string };
+  const meta = JSON.parse(row.agent_meta) as { botLearning?: Array<{ key: string; title: string; scope?: string }> };
+  assert.deepEqual(meta.botLearning, [{ kind: 'memory', key: 'project_deploy.md', title: 'Deploy rules', action: 'created', scope: 'project' }]);
+  assert.ok(published.length >= 1);
 });

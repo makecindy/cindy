@@ -23,6 +23,11 @@ import {
   MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
   shouldHandoffAfterContextAssessment,
 } from '../../shared/modelSwitchAssessment.js';
+import {
+  SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
+  SharedMemoryScrubBlockedError,
+} from '../im/shared/channelSessionLanes.js';
+export { SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE, SharedMemoryScrubBlockedError };
 import { decideCindyCompression } from './cindyContextCompression.js';
 import {
   buildHandoff,
@@ -1064,13 +1069,19 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     if (!sessionRow || sessionRow.status === 'deleted') return false;
     if (sessionRow.remoteHostId) return false;
     const pluginEngine = sessionRow.agentKind === 'acp';
-    if (pluginEngine && !deps.getRuntimeSession) return false;
+    const sharedMemoryScrub = await deps.needsSharedAccountIndexRebuild?.(sessionId, sessionRow) ?? false;
+    if (pluginEngine && !deps.getRuntimeSession) {
+      if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
+      return false;
+    }
     const live = deps.getLiveSession(sessionId);
     const runtime = pluginEngine ? deps.getRuntimeSession?.(sessionId) : live;
-    if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) return false;
+    if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) {
+      if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
+      return false;
+    }
     if (!sessionRow.sdkSessionId && !runtime) return false;
     const accountHandoff = await deps.needsNativeSessionHandoff?.(sessionId, sessionRow) ?? false;
-    const sharedMemoryScrub = await deps.needsSharedAccountIndexRebuild?.(sessionId, sessionRow) ?? false;
     const forcedHandoff = accountHandoff || sharedMemoryScrub;
     if (!sessionRow.sdkSessionId && !forcedHandoff) return false;
     const botChat = isBotChatContext(sessionRow);
@@ -1144,7 +1155,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const pendingIndex = pendingOutbound
       ? replaySource.findIndex((message) => message.clientId === lastUser?.clientId)
       : -1;
-    if (pendingOutbound && pendingIndex < 0 && !sharedMemoryScrub) return false;
+    if (pendingOutbound && pendingIndex < 0) {
+      if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
+      return false;
+    }
     const handoffMessages = (pendingIndex >= 0 ? replaySource.slice(0, pendingIndex) : replaySource)
       .filter((message) => message.role !== 'error');
     signal.throwIfAborted();
@@ -1327,7 +1341,15 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     },
 
     async prepareUnhealthySession(sessionId: string): Promise<boolean> {
-      if (inFlight.has(sessionId)) return false;
+      if (inFlight.has(sessionId)) {
+        if (deps.needsSharedAccountIndexRebuild) {
+          const row = await deps.getSessionRow(sessionId);
+          if (row && row.status !== 'deleted' && !row.remoteHostId && await deps.needsSharedAccountIndexRebuild(sessionId, row)) {
+            throw new SharedMemoryScrubBlockedError();
+          }
+        }
+        return false;
+      }
       const controller = new AbortController();
       inFlight.set(sessionId, controller);
       try {

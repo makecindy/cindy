@@ -4906,6 +4906,68 @@ describe('message source notes', () => {
     }
   });
 
+  it('pauses send without dispatching when shared session account-index scrub is blocked or cannot recycle', async () => {
+    const {
+      SharedMemoryScrubBlockedError,
+      forgetNotedChannelSessionsForTest,
+      noteSessionStartAccountIndex,
+    } = await import('../../im/shared/channelSessionLanes.js');
+    forgetNotedChannelSessionsForTest();
+    try {
+      const blocked = setup();
+      blocked.deps.prepareUnhealthySession = vi.fn(async () => {
+        throw new SharedMemoryScrubBlockedError();
+      });
+      const blockedResult = await blocked.transaction.sendToAgentAccepted('session-scrub-blocked', 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'm-blocked',
+          content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-scrub-blocked' } as never,
+        },
+      });
+      expect(blockedResult).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(blocked.session.send).not.toHaveBeenCalled();
+
+      await noteSessionStartAccountIndex('session-stuck-index', true);
+      const stuck = setup();
+      stuck.deps.closeSessionIfCurrent = vi.fn(async () => undefined);
+      const stuckResult = await stuck.transaction.sendToAgentAccepted(
+        'session-stuck-index',
+        'hello',
+        { agentKind: 'claude-code', workingDir: '/tmp/w' },
+        {
+          persistUserMessage: {
+            clientId: 'm-stuck',
+            content: 'hello',
+            sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-stuck-index' } as never,
+          },
+        },
+      );
+      expect(stuckResult).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(stuck.session.send).not.toHaveBeenCalled();
+
+      const coldDirty = setup();
+      coldDirty.deps.getSession = vi.fn(() => undefined);
+      coldDirty.deps.bootstrapSession = vi.fn();
+      const coldResult = await coldDirty.transaction.sendToAgentAccepted(
+        'session-cold-dirty',
+        'hello',
+        { agentKind: 'acp', workingDir: '/tmp/w', resumeSessionId: 'acp-old-native' },
+        {
+          persistUserMessage: {
+            clientId: 'm-cold',
+            content: 'hello',
+            sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-cold-dirty' } as never,
+          },
+        },
+      );
+      expect(coldResult).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(coldDirty.deps.bootstrapSession).not.toHaveBeenCalled();
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
   it('skips the source note for hidden host instructions and automatic continuations', async () => {
     const hidden = setup();
     await hidden.transaction.sendToAgentAccepted('session-1', 'continue', undefined, {

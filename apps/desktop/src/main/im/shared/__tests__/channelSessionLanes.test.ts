@@ -55,9 +55,9 @@ describe('channel shared sessions', () => {
     })).toBe(false);
   });
 
-  it('keeps the mark across an app restart', () => {
+  it('keeps the mark across an app restart', async () => {
     expect(isSharedChannelSession('group-task')).toBe(false);
-    noteSharedChannelSession('group-task');
+    await noteSharedChannelSession('group-task');
     expect(isSharedChannelSession('group-task')).toBe(true);
 
     forgetNotedChannelSessionsForTest();
@@ -66,30 +66,30 @@ describe('channel shared sessions', () => {
     expect(isSharedChannelSession('owner-dm-task')).toBe(false);
   });
 
-  it('holds within the running app when the mark cannot be saved', () => {
+  it('holds within the running app when the mark cannot be saved', async () => {
     state.dir = '';
-    noteSharedChannelSession('group-task');
+    await noteSharedChannelSession('group-task');
     expect(isSharedChannelSession('group-task')).toBe(true);
   });
 
-  it('still marks a task in the running app when the saved file is damaged, and leaves that file alone', () => {
+  it('still marks a task in the running app when the saved file is damaged, and leaves that file alone', async () => {
     const file = path.join(state.dir, 'channel-shared-sessions.json');
     writeFileSync(file, '{ not json', 'utf8');
 
-    noteSharedChannelSession('group-task');
+    await noteSharedChannelSession('group-task');
 
     expect(isSharedChannelSession('group-task')).toBe(true);
     expect(readFileSync(file, 'utf8')).toBe('{ not json');
   });
 
-  it('flags a running task that carries the account index once its conversation becomes shared', () => {
-    noteSessionStartAccountIndex('desktop-task', true);
+  it('flags a running task that carries the account index once its conversation becomes shared', async () => {
+    await noteSessionStartAccountIndex('desktop-task', true);
     expect(sharedSessionCarriesAccountIndex('desktop-task')).toBe(false);
 
-    noteSharedChannelSession('desktop-task');
+    await noteSharedChannelSession('desktop-task');
     expect(sharedSessionCarriesAccountIndex('desktop-task')).toBe(true);
 
-    noteSessionStartAccountIndex('desktop-task', false);
+    await noteSessionStartAccountIndex('desktop-task', false, { shared: true });
     expect(sharedSessionCarriesAccountIndex('desktop-task')).toBe(false);
   });
 
@@ -99,30 +99,60 @@ describe('channel shared sessions', () => {
     expect(isNativeSessionCleanOfAccountIndex('any-task')).toBe(false);
   });
 
-  it('requires scrubbing shared ACP / Codex native sessions until started fresh without the account index', () => {
+  it('requires scrubbing shared ACP / Codex native sessions until started fresh without the account index', async () => {
     const acpRow = { agentKind: 'acp', sdkSessionId: 'acp-native-1', remoteHostId: null };
     const codexRow = { agentKind: 'codex', sdkSessionId: 'thread-1', remoteHostId: null };
     const ccRow = { agentKind: 'cc', sdkSessionId: 'cc-1', remoteHostId: null };
 
-    noteSessionStartAccountIndex('priv-acp', true);
+    await noteSessionStartAccountIndex('priv-acp', true);
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(false);
 
-    noteSharedChannelSession('priv-acp');
+    await noteSharedChannelSession('priv-acp');
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(true);
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', codexRow)).toBe(true);
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', ccRow)).toBe(false);
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', { ...acpRow, sdkSessionId: null })).toBe(false);
 
-    noteSessionStartAccountIndex('priv-acp', false, { resumed: true });
+    await noteSessionStartAccountIndex('priv-acp', false, { resumed: true, shared: true });
     expect(isNativeSessionCleanOfAccountIndex('priv-acp')).toBe(false);
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(true);
 
     forgetNotedChannelSessionsForTest();
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(true);
 
-    noteSessionStartAccountIndex('priv-acp', false, { resumed: false });
+    await noteSessionStartAccountIndex('priv-acp', false, { resumed: false, shared: true });
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(false);
     forgetNotedChannelSessionsForTest();
     expect(sharedNativeSessionNeedsAccountIndexScrub('priv-acp', acpRow)).toBe(false);
+  });
+
+  it('keeps sessions and cleanNativeSessions intact under concurrent atomic updates and ignores orphan clean entries', async () => {
+    const acpRow = { agentKind: 'acp', sdkSessionId: 'acp-native-1', remoteHostId: null };
+    await noteSessionStartAccountIndex('private-disabled-mem', false, { resumed: false, shared: false });
+    expect(isNativeSessionCleanOfAccountIndex('private-disabled-mem')).toBe(false);
+
+    const file = path.join(state.dir, 'channel-shared-sessions.json');
+    writeFileSync(
+      file,
+      JSON.stringify({ sessions: ['existing-shared'], cleanNativeSessions: ['orphan-private', 'existing-shared'] }),
+      'utf8',
+    );
+    forgetNotedChannelSessionsForTest();
+    expect(isNativeSessionCleanOfAccountIndex('orphan-private')).toBe(false);
+    expect(isNativeSessionCleanOfAccountIndex('existing-shared')).toBe(true);
+
+    await Promise.all([
+      noteSharedChannelSession('shared-from-desktop'),
+      noteSessionStartAccountIndex('clean-from-host', false, { resumed: false, shared: true }),
+    ]);
+
+    forgetNotedChannelSessionsForTest();
+    expect(isSharedChannelSession('existing-shared')).toBe(true);
+    expect(isSharedChannelSession('shared-from-desktop')).toBe(true);
+    expect(isSharedChannelSession('clean-from-host')).toBe(true);
+    expect(isNativeSessionCleanOfAccountIndex('existing-shared')).toBe(true);
+    expect(isNativeSessionCleanOfAccountIndex('clean-from-host')).toBe(true);
+    expect(sharedNativeSessionNeedsAccountIndexScrub('shared-from-desktop', acpRow)).toBe(true);
+    expect(sharedNativeSessionNeedsAccountIndexScrub('clean-from-host', acpRow)).toBe(false);
   });
 });

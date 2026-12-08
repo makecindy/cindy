@@ -1718,13 +1718,8 @@ export class CodexAgent extends BaseAgent {
     workingDir: string,
     remoteHostId?: string,
     signal?: AbortSignal,
-    projectDir?: string | null,
   ): Promise<string> {
-    return resolveMemoryScopeKey(
-      workingDir,
-      remoteHostId,
-      signal || projectDir ? { ...(signal ? { signal } : {}), ...(projectDir ? { projectDir } : {}) } : undefined,
-    );
+    return resolveMemoryScopeKey(workingDir, remoteHostId, signal ? { signal } : undefined);
   }
 
   async syncThreadArchiveState(opts: {
@@ -3556,12 +3551,10 @@ assertRouteCurrent();
       const prepPromise = (async () => {
         let scopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
         if (!opts.makerMemoryScopeKey) {
-          const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
           const probe = this.resolveMemoryScopeKeyForStart(
             opts.workingDir,
             opts.remoteHostId,
             memoryPrepAbort.signal,
-            memoryScopeProjectDir,
           );
           scopeProbePromise = probe;
           try {

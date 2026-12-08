@@ -454,7 +454,6 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实 Git smoke', (
       const alias = [location, 'child', '..', '.', ''].join(path.sep);
       const options = withFailingProbe ? {
         execGit: async () => { throw new Error('Git unavailable'); },
-        projectDir: plainDir,
       } : undefined;
       expect(await resolveMemoryScopeKey(alias, null, options)).toBe(location);
       expect(await resolveMemoryScopeKey(location, null, options)).toBe(location);
@@ -464,24 +463,10 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实 Git smoke', (
     }
   });
 
-  it('Git 探测失败且工作目录有 Git 标记时不回落到其他项目', async () => {
+  it('Git 探测失败时保留工作目录作用域', async () => {
     const probe: GitProbe = async () => { throw new Error('git probe timed out'); };
-    const options = { execGit: probe, projectDir: repoRoot };
+    const options = { execGit: probe };
     expect(await resolveMemoryScopeKey(sub, null, options)).toBe(sub);
     expect(await resolveMemoryScopeKey(sub, null, options)).toBe(sub);
-  });
-
-  it('非 Git workingDir 归属于 Git projectDir 时回落到 projectDir 的主仓库根; Git workingDir 绝不被覆盖', async () => {
-    const externalWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), 'external-automation-ws-'));
-    const plainProject = await fs.mkdtemp(path.join(os.tmpdir(), 'plain-project-dir-'));
-    try {
-      expect(await resolveMemoryScopeKey(externalWorkspace, null, { projectDir: sub })).toBe(repoRoot);
-      expect(await resolveMemoryScopeKey(externalWorkspace, null, { projectDir: plainProject })).toBe(plainProject);
-      expect(await resolveMemoryScopeKey(externalWorkspace)).toBe(externalWorkspace);
-      expect(await resolveMemoryScopeKey(sub, null, { projectDir: plainProject })).toBe(repoRoot);
-    } finally {
-      await fs.rm(externalWorkspace, { recursive: true, force: true });
-      await fs.rm(plainProject, { recursive: true, force: true });
-    }
   });
 });

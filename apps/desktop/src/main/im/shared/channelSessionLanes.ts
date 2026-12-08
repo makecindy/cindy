@@ -9,6 +9,18 @@ import { isGuestTurnAuthority } from './channelToolPolicy';
 
 const log = desktopMakerLogger.child('channel-shared-sessions');
 
+export const SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE =
+  'Cannot safely clear the account memory index from this shared session before sending; please retry.';
+
+export class SharedMemoryScrubBlockedError extends Error {
+  readonly code = 'PRECONDITION_FAILED' as const;
+
+  constructor(message = SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE) {
+    super(message);
+    this.name = 'SharedMemoryScrubBlockedError';
+  }
+}
+
 const MAX_ENTRIES = 16_384;
 
 interface SharedSessionsFile {
@@ -23,10 +35,16 @@ function normalizeIds(raw: unknown): string[] {
 
 function normalize(raw: unknown): SharedSessionsFile {
   const obj = raw && typeof raw === 'object' ? (raw as { sessions?: unknown; cleanNativeSessions?: unknown }) : undefined;
+  const sessions = normalizeIds(obj?.sessions);
+  const sessionSet = new Set(sessions);
   return {
-    sessions: normalizeIds(obj?.sessions),
-    cleanNativeSessions: normalizeIds(obj?.cleanNativeSessions),
+    sessions,
+    cleanNativeSessions: normalizeIds(obj?.cleanNativeSessions).filter((id) => sessionSet.has(id)),
   };
+}
+
+function appendBounded(ids: readonly string[], id: string): string[] {
+  return ids.includes(id) ? [...ids] : [...ids, id].slice(-MAX_ENTRIES);
 }
 
 const store = createOverrideSettingsFile<SharedSessionsFile>({
@@ -52,6 +70,15 @@ export function isSharedChannelTurn(turn: {
 }
 
 const notedThisProcess = new Set<string>();
+const persistedSharedThisProcess = new Set<string>();
+const persistedCleanThisProcess = new Set<string>();
+let ledgerWriteTail: Promise<void> = Promise.resolve();
+
+function enqueueLedgerWrite(task: () => Promise<void>): Promise<void> {
+  const run = ledgerWriteTail.then(task, task);
+  ledgerWriteTail = run.then(() => undefined, () => undefined);
+  return run;
+}
 
 function readState(): SharedSessionsFile {
   store.invalidateIfChanged();
@@ -75,13 +102,23 @@ export function isSharedChannelSession(sessionId: string): boolean {
   }
 }
 
-export function noteSharedChannelSession(sessionId: string): void {
-  if (!sessionId || notedThisProcess.has(sessionId)) return;
+export async function noteSharedChannelSession(sessionId: string): Promise<void> {
+  if (!sessionId) return;
   notedThisProcess.add(sessionId);
   try {
-    const sessions = readSessions();
-    if (sessions.includes(sessionId)) return;
-    store.writePatch({ sessions: [...sessions, sessionId].slice(-MAX_ENTRIES) });
+    await enqueueLedgerWrite(async () => {
+      const file = ownerScopedPath('channel-shared-sessions.json');
+      const persistedKey = `${file}\n${sessionId}`;
+      if (persistedSharedThisProcess.has(persistedKey)) return;
+      await store.updateAtomic((current) => {
+        if (current.value.sessions.includes(sessionId)) return null;
+        const sessions = appendBounded(current.value.sessions, sessionId);
+        const sessionSet = new Set(sessions);
+        const cleanNativeSessions = (current.value.cleanNativeSessions ?? []).filter((id) => sessionSet.has(id));
+        return { sessions, cleanNativeSessions };
+      });
+      persistedSharedThisProcess.add(persistedKey);
+    });
   } catch (error) {
     log.warn('channel shared session could not be saved; it holds until this app restarts', {
       error: error instanceof Error ? error.message : String(error),
@@ -102,34 +139,50 @@ export function isNativeSessionCleanOfAccountIndex(sessionId: string): boolean {
   }
 }
 
-export function noteSessionStartAccountIndex(
+export async function noteSessionStartAccountIndex(
   sessionId: string,
   included: boolean,
-  options?: { resumed?: boolean },
-): void {
+  options?: { resumed?: boolean; shared?: boolean },
+): Promise<void> {
   if (!sessionId) return;
   if (included) {
     startedWithAccountIndex.add(sessionId);
     cleanNativeThisProcess.delete(sessionId);
-    try {
-      const clean = readState().cleanNativeSessions ?? [];
-      if (clean.includes(sessionId)) {
-        store.writePatch({ cleanNativeSessions: clean.filter((id) => id !== sessionId) });
-      }
-    } catch {
-    }
     return;
   }
   startedWithAccountIndex.delete(sessionId);
-  if (options?.resumed) return;
+  if (options?.resumed || !options?.shared) return;
+  notedThisProcess.add(sessionId);
   cleanNativeThisProcess.add(sessionId);
   try {
-    const clean = readState().cleanNativeSessions ?? [];
-    if (!clean.includes(sessionId)) {
-      store.writePatch({ cleanNativeSessions: [...clean, sessionId].slice(-MAX_ENTRIES) });
-    }
-  } catch {
+    await enqueueLedgerWrite(async () => {
+      const file = ownerScopedPath('channel-shared-sessions.json');
+      const persistedKey = `${file}\n${sessionId}`;
+      if (persistedSharedThisProcess.has(persistedKey) && persistedCleanThisProcess.has(persistedKey)) return;
+      await store.updateAtomic((current) => {
+        const hasSession = current.value.sessions.includes(sessionId);
+        const hasClean = (current.value.cleanNativeSessions ?? []).includes(sessionId);
+        if (hasSession && hasClean) return null;
+        const sessions = appendBounded(current.value.sessions, sessionId);
+        const sessionSet = new Set(sessions);
+        const cleanNativeSessions = appendBounded(
+          (current.value.cleanNativeSessions ?? []).filter((id) => sessionSet.has(id)),
+          sessionId,
+        );
+        return { sessions, cleanNativeSessions };
+      });
+      persistedSharedThisProcess.add(persistedKey);
+      persistedCleanThisProcess.add(persistedKey);
+    });
+  } catch (error) {
+    log.warn('shared session clean state could not be saved; it holds until this app restarts', {
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
+}
+
+export function isNotedSharedChannelSessionInProcess(sessionId: string): boolean {
+  return Boolean(sessionId) && notedThisProcess.has(sessionId);
 }
 
 export function sharedSessionCarriesAccountIndex(sessionId: string, isShared?: boolean): boolean {
@@ -149,6 +202,8 @@ export function sharedNativeSessionNeedsAccountIndexScrub(
 
 export function forgetNotedChannelSessionsForTest(): void {
   notedThisProcess.clear();
+  persistedSharedThisProcess.clear();
+  persistedCleanThisProcess.clear();
   startedWithAccountIndex.clear();
   cleanNativeThisProcess.clear();
 }

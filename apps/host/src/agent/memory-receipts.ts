@@ -12,9 +12,10 @@ import {
   type MemoryReadReceipt,
 } from '@cindy/maker-shared/memory-reads';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { isSharedChannelSession } from '../../../desktop/src/main/im/shared/channelSessionLanes.js';
 import { tryGetDbClient } from '../../../desktop/src/main/localDb/client/current.js';
-import { createBotLearningTracker } from '../../../desktop/src/main/maker-ipc/botLearningTracker.js';
+import { botLearningTracker, type createBotLearningTracker } from '../../../desktop/src/main/maker-ipc/botLearningTracker.js';
 import type { AgentMeta } from '../../../desktop/src/renderer/lib/ccAgent.types.js';
 import { LOGGER } from './runtime.js';
 
@@ -44,9 +45,11 @@ function sessionShowsReceipts(source: string | null, botRole: string | null): bo
 
 export function createHostMemoryReceipts(opts?: {
   isSharedSession?: (sessionId: string) => boolean;
+  tracker?: ReturnType<typeof createBotLearningTracker>;
 }) {
-  const tracker = createBotLearningTracker();
-  const checkShared = opts?.isSharedSession ?? isSharedChannelSession;
+  const tracker = opts?.tracker ?? botLearningTracker;
+  const checkShared = opts?.isSharedSession
+    ?? ((sessionId: string) => isSharedChannelSession(sessionId) || isSessionSharedTaskActive(sessionId));
 
   function makeSavePublisher(sessionId: string, history: HostReceiptPersistence) {
     const owner = activeOwnerScopeKey();

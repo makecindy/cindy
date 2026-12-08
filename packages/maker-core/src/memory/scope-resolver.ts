@@ -14,7 +14,6 @@ export interface ResolveMemoryScopeKeyDeps {
   execGit?: GitProbe;
   now?: () => number;
   signal?: AbortSignal;
-  projectDir?: string | null;
 }
 
 const GIT_PROBE_TIMEOUT_MS = 3_000;
@@ -112,13 +111,8 @@ interface InFlightProbe {
   activeCallers: number;
 }
 
-interface LocalScopeResolution {
-  scopeKey: string;
-  inGitRepo: boolean;
-}
-
 interface CacheEntry {
-  value: Promise<LocalScopeResolution>;
+  value: Promise<string>;
   expiresAt: number;
   inFlight?: InFlightProbe;
 }
@@ -129,7 +123,7 @@ function attachInFlightCaller(
   cacheKey: string,
   entry: CacheEntry,
   signal?: AbortSignal,
-): Promise<LocalScopeResolution> {
+): Promise<string> {
   const inFlight = entry.inFlight;
   if (!inFlight) return entry.value;
   inFlight.activeCallers += 1;
@@ -155,8 +149,8 @@ export function __clearMemoryScopeKeyCacheForTests(): void {
 
 function resolveLocalScopeKey(
   workingDir: string,
-  deps?: Pick<ResolveMemoryScopeKeyDeps, 'execGit' | 'now' | 'signal'>,
-): Promise<LocalScopeResolution> {
+  deps?: ResolveMemoryScopeKeyDeps,
+): Promise<string> {
   const execGit = deps?.execGit;
   const now = deps?.now ?? (() => Date.now());
   const signal = deps?.signal;
@@ -167,23 +161,22 @@ function resolveLocalScopeKey(
   const controller = new AbortController();
   const inFlight: InFlightProbe = { controller, activeCallers: 0 };
   const entry: CacheEntry = {
-    value: Promise.resolve({ scopeKey: workingDir, inGitRepo: false }),
+    value: Promise.resolve(workingDir),
     expiresAt: now() + CACHE_TTL_MS,
     inFlight,
   };
-  entry.value = (async (): Promise<LocalScopeResolution> => {
+  entry.value = (async (): Promise<string> => {
     try {
-      if (controller.signal.aborted) return { scopeKey: workingDir, inGitRepo: false };
+      if (controller.signal.aborted) return workingDir;
       const cwd = path.normalize(workingDir);
       const hasMarker = execGit ? undefined : await hasGitMarkerUpward(cwd);
       if (hasMarker === false || controller.signal.aborted) {
-        return { scopeKey: workingDir, inGitRepo: false };
+        return workingDir;
       }
       const resolved = await canonicalizeLocalWorkdir(workingDir, execGit ?? defaultExecGit, controller.signal)
         .catch(() => null);
-      if (resolved?.inGitRepo) return resolved;
-      if (controller.signal.aborted) return { scopeKey: workingDir, inGitRepo: false };
-      return { scopeKey: workingDir, inGitRepo: hasMarker ?? await hasGitMarkerUpward(cwd) };
+      if (resolved) return resolved;
+      return workingDir;
     } finally {
       entry.inFlight = undefined;
       if (controller.signal.aborted && scopeKeyCache.get(cacheKey) === entry) {
@@ -211,30 +204,15 @@ export async function resolveMemoryScopeKey(
   }
   const scopePath = normalizeLocalMemoryPath(workingDir);
   if (deps?.signal?.aborted) return scopePath;
-
-  const local = await resolveLocalScopeKey(scopePath, deps);
-  const projectDir = deps?.projectDir?.trim();
-  if (
-    local.inGitRepo
-    || !projectDir
-    || deps?.signal?.aborted
-    || samePath(path.normalize(projectDir), path.normalize(workingDir))
-  ) {
-    return local.scopeKey;
-  }
-  return resolveMemoryScopeKey(projectDir, undefined, {
-    execGit: deps?.execGit,
-    now: deps?.now,
-    signal: deps?.signal,
-  });
+  return resolveLocalScopeKey(scopePath, deps);
 }
 
 async function canonicalizeLocalWorkdir(
   workingDir: string,
   execGit: GitProbe,
   signal?: AbortSignal,
-): Promise<LocalScopeResolution> {
-  if (signal?.aborted) return { scopeKey: workingDir, inGitRepo: false };
+): Promise<string> {
+  if (signal?.aborted) return workingDir;
   const cwd = path.normalize(workingDir);
   const out = await execGit(
     [
@@ -247,34 +225,34 @@ async function canonicalizeLocalWorkdir(
     cwd,
     signal,
   );
-  if (signal?.aborted) return { scopeKey: workingDir, inGitRepo: false };
+  if (signal?.aborted) return workingDir;
   const [toplevelRaw, gitDirRaw, commonDirRaw, superRaw] = out.split('\n');
   const toplevel = resolveGitDirOutput(toplevelRaw ?? '', cwd);
   const gitDir = resolveGitDirOutput(gitDirRaw ?? '', cwd);
   const commonDir = resolveGitDirOutput(commonDirRaw ?? '', cwd);
   const directSuper = resolveGitDirOutput(superRaw ?? '', cwd);
-  if (!toplevel || !gitDir || !commonDir) return { scopeKey: workingDir, inGitRepo: false };
+  if (!toplevel || !gitDir || !commonDir) return workingDir;
 
   const outermostSuper = directSuper
     ? await walkOutermostSuperproject(directSuper, execGit, signal)
     : null;
-  if (signal?.aborted) return { scopeKey: workingDir, inGitRepo: false };
+  if (signal?.aborted) return workingDir;
   if (!outermostSuper) {
     if (samePath(gitDir, commonDir)) {
-      return { scopeKey: await callerSpelledRoot(workingDir, cwd, toplevel), inGitRepo: true };
+      return callerSpelledRoot(workingDir, cwd, toplevel);
     }
     if (path.basename(commonDir) !== '.git') {
-      return { scopeKey: await callerSpelledRoot(workingDir, cwd, toplevel), inGitRepo: true };
+      return callerSpelledRoot(workingDir, cwd, toplevel);
     }
   }
 
   const mappingRoot = outermostSuper ?? toplevel;
   const mainRoot = await resolveMainWorktreeRoot(mappingRoot, execGit, signal);
-  if (signal?.aborted) return { scopeKey: workingDir, inGitRepo: false };
+  if (signal?.aborted) return workingDir;
   if (!mainRoot || samePath(mappingRoot, mainRoot)) {
-    return { scopeKey: await callerSpelledRoot(workingDir, cwd, mappingRoot), inGitRepo: true };
+    return callerSpelledRoot(workingDir, cwd, mappingRoot);
   }
-  return { scopeKey: mainRoot, inGitRepo: true };
+  return mainRoot;
 }
 
 function trimTrailingSeparators(value: string): string {

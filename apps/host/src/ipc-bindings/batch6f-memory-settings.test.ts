@@ -573,7 +573,7 @@ test('Host startup hook registers account-index state so attaching a running tas
   assert.equal(privateOpts.makerMemoryIndexSnapshot, undefined);
   assert.equal(sharedSessionCarriesAccountIndex('host-task-1'), false);
 
-  noteSharedChannelSession('host-task-1');
+  await noteSharedChannelSession('host-task-1');
   assert.equal(sharedSessionCarriesAccountIndex('host-task-1'), true);
   assert.equal(isNativeSessionCleanOfAccountIndex('host-task-1'), false);
 
