@@ -169,12 +169,15 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
 
   it('does not retry a probe that already burned its time budget', async () => {
     helperPrints('ready');
-    desktopOpen.mockImplementation(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1_100));
+    let now = 1_000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    desktopOpen.mockImplementationOnce(async () => {
+      now = 9_000;
       throw new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE');
     });
     expect(await readWindowsDesktopSupport()).toBe('missing');
     expect(desktopOpen).toHaveBeenCalledTimes(1);
+    clock.mockRestore();
   });
 
   it('verifies a fresh install instead of joining a read that started during it', async () => {
