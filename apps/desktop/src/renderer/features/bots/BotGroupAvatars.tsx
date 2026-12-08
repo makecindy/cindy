@@ -67,7 +67,7 @@ export function BotGroupSidebarAvatar({
           return (
             <span
               key={member.botId}
-              className="absolute flex rounded-full p-0.5"
+              className={cn('absolute flex rounded-full', compact && visible.length === 5 ? 'p-px' : 'p-0.5')}
               style={{
                 width: `${diameter}%`,
                 height: `${diameter}%`,

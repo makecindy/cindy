@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Lokale App · Vollzugriff",
+    "clientPermissions": "Lokale App · Nur App-Werkzeuge",
+    "permissionsManaged": "Die lokale App verwaltet die Berechtigungen für diese Aufgabe.",
     "createVisibleSessions": "Sichtbare Sitzungen in Cindy erstellen",
     "createVisibleSessionsHint": "Gilt für Sitzungen, die diese App ab sofort öffnet. Nachrichten werden in Cindy gespeichert; vorhandene Sitzungen bleiben beim Ausschalten erhalten.",
     "saveFailed": "Diese Einstellung konnte nicht gespeichert werden. Versuche es erneut.",
@@ -14589,6 +14592,9 @@
         "dissolve": "Gruppe auflösen",
         "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Arbeiten werden für alle gestoppt, und Einladungen laufen ab. Mitglieder behalten Zugriff auf den Verlauf, den sie bereits lesen können.",
         "hide": "Aus meiner Liste entfernen",
+        "hiddenGroups": "Ausgeblendete Gruppenchats",
+        "hiddenGroupsEmpty": "Keine ausgeblendeten Gruppenchats",
+        "unhide": "Einblenden",
         "hideNote": "Entferne diesen Chat auf allen deinen Geräten aus deiner Liste. Dies ändert weder die Mitgliedschaft noch löscht es den Verlauf, stoppt laufende Arbeiten oder wirkt sich auf andere Mitglieder aus.",
         "leave": "Gruppe verlassen",
         "leaveNote": "Du und deine Freunde verlassen diese Gruppe. Du erhältst keine neuen Nachrichten mehr und verlierst den Zugriff auf den Verlauf.",
@@ -14609,6 +14615,15 @@
           "release": "Release",
           "repo": "Repository"
         }
+      },
+      "failureHint": {
+        "title": "Fehlgeschlagene Antworten",
+        "one": "{{name}} konnte nicht antworten",
+        "oneAnonymous": "1 fehlgeschlagene Antwort",
+        "many_one": "{{count}} fehlgeschlagene Antwort",
+        "many_other": "{{count}} fehlgeschlagene Antworten",
+        "inlineMany": "{{names}} und {{count}} Begleiter konnten nicht antworten",
+        "dismissAll": "Alle löschen"
       }
     },
     "joined": {
@@ -18219,6 +18234,7 @@
       "acpImagePromptTooLarge": "Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.",
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
+      "upstreamServerError": "Der Dienst des Modellanbieters meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
       "upstreamStatusError": "Der Dienst des Modellanbieters meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
       "messageNotSent": "Deine Nachricht wurde nicht gesendet.",
       "sharedTurnBusy": "Deine Nachricht wurde nicht gesendet. Der Computer, auf dem der Agent läuft, bearbeitet noch die vorherige Nachricht. Versuche es gleich noch einmal.",
@@ -18319,6 +18335,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} ist vorübergehend ausgelastet und hat keine freie Kapazität. Versuche es später erneut oder wechsle das Modell.",
       "streamInterruptedWithProvider": "Die Antwortübertragung von {{provider}} wurde unterbrochen. Klicke auf „Erneut versuchen“.",
       "streamInterruptedNoRetryWithProvider": "Die Antwortübertragung von {{provider}} wurde unterbrochen. Bitte versuche es später erneut.",
+      "upstreamServerErrorWithProvider": "Der Dienst von {{provider}} meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
       "upstreamStatusErrorWithProvider": "Der Dienst von {{provider}} meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
       "modelAccessDeniedWithProvider": "Dein {{provider}}-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
       "providerQuotaExhaustedWithProvider": "Dein {{provider}}-Konto hat nicht genügend Kontingent oder Guthaben. Bitte prüfe dein Konto.",
@@ -23520,6 +23537,10 @@
       "remoteCodexNoSourceDescription": "Auf „{{device}}“ ist keine Modellquelle für Codex verbunden, daher können von hier aus keine Sitzungen gestartet werden. Öffne {{appName}} auf diesem Gerät, melde dich bei OpenAI an oder verbinde unter Einstellungen → Anbieter eine andere Quelle und versuche es dann erneut.",
       "remoteCcNoSourceTitle": "Keine Claude-Quelle auf dem Remote-Gerät verbunden",
       "remoteCcNoSourceDescription": "Auf „{{device}}“ ist keine Claude-Modellquelle verbunden, daher können von hier aus keine Sitzungen gestartet werden. Öffne {{appName}} auf diesem Gerät, verbinde unter Einstellungen → Anbieter eine Quelle und versuche es dann erneut.",
+      "remoteModelUnavailableTitle": "Dieses Modell kann nicht verwendet werden",
+      "remoteModelUnavailableDescription": "Dieses Modell konnte gerade nicht geladen werden. Versuche es später erneut oder wähle ein anderes Modell, um fortzufahren.",
+      "remotePiNoSourceTitle": "Keine Pi-Quelle auf dem Remote-Gerät verbunden",
+      "remotePiNoSourceDescription": "Auf „{{device}}“ ist keine Pi-Modellquelle verbunden, daher können von hier aus keine Sitzungen gestartet werden. Öffne {{appName}} auf diesem Gerät, verbinde unter Einstellungen → Anbieter eine Quelle und versuche es dann erneut.",
       "gotIt": "Verstanden"
     },
     "fileTypes": {

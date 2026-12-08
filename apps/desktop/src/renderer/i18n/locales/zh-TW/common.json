@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "本機應用程式 · 完整存取",
+    "clientPermissions": "本機應用程式 · 僅限應用程式工具",
+    "permissionsManaged": "此任務的權限由本機應用程式控制。",
     "createVisibleSessions": "在 Cindy 中建立可見任務",
     "createVisibleSessionsHint": "僅影響此應用程式之後開啟的任務。訊息會儲存在 Cindy 中，關閉後已有任務仍保留。",
     "saveFailed": "儲存設定失敗，請重試。",
@@ -14520,6 +14523,9 @@
         "dissolve": "解散群聊",
         "dissolveNote": "解散後無法恢復。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效。成員仍可查看原本有權存取的歷史訊息。",
         "hide": "從我的列表移除",
+        "hiddenGroups": "已隱藏的群聊",
+        "hiddenGroupsEmpty": "沒有已隱藏的群聊",
+        "unhide": "取消隱藏",
         "hideNote": "從你所有裝置的列表中移除此群聊。不改變成員關係，不刪除歷史訊息、不停止進行中的工作，也不影響其他成員。",
         "leave": "退出群組",
         "leaveNote": "你和你的夥伴將退出此群聊，不再接收新訊息，也無法查看群歷史。",
@@ -14540,6 +14546,15 @@
           "release": "發行版",
           "repo": "儲存庫"
         }
+      },
+      "failureHint": {
+        "title": "回覆失敗",
+        "one": "{{name}} 回覆失敗",
+        "oneAnonymous": "1 則回覆失敗",
+        "many_one": "{{count}} 則回覆失敗",
+        "many_other": "{{count}} 則回覆失敗",
+        "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
+        "dismissAll": "全部清除"
       }
     },
     "joined": {
@@ -18161,6 +18176,7 @@
       "acpImagePromptTooLarge": "訊息未送出。請減少一次傳送的圖片數量，或縮小圖片後重試。",
       "piRetryHistoryTooLarge": "這則訊息未送出。Pi 讀取重試所需的歷史記錄時，有一個資料幀超過本機 16 MiB 限制。你可以在新任務中繼續。",
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
+      "upstreamServerError": "模型供應商服務回傳異常（server_error），本次回覆未完成。",
       "upstreamStatusError": "模型供應商服務回傳異常（HTTP {{status}}），本次回覆未完成。",
       "messageNotSent": "這則訊息未送出。",
       "sharedTurnBusy": "這則訊息未送出：執行 Agent 的電腦還在處理上一則訊息。請稍後重試。",
@@ -18261,6 +18277,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} 暫時繁忙，目前沒有可用容量。可稍後重試，或換一個模型。",
       "streamInterruptedWithProvider": "{{provider}} 回傳回覆時中途斷線，可點擊「重試」。",
       "streamInterruptedNoRetryWithProvider": "{{provider}} 回傳回覆時中途斷線，請稍後重試。",
+      "upstreamServerErrorWithProvider": "{{provider}} 服務回傳異常（server_error），本次回覆未完成。",
       "upstreamStatusErrorWithProvider": "{{provider}} 服務回傳異常（HTTP {{status}}），本次回覆未完成。",
       "modelAccessDeniedWithProvider": "目前 {{provider}} 帳號無權存取此模型。請切換模型，或確認模型存取權限",
       "providerQuotaExhaustedWithProvider": "{{provider}} 帳戶配額或餘額不足，請檢查帳戶狀態",
@@ -23390,6 +23407,10 @@
       "remoteCodexNoSourceDescription": "遠端裝置「{{device}}」尚未連線 Codex 可用的模型來源，無法在這裡新建並執行任務。請在該裝置上開啟 {{appName}}，在「設定 → 模型供應商」登入 OpenAI 或連線其他來源後重試。",
       "remoteCcNoSourceTitle": "遠端電腦 Claude 暫無可用來源",
       "remoteCcNoSourceDescription": "遠端裝置「{{device}}」尚未連線可用的 Claude 模型來源，無法在這裡新建並執行任務。請在該裝置上開啟 {{appName}}，在「設定 → 模型供應商」連線來源後重試。",
+      "remoteModelUnavailableTitle": "無法使用此模型",
+      "remoteModelUnavailableDescription": "暫時無法讀取這個模型。請稍後重試，或換成其他模型繼續。",
+      "remotePiNoSourceTitle": "遠端電腦 Pi 暫無可用來源",
+      "remotePiNoSourceDescription": "遠端裝置「{{device}}」尚未連線可用的 Pi 模型來源，無法在這裡新建並執行任務。請在該裝置上開啟 {{appName}}，在「設定 → 模型供應商」連線來源後重試。",
       "gotIt": "知道了"
     },
     "fileTypes": {

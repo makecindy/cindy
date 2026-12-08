@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Conversas em grupo ocultas",
+    "empty": "Nenhuma conversa em grupo oculta",
+    "restore": "Mostrar",
+    "loading": "Carregando…",
+    "conflict": "A visibilidade do grupo mudou. Tente novamente."
+  },
   "assistant": {
     "actingFor": "{{name}} · por {{person}}"
   },
@@ -763,5 +770,15 @@
     "unknownMember": "Membro",
     "you": "Você",
     "formerMember": "Ex-membro"
+  },
+  "failureHint": {
+    "title": "Respostas com falha",
+    "one": "{{name}} falhou ao responder",
+    "oneAnonymous": "1 resposta com falha",
+    "many_one": "{{count}} resposta com falha",
+    "many_many": "{{count}} respostas com falha",
+    "many_other": "{{count}} respostas com falha",
+    "inlineMany": "{{names}} e {{count}} companheiros falharam ao responder",
+    "dismissAll": "Limpar tudo"
   }
 }

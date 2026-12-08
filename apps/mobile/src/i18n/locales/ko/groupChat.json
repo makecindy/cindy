@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "숨긴 그룹 채팅",
+    "empty": "숨긴 그룹 채팅이 없습니다",
+    "restore": "숨기기 해제",
+    "loading": "로드 중…",
+    "conflict": "그룹의 표시 상태가 변경되었습니다. 다시 시도하세요."
+  },
   "assistant": {
     "actingFor": "{{name}} · {{person}} 대신"
   },
@@ -752,5 +759,14 @@
     "unknownMember": "멤버",
     "you": "나",
     "formerMember": "나간 멤버"
+  },
+  "failureHint": {
+    "title": "답변 실패",
+    "one": "{{name}} 답변 실패",
+    "oneAnonymous": "답변 실패 1건",
+    "many_one": "답변 실패 {{count}}건",
+    "many_other": "답변 실패 {{count}}건",
+    "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
+    "dismissAll": "모두 지우기"
   }
 }

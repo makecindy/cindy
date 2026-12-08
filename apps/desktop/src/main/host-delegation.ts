@@ -71,7 +71,7 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
-        if (path === '/api/auth/state' && response.status === 401) {
+        if ((path === '/api/auth/state' || path === '/control/attachment') && response.status === 401) {
           throw new HostEventAuthorizationError('Host authorization is required');
         }
         if (path.startsWith('/control/im-client/')) {
@@ -642,10 +642,23 @@ export interface HostEventBridgeInput {
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
-  readonly beforeEvents?: (signal: AbortSignal) => Promise<void>;
+  readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
 }
 
 export function startHostEventBridge(input: HostEventBridgeInput) {
+  const client = createHostClient(input);
+  async function eventInstance(signal: AbortSignal): Promise<string | undefined> {
+    if (input.instanceId || !input.owner) return input.instanceId;
+    const reply = await client.request('/control/attachment', null, signal) as {
+      protocol?: unknown; instanceId?: unknown;
+    } | null;
+    if (reply?.protocol !== 1 || typeof reply.instanceId !== 'string'
+      || !/^[a-zA-Z0-9-]{1,128}$/.test(reply.instanceId)) {
+      throw new Error('Host attachment did not identify the event instance');
+    }
+    return reply.instanceId;
+  }
+  let subscribedInstance: string | undefined;
   let subscribedOwner: ReturnType<NonNullable<HostEventBridgeInput['owner']>> | undefined;
   const refreshOwner = () => {
     const owner = input.owner?.();
@@ -660,13 +673,15 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     nativeSkillProgress: true,
     open: async (query, signal) => {
       subscribedOwner = undefined;
-      if (input.owner) await input.beforeEvents?.(signal);
+      const instance = await eventInstance(signal);
+      subscribedInstance = instance;
+      if (input.owner) await input.beforeEvents?.(signal, instance);
       signal.throwIfAborted();
       const owner = input.owner?.();
       subscribedOwner = owner;
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
-          ...(input.instanceId ? { 'x-cindy-host-instance': input.instanceId } : {}),
+          ...(instance ? { 'x-cindy-host-instance': instance } : {}),
           ...(owner ? {
             'x-cindy-host-owner': owner.dataOwnerId ?? '',
             'x-cindy-host-owner-generation': String(owner.ownerGeneration),
@@ -675,7 +690,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       });
     },
     beforeEvents: async (signal) => {
-      await input.beforeEvents?.(signal);
+      await input.beforeEvents?.(signal, subscribedInstance);
       if (!signal.aborted) refreshOwner();
     },
     onState: state => input.onConnectionState?.(state),

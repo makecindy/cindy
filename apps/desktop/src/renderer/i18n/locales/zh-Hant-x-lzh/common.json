@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "本機應用 · 全權存取",
+    "clientPermissions": "本機應用 · 惟應用工具",
+    "permissionsManaged": "此任務之權限由本機應用掌管。",
     "createVisibleSessions": "於 Cindy 中立可見之差事",
     "createVisibleSessionsHint": "僅及此應用程式此後所開之差事。訊存於 Cindy 中；關閉之後，既有差事仍留。",
     "saveFailed": "此設未能存，請再試。",
@@ -14520,6 +14523,9 @@
         "dissolve": "解散群議",
         "dissolveNote": "解散之後不可復原。全體成員將不能遣訊，進行中之役將止，邀請皆失效。成員仍可覽原有權存取之舊訊。",
         "hide": "自我列表移除",
+        "hiddenGroups": "已隱群聊",
+        "hiddenGroupsEmpty": "並無已隱群聊",
+        "unhide": "復顯",
         "hideNote": "自君所有裝置之列表移除此群議。不改成員之屬，不刪舊訊、不止進行中之役，亦不涉他成員。",
         "leave": "退出群議",
         "leaveNote": "君與君之同伴將退出此群議，不復收新訊，亦不能覽群中舊錄。",
@@ -14540,6 +14546,15 @@
           "release": "發行版",
           "repo": "儲存庫"
         }
+      },
+      "failureHint": {
+        "title": "復語未遂",
+        "one": "{{name}} 未克作復",
+        "oneAnonymous": "一語未復",
+        "many_one": "{{count}} 語未復",
+        "many_other": "{{count}} 語未復",
+        "inlineMany": "{{names}} 等 {{count}} 伴未克作復",
+        "dismissAll": "盡釋"
       }
     },
     "joined": {
@@ -18153,6 +18168,7 @@
       "acpImagePromptTooLarge": "信未發。請分次傳圖，或縮圖再試。",
       "piRetryHistoryTooLarge": "此信未發。Pi 讀取舊錄以重試時，一幀逾本機 16 MiB 之限。可另啟任務。",
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
+      "upstreamServerError": "模型供方返異（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未發。",
       "sharedTurnBusy": "此信未發：行 Agent 之機尚理前信。請稍候再試。",
@@ -18253,6 +18269,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} 暫繁，無餘力可承。可少頃再試，或更他型。",
       "streamInterruptedWithProvider": "{{provider}} 傳覆中斷，可點「重試」。",
       "streamInterruptedNoRetryWithProvider": "{{provider}} 傳覆中斷，請少頃再試。",
+      "upstreamServerErrorWithProvider": "{{provider}} 返異（server_error），此覆未竟。",
       "upstreamStatusErrorWithProvider": "{{provider}} 返異（HTTP {{status}}），此覆未竟。",
       "modelAccessDeniedWithProvider": "今所用 {{provider}} 帳號無權用此型。請更他型，或核其權限",
       "providerQuotaExhaustedWithProvider": "{{provider}} 帳中限額或餘資不足，請察帳戶",
@@ -23390,6 +23407,10 @@
       "remoteCodexNoSourceDescription": "遠端裝置「{{device}}」尚未連 Codex 可用之模型來源，無從於此新開差事而行之。請於該裝置開 {{appName}}，於「規制 → 模型供方」登入 OpenAI 或連他源，再試之。",
       "remoteCcNoSourceTitle": "遠方之機 Claude 暫無可用之源",
       "remoteCcNoSourceDescription": "遠端裝置「{{device}}」尚未連可用之 Claude 模型來源，無從於此新開差事而行之。請於該裝置開 {{appName}}，於「規制 → 模型供方」連源，再試之。",
+      "remoteModelUnavailableTitle": "此模型暫不可用",
+      "remoteModelUnavailableDescription": "今未能讀取此模型。請稍後再試，或另擇模型以續。",
+      "remotePiNoSourceTitle": "遠方之機 Pi 暫無可用之源",
+      "remotePiNoSourceDescription": "遠端裝置「{{device}}」尚未連可用之 Pi 模型來源，無從於此新開差事而行之。請於該裝置開 {{appName}}，於「規制 → 模型供方」連源，再試之。",
       "gotIt": "知矣"
     },
     "fileTypes": {

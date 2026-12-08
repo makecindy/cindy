@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Aplikasi lokal · Akses penuh",
+    "clientPermissions": "Aplikasi lokal · Hanya alat aplikasi",
+    "permissionsManaged": "Aplikasi lokal mengontrol izin untuk tugas ini.",
     "createVisibleSessions": "Buat sesi yang terlihat di Cindy",
     "createVisibleSessionsHint": "Hanya berlaku untuk sesi yang dibuka aplikasi ini mulai sekarang. Pesan disimpan di Cindy; sesi yang sudah ada tetap disimpan saat dimatikan.",
     "saveFailed": "Gagal menyimpan pengaturan ini. Coba lagi.",
@@ -14573,6 +14576,9 @@
         "dissolve": "Bubarkan grup",
         "dissolveNote": "Pembubaran tidak bisa dipulihkan. Semua anggota tidak bisa mengirim pesan, pekerjaan yang berjalan berhenti, dan undangan tidak berlaku. Anggota tetap bisa melihat riwayat pesan yang memang boleh mereka akses.",
         "hide": "Hapus dari daftarku",
+        "hiddenGroups": "Chat grup tersembunyi",
+        "hiddenGroupsEmpty": "Tidak ada chat grup tersembunyi",
+        "unhide": "Tampilkan",
         "hideNote": "Menghapus obrolan ini dari daftar di semua perangkatmu. Keanggotaan tidak berubah, riwayat tidak dihapus, pekerjaan yang berjalan tidak berhenti, dan anggota lain tidak terpengaruh.",
         "leave": "Keluar dari grup",
         "leaveNote": "Kamu dan Rekan-mu akan keluar dari grup ini, tidak lagi menerima pesan baru, dan tidak bisa melihat riwayat grup.",
@@ -14593,6 +14599,15 @@
           "release": "Rilis",
           "repo": "Repositori"
         }
+      },
+      "failureHint": {
+        "title": "Rekan gagal membalas",
+        "one": "{{name}} tidak dapat membalas",
+        "oneAnonymous": "Rekan tidak dapat membalas",
+        "many_one": "{{count}} kegagalan balasan",
+        "many_other": "{{count}} kegagalan balasan",
+        "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
+        "dismissAll": "Hapus semua"
       }
     },
     "joined": {
@@ -18239,6 +18254,7 @@
       "acpImagePromptTooLarge": "Pesan kamu tidak terkirim. Kirim lebih sedikit gambar sekaligus atau perkecil ukurannya, lalu coba lagi.",
       "piRetryHistoryTooLarge": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mencoba lagi setelah satu frame melewati batas lokal 16 MiB. Kamu bisa melanjutkan di tugas baru.",
       "piRetryHistoryUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mengirimnya. Kamu bisa mencoba lagi, atau melanjutkan di tugas baru.",
+      "upstreamServerError": "Layanan penyedia model mengembalikan galat (server_error). Balasan ini tidak selesai.",
       "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
       "messageNotSent": "Pesanmu tidak terkirim.",
       "sharedTurnBusy": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent masih memproses pesan sebelumnya. Coba lagi sebentar lagi.",
@@ -18339,6 +18355,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} sedang sibuk sementara dan tidak ada kapasitas. Coba lagi nanti atau beralih ke model lain.",
       "streamInterruptedWithProvider": "Aliran balasan dari {{provider}} terputus di tengah respons. Klik Coba lagi untuk mencoba.",
       "streamInterruptedNoRetryWithProvider": "Aliran balasan dari {{provider}} terputus di tengah respons. Coba lagi nanti.",
+      "upstreamServerErrorWithProvider": "{{provider}} mengembalikan galat (server_error). Balasan ini tidak selesai.",
       "upstreamStatusErrorWithProvider": "{{provider}} mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
       "modelAccessDeniedWithProvider": "Akun {{provider}}-mu tidak punya akses ke model ini. Ganti model atau periksa akses model.",
       "providerQuotaExhaustedWithProvider": "Akun {{provider}}-mu kekurangan kuota atau saldo. Periksa akunmu.",
@@ -23483,6 +23500,10 @@
       "remoteCodexNoSourceDescription": "Perangkat jarak jauh “{{device}}” belum terhubung ke sumber model untuk Codex, jadi tugas tidak bisa dibuat dan dijalankan di sini. Buka {{appName}} di perangkat itu, masuk ke OpenAI atau hubungkan sumber lain di “Pengaturan → Penyedia model”, lalu coba lagi.",
       "remoteCcNoSourceTitle": "Belum ada sumber Claude di perangkat jarak jauh",
       "remoteCcNoSourceDescription": "Perangkat jarak jauh “{{device}}” belum terhubung ke sumber model Claude yang tersedia, jadi tugas tidak bisa dibuat dan dijalankan di sini. Buka {{appName}} di perangkat itu, hubungkan sumber di “Pengaturan → Penyedia model”, lalu coba lagi.",
+      "remoteModelUnavailableTitle": "Model ini tidak dapat digunakan",
+      "remoteModelUnavailableDescription": "Model ini belum dapat dimuat. Coba lagi nanti, atau pilih model lain untuk melanjutkan.",
+      "remotePiNoSourceTitle": "Belum ada sumber Pi di perangkat jarak jauh",
+      "remotePiNoSourceDescription": "Perangkat jarak jauh “{{device}}” belum terhubung ke sumber model Pi yang tersedia, jadi tugas tidak bisa dibuat dan dijalankan di sini. Buka {{appName}} di perangkat itu, hubungkan sumber di “Pengaturan → Penyedia model”, lalu coba lagi.",
       "gotIt": "Mengerti"
     },
     "fileTypes": {
