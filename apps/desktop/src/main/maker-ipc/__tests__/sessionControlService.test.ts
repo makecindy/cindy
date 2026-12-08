@@ -680,6 +680,17 @@ describe('session control domain service', () => {
     expect(deps.setSessionPermissionMode).toHaveBeenCalledTimes(generation === 0 ? 1 : 0);
   });
 
+  it.each([false, true])('keeps the local app in control during a permission edit (mixed=%s)', async mixed => {
+    const { deps, service } = setup();
+    const owned = { ...await deps.getSessionRuntimeDetails(), localAppToolPolicy: 'native' as const };
+    deps.getSessionRuntimeDetails.mockResolvedValue(owned);
+    const patch = { permissionMode: 'auto' as const, ...(mixed && { model: 'next' }) };
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', patch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('rejects admitted self permission changes without partial writes (mixed=%s)', async mixed => {
     const { deps, service } = setup();
     const patch = { permissionMode: 'bypassPermissions' as const, ...(mixed ? { model: 'next' } : {}) };

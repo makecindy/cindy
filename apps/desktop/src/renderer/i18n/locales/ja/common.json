@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "ローカルアプリ · フルアクセス",
+    "clientPermissions": "ローカルアプリ · アプリのツールのみ",
+    "permissionsManaged": "このタスクの権限はローカルアプリが管理しています。",
     "createVisibleSessions": "Cindy に表示するセッションを作成",
     "createVisibleSessionsHint": "今後このアプリが開くセッションに適用します。メッセージは Cindy に保存され、オフにしても既存のセッションは残ります。",
     "saveFailed": "設定を保存できませんでした。もう一度お試しください。",
@@ -7968,7 +7971,26 @@
         "refusedNeedsApproval": "このデバイスの Agent-Net ID がクラウド上の記録と一致しないため Device Link にフォールバックしました。下から再参加するか、他のデバイスの「マイデバイス」でこのデバイスを削除してから再参加してください。",
         "refusedRejoin": "Agent-Net に再参加",
         "refusedRejoining": "再参加中…",
-        "refusedRejoinRequiresRemoval": "このデバイスの古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこのデバイスを削除してから、ここで「Agent-Net に再参加」を押してください。"
+        "refusedRejoinRequiresRemoval": "このデバイスの古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこのデバイスを削除してから、ここで「Agent-Net に再参加」を押してください。",
+        "unreadableCredentials": {
+          "bannerMessage": "このパソコンに暗号化保存された Agent-Net 認証情報を復号できません。通常の共有プロバイダーは Device Link 経由で引き続き利用できますが、暗号化 Agent-Net 機能は一時停止しています。",
+          "bannerMessageOnlyEncrypted": "このパソコンに暗号化保存された Agent-Net 認証情報を復号できません。暗号化専用モードが有効なため、ローカル認証情報をリセットするまで接続と共有は一時停止します。",
+          "bannerAction": "バックアップしてリセット",
+          "bannerDismiss": "通知を閉じる",
+          "cardHint": "システムの安全なストレージがローカルの Agent-Net 暗号化ファイルを復号できません（Windows 認証情報の変更後などに発生します）。通常の Device Link 接続と共有プロバイダーは引き続き利用できます。Agent-Net を復旧するにはローカル認証情報をバックアップしてリセットしてください。",
+          "cardHintOnlyEncrypted": "システムの安全なストレージがローカルの Agent-Net 暗号化ファイルを復号できません。暗号化専用モードが有効なため、ローカル認証情報をバックアップしてリセットするまで接続と共有は一時停止します。",
+          "cardAction": "ローカル認証情報をバックアップしてリセット",
+          "dialogTitle": "ローカル Agent-Net 認証情報をバックアップしてリセット",
+          "dialogIntro": "システムの安全なストレージがこのパソコンのローカル Agent-Net 暗号化ファイルを復号できません。",
+          "dialogStepBackup": "読み取れない暗号化ファイルは削除せず、このパソコン上に .bak バックアップとして名前変更して残します。",
+          "dialogStepRegenerate": "Cindy が新しいローカル Agent-Net 認証情報を作成し、このデバイスを自動で再接続します。",
+          "dialogStepReshare": "以前プライベート暗号化共有で参加した共有は再参加が必要になる場合があります。通常の共有プロバイダーは引き続き利用できます。",
+          "dialogOnlyEncryptedNote": "ローカル認証情報をリセットするまで、暗号化専用モードの制限は維持されます。",
+          "confirmAction": "認証情報をバックアップしてリセット",
+          "resetting": "リセット中…",
+          "resetDone": "読み取れない認証情報をバックアップし、再接続を開始しました",
+          "resetFailed": "ローカル Agent-Net 認証情報をリセットできませんでした"
+        }
       },
       "sshAccess": {
         "title": "自分の他のデバイスから SSH でこのコンピューターに接続することを許可",
@@ -14607,6 +14629,7 @@
       "unavailableHint": "このコンピューターまたは実行環境では利用できません。先に接続やシステム権限を設定してください。",
       "notOnThisComputer": "このコンピューターでは利用できません",
       "empty_toolset": "この実行環境には利用できる内蔵ツールがありません。",
+      "mcpLoadFailed": "MCP サーバーの一覧を読み込めませんでした。",
       "empty_mcp": "カスタム MCP サーバーはまだ追加されていません。",
       "empty_skill": "選択できるスキルはありません。",
       "inputHandoff": {
@@ -15185,7 +15208,8 @@
         "standardOptionHint": "目安 {{price}}/分 · 標準プラン、高速応答・従量課金",
         "proOptionHint": "目安 {{price}}/分 · Pro プラン、理解力重視・従量課金",
         "byokHint": "OpenAI、Alibaba Cloud Model Studio、Zhipu GLM、または互換プロキシの独自 API キーも利用できます。",
-        "manageByok": "独自 API キー"
+        "manageByok": "独自 API キー",
+        "repeatAfterReconnect": "接続が復旧しました。先ほどの音声を補完できなかったため、もう一度お話しください。"
       },
       "openConversation": "会話を開く",
       "dragFloatingBar": "ドラッグして移動、ダブルクリックで位置をリセット",
@@ -17363,7 +17387,13 @@
       "saveEdit": "テキストを保存"
     },
     "sharedProviderCredential": {
-      "description": "このタスクは共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。「このセッションで常に許可」を選ぶと、このタスクで共有に伴う認証情報の確認を繰り返しません。権限モードやプランモードを変更するか Cindy を終了すると、再度確認します。"
+      "description": "このタスクは共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。「このセッションで常に許可」を選ぶと、このタスクで共有に伴う認証情報の確認を繰り返しません。権限モードやプランモードを変更するか Cindy を終了すると、再度確認します。",
+      "descriptionWithOwner": "このタスクは {{name}} から共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。",
+      "sessionApprovalHint": "このタスクでは以降の認証情報確認を省略します。権限モードやプランモードの変更、または Cindy の終了後は再度確認が必要です。",
+      "trustHint": "{{name}} を信頼して毎回確認しない",
+      "trustHintWithProvider": "{{name}}（{{provider}}）を信頼して毎回確認しない",
+      "trustScope": "このパソコンのこの共有にのみ適用されます。「設定 → プロバイダー」からいつでもオフにできます。",
+      "trustAction": "信頼して許可"
     },
     "mediaDownload": {
       "title": "生成されたメディアをダウンロードしますか？",
@@ -18174,6 +18204,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "messageNotSent": "メッセージは送信されませんでした。",
       "sharedTurnBusy": "メッセージは送信されませんでした。Agent を実行しているパソコンが前のメッセージをまだ処理しています。しばらくしてから再試行してください。",
@@ -18274,6 +18305,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterruptedWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。「再試行」を押してください。",
       "streamInterruptedNoRetryWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。しばらくしてからもう一度お試しください。",
+      "upstreamServerErrorWithProvider": "{{provider}} のサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusErrorWithProvider": "{{provider}} のサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "modelAccessDeniedWithProvider": "現在の {{provider}} アカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、アクセス権を確認してください。",
       "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",
@@ -19875,10 +19907,11 @@
         "expand": "このデバイスを展開"
       },
       "deviceView": {
-        "label": "リストの表示方法",
-        "list": "1 つのリスト",
         "devices": "デバイスごとに表示",
-        "moreDevices": "その他のデバイス"
+        "moreDevices": "その他のデバイス",
+        "deviceBar": "デバイスバー",
+        "barShown": "表示",
+        "barHidden": "非表示"
       },
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",

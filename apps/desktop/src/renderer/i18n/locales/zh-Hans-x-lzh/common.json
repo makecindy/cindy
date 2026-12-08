@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "本机应用 · 全权访问",
+    "clientPermissions": "本机应用 · 惟应用工具",
+    "permissionsManaged": "此任务之权限由本机应用掌管。",
     "createVisibleSessions": "于 Cindy 中立可见之差事",
     "createVisibleSessionsHint": "仅及此应用程序此后所开之差事。讯存于 Cindy 中；关闭之后，既有差事仍留。",
     "saveFailed": "此设未能存，请再试。",
@@ -7968,7 +7971,26 @@
         "refusedNeedsApproval": "本器之 Agent-Net 身分与云籍不符，今暂退 Device Link，余启 Agent-Net 者皆不得连。可试下方重入；若须先除籍，请于他器「我的设备」中除之，再归此重入。",
         "refusedRejoin": "重入 Agent-Net",
         "refusedRejoining": "方重入…",
-        "refusedRejoinRequiresRemoval": "云端尚存本器旧籍。请先于他器「我的设备」中移除本器，再归此点「重入 Agent-Net」。"
+        "refusedRejoinRequiresRemoval": "云端尚存本器旧籍。请先于他器「我的设备」中移除本器，再归此点「重入 Agent-Net」。",
+        "unreadableCredentials": {
+          "bannerMessage": "此机密存之 Agent-Net 凭据不能解。常例共享供应商仍可经 Device Link 供用，密道与私享暂止。",
+          "bannerMessageOnlyEncrypted": "此机密存之 Agent-Net 凭据不能解。既启唯密之禁，未重置本机凭据前，连结与共享皆暂止。",
+          "bannerAction": "备份而重置",
+          "bannerDismiss": "闭此提示",
+          "cardHint": "系统密库不能解此机 Agent-Net 加密文卷（多因 Windows 凭据或密钥更易）。今暂退归 Device Link，以保常连与共享供应商无碍；可备份而重置本机凭据，以复 Agent-Net。",
+          "cardHintOnlyEncrypted": "系统密库不能解此机 Agent-Net 加密文卷。既启唯密之禁，未备份重置前，连结与共享皆暂止。",
+          "cardAction": "备份而重置本机凭据",
+          "dialogTitle": "备份而重置本机 Agent-Net 凭据",
+          "dialogIntro": "系统密库不能解此机旧存之 Agent-Net 加密文卷。",
+          "dialogStepBackup": "不可读之加密文卷将易名为 .bak 存留本机，不径删削。",
+          "dialogStepRegenerate": "Cindy 将新立本机 Agent-Net 凭据，并自动复连。",
+          "dialogStepReshare": "昔经私密密道所入之共享或须重入；常例共享供应商无碍。",
+          "dialogOnlyEncryptedNote": "未毕重置之前，仍守唯密之约，不降归常道。",
+          "confirmAction": "备份而重置本机凭据",
+          "resetting": "方重置…",
+          "resetDone": "已备份不可读凭据，方启复连",
+          "resetFailed": "未能重置本机 Agent-Net 凭据"
+        }
       },
       "sshAccess": {
         "title": "许吾之他设备经 SSH 连此机",
@@ -14607,6 +14629,7 @@
       "unavailableHint": "此机或今之运行环境暂不可用，请先设连接或系统授权。",
       "notOnThisComputer": "此机不可用",
       "empty_toolset": "今之运行环境无可用之内置器具。",
+      "mcpLoadFailed": "MCP 服务之目未能载入。",
       "empty_mcp": "尚未增自订 MCP 服务。",
       "empty_skill": "暂无可选之技艺。",
       "inputHandoff": {
@@ -15185,7 +15208,8 @@
         "standardOptionHint": "通常约每分钟 {{price}} · 常阶，应答迅捷、按实耗计费",
         "proOptionHint": "通常约每分钟 {{price}} · 上阶，听辨解意尤精、按实耗计费",
         "byokHint": "亦许自备 OpenAI、阿里云百炼、智谱 GLM 及诸兼容驿站之密钥。",
-        "manageByok": "自备密钥"
+        "manageByok": "自备密钥",
+        "repeatAfterReconnect": "连接已复，方才所言未尽录，烦再言之。"
       },
       "openConversation": "启言谈",
       "dragFloatingBar": "曳以移位，再击复原",
@@ -17363,7 +17387,13 @@
       "saveEdit": "存文"
     },
     "sharedProviderCredential": {
-      "description": "此差事所用乃分享而来之供方，Agent 所读之内容将经分享者或其所安排之机。此步或涉凭证（如密钥、.env），须君确认方续。择「此差事恒许」后，此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。"
+      "description": "此差事所用乃分享而来之供方，Agent 所读之内容将经分享者或其所安排之机。此步或涉凭证（如密钥、.env），须君确认方续。择「此差事恒许」后，此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。",
+      "descriptionWithOwner": "此差事所用乃 {{name}} 分享之供方，Agent 所读之内容将经其机或其所安排之机。此步或涉凭证（如密钥、.env），须君确认方续。",
+      "sessionApprovalHint": "此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。",
+      "trustHint": "信 {{name}}，此后不复逐次弹出",
+      "trustHintWithProvider": "信 {{name}}（{{provider}}），此后不复逐次弹出",
+      "trustScope": "仅及此机之此分享，随时可于「规制 → 模型供方」闭之。",
+      "trustAction": "信任并准许"
     },
     "mediaDownload": {
       "title": "许下载所生之媒体？",
@@ -18165,6 +18195,7 @@
       "acpImagePromptTooLarge": "信未发。请分次传图，或缩图再试。",
       "piRetryHistoryTooLarge": "此信未发。Pi 读取旧录以重试时，一帧逾本机 16 MiB 之限。可另启任务。",
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
+      "upstreamServerError": "模型供方返异（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返异（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未发。",
       "sharedTurnBusy": "此信未发：行 Agent 之机尚理前信。请稍候再试。",
@@ -18265,6 +18296,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} 暂繁，无余力可承。可少顷再试，或更他型。",
       "streamInterruptedWithProvider": "{{provider}} 传覆中断，可点「重试」。",
       "streamInterruptedNoRetryWithProvider": "{{provider}} 传覆中断，请少顷再试。",
+      "upstreamServerErrorWithProvider": "{{provider}} 返异（server_error），此覆未竟。",
       "upstreamStatusErrorWithProvider": "{{provider}} 返异（HTTP {{status}}），此覆未竟。",
       "modelAccessDeniedWithProvider": "今所用 {{provider}} 账号无权用此型。请更他型，或核其权限",
       "providerQuotaExhaustedWithProvider": "{{provider}} 账中限额或余资不足，请察账户",
@@ -19875,10 +19907,11 @@
         "expand": "展此设备"
       },
       "deviceView": {
-        "label": "陈列之式",
-        "list": "合为一列",
         "devices": "分机而观",
-        "moreDevices": "余机"
+        "moreDevices": "余机",
+        "deviceBar": "分机签列",
+        "barShown": "显",
+        "barHidden": "隐"
       },
       "foldAll": {
         "collapseGroups": "尽收诸组",
