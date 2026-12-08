@@ -82,21 +82,21 @@ export function registerAppShortcutIpc(): void {
     };
   });
 
-  ipcMain.handle('app-shortcuts:set-override', (_event, id: unknown, combo: unknown) => {
-    const rejection = runStoreMutation(() => store.setOverride(id, combo));
+  ipcMain.handle('app-shortcuts:set-override', async (_event, id: unknown, combo: unknown) => {
+    const rejection = await runStoreMutation(() => store.editLocked(() => store.setOverride(id, combo)));
     if (rejection) {
       throwIpcError('INVALID_PARAMS', rejectionMessage(rejection, id));
     }
     return { overrides: store.getOverrides() };
   });
 
-  ipcMain.handle('app-shortcuts:clear-override', (_event, id: unknown) => {
-    runStoreMutation(() => store.clearOverride(id));
+  ipcMain.handle('app-shortcuts:clear-override', async (_event, id: unknown) => {
+    await runStoreMutation(() => store.editLocked(() => store.clearOverride(id)));
     return { overrides: store.getOverrides() };
   });
 
-  ipcMain.handle('app-shortcuts:reset-all', () => {
-    runStoreMutation(() => store.resetAll());
+  ipcMain.handle('app-shortcuts:reset-all', async () => {
+    await runStoreMutation(() => store.editLocked(() => store.resetAll()));
     return { overrides: store.getOverrides() };
   });
 
@@ -111,9 +111,9 @@ export function registerAppShortcutIpc(): void {
   });
 }
 
-function runStoreMutation<T>(mutation: () => T): T {
+async function runStoreMutation<T>(mutation: () => Promise<T>): Promise<T> {
   try {
-    return mutation();
+    return await mutation();
   } catch (error) {
     throwIpcError(
       'APP_SHORTCUTS_WRITE_FAILED',

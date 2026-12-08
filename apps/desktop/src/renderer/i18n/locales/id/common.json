@@ -8018,7 +8018,26 @@
         "refusedNeedsApproval": "Identitas Agent-Net perangkat ini tidak cocok dengan catatan cloud sehingga beralih kembali ke Device Link. Coba gabung ulang di bawah, atau hapus perangkat ini di Perangkat Saya dari perangkat lain terlebih dahulu.",
         "refusedRejoin": "Gabung ulang ke Agent-Net",
         "refusedRejoining": "Menggabung ulang…",
-        "refusedRejoinRequiresRemoval": "Identitas Agent-Net lama untuk perangkat ini masih aktif. Hapus perangkat ini terlebih dahulu dari Perangkat Saya di perangkat lain, lalu pilih Gabung ulang ke Agent-Net di sini."
+        "refusedRejoinRequiresRemoval": "Identitas Agent-Net lama untuk perangkat ini masih aktif. Hapus perangkat ini terlebih dahulu dari Perangkat Saya di perangkat lain, lalu pilih Gabung ulang ke Agent-Net di sini.",
+        "unreadableCredentials": {
+          "bannerMessage": "Kredensial Agent-Net terenkripsi lokal di komputer ini tidak dapat didekripsi. Penyedia bersama reguler tetap berjalan lewat Device Link, sedangkan fitur Agent-Net terenkripsi dijeda.",
+          "bannerMessageOnlyEncrypted": "Kredensial Agent-Net terenkripsi lokal di komputer ini tidak dapat didekripsi. Koneksi dan berbagi khusus terenkripsi tetap dijeda hingga kredensial lokal direset.",
+          "bannerAction": "Cadangkan & reset",
+          "bannerDismiss": "Tutup pemberitahuan",
+          "cardHint": "Penyimpanan aman sistem tidak dapat mendekripsi berkas kredensial Agent-Net lokal (misalnya setelah perubahan kredensial Windows). Koneksi Device Link dan penyedia bersama reguler tetap berfungsi; cadangkan lalu reset kredensial lokal untuk memulihkan Agent-Net.",
+          "cardHintOnlyEncrypted": "Penyimpanan aman sistem tidak dapat mendekripsi berkas kredensial Agent-Net lokal. Karena mode khusus terenkripsi aktif, koneksi dan berbagi tetap dijeda hingga kamu mencadangkan dan mereset kredensial lokal.",
+          "cardAction": "Cadangkan & reset kredensial lokal",
+          "dialogTitle": "Cadangkan & reset kredensial Agent-Net lokal",
+          "dialogIntro": "Penyimpanan aman sistem tidak dapat mendekripsi berkas Agent-Net terenkripsi lokal di komputer ini.",
+          "dialogStepBackup": "Berkas terenkripsi yang tidak terbaca diganti nama menjadi cadangan .bak di komputer ini dan tidak dihapus.",
+          "dialogStepRegenerate": "Cindy membuat kredensial Agent-Net lokal baru dan menyambungkan ulang perangkat ini secara otomatis.",
+          "dialogStepReshare": "Berbagi terenkripsi privat yang sebelumnya diikuti mungkin perlu diikuti ulang; penyedia bersama reguler tetap berfungsi.",
+          "dialogOnlyEncryptedNote": "Mode khusus terenkripsi tetap diberlakukan hingga kredensial lokal direset.",
+          "confirmAction": "Cadangkan & reset kredensial",
+          "resetting": "Mereset…",
+          "resetDone": "Kredensial yang tidak terbaca dicadangkan dan penyambungan ulang dimulai",
+          "resetFailed": "Tidak dapat mereset kredensial Agent-Net lokal"
+        }
       },
       "sshAccess": {
         "title": "Izinkan perangkat lain terhubung ke komputer ini lewat SSH",
@@ -13373,7 +13392,8 @@
       "unread": "Hasil belum dibaca",
       "outputs": "Output",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "Berkas tidak dapat dibuka"
+      "openFailed": "Berkas tidak dapat dibuka",
+      "tabTitle": "Ringkasan"
     },
     "remoteSettings": {
       "empty": "Belum ada apa pun di sini.",
@@ -14667,6 +14687,7 @@
       "unavailableHint": "Belum tersedia di komputer ini atau di target eksekusi saat ini. Atur koneksi atau izin sistemnya dulu.",
       "notOnThisComputer": "Tidak tersedia di komputer ini",
       "empty_toolset": "Tidak ada alat bawaan yang tersedia di target eksekusi ini.",
+      "mcpLoadFailed": "Daftar server MCP gagal dimuat.",
       "empty_mcp": "Belum ada server MCP kustom yang ditambahkan.",
       "empty_skill": "Belum ada Skill yang bisa dipilih.",
       "inputHandoff": {
@@ -15246,7 +15267,8 @@
         "standardOptionHint": "Sekitar {{price}}/menit · Tingkat Standar, respons cepat, sesuai pemakaian",
         "proOptionHint": "Sekitar {{price}}/menit · Tingkat Pro, pemahaman lebih kuat, sesuai pemakaian",
         "byokHint": "Kamu juga bisa memakai API key sendiri (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, atau Proxy yang kompatibel).",
-        "manageByok": "Bawa API key sendiri"
+        "manageByok": "Bawa API key sendiri",
+        "repeatAfterReconnect": "Koneksi pulih. Ulangi yang baru saja dikatakan."
       },
       "openConversation": "Buka obrolan",
       "dragFloatingBar": "Seret untuk memindahkan, klik ganda untuk mengatur ulang",
@@ -15440,6 +15462,55 @@
       "aria": "Pilihan latar belakang teman",
       "followApp": "Ikuti aplikasi",
       "followAppHint": "Saat ini mengikuti latar belakang aplikasi: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Perlu tindakan",
+      "inProgress": "Sedang berjalan",
+      "openInMain": "Buka di tampilan utama",
+      "prevTask": "Tugas sebelumnya",
+      "nextTask": "Tugas berikutnya",
+      "summaryNeedsYou_one": "{{count}} perlu tindakan",
+      "summaryNeedsYou_other": "{{count}} perlu tindakan",
+      "summaryInProgress_one": "{{count}} berjalan",
+      "summaryInProgress_other": "{{count}} berjalan",
+      "summaryTotal_one": "{{count}} tugas terbaru",
+      "summaryTotal_other": "{{count}} tugas terbaru",
+      "summaryIdle": "Tidak ada tugas aktif",
+      "emptyTitle": "Belum ada tugas",
+      "emptyHint": "Tugas yang diberikan akan muncul di sini agar kamu bisa memantau progres atau membalas tanpa meninggalkan obrolan.",
+      "showMoreCount_one": "Tampilkan {{count}} lagi",
+      "showMoreCount_other": "Tampilkan {{count}} lagi",
+      "nestedCount_one": "{{count}} tugas",
+      "nestedCount_other": "{{count}} tugas",
+      "viewAllTasks_one": "Lihat semua ({{count}})",
+      "viewAllTasks_other": "Lihat semua ({{count}})",
+      "collapseNested": "Ciutkan tugas",
+      "separateWindowNotice": "Buka tugas ini di jendela utama untuk melihat progres langsung.",
+      "addAutomation": "Baru",
+      "noAutomations": "Belum ada otomatisasi",
+      "channelsSubtitle": "Platform pesan yang terhubung untuk {{name}}",
+      "manage": "Kelola",
+      "channelsEmptyTitle": "Belum ada platform pesan terhubung",
+      "channelsEmptyHint": "Hubungkan Feishu, WeChat, Telegram, atau Discord untuk berkolaborasi dari obrolan eksternal.",
+      "connectChannel": "Hubungkan",
+      "memorySubtitle": "Preferensi dan konteks yang diingat oleh {{name}}",
+      "memorySearchPlaceholder": "Cari memori…",
+      "memoryEmptyTitle": "Belum ada memori tersimpan",
+      "memoryEmptyHint": "Aturan dan preferensi dari percakapan akan tampil di sini.",
+      "outputsEmptyTitle": "Belum ada keluaran",
+      "outputsEmptyHint": "Pull request dan berkas yang dihasilkan akan tampil di sini.",
+      "viewAllShort": "Semua",
+      "prevShort": "Sblm",
+      "nextShort": "Brkt",
+      "homeChat": "Obrolan utama",
+      "homeChatWithPartner": "Obrolan utama {{name}}",
+      "done": "Selesai",
+      "planned": "Direncanakan",
+      "summaryDone_other": "{{count}} selesai",
+      "metaSource": "Sumber",
+      "metaWorkspace": "Ruang kerja",
+      "metaGoal": "Tujuan",
+      "summaryDone_one": "{{count}} selesai"
     }
   },
   "common": {
@@ -17431,7 +17502,13 @@
       "saveEdit": "Simpan teks"
     },
     "sharedProviderCredential": {
-      "description": "Tugas ini memakai penyedia yang dibagikan, jadi isi yang dibaca Agent melewati komputer pembagi atau komputer lain yang mereka atur. Langkah ini mungkin melibatkan kredensial (seperti kunci atau .env) dan perlu konfirmasimu. Setelah memilih “Selalu izinkan untuk sesi ini”, operasi kredensial berikutnya dalam sesi ini tidak perlu konfirmasi tambahan; mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi."
+      "description": "Tugas ini memakai penyedia yang dibagikan, jadi isi yang dibaca Agent melewati komputer pembagi atau komputer lain yang mereka atur. Langkah ini mungkin melibatkan kredensial (seperti kunci atau .env) dan perlu konfirmasimu. Setelah memilih “Selalu izinkan untuk sesi ini”, operasi kredensial berikutnya dalam sesi ini tidak perlu konfirmasi tambahan; mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi.",
+      "descriptionWithOwner": "Tugas ini memakai penyedia yang dibagikan oleh {{name}}, jadi isi yang dibaca Agent melewati komputer mereka atau komputer lain yang mereka atur. Langkah ini mungkin melibatkan kredensial (seperti kunci atau .env) dan perlu konfirmasimu.",
+      "sessionApprovalHint": "Melewati konfirmasi kredensial berikutnya di tugas ini. Mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi.",
+      "trustHint": "Percayai {{name}} agar tidak ditanya setiap kali",
+      "trustHintWithProvider": "Percayai {{name}} ({{provider}}) agar tidak ditanya setiap kali",
+      "trustScope": "Hanya berlaku untuk berbagi ini di komputer ini. Bisa dimatikan kapan saja di Pengaturan → Penyedia model.",
+      "trustAction": "Percayai & izinkan"
     },
     "mediaDownload": {
       "title": "Izinkan mengunduh media yang dihasilkan?",
@@ -19360,6 +19437,10 @@
       "expandFields": "Bentangkan",
       "collapseFields": "Ciutkan",
       "formSyncFailed": "Perubahan kartu belum tersinkron; periksa koneksi lalu lanjutkan mengubah, pesan belum dikirim.",
+      "actionSlow": "Jaringan lambat. Masih diproses…",
+      "actionUnconfirmed": "Klik terakhir belum dikonfirmasi. Kamu bisa mencoba lagi.",
+      "actionRejected": "Tindakan itu tidak dijalankan. Coba lagi.",
+      "actionNotSent": "Tindakan itu tidak dapat dikirim. Periksa koneksi lalu coba lagi.",
       "attachmentNotAdded": "Lampiran tidak ditambahkan. Pilih berkasnya lagi.",
       "linkOpenFailed": "Gagal membuka tautan",
       "modelSelectFailed": "Model tidak diubah. Pilih lagi.",
@@ -19370,7 +19451,6 @@
       "mailRemoveAttachment": "Hapus {{name}}",
       "mailUpdated": "Draf diperbarui (hanya baca)",
       "mailLegacy": "Riwayat draf (hanya baca)",
-      "mailSending": "Mengirim…",
       "taskAutoArchived": "Diarsipkan “{{title}}”",
       "taskAutoArchivedUndo": "Batalkan",
       "taskAutoArchivePending": "Akan diarsipkan otomatis saat kamu meninggalkan tugas ini",
@@ -19460,6 +19540,17 @@
         "needsAction": "Menunggu kamu",
         "error": "Galat",
         "idle": "Menganggur"
+      },
+      "replyAccess": {
+        "offSent": "Pesan terkirim, tetapi komputer ini tidak mengizinkan kontrol dari perangkat dengan akun yang sama, jadi balasan tidak bisa kembali.",
+        "offNotSent": "Tidak terkirim. Komputer lain memakai versi lama dan hanya bisa menerimanya jika komputer ini mengizinkan kontrol dari perangkat dengan akun yang sama.",
+        "revokedSent": "Pesan terkirim, tetapi Anda telah mencabut kontrol komputer itu atas komputer ini, jadi balasan tidak bisa kembali.",
+        "revokedNotSent": "Tidak terkirim. Komputer lain memakai versi lama dan baru bisa menerimanya setelah Anda memulihkan kontrolnya atas komputer ini.",
+        "allow": "Izinkan kontrol",
+        "restore": "Pulihkan kontrol",
+        "grantedSent": "Diizinkan. Balasan kini bisa kembali ke sini.",
+        "grantedNotSent": "Diizinkan. Minta tugas ini mengirim ulang.",
+        "failed": "Tidak dapat mengubah pengaturan. Coba lagi nanti."
       }
     },
     "botTaskLetter": {
@@ -19970,10 +20061,11 @@
         "expand": "Bentangkan perangkat ini"
       },
       "deviceView": {
-        "label": "Tampilan daftar",
-        "list": "Satu daftar",
         "devices": "Per perangkat",
-        "moreDevices": "Perangkat lainnya"
+        "moreDevices": "Perangkat lainnya",
+        "deviceBar": "Bilah perangkat",
+        "barShown": "Tampilkan",
+        "barHidden": "Sembunyikan"
       },
       "foldAll": {
         "collapseGroups": "Ciutkan semua grup",
@@ -23608,10 +23700,10 @@
         "dirUnavailable": "Direktori di {{device}} sementara tidak bisa diakses. Periksa koneksi atau drive jaringan, lalu coba lagi. Worker tidak dibuat."
       },
       "memberLabel": "Kolaborator",
-      "temporaryWorker": "Worker Sementara",
+      "plainWorker": "Worker",
       "companionHint": "Menggunakan model, memori, Skill, dan kemampuan rekan ini.",
       "enableBotCollabTitle": "Mulai kolaborasi dengan {{name}}",
-      "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker sementara.",
+      "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker.",
       "companionLeadDefaultTitle": "{{name}} · Kolaborasi",
       "companionGoalLabel": "Apa yang ingin dikerjakan bersama?",
       "carrySourceContext": "Sertakan percakapan terbaru dengan {{name}} ({{count}} pesan)",

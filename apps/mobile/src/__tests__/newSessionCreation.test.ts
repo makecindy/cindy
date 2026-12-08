@@ -881,6 +881,24 @@ describe('newSessionCreation pipeline', () => {
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.title).toBe('登录失败排查');
   });
 
+  it('首条消息只在听写草稿上带 voiceDictation,打字首条消息的入队数据保持原样', async () => {
+    const typedMaker = makeMaker();
+    startNewSessionCreation(makeParams('s-typed', typedMaker));
+    await flushPipeline();
+    const dictatedMaker = makeMaker();
+    startNewSessionCreation(makeParams('s-voice', dictatedMaker, { draft: { ...DRAFT, voiceDictation: true } }));
+    const optimistic = remoteSessionStore.getInputProjection('s-voice').pendingQueue[0];
+    expect(optimistic?.voiceDictation).toBe(true);
+    await flushPipeline();
+
+    const typed = typedMaker.input.enqueue.mock.calls[0]![1] as Record<string, unknown>;
+    const dictated = dictatedMaker.input.enqueue.mock.calls[0]![1] as Record<string, unknown>;
+    expect('voiceDictation' in typed).toBe(false);
+    expect(dictated.voiceDictation).toBe(true);
+    expect(dictated.persistedContent).toBe(typed.persistedContent);
+    expect(JSON.stringify(dictated.chatMessage)).not.toContain('voiceDictation');
+  });
+
   it('首条消息 enqueue 前应用手机控制端准备的可信引用快照', async () => {
     const maker = makeMaker();
     remoteSessionStore.upsertDeviceSession(

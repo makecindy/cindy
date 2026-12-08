@@ -772,6 +772,11 @@ function collidesWithNonRebindableDefault(
   return false;
 }
 
+export function appShortcutOverridesOf(file: unknown): unknown {
+  if (!file || typeof file !== 'object' || Array.isArray(file)) return undefined;
+  return 'overrides' in file || 'version' in file ? (file as { overrides?: unknown }).overrides : file;
+}
+
 export function normalizeAppShortcutOverrides(raw: unknown, platform: string): AppShortcutOverrides {
   if (!raw || typeof raw !== 'object') return {};
   const result: AppShortcutOverrides = {};
