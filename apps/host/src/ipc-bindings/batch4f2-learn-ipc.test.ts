@@ -627,6 +627,7 @@ function revisionQueue(f: Awaited<ReturnType<typeof fixture>>, ports: Partial<Pa
   return createInputQueue({
     getMaker: () => f.fake, hub: f.events,
     isLearnRevisionIsolated: (id: string) => f.learn.isRevisionIsolated(id),
+    assertLearnRevisionSendAvailable: (id: string) => f.learn.assertRevisionSendAvailable(id),
     readSession: async (id: string) => ({ id, status: 'active', model: 'm', agentKind: 'claude-code', workingDir: f.root }),
     ...ports,
   });
@@ -671,6 +672,42 @@ test('a public Learn retry restarts a settled retirement without another lifecyc
   thirdAllowed.resolve();
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.ok(await f.invoke('get-proposal-diff', { runId }));
+  assert.equal(attempts, 3);
+});
+
+test('sending to a retired Learn revision restarts a failed close only once', { timeout: 15_000 }, async t => {
+  const { f, session, finishClose } = await revisionFixture(t);
+  const secondFailed = Promise.withResolvers<void>();
+  const thirdAllowed = Promise.withResolvers<void>();
+  const retired = Promise.withResolvers<void>();
+  t.after(() => thirdAllowed.resolve());
+  let attempts = 0;
+  session.close = async () => {
+    if (++attempts <= 2) throw new Error('temporarily unavailable');
+    await thirdAllowed.promise;
+    finishClose();
+  };
+  const dispose = LearnController.prototype.dispose;
+  t.mock.method(LearnController.prototype, 'dispose', function (this: LearnController, options: Parameters<typeof dispose>[0]) {
+    const result = dispose.call(this, options);
+    void result.then(retired.resolve, () => { if (attempts === 2) secondFailed.resolve(); });
+    return result;
+  });
+  const providerSend = t.mock.method(session, 'send');
+  const queue = revisionQueue(f);
+  await f.hold();
+  await f.release();
+  await secondFailed.promise;
+  assert.equal(f.learn.isRevisionIsolated(session.id), true);
+  assert.equal(attempts, 2, 'reading isolation must not trigger a retry');
+  for (const text of ['Retry the revision', 'Retry the revision again']) {
+    await assert.rejects(async () => queue.send(session.id, text), { code: 'PRECONDITION_FAILED' });
+    assert.equal(attempts, 3, 'explicit sends share the third close attempt');
+  }
+  assert.equal(providerSend.mock.callCount(), 0);
+  thirdAllowed.resolve();
+  await retired.promise;
+  assert.equal(f.learn.isRevisionIsolated(session.id), false);
   assert.equal(attempts, 3);
 });
 

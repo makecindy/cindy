@@ -280,6 +280,11 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     operations, retire,
     tools: { authorizeSkillLearning, skillLearning },
     isRevisionIsolated: (sessionId: string) => !!revisionRetirement(deps.readOwnerStamp(), sessionId),
+    assertRevisionSendAvailable(sessionId: string) {
+      const owner = deps.readOwnerStamp();
+      const retirement = revisionRetirement(owner, sessionId);
+      if (retirement) retryIsolated(owner, retirement);
+    },
     recover() {
       const owner = deps.readOwnerStamp();
       if (!canRecover(owner)) return;

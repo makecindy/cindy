@@ -261,6 +261,7 @@ export function createInputQueue(deps) {
         throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
       }
     }
+    const assertLearnRevisionSendAvailable = deps.assertLearnRevisionSendAvailable ?? assertLearnRevisionAvailable;
     function holdIfHeld(id) {
       if (profileHold) holdTaskForProfile(coordinator, id);
       if (deps.isWorktreeProvisioningBlocked?.(id)) {
@@ -1340,11 +1341,11 @@ export function createInputQueue(deps) {
         });
       },
       send(id, message, createOpts, sendOpts) {
-        assertLearnRevisionAvailable(id);
+        assertLearnRevisionSendAvailable(id);
         const signal = inputRouteSignal(id);
         return command(id, () => {
           refuseWhileHeld();
-          assertLearnRevisionAvailable(id);
+          assertLearnRevisionSendAvailable(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
