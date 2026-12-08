@@ -281,6 +281,15 @@ describe('bot group remote resources', () => {
     expect(JSON.stringify(listed)).not.toContain('/Users/me/site');
   });
 
+  it('sends the group picture to the phone and refreshes the row when it changes', () => {
+    const picture = 'https://cdn.example.com/group.png';
+    const pictured = botGroupRemoteItem(summary({ avatarUrl: picture }));
+    expect(pictured.display.avatar).toEqual({ kind: 'image', value: picture, fallbackText: '官' });
+    expect(botGroupRemoteItem(summary()).display.avatar).toBeUndefined();
+    expect(botGroupRemoteItem(summary({ avatarUrl: 'http://cdn.example.com/group.png' })).display.avatar).toBeUndefined();
+    expect(pictured.revision).not.toEqual(botGroupRemoteItem(summary()).revision);
+  });
+
   it('previews paused plan states like the desktop sidebar and keeps the latest message while executing', () => {
     const running = summary({
       openPlan: { id: 'p1', status: 'running', currentStep: 1, stepCount: 3, currentBotName: '阿布', currentStepStatus: 'running' },
@@ -453,11 +462,16 @@ describe('bot group remote resources', () => {
     }, { controllerDeviceId: 'phone-1' });
     expect(send.effects).toEqual([{ kind: 'refresh-resource', ref: ref('g1') }]);
 
-    service.getGroup.mockResolvedValueOnce({ ok: true, group: detail({ serverBacked: true }) });
+    service.getGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, latestFailureAt: 800 }) });
     const read = await remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
-      actionId: 'read', resourceRef: ref('g1'), input: { messageId: 'm2' } });
-    expect(service.chatServer.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'read', messageId: 'm2' } });
+      actionId: 'read', resourceRef: ref('g1'), input: { messageId: 'm2', failureReadAt: 200 } });
+    expect(service.chatServer.manage).toHaveBeenLastCalledWith({ groupId: 'g1', action: { type: 'read', messageId: 'm2', failureReadAt: 200 } });
     expect(read.effects).toEqual([]);
+    await remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      actionId: 'read', resourceRef: ref('g1'), input: { messageId: 'm2' } });
+    expect(service.chatServer.manage).toHaveBeenLastCalledWith({ groupId: 'g1', action: { type: 'read', messageId: 'm2' } });
+    await expect(remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+      actionId: 'read', resourceRef: ref('g1'), input: { messageId: 'm2', failureReadAt: -1 } })).rejects.toThrow('INVALID_PARAMS');
 
     service.getGroup.mockResolvedValueOnce({ ok: true, group: detail({ serverBacked: true, assistantComputers: [{ id: 'second', name: 'Windows' }] }) });
     await remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,

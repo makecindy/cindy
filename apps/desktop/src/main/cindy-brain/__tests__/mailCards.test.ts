@@ -14,11 +14,12 @@ function fixture() {
   const persist = vi.fn(async (row: GhostCardRow) => { rows.set(row.callId, row); });
   const broadcast = vi.fn();
   const cards = new GhostCardService({ hasCardSlot: () => false, sanitize: sanitizeGhostCardHtml, persist, broadcast });
+  const list = vi.fn(async (session: string) => [...rows.values()].filter(r => r.sessionId === session));
   const service = new MailCardService({ cards, read: async id => rows.get(id) ?? null,
-    list: async session => [...rows.values()].filter(r => r.sessionId === session), persist, broadcast });
+    list, persist, broadcast });
   const register = (id: string, ghostId = 'gmail', sessionId = 'session') => cards.registerCall(id, { ghostId, sessionId, toolUseId: null });
   const publish = (id: string, draft = snapshot(), sender = 'gmail') => service.handle(sender, { callId: id, draft }, () => true);
-  return { rows, cards, service, register, publish, broadcast };
+  return { rows, cards, service, register, publish, broadcast, list };
 }
 it('updates autosaves in place; a new view collapses old snapshots and rejects late updates', async () => {
   const f = fixture(); f.register('old'); f.register('new');
@@ -152,4 +153,29 @@ it('publishes undo/send-now only while waiting and removes the deadline after ca
   expect((await f.service.handle('gmail', { callId: 'card', statusOnly: { state: 'draft', status: 'Cancelled' } }, () => true)).ok).toBe(true);
   expect(readMailCard(f.rows.get('card')!.html)?.pendingSend).toBeUndefined();
   expect(f.rows.get('card')!.html).not.toContain('mail:now:');
+});
+
+it('skips full-session card scans on in-place mail updates and broadcasts new views before superseding', async () => {
+  const f = fixture();
+  f.register('first');
+  f.register('second');
+  const order: string[] = [];
+  f.broadcast.mockImplementation(() => { order.push('broadcast'); });
+  f.list.mockImplementation(async (session: string) => {
+    order.push('list');
+    return [...f.rows.values()].filter(r => r.sessionId === session);
+  });
+  expect((await f.publish('first')).ok).toBe(true);
+  expect(order).toEqual(['broadcast', 'list']);
+
+  f.list.mockClear();
+  expect((await f.service.handle('gmail', {
+    callId: 'first',
+    statusOnly: { state: 'sending', status: 'Sending…' },
+  }, () => true)).ok).toBe(true);
+  expect(f.list).not.toHaveBeenCalled();
+
+  expect((await f.publish('second')).ok).toBe(true);
+  expect(f.list).toHaveBeenCalledTimes(1);
+  expect(readMailCard(f.rows.get('first')!.html)?.supersededBy).toBe('second');
 });

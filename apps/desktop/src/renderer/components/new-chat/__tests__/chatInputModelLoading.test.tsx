@@ -1751,7 +1751,7 @@ it('offers both delivery modes for one message from the Send button tip, and cha
   expect(modeOf()).toBe('queue');
 });
 
-it('skips local plugin-engine skill scanning when a remote plugin engine catalogue is not loaded yet', async () => {
+it('loads plugin-engine skills for a remote plugin engine session even before its catalogue arrives', async () => {
   const calls: Array<Record<string, unknown> | undefined> = [];
   roster.commands = [];
   roster.onLoad = (_agentKind, _wd, opts) => {
@@ -1775,7 +1775,9 @@ it('skips local plugin-engine skill scanning when a remote plugin engine catalog
       />,
     );
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
-    expect(calls.every((opts) => opts?.skipAgentSkills === true)).toBe(true);
+    expect(calls.every((opts) => opts?.skipAgentSkills === false)).toBe(true);
+    expect(calls.every((opts) => opts?.pluginEngineSkills === true)).toBe(true);
+    expect(calls.every((opts) => opts?.skipAgentCommands === true)).toBe(true);
   } finally {
     roster.onLoad = null;
     roster.commands = null;
