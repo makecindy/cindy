@@ -4801,7 +4801,7 @@ it.each(['End', 'wheel'])('acknowledges short main-group replies on explicit %s 
     });
     expect(scroller.scrollTop).toBe(0);
     expect(getBotLastReadAt(botGroupReadKey('g1'))).toBe(1200);
-    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'short-new-reply' } });
+    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'short-new-reply', failureReadAt: 0 } });
     act(() => { fireEvent.keyDown(scroller, { key: 'End' }); fireEvent.wheel(scroller, { deltaY: 80 }); });
     expect(manage).toHaveBeenCalledTimes(1);
   } finally { view.unmount(); focus.mockRestore(); resetBotReadStateForTests(); }
@@ -4849,7 +4849,7 @@ it('acknowledges newer room failures even when their sources are outside the cur
       scrollTop: { configurable: true, get: () => 0, set: () => {} },
     });
     act(() => window.dispatchEvent(new Event('focus')));
-    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1' } });
+    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1', failureReadAt: 200 } });
 
     await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
     act(() => window.dispatchEvent(new Event('focus')));
@@ -4876,6 +4876,7 @@ it('acknowledges newer room failures even when their sources are outside the cur
     await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
     act(() => window.dispatchEvent(new Event('focus')));
     expect(manage).toHaveBeenCalledTimes(3);
+    expect(manage).toHaveBeenLastCalledWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1', failureReadAt: 800 } });
   } finally { view.unmount(); focus.mockRestore(); resetBotReadStateForTests(); }
 });
 

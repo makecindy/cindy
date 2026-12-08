@@ -497,6 +497,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const summaries = new Map<string, { key: string; value: BotGroupDetail; at: number }>();
   const latestFailures = new Map<string, number>();
   const readErrors = new Map<string, number>();
+  const pendingMainReads = new Map<string, number>();
   const isOwnFailureFor = (members: readonly Member[]) => ({ botId, requesterId, maskOwnerId }: { botId?: string; requesterId?: string; maskOwnerId?: string }) => {
     const member = botId ? members.find(m => m.id === botId && m.kind === 'bot') : undefined;
     return isOwnBotGroupFailure(
@@ -504,19 +505,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       { isSelfRequested: Boolean(selfId) && requesterId === selfId, maskOwnerId, selfId },
     );
   };
-  const acknowledgeRoomErrors = (roomId: string, floorAt = 0): boolean => {
-    if (!current() || !selfId) return false;
+  const acknowledgeRoomErrors = (roomId: string, failureReadAt: number): boolean => {
+    if (!current() || !selfId || failureReadAt <= 0) return false;
     const existing = workspaces().read(roomId);
     const prev = Math.max(existing?.errorReadAt ?? 0, readErrors.get(roomId) ?? 0);
-    const latestFailureAt = latestFailures.get(roomId) ?? 0;
-    const next = Math.max(prev, latestFailureAt, Number.isFinite(floorAt) && floorAt > 0 ? Math.floor(floorAt) : 0);
-    if (next <= prev) return false;
-    readErrors.set(roomId, next);
+    if (failureReadAt <= prev) return false;
     workspaces().save(roomId, {
       ...(existing ?? { projectDir: null, plans: {} }),
-      errorReadAt: next,
+      errorReadAt: failureReadAt,
     });
-    return latestFailureAt > prev;
+    readErrors.set(roomId, failureReadAt);
+    return true;
   };
   const invalidate = (roomId: string) => {
     generations.set(roomId, generation(roomId) + 1);
@@ -1374,9 +1373,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             for (const [roomId, reads] of readChanges) {
               const cache = history();
               const previous = cache?.committedSnapshot<Snapshot>(roomId) ?? snapshots.get(roomId)?.value;
-              const readAdvanced = mainChatReadAdvanced(previous?.reads, reads);
+              if (!pendingMainReads.has(roomId) && mainChatReadAdvanced(previous?.reads, reads)) {
+                acknowledgeRoomErrors(roomId, latestFailures.get(roomId) ?? 0);
+              }
               if (!await cache?.readState(roomId, reads)) cache?.invalidate(roomId, true);
-              if (readAdvanced) acknowledgeRoomErrors(roomId);
               changed(roomId, true);
             }
             if ((event.changes ?? []).some((change: { type?: unknown }) => change?.type === 'actor.changed')) void refreshHomes('background');
@@ -2654,6 +2654,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     manage: input => result(async () => {
       const requested = id.parse(input.groupId);
       const action = groupActionInput.parse(input.action);
+      const knownFailureAt = latestFailures.get(resolvedGroups.get(requested) ?? upgradedGroups.get(requested) ?? requested) ?? 0;
       const target = action.type === 'read' && action.conversationKind === 'direct'
         ? (await directSnapshot(requested)).room.id : await resolveGroup(requested);
       if (action.type === 'retryAttachment') {
@@ -2708,17 +2709,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         await personalList.setHidden(api, target, true, randomUUID());
         changed(target); return { listState: personalList.get(target) };
       }
-      await groupManagement.manage(target, action);
-      if (action.type === 'read') {
-        if (action.conversationKind !== 'direct') {
-          const readSnapshot = await recentSnapshot(target).catch(() => undefined);
-          const readMessage = readSnapshot?.messages.find(m => m.id === action.messageId);
-          const messageAt = readMessage ? Date.parse(readMessage.createdAt) : 0;
-          if (acknowledgeRoomErrors(target, messageAt)) changed(target, true, false);
+      if (action.type === 'read' && action.conversationKind !== 'direct') {
+        const failureReadAt = Math.min(action.failureReadAt ?? knownFailureAt, knownFailureAt);
+        pendingMainReads.set(target, (pendingMainReads.get(target) ?? 0) + 1);
+        try {
+          await groupManagement.manage(target, action);
+          if (acknowledgeRoomErrors(target, failureReadAt)) changed(target, true, false);
+        } finally {
+          const pending = (pendingMainReads.get(target) ?? 1) - 1;
+          if (pending > 0) pendingMainReads.set(target, pending);
+          else pendingMainReads.delete(target);
         }
         return {};
       }
-      if (action.type === 'notifications') return {};
+      await groupManagement.manage(target, action);
+      if (action.type === 'read' || action.type === 'notifications') return {};
       if (action.type === 'dissolve') {
         stopFollowingInactiveRoom(target, true);
         executionCore.checkRoomLeases(target);

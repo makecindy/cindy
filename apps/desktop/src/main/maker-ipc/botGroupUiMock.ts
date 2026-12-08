@@ -50,6 +50,7 @@ function detail(data: Input, errorReadAt = 0): BotGroupDetail {
     steps, currentStep: 0, workDir: null, branch: null, kind: 'work' as const, canManage: true, canAdd: false,
     createdAt: at, updatedAt: at + 1000 }];
   const { executions, plans: activityPlans, isOwnFailure } = mockFailureData(data);
+  const latestFailureAt = latestRelevantBotGroupFailureAt({ executions, plans: activityPlans, lastMessageAt: at, isOwnFailure });
   const members = [
     { botId: 'ui-mock-member', name: 'Nova', avatar: '🧭', avatarColor: 'violet', status: 'active' as const, isOwned: true },
     ...(data.peerFailure ? [{ botId: 'ui-mock-peer-member', name: 'Echo', avatar: '🛰️', avatarColor: 'blue', status: 'active' as const, isOwned: false }] : []),
@@ -59,6 +60,7 @@ function detail(data: Input, errorReadAt = 0): BotGroupDetail {
     members,
     serverUnread: { count: 0, mentioned: false },
     teammateActivity: teammateChatActivity({ executions, plans: activityPlans, lastMessageAt: at, lastReadAt: errorReadAt, isOwnFailure }),
+    ...(latestFailureAt > errorReadAt ? { latestFailureAt } : {}),
     lastMessage: { authorKind: 'bot', authorName: 'Nova', preview: '检查步骤失败，等待处理。', createdAt: at },
     lastReplyAt: at, speakingBotIds: [], planningBotId: null,
     openPlan: data.status === 'waiting' ? { id: planId, status: 'waiting', kind: 'work', currentStep: 0,
@@ -111,9 +113,9 @@ export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupC
           const { executions, plans: activityPlans, isOwnFailure } = mockFailureData(fixture.data);
           const failureAt = latestRelevantBotGroupFailureAt({ executions, plans: activityPlans, lastMessageAt: at, isOwnFailure });
           const prev = currentErrorReadAt(fixture.raw);
-          const next = Math.max(prev, failureAt, at);
+          const next = Math.max(prev, Math.min(request.action.failureReadAt ?? failureAt, failureAt));
           readState = { raw: fixture.raw, errorReadAt: next };
-          if (failureAt > prev) changed();
+          if (next > prev) changed();
           return { ok: true as const };
         }
         return chat.manage(request);

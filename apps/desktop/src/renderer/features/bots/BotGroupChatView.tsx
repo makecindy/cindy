@@ -1056,7 +1056,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (current.kind === 'ready' && (current.group.serverUnread || (current.group.serverBacked && currentError)) && latest && needsRead) {
       const next = { groupId, messageId: latest.id, hadError: currentError, failureAt: currentFailureAt };
       readRequest.current = next;
-      void window.electronAPI.maker.chatServer.manage({ groupId, action: { type: 'read', messageId: latest.id, ...(direct ? { conversationKind: 'direct' as const } : {}) } })
+      void window.electronAPI.maker.chatServer.manage({ groupId, action: { type: 'read', messageId: latest.id,
+        ...(direct ? { conversationKind: 'direct' as const } : { failureReadAt: currentError ? currentFailureAt : 0 }) } })
         .then(result => { if (!result.ok && readRequest.current === next) readRequest.current = null; })
         .catch(() => { if (readRequest.current === next) readRequest.current = null; });
     }
