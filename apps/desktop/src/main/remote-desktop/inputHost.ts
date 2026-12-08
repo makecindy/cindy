@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS } from '@cindy/device-link';
 import type {
   DesktopInput,
   DesktopPermissionStatus,
@@ -47,6 +48,7 @@ import {
 
 const exec = promisify(execFile);
 const log = createLogger('remote-desktop:input');
+const NATIVE_INPUT_RETRY_WINDOW_MS = 1_000;
 const inputBinaryName = () =>
   process.platform === 'darwin' ? 'cindy-macos-desktop-input' : 'cindy-windows-desktop-input.exe';
 let build: Promise<string> | null = null;
@@ -342,6 +344,8 @@ export class DesktopInputHost {
     private readonly onPointer?: (points: { x: number; y: number }[]) => (() => void) | void,
   ) {}
   async start(displayId: string, window?: { windowId: number; pid: number }): Promise<void> {
+    const startedAt = performance.now();
+    const channelDeadline = startedAt + REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS;
     this.stop();
     const platform = this.runtime.platform ?? process.platform;
     if (platform !== 'darwin' && platform !== 'win32' && platform !== 'linux')
@@ -410,16 +414,28 @@ export class DesktopInputHost {
         const lockState = support === 'missing' ? await readDesktopLockState() : 'unlocked';
         const secureDesktop = support === 'missing' && lockState !== 'unlocked';
         if (support !== 'missing' || secureDesktop) {
-          const attempts = support === 'ready' ? 1 : 2;
+          const attempts = support === 'unavailable' ? 2 : 1;
+          const budget =
+            support === 'ready' ? REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS : NATIVE_INPUT_RETRY_WINDOW_MS;
           let failure: unknown;
+          let late = false;
           for (let attempt = 0; attempt < attempts; attempt += 1) {
-            if (attempt) await new Promise((resolve) => setTimeout(resolve, 400));
+            if (attempt) {
+              if (performance.now() - startedAt >= budget) break;
+              await new Promise((resolve) => setTimeout(resolve, 400));
+            }
             if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
             try {
               const connection = await openWindowsDesktopConnection({ mode: 'input' });
               if (generation !== this.generation) {
                 connection.close();
                 throw new Error('DESKTOP_LEASE_EXPIRED');
+              }
+              if (performance.now() - startedAt > budget) {
+                connection.close();
+                failure = new Error('DESKTOP_INPUT_UNAVAILABLE');
+                late = true;
+                break;
               }
               this.windows = connection;
               this.displayId = displayId;
@@ -431,6 +447,8 @@ export class DesktopInputHost {
               failure = error;
             }
           }
+          if (late) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+          if (performance.now() >= channelDeadline) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
           if (secureDesktop && (await readDesktopLockState()) !== 'unlocked') {
             log.warn('Windows lock-screen input needs the system service', failure);
             throw new Error('DESKTOP_INPUT_UNAVAILABLE');
@@ -461,7 +479,9 @@ export class DesktopInputHost {
         if (this.child === child) this.onFailure();
       });
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), 8000);
+        const readyWaitMs =
+          platform === 'win32' ? Math.max(0, channelDeadline - performance.now()) : 8_000;
+        const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), readyWaitMs);
         let text = '';
         const finish = (error?: Error) => {
           clearTimeout(timer);
