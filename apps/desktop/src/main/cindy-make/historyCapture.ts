@@ -3,7 +3,6 @@ import type { CindyMakeCompletionMeta } from '../../shared/cindyMakeSession.js';
 import type { CindyMakeHistoryStore } from './historyStore.js';
 import { captureMakeHistoryStore } from './historyOwner.js';
 
-/** Save only typed product facts, never transcript content or a working-directory copy. */
 export function captureMakeHistoryReport(
   report: MakeDoctorReport,
   store = captureMakeHistoryStore(),

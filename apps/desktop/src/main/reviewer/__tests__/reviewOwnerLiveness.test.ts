@@ -69,7 +69,6 @@ describe('Review owner exact liveness', () => {
 
   it('keeps an accepted probe unknown when the endpoint never completes the challenge', async () => {
     const server = await listen(() => {
-      // Hold the accepted socket open without the owner challenge.
     });
     try {
       await expect(

@@ -4,17 +4,6 @@ import { ModelQuotaBar } from "./ModelQuotaBar";
 import { QuotaLeftPie } from "./QuotaLeftPie";
 import { quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
 import { ErrorNotice } from "@/components/ErrorNotice";
-/**
- * 统一模型选择器的 Android / 兼容呈现(iOS 见 UnifiedModelPickerView.ios.tsx)。
- *
- * 交互与 iOS 同构。顶上固定三层：搜索(跨来源)、来源栏(一排图标格，选中的那一格反色不展名字，
- * 下沿是额度条)、这个来源里的页签。列表按 收藏 → 推荐(仅已有任务)→ 各来源 分组
- * (分组与顺序由 UnifiedModelPickerSheet 产出)，账号与额度写在分组标题上，点额度就地展开明细。
- * 每一行行尾只有一枚控件：能就地调的是一枚写着档位的胶囊，点开菜单调推理强度和速度，最后一项进这个模型的设置页；
- * 不能就地调的是一枚圆，直接进设置页。设置页：Harness 二级页选完自动回设置主页、推理强度下拉
- * (NativePullDownMenu，包里没有 MenuView 时退回行内展开)、Fast 开关、收藏 / 恢复推荐独立行。
- * 外观保持 Android：SheetModal + SheetSurface 单 Modal 内导航、RN 自绘分组行与主题 token。
- */
 import type { ReactNode } from "react";
 import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
@@ -313,16 +302,12 @@ function modelGroupItems(group: MobileGroup, filters: UnifiedMobilePickerViewPro
 
 type Page = "harness" | null;
 
-/** 行尾那一枚控件(胶囊或圆)看得见的高度；点按范围另算，是 44。 */
 const ROW_END_CHIP = 30;
-/** 来源栏一格的点按范围(44)，和里面看得见的反色方块边长(40)。 */
 const SOURCE_TILE = 44;
 const SOURCE_FILL = 40;
-/** 行尾菜单里固定的两项：进这个模型的设置页、收藏或取消收藏这条路由。 */
 const MORE_SETTINGS = "more-settings";
 const TOGGLE_FAVORITE = "toggle-favorite";
 
-/** 分组:可选小标题 + 行间 hairline(与 ContextSheetGroup 的安卓分组行同一套节奏)。 */
 function Group({
   title,
   heading,
@@ -360,7 +345,6 @@ function flatten(children: ReactNode): ReactNode[] {
   return [children];
 }
 
-/** 设置页 / 来源页的单行:leading + 标题(+副标题)+ 右侧取值 / 勾号 / chevron。 */
 function Row({
   title,
   subtitle,
@@ -468,7 +452,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const [effortExpanded, setEffortExpanded] = useState(false);
   const [pendingFast, setPendingFast] = useState<boolean | "ultrafast" | null>(null);
   const [pendingAgent, setPendingAgent] = useState<UnifiedMobilePickerViewProps["options"] extends { agents: readonly (infer A)[] } | undefined ? A | null : null>(null);
-  /** 哪一组的额度明细展开着(分组 key)；换来源、搜索时收起。 */
   const [quotaOpen, setQuotaOpen] = useState<string | null>(null);
   useEffect(() => {
     setQuotaOpen(null);
@@ -496,7 +479,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const modelItems = useMemo(
     () => (isAndroid ? [
       ...(fallbackOption ? [{ kind: "fallbackOption" as const, key: "fallback-option", option: fallbackOption }] : []),
-      // 收藏区恒置顶(混排内置模型、插件引擎与自定义路由收藏)。
       ...(favoritesGroup
         ? [
             { kind: "header" as const, key: `header:${favoritesGroup.key}`, group: favoritesGroup, layout: favoritesLayout! },
@@ -527,7 +509,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             ),
           ]
         : []),
-      // 智能路由持续托管横幅(存在时置顶在路由区) + 模型组(被控电脑上的)列在插件引擎与内置模型之前。
       ...(modelGroupList?.managedMeta
         ? [{ kind: "modelGroupManaged" as const, key: "model-group:managed", managedMeta: modelGroupList.managedMeta }]
         : []),
@@ -547,7 +528,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             })),
           ]
         : []),
-      // 插件引擎分组列在内置模型之前。
       ...(pluginEngineGroupList ?? []).flatMap((group) => [
         { kind: "pluginHeader" as const, key: `header:${group.key}`, group },
         ...group.rows.map((row, index) => ({
@@ -565,7 +545,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     ] : EMPTY_MODEL_ITEMS),
     [isAndroid, fallbackOption, favoritesGroup, favoritesLayout, filters, otherGroups, otherModels, pluginEngineGroupList, modelGroupList],
   );
-  // 换来源、换页签、进出搜索都从头看起，不留着上一个视图滚到一半的位置。
   const activeSubTab = p.subTabs?.active;
   useEffect(() => {
     modelListRef.current?.scrollToOffset({ offset: 0, animated: false });
@@ -614,7 +593,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     initialScrollPending.current = true;
     initialScrollAttempts.current = 0;
     initialScrollTargetOffset.current = 0;
-    // The first frame lets the sheet and any freshly loaded model rows mount.
     const frame = requestAnimationFrame(() => {
       initialScrollFrame.current = null;
       scrollToSelected();
@@ -627,7 +605,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       initialScrollTimer.current = null;
     };
   }, [p.visible, selectedIndex, p.filter, activeSubTab]);
-  // 与 iOS 同口径:重新打开或切换设置对象都回到主页。
   useEffect(() => {
     setPage(null);
     setEffortExpanded(false);
@@ -667,8 +644,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const back = page ? () => setPage(null) : p.onBack;
   const title = page === "harness" ? t("models.unified.harness") : p.title;
 
-  // ── 顶上固定的三层：搜索框、来源栏、页签 ───────────────────────────────────────────────
-  // 搜索跨所有来源：有搜索词时来源栏停在「全部」上；这时点某一格 = 不搜了，去看那个来源。
   const searching = !!p.query.trim();
   const activeFilter = searching ? "all" : p.filter;
   const sources = groupSourceFilters(p.filters);
@@ -688,7 +663,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     ) : (
       <LayoutGrid color={ink} size={iconSize.lg} strokeWidth={iconStroke.regular} />
     );
-  // 选中的那一格不在看得见的范围里时把它滚出来，前后各留一格，看得出两边还有。
   const railRef = useRef<ScrollViewInstance>(null);
   const railViewport = useRef({ offset: 0, width: 0 });
   const tileFrames = useRef(new Map<string, LayoutRectangle>());
@@ -704,7 +678,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   useEffect(() => {
     revealActiveSource();
   }, [activeFilter]);
-  const sourceTile = (item: SourceFilter) => {
+  const sourceTile = (item: SourceFilter, sourceLabel?: string) => {
     const selected = activeFilter === item.id;
     const remaining = item.quota?.remaining;
     return (
@@ -726,10 +700,18 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           if (searching) p.onQuery("");
           p.onFilter(item.id);
         }}
-        style={({ pressed }) => [styles.sourceTile, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.sourceTile, sourceLabel && styles.sourceTileWithLabel, pressed && styles.pressed]}
         testID={`${p.testID}.source.${item.id}`}
       >
-        {/* 图标永远在格子正中；额度条贴在格子下沿，选中只反色不出名字、不挪位置。 */}
+        {sourceLabel ? (
+          <Text
+            numberOfLines={1}
+            style={styles.railDeviceName}
+            testID={`${p.testID}.sources.device.${item.remote?.deviceId}`}
+          >
+            {sourceLabel}
+          </Text>
+        ) : null}
         <View style={[styles.sourceTileBody, selected && styles.sourceTileSelected]}>
           {sourceMark(item, selected ? colors.ctaText : colors.textPrimary)}
           {typeof remaining === "number" ? (
@@ -765,25 +747,16 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       style={styles.rail}
       testID={`${p.testID}.sources`}
     >
-      {[...sources.pinned, ...sources.routes, ...sources.local].map(sourceTile)}
-      {/* 其他电脑的来源：每台电脑一小段，段首写电脑名。 */}
+      {[...sources.pinned, ...sources.routes, ...sources.local].map((item) => sourceTile(item))}
       {sources.devices.map((device) => (
         <Fragment key={device.deviceId}>
           <View style={styles.railDivider} />
-          <Text
-            numberOfLines={1}
-            style={styles.railDeviceName}
-            testID={`${p.testID}.sources.device.${device.deviceId}`}
-          >
-            {device.name}
-          </Text>
-          {device.filters.map(sourceTile)}
+          {device.filters.map((item, index) => sourceTile(item, index === 0 ? device.name : undefined))}
         </Fragment>
       ))}
     </ScrollView>
   );
 
-  /** 页签名字前的图标(与 Desktop 同一套)：格子、星、星光，或 App 里的品牌标。 */
   const subTabIcon = (tab: UnifiedMobileSubTab, ink: string, selected: boolean) =>
     tab.symbol === "all" ? (
       <LayoutGrid color={ink} size={iconSize.sm} strokeWidth={iconStroke.regular} />
@@ -801,7 +774,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     ) : tab.providerMark ? (
       <MobileProviderMark {...tab.providerMark} color={ink} />
     ) : null;
-  // 一个来源里的那一层页签：一排图标加名字的胶囊，放不下就横向滑动。
   const subTabs = p.subTabs && !searching ? (
     <ScrollView
       accessibilityLabel={p.subTabs.label}
@@ -853,7 +825,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           autoCapitalize="none"
           autoCorrect={false}
           onChangeText={(value) => { cancelInitialScroll(); p.onQuery(value); }}
-          // Android adjustResize:聚焦搜索时吸到 full,边输边看列表(与旧版模型浮窗同口径)。
           onFocus={() => setSnap("full")}
           placeholder={t("models.picker.searchPlaceholder")}
           placeholderTextColor={colors.textPlaceholder}
@@ -1339,12 +1310,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     </View>
   ) : null;
 
-  // ── 行 ─────────────────────────────────────────────────────────────────────────
-  /**
-   * 行尾那一枚控件。能就地调的行(`menu`)是一枚浅色胶囊，只写档位(开了快速再跟一个速度标)和一个向下的小箭头，点开是菜单；
-   * 只能进设置页的行(`detail`)是同一种底、同一个高度的一枚圆，档位(有的话)写在它左边，不进圆里。
-   * 引擎小标不在这里，跟在模型名字后面：一串「引擎 · 档位 · 箭头 · 对勾」挤在行尾很乱(2026-12-01 用户反馈)。
-   */
   const trailingChip = (parts: { text?: string; fast?: boolean | "ultrafast" }, kind: "menu" | "detail") =>
     kind === "menu" ? (
       <View style={styles.quickChip}>
@@ -1369,10 +1334,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         </View>
       </>
     );
-  /**
-   * 菜单最后一项：进这个模型的设置页(引擎、收藏、恢复推荐都在那里)。只写字：iOS 的系统菜单画不了 lucide 图形，
-   * 两端都不放图标(Desktop 的菜单项也只有字)；不能就地调的行尾那枚圆用 Desktop「自定义」按钮的滑杆图形。
-   */
   const moreSettingsAction: NativePullDownAction = {
     id: MORE_SETTINGS,
     title: t("models.unified.moreSettings"),
@@ -1381,11 +1342,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     <Check color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.medium} />
   );
 
-  /**
-   * 自己排的智能路由：组图标 + 组名，下方是来源数 · 选法。行尾的强度胶囊写一个具体档位(不写「自定义」)：
-   * 正在用的那条写这个任务的档，就地调；没选中的写路由默认档，挑一档 = 选中它并只给这个任务定这一档。
-   * 每条都能收藏(收在行尾菜单里，或单独一颗星)。
-   */
   const modelGroupRow = (row: UnifiedMobileModelGroupRow, inFavorites = false) => {
     const quickEffort = !inFavorites && row.selected && p.modelGroups?.quickEffort && p.modelGroups.quickEffort.efforts.length >= 2
       ? p.modelGroups.quickEffort
@@ -1530,12 +1486,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     );
   };
 
-  // 插件引擎的模型行：引擎图标 + 模型名；不可用的引擎可见但不能选，下方是插件给的说明。
-  // `mixed`：收藏这类混着几个来源的分组里，说明行写它是哪个引擎、在哪台电脑上。
   const pluginEngineRow = (row: UnifiedMobilePluginEngineRow, mixed = false) => {
     const disabled = p.busy || row.disabled;
     const onPluginOptions = !row.disabled ? p.pluginEngines?.onOptions : undefined;
-    // 行尾就地调：插件引擎的模型只有强度；至少两档、不是收藏那一行才给。
     const onQuickEffort = !row.disabled && !row.favorite && row.efforts.length >= 2 ? p.pluginEngines?.onQuickEffort : undefined;
     const details = pluginEngineRowDetails(row, mixed);
     const testID = `${p.testID}.pluginEngine.${row.key}`;
@@ -1658,7 +1611,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   };
   const pluginEngineGroups = p.pluginEngines?.groups ?? [];
 
-  // 能就地调的行：行尾菜单里调推理强度和速度，不选中这一行、不收面板；菜单最后一项进设置页。
   const quickActions = (row: UnifiedMobileRow, quick: UnifiedMobileQuickOptions): NativePullDownAction[] => [
     ...(quick.efforts.length ? [{
       id: "effort", title: t("models.options.reasoningEffort"), displayInline: true,
@@ -1698,10 +1650,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     if (kind === "speed" && speed) p.rowQuick?.onChange(row, { ...row.config, fast: quickSpeedFast(speed) });
   };
 
-  /**
-   * 模型行。`mixed`：收藏、推荐这类混着几个来源的分组，说明行写来源；来源自己的分组里，账号写在分组标题上，
-   * 这一行不重复。`showRowQuota`：这一组里各模型的额度不一样(各算各的桶)时才逐行写。
-   */
   const modelRow = (row: UnifiedMobileRow, layout: Pick<ModelPickerGroupLayout, "mixed" | "showRowQuota">) => {
     const disabled = p.busy || row.disabled;
     const quick = p.rowQuick?.optionsOf(row) ?? null;
@@ -1710,7 +1658,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
       : "";
     const quota = layout.showRowQuota ? row.quotaLabel : null;
-    // 胶囊里只写档位；没有档位、只能调速度的模型写速度那一档的名字。
     const parts = quick
       ? row.effortLabel
         ? { text: row.effortLabel, fast: row.config.fast }
@@ -1758,7 +1705,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               >
                 {row.entry.displayName}
               </Text>
-              {/* 引擎小标每一行都跟在名字后面；档位与速度写在行尾那一枚控件上，不在这里重复。 */}
               <MobileAgentMark
                 agentKind={row.config.agent}
                 color={colors.textTertiary}
@@ -1797,7 +1743,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               accessibilityRole="button"
               accessibilityState={{ disabled }}
               disabled={disabled}
-              // 包里没有系统菜单的旧 iOS 版本：点它直接进设置页，那里一样能调。
               onPress={() => {
                 if (!usesNativePullDownMenu()) p.onOptions(row);
               }}
@@ -1824,10 +1769,8 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     );
   };
 
-  // ── 分组 ────────────────────────────────────────────────────────────────────────
   const resetTone = (tone: "normal" | "warn" | "crit" | undefined) =>
     tone === "crit" ? styles.quotaResetCrit : tone === "warn" ? styles.quotaResetWarn : null;
-  /** 分组标题：左边来源名(账号跟在后面)，右边这一来源的额度；有明细时右边是个按钮，点开就地展开。 */
   const heading = (
     group: { key: string; title: string },
     extra: { identity?: string; trailing?: ReactNode; details?: boolean; accessibility?: string },
@@ -1927,7 +1870,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       </>
     );
   };
-  // 插件引擎的分组标题与内置订阅供应商同构：右边是这个引擎的额度(几组额度时逐组写)。
   const pluginGroupHeading = (group: UnifiedMobilePluginEngineGroup) => {
     const quota = group.quota;
     return heading(group, {
@@ -2239,7 +2181,6 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             onBack={back}
             onClose={p.onClose}
             onSnapChange={(next) => {
-              // 拖回 half 视为想收起键盘(与旧版模型浮窗同口径)。
               if (next === "half") searchRef.current?.blur();
               setSnap(next);
             }}
@@ -2325,7 +2266,6 @@ function makeStyles(colors: ThemeColors) {
       justifyContent: "center",
       width: 36,
     },
-    // 来源栏和页签横向铺到面板两边(内容区自己有左右留白)，第一格与搜索框左边对齐，滑动时内容从面板边缘进出。
     rail: {
       flexGrow: 0,
       marginHorizontal: -SHEET_HORIZONTAL_PADDING,
@@ -2355,6 +2295,11 @@ function makeStyles(colors: ThemeColors) {
       justifyContent: "center",
       width: SOURCE_TILE,
     },
+    sourceTileWithLabel: {
+      flexDirection: "row",
+      minWidth: SOURCE_TILE,
+      width: "auto",
+    },
     sourceTileBody: {
       alignItems: "center",
       borderRadius: radius.container,
@@ -2380,7 +2325,6 @@ function makeStyles(colors: ThemeColors) {
       justifyContent: "space-between",
       paddingBottom: spacing.xs,
     },
-    // 标题左边：来源名一直写全，账号跟在后面，放不下时账号先截断。
     headingTitle: {
       alignItems: "center",
       flexDirection: "row",
@@ -2416,7 +2360,6 @@ function makeStyles(colors: ThemeColors) {
       flexDirection: "row",
       gap: spacing.xs,
     },
-    // 额度明细：标题上那个额度的展开，一块浅底，和下面的模型行分得开。
     quotaDetails: {
       backgroundColor: colors.surfaceElevated,
       borderColor: colors.border,
@@ -2482,7 +2425,6 @@ function makeStyles(colors: ThemeColors) {
       fontWeight: fontWeight.medium,
       lineHeight: lineHeight.body,
     },
-    // 选中的那一行名字加粗，行尾再跟一个对勾：滑动时一眼找得到现在用的是哪个。
     rowTitleSelected: {
       fontWeight: fontWeight.semibold,
     },
@@ -2567,7 +2509,6 @@ function makeStyles(colors: ThemeColors) {
     },
     quotaResetWarn: { color: colors.quotaBarWarn },
     quotaResetCrit: { color: colors.quotaBarCrit },
-    // 到重置时用不完：「尽情用」的邀请色，不随离重置的远近变色。
     quotaResetSpare: { color: colors.quotaBarSpare },
     quotaText: {
       color: colors.textTertiary,
@@ -2575,7 +2516,6 @@ function makeStyles(colors: ThemeColors) {
       fontWeight: fontWeight.regular,
       lineHeight: lineHeight.caption,
     },
-    // 行尾那一枚控件：点按范围 44 高，看得见的是里面那枚浅色胶囊或圆(提示这里能点；手机上没有悬停)。
     rowEnd: {
       alignItems: "center",
       flexDirection: "row",
@@ -2598,7 +2538,6 @@ function makeStyles(colors: ThemeColors) {
       paddingLeft: spacing.md,
       paddingRight: spacing.sm,
     },
-    // 圆和胶囊是同一种控件的两个样子：同一种浅色底、同一个高度。
     optionsChip: {
       alignItems: "center",
       backgroundColor: colors.surfaceChip,

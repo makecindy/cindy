@@ -12,7 +12,6 @@ import { DEFAULT_OPENAI_REALTIME_SPEED, guidedRealtimeOutput, type RealtimeVoice
 const SAMPLE_RATE = 24_000;
 const MAX_BYTES = SAMPLE_RATE * 2 * 60;
 
-/** One text turn on the selected realtime model. No audio input or companion context. */
 export class RealtimeVoicePreview {
   private socket?: WebSocket;
   private reader?: ReadableStreamDefaultReader<ArrayBuffer>;
@@ -37,7 +36,9 @@ export class RealtimeVoicePreview {
   }
 
   private async play({ voice, speed, text }: { voice: string; speed?: number; text: string }) {
-    const adapter = new RealtimeProtocolAdapter(this.binding.protocol);
+    const adapter = new RealtimeProtocolAdapter(this.binding.protocol, {
+      gatewayNative: this.binding.gatewayNative,
+    });
     let guide = await this.loadGuide?.(false);
     this.assertCurrent();
     const socket = await connectRealtimeSocket(this.binding, this.assertCurrent);
@@ -63,8 +64,7 @@ export class RealtimeVoicePreview {
         };
         const send = (event: object) => {
           this.assertCurrent();
-          const encoded = adapter.encode(event);
-          if (encoded !== null) socket.send(encoded);
+          for (const encoded of adapter.encodeEvents(event)) socket.send(encoded);
         };
         let refreshedHere = false;
         let refreshing = false;

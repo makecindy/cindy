@@ -1,9 +1,3 @@
-/**
- * Bug: a remote device-link failure surfaced as two identical toasts reading
- * "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_DEVICE_UNRESPONSIVE]
- * target device <64 hex> is unresponsive (circuit open)". Callers pass err.message straight
- * to toast.error, so the rewrite and de-duplication live at the toast entry. Unit tier.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/i18n', () => ({ i18n: { exists: () => false, t: (key: string) => key } }));
@@ -34,7 +28,6 @@ describe('alert toasts for raw IPC errors', () => {
     const second = toast.error(RAW);
     expect(second).toBe(first);
     expect(getToastSnapshot().map((item) => item.message)).toEqual(['Device not responding']);
-    // A toast with its own action is never merged into another one.
     toast.error(RAW, { action: { label: 'Retry', onClick: () => {} } });
     expect(getToastSnapshot()).toHaveLength(2);
   });
@@ -50,9 +43,6 @@ describe('alert toasts for raw IPC errors', () => {
   });
 });
 
-// Shared decoder contract: unknown codes must keep their original diagnostic text.
-// Existing tests only exercised registered codes; the minimal failure is a wrapped
-// unknown DEVICE_LINK_* code with a matching translation. Unit tier, no extra I/O.
 it('preserves unknown codes even when a translation happens to exist', () => {
   const raw = "Context: Error invoking remote method 'x:y': Error: [DEVICE_LINK_FUTURE_ERROR] details";
   const translator = vi.fn(() => 'should not replace diagnostics');

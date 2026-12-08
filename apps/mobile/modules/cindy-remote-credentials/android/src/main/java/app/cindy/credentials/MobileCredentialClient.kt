@@ -11,12 +11,6 @@ import org.json.JSONObject
 import java.security.KeyPair
 import java.security.interfaces.ECPublicKey
 
-/**
- * Narrow bridge surface; mirrors `MobileCredentialClient.swift`. Passwords only enter
- * through the native form or a protected vault read, and only encrypted packets leave.
- * Serialized on Main. Trust comes from the host descriptor delivered over the account
- * connection plus the pin saved at explicit setup: no identity service, HTTP or polling.
- */
 internal class MobileCredentialClient(context: Context, activity: () -> FragmentActivity?,
   private val invalidated: (String) -> Unit) {
   private data class Owner(val realm: String, val member: String, val authDevice: String)
@@ -27,7 +21,6 @@ internal class MobileCredentialClient(context: Context, activity: () -> Fragment
     val handle = uuid()
     var usedSaved = false
     var locale = "en"
-    /** Exactly the iOS `CredentialBinding`; an unchanged saved binding keeps its protection version. */
     fun binding(account: JSONObject): JSONObject {
       val value = json("realm" to local.realm, "membership" to local.membership, "controller" to local.id,
         "target" to remote.id, "targetThumbprint" to remote.thumbprint, "systemRecord" to account.getString("recordID"))
@@ -62,14 +55,12 @@ internal class MobileCredentialClient(context: Context, activity: () -> Fragment
       "biometricPreferred" to (value?.biometric ?: true))
   }
 
-  /** Offline: deletes only the password. The non-secret host pin and preference remain. */
   fun forgetSaved(realm: String, member: String, authDevice: String, target: String) {
     close()
     val value = vault.settings(settingsKey(realm, member, authDevice, target)) ?: return
     vault.forget(canonical(value.binding))
   }
 
-  /** Re-encrypts the same secret under a new protection version, then replaces settings. */
   suspend fun changeBiometric(realm: String, member: String, authDevice: String, target: String,
     enabled: Boolean, locale: String) {
     requireCredential(foreground && !operationPending, "CREDENTIAL_CANCELLED")
@@ -80,7 +71,6 @@ internal class MobileCredentialClient(context: Context, activity: () -> Fragment
     operationPending = true
     val generation = epoch
     try {
-      // Disabling verifies through the current biometric key; enabling verifies while encrypting.
       val secret = vault.read(canonical(settings.binding), locale)
       try {
         requireCredential(epoch == generation && foreground, "CREDENTIAL_CANCELLED")
@@ -102,7 +92,6 @@ internal class MobileCredentialClient(context: Context, activity: () -> Fragment
     val next = Owner(realm, member, authDevice)
     if (owner != next) { reset(); owner = next }
     val generation = epoch
-    // Keystore generation can take a moment on first use; keep it off the UI thread.
     val signing = key ?: withContext(Dispatchers.IO) { installation.key(realm) }
     requireCredential(owner == next && epoch == generation, "CREDENTIAL_CANCELLED")
     key = signing
@@ -111,7 +100,6 @@ internal class MobileCredentialClient(context: Context, activity: () -> Fragment
   fun updateToken(realm: String, member: String, token: String) {
     requireCredential(owner?.realm == realm && owner?.member == member, "CREDENTIAL_CANCELLED")
   }
-  /** The identity-directory experiment is not deployed; headers are unavailable as on iOS. */
   fun headers(): Map<String, String> = throw CredentialFailure("CREDENTIAL_UNAVAILABLE")
 
   fun begin(target: String, descriptor: String = "", setup: Boolean = false, savedOnly: Boolean = false,
@@ -165,7 +153,6 @@ internal class MobileCredentialClient(context: Context, activity: () -> Fragment
     }
   }
 
-  /** Saves the verified password with the exact pinned host key; replaces any previous secret. */
   private suspend fun save(state: Session, secret: ByteArray) {
     val account = state.controller.account ?: throw CredentialFailure("CREDENTIAL_INVALID_IDENTITY")
     val previous = vault.settings(state.preferenceKey)
@@ -209,7 +196,6 @@ internal class MobileCredentialClient(context: Context, activity: () -> Fragment
         } catch (error: Exception) {
           if (session !== state) throw CredentialFailure("CREDENTIAL_CANCELLED")
           if (state.savedOnly || error is CancellationException) throw error
-          // An unavailable or invalidated vault falls back to manual entry; cancellation never re-prompts.
           if ((error as? CredentialFailure)?.fixedCode !in fallbackCodes) throw error
           state.channel.requireConfirmed()
         }

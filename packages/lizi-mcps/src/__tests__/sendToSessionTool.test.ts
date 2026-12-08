@@ -1,10 +1,3 @@
-/**
- * send_to_session 工具单测 —— schema 校验 + create/jump 透传 + 错误码整形。
- * host 回调(sendToSession)mock 掉;验证工具层契约:参数边界、dispatcherSessionId
- * 透传、ok/错误码透传。jump/create 由 host 按 targetSessionId 有无判定,工具层不短路
- * sessionId(无 dispatcher ctx 时仍调 host,由 host 返 LEAD_NOT_SUPPORTED)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -23,7 +16,7 @@ type SendResult = Awaited<ReturnType<SendToSessionCallback>>;
 
 const UUID = '11111111-1111-4111-8111-111111111111';
 
-function setup(opts?: { sessionId?: string | undefined; result?: SendResult }) {
+function setup(opts?: { sessionId?: string | undefined; result?: SendResult; supportsFileHandoff?: boolean }) {
   const sessionId = 'sessionId' in (opts ?? {}) ? opts?.sessionId : 'disp-1';
   const sendToSession = vi.fn<SendToSessionCallback>(
     async (): Promise<SendResult> =>
@@ -44,6 +37,7 @@ function setup(opts?: { sessionId?: string | undefined; result?: SendResult }) {
       workingDir: '/tmp/wd',
     }),
     sendToSession,
+    supportsFileHandoff: opts?.supportsFileHandoff,
     supportsExpiry: true,
   });
   return { registry, sendToSession };
@@ -58,8 +52,6 @@ function parse(result: XdtHelperToolResult) {
 }
 
 describe('send_to_session tool', () => {
-  // #15217, unit: a sender deadline must reach the local host and never silently
-  // disappear on a route which cannot honor it. One local ID and one remote ID suffice.
   it('passes an absolute deadline to a local receiver and rejects unsupported routes', async () => {
     const { registry, sendToSession } = setup();
     const args = { message: 'fresh', expires_at: '2026-12-01T10:00:00+08:00' };
@@ -68,9 +60,6 @@ describe('send_to_session tool', () => {
     expect(parse(await registry.call('send_to_session', { ...args, target_session_id: 'remote::' + UUID })).ok).toBe(false);
     expect(sendToSession).toHaveBeenCalledOnce();
   });
-  // Unit, shared-task-mode.md: shared links previously fell through to local
-  // lookup; neither remote-ID nor create tests covered the guest route.
-  // Minimal failure: one copied shared link. Standalone: 1.7s on Windows.
   it('routes copied links and scoped references only to shared delivery, including reconciliation', async () => {
     const registry = new XdtHelperToolRegistry();
     const sendToSession = vi.fn();
@@ -94,6 +83,27 @@ describe('send_to_session tool', () => {
     expect(parse(await registry.call('send_to_session', { target_session_id: receipt.task_link, message: 'x' }))).toMatchObject({ errorCode: 'DELIVERY_UNKNOWN', data: { target_session_id: receipt.task_link, delivery_id: 'delivery' } });
   });
 
+  it('rejects shared targets with files before any delivery, including receipt reconciliation', async () => {
+    const registry = new XdtHelperToolRegistry();
+    const sendToSession = vi.fn();
+    const sendToRemoteSession = vi.fn();
+    const sendToSharedTask = vi.fn();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'source', workingDir: '/fixture', agentKind: 'codex' }),
+      sendToSession, sendToRemoteSession, sendToSharedTask, supportsFileHandoff: true,
+    });
+    for (const target of ['cindy://session/shared?device=scoped', '["share","host",null,"owner"]::shared']) {
+      for (const delivery_id of [undefined, 'existing-receipt']) {
+        expect(parse(await registry.call('send_to_session', {
+          target_session_id: target, message: 'Artifact', file_paths: ['/fixture/verification.md'], delivery_id,
+        }))).toMatchObject({ errorCode: 'UNSUPPORTED_CAPABILITY' });
+      }
+    }
+    expect(sendToSession).not.toHaveBeenCalled();
+    expect(sendToRemoteSession).not.toHaveBeenCalled();
+    expect(sendToSharedTask).not.toHaveBeenCalled();
+  });
+
   it('refuses shared target syntax on older hosts without trying local or same-account delivery', async () => {
     const { registry, sendToSession } = setup();
     for (const target of ['cindy://session/shared?device=scoped', '["share","host",null,"owner"]::shared', 'https://relay.example.test/shared-task/join#invitation']) {
@@ -101,8 +111,6 @@ describe('send_to_session tool', () => {
     }
     expect(sendToSession).not.toHaveBeenCalled();
   });
-  // #12060, unit: exercise schema parsing and the actual handoff arguments.
-  // A provider-only create used to silently lose the requested connection.
   it('forwards the provider only on explicit create and preserves legacy calls', async () => {
     const { registry, sendToSession } = setup();
     for (const args of [
@@ -119,8 +127,19 @@ describe('send_to_session tool', () => {
     }
   });
 
-  // Unit contract: task host and provider location are independent; conflicting aliases
-  // must fail before host dispatch, and uncertain creation returns an address to inspect.
+  it('admits local file handoff only on a supporting Host with an existing target', async () => {
+    const old = setup();
+    expect(parse(await old.registry.call('send_to_session', { target_session_id: 'target', message: 'report', file_paths: ['/project/report.md'] })).ok).toBe(false);
+    expect(old.sendToSession).not.toHaveBeenCalled();
+    const local = setup({ supportsFileHandoff: true });
+    for (const target of [undefined, 'remote::target']) {
+      expect(parse(await local.registry.call('send_to_session', { target_session_id: target, message: 'report', file_paths: ['/project/report.md'] })).ok).toBe(false);
+    }
+    expect(local.sendToSession).not.toHaveBeenCalled();
+    await local.registry.call('send_to_session', { target_session_id: 'target', message: 'report', file_paths: ['/project/report.md'] });
+    expect(local.sendToSession).toHaveBeenCalledWith(expect.objectContaining({ targetSessionId: 'target', dispatcherSessionId: 'disp-1', filePaths: ['/project/report.md'] }));
+  });
+
   it('routes creation locations independently and preserves a recovery address', async () => {
     const { registry, sendToSession } = setup({ result: { ok: false, errorCode: 'DELIVERY_UNKNOWN',
       message: 'Inspect before retrying', recoverySessionId: 'work-pc::new-task' } });
@@ -137,8 +156,6 @@ describe('send_to_session tool', () => {
     expect(sendToSession).toHaveBeenCalledOnce();
   });
 
-  // Unit: preserve omitted vs null membership through the real tool boundary;
-  // the host resolves inheritance independently of the execution checkout.
   it.each([undefined, null])('passes project choice %j without replacing it with cwd', async project_path => {
     const { registry, sendToSession } = setup();
     const result = parse(await registry.call('send_to_session', { message: 'Start work',
@@ -163,9 +180,6 @@ describe('send_to_session tool', () => {
     }));
     expect(result).toMatchObject({ ok: true, project_path: '/projects/product', working_dir: '/temporary/checkout' });
   });
-  // Unit: when the caller omits project_path the host decides membership, so the receipt
-  // must say where the task landed and how to choose otherwise. Before this note a
-  // projectless result was only a bare null and callers kept starting tasks outside projects.
   it.each([
     { name: 'placed by execution directory', args: {}, host: { projectDir: '/projects/product', projectFromWorkingDir: true as const }, note: 'contains working_dir' },
     { name: 'left without a project', args: {}, host: { projectDir: null }, note: 'not in any project' },
@@ -207,9 +221,6 @@ describe('send_to_session tool', () => {
     expect(sendToSession).not.toHaveBeenCalled();
   });
 
-  // session id 是不透明字符串(见 apps/desktop/src/main/sessionIds.ts):新建 desktop
-  // session 是 UUID,历史行可能是 cuid2 或 IM 确定性 id。工具层校验格式会让 UUID
-  // session 无法 jump 回 cuid/IM session,使 handoff 变成单向。
   it.each([
     ['cuid2', 'v9lsxy1qlojy6x3z3y7drhxh'],
     ['IM 确定性 id', 'feishu_cli_abc_ou_xyz'],
@@ -330,10 +341,6 @@ describe('send_to_session tool', () => {
     });
   });
 
-  // base_ref 与创建回执里的实际基线、供应电脑。依据:2026-11-28 多机协作复盘——工作分支
-  // 不是默认分支的项目,每个新任务都从默认分支起步再整树切一次分支;回执不写供应电脑,
-  // 另一台电脑上建出的任务用了别的电脑的账号很久才被发现。既有用例只有 use_worktree 透传。
-  // 最小输入:一次 create 调用 + host 的回执。
   it('create + base_ref → host 收到去空白的基线，回执给出实际基线与没能刷新的提示', async () => {
     const { registry, sendToSession } = setup({
       result: {
@@ -359,8 +366,6 @@ describe('send_to_session tool', () => {
     expect(payload).not.toHaveProperty('provider_note');
   });
 
-  // 依据:2026-12 inspiring-cohen 回收暂停——派任务把 worktree 建在 /tmp 草稿区的克隆里,系统清理
-  // 删光文件后回收卡住。worktree 后台准备(provisioning)时回执没有基线,临时目录提示仍须带上。
   it('create + 仓库在系统临时目录(后台准备中)→ 回执标出临时目录并提示转告用户', async () => {
     const { registry } = setup({
       result: {
@@ -422,7 +427,6 @@ describe('send_to_session tool', () => {
     expect(payload.provider_device_id).toBe(expectedId);
     if (note === null) expect(payload).not.toHaveProperty('provider_note');
     else expect(payload.provider_note).toContain(note);
-    // 另一台电脑的供应商:说明里要有那台电脑的 id，调用方才能对上 list_machines。
     if (expectedId && expectedId !== 'local') expect(payload.provider_note).toContain(expectedId);
   });
 
@@ -491,8 +495,6 @@ describe('send_to_session tool', () => {
     }));
   });
 
-  // 2026-11-27: standalone task creation must accept plugin engines (agent_kind="acp" + provider_id + model + effort)
-  // and echo the resolved acp route back to the caller.
   it('create: 插件引擎配置(agent_kind=acp)通过 schema 完整透传并回显', async () => {
     const { registry, sendToSession } = setup({
       result: {
@@ -571,7 +573,6 @@ describe('send_to_session tool', () => {
     }));
   });
 
-  // #9195: agent_device_id 只决定新任务的位置；"local" 与 create_worker 一样转成 host 的 null。
   it.each([
     { agent_device_id: 'device-b', expected: 'device-b' },
     { agent_device_id: 'local', expected: null },
@@ -582,7 +583,6 @@ describe('send_to_session tool', () => {
     expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({ agentDeviceId: expected }));
   });
 
-  // #9195 SC5: jump 不能借这个参数改既有任务的位置；host 收不到它，投递照常成功。
   it('jump: agent_device_id 不传给 host, 投递照常', async () => {
     const { registry, sendToSession } = setup({
       result: {
@@ -602,11 +602,9 @@ describe('send_to_session tool', () => {
     expect(accepted).not.toHaveProperty('agentDeviceId');
   });
 
-  // #9195 SC6: 调用方只能从工具说明得知取值来源与失败码，据此换下一台电脑。
   it('工具说明写明 agent_device_id 的取值来源与失败码', () => {
     const { registry } = setup();
     const tool = registry.get('send_to_session')!;
-    // inputShape 是 z.ZodRawShape（值是 core $ZodType，不声明 description），按 classic ZodType 读取说明文案。
     const shape = tool.inputShape as unknown as Record<string, { description?: string } | undefined>;
     expect(shape.agent_device_id?.description).toContain('locations[].provider_device_id');
     expect(tool.description).toContain('【provider_device_id(旧名 agent_device_id，仅 create 模式)】');
@@ -778,7 +776,6 @@ it('follows a local task that moved to another computer and says where it contin
   } });
   expect(parse(await registry.call('send_to_session', { target_session_id: UUID, message: 'hi' }))).toMatchObject({
     ok: true, target_session_id: 'studio::continued', target_device_id: 'studio', moved_to: 'studio::continued',
-    // Queued on the other computer: check it there, not in this computer's queue.
     note: expect.stringContaining('get_chat_history'),
   });
   const moving = setup({ result: { ok: false, errorCode: 'TASK_MOVING', message: 'TASK_MOVING: try again' } });
@@ -853,7 +850,6 @@ describe('send_to_session → 另一台电脑上的任务', () => {
       ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE',
       data: { moved_to: 'studio::continued', moved_note: expect.stringContaining('没有送达') },
     });
-    // No receipt from the new computer: it may have arrived, so it never says "not delivered".
     const unknown = remoteSetup({ result: { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'no receipt', movedTo } });
     const unconfirmed = parse(await unknown.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }));
     expect(unconfirmed).toMatchObject({
@@ -894,8 +890,6 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     const tool = s.registry.list('handoff')[0]!;
     expect(tool.description).toContain('deviceId::sessionId');
     expect(tool.description).toContain('DELIVERY_UNKNOWN');
-    // Unit contract: create mode stays user-visible and directs temporary internal
-    // reviews/sub-steps to native engine subagents instead of spawning standalone tasks.
     expect(tool.description).toContain('subagent');
     expect(tool.description).toContain('侧边栏可见');
     const rejected = await s.registry.call('send_to_session', { message: 'hi', hidden: true });
@@ -905,9 +899,6 @@ describe('send_to_session → 另一台电脑上的任务', () => {
   });
 });
 
-// P1-1 async worktree provisioning contract (unit): when a large/Multibox repo yields after the
-// 3s fast-path, send_to_session returns wake_kind='provisioning' and worktree_status='provisioning'
-// with a guidance note pointing to get_task_digest, instead of timing out as DELIVERY_UNKNOWN.
 describe('send_to_session · async worktree provisioning', () => {
   it('returns wake_kind=provisioning and worktree_status=provisioning for local async worktree', async () => {
     const { registry } = setup({
@@ -980,10 +971,6 @@ describe('send_to_session · async worktree provisioning', () => {
   });
 });
 
-// Unit, agent-user-parity.md: send_to_session receipts must include a host-built
-// sessionUrl (matching history tools) for local/remote create & jump without
-// rewriting shared task links. Minimal failing input: create/jump with sessionUrl
-// injected previously returned only target_session_id and no sessionUrl.
 describe('send_to_session · sessionUrl receipt', () => {
   const buildLink = (sessionKey: string) => {
     const sep = sessionKey.indexOf('::');
@@ -1157,8 +1144,6 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(description).toContain('[任务标题](task_link)');
   });
 
-  // 2026-12-01 回归：send_to_session 新建任务须支持 model_group 透传与互斥校验，并在回执中回显 model_group。
-  // 生产入口：registerSendToSessionTool；最小输入：带 model_group 新建 + 与 model/agent_kind 混传冲突；tier: unit。
   it('forwards model_group on create, returns it in receipt, and rejects conflicting route overrides', async () => {
     const sendToSession = vi.fn().mockResolvedValue({
       ok: true as const,
@@ -1202,8 +1187,6 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(sendToSession).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: send_to_session forwards silent=true for local create/jump and remote jump,
-  // and fails closed with UNSUPPORTED_CAPABILITY for shared tasks.
   it('forwards silent=true on local and remote deliveries and rejects silent=true on shared tasks', async () => {
     const { registry, sendToSession, sendToRemoteSession, sendToSharedTask } = setupWithUrl({
       sharedReceipt: {
@@ -1234,8 +1217,6 @@ describe('send_to_session · sessionUrl receipt', () => {
   });
 });
 
-// Unit: universal turn notification control tools (`silence_current_turn` / `notify_current_turn`)
-// are strictly caller-owned, reject plugin/contextless calls, and forward mode toggles to the host.
 describe('silence_current_turn & notify_current_turn', () => {
   it('switches the active calling session turn between silent and notify and enforces caller ownership', async () => {
     let ctx: { sessionId?: string; hostCaller?: { kind: 'plugin'; pluginId: string; dataOwnerId: string; ownerGeneration: number } } = { sessionId: 'sess-live' };

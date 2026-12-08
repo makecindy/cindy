@@ -15,10 +15,8 @@ import {
   rememberRemoteDraftDefaults,
 } from '../remoteDraftDefaultsCache';
 
-// Unit regression: mount the production read/selection/push hooks, with only
-// the Electron transport replaced. Covers cache reuse and authoritative writes.
 type ProviderCatalog = { providers?: ProviderView[]; providersError?: string };
-function usePageDefaults(bindings: Parameters<typeof useRemoteDraftDefaults>[0] & { capabilities: AgentCapabilities } & ProviderCatalog) {
+function usePageDefaults(bindings: Parameters<typeof useRemoteDraftDefaults>[0] & { capabilities: AgentCapabilities; controlledLeadAgentPending?: boolean } & ProviderCatalog) {
   const remoteDefaults = useRemoteDraftDefaults(bindings);
   useRemoteDraftSelection({
     remoteDefaults, usesDeviceCatalog: true, catalogDeviceId: bindings.effectiveDeviceLinkDeviceId,
@@ -27,6 +25,7 @@ function usePageDefaults(bindings: Parameters<typeof useRemoteDraftDefaults>[0] 
     deviceDraftDefaultsReady: remoteDefaults.remoteDraftState.status === 'ready',
     deviceDraftDefaults: remoteDefaults.remoteDraftState.value, isAgentDeviceDraft: false,
     deviceProvidersError: bindings.providersError ?? null,
+    controlledLeadAgentPending: bindings.controlledLeadAgentPending ?? false,
   });
   useRemoteDraftPush({ ...bindings, remoteDefaults, effectiveAgentDeviceId: undefined, agentCatalogProviders: [] });
   return { ...remoteDefaults, touch: () => { remoteDefaults.dlRuntimeTouchedRef.current = true; } };
@@ -48,6 +47,7 @@ function mount(deviceId = 'host', agent: AgentKind = 'codex', catalog: ProviderC
   const bindings = {
     isDeviceLinkDraft: true, effectiveDeviceLinkDeviceId: deviceId,
     capabilityAgentKind: agent,
+    controlledLeadAgentPending: false,
     wtPreferenceTransactionRef: { current: null as { deviceId: string; status: string; enabled?: boolean } | null },
     dataOwnerId: getDataOwnerGeneration().dataOwnerId,
     dataOwnerGeneration: getDataOwnerGeneration().generation,
@@ -95,6 +95,18 @@ it.each(['pull', 'null', 'push', 'unsupported'] as const)('reverts a stale previ
   expect(getCachedRemoteSelectedAgentKind('host')).toBeUndefined();
   expect(mount('host', 'pi').state.remoteDraftState).toEqual({ status: 'ready', value: defaults(source === 'push' ? 'new-choice' : 'chosen') });
   resetRemoteDraftEngineFollow();
+});
+
+it('holds the built-in seed while the controlled computer still leads to another Agent device', async () => {
+  const page = mount();
+  page.bindings.controlledLeadAgentPending = true;
+  page.render();
+  await act(async () => page.resolveRead(defaults('chosen')));
+  expect(page.state.remoteDraftState.status).toBe('ready');
+  expect(page.state.remoteDraftState.value?.model).toBe('chosen');
+  expect(page.state.dlSel).toBeNull();
+  act(() => { page.bindings.controlledLeadAgentPending = false; page.render(); });
+  expect(page.state.dlSel?.model).toBe('chosen');
 });
 
 it.each(['empty pull', 'error', 'empty push', 'partial push'] as const)('does not confirm a missing engine from %s', async (source) => {
@@ -242,8 +254,6 @@ it('refreshes after relay reconnection without hiding the cached choice', async 
   expect(page.state.dlSel?.model).toBe('new-choice');
 });
 
-// #10731 P1，unit：缓存已就绪不代表本次引擎已确认；旧用例只验证模型配置缓存。
-// 最小失败时序：缓存 Claude，重新进入后本次 RPC 返回 Codex。
 it('follows the freshly confirmed engine rather than settling on a cached engine', async () => {
   resetRemoteDraftEngineFollow();
   rememberRemoteDraftDefaults('engine-refresh', 'pi', { ...defaults('chosen'), selectedAgentKind: 'claude-code' });
@@ -259,9 +269,6 @@ it('follows the freshly confirmed engine rather than settling on a cached engine
   resetRemoteDraftEngineFollow();
 });
 
-// 测试价值:挂载真实的读取/播种 hook;可观察结果是草稿种下的模型(dlSel)。托管云实例按已连接
-// 目录播种:目录读失败时等它恢复,目录变化时重新校准;其它电脑照常按 capabilities
-// 播种、不因目录变化改选。最小失败输入:非云电脑上一次失败的 provider:list / 一次目录变化。tier:unit。
 const CLOUD_DEVICE = 'cloud-device-0123456789abcdef01234567';
 const codexCatalog = (...models: string[]): ProviderView[] => [{
   id: 'gateway', name: 'gateway', source: 'user', connected: true, agents: ['codex'], auth: { method: 'none' },
@@ -290,8 +297,6 @@ it.each([
   expect(page.state.dlSel?.model).toBe(after);
 });
 
-// 依据：进入已知使用其他引擎的被控电脑时，不能把错误引擎槽的缓存标成 ready 抢先渲染，
-// 同时推送到达应预热全部三个引擎槽，旧主机返回 CHANNEL_NOT_ALLOWED 时也应收敛 confirmedEngine。
 it('suppresses a wrong-vendor cached preview while engine follow is pending and warms all three vendor slots on push', async () => {
   resetRemoteDraftEngineFollow();
   rememberRemoteDraftDefaults('host', 'pi', { ...defaults('old-pi-model'), selectedAgentKind: 'codex' });
@@ -301,7 +306,6 @@ it('suppresses a wrong-vendor cached preview while engine follow is pending and 
   expect(page.state.remoteDraftState.status).toBe('loading');
   expect(page.state.dlSel).toBeNull();
 
-  // Push carrying all three vendor slots warms every slot in cache.
   page.pushAll({
     claudeCode: { ...defaults('claude-sonnet-4-6'), selectedAgentKind: 'claude-code' },
     codex: { ...defaults('gpt-5.4'), selectedAgentKind: 'claude-code' },

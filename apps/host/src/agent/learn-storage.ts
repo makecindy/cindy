@@ -69,7 +69,6 @@ function replaceFile(file: string, text: string, check: () => void) {
 
 type LearnStorage = NonNullable<ReturnType<typeof captureHostLearnStorage>>;
 
-/** One writer and one in-memory view of its committed runs for each live account. */
 export function createHostLearnStorage(deps: HostLearnStorageDeps) {
   let writer: LearnStorage | null = null;
   function retire() {
@@ -114,8 +113,6 @@ export function captureHostLearnStorage(deps: HostLearnStorageDeps, owner: HostI
   if (!ownerId || database?.userId !== ownerId) return null;
   const generation = deps.profileHoldGeneration();
   const admitWrite = captureHostTaskWriteAdmission(deps, { owner });
-  // A read scope created during Desktop ownership may cache its snapshot.
-  // Releasing the hold requires a fresh writer scope and a fresh load.
   let createdWhileReadOnly = false;
   let retired = false;
   try { deps.assertWritable(); } catch { createdWhileReadOnly = true; }
@@ -180,7 +177,7 @@ export function captureHostLearnStorage(deps: HostLearnStorageDeps, owner: HostI
     assertNoLinks(stagingRoot, target);
   };
   const { collectProposalFiles, scanStaging, createStagingDir, cleanupStaging, renameProposalDir,
-    freezeProposal, unfreezeProposal, stagingRoot: currentStagingRoot, stagingDirForRun,
+    freezeProposal, unfreezeProposal, computeTargetDirFingerprint, stagingRoot: currentStagingRoot, stagingDirForRun,
     writeReferenceFiles, sweepOrphans } = createLearnStaging({
     root: () => {
       assertRead();
@@ -227,7 +224,7 @@ export function captureHostLearnStorage(deps: HostLearnStorageDeps, owner: HostI
   });
   const staging = {
     stagingRoot: currentStagingRoot, stagingDirForRun, createStagingDir, cleanupStaging,
-    renameProposalDir, freezeProposal, unfreezeProposal, writeReferenceFiles, sweepOrphans,
+    renameProposalDir, freezeProposal, unfreezeProposal, computeTargetDirFingerprint, writeReferenceFiles, sweepOrphans,
     async scanStaging(runId: string) {
       const result = await scanStaging(runId);
       stagingDirForRun(runId);

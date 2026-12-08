@@ -134,16 +134,12 @@ describe('markdownToDiscord', () => {
     });
   });
 
-  // 2026-07 安全整改回归:图片提取与 HTML 剥除从正则改为线性扫描/循环剥除
-  // (CodeQL js/polynomial-redos / js/incomplete-multi-character-sanitization),
-  // 钉住新实现的行为与性能边界。
   describe('sanitizer hardening regressions', () => {
     it('non-xdt image markdown and unclosed constructs pass through untouched', () => {
       expect(markdownToDiscord('![pic](https://a/b.png) ![x [y](xdt-image://')).toEqual({
         text: '![pic](https://a/b.png) ![x [y](xdt-image://',
         imageUrls: [],
       });
-      // '://' 后紧跟 ')' 不算图片引用
       expect(markdownToDiscord('a ![e](xdt-image://) b')).toEqual({
         text: 'a ![e](xdt-image://) b',
         imageUrls: [],
@@ -164,19 +160,6 @@ describe('markdownToDiscord', () => {
     });
   });
 });
-
-// ---------------------------------------------------------------------------
-// Properties from fix history
-//
-// 测试价值
-// - 生产入口与可观察结果：markdownToDiscord 的 imageUrls（作为附件上传的受管图片）与正文。
-// - Bug／规则依据：a8ecb85216a（未闭合的 ![..](xdt-image://.. 吞掉后面合法图片及其文字）。
-// - 现有覆盖缺口：上面只有一个固定样例；这里对任意「合法引用 × 未闭合引用 × 普通词」序列断言：
-//   抽出的图片恰为合法引用（按出现顺序），普通词都留在正文里。
-// - 最小失败输入：revert 后收缩到 ["![b](xdt-image://oops", "![a](cindy-media://k1)"] 这一类。
-// - tier：unit；纯函数，固定 seed。
-// - 实测耗时：整文件定向运行 < 1s。
-// ---------------------------------------------------------------------------
 
 describe('properties from fix history (discord image refs)', () => {
   it('extracts exactly the well-formed managed image refs, whatever malformed refs surround them', () => {

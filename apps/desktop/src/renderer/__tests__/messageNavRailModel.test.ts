@@ -1,8 +1,4 @@
 import { resolveUserDisplayText } from '@/components/chat/userMessageDisplayText';
-/**
- * messageNavRailModel 纯逻辑单测:条目派生过滤 / 当前提问判定 / 空间与截断规划。
- * 全部 node 环境,无 DOM(组件侧几何测量不在此覆盖,见 MessageNavRail.tsx 注释)。
- */
 import { describe, expect, it } from 'vitest';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
@@ -54,8 +50,6 @@ describe('deriveNavRailEntries', () => {
     expect(entries[1].preview).toBe('第三问 补充');
   });
 
-  // Unit / chat-surfaces.md「Desktop message nav rail preview」。既有自动化刻度用例
-  // 无法区分设备和发送人；同一条 IM 改一次发送人就应改变归属，插件盖章始终优先。
   it('按聊天来源判定本人，兼容只有设备或缺少发送人的旧 IM 消息', () => {
     const hook = { im: 'slack' };
     const remote = { deviceId: 'phone', platform: 'mobile' as const };
@@ -66,7 +60,6 @@ describe('deriveNavRailEntries', () => {
       [{ hookSource: { ...hook, origin: { sender: { isOwner: false } } } }, false],
       [{ sourcePlugin: { pluginId: 'relay' }, hookSource: hook }, false],
       [{ automationOrigin: { kind: 'session', senderBotId: 'bot' } }, false],
-      // 群请求也会记录队友点名 Cindy 的话（chatServer 只给用户原话加核实戳），照聊天署名写发言人。
       [{ automationOrigin: { kind: 'session', groupRequest: { groupId: 'g', speakerId: 'teammate' } } }, false],
       [{ automationOrigin: { kind: 'session', senderBotId: 'bot', groupThread: { groupId: 'g', speakerId: 'member' } } }, false],
       [{ sharedAuthorName: 'Alex', sourceDevice: remote }, false],
@@ -78,7 +71,6 @@ describe('deriveNavRailEntries', () => {
     }
   });
 
-  // Unit / chat-surfaces.md：本人预览扩大到两行；既有首行测试未覆盖多行、引用和长度预算。
   it('本人合并非引用行并限制预览长度，其他来源仍只取第一行', () => {
     const content = '第一问  \n> 引用内容\n\n 第二问\t补充';
     const entries = deriveNavRailEntries([
@@ -103,14 +95,12 @@ describe('deriveNavRailEntries', () => {
         automationOrigin: { kind: 'scheduler', scheduleId: 'schedule-1' },
       }),
       msg({ clientId: 'u3', role: 'user', content: '普通提问', automationOrigin: undefined }),
-      // 其他任务经工具发来的消息不是每轮重复的调度 prompt,保持普通刻度。
       msg({
         clientId: 'u4',
         role: 'user',
         content: '任务发来',
         automationOrigin: { kind: 'session', senderSessionId: 'caller' },
       }),
-      // Hook 渠道(IM)提问复用 scheduler 来源,但它是真人提问,不是自动化。
       msg({
         clientId: 'u5',
         role: 'user',
@@ -129,7 +119,6 @@ describe('deriveNavRailEntries', () => {
     ];
     const entries = deriveNavRailEntries(messages);
     expect(entries.map((e) => e.id)).toEqual(['u1']);
-    // 回答摘要仍归属真实提问,不被插话截走。
     expect(entries[0].answerExcerpt).toBe('继续回答第一问');
   });
 
@@ -397,8 +386,6 @@ describe('deriveNavRailEntries', () => {
   });
 
   it('JSON 数组字面量提问不被二次解析,保留刻度与原文预览', () => {
-    // store 入库已把 content 归一成可见正文;这里再 parseUserContent 会把
-    // 数组当 SDK content blocks 解空、丢刻度(PR #830 review)。
     const messages = [msg({ clientId: 'u1', role: 'user', content: '[1,2,3]' })];
     const entries = deriveNavRailEntries(messages);
     expect(entries).toHaveLength(1);
@@ -424,8 +411,6 @@ describe('deriveNavRailEntries', () => {
   });
 });
 
-// Unit / chat-surfaces.md：过滤后跨越他人刻度仍按完整下标吸附；
-// 既有窗口规划测试无法验证归属。最小输入两条本人提问夹一条他人提问。
 describe('own question navigation', () => {
   const entries = deriveNavRailEntries([true, false, false, false, true].map((own, index) =>
     msg({ role: 'user', clientId: String(index), content: '问题', ...(!own && { sharedAuthorName: 'Guest' }) })));
@@ -474,6 +459,19 @@ describe('normalizeExcerpt', () => {
     expect(normalizeExcerpt('-5度 是正文')).toBe('-5度 是正文');
   });
 
+  it('剥掉 HTML 注释,含剥一层后才拼出的隐藏注释', () => {
+    const nested = (depth: number) => '<!'.repeat(depth) + '<!---->' + '-- hidden -->'.repeat(depth);
+    expect(normalizeExcerpt('<!-- cindy:marker -->\n正文')).toBe('正文');
+    expect(normalizeExcerpt(nested(1) + '可见')).toBe('可见');
+    expect(normalizeExcerpt(nested(3) + '可见')).toBe('可见');
+  });
+
+  it('深层嵌套注释只扫有限轮,不随层数平方变慢', () => {
+    const depth = 20_000;
+    const nested = '<!'.repeat(depth) + '<!---->' + '-- hidden -->'.repeat(depth) + '可见';
+    expect(normalizeExcerpt(nested).length).toBeLessThanOrEqual(NAV_RAIL_EXCERPT_MAX_CHARS);
+  }, 2_000);
+
   it('截断到摘要上限', () => {
     expect(normalizeExcerpt('长'.repeat(500))).toHaveLength(NAV_RAIL_EXCERPT_MAX_CHARS);
   });
@@ -520,13 +518,11 @@ describe('pickActiveNavId', () => {
   const ids = ['u1', 'u2', 'u3', 'u4'];
 
   it('取最后一条顶边已越过阈值线的提问', () => {
-    // 阈值 100:u1/u2 已滚出(顶边在阈值上方),u3/u4 还在下方。
     const tops = [-500, 40, 300, 900];
     expect(pickActiveNavId(ids, 100, (i) => tops[i])).toBe('u2');
   });
 
   it('未挂载(渲染窗口外)视作已越过阈值', () => {
-    // u3 未挂载 → 它必然在视口上方,当前项就是 u3(u4 还在视口下方)。
     const tops: Array<number | null> = [null, null, null, 900];
     expect(pickActiveNavId(ids, 100, (i) => tops[i])).toBe('u3');
   });
@@ -546,8 +542,6 @@ describe('pickActiveNavId', () => {
   });
 
   it('二分查找:千级条目单次判定只测 O(log n) 个锚点', () => {
-    // 每次 topAt = querySelector + getBoundingClientRect(强制布局读),
-    // 且在 rAF 里逐帧调用 — 访问次数必须是对数级(PR #830 review)。
     const n = 1024;
     const bigIds = Array.from({ length: n }, (_, i) => `u${i}`);
     let touched = 0;
@@ -555,7 +549,7 @@ describe('pickActiveNavId', () => {
       touched += 1;
       return i * 100;
     });
-    expect(active).toBe('u1'); // 顶边 100 恰好压线
+    expect(active).toBe('u1');
     expect(touched).toBeLessThanOrEqual(Math.ceil(Math.log2(n)) + 2);
   });
 });
@@ -566,7 +560,6 @@ describe('pickVisibleNavRange', () => {
     pickVisibleNavRange(ids, viewTop, viewBottom, (i) => tops[i]);
 
   it('视口横跨两轮:两轮都在范围里', () => {
-    // 轮次区间:u1=[-500,-100) u2=[-100,200) u3=[200,900) u4=[900,∞)
     expect(rangeOf([-500, -100, 200, 900], 0, 700)).toEqual({ startIndex: 1, endIndex: 2 });
   });
 
@@ -579,7 +572,6 @@ describe('pickVisibleNavRange', () => {
   });
 
   it('未挂载(渲染窗口外)的轮次内容在视口上方,其自身可跨进视口', () => {
-    // u1/u2 未挂载;u3 顶边 400 → u2 的轮次 [-∞,400) 与视口相交。
     expect(rangeOf([null, null, 400, 900], 0, 700)).toEqual({ startIndex: 1, endIndex: 2 });
   });
 
@@ -588,15 +580,11 @@ describe('pickVisibleNavRange', () => {
   });
 
   it('回归:视口顶只剩上一轮的空白余量(调用方已按容差抬高顶边)→ 上一轮不亮', () => {
-    // 实拍缺陷(2026-07-28):当前轮顶边在视口顶下方 ~30px,那 30px 全是
-    // 消息间距/落点偏移的空白,上一轮却被点亮。调用方把顶边抬高
-    // NAV_RAIL_ACTIVE_FUDGE_PX(40) 后,30 < 40 → 上一轮出局。
     const tops = [-800, -300, 30, 900];
     expect(rangeOf(tops, 0 + NAV_RAIL_ACTIVE_FUDGE_PX, 700)).toEqual({
       startIndex: 2,
       endIndex: 2,
     });
-    // 反例:当前轮顶边压过阈值线(60 > 40),上一轮的正文确实还在屏上 → 亮。
     const tops2 = [-800, -300, 60, 900];
     expect(rangeOf(tops2, 0 + NAV_RAIL_ACTIVE_FUDGE_PX, 700)).toEqual({
       startIndex: 1,
@@ -610,7 +598,6 @@ describe('pickVisibleNavRange', () => {
 });
 
 describe('planNavRailWindow', () => {
-  // 1,030px 的带子按 9px 纵距本可放 114 根,一窗上限压到 50 根。
   const BAND_PX = 1030;
 
   it('空间充裕、条目不足一窗:从头铺满,不截断', () => {
@@ -636,7 +623,6 @@ describe('planNavRailWindow', () => {
     expect(plan.capacity).toBe(NAV_RAIL_MAX_TICKS);
     expect(plan.startIndex).toBe(1200 - Math.floor((NAV_RAIL_MAX_TICKS - 1) / 2));
     expect(plan.hiddenBefore).toBe(1200 - Math.floor((NAV_RAIL_MAX_TICKS - 1) / 2));
-    // 起点 >0 要留一格给"更早还有 N 条"占位,窗内刻度比上限少一根。
     expect(plan.slotCount).toBe(NAV_RAIL_MAX_TICKS - 1);
   });
 
@@ -658,7 +644,6 @@ describe('planNavRailWindow', () => {
       anchorStart: 1175,
     });
     expect(anchored.startIndex).toBe(1175);
-    // 逼近上边距则重新居中,不让人贴在窗口边缘
     const escaped = planNavRailWindow({
       entryCount: 2405,
       availableHeightPx: BAND_PX,
@@ -675,7 +660,6 @@ describe('planNavRailWindow', () => {
       activeIndex: 2404,
       anchorStart: null,
     });
-    // 占位占掉一格后,末窗仍需盖住最后一条(否则当前轮没有刻度可点)。
     expect(plan.startIndex).toBe(2405 - (NAV_RAIL_MAX_TICKS - 1));
     expect(plan.startIndex + plan.slotCount).toBe(2405);
   });
@@ -716,8 +700,6 @@ describe('planNavRailWindow', () => {
   });
 
   it('最小容量居中:阅读位置的下一条提问仍在窗内', () => {
-    // 36–44px 的窄带只放得下 4 格;起点 >0 时又要让出"⋯"一格,
-    // 按 capacity 居中会把阅读位置顶到带尾,后面那条提问就点不到了。
     const plan = planNavRailWindow({
       entryCount: 40,
       availableHeightPx: 36,
@@ -753,7 +735,6 @@ describe('planNavRailWindow', () => {
 
 describe('stepNavRailWindow', () => {
   it('首次从 0 向下推进:目标按出现占位后的刻度数算', () => {
-    // 0→1 会多出"⋯"占位,窗口从 [0..49] 变成 [1..49],末根是 49 而不是 50。
     expect(
       stepNavRailWindow({ start: 0, dir: 1, entryCount: 60, capacity: NAV_RAIL_MAX_TICKS }),
     ).toEqual({ start: 1, targetIndex: NAV_RAIL_MAX_TICKS - 1 });
@@ -800,7 +781,6 @@ describe('planNavRailTickWidth', () => {
 
 describe('hasNavRailRoom', () => {
   it('内容列两侧留白足够才有空间', () => {
-    // 容器 880 + 两侧各 44 = 968 恰好够
     expect(hasNavRailRoom(880 + NAV_RAIL_MIN_GUTTER_PX * 2, 880)).toBe(true);
     expect(hasNavRailRoom(880 + NAV_RAIL_MIN_GUTTER_PX * 2 - 1, 880)).toBe(false);
   });
@@ -824,8 +804,6 @@ describe('forwardNavRailWheel', () => {
 });
 
 
-// Unit regression: bubble and navigation share this projection, which formerly
-// returned JSON-quoted history verbatim. Human examples must remain literal.
 it('shows readable delegated history only on attributed task messages', () => {
   const content = '[来源] 用户原话由宿主从已接收的输入原样保留。\n用户原话："只检查"\nagent补充："第一段\\n\\n保留 `\\\\n`"';
   expect(resolveUserDisplayText({ content, automationOrigin: { kind: 'session' } }))
@@ -833,9 +811,6 @@ it('shows readable delegated history only on attributed task messages', () => {
   expect(resolveUserDisplayText({ content })).toBe(content);
 });
 
-// Unit / shared display projection: preserve code examples and extract only
-// the completed legacy host prefix; the existing navigation cases do not
-// cover a code span in rich text or the optional hint.
 it('keeps IM code examples literal and strips the legacy thread hint', () => {
   const hook = (content: string) => resolveUserDisplayText({ content, hookSource: { im: 'feishu' } });
   const code = '<p>Example: `<b>text</b>`</p>';

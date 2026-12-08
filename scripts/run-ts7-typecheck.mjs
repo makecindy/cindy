@@ -1,17 +1,3 @@
-// 使用 Side-by-Side 安装的 TypeScript 7 原生 Go 编译器（typescript-7/bin/tsc）执行
-// typecheck，并统一管理两项资源保护：
-//   1. Go 内存软上限（GOMEMLIMIT）与非 CI 本地并发核数（GOMAXPROCS），避免单个 Go
-//      编译器吃满全核或内存无界膨胀；
-//   2. 本机跨 worktree 并发槽位锁（os.tmpdir()/cindy-typecheck-locks），防止多个并行
-//      Agent 会话同时拉起 6~10 个 typecheck 把本机内存打满换页（CI 上默认关闭）。
-//
-// 环境变量覆写：
-//   - CINDY_TYPECHECK_CONCURRENCY: 本机并发槽位数（0 = 禁用锁；默认 ≥48 GiB 内存为 2，否则 1）
-//   - CINDY_TYPECHECK_MAX_PROCS:   本机非 CI 时的 GOMAXPROCS（默认向下取整半核，至少 2；用户显式设 GOMAXPROCS 时优先）
-//   - CINDY_TYPECHECK_MEM_LIMIT_MB: 覆盖 --mem-limit-mb 指定的 GOMEMLIMIT（用户显式设 GOMEMLIMIT 时优先）
-//
-// CLI 用法：
-//   node scripts/run-ts7-typecheck.mjs [--mem-limit-mb <MB>] [--label <名称>] [-- <tsc 参数...>]
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -62,7 +48,6 @@ export function buildTs7Env(
   baseEnv = process.env,
   { limitMb, cores = os.availableParallelism() } = {},
 ) {
-  // 继承来的 NODE_OPTIONS（CI 全局 8192）对 Go 二进制无意义，反而可能干扰 Node shim 启动。
   const env = { ...baseEnv, NODE_OPTIONS: '' };
   const memLimit = resolveGoMemLimit(baseEnv, limitMb);
   if (memLimit) env.GOMEMLIMIT = memLimit;
@@ -85,7 +70,6 @@ export function defaultIsPidAlive(pid) {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    // EPERM 说明进程存在但当前用户无权限发信号；ESRCH 说明进程已退出。
     return err?.code === 'EPERM';
   }
 }

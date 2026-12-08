@@ -97,24 +97,10 @@ function assertPnpmCommandExists(line, rootPackage) {
 	assert.ok(rootPackage.scripts?.[command], `documented root script is missing: ${line}`);
 }
 
-/**
- * 去掉 fenced code block 与 inline code span,再抽链接。顺序不能反 —— fenced block
- * 内部含反引号,先剥 inline 会把围栏本身吃掉。
- *
- * 这样 `[x](y)` 这类**演示 markdown 语法**的写法不会被当成真链接(design-rules/DESIGN.md
- * 里有多处);而 [`foo.md`](./foo.md) 这种「链接文本本身是 inline code」的常见写法,剥完
- * 变成 [](./foo.md),目标仍在括号里,正则照常命中。
- */
 function stripCodeSpans(text) {
 	return (
 		text
-			// 围栏允许带缩进 —— 列表项里的围栏本就是缩进的(docs/design-rules/DESIGN.md
-			// 与 docs/dev-rules/pi-remaining-work.md 各有一处)。只认行首 ``` 会漏掉它们,
-			// 块内的示例链接就会被当成真链接。
 			.replace(/^[ \t]*```[\s\S]*?^[ \t]*```/gm, "")
-			// inline code 用「等长反引号串」配对,这样内容本身含反引号的写法也能整段剥掉
-			// (docs/product-rules/task-and-conversation-naming.md 有 `` `${n} 个会话` ``)。
-			// 刻意不跨行:落单的反引号不应该让后面整篇文档漏检。
 			.replace(/(`+)(?:(?!\1)[^\n])*?\1/g, "")
 	);
 }
@@ -125,16 +111,7 @@ function localMarkdownLinks(relativePath) {
 		.filter((target) => !/^(?:https?:|mailto:|#)/.test(target));
 }
 
-/**
- * 需要做内链体检的全部文档:根目录与模块 AGENTS + `docs/` 下所有 markdown(递归)。
- *
- * 覆盖面刻意做全 —— 悬空内链最容易出现在深层目录里:文档被删除时,引用它的索引
- * (如 `docs/legal/README.md`、`docs/README.md`)常常漏改。只体检 CHECKED_DOCS 那几篇
- * canonical 文档挡不住这类回归。
- */
 function listLinkCheckedDocs() {
-	// Include newly added, unstaged module rules without traversing node_modules,
-	// runtime binaries or generated build trees. Git is already required by the runner.
 	const agentDocs = execFileSync("git", [
 		"ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
 		"AGENTS.md", ":(glob)apps/**/AGENTS.md", ":(glob)packages/**/AGENTS.md",
@@ -276,9 +253,6 @@ test("runtime versions and the docs contract are code-owned", () => {
 	assert.match(rootPackage.scripts["test:runner"], /scripts\/__tests__\/dev-docs-contract\.test\.mjs/);
 });
 
-// A shard matrix is complete only when it lists every index 1..N and the
-// runner splits by the same N; a missing index or mismatched count would
-// silently drop part of the unit tier from the gate.
 function assertCompleteShardMatrix(job) {
 	const matrix = /^        shard: \[([\d, ]+)\]$/m.exec(job);
 	assert.ok(matrix, "unit shard job must declare a numeric shard matrix");
@@ -334,7 +308,6 @@ test("client CI keeps the complete sharded and targeted unit gates on Windows", 
 	assert.match(packagesUnit, /pnpm run test:workspaces --tier unit --workspace \$env:PACKAGES_WORKSPACES/);
 	assert.match(packagesUnit, /pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile/);
 
-	// One-off Windows checks run once, in parallel, outside the shard critical path.
 	const runnerChecks = workflowJob(workflow, "windows-runner-checks");
 	assert.ok(runnerChecks, "client CI must run Windows runner/DB checks once");
 	assert.match(runnerChecks, /^    needs: changes$/m);
@@ -344,9 +317,6 @@ test("client CI keeps the complete sharded and targeted unit gates on Windows", 
 	assert.equal([...runnerChecks.matchAll(/^        run: pnpm test:runner$/gm)].length, 1);
 	assert.match(runnerChecks, /botCanonicalSession\.test\.ts/);
 	assert.match(runnerChecks, /^        run: pnpm --dir apps\/desktop exec vitest run src\/main\/maker-ipc\/__tests__\/botGroupWorkDir\.git-integration\.test\.ts --maxWorkers=1$/m);
-	// Database safety gate: Linux skips the bundled sqlite-vec replay. Keep the
-	// conditional real-upgrade job on a supported runner behind the required check,
-	// using shallow base-SHA fetch instead of full-history clone.
 	assert.match(runnerChecks, /^          lfs: true$/m);
 	assert.doesNotMatch(runnerChecks, /^          fetch-depth: 0$/m);
 	assert.match(runnerChecks, /^      - name: Fetch comparison base commit$/m);
@@ -395,8 +365,6 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	assert.doesNotMatch(checks, /^          fetch-depth: 0$/m);
 	assert.match(checks, /^      - name: Fetch comparison base commit$/m);
 	assert.match(checks, /^        run: pnpm test:runner:contracts$/m);
-	// engineering-conventions.md §3.2 performance budget is only binding while CI
-	// blocks on the hygiene ratchet; without this step the baseline stops mattering.
 	assert.match(checks, /^      - name: Check unit test hygiene\r?\n        run: pnpm check:test-hygiene$/m);
 	assert.doesNotMatch(checks, /node scripts\/test-workspaces\.mjs --tier unit/);
 
@@ -413,14 +381,11 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	assert.match(runnerTests, /^    if: needs\.changes\.outputs\.runner_full == 'true'$/m);
 	assert.match(runnerTests, /^        run: pnpm test:runner$/m);
 
-	// Typecheck runs in three parallel jobs (Desktop main, Desktop renderer, Mobile) behind verify.
 	const tcMain = workflowJob(workflow, "typecheck-desktop-main");
 	assert.ok(tcMain, "client CI must run Desktop main typecheck in parallel");
 	assert.match(tcMain, /^    needs: changes$/m);
 	assert.match(tcMain, /^    if: needs\.changes\.outputs\.desktop_main_typecheck == 'true'$/m);
 	assert.match(tcMain, /node scripts\/check-typecheck-shards\.mjs/);
-	// Every desktop source file must stay in some shard (the guard), and every main-side
-	// shard must actually run; the heap ceiling lives only in typecheck-shard.mjs.
 	assert.match(tcMain, /^          node scripts\/typecheck-shard\.mjs tsconfig\.main\.json$/m);
 	assert.match(tcMain, /^          node scripts\/typecheck-shard\.mjs tsconfig\.main-tests\.json$/m);
 	assert.doesNotMatch(tcMain, /max-old-space-size/);
@@ -500,21 +465,10 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
 	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
-	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest'/m);
+	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 1$/m);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：scripts/ci-changes.mjs 与 scripts/ci-desktop-related.mjs——保证
-//   Desktop/Mobile/Host 之间所有真实的跨端相对路径引用都被 classifyCiChanges 捕获，且
-//   ci-desktop-related.mjs 的单测匹配模式与 apps/desktop/vitest.config.ts 保持完全一致。
-// - Bug／规则依据：解耦 Mobile/Desktop/Host CI 后，若未来有 PR 新增跨端相对引用却未登记，
-//   CI 可能漏跑消费端测试；该契约测试在每个 PR 的 test:runner:contracts 中自动兜底拦住。
-// - 现有覆盖缺口：此前无静态契约校验跨端相对路径引用是否被 CI 分类器覆盖。
-// - 最小失败输入：在 apps/mobile 新增对 apps/desktop 未登记路径的 import，或改动
-//   apps/desktop/vitest.config.ts 的 desktopTestInclude 而未同步 ci-desktop-related.mjs。
-// - tier：runner（ROOT_SOURCE_CONTRACTS 跨文件源码契约，随每个 PR 执行）。
 test("cross-app relative references stay covered by ci-changes and Desktop Vitest include stays in sync", () => {
-	// 1. Lock DESKTOP_VITEST_UNIT_INCLUDE against apps/desktop/vitest.config.ts.
 	const vitestConfig = readText("apps/desktop/vitest.config.ts");
 	const includeBlock = vitestConfig.match(/const desktopTestInclude = \[([\s\S]*?)\];/)?.[1];
 	assert.ok(includeBlock, "apps/desktop/vitest.config.ts must define desktopTestInclude");
@@ -525,8 +479,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		"DESKTOP_VITEST_UNIT_INCLUDE in scripts/ci-desktop-related.mjs drifted from apps/desktop/vitest.config.ts",
 	);
 
-	// 2. Scan real cross-app relative references AND runtime transitive import closures
-	// across apps/desktop, apps/mobile, apps/host, apps/remote-daemon, and packages/*.
 	const JS_TS_RE = /\.[cm]?[jt]sx?$/;
 	const isInspectableFile = (file) =>
 		(JS_TS_RE.test(file) && !file.endsWith(".d.ts")) ||
@@ -552,8 +504,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 	const extractCrossAppTargets = (sourceFile, sourceText, targetPrefix, { includeExplicitRepoPaths = true } = {}) => {
 		const targets = new Set();
 		const dir = path.posix.dirname(sourceFile);
-		// Match quoted relative specifiers (including trailing-slash URL directories like
-		// `new URL('../../../../apps/desktop/.../', import.meta.url)`) and explicit repo-root paths.
 		for (const line of sourceText.split(/\r?\n/)) {
 			const trimmed = line.trim();
 			if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
@@ -570,8 +520,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 				const escaped = targetPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 				for (const match of line.matchAll(new RegExp(`['"](${escaped}[^'"\\r\\n]+)['"]`, "g"))) {
 					const raw = match[1].replace(/[?#].*$/, "");
-					// Trailing-slash prefix constants (e.g. UI_PATH_PREFIXES in cindyMakeContribution.ts)
-					// are path matchers, not cross-app file imports or reads.
 					if (raw.endsWith("/")) continue;
 					const resolved = path.posix.normalize(raw);
 					if (resolved.startsWith(targetPrefix)) {
@@ -590,7 +538,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 			if (fs.statSync(abs).isDirectory()) return `${clean}/index.ts`;
 			return clean;
 		}
-		// Resolve TypeScript ESM `.js` specifiers and extensionless module specifiers to real files.
 		const stem = clean.replace(/\.(?:[cm]?js|jsx)$/, "");
 		for (const ext of [".ts", ".tsx", ".mts", ".js", ".mjs", ".json"]) {
 			if (fs.existsSync(path.join(ROOT, ...`${stem}${ext}`.split("/")))) {
@@ -683,8 +630,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		);
 	};
 
-	// Single pass over apps/desktop: check Desktop -> Mobile, Desktop -> Remote Daemon,
-	// Desktop -> Host, and Desktop main -> renderer non-test imports (transitively consumed by Host).
 	for (const file of collectAppFiles("apps/desktop")) {
 		const isMainNonTest =
 			file.startsWith("apps/desktop/src/main/") &&
@@ -734,7 +679,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 		if (isMainNonTest && text.includes("renderer/")) {
 			for (const target of extractCrossAppTargets(file, text, "apps/desktop/src/renderer/")) {
-				// Skip built bundle index.html paths (dist/renderer/main_window/index.html).
 				if (target.includes("${")) continue;
 				const probe = normalizeTargetForClassification(target);
 				if (!classifyCiChanges([probe]).host) {
@@ -755,7 +699,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 	}
 
-	// Single pass over apps/mobile: check Mobile -> Desktop, Mobile -> Host, and Mobile -> Remote Daemon references.
 	for (const file of collectAppFiles("apps/mobile")) {
 		const text = readText(file);
 		if (text.includes("desktop")) {
@@ -795,7 +738,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 	}
 
-	// Host -> Desktop renderer, Mobile, Remote Daemon, and packages/* (direct + runtime transitive closures).
 	for (const file of collectAppFiles("apps/host")) {
 		const text = readText(file);
 		if (text.includes("renderer")) {
@@ -873,7 +815,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		);
 	};
 
-	// Remote Daemon -> Desktop, Mobile, and Host (direct + runtime transitive closure).
 	if (fs.existsSync(path.join(ROOT, "apps/remote-daemon"))) {
 		for (const file of collectAppFiles("apps/remote-daemon")) {
 			const text = readText(file);
@@ -908,8 +849,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 	}
 
-	// packages/* unit-tier relative references to apps/desktop or apps/mobile (skipping
-	// manual integration/e2e suites and root eslint configs).
 	const packageFiles = readAllFiles(path.join(ROOT, "packages"))
 		.map((file) => `packages/${file}`)
 		.filter((file) => JS_TS_RE.test(file) && !file.endsWith(".d.ts"))
@@ -919,12 +858,9 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		const ownerPkg = file.split("/").slice(0, 2).join("/");
 		const text = readText(file);
 		if (!text.includes("apps/desktop") && !text.includes("apps/mobile")) continue;
-		// Only inspect actual relative filesystem/module references (`../...`) plus
-		// packages/design-tokens (which reads real Desktop token outputs via repo-root paths).
 		const includeExplicitRepoPaths = ownerPkg === "packages/design-tokens";
 		for (const prefix of ["apps/desktop/", "apps/mobile/"]) {
 			for (const target of extractCrossAppTargets(file, text, prefix, { includeExplicitRepoPaths })) {
-				// Ignore synthetic test path fixtures that do not exist on disk.
 				const abs = path.join(ROOT, ...target.split("/"));
 				if (!fs.existsSync(abs) && !fs.existsSync(`${abs}.ts`) && !fs.existsSync(`${abs}.tsx`)) {
 					continue;
@@ -937,9 +873,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 	}
 
-	// Root test:runner suites that directly load real files under apps/ or packages/
-	// must stay in test:runner:contracts (every PR on Linux) AND trigger runner_full
-	// when those targets change (so Windows windows-runner-checks exercises them too).
 	const rootPkg = readJson("package.json");
 	const parseNodeTestFiles = (script) =>
 		script.split("&&")[0].replace(/^node\s+--test\s+/, "").trim().split(/\s+/).filter(Boolean);
@@ -974,16 +907,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		`Uncovered cross-app references found (register them in scripts/ci-changes.mjs):\n${uncovered.join("\n")}`,
 	);
 });
-
-// ── 规则索引（docs/dev-rules/development-workflow.md §4「规则文档声明何时要读」）──
-// 测试价值
-// - 生产入口与可观察结果：scripts/rule-index.mjs（pnpm rules:for / rules:changed 与生成的
-//   docs/dev-rules/rule-index.md）——改到某个文件时，能否查到管它的规则。
-// - Bug／规则依据：#10938 未经确认改了更新链路，更新器规则当时就在根 AGENTS.md 里；根文件
-//   涨到 24 KB、58 条，逼近 Codex 只读前 32 KiB 的上限。
-// - 现有覆盖缺口：此前只检查文档内链和命令是否存在，不检查规则能否按路径找到、根文件大小。
-// - 最小失败输入：某份规则声明的路径不再匹配任何文件；索引未重新生成；根 AGENTS.md 再加一条。
-// - tier：runner（跨文件文档契约，读真实仓库文件）。
 
 test("rule docs declare when to read them and the generated index is current", () => {
 	const rules = loadRules(ROOT);
@@ -1039,7 +962,6 @@ test("rule declarations use anchored, directory-aware path patterns", () => {
 	]) {
 		assert.equal(matches(glob, file), expected, `${glob} vs ${file}`);
 	}
-	// A declaration is only read from the opening block quote, and may wrap across lines.
 	const header = parseRuleHeader(
 		"# T\n\n> **读取时机**：改 A\n> 或 B 之前\n> **适用路径**：`a/**`、\n> `b/c.ts`\n\n正文\n\n> **适用路径**：`no/**`\n",
 	);
@@ -1048,7 +970,6 @@ test("rule declarations use anchored, directory-aware path patterns", () => {
 		{ when: "改 A 或 B 之前", globs: ["a/**", "b/c.ts"], topic: false },
 	);
 	assert.equal(parseRuleHeader("# T\n\n> **读取时机**：x\n> **适用路径**：按主题\n").topic, true);
-	// Table cells escape backslashes before pipes, so a literal "\\|" in a doc cannot end a cell early.
 	const row = renderIndex([
 		{ file: "docs/dev-rules/x.md", title: "a\\b|c", when: "w", declared: true, topic: true, globs: [] },
 	])
@@ -1057,7 +978,6 @@ test("rule declarations use anchored, directory-aware path patterns", () => {
 	assert.equal(row, "| [a\\\\b\\|c](x.md) | w | 主题 |");
 });
 
-// 根 AGENTS.md 每个任务完整加载；经 3 轮 99-run 盲评消融（含 3 个旗舰模型）实证收紧为 Condition B+ 极简预算，只减不涨。
 const ROOT_AGENTS_MAX_BYTES = 2_500;
 const ROOT_AGENTS_MAX_ENTRIES = 15;
 test("root AGENTS.md stays within its size and entry budget", () => {
@@ -1074,7 +994,6 @@ test("root AGENTS.md stays within its size and entry budget", () => {
 	);
 });
 
-// 产品哲学是最不可机械化的价值判断，不得在后续精简中丢失或被压缩成空壳。
 test("product philosophy stays anchored in AGENTS.md and intact in core-product-principles.md", () => {
 	const agents = readText("AGENTS.md").replace(/\r\n/g, "\n");
 	assert.match(agents, /^## 产品方向$/m, "AGENTS.md must keep the 「产品方向」 section");

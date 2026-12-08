@@ -10,7 +10,6 @@ import { useChatClient } from '@/chat/useChatServer';
 import { ChatNotificationsNative as Native, readChatBackgroundEnabled, subscribeChatBackground } from './chatBackground';
 import { readPushEnabled, readPushPreviewEnabled, subscribePushPreferences } from './pushNotifications';
 
-/** The existing auth owner rotates tokens; Android receives only a current in-memory copy. */
 export function ChatBackgroundBridge() {
   const api = useChatClient();
   const auth = useAuth();
@@ -72,9 +71,7 @@ export function ChatBackgroundBridge() {
           }
         };
         if (actor) await native.setIdentity(actor);
-        // Start the independent task receiver while the Activity is still visible.
-        // Chat discovery must not consume Android's foreground-service start window.
-        try { await configure(); } catch { /* Chat identity can still enable FCM independently. */ }
+        try { await configure(); } catch { }
         if (!current()) return;
         bindChat = async chat => {
           if (!current()) return;
@@ -98,12 +95,11 @@ export function ChatBackgroundBridge() {
             }, 8_000); }),
           ]);
           await bindChat(chat);
-        } catch { /* Independent service. */ }
+        } catch { }
         finally { clearTimeout(chatTimeout); }
-      } catch { /* Foreground and the service's next token refresh retry transient failures. */ }
+      } catch { }
       finally {
-        // Off/FCM-only modes have no service refresh loop to recover a late lookup.
-        if (lateChat && bindChat) void lateChat.then(bindChat).catch(() => { /* Keep the last verified identity. */ });
+        if (lateChat && bindChat) void lateChat.then(bindChat).catch(() => { });
         refreshing = false;
         if (requested) { requested = false; void update(); }
       }
@@ -117,7 +113,6 @@ export function ChatBackgroundBridge() {
     const availability = subscribeAndroidPushAvailability(() => { void update(); });
     const background = subscribeChatBackground(() => { void update(); });
     void update();
-    // Account changes are fenced by setOwner; retranslation/token refresh must not erase identity.
     return () => { cancelled = true; state.remove(); refresh.remove(); prefs(); availability(); background(); void native.stop(); };
   }, [api, auth.getAccessToken, selfHostedRelay, t, i18n.language]);
   return null;

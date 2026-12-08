@@ -8,17 +8,14 @@ import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
 
-/** A saved automation choice, applied only while its target's send lock is held. */
 export interface ScheduledModelSelection {
   agentKind: EngineKind;
-  /** Undefined inherits a bound task; null explicitly selects the task host. */
   agentDeviceId?: string | null;
   model: string;
   providerId: string | null;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
-  /** Restored when returning from a temporary scheduled switch that narrowed permissionMode. */
   permissionMode?: ScheduledModelBaseline['permissionMode'];
 }
 
@@ -34,7 +31,6 @@ export interface ScheduledModelSelectionLease {
   selection: ScheduledModelSelection;
 }
 
-/** Send-boundary operations only. The saved preference survives idle time and restart. */
 export function createScheduledModelScope(deps: {
   read: (sessionId: string) => Promise<{
     profile: Omit<ScheduledModelSelection, 'effort'> & {
@@ -50,10 +46,7 @@ export function createScheduledModelScope(deps: {
   createId: () => string;
   ownerEpoch?: () => string;
   prepareBaseline?: (sessionId: string) => Promise<void>;
-  /** Caller holds the send lock; true means the saved companion route was
-   * applied and the exact failed baseline was retired without restoring it. */
   recoverUnavailableBaseline?: (sessionId: string, expectedBaseline: string) => Promise<boolean>;
-  /** A send went out on the current route because the saved baseline could not be restored yet. */
   onRestoreDeferred?: (sessionId: string, error: unknown) => void;
 }) {
   const assertOwner = (owner: string | undefined) => {
@@ -66,8 +59,6 @@ export function createScheduledModelScope(deps: {
       assertOwner(owner);
       if (!row) return undefined;
       const reuseBaseline = async (existing: ScheduledModelBaseline, captured: NonNullable<typeof row>) => {
-        // Older baselines predate location overrides. Capture the current location
-        // before this automation can move it, without replacing the owner's model.
         if (existing.agentDeviceId === undefined) {
           const written = await deps.write(sessionId,
             { ...existing, agentDeviceId: captured.profile.agentDeviceId ?? null }, captured.profileRevision, captured.baseline);
@@ -81,8 +72,6 @@ export function createScheduledModelScope(deps: {
       const existing = parseScheduledModelBaseline(row.baseline);
       if (existing && !existing.pendingBotProfileVersion) return reuseBaseline(existing, row);
       const profileRevision = row.profileRevision;
-      // Settings may have committed while their asynchronous runtime refresh is
-      // still queued. Align the owner under this same send lease before capture.
       if (deps.prepareBaseline) {
         await deps.prepareBaseline(sessionId);
         assertOwner(owner);
@@ -112,12 +101,7 @@ export function createScheduledModelScope(deps: {
       assertOwner(owner);
       const baseline = parseScheduledModelBaseline(row?.baseline);
       if (!baseline || (expectedScopeId && baseline.scopeId !== expectedScopeId)) return;
-      // A permanent save owns the next selection, including across restart.
-      // Keep its old baseline for retries until reconciliation accepts the save.
       if (baseline.pendingBotProfileVersion) return;
-      // A deferred user model/route selection (e.g. smart route or persisted remote manual pick)
-      // supersedes the pre-schedule baseline. Do not restore the obsolete baseline before the
-      // send transaction lands the user's newer choice.
       const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
       if (choice?.kind === 'route' || choice?.kind === 'manual') return;
       let restoredProfile: void | ScheduledModelSelection;
@@ -125,8 +109,6 @@ export function createScheduledModelScope(deps: {
         restoredProfile = await deps.apply(sessionId, baseline);
       } catch (error) {
         assertOwner(owner);
-        // Only catalog/route validation marks a selection unavailable. Network,
-        // permission and runtime-switch failures must retain the saved choice.
         if (isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE' &&
           await deps.recoverUnavailableBaseline?.(sessionId, row!.baseline!)) {
           assertOwner(owner);
@@ -139,12 +121,6 @@ export function createScheduledModelScope(deps: {
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
     },
-    /**
-     * The restore every send runs first (#15218). A baseline that cannot be restored yet — its
-     * computer is unreachable, or its model is not offered right now — must not hold the message:
-     * the send goes out on the current route and the baseline stays saved for the next send.
-     * A busy task and an account change keep their own handling.
-     */
     async restoreBeforeSend(sessionId: string): Promise<void> {
       const owner = deps.ownerEpoch?.();
       try {
@@ -158,10 +134,6 @@ export function createScheduledModelScope(deps: {
   return scope;
 }
 
-/** Fence even lanes linked after the settings save took its send-lock snapshot.
- * The revision is read with the route; checking and writing are one DB statement.
- * Ordinary sessions use null, so acquiring a companion link also invalidates capture.
- */
 export async function writeScheduledModelBaselineIfProfileCurrent(
   db: { exec: (sql: string, params: unknown[]) => Promise<{ changes: number }> },
   sessionId: string,
@@ -181,10 +153,6 @@ export async function writeScheduledModelBaselineIfProfileCurrent(
 
 export { ScheduledModelSelectionBusyError };
 
-/** Settle a registered route under the caller's send lease before capturing its baseline.
- * Reuses the pending-switch path from PR #9680; unresolved state uses the runner's
- * existing deferred outcome rather than failing a run on a normal transition.
- */
 export async function reconcileScheduledModelRouteBeforeBaseline(deps: {
   reconcile: () => Promise<void>;
   hasPendingRoute: () => boolean;
@@ -216,7 +184,6 @@ interface ScheduledModelTarget {
   orcaRemoteLead?: string | null;
 }
 
-/** Enforce the existing runtime boundary at save time as well as dispatch. */
 export function assertScheduledHarnessSupported(
   target: ScheduledModelTarget | null,
   agentKind: EngineKind | undefined,
@@ -229,8 +196,6 @@ export function assertScheduledHarnessSupported(
     && providerId !== undefined && (target.providerId ?? null) !== (providerId ?? null);
   const changesDevice = agentDeviceId !== undefined && agentDeviceId !== (target.agentDeviceId ?? null);
   if (!changesHarness && !changesDevice && !changesPluginEngine) return;
-  // Ordinary Orca Lead/Worker use the existing handoff for both built-in axes, including
-  // restoration before the next manual send. SSH still cannot change either.
   if (target.remoteHostId) {
     throwIpcError('SSH_HARNESS_SWITCH_UNSUPPORTED', 'SSH automation targets must keep their current Harness');
   }
@@ -249,13 +214,10 @@ function scheduledModelProviderId(
   providers: ProviderView[],
 ): string | null {
   return selection.providerId ??
-    // If admission removed every implicit source, retain the existing source only
-    // for rejection classification; the selectable-model check below still applies.
     effectiveSourceIdForModel(providers, null, selection.model, selection.agentKind) ??
     actualSourceIdForModel(providers, null, selection.model, selection.agentKind);
 }
 
-/** Saved selections may outlive catalog effort/Fast support; resolve the actual route first. */
 export function resolveScheduledModelSelection(
   selection: ScheduledModelSelection,
   providers: ProviderView[],
@@ -268,13 +230,9 @@ export function resolveScheduledModelSelection(
   const connected = connectedProvidersForAgent(providers, builtinSelection.agentKind);
   const provider = connected.find((candidate) => candidate.id === providerId);
   const model = findCatalogModel(provider, builtinSelection.model, builtinSelection.agentKind, { exact: true });
-  // Payment admission is not evidence that a saved model has been removed.
-  // Preserve the local guard's error class so restoration cannot replace it.
   if (model?.availability === 'requires_payment') {
     throwIpcError('INVALID_PARAMS', `Scheduled model "${builtinSelection.model}" requires payment from provider "${providerId ?? 'default'}"`);
   }
-  // A legacy implicit choice has no source to classify until a catalog contains it.
-  // Unknown eligible catalogs cannot prove removal; never guess a replacement source.
   const candidates = provider ? [provider] : providerId === null ? connected : [];
   if (!model && candidates.some(candidate => candidate.subscriptionReadUnavailable && !candidate.removed)) {
     throwIpcError('MODEL_CATALOG_UNCONFIRMED', 'The model list could not be confirmed. The saved model selection has been kept.');
@@ -291,9 +249,6 @@ export function resolveScheduledModelSelection(
   };
 }
 
-/** One read-only recovery attempt, shared with the provider's existing discovery flight.
- * Never change the saved route or replay a send; only resolve the same selection again.
- */
 export async function resolveScheduledModelSelectionWithRefresh(
   selection: ScheduledModelSelection,
   deps: {
@@ -314,8 +269,6 @@ export async function resolveScheduledModelSelectionWithRefresh(
     provider.subscriptionAccountPool === 'openai' &&
     !findCatalogModel(provider, builtinSelection.model, builtinSelection.agentKind, { exact: true }));
   if (candidates.length) {
-    // The native discovery routine retains the last success and marks failed reads.
-    // If recovery itself throws, re-read that state rather than treating it as removal.
     await Promise.all(candidates.map(async provider => {
       try { await deps.refreshProvider(provider.id); } catch { deps.assertCurrent(); }
     }));
@@ -326,7 +279,6 @@ export async function resolveScheduledModelSelectionWithRefresh(
   return resolveScheduledModelSelection(builtinSelection, providers);
 }
 
-/** Resolve against the bound execution computer; the runner owns inactive-target recovery. */
 export function createScheduledModelSelectionResolver(deps: {
   readRemoteProviders: (deviceId: string, agent: AgentKind, model: string, providerId: string | null) => Promise<ProviderView[]>;
   readSshCodexProviders: (hostId: string) => Promise<ProviderView[]>;
@@ -347,8 +299,6 @@ export function createScheduledModelSelectionResolver(deps: {
       return deps.resolvePluginEngineSelection({ ...selection, agentDeviceId, fastMode: false });
     }
     const builtinSelection: BuiltinScheduledModelSelection = { ...selection, agentKind: selection.agentKind };
-    // SSH Codex discovers native models on its host. A controller's catalog
-    // cannot establish that a frozen remote choice is obsolete.
     if (target?.remoteHostId && builtinSelection.agentKind === 'codex') {
       return resolveScheduledModelSelection(builtinSelection, await deps.readSshCodexProviders(target.remoteHostId));
     }
@@ -364,7 +314,6 @@ export function createScheduledModelSelectionResolver(deps: {
   };
 }
 
-/** Reuse the ordinary history handoff; never stage an automation intent on a busy task. */
 export async function applyScheduledModelSelection(
   selection: ScheduledModelSelection,
   deps: {
@@ -376,10 +325,6 @@ export async function applyScheduledModelSelection(
   },
 ): Promise<ScheduledModelSelection> {
   const target = await deps.getTarget();
-  // The runner restores ordinary archived targets before selection and owns
-  // deleted/missing-target rebinding for persistent tasks.
-  // Its replacement resolves at the schedule's saved location. Do not query the old
-  // target's catalog: that device may be offline or its provider share revoked.
   if (!target || target.status === 'archived' || target.status === 'deleted') {
     return selection;
   }
@@ -395,8 +340,6 @@ export async function applyScheduledModelSelection(
     && (target.providerId ?? null) !== (resolved.providerId ?? null);
   const needsSwitch = target.agentKind !== resolved.agentKind || changesDevice || changesPluginEngine;
   if (needsSwitch) {
-    // The handoff treats an explicit location as a relocation request. Preserve
-    // engine-only switching for execution-device Workers without relaxing that boundary.
     const { agentDeviceId: _location, ...harnessSelection } = resolved;
     const result = await deps.switchHarness(changesDevice ? resolved : harnessSelection);
     if (!result.engineReady || result.retryPending) {
@@ -406,7 +349,6 @@ export async function applyScheduledModelSelection(
       throwIpcError('HARNESS_SWITCH_NOT_READY', 'Scheduled Harness switch did not become ready');
     }
   }
-  // performSessionAgentSwitch already persisted the new plugin-engine route and starts it lazily on send.
   if (!needsSwitch || resolved.agentKind !== 'acp') {
     await deps.applyModel(resolved);
   }

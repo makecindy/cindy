@@ -9,7 +9,6 @@ interface Entry {
   id: string;
   items?: GhostRecommendation[];
   installedAt?: number;
-  /** Durable successful first-install time; independent of consumed recommendation priority. */
   addedAt?: number;
 }
 interface Shape {
@@ -50,7 +49,6 @@ const store = createOverrideSettingsFile<Shape>({
   log,
   label: 'ghost-recommendations',
   preserveUnreadableFile: true,
-  // Recommendation prompts are user-visible content; keep only load metadata.
   logLoadedValue: false,
   logReadErrorDetails: false,
 });
@@ -72,7 +70,6 @@ function update(id: string, patch: Partial<Entry>): void {
   store.writePatch({ entries: [...entries.filter((e) => e.id !== id), merged] }, { preserveDefaults: true });
 }
 
-/** Caller derives identity from the live sandbox binding, never from author payload. */
 export function replaceGhostRecommendations(
   id: string,
   value: unknown,
@@ -87,14 +84,12 @@ export function replaceGhostRecommendations(
   return { ok: true };
 }
 
-/** Explicit first installs only. Updates/default installs must not call this. */
 export function markGhostRecommendationInstalled(id: string): void {
   const now = Date.now();
   const existing = readGhostRecommendationEntries().find(entry => entry.id === id);
   update(id, { installedAt: now, addedAt: existing?.addedAt ?? now });
 }
 
-/** New installation only. Updates never overwrite chronology or grant recommendation priority. */
 export function recordGhostAdded(id: string): void {
   const existing = readGhostRecommendationEntries().find(entry => entry.id === id);
   if (existing?.addedAt === undefined) update(id, { addedAt: Date.now() });
@@ -115,7 +110,6 @@ function isStoredPluginIdentity(id: string): boolean {
   return isGhostInstanceId(id) || isArchiveInstanceKey(id);
 }
 
-/** Move publisher recommendations onto the archived instance key. */
 export function relocateGhostRecommendations(fromId: string, toId: string): void {
   if (fromId === toId) return;
   if (!isStoredPluginIdentity(fromId) || !isStoredPluginIdentity(toId)) {

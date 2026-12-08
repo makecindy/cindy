@@ -33,8 +33,6 @@ function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state
   return render(<Tab />);
 }
 
-// #11392, unit: a root watcher failure with a cached child made the visible
-// retry button a no-op. Hook tests cannot exercise which action that button runs.
 it('retries from the displayed subdirectory when the root read failed', async () => {
   const workdir = '/project';
   const onEvent = vi.fn((_listener: (event: { workdir: string; relPath: string }) => void) => () => {});
@@ -64,7 +62,6 @@ it('retries from the displayed subdirectory when the root read failed', async ()
   view.unmount();
 });
 
-// A task switch or detached-window handoff remounts this plugin with serialized tab state.
 it('reopens the saved directory even when its tree was collapsed before handoff', async () => {
   const workdir = '/handoff';
   const listDir = vi.fn(async ({ relPath }: { relPath: string }) => {
@@ -91,8 +88,6 @@ it('reopens the saved directory even when its tree was collapsed before handoff'
   reopened.unmount();
 });
 
-// #11392, unit: an evicted preview or a new window restores the user's HTML
-// view from serialized tab data. Older records can still open as source.
 it('restores the selected HTML view after the preview must be recreated', async () => {
   vi.stubGlobal('electronAPI', {
     fileBrowser: {
@@ -117,8 +112,6 @@ it('restores the selected HTML view after the preview must be recreated', async 
   reopened.unmount();
 });
 
-// PR #11392, unit: a retained SSH preview must not keep the remote tree busy
-// on file events or window focus. Exercise the mounted plugin and its transport.
 it('pauses remote directory reads while the sidebar preview is hidden', async () => {
   const workdir = '/remote/notes';
   type Notice = { workdir: string; relPath: string; type: string };
@@ -155,8 +148,6 @@ it('pauses remote directory reads while the sidebar preview is hidden', async ()
   view.unmount();
 });
 
-// #11392, unit: retained tabs hide without unmounting. Exercise the actual video
-// element, including a fetched copy, since HTML guest mute tests cannot cover it.
 it.each([null, 'ssh'])('pauses the video on hide and keeps its position on return (remote=%s)', async remoteHostId => {
   const relPath = 'recording.mp4';
   let mtimeMs = 1;
@@ -204,8 +195,6 @@ it.each([null, 'ssh'])('pauses the video on hide and keeps its position on retur
   const replacement = view.container.querySelector('video')!;
   expect(replacement).not.toBe(video);
   expect(replacement.currentTime).toBe(0);
-  // A visible player must also see a same-path replacement. Duplicate notices
-  // with unchanged metadata leave its buffered position and cached copy intact.
   const notify = () => {
     for (const [listener] of onEvent.mock.calls) listener({ workdir: ctx.workdir, relPath, type: 'change' });
   };
@@ -226,8 +215,6 @@ it.each([null, 'ssh'])('pauses the video on hide and keeps its position on retur
   view.unmount();
 });
 
-// #11392, unit: transport progress for a regenerated video must reach its
-// visible sidebar without replacing the player until the new copy is ready.
 it.each(['ssh', 'device'])('shows only the replacement transfer beside the playing %s video', async source => {
   const workdir = '/progress-' + source;
   const relPath = 'recording.mp4';
@@ -319,7 +306,6 @@ it.each(['ssh', 'device'])('shows only the replacement transfer beside the playi
     expect(view.queryByRole('progressbar')).toBeNull();
     expect(view.container.querySelector('video')).toBe(lastGood);
     expect(listeners.size).toBe(0);
-    // Hide the tab with another transfer in flight.
     fetchRemote.mockImplementationOnce(() => new Promise(() => {}));
     await act(async () => { notify(); });
     expect(listeners.size).toBe(1);
@@ -332,8 +318,6 @@ it.each(['ssh', 'device'])('shows only the replacement transfer beside the playi
   expect(listeners.size).toBe(0);
 });
 
-// #11392, unit: a focused, still-visible SSH editor can miss a remote write.
-// Drive the actual window event while its Markdown save and disk read overlap.
 it.each(['A', 'B'])('preserves the draft through a failed focus recheck and reconciles remote content %s', async diskAfterFocus => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const relPath = 'note.md';

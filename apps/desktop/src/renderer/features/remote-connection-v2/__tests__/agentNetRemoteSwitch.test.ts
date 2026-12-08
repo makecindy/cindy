@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：startRemoteSwitch；只有目标明确回答所请求的状态才返回 done，超时返回 failed。
- * - Bug／规则依据：PR #10095 discussion_r4546058345；DESIGN.md §11.1 与 agent-net.md 的真实结果要求。
- * - 现有覆盖缺口：目标端测试不运行发起端的等待逻辑，原先切回超时也会报告完成。
- * - 最小失败输入：接受关闭请求后，目标始终回答 enabled=true，或重连期间一直无法联系。
- * - tier：unit，真实编排入口、内存宿主与假时钟，不需要 DOM、网络或实际等待。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SelfHostedRelayCommand } from '../../../../shared/selfHostedRelay';
 import { startRemoteSwitch } from '../agentNetRemoteSwitch';
@@ -15,7 +7,6 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('remote Agent-Net switch result on the requesting computer', () => {
-  // 实际目标的期限包括先回答后切换的延迟；10ms 往返会使重试落在旧等待余量的边界。
   it('waits for the target recovery deadline before reporting a failed encrypted reconnection', async () => {
     const settings = { agentNetEnabled: false, agentNetPendingSwitch: null as AgentNetPendingSwitch | null };
     const service = createAgentNetRemoteSwitch({ readSettings: () => settings,
@@ -37,7 +28,6 @@ describe('remote Agent-Net switch result on the requesting computer', () => {
     expect(settings).toMatchObject({ agentNetEnabled: false, agentNetPendingSwitch: null });
   });
 
-  // 独立审查 #10095：V2-only 网络即使保存 enabled=false，实际链路仍为 Agent-Net，不得报切回成功。
   it('does not treat a disabled flag on an encrypted connection as a completed Device Link switch', async () => {
     const command = vi.fn(async (input: SelfHostedRelayCommand) => ({ state: {}, peer: { ok: true, result:
       input.type === 'peer-agent-net' && input.request.action === 'set'

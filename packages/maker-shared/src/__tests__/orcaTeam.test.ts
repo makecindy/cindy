@@ -25,7 +25,6 @@ describe('orca team shared helpers', () => {
     expect(createWorkerLabel('developer', ['developer', 'Developer-2'])).toBe('developer-3');
     expect(createWorkerLabel('   ', [])).toBe('worker');
     expect(createWorkerLabel('--- lead ---', [])).toBe('lead');
-    // 大量连字符也是线性处理(CodeQL:避免可回溯正则)。
     expect(createWorkerLabel(`${'-'.repeat(50_000)}x`, [])).toBe('x');
     expect(shouldShowWorkerLabel('developer', 'developer-2')).toBe(true);
     expect(shouldShowWorkerLabel('developer', 'developer')).toBe(false);
@@ -49,7 +48,6 @@ describe('orca team shared helpers', () => {
       message: 'role must be 1-32 chars',
     });
     expect(orcaWorkerSessionTitle('reviewer', 'reviewer-2')).toBe('Worker · reviewer · reviewer-2');
-    // role 与 label（忽略大小写）相同时只写一次，与创建侧 orcaWorkerTitle 同一形态。
     expect(orcaWorkerSessionTitle('reader', 'reader')).toBe('Worker · reader');
     expect(orcaWorkerSessionTitle('reader', 'READER')).toBe('Worker · reader');
   });
@@ -84,12 +82,9 @@ describe('orca team shared helpers', () => {
       deviceName: 'Mac mini',
       reachable: false,
     });
-    // 缺真实任务 id 的不当成远端 Worker(旧被控端或异常数据按本机处理)。
     expect(partial).not.toHaveProperty('executionDevice');
   });
 
-  // 插件引擎 Worker(docs/plans/acp-plugin-bridge.md 第二期「协作」)：手机据此显示引擎，而不是占位的 Claude Code。
-  // 最小失败输入：agentKind=acp 带 providerId；内置 Worker 带 providerId 也不算插件引擎。unit。
   it('marks a plugin engine Worker by its engine, and only that kind', () => {
     const [engine, builtIn] = parseOrcaTeamWorkers([
       { id: 'w-1', sessionId: 's-1', session: { agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'dsh-pro' } },
@@ -175,7 +170,6 @@ describe('orca team shared helpers', () => {
     expect(readOrcaTeamLeadSessionId(null)).toBeNull();
   });
 
-  // 规则：task-inbox.md / archive-pauses-automations.md；统一索引同机与跨设备活跃协同 Worker。
   it('indexes active local, remote and retained Orca workers per device-scoped lead and skips released or archived rows', () => {
     const index = indexActiveOrcaWorkersByLead(
       [
@@ -213,7 +207,6 @@ describe('orca team shared helpers', () => {
       { sessionId: 'w-remote-for-local', deviceId: 'dev-b' },
       { sessionId: 'w-retained', deviceId: 'dev-c' },
     ]);
-    // Device-scoped isolation: dev-b's same-ID lead sees only dev-b's worker.
     expect(getActiveOrcaWorkersForLead(index, { id: 'lead-1', deviceLinkDeviceId: 'dev-b' }, 'dev-self')).toEqual([
       { sessionId: 'w-other-dev', deviceId: 'dev-b' },
     ]);

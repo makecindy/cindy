@@ -13,7 +13,6 @@ export type OpenedSessionRow = ReturnType<typeof sessionCreateToRow> & { model: 
 type ModelAdmission = (body: SessionOpenBody, sourceSessionId?: string | null) => Promise<SessionOpenBody>;
 let admitModel: ModelAdmission | null = null;
 
-/** Host installs its ordinary model catalog once; UI, tools, companions and plugins share it. */
 export function setSessionOpeningModelAdmission(admission: ModelAdmission): void {
   admitModel = admission;
 }
@@ -22,7 +21,6 @@ function agentRunsOnOtherDevice(body: SessionOpenBody): boolean {
   return typeof body.agentDeviceId === 'string' && body.agentDeviceId.trim().length > 0;
 }
 
-/** Project git bootstrap of a newly opened task (deferred to the first send for unsent tasks). */
 export async function ensureOpenedProjectGit(row: {
   id: string;
   workingDir: string | null | undefined;
@@ -36,26 +34,16 @@ export async function ensureOpenedProjectGit(row: {
     autoInitProjectGit: safety.autoInitProjectGit, source: 'session-open', assertCurrent });
 }
 
-/**
- * Open a normal Cindy Session. No messages are sent and no callback Agent is started.
- * Entry adapters authorize the caller/directory. A companion may atomically commit
- * its own receipt with the Session, while its timeline and completion signal remain outside.
- */
 export async function openSession<T = void>(input: {
   id?: string;
   now?: number;
   body: SessionOpenBody;
   source?: OpenedSessionRow['source'];
-  /** Background task (plugin `agent.hiddenTasks`): committed hidden in the same INSERT. */
   hiddenAt?: number;
-  /** Unsent task opened while the user types: project git bootstrap waits for the first send. */
   deferGitInit?: boolean;
-  /** Resolve omitted provider/effort from the catalog only, never the local New Maker draft. */
   ignoreLocalDraftDefaults?: boolean;
   assertCurrent?: () => void;
-  /** Host may check the selected runtime before creating the workspace or row. */
   admitRuntime?(id: string, selection: SessionOpenBody): Promise<SessionOpenBody>;
-  /** Sample effective authority after async preparation, directly before committing. */
   finalize?: () => Pick<SessionOpenBody, 'permissionMode' | 'parentSessionId'>;
   onPersistenceStarted?: () => void;
 }, commit?: (row: OpenedSessionRow, assertCurrent: () => void) => Promise<T>): Promise<{ row: OpenedSessionRow; value: T }> {
@@ -81,14 +69,8 @@ export async function openSession<T = void>(input: {
     return persist({ ...mapped, model: '', source: input.source, agentKind: '', listMessageCount: 0 });
   }
   if (!admitModel) throw new Error('任务模型服务尚未就绪，请稍后重试');
-  // Remote model admission belongs to the execution host. Preserve the existing remote path.
-  // Agent 在另一台电脑运行的任务同理：模型与来源来自那台，由那台启动时按它的目录校验。
-  // 插件引擎是例外：它不是供应商，哪些位置能用(SSH、分享来的供应商都不行)要在建任务时就判清楚，
-  // 所以仍交给宿主的准入(pluginEngineSessionAdmission)，那台是否开放这个引擎照旧由那台在启动时核对。
   let selected = (input.body.remoteHostId || agentRunsOnOtherDevice(input.body)) && !isPluginEngineKind(input.body.agentKind)
     ? input.body
-    // Companions and remote callers resolve omitted routes from the catalog only,
-    // never borrowing the local New Maker draft.
     : await admitModel({ ...input.body }, input.source === 'bot' || input.ignoreLocalDraftDefaults ? null : undefined);
   assertCurrent();
   if (input.admitRuntime) {

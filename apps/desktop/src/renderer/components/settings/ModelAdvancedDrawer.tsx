@@ -6,22 +6,6 @@ import { Button } from '@/components/ui/button';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { localizedModelName, localizedBrandName } from '@/lib/modelDisplayNames';
-/**
- * ModelAdvancedDrawer —— 单模型配置面板。宽屏配置与事实并列，窄屏按同一顺序排成一列。
- *
- * 为什么行尾只有这一个入口:它替代了原先的「⋯」菜单。那个菜单里三项(自定义报价 /
- * 停用此模型 / 删除本机模型)全部搬进本抽屉 —— 一项能力都没减,但用户不必先猜「配置藏在
- * 哪个菜单里」。
- *
- * 分段职责:
- *   - 引擎 / 推理 / 上下文控制与只读事实同时可见;窗口规格紧随上下文输入。
- *   - 默认推理强度 / 上下文上限 / 引擎支持 = **可配置项**,各自写入不同的既有存储
- *     (providerModelMemory / model-context-limit-store / modelVisibilityPrefs)。
- *   - 底部动作区 = 准入轴(停用)与本机文件(删除),与上面的显示轴严格分开。
- *
- * 「显示」与「停用」是两根正交的轴,语义见 UnifiedModelList 头注:开关管陈列,
- * 停用管准入。抽屉把它们放在视觉上分离的位置(引擎支持 vs 底部动作区),不混成一个控件。
- */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -109,14 +93,8 @@ const AGENT_MARK: Record<AgentKind, (size: number) => ReactNode> = {
   pi: (size) => <PiMark size={size} />,
 };
 
-/** 抽屉里的档位顺序 = 目录枚举顺序（弱到强）。ultra 只在模型真的提供时出现。 */
 const EFFORT_ORDER = EFFORT_VALUES;
 
-/**
- * K / M 缩写在真实数据里是**歧义的**:contextWindow 同时存在 1,000,000、1,050,000、
- * 1,048,576 三种写法,都会被印成「1M」。所以详情处一律给带千分位的准确 token 数,
- * 括注里才给约数 —— 列表那种空间紧的位置继续用缩写。
- */
 function formatExactTokens(tokens: number, locale: string): string {
   return tokens.toLocaleString(locale);
 }
@@ -130,7 +108,6 @@ function approxTokens(tokens: number): string {
   return String(tokens);
 }
 
-/** 快捷档位按钮的 token 缩写（与底栏上下文档位面板同口径：K 段一位小数、M 段两位、去尾零）。 */
 function formatPresetTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return '0';
   const trim = (text: string): string =>
@@ -143,16 +120,12 @@ function formatPresetTokens(tokens: number): string {
   return String(Math.round(tokens));
 }
 
-/** Select only shows a value through a matching option. A current state that is not one of
- *  the choices (varies by engine, undeclared, an unlisted protocol) stays visible as one
- *  disabled row, like other settings that keep an unavailable saved value. */
 function withCurrentOption(value: string | null | undefined, options: SelectOption[], currentLabel: string) {
   if (value && options.some((option) => option.value === value)) return { value, options };
   const current = value || '__current';
   return { value: current, options: [{ value: current, label: currentLabel, disabled: true }, ...options] };
 }
 
-/** 定义列表的一行:左标签右值 + 细分隔线。 */
 function CapabilityValue({ state, label }: { state: boolean | undefined; label: string }) {
   const Icon = state === true ? Check : state === false ? Minus : CircleHelp;
   return (
@@ -170,20 +143,11 @@ interface Props {
   row: UnionModelRow | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 该行的报价展示（与列表同一份派生结果，避免抽屉自己再算一遍算出别的）。 */
   pricePresentationOf: (agent: AgentKind, model: CatalogModel) => ModelPricePresentation | null;
-  /** 准入轴:停用此模型（main 侧 model-disable-store）。 */
   onDisable: (row: UnionModelRow) => void;
-  /** 本机 Ollama 专有:删除磁盘上的模型文件。 */
   onDeleteLocal?: (row: UnionModelRow) => void;
-  /** 该行当前是否已被停用（用于底部动作区的方向）。 */
   disabled: boolean;
-  /**
-   * 已停用时能否恢复。由列表按行判定（功能型模型不看聊天登录，见 UnifiedModelList 的
-   * canReenableRow）；缺省沿用聊天连接。
-   */
   canEnable?: boolean;
-  /** 付费锁定行不给写入入口（与列表行同一判定）。 */
   paymentRequired: boolean;
 }
 
@@ -215,11 +179,8 @@ export function ModelAdvancedDrawer({
   const pricePendingRef = useRef(false);
   const [protocolSaving, setProtocolSaving] = useState(false);
   const [imageCapabilitySaving, setImageCapabilitySaving] = useState(false);
-  // 开关/档位写的是 renderer 本地存储，订阅 version 才能在写后重渲染。
   useModelVisibilityVersion();
   useProviderModelMemoryVersion();
-  // Another device's settings (cloud instance page) stand in for this device's stores.
-  // Resolved at call time, like direct imports.
   const source = useModelSettingsSource();
   const isModelEnabled: typeof localIsModelEnabled = (...args) =>
     source ? source.isModelEnabled(...args) : localIsModelEnabled(...args);
@@ -245,21 +206,15 @@ export function ModelAdvancedDrawer({
     source
       ? source.setModelVisibilities(providerId, targets, enabled)
       : localSetModelVisibilities(providerId, targets, enabled);
-  // Alias-group effort edits reach the same target as single-model edits.
   const editProviderModelMemoryBatch: typeof localEditProviderModelMemoryBatch = (ops) => {
     if (!source) return localEditProviderModelMemoryBatch(ops);
     if (ops.some((op) => op.kind !== 'set-effort' && op.kind !== 'clear-effort')) return false;
-    // The batch carries a stored effort string; the panel only offers the model's own efforts.
     type SourceEffort = Parameters<typeof source.setEffort>[3];
     for (const op of ops)
       source.setEffort(op.agent, op.providerId, op.model, op.kind === 'set-effort' ? (op.effort as SourceEffort) : null);
     return true;
   };
 
-  /**
-   * 主展示引擎:该模型可用引擎里的第一个。只读事实(上下文、报价、能力)按它取 ——
-   * 同一模型跨引擎的元数据可能不同,抽屉顶部标注了这一点,逐引擎差异在「引擎支持」段展开。
-   */
   const chatAgents = useMemo(() => (row?.avail ?? []).filter((agent) => {
     const model = row?.byAgent[agent];
     return model && isAgentSelectableModel(model, { userProvider: provider.source === 'user' });
@@ -339,7 +294,6 @@ export function ModelAdvancedDrawer({
   const videoModel = videoAgent ? row?.byAgent[videoAgent] : undefined;
   const videoCapability = videoModel?.userModelConfig?.mode === 'video_generation'
     ? videoModel.userModelConfig.modalities?.input.includes('image') ? 'edit' : 'generate' : 'default';
-  /** One model edit: applied here to this device's config, or by the other device itself. */
   const saveModelEdit = async (agent: AgentKind, modelId: string, edit: CustomModelEdit, setSaving: (saving: boolean) => void) => {
     let save: () => Promise<boolean>;
     if (source) save = () => source.editModel(provider, agent, modelId, edit);
@@ -374,9 +328,6 @@ export function ModelAdvancedDrawer({
     contextAgent === 'codex' && ctx.codexContext && !ctx.isCustomized
       ? ctx.codexContext.contextWindow
       : catalogDefaultWindow;
-  // The editor guard is not a native request-capacity limit. Keep small/local
-  // model windows selectable and never derive this floor from a saved override.
-  // Local runtimes own their loaded window; their catalog maximum cannot set an editor floor.
   const modelWindows = chatAgents
     .map((agent) => row?.byAgent[agent]?.contextWindow)
     .filter(
@@ -386,14 +337,10 @@ export function ModelAdvancedDrawer({
   const minimumContextK = isLocalRuntimeBetaProviderId(provider.id)
     ? 1
     : Math.max(1, Math.floor(Math.min(100_000, ...modelWindows) / 1000));
-  // A working default (including a heuristic fallback) is not a declared capacity.
-  // Codex's native maximum may already contain the user's override, so it
-  // cannot establish the provider's declared capacity.
   const routeWindow = supportsMillionContext ? 1_000_000
     : planDetails ? planDetails.contextWindowMax ?? 0
       : (contextModel ?? primaryModel)?.contextWindowMax
       ?? (primaryModel?.contextWindowVerified === true ? primaryModel.contextWindow : 0);
-  // Without a declared capacity, compare working defaults across engines only.
   const engineWindowReference = routeWindow > 0 ? routeWindow : defaultWindow;
   const effectiveLimit = ctx.limit ?? (defaultWindow > 0 ? defaultWindow : null);
   useEffect(() => {
@@ -453,8 +400,6 @@ export function ModelAdvancedDrawer({
     return modelImageInputDefault(ignoreOverride ? { ...candidate, imageInputDefault: undefined } : candidate, row.id);
   };
   const imageInputDefault = imageDefaultFor(primaryModel, primaryAgent);
-  // An undeclared catalog has no default option: both choices remain explicit overrides.
-  // A failed read retains the chat route's effective fields, independently of media routes.
   const imageInputValue = imageInputOverride.value ?? (imageInputOverride.error || imageInputOverride.mixed
     ? imageDefaultFor(primaryModel, primaryAgent, true)
     : imageInputDefault);
@@ -465,7 +410,6 @@ export function ModelAdvancedDrawer({
   });
   const imageDefaultsMatch = (value: boolean) => imageInputTargetDefaults.length > 0 &&
     imageInputTargetDefaults.every(defaultValue => defaultValue === value);
-  // Different override provenance can still resolve to the same effective capability.
   const imageInputMixed = imageInputOverride.mixed
     ? new Set(imageInputTargets.map(({ agent }) => {
         const candidate = row.byAgent[agent];
@@ -476,8 +420,6 @@ export function ModelAdvancedDrawer({
   const conversational = isAgentSelectableModel(primaryModel, {
     userProvider: provider.source === 'user',
   });
-  // Same policy as the unified model selector. Visibility is a user preference,
-  // so hiding an engine does not change which compatible engine we recommend.
   const recommendedAgent =
     conversational && !disabled && !paymentRequired
       ? pickRecommendedAgent(
@@ -548,6 +490,12 @@ export function ModelAdvancedDrawer({
     }),
   );
   const fastSupport = planDetails ? planDetails.fast : primaryModel.supportsFastMode;
+  const engineFastSupport = chatAgents.map(agent => {
+    const model = row.byAgent[agent]!;
+    const details = subscriptionPlanModelDetails(provider, agent, model);
+    return { agent, state: details ? details.fast : model.supportsFastMode };
+  });
+  const fastMixed = engineFastSupport.some(({ state }) => state !== fastSupport);
   const codexModel = chatAgents.includes('codex') ? row.byAgent.codex : undefined;
   const ultrafastSupport = planDetails ? planDetails.ultrafast : codexModel
     ? codexModel.supportsUltrafastMode
@@ -555,11 +503,6 @@ export function ModelAdvancedDrawer({
   const ultrafastDeclaredUnavailable = !planDetails && provider.source === 'user' &&
     provider.routing?.codex?.authStrategy === 'api-key-header' &&
     codexModel?.userModelConfig?.supportsUltrafastMode === true && ultrafastSupport !== true;
-  /**
-   * 推理强度的存储是 per (agent, provider, model) 的。这里按显示轴同一条哲学
-   * **一次写该模型全部可用引擎** —— 用户在这个面板里选的是「这个模型默认想多用力」,
-   * 同一选择写入全部可调引擎；不支持的档位只做能力适配，不留下另一套旧默认值。
-   */
   const applyEffort = (effort: Effort) => {
     if (!efforts.includes(effort)) return;
     if (groupRow?.aliasRows) {
@@ -592,7 +535,6 @@ export function ModelAdvancedDrawer({
       );
     }
     const price = pricePresentationOf(agent, model);
-    // Ordinary Gateway chat models carry effective cost; keep their inferred discount.
     const discount =
       (!model.displayPricing && price?.kind === 'priced' ? price.discount : undefined) ??
       model.costDiscount;
@@ -647,8 +589,6 @@ export function ModelAdvancedDrawer({
               key={detail.kind}
               label={t(`settings.providers.models.advanced.price.${detail.kind}`)}
             >
-              {/* 有折扣时给**实付价**，标准价划掉跟在后面：只写标准价再另起一行
-              「折扣 40%」等于让人自己乘一遍，而实付才是他要判断的数。 */}
               {detail.value}
               {detail.originalValue && (
                 <span className="ml-1.5 text-11 text-[var(--text-tertiary)] line-through">
@@ -674,7 +614,6 @@ export function ModelAdvancedDrawer({
             </span>
           </Row>
         )}
-        {/* Keep conditions and notes after the primary quotes and their discount. */}
         {model.displayPricing && model.currency &&
           !isDisplayPricingTableRedundant(model.displayPricing) && (
             <div className={model.displayPricing.summary ? 'pt-3' : undefined}>
@@ -745,7 +684,6 @@ export function ModelAdvancedDrawer({
                       </div>}
                       {provider.agents.map((agent) => {
                         const model = row.byAgent[agent];
-                        // Missing catalog membership proves no configured route, not upstream incompatibility.
                         const supported = Boolean(model && isAgentSelectableModel(model, { userProvider: provider.source === 'user' }));
                         const protocol = protocols.forAgent(agent);
                         const compatibility = protocol?.path === 'local';
@@ -753,13 +691,11 @@ export function ModelAdvancedDrawer({
                         const notes: string[] = [];
                         if (model) {
                           const details = subscriptionPlanModelDetails(provider, agent, model);
-                          const engineWindow = details ? details.contextWindow ?? 0 : model.contextWindow;
+                          const engineDefault = details ? details.contextWindow ?? 0 : model.contextWindow;
+                          const engineWindow = ctx.mixed ? model.contextWindowOverride ?? engineDefault : engineDefault;
                           const engineFast = details ? details.fast : model.supportsFastMode;
-                          // 同一模型在不同引擎下的元数据差异如实标出来 —— 这些值来自目录的
-                          // perAgent 覆盖，用户看到「Codex 下 272K / 6 档」才知道差异是真的。
-                          // A shared saved budget overrides every engine's working default.
                           if (!supportsMillionContext && (ctx.limit === null || ctx.mixed) &&
-                              engineWindow > 0 && engineWindow !== engineWindowReference) {
+                              engineWindow > 0 && (ctx.mixed || engineWindow !== engineWindowReference)) {
                             notes.push(approxTokens(engineWindow));
                           }
                           if (
@@ -799,8 +735,6 @@ export function ModelAdvancedDrawer({
                                   id={protocolId}
                                   className="mt-0.5 text-11 leading-4 text-[var(--text-tertiary)]"
                                 >
-                                  {/* Presets follow the catalog; any saved explicit choice, including older api/route-only
-                                      ones, keeps its way back to automatic. */}
                                   {canEditProtocol && supported && (!model?.catalogPresetId || model.userModelConfig?.interfaceId ||
                                     model.userModelConfig?.api || model.userModelConfig?.piApi || model.userModelConfig?.route?.wireProtocol) ? (
                                     (() => {
@@ -821,7 +755,6 @@ export function ModelAdvancedDrawer({
                                           value={field.value}
                                           options={field.options}
                                           disabled={protocolSaving}
-                                          // Automatic keeps showing the protocol it resolves to.
                                           triggerAdornment={field.value === 'auto' ? (
                                             <span className="shrink-0 text-[var(--text-tertiary)]">{protocolLabel(protocol.outbound)}</span>
                                           ) : undefined}
@@ -830,7 +763,6 @@ export function ModelAdvancedDrawer({
                                       );
                                     })()
                                   ) : protocolLabel(protocol.outbound)}
-                                  {/* Only Cindy's local conversion is called out; phone widths put it on its own line. */}
                                   {compatibility && <>
                                     <span className="hidden min-[400px]:inline"> · </span>
                                     <span className="block min-[400px]:inline"><ModelCompatibilityNotice /></span>
@@ -910,8 +842,6 @@ export function ModelAdvancedDrawer({
                         data-settings-search-action="Choose the default reasoning effort for this model"
                         className="mt-1"
                         fullWidth
-                        // Six translated labels exceed a details column. Keep every
-                        // level visible instead of hiding Ultra in horizontal overflow.
                         style={shownEfforts.length > 4 ? {
                           display: 'grid',
                           gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
@@ -1110,8 +1040,6 @@ export function ModelAdvancedDrawer({
                       )}
                       {ctx.compaction && (
                         <ModelCompactionSettings policy={ctx.compaction}
-                          // 不用 ctx.loading 禁用：Radix 在 disabled 时会吞掉方向键，
-                          // 键盘用户就只能一下一格地等写入完成。写入在 main 侧已串行。
                           disabled={paymentRequired || localConfigurationBlocked}
                           onChange={ctx.setCompaction} />
                       )}
@@ -1193,10 +1121,6 @@ export function ModelAdvancedDrawer({
                     <Row label={t('settings.providers.models.advanced.imageInput')}>
                       {conversational && !isOrganizationManagedProvider(provider) ? (
                         (() => {
-                          // 'default' clears the override; 'true' / 'false' save an explicit choice.
-                          // States that are not one of these choices — an older explicit override
-                          // equal to the default, or overrides that differ by engine even when their
-                          // values agree — show as the current row, so every choice stays selectable.
                           const choiceValue = (supported: boolean) => imageDefaultsMatch(supported) ? 'default' : String(supported);
                           const staleOverride = imageInputOverride.value !== null && imageDefaultsMatch(imageInputOverride.value);
                           const field = withCurrentOption(
@@ -1265,12 +1189,21 @@ export function ModelAdvancedDrawer({
                         </Row>
                       ))}
                     <Row label="Fast" muted>
-                      <CapabilityValue
+                      {fastMixed ? <div className="flex flex-col items-end gap-1">
+                        {engineFastSupport.map(({ agent, state }) => (
+                          <span key={agent} className="inline-flex items-center gap-1.5">
+                            {AGENT_LABEL[agent]}
+                            <CapabilityValue state={state} label={t(
+                              `settings.providers.models.advanced.${state === true ? 'supported' : state === false ? 'unsupported' : 'undeclared'}`,
+                            )} />
+                          </span>
+                        ))}
+                      </div> : <CapabilityValue
                         state={fastSupport}
                         label={t(
                           `settings.providers.models.advanced.${fastSupport === true ? 'supported' : fastSupport === false ? 'unsupported' : 'undeclared'}`,
                         )}
-                      />
+                      />}
                     </Row>
                     <Row label={t('newChat.modelSelector.speed.ultrafast')} muted>
                       <CapabilityValue
@@ -1321,9 +1254,6 @@ export function ModelAdvancedDrawer({
               </div>
             </div>
 
-            {/* Missing manufacturer metadata does not make a configured
-                outbound protocol unconfirmed. Keep that distinction in
-                the manufacturer reference when one is declared. */}
             {!paymentRequired && (
               <ModelAdvancedFooter>
                 <Button

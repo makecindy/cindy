@@ -18,7 +18,6 @@ export interface PluginUsageAck {
   rejected: { eventId: string; code: string }[];
 }
 
-/** Acknowledgements only apply to this exact batch. Missing IDs remain pending. */
 export function parsePluginUsageAck(
   value: unknown,
   expectedIds: readonly string[],
@@ -231,7 +230,6 @@ function readAverageCount(value: unknown, counts: PluginDailyDeviceCount[]): Plu
     if (row.state === "unavailable" && !("value" in row)) return { state: "unavailable" };
   } else if (counts.every(count => count.state === "exact")) {
     const total = counts.reduce((sum, count) => sum + BigInt(count.value), 0n);
-    // Positive values, one decimal digit, rounded half up over seven UTC days.
     const tenths = (10n * total + 3n) / 7n;
     if (row.state === "exact" && row.value === `${tenths / 10n}.${tenths % 10n}`)
       return { state: "exact", value: row.value };

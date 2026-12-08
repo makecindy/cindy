@@ -173,9 +173,6 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     'skillhub:read-skill': read(async ({ mdPath }: { mdPath: string }, ctx) => readSkillContent({ mdPath, ...await attested(ctx, mdPath) })),
     'skillhub:registry:get-by-name': read(async ({ name }: { name: string }) => ({ success: true, manifest: await registryService.readManifest(name, { readOnly: true }) })),
     'skillhub:scan': read(async (input: Parameters<typeof service.scan>[1], ctx) => {
-      // Remote publication proof is bounded in the foreground. A slow Hub must
-      // never consume the scan's IPC budget, while the same per-owner recovery
-      // flight continues and will publish the snapshot on a later scan.
       await publication?.recover(ctx, 100);
       return service.scan(ctx, input);
     }),

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Folder, ChevronDown } from 'lucide-react';
+import { Folder, ChevronDown, MessageCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   FolderPickerPopover,
@@ -26,7 +26,6 @@ const basename = (value: string) =>
     .split(/[\\/]/)
     .pop() || value;
 
-/** 选中项目的显示名:主仓目录名,不带 worktree 后缀。 */
 export function workerProjectName(context: WorkerProjectContext): string {
   return basename(context.selected.baseRepo ?? context.selected.directory);
 }
@@ -41,7 +40,8 @@ export function useWorkerProjectSelection(
   const owner = getDataOwnerGeneration();
   const baseScope = JSON.stringify([open, leadSessionId, deviceId, owner]);
   const scope = JSON.stringify([baseScope, active]);
-  const [target, setTarget] = useState<{ scope: string; directory?: string }>();
+  const [target, setTarget] = useState<{ scope: string; directory?: string; dialogue?: true }>();
+  const dialogueSelected = target?.scope === scope && target.dialogue === true;
   const directory = target?.scope === scope ? target.directory : undefined;
   const [checked, setChecked] = useState(false);
   const [sourceBranch, setSourceBranch] = useState('');
@@ -71,8 +71,6 @@ export function useWorkerProjectSelection(
     if (baseSnapshot.current?.scope !== baseScope || !open || (!deviceId && !active)) baseSnapshot.current = undefined;
   }, [scope, baseScope, open, active, deviceId]);
   useEffect(() => {
-    // Capability eviction invalidates B's opening snapshot, but keeps explicit user
-    // selection intent so a reconnect cannot silently replace the selected directory.
     if (deviceId && active && !enabled) baseSnapshot.current = undefined;
   }, [deviceId, active, enabled]);
   useEffect(() => {
@@ -121,7 +119,6 @@ export function useWorkerProjectSelection(
                 preferredBranch = remembered;
             }
           } catch {
-            /* Old hosts without this read keep the checkout's current branch. */
           }
         }
         const current = getDataOwnerGeneration();
@@ -143,8 +140,8 @@ export function useWorkerProjectSelection(
   const context = enabled && snapshot?.key === key ? snapshot.context : undefined;
   const sameDir = (a: string | null | undefined, b: string | null | undefined) =>
     deviceId ? workingDirEquals(a, b, { windows }) : a === b;
-  const sameProject = !!context && sameDir(context.selected.directory, context.inherited.directory);
-  const explicitSelection = active && (directory !== undefined || checked);
+  const sameProject = !dialogueSelected && !!context && sameDir(context.selected.directory, context.inherited.directory);
+  const explicitSelection = active && (directory !== undefined || checked || dialogueSelected);
   const failed = enabled && snapshot?.key === key && snapshot.failed;
   const useDefault = () => {
     setTarget({ scope });
@@ -152,7 +149,7 @@ export function useWorkerProjectSelection(
     setSourceBranch('');
   };
   const canWorktree =
-    !!context?.selected.exists &&
+    !dialogueSelected && !!context?.selected.exists &&
     !!context.selected.baseRepo &&
     context.selected.headState !== 'unborn' &&
     !(sameProject && context.dialogue);
@@ -160,13 +157,13 @@ export function useWorkerProjectSelection(
     sourceBranch || (snapshot?.key === key ? snapshot.preferredBranch : undefined);
   const currentBranch = context?.selected.branch ?? '';
   const branch = explicitBranch || currentBranch;
-  // Picker and preference values already use a full ref for the remote option.
   const checkoutSource =
     explicitBranch || context?.selected.headState === 'branch'
       ? qualifyLocalWorkerBranch(branch)
       : branch;
   return {
     context,
+    dialogueSelected,
     sameProject,
     canWorktree,
     checked,
@@ -178,8 +175,6 @@ export function useWorkerProjectSelection(
     scope,
     useDefault,
     reload: () => setRetry((value) => value + 1),
-    // A failed create is authoritative, but its directory reason also covers policy
-    // denials. Re-probe the selected B directory once to distinguish a missing path.
     refreshRejectedDirectory: async () => {
       const isCurrent = () => rejection.active && rejectionScope.current === rejection
         && isDataOwnerGenerationCurrent(owner);
@@ -195,15 +190,17 @@ export function useWorkerProjectSelection(
         if (isCurrent()) setSnapshot({ key, failed: true });
       }
     },
-    ready: (!!context?.selected.exists && (!checked || (canWorktree && !!branch)))
+    ready: dialogueSelected || (!!context?.selected.exists && (!checked || (canWorktree && !!branch)))
       || (!!deviceId && failed === true && !explicitSelection),
     select: (value: string, source: FolderPickerSelectSource = 'project') => {
       const current = context?.inherited.baseRepo ?? context?.recordedDirectory;
-      setTarget({ scope, directory: source !== 'browse' && sameDir(value, current) ? undefined : value });
+      setTarget(source === 'dialogue'
+        ? { scope, dialogue: true }
+        : { scope, directory: source !== 'browse' && sameDir(value, current) ? undefined : value });
       setChecked(false);
       setSourceBranch('');
     },
-    fields: (context
+    fields: (dialogueSelected ? { workerDialogue: true } : context
       ? {
           ...(directory !== undefined && !sameProject
             ? { projectPath: context.selected.baseRepo ?? context.selected.directory }
@@ -213,7 +210,7 @@ export function useWorkerProjectSelection(
             : {}),
           ...(checked && canWorktree ? { worktree: { sourceBranch: checkoutSource } } : {}),
         }
-      : {}) as { projectPath?: string; workingDir?: string; worktree?: WorkerWorktreeRequest },
+      : {}) as { projectPath?: string; workingDir?: string; worktree?: WorkerWorktreeRequest; workerDialogue?: true },
   };
 }
 
@@ -221,10 +218,12 @@ export function WorkerProjectField({
   selection,
   disabled,
   remoteDevice,
+  dialogueAllowed = false,
 }: {
   selection: ReturnType<typeof useWorkerProjectSelection>;
   disabled: boolean;
   remoteDevice?: { deviceId: string; deviceName: string };
+  dialogueAllowed?: boolean;
 }) {
   const { t } = useTranslation();
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -236,7 +235,7 @@ export function WorkerProjectField({
     failed?: boolean;
   }>();
   const [branchLoading, setBranchLoading] = useState(false);
-  const { context, sameProject, canWorktree, checked, branch } = selection;
+  const { context, dialogueSelected, sameProject, canWorktree, checked, branch } = selection;
   const base = context?.selected.baseRepo ?? '';
   const branchScope = JSON.stringify([selection.scope, remoteDevice?.deviceId, base, context?.selected.directory]);
   const branchScopeRef = useRef(branchScope);
@@ -277,6 +276,9 @@ export function WorkerProjectField({
       });
   };
   const selectedName = context ? workerProjectName(context) : '';
+  const projectOptions = remoteDevice
+    ? context?.projects.map(project => ({ ...project, remoteDevice }))
+    : context?.projects;
   const sharedName = context
     ? `${selectedName}${context.selected.isWorktree ? ` (${context.selected.worktreeName ?? basename(context.selected.directory)})` : ''}`
     : '';
@@ -320,9 +322,10 @@ export function WorkerProjectField({
           <FolderPickerPopover
             open={pickerOpen && !disabled}
             onOpenChange={setPickerOpen}
-            allowDialogue={false}
+            allowDialogue={dialogueAllowed}
+            alwaysShowProjectSearch={dialogueAllowed}
             allowRemove={false}
-            projectOptions={remoteDevice ? context.projects.map(project => ({ ...project, remoteDevice })) : context.projects}
+            projectOptions={projectOptions}
             deviceScope={remoteDevice ? { ...remoteDevice, status: 'ready' } : undefined}
             onAddRemoteProject={remoteDevice ? () => setBrowseOpen(true) : undefined}
             onSelect={selection.select}
@@ -333,9 +336,9 @@ export function WorkerProjectField({
               disabled={disabled}
               className="flex min-h-8 max-w-full items-center gap-2 rounded-full border border-[var(--border-default)] px-3 text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
             >
-              <Folder size={14} className="shrink-0" />
+              {dialogueSelected ? <MessageCircle size={14} className="shrink-0" /> : <Folder size={14} className="shrink-0" />}
               <span className="truncate">
-                {sameProject ? t('orca.workerProject.current') : selectedName}
+                {dialogueSelected ? t('newChat.folderPicker.dialogue') : sameProject ? t('orca.workerProject.current') : selectedName}
               </span>
               <ChevronDown size={12} className="shrink-0" />
             </button>
@@ -354,6 +357,9 @@ export function WorkerProjectField({
               selection.select(target.path, 'browse');
             }}
           /> : null}
+          {dialogueSelected ? (
+            <div>{t('orca.createWorker.remoteDirChatHint', { device: remoteDevice?.deviceName ?? t('settings.remoteControl.v2.node.thisComputer') })}</div>
+          ) : <>
           {context.selected.exists &&
             context.selected.baseRepo &&
             context.selected.headState !== 'unborn' &&
@@ -447,6 +453,7 @@ export function WorkerProjectField({
               )}
             </div>
           )}
+          </>}
         </>
       )}
     </div>

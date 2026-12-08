@@ -1,10 +1,3 @@
-/**
- * 电脑详情页 → 从其他工具导入。
- *
- * 通过远程资源 `session-import` 读取电脑上可导入的任务（只有标题、来源、分组名、时间与大小，
- * 路径不出电脑），勾选后在电脑后台导入，进度与结果和桌面设置页同源。
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Svg, { G, Path } from 'react-native-svg';
@@ -96,7 +89,6 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     return () => { alive.current = false; };
   }, [visible, load]);
 
-  // 导入进行中：每秒读一次进度；某次没读到（断线、空结果）也接着读，不停在旧进度上。
   const [pollTick, setPollTick] = useState(0);
   useEffect(() => {
     if (!job || job.status !== 'running') return;

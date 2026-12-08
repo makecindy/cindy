@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { REMOTE_DESKTOP_NETWORK as net } from "@cindy/device-link";
 import { DESKTOP_RTC_SCRIPT } from "../viewerRtc";
 
-// Executes the exact static script embedded in WKWebView, with only RTC/DOM replaced.
 function viewer(
   trickle = true,
   autoConfig = true,
@@ -403,8 +402,6 @@ it.each([true, false])(
   },
 );
 
-// Unit (§3.2): browser viewer runtime must forward iceTransportPolicy: 'relay' to RTCPeerConnection
-// and omit it when the bridge does not request relay-only mode.
 it("applies iceTransportPolicy from iceConfig to RTCPeerConnection only when relay", async () => {
   const h = viewer(true, false);
   const servers = [

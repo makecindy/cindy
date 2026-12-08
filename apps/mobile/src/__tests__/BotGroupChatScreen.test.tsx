@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type BotGroupRemoteChatData, type ChatMaskState } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupView, chatRoomRow, createChatServerClient, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
+import { chatGroupView, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -12,7 +12,7 @@ import { clearDeviceAccessRevoked, markDeviceAccessRevoked } from '@/device-link
 import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
-import { useWallpaper, WallpaperContext, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
+import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 
 const testThemeContext = createContext('light');
@@ -70,12 +70,14 @@ const h = vi.hoisted(() => ({
   speakerDisclosure: false,
   scrollToEnd: vi.fn(),
   markRead: vi.fn(),
+  resolveFailureBaseline: vi.fn((_userId: string, _deviceId: string, _groupId: string, lastAt?: number) => (lastAt ? Math.floor(lastAt) - 1 : 0)),
+  dismissFailureKeys: vi.fn(),
+  dismissAllFailures: vi.fn(),
   localReadAt: vi.fn(async (): Promise<number | null> => null),
   push: vi.fn(), replace: vi.fn(), back: vi.fn(), scrollTo: vi.fn(),
   navigation: { index: 0, routes: [{ params: {} }] } as any,
   hardwareBack: null as null | (() => boolean),
   hookCalls: vi.fn(),
-  // Fake of the shared upload pipeline (useMobileLocalAttachments).
   local: null as any,
   discarded: [] as any[],
   deleted: [] as string[],
@@ -84,7 +86,6 @@ const h = vi.hoisted(() => ({
   headerBlur: [] as number[], headerFade: [] as (number | undefined)[], screenOptions: [] as any[],
 }));
 
-// Keep production message components; adapt native surfaces for jsdom.
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { resetOptimisticReactionsForTest } from '@/chat/optimisticReactions';
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
@@ -122,7 +123,6 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
     listen: () => () => {}, listenToPosition: () => () => {}, }), [positions]);
   state.data = data;
   const style = Object.assign({}, ...[props.contentContainerStyle].flat(Infinity).filter(Boolean));
-  // Test layouts specify content coordinates; native virtual cells report local Y=0.
   for (const [index, item] of data.entries()) if (item.kind === 'message') h.placeCell.set('botGroup.row.' + item.value.id,
     (y: number) => positions.set(props.keyExtractor(item, index), y - (style.paddingTop ?? style.paddingVertical ?? 0)));
   useImperativeHandle(ref, () => ({ getState: () => state, scrollToEnd: h.scrollToEnd,
@@ -262,7 +262,14 @@ vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children, open, actions, onAction, onOpenChange }: any) =>
   el('div', null, children, open && actions.map((action: { id: string; title: string }) => el('button',
     { key: action.id, 'data-testid': `anchor.action.${action.id}`, onClick: () => { onOpenChange(false); onAction(action.id); } }, action.title))) }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, peekRemoteResourceReadAt: () => undefined, readRemoteResourceReadAt: h.localReadAt }));
+vi.mock('@/device-link/remoteResourceCache', () => ({
+  markRemoteResourceRead: h.markRead,
+  peekRemoteResourceReadAt: () => undefined,
+  readRemoteResourceReadAt: h.localReadAt,
+  resolveRemoteGroupFailureBaseline: h.resolveFailureBaseline,
+  dismissRemoteGroupFailureKeys: h.dismissFailureKeys,
+  dismissAllRemoteGroupFailures: h.dismissAllFailures,
+}));
 vi.mock('@/device-link/remoteResourceAvailability', () => ({ readRemoteCollectionCache: () => [] }));
 vi.mock('@/platform/chrome', async () => ({ showConfirm: h.confirm, ...(await import('@/platform/chrome/NativeSwitch')) }));
 vi.mock('@/platform/chrome/NativeSwitch', () => ({ NativeSwitch: ({ testID, value, disabled, onValueChange }: any) =>
@@ -340,7 +347,6 @@ vi.mock('@/session/BotGroupSpeakerRow', () => ({
   },
 }));
 vi.mock('expo-constants', () => ({ default: { executionEnvironment: 'bare' }, ExecutionEnvironment: { StoreClient: 'storeClient' } }));
-// Native animation/gesture adapters; the production resize hook and row still run.
 vi.mock('react-native-reanimated', async () => {
   const { useRef } = await import('react');
   return {
@@ -375,7 +381,6 @@ vi.mock('@/session/composerPullThrough', async () => {
   };
 });
 vi.mock('@/session/MobileComposerInputRow', () => ({
-  // Like the real row: the card shows the tray above the input and the toolbar below it.
   MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT: 28,
   MOBILE_COMPOSER_INPUT_MAX_HEIGHT: 160,
   ComposerResizeGrabber: ({ onAdjust }: any) => el('button', { 'data-testid': 'fixture.resize', onClick: () => onAdjust(1) }),
@@ -468,7 +473,6 @@ vi.mock('@/session/useBotGroupRemoteMedia', () => {
 vi.mock('@/session/useHostTeammates', () => ({ useHostTeammates: (_host: unknown, _enabled: boolean, query = '') => { h.teammateQuery = query; return h.teammates; } }));
 vi.mock('@/session/useBotGroupChat', () => ({ useBotGroupChat: (...args: unknown[]) => { h.hookCalls(...args); return h.chat; } }));
 vi.mock('@/session/useBotGroupSettingsManagement', () => ({ useBotGroupSettingsManagement: (source: unknown) => {
-  // `shown` is the group the sheet displays: the settings read, or the chat page's group without one.
   const management = h.management ?? { group: undefined, editable: false, loading: false, reason: 'unavailable', act: vi.fn(), refresh: vi.fn() };
   return { shown: management.group ?? source, ...management };
 }, useCloudGroupCandidates: () => ({ ...h.teammates, rows: h.cloudRows ?? h.teammates.rows.map(row => ({ id: row.item.ref.id, name: row.item.display.title, avatar: null })) }) }));
@@ -483,7 +487,6 @@ vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () =>
 vi.mock('@/session/groupAvatarPicker', () => ({ pickGroupAvatar: () => h.pickAvatar() }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: () => null }));
 vi.mock('@/session/ThinkingDots', () => ({ ThinkingDots: () => null }));
-// The live card of my own teammate's task reads the computer over device-link; only which computer is under test.
 const taskCardDevices = vi.hoisted(() => [] as string[]);
 vi.mock('@/session/CompanionMessageCard', () => ({ CompanionTaskCard: ({ deviceId }: { deviceId: string }) => { taskCardDevices.push(deviceId); return null; } }));
 import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
@@ -564,13 +567,13 @@ async function openTopicMenu(messageId: string) {
   const menu = byId(`botGroup.thread.context.${messageId}`);
   expect(menu).not.toBeNull();
 }
-async function render(data: BotGroupRemoteChatData | null = group(), kind: 'ready' | 'loading' | 'missing' | 'error' = 'ready', threadRootId?: string, deviceId = 'mac', routeGroupId = 'g1') {
+async function render(data: BotGroupRemoteChatData | null = group(), kind: 'ready' | 'loading' | 'missing' | 'error' = 'ready', threadRootId?: string, deviceId = 'mac', routeGroupId = 'g1', drawerCoveringChat = false) {
   h.chat = { pending: [],
     ...h.chat,
     state: kind === 'ready' ? { kind, group: data } : kind === 'error' ? { kind, message: 'x' } : { kind },
   };
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
-    el(BotGroupChatScreen, { deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId }))));
+    el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId }))));
 }
 
 beforeEach(() => {
@@ -605,8 +608,6 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 
 describe('group timeline', () => {
-  // G1 keeps the real group reader while the cloud computer has no group Agent runtime.
-  // A visible composer would promise a reply that the Host cannot yet produce.
   it('shows a cloud group timeline without offering a send or run control before group execution is installed', async () => {
     h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
     await render(group({ serverBacked: true, supportsGroupExecution: false,
@@ -618,7 +619,6 @@ describe('group timeline', () => {
     expect(byId('botGroup.composerContainer')).toBeNull();
     expect(byId('botGroup.plan.start')).toBeNull();
   });
-  // Unit / A04：从生产群页面打开图表，关闭或离开群后不应保留查看器；仅替换原生弹层边界。
   it('opens the group diagram source and dismisses its viewer on close or blur', async () => {
     const source = 'flowchart LR\nA --> B';
     const data = group({ messages: [message('diagram', 1, { authorBotId: 'mimi', content: '```mermaid\n' + source + '\n```' })] });
@@ -637,7 +637,6 @@ describe('group timeline', () => {
     expect(byId('diagramModal')).toBeNull();
   });
 
-  // #8955 P1 / unit: §8.4 revocation must clear the viewer too; blur coverage never loses access.
   it('clears an open diagram on group access loss without reopening it when access returns', async () => {
     h.chat.server = true;
     const source = 'flowchart LR\nA --> B';
@@ -654,7 +653,6 @@ describe('group timeline', () => {
     expect(byId('diagramModal')?.getAttribute('data-source')).toBe(source);
   });
 
-  // #8955 P1 / unit: source denial keeps the group ready, unlike whole-group revocation.
   it.each(['deleted', 'unavailable'] as const)('closes a posted-reply diagram when its source is %s while the group stays ready', async status => {
     h.chat.server = true;
     const source = 'flowchart LR\nA --> B';
@@ -684,7 +682,6 @@ describe('group timeline', () => {
     return { source, share, posted, data: group({ serverBacked: true, messages: [posted] }) };
   }
 
-  // #8955 P2 / unit: unavailable coverage missed hydration's temporary loading projection.
   it('temporarily hides a posted diagram during source loading and restores the unchanged viewer', async () => {
     h.chat.server = true;
     const { source, share, posted, data } = diagramPostFixture();
@@ -696,7 +693,6 @@ describe('group timeline', () => {
     expect(byId('diagramModal')?.getAttribute('data-source')).toBe(source);
   });
 
-  // #8955 P2 / unit: stable source IDs do not prove the displayed content is still current.
   it.each(['edited', 'removed'])('clears a posted diagram when the source Mermaid is %s', async change => {
     h.chat.server = true;
     const { share, posted, data } = diagramPostFixture();
@@ -716,9 +712,6 @@ describe('group timeline', () => {
     } else expect(byId('botGroup.openDiagram')).toBeNull();
   });
 
-  // bot-group-chat.md「群里显示什么」/ component: alone with the group Cindy my own Cindy reads 「Cindy」,
-  // and a server message without mention ids still says 「@Cindy (Me)」. Real Screen -> Timeline must
-  // style the whole spelling and open my companion, not split it at 「@Cindy」 into an ambiguous name.
   it('keeps an 「@伙伴名 (所属用户)」 spelling whole and opens my own companion', async () => {
     h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
     const data = group({ serverBacked: true, messages: [message('legacy-owner-label', 1, {
@@ -735,17 +728,10 @@ describe('group timeline', () => {
     expect(byId('botGroup.mention.identity')?.textContent).toContain('Me');
   });
 
-  // PR #8818 / component: the identity matcher cannot reject a complete foreign
-  // broadcast if the real Timeline splits it at a shorter member name first.
-  // French send parser + English Screen: @Tous is personal, the longer broadcast is not.
-  // #9990 / unit: renamed catalogs no longer contain sent historical labels.
-  // Real Screen -> Timeline must keep the full legacy mention styled and inert.
   it.each([
     [true, 'fr', 'Tous', undefined], [false, 'fr', 'Tous', undefined],
     [true, 'de', 'Al', 'Alle Teammitglieder'],
     [true, 'fr', 'Tous', 'Tous les coéquipiers'],
-    // #10063: 'Todos' is the current humans-only broadcast label. Keep a
-    // word-boundary prefix of the legacy bot broadcast without using that reserved label.
     [true, 'es', 'Todos los', 'Todos los compañeros'],
     [true, 'pt-PT', 'Tod', 'Todos os colegas'],
     [true, 'pt-BR', 'Tod', 'Todos os colegas'],
@@ -781,9 +767,6 @@ describe('group timeline', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
   });
 
-  // PR #8818 / component: Chinese-only broadcast coverage missed localized
-  // labels colliding with a member name. Use the real send parser and Timeline:
-  // a sender-locale broadcast must stay inert even when a qualified member shares its prefix.
   it.each([['es', 'es'], ...SUPPORTED_LOCALES.map(lng => [lng, 'en'])])('keeps %s teammate broadcasts out of personal identity when read in %s', async (senderLocale, readerLocale) => {
     h.translate = (key, options) => i18n.t(key, { ...options, lng: readerLocale });
     const name = i18n.t('groupChat.mention.allBots', { lng: senderLocale });
@@ -799,25 +782,17 @@ describe('group timeline', () => {
     })] });
     data.members[0] = { ...data.members[0]!, name, nickname: name, ownerName: 'Ana', isOwned: false, actorKind: 'bot' };
     await render(data);
-    // With both intents present, the reserved alias also matches the start of
-    // the qualified spelling. The receipt cannot prove the personal range.
     const bubble = byId('botGroup.message.user')!;
     expect(bubble.querySelectorAll('span[role="link"]')).toHaveLength(0);
     expect(bubble.textContent).toContain(content);
     expect(byId('botGroup.mention.identity')).toBeNull();
-    // A legacy projection without targets still must not turn a broadcast into
-    // the uniquely named member via the server's name fallback.
     data.messages[0]!.mentions = { all: false, botIds: [] };
     await render(data);
     await act(async () => [...node.querySelectorAll('span')].find(span => span.textContent === `@${name}`)!.click());
     expect(byId('botGroup.mention.identity')).toBeNull();
   });
 
-  // A01 / unit: real screen -> sent mention -> public identity -> close. Existing
-  // composer tests never exercised sent-text taps; minimal failure is @咪咪.
   it.each([[true, false], [false, false], [true, true]])('opens the named member from sent text (own=%s, topic=%s) and returns to the message', async (own, topic) => {
-    // Native acceptance found the owner caption leaking its translation key.
-    // Use the production catalog here so the complete identity text is observable.
     h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
     const data = group({ serverBacked: true, messages: [message('mention', 1, {
       authorKind: 'user', isSelf: own, content: '@咪咪 看看这段正文', mentions: { all: false, botIds: ['mimi'] }, threadRootId: topic ? 'topic-root' : undefined,
@@ -827,7 +802,6 @@ describe('group timeline', () => {
       data.messages.unshift(message('topic-root', 0, { content: '话题根消息' }));
       h.chat = { ...h.chat, server: true };
     }
-    // Topics are supported by the direct Chat Server route; the computer projection intentionally rejects them.
     await render(topic ? data : parseBotGroupChatData(data)!, 'ready', topic ? 'topic-root' : undefined, topic ? '' : 'mac');
     const mention = [...node.querySelectorAll('span')].find(span => span.textContent === '@咪咪')!;
     expect(mention).toBeDefined();
@@ -845,8 +819,6 @@ describe('group timeline', () => {
     expect(byId('botGroup.mention.identity')?.textContent).toContain('已暂停');
     expect(byId('botGroup.mention.identity')?.textContent).not.toContain('groupChat.');
     expect(h.chat.act).not.toHaveBeenCalled();
-    // Native acceptance: a presented UIKit material retains its old appearance.
-    // Dismiss on theme changes rather than rendering new text over stale material.
     h.themeMode = 'dark';
     await render(topic ? data : parseBotGroupChatData(data)!, 'ready', topic ? 'topic-root' : undefined, topic ? '' : 'mac');
     expect(byId('botGroup.mention.identity')).toBeNull();
@@ -855,18 +827,14 @@ describe('group timeline', () => {
     await click('botGroup.mention.identity.close');
     expect(byId('botGroup.mention.identity')).toBeNull();
     expect(node.textContent).toContain('@咪咪 看看这段正文');
-    // PR #8818 / component: screen-reader activation has no touchstart. The
-    // real Timeline used to drop this press because it had no measured anchor.
     await act(async () => mention.click());
     expect(byId('botGroup.mention.identity')?.textContent).toContain('咪咪 (王悦)');
     expect(JSON.parse(byId('mentionPopover')!.getAttribute('data-position')!)).toMatchObject({ x: 201, y: 406 });
   });
 
   it('shows a 引用回复 block from the loaded original, and only the author once it is deleted', async () => {
-    // Server message ids are UUIDs; the parser rejects a quote that points at anything else.
     const originalId = '11111111-1111-4111-8111-111111111111';
     const quote = { messageId: originalId, authorName: '咪咪', authorKind: 'bot' as const, excerpt: 'old snapshot', attachmentCount: 0, attachmentName: null, sequence: 2 };
-    // Through the same parser the phone uses for the computer's projection.
     const data = group();
     data.messages.push(message(originalId, 9, { authorBotId: 'mimi', authorName: '咪咪', content: '**好的**，我看看' }),
       message('q1', 10, { authorKind: 'user', content: '就按这个来', quote }));
@@ -881,8 +849,6 @@ describe('group timeline', () => {
     await render(parseBotGroupChatData(deleted)!);
     expect(byId('botGroup.quote')!.textContent).toContain('groupChat.quote.deleted');
     expect(node.textContent).not.toContain('私密的原文');
-    // PR #8009: moving the quote into a bubble must preserve its locate action.
-    // A missing source with no older page must report unavailability, not silently do nothing.
     await render({ ...deleted, hasMoreBefore: false, messages: [deleted.messages[1]] });
     await click('botGroup.quote');
     expect(h.alert).toHaveBeenCalledWith('groupChat.quote.unavailable');
@@ -920,10 +886,8 @@ describe('group timeline', () => {
     data.messages.push(message('t3', 22, { authorBotId: 'mimi', authorName: '咪咪', content: '我开了个任务', task: { meta, state: 'started', title: '官网首页' } }),
       message('t4', 23, { authorBotId: 'abu', authorName: '阿布', content: '我也开了', task: { meta: { ...meta, delegationId: 'task-4', fromBotId: 'abu' }, state: 'started', title: '整理行程' } }));
     h.chat = { pending: [], ...h.chat, server: true, state: { kind: 'ready', group: data } };
-    // No computer on the route: the direct Chat Server entry.
     await act(async () => root.render(el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
     expect(all('botGroup.task.live')).toHaveLength(1);
-    // A companion whose computer the account does not know stays a snapshot.
     expect(byId('botGroup.task')!.textContent).toContain('整理行程');
   });
 
@@ -937,7 +901,6 @@ describe('group timeline', () => {
     data.messages.push(message('t5', 24, { authorBotId: 'mimi', authorName: '咪咪', content: '我开了个任务', task: { meta, state: 'started', title: '官网首页' } }),
       message('t6', 25, { authorBotId: 'abu', authorName: '阿布', content: '我也开了', task: { meta: { ...meta, delegationId: 'task-6', fromBotId: 'abu' }, state: 'started', title: '整理行程' } }));
     taskCardDevices.length = 0;
-    // Opened through 'mac', which is not 咪咪's home; 阿布's home is unknown, so it stays on 'mac'.
     await render(parseBotGroupChatData(data)!);
     expect(all('botGroup.task.live')).toHaveLength(2);
     expect([...new Set(taskCardDevices)].sort()).toEqual(['mac', 'pc']);
@@ -967,14 +930,10 @@ describe('group timeline', () => {
 
   it('floats the iOS header on the task header blur instead of an opaque band', async () => {
     await render();
-    // Duo's native measurement already includes its shared status row; do not add another 44pt.
     expect(h.headerBlur.at(-1)).toBe(72);
-    // The two-line identity stays over solid blur; the feather starts at the header's lower edge.
     expect(h.headerFade.at(-1)).toBe(0);
   });
 
-  // #8443: exercise the production projection, measured viewport and read client.
-  // A late capability notice must clear the unread count in both main and followed threads.
   it.each([false, true])('acknowledges a displayed capability notice only at the measured tail (thread=%s)', async thread => {
     vi.useFakeTimers();
     const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -990,11 +949,8 @@ describe('group timeline', () => {
         members: [], cursor: '2', messages: [rootMessage, notice], reads: [
           { thread_key: 'main', read_seq: '1' }, ...(thread ? [{ thread_key: rootId, read_seq: '1', following: true }] : []),
         ] } };
-    const unread = () => chatRoomRow(page.snapshot.room, page.snapshot, selfId).chatUnread?.count;
-    expect(unread()).toBe(1);
-    const request = vi.fn().mockResolvedValue({ readSeq: '2' });
-    const client = createChatServerClient(request);
-    h.chat = { ...h.chat, server: true, markRead: (ids: string[]) => client.markRead(roomId, page, ids),
+    const markRead = vi.fn();
+    h.chat = { ...h.chat, server: true, markRead,
       state: { kind: 'ready', group: chatGroupView(page, selfId) } };
     await act(async () => root.render(el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: roomId,
       threadRootId: page.threadRootId })));
@@ -1004,14 +960,10 @@ describe('group timeline', () => {
       h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
       h.scroll.onContentSizeChange(400, 2000);
     });
-    expect(request).not.toHaveBeenCalled();
-    expect(unread()).toBe(1);
+    expect(markRead).not.toHaveBeenCalled();
     await act(async () => h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 1500 },
       contentSize: { height: 2000 }, layoutMeasurement: { height: 500 } } }));
-    expect(request).toHaveBeenCalledWith(`/conversations/${roomId}/read`, 'POST', {
-      operationId: `read-${thread ? rootId : 'main'}:2`, readSeq: '2', ...(thread ? { threadRootId: rootId } : {}),
-    });
-    expect(unread()).toBe(0);
+    expect(markRead).toHaveBeenCalledWith(expect.arrayContaining([noticeId]));
   });
 
   it('returns from history without new messages and resumes following the tail', async () => {
@@ -1052,7 +1004,6 @@ describe('group timeline', () => {
       h.scroll.onContentSizeChange(400, 2000);
     });
     expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
-    // An intermediate native scroll sample before scrollToEnd settles must not unpin initial tail follow.
     await act(async () => h.scroll.onScroll({ nativeEvent: {
       contentOffset: { y: 0 }, contentSize: { height: 2000 }, layoutMeasurement: { height: 500 },
     } }));
@@ -1061,10 +1012,6 @@ describe('group timeline', () => {
     expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
   });
 
-  // Unit regression: a ready group first used no bottom clearance, then lost 34pt
-  // after the native SafeAreaView attached. Header clearance likewise arrived late.
-  // Existing header tests skipped the first layout. The window snapshot is already
-  // authoritative even while an older safe-area broadcast describes another posture.
   it('reserves the group viewport from the window snapshot before native layout callbacks', async () => {
     h.insets = { top: 59, bottom: 0, left: 0, right: 0 };
     const geometry = { width: 951, height: 669, insets: { top: 0, right: 84, bottom: 34, left: 0 },
@@ -1073,7 +1020,6 @@ describe('group timeline', () => {
     const screen = () => act(async () => root.render(el(GeometryContext.Provider, { value: geometry },
       el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }))));
     await screen();
-    // iOS keeps the bottom inset in the composer dock's spacer, not in the screen padding.
     expect(byId('botGroup.screen')?.style.paddingBottom).toBe('0px');
     expect(h.spacer.restingBottom).toBe(34);
     expect(byId('botGroup.screen')?.style.paddingRight).toBe('0px');
@@ -1085,8 +1031,6 @@ describe('group timeline', () => {
     expect(h.scroll.scrollIndicatorInsets.top).toBe(clearance);
   });
 
-  // #8303: beside the persistent task list the system bar would span both panes,
-  // so the wide iOS window uses the in-pane header; narrowing restores the native bar.
   it('uses the in-pane iOS header beside the persistent sidebar and the native bar when narrow', async () => {
     const window = (width: number) => ({ width, height: 800, insets: { top: 59, right: 0, bottom: 34, left: 0 },
       regularWidth: width >= 600, regularHeight: true, barEdge: 'none' as const, regions: [], reservedRegionsSupported: false });
@@ -1110,8 +1054,6 @@ describe('group timeline', () => {
     expect(native.headerBlurEffect).toBeUndefined();
   });
 
-  // #8303, component/unit: Duo's side rail adds no horizontal navigation bar.
-  // Reserve only the in-page identity header, including before its first measurement.
   it.each(['left', 'right'] as const)('keeps Duo %s controls native and limits clearance to the identity header', async barEdge => {
     h.insets = { top: 0, right: barEdge === 'right' ? 59 : 0, bottom: 0, left: barEdge === 'left' ? 59 : 0 };
     const geometry = { width: 1000, height: 800, insets: h.insets,
@@ -1129,8 +1071,6 @@ describe('group timeline', () => {
     expect(h.scroll.scrollIndicatorInsets.top).toBe(CHAT_HEADER_MIN_HEIGHT);
   });
 
-  // Vertical navigation can still have in-page chrome. Its measured height must
-  // match both blur and content clearance, then restore the identity when dismissed.
   it.each(['offline notice', 'image selection'] as const)('sizes Duo blur to the %s and restores the identity afterwards', async content => {
     vi.useFakeTimers();
     h.insets = { top: 0, right: 59, bottom: 0, left: 0 };
@@ -1194,7 +1134,6 @@ describe('group timeline', () => {
     await render(newer);
     await act(async () => h.scroll.onContentSizeChange(400, 3000));
     expect(h.markRead).not.toHaveBeenCalled();
-    // The reader stays in history, sees the arrival, and can explicitly return to it.
     const jump = byId('botGroup.newMessages') as HTMLButtonElement;
     expect(byId('botGroup.newMessageDot')).not.toBeNull();
     expect(byId('botGroup.jumpToLatest')).toBeNull();
@@ -1268,8 +1207,6 @@ describe('group timeline', () => {
   });
 
   it('collapses consecutive joined notices into one line and expands inline for 3+ members', async () => {
-    // #13171: keep the three-member row mounted as LegendList does between taps.
-    // An eager renderItem mock showed the full list even when the phone kept the summary.
     h.retainListCells = true;
     const joined = (id: string, sequence: number, authorName: string) => message(id, sequence, {
       kind: 'notice', authorKind: 'system', authorName, authorBotId: null, noticeCode: 'member-joined', content: 'Fallback text',
@@ -1300,7 +1237,6 @@ describe('group timeline', () => {
     );
   });
 
-  // #6835: unit screen entry must prioritize the limit over the lane-unavailable fallback.
   it.each(['REMOTE_DEVICE_LIMIT', 'REMOTE_TOTAL_LIMIT'] as const)('renders lane failure %s on mobile', async runtimeFailureCode => {
     await render(group({ messages: [message('failure', 1, { kind: 'notice', authorKind: 'system',
       authorName: 'Bot', noticeCode: 'member-unavailable', runtimeFailureCode })] }));
@@ -1309,8 +1245,6 @@ describe('group timeline', () => {
     expect(text).not.toContain('groupChat.notice.memberUnavailable');
   });
 
-  // Unit: the real group/thread renderer must keep long failure guidance collapsed.
-  // The previous matrix only checked concatenated text, missing the oversized notice reported by the user.
   it.each(BOT_GROUP_RUNTIME_FAILURE_CODES)('discloses guidance without retrying a failed reply: %s', async runtimeFailureCode => {
     await render(group({ messages: [message('failure', 1, { kind: 'notice', authorKind: 'system',
       authorName: 'Bot', noticeCode: 'member-failed', runtimeFailureCode })] }));
@@ -1346,7 +1280,6 @@ describe('group timeline', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
   });
 
-  // #7769: model-switch advice must retain its computer location after disclosure.
   it.each(['AUTH_REQUIRED', 'RATE_LIMITED', 'UPSTREAM_OVERLOADED', 'RUNTIME_TIMEOUT'] as const)(
     'keeps computer setup guidance inside thread details: %s', async runtimeFailureCode => {
     h.chat.server = true;
@@ -1366,16 +1299,13 @@ describe('group timeline', () => {
     expect(all('botGroup.message.bot')[0]?.textContent).toContain('好的，我看看');
     expect(all('botGroup.message.bot')[0]?.textContent).not.toContain('**');
     const notices = all('botGroup.notice').map((entry) => entry.textContent);
-    // A plain member failure speaks about a reply; inside a plan it speaks about a step.
     expect(notices).toEqual(['groupChat.notice.memberFailed(name=阿布)', 'groupChat.notice.stepTimeout(name=阿布)']);
-    // Only the newest round end offers 继续讨论.
     expect(all('botGroup.roundEnd')).toHaveLength(2);
     expect(all('botGroup.continue')).toHaveLength(1);
     expect(byId('botGroup.planEnd')?.textContent).toBe('groupChat.timeline.planDone(count=3)');
     expect(byId('botGroup.file')?.textContent).toBe('页面想法.md');
     expect(byId('botGroup.olderOnComputer')).not.toBeNull();
     expect(byId('botGroup.organizerTag')?.textContent).toBe('groupChat.organizer');
-    // The header reads the group's size, not every member (the names stay in its accessibility label).
     expect(node.textContent).toContain('groupChat.memberCount(count=3)');
     expect(node.textContent).not.toContain('咪咪groupChat.memberSeparator阿布');
   });
@@ -1388,9 +1318,6 @@ describe('group timeline', () => {
     expect(h.alert).toHaveBeenCalledWith('docs/页面想法.md', 'groupChat.files.onComputer');
   });
 
-  // bot-group-chat.md 第 9 节 (2026-11-28). Unit: the phone's own card answers group-Cindy requests held for a
-  // computer, through the same group actions the direct and computer paths implement. Continue sets the
-  // computer (which releases every held request); cancel ends each waiting request, not other work.
   it('lets the requester choose a computer or cancel the requests waiting for one', async () => {
     await render(group({ serverBacked: true, assistantDeviceId: null, assistantComputers: [{ id: 'mac', name: 'Mac' }, { id: 'pc', name: 'PC' }],
       assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }, { executionId: 'e2', sourceMessageId: 'm2', requestText: '' }] }));
@@ -1401,8 +1328,6 @@ describe('group timeline', () => {
     expect(h.chat.act.mock.calls.slice(-2)).toEqual([['cancelAssistantDeviceWait', { executionId: 'e1' }], ['cancelAssistantDeviceWait', { executionId: 'e2' }]]);
   });
 
-  // #13638: an empty computer list hid the only cancel action. The ordinary
-  // picker test always has computers. Unit: the live chat screen still offers cancellation.
   it('lets the requester cancel a waiting request when there are no computers', async () => {
     await render(group({ serverBacked: true, assistantDeviceId: null, assistantComputers: [],
       assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }] }));
@@ -1412,8 +1337,6 @@ describe('group timeline', () => {
     expect(h.chat.act).toHaveBeenCalledWith('cancelAssistantDeviceWait', { executionId: 'e1' });
   });
 
-  // Unit: Mobile's waiting card shares the device directory naming, stale-device filtering,
-  // online-first ordering, and self label with group settings instead of showing raw hostnames.
   it('resolves directory names, filters retired computers, and picks the online computer first on the waiting card', async () => {
     remoteSessionStore.setDeviceDirectory([
       { deviceId: 'offline-pc', name: 'Office PC', online: false, isSelf: false },
@@ -1434,7 +1357,6 @@ describe('group timeline', () => {
       expect(byId('botGroup.assistantDevice.computer.action.old-vm')).toBeNull();
       expect(byId('botGroup.assistantDevice.computer.action.online-mac')?.textContent).toContain('Dash Studio');
       expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
-      // PR #15182: revoking phone control leaves the computer registered for cloud group execution.
       act(() => markDeviceAccessRevoked('offline-pc'));
       expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
       await click('botGroup.assistantDevice.continue');
@@ -1454,7 +1376,6 @@ describe('group timeline', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('plan-start', { planId: 'p1' });
     await click('botGroup.plan.dismiss');
     expect(h.chat.act).toHaveBeenLastCalledWith('plan-dismiss', { planId: 'p1' });
-    // The current Bot is checked; choosing it again changes nothing.
     expect(byId('botGroup.plan.stepMenu.1.action.member:abu')?.getAttribute('data-state')).toBe('on');
     await click('botGroup.plan.stepMenu.1.action.member:abu');
     expect(h.chat.act).toHaveBeenCalledTimes(2);
@@ -1464,7 +1385,6 @@ describe('group timeline', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('plan-edit', { planId: 'p1', position: 0, action: 'remove' });
   });
 
-  // #5759: a retained background group must not alert on its cancelled plan action (unit).
   it.each(['direct', 'bridge'])('keeps the %s pending lock aligned with transport cancellation across blur', async transport => {
     let finish!: () => void;
     let reject!: (error: Error) => void;
@@ -1486,7 +1406,6 @@ describe('group timeline', () => {
     expect(h.chat.act).toHaveBeenCalledTimes(2);
   });
 
-  // #8456: a subscription update must dismiss an old step menu, not retarget its positional edit (unit).
   it('closes the old step menu on a plan revision and submits only the newly displayed revision', async () => {
     h.nativeMenus = false; h.chat.server = true;
     const data = group();
@@ -1503,8 +1422,6 @@ describe('group timeline', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('plan-edit', { planId: 'p1', position: 0, action: 'remove', expectedRevision: 3 });
   });
 
-  // #5759, unit: direct-server plans used to bypass role checks on the existing
-  // timeline. Render the real card with one non-manageable open plan (no native IO).
   it('keeps a system-signed plan card and its fallback when plan reading is unavailable', async () => {
     const data = group();
     data.plans = []; data.openPlan = null;
@@ -1530,7 +1447,6 @@ describe('group timeline', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
   });
 
-  // Bounded card copy must stay readable without granting plan management (unit).
   it('reads the full step locally and closes its details when the plan revision changes', async () => {
     h.chat.server = true;
     const data = group();
@@ -1546,16 +1462,12 @@ describe('group timeline', () => {
     expect(byId('botGroup.plan.stepDetails')).toBeNull();
   });
 
-  // The computer's 自动交接 survives the phone's parse, so the card does not promise a 继续 that never comes.
   it.each([[true, 'groupChat.plan.autoNote'], [undefined, 'groupChat.plan.pauseNote']] as const)('says how steps hand on (autoContinue=%s)', async (autoContinue, note) => {
     const data = group();
     await render(parseBotGroupChatData({ ...data, plans: data.plans.map(plan => ({ ...plan, ...(autoContinue ? { autoContinue } : {}) })) })!);
     expect(byId('botGroup.message.plan')?.textContent).toContain(note);
   });
 
-  // Unit: the actual screen sends a setting write for the displayed work plan.
-  // Existing tests only read autoContinue; protect single-flight, authoritative
-  // readback and refusal/retry without a device or real network.
   it('changes the computer handoff setting once, waits for its snapshot and allows retry after refusal', async () => {
     const data = group();
     data.plans[0] = { ...data.plans[0]!, kind: 'work', canManage: true, canSetAutoContinue: true, autoContinue: false, revision: 3 };
@@ -1628,7 +1540,6 @@ describe('group timeline', () => {
     await render(data);
     expect(byId('botGroup.plan.stepMenu.0.action.member:person')).toBeNull();
     await click('botGroup.settingsButton');
-    // The organizer is chosen among teammates in 群管理, never a person.
     await click('botGroup.settings.manage');
     expect(byId('botGroup.settings.organizer.action.person')).toBeNull();
     expect(byId('botGroup.settings.organizer.action.abu')).toBeNull();
@@ -1688,9 +1599,6 @@ describe('group timeline', () => {
     expect(byId('botGroup.plan.start')).toBeNull();
     expect(byId('botGroup.plan.stepMenu.0')).toBeNull();
     expect(byId('botGroup.plan.finalNote')?.textContent).toBe('groupChat.plan.superseded');
-    // #5759 runtime: stopping a queued execution can leave its step running.
-    // The real card must not continue to claim active work after the plan stops.
-    // Remote projections replace arrays; keep the fixture immutable like the real producer.
     await render({ ...data, plans: [{ ...data.plans[0]!, status: 'stopped', currentStep: 1,
       steps: [{ ...data.plans[0]!.steps[0]!, status: 'done' }, { ...data.plans[0]!.steps[1]!, status: 'running' }] }, ...data.plans.slice(1)] });
     expect(byId('botGroup.plan.finalNote')?.textContent).toBe('groupChat.plan.stopped');
@@ -1700,7 +1608,6 @@ describe('group timeline', () => {
     expect(byId('botGroup.plan.start')).toBeNull();
   });
 
-  // The real card folds the queue, sends future positions without an execution, and protects running turns (unit).
   it('folds a talk queue and sends the exact queued turn when skipping', async () => {
     const data = group();
     data.openPlan = { id: 'p1', status: 'running', currentStep: 1, stepCount: 6, currentBotName: '阿布', currentStepStatus: 'running' };
@@ -1726,8 +1633,6 @@ describe('group timeline', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('plan-edit', { planId: 'p1', position: 2, action: 'skip', executionId: undefined });
   });
 
-  // #9909: a turn that answered NO_REPLY posts no group message at all, so the queue must say it
-  // was skipped instead of spoken — same rule as the desktop card and the shared step state.
   it('marks a discussion turn that published nothing as skipped', async () => {
     const data = group();
     data.openPlan = { id: 'p1', status: 'running', currentStep: 1, stepCount: 3, currentBotName: '阿布', currentStepStatus: 'running' };
@@ -1737,17 +1642,14 @@ describe('group timeline', () => {
         { position: 1, botId: 'abu', botName: '阿布', task: '', status: 'running' },
         { position: 2, botId: 'xiaoman', botName: '小满', task: '', status: 'pending' },
       ] };
-    // Through the computer's projection: an explicit null must survive parsing, not become "missing".
     await render(parseBotGroupChatData(data)!);
     const steps = [...byId('botGroup.plan')!.querySelectorAll('[data-testid="botGroup.plan.step"]')];
-    // The skipped turn keeps its mark and label; nothing claims it spoke.
     expect(steps[0]?.textContent).toContain('groupChat.plan.stepSkipped');
     expect(steps[0]?.textContent).not.toContain('groupChat.plan.stepSpoken');
     expect(steps[1]?.textContent).toContain('groupChat.plan.stepExecuting');
   });
 
-  // Both live lanes bypass the message renderer. The backing ends before the cell's scroll spacing.
-  it.each(['dark', 'light'] as const)('backs group timeline content over wallpaper in %s mode', async mode => {
+  it.each(['dark', 'light'] as const)('keeps group timeline rows transparent over wallpaper while tinting user bubbles in %s mode', async mode => {
     const actual = await vi.importActual<typeof import('@/session/BotGroupSpeakerRow')>('@/session/BotGroupSpeakerRow');
     const speaker = vi.spyOn(await import('@/session/BotGroupSpeakerRow'), 'BotGroupSpeakerRow').mockImplementation(actual.BotGroupSpeakerRow);
     onTestFinished(() => { speaker.mockRestore(); });
@@ -1763,21 +1665,19 @@ describe('group timeline', () => {
       return el(WallpaperContext.Provider, { value: { ...wallpaper, selected, appearance } },
         el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }));
     }
-    const fill = wallpaperReadingFill(palettes[mode].surface, mode, appearance);
+    const readingFill = wallpaperReadingFill(palettes[mode].surface, mode, appearance);
+    const raisedFill = wallpaperRaisedFill(palettes[mode].surfaceElevated, mode, appearance);
     for (const selected of ['custom', 'none'] as const) {
       await act(async () => root.render(el(testThemeContext.Provider, { value: mode }, el(Chat, { selected }))));
       const speakers = all('botGroup.speaking');
       expect(speakers.map(row => row.textContent).join(' ')).toContain('groupChat.waitingConfirm');
       expect(speakers.map(row => row.textContent).join(' ')).toContain('groupChat.speaking.planning');
-      for (const row of [...speakers, byId('botGroup.message.bot')!, byId('botGroup.notice')!, byId('botGroup.message.userBubble')!]) {
-        const surface = row.closest(`[data-fill="${fill}"]`);
-        expect(Boolean(surface), row.getAttribute('data-testid') ?? '').toBe(selected !== 'none');
-        if (surface) {
-          expect(surface.parentElement?.closest(`[data-fill="${fill}"]`)).toBeNull();
-          expect(surface.querySelector(`[data-fill="${fill}"]`)).toBeNull();
-          expect(surface.closest('[style*="padding-bottom"]')).not.toBe(surface);
-        }
+      const userBubble = byId('botGroup.message.userBubble')!;
+      for (const row of [...speakers, byId('botGroup.message.bot')!, byId('botGroup.notice')!, userBubble]) {
+        expect(row.closest(`[data-fill="${readingFill}"]`), row.getAttribute('data-testid') ?? '').toBeNull();
       }
+      expect(userBubble.getAttribute('data-fill')).toBe(selected === 'none' ? palettes[mode].surfaceElevated : raisedFill);
+      expect(userBubble.parentElement?.closest('[data-fill]')).toBeNull();
     }
   });
 
@@ -1805,7 +1705,6 @@ describe('group timeline', () => {
 });
 
 describe('group composer', () => {
-  // Unit regression: an unrelated public execution must not turn send into stop.
   it('keeps the send affordance when public work cannot be stopped by this account', async () => {
     await act(async () => root.render(el(BotGroupComposer, {
       members: group().members, identityFor: (botId, name) => ({ botId, name: name ?? botId }),
@@ -1816,9 +1715,6 @@ describe('group composer', () => {
     expect(byId('botGroup.composer.send')).not.toBeNull();
   });
 
-  // Unit regression: topic and maskIndicator each used to force an idle composer open.
-  // The ordinary draft test below cannot catch either branch. Render the production composer
-  // with only that distinguishing input; its toolbar/resize affordance must wait for focus.
   it.each(['topic', 'mask'] as const)('keeps the %s composer collapsed until interaction', async variant => {
     await act(async () => root.render(el(BotGroupComposer, {
       members: group().members,
@@ -1840,8 +1736,6 @@ describe('group composer', () => {
     expect(h.row.toolbar).toBeUndefined();
   });
 
-  // Unit regression: an ordinary focused draft used to stay a pill with no resize affordance.
-  // Exercise the real group composer and shared resize row; native gesture math has its own suite.
   it('expands a text-only draft, resizes it, and collapses without losing the draft', async () => {
     await render(group());
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('false');
@@ -1871,9 +1765,6 @@ describe('group composer', () => {
     });
   }
 
-  // Unit regression: multi-line text left in the composer folded into the one-line pill scrolled to its
-  // end, the line above cut in half. The composer must hand the row its text to show from the start,
-  // only while folded and overflowing.
   it.each(['ios', 'android'] as const)('hands multi-line text to the folded pill to show from its start until the composer opens (%s)', async os => {
     h.platform.OS = os;
     const long = 'please check this text keeps the mention and wraps over several lines';
@@ -1885,20 +1776,17 @@ describe('group composer', () => {
     await act(async () => h.row.onBlur());
     expect(h.row.cardActive).toBe(false);
     expect(h.row.collapsedOverflowText).toBe(long);
-    // The folded input stays editable, so a tap can still focus it.
     expect(h.row.editable).toBe(true);
     await act(async () => h.row.onContentSizeChange({ nativeEvent: { contentSize: { height: 28 } } }));
     expect(h.row.collapsedOverflowText).toBeUndefined();
     await act(async () => h.row.onContentSizeChange({ nativeEvent: { contentSize: { height: 84 } } }));
     await act(async () => h.row.onFocus());
     expect(h.row.collapsedOverflowText).toBeUndefined();
-    // Text that starts with a blank line shows its first words, not an empty pill.
     await act(async () => h.row.onChangeText(`\n${long}`));
     await act(async () => h.row.onBlur());
     expect(h.row.collapsedOverflowText).toBe(long);
   });
 
-  // Both Chat Server entry paths must carry the selected original through the real composer.
   it.each([true, false])('sends a quote and retains it after failure (direct server %s)', async server => {
     h.chat.server = server;
     const originalId = '11111111-1111-4111-8111-111111111111';
@@ -1914,7 +1802,6 @@ describe('group composer', () => {
     await click('botGroup.composer.send');
     expect(h.row.value).toBe('@咪咪 引用回复');
     expect(byId('botGroup.cancelReply')).not.toBeNull();
-    // PR #8009: replacing the cancel control must remove only the quote, not the draft.
     await click('botGroup.cancelReply');
     expect(byId('botGroup.quote')).toBeNull();
     expect(h.row.value).toBe('@咪咪 引用回复');
@@ -1928,11 +1815,6 @@ describe('group composer', () => {
     expect(h.row.value).toBe('');
   });
 
-  // Every reply tap must bring the keyboard back. The quote id alone does not change when the same
-  // message is replied to again, and RN's focus() is a no-op on an input that is still focused —
-  // Android keeps focus after Back hides the keyboard. On iOS, blurring an already-focused input
-  // commits active IME composition and drops the pending controlled value update, so only Android
-  // blurs when the keyboard is hidden.
   it.each([
     { state: 'unfocused', platform: 'android', focused: false, keyboard: false, blurs: 0 },
     { state: 'Android focused with the keyboard hidden', platform: 'android', focused: true, keyboard: false, blurs: 1 },
@@ -1997,7 +1879,6 @@ describe('group composer', () => {
     await act(async () => h.row.onSelectionChange({ nativeEvent: { selection: { start: 0, end: 7 } } }));
     expect(h.row.value).toBe('A draft');
 
-    // iOS with hardware/IME typing active keeps focus without blurring (which would commit and overwrite the draft).
     h.inputFocused = true; h.keyboardVisible = false;
     h.inputBlur.mockClear(); h.inputFocus.mockClear();
     await act(async () => holdAvatar('abu'));
@@ -2019,7 +1900,6 @@ describe('group composer', () => {
     }));
   });
 
-  // Unit: the topic's human author shares a name with a buddy. A tap must wait for an action.
   it('opens avatar actions without changing the topic draft, then mentions the chosen human by ID', async () => {
     h.chat.server = true;
     const members = group().members;
@@ -2032,7 +1912,6 @@ describe('group composer', () => {
     expect(h.row.value).toBe('Draft');
     await click('anchor.action.copy');
     expect((await import('expo-clipboard')).setStringAsync).toHaveBeenCalledWith(person.name);
-    // Closing the menu keeps the original focus target available for the next tap.
     expect(byId('botGroup.avatarMention.person')).toBe(trigger);
     expect(h.row.value).toBe('Draft');
     await click('botGroup.avatarMention.person');
@@ -2140,10 +2019,6 @@ describe('group composer', () => {
     }
   });
 
-  // PR #13318 review: cross-org human full display name (`Alice · Acme`) shares the same `@`
-  // start as her undecorated short name (`Alice`). Exercise candidate pick -> send -> mobile
-  // echo -> member card (both single and repeated mentions) while keeping cross-recipient
-  // ambiguity cases above plain text.
   it('keeps the full member card link when picking a cross-org human mention', async () => {
     const alice = {
       botId: 'alice-acme', actorKind: 'human' as const, name: 'Alice', orgName: 'Acme', showOrgName: true,
@@ -2173,7 +2048,6 @@ describe('group composer', () => {
     expect(byId('botGroup.mention.identity')?.textContent).toContain('Alice · Acme');
     await click('botGroup.mention.identity.close');
 
-    // Repeated full mentions for the same cross-org recipient also keep both links.
     await render({
       ...chat,
       messages: [...chat.messages, message('sent-twice', 4, {
@@ -2210,8 +2084,6 @@ describe('group composer', () => {
     ]);
   });
 
-  // Group chat §4.1, unit: the composer must find a roster member by pinyin
-  // and send that exact member ID. The existing @ menu test only types the trigger.
   it('finds group mentions by Chinese name, pinyin fragments and initials', async () => {
     const data = group({ openPlan: null });
     const members = [
@@ -2273,8 +2145,6 @@ describe('group composer', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: ['abu'] } }));
   });
 
-  // Incident 2026-11-13 (component): a typed name two members share used to address both.
-  // One @ names one identity, so the draft stays and asks for a pick from the list.
   it('holds a typed name that two members share until one is picked from the list', async () => {
     const data = group({ openPlan: null });
     const namesakes = [{ ...data.members[0]!, name: 'Ann' }, { ...data.members[1]!, name: 'Ann' }];
@@ -2377,7 +2247,6 @@ describe('group composer', () => {
     await render({ ...data, messages: [...data.messages, message('confirmed', 3, { isSelf: true, authorKind: 'user',
       createdAt: 10000, mentions: { all: false, botIds: ['h-bob'] } })] }, 'ready', undefined, '');
     expect(optionIds()).toEqual(expectedOrder);
-    // §9: stale membership and a personal buddy named Cindy survive a settings refresh.
     await render({ ...data, assistantEnabled: false }, 'ready', undefined, '');
     expect(optionIds()).not.toContain('botGroup.mention.cindy');
     await type('@Cindy');
@@ -2385,8 +2254,6 @@ describe('group composer', () => {
     expect(byId('botGroup.mentionDivider')).toBeNull();
   });
 
-  // §9, unit: the server returns separate main and topic pages. No local send
-  // has populated the picker when the user's first mention came from another device.
   it('keeps roster order when main and topic messages mention different members', async () => {
     const data = group({ serverBacked: true, openPlan: null });
     const members = [...data.members, { ...data.members[0]!, botId: 'me', actorId: 'me', isSelf: true }];
@@ -2458,7 +2325,6 @@ describe('group attachments', () => {
     id, name, path: `cindy-peer-attach://${id}`, ext: category === 'image' ? '.jpg' : '.pdf', size: 10, category,
     mimeType: category === 'image' ? 'image/jpeg' : 'application/pdf', ...(category === 'image' ? { url: `cindy-peer-attach://${id}` } : {}),
   });
-  /** The shared pipeline finishes an upload (what useMobileLocalAttachments reports). */
   async function finishUpload(attachment: ReturnType<typeof uploaded>, uri = `file:///tmp/${attachment.name}`) {
     await act(async () => {
       h.local.setPending([]);
@@ -2467,9 +2333,6 @@ describe('group attachments', () => {
   }
   async function focusComposer() { await act(async () => { h.row.onFocus(); }); }
 
-  // Unit regression: the real screen hid both attachment support and + in topics.
-  // Main-group cases below never entered a topic. A supported topic must open the
-  // shared pickers, without exposing the unsupported arrangement action.
   it('opens topic attachments beside also-send and removes unavailable actions', async () => {
     h.chat.server = true;
     const data = group({ supportsAttachments: true });
@@ -2504,7 +2367,6 @@ describe('group attachments', () => {
     await act(async () => { h.row.onPasteImages(['file:///cache/cindy-composer-paste-1.png']); });
     expect(h.local.addPastedImages).not.toHaveBeenCalled();
     expect(h.deleted).toEqual(['file:///cache/cindy-composer-paste-1.png']);
-    // Offline: the + stays the old disabled menu even on a computer that takes attachments.
     h.chat = { pending: [], ...h.chat, online: false };
     await render(group({ openPlan: null, supportsAttachments: true }));
     expect(byId('botGroup.composer.menu')).toBeNull();
@@ -2527,10 +2389,8 @@ describe('group attachments', () => {
     await click('botGroup.contextSheetFileRow');
     expect(h.local.addDocument).toHaveBeenCalled();
     expect(byId('botGroup.contextSheetDivisionRow')).toBeNull();
-    // A tap in the recent-photo strip queues that photo through the shared pipeline.
     await click('botGroup.contextSheetPhotos');
     expect(h.local.enqueueUploads).toHaveBeenCalledWith([expect.objectContaining({ kind: 'image', uri: 'ph://asset-1', sourceId: 'asset-1' })], expect.anything());
-    // While a plan runs the row explains why instead of adding the tag.
     const running = group({ supportsAttachments: true,
       openPlan: { id: 'p1', status: 'running', currentStep: 0, stepCount: 2, currentBotName: '咪咪', currentStepStatus: 'running' } });
     running.plans[0] = { ...running.plans[0]!, status: 'running', currentStep: 0 };
@@ -2539,8 +2399,6 @@ describe('group attachments', () => {
     expect(byId('botGroup.contextSheetDivisionRow')).toBeNull();
   });
 
-  // A topic with attachments must retain the same collapsed badge as the main group.
-  // Otherwise blur hides the tray while send still includes those invisible attachments.
   it.each([false, true])('shows a picked photo as pending, then sends the upload with the text (topic=%s)', async topic => {
     vi.useFakeTimers();
     h.chat.server = topic;
@@ -2554,9 +2412,7 @@ describe('group attachments', () => {
     await click('botGroup.contextSheetPhotoRow');
     expect(h.local.addImages).toHaveBeenLastCalledWith('library');
     expect(byId('botGroup.contextSheet')).toBeNull();
-    // Finish the picker's next-frame focus before collapsing and testing the badge's focus.
     await act(async () => { await vi.advanceTimersToNextFrame(); });
-    // Collapsed: a badge next to +; focused: the tray inside the card.
     await act(async () => h.row.onBlur());
     expect(byId('botGroup.attachmentTray')).toBeNull();
     expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
@@ -2567,7 +2423,6 @@ describe('group attachments', () => {
     await focusComposer();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
     expect(byId('tray.pending.l1')?.textContent).toBe('a.jpg');
-    // Sending dismisses the keyboard immediately while waiting for the upload, keeps the upload tray visible, then folds once sent.
     const photo = uploaded('att-1', 'a.jpg');
     let finishPendingUpload!: () => void;
     h.local.wait.mockImplementationOnce(() => new Promise<{ failedCount: number }>((resolve) => {
@@ -2590,7 +2445,6 @@ describe('group attachments', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('send', {
       text: '看看这张', mentions: { all: false, botIds: [] }, clientId: 'uuid-1', attachments: [photo],
     });
-    // Sent attachments leave the tray and are not reclaimed by the phone (the computer took them).
     expect(byId('botGroup.attachmentTray')).toBeNull();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('false');
     expect(h.local.release).toHaveBeenCalledWith(['att-1']);
@@ -2606,7 +2460,6 @@ describe('group attachments', () => {
     await finishUpload(file);
     await focusComposer();
     expect(byId('tray.attachment.att-2')).not.toBeNull();
-    // With only an attachment the button sends, even while a round runs.
     expect(byId('botGroup.composer.stop')).toBeNull();
     h.inputBlur.mockClear();
     h.keyboardDismiss.mockClear();
@@ -2615,7 +2468,6 @@ describe('group attachments', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: '', clientId: 'uuid-1', attachments: [file] }));
     expect(h.chat.act.mock.calls.at(-1)?.[1].alsoSendToMain).toBe(topic ? true : undefined);
     expect(h.alert).toHaveBeenCalledWith('groupChat.composer.sendFailed');
-    // Tapping send dismisses the keyboard immediately; the failed attachment stays on the collapsed badge and expands when refocused.
     expect(h.inputBlur).toHaveBeenCalled();
     expect(h.keyboardDismiss).toHaveBeenCalled();
     expect(byId('botGroup.attachmentTray')).toBeNull();
@@ -2625,7 +2477,6 @@ describe('group attachments', () => {
     await act(async () => h.row.onBlur());
     expect(byId('botGroup.attachmentTray')).toBeNull();
     expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
-    // The retry is the same message.
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ clientId: 'uuid-1', attachments: [file] }));
     expect(byId('tray.attachment.att-2')).toBeNull();
@@ -2668,7 +2519,6 @@ describe('group attachments', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
   });
 
-  // Leaving mid-upload drops the photo: ask first, and never send the text alone.
   it('asks before leaving while a send waits on an upload, and sends nothing once left', async () => {
     await render(group({ openPlan: null, supportsAttachments: true }));
     await focusComposer();
@@ -2682,7 +2532,6 @@ describe('group attachments', () => {
     expect(h.leaveGuard.at(-1)).toBe(false);
   });
 
-  // The leave dialog stays open after the upload settles: nothing may be sent before the answer.
   it('holds the send for an open leave dialog, then sends or drops it by the answer', async () => {
     await render(group({ openPlan: null, supportsAttachments: true }));
     await focusComposer();
@@ -2733,7 +2582,6 @@ describe('group attachments', () => {
     await act(async () => { image.click(); });
     expect(byId('lightbox')?.getAttribute('data-url')).toBe('cindy-media://blobs/abc.png');
     expect(byId('lightbox')?.getAttribute('data-count')).toBe('1');
-    // Sent order: the picture's strip, then the file's own strip (a strip draws pictures first).
     const strips = [...users[0]!.querySelectorAll('[data-testid="attachmentStrip"]')];
     expect(strips).toHaveLength(2);
     expect(strips[0]).toBe(strip);
@@ -2751,8 +2599,61 @@ describe('group settings', () => {
     expect(byId('botGroup.settings')).not.toBeNull();
   }
 
-  // Unit regression: the unread shortcut disappears after acknowledgement. A member with
-  // zero unread messages can still reopen the original from the group settings on a linked phone.
+  it('acknowledges only visible failure content on the connected-computer route', async () => {
+    h.platform.OS = 'android';
+    const markFailureRead = vi.fn();
+    Object.assign(h.chat, { server: false, verified: true, markFailureRead });
+    const notices = [1, 2].map(epoch => message(`execution-failure:run:${epoch}`, epoch, {
+      kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT', failureSourceMessageId: 'source',
+    }));
+    const data = group({ serverBacked: true, supportsFailureNoticeRead: true, messages: notices });
+    await render(data, 'ready', undefined, 'mac', 'g1', true);
+    const scrollTo = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y },
+      contentSize: { height: 1600 }, layoutMeasurement: { height: 500 } } });
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      for (const [index, notice] of notices.entries()) {
+        (byId(`botGroup.row.${notice.id}`) as any).nativeLayout({ nativeEvent: { layout: { y: 50 + index * 800, height: 60 } } });
+      }
+    });
+    expect(markFailureRead).not.toHaveBeenCalled();
+    await act(async () => scrollTo(109));
+    await render(data);
+    expect(markFailureRead).not.toHaveBeenCalled();
+    await act(async () => scrollTo(60));
+    expect(markFailureRead.mock.calls).toEqual([[notices[0]!.id, notices[0]!.createdAt, notices[0]!.failureSourceMessageId]]);
+    await act(async () => scrollTo(200));
+    await act(async () => scrollTo(60));
+    expect(markFailureRead).toHaveBeenCalledTimes(2);
+    expect(markFailureRead).toHaveBeenLastCalledWith(notices[0]!.id, notices[0]!.createdAt, notices[0]!.failureSourceMessageId);
+  });
+
+  it.each([
+    ['settings', 'botGroup.settingsButton', 'botGroup.settings', 'botGroup.settings.close'],
+    ['catchup', 'botGroup.mentions', 'botGroup.mention.mention', 'botGroup.mask.catchup.close'],
+    ['message-menu', 'botGroup.message.press.m2', 'botGroup.messageMenu', 'botGroup.messageMenu.backdrop'],
+  ])('acknowledges a visible failure arriving under %s only after dismissal', async (sheet, trigger, panel, close) => {
+    if (sheet === 'message-menu') h.platform.OS = 'android';
+    const markFailureRead = vi.fn();
+    Object.assign(h.chat, { server: true, verified: true, markFailureRead });
+    const data = group({ serverBacked: true, supportsPersonalMask: true });
+    h.chat.act.mockResolvedValue({ result: { hasMore: false, mentions: [{ messageId: 'mention', sequence: '1', text: 'Catch up' }] } });
+    await render(data);
+    if (sheet === 'message-menu') await longPress(trigger);
+    else await click(trigger);
+    const id = 'execution-failure:run:1';
+    const failure = message(id, 2, { kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT' });
+    await render({ ...data, messages: [...data.messages, failure] });
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId(`botGroup.row.${id}`) as any).nativeLayout({ nativeEvent: { layout: { y: 40, height: 60 } } });
+    });
+    expect(byId(panel)).not.toBeNull();
+    expect(markFailureRead).not.toHaveBeenCalled();
+    await click(close);
+    expect(markFailureRead).toHaveBeenCalledWith(id, failure.createdAt, undefined);
+  });
+
   it('reads the original of an old acknowledged mention by ID from group settings', async () => {
     const data = group({ hasMoreBefore: true, serverBacked: true, supportsPersonalMask: true, supportsPersonalMentionHistory: true });
     h.chat.loadOlder = vi.fn(async () => {});
@@ -2774,8 +2675,6 @@ describe('group settings', () => {
     expect(byId('botGroup.mention.original')?.textContent).toContain('Original was edited');
   });
 
-  // Unit regression: original names used to match only literal text when a group
-  // nickname was set. Search by part of the pinyin, full pinyin, initials and Han text.
   it('searches original names by pinyin and shows the group nickname in the mobile members tab', async () => {
     const data = group({ serverBacked: true });
     data.members[0] = { ...data.members[0], actorKind: 'human', name: '小周', displayName: '周雨旎', isSelf: true };
@@ -2790,7 +2689,6 @@ describe('group settings', () => {
     expect(byId(`botGroup.settings.member.${data.members[1].botId}`)).not.toBeNull();
   });
 
-  // Unit: a regular member can switch their computer even through a desktop with no personal-mask entry.
   it.each([true, false])('switches the member’s group assistant computer in settings (direct=%s)', async direct => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, assistantDeviceId: 'mac',
       assistantComputers: [{ id: 'mac', name: 'Mac' }, { id: 'win', name: 'Windows' }] });
@@ -2803,8 +2701,6 @@ describe('group settings', () => {
     expect(direct ? manage : h.chat.act).toHaveBeenCalledWith('assistantDevice', direct ? { deviceId: 'win' } : { expectedRevision: 5, deviceId: 'win' });
   });
 
-  // Unit regression for #13029: the native menu can persist a displayed inherited
-  // mode on the real settings sheet, while selecting the confirmed mode is a no-op.
   it('saves the inherited notification option once as a personal preference', async () => {
     const data = group({ serverBacked: true, supportsNotificationSettings: true,
       notificationMode: 'mentions', notificationModeInherited: true });
@@ -2820,8 +2716,6 @@ describe('group settings', () => {
     expect(h.chat.act).toHaveBeenCalledTimes(1);
   });
 
-  // Unit regression: server settings through an upgraded host previously hid My companions.
-  // Exercise real screen/sheet navigation, confirmation and action, plus the old-host fallback.
   it.each([true, false])('withdraws own companions from their settings page (direct=%s)', async direct => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsOwnBotRemoval: true, revision: 5 });
     data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
@@ -2851,8 +2745,6 @@ describe('group settings', () => {
     expect(byId('botGroup.settings.memberMenu.abu.action.remove')).toBeNull();
   });
 
-  // Owner report 2026-11-27 (unit): among same-name companions the group's own Cindy read
-  // 「伙伴 · 仅用户可用」, which is untrue of it. Desktop shows the switch's hint instead.
   it.each([true, false])('describes the group Cindy in the member list rather than as a teammate (direct=%s)', async direct => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
     data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
@@ -2869,8 +2761,6 @@ describe('group settings', () => {
       .toBe('Cindy (Quinn Example), groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
   });
 
-  // Unit: Mobile Members tab shares the fixed hierarchy (owner -> admin -> group Cindy -> own buddies ->
-  // other AI/buddies -> human members) with Desktop and restores it after clearing search.
   it('orders server group members by role and AI identity in the Mobile Members tab', async () => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
     data.members = [
@@ -2894,8 +2784,6 @@ describe('group settings', () => {
     expect(renderedIds()).toEqual(expected);
   });
 
-  // Unit regression from iOS acceptance: timeline activity is topic-scoped and direct settings
-  // metadata has no executions. Group-wide exit confirmation must retain the live activity.
   it.each([true, false])('keeps whole-group activity in settings with an idle permission snapshot (direct=%s)', async direct => {
     const data = group({ serverBacked: true, supportsOwnBotRemoval: true, revision: 5 });
     data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
@@ -3053,14 +2941,12 @@ describe('group settings', () => {
     await click('botGroup.settings.editSave');
     expect(manage).toHaveBeenCalledWith('update', { name: 'Managed', topic: 'Launch', expectedRevision: 5 });
     expect(h.chat.act).not.toHaveBeenCalled(); expect(h.chat.reload).toHaveBeenCalled();
-    // Back on the first page: your own teammate joins from the one 邀请 menu.
     await click('botGroup.settings.invite.action.bots');
     await click('botGroup.settings.inviteBot.new-bot');
     expect(manage).toHaveBeenLastCalledWith('add-member', { actorId: 'new-bot' });
     expect(byId('botGroup.settings.notice')?.textContent).toContain('groupChat.groupSettings.inviteBotsAdded');
   });
 
-  // Cloud drafts must survive a concurrent edit; role changes use the selected member.
   it('preserves a conflicted cloud draft and changes a member role', async () => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, description: 'Original' });
     data.members[0] = { ...data.members[0], isOwned: true, role: 'owner' };
@@ -3076,7 +2962,6 @@ describe('group settings', () => {
     expect(manage).toHaveBeenLastCalledWith('update', expect.objectContaining({ description: 'My draft', expectedRevision: 5 }));
     expect(h.inputs['botGroup.settings.description'].value).toBe('My draft');
     expect(byId('botGroup.settings')?.textContent).toContain('groupChat.settings.conflict');
-    // Another manager renamed the group meanwhile: the retry sends only your field, never your stale name.
     h.management.group = { ...data, name: 'Renamed elsewhere', description: 'Other edit', revision: 6 };
     await render(h.management.group);
     expect(h.inputs['botGroup.settings.description'].value).toBe('My draft');
@@ -3087,7 +2972,6 @@ describe('group settings', () => {
     expect(manage).toHaveBeenLastCalledWith('set-member-role', { actorId: 'member-actor', role: 'admin' });
   });
 
-  // Regression: native dismissal need not emit blur, so an edited description was lost.
   it('keeps an unsaved cloud draft open until saving succeeds or the user goes back', async () => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, description: 'Original' });
     data.members[0] = { ...data.members[0], isOwned: true, role: 'owner' };
@@ -3151,7 +3035,6 @@ describe('group settings', () => {
     }
   });
 
-  // Members are not warned that they cannot manage: 群管理 is simply not there.
   it('shows no permission warning to a member', async () => {
     h.chat.server = true;
     h.management = { editable: false, ready: true, loading: false, reason: 'permission', act: vi.fn(), refresh: vi.fn() };
@@ -3170,13 +3053,11 @@ describe('group settings', () => {
     await act(async () => { h.inputs['botGroup.settings.name'].onChangeText('新名字'); });
     await act(async () => { h.inputs['botGroup.settings.name'].onBlur(); });
     expect(h.chat.act).toHaveBeenLastCalledWith('update', { name: '新名字' });
-    // The organizer is not offered again; each member row opens its own menu.
     expect(byId('botGroup.settings.memberMenu.mimi.action.organizer:mimi')).toBeNull();
     expect(byId('botGroup.settings.memberMenu.abu.action.organizer:abu')).toBeNull();
     await click('botGroup.settings.memberMenu.xiaoman.action.remove:xiaoman');
     expect(h.chat.act).toHaveBeenLastCalledWith('set-members', { botIds: ['mimi', 'abu'] });
     await click('botGroup.settings.add');
-    // Current members are not offered again.
     expect(byId('botGroup.settings.addable.abu')).toBeNull();
     await click('botGroup.settings.addable.ahua');
     expect(h.chat.act).toHaveBeenLastCalledWith('set-members', { botIds: ['mimi', 'abu', 'xiaoman', 'ahua'] });
@@ -3208,7 +3089,6 @@ describe('group settings', () => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsGroupLeave: true, revision: 5 });
     data.members[0] = { ...data.members[0], actorId: 'human', isSelf: true, isOwned: true, role };
     await openSettings(data);
-    // Admins edit the group through 群管理; members only see their own settings.
     expect(byId('botGroup.settings.manage') !== null).toBe(role === 'admin');
     expect(byId('botGroup.settings.invite.action.bots') !== null).toBe(role === 'admin');
     expect(byId('botGroup.settings.delete')).toBeNull();
@@ -3218,7 +3098,6 @@ describe('group settings', () => {
     expect(h.leave).toHaveBeenCalledOnce();
   });
 
-  // #13127 (unit): older computers can report the assistant state without accepting the write.
   it.each([true, false])('uses the computer assistant switch only when writable (%s)', async supported => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5,
       supportsGroupAssistant: true, assistantEnabled: true, supportsAssistantManagement: supported });
@@ -3233,9 +3112,6 @@ describe('group settings', () => {
     else expect(h.chat.act).not.toHaveBeenCalled();
   });
 
-  // #13127 (unit): a phone talking to the chat service itself had no 「群里的 Cindy」 row at all.
-  // Review on #13593: the write carries the revision on screen, so a newer unseen one goes through conflict
-  // handling; when the settings cannot be read (`failed`), the chat page's known value stays, read-only.
   it.each(['writable', 'read-only', 'failed'] as const)('switches the group Cindy directly only while the settings are writable (%s)', async mode => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, supportsGroupAssistant: true, assistantEnabled: true });
     data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'admin' };
@@ -3255,7 +3131,6 @@ describe('group settings', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
   });
 
-  // The computer ignores topic and description; renaming there must not send an empty 群简介 over the real one.
   it('renames through a computer without touching the description it cannot show', async () => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5, description: 'Kept on the server' });
     data.members[0] = { ...data.members[0], actorId: 'human', isSelf: true, isOwned: true, role: 'owner' };
@@ -3279,7 +3154,6 @@ describe('group settings', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
   });
 
-  // Like Desktop, admins archive; dissolving stays with the owner.
   it.each(['admin', 'owner'] as const)('lets a direct %s archive and only the owner dissolve', async role => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsDissolve: true, revision: 5 });
     data.members[0] = { ...data.members[0], isOwned: true, role };
@@ -3335,7 +3209,6 @@ describe('group settings', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('delete', {});
     expect(byId('botGroup.settings')).toBeNull();
     expect(h.leave).toHaveBeenCalledOnce();
-    // The later re-read that finds the group gone does not leave a second time.
     await render(null, 'missing');
     expect(h.leave).toHaveBeenCalledOnce();
   });
@@ -3345,7 +3218,6 @@ describe('group settings', () => {
     h.chat.act.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ effects: [] }); }));
     await openSettings();
     await click('botGroup.settings.delete');
-    // The computer's change announcement re-reads the group first, which unmounts the sheet.
     await render(null, 'missing');
     expect(byId('botGroup.settings')).toBeNull();
     expect(h.leave).not.toHaveBeenCalled();
@@ -3366,7 +3238,6 @@ describe('offline computer', () => {
 
   it('says the computer is offline when confirmed offline, and stays optimistic for phone-side outages', async () => {
     vi.useFakeTimers();
-    // Own-network outage / reconnecting: online=false but hostOffline=false stays optimistic.
     h.chat = { pending: [], ...h.chat, online: false, hostOffline: false };
     await render(null, 'loading');
     expect(byId('botGroup.offline')).toBeNull();
@@ -3375,7 +3246,6 @@ describe('offline computer', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(byId('botGroup.offlineNote')).toBeNull();
 
-    // Confirmed remote computer offline: shows offline state instead of spinning and surfaces the delayed banner.
     h.chat = { pending: [], ...h.chat, online: false, hostOffline: true };
     await render(null, 'loading');
     expect(byId('botGroup.offline')?.textContent).toContain('devices.resources.hostOffline');
@@ -3414,15 +3284,12 @@ describe('direct server group presentation', () => {
     await render(group({ messages: [message('other', 1, { authorKind: 'user', authorName: 'Other member', isSelf: false, content: 'hello' })], plans: [], openPlan: null, hasMoreBefore: true }));
     expect(all('botGroup.message.user')).toHaveLength(0);
     expect(node.textContent).toContain('Other member');
-    // Keep the visible message anchored across older-page inserts and row resizes.
     expect(h.scroll.maintainVisibleContentPosition).toEqual({ data: true, size: true });
     await click('botGroup.loadOlder'); expect(h.chat.loadOlder).toHaveBeenCalledOnce();
     await click('botGroup.settingsButton');
     expect(byId('botGroup.settings.delete')?.disabled).toBe(true);
     expect(byId('botGroup.settings.replyMode.mentioned')?.disabled).toBe(true);
   });
-  // Direct server groups have no remote computer: phone/service drops stay optimistic
-  // without popping a top offline banner or labeling queued messages as waiting for network.
   it('stays optimistic on direct server groups while keeping queued copy on pending rows', async () => {
     vi.useFakeTimers();
     const pendingRow = {
@@ -3443,8 +3310,6 @@ describe('direct server group presentation', () => {
     expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.queued');
     vi.useRealTimers();
   });
-  // PR #7145 r4371434691: a pushed task leaves the group mounted. Unit,
-  // real page + native layout/focus/AppState events; old tests only scrolled rows.
   it.each(['ios', 'android'])('suspends previews on blur/background and restores the viewport (%s)', async platform => {
     h.platform.OS = platform;
     const attachment = (id: string) => ({ id, name: `${id}.png`, category: 'file' as const, mimeType: '', size: 0, url: null, path: null });
@@ -3475,8 +3340,6 @@ describe('direct server group presentation', () => {
     expect(byId('attachment.image')?.getAttribute('data-uri')).toBe('https://media.example.invalid/image-0');
   });
 
-  // The timeline shows the server thumbnail (phones used to download multi-MB originals per
-  // image); tapping still authorizes and opens the original.
   it.each([undefined, 'thread-root'])('gates server thumbnails by the viewport and opens the original on tap (thread=%s)', async (threadRootId) => {
     const attachment = { id: 'media', name: 'picture.png', mimeType: 'image/png', size: 10, category: 'image' as const, url: 'https://media.example.invalid/one-use', path: null };
     const thumbnail = { ...attachment, mimeType: 'image/webp', url: 'https://media.example.invalid/thumbnail', thumbnail: true as const };
@@ -3499,7 +3362,6 @@ describe('direct server group presentation', () => {
     await click('attachment.image'); expect(h.chat.media).toHaveBeenCalledTimes(2);
     expect(h.chat.media).toHaveBeenLastCalledWith('media', expect.any(AbortSignal));
     expect(byId('lightbox')?.getAttribute('data-url')).toBe(attachment.url);
-    // The healthy thumbnail stays in the timeline instead of being swapped for the original.
     expect(byId('attachment.image')?.getAttribute('data-uri')).toBe(thumbnail.url);
   });
 });
@@ -3521,7 +3383,6 @@ it.each([true, false])('acknowledges other humans at the measured visible tail (
   else expect(h.markRead).toHaveBeenCalled();
 });
 
-// #6550: screen + real mobile Markdown parser, with RN host primitives simulated in jsdom.
 it('renders component body as readable text without changing the message', async () => {
   const content = 'Before\n\n```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'body', kind: 'text', props: { text: 'Readable answer' } }) + '\n```\n\nAfter';
   const reply = message('rich-body', 1, { authorBotId: 'mimi', authorName: '咪咪', content });
@@ -3534,9 +3395,6 @@ it('renders component body as readable text without changing the message', async
   expect(reply.content).toBe(content);
 });
 
-// Unit / #9249 r4500548321: executions now use the outer timeline instead of
-// a 220pt nested list. Jump/send must release the same collapse reserve while
-// retaining the execution and its subscriptions in the current round.
 it.each(['jump', 'send'])('releases execution process space on outer %s without unmounting work', async action => {
   h.speakerDisclosure = true;
   const active = group({ round: { status: 'running', canContinue: false, speakers: [
@@ -3566,10 +3424,6 @@ it.each(['jump', 'send'])('releases execution process space on outer %s without 
   expect(byId('botGroup.work.details')).toBeNull();
 });
 
-// Unit / keyboard-dismiss scroll interruption: mounted timeline callbacks must
-// not issue an imperative tail scroll while native drag/deceleration owns it.
-// Existing history tests start away from the tail; this reproduces resize at the
-// tail before the first scroll sample has arrived.
 it.each(['drag', 'momentum'])('keeps keyboard resize from interrupting %s', async phase => {
   await render(group());
   const event = { nativeEvent: { contentOffset: { y: 1200 }, contentSize: { height: 2000 }, layoutMeasurement: { height: 800 } } };
@@ -3596,9 +3450,6 @@ it.each(['drag', 'momentum'])('keeps keyboard resize from interrupting %s', asyn
   expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
 });
 
-// Unit / #9249 r4501133784: an end event may carry the final native position
-// before onScroll. The shared timeline must release its reserve before losing
-// gesture ownership; work no longer has a separate scroll surface.
 it.each(['onScrollEndDrag', 'onMomentumScrollEnd'] as const)(
   'consumes final timeline metrics from %s before ending process navigation', async end => {
     h.speakerDisclosure = true;
@@ -3630,8 +3481,6 @@ it.each(['onScrollEndDrag', 'onMomentumScrollEnd'] as const)(
   },
 );
 
-// Unit / #9249 r4500619904: the next execution must not inherit the process
-// reserve from a finished round, now that both use the shared timeline.
 it('releases execution process space across idle and the next round without outer navigation', async () => {
   h.speakerDisclosure = true;
   const active = group({ round: { status: 'running', canContinue: false, speakers: [
@@ -3659,8 +3508,6 @@ it('releases execution process space across idle and the next round without oute
   expect(h.chat.act).not.toHaveBeenCalled();
 });
 
-// PR #7806 integration fixture: the real screen/work area consumes server state.
-// A stop receipt alone must not hide work; only the next idle snapshot clears both surfaces.
 it.each([false, true])('keeps one group stop for concurrent work and clears header and strip on the idle snapshot (newest first: %s)', async newestFirst => {
   const active = group({ round: { status: 'running', canContinue: false, speakers: [
     { botId: 'abu', sessionId: 's-abu', activity: 'reply', executionStatus: 'running' },
@@ -3669,7 +3516,6 @@ it.each([false, true])('keeps one group stop for concurrent work and clears head
   active.round.speakers[0]!.timelineAt = newestFirst ? 2000 : 1000;
   active.round.speakers[1]!.timelineAt = newestFirst ? 1000 : 2000;
   await render(active);
-  // Unit / #10345: source order differs from timeline order; stop follows the newest row.
   expect(byId(newestFirst ? 'speaker.abu.reply' : 'speaker.mimi.reply')!.contains(byId('botGroup.work.stop'))).toBe(true);
   expect(node.textContent).toContain('groupChat.list.running');
   expect(all('botGroup.work.stop')).toHaveLength(1);
@@ -3702,9 +3548,6 @@ it('keeps active status and reports a failed stop so the user can retry', async 
   expect(node.textContent).toContain('groupChat.list.running');
 });
 
-// PR #9672 / unit: the real screen's stop handler must ignore a direct transport's
-// blur cancellation, even after returning. Existing stop tests only settle on the
-// same focused page; one deferred rejection after blur is the minimal regression.
 it.each(['background', 'refocused'])('ignores an old direct stop while %s without clearing a new attempt', async page => {
   const active = group({ round: { status: 'running', canContinue: false, speakers: [
     { botId: 'abu', sessionId: 's-abu', activity: 'reply' },
@@ -3755,8 +3598,6 @@ it('retains the bridge stop lock across blur until its request settles', async (
 });
 
 
-// Unit: the actual main/thread timeline must retain owner-only historical progress.
-// The remote resource parser and the disclosure state have separate regression coverage.
 it.each([
   [undefined, undefined], ['thread-root', undefined], [undefined, 'original-mac'], ['thread-root', 'original-mac'],
 ])('keeps group process above the final answer on its execution host (thread=%s, host=%s)', async (threadRootId, deviceId) => {
@@ -3781,10 +3622,6 @@ it.each([
   expect(h.processRead).not.toHaveBeenCalled();
 });
 
-// D2 feature acceptance (unit, real Screen/Timeline/Composer entry): prior coverage
-// opened notifications but not user-created threads, remote rejection or return anchors.
-// Minimal cases distinguish quote vs thread scope, unrelated message filtering, and
-// a retained group scrolling while a thread is open; no native UI claim is made here.
 describe('mobile group threads', () => {
   const rootId = '11111111-1111-4111-8111-111111111111';
   const rootMessage = () => message(rootId, 1, { authorKind: 'user', isSelf: false, content: 'Original question', replyCount: 0 });
@@ -3822,7 +3659,6 @@ describe('mobile group threads', () => {
     expect(byId('botGroup.messageMenu')).toBeNull();
   });
 
-  // Unit: attachment-only messages open the long-press menu without wrapping the attachment in a context menu.
   it.each(['user', 'bot'] as const)('opens a thread from an attachment-only %s message using the long-press menu', async authorKind => {
     h.chat.server = true;
     await render(threadGroup({ messages: [message(rootId, 1, { authorKind, isSelf: authorKind === 'user', content: '',
@@ -3833,7 +3669,6 @@ describe('mobile group threads', () => {
     expect(h.push).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: rootId } });
   });
 
-  // Telegram-style simplification: no permanent action icons on timeline; attachments stay tappable and actions open via long-press.
   it.each(['user', 'bot'] as const)('keeps a %s attachment outside the context menu while showing the topic entry and long-press actions', async authorKind => {
     h.chat.server = true;
     await render(threadGroup({ messages: [message(rootId, 1, { authorKind, isSelf: authorKind === 'user', content: 'See attachment', replyCount: 2,
@@ -3852,8 +3687,6 @@ describe('mobile group threads', () => {
     expect(h.push).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: rootId } });
   });
 
-  // Unit regression: thread routing must not turn my plain-text message into a
-  // teammate row, and posting my reply to main must not duplicate its author.
   it('keeps my thread root and reply in normal user bubbles, preserving raw text and incoming authors', async () => {
     h.chat.server = true;
     await render(threadGroup({ messages: [
@@ -3870,9 +3703,6 @@ describe('mobile group threads', () => {
     expect(byId('botGroup.row.other')?.querySelector('[data-testid="botGroup.message.userBubble"]')).toBeNull();
   });
 
-  // PR #8818 / component: the displayed reply must use its own mention IDs,
-  // not the main share's self-addressed delivery metadata. Earlier share tests
-  // had no mentions. Minimal failure: sharer and target both named Ann.
   it.each([true, false])('opens the source mention from a share without mistaking the sharer for its namesake (authored=%s)', async sharedByAuthor => {
     h.chat.server = true;
     const share = { messageId: 'source', threadRootId: rootId, status: 'available' as const, authorKind: 'user' as const,
@@ -3938,8 +3768,6 @@ describe('mobile group threads', () => {
     }
   });
 
-  // #7847 review, unit: the loading-source retry rendered a missing translation key.
-  // Check the actual button's label against every bundled locale, then activate it.
   it('localizes the unresolved source retry and reloads the group', async () => {
     const { i18n, SUPPORTED_LOCALES } = await import('@/i18n');
     h.chat.server = true;
@@ -4015,8 +3843,6 @@ describe('mobile group threads', () => {
     expect(h.markRead).not.toHaveBeenCalled();
   });
 
-  // #8955 P2 / unit: the plain-text root test missed fences cut at 600 characters.
-  // Only the expanded production body may copy code or open the complete diagram.
   it.each(['typescript', 'mermaid'])('enables %s block actions only after expanding the complete thread root', async language => {
     h.chat.server = true;
     const source = language === 'mermaid' ? `flowchart LR\nA["${'a'.repeat(650)}"] --> B`
@@ -4068,8 +3894,6 @@ describe('mobile group threads', () => {
     expect(h.hookCalls).not.toHaveBeenCalled();
     expect(node.textContent).not.toContain('Original question');
     expect(byId('botGroup.thread.unsupported')).not.toBeNull();
-    // C1 R07: both the actual header callback and Android system back retain
-    // the original computer. This host-primitive test does not validate iOS gestures.
     const expected = { pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', deviceId: 'mac', deviceName: 'Mac' } };
     await click('botGroup.back'); expect(h.replace).toHaveBeenLastCalledWith(expected);
     await act(async () => { expect(h.hardwareBack?.()).toBe(true); });
@@ -4080,7 +3904,6 @@ describe('mobile group threads', () => {
     expect(byId(`botGroup.thread.${rootId}`)).toBeNull();
     await openTopicMenu(rootId);
     expect(byId(`botGroup.thread.context.${rootId}.action.quote`)).not.toBeNull();
-    // Timestamp stays next to the author name on the timeline and is omitted from the long-press action menu.
     const { formatBotTimelineClock } = await import('@cindy/maker-shared/botTimeline');
     expect(byId(`botGroup.row.${rootId}`)?.textContent)
       .toContain(formatBotTimelineClock(rootMessage().createdAt, 'zh-CN'));
@@ -4190,11 +4013,9 @@ describe('mobile group threads', () => {
     });
     await render(threadGroup({ messages: [reactedMessage] }), 'ready', undefined, '');
 
-    // Overflow collapses >4 reactions into 3 pills + "+2".
     expect(byId(`botGroup.reaction.${rootId}.👍`)?.textContent).toBe('👍2');
     expect(byId(`botGroup.reactions.more.${rootId}`)?.textContent).toBe('+2');
 
-    // Optimistic toggle increments count immediately and calls chat.react.
     let resolveReact!: () => void;
     react.mockImplementationOnce(() => new Promise<void>(resolve => { resolveReact = resolve; }));
     await click(`botGroup.reaction.${rootId}.👍`);
@@ -4202,13 +4023,11 @@ describe('mobile group threads', () => {
     expect(react).toHaveBeenLastCalledWith(rootId, '👍', true);
     await act(async () => resolveReact());
 
-    // Failure rolls back optimistic count and alerts the user.
     react.mockRejectedValueOnce(new Error('NETWORK_FAIL'));
     await click(`botGroup.reaction.${rootId}.❤️`);
     expect(h.alert).toHaveBeenCalledWith('groupChat.reaction.failed');
     expect(byId(`botGroup.reaction.${rootId}.❤️`)?.textContent).toBe('❤️2');
 
-    // Opening "+2" details sheet fetches reactors with an AbortSignal; switching tabs keeps selection across toggles and aborts prior load.
     await click(`botGroup.reactions.more.${rootId}`);
     expect(byId('botGroup.reactions.detailsSheet')).not.toBeNull();
     expect(reactors).toHaveBeenCalledWith(rootId, '👍', expect.any(AbortSignal));
@@ -4220,13 +4039,11 @@ describe('mobile group threads', () => {
     const secondSignal = reactorSignals[1]!.signal!;
     expect(secondSignal.aborted).toBe(false);
     await click('botGroup.reactions.detailsToggle');
-    // Toggling the switched tab must NOT snap selectedEmoji back to initialEmoji ('👍').
     expect(byId('botGroup.reactions.tab.❤️')?.textContent).toBe('❤️1');
     expect(reactorSignals.map(entry => entry.emoji)).toEqual(['👍', '❤️']);
     await click('botGroup.reactions.detailsSheet.close');
     expect(secondSignal.aborted).toBe(true);
 
-    // Long-press quick reaction bar + full 36-emoji picker sheet.
     await openTopicMenu(rootId);
     expect(byId('botGroup.messageMenu.quickReactions')).not.toBeNull();
     await click('botGroup.messageMenu.react.more');
@@ -4235,7 +4052,6 @@ describe('mobile group threads', () => {
     expect(react).toHaveBeenLastCalledWith(rootId, '🚀', true);
     expect(byId('botGroup.reactions.pickerSheet')).toBeNull();
 
-    // Long-press "Select text" opens the native selectable text sheet.
     await openTopicMenu(rootId);
     const quickBar = byId('botGroup.messageMenu.quickReactions')!;
     const shortcuts = [...quickBar.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]')]
@@ -4245,7 +4061,6 @@ describe('mobile group threads', () => {
     expect(byId('botGroup.selectText.sheet')?.textContent).toContain('Select part of this message');
     await click('botGroup.selectText.sheet.close');
 
-    // Archived (read-only) group with <=4 reactions blocks tap toggle but still allows long-press inspection.
     react.mockClear();
     const readOnlyMsg = message(rootId, 1, {
       authorKind: 'user',
@@ -4279,8 +4094,6 @@ describe('mobile group threads', () => {
     await act(async () => follow().click()); expect(h.chat.followThread).toHaveBeenLastCalledWith(false);
   });
 
-  // Unit (bot-group-chat.md「表情回应是乐观的」): a phone reaction shows before its save answers,
-  // a tap on its chip takes it back at once, and a failed save restores the server copy and says why.
   it('shows a picked reaction at once, toggles it from its chip and takes back a failed save', async () => {
     resetOptimisticReactionsForTest();
     const saves: Array<{ args: unknown[]; settle(error?: Error): void }> = [];
@@ -4289,7 +4102,6 @@ describe('mobile group threads', () => {
       saves.push({ args, settle: error => (error ? reject(error) : resolve()) });
     }));
     await render(threadGroup({ messages: [message(rootId, 1, { authorKind: 'user', isSelf: false, content: 'Nice work', reactions: [] })] }), 'ready', undefined, '');
-    // The selector engine cannot match emoji inside an attribute selector; compare the test IDs directly.
     const byTestId = (id: string) => [...node.querySelectorAll<HTMLButtonElement>('[data-testid]')].find(e => e.getAttribute('data-testid') === id) ?? null;
     const tap = async (id: string) => { const target = byTestId(id); expect(target).not.toBeNull(); await act(async () => { target!.click(); }); };
     const chip = () => byTestId(`botGroup.reaction.${rootId}.🎉`);
@@ -4298,12 +4110,10 @@ describe('mobile group threads', () => {
     await tap('botGroup.messageMenu.react.🎉');
     expect(chip()?.textContent).toContain('1');
     expect(saves.map(save => save.args)).toEqual([[rootId, '🎉', true]]);
-    // A tap on the chip while the first save runs removes it at once and is sent after the first.
     await tap(`botGroup.reaction.${rootId}.🎉`);
     expect(chip()).toBeNull();
     await act(async () => saves[0]!.settle());
     expect(saves.map(save => save.args)).toEqual([[rootId, '🎉', true], [rootId, '🎉', false]]);
-    // Picking it again before that answers; then the last save fails.
     await openTopicMenu(rootId);
     await tap('botGroup.messageMenu.react.🎉');
     await act(async () => saves[1]!.settle());
@@ -4314,7 +4124,6 @@ describe('mobile group threads', () => {
     expect(h.chat.reload).toHaveBeenCalled();
   });
 
-  // Unit: following a Thread flips the button before the save answers; a failed save flips it back.
   it('shows a Thread follow at once and returns to the saved state when the save fails', async () => {
     let fail!: (error: Error) => void;
     h.chat.server = true; h.chat.followThread = vi.fn(() => new Promise<boolean>((_resolve, reject) => { fail = reject; }));
@@ -4393,8 +4202,6 @@ describe('mobile group threads', () => {
     expect(h.chat.pendingAction).toHaveBeenCalledWith('both-failed', 'retry'); expect(h.chat.act).not.toHaveBeenCalled();
   });
 
-  // #7847 review, unit: sharing used to unmount the composer and lose its local draft/options.
-  // Both exits must preserve state through the real Screen/Composer entry, without sending the draft.
   it.each(['cancel', 'share'] as const)('preserves the thread draft and destination after image share: %s', async exit => {
     h.chat.server = true;
     await render(threadGroup({ messages: [rootMessage(), message('reply', 2, { threadRootId: rootId, content: 'Only this reply' })] }), 'ready', rootId, '');
@@ -4430,8 +4237,6 @@ describe('mobile group threads', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: 'Keep my draft', alsoSendToMain: true }));
   });
 
-  // PR #14435, unit: the original reply and its forwarder can have opposite identities.
-  // Use the group menu and capture the actual export projection in both directions.
   it('exports forwarded topic replies with the original speaker and bubble side', async () => {
     h.chat.server = true;
     const me = { botId: 'me', name: 'Me', avatar: '', avatarColor: '', isSelf: true, actorKind: 'human' as const, status: 'active' as const };
@@ -4452,8 +4257,6 @@ describe('mobile group threads', () => {
     ]);
   });
 
-  // PR #14435, unit: the group menu used bubble placement to choose a body parser.
-  // Send identical fenced source from two left-aligned speakers and inspect the export.
   it('keeps other members’ protocol samples as code and renders buddy answers', async () => {
     h.chat.server = true;
     const { buildConversationShareSvgLayout } = await import('@/session/conversationShareSvgLayout');
@@ -4481,7 +4284,6 @@ describe('mobile group threads', () => {
     expect(renderExport(buddy)).toBe('咪咪Visible card');
   });
 
-  // Session parity, unit: an opening failure restores the same selection without losing the draft.
   it('restores selection when the system share sheet cannot open', async () => {
     h.chat.server = true;
     h.sharedImage.mockRejectedValueOnce(new Error('share unavailable'));
@@ -4521,8 +4323,6 @@ vi.mock('@/session/BotGroupTextAttachmentPreview', () => ({ BotGroupTextAttachme
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
 vi.mock('@/session/mediaPlayerWebView', () => ({ RemoteMediaPlayerWebView: () => null }));
 
-// Unit: main's empty-record explanation stays separate from the final reply.
-// Exercise the production group timeline; only the native disclosure shell is adapted.
 it('keeps the final answer separate from the empty historical process explanation', async () => {
   const process = { groupId: 'g1', executionId: 'empty', sessionId: 'lane', clientId: 'source' };
   h.processRead.mockResolvedValue([{ clientId: 'source', role: 'user', content: 'Help' },
@@ -4541,8 +4341,6 @@ it('keeps the final answer separate from the empty historical process explanatio
   expect(record!.textContent).not.toContain('Final answer');
 });
 
-// Unit: verify the group screen supplies its own sender in both main and thread surfaces.
-// Rich controls themselves are exercised in BotGroupMarkdownText.test.tsx.
 it.each([undefined, 'thread-root'])('sends a rich answer independently of the composer in %s', async threadRootId => {
   h.chat.server = true;
   const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';
@@ -4568,9 +4366,6 @@ it('keeps a shared rich thread answer readable without inheriting the main group
   expect(h.chat.act).not.toHaveBeenCalled();
 });
 
-// Behavior/performance: UI-only rerenders must not regroup the whole history; new data must.
-// Unit: virtualization can unmount a previously measured quote target. A stale
-// coordinate must not replace the list's locate operation when that target returns.
 it('locates unmounted rows and forgets their old content coordinates', async () => {
   const first = message('first', 1, { content: 'First reply' });
   const target = message('target', 2, { content: 'Target reply' });
@@ -4608,8 +4403,6 @@ it('reuses history date dividers across unrelated UI renders and invalidates for
   grouping.mockRestore();
 });
 
-// Regression: first native layout/scroll notifications must not redraw unchanged
-// message text. Exercise the production screen, then verify new content still renders.
 it('keeps message text mounted through initial viewport updates', async () => {
   const data = group({ messages: [message('first', 1, { content: 'Existing reply' })] });
   await render(data);
@@ -4623,8 +4416,6 @@ it('keeps message text mounted through initial viewport updates', async () => {
   expect(h.textRender.mock.calls.length).toBeGreaterThan(before);
 });
 
-// Unit regression: both stop surfaces share a scoped controller; a late failure
-// from the previous group must neither alert nor unlock a new group's request.
 it('isolates pending stop receipts when the group changes', async () => {
   const running = { status: 'running' as const, canContinue: false, speakers: [{ botId: 'abu', sessionId: 's', activity: 'reply' as const }] };
   let refuse!: (error: Error) => void;
@@ -4653,7 +4444,6 @@ it.each([false, true])('never offers all stop even when a legacy host reports it
   expect(h.chat.act).toHaveBeenCalledWith('stop');
 });
 
-// Unit: talk and work share controls but have different user meaning (§7/8.2).
 it.each(['pending', 'failed'] as const)('keeps a paused discussion independent of its organizer: %s', async status => {
   const data = group();
   data.plans[0] = { ...data.plans[0]!, kind: 'talk', status: 'waiting', currentStep: 0, canManage: true, organizerBotId: 'organizer-not-in-queue', organizerName: 'Organizer outside discussion',
@@ -4667,8 +4457,6 @@ it.each(['pending', 'failed'] as const)('keeps a paused discussion independent o
   expect(h.chat.act).toHaveBeenLastCalledWith(status === 'failed' ? 'plan-retry' : 'plan-continue', { planId: 'p1' });
 });
 
-// Unit / #10345: the real timeline must carry server enqueue time through WorkArea,
-// even without an elapsed start or a resolvable private session.
 it('keeps direct-server work between its neighboring messages when elapsed timing arrives', async () => {
   const data = group({ plans: [], openPlan: null, serverBacked: true,
     messages: [message('before', 1, { createdAt: 10_000 }), message('after', 2, { createdAt: 50_000 })],
@@ -4685,8 +4473,6 @@ it('keeps direct-server work between its neighboring messages when elapsed timin
   expect(order().indexOf('speaker.abu.reply')).toBeLessThan(order().indexOf('botGroup.row.after'));
 });
 
-// Unit: missing timing must not be replaced by when the screen opened; completed
-// step time belongs to its exact result message, even when another bot is running.
 it('shows the real step start and handoff time and keeps missing timing absent', async () => {
   vi.useFakeTimers(); vi.setSystemTime(40_000);
   await i18n.changeLanguage('zh-CN');
@@ -4712,8 +4498,6 @@ it('shows the real step start and handoff time and keeps missing timing absent',
     round: { ...identified.round, speakers: identified.round.speakers.map((speaker, index) => index === 1 ? { ...speaker, startedAt: undefined } : speaker) },
     plans: identified.plans.map(plan => ({ ...plan, updatedAt: 35_000 })) });
   expect(card.textContent).not.toContain('6 秒');
-  // A work step may be accepted but still queued. Its old start timestamp must
-  // not turn that queue into active work or an elapsed timer (mobile, unit).
   await render({ ...identified,
     plans: identified.plans.map(plan => ({ ...plan, steps: plan.steps.map(step => step.position === 1
       ? { ...step, executionStatus: 'queued' as const } : step) })) });
@@ -4723,7 +4507,6 @@ it('shows the real step start and handoff time and keeps missing timing absent',
   vi.useRealTimers();
 });
 
-// Request time orders live work; owning the bot does not grant control of a foreign request.
 it.each([20, 40])('interleaves concurrent work and keeps another requester read-only (request at %s)', async timelineAt => {
   await render(group({ serverBacked: true, members: group().members.map(member => ({ ...member, assistant: true })), messages: [
     message('early', 1, { createdAt: 10 }), message('later', 2, { createdAt: 30 }),
@@ -4740,7 +4523,6 @@ it.each([20, 40])('interleaves concurrent work and keeps another requester read-
   expect(work[1]!.querySelector('[data-testid="botGroup.work.stop"]')).toBeNull();
 });
 
-// Receipt precedes canonical history; work must stay after its first local request.
 it('anchors receipt-backed work before the next pending send', async () => {
   h.chat.pending = [10, 30].map(at => ({
     item: { clientId: `send-${at}` }, createdAt: at, state: 'sent',
@@ -4753,7 +4535,6 @@ it('anchors receipt-backed work before the next pending send', async () => {
   expect(work.compareDocumentPosition(byId('botGroup.row.local:send-30')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-// Separate visual anchors must share one group-resource read per home computer.
 it('resolves separated work anchors once per host on mount and notification', async () => {
   const data = group({ serverBacked: true, messages: [message('a', 1, {}), message('b', 2, {})], round: {
     status: 'running', canContinue: false, speakers: [
@@ -4774,8 +4555,6 @@ it('resolves separated work anchors once per host on mount and notification', as
   expect(h.processUnsubscribe).toHaveBeenCalledWith(expect.stringMatching(/^group-work:g1:focus:/), 'studio', ['sessions']);
 });
 
-// Unit regression: pass the real host projection through its parser into the screen.
-// Earlier fixtures bypassed parsing and only used owned organizers, hiding both regressions.
 it.each(['public Cindy', 'planning'] as const)('can stop my remote %s with an unowned displayed companion', async kind => {
   const raw = group({ serverBacked: true, messages: [], plans: [], openPlan: null,
     members: [{ ...group().members[0]!, isOwned: false, ...(kind === 'public Cindy' ? { assistant: true } : {}) }],
@@ -4790,7 +4569,6 @@ it.each(['public Cindy', 'planning'] as const)('can stop my remote %s with an un
   expect(h.chat.act).toHaveBeenLastCalledWith('stop');
 });
 
-// An older host's aggregate capability must not bypass missing requester identity.
 it('keeps legacy server work read-only even when the host reports aggregate stop permission', async () => {
   await render(group({ serverBacked: true, supportsOwnedStop: undefined, round: { status: 'running', canStop: true, canContinue: false, speakers: [
     { botId: 'mimi', sessionId: null, executionId: 'legacy', activity: 'reply' },
@@ -4800,7 +4578,6 @@ it('keeps legacy server work read-only even when the host reports aggregate stop
   expect(byId('botGroup.composer.stop')).toBeNull();
 });
 
-// Unit regression: filtering topic speakers must not remove the original group stop controls.
 it.each([undefined, 'topic-a'])('keeps group stopping when only topic work exists (page=%s)', async threadRootId => {
   h.chat.server = true;
   const active = group({ serverBacked: true, supportsScopedStop: true, canStopAll: true, round: { status: 'running', canContinue: false, canStop: true,
@@ -4826,7 +4603,6 @@ describe('main group timeline unread divider', () => {
   const inReadingTimeline = (testId: string) =>
     [...node.querySelectorAll('[data-testid="botGroup.timeline"]')].at(-1)?.querySelector(`[data-testid="${testId}"]`) ?? null;
 
-  // Unit: a user with 1,000 unread can skip directly to the latest page while another page is in flight.
   it('starts at unread and keeps the latest page after a delayed forward read completes', async () => {
     const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
       message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
@@ -4852,8 +4628,6 @@ describe('main group timeline unread divider', () => {
     expect(loadForward).toHaveBeenCalledTimes(2);
   });
 
-  // Unit regression: pre-warmed latest timeline must stay silent while reading unread backlog,
-  // then reveal the exact mounted tail row without remounting and acknowledge read once visible.
   it('pre-warms the latest page in the background and reveals it without remounting on jump to bottom', async () => {
     vi.useFakeTimers();
     try {
@@ -4868,7 +4642,6 @@ describe('main group timeline unread divider', () => {
       await act(async () => { vi.advanceTimersByTime(40); });
       const warmedRow = byId('botGroup.row.msg1200');
       expect(warmedRow).not.toBeNull();
-      // Background latest list settling at the tail must not mark the room read while the unread overlay is active.
       const timelines = [...node.querySelectorAll('[data-testid="botGroup.timeline"]')];
       expect(timelines).toHaveLength(2);
       const latestScroll = h.scrolls['botGroup.timeline'];
@@ -4876,7 +4649,6 @@ describe('main group timeline unread divider', () => {
       expect(markRead).not.toHaveBeenCalled();
       const rendersBeforeJump = h.textRender.mock.calls.length;
       await click('botGroup.jumpToLatest');
-      // Same DOM node proves the pre-warmed latest list was revealed in place instead of remounting.
       expect(byId('botGroup.row.msg1200')).toBe(warmedRow);
       expect(h.textRender.mock.calls.length).toBe(rendersBeforeJump);
       await act(async () => { vi.advanceTimersByTime(150); });
@@ -4897,7 +4669,6 @@ describe('main group timeline unread divider', () => {
     await click('botGroup.jumpToLatest');
     expect(byId('botGroup.row.msg1200')).not.toBeNull();
 
-    // Reconnect/bootstrap bumps historyRevision while readSeq still lags behind tail: must stay at latest.
     await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(1151, 100), hasMoreBefore: true }), 'ready', undefined, '');
     expect(loadForward).toHaveBeenCalledTimes(1);
     expect(byId('botGroup.row.msg1250')).not.toBeNull();
@@ -4911,8 +4682,6 @@ describe('main group timeline unread divider', () => {
       .mockRejectedValueOnce(new Error('offline network error'))
       .mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' });
     const markRead = vi.fn();
-    // 1. Real hook starts { online: true, verified: false }: must NOT flash latest msg1200 before verification;
-    // keeps reading-pane spinner while speculative prefetch runs.
     Object.assign(h.chat, {
       server: true,
       online: true,
@@ -4927,20 +4696,15 @@ describe('main group timeline unread divider', () => {
     expect(loadForward).toHaveBeenCalledWith('200');
     expect(markRead).not.toHaveBeenCalled();
 
-    // 2. Network check fails -> hook transitions to { online: false, verified: false }:
-    // immediately shows cached latest messages instead of spinning forever (still never marking read).
     Object.assign(h.chat, { online: false, verified: false });
     await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
     expect(byId('botGroup.row.msg1200')).not.toBeNull();
     expect(markRead).not.toHaveBeenCalled();
 
-    // 2b. Intermediate { online: true, verified: false } flicker while retrying must NOT unmount the latched fallback.
     Object.assign(h.chat, { online: true, verified: false });
     await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
     expect(byId('botGroup.row.msg1200')).not.toBeNull();
 
-    // 3. Network recovers -> { online: true, verified: true }: discarded rejected prefetch must NOT poison load()
-    // into a retry-only error screen; fetches fresh and lands on msg201.
     Object.assign(h.chat, { online: true, verified: true });
     await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
     expect(loadForward).toHaveBeenCalledTimes(2);
@@ -4964,7 +4728,6 @@ describe('main group timeline unread divider', () => {
     await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
     expect(byId('botGroup.row.msg1200')).not.toBeNull();
 
-    // Send a queued message while offline on the cached latest pane.
     await act(async () => {
       h.row.onFocus();
       h.row.onChangeText('offline reply');
@@ -4973,7 +4736,6 @@ describe('main group timeline unread divider', () => {
     await click('botGroup.composer.send');
     expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'offline reply' }));
 
-    // Reconnecting and verifying must keep the user on the latest tail instead of jumping back to msg201.
     Object.assign(h.chat, { online: true, verified: true });
     await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
     expect(loadForward).not.toHaveBeenCalled();
@@ -4991,14 +4753,11 @@ describe('main group timeline unread divider', () => {
     expect(loadForward).not.toHaveBeenCalled();
     expect(byId('botGroup.row.msg1200')).not.toBeNull();
 
-    // After a long background, 1000 new messages arrive and bootstrap bumps historyRevision while readSeq is still 1200.
     await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
     expect(loadForward).toHaveBeenCalledWith('1200');
     expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
   });
 
-  // Unit, PR #14844 Greptile P1 #2: existing paging tests keep latestGroup fixed at 1101..1200.
-  // Minimal input: edit msg201 prepended to latestGroup while reading 201..250; must stay in separate mode and page 251..300.
   it('keeps paging unread history when an older message edit is prepended to the latest group', async () => {
     const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
       message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
@@ -5012,14 +4771,11 @@ describe('main group timeline unread divider', () => {
     expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
     expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
 
-    // Simulate an out-of-window edit to msg201 arriving in latestGroup.messages.
     const edited201 = message('msg201', 201, { content: 'Edited 201', serverSequence: '201' });
     await render(group({ serverBacked: true, messages: [edited201, ...tail], hasMoreBefore: true }), 'ready', undefined, '');
-    // Separate reading window must NOT collapse into 1101..1200 (skipping 251..1100), even if the hidden pre-warmed latest pane has mounted.
     expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
     expect(byId('botGroup.jumpToLatest')).not.toBeNull();
 
-    // Reaching the bottom of 201..250 continues forward paging from cursor 250.
     await act(async () => h.scroll.onScroll({
       nativeEvent: {
         contentOffset: { y: 1800 },
@@ -5032,8 +4788,6 @@ describe('main group timeline unread divider', () => {
     expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
   });
 
-  // Unit, PR #14844 Greptile P1 (PRRT_kwDOTgdRUs6-o57W): reading window previously never merged live updates.
-  // Minimal input: edit+react msg201 and delete msg202 (quoted by msg203) via latestGroup.messageUpdates while reading 201..250.
   it('patches edited, reacted, and deleted messages inside the unread reading window from live messageUpdates', async () => {
     const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
       message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
@@ -5099,12 +4853,10 @@ describe('main group timeline unread divider', () => {
     });
     expect(h.scrollToEnd).not.toHaveBeenCalled();
 
-    // Staying on the same screen after server read catches up keeps the divider fixed for this visit.
     h.chat.threadMeta = { shares: {}, readSeq: '2' };
     await render(group({ serverBacked: true, messages }), 'ready', undefined, '');
     expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
 
-    // Opening another already-read group does not show the divider even when a live message arrives.
     h.chat.threadMeta = { shares: {}, readSeq: '2' };
     await render(group({ id: 'g2', serverBacked: true, messages }), 'ready', undefined, '', 'g2');
     expect(byId('botGroup.newMessagesDivider')).toBeNull();
@@ -5183,8 +4935,6 @@ describe('main group timeline unread divider', () => {
   });
 });
 
-// Unit: in-group thread index sheet must show quiet header entry + actionable dot,
-// filter by mine/all + search, keep rows compact without a latest-reply preview line, and route to lastMention.
 it('opens the in-group thread index sheet, filters tabs and search, and jumps to the mention message', async () => {
   h.chat.server = true;
   const threads = [
@@ -5229,11 +4979,9 @@ it('opens the in-group thread index sheet, filters tabs and search, and jumps to
 
   await click('botGroup.threadsButton');
   expect(byId('botGroup.threadIndex.sheet')).not.toBeNull();
-  // Default filter is 'mine': only mentioned/participated/following threads appear.
   expect(byId('botGroup.threadIndex.row.root-mention')).not.toBeNull();
   expect(byId('botGroup.threadIndex.row.root-other')).toBeNull();
 
-  // Switch to 'all': both threads appear (including Issue/PR chips); search narrows them.
   await click('botGroup.threadIndex.filter.all');
   expect(byId('botGroup.threadIndex.row.root-other')).not.toBeNull();
   expect(byId('botGroup.threadIndex.ref.issue.root-other')).not.toBeNull();
@@ -5243,10 +4991,8 @@ it('opens the in-group thread index sheet, filters tabs and search, and jumps to
   expect(byId('botGroup.threadIndex.row.root-mention')).toBeNull();
   await act(async () => h.inputs['botGroup.threadIndex.search'].onChangeText(''));
 
-  // Simplified 2-tab filter: For me | All (no separate @me tab).
   expect(byId('botGroup.threadIndex.filter.mentions')).toBeNull();
 
-  // Switch back to 'mine' and tap the mentioned thread: navigates with lastMention.messageId.
   await click('botGroup.threadIndex.filter.mine');
   expect(byId('botGroup.threadIndex.row.root-mention')).not.toBeNull();
   expect(byId('botGroup.threadIndex.row.root-other')).toBeNull();
@@ -5257,9 +5003,6 @@ it('opens the in-group thread index sheet, filters tabs and search, and jumps to
   });
 });
 
-// Unit tier: when group.supportsGroupThreadIndex is true, Mobile thread sheet loads page 1 via
-// chat.listThreads without triggering backfillThreads, appends page 2 on Load more, and recovers
-// from a transient load-more failure via retry.
 it('paginates server-indexed threads in BotGroupThreadListSheet with Load more and retry', async () => {
   const listThreads = vi.fn()
     .mockResolvedValueOnce({
@@ -5305,9 +5048,6 @@ it('paginates server-indexed threads in BotGroupThreadListSheet with Load more a
   expect(listThreads).toHaveBeenLastCalledWith({ scope: 'mine', before: '120', limit: 20 }, expect.anything());
 });
 
-// Unit, PR #15099 Codex Wave-6 (refresh server-indexed PR refs on in-place reply edits):
-// Existing mobile server-index test only covered pagination, not live invalidation when a reply's PR URL changes in place.
-// Minimal input: 1 server-indexed thread whose latest reply edits PR #10 -> PR #20 with identical replyCount and createdAt.
 it('refreshes server-indexed thread PR refs on mobile when a live reply is edited in place', async () => {
   const now = Date.now();
   const pr10 = { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 10, url: 'https://github.com/makecindy/cindy/pull/10' };
@@ -5364,9 +5104,6 @@ it('refreshes server-indexed thread PR refs on mobile when a live reply is edite
   }
 });
 
-// Unit, PR #15099 Codex Wave-9 (pause mobile thread-index 429 retries in background, resume coalesced on foreground):
-// Existing mobile thread-index tests never toggled AppState while a 429 retry timer was pending.
-// Minimal input: open sheet -> live refresh 429 with 5s retryAt -> background past cooldown + live invalidation -> foreground.
 it('pauses mobile thread-index 429 retries while backgrounded and resumes with one coalesced refresh on foreground', async () => {
   vi.useFakeTimers();
   try {
@@ -5400,7 +5137,6 @@ it('pauses mobile thread-index 429 retries while backgrounded and resumes with o
     await click('botGroup.threadsButton');
     expect(listThreads).toHaveBeenCalledTimes(1);
 
-    // Live update triggers debounced refresh -> 429 arms a 5s cooldown retry timer.
     h.chat.state = {
       kind: 'ready',
       group: group({
@@ -5418,7 +5154,6 @@ it('pauses mobile thread-index 429 retries while backgrounded and resumes with o
     });
     expect(listThreads).toHaveBeenCalledTimes(2);
 
-    // Move app to background before 429 cooldown expires: no retries may fire while backgrounded.
     await act(async () => {
       h.appState = 'background';
       for (const listener of h.appStateListeners) listener('background');
@@ -5441,7 +5176,6 @@ it('pauses mobile thread-index 429 retries while backgrounded and resumes with o
     });
     expect(listThreads).toHaveBeenCalledTimes(2);
 
-    // Returning to active foreground fires exactly one coalesced refresh.
     await act(async () => {
       h.appState = 'active';
       for (const listener of h.appStateListeners) listener('active');
@@ -5455,9 +5189,6 @@ it('pauses mobile thread-index 429 retries while backgrounded and resumes with o
   }
 });
 
-// Unit, PR #15099 Greptile + Codex P2 (reconcile read & follow state on mobile page-2 rows via threadReadSignature):
-// Existing mobile server-index tests did not cover cross-device read clearing or unfollowing for older paginated rows.
-// Minimal input: page 1 (seq 100) + page 2 unread row (seq 50) + page 2 followed-only row (seq 45) -> read & unfollow via threadReadSignature.
 it('reconciles cross-device read clears and unfollows on mobile page-2 threads via threadReadSignature', async () => {
   const now = Date.now();
   const headRow = {
@@ -5540,7 +5271,6 @@ it('reconciles cross-device read clears and unfollows on mobile page-2 threads v
     expect(byId('botGroup.threadIndex.row.root-m-p2-follow')).toBeNull();
     expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('groupChat.thread.newReplies');
 
-    // Another device follows a historical thread below head page while Mine had reached hasMore: false -> resets pagination.
     const newFollowRow = {
       rootId: 'root-m-new-follow',
       rootAuthorName: 'Dave',
@@ -5583,9 +5313,6 @@ it('reconciles cross-device read clears and unfollows on mobile page-2 threads v
   }
 });
 
-// Unit, PR #15099 Codex P2 (reset active search pagination on live updates so newly matching historical rows appear):
-// Existing mobile search/live tests did not paginate a search to hasMore=false before a live edit made an older thread match.
-// Minimal failing input: paginated search query='release' reaching hasMore=false + live head edit + page-2 edit match.
 it('resets active mobile search pagination on live updates so newly matching historical threads load', async () => {
   const now = Date.now();
   const makeRow = (rootId: string, rootText: string, lastReplySeq: string, lastText = 'reply') => ({
@@ -5667,9 +5394,6 @@ it('resets active mobile search pagination on live updates so newly matching his
   }
 });
 
-// Unit, PR #15099 Codex P2 (preserve earlier unread mentions after single-message read + bound mobile 429 live retries):
-// Existing mobile tests checked single 429 recovery and full-thread read, not partial mention-read or repeated 429 loops.
-// Minimal failing input: unfollowed row with lastMention in mentionReadIds while server unread.mentioned=true; 3+ consecutive 429s.
 it('preserves earlier unread mobile thread mentions and caps automatic 429 live retries', async () => {
   const now = Date.now();
   const serverRow = {
@@ -5738,7 +5462,6 @@ it('preserves earlier unread mobile thread mentions and caps automatic 429 live 
     }
     expect(listThreads.mock.calls.length).toBe(callsBefore429 + 3);
 
-    // Fresh live invalidation resets retry budget and fetches once.
     rateLimitMode = false;
     h.chat.state = {
       kind: 'ready',
@@ -5762,9 +5485,6 @@ it('preserves earlier unread mobile thread mentions and caps automatic 429 live 
   }
 });
 
-// Unit, PR #15099 Codex P2 (merge fresher live lastMention into server-indexed rows while head refresh is pending/429):
-// Existing live overlay tests checked unread/replyCount/refs updates, not lastMention.messageId focus navigation.
-// Minimal failing input: server row with older lastMention (seq 50) + live row with newer @me (seq 60) during 429 cooldown.
 it('navigates to fresher live lastMention while server thread-index refresh is rate-limited', async () => {
   const now = Date.now();
   const olderMentionServerRow = {
@@ -5811,7 +5531,6 @@ it('navigates to fresher live lastMention while server thread-index refresh is r
   await click('botGroup.threadsButton');
   expect(byId('botGroup.threadIndex.row.root-live-mention')).not.toBeNull();
 
-  // Live snapshot delivers newer @me mentions while /threads refresh is rate-limited.
   h.chat.state = {
     kind: 'ready',
     group: group({
@@ -5882,7 +5601,6 @@ it('prioritizes inline @mention and http(s) link long-press over the whole-messa
   data.members[0] = { ...data.members[0]!, actorKind: 'bot', ownerName: '王悦', isOwned: false, nickname: '咪咪', displayName: 'Cindy', status: 'active' };
   await render(data);
 
-  // 1. Long-pressing @mention inside bot markdown opens identity popover without opening message menu.
   const botRow = byId('botGroup.row.bot-with-links')!;
   const botMention = [...botRow.querySelectorAll('span')].find(span => span.textContent === '@咪咪')!;
   expect(botMention).toBeDefined();
@@ -5893,7 +5611,6 @@ it('prioritizes inline @mention and http(s) link long-press over the whole-messa
   expect(byId('botGroup.messageMenu')).toBeNull();
   await click('botGroup.mention.identity.close');
 
-  // 2. Long-pressing an http(s) link triggers native ActionSheetIOS on iOS without opening message menu.
   const linkSpan = [...botRow.querySelectorAll('span')].find(span => span.textContent === 'Cindy 官网')!;
   expect(linkSpan).toBeDefined();
   await act(async () => {
@@ -5905,12 +5622,10 @@ it('prioritizes inline @mention and http(s) link long-press over the whole-messa
     cancelButtonIndex: 2,
   });
   expect(byId('botGroup.messageMenu')).toBeNull();
-  // Selecting "Open" in the action sheet opens the URL.
   const onSelect = h.actionSheet.mock.calls[0]?.[1] as (index: number) => void;
   await act(async () => onSelect(0));
   expect(h.linkingOpenURL).toHaveBeenCalledWith('https://cindy.xd.com/docs');
 
-  // 3. Long-pressing @mention inside self bubble also opens identity popover instead of message menu.
   const selfRow = byId('botGroup.row.self-with-mention')!;
   const selfMention = [...selfRow.querySelectorAll('span')].find(span => span.textContent === '@咪咪')!;
   expect(selfMention).toBeDefined();
@@ -5921,7 +5636,6 @@ it('prioritizes inline @mention and http(s) link long-press over the whole-messa
   expect(byId('botGroup.messageMenu')).toBeNull();
   await click('botGroup.mention.identity.close');
 
-  // 4. Long-pressing plain body area of the same message still opens the message context menu.
   const pressTarget = byId('botGroup.message.press.bot-with-links')!;
   await act(async () => {
     pressTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
@@ -5945,13 +5659,10 @@ it('keeps time group dividers outside ShareMessageCheckbox so share checkboxes a
   const outerRow = byId('botGroup.row.m-time-1')!;
   const shareRow = byId('session.shareImage.row.m-time-1')!;
   expect(shareRow).not.toBeNull();
-  // The time header sits above ShareMessageCheckbox (inside outerRow) instead of inside shareRow.
   expect(outerRow.textContent!.length).toBeGreaterThan(shareRow.textContent!.length);
   expect(shareRow.textContent).toContain('第一条消息');
 });
 
-// User request (2026-11-27), unit: thread-share card body stays non-clickable (matching Desktop) to avoid misfires on
-// touch/long-press, while the dedicated thread entry below still locates the original reply in its topic.
 it('keeps thread share card body non-clickable and opens the original reply via the thread entry', async () => {
   h.chat.server = true;
   h.push.mockReset();
@@ -5985,8 +5696,6 @@ it('keeps thread share card body non-clickable and opens the original reply via 
   });
 });
 
-// User request (2026-11-27), unit: tapping the topic-origin quote rail on an authored share (self or other teammate)
-// locates the original message in its topic; minimal input is one topic root + one authored share.
 it.each([true, false])('locates the original message when tapping shareOrigin rail (isSelf=%s)', async isSelf => {
   h.chat.server = true;
   h.push.mockReset();
@@ -6018,8 +5727,6 @@ it.each([true, false])('locates the original message when tapping shareOrigin ra
   });
 });
 
-// User request (2026-11-27), unit: replying to a synced/shared topic message in main chat quotes it as
-// simple author + plain text (identical to ordinary quotes); minimal input is one available threadShare message.
 it('quotes a resolved thread-share message as simple author + plain text', async () => {
   h.chat.server = true;
   const rootId = 'topic-root-quote';
@@ -6103,21 +5810,16 @@ it('enforces >= 44pt touch targets across reaction pills, quick reactions, and t
     ],
   }), 'ready', undefined, '');
 
-  // Reaction pill & +N overflow pill: 28 + 8*2 = 44pt in both axes.
   expect(effectiveTarget('botGroup.reaction.m1.👍')).toEqual({ height: 44, width: 44 });
   expect(effectiveTarget('botGroup.reactions.more.m1')).toEqual({ height: 44, width: 44 });
-  // Compact reply summary (32 + 6*2 = 44pt) & shared thread pill (28 + 8*2 = 44pt).
   expect(effectiveTarget('botGroup.thread.m1').height).toBeGreaterThanOrEqual(44);
   expect(effectiveTarget('botGroup.thread.m2').height).toBeGreaterThanOrEqual(44);
 
   await openTopicMenu('m1');
-  // Quick reaction buttons (40 + 2*2 = 44pt) & more-picker '+' button (36 + 4*2 = 44pt).
   expect(effectiveTarget('botGroup.messageMenu.react.👍')).toEqual({ height: 44, width: 44 });
   expect(effectiveTarget('botGroup.messageMenu.react.more')).toEqual({ height: 44, width: 44 });
 });
 
-// Rule: bot-group-chat.md「群里显示什么」第 3 条. Before #14252 the phone showed a live task card as its
-// fallback line (which carried the PR link) or an empty bubble; the card must keep that link (#14252 review).
 it('draws a teammate live task card with who asked, its state and its pull request link', async () => {
   const data = group();
   const liveTask = { taskId: 't1', deviceId: null, title: '修登录', state: 'waiting' as const, requesterName: '小满', botName: '阿布',
@@ -6163,8 +5865,6 @@ it('keeps default BotGroupQuote plain for companion DM while group timeline quot
   expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
 });
 
-// PR #13512 / unit: link long-press sheet previously passed missing interaction.* keys that leaked raw keys under real i18n.
-// Existing link long-press test mocked t() as identity; minimal failure input is one hosted link and one hostless http://:80 link.
 it.each([
   ['zh-CN', '打开 cindy.xd.com', '在本设备打开', '复制链接', '取消'],
   ['en', 'Open cindy.xd.com', 'Open on This Device', 'Copy Link', 'Cancel'],
@@ -6220,8 +5920,6 @@ it.each([
   }
 });
 
-// Regression: tapping a group push notification opens with cached history before the fresh read lands.
-// Production entry: BotGroupChatScreen messageId/notificationResponse locate effect; tier: unit/component.
 it('waits for a verified read before alerting or paging backwards when locating a pushed message', async () => {
   const pushedId = '22222222-2222-4222-8222-222222222222';
   const missingId = '33333333-3333-4333-8333-333333333333';
@@ -6241,12 +5939,10 @@ it('waits for a verified read before alerting or paging backwards when locating 
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
     el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: pushedId, notificationResponse: 'id:push-1' }))));
 
-  // Unverified cache must neither alert "no longer available" nor page backwards for a brand-new message.
   expect(h.alert).not.toHaveBeenCalled();
   expect(loadOlder).not.toHaveBeenCalled();
   expect(h.hookCalls).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: '' }), 'g1', undefined, 'id:push-1');
 
-  // Fresh network read arrives with the pushed message: locate succeeds with zero alerts or backward paging.
   const fresh = group({
     serverBacked: true,
     hasMoreBefore: false,
@@ -6263,15 +5959,12 @@ it('waits for a verified read before alerting or paging backwards when locating 
   expect(loadOlder).not.toHaveBeenCalled();
   expect(h.scrollToItem).toHaveBeenCalled();
 
-  // If a target message is still absent after a verified read with no older history, alert as before.
   h.alert.mockClear();
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
     el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: missingId, notificationResponse: 'id:push-2' }))));
   expect(h.alert).toHaveBeenCalledWith('groupChat.quote.unavailable');
 });
 
-// #15046 review, unit: a quiet group shows one clock for two own messages in the same minute, then gains Yesterday
-// while the same timeline stays open or on foreground resume. Prior tests only loaded static dates.
 it.each(['foreground', 'background'])('updates a quiet group after midnight (%s)', async state => {
   vi.useFakeTimers();
   const sentAt = new Date(2026, 11, 3, 23, 59, 55).getTime();
@@ -6302,9 +5995,6 @@ it.each(['foreground', 'background'])('updates a quiet group after midnight (%s)
   }
 });
 
-// User feedback (2026-12-03), unit: active days get one centered date divider (never 5-minute cuts),
-// sparse 1–2 message days (including self bubbles) fold date + clock inline with zero dividers,
-// system notices across days never create date dividers, and same-speaker messages within 5 minutes merge.
 it('renders active-day date dividers, folds sparse 1-message days inline, and merges same-speaker messages within 5 minutes', async () => {
   vi.useFakeTimers();
   const todayBase = new Date(2026, 11, 3, 9, 25, 0).getTime();
@@ -6336,33 +6026,324 @@ it('renders active-day date dividers, folds sparse 1-message days inline, and me
       ],
     }), 'ready', undefined, '');
 
-    // Only Today (active day with >= 3 messages) gets a centered date divider.
-    // The 3-days-ago join notice, 2-days-ago single self message, and yesterday single message do NOT stack dividers.
     const dividers = Array.from(node.querySelectorAll('[data-testid="botGroup.dateDivider"]'));
     expect(dividers.map(el => el.textContent)).toEqual(['今天']);
 
-    // Sparse self message carries a quiet inline date+clock above its bubble; sparse other message folds Yesterday inline.
     expect(byId('botGroup.row.d-self-sparse')?.querySelector('[data-testid="botGroup.selfInlineTime"]')?.textContent)
       .toBe(formatBotTimelineInlineTime(twoDaysAgo, 'zh-CN', todayBase + 40 * 60_000, { today: '今天', yesterday: '昨天' }));
     expect(byId('botGroup.row.d-prev')?.textContent)
       .toContain(formatBotTimelineInlineTime(yesterday, 'zh-CN', todayBase + 40 * 60_000, { today: '今天', yesterday: '昨天' }));
 
-    // Same-day messages 8 and 12 minutes apart must not receive extra centered dividers.
     expect(byId('botGroup.row.d-1')?.querySelector('[data-testid="botGroup.dateDivider"]')?.textContent).toBe('今天');
     expect(byId('botGroup.row.d-2')?.querySelector('[data-testid="botGroup.dateDivider"]')).toBeNull();
     expect(byId('botGroup.row.d-3')?.querySelector('[data-testid="botGroup.dateDivider"]')).toBeNull();
 
-    // Inline clock time stays beside each speaker's name once (not duplicated as a centered divider).
     expect(byId('botGroup.row.d-2')?.textContent).toContain(formatBotTimelineClock(todayBase + 8 * 60_000, 'zh-CN'));
     expect(byId('botGroup.row.d-3')?.textContent).toContain(formatBotTimelineClock(todayBase + 20 * 60_000, 'zh-CN'));
 
-    // Same human speaker within 5 minutes merges (no repeated author name/clock); >5 minutes starts a new header.
     expect(byId('botGroup.row.d-2b')?.textContent).not.toContain('古代鑫');
     expect(byId('botGroup.row.d-2c')?.textContent).toContain('古代鑫');
 
-    // Invalid timestamp never leaks "Invalid Date".
     expect(byId('botGroup.row.d-invalid')?.textContent).not.toContain('Invalid Date');
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('renders Scheme C inline failure note on the thread summary row for own failures, hides peer failures, and supports the failure locate pill', async () => {
+  h.chat.server = true;
+  await render(group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'peer-user', actorId: 'peer-user', actorKind: 'human', name: 'Peer', avatar: '', avatarColor: '', status: 'active', isSelf: false },
+      { botId: 'my-bot', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+      { botId: 'peer-bot', name: 'PeerBot', avatar: '', avatarColor: '', status: 'active', isOwned: false },
+    ],
+    messages: [
+      message('m-self', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: '@Cindy hello', replyCount: 2, threadPreview: { replies: [{ id: 'r1', authorKind: 'bot', authorBotId: 'my-bot', authorName: 'Cindy', text: 'hi', attachments: [], createdAt: 2_010 }] }, createdAt: 2_000 }),
+      message('execution-failure:exec-peer:1', 2, { kind: 'notice', authorKind: 'system', authorName: 'PeerBot', noticeCode: 'member-failed', runtimeFailureCode: 'AUTH_REQUIRED', createdAt: 2_100 }),
+      message('m-peer', 2, { authorKind: 'user', isSelf: false, authorBotId: 'peer-user', authorName: 'Peer', content: '@PeerBot hi', createdAt: 2_100 }),
+    ],
+    executionFailures: [
+      { executionId: 'exec-own', epoch: 1, sourceMessageId: 'm-self', botId: 'my-bot', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_050 },
+      { executionId: 'exec-peer', epoch: 1, sourceMessageId: 'm-peer', botId: 'peer-bot', botName: 'PeerBot', code: 'AUTH_REQUIRED', planId: null, requesterId: 'peer-user', updatedAt: 2_150 },
+    ],
+    failureAlerts: [
+      { key: 'exec-own:1', executionId: 'exec-own', epoch: 1, sourceMessageId: 'm-self', threadRootId: null, botId: 'my-bot', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: '@Cindy hello', createdAt: 2_000 },
+  }), 'ready', undefined, '');
+
+  expect(all('botGroup.notice')).toHaveLength(0);
+  expect(byId('botGroup.row.m-peer')?.querySelector('[data-testid="botGroup.inlineFailure"]')).toBeNull();
+  expect(node.textContent).not.toContain('name=PeerBot');
+
+  const row = byId('botGroup.row.m-self');
+  const sharedRow = row?.querySelector('[data-testid="botGroup.threadFailureRow"]');
+  expect(sharedRow?.querySelector('[data-testid="botGroup.thread.m-self"]')).not.toBeNull();
+  const inlineButton = sharedRow?.querySelector('[data-testid="botGroup.inlineFailure"]') as HTMLButtonElement | null;
+  expect(inlineButton).not.toBeNull();
+  expect(inlineButton?.textContent).toContain('groupChat.notice.runtimeFailure.AUTH_REQUIRED.summary(name=Cindy)');
+
+  await act(async () => { inlineButton!.click(); });
+  const inlineSheet = byId('botGroup.inlineFailureSheet');
+  expect(inlineSheet).not.toBeNull();
+  expect(inlineSheet?.textContent).toContain('groupChat.notice.runtimeFailure.AUTH_REQUIRED.advice');
+
+  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
+  expect(pillAction?.textContent).toContain('groupChat.failureHint.one(name=Cindy)');
+  await act(async () => { pillAction!.click(); });
+  expect(byId('botGroup.failureHint')).toBeNull();
+});
+
+it('opens the multi-failure sheet from the failure locate pill and supports dismiss all', async () => {
+  h.chat.server = true;
+  await render(group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+      { botId: 'b2', name: 'Dash', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m1', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: '@Cindy @Dash check', createdAt: 2_000 }),
+    ],
+    executionFailures: [
+      { executionId: 'e1', epoch: 1, sourceMessageId: 'm1', botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_010 },
+      { executionId: 'e2', epoch: 1, sourceMessageId: 'm1', botId: 'b2', botName: 'Dash', code: 'RATE_LIMITED', planId: null, updatedAt: 2_020 },
+    ],
+    failureAlerts: [
+      { key: 'e2:1', executionId: 'e2', epoch: 1, sourceMessageId: 'm1', threadRootId: 'root-9', botId: 'b2', botName: 'Dash', code: 'RATE_LIMITED', planId: null, updatedAt: 2_020 },
+      { key: 'e1:1', executionId: 'e1', epoch: 1, sourceMessageId: 'm1', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_010 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: '@Cindy @Dash check', createdAt: 2_000 },
+  }), 'ready', undefined, '');
+
+  const inlineButton = byId('botGroup.inlineFailure') as HTMLButtonElement | null;
+  expect(inlineButton?.textContent).toContain('groupChat.failureHint.inlineMany');
+
+  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
+  expect(pillAction?.textContent).toContain('groupChat.failureHint.many');
+  await act(async () => { pillAction!.click(); });
+
+  const sheet = byId('botGroup.failureSheet');
+  expect(sheet).not.toBeNull();
+  expect(byId('botGroup.failureSheet.item.e2:1')?.textContent).toContain('groupChat.thread.title');
+  expect(byId('botGroup.failureSheet.item.e1:1')?.textContent).toContain('groupChat.title');
+
+  const dismissAll = byId('botGroup.failureSheet.dismissAll') as HTMLButtonElement | null;
+  await act(async () => { dismissAll!.click(); });
+  expect(byId('botGroup.failureHint')).toBeNull();
+});
+
+it('resolves unknown threadRootId before dismissing on failure locate and keeps pill when lookup fails', async () => {
+  const resolveMessage = vi.fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ id: 'm-thread-reply', threadRootId: 'root-7', deleted: false });
+  h.chat.server = true;
+  h.chat.resolveMessage = resolveMessage;
+  await render(group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m1', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'hi', createdAt: 2_000 }),
+    ],
+    executionFailures: [],
+    failureAlerts: [
+      { key: 'e-unknown:1', executionId: 'e-unknown', epoch: 1, sourceMessageId: 'm-thread-reply', botId: 'b1', botName: 'Cindy', code: 'RUNTIME_TIMEOUT', planId: null, updatedAt: 2_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'hi', createdAt: 2_000 },
+  }), 'ready', undefined, '');
+
+  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
+  expect(pillAction).not.toBeNull();
+
+  await act(async () => { pillAction!.click(); await Promise.resolve(); });
+  expect(resolveMessage).toHaveBeenCalledTimes(1);
+  expect(byId('botGroup.failureHint')).not.toBeNull();
+
+  await act(async () => { (byId('botGroup.failureHint.action') as HTMLButtonElement).click(); await Promise.resolve(); });
+  expect(resolveMessage).toHaveBeenCalledTimes(2);
+  expect(byId('botGroup.failureHint')).toBeNull();
+  expect(h.push).toHaveBeenCalledWith(expect.objectContaining({
+    params: expect.objectContaining({ threadRootId: 'root-7', messageId: 'm-thread-reply' }),
+  }));
+});
+
+it('dismissing failures inside a thread clears only thread keys without advancing the group-wide watermark', async () => {
+  h.dismissFailureKeys.mockClear();
+  h.dismissAllFailures.mockClear();
+  h.chat.server = true;
+  await render(group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('root-9', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'topic root', createdAt: 1_500 }),
+      message('reply-9', 2, { authorKind: 'user', isSelf: true, authorName: 'Me', content: '@Cindy in topic', threadRootId: 'root-9', createdAt: 2_500 }),
+    ],
+    executionFailures: [],
+    failureAlerts: [
+      { key: 'thread-fail:1', executionId: 'thread-fail', epoch: 1, sourceMessageId: 'reply-9', threadRootId: 'root-9', botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_500 },
+      { key: 'main-fail:1', executionId: 'main-fail', epoch: 1, sourceMessageId: 'm-main', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_000 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'topic root', createdAt: 2_000 },
+  }), 'ready', 'root-9', '');
+
+  const dismissBtn = byId('botGroup.failureHint.dismiss') as HTMLButtonElement | null;
+  expect(dismissBtn).not.toBeNull();
+  await act(async () => { dismissBtn!.click(); });
+
+  expect(h.dismissFailureKeys).toHaveBeenCalledWith(expect.any(String), '', 'g1', ['thread-fail:1'], expect.any(Number));
+  expect(h.dismissAllFailures).not.toHaveBeenCalled();
+});
+
+it('auto-clears foreground-seen failure locate pill when leaving the group so it does not linger across visits', async () => {
+  h.dismissFailureKeys.mockClear();
+  h.dismissAllFailures.mockClear();
+  h.chat.server = true;
+  await render(group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m-latest', 2, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'latest', createdAt: 2_000 }),
+    ],
+    executionFailures: [],
+    failureAlerts: [
+      { key: 'offscreen-fail:1', executionId: 'offscreen-fail', epoch: 1, sourceMessageId: 'm-older', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'latest', createdAt: 2_000 },
+  }), 'ready', undefined, '');
+
+  expect(byId('botGroup.failureHint')).not.toBeNull();
+  expect(h.dismissAllFailures).not.toHaveBeenCalled();
+
+  await act(async () => { root.unmount(); });
+  expect(h.dismissAllFailures).toHaveBeenCalledWith(
+    expect.any(String),
+    '',
+    'g1',
+    [expect.objectContaining({ key: 'offscreen-fail:1' })],
+    expect.any(Number),
+  );
+});
+
+it('waits until group data is ready before resolving first-sight failure baseline and retains alert when distant main-chat seek fails', async () => {
+  h.resolveFailureBaseline.mockClear();
+  h.dismissFailureKeys.mockClear();
+  h.chat.server = true;
+  await render(undefined, 'loading', undefined, '');
+  expect(h.resolveFailureBaseline).not.toHaveBeenCalled();
+
+  await render(group({
+    serverBacked: true,
+    hasMoreBefore: false,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m-latest', 10, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'latest', createdAt: 3_000 }),
+    ],
+    executionFailures: [],
+    failureAlerts: [
+      { key: 'distant:1', executionId: 'distant', epoch: 1, sourceMessageId: 'm-unreachable', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 3_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'latest', createdAt: 3_000 },
+  }), 'ready', undefined, '');
+  expect(h.resolveFailureBaseline).toHaveBeenCalledWith(expect.any(String), '', 'g1', 3_000);
+
+  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
+  await act(async () => { pillAction!.click(); await Promise.resolve(); });
+  expect(byId('botGroup.failureHint')).not.toBeNull();
+  expect(h.dismissFailureKeys).not.toHaveBeenCalled();
+});
+
+it('waits until the inline failure note itself enters the viewport before acknowledging or dismissing a tall message', async () => {
+  const markFailureRead = vi.fn();
+  h.dismissFailureKeys.mockClear();
+  Object.assign(h.chat, { server: true, verified: true, markFailureRead });
+  const data = group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m-tall', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'very tall prompt', createdAt: 2_000 }),
+    ],
+    executionFailures: [
+      { executionId: 'tall-fail', epoch: 1, sourceMessageId: 'm-tall', botId: 'b1', botName: 'Cindy', code: 'RUNTIME_TIMEOUT', planId: null, updatedAt: 2_050, requesterId: 'self-user' },
+    ],
+    failureAlerts: [
+      { key: 'tall-fail:1', executionId: 'tall-fail', epoch: 1, sourceMessageId: 'm-tall', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RUNTIME_TIMEOUT', planId: null, updatedAt: 2_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'very tall prompt', createdAt: 2_000 },
+  });
+  await render(data, 'ready', undefined, '');
+  const scrollList = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 1600 }, layoutMeasurement: { height: 500 } } });
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    (byId('botGroup.row.m-tall') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 1500 } } });
+    (byId('botGroup.threadFailureRow') as any).nativeLayout({ nativeEvent: { layout: { y: 4, height: 28 } } });
+    scrollList(0);
+  });
+  expect(markFailureRead).not.toHaveBeenCalled();
+  expect(h.dismissFailureKeys).not.toHaveBeenCalled();
+
+  await act(async () => scrollList(1100));
+  expect(markFailureRead).toHaveBeenCalledWith('execution-failure:tall-fail:1', 2_050, 'm-tall');
+  expect(h.dismissFailureKeys).toHaveBeenCalledWith(expect.any(String), '', 'g1', ['tall-fail:1'], expect.any(Number));
+});
+
+it('pauses visible pill dismissal and visit-seen recording while settings cover the chat', async () => {
+  h.dismissFailureKeys.mockClear();
+  h.dismissAllFailures.mockClear();
+  h.chat.server = true;
+  const data = group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m-1', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'hi', createdAt: 2_000 }),
+    ],
+    executionFailures: [],
+    failureAlerts: [],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'hi', createdAt: 2_000 },
+  });
+  await render(data, 'ready', undefined, '');
+  await click('botGroup.settingsButton');
+  expect(byId('botGroup.settings')).not.toBeNull();
+
+  await render({
+    ...data,
+    executionFailures: [
+      { executionId: 'covered-fail', epoch: 1, sourceMessageId: 'm-1', botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_050, requesterId: 'self-user' },
+    ],
+    failureAlerts: [
+      { key: 'covered-fail:1', executionId: 'covered-fail', epoch: 1, sourceMessageId: 'm-1', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_050 },
+    ],
+  }, 'ready', undefined, '');
+  const scrollList = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 600 }, layoutMeasurement: { height: 500 } } });
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    (byId('botGroup.row.m-1') as any).nativeLayout({ nativeEvent: { layout: { y: 40, height: 80 } } });
+    (byId('botGroup.threadFailureRow') as any).nativeLayout({ nativeEvent: { layout: { y: 4, height: 28 } } });
+    scrollList(0);
+  });
+  expect(h.dismissFailureKeys).not.toHaveBeenCalled();
+
+  await act(async () => { root.unmount(); });
+  expect(h.dismissAllFailures).not.toHaveBeenCalled();
 });

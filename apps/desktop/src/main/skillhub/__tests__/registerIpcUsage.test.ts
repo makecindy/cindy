@@ -22,8 +22,9 @@ const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const comparePublishedSkill = vi.fn();
 vi.mock('../publishedComparison', () => ({ comparePublishedSkill }));
 const showOpenDialog = vi.fn();
-const showMessageBox = vi.fn();
+const confirmInWindow = vi.fn();
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
+vi.mock('../../mainConfirmation.js', () => ({ confirmInWindow }));
 const assertTrustedAppRendererEvent = vi.fn();
 const isTrustedAppRendererWindow = vi.fn();
 const publishServiceOptions = vi.hoisted(() => ({ onProgress: null as null | ((event: unknown) => void) }));
@@ -57,7 +58,6 @@ vi.mock('electron', () => ({
   },
   dialog: {
     showOpenDialog,
-    showMessageBox,
   },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -66,7 +66,6 @@ vi.mock('electron', () => ({
   },
 }));
 
-// Captures the remote Skills provider that registerSkillhubIpc publishes when relay is online.
 const registeredRemoteProviders = vi.hoisted(
   () => [] as Array<{ list?: (context: { controllerDeviceId: string }) => Promise<unknown> }>,
 );
@@ -79,7 +78,6 @@ vi.mock('../../device-link/remoteResourceRegistry', async (importOriginal) => ({
     },
   },
 }));
-// Remote access for that provider: control enabled, owner scope current, peer still authorized.
 vi.mock('../../device-link/settings-store.desktop', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../device-link/settings-store.desktop')>()),
   readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
@@ -213,8 +211,8 @@ describe('registerSkillhubIpc usage handlers', () => {
     });
     ensureReady.mockResolvedValue({ ready: true });
     requestLocalSkillUsageAnalyticsRefresh.mockReturnValue(null);
-    showMessageBox.mockReset();
-    showMessageBox.mockResolvedValue({ response: 0 });
+    confirmInWindow.mockReset();
+    confirmInWindow.mockResolvedValue(true);
     showOpenDialog.mockResolvedValue({ canceled: true, filePaths: [] });
     getAllowedProjectRoots.mockResolvedValue(['/repo', '/old', '/new']);
     resolveExistingSkillPathForGrant.mockImplementation((candidate: string) => (
@@ -313,7 +311,6 @@ describe('registerSkillhubIpc usage handlers', () => {
       expect(win.webContents.send).not.toHaveBeenCalled();
     }
 
-    // A window can navigate away between successive progress frames.
     vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([trusted] as never);
     isTrustedAppRendererWindow.mockReturnValue(false);
     publishServiceOptions.onProgress!(feedback);
@@ -332,8 +329,6 @@ describe('registerSkillhubIpc usage handlers', () => {
     const builtInFile = path.join(builtInRoot, 'SKILL.md');
     fs.mkdirSync(builtInRoot, { recursive: true });
     fs.writeFileSync(builtInFile, '# Built in\n');
-    // Built-in protection compares the Main-owned physical root directly; it
-    // must not depend on generic discovery-root grant heuristics.
     isExistingSkillPathGranted.mockReturnValue(false);
     const { registerSkillhubIpc } = await import('../registerIpc');
     registerSkillhubIpc({
@@ -370,9 +365,6 @@ describe('registerSkillhubIpc usage handlers', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
-  // PR #12070 review: startup only warms the shared Skill preparation in the background, and
-  // that pass is rejected while a saved owner is restored. A scan must join the preparation
-  // before reading the built-in bundle, and a failed preparation must not hide the list.
   it.each([
     ['joins preparation before reading built-in Skills', false],
     ['still lists when preparation fails', true],
@@ -407,8 +399,6 @@ describe('registerSkillhubIpc usage handlers', () => {
     );
   });
 
-  // PR #12070 review: the remote Skills list served to a phone or another computer reads the
-  // same built-in bundle, so it must join the same preparation before scanning.
   it('remote Skills list joins shared preparation before reading built-in Skills', async () => {
     const order: string[] = [];
     const { registerSkillhubIpc } = await import('../registerIpc');
@@ -437,7 +427,6 @@ describe('registerSkillhubIpc usage handlers', () => {
         .resolves.toMatchObject({ collectionId: 'skills' });
       expect(order).toEqual(['prepare', 'read-built-ins', 'scan']);
     } finally {
-      // Never let an unconsumed scan result leak into later cases.
       scanAllSkills.mockReset();
     }
   });
@@ -968,8 +957,6 @@ describe('registerSkillhubIpc usage handlers', () => {
     )).resolves.toMatchObject({ success: false });
   });
 
-  // #15444: registered IPC must retain global/owned results while excluding denied roots.
-  // Existing ownership tests only exercised an all-or-nothing request. Unit tier, no external I/O.
   it.each([false, true])('reports denied roots without withholding available skills (mixed=%s)', async (mixed) => {
     const sender = { id: 44, on: vi.fn(), once: vi.fn() };
     const allowed = path.join(fixtureRoot, 'allowed');
@@ -1054,8 +1041,8 @@ describe('registerSkillhubIpc usage handlers', () => {
   );
 
   it('issues a sender-bound grant for the file selected and inspected in main', async () => {
-    showMessageBox.mockReset();
-    showMessageBox.mockResolvedValue({ response: 0 });
+    confirmInWindow.mockReset();
+    confirmInWindow.mockResolvedValue(true);
     showOpenDialog.mockResolvedValueOnce({
       canceled: false,
       filePaths: ['/selected/demo-skill.zip'],
@@ -1086,8 +1073,8 @@ describe('registerSkillhubIpc usage handlers', () => {
   });
 
   it('imports only the selected path for the grant owner and consumes a successful grant', async () => {
-    showMessageBox.mockReset();
-    showMessageBox.mockResolvedValue({ response: 0 });
+    confirmInWindow.mockReset();
+    confirmInWindow.mockResolvedValue(true);
     showOpenDialog.mockResolvedValueOnce({
       canceled: false,
       filePaths: ['/selected/demo-skill.zip'],
@@ -1139,8 +1126,8 @@ describe('registerSkillhubIpc usage handlers', () => {
     );
     expect(missing).toMatchObject({ success: false, errorCode: 'PERMISSION_DENIED' });
 
-    showMessageBox.mockReset();
-    showMessageBox.mockResolvedValue({ response: 0 });
+    confirmInWindow.mockReset();
+    confirmInWindow.mockResolvedValue(true);
     showOpenDialog.mockResolvedValueOnce({
       canceled: false,
       filePaths: ['/selected/demo-skill.zip'],
@@ -1495,24 +1482,24 @@ describe('registerSkillhubIpc usage handlers', () => {
       expect.objectContaining({ operationPath: absolutePath, aliases: expect.arrayContaining(aliases), linkOnly: false }), expect.any(Function));
   });
 
-  it('requires native confirmation for direct uninstall and never mutates on cancellation', async () => {
+  it('requires window confirmation for direct uninstall and never mutates on cancellation', async () => {
     const { event, absolutePath } = await scanLocalFixture();
-    showMessageBox.mockResolvedValueOnce({ response: 1 });
+    confirmInWindow.mockResolvedValueOnce(false);
     expect(await handlers.get('skillhub:uninstall')!(event, { absolutePath }))
       .toEqual({ success: false, errorCode: 'CANCELLED', message: '' });
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
-    expect(showMessageBox).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
-      defaultId: 1, cancelId: 1, detail: expect.stringContaining(absolutePath),
+    expect(confirmInWindow).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
+      confirmVariant: 'destructive', detail: expect.stringContaining(absolutePath),
     }));
   });
 
-  it.each(['owner', 'reload', 'source', 'project'])('revokes confirmation when %s changes while native dialog is open', async (change) => {
+  it.each(['owner', 'reload', 'source', 'project'])('revokes confirmation when %s changes while confirmation dialog is open', async (change) => {
     const { event, absolutePath } = await scanLocalFixture();
-    let approve!: (value: { response: number }) => void;
-    showMessageBox.mockImplementationOnce(() => new Promise((resolve) => { approve = resolve; }));
+    let approve!: (value: boolean) => void;
+    confirmInWindow.mockImplementationOnce(() => new Promise((resolve) => { approve = resolve; }));
     const pending = handlers.get('skillhub:uninstall')!(event, { absolutePath });
     const rejected = expect(pending).rejects.toThrow();
-    await vi.waitFor(() => expect(showMessageBox).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(confirmInWindow).toHaveBeenCalledOnce());
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
     if (change === 'owner') getCurrentDataOwnerId.mockReturnValue('another-owner');
     if (change === 'project') getAllowedProjectRoots.mockResolvedValue([]);
@@ -1522,14 +1509,11 @@ describe('registerSkillhubIpc usage handlers', () => {
       fs.mkdirSync(absolutePath);
       fs.writeFileSync(path.join(absolutePath, 'SKILL.md'), 'replacement');
     }
-    approve({ response: 0 });
+    approve(true);
     await rejected;
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
   });
 
-  // Unit regression: the real Windows dialog test can miss Number collisions.
-  // Keep that filesystem test; inject two distinct IDs that round to one Number
-  // through the production scan-to-IPC grant and native approval boundary.
   it.each(['uninstall', 'set-enabled'] as const)('rejects colliding file IDs at the %s mutation boundary', async (operation) => {
     const original = fs.statSync;
     let inode = 9007199259163327n;
@@ -1543,9 +1527,9 @@ describe('registerSkillhubIpc usage handlers', () => {
     try {
       const { event, absolutePath } = await scanLocalFixture();
       if (operation === 'uninstall') {
-        showMessageBox.mockImplementationOnce(async () => {
+        confirmInWindow.mockImplementationOnce(async () => {
           inode = replacementInode;
-          return { response: 0 };
+          return true;
         });
       } else {
         inode = replacementInode;
@@ -1559,15 +1543,15 @@ describe('registerSkillhubIpc usage handlers', () => {
     }
   });
 
-  it('does not queue repeated native uninstall dialogs from one renderer', async () => {
+  it('does not queue repeated uninstall confirmations from one renderer', async () => {
     const { event, absolutePath } = await scanLocalFixture();
-    let cancel!: (value: { response: number }) => void;
-    showMessageBox.mockImplementationOnce(() => new Promise((resolve) => { cancel = resolve; }));
+    let cancel!: (value: boolean) => void;
+    confirmInWindow.mockImplementationOnce(() => new Promise((resolve) => { cancel = resolve; }));
     const pending = handlers.get('skillhub:uninstall')!(event, { absolutePath });
-    await vi.waitFor(() => expect(showMessageBox).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(confirmInWindow).toHaveBeenCalledOnce());
     await expect(handlers.get('skillhub:uninstall')!(event, { absolutePath })).rejects.toThrow('PRECONDITION_FAILED');
-    expect(showMessageBox).toHaveBeenCalledOnce();
-    cancel({ response: 1 });
+    expect(confirmInWindow).toHaveBeenCalledOnce();
+    cancel(false);
     await pending;
   });
 

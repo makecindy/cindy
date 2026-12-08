@@ -5,7 +5,6 @@ import {
   isReadOnlyChannelToolName,
 } from '../channelToolPolicy';
 
-// Unit: the production channel approval guard accepts complete ACP command metadata, even with a display title.
 it('requires the command input for an ACP command approval', () => {
   const metadata = { acpToolKind: 'execute', acpPolicyToolName: 'Bash' };
   expect(checkChannelDestructiveToolCall('Run command', { command: 'pwd' }, metadata)).toEqual({

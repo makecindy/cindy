@@ -1,9 +1,9 @@
+import { GROUP_MESSAGE_GUIDE } from './group-message-guidance.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { RuntimeCapabilityReader } from './get_capabilities.js';
 
-/** Metadata only. Execution stays with each registered domain handler. */
 interface Control {
   key: string; domain: string; title: string; summary: string; aliases: string[];
   server?: string; tools?: string[]; section?: string; notes?: string;
@@ -77,10 +77,9 @@ export const CONTROL_CATALOG: readonly Control[] = [
   helper('tools.mcp', 'tools-and-extensions', '连接 MCP', '使用宿主的 MCP 配置表单。', ['request_mcp_setup'], ['mcp', '外部工具']),
   helper('tools.skills', 'tools-and-extensions', 'Skill 管理', '按当前宿主提供的 Skill 能力发现。', ['search_skills', 'start_skill_learning', 'publish_skill'], ['skill', '技能']),
   helper('runtimes.pi', 'runtimes-and-storage', 'Pi 托管运行环境', '读取版本、检查和安装托管 Pi；复用现有内核管理器。', ['get_pi_runtime', 'update_pi_runtime'], ['pi', '升级 pi', '更新 pi', '运行环境'], '更新不是改 JSON；正在运行的进程与后续任务使用版本分别报告。'),
-  helper('groups.messages', 'groups-and-sharing', '群聊消息与话题', '仅用于已加入的多人群聊（以当前登录人类用户身份）：查群、搜群消息、读上下文与群话题、发言/引用回复及点表情。', ['list_groups', 'get_group', 'search_group_messages', 'read_group_messages', 'list_group_threads', 'send_group_message', 'reply_group_thread', 'set_group_reaction'], ['群消息', '群聊', '查群', '搜群', '群历史', '群聊记录', '回复群', '引用回复', '群话题', '生成话题', '回复话题', '点表情', '移除表情', 'emoji', 'reaction', 'thread', 'group message', 'group chat', 'group search'], '仅当用户明确提到群聊/群消息或当前就在群内对话时使用；查个人历史任务、老对话或伙伴私聊请用 history 类（tasks.history）。'),
+  helper('groups.messages', 'groups-and-sharing', '群聊消息与话题', GROUP_MESSAGE_GUIDE, ['list_groups', 'get_group', 'search_group_messages', 'read_group_messages', 'list_group_threads', 'send_group_message', 'reply_group_thread', 'set_group_reaction'], ['以伙伴身份发群消息', 'as_teammate', '群消息', '群聊', '查群', '搜群', '群历史', '群聊记录', '回复群', '引用回复', '群话题', '生成话题', '回复话题', '点表情', '移除表情', 'emoji', 'reaction', 'thread', 'group message', 'group chat', 'group search'], '仅当用户明确提到群聊/群消息或当前就在群内对话时使用；查个人历史任务、老对话或伙伴私聊记录请用 history 类（tasks.history）。'),
   helper('application.update', 'application', 'Cindy 应用更新', '更新 Cindy 用 install_app_update，由宿主确认后通过内置更新器安装；check_app_update 仅检查版本。', ['check_app_update', 'install_app_update'], ['cindy 更新', 'cindy 升级', '更新 cindy', '升级 cindy', 'update cindy', 'upgrade cindy', 'app update'], '没有可安装更新或不支持安装时说明返回原因，不自行下载替换当前宿主。工具不可用时，在运行 Cindy 的电脑上使用设置中的“检查更新”。'),
   helper('host.diagnostics', 'application', '宿主运行态与主日志诊断', '只读查看本机或同账号在线电脑的插件运行态（含启用/批准、引擎进程数、harnessSpawnBlocked 启动闸与活跃主日志路径）及脱敏后的主日志尾部（仅 main-*.log，不含会话原文与凭证）。', ['get_plugin_runtime_status', 'read_host_logs'], ['diagnostics', 'logs', 'host logs', 'main log', 'plugin status', '日志', '主日志', '插件状态', '运行态', '排障', '诊断', '卡死']),
-  // Explicit gaps remain discoverable. Metadata must never imply a working mutation.
   ...[
     ['application.window', 'application', '窗口行为与开机启动', '唤醒、菜单栏、关闭窗口和激活点击', '窗口 开机 菜单栏 wake startup'],
     ['appearance.assets', 'appearance', '自定义壁纸导入', '自定义壁纸媒体的导入管理；主题包见 appearance.themes', '自定义壁纸 壁纸图片 custom wallpaper'],
@@ -98,16 +97,12 @@ export const CONTROL_CATALOG: readonly Control[] = [
 const EXACT_KEY_SCORE = 1_000_000;
 const EXACT_TOOL_SCORE = 900_000;
 const PHRASE_SCORE = 1_000;
-/** Rows scoring below this share of the best row are dropped from a query's results. */
 const WEAK_MATCH_RATIO = 0.2;
 const NAME_WEIGHT = 3;
-/** A Han query word found inside a longer name (“归档” in “自动归档”): that name is about something narrower. */
 const PARTIAL_NAME_WEIGHT = 2;
 const SUMMARY_WEIGHT = 1;
 const HAN = /[\u3400-\u4dbf\u4e00-\u9fff]/u;
-/** Latin words and Han runs; `_`, `.`, `-`, spaces and punctuation all separate. */
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+|[\u3400-\u4dbf\u4e00-\u9fff]+/gu) ?? [];
-/** `sessions` / `session`, `archived` / `archive`: one form for both sides of a comparison. */
 const stem = (word: string): string => {
   if (HAN.test(word)) return word;
   let out = word;
@@ -118,18 +113,6 @@ const stem = (word: string): string => {
   return out;
 };
 
-/**
- * Relevance of each item to a free-text query, by words rather than by the whole string.
- *
- * 2026-11-28: “archive session task” and “归档任务 archive session” both returned only
- * tasks.runtime, so an agent told the user Cindy had no archive tool. The whole query was
- * compared as one string: `archive_sessions` neither contains it nor is contained by it, and
- * the common words “task” / “session” / “任务” outscored everything else.
- *
- * Latin words compare by stem. A Han run has no spaces, so it is read as the catalog words it
- * contains (“归档任务” = “归档” + “任务”) plus itself. Each query word counts by how few items
- * carry it, so a word every task tool shares cannot outrank the one word that names the action.
- */
 function rankByQuery(items: readonly Control[], term: string): Map<Control, number> {
   const indexed = items.map(item => {
     const names = wordsOf([item.key, item.title, ...item.aliases, ...(item.tools ?? [])].join(' '));
@@ -187,7 +170,6 @@ const payload = (raw: unknown): Record<string, unknown> | undefined => {
 };
 const error = (errorCode: string, message: string) => ({ ok: false, errorCode, message });
 
-/** No nested business calls: discovery reads schema, never invokes a mutating handler. */
 export function createControlReader(deps: Deps) {
   function localTool(name: string, detail: boolean, allowed: ReadonlySet<string>): ToolInfo | undefined {
     const tool = deps.registry.get(name);
@@ -219,8 +201,6 @@ export function createControlReader(deps: Deps) {
     if (query.key && query.toolQuery) return error('INVALID_ARGS', 'key 与 toolQuery 不能同时使用。');
     if (query.operation && !query.key) return error('INVALID_ARGS', 'operation 需要明确的 key。');
     if (query.category && !domains.some(([id]) => id === query.category)) return error('UNKNOWN_DOMAIN', '请查询 control 目录取得领域 ID。');
-    // New registered helper operations stay searchable without adding another
-    // prompt paragraph or waiting for a hand-written product topic.
     const represented = new Set(CONTROL_CATALOG.filter(item => item.server === 'cindy_helper').flatMap(item => item.tools ?? []));
     const nativeDomains: Record<string, string> = { settings: 'application', bots: 'teammates', control: 'tasks', history: 'tasks', handoff: 'tasks', skills: 'tools-and-extensions', app_update: 'application' };
     const allowed = await deps.allowedNames();
@@ -236,7 +216,6 @@ export function createControlReader(deps: Deps) {
       if (query.operation && !control.tools?.includes(query.operation)) return error('UNKNOWN_OPERATION', '请先读取该能力列出的操作。');
       if (control.delegate) return { ok: true, control: { key: control.key, title: control.title, kind: 'delegate', summary: control.summary, availability: 'delegated', next: control.delegate } };
       const scoped = query.operation ? { ...control, tools: [query.operation] } : control;
-      // Full schemas are fetched only for an explicit operation; overview stays compact.
       const found = await toolsFor(scoped, !!query.operation, allowed);
       const operations = found.tools.map(tool => ({ name: tool.name, description: query.operation ? tool.description : tool.description.slice(0, 180),
         call: { server: control.server, tool: 'call_tool', args: { name: tool.name, ...(control.section ? { args: { section: control.section } } : {}) } },
@@ -263,14 +242,11 @@ export function createControlReader(deps: Deps) {
     const score = (item: Control) => {
       if (!term) return 1;
       if (item.key === term) return EXACT_KEY_SCORE;
-      // Agents often search with the exact tool name a prompt gave them.
       if (item.tools?.includes(term)) return EXACT_TOOL_SCORE;
-      // Match the whole action after trimming only polite prefixes and end punctuation.
       const matchesPhrase = nativeSearchPhrases[item.key]?.includes(actionPhrase);
       return (matchesPhrase ? PHRASE_SCORE : 0) + (relevance?.get(item) ?? 0);
     };
     const scored = scoped.map(item => ({ item, score: score(item) })).filter(row => row.score > 0);
-    // A long tail that only shares a common word (“任务”, “session”) is not an answer to the query.
     const floor = term ? Math.max(...scored.map(row => row.score), 0) * WEAK_MATCH_RATIO : 0;
     const matching = scored.filter(row => row.score >= floor)
       .sort((a, b) => b.score - a.score || a.item.key.localeCompare(b.item.key)).map(row => row.item);

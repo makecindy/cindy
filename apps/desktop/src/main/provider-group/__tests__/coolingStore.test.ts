@@ -1,8 +1,3 @@
-/**
- * 组内电脑冷却的落盘(docs/product-rules/provider-groups.md §5)：写入要和所在文件当前内容合并
- * (按 provider + 成员取较晚结束时间)，不能直接用调用方那份快照覆盖——否则连续冷却两台电脑时，
- * 早开始、后拿到文件锁的写入会把已经落地的那一台冷却挤丢(greptile-apps P1, PR #5792 review)。
- */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -49,7 +44,6 @@ describe('mergeCooling', () => {
     )).toEqual({ anthropic: { local: { 'claude:fable': 500_000, 'claude:sonnet': 400_000 } } });
     expect(mergeCooling({ anthropic: { local: 86_400_000 } }, {}, 1_000))
       .toEqual({ anthropic: { local: { '': 121_000 } } });
-    // 旧数字已在加载时截短；排队写入不能按拿锁时间重新延长，过期后也不能复活。
     const legacy = { anthropic: { local: 86_400_000 } };
     const migrated = { anthropic: { local: { '': 121_000 } } };
     expect(mergeCooling(legacy, migrated, 60_000)).toEqual(migrated);
@@ -67,8 +61,6 @@ describe('mergeCooling', () => {
   });
 
   it('keeps the later end time for the same member instead of blindly overwriting', () => {
-    // 旧快照里这一台冷却到 5000，调用方这次只带着更早算出的 3000(比如基于稍旧的内存状态)：
-    // 不应该把已经落地的更晚结束时间往回改。
     expect(mergeCooling(
       { anthropic: { 'device:mini:a': { '': 5_000 } } },
       { anthropic: { 'device:mini:a': { '': 3_000 } } },
@@ -103,12 +95,8 @@ describe('mergeCooling', () => {
 });
 
 describe('writeProviderGroupCooling (real file)', () => {
-  // #6928 Windows CI: the large-file case must not make later writes reprocess
-  // its payload or let a late write leak into the next test's assertions.
   beforeEach(() => { caseDir = fs.mkdtempSync(path.join(tmpDir, 'case-')); });
 
-  // PR #9998 review, unit: memory-only clearing was lost on restart. Queue an
-  // old write then clear one account; real-file reads must preserve other accounts.
   it('clears an account after pending writes without reviving its cooldown on restart', async () => {
     const until = Date.now() + 3_600_000;
     const oldWrite = coolingStore.writeSubscriptionAccountCooling({ anthropic: {
@@ -125,8 +113,6 @@ describe('writeProviderGroupCooling (real file)', () => {
   });
 
   it('512 个成员各有 64 个模型范围时全部写入并在重启读取后保留', async () => {
-    // PR #6322 review: 单范围用例低于旧 1 MiB 上限，无法发现多模型冷却整次写入失败。
-    // unit: 经真实写入/重启读取入口覆盖超过旧预算的合法多范围记录。
     const providerId = 'p'.repeat(128);
     const scopes = Object.fromEntries(Array.from({ length: PROVIDER_GROUP_COOLING_SCOPE_CAP }, (_, i) => [
       `model:${String(i).padStart(40, 'm')}`, Number.MAX_VALUE,
@@ -138,7 +124,6 @@ describe('writeProviderGroupCooling (real file)', () => {
     const file = path.join(caseDir, 'provider-group-cooling.json');
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).cooling[providerId]).toEqual(members);
     expect(fs.statSync(file).size).toBeGreaterThan(1024 * 1024);
-    // 新实例没有旧 store 的缓存，直接从实际文件恢复。
     // reset-modules: verify persisted cooldowns survive a fresh store instance.
     vi.resetModules();
     const restarted = await import('../coolingStore.js');
@@ -146,8 +131,6 @@ describe('writeProviderGroupCooling (real file)', () => {
   });
 
   it('keeps an earlier cooldown instead of discarding it on the next write (greptile-apps P1)', async () => {
-    // 模拟 PR 场景:两台电脑先后撞上限额。修复前的实现每次 updateAtomic 都是整份覆盖,
-    // 谁最后拿到锁谁就是最终结果;修复后每次写入在锁内和当前文件内容合并,谁先谁后都不会挤丢对方。
     const now = Date.now();
     const studioUntil = now + 120_000;
     const miniUntil = now + 60_000;
@@ -170,8 +153,6 @@ describe('writeProviderGroupCooling (real file)', () => {
     ]).then(() => { finished = true; });
     try {
       await waiting;
-      // A healthy write can outlive polling budgets. Its completion signal
-      // must remain pending until that write, not merely its dispatch, ends.
       expect(finished).toBe(false);
       release(); await writes;
       expect(coolingStore.readProviderGroupCooling().anthropic).toEqual({ 'device:studio:a': { '': studioUntil }, 'device:mini:a': { '': miniUntil } });
@@ -190,7 +171,6 @@ describe('writeProviderGroupCooling (real file)', () => {
     const now = Date.now();
     const expired = Object.fromEntries(Array.from({ length: PROVIDER_GROUP_STORAGE_MEMBER_CAP }, (_, i) => [`device:old${i}:openai`, now - 1000]));
     const file = path.join(caseDir, 'provider-group-cooling.json');
-    // 模拟旧版已经写满的文件；当前新版写入不能再把过期条目并回来。
     const current = { anthropic: { 'device:studio:a': { '': now + 120_000 } } };
     fs.writeFileSync(file, JSON.stringify({ cooling: { ...current, openai: expired } }));
     const next = { 'device:new:openai': { '': now + 60_000 } };
@@ -203,8 +183,6 @@ describe('writeProviderGroupCooling (real file)', () => {
     expect(restarted.readProviderGroupCooling().anthropic).toEqual(current.anthropic);
   });
 
-  // 2026-12-02 (unit): clearing a recovered model cooldown on a plugin engine account must drop
-  // only the requested scope on disk while preserving other scopes and accounts across restart.
   it('clears specific plugin engine cooling scopes on disk without dropping sibling scopes or accounts', async () => {
     const until = Date.now() + 3_600_000;
     const engine = '_root__cindy-antigravity-acp:agy';
@@ -223,7 +201,6 @@ describe('writeProviderGroupCooling (real file)', () => {
       },
     };
     expect(JSON.parse(fs.readFileSync(path.join(caseDir, 'plugin-engine-account-cooling.json'), 'utf8')).cooling).toEqual(expected);
-    // Clearing the last remaining scope removes the account entry cleanly.
     await coolingStore.clearPluginEngineAccountCooling(engine, 'accA', ['claude:opus']);
     // reset-modules: verify partial scope deletion survives a fresh store instance.
     vi.resetModules();

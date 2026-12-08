@@ -1,23 +1,4 @@
 #!/usr/bin/env node
-/**
- * generate-third-party-notices.mjs
- *
- * 生成全工程及桌面端分发产物的第三方开源声明文件 THIRD-PARTY-NOTICES.txt。
- *
- * 范围:根目录及所有 pnpm workspace 包的生产依赖闭包(dependencies +
- * optionalDependencies,递归;workspace 内部包只穿透不收录),外加产品分发的
- * 非 npm 资产(安装包内的 ripgrep / Electron / Skill 资源，以及运行时下载的 Codex CLI /
- * pi coding agent，另含
- * Android Platform-Tools / vendored 代码)的手工条目。
- *
- * 输出(均应提交进仓库,但依赖范围不同):
- *   - <repo>/docs/legal/notices/ (全工程、各分发产物及 SBOM)
- *   - <repo>/apps/desktop/resources/THIRD-PARTY-NOTICES.txt
- *     (仅桌面端生产依赖,随 forge extraResource 打进安装包)
- *
- * 用法:node scripts/generate-third-party-notices.mjs
- * (依赖必须已 pnpm install;脚本纯离线,只读 node_modules。)
- */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -49,7 +30,6 @@ const CARGO_MANIFESTS = [
   ),
 ];
 
-/** 与 pnpm-workspace.yaml 的客户端 workspace 范围保持一致。 */
 function discoverWorkspaceDirs() {
   const dirs = [];
   for (const parentName of ["apps", "packages"]) {
@@ -63,34 +43,23 @@ function discoverWorkspaceDirs() {
   return dirs.sort();
 }
 
-/** 已知 license 字段缺失 / 非常规的包,人工核实后在此固定声明 */
 const PACKAGE_POLICIES = {
-  // https://github.com/fabiospampinato/khroma (仓库内 LICENSE 为 MIT,npm 包漏带字段)
   khroma: { license: "MIT", url: "https://github.com/fabiospampinato/khroma" },
-  // 以下三个 substack 旧包经 exceljs → unzipper → binary 进入 desktop 闭包,
-  // 上游仓库已随作者删号下线,包内元数据缺失或写作 "MIT/X11"(非法 SPDX 表达)。
-  // 人工核验结论只对 verifiedVersion 生效:版本升级后 override 自动失效,
-  // license audit 会重新报错,强制重走核验而不是静默沿用旧结论。
-  // buffers@0.1.1 包内无 license 字段:上游仓库后续 commit(1b745ee)补声明 MIT,
-  // Debian node-buffers/0.1.1-5 copyright 与 ClearlyDefined 均审定为 Expat/MIT。
   buffers: {
     license: "MIT",
     url: "https://github.com/substack/node-buffers",
     verifiedVersion: "0.1.1",
   },
-  // package.json 声明 "MIT/X11",归一为 MIT。
   chainsaw: {
     license: "MIT",
     url: "https://github.com/substack/node-chainsaw",
     verifiedVersion: "0.1.0",
   },
-  // 包内 LICENSE 文件明示 MIT/X11,归一为 MIT。
   traverse: {
     license: "MIT",
     url: "https://github.com/substack/js-traverse",
     verifiedVersion: "0.3.9",
   },
-  // 明确选择双许可证中的宽松分支,避免声明口径含糊。
   jszip: { license: "MIT" },
   "node-forge": { license: "BSD-3-Clause" },
   "pause-stream": { license: "MIT" },
@@ -98,8 +67,6 @@ const PACKAGE_POLICIES = {
     category: "proprietary",
     license: "LicenseRef-Anthropic-Commercial-Terms",
   },
-  // SDK >= 0.2.113 distributes native CLI packages under the same Anthropic
-  // commercial terms (their LICENSE.md is identical to the parent SDK's).
   ...Object.fromEntries(
     [
       "darwin-arm64",
@@ -120,7 +87,6 @@ const PACKAGE_POLICIES = {
   ),
 };
 
-/** 商业发行明确禁止进入生产依赖闭包的包。 */
 const FORBIDDEN_PACKAGE_POLICIES = {
   "@codesandbox/nodebox": {
     license: "LicenseRef-Sustainable-Use-1.0",
@@ -128,7 +94,6 @@ const FORBIDDEN_PACKAGE_POLICIES = {
   },
 };
 
-/** license 文件名候选(按优先级) */
 const LICENSE_FILE_PATTERNS = /^(licen[cs]e|copying|unlicense)(\.|-|$)/i;
 const NOTICE_FILE_PATTERNS = /^notice(\.|$)/i;
 
@@ -141,11 +106,6 @@ function normalizeNoticeText(text) {
     .trim();
 }
 
-// ---------------------------------------------------------------------------
-// 依赖闭包遍历
-// ---------------------------------------------------------------------------
-
-/** 从 fromDir 向上逐层找 node_modules/<name>,返回真实路径(解 symlink) */
 function resolvePkgDir(name, fromDir) {
   let dir = fromDir;
   for (;;) {
@@ -163,13 +123,6 @@ function readJson(p) {
   return JSON.parse(fs.readFileSync(p, "utf8"));
 }
 
-/**
- * 建立仓库内 package name -> 源码目录映射。
- *
- * 除 pnpm workspace 包外,apps/mobile/modules 下还有通过 file: 引用的本地包。
- * pnpm 在部分平台会把 file: 包复制到 node_modules 而非创建指向源码的 symlink,
- * 因此不能只靠真实路径是否位于 node_modules 来判断它是不是内部包。
- */
 function discoverProjectPackageDirs() {
   const result = new Map();
   const queue = [
@@ -206,7 +159,6 @@ function discoverProjectPackageDirs() {
 
 const PROJECT_PACKAGE_DIRS = discoverProjectPackageDirs();
 
-/** 包目录里找 license / notice 文本 */
 function findLicenseFiles(pkgDir) {
   let entries = [];
   try {
@@ -251,7 +203,6 @@ function licenseFieldToString(license, pkgJson) {
   }
   if (license && typeof license === "object" && license.type)
     return license.type;
-  // 老式 licenses 数组
   if (Array.isArray(pkgJson.licenses)) {
     return pkgJson.licenses.map((l) => l.type || l).join(" OR ");
   }
@@ -299,27 +250,11 @@ function matchesTarget(pkgJson, target) {
   return (
     matchesPackageConstraint(pkgJson.os, target.os) &&
     matchesPackageConstraint(pkgJson.cpu, target.cpu) &&
-    // libc 只对 linux 有意义，非 linux 目标可以省略这一轴（desktop-win / desktop-macos
-    // 与移动端的 target 就没带），省略时由 matchesPackageConstraint() 按「未声明约束一律
-    // 放行」处理；SUPPORTED_TARGETS 叉乘出来的 target 则各轴齐全，os 不是 linux 时也带
-    // libc，那种情况下这一轴只会挡掉声明了 libc 约束的包，而声明该约束的包都把 os 限定
-    // 在 linux，早已被上面的 os 轴挡掉。
     matchesPackageConstraint(pkgJson.libc, target.libc)
   );
 }
 
-/**
- * BFS 遍历给定入口的生产依赖闭包。workspace 内部包穿透但不收录。
- *
- * `target` 必填且强制校验：本函数判断一个平台可选依赖是否存在，只看 `node_modules` 里
- * 有没有对应目录，所以缺了 target 就等于把「本机恰好装了哪些架构」写进产物。这里刻意
- * 不提供「不过滤」的默认值——宁可让调用点直接报错，也不给出一条能静默恢复机器相关
- * 行为的路径。
- */
 function collectClosure(entryDirs, target) {
-  // 只有 linux 分 glibc / musl，所以 libc 只在 linux 目标上必填：缺了它
-  // matchesPackageConstraint() 会因为「未声明约束一律放行」把 glibc 与 musl 变体同时收进
-  // 闭包，产物重新随本机装了哪个变体漂移——正是本函数要挡掉的那种机器相关行为。
   const requiredAxes =
     target?.os === "linux" ? ["os", "cpu", "libc"] : ["os", "cpu"];
   for (const axis of requiredAxes) {
@@ -329,7 +264,7 @@ function collectClosure(entryDirs, target) {
       );
     }
   }
-  const collected = new Map(); // key: name@version
+  const collected = new Map();
   const visitedDirs = new Set();
   const missing = new Set();
   const excluded = new Map();
@@ -368,7 +303,6 @@ function collectClosure(entryDirs, target) {
         !depDir.split(path.sep).includes("node_modules");
 
       if (isWorkspacePkg) {
-        // 内部包:穿透其依赖,不收录自身
         const sourceDir = internalSourceDir || depDir;
         if (!visitedDirs.has(sourceDir)) queue.push(sourceDir);
         continue;
@@ -384,8 +318,6 @@ function collectClosure(entryDirs, target) {
         );
       }
 
-      // 带 verifiedVersion 的 override 只对核验过的那个版本生效;版本变化后
-      // 回落到包自身元数据,让 license audit 重新把关。
       const rawPolicy = PACKAGE_POLICIES[depJson.name];
       const policy =
         rawPolicy?.verifiedVersion && rawPolicy.verifiedVersion !== depJson.version
@@ -402,7 +334,7 @@ function collectClosure(entryDirs, target) {
           note: policy.note || null,
           licenseText: findLicenseFiles(depDir).licenseText,
         });
-        collected.set(key, null); // 占位防重复入队遍历
+        collected.set(key, null);
         if (!visitedDirs.has(depDir)) queue.push(depDir);
         continue;
       }
@@ -469,15 +401,6 @@ function mergeClosures(...closures) {
   };
 }
 
-/**
- * 由 pnpm-workspace.yaml 的 supportedArchitectures 叉乘出的目标平台集合。
- *
- * 覆盖「本仓声明支持的全部架构」而非单一发行产物的闭包必须逐个 target 收集再合并：
- * collectClosure() 判断一个平台可选依赖是否存在只看 `node_modules` 里有没有对应目录，
- * 而实际装出来的集合可能超出 supportedArchitectures 的声明（例如 libc 只声明 glibc 时
- * 仍装进 musl 变体），产物内容就会随生成机器漂移。这里不假设包管理器只安装声明过的
- * 架构。
- */
 function readSupportedTargets() {
   const declared = yaml.load(fs.readFileSync(path.join(REPO_ROOT, "pnpm-workspace.yaml"), "utf8"))
     ?.supportedArchitectures;
@@ -488,7 +411,6 @@ function readSupportedTargets() {
         `supportedArchitectures.${axis} must list explicit values in pnpm-workspace.yaml`,
       );
     }
-    // pnpm 支持 "current" 表示生成机器自身的架构，那会把机器差异重新带回产物。
     if (values.includes("current")) {
       throw new Error(
         `supportedArchitectures.${axis} must not use "current": license notices would depend on the generating machine`,
@@ -506,7 +428,6 @@ function readSupportedTargets() {
 
 const SUPPORTED_TARGETS = readSupportedTargets();
 
-/** 在全部支持架构上收集闭包并合并，结果与生成机器的安装集合无关。 */
 function collectClosureForSupportedTargets(entryDirs) {
   return mergeClosures(
     ...SUPPORTED_TARGETS.map((target) => collectClosure(entryDirs, target)),
@@ -520,7 +441,6 @@ function cargoExecutable() {
   return candidate && fs.existsSync(candidate) ? candidate : "cargo";
 }
 
-/** 收集单个 Windows Rust 二进制的运行时依赖闭包,跳过根包的 build/dev dependency。 */
 function collectCargoClosure(manifest) {
   const raw = execFileSync(
     cargoExecutable(),
@@ -586,10 +506,6 @@ function collectCargoClosure(manifest) {
   );
   return { packages, excluded: [], missing: [] };
 }
-
-// ---------------------------------------------------------------------------
-// 非 npm 渠道的手工条目
-// ---------------------------------------------------------------------------
 
 const MIT_TEXT = (copyright) => `${copyright}
 
@@ -724,14 +640,6 @@ function onnxRuntimeEntry(version) {
   });
 }
 
-/**
- * 桌面三平台共有的非 npm 分发组件声明（含安装包内资产与运行时受管下载资产）。
- *
- * @param sharpPackageNames sharp 预编译包名,可传单个或数组。该包的 README 与
- *   versions.json 是 per-arch 的(见下方 sharp 段),所以一个平台声明覆盖多个架构时
- *   应把每个架构的包都传进来。desktop-linux 已按此传 x64 + arm64;desktop-macos
- *   的 productName 同样是 x64/arm64 但目前只传 arm64,属既存缺口,记在 issue #452。
- */
 function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
   const entries = [
     ...buildSpeakerModelEntries(apacheText),
@@ -752,7 +660,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
       url: "https://github.com/microsoft/fluentui-emoji-animated",
       licenseText: readBundledLicense("apps/desktop/src/renderer/assets/chat-reactions/LICENSE"),
     }),
-    // This repository-owned core and its wasm wrapper have no third-party crates.
     bundledComponent({
       name: "Cindy agent-net WebAssembly core",
       version: `sha256:${JSON.parse(readBundledLicense("packages/agent-net-core/prebuilt/manifest.json")).binaryDigest}`,
@@ -762,7 +669,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   ];
 
-  // ripgrep — 随包分发的搜索二进制
   entries.push(
     bundledComponent({
       name: "ripgrep (bundled binary)",
@@ -775,7 +681,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // OpenAI Codex CLI — 运行时从 CDN 下载到 userData，不进入安装包
   entries.push(
     bundledComponent({
       name: "OpenAI Codex CLI (runtime-downloaded binary)",
@@ -789,7 +694,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // Cindy adapts Codex's skill-creator source and ships it as cindy-skill-creator.
   entries.push(
     bundledComponent({
       name: "OpenAI Codex skill-creator (adapted)",
@@ -802,7 +706,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // PyYAML — vendored pure-Python parser used by the bundled Skill tools.
   entries.push(
     bundledComponent({
       name: "PyYAML (vendored pure-Python runtime)",
@@ -815,7 +718,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // pi coding agent — 运行时从 CDN 下载到 userData，不进入安装包
   entries.push(
     bundledComponent({
       name: "pi coding agent (runtime-downloaded binary)",
@@ -838,7 +740,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // Electron(devDependency 但二进制随包分发)
   let electronVersion = "bundled";
   let electronLicense = null;
   const electronDir = resolvePkgDir("electron", DESKTOP_DIR);
@@ -862,7 +763,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // TapDB SDK — vendored 进仓库的统计 SDK
   try {
     const tapdbLicense = normalizeNoticeText(
       fs.readFileSync(
@@ -880,10 +780,8 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
       }),
     );
   } catch {
-    /* vendored 目录被移除时自动跳过 */
   }
 
-  // drawio viewer — vendored 进仓库的 .drawio 文件预览脚本(renderer 资源随包分发)
   try {
     const drawioDir = path.join(DESKTOP_DIR, "src", "renderer", "vendor", "drawio");
     const drawioLicense = normalizeNoticeText(
@@ -907,10 +805,8 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
       }),
     );
   } catch {
-    /* vendored 目录被移除时自动跳过 */
   }
 
-  // sqlite-vec — 四个平台均以原生动态库随桌面安装包分发。
   entries.push(
     bundledComponent({
       name: "sqlite-vec (bundled native extension)",
@@ -926,10 +822,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // sharp 预编译包内含多种第三方动态库;保留包自带清单和精确版本表。
-  // 逐架构出条目:README 与 versions.json 都是 per-arch 的,一个平台声明覆盖两个
-  // 架构时只读其中一份,另一个架构的分发物就会带着错误的架构描述发出去
-  // (arm64 用户拿到的声明写着 "Linux (glibc) x64")。
   for (const sharpPackageName of [sharpPackageNames].flat()) {
     const sharpDir = resolvePkgDir(sharpPackageName, DESKTOP_DIR);
     if (!sharpDir)
@@ -955,7 +847,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     );
   }
 
-  // SQLite — better-sqlite3 静态编译进 native addon
   entries.push(
     bundledComponent({
       name: "SQLite (compiled into better-sqlite3)",
@@ -967,9 +858,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // vendored 上游源码不作为独立 npm 包出现,需显式声明。
-  // (lark-openapi-mcp vendored 源已于 2026-07-22 随飞书 OpenAPI 工具链整体迁出
-  // 本仓,改由独立插件包分发,不再随桌面包分发,故其声明从此处移除。)
   entries.push(
     bundledComponent({
       name: "openclaw fs-safe sources (vendored)",
@@ -982,8 +870,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // Workspace packages are skipped by npm closure discovery. The vendored
-  // OpenCodex helpers are also bundled into Desktop main, not only the SSH proxy.
   const opencli = readJson(path.join(REPO_ROOT, "packages/opencli-vendor/UPSTREAM.json"));
   entries.push(
     bundledComponent({
@@ -1005,8 +891,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // Tencent's public iLink client is the pinned protocol reference for the
-  // Cindy-owned, host-agnostic implementation under packages/wechat-ilink.
   entries.push(
     bundledComponent({
       name: "Tencent openclaw-weixin protocol sources (adapted)",
@@ -1019,7 +903,6 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
-  // ProviderLogoMark / MobileProviderMark 共享的上游 SVG path，桌面与移动端均随包分发。
   entries.push(...buildProviderBrandingEntries());
 
   return entries;
@@ -1038,8 +921,6 @@ function remoteCredentialSwiftEntry() {
 function buildMacEntries() {
   return [
     remoteCredentialSwiftEntry(),
-    // agent-island Swift helper 中的 NotchShape 轮廓与 SpriteMascotConfig 皮肤
-    // 参数改编自 Code Island(见 macos-agent-island-helper.swift 内注释)。
     bundledComponent({
       name: "Code Island NotchPanelShape & mascot parameters (adapted)",
       version: "adapted",
@@ -1047,7 +928,6 @@ function buildMacEntries() {
       url: "https://github.com/wxtsky/CodeIsland",
       licenseText: MIT_TEXT("MIT License\n\nCopyright (c) 2026 wxtsky"),
     }),
-    // 菜单栏余量面板的数字字体，随 menubar helper 一起分发。
     bundledComponent({
       name: "Barlow Condensed fonts",
       version: "bundled",
@@ -1128,10 +1008,6 @@ function buildMobileEntries(apacheText, platform) {
   return entries;
 }
 
-// ---------------------------------------------------------------------------
-// 输出
-// ---------------------------------------------------------------------------
-
 function buildOutput({
   packages,
   manualEntries,
@@ -1169,7 +1045,6 @@ function buildOutput({
   );
   push();
 
-  // —— Section 1: 非 npm 组件 ——
   push("=".repeat(78));
   push("SECTION 1: Non-npm components");
   push("=".repeat(78));
@@ -1209,7 +1084,6 @@ function buildOutput({
     section += 1;
   }
 
-  // —— 许可证文本(按相同文本归组去重) ——
   push("=".repeat(78));
   push(`SECTION ${section}: Package license texts`);
   push("=".repeat(78));
@@ -1218,7 +1092,7 @@ function buildOutput({
   push("包元数据声明的 SPDX 标识为准(见前述 package sections)。");
   push();
 
-  const textGroups = new Map(); // text -> [pkg labels]
+  const textGroups = new Map();
   const noTextPkgs = [];
   for (const p of packages) {
     if (p.licenseText) {
@@ -1343,7 +1217,6 @@ function stableCreationTime() {
     ).trim();
     if (value) return new Date(value).toISOString().replace(".000Z", "Z");
   } catch {
-    // 仅非 git 源码包会走固定 fallback,避免生成结果随机器时间漂移。
   }
   return "1970-01-01T00:00:00Z";
 }
@@ -1380,10 +1253,6 @@ function buildSpdxDocument(artifact, components) {
         : {}),
     };
   });
-  // licenseId -> (componentKey -> licenseText)。必须按组件分别留存,不能先到先得:
-  // SPDX 的 hasExtractedLicensingInfos 对一个 licenseId 只存一份 extractedText,
-  // 而同一个 LicenseRef 会被多个组件共用(desktop-linux 的 x64/arm64 两份 libvips
-  // 预编译包就是如此)。只留其中一份,另一个组件就会引用到不属于它的说明和版本表。
   const licenseRefs = new Map();
   for (const component of sorted) {
     for (const match of component.license.matchAll(
@@ -1419,9 +1288,6 @@ function buildSpdxDocument(artifact, components) {
           hasExtractedLicensingInfos: [...licenseRefs].map(
             ([licenseId, textsByComponent]) => ({
               licenseId,
-              // 独占该 licenseId 的组件保持原样输出(不给 win/macos 等单组件产物
-              // 引入无谓的格式变化);多组件共用时按组件加标题分段,让每个 package
-              // 条目都能在文本里找到属于自己的那段。
               extractedText:
                 textsByComponent.size === 1
                   ? [...textsByComponent.values()][0]
@@ -1513,11 +1379,6 @@ function assertNativeDeclarations() {
     throw new Error("TapTapSDK Android version changed; update notice policy");
 }
 
-/**
- * Project-owned Expo modules are part of the Apache-2.0 source tree. Keep
- * their CocoaPods metadata aligned with the repository license so native
- * tooling cannot silently publish them as UNLICENSED/private pods.
- */
 function assertProjectPodspecLicenses() {
   const podspecs = [
     "xdt-wechat-login/ios/XdtWechatLogin.podspec",
@@ -1554,20 +1415,15 @@ function assertTrackedBinariesRegistered() {
     ".woff",
     ".woff2",
   ]);
-  // cindy-updater.exe 不在列:它已不入仓(Windows 打包时现场 cargo build 生成,
-  // 见 .gitignore)。若有人绕过 ignore 把它提交回来,这里会主动拦下要求登记。
   const registeredPrefixes = [
     "apps/android-platform-tools-bin/",
     "apps/desktop/native/sqlite-vec/",
     "apps/mobile/assets/fonts/JetBrainsMono-",
     "apps/desktop/native/menubar/BarlowCondensed-",
   ];
-  // Windows updater 内置 VC++ Runtime 按精确文件登记(披露条目见
-  // restrictedManualEntries):目录内新增其它二进制时这里会重新拦下要求补披露。
   const registeredFiles = new Set([
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140.dll",
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140_1.dll",
-    // Disclosed by buildDesktopCommonEntries; keep these registrations exact.
     "apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-Regular.ttf",
     "packages/agent-net-core/prebuilt/core.wasm",
   ]);
@@ -1591,10 +1447,6 @@ function assertTrackedBinariesRegistered() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// main
-// ---------------------------------------------------------------------------
-
 assertNativeDeclarations();
 assertProjectPodspecLicenses();
 assertTrackedBinariesRegistered();
@@ -1610,8 +1462,6 @@ const projectNpm = collectClosureForSupportedTargets([
   REPO_ROOT,
   ...discoverWorkspaceDirs(),
 ]);
-// 桌面三份产物的 target 是各自的实际发行矩阵（如 Windows 只发 x64），刻意不等于
-// SUPPORTED_TARGETS——后者是仓库声明支持的全部架构，用于覆盖面更宽的聚合声明。
 const desktopWinNpm = collectClosure([DESKTOP_DIR], {
   os: "win32",
   cpu: "x64",
@@ -1624,11 +1474,6 @@ const desktopLinuxNpm = mergeClosures(
   collectClosure([DESKTOP_DIR], { os: "linux", cpu: "x64", libc: "glibc" }),
   collectClosure([DESKTOP_DIR], { os: "linux", cpu: "arm64", libc: "glibc" }),
 );
-// 移动端产物的 target 是「app 实际分发到的设备」，不是仓库支持的构建架构：
-// 移动端 JS 依赖里的平台可选包（lightningcss / @parcel/watcher / @rollup 等预编译
-// 二进制）属于开发机上的构建期工具链，不进 iOS bundle 或 APK/AAB。npm 生态里纯 JS
-// 包不声明 os/cpu，matchesPackageConstraint() 对未声明的约束一律放行，所以按设备
-// target 过滤只会摘掉这些原生变体，包自身（含其许可义务）仍然照常声明。
 const mobileIosNpm = collectClosure([MOBILE_DIR], { os: "ios", cpu: "arm64" });
 const mobileAndroidNpm = collectClosure([MOBILE_DIR], {
   os: "android",

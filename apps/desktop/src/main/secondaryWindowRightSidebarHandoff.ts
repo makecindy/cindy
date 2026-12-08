@@ -1,16 +1,3 @@
-/**
- * SecondaryWindowRightSidebarCoordinator —— 「在新窗口打开任务」时的右侧栏归属移交协调器。
- *
- * 职责(纯依赖注入、无直接 Electron 运行时依赖，便于单测):
- *  1. 副窗开启时，若该任务在其它窗口(主窗、其它副窗、或主窗 detached 独立侧栏子窗口)正开着右侧栏，
- *     立刻通知老窗口关闭该任务的右侧栏并释放独占资源(webview / terminal PTY)，同时保留该任务的
- *     展开偏好(不覆写为 collapsed=true)，让新窗口无缝呈现右侧栏。
- *  2. 若打开入口是间接目标(如 Orca Worker 解析到 Lead、伙伴路由 `/bots/:id` 解析到 canonical sessionId)，
- *     在副窗首次落地 canonical sessionId 并调用 claim 时，再对真实 sessionId 补做一次移交。
- *  3. 仅在每次「在新窗口打开」首次落地时生效一次(one-shot)；用户之后在副窗内自行切换到其它任务，
- *     不会误关老窗口正在查看的侧边栏。
- */
-
 import type { BrowserWindow } from 'electron';
 
 import { MAX_STATE_JSON_BYTES } from '../shared/rightSidebarTabState.js';
@@ -36,15 +23,12 @@ interface ArmedSecondaryWindowState {
 }
 
 export interface SecondaryWindowRightSidebarCoordinatorDeps {
-  /** 返回所有当前存活的应用内容窗口(主窗 + 已指派副窗；不含未指派预热 spare)。 */
   getLiveAppContentWindows: () => readonly BrowserWindow[];
-  /** 向指定存活窗口发推送。 */
   sendToWindow: (win: BrowserWindow, channel: string, payload: unknown) => void;
   getDetachedSidebarForSession?: (sessionId: string) => BrowserWindow | null;
   closeDetachedSidebarForSession?: (sessionId: string) => boolean;
 }
 
-/** 只有真实会话 ID 才能在副窗开启瞬间直接触发老窗口让出；空白新建页与路径型入口等落地后认领。 */
 function isDirectSessionIdTarget(bootSession: string): boolean {
   const trimmed = bootSession.trim();
   return trimmed.length > 0 && !trimmed.startsWith('/');
@@ -148,10 +132,6 @@ export class SecondaryWindowRightSidebarCoordinator {
     this.deps = { ...this.deps, ...deps };
   }
 
-  /**
-   * 每次通过「在新窗口打开」启动或指派一扇副窗时调用。
-   * 空白新建页不需要移交老窗口侧边栏。
-   */
   onSecondaryWindowOpened(targetWin: BrowserWindow, bootSession: string): void {
     if (targetWin.isDestroyed() || isBlankNewTaskTarget(bootSession)) return;
     const state: ArmedSecondaryWindowState = {
@@ -176,7 +156,6 @@ export class SecondaryWindowRightSidebarCoordinator {
     this.requestYield(targetWin, state, bootSession);
   }
 
-  /** 老窗口让出该任务右侧栏后回传:若新窗尚未认领则暂存，已认领同任务则实时推送。 */
   receiveHandoffFromWindow(
     senderWin: BrowserWindow | null,
     payload: SecondaryWindowRightSidebarHandoffPayload,
@@ -195,7 +174,6 @@ export class SecondaryWindowRightSidebarCoordinator {
       if (detached.win !== senderWin || detached.received) return false;
       detached.received = true;
       if (this.deps.getDetachedSidebarForSession?.(payload.sessionId) === senderWin) {
-        // The renderer captured its memory-only tabs before we hide their host.
         this.deps.closeDetachedSidebarForSession?.(payload.sessionId);
       }
     } else if (!this.deps.getLiveAppContentWindows().includes(senderWin)) {
@@ -216,10 +194,6 @@ export class SecondaryWindowRightSidebarCoordinator {
     return true;
   }
 
-  /**
-   * 副窗首次落地 canonical sessionId 时一次性认领。
-   * 若 canonical sessionId 与 bootSession 不同(如 Worker → Lead / 伙伴私聊)，此时补发 yield。
-   */
   claimForSecondaryWindow(
     senderWin: BrowserWindow | null,
     sessionId: string,

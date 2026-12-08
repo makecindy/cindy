@@ -1,8 +1,3 @@
-/**
- * 插件图文介绍的预览和全文。图片只显示宿主给出的包内图片。
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { resolveGhostReadmeAssetPath, type GhostReadmeContent } from '@cindy/plugin-protocol';
@@ -50,10 +45,6 @@ export function PluginReadmeSection({ readme, preview = false }: { readme: Ghost
   );
 }
 
-/**
- * 按需读取介绍内容。`load` 为 null 时不读取；切换插件时丢弃迟到的旧结果，
- * 读取失败按没有介绍处理（详情页其余内容照常显示）。
- */
 export function usePluginReadme(
   key: string | null,
   load: (() => Promise<GhostReadmeContent | null>) | null,

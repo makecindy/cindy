@@ -6,14 +6,14 @@ import {
   getSessionRouteOwnerId,
   isOrcaLeadSession,
   isOrcaWorkerSession,
+  isArchivedOrcaWorkerSession,
+  isTaskListSession,
   orcaWorkerSessionRoute,
   resolveSessionRoute,
 } from '@/lib/orcaSessionIdentity';
 import { registerLoadedBotProfilesReader } from '@/features/bots/botSessionOwners';
 import type { BotProfile } from '@/features/bots/botStore';
 
-// The loaded projection reaches the route helper through the registry botStore fills at
-// load; the store itself never loads here (no dynamic import on a click).
 const bots = { loaded: true, profiles: [] as unknown[] };
 registerLoadedBotProfilesReader(() => (bots.loaded ? (bots.profiles as BotProfile[]) : null));
 
@@ -75,14 +75,41 @@ describe('orcaSessionIdentity', () => {
     expect(formatOrcaWorkerTitle('Implement task')).toBe('Orca Worker: Implement task');
   });
 
+  it('keeps archived Worker history in the task list without exposing live or deleted Workers', () => {
+    const rows = [
+      { id: 'ordinary', orcaRole: null, status: 'active' },
+      { id: 'lead', orcaRole: 'lead' as const, status: 'active' },
+      { id: 'live-worker', orcaRole: 'worker' as const, status: 'active' },
+      { id: 'archived-root', orcaRole: 'worker' as const, status: 'archived', workingDir: '/repo' },
+      { id: 'archived-child', orcaRole: 'worker' as const, status: 'archived', workingDir: '/repo/child' },
+      { id: 'deleted-worker', orcaRole: 'worker' as const, status: 'deleted' },
+    ];
+    expect(rows.filter(isTaskListSession).map(row => row.id)).toEqual([
+      'ordinary', 'lead', 'archived-root', 'archived-child',
+    ]);
+    expect(rows.filter(isArchivedOrcaWorkerSession).map(row => row.id)).toEqual(['archived-root', 'archived-child']);
+  });
+
+  it.each([null, { leadSessionId: 'deleted-lead' }])('opens archived Worker history independently of its old Lead %j', async workflow => {
+    const api = electronApiMock();
+    api.localDb.orcaWorkflows.getByWorkerSession.mockResolvedValue(workflow);
+    await expect(resolveSessionRoute('worker/archived', { orcaRole: 'worker', status: 'archived' })).resolves.toBe('/cc-agent/worker%2Farchived');
+    expect(api.localDb.orcaWorkflows.getByWorkerSession).not.toHaveBeenCalled();
+  });
+
+  it('reads archived status when a secondary-window or deep-link entry supplies only an id', async () => {
+    const api = electronApiMock();
+    api.localDb.sessions.get.mockResolvedValue({ orcaRole: 'worker', status: 'archived' });
+    await expect(resolveSessionRoute('archived-worker')).resolves.toBe('/cc-agent/archived-worker');
+    expect(api.localDb.orcaWorkflows.getByWorkerSession).not.toHaveBeenCalled();
+  });
+
   it('extracts the canonical owner from a resolved session route', () => {
     expect(getSessionRouteOwnerId('/cc-agent/lead-1?worker=worker-1')).toBe('lead-1');
     expect(getSessionRouteOwnerId('/cc-agent/session%20one#message')).toBe('session one');
     expect(getSessionRouteOwnerId('/cc-agent')).toBeNull();
   });
 
-  // A notification may reach the Worker before its Lead's device origin is
-  // cached. The redirect must carry the device into the Lead origin gate.
   it('retains the original device and query when a Worker entry redirects to its Lead', () => {
     const target = new URL(orcaWorkerSessionRoute('lead/1', 'worker/1', '?device=studio&worker=stale&source=notification'), 'https://cindy.invalid');
     expect(target.pathname).toBe('/cc-agent/lead%2F1');
