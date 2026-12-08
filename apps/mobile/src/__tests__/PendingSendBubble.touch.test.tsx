@@ -893,6 +893,25 @@ it('retries failed uncreated-session outbox records in place without navigating 
     outbox.records = [cleanupFailed];
     await act(async () => hooks.retryOutboxItem('a'));
     expect(outbox.update).toHaveBeenLastCalledWith(cleanupFailed, { state: 'confirming', error: undefined });
+
+    const ordinaryDelete = vi.fn();
+    outbox.alert.mockClear();
+    outbox.update.mockClear();
+    const worktree = { workingDir: '/repo', recoveryKey: 'keep-key', worktreeAccountId: 'test', createStarted: true };
+    const worktreeFailure = { ...uncreated, creation: { ...uncreated.creation!, worktree } };
+    outbox.records = [worktreeFailure];
+    await act(async () => hooks.deleteConfirmedSession('a', ordinaryDelete));
+    expect(outbox.update).toHaveBeenCalledExactlyOnceWith(worktreeFailure, expect.objectContaining({
+      state: 'confirming', cancelRequested: true, creation: expect.objectContaining({ worktree }),
+    }));
+    expect(outbox.alert).not.toHaveBeenCalled();
+    expect(deleted).not.toHaveBeenCalled();
+    outbox.records = [{ ...uncreated, creation: undefined }];
+    await act(async () => hooks.deleteConfirmedSession('a', ordinaryDelete));
+    expect(outbox.update).toHaveBeenCalledOnce();
+    expect(ordinaryDelete).not.toHaveBeenCalled();
+    act(() => hooks.deleteConfirmedSession(undefined, ordinaryDelete));
+    expect(ordinaryDelete).toHaveBeenCalledOnce();
   } finally {
     outbox.records = [];
     remoteSessionStore.clear();

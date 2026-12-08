@@ -475,6 +475,25 @@ function validChatDestination(row: DurableOutboxRecord): boolean {
 
 export type DurableOutboxStore = ReturnType<typeof createDurableOutbox>;
 
+export function observeConfirmedCreationCancellation(
+  store: DurableOutboxStore,
+  accountId: string,
+  deviceId: string,
+  sessionId: string,
+  onConfirmed: () => void,
+): () => void {
+  const creation = () => store.getSnapshot().find((r) => r.accountId === accountId && r.deviceId === deviceId
+    && r.item.sessionId === sessionId && r.creation && !r.creation.hostCreated && !r.chat);
+  let previous = creation();
+  return store.subscribe(() => {
+    const next = creation();
+    const confirmed = next && next.item.clientId === previous?.item.clientId && previous.cancelRequested
+      && !previous.cleanupOutcome && next.cleanupOutcome === 'cancelled' && !next.creation?.cancelled;
+    previous = next;
+    if (confirmed) onConfirmed();
+  });
+}
+
 export function observeDurableOutboxSending(
   store: DurableOutboxStore,
   deviceId: string,

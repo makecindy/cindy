@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import type { WorktreeError, WorktreeErrorKind } from './types';
 
 export interface ClassifyInput {
@@ -27,6 +29,11 @@ function summarize(stderr: string, max = 200): string {
 export function classifyError(input: ClassifyInput): WorktreeError {
   const stderr = input.stderr ?? '';
   const errno = getErrno(input.cause);
+
+  if (errno?.code === 'EEXIST' && errno.syscall === 'mkdir' && errno.path
+    && path.basename(errno.path) === MANAGED_WORKTREE_DIR_NAME) {
+    return { kind: 'unknown', message: `项目中的 ${MANAGED_WORKTREE_DIR_NAME} 已被占用，无法创建工作树目录` };
+  }
 
   if (errno?.code === 'ENOENT' && (errno.syscall === 'spawn git' || stderr === '')) {
     return {

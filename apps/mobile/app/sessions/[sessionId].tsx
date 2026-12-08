@@ -90,7 +90,7 @@ import {
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
-import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeConfirmedCreationCancellation, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
@@ -1826,6 +1826,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => taskOutboxRecords.find((r) => r.state === 'failed' && hasUncreatedHostSession(r) && !isDurableCreationDraft(r)) ?? null,
     [taskOutboxRecords],
   );
+  const cancellingCreation = taskOutboxRecords.find((r) => r.cancelRequested && hasUncreatedHostSession(r));
+  const [dismissedCancellation, setDismissedCancellation] = useState<string | null>(null);
   const outboxItems = useMemo(() => taskOutboxRecords.map(durableOutboxDisplayItem), [taskOutboxRecords]);
   const outboxRef = useRef<readonly MobileOutboxItem[]>(outboxItems);
   outboxRef.current = outboxItems;
@@ -5950,11 +5952,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || getNewSessionCreationTask(sessionId) !== null
     );
   };
-  const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem } = usePendingOutboxActions({
+  const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem, deleteConfirmedSession } = usePendingOutboxActions({
     deviceId, deviceName, sessionId, router, outboxSessionAliveRef,
     setError, setQueueSelectedClientId, t,
     onDeletedUncreatedSession: deferredGoBackOneLevel,
   });
+  useEffect(() => observeConfirmedCreationCancellation(mobileDurableOutbox, outboxOwner.accountKey, deviceId, sessionId, () => {
+    if (isMobileAuthOwnerCurrent(outboxOwner) && outboxSessionAliveRef.current === sessionId && navigation.isFocused()) {
+      deferredGoBackOneLevel();
+    }
+  }), [outboxOwner, deviceId, sessionId, navigation, deferredGoBackOneLevel]);
   const retryOutboxItem = useCallback((clientId: string) => {
     const task = getNewSessionCreationTask(sessionId);
     if (task?.enteredWithAttachments && task.deviceId === deviceId && task.firstMessageClientId === clientId) {
@@ -11693,7 +11700,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }}
             onClose={() => setSettingsOpen(false)}
             onClosed={handleSessionMenuClosed}
-            onDelete={() => patchSessionMeta({ status: 'deleted' })}
+            onDelete={() => {
+              if (!isMobileAuthOwnerCurrent(outboxOwner) || outboxSessionAliveRef.current !== sessionId || deviceIdRef.current !== deviceId) return;
+              const creation = failedCreationRecord ?? cancellingCreation;
+              setDismissedCancellation(null);
+              deleteConfirmedSession(creation?.item.clientId, () => patchSessionMeta({ status: 'deleted' }));
+            }}
             onLoadExtraDirPath={(path) => void loadExtraDirBrowsePath(path)}
             onRefreshAccountUsage={() => void refreshAccountUsage()}
             onResetCodexRateLimits={() => void resetCodexRateLimits()}
@@ -12848,14 +12860,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   }} />
                 </>} />
               )}
+              {cancellingCreation && !failedCreationRecord && dismissedCancellation !== cancellingCreation.item.clientId && (
+                <ErrorNotice message={t(cancellingCreation.creation?.worktree ? 'session.new.worktreeCleanupPending' : 'session.screen.deleteUnconfirmed')}
+                  dismissLabel={t('session.tail.dismissNotice')}
+                  onDismiss={() => setDismissedCancellation(cancellingCreation.item.clientId)}
+                  testID="session.creationCancellationPending" />
+              )}
               {!creationTask?.enteredWithAttachments && failedCreationRecord && (() => {
                 const failureKind = failedCreationRecord.creation?.failureKind
                   ?? classifyOutboxCreationFailure(failedCreationRecord.error ?? '');
                 const canFallbackToProjectFolder = Boolean(
                   failedCreationRecord.creation?.worktree && !failedCreationRecord.creation.worktree.fallbackToBaseDir,
                 );
-                const message = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
+                const reason = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
                   || t('session.screen.createFailedDefault');
+                const message = failedCreationRecord.cancelRequested && failedCreationRecord.creation?.worktree
+                  ? t('session.new.worktreeCleanupPending')
+                  : failureKind === 'worktree' ? t('session.new.worktreeCreateFailed', { message: reason }) : reason;
                 const deleteAction = <ErrorNoticeAction
                   label={t('session.common.delete')}
                   onPress={() => removeOutboxItem(failedCreationRecord.item.clientId)}
