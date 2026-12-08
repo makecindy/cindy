@@ -1029,7 +1029,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (!direct && current.kind === 'ready') {
       acknowledgeVisibleGroupTaskResults(current.group, readMessages.current, element);
     }
-    const latest = readMessages.current.at(-1);
+    const latest = readMessages.current.findLast(message => !message.id.startsWith('execution-failure:'));
     if (current.kind === 'ready' && current.group.serverUnread && latest && readRequest.current !== latest.id) {
       readRequest.current = latest.id;
       void window.electronAPI.maker.chatServer.manage({ groupId, action: { type: 'read', messageId: latest.id, ...(direct ? { conversationKind: 'direct' as const } : {}) } })
@@ -2079,6 +2079,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 {rowLayout?.dateDivider != null ? <BotGroupDateDivider timestamp={rowLayout.dateDivider} locale={locale} timelineDay={timelineDay} /> : null}
                 {message.id === firstUnreadId ? <BotGroupUnreadDivider ref={unreadDividerRef} /> : null}
                 <BotGroupTimelineItem
+                  failureReadGroupId={group.serverBacked && !direct && focused && !sharing && !effectiveThreadPanelKey && !waitingForServerRead
+                    && isDataOwnerGenerationCurrent(readOwner.current) ? group.id : undefined}
                   pluginUi={pluginUi}
                   message={message}
                   firstRow={timelineIndex === 0}

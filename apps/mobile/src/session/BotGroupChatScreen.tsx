@@ -748,6 +748,23 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     read();
     return unsubscribe;
   }, [readTarget, catchup, focused, foreground, previewVisibility, mask.markRead, mask.mentions]);
+  const markFailureRead = chat.server ? chat.markFailureRead : undefined;
+  useEffect(() => {
+    if (!focused || !foreground || !markFailureRead || !group) return;
+    const subscriptions = group.messages.filter(message => message.runtimeFailureCode && message.id.startsWith('execution-failure:'))
+      .map(message => {
+        let acknowledged = false;
+        const read = () => {
+          if (acknowledged || AppState.currentState !== 'active' || !previewVisibility.isVisible(message.id)) return;
+          acknowledged = true;
+          markFailureRead(message.id, message.createdAt);
+        };
+        const unsubscribe = previewVisibility.subscribe(message.id, read);
+        read();
+        return unsubscribe;
+      });
+    return () => subscriptions.forEach(unsubscribe => unsubscribe());
+  }, [focused, foreground, group, previewVisibility, markFailureRead]);
   const loadForJump = useRef(false);
   const [jumpPass, setJumpPass] = useState(0);
   useEffect(() => {
@@ -1341,7 +1358,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       onOpenTopic: !deviceId && chat.server ? openTopic : undefined,
       onRevealShare: revealShare,
       onShare: chat.shareToMain ? shareToMain : undefined,
-      onReact: !deviceId && chat.server && !direct && chat.react ? react : undefined,
+      onReact: !deviceId && chat.server && !direct ? react : undefined,
       onLoadReactors: chat.reactors,
       selectedImages,
       imageShareBusy,

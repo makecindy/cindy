@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { acknowledgeGroupFailure } from '../botReadState';
 import { BotGroupCapabilityNotice } from '../BotGroupCapabilityNotice';
 import { BotGroupRuntimeFailureNotice } from '../BotGroupRuntimeFailureNotice';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
+vi.mock('../botReadState', () => ({ acknowledgeGroupFailure: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, params?: { name?: string }) => {
   const code = key.split('.').at(-1)!;
   const values = key.includes('.capability.') ? zhCN.bots.groupChat.notice.capability
@@ -16,6 +18,33 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, para
 afterEach(cleanup);
 
 describe('group failure notice', () => {
+  it('acknowledges only a visible failure in the active pane and drops queued callbacks after leaving it', () => {
+    const report = vi.mocked(acknowledgeGroupFailure);
+    report.mockClear();
+    let observe!: (entries: Partial<IntersectionObserverEntry>[]) => void;
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: typeof observe) { observe = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    onTestFinished(() => { focus.mockRestore(); vi.unstubAllGlobals(); });
+    const renderNotice = (groupId?: string) => <BotGroupRuntimeFailureNotice name="Nova" code="RUNTIME_TIMEOUT"
+      groupId={groupId} noticeId="execution-failure:e1:2" updatedAt={300} />;
+    const view = render(renderNotice('g1'));
+    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
+    expect(report).not.toHaveBeenCalled();
+    focus.mockReturnValue(true);
+    observe([{ isIntersecting: false, intersectionRatio: 0 }]);
+    fireEvent.focus(window);
+    expect(report).not.toHaveBeenCalled();
+    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
+    expect(report).toHaveBeenCalledExactlyOnceWith('thread:failure.g1.e1.2', 300);
+    view.rerender(renderNotice());
+    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
+    expect(report).toHaveBeenCalledTimes(1);
+  });
+
   it('explains an unclaimed attempt without claiming the computer is offline or suggesting another model', () => {
     const { container } = render(<BotGroupRuntimeFailureNotice name="A" code="RUNTIME_TIMEOUT" reason="unclaimed_timeout" />);
     expect(container.textContent).toContain('未能在等待期限内开始处理');

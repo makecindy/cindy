@@ -1,4 +1,5 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
+import { groupFailureReadKey } from '@cindy/maker-shared/teammate-status';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -446,6 +447,66 @@ describe('Chat Server result delivery and refresh', () => {
     executions = [failed, { ...failed, id: '40000000-0000-4000-8000-000000000002', plan_id: '' }];
     const newerFailure = await service.getGroup(roomId);
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
+  });
+
+  it('ignores peer-only failures and clears acknowledged relevant failures on Desktop', async () => {
+    const peerId = '10000000-0000-4000-8000-000000000099';
+    const peerBotId = '20000000-0000-4000-8000-000000000099';
+    const cindyId = '20000000-0000-4000-8000-000000000098';
+    const acknowledged: Record<string, number> = {};
+    let notifyAck: ((groupIds: readonly string[]) => void) | undefined;
+    const onChanged = vi.fn();
+    service.dispose();
+    deps = {
+      ...deps,
+      onChanged,
+      readGroupFailureAcknowledgements: () => acknowledged,
+      onGroupFailureAcknowledged: listener => { notifyAck = listener; return () => { notifyAck = undefined; }; },
+    };
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    let executions: Record<string, unknown>[] = [];
+    const failedAt = '2026-10-03T00:05:00Z';
+    const newerAt = '2026-10-03T00:10:00Z';
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: cindyId } };
+      if (route.endsWith('/executions')) return { body: executions };
+      if (route.endsWith('/snapshot')) return { body: { ...response(route).body,
+        members: [
+          { id: selfId, kind: 'human', name: 'Dash', state: 'joined', ownerActorId: selfId },
+          { id: peerId, kind: 'human', name: 'YC', state: 'joined', ownerActorId: peerId },
+          { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId },
+          { id: peerBotId, kind: 'bot', name: 'Ask Cindy', state: 'joined', ownerActorId: peerId },
+          { id: cindyId, kind: 'bot', name: 'Cindy', assistant: true, state: 'joined', ownerActorId: '' },
+        ],
+        messages: [{ id: execution.source_message_id, seq: '1', authorId: peerId, author: { kind: 'human', name: 'YC' },
+          content: [{ type: 'text', text: 'Question' }], origin: 'user', createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null }],
+        reads: [{ thread_key: 'main', read_seq: '1' }] } };
+      return response(route);
+    });
+
+    executions = [{ ...execution, bot_id: peerBotId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const bystander = await service.getGroup(roomId);
+    expect(bystander.ok && bystander.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, bot_id: cindyId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const peerAssistant = await service.getGroup(roomId);
+    expect(peerAssistant.ok && peerAssistant.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, bot_id: botId, requester_id: peerId, status: 'failed', updated_at: failedAt }];
+    const ownBotFailed = await service.getGroup(roomId);
+    expect(ownBotFailed.ok && ownBotFailed.group.teammateActivity?.phase).toBe('error');
+
+    onChanged.mockClear();
+    acknowledged[groupFailureReadKey(roomId, execution.id, execution.epoch)] = Date.parse(failedAt);
+    notifyAck?.([roomId]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onChanged).toHaveBeenCalledWith({ groupId: roomId, change: 'messages' }, undefined);
+    const cleared = await service.getGroup(roomId);
+    expect(cleared.ok && cleared.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [{ ...execution, id: '40000000-0000-4000-8000-000000000009', bot_id: botId, requester_id: peerId, status: 'failed', updated_at: newerAt }];
+    const fresh = await service.getGroup(roomId);
+    expect(fresh.ok && fresh.group.teammateActivity?.phase).toBe('error');
   });
 
   it('keeps the displayed talk execution identity across a refreshed plan revision', async () => {
