@@ -35,6 +35,8 @@ function fixture() {
     withRemotePluginTaskCreation,
     remoteSessionHandoff: async () => ({ ok: true, wakeKind: 'created', targetTitle: 'Fixture' }),
     movedTaskRejection: () => null,
+    withReplyAccessPrompt: <T>(result: T) => result,
+    replyAccessReceipt: () => ({}),
   };
   const call = new Function(...Object.keys(dependencies), wired)(...Object.values(dependencies)) as
     (params: { targetSessionId?: string; dispatcherSessionId: string; message: string; workingDir?: string; device?: string }) => Promise<Record<string, unknown>>;

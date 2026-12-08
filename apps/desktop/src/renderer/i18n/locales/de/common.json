@@ -19553,6 +19553,17 @@
         "needsAction": "Wartet auf dich",
         "error": "Fehler",
         "idle": "Inaktiv"
+      },
+      "replyAccess": {
+        "offSent": "Nachricht gesendet, aber dieser Computer erlaubt keine Steuerung durch Geräte mit demselben Konto, daher können keine Antworten zurückkommen.",
+        "offNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie nur empfangen, wenn dieser Computer die Steuerung durch Geräte mit demselben Konto erlaubt.",
+        "revokedSent": "Nachricht gesendet, aber du hast diesem Computer die Steuerung entzogen, daher können keine Antworten zurückkommen.",
+        "revokedNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie erst empfangen, wenn du seine Steuerung dieses Computers wiederherstellst.",
+        "allow": "Steuerung erlauben",
+        "restore": "Steuerung wiederherstellen",
+        "grantedSent": "Erlaubt. Antworten können jetzt hier ankommen.",
+        "grantedNotSent": "Erlaubt. Bitte diese Aufgabe, es erneut zu senden.",
+        "failed": "Die Einstellung konnte nicht geändert werden. Versuche es später erneut."
       }
     },
     "botTaskLetter": {
@@ -23783,10 +23794,10 @@
         "dirUnavailable": "Der Ordner auf {{device}} ist vorübergehend nicht verfügbar. Prüfe die Verbindung oder das Netzlaufwerk und versuche es erneut. Der Worker wurde nicht erstellt."
       },
       "memberLabel": "Mitglied",
-      "temporaryWorker": "Temporärer Worker",
+      "plainWorker": "Worker",
       "companionHint": "Nutzt Modell, Speicher, Skills und Fähigkeiten dieses Partners.",
       "enableBotCollabTitle": "Zusammenarbeit mit {{name}} starten",
-      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder temporären Worker.",
+      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder Worker.",
       "companionLeadDefaultTitle": "{{name}} · Zusammenarbeit",
       "companionGoalLabel": "Woran wollt ihr gemeinsam arbeiten?",
       "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",

@@ -73,7 +73,7 @@ import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/Sideb
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
+import { useAgentIslandActivity, useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
@@ -2609,6 +2609,17 @@ function ExpandedView({
     window.addEventListener('focus', handler);
     return () => window.removeEventListener('focus', handler);
   }, [viewedSessionId, viewingOrdinarySession]);
+
+  const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '');
+  const activeLocalUnreadCompletion =
+    activeLocalIslandActivity?.phase === 'completed' && activeLocalIslandActivity.attention === true
+      ? activeLocalIslandActivity.completionToken ?? String(activeLocalIslandActivity.lastActivityAtMs ?? '')
+      : null;
+  useEffect(() => {
+    if (!viewedSessionId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
+    if (getSessionDeviceId(viewedSessionId) !== undefined || !document.hasFocus()) return;
+    clearSystemSessionAttention(viewedSessionId);
+  }, [viewedSessionId, viewingOrdinarySession, activeLocalUnreadCompletion]);
 
   const handleSessionClick = useStableCallback(
     async (id: string, modifiers?: SessionClickModifiers) => {

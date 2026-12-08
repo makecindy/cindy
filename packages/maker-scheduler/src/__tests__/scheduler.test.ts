@@ -704,7 +704,7 @@ function makeHarness(opts?: {
   suspendGapMs?: number;
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
-  canTick?: () => boolean;
+  canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'];
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   resolvePreRunPlugin?: (pluginId: string) => string;
@@ -4924,6 +4924,22 @@ describe('Scheduler', () => {
     expect(second.fireCalls).toHaveLength(0);
     await second.scheduler.stop();
     await first.scheduler.stop();
+  });
+
+  it('supplies due schedule timing to a shadow tick observer without blocking the run', async () => {
+    const canTick = vi.fn(() => true);
+    const local = makeHarness({ canTick });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      local.clock.setTo(schedule.nextFireAt! + 2_000);
+      await local.scheduler.tick();
+      expect(canTick).toHaveBeenCalledWith({ scheduleId: schedule.id,
+        plannedFireAt: schedule.nextFireAt, lateMs: 2_000 });
+      expect(local.fireCalls).toHaveLength(1);
+    } finally {
+      await local.scheduler.stop();
+    }
   });
 
   it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {

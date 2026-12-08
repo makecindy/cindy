@@ -62,7 +62,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
   createBackgroundInterval?: SchedulerOptions['createBackgroundInterval'];
-  canTick?: () => boolean;
+  canTick?: SchedulerOptions['canTick'];
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
