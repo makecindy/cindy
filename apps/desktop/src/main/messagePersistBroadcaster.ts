@@ -739,6 +739,24 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       });
   }
 
+  function enqueueDerivedWrite(label: string, fn: (ownerScope: OwnerScope) => Promise<unknown>): void {
+    const ownerScope = captureOwnerScope();
+    writeChain = writeChain
+      .then(() => {
+        if (!isOwnerScopeCurrent(ownerScope)) {
+          log.debug('derived persist skipped after app-session boundary', { label });
+          return;
+        }
+        return fn(ownerScope);
+      })
+      .catch((err) => {
+        log.warn('derived persist failed', {
+          label,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }
+
   function enqueueTurnErrorWrite(
     sessionId: string,
     persistId: string,
@@ -1412,7 +1430,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           : _turnStartedAtBySession.get(sessionId);
       if (planUpdate && shouldPersistSessionPlanSnapshot(getSessionDbAgentKind(sessionId)) && !backgroundTurnPredatesSessionClear(sessionId, turnStartedAt)) {
         const clearBoundaryAtEnqueue = clearBoundaryBySession.get(sessionId);
-        enqueueWrite(`codex_plan_state_update:${sessionId}:${planUpdate.turnId}`, () => {
+        enqueueDerivedWrite(`codex_plan_state_update:${sessionId}:${planUpdate.turnId}`, () => {
           if (
             clearBoundaryBySession.get(sessionId) !== clearBoundaryAtEnqueue ||
             backgroundTurnPredatesSessionClear(sessionId, turnStartedAt)
@@ -1522,7 +1540,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): boolean {
     const planTerminal = parseCodexPlanTerminal(data);
     if (planTerminal) {
-      enqueueWrite(`codex_plan_state_terminal:${sessionId}:${planTerminal.turnId}`, () =>
+      enqueueDerivedWrite(`codex_plan_state_terminal:${sessionId}:${planTerminal.turnId}`, () =>
         writeCodexPlanTerminal(sessionId, planTerminal),
       );
     }
@@ -1539,7 +1557,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const rows = codexPlanRowByTurnToolUseId.get(sessionId);
     if (!rows?.has(key)) return false;
     const completed = terminal.status === 'completed';
-    enqueueWrite(`acp_plan_terminal:${sessionId}:${key}`, () =>
+    enqueueDerivedWrite(`acp_plan_terminal:${sessionId}:${key}`, () =>
       writeCodexPlanTerminal(sessionId, { turnId: terminal.turnId, plan: null, state: completed ? 'sealed' : 'interrupted' }),
     );
     const persisted = persistPlanTerminalRow(sessionId, terminal.turnId, completed);
@@ -1645,21 +1663,21 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function persistSessionPlanOnDone(sessionId: string, data: unknown): void {
     if (!sessionHasPlanSnapshot(sessionId)) return;
     const doneStatus = (data as { status?: string } | null)?.status;
-    enqueueWrite(`session_plan_terminal:${sessionId}:done`, () =>
+    enqueueDerivedWrite(`session_plan_terminal:${sessionId}:done`, () =>
       persistSessionPlanTerminal(sessionId, doneStatus === 'completed' ? 'sealed' : 'interrupted'),
     );
   }
 
   function persistSessionPlanOnTurnEnd(sessionId: string, success: boolean): void {
     if (!sessionHasPlanSnapshot(sessionId)) return;
-    enqueueWrite(`session_plan_terminal:${sessionId}:done`, () =>
+    enqueueDerivedWrite(`session_plan_terminal:${sessionId}:done`, () =>
       persistSessionPlanTerminal(sessionId, success ? 'sealed' : 'interrupted'),
     );
   }
 
   function persistSessionPlanOnTerminalError(sessionId: string): void {
     if (!sessionHasPlanSnapshot(sessionId)) return;
-    enqueueWrite(`session_plan_terminal:${sessionId}:error`, () =>
+    enqueueDerivedWrite(`session_plan_terminal:${sessionId}:error`, () =>
       persistSessionPlanTerminal(sessionId, 'interrupted'),
     );
   }
