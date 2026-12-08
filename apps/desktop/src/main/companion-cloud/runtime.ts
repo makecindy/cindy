@@ -268,8 +268,17 @@ export function startCompanionCloud(input: {
   });
   const syncOf = (botId: string): CompanionCloudSyncSetting => input.cloudSync?.read(botId) ?? { off: false };
   const localOnly = (botId: string) => syncOf(botId).off;
-  const switchingOff = new Set<string>();
-  const uploadsBlocked = (botId: string) => switchingOff.has(botId) || localOnly(botId);
+  const cloudActor = (botId: string) => (input.actors?.() ?? []).find(a => a.kind === 'bot' && a.externalId === botId);
+  const clearFor = (actor: CompanionRuntimeActor) => {
+    const entry = state.bot(actor.externalId);
+    return entry?.actorId === actor.id ? entry.cloudClear : undefined;
+  };
+  const switchingSync = new Set<string>();
+  const uploadsBlocked = (botId: string) => {
+    if (switchingSync.has(botId) || localOnly(botId)) return true;
+    const entry = state.bot(botId);
+    return !!entry?.cloudClear && entry.actorId === cloudActor(botId)?.id;
+  };
   const mirrorDeps = { state, humanActorId: () => input.humanActorId, syncSince: (botId: string) => syncOf(botId).since,
     canonicalSession: input.host.canonicalSession, rowsAfter: input.host.rowsAfter, latestRows: input.host.latestRows,
     ...(input.media ? { uploadMedia: input.media.upload } : {}),
@@ -861,7 +870,6 @@ export function startCompanionCloud(input: {
     return { ok: true };
   }
 
-  const cloudActor = (botId: string) => (input.actors?.() ?? []).find(a => a.kind === 'bot' && a.externalId === botId);
   const settling = new Map<string, Promise<void>>();
 
   async function restoreSyncAfterHomeConflict(botId: string, actorId: string) {
@@ -886,7 +894,9 @@ export function startCompanionCloud(input: {
       const api = mode === 'background' ? backgroundIdentityApi : input.api;
       const self = input.selfDeviceId;
       const actor = cloudActor(botId);
-      if (!self || !actor || !localOnly(botId)) return;
+      if (!self || !actor) return;
+      let clear = clearFor(actor);
+      if (!localOnly(botId) && (!clear || actor.homeDeviceId !== self)) return;
       if ((actor.homeDeviceId != null && actor.homeDeviceId !== self) || state.isDemoted(botId) || installOwner(botId) === 'other') {
         throw Object.assign(new Error('HOME_DEVICE_CONFLICT'), { status: 409, details: { homeDeviceId: actor.homeDeviceId } });
       }
@@ -903,7 +913,6 @@ export function startCompanionCloud(input: {
         actor.disabled = disabled;
         actor.homeDeviceId = self;
       };
-      let clear = state.bot(botId)?.actorId === actor.id ? state.bot(botId)?.cloudClear : undefined;
       if (clear?.stage === 'values') {
         await patch(false);
         try {
@@ -938,7 +947,7 @@ export function startCompanionCloud(input: {
       const entry = state.bot(botId);
       if (!entry?.cloudClear || entry.cloudClear.stage !== 'room') continue;
       const actor = cloudActor(botId);
-      if (!localOnly(botId) || !actor?.disabled || actor.id !== entry.actorId || actor.homeDeviceId !== input.selfDeviceId) continue;
+      if (!actor?.disabled || actor.id !== entry.actorId || actor.homeDeviceId !== input.selfDeviceId) continue;
       if (entry.roomId) {
         try {
           input.backgroundMirror?.check();
@@ -969,8 +978,10 @@ export function startCompanionCloud(input: {
       for (const actor of input.actors?.() ?? []) {
         if (actor.kind !== 'bot') continue;
         const botId = actor.externalId;
-        if (switchingOff.has(botId)) continue;
-        if (localOnly(botId) && localProfiles.some(profile => profile.id === botId)) {
+        if (switchingSync.has(botId)) continue;
+        const local = localProfiles.find(profile => profile.id === botId);
+        const clearingHere = !!clearFor(actor) && actor.homeDeviceId === self;
+        if ((local && localOnly(botId)) || clearingHere) {
           try {
             if (actor.homeDeviceId != null && actor.homeDeviceId !== self) {
               await restoreSyncAfterHomeConflict(botId, actor.id);
@@ -981,7 +992,7 @@ export function startCompanionCloud(input: {
             input.log?.warn('Companion cloud sync switch-off will retry', { actorId: actor.id, code: errorCode(error) });
           }
           if (!live()) return;
-          if (localOnly(botId)) continue;
+          if (localOnly(botId) || clearingHere) continue;
         }
         const waitingActor = missingModelActors.get(botId);
         if (waitingActor && (waitingActor !== actor.id || actor.disabled || actor.homeDeviceId !== self)) {
@@ -993,7 +1004,6 @@ export function startCompanionCloud(input: {
           profileFailures.delete(botId);
           autoRetryAt.delete(botId);
         }
-        const local = localProfiles.find(profile => profile.id === botId);
         let entry = state.bot(botId);
         if (actor.disabled && input.onRetiredCopy && (entry?.actorId !== actor.id || actorOf(botId)
           || autoPending.has(botId) || materializing.has(botId) || repairing.has(botId))) continue;
@@ -1374,6 +1384,8 @@ export function startCompanionCloud(input: {
     async retire(botId) {
       const self = input.selfDeviceId;
       if (!self || !live() || runtime.isShadowed(botId)) return;
+      const current = cloudActor(botId);
+      if (current && clearFor(current)) return;
       const actor = actorOf(botId);
       if (!actor) {
         const entry = state.bot(botId);
@@ -1406,9 +1418,9 @@ export function startCompanionCloud(input: {
       const actor = cloudActor(botId);
       if ((actor?.homeDeviceId != null && actor.homeDeviceId !== self) || state.isDemoted(botId) || installOwner(botId) === 'other')
         return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: actor?.homeDeviceId ?? null };
-      if (switchingOff.has(botId) || autoPending.has(botId) || materializing.has(botId) || repairing.has(botId)) return { ok: false, code: 'BUSY' };
+      if (switchingSync.has(botId) || autoPending.has(botId) || materializing.has(botId) || repairing.has(botId)) return { ok: false, code: 'BUSY' };
       if (!enabled) {
-        switchingOff.add(botId);
+        switchingSync.add(botId);
         try {
           await input.drainActorRegistration?.();
           await mirrors.exclusive(() => uploads.exclusive(async () => undefined));
@@ -1442,27 +1454,39 @@ export function startCompanionCloud(input: {
         } catch (error) {
           return homeActionFailure('cloudSync', botId, error);
         } finally {
-          switchingOff.delete(botId);
+          switchingSync.delete(botId);
         }
       }
       if (!localOnly(botId)) return { ok: true };
       if (state.bot(botId)?.cloudClear) return { ok: false, code: 'BUSY' };
-      await settling.get(botId)?.catch(() => undefined);
+      switchingSync.add(botId);
       try {
-        if (actor?.disabled) {
-          await input.api(`/actors/${actor.id}`, 'PATCH', { disabled: false, expectedHomeDeviceId: actor.homeDeviceId ?? null });
+        await settling.get(botId)?.catch(() => undefined);
+        await input.drainActorRegistration?.();
+        fence.assertCurrent();
+        const currentActor = cloudActor(botId);
+        if (currentActor?.homeDeviceId != null && currentActor.homeDeviceId !== self)
+          return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: currentActor.homeDeviceId };
+        if (state.bot(botId)?.cloudClear) return { ok: false, code: 'BUSY' };
+        if (currentActor?.disabled) {
+          await input.api(`/actors/${currentActor.id}`, 'PATCH', { disabled: false, expectedHomeDeviceId: currentActor.homeDeviceId ?? null });
           fence.assertCurrent();
-          actor.disabled = false;
+          currentActor.disabled = false;
         }
         const at = Date.now();
         await write(botId, true, at, fence.assertCurrent);
         sync.set(botId, { off: false, since: at });
+        if (currentActor && state.bot(botId)?.actorId === currentActor.id)
+          state.update(botId, currentActor.id, entry => { delete entry.cloudCleared; });
+        await input.drainActorRegistration?.();
+        fence.assertCurrent();
       } catch (error) {
         return homeActionFailure('cloudSync', botId, error);
+      } finally {
+        switchingSync.delete(botId);
       }
-      if (actor) state.update(botId, actor.id, entry => { delete entry.cloudCleared; });
-      publish();
       await refreshForeground?.().catch(() => undefined);
+      publish();
       uploads.kick(botId, 0); mirrors.kick(botId, 0);
       return { ok: true };
     },

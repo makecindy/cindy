@@ -82,6 +82,7 @@ afterEach(() => { runtime?.dispose(); runtime = undefined; vi.useRealTimers(); }
 
 function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting; handler?: ApiHandler; retireLocalCopy?: CompanionCloudHost['retireLocalCopy'];
   patch?: (body: unknown) => unknown; storeEnabled?: () => boolean; backgroundCheck?: () => void;
+  writeCloudSync?: CompanionCloudHost['writeCloudSync'];
   rows?: Array<{ id: string; createdAt: number }> } = {}) {
   const actors: CompanionRuntimeActor[] = [{ id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null,
     homeDeviceId: options.home === undefined ? 'desk' : options.home }];
@@ -98,7 +99,10 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     throw new Error(`unexpected ${method} ${route}`);
   });
   const { state } = memoryState();
-  const writeCloudSync = vi.fn(async (_botId: string, enabled: boolean) => { order.push(`write ${enabled}`); });
+  const writeCloudSync = vi.fn(async (botId: string, enabled: boolean, at: number | undefined, assertCurrent: () => void) => {
+    order.push(`write ${enabled}`);
+    await options.writeCloudSync?.(botId, enabled, at, assertCurrent);
+  });
   const rows = (options.rows ?? []).map(row => ({ ...row, clientId: `c-${row.id}`, role: 'user', content: `said ${row.id}`, agentMeta: null }));
   const host: CompanionCloudHost = {
     homes: createCompanionHomeRegistry(), openState: () => state,
@@ -118,7 +122,8 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     bots: () => actors.filter(a => !a.disabled && a.homeDeviceId === 'desk').map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
     actors: () => actors, refresh, refreshForeground: refresh, log: { warn: vi.fn(), info: vi.fn() },
     cloudSync: { read: () => sync, set: (_botId, next) => { sync = next; }, offIds: () => sync.off ? ['bot_mia'] : [] } });
-  return { runtime, actors, calls, state, order, writeCloudSync, refresh, sync: () => sync };
+  return { runtime, actors, calls, state, order, writeCloudSync, refresh, sync: () => sync,
+    removeProfile: () => { sync = { off: false }; } };
 }
 
 describe('turning a companion\'s cloud sync off and on', () => {
@@ -248,9 +253,67 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(imported).toEqual(['cindy:session-1:new']);
   });
 
-  it('waits for a clear to finish before turning back on', async () => {
+  it('keeps reconciliation from disabling the identity while the re-enable write is pending', async () => {
+    const writing = Promise.withResolvers<void>();
+    const written = Promise.withResolvers<void>();
+    const retireLocalCopy = vi.fn(async () => undefined);
+    const t = setup({ sync: { off: true }, retireLocalCopy, writeCloudSync: async () => {
+      writing.resolve();
+      await written.promise;
+    } });
+    t.actors[0]!.disabled = true;
+    const enable = t.runtime.setCloudSync('bot_mia', true);
+    await writing.promise;
+    expect(t.sync().off).toBe(true);
+    expect(t.actors[0]?.disabled).toBe(false);
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(await t.runtime.setCloudSync('bot_mia', false)).toEqual({ ok: false, code: 'BUSY' });
+    written.resolve();
+    expect(await enable).toEqual({ ok: true });
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(t.actors[0]?.disabled).toBe(false);
+    expect(t.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
+    expect(t.state.isDemoted('bot_mia')).toBe(false);
+    expect(retireLocalCopy).not.toHaveBeenCalled();
+  });
+
+  it.each(['values', 'room'] as const)('finishes an accepted %s clear after the local profile is deleted', async stage => {
+    vi.useFakeTimers();
+    const t = setup({ sync: { off: true }, handler: (route, method) => {
+      if (route.includes('/messages?')) return [{ id: 'm1', seq: '1', authorId: 'human', deleted: false }];
+      if (method === 'DELETE') return {};
+      if (route === '/preferences') return [];
+      throw new Error(`unexpected ${method} ${route}`);
+    } });
+    t.actors[0]!.disabled = stage === 'room';
+    t.state.update('bot_mia', 'actor-1', entry => { entry.cloudClear = { stage, before: '2' }; entry.roomId = ROOM; });
+    t.removeProfile();
+    await t.runtime.retire('bot_mia');
+    expect(t.calls).toHaveLength(0);
+    await t.runtime.reconcile([]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
+    if (stage === 'room') expect(t.calls.find(call => call.route.includes('/messages?'))?.route).toContain('before=2');
+    expect(t.state.bot('bot_mia')).toMatchObject({ cloudCleared: true });
+    expect(t.state.bot('bot_mia')?.cloudClear).toBeUndefined();
+  });
+
+  it.each(['replacement', 'different home'])('leaves a pending clear alone for a %s', async change => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.actors[0]!.disabled = true;
+    if (change === 'replacement') t.actors[0]!.id = 'actor-replacement';
+    else t.actors[0]!.homeDeviceId = 'laptop';
+    t.state.update('bot_mia', 'actor-1', entry => { entry.cloudClear = { stage: 'room' }; entry.roomId = ROOM; });
+    await t.runtime.reconcile([]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.calls).toHaveLength(0);
+  });
+
+  it.each([false, true])('waits for a clear before turning back on (actor missing = %s)', async actorMissing => {
     const t = setup({ sync: { off: true } });
     t.state.update('bot_mia', 'actor-1', entry => { entry.cloudClear = { stage: 'room' }; });
+    if (actorMissing) t.actors.length = 0;
     expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({ ok: false, code: 'BUSY' });
     expect(t.writeCloudSync).not.toHaveBeenCalled();
   });
