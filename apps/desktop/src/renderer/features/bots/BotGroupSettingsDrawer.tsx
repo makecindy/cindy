@@ -41,6 +41,8 @@ import {
 } from './botGroupPresentation';
 import { botGroupApi, refreshBotGroups, useBotGroupList } from './botGroupStore';
 import { useBotProfiles } from './botStore';
+import { useCompanionCloud } from './companionCloudStore';
+import { isKeptLocal } from './companionCloudPresentation';
 
 export function BotGroupSettingsDrawer() {
   const { t } = useTranslation();
@@ -141,6 +143,7 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
   const navigate = useNavigate();
   const { confirm } = useConfirmDialog();
   const bots = useBotProfiles();
+  const cloud = useCompanionCloud();
   const [name, setName] = useState(group.name);
   const [nameError, setNameError] = useState<string | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
@@ -166,7 +169,8 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
       (bot) =>
         (bot.status ?? 'active') === 'active' &&
         bot.enabled !== false &&
-        !memberIds.includes(bot.id),
+        !memberIds.includes(bot.id) &&
+        !isKeptLocal(cloud, bot.id),
     )
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   const canRemove = group.members.length > BOT_GROUP_MIN_MEMBERS;
