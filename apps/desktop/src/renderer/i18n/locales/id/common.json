@@ -14682,6 +14682,7 @@
       "unavailableHint": "Belum tersedia di komputer ini atau di target eksekusi saat ini. Atur koneksi atau izin sistemnya dulu.",
       "notOnThisComputer": "Tidak tersedia di komputer ini",
       "empty_toolset": "Tidak ada alat bawaan yang tersedia di target eksekusi ini.",
+      "mcpLoadFailed": "Daftar server MCP gagal dimuat.",
       "empty_mcp": "Belum ada server MCP kustom yang ditambahkan.",
       "empty_skill": "Belum ada Skill yang bisa dipilih.",
       "inputHandoff": {
@@ -15261,7 +15262,8 @@
         "standardOptionHint": "Sekitar {{price}}/menit · Tingkat Standar, respons cepat, sesuai pemakaian",
         "proOptionHint": "Sekitar {{price}}/menit · Tingkat Pro, pemahaman lebih kuat, sesuai pemakaian",
         "byokHint": "Kamu juga bisa memakai API key sendiri (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, atau Proxy yang kompatibel).",
-        "manageByok": "Bawa API key sendiri"
+        "manageByok": "Bawa API key sendiri",
+        "repeatAfterReconnect": "Koneksi pulih. Ulangi yang baru saja dikatakan."
       },
       "openConversation": "Buka obrolan",
       "dragFloatingBar": "Seret untuk memindahkan, klik ganda untuk mengatur ulang",
@@ -19991,10 +19993,11 @@
         "expand": "Bentangkan perangkat ini"
       },
       "deviceView": {
-        "label": "Tampilan daftar",
-        "list": "Satu daftar",
         "devices": "Per perangkat",
-        "moreDevices": "Perangkat lainnya"
+        "moreDevices": "Perangkat lainnya",
+        "deviceBar": "Bilah perangkat",
+        "barShown": "Tampilkan",
+        "barHidden": "Sembunyikan"
       },
       "foldAll": {
         "collapseGroups": "Ciutkan semua grup",

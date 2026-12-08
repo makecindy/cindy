@@ -14833,6 +14833,7 @@
       "unavailableHint": "Indisponível neste computador ou destino de execução. Configure primeiro a ligação ou o acesso ao sistema.",
       "notOnThisComputer": "Indisponível neste computador",
       "empty_toolset": "Não há ferramentas integradas disponíveis neste destino de execução.",
+      "mcpLoadFailed": "Não foi possível carregar a lista de servidores MCP.",
       "empty_mcp": "Não foram adicionados servidores MCP personalizados.",
       "empty_skill": "Não há Skills disponíveis para selecionar.",
       "inputHandoff": {
@@ -15413,7 +15414,8 @@
         "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
         "proOptionHint": "Cerca de {{price}}/min · Nível Pro, compreensão mais forte, cobrado por uso",
         "byokHint": "Também pode utilizar a sua própria chave de API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxies compatíveis).",
-        "manageByok": "Chave API própria"
+        "manageByok": "Chave API própria",
+        "repeatAfterReconnect": "Ligação restabelecida. Repita o que acabou de dizer."
       },
       "openConversation": "Abrir conversa",
       "dragFloatingBar": "Arraste para mover, faça duplo clique para repor",
@@ -20217,10 +20219,11 @@
         "expand": "Expandir este dispositivo"
       },
       "deviceView": {
-        "label": "Vista da lista",
-        "list": "Uma única lista",
         "devices": "Por dispositivo",
-        "moreDevices": "Mais dispositivos"
+        "moreDevices": "Mais dispositivos",
+        "deviceBar": "Barra de dispositivos",
+        "barShown": "Mostrar",
+        "barHidden": "Ocultar"
       },
       "foldAll": {
         "collapseGroups": "Recolher todos os grupos",

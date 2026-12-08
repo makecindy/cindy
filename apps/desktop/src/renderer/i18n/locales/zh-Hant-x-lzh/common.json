@@ -14629,6 +14629,7 @@
       "unavailableHint": "此機或今之執行環境暫不可用，請先設連線或系統授權。",
       "notOnThisComputer": "此機不可用",
       "empty_toolset": "今之執行環境無可用之內建器具。",
+      "mcpLoadFailed": "MCP 服務之目未能載入。",
       "empty_mcp": "尚未增自訂 MCP 服務。",
       "empty_skill": "暫無可選之技藝。",
       "inputHandoff": {
@@ -15207,7 +15208,8 @@
         "standardOptionHint": "通常約每分鐘 {{price}} · 常階，應答迅捷、按實耗計費",
         "proOptionHint": "通常約每分鐘 {{price}} · 上階，聽辨解意尤精、按實耗計費",
         "byokHint": "亦許自備 OpenAI、阿里雲百煉、智譜 GLM 及諸相容驛站之密鑰。",
-        "manageByok": "自備密鑰"
+        "manageByok": "自備密鑰",
+        "repeatAfterReconnect": "連線已復，方才所言未盡錄，煩再言之。"
       },
       "openConversation": "啟言談",
       "dragFloatingBar": "曳以移位，再擊復原",
@@ -19905,10 +19907,11 @@
         "expand": "展此裝置"
       },
       "deviceView": {
-        "label": "陳列之式",
-        "list": "合為一列",
         "devices": "分機而觀",
-        "moreDevices": "餘機"
+        "moreDevices": "餘機",
+        "deviceBar": "分機籤列",
+        "barShown": "顯",
+        "barHidden": "隱"
       },
       "foldAll": {
         "collapseGroups": "盡收諸組",

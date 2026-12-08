@@ -1599,7 +1599,7 @@ function sessionAgentSwitchFallback(db: Database.Database, args: unknown): void 
   const updatedAt = expectNumber(payload.updatedAt, 'updatedAt');
   const transaction = db.transaction(() => {
     const sessionResult = db.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ? WHERE id = ?',
+      'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ? WHERE id = ?',
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });

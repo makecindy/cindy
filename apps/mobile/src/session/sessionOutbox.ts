@@ -131,6 +131,8 @@ export interface MobileOutboxDisplayItem {
   deliveryAccepted?: boolean;
   waitingForPrevious?: boolean;
   historyConfirmation?: import('./durableOutbox').OutboxHistoryConfirmation;
+  historyAnchor?: import('./durableOutbox').DurableHistoryAnchor;
+  timelineAnchor?: import('./durableOutbox').DurableOutboxTimelineAnchor;
   clientId: string;
   text: string;
   quotesEncoded: boolean;
