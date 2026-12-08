@@ -2982,7 +2982,8 @@
           "zoomOut": "축소",
           "exportFailed": "조정한 아바타를 내보내지 못했습니다"
         }
-      }
+      },
+      "myQrCode": "내 QR 코드"
     },
     "contactChange": {
       "phone": {

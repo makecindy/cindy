@@ -2982,7 +2982,8 @@
           "zoomOut": "缩之",
           "exportFailed": "调后之头像未能导出"
         }
-      }
+      },
+      "myQrCode": "吾之二维码"
     },
     "contactChange": {
       "phone": {

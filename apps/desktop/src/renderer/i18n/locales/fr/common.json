@@ -3068,7 +3068,8 @@
           "zoomOut": "Zoom arrière",
           "exportFailed": "Impossible d'exporter l'avatar ajusté"
         }
-      }
+      },
+      "myQrCode": "Mon QR code"
     },
     "contactChange": {
       "phone": {
