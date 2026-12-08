@@ -13403,7 +13403,8 @@
       "unread": "Unread result",
       "outputs": "Outputs",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "Couldn't open the file"
+      "openFailed": "Couldn't open the file",
+      "tabTitle": "Glance"
     },
     "remoteSettings": {
       "empty": "Nothing here yet.",
@@ -14697,6 +14698,7 @@
       "unavailableHint": "Unavailable on this computer or execution target. Configure its connection or system access first.",
       "notOnThisComputer": "Not available on this computer",
       "empty_toolset": "No built-in tools are available on this execution target.",
+      "mcpLoadFailed": "Couldn’t load the MCP server list.",
       "empty_mcp": "No custom MCP servers have been added.",
       "empty_skill": "No skills are available to select.",
       "inputHandoff": {
@@ -15276,7 +15278,8 @@
         "standardOptionHint": "~{{price}}/min · Standard tier, fast response, billed by usage",
         "proOptionHint": "~{{price}}/min · Pro tier, stronger understanding, billed by usage",
         "byokHint": "You can also bring your own API key (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, or compatible proxies).",
-        "manageByok": "Bring Your Own Key"
+        "manageByok": "Bring Your Own Key",
+        "repeatAfterReconnect": "Connection restored. Repeat what you just said."
       },
       "openConversation": "Open conversation",
       "dragFloatingBar": "Drag to move, double-click to reset",
@@ -15470,6 +15473,55 @@
       "aria": "Buddy wallpaper selection",
       "followApp": "Follow app",
       "followAppHint": "Currently following app wallpaper: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Needs you",
+      "inProgress": "In progress",
+      "openInMain": "Open in main view",
+      "prevTask": "Previous session",
+      "nextTask": "Next session",
+      "summaryNeedsYou_one": "{{count}} needs you",
+      "summaryNeedsYou_other": "{{count}} needs you",
+      "summaryInProgress_one": "{{count}} in progress",
+      "summaryInProgress_other": "{{count}} in progress",
+      "summaryTotal_one": "{{count}} recent session",
+      "summaryTotal_other": "{{count}} recent sessions",
+      "summaryIdle": "No sessions in progress",
+      "emptyTitle": "No sessions yet",
+      "emptyHint": "Sessions handed off to this buddy appear here so you can watch progress or reply without leaving chat.",
+      "showMoreCount_one": "Show {{count}} more",
+      "showMoreCount_other": "Show {{count}} more",
+      "nestedCount_one": "{{count}} session",
+      "nestedCount_other": "{{count}} sessions",
+      "viewAllTasks_one": "View all {{count}}",
+      "viewAllTasks_other": "View all {{count}}",
+      "collapseNested": "Collapse buddy sessions",
+      "separateWindowNotice": "Open this session in the main window to view live progress.",
+      "addAutomation": "New",
+      "noAutomations": "No automations yet",
+      "channelsSubtitle": "Connected messaging platforms for {{name}}",
+      "manage": "Manage",
+      "channelsEmptyTitle": "No messaging platforms connected",
+      "channelsEmptyHint": "Connect Feishu, WeChat, Telegram, or Discord to collaborate from external chats.",
+      "connectChannel": "Connect",
+      "memorySubtitle": "Preferences and context remembered by {{name}}",
+      "memorySearchPlaceholder": "Search memory…",
+      "memoryEmptyTitle": "No saved memories yet",
+      "memoryEmptyHint": "Rules, preferences, and context learned from chat will appear here.",
+      "outputsEmptyTitle": "No outputs yet",
+      "outputsEmptyHint": "Pull requests and generated files produced by this buddy appear here.",
+      "viewAllShort": "All",
+      "prevShort": "Prev",
+      "nextShort": "Next",
+      "homeChat": "Home chat",
+      "homeChatWithPartner": "{{name}} home chat",
+      "done": "Completed",
+      "planned": "Planned",
+      "summaryDone_one": "{{count}} completed",
+      "summaryDone_other": "{{count}} completed",
+      "metaSource": "Source",
+      "metaWorkspace": "Workspace",
+      "metaGoal": "Goal"
     }
   },
   "common": {
@@ -19396,6 +19448,10 @@
       "expandFields": "Expand",
       "collapseFields": "Collapse",
       "formSyncFailed": "Card edits have not synced. Check the connection and continue editing; the message has not been sent.",
+      "actionSlow": "The network is slow. Still working…",
+      "actionUnconfirmed": "The last click wasn’t confirmed. You can try again.",
+      "actionRejected": "That action didn’t go through. Try again.",
+      "actionNotSent": "Couldn’t send that action. Check the connection and try again.",
       "attachmentNotAdded": "Attachment not added. Choose the file again.",
       "linkOpenFailed": "Failed to open link",
       "modelSelectFailed": "The model wasn’t changed. Choose again.",
@@ -19406,7 +19462,6 @@
       "mailRemoveAttachment": "Remove {{name}}",
       "mailUpdated": "Draft updated (read-only)",
       "mailLegacy": "Draft history (read-only)",
-      "mailSending": "Sending…",
       "taskAutoArchived": "Archived “{{title}}”",
       "taskAutoArchivedUndo": "Undo",
       "taskAutoArchivePending": "Will archive when you leave this session",
@@ -20006,10 +20061,11 @@
         "expand": "Expand this device"
       },
       "deviceView": {
-        "label": "List layout",
-        "list": "Single list",
         "devices": "By device",
-        "moreDevices": "More devices"
+        "moreDevices": "More devices",
+        "deviceBar": "Device bar",
+        "barShown": "Show",
+        "barHidden": "Hide"
       },
       "foldAll": {
         "collapseGroups": "Collapse all groups",

@@ -13335,7 +13335,8 @@
       "unread": "未读结果",
       "outputs": "输出内容",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "没能打开文件"
+      "openFailed": "没能打开文件",
+      "tabTitle": "近况"
     },
     "remoteSettings": {
       "empty": "暂无内容",
@@ -14629,6 +14630,7 @@
       "unavailableHint": "本机或当前执行环境暂不可用，请先配置连接或系统授权。",
       "notOnThisComputer": "这台电脑不可用",
       "empty_toolset": "当前执行环境没有可用的内置工具。",
+      "mcpLoadFailed": "无法加载 MCP 服务列表。",
       "empty_mcp": "尚未添加自定义 MCP 服务。",
       "empty_skill": "暂无可选的技能。",
       "inputHandoff": {
@@ -15207,7 +15209,8 @@
         "standardOptionHint": "通常约 {{price}} / 分钟 · 标准档，响应快、按实际用量计费",
         "proOptionHint": "通常约 {{price}} / 分钟 · 进阶档，理解与指令遵循更强、按实际用量计费",
         "byokHint": "也支持自带 OpenAI、阿里云百炼、智谱 GLM 或兼容的 API 中转服务的 API Key。",
-        "manageByok": "自带 API Key"
+        "manageByok": "自带 API Key",
+        "repeatAfterReconnect": "连接已恢复，刚才的话没收全，请再说一遍。"
       },
       "openConversation": "打开对话",
       "dragFloatingBar": "拖动调整位置，双击复位",
@@ -15401,6 +15404,48 @@
       "aria": "伙伴壁纸选择",
       "followApp": "跟随应用",
       "followAppHint": "当前跟随应用壁纸：{{name}}"
+    },
+    "workspace": {
+      "needsYou": "等你处理",
+      "inProgress": "进行中",
+      "openInMain": "在主区打开",
+      "prevTask": "上一个任务",
+      "nextTask": "下一个任务",
+      "summaryNeedsYou_other": "{{count}} 个待处理",
+      "summaryInProgress_other": "{{count}} 个进行中",
+      "summaryTotal_other": "{{count}} 个近期任务",
+      "summaryIdle": "暂无进行中的任务",
+      "emptyTitle": "还没有关联任务",
+      "emptyHint": "在对话里交给伙伴的任务会集中展示在这里，点开就能在侧栏查看进展或继续追问。",
+      "showMoreCount_other": "展开其余 {{count}} 个",
+      "nestedCount_other": "{{count}} 个任务",
+      "viewAllTasks_other": "查看全部 {{count}} 个",
+      "collapseNested": "收起伙伴任务",
+      "separateWindowNotice": "请在主窗口中查看实时任务进展。",
+      "addAutomation": "新建",
+      "noAutomations": "暂无关联自动化任务",
+      "channelsSubtitle": "{{name}} 已接入的外部消息渠道",
+      "manage": "管理",
+      "channelsEmptyTitle": "尚未连接消息平台",
+      "channelsEmptyHint": "连接飞书、微信、Telegram 或 Discord 后，可直接通过外部渠道与伙伴协作。",
+      "connectChannel": "去连接",
+      "memorySubtitle": "{{name}} 记住的偏好与工作上下文",
+      "memorySearchPlaceholder": "搜索记忆…",
+      "memoryEmptyTitle": "暂无已记录的记忆",
+      "memoryEmptyHint": "日常对话里沉淀的规则、偏好和背景会保存在这里。",
+      "outputsEmptyTitle": "暂无输出内容",
+      "outputsEmptyHint": "伙伴关联的 PR 与生成的成品文件会集中展示在这里。",
+      "viewAllShort": "全部",
+      "prevShort": "上一个",
+      "nextShort": "下一个",
+      "homeChat": "主对话",
+      "homeChatWithPartner": "{{name}} 主对话",
+      "done": "已完成",
+      "planned": "待开始",
+      "summaryDone_other": "{{count}} 个已完成",
+      "metaSource": "来源",
+      "metaWorkspace": "工作区",
+      "metaGoal": "目标"
     }
   },
   "common": {
@@ -19295,6 +19340,10 @@
       "expandFields": "展开",
       "collapseFields": "收起",
       "formSyncFailed": "卡片修改尚未同步，请检查连接后继续编辑；消息尚未发送。",
+      "actionSlow": "网络较慢，仍在处理…",
+      "actionUnconfirmed": "上次点击未得到确认，可以重试。",
+      "actionRejected": "这次操作没有执行，请重试。",
+      "actionNotSent": "没能发出这次操作，请检查连接后重试。",
       "attachmentNotAdded": "附件未添加，请重新选择文件",
       "linkOpenFailed": "链接打开失败",
       "modelSelectFailed": "模型未切换，请重新选择",
@@ -19305,7 +19354,6 @@
       "mailRemoveAttachment": "移除 {{name}}",
       "mailUpdated": "草稿已更新（只读）",
       "mailLegacy": "历史草稿（只读）",
-      "mailSending": "发送中…",
       "taskAutoArchived": "已归档「{{title}}」",
       "taskAutoArchivedUndo": "撤销",
       "taskAutoArchivePending": "离开此任务后将自动归档",
@@ -19905,10 +19953,11 @@
         "expand": "展开该设备"
       },
       "deviceView": {
-        "label": "列表展示方式",
-        "list": "一个列表",
         "devices": "按设备查看",
-        "moreDevices": "更多设备"
+        "moreDevices": "更多设备",
+        "deviceBar": "设备标签栏",
+        "barShown": "显示",
+        "barHidden": "隐藏"
       },
       "foldAll": {
         "collapseGroups": "收起所有分组",

@@ -2738,6 +2738,30 @@ export function ghostAppContextLanguages(locale: SupportedLocale) {
   return { locale: ghostAppContextLocale(locale), uiLocale: modernLocaleOf(locale) };
 }
 
+export interface GhostAppContextOrganization {
+  id: string;
+}
+
+const GHOST_APP_CONTEXT_ORGANIZATION_ID_MAX_LENGTH = 128;
+
+export function ghostAppContextOrganization(
+  user: { membershipKind?: string | null; orgId?: string | null } | null | undefined,
+): { organization?: GhostAppContextOrganization } {
+  if (!user || user.membershipKind !== 'org' || typeof user.orgId !== 'string') return {};
+  const id = user.orgId.trim();
+  if (id.length === 0 || id.length > GHOST_APP_CONTEXT_ORGANIZATION_ID_MAX_LENGTH) return {};
+  return { organization: { id } };
+}
+
+export function ghostAppContextSessionUser<T extends { id: string }>(input: {
+  user: T | null | undefined;
+  boundaryPending: boolean;
+  session: { mode: string; dataOwnerId: string | null };
+}): T | null {
+  if (input.boundaryPending || !input.user) return null;
+  return input.session.mode === 'cloud' && input.session.dataOwnerId === input.user.id ? input.user : null;
+}
+
 export function withGhostResolvedLocale(
   manifest: GhostManifest,
   locale: string | undefined | null,
@@ -6478,6 +6502,7 @@ export interface GhostAppContextResult {
     region: GhostAppRegion;
     locale: ReturnType<typeof ghostAppContextLocale>;
     uiLocale?: SupportedLocale;
+    organization?: GhostAppContextOrganization;
   };
 }
 
@@ -7264,6 +7289,7 @@ export type GhostPipeEventPush =
       formChange?: boolean;
       modelSelection?: GhostCardModelSelection;
       spawnCallId: string;
+      clickId?: string;
       ts: number;
     };
 

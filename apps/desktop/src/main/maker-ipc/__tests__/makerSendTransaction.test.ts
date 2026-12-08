@@ -1,4 +1,11 @@
 import Database from 'better-sqlite3';
+import { createDbClient } from '../../localDb/client/DbClient.js';
+import { writeMessageRow } from '../../localDb/messageWrite.js';
+import { botProfiles, botRuntimeSnapshots, botSessionLinks } from '../../localDb/schema.js';
+import { hydrateQueuedAgentReferences } from '../agentInputReferences.js';
+import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
+import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
+import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
@@ -57,7 +64,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
-import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute, VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { describe, expect, it, vi } from 'vitest';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
@@ -567,6 +574,131 @@ function createDeps(overrides: Partial<MakerSendTransactionDeps> = {}, session =
   };
   return { deps, session };
 }
+
+it.each(['pi', 'codex', 'claude-code', 'unavailable', 'disabled'])('projects queued buddy references after lazy startup (%s)', async kind => {
+  const { deps, session } = createDeps();
+  const hint = kind === 'unavailable' ? undefined : { agentKind: kind === 'disabled' ? 'pi' as const : kind as 'pi' | 'codex' | 'claude-code', supportsRemote: false };
+  Object.assign(session, { agentKind: hint?.agentKind ?? 'codex', sendToSessionHint: hint });
+  let started = false;
+  deps.getSession = vi.fn(() => started ? session : undefined);
+  deps.bootstrapSession = vi.fn(async () => {
+    started = true;
+    return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+  });
+  const accepted = vi.fn();
+  const transaction = createMakerSendTransaction(deps);
+  const queue = new AgentInputCoordinator({
+    sendToAgent: async (id, msg, opts, sendOpts) =>
+      (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
+    sendToSessionHint: () => started ? hint : undefined,
+    isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => session.agentKind,
+    getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+    steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+  });
+  const href = buildBotReferenceHref('fixture-buddy');
+  const chip = `[Buddy](${href})`;
+  const text = `${chip} Say hello.`;
+  const persistedContent = JSON.stringify({ text });
+  queue.enqueue(session.id, {
+    clientId: 'cold-buddy', text, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
+    toolsDisabled: kind === 'disabled',
+    chatMessage: { clientId: 'cold-buddy', content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
+    createOpts: { agentKind: session.agentKind, model: 'model', workingDir: session.workDir },
+    agentReferences: [{ kind: 'bot', start: 0, end: chip.length, href, botId: 'fixture-buddy', name: 'Buddy',
+      hostSnapshot: { availability: 'ready', activity: 'idle', activeDelegations: 0, mainSessionId: 'buddy-main' } }],
+  });
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+  expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  expect(deps.createDbMessage).toHaveBeenCalledOnce();
+  const persisted = vi.mocked(deps.createDbMessage).mock.calls[0]![1];
+  expect(persisted.content).toBe(persistedContent);
+  expect(persisted.agentMeta?.agentFacingWireContent).toEqual(vi.mocked(session.send).mock.calls[0]![0]);
+  const wire = JSON.stringify(vi.mocked(session.send).mock.calls[0]![0]);
+  if (kind === 'unavailable' || kind === 'disabled') {
+    expect(wire).toContain('delivery is unavailable in this task');
+    expect(wire).not.toContain('target_session_id');
+  } else {
+    expect(wire).toContain('buddy-main');
+    expect(wire).toContain('send_to_session');
+    expect(wire).not.toContain('delivery is unavailable in this task');
+    expect(wire.includes('cindy_mcp_call_tool')).toBe(kind === 'pi');
+  }
+});
+
+it.each([1, 2, 0])('persists hydrated buddy reference delivery through helper and the send transaction (%s recipients)', async recipients => {
+  const client = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+  const targets = ['fixture-buddy-a', 'fixture-buddy-b'];
+  const peer = new McpClient({ name: 'buddy-reference-fixture', version: '1.0.0' });
+  const runtime = new Map(targets.map(id => [id, createSession({ id })]));
+  const { deps } = createDeps({
+    getSession: id => runtime.get(id),
+    createDbMessage: async (id, body) => { await writeMessageRow(client, id, body); },
+  });
+  const transaction = createMakerSendTransaction(deps);
+  const helper = createXdtHelperMcpServer({ sendToSession: async input => {
+    const id = input.targetSessionId!;
+    if (!runtime.has(id)) throw new Error('Unexpected fixture recipient');
+    const result = await transaction.sendToAgentAccepted(id, input.message, undefined, {
+      persistUserMessage: { clientId: `greeting-${id}`, content: input.message },
+    });
+    if (!result.accepted) throw new Error('Fixture send transaction rejected delivery');
+    return { ok: true, targetSessionId: id, agentKind: 'codex', wakeKind: 'resumed',
+      targetTitle: null, targetLastUserSendAt: null };
+  } }, { agentKind: 'pi', workingDir: '/fixture', sessionId: 'ordinary-fixture-task' });
+  try {
+    for (const table of [sessions, messages, botProfiles, botRuntimeSnapshots, botSessionLinks]) {
+      const { name, columns } = getTableConfig(table);
+      await client.exec(`CREATE TABLE "${name}" (${columns.map(column => `"${column.name}" ${column.getSQLType()}`).join(', ')})`);
+    }
+    setCurrentDbClient(client, 'buddy-reference-fixture');
+    for (const id of targets) {
+      await client.drizzle.insert(sessions).values({ id, title: id, workingDir: '/fixture', model: 'fixture', createdAt: 1, updatedAt: 1 });
+      await client.exec('INSERT INTO bot_profiles (id, display_name, status) VALUES (?, ?, ?)', [id, id, 'active']);
+      await client.exec('INSERT INTO bot_session_links (session_id, bot_id, role) VALUES (?, ?, ?)', [id, id, 'canonical']);
+      await client.exec('INSERT INTO bot_runtime_snapshots (bot_id, session_id, status, prepared_at) VALUES (?, ?, ?, ?)', [id, id, 'applied', 1]);
+    }
+    const chips = targets.slice(0, recipients || 2).map(id => ({ id, href: buildBotReferenceHref(id) }));
+    const text = chips.map(chip => `[Buddy](${chip.href})`).join(' ') +
+      (recipients ? ' Send each a short greeting.' : ' Only report their status.');
+    const references = chips.map(chip => {
+      const wire = `[Buddy](${chip.href})`;
+      return { kind: 'bot' as const, start: text.indexOf(wire), end: text.indexOf(wire) + wire.length,
+        href: chip.href, botId: chip.id, name: 'Stale display name' };
+    });
+    const persistedContent = JSON.stringify({ text, agentReferences: references });
+    const queued = { text, clientId: 'fixture-input', persistedContent,
+      chatMessage: { clientId: 'fixture-input', role: 'user', content: persistedContent, createdAt: new Date(0).toISOString() },
+      agentReferences: references } as AgentInputQueuedMessage;
+    const hydrated = await hydrateQueuedAgentReferences(queued);
+    const wire = buildMakerUserMessage(hydrated, [], { sendToSession: { agentKind: 'pi', supportsRemote: false } });
+    const wireText = typeof wire === 'string' ? wire : typeof wire.content === 'string' ? wire.content
+      : wire.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
+    expect(wireText).not.toContain('Stale display name');
+    expect(JSON.parse(hydrated.persistedContent).agentReferences.every((reference: Record<string, unknown>) => !('hostSnapshot' in reference))).toBe(true);
+    const [localTransport, hostTransport] = InMemoryTransport.createLinkedPair();
+    await helper.connect(hostTransport);
+    await peer.connect(localTransport);
+    const listed = await peer.callTool({ name: 'list_tools', arguments: { name: 'send_to_session' } });
+    expect(JSON.stringify(listed)).toContain('target_session_id');
+    const calls = [...wireText.matchAll(/server="cindy_helper", tool="call_tool", and args=(\{[^\n]+\}\}) once/g)];
+    expect(calls).toHaveLength(chips.length);
+    if (recipients) for (const call of calls) {
+      const projected = JSON.parse(call[1]);
+      const result = await peer.callTool({ name: 'call_tool', arguments: {
+        ...projected, args: { ...projected.args, message: 'Isolated fixture greeting' },
+      } });
+      expect(JSON.stringify(result)).toContain('resumed');
+    }
+    expect(await client.query('SELECT session_id, content FROM messages ORDER BY session_id')).toEqual(
+      targets.slice(0, recipients).map(id => ({ session_id: id, content: 'Isolated fixture greeting' })),
+    );
+  } finally {
+    await peer.close();
+    await helper.close();
+    clearCurrentDbClient(client);
+    await client.dispose();
+  }
+});
 
 it('keeps the Telegram answer destination across successive question turns', async () => {
   const { deps, session } = createDeps();
@@ -6946,7 +7078,7 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(sentAt(session, 1)).toBe('b');
   });
 
-  it('keeps ACP leading slash commands clean and defuses slash mentions in host wire notes without altering user text', async () => {
+  it('keeps ACP leading slash commands at position zero, attaches defused handoff below prompt-bearing commands, and leaves /compact untouched', async () => {
     let handoff: string | null = 'Earlier turn mentioned /learn and /compact.\n\n== End of handoff note; the user\'s new message follows ==';
     const consumePendingHandoff = vi.fn(() => { handoff = null; });
     const session = createSession({ agentKind: 'acp' });
@@ -6955,19 +7087,106 @@ describe('repeatable environment notes are sent only when they change', () => {
       peekPendingHandoff: vi.fn(async () => handoff),
       consumePendingHandoff,
     });
-    await transaction.sendToAgentAccepted('session-1', '/plan 检查登录流程', undefined, { sourceDevice: phone });
-    expect(sentAt(session, 0)).toBe('/plan 检查登录流程');
+    await transaction.sendToAgentAccepted('session-1', '/compact', undefined, { sourceDevice: phone });
+    expect(sentAt(session, 0)).toBe('/compact');
     expect(consumePendingHandoff).not.toHaveBeenCalled();
 
+    await transaction.sendToAgentAccepted('session-1', '/plan 检查登录流程', undefined, { sourceDevice: phone });
+    const planDispatched = sentAt(session, 1);
+    expect(planDispatched.startsWith('/plan 检查登录流程\n\n')).toBe(true);
+    expect(planDispatched).not.toContain('[客户端说明]');
+    expect(planDispatched).toContain('Earlier turn mentioned learn and compact.');
+    expect(consumePendingHandoff).toHaveBeenCalledOnce();
+
+    handoff = 'Second handoff mentioning /learn and /compact.\n\n== End of handoff note; the user\'s new message follows ==';
     await transaction.sendToAgentAccepted('session-1', '顺便查一下为什么 /learn 会被触发', undefined, {
       sourceDevice: phone,
       persistUserMessage: { clientId: 'm-acp-1', content: '顺便查一下为什么 /learn 会被触发' },
     });
-    const dispatched = sentAt(session, 1);
+    const dispatched = sentAt(session, 2);
     expect(dispatched).toContain('[客户端说明]');
-    expect(dispatched).toContain('Earlier turn mentioned learn and compact.');
+    expect(dispatched).toContain('Second handoff mentioning learn and compact.');
     expect(dispatched).toMatch(/顺便查一下为什么 \/learn 会被触发$/);
-    expect(consumePendingHandoff).toHaveBeenCalledOnce();
+    expect(consumePendingHandoff).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('voice dictation input note', () => {
+  const host = { deviceId: 'mac-1', name: 'Mac' };
+  const phone = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
+
+  function setup(agentKind: AgentKind = 'codex') {
+    const memory = createWireNoteMemory();
+    const session = createSession({ agentKind });
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      readHostDeviceIdentity: vi.fn(() => host),
+      planRepeatableWireNotes: (sessionId, notes, opts) => memory.plan(sessionId, notes, opts),
+    });
+    return { session, deps, transaction: createMakerSendTransaction(deps) };
+  }
+  const sentAt = (session: MakerSendTransactionSession, index: number) =>
+    vi.mocked(session.send).mock.calls[index]?.[0];
+  const row = (clientId: string, content: string, voiceDictation?: true) => ({
+    persistUserMessage: { clientId, content, ...(voiceDictation ? { voiceDictation } : {}) },
+  });
+
+  it('prepends the note on every dictated message, keeps typed messages byte-identical, and stores only the original text', async () => {
+    const { session, deps, transaction } = setup();
+    await transaction.sendToAgentAccepted('session-1', '帮我查下杭州天气', undefined, row('v-1', '帮我查下杭州天气', true));
+    await transaction.sendToAgentAccepted('session-1', '再查下上海', undefined, row('v-2', '再查下上海', true));
+    await transaction.sendToAgentAccepted('session-1', '手打的', undefined, row('t-1', '手打的'));
+
+    expect(sentAt(session, 0)).toBe(`${VOICE_DICTATION_INPUT_NOTE}\n\n帮我查下杭州天气`);
+    expect(sentAt(session, 1)).toBe(`${VOICE_DICTATION_INPUT_NOTE}\n\n再查下上海`);
+    expect(sentAt(session, 2)).toBe('手打的');
+
+    const persisted = vi.mocked(deps.createDbMessage).mock.calls.map((call) => call[1]);
+    expect(persisted.map((message) => message.content)).toEqual(['帮我查下杭州天气', '再查下上海', '手打的']);
+    expect(persisted[0]?.agentMeta).toMatchObject({ voiceDictation: true });
+    expect(persisted[2]?.agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('keeps typed sends byte-identical to sends without the field (unknown or non-true values ignored)', async () => {
+    const plain = setup();
+    await plain.transaction.sendToAgentAccepted('session-1', 'hello', undefined, row('t-1', 'hello'));
+    const claimed = setup();
+    await claimed.transaction.sendToAgentAccepted('session-1', 'hello', undefined, {
+      persistUserMessage: { clientId: 't-1', content: 'hello', voiceDictation: 'yes' },
+    });
+    expect(sentAt(claimed.session, 0)).toBe(sentAt(plain.session, 0));
+    expect(JSON.stringify(vi.mocked(claimed.session.send).mock.calls[0]?.[1]))
+      .toBe(JSON.stringify(vi.mocked(plain.session.send).mock.calls[0]?.[1]));
+    expect(vi.mocked(claimed.deps.createDbMessage).mock.calls[0]?.[1].agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('orders the client note first, then the input note, then the user text', async () => {
+    const { session, transaction } = setup();
+    await transaction.sendToAgentAccepted('session-1', '打开报告', undefined, {
+      sourceDevice: phone, ...row('v-1', '打开报告', true),
+    });
+    const sent = sentAt(session, 0) as string;
+    const client = sent.indexOf('[客户端说明]');
+    const input = sent.indexOf('[输入说明]');
+    expect(client).toBe(0);
+    expect(input).toBeGreaterThan(client);
+    expect(sent.endsWith(`${VOICE_DICTATION_INPUT_NOTE}\n\n打开报告`)).toBe(true);
+  });
+
+  it('keeps native commands at the start of the input and does not store a replay marker for them', async () => {
+    const { session, deps, transaction } = setup('claude-code');
+    await transaction.sendToAgentAccepted('session-1', '/compact', undefined, row('v-1', '/compact', true));
+    expect(sentAt(session, 0)).toBe('/compact');
+    expect(vi.mocked(deps.createDbMessage).mock.calls[0]?.[1].agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('adds a text block before attachments in block-shaped messages', async () => {
+    const { session, transaction } = setup();
+    const message = { type: 'user' as const, content: [{ type: 'text', text: '看看这张图' }, { type: 'image', path: '/tmp/a.png' }] };
+    await transaction.sendToAgentAccepted('session-1', message, undefined, row('v-1', '看看这张图', true));
+    const sent = sentAt(session, 0) as { content: Array<{ type: string; text?: string }> };
+    expect(sent.content[0]).toEqual({ type: 'text', text: VOICE_DICTATION_INPUT_NOTE });
+    expect(sent.content.slice(1)).toEqual(message.content);
   });
 });
 

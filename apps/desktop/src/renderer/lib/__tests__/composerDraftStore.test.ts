@@ -9,6 +9,7 @@ import {
   appendQuoteToDraft,
   captureDraftDiscardToken,
   clearDraft,
+  clearComposerVoiceDictation,
   clearDraftAndNotify,
   discardDraft,
   discardDraftTree,
@@ -19,7 +20,9 @@ import {
   getDraftPresence,
   getComposerDraftSessionIds,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
+  hasComposerVoiceDictation,
   isDraftDiscardTokenCurrent,
+  markComposerVoiceDictation,
   plainTextToTiptapDoc,
   quickStartTextToTiptapDoc,
   removeRemoteOptimisticDraftFragment,
@@ -341,6 +344,58 @@ describe('owner isolation', () => {
           value: previousWindow,
         });
       }
+    }
+  });
+});
+
+describe('voice dictation marker', () => {
+  it('is owner scoped and resets when the draft is cleared, sent or emptied', () => {
+    setComposerDraftOwner('voice-owner-a');
+    try {
+      markComposerVoiceDictation('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(true);
+      expect(hasComposerVoiceDictation('other-session')).toBe(false);
+      setComposerDraftOwner('voice-owner-b');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      setComposerDraftOwner('voice-owner-a');
+      clearDraft('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation('voice-session');
+      clearDraftAndNotify('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation('voice-session');
+      clearComposerVoiceDictation('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation(undefined);
+      expect(hasComposerVoiceDictation(undefined)).toBe(false);
+    } finally {
+      clearComposerVoiceDictation('voice-session');
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('restores the marker with a failed dictated first message and only adds it', () => {
+    try {
+      restoreRemoteOptimisticDraft('voice-restore-dictated', {
+        clientId: 'first-dictated', text: plainTextToTiptapDoc('spoken first message'),
+        attachments: [], browserComments: [], voiceDictation: true,
+      });
+      expect(hasComposerVoiceDictation('voice-restore-dictated')).toBe(true);
+
+      restoreRemoteOptimisticDraft('voice-restore-typed', {
+        clientId: 'first-typed', text: plainTextToTiptapDoc('typed first message'),
+        attachments: [], browserComments: [],
+      });
+      expect(hasComposerVoiceDictation('voice-restore-typed')).toBe(false);
+
+      markComposerVoiceDictation('voice-restore-kept');
+      restoreRemoteOptimisticDraft('voice-restore-kept', {
+        clientId: 'first-typed-kept', text: plainTextToTiptapDoc('typed first message'),
+        attachments: [], browserComments: [],
+      });
+      expect(hasComposerVoiceDictation('voice-restore-kept')).toBe(true);
+    } finally {
+      for (const key of ['voice-restore-dictated', 'voice-restore-typed', 'voice-restore-kept']) clearDraft(key);
     }
   });
 });

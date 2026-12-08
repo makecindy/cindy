@@ -1,4 +1,8 @@
-import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import {
+  GOOGLE_GEMINI_PROVIDER_NAME,
+  isAntigravityProviderId,
+  normalizeAntigravityProviderName,
+} from '@cindy/maker-shared/branding';
 import { averageRemainingPercent, earliestExpiringPerAccount } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
@@ -59,17 +63,103 @@ export type MenubarRouteInput =
 export interface MenubarRouteCatalog {
   providers: readonly ProviderView[];
   pluginEngines: readonly PluginEngineView[];
+  sources?: readonly MenubarSourceInput[];
   modelName(id: string): string | null;
+}
+
+function sourceCustomProviderName(source: MenubarSourceInput): string | null {
+  if (source.kind === 'subscription' && !source.shared && source.family !== 'plugin') {
+    return source.providerName?.trim() || null;
+  }
+  return sourceFallbackProviderName(source);
+}
+
+function sourceFallbackProviderName(source: MenubarSourceInput): string | null {
+  if (source.kind === 'subscription') {
+    if (source.shared) return source.brand.trim() || null;
+    return source.providerName?.trim() || source.brand.trim() || null;
+  }
+  if (source.kind === 'payg') return source.name.trim() || null;
+  return null;
+}
+
+function isRawProviderIdFallback(name: string, members: readonly MenubarRouteMemberInput[]): boolean {
+  const trimmed = name.trim();
+  return !trimmed || members.some((item) => item.providerId === trimmed);
+}
+
+function sameProviderHeading(parentName: string, name: string, geminiProvider?: boolean): boolean {
+  if (parentName.toLowerCase() === name.toLowerCase()) return true;
+  if (!geminiProvider) return false;
+  return normalizeAntigravityProviderName(parentName).toLowerCase() === normalizeAntigravityProviderName(name).toLowerCase();
+}
+
+function fallbackNameFromProviderId(providerId: string): string | null {
+  return isAntigravityProviderId(providerId) ? GOOGLE_GEMINI_PROVIDER_NAME : null;
+}
+
+function matchedProviderName(sources: readonly MenubarSourceInput[]): string | null {
+  for (const source of sources) {
+    const label = sourceFallbackProviderName(source);
+    if (label) return label;
+  }
+  return null;
 }
 
 export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRouteCatalog): MenubarRouteInput[] {
   const providerNames = new Map(catalog.providers.map((provider) => [provider.id, provider]));
   const engines = new Map(catalog.pluginEngines.map((engine) => [engine.providerId, engine]));
-  const nameOf = (providerId: string): string =>
-    providerNames.get(providerId)?.name?.trim() || engines.get(providerId)?.name?.trim() || providerId;
-  const logoOf = (providerId: string): string => {
+  const sourceKey = (providerId: string, agentDeviceId?: string): string =>
+    `${agentDeviceId ? `${agentDeviceId}:` : ''}${providerId}`;
+  const sourcesByLocation = new Map<string, MenubarSourceInput>();
+  const sharedSourcesById = new Map<string, MenubarSourceInput>();
+  const sourcesByProvider = new Map<string, MenubarSourceInput>();
+  for (const source of catalog.sources ?? []) {
+    if (source.kind === 'balance') continue;
+    const loc = locationOf(source);
+    if (source.kind === 'subscription' && source.shared) {
+      sharedSourcesById.set(source.id, source);
+    } else {
+      const key = sourceKey(source.providerId, loc);
+      if (!sourcesByLocation.has(key)) sourcesByLocation.set(key, source);
+    }
+    if (!sourcesByProvider.has(source.providerId)) sourcesByProvider.set(source.providerId, source);
+  }
+  const exactSourceFor = (providerId: string, agentDeviceId?: string): MenubarSourceInput | undefined =>
+    (agentDeviceId ? sharedSourcesById.get(agentDeviceId) : undefined)
+    ?? sourcesByLocation.get(sourceKey(providerId, agentDeviceId));
+  const nameOf = (providerId: string, agentDeviceId?: string): string => {
+    const exact = exactSourceFor(providerId, agentDeviceId);
+    if (agentDeviceId) {
+      const localProvider = providerNames.get(providerId);
+      const builtinLocalName = localProvider && !localProvider.customName ? localProvider.name?.trim() : null;
+      const anySource = sourcesByProvider.get(providerId);
+      return (
+        (exact ? sourceCustomProviderName(exact) : null)
+        || builtinLocalName
+        || engines.get(providerId)?.name?.trim()
+        || (exact ? sourceFallbackProviderName(exact) : null)
+        || (anySource ? sourceFallbackProviderName(anySource) : null)
+        || fallbackNameFromProviderId(providerId)
+        || providerId
+      );
+    }
+    return (
+      providerNames.get(providerId)?.name?.trim()
+      || engines.get(providerId)?.name?.trim()
+      || (exact ? sourceFallbackProviderName(exact) : null)
+      || fallbackNameFromProviderId(providerId)
+      || providerId
+    );
+  };
+  const logoOf = (providerId: string, agentDeviceId?: string): string => {
+    const exact = exactSourceFor(providerId, agentDeviceId);
+    if (exact?.logoSvg) return exact.logoSvg;
     const provider = providerNames.get(providerId);
-    return provider ? providerLogo(provider.id, provider.name, provider.routing as never) : monogramLogo(nameOf(providerId));
+    if (provider) return providerLogo(provider.id, provider.name, provider.routing as never);
+    const anySource = sourcesByProvider.get(providerId);
+    if (anySource?.logoSvg) return anySource.logoSvg;
+    return providerLogo(providerId, nameOf(providerId, agentDeviceId));
   };
   const modelRef = (id: string): MenubarRouteModelRef => ({ id, name: catalog.modelName(id) ?? formatModelShort(id) });
   const member = (
@@ -79,8 +169,8 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
     providerId: source.providerId,
     ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
     ...(source.accountId ? { accountId: source.accountId } : {}),
-    name: nameOf(source.providerId),
-    logoSvg: logoOf(source.providerId),
+    name: nameOf(source.providerId, source.agentDeviceId),
+    logoSvg: logoOf(source.providerId, source.agentDeviceId),
     ...extra,
   });
 
@@ -115,7 +205,12 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
     const sources = route.candidates.filter((candidate) => !candidate.off).map((candidate): MenubarRouteSourceInput => {
       const model = modelRef(candidate.merged?.model ?? candidate.model);
       if (!candidate.merged) {
-        return { model, name: nameOf(candidate.providerId), logoSvg: logoOf(candidate.providerId), members: [member(candidate, { models: [model] })] };
+        return {
+          model,
+          name: nameOf(candidate.providerId, candidate.agentDeviceId),
+          logoSvg: logoOf(candidate.providerId, candidate.agentDeviceId),
+          members: [member(candidate, { models: [model] })],
+        };
       }
       const merged = candidate.merged;
       const child = mergedNames.has(merged.id)
@@ -123,8 +218,8 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
         : undefined;
       return {
         model,
-        name: mergedNames.get(merged.id) ?? nameOf(candidate.providerId),
-        logoSvg: logoOf(candidate.providerId),
+        name: mergedNames.get(merged.id) ?? nameOf(candidate.providerId, candidate.agentDeviceId),
+        logoSvg: logoOf(candidate.providerId, candidate.agentDeviceId),
         members: child?.candidates.filter((item) => !item.off).map((item) => member(item, { models: [modelRef(item.model)] })) ?? [],
       };
     });
@@ -146,6 +241,7 @@ export interface MenubarRoutingHost {
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
+    detailGroupId?: string;
   };
   shortDuration(ms: number): string;
   displayName(name: string): string;
@@ -287,7 +383,15 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const expiringBadge = (count: number): string => t('routing.expiringBadge', { count, n: count });
 
   const leaf = (id: string, source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): Built => {
-    const { cell: baseCell, remaining: value, backed, shortWindowBlocked, poolMember, cycleExpiring } = host.read(source, models);
+    const {
+      cell: baseCell,
+      remaining: value,
+      backed,
+      shortWindowBlocked,
+      poolMember,
+      cycleExpiring,
+      detailGroupId: readDetailGroupId,
+    } = host.read(source, models);
     const liveReset = !baseCell.stale && typeof baseCell.resetsAtMs === 'number' && baseCell.resetsAtMs > host.nowMs
       ? baseCell.resetsAtMs
       : null;
@@ -303,7 +407,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       emphasized: false,
       ...(cellShowsExpiring ? { expiringPercent: Math.round(value) } : {}),
     };
-    const meta = expiringInfo || models?.length ? host.expiringMeta?.(source, models) : undefined;
+    const meta = expiringInfo || (models?.length && !readDetailGroupId) ? host.expiringMeta?.(source, models) : undefined;
+    const nodeDetailGroupId = models?.length ? (readDetailGroupId ?? meta?.detailGroupId) : undefined;
     const expiringKey = accountKeyOf(source);
     const { cycleFill: _droppedCycleFill, ...expiringBaseCell } = cell;
     const expiring: ExpiringLeaf[] = expiringInfo
@@ -343,7 +448,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       headlineAlert: false,
       childIds: [],
       detailId: source.id,
-      ...(models?.length && meta?.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
+      ...(nodeDetailGroupId ? { detailGroupId: nodeDetailGroupId } : {}),
     };
     const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
     const poolMembers = poolMember ? [poolMember] : [];
@@ -490,7 +595,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     members: readonly MenubarRouteMemberInput[],
     name: string,
     logoSvg: string,
-    options: { sources: readonly MenubarSourceInput[]; listUnread: boolean; parentName?: string; geminiProvider?: boolean },
+    options: { sources: readonly MenubarSourceInput[]; listUnread: boolean; parentName?: string; geminiProvider?: boolean; rawName?: string },
   ): Built | null => {
     const seen = new Set<string>();
     const accounts: Built[] = [];
@@ -517,9 +622,12 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     }
     accounts.sort((a, b) => a.order - b.order);
     const device = remoteDeviceName(matchedSources);
-    const groupName = device && !name.toLowerCase().includes(device.toLowerCase()) ? `${name} · ${device}` : name;
+    const resolvedName = options.rawName !== undefined && isRawProviderIdFallback(options.rawName, members)
+      ? displayName(matchedProviderName(matchedSources) ?? fallbackNameFromProviderId(options.rawName) ?? options.rawName)
+      : name;
+    const groupName = device && !resolvedName.toLowerCase().includes(device.toLowerCase()) ? `${resolvedName} · ${device}` : resolvedName;
     const built = group(prefix, groupName, accounts[0]!.node.cell.logoSvg || logoSvg, accounts, 'routing.accounts');
-    if (device && options.parentName && options.parentName.toLowerCase() === name.toLowerCase()) {
+    if (device && options.parentName && sameProviderHeading(options.parentName, resolvedName, options.geminiProvider)) {
       built.node = { ...built.node, cell: { ...built.node.cell, name: device } };
       keep(built);
     }
@@ -544,6 +652,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           listUnread: false,
           parentName: routeName,
           geminiProvider: route.id === 'auto:antigravity',
+          rawName: members[0]!.name,
         }) ?? []);
       if (connections.length === 0) continue;
       if (connections.length === 1 && connections[0]!.node.childIds.length === 0) {
@@ -569,7 +678,14 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     } else {
       const id = `r:${route.id}`;
       const rows = route.sources.map((source, index) => {
-        const title = t('routing.modelSource', { model: source.model.name, name: displayName(source.name) });
+        const resolvedSourceName = isRawProviderIdFallback(source.name, source.members)
+          ? (
+            matchedProviderName(host.routable.filter((candidate) => source.members.some((item) => matches(candidate, item))))
+            ?? fallbackNameFromProviderId(source.name)
+            ?? source.name
+          )
+          : source.name;
+        const title = t('routing.modelSource', { model: source.model.name, name: displayName(resolvedSourceName) });
         const built = memberNode(`${id}/c:${index}`, source.members, title, source.logoSvg, { sources: host.routable, listUnread: true })!;
         const resolvedTitle = built.node.childIds.length > 0 ? built.node.title : title;
         const node: MenubarRouteNode = {
