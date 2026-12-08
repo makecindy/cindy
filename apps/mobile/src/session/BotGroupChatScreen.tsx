@@ -868,6 +868,51 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       // Partial test mocks may omit failure baseline helpers.
     }
   }, [pendingFailures.length, user?.id, deviceId, groupId, failureBaselineAt]);
+  const accountGenerationRef = useRef(accountGeneration);
+  accountGenerationRef.current = accountGeneration;
+  const seenFailuresOnVisitRef = useRef<{
+    owner: string;
+    accountGeneration: number;
+    userId: string;
+    deviceId: string;
+    groupId: string;
+    threadRootId?: string;
+    alerts: Map<string, BotGroupFailureAlert>;
+    baseline: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!focused || !foreground || !pendingFailures.length) return;
+    const current = seenFailuresOnVisitRef.current;
+    const alerts = current && current.owner === viewportOwner ? current.alerts : new Map<string, BotGroupFailureAlert>();
+    for (const alert of pendingFailures) alerts.set(alert.key, alert);
+    seenFailuresOnVisitRef.current = {
+      owner: viewportOwner,
+      accountGeneration,
+      userId: user?.id ?? '',
+      deviceId,
+      groupId,
+      threadRootId,
+      alerts,
+      baseline: current && current.owner === viewportOwner ? current.baseline : failureBaselineAt,
+    };
+  }, [focused, foreground, pendingFailures, viewportOwner, accountGeneration, user?.id, deviceId, groupId, threadRootId, failureBaselineAt]);
+  useEffect(() => () => {
+    const seen = seenFailuresOnVisitRef.current;
+    seenFailuresOnVisitRef.current = null;
+    if (!seen || seen.owner !== viewportOwner || seen.alerts.size === 0 || accountGenerationRef.current !== seen.accountGeneration) return;
+    try {
+      const list = [...seen.alerts.values()];
+      if (seen.threadRootId) {
+        if (typeof remoteResourceCache.dismissRemoteGroupFailureKeys === 'function') {
+          void remoteResourceCache.dismissRemoteGroupFailureKeys(seen.userId, seen.deviceId, seen.groupId, list.map(a => a.key), seen.baseline);
+        }
+      } else if (typeof remoteResourceCache.dismissAllRemoteGroupFailures === 'function') {
+        void remoteResourceCache.dismissAllRemoteGroupFailures(seen.userId, seen.deviceId, seen.groupId, list, seen.baseline);
+      }
+    } catch {
+      // Partial test mocks may omit failure dismissal helpers.
+    }
+  }, [viewportOwner]);
   const dismissFailureKeys = useCallback((keys: readonly string[]) => {
     if (!keys.length) return;
     setLocalDismissedFailures(previous => {

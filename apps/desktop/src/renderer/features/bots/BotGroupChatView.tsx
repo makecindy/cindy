@@ -1382,8 +1382,33 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       pinGroupFailureBaseline(group.id, failureBaseline);
     }
   }, [group, direct, pendingFailures.length, failureBaseline]);
+  const seenFailuresOnVisitRef = useRef<{
+    groupId: string;
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    alerts: Map<string, BotGroupFailureAlert>;
+    baseline: number;
+  } | null>(null);
+  const recordSeenFailures = useCallback(() => {
+    if (!group || direct || pendingFailures.length === 0 || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    const current = seenFailuresOnVisitRef.current;
+    const alerts = current && current.groupId === group.id ? current.alerts : new Map<string, BotGroupFailureAlert>();
+    for (const alert of pendingFailures) alerts.set(alert.key, alert);
+    seenFailuresOnVisitRef.current = {
+      groupId: group.id,
+      owner: getDataOwnerGeneration(),
+      alerts,
+      baseline: current && current.groupId === group.id ? current.baseline : failureBaseline,
+    };
+  }, [group, direct, pendingFailures, failureBaseline]);
+  useEffect(() => () => {
+    const seen = seenFailuresOnVisitRef.current;
+    seenFailuresOnVisitRef.current = null;
+    if (!seen || seen.groupId !== groupId || seen.alerts.size === 0 || !isDataOwnerGenerationCurrent(seen.owner)) return;
+    dismissAllGroupFailures(seen.groupId, [...seen.alerts.values()], seen.baseline);
+  }, [groupId, direct]);
   const dismissVisibleFailures = useCallback(() => {
     if (!group || pendingFailures.length === 0 || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    recordSeenFailures();
     const scroller = scrollRef.current;
     const scrollRect = scroller?.getBoundingClientRect();
     const hasViewport = !!scrollRect && scrollRect.height > 0;
@@ -1405,7 +1430,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       }
     }
     if (visible.length > 0) dismissGroupFailureKeys(group.id, visible, failureBaseline);
-  }, [group, pendingFailures, effectiveThreadRootId, failureBaseline]);
+  }, [group, pendingFailures, effectiveThreadRootId, failureBaseline, recordSeenFailures]);
   const scrollDismissRafRef = useRef<number | null>(null);
   const scheduleDismissVisibleFailures = useCallback(() => {
     if (scrollDismissRafRef.current !== null) return;
@@ -1422,6 +1447,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, []);
   useEffect(() => {
     if (!pendingFailures.length) return;
+    recordSeenFailures();
     const frame = requestAnimationFrame(dismissVisibleFailures);
     window.addEventListener('focus', dismissVisibleFailures);
     document.addEventListener('visibilitychange', dismissVisibleFailures);
@@ -1430,7 +1456,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       window.removeEventListener('focus', dismissVisibleFailures);
       document.removeEventListener('visibilitychange', dismissVisibleFailures);
     };
-  }, [pendingFailures.length, dismissVisibleFailures, realMessages.length]);
+  }, [pendingFailures.length, recordSeenFailures, dismissVisibleFailures, realMessages.length]);
   const locateFailure = useCallback((alert: BotGroupFailureAlert) => {
     if (!group) return;
     dismissGroupFailureKeys(group.id, [alert], failureBaseline);

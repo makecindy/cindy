@@ -6158,6 +6158,39 @@ it('dismissing failures inside a thread clears only thread keys without advancin
   expect(dismissBtn).not.toBeNull();
   await act(async () => { dismissBtn!.click(); });
 
-  expect(h.dismissFailureKeys).toHaveBeenCalledWith(expect.any(String), '', 'group-1', ['thread-fail:1'], expect.any(Number));
+  expect(h.dismissFailureKeys).toHaveBeenCalledWith(expect.any(String), '', 'g1', ['thread-fail:1'], expect.any(Number));
   expect(h.dismissAllFailures).not.toHaveBeenCalled();
+});
+
+it('auto-clears foreground-seen failure locate pill when leaving the group so it does not linger across visits', async () => {
+  h.dismissFailureKeys.mockClear();
+  h.dismissAllFailures.mockClear();
+  h.chat.server = true;
+  await render(group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m-latest', 2, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'latest', createdAt: 2_000 }),
+    ],
+    executionFailures: [],
+    failureAlerts: [
+      { key: 'offscreen-fail:1', executionId: 'offscreen-fail', epoch: 1, sourceMessageId: 'm-older', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'latest', createdAt: 2_000 },
+  }), 'ready', undefined, '');
+
+  expect(byId('botGroup.failureHint')).not.toBeNull();
+  expect(h.dismissAllFailures).not.toHaveBeenCalled();
+
+  await act(async () => { root.unmount(); });
+  expect(h.dismissAllFailures).toHaveBeenCalledWith(
+    expect.any(String),
+    '',
+    'g1',
+    [expect.objectContaining({ key: 'offscreen-fail:1' })],
+    expect.any(Number),
+  );
 });
