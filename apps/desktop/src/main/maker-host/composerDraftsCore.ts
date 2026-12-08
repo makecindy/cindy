@@ -37,6 +37,7 @@ export interface MaterializeDraftAttachmentParams {
   attachment: ComposerDraftAttachmentInput;
   caller: ComposerDraftCaller;
   sourceDeviceId?: string;
+  assertScopeCurrent: () => void;
 }
 
 export interface MaterializedDraftAttachmentResult {
@@ -430,6 +431,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     input: ComposerDraftAttachmentInput,
     context: ComposerDraftMutationContext,
     timestamp: number,
+    assertCapturedScopeCurrent: () => void,
   ): Promise<ComposerDraftAttachment> {
     const sourceDeviceId = context.sourceDeviceId;
     if (input.remoteRef) {
@@ -447,6 +449,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         attachment: input,
         caller: context.caller,
         sourceDeviceId,
+        assertScopeCurrent: assertCapturedScopeCurrent,
       });
       const mediaUrl = isValidComposerDraftBlobUrl(materialized.mediaUrl)
         ? materialized.mediaUrl
@@ -532,6 +535,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         parsed.attachment,
         { caller: context.caller, sourceDeviceId: effectiveSourceDeviceId },
         parsed.updatedAt ?? timestamp,
+        () => assertScopeCurrent(target),
       );
       try {
         assertScopeCurrent(target);

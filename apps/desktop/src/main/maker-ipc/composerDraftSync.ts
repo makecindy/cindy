@@ -17,6 +17,7 @@ import {
   isAppSessionBoundaryPending,
 } from '../appSessionState.js';
 import { ingestChatImageBuffer } from '../cindy-media/chatAttachments.js';
+import { getDbClient } from '../localDb/client/current.js';
 import {
   getDeviceLinkInvokeContext,
   readDeviceLinkInvokeSourceDevice,
@@ -78,11 +79,14 @@ function getComposerDraftStore() {
       resolveFilePath: () => ownerScopedPath('composer-drafts.json'),
       isBoundaryPending: isAppSessionBoundaryPending,
       isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
-      materializeAttachment: async ({ attachment }) => {
+      materializeAttachment: async ({ attachment, assertScopeCurrent }) => {
         const parsed = attachment.remoteRef ? parseRemoteAttachmentRef(attachment.remoteRef) : null;
         if (!parsed) {
           throwIpcError('INVALID_PARAMS', 'Invalid remote attachment reference');
         }
+        assertScopeCurrent();
+        const capturedDraftsDir = path.join(ownerScopedPath('chat-attachments'), 'drafts');
+        const capturedDb = attachment.category === 'image' ? getDbClient().drizzle : undefined;
         const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-draft-attach-'));
         const safeName = sanitizeFileSegment(parsed.originalName ?? attachment.name);
         const tmpFile = path.join(tmpDir, safeName);
@@ -92,11 +96,13 @@ function getComposerDraftStore() {
               ? { size: parsed.size, sha256: parsed.sha256 }
               : undefined;
           await materializeRemoteAttachment(parsed, tmpFile, integrity);
+          assertScopeCurrent();
           const stat = await fs.stat(tmpFile);
           if (attachment.category === 'image') {
             const buffer = await fs.readFile(tmpFile);
+            assertScopeCurrent();
             const mimeType = parsed.mimeType ?? attachment.mimeType ?? 'image/png';
-            const ingested = await ingestChatImageBuffer({ buffer, mimeType });
+            const ingested = await ingestChatImageBuffer({ buffer, mimeType }, capturedDb);
             return {
               mediaUrl: ingested.url,
               mimeType,
@@ -106,10 +112,16 @@ function getComposerDraftStore() {
               originalName: parsed.originalName ?? attachment.originalName,
             };
           }
-          const destDir = path.join(ownerScopedPath('chat-attachments'), 'drafts');
-          await fs.mkdir(destDir, { recursive: true, mode: 0o700 });
-          const destPath = path.join(destDir, `${randomUUID()}-${safeName}`);
+          await fs.mkdir(capturedDraftsDir, { recursive: true, mode: 0o700 });
+          assertScopeCurrent();
+          const destPath = path.join(capturedDraftsDir, `${randomUUID()}-${safeName}`);
           await fs.copyFile(tmpFile, destPath);
+          try {
+            assertScopeCurrent();
+          } catch (err) {
+            await fs.unlink(destPath).catch(() => undefined);
+            throw err;
+          }
           await fs.chmod(destPath, 0o600).catch(() => undefined);
           return {
             stagedPath: destPath,

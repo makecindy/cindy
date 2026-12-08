@@ -578,13 +578,15 @@ export function useSyncedComposerDraft(
         }
       }
 
+      const clearEpochAtSync = clearEpochRef.current;
       if (cached?.pendingClear) {
         const clearOutcome = await flushPendingClearOnHost(deviceId, sessionKey, owner, epoch);
         if (
           cancelled ||
           !clearOutcome.ok ||
           !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-          scopeEpochRef.current !== epoch
+          scopeEpochRef.current !== epoch ||
+          clearEpochRef.current !== clearEpochAtSync
         ) {
           return;
         }
@@ -599,7 +601,8 @@ export function useSyncedComposerDraft(
         if (
           cancelled ||
           !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-          scopeEpochRef.current !== epoch
+          scopeEpochRef.current !== epoch ||
+          clearEpochRef.current !== clearEpochAtSync
         ) {
           return;
         }
@@ -614,7 +617,8 @@ export function useSyncedComposerDraft(
           if (
             cancelled ||
             !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-            scopeEpochRef.current !== epoch
+            scopeEpochRef.current !== epoch ||
+            clearEpochRef.current !== clearEpochAtSync
           ) {
             return;
           }
@@ -629,6 +633,7 @@ export function useSyncedComposerDraft(
 
       const freshCached = readSyncedComposerDraftSync(deviceId, sessionKey) ?? cached;
       if (freshCached?.dirtyText || pendingTextRef.current) {
+        if (clearEpochRef.current !== clearEpochAtSync) return;
         const nextPending = pendingTextRef.current ?? {
           text: freshCached!.text,
           updatedAt: freshCached!.updatedAt,
@@ -637,13 +642,15 @@ export function useSyncedComposerDraft(
         if (
           cancelled ||
           !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-          scopeEpochRef.current !== epoch
+          scopeEpochRef.current !== epoch ||
+          clearEpochRef.current !== clearEpochAtSync
         ) {
           return;
         }
       }
 
       if (unsupportedDraftSyncDevices.has(deviceId)) return;
+      const clearEpochAtGet = clearEpochRef.current;
       try {
         const raw = await optionsRef.current.invoke(
           deviceId,
@@ -653,7 +660,8 @@ export function useSyncedComposerDraft(
         if (
           cancelled ||
           !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
-          scopeEpochRef.current !== epoch
+          scopeEpochRef.current !== epoch ||
+          clearEpochRef.current !== clearEpochAtGet
         ) {
           return;
         }

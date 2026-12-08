@@ -302,6 +302,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return next;
   }
 
+  function isClearEpochCurrent(key: string, expectedEpoch: number): boolean {
+    return (clearEpochByKey.get(key) ?? 0) === expectedEpoch;
+  }
+
   function persistRemoteSnapshot(
     key: string,
     localKey: string,
@@ -635,15 +639,27 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   ): Promise<boolean> {
     if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
     const revKey = hostRevisionKey(key, deviceId);
+    const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
     if (pendingRemoteClearsByKey.has(key)) {
       const cleared = await flushPendingClearForKey(key, ownerId, generation);
-      if (!cleared || !isOwnerGenerationCurrent(ownerId, generation)) return false;
+      if (
+        !cleared ||
+        !isOwnerGenerationCurrent(ownerId, generation) ||
+        !isClearEpochCurrent(key, clearEpochAtStart)
+      ) {
+        return false;
+      }
     }
 
     const pendingRemoved = pendingRemoteRemovedByKey.get(key);
     if (pendingRemoved && pendingRemoved.ownerId === ownerId && pendingRemoved.deviceId === deviceId) {
       for (const attachmentId of [...pendingRemoved.ids]) {
-        if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
+        if (
+          !isOwnerGenerationCurrent(ownerId, generation) ||
+          !isClearEpochCurrent(key, clearEpochAtStart)
+        ) {
+          return false;
+        }
         try {
           const baseRevision = lastRevisionByKey.get(revKey);
           const res = await invokeMutate(
@@ -656,7 +672,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               updatedAt: Date.now(),
             },
           );
-          if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
+          if (
+            !isOwnerGenerationCurrent(ownerId, generation) ||
+            !isClearEpochCurrent(key, clearEpochAtStart)
+          ) {
+            return false;
+          }
           if (!res) break;
           lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
           pendingRemoved.ids.delete(attachmentId);
@@ -672,7 +693,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
     const dirty = dirtyRemoteTextByKey.get(key);
     if (dirty && dirty.ownerId === ownerId && dirty.deviceId === deviceId) {
-      if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
+      if (
+        !isOwnerGenerationCurrent(ownerId, generation) ||
+        !isClearEpochCurrent(key, clearEpochAtStart)
+      ) {
+        return false;
+      }
       try {
         const baseRevision = lastRevisionByKey.get(revKey);
         const res = await invokeMutate(
@@ -686,7 +712,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             updatedAt: dirty.updatedAt,
           },
         );
-        if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
+        if (
+          !isOwnerGenerationCurrent(ownerId, generation) ||
+          !isClearEpochCurrent(key, clearEpochAtStart)
+        ) {
+          return false;
+        }
         if (res) {
           lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
           if (res.applied) {
@@ -909,9 +940,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
 
     if (unsupportedRemoteDevices.has(deviceId)) return;
+    const clearEpochAtGet = clearEpochByKey.get(key) ?? 0;
     try {
       const raw = await invoke(deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
-      if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
+      if (
+        !isOwnerGenerationCurrent(ownerAtStart, generation) ||
+        !isClearEpochCurrent(key, clearEpochAtGet)
+      ) {
+        return;
+      }
       const parsed = parseComposerDraftGetResult(raw);
       if (!parsed) return;
       if (parsed.draft) {
@@ -988,7 +1025,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     try {
       if (target.kind === 'remote' && pendingRemoteClearsByKey.has(key)) {
         const cleared = await flushPendingClearForKey(key, ownerAtStart, generation);
-        if (!cleared || !isOwnerGenerationCurrent(ownerAtStart, generation)) return;
+        if (
+          !cleared ||
+          !isOwnerGenerationCurrent(ownerAtStart, generation) ||
+          !isClearEpochCurrent(key, clearEpochAtStart)
+        ) {
+          return;
+        }
       }
       const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
       const baseRevision = lastRevisionByKey.get(revKey);
@@ -1001,7 +1044,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         updatedAt,
       });
       if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
-      if ((clearEpochByKey.get(key) ?? 0) !== clearEpochAtStart) return;
+      if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
       if (!res) return;
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied) {
@@ -1153,9 +1196,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
 
+    const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
     if (target.kind === 'remote' && attachments.length > 0 && pendingRemoteClearsByKey.has(key)) {
       const cleared = await flushPendingClearForKey(key, ownerAtStart, generation);
-      if (!cleared || !isOwnerGenerationCurrent(ownerAtStart, generation)) return;
+      if (
+        !cleared ||
+        !isOwnerGenerationCurrent(ownerAtStart, generation) ||
+        !isClearEpochCurrent(key, clearEpochAtStart)
+      ) {
+        return;
+      }
     }
 
     for (const file of attachments) {
@@ -1177,7 +1227,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         cancelledOnStart.delete(file.id);
         if (cancelledOnStart.size === 0) cancelledAddIdsByKey.delete(key);
       }
-      const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
       const baseRevision = lastRevisionByKey.get(revKey);
       void invokeMutate(target, {
         op: 'addAttachment',
@@ -1188,7 +1237,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       })
         .then((res) => {
           if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
-          if ((clearEpochByKey.get(key) ?? 0) !== clearEpochAtStart) return;
+          if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
           const wasCancelled =
             Boolean(cancelledAddIdsByKey.get(key)?.has(file.id)) ||
             Boolean(pendingRemoteRemovedByKey.get(key)?.ids.has(file.id));

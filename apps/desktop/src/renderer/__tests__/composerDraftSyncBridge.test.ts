@@ -1047,4 +1047,70 @@ describe('composerDraftSyncBridge', () => {
       'typed right after clearing',
     );
   });
+
+  it('aborts stale pushText and syncAttachmentDiff when cleared while replaying a pending remote clear', async () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+    await bridge.pushClear(key, 'manual');
+
+    let resolveFirstReplay!: (value: unknown) => void;
+    const firstReplayPromise = new Promise((resolve) => {
+      resolveFirstReplay = resolve;
+    });
+    let replayClearCalls = 0;
+    const dispatchedOps: string[] = [];
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string };
+        dispatchedOps.push(mut.op);
+        if (mut.op === 'clear') {
+          replayClearCalls += 1;
+          if (replayClearCalls === 1) return firstReplayPromise;
+          return { applied: true, draft: null, revision: 5, clearedAt: 5000 };
+        }
+        return {
+          applied: true,
+          revision: 6,
+          draft: {
+            sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+            text: 'stale',
+            attachments: [],
+            revision: 6,
+            updatedAt: 6000,
+          },
+        };
+      }
+      return { applied: true, draft: null, revision: 5 };
+    });
+
+    const staleTextDoc = plainTextToComposerDocument('stale pre-clear text');
+    activeText.set(key, staleTextDoc);
+    const pendingTextPush = bridge.pushText(key, staleTextDoc);
+    const pendingAttSync = bridge.syncAttachmentDiff(key, [
+      {
+        id: 'att-stale',
+        name: 'stale.png',
+        path: '/tmp/stale.png',
+        ext: '.png',
+        size: 64,
+        category: 'image',
+        mimeType: 'image/png',
+        url: `cindy-media://blobs/${'8'.repeat(64)}.png`,
+      },
+    ]);
+    await Promise.resolve();
+
+    activeText.set(key, null);
+    await bridge.pushClear(key, 'sent');
+
+    resolveFirstReplay({ applied: true, draft: null, revision: 4, clearedAt: 4000 });
+    await pendingTextPush;
+    await pendingAttSync;
+
+    expect(dispatchedOps).not.toContain('setText');
+    expect(dispatchedOps).not.toContain('addAttachment');
+  });
 });

@@ -742,4 +742,57 @@ describe('composerDraftsCore', () => {
     expect(addC.applied).toBe(true);
     expect(addC.draft?.attachments.map((att) => att.id)).toEqual(['att-c']);
   });
+
+  it('aborts attachment ingestion via assertScopeCurrent when owner switches mid-download', async () => {
+    let releaseDownload!: () => void;
+    const downloadStarted = new Promise<void>((resolve) => {
+      releaseDownload = resolve;
+    });
+    let finishDownload!: () => void;
+    const downloadGate = new Promise<void>((resolve) => {
+      finishDownload = resolve;
+    });
+    const ingestedOwners: string[] = [];
+    const store = makeStore({
+      materializeAttachment: async ({ assertScopeCurrent }) => {
+        assertScopeCurrent();
+        releaseDownload();
+        await downloadGate;
+        assertScopeCurrent();
+        ingestedOwners.push(owner);
+        return { mediaUrl: BLOB_A, mimeType: 'image/png' };
+      },
+    });
+
+    const addPromise = store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-owner-switch',
+        attachment: {
+          id: 'img-switch',
+          name: 'secret.png',
+          mimeType: 'image/png',
+          size: 128,
+          ext: '.png',
+          category: 'image',
+          remoteRef: buildAttachmentOssRef({
+            ossKey: 'cindy/device-link/att/secret.png',
+            mimeType: 'image/png',
+            originalName: 'secret.png',
+            size: 128,
+            sha256: 'f'.repeat(64),
+          }),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+
+    await downloadStarted;
+    owner = 'owner-b';
+    finishDownload();
+
+    await expect(addPromise).rejects.toThrow('Account boundary changed');
+    expect(ingestedOwners).toEqual([]);
+    expect((await store.get('sess-owner-switch')).draft).toBeNull();
+  });
 });
