@@ -47,7 +47,6 @@ vi.mock('../panelController.js', () => ({
   },
 }));
 
-/** In-memory BrowserWindow: visibility changes emit the native show / hide events. */
 vi.mock('../../resource-usage-window/window.js', () => ({
   createResourceUsageWindow: () => {
     let visible = false;
@@ -99,12 +98,6 @@ import { WindowsQuotaPanel } from '../windowsPanel.js';
 
 type FakeWindow = EventEmitter & { webContents: unknown; isVisible: () => boolean };
 
-// Review (#14381): on Linux the resource-usage controller treats hidden prewarm as active
-// work by default, so a tray card whose renderer sent `ready` but not yet `painted` looked
-// "open" and the first tray click dismissed it instead of showing it.
-// Production entry: WindowsQuotaPanel with the real ResourceUsageWindowController; only the
-// Electron window is in memory. Minimal failing input: prewarm → ready → toggle → painted.
-// Tier: unit.
 describe('WindowsQuotaPanel hidden prewarm', () => {
   const originalPlatform = process.platform;
   let panel: WindowsQuotaPanel;

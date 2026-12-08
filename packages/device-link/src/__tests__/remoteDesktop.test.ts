@@ -165,7 +165,6 @@ describe("remote desktop wire boundary", () => {
       expect(
         offer({ fps: 30, quality: "ultra", bitrate: 20_000_000, audio: false }),
       ).toMatchObject({ settings: { quality: "hd" } });
-      // Saver only lowers the bitrate; the viewer's frame rate is sent as chosen.
       expect(
         remoteDesktopVideoSettingsWire({ fps: 60, quality: "saver", audio: false }),
       ).toEqual({ fps: 60, quality: "saver", audio: false, bitrate: 2_000_000 });
@@ -332,7 +331,6 @@ describe("remote desktop viewerHidden", () => {
   });
 });
 
-// Unit: wire compatibility keeps legacy senders unchanged and rejects invalid safety durations.
 it.each([{ op: "start", displayId: "1" }, { op: "heartbeat", lease: "a" }])(
   "validates the optional idle duration on $op", (request) => {
     expect(parseRemoteDesktopRequest(request)).toEqual(request);
@@ -412,7 +410,6 @@ it("validates attested logical identity separately from physical screen routing"
     expect(
       runningLiveScreens({ screens: [{ ...screen, pluginIdentity }] }),
     ).toEqual([]);
-  // Legacy metadata is readable by general viewers, but is not proof for plugin authorization.
   expect(runningLiveScreens({ screens: [screen] })).toHaveLength(1);
 });
 
@@ -438,8 +435,6 @@ it("preserves the expected source constraint on a device start", () => {
   ).toThrow("INVALID_REQUEST");
 });
 
-// 测试价值：经真实 mergeAgentNetDeviceRow 验证 V1/V2 合并时可选 remoteDesktopEnabled 的兼容规则：
-// V2 在线缺省时不继承离线 V1 的 false，V2 显式值优先，双在线 V2 缺省时继承在线 V1。tier: unit。
 it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking offline V1 false", () => {
   const base = (over: Partial<DeviceView>): DeviceView => ({
     deviceId: "peer-1",
@@ -455,7 +450,6 @@ it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking o
     ...over,
   });
 
-  // Offline V1 false must not poison an online V2 row from an older V2 relay.
   const onlineV2Only = mergeAgentNetDeviceRow(
     base({ online: false, remoteControlEnabled: false, remoteDesktopEnabled: false }),
     base({ online: true }),
@@ -463,7 +457,6 @@ it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking o
   expect(onlineV2Only.online).toBe(true);
   expect(onlineV2Only).not.toHaveProperty("remoteDesktopEnabled");
 
-  // Online V2 without flag inherits online V1 flag.
   expect(
     mergeAgentNetDeviceRow(
       base({ online: true, remoteDesktopEnabled: false }),
@@ -471,7 +464,6 @@ it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking o
     ).device.remoteDesktopEnabled,
   ).toBe(false);
 
-  // Explicit V2 flag wins over V1.
   expect(
     mergeAgentNetDeviceRow(
       base({ online: true, remoteDesktopEnabled: false }),

@@ -1,5 +1,3 @@
-// A profile hold spans two input runtimes. Keep acceptance evidence with the
-// pending choice, outside either queue. The Host uses an in-process SQLite DB.
 import { eq } from 'drizzle-orm';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -8,8 +6,6 @@ import type { CredentialSettlementPermit, PendingCredentialSwitch, PendingCreden
 import { cancelPendingSessionRuntimeMutation, getPendingSessionRuntimeMutation } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 
 function readRoute(id: string) {
-  // The desktop's runtime route key identifies the engine, model, provider and
-  // device. Include the saved remote host as well when comparing the task row.
   const db = getCurrentDbClientSnapshot();
   return db?.client.drizzle.select({
     engine: sessions.agentKind, model: sessions.model, provider: sessions.providerId,
@@ -85,7 +81,6 @@ export function createHostTurnSettlement(ports: {
       if (!ports.open()) return false;
       if (deferred.has(id) && ports.busy(id)) return false;
       if (deferred.has(id) && deferred.get(id)?.credential !== target) {
-        // A retry after rebuild must pass the same ordered checks as the terminal.
         retryIfIdle(id);
         return false;
       }
@@ -96,14 +91,12 @@ export function createHostTurnSettlement(ports: {
     const pending = getPendingSessionRuntimeMutation(id);
     if (!pending) { controls.delete(id); return; }
     if (controls.get(id)?.generation === pending.generation) return;
-    // A projection arriving after a hold cannot vouch for the earlier acceptance.
     if (!ports.open()) { defer(id); return; }
     if (deferred.get(id)?.unobservedGeneration === pending.generation) return;
     controls.set(id, { generation: pending.generation, accepted: capture(id) });
   }
   function hold(knownTasks: Iterable<string>) {
     holdOwner = captureOwner();
-    // Revoke any in-flight admission before either the timer or a late DB read resumes.
     const ids = new Set([...deferred.keys(), ...active.keys(), ...controls.keys()]);
     for (const id of knownTasks) if (getPendingSessionRuntimeMutation(id)) ids.add(id);
     for (const [id] of ports.credentials().entries()) ids.add(id);
@@ -128,7 +121,6 @@ export function createHostTurnSettlement(ports: {
       const accepted = credentialAcceptance.get(credential);
       const ownerCurrent = sameOwner(accepted);
       if (!ownerCurrent || (admission && !sameRoute(id, accepted))) {
-        // The desktop owns its new route. Never restore the old row on invalidation.
         service.discard(id, credential, ownerCurrent);
       } else {
         if (admission) admission.credential = credential;
@@ -140,8 +132,6 @@ export function createHostTurnSettlement(ports: {
     waitingForCredentials.delete(id);
     const control = getPendingSessionRuntimeMutation(id);
     if (control) {
-      // The producer can yield between accepting a mutation and publishing it.
-      // With uninterrupted ownership the terminal can complete its registration.
       let saved = controls.get(id);
       if ((admission && !sameOwner(admission.owner)) || (saved && !sameOwner(saved.accepted))) {
         cancelPendingSessionRuntimeMutation(id, control.generation);
@@ -158,7 +148,6 @@ export function createHostTurnSettlement(ports: {
         applyingControl.set(id, { owner: saved?.accepted ?? ownerAtStart, work });
         try {
           ports.applyControl(id);
-          // A finally can start the next generation before this one completes.
           for (const generation of work) await generation;
         } finally { applyingControl.delete(id); }
         const latest = getPendingSessionRuntimeMutation(id);
@@ -173,8 +162,6 @@ export function createHostTurnSettlement(ports: {
   function settle(id: string): Promise<boolean> {
     const running = active.get(id);
     if (running) {
-      // A terminal started before the hold. After its outstanding I/O drains,
-      // the rebuilt runtime still owes a fresh comparison against the stored row.
       if (running.admission !== deferred.get(id) && ports.open()) return running.work.then(() => settle(id));
       return running.work;
     }
@@ -191,8 +178,6 @@ export function createHostTurnSettlement(ports: {
     },
     pendingIds: () => [...deferred.keys()],
     deferredDbKind(id: string) {
-      // The rebuilt executor has no live history yet. The credential write must
-      // still reconcile effort/window against the stored task's engine.
       if (!deferred.has(id)) return null;
       const kind = readRoute(id)?.engine;
       return kind === 'cc' || kind === 'pi' || kind === 'codex' ? kind : null;

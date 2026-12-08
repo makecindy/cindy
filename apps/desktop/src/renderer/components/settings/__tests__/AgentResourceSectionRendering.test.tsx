@@ -1,14 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * Agent 资源占用设置面板的渲染与交互回归:
- *   1. 默认态(全速)下预设条高亮 full,三个字段回显默认值;
- *   2. 点预设按三键顺序写入组合值(maxConcurrentCommands → processPriority →
- *      capToolchainThreads),UI 用最后一次返回的 wire 状态;
- *   3. 与任何预设不匹配的值组合 → 预设条不高亮,提示 custom;
- *   4. 单字段修改走 agentResourceSettingsSet 且不写档位名。
- */
-
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -33,11 +24,6 @@ vi.mock('@/components/ui/switch', () => ({
   ),
 }));
 
-/**
- * 档位提示的四段文案全部常挂载(叠在同一 grid 格里防布局抖动),只有当前档位那段
- * 可见 —— 因此断言必须看可见性,不能看存在性(getByText 对四段一律成立)。
- * 同时校验"有且仅有一段可见",防止叠放层的显隐条件写错导致两段同时露出。
- */
 function visiblePresetHint(): string | null {
   const shown = Array.from(document.querySelectorAll('[data-preset-hint]')).filter(
     (el) => el.getAttribute('aria-hidden') !== 'true',
@@ -109,7 +95,6 @@ describe('AgentResourceSection', () => {
     expect(visiblePresetHint()).toBe('settings.agentResource.presetHints.full');
     const numberInput = screen.getByRole('spinbutton') as HTMLInputElement;
     expect(numberInput.value).toBe('0');
-    // DS-4 前数字框消费过这些局部主题键；迁标准件不能丢掉用户覆盖。
     expect(numberInput.className).toContain('text-[var(--settings-input-text)]');
     expect(numberInput.className).toContain('border-[var(--settings-input-border)]');
     expect(numberInput.className).toContain('focus:border-[var(--settings-input-border-focus)]');
@@ -161,7 +146,6 @@ describe('AgentResourceSection', () => {
 
   it('refetches authoritative state when a preset write fails mid-sequence', async () => {
     const api = installElectronApi(DEFAULT_WIRE);
-    // 第 2 键(processPriority)写失败 → 只落了 maxConcurrentCommands
     api.settingsSet.mockImplementationOnce(async (key: string, value: number | string | boolean) => {
       return { ...DEFAULT_WIRE, [key]: value, isCustomized: true };
     });
@@ -174,7 +158,6 @@ describe('AgentResourceSection', () => {
 
     fireEvent.click(screen.getByText('settings.agentResource.presets.background'));
 
-    // 失败后必须重新拉权威状态,不能让乐观值假装写成功
     await waitFor(() => {
       expect(api.settingsGet.mock.calls.length).toBeGreaterThan(getCallsBefore);
     });
@@ -194,11 +177,11 @@ describe('AgentResourceSection', () => {
     await waitFor(() => screen.getByText('settings.agentResource.presets.background'));
 
     fireEvent.click(screen.getByText('settings.agentResource.presets.background'));
-    fireEvent.click(screen.getByText('settings.agentResource.presets.full')); // in-flight 期间的点击被闸掉
+    fireEvent.click(screen.getByText('settings.agentResource.presets.full'));
 
     releaseFirstWrite!();
     await waitFor(() => {
-      expect(api.settingsSet).toHaveBeenCalledTimes(3); // 只有第一次点击的三键序列
+      expect(api.settingsSet).toHaveBeenCalledTimes(3);
     });
     expect(api.settingsSet.mock.calls.map((c) => c[0])).toEqual([
       'maxConcurrentCommands',
@@ -209,7 +192,6 @@ describe('AgentResourceSection', () => {
 
   it('discards a late failure-refetch snapshot when a newer write landed meanwhile', async () => {
     const api = installElectronApi(DEFAULT_WIRE);
-    // 预设第 2 键写失败 → 触发失败回读;把回读 GET 挂起,晚于用户的下一次成功写返回
     api.settingsSet.mockImplementationOnce(async (key: string, value: number | string | boolean) => {
       return { ...DEFAULT_WIRE, [key]: value, isCustomized: true };
     });
@@ -217,11 +199,10 @@ describe('AgentResourceSection', () => {
       throw new Error('write failed');
     });
     let releaseStaleGet: (() => void) | null = null;
-    api.settingsGet.mockImplementationOnce(async () => DEFAULT_WIRE); // 初始加载
+    api.settingsGet.mockImplementationOnce(async () => DEFAULT_WIRE);
     api.settingsGet.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          // 回读返回"失败预设的部分状态"旧快照
           releaseStaleGet = () => resolve({ ...DEFAULT_WIRE, maxConcurrentCommands: 2 });
         }),
     );
@@ -229,19 +210,16 @@ describe('AgentResourceSection', () => {
     await waitFor(() => screen.getByText('settings.agentResource.presets.background'));
 
     fireEvent.click(screen.getByText('settings.agentResource.presets.background'));
-    // 等预设序列失败、操作闸解除(回读 GET 仍挂起)
     await waitFor(() => {
       expect(api.settingsGet).toHaveBeenCalledTimes(2);
     });
 
-    // 用户随后的成功修改
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '7' } });
-    fireEvent.blur(screen.getByRole('spinbutton')); // 提交制:blur 落盘
+    fireEvent.blur(screen.getByRole('spinbutton'));
     await waitFor(() => {
       expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('7');
     });
 
-    // 迟到的旧快照返回:必须被丢弃,不得覆盖用户的新值
     releaseStaleGet!();
     await new Promise((r) => setTimeout(r, 0));
     expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('7');
@@ -256,19 +234,16 @@ describe('AgentResourceSection', () => {
     render(<AgentResourceSection />);
     await waitFor(() => screen.getByRole('spinbutton'));
 
-    // 编辑中间态一律不写盘:"10"删掉首位剩"0"若被提交,会瞬间解除限制放行排队命令
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } });
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '20' } });
     expect(api.settingsSet).not.toHaveBeenCalled();
 
-    // blur = 提交点:只落最终值
     fireEvent.blur(screen.getByRole('spinbutton'));
     await waitFor(() => {
       expect(api.settingsSet).toHaveBeenCalledTimes(1);
     });
     expect(api.settingsSet).toHaveBeenCalledWith('maxConcurrentCommands', 20);
 
-    // 非法草稿(负值/小数/越界/空)blur 时作废,回显权威值,不写盘
     for (const bad of ['-1', '3.5', '99', '']) {
       fireEvent.change(screen.getByRole('spinbutton'), { target: { value: bad } });
       fireEvent.blur(screen.getByRole('spinbutton'));
@@ -276,7 +251,6 @@ describe('AgentResourceSection', () => {
     expect(api.settingsSet).toHaveBeenCalledTimes(1);
     expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('20');
 
-    // 与当前值相同的提交不产生冗余写
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '20' } });
     fireEvent.blur(screen.getByRole('spinbutton'));
     expect(api.settingsSet).toHaveBeenCalledTimes(1);
@@ -288,7 +262,7 @@ describe('AgentResourceSection', () => {
     await waitFor(() => screen.getByRole('spinbutton'));
 
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '5' } });
-    fireEvent.blur(screen.getByRole('spinbutton')); // 提交制:blur 落盘
+    fireEvent.blur(screen.getByRole('spinbutton'));
     await waitFor(() => {
       expect(api.settingsSet).toHaveBeenCalledWith('maxConcurrentCommands', 5);
     });

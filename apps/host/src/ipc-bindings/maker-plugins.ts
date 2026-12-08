@@ -1,14 +1,3 @@
-/**
- * Host IPC bindings for the `maker-plugins` registry family:
- * - `maker:plugin-setup:submit-inline`
- * - `maker:plugins:clear-enabled`
- * - `maker:plugins:clear-project-enabled`
- * - `maker:plugins:get-state`
- * - `maker:plugins:list`
- * - `maker:plugins:set-enabled`
- * - `maker:plugins:set-project-enabled`
- */
-
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { BotToolsetContext } from '../../../desktop/src/shared/botRemoteCapabilities.js';
 import {

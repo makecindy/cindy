@@ -7,6 +7,7 @@ import {
   BUNDLED_CATALOG,
   isLoopbackProviderUrl,
   isModelVisible,
+  isRealtimeGatewayPath,
 } from '@cindy/model-providers';
 import {
   CINDY_REALTIME_MODEL_ID,
@@ -26,6 +27,7 @@ export type RealtimeConnection = {
   url: string;
   headers: Record<string, string>;
   protocol: RealtimeProtocol;
+  gatewayNative?: true;
   diagnostics?: {
     provider: 'xd' | 'openai' | 'dashscope' | 'zhipu' | 'google' | 'custom';
     requestedModel: string;
@@ -40,8 +42,6 @@ const OFFICIAL_REALTIME_PROVIDERS = {
   'gemini-live': 'google',
 } as const satisfies Record<RealtimeProtocol, NonNullable<RealtimeConnection['diagnostics']>['provider']>;
 
-// Only checked-in IDs can reach the log, including GLM Flash which is verified
-// through the provider discovery flow rather than the bundled model registry.
 const PUBLIC_REALTIME_MODEL_IDS = new Set([
   GLM_REALTIME_FLASH,
   ...(BUNDLED_CATALOG.modelRegistry?.baseModels ?? [])
@@ -83,21 +83,13 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
       const base = apiBase(connection.baseUrl);
       const apiKey = connection.apiKey.trim();
       if (!apiKey || !base) continue;
-      // Server credentials carry the deployment base shared by chat/media.
-      // Version only Gateway Realtime; BYOK keeps its explicitly configured API prefix.
       const trimmedPath = base.pathname.replace(/\/+$/, '');
       base.pathname = trimmedPath.endsWith('/v1') ? trimmedPath : `${trimmedPath}/v1`;
-      // V5 is the only source of Cindy AI voice routes. Use the catalog's
-      // explicit audio capabilities instead of assuming what a model ID means.
       for (const entry of deps.gatewayModels ?? []) {
         const { id } = entry;
         const hasAudioModalities =
           Boolean(entry.modalities?.input.includes('audio')) &&
           Boolean(entry.modalities?.output.includes('audio'));
-        // Pre-#1894 model-access servers emit cindy/realtime and cindy/realtime-pro
-        // via realtime_aliases without a modalities field; admit only those two
-        // dedicated conversational aliases when realtimeVoiceDefaults is absent so
-        // clients never lose Realtime Voice during server rollout.
         const legacyRealtimeAliasWithoutModalities =
           !deps.realtimeVoiceDefaults &&
           !entry.modalities &&
@@ -109,6 +101,27 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
           deps.disabled('xd', id) ||
           (selection && (selection.agent !== undefined || selection.modelId !== id))
         ) continue;
+        if (entry.realtimePurpose === 'transcription') continue;
+        const native = entry.realtimeEndpoints?.find((endpoint) =>
+          endpoint.protocol === 'dashscope.realtime' &&
+          endpoint.operation === 'realtime.session' &&
+          isRealtimeGatewayPath(endpoint.path),
+        );
+        if (
+          entry.realtimeEndpoints &&
+          !native &&
+          !entry.realtimeEndpoints.some((endpoint) =>
+            endpoint.protocol === 'openai.realtime' &&
+            endpoint.operation === 'realtime.session' &&
+            endpoint.path === '/v1/realtime',
+          )
+        ) continue;
+        const nativeUrl = native ? new URL(base.origin) : undefined;
+        if (nativeUrl && native) {
+          nativeUrl.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
+          nativeUrl.pathname = native.path;
+          nativeUrl.searchParams.set('model', id);
+        }
         const estimatedPerMinute = estimateRealtimePerMinuteFromModelPricing(
           entry,
         ) ?? undefined;
@@ -138,9 +151,10 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
             ...(estimatedPerMinute ? { estimatedPerMinute } : {}),
           },
           connection: {
-            url: realtimeSocketUrl(base, id, 'openai-realtime'),
+            url: nativeUrl?.href ?? realtimeSocketUrl(base, id, 'openai-realtime'),
             headers: realtimeHeaders(apiKey),
-            protocol: 'openai-realtime',
+            protocol: native ? 'qwen-audio-realtime' : 'openai-realtime',
+            ...(native ? { gatewayNative: true } : {}),
             diagnostics: {
               provider: 'xd',
               requestedModel: publicRealtimeModelId(id),
@@ -201,11 +215,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
           configured.mode !== 'realtime' || (configured.availability && configured.availability !== 'available') ||
           !hasGlmFlashDiscovery(configured.userModelConfig) || configured.userModelConfig?.missingUpstream
         )) continue;
-        // Known official conversational models have documented audio I/O. Unknown
-        // proxies must explicitly declare both modalities as well as their protocol.
         if (!fixed && !media.modalities) continue;
-        // Official services cannot be reinterpreted as compatible proxies. In particular
-        // Coding Plan, US/unsupported regions, Gemini Translate and Qwen Omni are not this adapter.
         const official =
           base.hostname === 'open.bigmodel.cn' ||
           base.hostname === 'api.openai.com' ||
@@ -272,7 +282,6 @@ export function resolveRealtimeConnection(
   return binding.connection;
 }
 
-/** Never move a BYOK credential to another origin or query an arbitrary WS proxy. */
 export function realtimeCustomVoiceConnection(deps: SpeechCatalogDeps, route: RealtimeRoute) {
   if (route.providerId === 'xd' || !route.agent) throw new Error('voice_catalog_unavailable');
   const connection = resolveRealtimeConnection(deps, route);

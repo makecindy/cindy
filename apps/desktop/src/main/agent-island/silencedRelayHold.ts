@@ -1,13 +1,6 @@
 import { projectSessionActivity } from '@cindy/maker-shared/session-activity';
 import type { AgentIslandSessionActivity } from '../../shared/agentIsland.js';
 
-/**
- * Maximum time a silenced scheduled run's `running` activity is held on the remote
- * relay while waiting for `withQuietRunArchive` to archive the session (or the
- * scheduler to emit its terminal event). Prevents remote Desktop / Mobile inboxes
- * from flashing the task into Pending during settlement while bounding phantom
- * running state if the terminal signal is lost.
- */
 export const SILENCED_RELAY_HOLD_MAX_MS = 5_000;
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -49,13 +42,6 @@ export function createSilencedHoldRunningActivity(
   };
 }
 
-/**
- * Holds `running` activity exclusively for the remote `SessionActivityRelay` feed
- * across the settlement window of a silenced scheduled run (`done` → `closeSession`
- * → `withQuietRunArchive` → `status: 'archived'` / scheduler terminal event), and
- * across Host startup between `session_created` and the first provider `isRunning`
- * status event. Local Agent Island display state is never held.
- */
 export class SilencedRelayHoldRegistry {
   private readonly entries = new Map<string, HeldEntry>();
   private readonly onExpire: (sessionId: string) => void;
@@ -124,8 +110,6 @@ export class SilencedRelayHoldRegistry {
       const held = this.entries.get(item.sessionId);
       if (held) {
         seen.add(item.sessionId);
-        // Replace non-publishable entries in-place so SessionActivityRelay never clears
-        // the session before seeing the held running snapshot.
         result.push(isPublishableActivity(item) ? item : held.activity);
       } else {
         result.push(item);

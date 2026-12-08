@@ -1,5 +1,3 @@
-// Unit: native bytes become managed refs, never raw base64 in message history.
-// Existing generated-media tests do not cover native tool blocks or owner invalidation.
 import { describe, expect, it, vi } from 'vitest';
 import { materializeToolProcessMedia, setToolProcessMediaRemoteReader } from '../toolProcessMedia';
 import { ingestMedia } from '../ingest';

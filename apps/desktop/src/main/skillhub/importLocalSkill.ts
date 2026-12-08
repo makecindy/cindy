@@ -1,9 +1,4 @@
 import { stageIo } from './installStage.js';
-/**
- * Local skill import — zip or standalone SKILL.md → ~/.agents/skills/<name>/ (or custom installPath).
- *
- * Flow mirrors market install final-switch + learn apply registry write, without Hub download.
- */
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -42,7 +37,6 @@ const log = createLogger('skillhub:importLocal');
 
 const MAX_SKILL_ZIP = 200 * 1024 * 1024;
 const MAX_SKILL_UNCOMPRESSED = 500 * 1024 * 1024;
-/** Cap a single SKILL.md inflate/read so inspect cannot OOM on one entry. */
 const MAX_SKILL_MD = 2 * 1024 * 1024;
 const MAX_SKILL_ZIP_ENTRIES = 10_000;
 
@@ -109,10 +103,6 @@ function getDeclaredUncompressedSize(entry: JSZip.JSZipObject): number | null {
   return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : null;
 }
 
-/**
- * Inflate a zip entry with a hard byte ceiling so a zip bomb cannot fully
- * materialize into memory before the budget check runs.
- */
 async function readZipEntryLimited(
   entry: JSZip.JSZipObject,
   maxBytes: number,
@@ -122,7 +112,6 @@ async function readZipEntryLimited(
     throw new Error(`zip entry 解压后大小超过上限：${maxBytes} bytes`);
   }
 
-  // JSZip typings expose a DOM ReadableStream; runtime returns a Node stream.
   const stream = entry.nodeStream('nodebuffer') as unknown as NodeJS.ReadableStream & {
     destroy?: (error?: Error) => void;
   };
@@ -174,7 +163,6 @@ async function movePersistentBackup(tempDir: string, skillName: string, userData
 
 interface LoadedPackage {
   metadata: SkillImportMetadata;
-  /** Write skill contents into stagingDir (must create SKILL.md at staging root). */
   materialize: (stagingDir: string, check?: () => void) => Promise<void>;
 }
 
@@ -233,7 +221,6 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
     };
   }
 
-  // zip
   let zipBuf: Buffer;
   try {
     const st = verifiedBytes ? { size: verifiedBytes.length } : await fs.promises.stat(abs);
@@ -293,9 +280,6 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
     return { ok: false, errorCode: 'MISSING_SKILL_MD', message: '压缩包中未找到 SKILL.md' };
   }
 
-  // Reject zip bombs before any inflate: sum declared uncompressed sizes for
-  // package file entries (directories ignored). Unknown sizes are skipped here
-  // and enforced by the streaming reader below.
   const declaredSizes: number[] = [];
   for (const entry of entries) {
     if (entry.dir) continue;
@@ -368,7 +352,6 @@ export async function loadPackageFromPath(filePath: string, verifiedBytes?: Buff
           }
           await io.write(dest, buf);
         }
-        // Normalize entry file name to SKILL.md when source was skill.md
         const lowerMd = path.join(stagingDir, 'skill.md');
         const canonicalMd = path.join(stagingDir, 'SKILL.md');
         if ((await pathExists(lowerMd)) && !(await pathExists(canonicalMd))) {
@@ -513,13 +496,10 @@ export async function importLocalSkill(
 
     const folderHash = (await computeFolderHash(finalDir).catch(() => null)) ?? '';
     const nowSec = Math.floor(Date.now() / 1000);
-    // 与 scanner join 一致：registry key 用 realpath，避免 symlink / 规范化差异导致
-    // 详情页挂上了 registryEntry，但卸载按路径查不到 origin=imported。
     let registryPath = path.normalize(finalDir);
     try {
       registryPath = path.normalize(await fs.promises.realpath(finalDir));
     } catch {
-      // keep normalized finalDir
     }
     try {
       await registryService.addInstall(name, registryPath, {
@@ -549,8 +529,6 @@ export async function importLocalSkill(
       replaceDir = null;
     }
 
-    // Global default path: Claude discovery symlink (same as market install).
-    // #9282: 未 opt-in 且本地没有 ~/.claude 时不主动创建 Claude 侧链接。
     if (!params.installPath && await shouldProjectToClaudeSkills()) {
       const claudeLink = path.join(os.homedir(), '.claude', 'skills', name);
       try {

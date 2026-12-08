@@ -42,7 +42,6 @@ export async function reconcileBotProfileFolderCore(
         };
       },
       readFolder: (id) => { owner.assertCurrent(); return readBotProfileFolder(userDataDir, id); },
-      // 播种顺带把技能从旧目录搬进来 —— 存量伙伴第一次走到这里时一并完成。
       seedFolder: async (id, seed) => {
         owner.assertCurrent();
         await migrateBotProfileFolder(userDataDir, id, seed, legacyUserDataDir);

@@ -1,10 +1,3 @@
-/**
- * 手机端解析被控电脑的供应商合并路由(`sourceRoutes` + `expandedRoutes`)并合成面板中的虚拟供应商条目
- * (与桌面端 `apps/desktop/src/renderer/features/model-groups/sourceRouteProviders.ts` 同口径)。
- *
- * 所有远程数据均按不可信输入逐字段校验、设上限，不信任任意键或类型。旧电脑不返回 `sourceRoutes` /
- * `expandedRoutes` 时自然退化为空数组，不影响已有自定义路由列表。
- */
 import { scrubProviderShareLabel } from '@cindy/device-link';
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
@@ -30,7 +23,6 @@ function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name'>,
 }
 
 export const MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
-/** 来源页里「模型组」那一项的筛选编号(与 Desktop 侧栏的模型组那一格对应)。 */
 export const MODEL_GROUPS_FILTER_ID = 'model-groups';
 
 export function isMobileSourceRouteProviderId(providerId: string | null | undefined): boolean {
@@ -40,10 +32,8 @@ export function isMobileSourceRouteProviderId(providerId: string | null | undefi
 export interface HostSourceRouteMember {
   providerId: string;
   agentDeviceId?: string;
-  /** 被控电脑上多账号供应商按账号拆开的来源：是哪个账号(那台电脑的账号池里的 id)。只用来算混合余额，不参与选模型。 */
   accountId?: string;
   off?: boolean;
-  /** 别家的插件引擎，只在与这一家同名的模型上参与：算一个来源，但不并进合并条目(手机不列插件引擎成员)。 */
   sameModelsOnly?: boolean;
 }
 
@@ -59,12 +49,10 @@ export interface HostExpandedCandidate {
   providerId: string;
   model: string;
   agentDeviceId?: string;
-  /** 同 HostSourceRouteMember.accountId。 */
   accountId?: string;
   off?: boolean;
 }
 
-/** 用户自己按模型排的路由里的一个来源；只为算这条路由的混合余额留下(mobileMixedBalance.ts)。 */
 export interface HostUserRouteCandidate {
   agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   providerId: string;
@@ -72,9 +60,7 @@ export interface HostUserRouteCandidate {
   agentDeviceId?: string;
   accountId?: string;
   off?: boolean;
-  /** 这一行引用的是一个合并的供应商里的模型(合并的供应商的路由 id)：余额按那个合并的供应商的对应模型算。 */
   mergedRouteId?: string;
-  /** 引用合并供应商里的具体模型键(candidate.merged.model)，用于匹配对应的展开路由。 */
   mergedModel?: string;
 }
 
@@ -88,7 +74,6 @@ export interface HostExpandedRoute {
   id: string;
   name: string;
   hidden?: boolean;
-  /** 用户在那台电脑上把这个模型在这条路由下点名为显示：不再按成员的显示开关收起。 */
   shown?: boolean;
   parent: { id: string; name: string; model?: string };
   candidates: HostExpandedCandidate[];
@@ -98,7 +83,6 @@ export interface HostModelGroupsPayload {
   groups: CompanionModelGroup[];
   sourceRoutes: HostSourceRoute[];
   expandedRoutes: HostExpandedRoute[];
-  /** `groups` 那几条路由各自的来源(同一个 id)；只有算混合余额时才看。旧缓存或手写的载荷可以不带。 */
   userRoutes?: HostUserRoute[];
 }
 
@@ -107,7 +91,6 @@ const rec = (value: unknown): Record<string, unknown> | null =>
 const str = (value: unknown, max: number): string =>
   typeof value === 'string' ? value.trim().slice(0, max) : '';
 
-/** 校验并裁剪被控电脑返回的可选 `sourceRoutes` / `expandedRoutes`，与自定义路由 `routes` 合为一份载荷。 */
 export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayload | null {
   const data = rec(raw);
   if (!data) return null;
@@ -183,7 +166,6 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
       })
     : [];
 
-  // 用户按模型排的路由：`groups` 只留了选择器要显示的那几项，这里另留每条的来源，算它的混合余额用。
   const userRoutes: HostUserRoute[] = Array.isArray(data.routes)
     ? data.routes.slice(0, 32).flatMap((item): HostUserRoute[] => {
         const entry = rec(item);
@@ -238,13 +220,8 @@ export interface MobileSourceRouteProviders {
       agent: AgentKind;
     }) => boolean,
   ): boolean | null;
-  /**
-   * 选着的那条展开的路由(`activeRouteId`)在面板里是哪个合并后的条目；没选路由返回 null——只记着一个成员的选择显示在
-   * 那个成员自己的来源里(「只用这一家」，2026-11-30 用户裁决，与 Desktop 的 withSourceRouteProviders 同一条规则)。
-   */
   shownAs(providerId: string | null | undefined, activeRouteId?: string | null, agentDeviceId?: string | null): string | null;
   shownModelId(providerId: string | null | undefined, modelId: string, activeRouteId?: string | null, agentDeviceId?: string | null): string | null;
-  /** 一个成员的模型并在哪个合并后的条目里、在那里是哪一行(收藏只记了成员，照旧算作交给路由)；不在任何合并条目里返回 null。 */
   mergedOf(providerId: string, modelId: string, agentDeviceId?: string | null): { providerId: string; modelId: string } | null;
   usageMember(providerId: string): { provider: ProviderView; agentDeviceId: string | null } | null;
 }
@@ -267,7 +244,6 @@ const pluginCandidateRank = (engine: MobilePluginEngine): number => {
   return engine.hidden === true ? 2 : 3;
 };
 
-/** 合并成员 routing：仅当存在可用且未禁用该运行时的成员时保留启用描述，否则保留禁用态，不凭模型表强行解禁。 */
 function mergeRouteMemberRouting(
   members: readonly { provider: ProviderView }[],
 ): ProviderView['routing'] {
@@ -329,7 +305,6 @@ export function withMobileSourceRouteProviders(
   const usageMembers = new Map<string, { provider: ProviderView; agentDeviceId: string | null }>();
 
   for (const route of routes) {
-    // 已被用户取消参与路由的成员(source.off)不再并入合并条目，恢复在选择器里独立显示与选用。
     const members = route.sources
       .filter((source) => !source.off && !source.sameModelsOnly)
       .flatMap((source) =>
@@ -413,7 +388,6 @@ export function withMobileSourceRouteProviders(
     virtual.push({
       ...base,
       id,
-      // 来源数与电脑上写的相同：只并同名模型的来源没关掉的也算一个。
       name: label ? label(cleanName, members.length + route.sources.filter((source) => !source.off && source.sameModelsOnly).length) : cleanName,
       agents,
       logoKind,
@@ -445,7 +419,6 @@ export function withMobileSourceRouteProviders(
   }
   if (virtual.length === 0) return none;
   return {
-    // 合并后的条目排在前面(选择器把它们收进「智能路由」那一项)，成员照常各列一项。
     providers: [...virtual, ...providers],
     hit: (providerId, modelId, agent) => {
       if (!providerId) return null;
@@ -508,11 +481,6 @@ export interface MobileSourceRoutePluginEngines {
   mergedOf(providerId: string, modelId: string, agentDeviceId?: string | null): { providerId: string; modelId: string } | null;
 }
 
-/**
- * 合并了插件执行引擎（如本机多账号 Antigravity、本机 + 分享来的 Antigravity）的供应商路由在手机选择器里的样子：
- * 与内置供应商路由及 Desktop `withSourceRoutePluginEngines` 同一口径：合并路由收在「智能路由」区，
- * 真实插件引擎成员照常保留独立占格；在成员里选就是只用那一家，在「智能路由」里选才是走路由。
- */
 export function withMobileSourceRoutePluginEngines(
   engines: readonly MobilePluginEngine[],
   payload: HostModelGroupsPayload | null | undefined,
@@ -532,7 +500,6 @@ export function withMobileSourceRoutePluginEngines(
   const candidateRepModel = new Map<string, { routeProviderId: string; modelId: string }>();
   const virtual: MobilePluginEngine[] = [];
   for (const route of routes) {
-    // 混有内置供应商与插件引擎的路由由 withMobileSourceRouteProviders 承载，不重复拼第二格。
     if (route.sources.some((source) => !source.off && !isPluginEngineProviderId(source.providerId))) continue;
     const activeSources = route.sources.filter((source) => !source.off && !source.sameModelsOnly);
     const seenMembers = new Set<string>();
@@ -649,9 +616,6 @@ export function withMobileSourceRoutePluginEngines(
   };
 }
 
-/**
- * 将虚拟 `sroute:` 条目还原为对应展开路由的真实成员身份，避免把 `sroute:` 写入跨设备收藏或偏好记忆。
- */
 export function resolveMobileSourceRouteStoredIdentity(
   sourceRoutes: Pick<MobileSourceRouteProviders, 'hit'>,
   providerId: string,
@@ -670,10 +634,6 @@ export function resolveMobileSourceRouteStoredIdentity(
   };
 }
 
-/**
- * 草稿里记的是合并供应商成员的模型、却没显式记路由(升级前旧草稿或收藏)：开任务时仍按那条展开路由挑源。
- * 隐藏的父供应商路由与 `sameModelsOnly` 成员(独立列在各自来源里)不隐式挂载。
- */
 export function implicitMobileSourceRouteSelection(
   payload: HostModelGroupsPayload | null | undefined,
   current: { providerId?: string | null; model: string; agentDeviceId?: string | null },

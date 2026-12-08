@@ -707,6 +707,7 @@
     "readableHistoryRecoveryDescription": "Keep your chat history and original session. Resend your last message in the new session.",
     "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",
     "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this task after it restarts.",
+    "companionModelRequired": "No buddy model is available on this buddy’s main computer. On that computer, choose an enabled model in Settings → Model Providers → Smart Routing → Buddy Models, then retry the original message.",
     "replyFailed": "Could not complete the reply",
     "usageLimitReached": "This model account has reached its usage limit",
     "showErrorDetails": "Error Details",
@@ -1068,6 +1069,7 @@
   },
   "worktreeRestore": {
     "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
+    "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
     "textPendingSnapshot": "This session's worktree “{{name}}” has an unapplied change snapshot.",
     "restoreAction": "Restore worktree",
     "applySnapshotAction": "Apply changes",

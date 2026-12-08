@@ -1,12 +1,3 @@
-/**
- * MakerMemoryManager owner 作用域守卫 — issue #2341 修复的回归测试:
- *  - owner 缺失 (resolveBasePath → null) 必须 fail-closed 抛 memory:not-ready,
- *    绝不创建/写入 %TEMP% 式临时目录 (静默丢失根源);
- *  - ownerScopeKey 变化 (登录/登出/切账号) 必须关闭旧 store 池并重建到新根,
- *    杜绝旧 db 句柄与新 owner 数据混用;
- *  - 无 resolveBasePath/ownerScopeKey 的静态 basePath 宿主行为不变。
- */
-
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -27,13 +18,9 @@ const noopLogger: Logger = {
 };
 
 const WORKDIR = 'D:/repo/workdir';
-const SCOPE_DIR = memoryScopeDirName(WORKDIR); // Windows: 'D--repo-workdir'
+const SCOPE_DIR = memoryScopeDirName(WORKDIR);
 const memoryDirFor = (root: string) => path.join(root, 'maker-memory', SCOPE_DIR);
 
-// This file opens real better-sqlite3 databases and rebuilds FTS indexes. On
-// Windows runners, Defender can make that synchronous file work exceed
-// Vitest's default 5s timeout; keep the migration assertions unchanged while
-// giving the test a bounded Windows allowance for sqlite setup.
 vi.setConfig({ testTimeout: process.platform === 'win32' ? 30_000 : 5_000 });
 
 let rootA: string;
@@ -48,7 +35,6 @@ afterEach(async () => {
   await rm(rootB, { recursive: true, force: true });
 });
 
-/** 真 better-sqlite3, 并统计每个 open 的 db 的 close 次数 */
 function trackingSqlite() {
   const closes: number[] = [];
   return {
@@ -59,7 +45,7 @@ function trackingSqlite() {
       db.close = () => {
         closes.push(closes.length + 1);
         originalClose();
-        return db; // better-sqlite3 声明 close(): this
+        return db;
       };
       return db;
     },
@@ -67,9 +53,6 @@ function trackingSqlite() {
 }
 
 describe('MakerMemoryManager · owner scope guard (#2341)', () => {
-  // PR #10294 / discussion_r4559490483: existing native-edit coverage bypassed store
-  // mutations. Minimal real-SQLite unit: search A, mutate its index, restore identical bytes;
-  // the same open store must find A again (as after Git restore), without stale search hits.
   it.each(['write', 'update', 'delete', 'consolidate', 'resetAll'] as const)(
     'finds an unchanged file restored after %s without reopening the store', async (operation) => {
       const workdir = path.join(rootA, 'project');
@@ -99,8 +82,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       } finally { manager.dispose(); }
     },
   );
-  // Native project-file recall: startup must not create a store or inline its index; an external
-  // same-name edit and deletion must be visible to the compatibility search (real SQLite, unit).
   it('loads project memory on demand and refreshes native edits without a service restart', async () => {
     const workdir = path.join(rootA, 'project');
     const directory = path.join(workdir, '.cindy', 'memory');
@@ -134,12 +115,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       expect(ordinary.rules).toContain('cindy_memory');
     } finally { manager.dispose(); }
   });
-  // 测试价值:
-  // - 生产入口与可观察结果: loadMemoryContext / MakerMemoryStore (nativeFileEdits) 在伙伴项目目录下读写自由命名 .md、保留手写 MEMORY.md 并向启动上下文注入有界核心记忆。
-  // - Bug/规则依据: V2 伙伴记忆自由 Markdown + MEMORY.md 常驻入口重设计（不覆盖手写 MEMORY.md、不静默丢弃非 type_slug 文件或 >8KB 笔记）。
-  // - 现有覆盖缺口: 原有测试只验证标准 user_drink.md 且断言 context.index 恒为空。
-  // - 最小失败输入: 写入自由文件 notes.md (无 frontmatter, >8KB) 与手写 MEMORY.md 后打开 store 并检索。
-  // - tier: unit (临时目录真实文件与内存 SQLite)。
   it('preserves authored MEMORY.md, injects bounded core index, and indexes freeform project markdown', async () => {
     const workdir = path.join(rootA, 'project-freeform');
     const directory = path.join(workdir, '.cindy', 'memory');
@@ -160,7 +135,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       expect(factory).not.toHaveBeenCalled();
 
       const store = await manager.getStore(workdir);
-      // Opening store must NOT overwrite authored MEMORY.md
       expect(await readFile(path.join(directory, 'MEMORY.md'), 'utf8')).toBe(coreText);
       const list = await store.list();
       expect(list.map((r) => r.filename)).toEqual(['notes.md']);
@@ -168,7 +142,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       expect(list[0].freeform).toBe(true);
       expect(await store.search('Tuesday')).toHaveLength(1);
 
-      // Update freeform file in place (>8KB allowed in project memory) without clobbering MEMORY.md
       const updated = await store.update('notes.md', list[0].frontmatter.updatedAt, {
         title: 'Release Notes',
         description: 'Deploy window',
@@ -184,7 +157,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
     '%s preserves unopened legacy Bot memory until lazy Home migration',
     async (resetMethod) => {
       const botScope = buildBotMemoryScopeKey('bot-not-opened');
-      // A normal project's sanitized path matches the legacy Bot name shape.
       const projectScope = path.join(path.sep, 'bot', 'proj', '0123456789abcdef');
       const deps = {
         basePath: rootA,
@@ -262,8 +234,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       const originalMeta = await readFile(metaPath, 'utf8');
       const manager = new MakerMemoryManager(deps);
       try {
-        // Reuse the directory under test: an extra project could be removed
-        // before or after the ambiguous entry depending on filesystem order.
         const previouslyOpen = resetMethod === 'resetAll' ? await manager.getStore(scope) : null;
         for (const metadata of [null, '{broken', JSON.stringify({ absPath: buildBotMemoryScopeKey('wrong-bot') })]) {
           if (metadata === null) await rm(metaPath);
@@ -272,7 +242,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
           expect(existsSync(path.join(dir, 'digest_summary.md'))).toBe(true);
           if (previouslyOpen) await expect(previouslyOpen.list()).rejects.toThrow(/memory was reset/);
         }
-        // Recovering authoritative metadata restores the normal clear path.
         await writeFile(metaPath, originalMeta, 'utf8');
         expect(await manager[resetMethod]()).toEqual({ removedCount: 1 });
         expect(existsSync(path.join(dir, 'digest_summary.md'))).toBe(false);
@@ -371,7 +340,7 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
     const sqlite = trackingSqlite();
     const manager = new MakerMemoryManager({
       basePath: rootA,
-      resolveBasePath: () => null, // 模拟 signed-out / 认证未落定
+      resolveBasePath: () => null,
       ownerScopeKey: () => 'signed-out:none:0',
       sqliteFactory: sqlite.factory,
       agents: {},
@@ -379,7 +348,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
     });
 
     await expect(manager.getStore(WORKDIR)).rejects.toThrow(/memory:not-ready/);
-    // 止血: 不得落盘 — 连 maker-memory 根目录都不该出现
     expect(existsSync(memoryDirFor(rootA))).toBe(false);
     expect(existsSync(path.join(rootA, 'maker-memory'))).toBe(false);
     expect(sqlite.closes).toHaveLength(0);
@@ -420,8 +388,8 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
 
     const store1 = await manager.getStore(WORKDIR);
     const store2 = await manager.getStore(WORKDIR);
-    expect(store1).toBe(store2); // 同 scope 复用池内实例
-    expect(sqlite.closes).toHaveLength(0); // 不应触发关闭
+    expect(store1).toBe(store2);
+    expect(sqlite.closes).toHaveLength(0);
     manager.dispose();
   });
 
@@ -438,25 +406,21 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       logger: noopLogger,
     });
 
-    // 首次 getStore → rootA 建库
     const storeA = await manager.getStore(WORKDIR);
     await storeA.write({
       type: 'project', name: 'note', title: 'A', description: 'desc', body: 'content-A',
     });
     expect(existsSync(memoryDirFor(rootA))).toBe(true);
 
-    // owner 就绪/切换: root 与 scope 同时变化
     currentRoot = rootB;
     currentScope = 'cloud:abc:2';
     const storeB = await manager.getStore(WORKDIR);
 
-    // 旧 store 的 db 已关闭, 新 store 指向新根且看不到旧数据
     expect(sqlite.closes.length).toBeGreaterThan(0);
     expect(storeB).not.toBe(storeA);
     expect((await storeB.list()).length).toBe(0);
     expect(existsSync(memoryDirFor(rootB))).toBe(true);
 
-    // 再写一条 → 落在新根 (验证没有写回旧 owner 的库)
     await storeB.write({
       type: 'project', name: 'note-b', title: 'B', description: 'desc', body: 'content-B',
     });
@@ -484,8 +448,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
     manager.dispose();
   });
 
-  // ── 异步竞态 (review #2388 P1) ──────────────────────────────────────────
-
   it('getStore 异步 init 期间 owner 切换 → 抛 not-ready 且旧 store 不入池', async () => {
     let currentRoot = rootA;
     let currentScope = 'cloud:old:1';
@@ -495,8 +457,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       resolveBasePath: () => currentRoot,
       ownerScopeKey: () => currentScope,
       sqliteFactory: (filePath) => {
-        // 模拟「初始化 await 窗口内 owner commit」: factory 在 mkdir 后、
-        // store.init 前被调用, 此时切换 scope/root 等效于窗口期切换账号。
         currentRoot = rootB;
         currentScope = 'cloud:new:2';
         return sqlite.factory(filePath);
@@ -505,10 +465,8 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       logger: noopLogger,
     });
 
-    // 旧 owner 的 getStore 必须 fail-closed, 不得把旧 root store 提交入池
     await expect(manager.getStore(WORKDIR)).rejects.toThrow(/memory:not-ready/);
 
-    // 当前 scope 已是 new/rootB: 后续 getStore 建在新根
     const store = await manager.getStore(WORKDIR);
     expect(store).toBeDefined();
     expect(existsSync(memoryDirFor(rootB))).toBe(true);
@@ -528,19 +486,16 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       logger: noopLogger,
     });
 
-    // 旧 owner 在 rootA 写入一条 memory
     const storeA = await manager.getStore(WORKDIR);
     await storeA.write({
       type: 'project', name: 'keep', title: 'A', description: 'desc', body: 'content-A',
     });
     expect(existsSync(path.join(memoryDirFor(rootA), 'project_keep.md'))).toBe(true);
 
-    // 切换 owner → resetAll 入口 ensureOwnerScope 换根到 rootB, 只扫 rootB (空)
     currentRoot = rootB;
     currentScope = 'cloud:new:2';
     const result = await manager.resetAll();
     expect(result.removedCount).toBe(0);
-    // rootA (旧 owner) 数据完好
     expect(existsSync(path.join(memoryDirFor(rootA), 'project_keep.md'))).toBe(true);
     manager.dispose();
   });
@@ -558,7 +513,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       logger: noopLogger,
     });
 
-    // 旧 owner 在 rootA 写入一条 digest + 一条 curated
     const storeA = await manager.getStore(WORKDIR);
     await storeA.write({
       type: 'digest', name: 'pi-drop', title: 'D', description: 'digest', body: 'summary',
@@ -568,7 +522,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
     });
     expect(existsSync(path.join(memoryDirFor(rootA), 'digest_pi-drop.md'))).toBe(true);
 
-    // 切换 owner → resetDigests 入口换根到 rootB (空), 不扫旧根
     currentRoot = rootB;
     currentScope = 'cloud:new:2';
     const result = await manager.resetDigests();
@@ -593,8 +546,7 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       manager.getStore(WORKDIR),
       manager.getStore(WORKDIR),
     ]);
-    expect(s1).toBe(s2); // 池内单实例
-    // 后完成的那次打开了多余 db, 发现池中已有实例后必须关闭 (不泄漏句柄)
+    expect(s1).toBe(s2);
     expect(sqlite.closes.length).toBeGreaterThan(0);
     manager.dispose();
   });
@@ -611,7 +563,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       logger: noopLogger,
     });
     const store = await manager.getStore(WORKDIR);
-    // 调用方拿到裸 store 后, owner 切换发生在 write 之前 — mutation 前置守卫拦截
     currentScope = 'cloud:new:2';
     await expect(
       store.write({
@@ -633,7 +584,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       logger: noopLogger,
     });
     const store = await manager.getStore(WORKDIR);
-    // session 启动路径: getStore().getIndex() 直接拼 prompt, 边界窗口不得注入旧 owner 索引
     currentScope = 'cloud:new:2';
     await expect(store.getIndex()).rejects.toThrow(/memory:not-ready/);
     await expect(store.list()).rejects.toThrow(/memory:not-ready/);
@@ -648,17 +598,14 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       basePath: rootA,
       resolveBasePath: () => rootA,
       ownerScopeKey: () => currentScope,
-      reloadEnabled: () => enabledForOwner, // desktop: 按新 owner 根读 settings
+      reloadEnabled: () => enabledForOwner,
       initialEnabled: true,
       sqliteFactory: sqlite.factory,
       agents: {},
       logger: noopLogger,
     });
-    // owner A: enabled → 正常拿到 store
     const storeA = await manager.getStore(WORKDIR);
     expect(storeA).toBeDefined();
-    // 切到关闭 maker memory 的 owner B: 调用方可能已持过期 enabled=true 快照,
-    // getStore 必须 fail-closed, 不得打开 B 的 store
     currentScope = 'cloud:disabled:2';
     enabledForOwner = false;
     await expect(manager.getStore(WORKDIR)).rejects.toThrow(/memory:not-ready/);
@@ -679,9 +626,7 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       agents: {},
       logger: noopLogger,
     });
-    // 打开 store 被拒 (disabled) — 正常工具/会话路径
     await expect(manager.getStore(WORKDIR)).rejects.toThrow(/memory:not-ready/);
-    // 清理路径仍允许: 用户关闭 memory 后要能删掉已有记忆
     const viaManager = await manager.resetAll();
     expect(viaManager.removedCount).toBe(0);
     const viaWorkdir = await manager.resetWorkdir(WORKDIR);
@@ -690,7 +635,7 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
   });
 
   it('isEnabled 读取前同步 scope, 不残留旧 owner flag (review Codex 11th P1)', async () => {
-    let currentScope = 'cloud:disabled:1'; // owner A: maker:false
+    let currentScope = 'cloud:disabled:1';
     let enabledForOwner = false;
     const sqlite = trackingSqlite();
     const manager = new MakerMemoryManager({
@@ -703,21 +648,16 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       agents: {},
       logger: noopLogger,
     });
-    // 冷启动: owner 未就绪时 isEnabled 读的是初始值 (false) — withStore 会短路
     expect(manager.isEnabled()).toBe(false);
-    // owner B 就绪且 maker:true: 无需任何 getStore, isEnabled 必须刷新
     currentScope = 'cloud:enabled:2';
     enabledForOwner = true;
     expect(manager.isEnabled()).toBe(true);
-    // 反向: 切回 disabled owner, 再次同步
     currentScope = 'cloud:disabled:3';
     enabledForOwner = false;
     expect(manager.isEnabled()).toBe(false);
     manager.dispose();
   });
 
-  // Windows runner 上 SQLite 文件关闭后，Defender 仍可能短暂占用目录；这个用例
-  // 覆盖真实磁盘删除与重建，采用独立的 I/O 预算，避免拖宽整个 suite 的默认超时。
   it('resetAll 清空目录并重建 store (review Greptile 16th)', async () => {
     const sqlite = trackingSqlite();
     const manager = new MakerMemoryManager({
@@ -734,12 +674,10 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
     });
     expect(existsSync(memoryDirFor(rootA))).toBe(true);
 
-    // resetAll: 开头关闭入口池 (避免 fs.rm EBUSY) + 并发拒绝 → 删除全部目录
     const result = await manager.resetAll();
     expect(result.removedCount).toBeGreaterThan(0);
     expect(existsSync(memoryDirFor(rootA))).toBe(false);
 
-    // 再次 getStore: 池已清空 → 全新 store + 目录重建
     const storeB = await manager.getStore(WORKDIR);
     expect(storeB).not.toBe(storeA);
     expect(existsSync(memoryDirFor(rootA))).toBe(true);
@@ -760,18 +698,13 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
     await store.write({
       type: 'project', name: 'a', title: 'A', description: 'd', body: 'b',
     });
-    // resetAll 完整执行 → 旧 store 的 db 已被 closeAllStores 关闭
     await manager.resetAll();
-    // 调用方持有的旧世代 store: 读/搜均 fail-closed 抛 not-ready,
-    // 不得访问已关句柄抛裸 database is closed
     await expect(store.list()).rejects.toThrow(/memory:not-ready/);
     await expect(store.search('a')).rejects.toThrow(/memory:not-ready/);
     await expect(store.getIndex()).rejects.toThrow(/memory:not-ready/);
     manager.dispose();
   });
 
-  // Teammate memory v3 (Greptile P1/P2 fixes, unit): freeform updates preserve unknown YAML fields,
-  // sync H1 title edits on heading-only notes, and runReview truncates even a single >48 KB record.
   it('preserves custom YAML fields, updates H1 title on heading-only notes, and caps single large review record', async () => {
     const workdir = path.join(rootA, 'project-greptile');
     const projectMemoryDir = path.join(workdir, '.cindy', 'memory');
@@ -791,8 +724,6 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
     });
     const store = await manager.getStore(workdir);
 
-    // Exercise first-entry truncation with the 54 KB note as the only record.
-    // Once the edit fixtures exist, equal filesystem mtimes can make the note an older entry.
     await store.writeRaw('huge-note.md', `# Huge\n\n${'a'.repeat(54_000)}\n`);
     await manager.runReview(workdir);
     expect(seenPrompts).toHaveLength(1);

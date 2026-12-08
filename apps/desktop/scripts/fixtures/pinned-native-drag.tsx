@@ -17,9 +17,6 @@ function App() {
   const [items, setItems] = useState(['project-a', 'task', 'project-b', 'project-c']);
   const [writes, setWrites] = useState(0);
   const [clicks, setClicks] = useState(0);
-  // Reduced row structures follow PinnedSection: SessionItem in text mode,
-  // SessionCard's title/preview in list/card mode. Only sorting is production
-  // mounted here; the complete session components are covered in Desktop QA.
   const renderTask = () => (
     <div
       data-testid="task"

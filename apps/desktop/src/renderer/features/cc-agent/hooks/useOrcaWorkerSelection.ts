@@ -14,14 +14,14 @@ import {
 import type { CreateWorkerForm } from '../CreateWorkerPopover';
 import type { EditWorkerForm } from '../EditWorkerPopover';
 import {
-  executionDeviceErrorMessage,
   getCollaborationStartErrorMessage,
   remoteWorkerProjectFailure,
-  workerAgentDeviceErrorMessage,
+  getWorkerCreationErrorMessage,
 } from '../collaborationErrors';
 import { createWorkerLabel } from '../workerLabel';
 import { useWorkers } from './useWorkers';
 import { clearWorkerAttention } from '../lib/workerAttentionStore';
+import { switchOrcaWorkerFocus } from '../lib/workerSelectionActions';
 
 const log = createLogger('OrcaWorkerSelection');
 
@@ -33,7 +33,6 @@ function parseSearchJump(state: unknown): ConversationSearchJump | null {
 export interface UseOrcaWorkerSelectionOptions {
   leadSessionId: string;
   deviceId?: string;
-  /** Whether the worker conversation is actually visible to the user. */
   viewVisible: boolean;
   focusWorkerSessionId?: string | null;
   focusWorkerHintRevision?: number;
@@ -189,8 +188,6 @@ export function useOrcaWorkerSelection({
       ) {
         return;
       }
-      // refreshWorkersSnapshot 会把 superseded 请求接到当前最新请求；只有这里拿到
-      // applied 才能确认目标已出现，或最新列表已明确不含目标并允许 fallback。
       setPendingFocusWorkerSessionId(null);
       if (result.workers.some((worker) => worker.sessionId === targetSessionId)) {
         setFocusWorkerPinnedSessionId(targetSessionId);
@@ -210,8 +207,6 @@ export function useOrcaWorkerSelection({
   useEffect(() => {
     if (!pendingFocusWorkerSessionId) return;
     if (workers.some((worker) => worker.sessionId === pendingFocusWorkerSessionId)) {
-      // 目标已经由事件刷新/其它请求写入；取消该 intent 启动的旧 refresh/timeout，
-      // 但保留 pin，避免旧异步稍后把已出现的目标清掉。
       selectionIntentGenerationRef.current += 1;
       if (pendingFocusTimeoutRef.current !== null) {
         window.clearTimeout(pendingFocusTimeoutRef.current);
@@ -326,7 +321,6 @@ export function useOrcaWorkerSelection({
             ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
             effort: form.effort,
             fast: form.fast,
-            // null(未显式选来源)不传字段:IPC 侧只认非空 string 为显式来源。
             providerId: form.providerId ?? undefined,
             workerPermissionMode: form.workerPermissionMode,
             ...(form.executionDeviceId
@@ -337,30 +331,21 @@ export function useOrcaWorkerSelection({
             ...(form.workingDir !== undefined ? {workingDir: form.workingDir} : {}),
             ...(form.worktree ? {worktree: form.worktree} : {}),
             ...(form.projectPath ? {projectPath: form.projectPath} : {}),
-            // Worker 的 Agent 所在电脑(远程供应商)；面板只在任务所在电脑支持时才带。
+            ...(form.workerDialogue === true ? { workerDialogue: true as const } : {}),
             ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
             label,
             initialTask: form.initialTask || undefined,
           });
           setCreateOpen(false);
-          // Creation has succeeded. A stale/slow list refresh is not a reason
-          // to keep the form submitting or report the creation as failed.
           void refresh().catch(() => undefined);
           return;
         } catch (err) {
           if (err instanceof Error && err.message.includes('DUPLICATE_LABEL')) {
-            // archived worker 不在可见列表，但 label 在 team 生命周期内永久占用。
             allocatedLabels.push(label);
             continue;
           }
-          // The open project picker owns project-specific recovery; preserve the original IPC error.
           if (deviceId && remoteWorkerProjectFailure(err, form)) throw err;
-          toast.error(
-            (form.executionDeviceId &&
-              executionDeviceErrorMessage(err, t, form.executionDeviceName, Boolean(form.workingDir)))
-              || (form.agentDeviceId && workerAgentDeviceErrorMessage(err, t))
-              || getCollaborationStartErrorMessage(err, t, { remoteDevice: Boolean(deviceId) }),
-          );
+          toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(deviceId)));
           return;
         }
       }
@@ -379,33 +364,11 @@ export function useOrcaWorkerSelection({
     (workerId: string) => {
       clearSelectionHints();
       const worker = workersRef.current.find((item) => item.workerId === workerId);
-      const isDone = worker?.status === 'done';
-      // 只有对话真的可见才算看过结果；看不到对话(如分离窗只显示占位)时选中不确认、
-      // 不清提醒，等对话可见后由 visibleDoneWorkerId 的 effect 确认。
-      const acknowledgeDone = isDone && viewVisible;
-      void (async () => {
-        try {
-          const workflows = orcaWorkflowsFor(leadSessionId);
-          await workflows.switchFocus({
-            leadSessionId,
-            workerIdOrLabel: workerId,
-          });
-          let acknowledged = false;
-          if (acknowledgeDone) {
-            try {
-              acknowledged = await acknowledgeDoneWorker(workerId);
-            } catch (err: unknown) {
-              const msg = err instanceof Error ? err.message : String(err);
-              toast.error(msg);
-            }
-          }
-          if (!isDone || acknowledged) clearWorkerAttention(workerId);
-          await refresh();
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          toast.error(msg);
-        }
-      })();
+      void switchOrcaWorkerFocus(leadSessionId, workerId, {
+        isDone: worker?.status === 'done',
+        acknowledgeDone: viewVisible ? acknowledgeDoneWorker : undefined,
+        refresh,
+      }).catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
     },
     [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, viewVisible],
   );
@@ -434,8 +397,6 @@ export function useOrcaWorkerSelection({
   const handleUpdateWorker = useCallback(
     async (form: EditWorkerForm): Promise<boolean> => {
       if (!editWorkerId) return false;
-      // 只发用户实际改过的字段：全量提交会把期间 Lead 经 update_worker 改过的
-      // role / label 静默回滚（服务端串行锁拦不住请求自带的旧值）。
       const payload: { role?: string; label?: string } = {};
       if (form.role !== undefined) payload.role = form.role.trim();
       if (form.label !== undefined) payload.label = form.label.trim();

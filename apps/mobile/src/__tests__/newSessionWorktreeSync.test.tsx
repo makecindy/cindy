@@ -11,10 +11,6 @@ import {
 } from '@/session/useNewSessionWorktreeSync';
 import { deferred, newSessionDraft } from './fixtures/newSession';
 
-// Unit: exercise the production hook and shared preparation guard used by message
-// and goal creation. Protect same-tick explicit choices, late defaults/echoes,
-// reconnects, and changed targets. The old AST-extraction harness missed module
-// dependencies and could keep passing after page integration drifted.
 type Intent = WorktreeCreateIntentSnapshot;
 type State = ReturnType<typeof useNewSessionWorktreeSync> & {
   create(): Intent | undefined;

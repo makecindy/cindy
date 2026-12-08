@@ -707,6 +707,7 @@
     "readableHistoryRecoveryDescription": "대화 기록을 이어받고 기존 세션도 유지합니다. 새 세션에서 마지막 메시지를 다시 보내 주세요.",
     "requestFormatError": "앱이 보낸 요청 형식에 문제가 있어 답변을 완료하지 못했습니다.",
     "acpPluginUpdateInterrupted": "엔진 플러그인을 업데이트하기 위해 중지하여 이번 응답이 중단되었습니다. 플러그인이 다시 시작되면 원래 작업에서 계속할 수 있습니다.",
+    "companionModelRequired": "이 동반자의 주 컴퓨터에 사용할 수 있는 모델이 없습니다. 해당 컴퓨터의 설정 → 모델 제공자 → 스마트 라우팅 → 동반자의 모델에서 활성화된 모델을 선택한 뒤 원래 메시지를 다시 보내세요.",
     "replyFailed": "답변을 완료하지 못했습니다",
     "usageLimitReached": "모델 계정이 사용량 한도에 도달했습니다",
     "showErrorDetails": "오류 상세 정보",
@@ -1068,6 +1069,7 @@
   },
   "worktreeRestore": {
     "text": "이 세션의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
+    "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",
     "textPendingSnapshot": "이 세션의 worktree({{name}})에 적용되지 않은 변경 스냅샷이 있습니다.",
     "restoreAction": "worktree 복원",
     "applySnapshotAction": "변경 사항 적용",

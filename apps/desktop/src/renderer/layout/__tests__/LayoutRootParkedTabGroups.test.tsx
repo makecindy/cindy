@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:MainLayout 同时挂 `useTabGroupPanes` 与 `LayoutRoot`。可观察的是
- *   聊天页 → `/plugins` → 聊天页往返时,左 / 上 / 下边组 pane 里的 TabBody 挂载 / 卸载次数
- *   (webview 宿主随它销毁重建 = 整页重载)。
- * - Bug / 规则依据:makecindy/cindy#8081。离开聊天页时 `enabled=false` 注销边组 kind,
- *   引擎把 pane 整体卸掉;回来再注册、整页重载。
- * - 现有覆盖缺口:tabGroupPanes.test 只断言注册表有无 kind,LayoutRoot.test 不接真实
- *   的 `useTabGroupPanes`,没有任何用例看到 pane 内容有没有被重建,也没有用例看到停放态
- *   的版面(容器 0 尺寸、无分割线)。
- * - 最小失败输入:一个全局插件页签放进左组,`onChatRoute` 从 true 切到 false 再切回 true。
- * - tier:unit(jsdom,localStorage 全局页签 + stub layout 桥,TabGroupPanel 换成挂载计数桩)。
- */
 
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,7 +21,6 @@ vi.mock('@/features/right-sidebar/TabGroupPanel', async () => {
   const React = await import('react');
   const cache: Record<string, () => unknown> = {};
   return {
-    // TabBody 的替身:只数挂载 / 卸载,效果等同 webview 宿主的创建 / 销毁。
     tabGroupPanelComponent: (groupId: string) => {
       cache[groupId] ??= function TabBodyProbe() {
         React.useEffect(() => {
@@ -84,7 +70,6 @@ const bridge: BuiltinPanelBridge = {
   rightTabs: <div data-testid="p-right" />,
 };
 
-/** MainLayout 的相关部分:`enabled` = 窗口能承载边组,`onChatRoute` = 内容区在聊天路由。 */
 function Harness({ onChatRoute, enabled = true }: { onChatRoute: boolean; enabled?: boolean }) {
   useTabGroupPanes({ sessionId: null, enabled, onChatRoute, remoteHostId: null });
   return (
@@ -155,7 +140,6 @@ describe('边组 pane 往返不重建(#8081)', () => {
     act(() => setTabGroup(tab.id, group));
     const { rerender } = render(<Harness onChatRoute />);
     expect(probe.mounts[group]).toBe(1);
-    // 同一个 DOM 节点贯穿往返 = 祖先链没有换类型 / 换位置(否则 Electron guest 仍会重建)。
     const body = screen.getByTestId(`tab-body-${group}`);
     const treeBefore = JSON.stringify(currentLayout);
     const writesBefore = setLayoutMock.mock.calls.length;
@@ -169,7 +153,6 @@ describe('边组 pane 往返不重建(#8081)', () => {
     expect(probe.mounts[group]).toBe(1);
     expect(probe.unmounts[group] ?? 0).toBe(0);
     expect(screen.getByTestId(`tab-body-${group}`)).toBe(body);
-    // 往返只是视图态:树里的 fraction 不动,也不写布局。
     expect(JSON.stringify(currentLayout)).toBe(treeBefore);
     expect(setLayoutMock.mock.calls.length).toBe(writesBefore);
   });
@@ -203,7 +186,6 @@ describe('停放中的边组版面', () => {
     expect(parked.className).toContain('w-0');
     expect(parked.contains(screen.getByTestId('tab-body-left'))).toBe(true);
     expect(dividerCount()).toBe(1);
-    // 聊天区仍是根上的弹性格,没有被分到固定宽度。
     expect(screen.getByTestId('p-chat').closest('[style*="width"]')).toBeNull();
 
     rerender(<Harness onChatRoute />);

@@ -12,8 +12,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:child_process', { spy: true });
 
-// Load the adapter graph during collection, not inside the first assertion
-// (cold transforms under the Windows CI pool are unrelated to file identity).
 import { haveSameStableFileIdentity } from '../auth-adapters.js';
 import {
   CODEX_USER_DISCONNECT_REASON,
@@ -37,7 +35,6 @@ const h = vi.hoisted(() => ({
   isPackaged: true,
 }));
 
-// Mirror this fixture's changing profile/owner through the Host-neutral ports.
 vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => h.userDataDir, userDataPath: (...parts: string[]) => path.join(h.userDataDir, ...parts) }));
 configureOwnerContext({
   read: () => ({ dataOwnerId: h.dataOwnerId, generation: h.sessionGeneration, boundaryPending: h.sessionBoundaryPending }),
@@ -56,8 +53,6 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('@cindy/maker-core', () => ({}));
-// File ownership/invalidation does not require the plugin UI or skill discovery.
-// Their own fixtures cover discovery; keep this one on the real auth-file path.
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [],
   cindyManagedSkillRoots: async () => [],
@@ -113,7 +108,6 @@ function deferred<T = void>() {
 
 function expectPlatformSharedLink(systemAuth: string, localAuth: string): void {
   const systemStat = fs.statSync(systemAuth);
-  // Codex 0.165+ 拒绝 nlink>1。普通共享使用 symlink；只读 Dev 快照可以是独立副本。
   expect(systemStat.nlink).toBe(1);
   if (fs.lstatSync(localAuth).isSymbolicLink()) {
     const localStat = fs.statSync(localAuth);
@@ -169,7 +163,6 @@ it.skipIf(!canLinkFile).each([false, true])('preserves successful shared login a
   const chmod = vi.spyOn(fs.promises, 'chmod');
   const { DesktopCodexAuthAdapter } = await import('../auth-adapters.js');
   const adapter = new DesktopCodexAuthAdapter();
-  // Credential lifecycle only; asset preparation is covered in authAssetPreparation.test.ts.
   vi.spyOn(adapter, 'ensureGlobalCodexAssets').mockResolvedValue();
   const finishSuccessfulCodexLogin = (
     adapter as unknown as {
@@ -372,7 +365,6 @@ describe('Codex system credential suppression marker', () => {
       ),
     ).toBe(true);
 
-    // 用户在 XDMaker 内显式重登得到隔离 token，之后该 token 又被服务端判失效。
     fs.writeFileSync(localAuth, JSON.stringify({ tokens: { access_token: 'local-token' } }));
     expect(
       writeInvalidatedSystemCodexAuthMarker(codexHome, systemAuth, 'token_invalidated', localAuth),
@@ -635,8 +627,6 @@ describe('Codex system credential suppression marker', () => {
     });
   });
 
-  // #9316: 旧开发实现的备份不能区分崩溃和原生登出。保留字节供人工恢复,
-  // 不凭配对文件自动恢复授权,更不能越过用户断开闸门。
   it('preserves old backup bytes without reviving a suppressed native login', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-codex-swap-before-gate-'));
     dirs.push(root);
@@ -654,7 +644,6 @@ describe('Codex system credential suppression marker', () => {
       tokens: { access_token: 'system-token', account_id: 'acct-1' },
     });
     fs.writeFileSync(systemAuth, credential);
-    // 用户主动断开留下的 durable marker: 对账被抑制。
     expect(
       writeInvalidatedSystemCodexAuthMarker(
         codexHome,
@@ -663,7 +652,6 @@ describe('Codex system credential suppression marker', () => {
         localAuth,
       ),
     ).toBe(true);
-    // 崩在发布之前: 目标被挪到备份名, 同一次调用的 sidecar 还在。
     fs.renameSync(systemAuth, `${systemAuth}.4242.0.swapbak`);
     fs.writeFileSync(`${systemAuth}.4242.0.copytmp`, credential);
 
@@ -676,9 +664,6 @@ describe('Codex system credential suppression marker', () => {
     expect(fs.readFileSync(`${systemAuth}.4242.0.copytmp`, 'utf8')).toBe(credential);
   });
 
-  // 上一轮恢复因瞬时原因失败而留下的配对备份, 在目标被本机 Codex 重建出来之后就是
-  // 纯残留: 留着它, 本机 Codex 之后登出(自己删掉 auth.json)时会被下一次对账当成
-  // 崩过的替换, 把旧账号凭证倒回来(#9316 review)。
   it('does not consume another profile backup pair or restore it after native logout', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-codex-swap-pair-retire-'));
     dirs.push(root);
@@ -1170,7 +1155,6 @@ describe('Codex system credential suppression marker', () => {
     expect(fs.existsSync(localAuth)).toBe(true);
     expect(fs.existsSync(modelsCache)).toBe(false);
 
-    // 文件仍锁定时登录前门禁 fail-closed；锁释放后的下一次重试会自动删掉残留。
     rmSpy.mockRejectedValueOnce(new Error('EPERM: file is still locked'));
     await expect(clearCodexAuthBoundaryStateBeforeLogin(codexHome)).resolves.toBe(false);
     expect(fs.existsSync(localAuth)).toBe(true);
@@ -1354,9 +1338,6 @@ describe('Codex system credential suppression marker', () => {
     expect(readCodexOneShotCreds()).toBeNull();
   });
 
-  // #9316 / unit: invalidate → restart → native atomic replacement must not revive
-  // a rejected standalone Windows credential. The old host-only fixture missed this
-  // topology split; real symlinks must still expose F3 pending account-RPC verification.
   describe.each([
     { platform: 'win32', linkType: 'hardlink' },
     { platform: 'win32', linkType: 'symlink' },
@@ -1448,8 +1429,6 @@ describe('Codex system credential suppression marker', () => {
         const f3Bytes = fs.readFileSync(systemAuth);
         const f3Stat = fs.statSync(systemAuth);
         if (linkType === 'hardlink') {
-          // The native replacement left the old inode as a standalone Windows file.
-          // Preserving it is intentional; it remains unusable until explicit login.
           for (const reader of [restartedAdapter, new DesktopCodexAuthAdapter()]) {
             await expect(reader.getState({ credentialMode: 'oauth-bearer' })).resolves.toMatchObject({
               authenticated: false,
@@ -1678,9 +1657,6 @@ describe('Codex system credential suppression marker', () => {
       credentialScope: 'unknown',
     });
 
-    // Simulate a process restart: the coarse provider revocation must still block system reclaim
-    // even though the richer codex-home marker never committed. A later explicit Cindy login then
-    // proves that the replacement credential is instance-isolated.
     const restartedAdapter = new DesktopCodexAuthAdapter();
     await expect(restartedAdapter.getAccessToken()).resolves.toBeNull();
     expect(fs.existsSync(localAuth)).toBe(false);
@@ -1927,7 +1903,6 @@ describe('Codex system credential suppression marker', () => {
       }),
     );
     fs.renameSync(replacement, systemAuth);
-    // symlink 跟着原子替换走；建不出 symlink 时留下的独立副本仍停在替换前的内容。
     if (fs.lstatSync(localAuth).isSymbolicLink()) {
       expect(fs.readFileSync(localAuth, 'utf8')).toBe(fs.readFileSync(systemAuth, 'utf8'));
     } else {
@@ -1942,7 +1917,6 @@ describe('Codex system credential suppression marker', () => {
     expect(JSON.parse(fs.readFileSync(bindingFile, 'utf8'))).not.toHaveProperty('revoked.openai');
     const restartedAdapter = new DesktopCodexAuthAdapter();
     if (!fs.lstatSync(localAuth).isSymbolicLink()) {
-      // 没有 symlink 时本地仍是替换前的副本，generation 匹配；清掉后从 system F2 恢复。
       expect(broadcast).toHaveBeenCalledWith('token_revoked', 'system-shared');
       expect(readInvalidatedSystemCodexAuthMarker(codexHome)).toMatchObject({
         credentialScope: 'system-shared',
@@ -1959,7 +1933,6 @@ describe('Codex system credential suppression marker', () => {
       await restartedAdapter.verifyRecoveryWithAccountRpc(async () => undefined);
       expect(readInvalidatedSystemCodexAuthMarker(codexHome)).toBeNull();
     } else {
-      // POSIX symlink 已跟到 F2；F1 迟到 invalidation 不能碰当前凭证或制造恢复态。
       expect(broadcast).not.toHaveBeenCalled();
       expect(readInvalidatedSystemCodexAuthMarker(codexHome)).toBeNull();
       await expect(
@@ -2019,7 +1992,6 @@ describe('Codex system credential suppression marker', () => {
       fs.renameSync(replacement, systemAuth);
       expect(fs.readFileSync(localAuth, 'utf8')).toContain('system-f1-token');
       const systemBeforeReconcile = fs.readFileSync(systemAuth);
-      // Windows file IDs can exceed Number.MAX_SAFE_INTEGER.
       const systemStatBeforeReconcile = fs.statSync(systemAuth, { bigint: true });
 
       const { DesktopCodexAuthAdapter } = await import('../auth-adapters.js');
@@ -2347,7 +2319,6 @@ describe('Codex system credential suppression marker', () => {
       }),
     );
     fs.renameSync(f2Replacement, systemAuth);
-    // Crossing the healthy shared reconcile boundary proves F2 is now the consumed generation.
     await expect(adapter.getAccessToken()).resolves.toBe('system-f2-token');
     const f2Fingerprint = currentCodexAuthFileFingerprint(systemAuth);
     const f2Generation = adapter.captureCredentialGeneration();
@@ -2762,9 +2733,6 @@ describe('Codex system credential suppression marker', () => {
     expect(fs.existsSync(path.join(h.userDataDir, 'native-provider-auth.json'))).toBe(false);
   });
 
-  // #9316 / unit: getState must preserve existing Windows standalone auth even
-  // without isolated provenance; POSIX retains its existing orphan-repair policy.
-  // Run both decisions on every host instead of hiding the Windows assertion in CI.
   describe.each(['win32', 'darwin'] as const)(
     'standalone credential reconciliation (%s)',
     (platform) => {
@@ -2935,8 +2903,6 @@ describe('Codex system credential suppression marker', () => {
     });
   });
 
-  // #9316: 其它 profile 的硬链接由该 profile 自己迁移。当前实例不能通过替换
-  // 系统 inode 拆链,否则可能覆盖原生刷新或撤销登出。
   it('共享已是 symlink 时不替换系统文件或改动另一个 profile 的旧硬链接', async ({ skip }) => {
     if (!canLinkFile) skip();
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-codex-residual-hardlink-'));
@@ -2973,11 +2939,9 @@ describe('Codex system credential suppression marker', () => {
     const { DesktopCodexAuthAdapter } = await import('../auth-adapters.js');
     const adapter = new DesktopCodexAuthAdapter();
     const first = await adapter.getState({ credentialMode: 'oauth-bearer' });
-    // 诊断如实保留其它 profile 的链接数。
     expect(first.credentialDiagnostics?.systemAuthLinkCount).toBe(2);
 
     const second = await adapter.getState({ credentialMode: 'oauth-bearer' });
-    // 重复对账也不改写系统文件或另一个 profile。
     expect(second.credentialDiagnostics?.systemAuthLinkCount).toBe(2);
     expect(fs.statSync(systemAuth).nlink).toBe(2);
     expect(fs.statSync(systemAuth, { bigint: true }).ino).toBe(originalSystem.ino);
@@ -3071,8 +3035,6 @@ describe('deferred Codex OAuth dispatch proof', () => {
         expect(fs.readFileSync(authPath, 'utf8')).toBe(raw);
       }
 
-      // Same subject AND access token: only the workspace changes. Do not clear
-      // the reader cache; the stale HTTP identity must fail proof and be reread.
       write({ id_token: workspaceToken('workspace-a') });
       const a = await reader.getChatgptBridgeAuthForDispatch();
       const oldDecision = await transform({ model: 'gpt-5.4' }, context);
@@ -3267,10 +3229,6 @@ describe('deferred Codex OAuth dispatch proof', () => {
   });
 });
 
-// #9316: real adapter entry, fake CLI/OS boundaries. Denied symlinks may fall
-// back only when OAuth writes are allowed and the credential is independent.
-// Dev, failed unlink, and a new alias during setup failed before the gate fix.
-// Unit tier: assert child launch/refusal and native bytes, without real waits.
 it.each([
   'missing',
   'disconnected',
@@ -3388,8 +3346,6 @@ it.each([
       expect(copy).not.toHaveBeenCalled();
       expect(fs.readFileSync(systemAuth, 'utf8')).toBe(credential);
       expect(fs.statSync(systemAuth, { bigint: true }).ino).toBe(before.ino);
-      // A later native refresh/logout must neither overwrite the independent login
-      // nor be undone by a subsequent background reconcile.
       fs.writeFileSync(
         systemAuth,
         JSON.stringify({ tokens: { access_token: 'fake-native-new', account_id: 'native' } }),
@@ -3415,8 +3371,6 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
     const systemAuth = path.join(home, '.codex', 'auth.json');
     fs.mkdirSync(path.dirname(systemAuth), { recursive: true });
     fs.writeFileSync(systemAuth, JSON.stringify({ tokens: { access_token: 'recovered-token' } }));
-    // 模拟上一次替换崩在窗口里:旧目标被挪到备份名,新凭证还没发布 —— 同一次调用的
-    // sidecar 还在,配对才是「崩在发布之前」的凭据(#9316 review)。
     const backup = `${systemAuth}.4242.0.swapbak`;
     const sidecar = `${systemAuth}.4242.0.copytmp`;
     fs.renameSync(systemAuth, backup);
@@ -3424,7 +3378,6 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
 
     const { DesktopCodexAuthAdapter } = await import('../auth-adapters.js');
     const adapter = new DesktopCodexAuthAdapter();
-    // 对账后续步骤(读账号、建共享链接等)在本机环境可能走不通,不影响这里断言的恢复。
     await adapter.getState({ credentialMode: 'oauth-bearer' }).catch(() => undefined);
 
     expect(fs.existsSync(systemAuth)).toBe(false);
@@ -3449,8 +3402,6 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
     expect(fs.existsSync(systemAuth)).toBe(false);
   });
 
-  // #9316 / unit: directory aliases are the same entry, not removable hardlinks.
-  // Cover login, background reconciliation and invalidation through public entries.
   it.each(['win32', 'darwin'] as const)(
     'preserves native auth through a directory alias (%s)',
     async (platform) => {
@@ -3490,9 +3441,6 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
     },
   );
 
-  // 升级前的 profile 把本地这份硬链到系统凭证(nlink=2)。durable disconnect 期间对账被
-  // 抑制,硬链一直没迁移;本地登录若只凭「身份相同」就短路,会跳过残留硬链清理 ——
-  // 登录报 system-shared,Codex 0.165+ 却因为 nlink>1 存不住新 token(#9316 review)。
   it.skipIf(!canLinkFile)('本地登录把升级前的存量硬链拆掉,不再报 system-shared 却存不住凭证', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-codex-legacy-hardlink-login-'));
     dirs.push(root);
@@ -3511,7 +3459,6 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
     );
     fs.linkSync(systemAuth, localAuth);
     expect(fs.statSync(systemAuth, { bigint: true }).nlink).toBe(2n);
-    // durable disconnect 抑制着对账:存量硬链因此一直没被迁移。
     expect(
       writeInvalidatedSystemCodexAuthMarker(
         codexHome,
@@ -3523,15 +3470,12 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
 
     const { DesktopCodexAuthAdapter } = await import('../auth-adapters.js');
     const adapter = new DesktopCodexAuthAdapter();
-    // Credential lifecycle only; asset preparation is covered in authAssetPreparation.test.ts.
     vi.spyOn(adapter, 'ensureGlobalCodexAssets').mockResolvedValue();
     await expect(adapter.triggerLogin({ mode: 'local' })).resolves.toMatchObject({
       authenticated: true,
     });
 
     expect(fs.statSync(systemAuth, { bigint: true }).nlink).toBe(1n);
-    // 拆链后本地这份不再与系统凭证共用 inode(换成新 inode 或改成软链),内容仍可用 ——
-    // 登录读的是系统凭证。
     expect(fs.lstatSync(localAuth, { bigint: true }).ino).not.toBe(
       fs.statSync(systemAuth, { bigint: true }).ino,
     );
@@ -3541,15 +3485,6 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
     expect(fs.existsSync(getCodexAuthInvalidationMarkerPath(codexHome))).toBe(false);
   });
 
-  /*
-   * 测试价值
-   * - 生产入口：DesktopCodexAuthAdapter.warmUp / getState / logout。
-   * - 规则依据：docs/dev-rules/credentials-and-local-storage.md（只移除当前 Cindy 实例已作废的
-   *   硬链接别名，不改写 ~/.codex/auth.json 字节与 inode；unproven 标记保持非破坏）。
-   * - 最小失败输入：存量硬链（nlink=2）配 durable disconnect 或已归因服务端作废标记后仅启动/读状态，
-   *   或对未迁移的存量硬链直接执行显式 logout（用户在原生 Codex CLI/App 重登而不在 Cindy 点登录）。
-   * - tier：unit（临时目录真实文件链接，无子进程与网络）。
-   */
   it(
     '对账被抑制或显式断开时拆掉当前 profile 的存量硬链,避免永久卡死原生 Codex 登录保存',
     async () => {
@@ -3570,7 +3505,6 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
         '../codex-auth-invalidation.js'
       );
 
-      // 1. durable disconnect 期间启动/读状态：拆掉当前 profile 硬链（nlink 回到 1），仍保持断开。
       h.userDataDir = path.join(root, 'user-data-disconnected');
       const disconnectedHome = path.join(h.userDataDir, 'codex-home');
       const disconnectedAuth = path.join(disconnectedHome, 'auth.json');
@@ -3591,7 +3525,6 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
       expect(fs.existsSync(disconnectedAuth)).toBe(false);
       expect(fs.statSync(systemAuth, { bigint: true }).nlink).toBe(1n);
 
-      // 2. 已归因服务端作废标记期间读状态（例如锁释放后重启）：拆掉残留硬链，解锁原生 Codex 重登死锁。
       h.userDataDir = path.join(root, 'user-data-invalidated');
       const invalidatedHome = path.join(h.userDataDir, 'codex-home');
       const invalidatedAuth = path.join(invalidatedHome, 'auth.json');
@@ -3618,7 +3551,6 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
       expect(fs.existsSync(invalidatedAuth)).toBe(false);
       expect(fs.statSync(systemAuth, { bigint: true }).nlink).toBe(1n);
 
-      // 3. unproven 抑制标记严格保持非破坏：不得擅自删除未证明归属的链接。
       h.userDataDir = path.join(root, 'user-data-unproven');
       const unprovenHome = path.join(h.userDataDir, 'codex-home');
       const unprovenAuth = path.join(unprovenHome, 'auth.json');
@@ -3642,7 +3574,6 @@ describe('Codex 系统凭证备份与旧硬链接 (#9316 review)', () => {
       fs.unlinkSync(unprovenAuth);
       expect(fs.statSync(systemAuth, { bigint: true }).nlink).toBe(1n);
 
-      // 4. 尚未对账迁移的存量硬链直接走显式 logout：拆掉硬链，保留系统凭证字节与 inode。
       h.userDataDir = path.join(root, 'user-data-logout');
       const logoutHome = path.join(h.userDataDir, 'codex-home');
       const logoutAuth = path.join(logoutHome, 'auth.json');

@@ -1,8 +1,3 @@
-/**
- * Wire-contract unit tests: complete length validation and bounded batches protect atomic forwarding.
- * V1/Rust suites do not parse V2 relay envelopes. Minimal failure: one trailing byte after a valid packet.
- * 实测耗时：2026-11-07 独立 workspace 运行约 0.3–0.9 秒。
- */
 import { expect, it } from 'vitest';
 import { encodeDatagrams, decodeDatagrams, MAX_FRAME_BYTES, buildAgentNetMediaKey, parseAgentNetMediaKey, isAgentNetMediaReference, agentNetStunServer } from '../index.js';
 it('round trips an addressed batch and rejects every incomplete boundary before delivering anything', () => {
@@ -21,9 +16,6 @@ it('rejects invalid identifiers, empty packets and over-limit encoded batches', 
   const invalidId = Uint8Array.of(1, 1, 255, 0, 1, 1);
   expect(decodeDatagrams(invalidId)).toBeNull();
 });
-// Existing attachment ACLs require a task-owned path. A new encrypted receipt
-// must retain that namespace without becoming an ordinary public-OSS request.
-// Unit: production encoder/parser, malformed envelope and legacy compatibility.
 it.each([false, true])('preserves encrypted attachment receipts and their task scope (shared=%s)', shared => {
   const value = { slot: '11111111-1111-4111-8111-111111111111', networkId: 'private:unit',
     grantId: '22222222-2222-4222-8222-222222222222', id: '33333333-3333-4333-8333-333333333333',
@@ -38,8 +30,6 @@ it.each([false, true])('preserves encrypted attachment receipts and their task s
     expect(parseAgentNetMediaKey(encoded.replace('/task-a/', '/../'))).toBeNull();
   } else expect(encoded.startsWith('agent-net-v3/')).toBe(true);
 });
-// Unit: HTTPS and UDP may be published on different load balancers. Clients must
-// use only a bare host from /info and keep the API host for relays without one.
 it('builds the STUN target from a valid stunHost and falls back to the API host', () => {
   const base = 'https://agent-net.example.test';
   expect(agentNetStunServer(base, { udpPort: 3479, stunHost: 'agent-net-stun.example.test' })).toBe('agent-net-stun.example.test:3479');

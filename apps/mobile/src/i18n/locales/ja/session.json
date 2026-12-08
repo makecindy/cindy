@@ -707,6 +707,7 @@
     "readableHistoryRecoveryDescription": "チャット履歴を引き継ぎ、元のセッションも残します。新しいセッションで直前のメッセージを再送してください。",
     "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
     "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
+    "companionModelRequired": "仲間のメインコンピューターに利用できるモデルがありません。そのコンピューターの「設定 → モデルプロバイダー → スマートルーティング → 仲間のモデル」で有効なモデルを選び、元のメッセージをもう一度送信してください。",
     "replyFailed": "返信を完了できませんでした",
     "usageLimitReached": "モデルのアカウントは利用上限に達しました",
     "showErrorDetails": "エラーの詳細",
@@ -1068,6 +1069,7 @@
   },
   "worktreeRestore": {
     "text": "このセッションの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
+    "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
     "textPendingSnapshot": "このセッションの worktree「{{name}}」には未適用の変更スナップショットがあります。",
     "restoreAction": "worktree を復元",
     "applySnapshotAction": "変更を適用",

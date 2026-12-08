@@ -179,8 +179,6 @@ describe('scanClaudeSlashCommands', () => {
     }
   });
 
-  // Unit regression (maker:list-agent-skills Claude scan perf): stat-validated description cache
-  // skips redundant SKILL.md reads when unchanged, while immediately reflecting edits/adds/deletes.
   it('reflects SKILL.md edits, additions, and deletions immediately across repeated Claude scans', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-palette-'));
     const home = path.join(root, 'home');

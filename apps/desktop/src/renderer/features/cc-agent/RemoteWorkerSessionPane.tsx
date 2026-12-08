@@ -1,11 +1,3 @@
-/**
- * 协同面板里在另一台电脑(运行设备)上运行的 Worker。
- *
- * 本机只有一条不跑 Agent 的代理任务；这里登记运行设备上真实任务的归属、读一次任务行，
- * 然后用普通的远程任务视图展示与收发。直接在这里发的消息按插话处理，不回报给 Lead。
- * 设备连不上时只提示，不判失败；恢复后自动重新读取。
- * 在本机查看另一台电脑上的 Lead 时，运行设备可能就是本机：那条任务是本机任务，直接按本机打开。
- */
 import { Folder, Monitor, WifiOff } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -50,16 +42,12 @@ export function RemoteWorkerSessionPane({
   const [retry, setRetry] = useState(0);
   const localDeviceId = useOptionalAuthDeviceId();
   const { deviceId, remoteSessionId, reachable } = device;
-  // 本机任务不能登记成「本机这台设备上的远程任务」：侧栏会多出一条同 id 的远程行，
-  // 归档等写入也会按这条归属绕隧道写回本机。
   const runsHere = localDeviceId !== null && deviceId === localDeviceId;
-  // 本机设备 id 未就绪时还不知道任务在不在本机，先不提示连不上。
   const showUnreachable = localDeviceId !== null && !runsHere && reachable === false;
   const sessionKey = `${deviceId}:${remoteSessionId}`;
   const name = workerDeviceName(t, device);
 
   useEffect(() => {
-    // 本机设备 id 未就绪时无法判断任务在不在本机，先不登记归属。
     if (localDeviceId === null || runsHere) return;
     let disposed = false;
     const owner = getDataOwnerGeneration();
@@ -68,7 +56,6 @@ export function RemoteWorkerSessionPane({
       const existingOrigin = remoteProjectsStore.getSessionDeviceId(remoteSessionId);
       if (existingOrigin && existingOrigin !== deviceId)
         throw new Error('Conflicting session owner');
-      // 归属必须先于任何读写登记，任务视图才会把请求发到运行设备。
       remoteProjectsStore.pinSessionOrigin(deviceId, remoteSessionId);
       const cached = remoteProjectsStore
         .getDeviceSessions(deviceId)
@@ -102,7 +89,6 @@ export function RemoteWorkerSessionPane({
     return () => {
       disposed = true;
     };
-    // name 只用于镜像分片缺名时的兜底，不触发重读。
   }, [deviceId, remoteSessionId, reachable, retry, sessionKey, localDeviceId, runsHere]);
 
   return (

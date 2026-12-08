@@ -13,32 +13,6 @@ import {
   TOOL_LIFECYCLE_PAYLOAD_LIMIT,
 } from '../shared/tool-lifecycle.js';
 import { PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE } from '../shared/auto-review-decision.js';
-/**
- * cindy-bridge —— 写进 pi agentHome/extensions/ 的扩展源码(字符串常量)。
- *
- * 这段代码跑在 **pi 子进程**(bun runtime)里,不能 import cindy 任何模块;
- * 只依赖 pi 的 ExtensionAPI、fetch 与 node:fs。职责:
- *  1. 权限门:tool_call 拦截。bypassPermissions 放行普通工具,但 Pi 扩展变更仍独立确认;
- *     ask 档下只读内置工具放行,其余(bash/edit/write + 全部桥接 MCP 工具)经 ctx.ui.confirm 走 cindy 审批
- *     (RPC 模式 → extension_ui_request → PiAgent → interactionResolver)。
- *     权限档从 CINDY_PI_PERMISSION_FILE 每次现读 —— setPermissionMode 热切换生效;
- *     读不到一律按 ask(fail-closed)。
- *  2. MCP 桥:CINDY_PI_MCP_BRIDGE 指向 host 的 localhost bridge，或用户显式配置的
- *     外部 Streamable HTTP MCP。外部认证只保存 env 引用，真值留在 Pi 父进程 env；
- *     对每个 server 走 initialize → 分页 tools/list；模型侧固定注册两个通用网关工具，
- *     cindy_helper 提供伙伴能力时再额外注册稳定的伙伴消息与 Session 任务门面，
- *     避免模型把后台任务和同名 Bot 混为一谈。
- *     调用时再按 server/tool 路由，并把真实 mcp__<server>__<tool> 身份交给 Host 审批与审计。
- *  3. 会话树:注册 Cindy 私有 command，把 RPC prompt 桥到 ctx.navigateTree。
- *
- * 协议说明(@modelcontextprotocol/sdk StreamableHTTPServerTransport):
- *  - POST 单条 JSON-RPC;Accept 必须同时含 application/json 与 text/event-stream;
- *  - initialize 响应头 mcp-session-id,后续请求回带;
- *  - 响应可能是 application/json 或 SSE(请求-响应模式下 server 发完即关流,
- *    text() 可整体读取后解析);notification 返回 202 空体。
- *
- * 更新方式:PiAgent 每次 startSession 覆写该文件;改这里 = 改下次会话的桥行为。
- */
 
 import {
   REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
@@ -76,7 +50,6 @@ export const CINDY_PI_TEXT_ONLY_CLOSED_PREFIX = 'cindy:text-only-unavailable:';
 export const CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX = 'cindy:provider-request:';
 export const CINDY_PI_RESPONSES_COMPLETION_PREFIX = 'cindy:responses-completed:';
 
-/** Shared with the generated bridge: only bounded counts and known effort names may enter logs. */
 export function projectPiRequestDiagnostics(value: unknown): Record<string, number | string | null> {
   const row = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const result: Record<string, number | string | null> = {};
@@ -92,13 +65,9 @@ export function projectPiRequestDiagnostics(value: unknown): Record<string, numb
   return result;
 }
 
-/** Cindy-enforced bash bound when the model omits timeout or passes a non-positive number. */
 export const CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS = 300;
-/** Hard ceiling. Larger values fail fast so a milliseconds mix-up cannot occupy a whole turn. */
 export const CINDY_PI_BASH_MAX_TIMEOUT_SECONDS = 1800;
 
-/** Keep the per-target bridge available to Pi and ordinary shell commands. A cold
- * LaunchServices app can outlive that bridge, so clean only the process invoking open. */
 export function macPiOpenCommand(command: string, env: Record<string, string | undefined>, shellPath?: string): string {
   const marker = env.CINDY_CLI_PROXY_BRIDGE_URL;
   const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(marker ?? '')?.[1];
@@ -107,14 +76,9 @@ export function macPiOpenCommand(command: string, env: Record<string, string | u
   const bridge = 'http://127.0.0.1:' + port;
   const keys = new Set(['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']);
   for (const key of Object.keys(env)) if (/^(https?|all)_proxy$/i.test(key)) keys.add(key);
-  // Check at invocation time: assignments in the command or the user's startup
-  // files may have replaced a proxy since the spawn hook ran.
   const cleanup = [...keys].map(key =>
     'case "$' + key + '" in ' + bridge + '|' + bridge + '/) unset ' + key + ' ;; esac',
   );
-  // Only a positively identified direct system configuration permits detaching.
-  // Unknown/scoped settings and read failures preserve the bridge. Consume the
-  // dictionary through a pipe so proxy fields never enter shell traces or logs.
   const directSystemProxy = [
     "{ /usr/bin/env -u BYPASS_GLOBAL_PROXY /usr/sbin/scutil --proxy 2>/dev/null && echo CINDY_READ_OK; } | /usr/bin/awk '",
     'NR == 1 && $0 == "<dictionary> {" { root=1; next }',
@@ -141,9 +105,6 @@ export function macPiOpenCommand(command: string, env: Record<string, string | u
     'command open "$@"',
     ')',
   ].join('\n');
-  // Parse the trusted declaration only after looking up open. Bash otherwise
-  // expands a user's multiword alias in the function header before running if.
-  // Keep the user's command outside eval and preserve its original quoting.
   return [
     'if [ "$(command -v open)" -ef /usr/bin/open ]; then',
     "eval '" + declaration.replace(/'/g, "'\\''") + "'",

@@ -98,8 +98,6 @@ describe('manifestService cache channel identity', () => {
     clearCachedManifest();
   });
 
-  // Optional binary preparation observes metadata; it cannot change the result
-  // of the application's update lookup, even if the observer fails. Tier: unit.
   it('isolates optional metadata observers and honors unsubscribe', async () => {
     const service = await import('../manifestService');
     const observer = vi.fn(() => { throw new Error('optional prefetch failed'); });
@@ -198,8 +196,6 @@ describe('probeBetaManifest', () => {
     await expect(service.probeBetaManifest()).resolves.toBe(false);
   });
 
-  // Regression: ARM64 beta builds must reach the same real manifest probe and
-  // .deb validation as x64, rather than failing before the request. Tier: unit.
   it.each(['x64', 'arm64'])('accepts a Linux %s beta manifest with a complete .deb installer', async (arch) => {
     setRuntime('linux', arch);
     mockManifestResponse(JSON.stringify({
@@ -277,8 +273,6 @@ describe('probeBetaManifest', () => {
   });
 });
 
-// NZWG-9FC9：Apple 芯片上的 darwin-x64 包按 process.arch 只能拿到 x64 清单，永远留在
-// Rosetta 转译里。应用更新改看 arm64 清单，但 x64 缓存要留给按进程架构安装的引擎。
 describe('fetchAppUpdateManifest', () => {
   const X64 = { app: { version: '0.1.128', hotfix: { file: 'hotfix/darwin-x64/x64.zip', sha256: 'a'.repeat(64) } } };
   const ARM = { app: { version: '0.1.128', hotfix: { file: 'hotfix/darwin-arm64/arm.zip', sha256: 'b'.repeat(64) } } };
@@ -333,7 +327,6 @@ describe('fetchAppUpdateManifest', () => {
     expect(behind?.app.version).toBe('0.1.129');
     expect(service.getAppUpdateTargetArch(behind!)).toBeUndefined();
 
-    // 200 但不可安装（没有 hotfix、版本非法）的 arm64 清单不能挡住 x64 更新。
     for (const unusable of [{ app: { version: '0.1.130' } }, { app: { ...ARM.app, version: 'not-semver' } }]) {
       mockManifestResponse(JSON.stringify(X64));
       mockManifestResponse(JSON.stringify(unusable));

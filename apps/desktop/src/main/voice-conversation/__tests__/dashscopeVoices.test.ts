@@ -18,9 +18,6 @@ const ready = (voice_id: string, target_model = model) => ({
 const load = (fetcher: typeof fetch, modelId = model, baseUrl = connection.baseUrl) =>
   loadSpeechVoices({ ...connection, baseUrl }, modelId, fetcher, () => {});
 
-// Unit tier: exercise the production catalog entry with the documented provider
-// response shapes. Prevent cross-model/private voice leakage, lost public fallbacks,
-// and unbounded catalog requests without requiring a paid account or audio output.
 it('loads the complete Qwen3 system catalog without an account discovery request', async () => {
   const fetcher = vi.fn();
   const result = await loadSpeechVoices(

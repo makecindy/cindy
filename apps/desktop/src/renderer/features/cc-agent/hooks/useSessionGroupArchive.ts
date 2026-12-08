@@ -41,7 +41,6 @@ import {
 
 const log = createLogger('SessionGroupArchive');
 
-/** Read takeover first, then the live running store after that asynchronous boundary. */
 async function archiveBlockReason(session: BindingActionTarget & { id: string }): Promise<'attached' | 'unavailable' | 'running' | null> {
   const binding = await readBindingActionState(session.id, session);
   if (binding !== 'unbound') return binding;
@@ -71,7 +70,6 @@ interface SessionGroupArchiveOptions {
   navigate: NavigateFunction;
 }
 
-/** Shared group bulk lifecycle. Scope membership never depends on visible fold limits. */
 export function useSessionGroupArchive({
   sessions,
   runningSessionIds,
@@ -218,8 +216,6 @@ export function useSessionGroupArchive({
         const failed: string[] = [];
         for (const session of candidates) {
           try {
-            // 确认框是异步边界：由持久层在单条 UPDATE 中同时校验 archived 状态和
-            // 原任务归属，避免 get + update 在两次异步调用之间仍可被并发写穿。
             if (!isDataOwnerGenerationCurrent(owner)) return;
             if ('hasWorktree' in session) {
               if ((await applyProject(session.id)) !== 'updated') failed.push(session.id);
@@ -239,8 +235,6 @@ export function useSessionGroupArchive({
 
         const succeededCount = candidates.length - failed.length;
         if (!deviceId) await refreshSessions();
-        // 批量恢复跨 archived → active 桶，强制刷新其余缓存桶，确保 active / all
-        // 视图切换后立即看到恢复结果。
         if (!deviceId) emitRefresh();
 
         if (failed.length === 0) {
@@ -376,7 +370,6 @@ export function useSessionGroupArchive({
         if (!ok) return;
       }
 
-      // 失败的 id 收集起来，最后统一 toast；其余继续走完，不让一条失败拖累整批。
       const failed: string[] = [];
       const succeededIds = new Set<string>();
       let newlyRunning = 0;
@@ -417,8 +410,6 @@ export function useSessionGroupArchive({
             newlyPinned++;
             continue;
           }
-          // The final metadata read is also an asynchronous boundary. Check the
-          // live runtime again, then close and write without further preparation.
           if (makerChatStore.getRunningSnapshot().get(s.id)?.isRunning) {
             newlyRunning++;
             continue;
@@ -426,7 +417,6 @@ export function useSessionGroupArchive({
           await sessionService.setStatus(s.id, 'archived', statusWriteTarget);
           makerChatStore.closeSessionQuery(s.id, undefined, { onlyIfIdle: true });
           succeededIds.add(s.id);
-          // 写入后同步各状态桶，再清理该任务的运行视图；未发送草稿保留到恢复。
           patchLocal(s.id, { status: 'archived', pinnedAt: null });
           makerChatStore.purgeSession(s.id);
           invalidateSessionScrollBookmark(s.id);
@@ -438,8 +428,6 @@ export function useSessionGroupArchive({
 
       if (!deviceId) await refreshSessions();
 
-      // 当前注视中的 session 被归档了 → 走 /cc-agent 让 CCAgentIndexRedirect
-      // 做 Orca-aware 的「选下一条 / 空则跳 new」决策。
       if (
         viewedSessionId &&
         succeededIds.has(viewedSessionId) &&
@@ -458,7 +446,6 @@ export function useSessionGroupArchive({
           }),
         );
       }
-      // Keep the project accessible on partial failure so the remaining tasks can be retried.
       if (removal && !failed.length && isDataOwnerGenerationCurrent(owner)) await removal.finish();
       const lateSkipNotes = skipNotesFor(newlyRunning, newlyPinned, newlyAttached);
       if (lateSkipNotes.length > 0) {

@@ -1,4 +1,3 @@
-/** Explicit Electron integration check; never launches or restarts Cindy. */
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -900,7 +899,6 @@ try {
   await endpoint.close();
   assets.closeAllConnections();
   await new Promise((resolve) => assets.close(resolve));
-  // mkdtemp guarantees a private task directory under os.tmpdir().
   assert.equal(path.dirname(path.resolve(temporary)), path.resolve(os.tmpdir()));
   assert.ok(path.basename(temporary).startsWith('cindy-mcp-app-sandbox-'));
   await rm(temporary, { recursive: true, force: true });

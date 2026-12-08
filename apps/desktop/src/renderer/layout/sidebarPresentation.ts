@@ -4,12 +4,10 @@ export interface SidebarPresentation {
   collapsed: boolean;
   instant: boolean;
   frozenWidth?: number;
-  /** Initial expanded content width; native resizing is absorbed by the right pane. */
   expandedWidth?: number;
 }
 export const SidebarPresentationContext = createContext<SidebarPresentation | null>(null);
 
-/** Hold the old layout while native geometry crosses the IPC/compositor boundary. */
 export function useSidebarPresentation(
   root: RefObject<HTMLDivElement | null>,
   collapsed: boolean,
@@ -22,7 +20,6 @@ export function useSidebarPresentation(
   const previous = useRef<boolean | null>(null);
   const latest = useRef(presentation);
   latest.current = presentation;
-  /** Viewport width added by the last expansion — the delta a collapse retracts. */
   const lastExpansionGrowth = useRef<number | null>(null);
 
   useLayoutEffect(() => {
@@ -31,7 +28,6 @@ export function useSidebarPresentation(
     if (ready && wasCollapsed === collapsed) return;
     const resize = window.electronAPI.windowSidebarExpansion;
     const width = root.current?.getBoundingClientRect().width ?? 0;
-    // Saved native bounds are standalone; a restored-open sidebar expands normally.
     const openingFromMount = ready && wasCollapsed === null && !collapsed;
     if (!ready || (wasCollapsed === null && collapsed) || !resize || width <= 0) {
       if (!ready && wasCollapsed === false && resize) {
@@ -43,7 +39,6 @@ export function useSidebarPresentation(
       });
       return;
     }
-    // The sidebar consumes this same snapshot, so it cannot begin its own animation yet.
     setPresentation({ ...latest.current, ...(openingFromMount ? { collapsed: true } : {}), frozenWidth: width });
     const viewport = window.innerWidth;
     const requested = collapsed ? 0 : expansion.current();
@@ -70,10 +65,6 @@ export function useSidebarPresentation(
       });
     };
     const atViewport = (candidate: number): boolean => Math.abs(window.innerWidth - candidate) <= 1;
-    // On Linux/Wayland setBounds is synchronous and its reply outlives the viewport
-    // landing, so a reply-gated unfreeze keeps the frozen layout up an extra frame.
-    // Settle the moment the viewport reaches the expected size instead; only trust a
-    // change that matches the resize we asked for, so an unrelated resize is ignored.
     const tryViewport = (): void => {
       if (!active) return;
       const observed = window.innerWidth - viewport;
@@ -92,18 +83,15 @@ export function useSidebarPresentation(
       if (!active) return;
       tryViewport();
       if (!active) return;
-      // Once the reply arrives, bound the wait for a missing viewport update.
       if (replyAt !== null && performance.now() - replyAt >= 1000) { settle(growth ?? 0); return; }
       frame = requestAnimationFrame(poll);
     };
-    // Arm before the IPC call: the native bounds can land before the reply returns.
     window.addEventListener('resize', tryViewport, { signal: listener.signal });
     frame = requestAnimationFrame(poll);
     void resize(requested).then((delta) => {
       if (!active) return;
       replyAt = performance.now();
       growth = typeof delta === 'number' ? delta : 0;
-      // No native change → nothing to wait for; run the ordinary animation now.
       if (growth === 0) { settle(0); return; }
       tryViewport();
     }).catch(() => {
@@ -115,7 +103,6 @@ export function useSidebarPresentation(
   }, [collapsed, ready, root]);
 
   useLayoutEffect(() => () => {
-    // StrictMode's second mount must establish a fresh baseline.
     previous.current = null;
   }, []);
   return presentation;

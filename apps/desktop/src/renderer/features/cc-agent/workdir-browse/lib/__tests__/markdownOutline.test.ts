@@ -1,16 +1,3 @@
-/**
- * markdownOutline.test.ts
- *
- * 测试价值
- * - 生产入口与可观察结果：`extractMarkdownHeadings`、`stripInlineMarkdown`、`findActiveHeadingLine`；
- *   确保 Markdown 文档大纲提取的标题层级、清洗后文案、1-based 跳转行号与滚动高亮位置准确。
- * - Bug／规则依据：CommonMark ATX 标题与围栏代码块口径（对齐 `markdownFenceLines.ts`），
- *   防止代码注释 `# comment`、YAML frontmatter 或行内语法污染目录。
- * - 现有覆盖缺口：此前无 Markdown 大纲提取或活动标题二分定位逻辑与测试。
- * - 最小失败输入：含 YAML frontmatter + 未闭合 Python 围栏内 `# comment` + 含行内代码/链接标题的文档。
- * - tier：unit（纯 Node 逻辑，无 DOM 依赖）。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {

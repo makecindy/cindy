@@ -68,9 +68,6 @@ export async function writeViewerPreferences(
     throw new Error('INVALID_REQUEST');
   const key = keyFor(device);
   const result = await store.updateAtomic(({ value }) => {
-    // Keep explicit toggle choices even when they equal today's default. Unedited
-    // fields remain absent so future defaults do not become frozen overrides.
-    // Choosing the default idle duration or route clears it, matching Mobile.
     const next = { ...value[key], ...patch };
     if (next.idleTimeoutMinutes === DEFAULT_VIEWER_PREFERENCES.idleTimeoutMinutes)
       delete next.idleTimeoutMinutes;

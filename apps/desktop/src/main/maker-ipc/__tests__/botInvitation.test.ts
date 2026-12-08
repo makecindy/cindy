@@ -5,8 +5,6 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// These checkpoints include real filesystem I/O, not a one-second performance contract.
-// Use the existing platform test budget; vi.waitFor otherwise defaults to only 1000 ms.
 let ioTimeout: number;
 function waitForIo(assertion: () => unknown) {
   return vi.waitFor(assertion, { timeout: ioTimeout });
@@ -141,7 +139,6 @@ beforeEach(async ({ task }) => {
   h.prepareAvatar.mockResolvedValue(null);
 });
 afterEach(async () => {
-  // All tests await a terminal checkpoint before disposing the database and files.
   await new Promise((resolve) => setTimeout(resolve, 0));
   sqlite.close();
   await fs.rm(h.root, { recursive: true, force: true });
@@ -360,6 +357,16 @@ describe('companion invitation with SQLite and real skill files', () => {
     expect((await readBotSkill(h.root, 'bot-1', 'develop-characters'))?.body).toBe(
       '用户自己的方法',
     );
+  });
+
+  it('honors a manual retry while a list refresh checks a failed invitation', async () => {
+    seed({ stage: 'failed' });
+    queueBotInvitation('bot-1');
+    queueBotInvitation('bot-1', true);
+    queueBotInvitation('bot-1', true);
+    queueBotInvitation('bot-1');
+    await waitForIo(() => expect(state().stage).toBe('ready'));
+    expect(h.createMessage).toHaveBeenCalledOnce();
   });
 
   it('retries transient opening write failures and recovers on explicit retry after three failures', async () => {

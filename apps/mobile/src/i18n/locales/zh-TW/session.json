@@ -707,6 +707,7 @@
     "readableHistoryRecoveryDescription": "帶上對話記錄繼續，原任務保留。請在新任務中重新傳送剛才的訊息。",
     "requestFormatError": "應用程式送出的請求格式有誤，本次回覆未能完成。",
     "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
+    "companionModelRequired": "夥伴的主要電腦上沒有可用的夥伴模型。請在那台電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」中選一個已啟用的模型，再重試原訊息。",
     "replyFailed": "回覆未完成",
     "usageLimitReached": "模型帳號已達到用量上限",
     "showErrorDetails": "錯誤詳情",
@@ -1068,6 +1069,7 @@
   },
   "worktreeRestore": {
     "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
+    "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
     "textPendingSnapshot": "該任務的 worktree「{{name}}」有一份未應用的更改快照。",
     "restoreAction": "恢復 worktree",
     "applySnapshotAction": "恢復更改",
