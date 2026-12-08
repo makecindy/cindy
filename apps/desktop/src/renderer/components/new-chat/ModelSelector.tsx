@@ -1464,7 +1464,7 @@ function ModelSelectorContentView({
   const hasVisibleLocalAnthropicModel = !!localAnthropicProvider && localAnthropicProvider.agents.some((agent) => {
     if (unifiedAgents && !unifiedAgents.includes(agent)) return false;
     return deriveModelsFromProviders([localAnthropicProvider], agent, { admissionFiltered: true }).some((model) =>
-      isModelEnabled(agent, localAnthropicProvider.id, model.id),
+      isModelEnabled(agent, localAnthropicProvider.id, model),
     );
   });
   const poolAttributionEnabled = shouldReadLocalAnthropicPool({
