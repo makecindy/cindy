@@ -52,7 +52,7 @@ interface ChatAccountSession {
   subscribePosted(listener: (roomId: string, message: ChatMessage) => void): () => void;
   optimisticReads: ChatOptimisticReadStore;
   applyOptimisticReads<T extends ChatSnapshot>(roomId: string, snapshot: T): T;
-  flushOptimisticReads(roomId?: string, ignoreBackoff?: boolean): Promise<void>;
+  flushOptimisticReads(roomId?: string): Promise<void>;
 }
 let accountSession: ChatAccountSession | undefined;
 subscribeMobileAuthOwner(() => {
@@ -123,7 +123,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
     const reads = optimisticReads.overlayReads(roomId, snapshot.reads);
     return reads === snapshot.reads ? snapshot : { ...snapshot, reads };
   };
-  const flushOptimisticReads = (roomId?: string, ignoreBackoff = false) =>
+  const flushOptimisticReads = (roomId?: string) =>
     optimisticReads.flush(async (item): Promise<ChatOptimisticReadSendResult> => {
       if (!current()) return { status: 'drop' };
       try {
@@ -162,7 +162,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
         if (status === 400 || status === 422 || status === 501) return { status: 'drop' };
         return { status: 'retry' };
       }
-    }, { roomId, ignoreBackoff });
+    }, { roomId });
   const session: ChatAccountSession = { owner, realm, authOwner, storeEpoch: mobileChatHistoryStoreEpoch(), auth,
     interruptDiscovery() { discovering = undefined; },
     identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, noteRateLimit, rateLimitRemainingMs,
@@ -301,7 +301,7 @@ export function useChatServerRoster(enabled: boolean) {
       const [rooms, self] = await Promise.all([api.client.list(), api.client.me()]);
       selfIdRef.current = { owner: api.owner, id: self };
       if (api.optimisticReads.hasPending()) {
-        void api.flushOptimisticReads(undefined, run.reasons.includes('connected'));
+        void api.flushOptimisticReads();
       }
       const rows: ReturnType<typeof chatRoomRow>[] = [];
       const fresh = new Map<string, { owner: string; head: string | undefined; room: ChatRoom; value: ChatSnapshot; activity: TeammateActivity | undefined; mainChat?: ChatMessage[]; at: number }>();
@@ -415,10 +415,10 @@ export function useChatServerRoster(enabled: boolean) {
             if ((error as { code?: string }).code !== 'RESET_REQUIRED') throw error;
             cursor = '0';
           }
-          if (api.optimisticReads.hasPending()) await api.flushOptimisticReads(undefined, true);
+          if (api.optimisticReads.hasPending()) await api.flushOptimisticReads();
           await read({ reason: 'connected' });
           return { scope: `actor:${actorId}`, cursor };
-        }, reset: async () => { await api.client.resyncListState(); if (api.optimisticReads.hasPending()) await api.flushOptimisticReads(undefined, true); await read({ reason: 'connected' }); }, changed: changes => {
+        }, reset: async () => { await api.client.resyncListState(); if (api.optimisticReads.hasPending()) await api.flushOptimisticReads(); await read({ reason: 'connected' }); }, changed: changes => {
           for (const change of changes ?? []) {
             if (change.type === 'conversation.list.changed') api.client.personalList.merge(change.data);
             if ((change.type === 'read.changed' || change.type === 'membership.changed') && typeof change.entityId === 'string') {
@@ -978,7 +978,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       if (AppState.currentState !== 'active') return;
       if (opened) void request({ reason: 'changed' }); else reload();
       recovery = setInterval(() => {
-        if (api.optimisticReads.hasPending(groupId)) void api.flushOptimisticReads(groupId, true);
+        if (api.optimisticReads.hasPending(groupId)) void api.flushOptimisticReads(groupId);
         if (!subscribed) start(); else if (!freshRead.current && !backoffTimer) reload();
       }, 30000);
       let cancelled = false;
@@ -992,14 +992,14 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
             if ((error as { code?: string }).code !== 'RESET_REQUIRED') throw error;
             return '0';
           }) : null;
-          if (api.optimisticReads.hasPending(groupId)) await api.flushOptimisticReads(groupId, true);
+          if (api.optimisticReads.hasPending(groupId)) await api.flushOptimisticReads(groupId);
           api.client.invalidateHistory(groupId, true);
           await request({ reason: 'connected' });
           const latest = page.current;
           if ((!freshRead.current && !latest?.page.metadataIncomplete) || !latest || latest.identity !== identity) throw new Error('CHAT_READ_FAILED');
           return head === null ? { scope: `conversation:${groupId}`, cursor: latest.page.snapshot.cursor }
             : [{ scope: `conversation:${groupId}`, cursor: latest.page.snapshot.cursor }, { scope: `actor:${actorId}`, cursor: head }];
-        }, reset: async () => { await api.client.resyncListState(); if (api.optimisticReads.hasPending(groupId)) await api.flushOptimisticReads(groupId, true); await api.client.refreshHistory(groupId, true); await request({ reason: 'connected' }); },
+        }, reset: async () => { await api.client.resyncListState(); if (api.optimisticReads.hasPending(groupId)) await api.flushOptimisticReads(groupId); await api.client.refreshHistory(groupId, true); await request({ reason: 'connected' }); },
         changed: async changes => {
           let personalOnly = !!changes?.length, reads = true, membershipChanged = false;
           for (const change of changes ?? []) {
