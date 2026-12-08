@@ -2089,6 +2089,7 @@ export function MessageRenderer({
   }, [listData, scrollToBottom]);
 
   const checkTurnTopAnchor = useCallback((contentHeight: number): 'anchor-reply-top' | 'hold-reply-top' | 'follow-bottom' => {
+    if (!historyPositioningRef.current) return 'follow-bottom';
     const isStationaryTouch =
       typeof historyTouchStartYRef !== 'undefined'
       && historyTouchStartYRef.current !== null
@@ -2876,12 +2877,7 @@ export function MessageRenderer({
     ) {
       nearBottomRef.current = true;
       userScrollForOlderRef.current = false;
-      if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
-        const currentItems = typeof listDataRef !== 'undefined'
-          ? listDataRef.current
-          : (typeof listData !== 'undefined' ? listData : []);
-        const currentReply = findMobileLatestTurnReply(currentItems);
-        explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
+      if (typeof anchoredTurnTopKeyRef !== 'undefined') {
         anchoredTurnTopKeyRef.current = null;
       }
       setIsAwayFromBottom(false);
@@ -3028,9 +3024,21 @@ export function MessageRenderer({
         && (result === 'waiting-for-row' || (!saved && readingPosition?.isHydrating()))) {
         entryBookmarkRef.current = WAITING_FOR_ENTRY_BOOKMARK;
       }
-      nearBottomRef.current = true;
-      setIsAwayFromBottom(false);
-      scrollToEndProgrammatically(false);
+      const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+        ? checkTurnTopAnchorRef.current
+        : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
+      let anchored = false;
+      if (typeof anchorChecker === 'function') {
+        const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
+        if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+          anchored = true;
+        }
+      }
+      if (!anchored) {
+        nearBottomRef.current = true;
+        setIsAwayFromBottom(false);
+        scrollToEndProgrammatically(false);
+      }
     }
   }, [
     historyPositioning,

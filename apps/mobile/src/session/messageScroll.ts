@@ -576,6 +576,6 @@ export function doesMobileReplyOverflowViewport(input: {
   const imagesHeight = typeof input.imageCount === 'number' && Number.isFinite(input.imageCount) && input.imageCount > 0
     ? input.imageCount * 113
     : 0;
-  const estimatedHeight = estimatedLines * 22 + imagesHeight;
+  const estimatedHeight = estimatedLines * 26 + imagesHeight;
   return estimatedHeight > threshold;
 }
