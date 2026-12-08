@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { useTranslation } from 'react-i18next';
 import { BOT_GROUP_EDIT_TEXT_MAX_CHARS } from '../../../shared/botGroupChat';
 import { Button } from '@/components/ui/button';
+import { isMultilineComposerText } from '@/components/new-chat/composerDocState';
 import { ListComposerTextarea } from '@/components/new-chat/ListComposerTextarea';
 import {
   resolveComposerEnterIntent,
@@ -121,9 +122,13 @@ export function BotGroupMessageEditBox({
         if (!busy) edit.onCancel();
         return;
       }
+      const isMultiline = event.key === 'Enter'
+        && sendShortcut === 'smart'
+        && isMultilineComposerText(voice.displayText);
       const intent = resolveComposerEnterIntent(event.nativeEvent, sendShortcut, {
         turnRunning: false,
         platform: window.electronAPI?.platform,
+        multiline: isMultiline,
       });
       if (intent === 'ignore') {
         event.preventDefault();
@@ -134,7 +139,7 @@ export function BotGroupMessageEditBox({
         if (!edit.conflict) void commit();
       }
     },
-    [voice.isBusy, busy, edit.onCancel, edit.conflict, sendShortcut, commit],
+    [voice.isBusy, voice.displayText, busy, edit.onCancel, edit.conflict, sendShortcut, commit],
   );
 
   const errorMessage = tooLong

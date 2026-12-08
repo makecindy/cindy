@@ -740,6 +740,104 @@ describe('server group feature parity', () => {
     expect(deleted).toEqual({ ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true });
   });
 
+  it('checks server executions when rerunIfActive is omitted and retires superseded edit continuations', async () => {
+    arrange();
+    const roomId = '10000000-0000-4000-8000-000000000001';
+    const selfId = '30000000-0000-4000-8000-000000000001';
+    const msgId = '20000000-0000-4000-8000-000000000077';
+    let storedMessage = {
+      id: msgId,
+      seq: '10',
+      authorId: selfId,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'v1' }],
+      createdAt: '2026-10-03T00:00:00Z',
+      deleted: false,
+      threadRootId: null,
+      revision: 1,
+      origin: 'user',
+    };
+    const continueOps: string[] = [];
+    let holdNextPatch = false;
+    let releaseHeldPatch: (() => void) | null = null;
+    let firstContinueReturnsActive = false;
+    let firstContinueStarted: (() => void) | null = null;
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+        return { body: [{ id: '90000000-0000-4000-8000-000000000099', source_message_id: msgId, status: 'running', plan_id: null }] };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
+        return { body: storedMessage };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
+        storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
+        const rev = storedMessage.revision;
+        if (holdNextPatch) {
+          holdNextPatch = false;
+          return new Promise<{ body: { id: string; revision: number } }>((resolve) => {
+            releaseHeldPatch = () => resolve({ body: { id: msgId, revision: rev } });
+          }) as unknown as { status?: number; body?: unknown };
+        }
+        return { body: { id: msgId, revision: rev } };
+      }
+      if (route === `/conversations/${roomId}/messages/${msgId}/continue` && method === 'POST') {
+        const opId = String((body as { operationId?: string } | undefined)?.operationId ?? '');
+        continueOps.push(opId);
+        if (firstContinueReturnsActive) {
+          firstContinueReturnsActive = false;
+          firstContinueStarted?.();
+          firstContinueStarted = null;
+          return { status: 409, body: { error: { code: 'DISCUSSION_ACTIVE' } } };
+        }
+        return { body: { round: 2 } };
+      }
+      return base(route, method, body);
+    });
+
+    const stopOnly = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v2 stop only', expectedRevision: 1, clientId: 'edit-stop-only-1', rerunIfActive: false,
+    });
+    expect(stopOnly).toEqual({ ok: true, revision: 2 });
+    expect(continueOps).toHaveLength(0);
+
+    const laggingSpeakerEdit = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v3 lagging speaker', expectedRevision: 2, clientId: 'edit-lagging-1',
+    });
+    expect(laggingSpeakerEdit).toEqual({ ok: true, revision: 3, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(1);
+
+    holdNextPatch = true;
+    const delayedEditPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v4 delayed', expectedRevision: 3, clientId: 'edit-delayed-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
+    const newerEdit = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v5 newer', expectedRevision: 4, clientId: 'edit-newer-1',
+    });
+    expect(newerEdit).toEqual({ ok: true, revision: 5, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(2);
+    releaseHeldPatch!();
+    const delayedEdit = await delayedEditPromise;
+    expect(delayedEdit).toEqual({ ok: true, revision: 4, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(2);
+
+    firstContinueReturnsActive = true;
+    const retryWaitPromise = new Promise<void>(resolve => { firstContinueStarted = resolve; });
+    const waitingEditPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v6 waiting', expectedRevision: 5, clientId: 'edit-waiting-1',
+    });
+    await retryWaitPromise;
+    const supersedingEdit = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v7 superseding', expectedRevision: 6, clientId: 'edit-superseding-1',
+    });
+    expect(supersedingEdit).toEqual({ ok: true, revision: 7, rerun: 'restarted' });
+    await vi.advanceTimersByTimeAsync(200);
+    const waitingEdit = await waitingEditPromise;
+    expect(waitingEdit).toEqual({ ok: true, revision: 6, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(4);
+  });
+
   it('retries dispatch when interrupted by lock-wait SessionRestartInProgressError', async () => {
     arrange();
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];

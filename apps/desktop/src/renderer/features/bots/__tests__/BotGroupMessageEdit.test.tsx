@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render as renderUI, screen, waitFor } from '@testin
 import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import { useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { discardDraft } from '@/lib/composerDraftStore';
 import type { BotGroupAssistantDeviceWait, BotGroupMemberView, BotGroupMessageView, BotGroupSpeaker } from '../../../../shared/botGroupChat';
 import { BotGroupComposer } from '../BotGroupComposer';
@@ -277,8 +278,9 @@ describe('BotGroupMessageEdit', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
     await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledWith(expect.objectContaining({
       messageId: MSG_ID,
-      rerunIfActive: false,
+      text: 'Edited while stopping',
     })));
+    expect(mocks.editMessage.mock.calls[0]![0]).not.toHaveProperty('rerunIfActive');
 
     const activeSpeaker: BotGroupSpeaker = { ...stoppingSpeaker, stopping: false };
     rerender(<Harness messages={[makeMessage({ revision: 2, content: 'Edited while stopping' })]} running speakers={[activeSpeaker]} hasOpenPlan />);
@@ -533,5 +535,44 @@ describe('BotGroupMessageEdit', () => {
     rerender(<VirtualizedHarness mounted />);
     const remountedInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
     expect(remountedInput.value).toBe('Unsaved thread draft');
+  });
+
+  it('keeps Enter as newline for multiline edits in smart send-shortcut mode and saves on modifier-Enter', async () => {
+    const SmartShortcutHarness = () => {
+      const { setPreference } = useComposerSendShortcutPreference();
+      return (
+        <div>
+          <button type="button" data-testid="set-smart-shortcut" onClick={() => setPreference('smart')}>
+            Smart
+          </button>
+          <button type="button" data-testid="set-enter-shortcut" onClick={() => setPreference('enter')}>
+            Enter
+          </button>
+          <Harness messages={[makeMessage({ content: 'Original line', revision: 1 })]} />
+        </div>
+      );
+    };
+
+    render(<SmartShortcutHarness />);
+    try {
+      fireEvent.click(screen.getByTestId('set-smart-shortcut'));
+      fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
+      const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: 'Line 1\nLine 2' } });
+
+      const plainEnterNotCanceled = fireEvent.keyDown(input, { key: 'Enter' });
+      expect(plainEnterNotCanceled).toBe(true);
+      expect(mocks.editMessage).not.toHaveBeenCalled();
+
+      mocks.editMessage.mockResolvedValueOnce({ ok: true, revision: 2 });
+      fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+      await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledWith(expect.objectContaining({
+        messageId: MSG_ID,
+        text: 'Line 1\nLine 2',
+      })));
+      expect(mocks.editMessage.mock.calls[0]![0]).not.toHaveProperty('rerunIfActive');
+    } finally {
+      fireEvent.click(screen.getByTestId('set-enter-shortcut'));
+    }
   });
 });

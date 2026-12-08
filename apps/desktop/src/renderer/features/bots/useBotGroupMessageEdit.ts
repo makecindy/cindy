@@ -42,7 +42,7 @@ interface EditSession {
   baselineText: string;
   hasAttachments: boolean;
   saving: boolean;
-  attempt: { text: string; expectedRevision: number; clientId: string; rerunIfActive: boolean } | null;
+  attempt: { text: string; expectedRevision: number; clientId: string; rerunIfActive?: boolean } | null;
   conflict: BotGroupEditConflict | null;
   error: string | null;
   loadNonce: number;
@@ -218,7 +218,7 @@ export function useBotGroupMessageEdit(options: {
     const retryPendingAttempt = Boolean(
       overwrite
       && current.attempt
-      && current.attempt.rerunIfActive
+      && current.attempt.rerunIfActive !== false
       && current.attempt.text === trimmed
       && typeof current.conflict?.latestRevision === 'number'
       && current.conflict.latestRevision > current.attempt.expectedRevision,
@@ -242,12 +242,18 @@ export function useBotGroupMessageEdit(options: {
         : prev);
       return false;
     }
+    const mode = classifyBotGroupMessageActiveWork(current.messageId, {
+      speakers,
+      assistantDeviceWaits,
+      hasOpenPlan,
+    });
     const rerunIfActive = retryPendingAttempt
-      || classifyBotGroupMessageActiveWork(current.messageId, {
-        speakers,
-        assistantDeviceWaits,
-        hasOpenPlan,
-      }) === 'rerun';
+      ? current.attempt!.rerunIfActive
+      : mode === 'rerun'
+        ? true
+        : mode === 'stop_only'
+          ? false
+          : undefined;
     const clientId = retryPendingAttempt
       ? current.attempt!.clientId
       : current.attempt
@@ -268,7 +274,7 @@ export function useBotGroupMessageEdit(options: {
         text: trimmed,
         expectedRevision: targetRevision,
         clientId,
-        rerunIfActive,
+        ...(rerunIfActive !== undefined ? { rerunIfActive } : {}),
       });
       if (!isDataOwnerGenerationCurrent(owner) || sessionRef.current?.token !== token) return false;
       if (result.ok) {
