@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  disk: new Map<string, unknown>(), media: vi.fn(),
+  disk: new Map<string, unknown>(), media: vi.fn(), markFailureRead: vi.fn(),
   accountGeneration: 1, focused: true,
   appState: { currentState: 'active', listeners: new Set<(state: string) => void>() },
   listeners: new Set<(deviceId: string, payload: { collectionId: string; resourceRefs?: { id: string; kind: string; collectionId: string }[] }) => void>(),
@@ -21,7 +21,7 @@ vi.mock('expo-router', async () => { const { useEffect } = await import('react')
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' }, accountGeneration: h.accountGeneration }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
-vi.mock('@/chat/useChatServer', () => ({ useChatServerGroup: () => ({ isListHidden: () => false, acceptListState: async () => {}, media: h.media }) }));
+vi.mock('@/chat/useChatServer', () => ({ useChatServerGroup: () => ({ isListHidden: () => false, acceptListState: async () => {}, media: h.media, markFailureRead: h.markFailureRead }) }));
 vi.mock('@/auth/authOwnerGeneration', () => ({
   getMobileAuthOwner: () => ({ accountId: 'owner', generation: h.accountGeneration }),
   isMobileAuthOwnerCurrent: (owner: { generation: number }) => owner.generation === h.accountGeneration,
@@ -273,11 +273,15 @@ it('negotiates an exact failure read with a connected computer', async () => {
   expect(result.markFailureRead).toBeUndefined();
   data.supportsFailureNoticeRead = true;
   await act(async () => { result.reload(); });
+  h.link.openLink.mockRejectedValueOnce(new Error('disconnected'));
+  await act(async () => { result.markFailureRead!('execution-failure:run:1', 10, 'source'); });
+  expect(h.markFailureRead).not.toHaveBeenCalled();
   await act(async () => {
     result.markFailureRead!('execution-failure:run:1', 10, 'source');
     result.markFailureRead!('execution-failure:run:1', 10, 'source');
   });
   const calls = h.link.invoke.mock.calls.filter(call => call[1] === 'maker:remote-resources:invoke');
+  expect(h.markFailureRead.mock.calls).toEqual([['execution-failure:run:1', 10]]);
   expect(calls).toHaveLength(1);
   expect(calls[0]![2][0]).toMatchObject({ actionId: 'read', input: { failureNoticeId: 'execution-failure:run:1', sourceMessageId: 'source' } });
 });

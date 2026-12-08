@@ -757,10 +757,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (!focused || !foreground || timelineCovered || !markFailureRead || !group) return;
     const subscriptions = group.messages.filter(message => message.runtimeFailureCode && message.id.startsWith('execution-failure:'))
       .map(message => {
-        let acknowledged = false;
         const read = () => {
-          if (acknowledged || hasActiveNativeModal() || AppState.currentState !== 'active' || !previewVisibility.isVisible(message.id)) return;
-          acknowledged = true;
+          if (hasActiveNativeModal() || AppState.currentState !== 'active' || !previewVisibility.isVisible(message.id)) return;
           markFailureRead(message.id, message.createdAt, message.failureSourceMessageId);
         };
         const unsubscribe = previewVisibility.subscribe(message.id, read);
