@@ -13,17 +13,19 @@ const mocks = vi.hoisted(() => ({
   groups: [] as unknown[],
   navigate: vi.fn(),
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as import('../../../../shared/companionCloud').CompanionCloudSnapshot,
+  verifiedCloud: null as import('../../../../shared/companionCloud').CompanionCloudSnapshot | null,
   devices: [] as Array<{ deviceId: string; controlEnabled: boolean; remoteControlEnabled: boolean }>,
+  authoritativeDevices: true,
 }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('../botStore', () => ({ useBotProfiles: () => mocks.profiles, hasLoadedBotProfiles: () => true }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots }));
-vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => mocks.cloud }));
+vi.mock('../companionCloudStore', () => ({ useCompanionCloud: (verifiedOnly?: boolean) => verifiedOnly ? mocks.verifiedCloud ?? mocks.cloud : mocks.cloud }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.devices,
-  useDeviceLinkDeviceListAuthoritative: () => true,
+  useDeviceLinkDeviceListAuthoritative: () => mocks.authoritativeDevices,
 }));
 vi.mock('../botGroupStore', () => ({ useBotGroupList: () => ({ groups: mocks.groups }) }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span data-testid="avatar" /> }));
@@ -35,6 +37,8 @@ function bot(id: string, name: string, extra: Record<string, unknown> = {}) {
 beforeEach(() => {
   mocks.cloud = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] };
   mocks.devices = [];
+  mocks.verifiedCloud = null;
+  mocks.authoritativeDevices = true;
   mocks.profiles = [
     bot('steward', 'PR steward', { skills: ['web-research'] }),
     bot('hidden', 'Hidden release steward', { hiddenAt: 2 }),
@@ -84,10 +88,10 @@ describe('teammates in the sidebar-wide search', () => {
     }
   });
 
-  it.each(['local-only', 'offline restart', 'capability loss', 'remote capability loss'])('finds the verified Cindy and the legacy Cindy in their own folders (%s)', mode => {
+  it.each(['local-only', 'offline restart', 'capability loss', 'remote capability loss', 'remote offline restart'])('finds the verified Cindy and the legacy Cindy in their own folders (%s)', mode => {
     const owner = 'cindy-search-owner';
     const key = 'sidebar.teammateOrganization.v1.owner.' + owner;
-    const remoteHome = mode === 'remote capability loss';
+    const remoteHome = mode.startsWith('remote ');
     setDataOwnerGeneration(owner);
     localStorage.setItem(key, JSON.stringify({
       folders: [{ id: 'work', name: 'Projects', parentId: null, collapsed: true },
@@ -122,11 +126,20 @@ describe('teammates in the sidebar-wide search', () => {
         view = renderSearch();
         checkLocal();
       }
+      if (mode === 'remote offline restart') {
+        view.unmount();
+        mocks.verifiedCloud = companionSnapshot({ enabled: false, selfDeviceId: null, humanActorId: null, actors: [] });
+        mocks.devices = [];
+        mocks.authoritativeDevices = false;
+        view = renderSearch();
+        checkLocal();
+      }
       view.rerender({ query: 'Personal' });
       expect.soft(view.result.current.map(match => [match.route, match.detail])).toEqual([
         remoteHome ? ['/bots/cindy-default', 'Personal'] : ['/bots/remote/peer/cindy-default', 'Peer · Personal'],
       ]);
       mocks.cloud = enabled;
+      mocks.verifiedCloud = null;
       view.rerender({ query: 'Documents' });
       checkLocal();
     } finally {

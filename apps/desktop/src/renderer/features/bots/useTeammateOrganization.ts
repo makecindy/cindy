@@ -130,9 +130,9 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
   const hasLiveIdentity = verifiedCloud.enabled || Boolean(verifiedCloud.humanActorId);
   const unavailableOnDevice = !verifiedCloud.enabled && verifiedCloud.humanActorId ? verifiedCloud.selfDeviceId : null;
   const canRefreshAliases = hasLiveIdentity && !unavailableOnDevice;
-  const linkedDevices = useMemo(() => new Set(unavailableOnDevice && authoritativeDevices ? (devices ?? [])
+  const linkedDevices = useMemo(() => new Set((!hasLiveIdentity || unavailableOnDevice) && authoritativeDevices ? (devices ?? [])
     .filter(device => !device.isSelf && device.controlEnabled && device.remoteControlEnabled && !revokedDevices.has(device.deviceId))
-    .map(device => device.deviceId) : []), [unavailableOnDevice, authoritativeDevices, devices, revokedDevices]);
+    .map(device => device.deviceId) : []), [hasLiveIdentity, unavailableOnDevice, authoritativeDevices, devices, revokedDevices]);
   const aliases = useMemo(() => teammateCloudOrganizationAliases(verifiedCloud), [verifiedCloud]);
   const localOnlyKeys = useMemo(() => {
     const self = verifiedCloud.selfDeviceId;
@@ -219,17 +219,25 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
   }, [owner, ownerId, aliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys]);
   const resolveBuddyKey = useCallback((key: string) => {
     const resolved = displayAliases.get(key) ?? key;
-    if (!hasLiveIdentity) return (resolved.startsWith('[null,') ? offlineLocalAliases.get(resolved) : saved.verifiedAliases?.[resolved]) ?? resolved;
+    if (!hasLiveIdentity) {
+      if (resolved.startsWith('[null,')) return offlineLocalAliases.get(resolved) ?? resolved;
+      const target = saved.verifiedAliases?.[resolved];
+      if (!target) return resolved;
+      const deviceId = organizationDeviceTuple(resolved)?.[0];
+      return deviceId && deviceId !== selfDeviceId && !revokedDevices.has(deviceId) &&
+        (!authoritativeDevices || linkedDevices.has(deviceId)) ? target : resolved;
+    }
     if (unavailableOnDevice) return preferenceKeyDuringCapabilityLoss(resolved, saved.verifiedAliases, unavailableOnDevice, linkedDevices, verifiedCloud.demotedBotIds);
     return localOnlyKeys.local.has(resolved) || localOnlyKeys.remote.has(resolved) ? rememberedAliases.get(resolved) ?? resolved : resolved;
-  }, [displayAliases, hasLiveIdentity, saved.verifiedAliases, offlineLocalAliases, unavailableOnDevice, linkedDevices, verifiedCloud.demotedBotIds, localOnlyKeys, rememberedAliases]);
+  }, [displayAliases, hasLiveIdentity, saved.verifiedAliases, offlineLocalAliases, unavailableOnDevice, linkedDevices,
+    selfDeviceId, revokedDevices, authoritativeDevices, verifiedCloud.demotedBotIds, localOnlyKeys, rememberedAliases]);
   const buddyOrganizationKey = useCallback((bot: Parameters<typeof taskBotKey>[0]) =>
     resolveBuddyKey(taskBotKey(bot)), [resolveBuddyKey]);
   const isRetainedCloudBuddy = useCallback((bot: Parameters<typeof taskBotKey>[0]) => {
     const source = taskBotKey(bot);
-    if (unavailableOnDevice) return resolveBuddyKey(source) !== source;
+    if (!hasLiveIdentity || unavailableOnDevice) return resolveBuddyKey(source) !== source;
     if (bot.deviceId) return false;
-    return offlineLocalAliases.has(source) || (verifiedCloud.enabled && localOnlyKeys.local.has(source) && rememberedAliases.has(source));
-  }, [unavailableOnDevice, resolveBuddyKey, offlineLocalAliases, verifiedCloud.enabled, localOnlyKeys, rememberedAliases]);
+    return verifiedCloud.enabled && localOnlyKeys.local.has(source) && rememberedAliases.has(source);
+  }, [hasLiveIdentity, unavailableOnDevice, resolveBuddyKey, verifiedCloud.enabled, localOnlyKeys, rememberedAliases]);
   return { organization, update, buddyOrganizationKey, resolveBuddyKey, isRetainedCloudBuddy };
 }
