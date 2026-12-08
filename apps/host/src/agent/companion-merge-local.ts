@@ -60,9 +60,8 @@ interface Ports {
 }
 
 interface PendingSettlement {
-  operationId: string;
   authorize(): void;
-  attempt(deferred: boolean): void;
+  attempt(admit?: () => void): void;
 }
 
 function trySettlement(write: () => void) {
@@ -240,27 +239,38 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
     checkOwner();
     authorize();
   }
-  async function settle(operationId: string, authorize: () => void, attempt: PendingSettlement['attempt']) {
-    if (trySettlement(() => attempt(false))) return true;
+  async function withinBusyBudget(attempt: () => boolean) {
+    if (attempt()) return true;
     for (const delay of SETTLEMENT_RETRY_DELAYS) {
       await (ports.waitForSettlementRetry ?? sleep)(delay);
-      if (trySettlement(() => attempt(false))) return true;
+      if (attempt()) return true;
     }
-    pendingSettlements.add({ operationId, authorize, attempt });
     return false;
   }
-  function retrySettlements(operationId?: string) {
-    for (const fact of pendingSettlements) {
-      if (operationId !== undefined && fact.operationId !== operationId) continue;
-      try { receiptCheck(fact.authorize); }
-      catch { pendingSettlements.delete(fact); continue; }
-      try {
-        if (trySettlement(() => fact.attempt(true))) pendingSettlements.delete(fact);
-      } catch (error) {
-        pendingSettlements.delete(fact);
-        throw error;
-      }
+  async function settle(authorize: () => void, attempt: PendingSettlement['attempt']) {
+    if (await withinBusyBudget(() => trySettlement(() => attempt()))) return true;
+    pendingSettlements.add({ authorize, attempt });
+    return false;
+  }
+  async function settlePending(admission: object) {
+    const admit = () => checkWritable(admittedHold(admission));
+    admit();
+    for (const fact of [...pendingSettlements]) {
+      if (!pendingSettlements.delete(fact)) continue;
+      try { receiptCheck(fact.authorize); } catch { continue; }
+      const settled = await withinBusyBudget(() => {
+        try { admit(); } catch (error) { pendingSettlements.add(fact); throw error; }
+        return trySettlement(() => fact.attempt(admit));
+      });
+      if (!settled) { pendingSettlements.add(fact); return; }
     }
+  }
+  function captureWriteAdmission() {
+    const hold = checkOwner().holdGeneration;
+    ports.assertWritable();
+    const admission = {};
+    admissions.set(admission, hold);
+    return admission;
   }
   function ensureOwner() {
     if (database.pragma('application_id', { simple: true }) !== APPLICATION_ID) fail('INVALID_MERGE_DATABASE');
@@ -429,13 +439,7 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
         return row && JSON.parse(row.receipt);
       });
     },
-    captureWriteAdmission() {
-      const hold = checkOwner().holdGeneration;
-      ports.assertWritable();
-      const admission = {};
-      admissions.set(admission, hold);
-      return admission;
-    },
+    captureWriteAdmission,
     assertWriteAdmission(admission: object) {
       checkWritable(admittedHold(admission));
     },
@@ -452,10 +456,7 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       });
     },
     registerCoordination(start: MergeCoordinationIntent, role: CoordinationRole, admission: object) {
-      const hold = admittedHold(admission);
-      checkWritable(hold);
-      retrySettlements();
-      return write(hold, () => {
+      return write(admittedHold(admission), () => {
         ensureOwner();
         const { id, home, selection, intent, key, stored, previous } = coordinationClaim(start, role);
         if (previous) return { created: false, ...coordinationView(previous) };
@@ -485,14 +486,16 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
         if (!changed.changes) fail('MERGE_OPERATION_MISSING');
       });
     },
-    retrySettlements,
+    settlePending,
+    recoverSettlements: async () => settlePending(captureWriteAdmission()),
     assertReceiptAccess: receiptCheck,
     stopCoordination(operationId: string, authorize: () => void, isHeld: () => boolean) {
-      return settle(operationId, authorize, () => {
+      return settle(authorize, admit => {
         const hold = checkOwner().holdGeneration;
         const deferRelease = isHeld();
         transaction(() => {
           receiptCheck(authorize);
+          admit?.();
           if (!deferRelease) checkWritable(hold);
         }, () => updateCoordination(operationId, 'executor', progress => {
           if (progress.outcome !== 'RESULT_UNKNOWN' || progress.sources.some(item => item.request === 'RESULT_UNKNOWN')) {
@@ -504,20 +507,20 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       });
     },
     settleRetirement(operationId: string, source: Installation, result: 'accepted' | 'rejected', authorize: () => void) {
-      return settle(operationId, authorize, deferred =>
-        transaction(() => receiptCheck(authorize), () => updateCoordination(operationId, 'executor', progress => {
+      return settle(authorize, admit =>
+        transaction(() => { receiptCheck(authorize); admit?.(); }, () => updateCoordination(operationId, 'executor', progress => {
           const item = progress.sources.find(item => installationKey(item.source) === installationKey(source));
           if (progress.outcome !== 'RESULT_UNKNOWN' || item?.request !== 'RESULT_UNKNOWN') return fail('MERGE_RETIREMENT_NOT_PENDING');
           item.request = result;
-          if (deferred && progress.sources.every(entry => entry.request !== 'RESULT_UNKNOWN')) {
+          if (admit && progress.sources.every(entry => entry.request !== 'RESULT_UNKNOWN')) {
             progress.outcome = 'stopped';
           }
           return 1;
         })));
     },
     rememberBusy(operationId: string, authorize: () => void) {
-      return settle(operationId, authorize, () =>
-        transaction(() => receiptCheck(authorize), () => updateCoordination(operationId, 'caller', progress => {
+      return settle(authorize, admit =>
+        transaction(() => { receiptCheck(authorize); admit?.(); }, () => updateCoordination(operationId, 'caller', progress => {
           progress.refusal = 'BUSY';
           return 0;
         })));

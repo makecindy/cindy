@@ -227,7 +227,8 @@ async function fixture(t: TestContext, waitForSettlementRetry?: (delayMs: number
     readImport: (id: string) => executor.ledger.readOperation(id),
     start: (input = request) => coordinator.start(input),
     read: (id: string) => coordinator.read(id),
-    retrySettlementsAfterRelease: () => coordinator.retrySettlements(),
+    recover: () => coordinator.recoverSettlements(),
+    changes: (side: 'caller' | 'executor') => Number((side === 'caller' ? caller : executor).database.prepare('SELECT total_changes()').pluck().get()),
     reopen(readonly = true) {
       executor.database.close(); caller.database.close();
       executor = open('executor', readonly); caller = open('caller', readonly);
@@ -615,6 +616,7 @@ for (const mode of ['IMMEDIATE', 'EXCLUSIVE', 'EXCLUSIVE deferred'] as const) {
       await first;
     }
     if (deferred) {
+      await peer.recoverSettlements();
       assert.deepEqual(await peer.read(waiting.operationId), { ok: false, code: 'BUSY' });
     } else {
       await released.promise;
@@ -631,8 +633,8 @@ for (const mode of ['IMMEDIATE', 'EXCLUSIVE', 'EXCLUSIVE deferred'] as const) {
   });
 }
 
-for (const opportunity of ['release', 'read', 'begin', 'restart'] as const) {
-  test(`exhausted preflight settlement recovers at ${opportunity} with the original store`, async t => {
+for (const opportunity of ['recovery', 'write', 'restart'] as const) {
+  test(`exhausted preflight settlement stays unknown on read until ${opportunity}`, async t => {
     const backoff: number[] = [];
     const f = await fixture(t, async delay => { backoff.push(delay); });
     const writer = f.open('executor').database;
@@ -658,11 +660,19 @@ for (const opportunity of ['release', 'read', 'begin', 'restart'] as const) {
     } finally {
       if (writer.inTransaction) writer.exec('COMMIT');
     }
+    const duringHold = f.changes('executor');
+    await assert.rejects(f.recover(), /PROFILE_HELD/);
+    assert.equal(f.changes('executor'), duringHold);
     f.setHeld(false);
-    if (opportunity === 'release') f.retrySettlementsAfterRelease();
     if (opportunity === 'restart') f.reopen(false);
+    const released = f.changes('executor');
+    const pending = await f.read(request.operationId);
+    assert.equal(f.changes('executor'), released);
+    assert.ok(pending.ok && pending.progress.outcome === 'RESULT_UNKNOWN');
+    assert.equal(f.active(request.operationId), 1);
     const next = { ...request, operationId: 'retry-after-stop', intentId: 'retry-after-stop' };
-    if (opportunity === 'begin') {
+    if (opportunity === 'recovery') await f.recover();
+    if (opportunity === 'write') {
       const restarted = await f.start(next);
       assert.ok(restarted.ok && restarted.progress.outcome === 'completed');
     }
@@ -675,7 +685,7 @@ for (const opportunity of ['release', 'read', 'begin', 'restart'] as const) {
       assert.equal(known.progress.outcome, 'stopped');
       assert.equal(f.active(request.operationId), 0);
     }
-    if (opportunity === 'begin') {
+    if (opportunity === 'write') {
       assert.equal(f.calls.filter(call => call.startsWith('flush:')).length, 6);
       assert.equal(f.calls.filter(call => call === 'import').length, 1);
       assert.deepEqual(f.patches.map(item => item.route), ['/actors/a', '/actors/b', '/actors/c']);
@@ -686,35 +696,95 @@ for (const opportunity of ['release', 'read', 'begin', 'restart'] as const) {
   });
 }
 
-test('an exhausted accepted receipt settles on read without resuming retirement', async t => {
-  const f = await fixture(t, async () => {});
-  const writer = f.open('executor').database;
-  const fetch = globalThis.fetch;
-  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
-    const response = await fetch(...args);
-    if (String(args[0]).endsWith('/actors/a') && args[1]?.method === 'PATCH') {
-      assert.equal(response.status, 200);
-      writer.exec('BEGIN IMMEDIATE');
+for (const entry of ['write', 'recovery'] as const) {
+  test(`an exhausted accepted receipt stays unknown on read until ${entry} settles it`, async t => {
+    let duringBackoff: (() => void) | undefined;
+    const f = await fixture(t, async () => { duringBackoff?.(); });
+    const writer = f.open('executor').database;
+    const fetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+      const response = await fetch(...args);
+      if (String(args[0]).endsWith('/actors/a') && args[1]?.method === 'PATCH') {
+        assert.equal(response.status, 200);
+        writer.exec('BEGIN IMMEDIATE');
+      }
+      return response;
+    });
+    try {
+      const initial = await f.start();
+      assert.ok(initial.ok && initial.progress.sources[0].request === 'RESULT_UNKNOWN');
+    } finally {
+      if (writer.inTransaction) writer.exec('COMMIT');
     }
-    return response;
+    const released = f.changes('executor');
+    const pending = await f.read(request.operationId);
+    assert.equal(f.changes('executor'), released);
+    assert.ok(pending.ok && pending.progress.outcome === 'RESULT_UNKNOWN');
+    assert.deepEqual(pending.progress.sources.map(item => item.request), ['RESULT_UNKNOWN', 'not-dispatched', 'not-dispatched']);
+    if (entry === 'recovery') {
+      writer.exec('BEGIN IMMEDIATE');
+      try {
+        await f.recover();
+        duringBackoff = () => { duringBackoff = undefined; f.setHeld(true); f.setHeld(false); };
+        await assert.rejects(f.recover(), /MERGE_HOLD_CHANGED/);
+      } finally { writer.exec('COMMIT'); }
+      assert.equal(f.changes('executor'), released);
+      await f.recover();
+    } else {
+      const next = await f.start({ ...request, operationId: 'after-receipt', intentId: 'after-receipt' });
+      assert.ok(next.ok && next.progress.outcome === 'stopped');
+    }
+    assert.ok(f.changes('executor') > released);
+    const found = await f.read(request.operationId);
+    assert.ok(found.ok && found.progress.outcome === 'stopped');
+    assert.deepEqual(found.progress.sources.map(item => [item.request, item.attribution]), [
+      ['accepted', 'unproven'], ['not-dispatched', 'unproven'], ['not-dispatched', 'unproven'],
+    ]);
+    f.reopen();
+    assert.deepEqual(await f.read(request.operationId), found);
+    assert.deepEqual(f.patches.map(item => item.route), ['/actors/a']);
+    assert.equal(f.calls.filter(call => call.startsWith('flush:')).length, 6);
+    assert.equal(f.calls.filter(call => call === 'import').length, 1);
   });
-  try {
-    const initial = await f.start();
-    assert.ok(initial.ok && initial.progress.sources[0].request === 'RESULT_UNKNOWN');
-  } finally {
-    if (writer.inTransaction) writer.exec('COMMIT');
-  }
-  const found = await f.read(request.operationId);
-  assert.ok(found.ok && found.progress.outcome === 'stopped');
-  assert.deepEqual(found.progress.sources.map(item => [item.request, item.attribution]), [
-    ['accepted', 'unproven'], ['not-dispatched', 'unproven'], ['not-dispatched', 'unproven'],
-  ]);
-  f.reopen();
-  assert.deepEqual(await f.read(request.operationId), found);
-  assert.deepEqual(f.patches.map(item => item.route), ['/actors/a']);
-  assert.equal(f.calls.filter(call => call.startsWith('flush:')).length, 6);
-  assert.equal(f.calls.filter(call => call === 'import').length, 1);
-});
+
+  test(`a deferred caller BUSY stays unrecorded on read until ${entry} settles it`, async t => {
+    const f = await fixture(t, async () => {});
+    f.loseFlush('b');
+    const first = await f.start();
+    assert.ok(first.ok && first.progress.outcome === 'RESULT_UNKNOWN');
+    const effects = [...f.calls];
+    const writer = f.open('caller').database;
+    const fetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+      const response = await fetch(...args);
+      if (String(args[0]).includes('/device/') && (await response.clone().json()).code === 'BUSY') writer.exec('BEGIN EXCLUSIVE');
+      return response;
+    });
+    const waiting = { ...intent, intentId: 'busy-intent', operationId: 'busy-operation' };
+    const peer = f.makePeer();
+    try {
+      assert.deepEqual(await peer.start(waiting), { ok: false, code: 'BUSY' });
+    } finally {
+      if (writer.inTransaction) writer.exec('COMMIT');
+    }
+    const released = [f.changes('caller'), f.changes('executor')];
+    const pending = await peer.read(waiting.operationId);
+    assert.deepEqual([f.changes('caller'), f.changes('executor')], released);
+    assert.deepEqual(pending, { ok: false, code: 'RESULT_UNKNOWN', operationId: waiting.operationId });
+    if (entry === 'recovery') await peer.recoverSettlements();
+    else {
+      f.setOffline();
+      assert.deepEqual(await peer.start({ ...intent, intentId: 'offline-intent' }), { ok: false, code: 'OFFLINE' });
+    }
+    assert.ok(f.changes('caller') > released[0]);
+    assert.deepEqual(await peer.read(waiting.operationId), { ok: false, code: 'BUSY' });
+    f.reopen();
+    assert.deepEqual(await f.makePeer().read(waiting.operationId), { ok: false, code: 'BUSY' });
+    assert.deepEqual(f.requests, [COMPANION_CLOUD_CAPS_CHANNEL, 'start', COMPANION_CLOUD_CAPS_CHANNEL, 'read']);
+    assert.deepEqual(f.calls, effects);
+    assert.deepEqual(f.patches, []);
+  });
+}
 
 for (const change of ['owner', 'db', 'authorization'] as const) {
   test(`${change} change during local settlement backoff prevents the receipt write`, async t => {

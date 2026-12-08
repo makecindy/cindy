@@ -52,9 +52,8 @@ export function createCompanionMergeCoordinator(ports: {
   }
 
   return {
-    retrySettlements: () => ledger.retrySettlements(),
+    recoverSettlements: () => ledger.recoverSettlements(),
     async read(operationId: string): Promise<MergeAnswer> {
-      ledger.retrySettlements(operationId);
       const saved = readRecorded(operationId);
       if (!saved) return unknown(operationId);
       const observations = new Map<string, 'enabled' | 'disabled'>();
@@ -74,7 +73,6 @@ export function createCompanionMergeCoordinator(ports: {
     async start(incoming: MergeCoordinationRequest): Promise<MergeAnswer> {
       if (incoming.homeDeviceId !== ports.selfDeviceId) return { ok: false, code: 'HOME_CONFLICT' };
       ports.assertReadable(incoming);
-      ledger.retrySettlements(incoming.operationId);
       const previous = ledger.findCoordination(incoming, 'executor');
       if (previous) return recorded(incoming.operationId, previous.progress);
       const admission = ledger.captureWriteAdmission();
@@ -86,6 +84,8 @@ export function createCompanionMergeCoordinator(ports: {
         if (target) execution.assertCopyCurrent(target);
       };
       const fence = { assertCurrent };
+      assertCurrent();
+      await ledger.settlePending(admission);
       assertCurrent();
       let claim;
       try { claim = ledger.registerCoordination(incoming, 'executor', admission); }
@@ -229,7 +229,6 @@ export function createCompanionMergePeer(ports: {
   async function read(request: MergeCoordinationRequest): Promise<MergeAnswer> {
     const access = ports.captureAccess(request);
     access.read();
-    ledger.retrySettlements(request.operationId);
     if (ledger.readCoordination(request.operationId)?.progress.refusal === 'BUSY') return { ok: false, code: 'BUSY' };
     let reply: MergeAnswer;
     try {
@@ -244,7 +243,7 @@ export function createCompanionMergePeer(ports: {
   }
 
   return {
-    retrySettlements: () => ledger.retrySettlements(),
+    recoverSettlements: () => ledger.recoverSettlements(),
     async start(intent: MergeCoordinationIntent): Promise<MergeAnswer> {
       const found = ledger.findCoordination(intent, 'caller');
       if (found) return read(found.request);
@@ -252,6 +251,7 @@ export function createCompanionMergePeer(ports: {
       const admission = ledger.captureWriteAdmission();
       const check = () => { ledger.assertWriteAdmission(admission); access.write(); };
       check();
+      await ledger.settlePending(admission);
       const caps = await ports.caps(intent.homeDeviceId, access.read).catch(() => undefined);
       check();
       if (caps?.online === false) return { ok: false, code: 'OFFLINE' };
