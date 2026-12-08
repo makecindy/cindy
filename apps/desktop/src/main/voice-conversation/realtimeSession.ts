@@ -1085,8 +1085,8 @@ export class RealtimeVoiceSession {
         return;
       }
       if (this.ready && this.adapter.isDashScope && errorType === 'invalid_request_error') {
-        this.adapter.dashScopeBridge?.consumeLastErrorRejectedResponse();
-        const lostResponse = this.awaitingResponse;
+        const attribution = this.adapter.dashScopeBridge?.consumeLastErrorRejectedResponse();
+        const lostResponse = this.awaitingResponse && attribution !== 'other';
         if (lostResponse) {
           this.awaitingResponse = false;
           this.explicitResponse = false;
@@ -1097,6 +1097,7 @@ export class RealtimeVoiceSession {
         (this.deps.log?.warn ?? this.deps.log?.info)?.('native realtime request rejected', {
           errorCode,
           errorType,
+          attribution,
           lostResponse,
         });
         this.deps.emit({ type: 'realtime-request-rejected' });
@@ -1665,7 +1666,6 @@ export class RealtimeVoiceSession {
     clearTimeout(tool.timer);
     const id = tool.inputId;
     tool.handled = true;
-    this.runningTools.add(tool);
     const responseKind = this.responseKinds.get(tool.responseId);
     const isToolsDisabledTurn =
       responseKind === 'greeting' ||
@@ -1676,15 +1676,14 @@ export class RealtimeVoiceSession {
       ? ++this.disabledTurnToolRefusals <= MAX_DISABLED_TURN_TOOL_REFUSALS
       : true;
     if (this.adapter.isGeminiLive && isToolsDisabledTurn && !allowDisabledTurnContinuation) {
-      clearTimeout(tool.timer);
       if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
-      tool.handled = true;
       (this.deps.log?.warn ?? this.deps.log?.info)?.('realtime disabled-turn tool call dropped', {
         responseId: tool.responseId,
         tool: tool.name,
       });
       return;
     }
+    this.runningTools.add(tool);
     const alreadySpoke = this.spokenResponses.has(tool.responseId);
     try {
       this.deps.assertCurrent();

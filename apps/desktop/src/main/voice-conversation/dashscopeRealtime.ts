@@ -171,7 +171,7 @@ export class DashScopeRealtimeBridge {
   private readonly syntheticPredecessors = new Map<string, string | null>();
   private lastSyntheticEventId: string | null = null;
   private pendingSessionUpdates: Array<string | null> = [];
-  private lastErrorRejectedResponse = false;
+  private lastErrorAttribution: 'response' | 'other' | 'unknown' | null = null;
 
   constructor(acceptLanguage?: string | null) {
     this.narrationLanguage = initialDashScopeNarrationLanguage(acceptLanguage);
@@ -191,10 +191,10 @@ export class DashScopeRealtimeBridge {
     return this.syntheticPredecessors.size;
   }
 
-  consumeLastErrorRejectedResponse(): boolean {
-    const rejected = this.lastErrorRejectedResponse;
-    this.lastErrorRejectedResponse = false;
-    return rejected;
+  consumeLastErrorRejectedResponse(): 'response' | 'other' | 'unknown' | null {
+    const attribution = this.lastErrorAttribution;
+    this.lastErrorAttribution = null;
+    return attribution;
   }
 
   private visiblePrevious(event: WireEvent): Record<string, string | null> {
@@ -337,32 +337,32 @@ export class DashScopeRealtimeBridge {
 
   private reconcileError(error: Record<string, unknown>): {
     hideEventId: boolean;
-    rejectedResponse: boolean;
+    attribution: 'response' | 'other' | 'unknown';
   } {
     const reference = error.event_id;
     const param = error.param;
     const family = typeof param === 'string' ? param.split('.', 1)[0] : null;
     if (typeof reference === 'string' && reference === this.lastSyntheticEventId) {
       this.lastSyntheticEventId = null;
-      return { hideEventId: true, rejectedResponse: false };
+      return { hideEventId: true, attribution: 'other' };
     }
     if (typeof reference === 'string') {
       const updateIdx = this.pendingSessionUpdates.findIndex((id) => id === reference);
       if (updateIdx !== -1) {
         this.pendingSessionUpdates.splice(updateIdx, 1);
-        return { hideEventId: false, rejectedResponse: false };
+        return { hideEventId: false, attribution: 'other' };
       }
     } else if (family === 'session' && this.pendingSessionUpdates.length > 0) {
       this.pendingSessionUpdates.shift();
-      return { hideEventId: false, rejectedResponse: false };
+      return { hideEventId: false, attribution: 'other' };
     }
     if (family === 'session') {
-      return { hideEventId: false, rejectedResponse: false };
+      return { hideEventId: false, attribution: 'other' };
     }
     const rejectedInput = this.rejectedTurnInput(reference, param, family);
     if (rejectedInput) {
       this.turnInputs = this.turnInputs.filter((known) => known !== rejectedInput);
-      return { hideEventId: false, rejectedResponse: false };
+      return { hideEventId: false, attribution: 'other' };
     }
     const rejectedResponse = this.responseStarts.find((start) =>
       typeof reference === 'string'
@@ -371,9 +371,12 @@ export class DashScopeRealtimeBridge {
     );
     if (rejectedResponse) {
       this.responseStarts = this.responseStarts.filter((start) => start !== rejectedResponse);
-      return { hideEventId: false, rejectedResponse: this.responseStarts.length === 0 };
+      return {
+        hideEventId: false,
+        attribution: this.responseStarts.length === 0 ? 'response' : 'other',
+      };
     }
-    return { hideEventId: false, rejectedResponse: false };
+    return { hideEventId: false, attribution: 'unknown' };
   }
 
   prepareOutgoing(event: WireEvent, options?: { historyReplay?: boolean }): WireEvent[] {
@@ -555,7 +558,7 @@ export class DashScopeRealtimeBridge {
     if (kind === 'error') {
       const rawError = isPlainObject(event.error) ? event.error : {};
       const reconciled = this.reconcileError(rawError);
-      this.lastErrorRejectedResponse = reconciled.rejectedResponse;
+      this.lastErrorAttribution = reconciled.attribution;
       const message = rawError.message;
       const fallbackType =
         typeof message === 'string' && message.includes('InternalError.Algo.InvalidParameter')

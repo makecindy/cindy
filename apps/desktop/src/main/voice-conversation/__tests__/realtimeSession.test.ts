@@ -3462,6 +3462,41 @@ describe('DashScope native realtime session', () => {
     expect(f.session.isStopped()).toBe(false);
   });
 
+  it('keeps a queued task result waiting when an unrelated session request is rejected', async () => {
+    const f = await fixture('qwen-audio-realtime', undefined, undefined, true);
+    expect(f.session.speakOpeningGreeting('我在，可以开始了。')).toBe(true);
+    await f.drainEvents();
+    const creates = () => f.received.filter((e) => e.type === 'response.create');
+    expect(creates()).toHaveLength(1);
+    expect(f.session.deliverResult('task-queued', 'queued result')).toBe(true);
+    await f.drainEvents();
+    expect(creates()).toHaveLength(1);
+
+    f.send({
+      type: 'error',
+      error: {
+        type: 'invalid_request_error',
+        code: 'COMMON_ERROR',
+        param: 'session',
+        message: 'session update rejected',
+      },
+    });
+    await f.drainEvents();
+    expect(creates()).toHaveLength(1);
+    expect(f.session.isStopped()).toBe(false);
+
+    f.send({ type: 'response.created', response: { id: 'resp-greeting' } });
+    f.send({ type: 'response.done', response: { id: 'resp-greeting', status: 'completed' } });
+    await vi.waitFor(() => expect(creates()).toHaveLength(2));
+    expect(
+      f.received.some(
+        (e) =>
+          e.type === 'conversation.item.create' && JSON.stringify(e.item ?? {}).includes('queued result'),
+      ),
+    ).toBe(true);
+    f.session.stop();
+  });
+
   it('keeps a reply out of reconnect history until its playback has finished', async () => {
     let clock = 1_000_000;
     const interruptedPlaying = vi.fn();
@@ -3570,6 +3605,11 @@ describe('DashScope native realtime session', () => {
     await vi.waitFor(() => expect(logs).toContain('realtime disabled-turn tool call dropped'));
     expect(toolCalls()).toBe(2);
     expect(JSON.stringify(sent.filter((m) => Boolean(m.toolResponse)))).not.toContain('fc_3');
+
+    expect(session.deliverResult('task-after-drop', 'narration after drop')).toBe(true);
+    await vi.waitFor(() =>
+      expect(sent.some((m) => JSON.stringify(m.clientContent ?? {}).includes('narration after drop'))).toBe(true),
+    );
     session.stop();
   });
 });

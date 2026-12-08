@@ -280,6 +280,21 @@ describe('DashScopeRealtimeBridge', () => {
     ]);
   });
 
+  it('does not classify unrelated request errors as the awaited response', () => {
+    const bridge = new DashScopeRealtimeBridge();
+    bridge.handleIncoming({
+      type: 'error',
+      error: { type: 'invalid_request_error', param: 'session', message: 'bad session' },
+    });
+    expect(bridge.consumeLastErrorRejectedResponse()).toBe('other');
+    bridge.handleIncoming({
+      type: 'error',
+      error: { type: 'invalid_request_error', message: 'unattributed rejection' },
+    });
+    expect(bridge.consumeLastErrorRejectedResponse()).toBe('unknown');
+    expect(bridge.consumeLastErrorRejectedResponse()).toBeNull();
+  });
+
   it('reconciles rejected commit and response errors to keep trigger tracking in sync', () => {
     const bridge = new DashScopeRealtimeBridge();
     bridge.prepareOutgoing({ type: 'input_audio_buffer.commit', event_id: 'bad_commit' });
@@ -305,7 +320,7 @@ describe('DashScopeRealtimeBridge', () => {
         message: 'failed',
       },
     });
-    expect(bridge.consumeLastErrorRejectedResponse()).toBe(true);
+    expect(bridge.consumeLastErrorRejectedResponse()).toBe('response');
     bridge.handleIncoming({
       type: 'input_audio_buffer.committed',
       event_id: 'v1',
