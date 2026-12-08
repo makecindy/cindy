@@ -144,3 +144,19 @@ it('skips settlement, snapshot flush, and route lock when target is already arch
   const getStage = h.routeLock.mock.calls[0]?.[3] as (() => string | undefined) | undefined;
   expect(getStage?.()).toBe('scheduler:quiet-run-archive:commit');
 });
+
+it('fences archiveQuietScheduledTarget with caller assertOwner under route lock and beforeWrite', async () => {
+  let ownerCurrent = true;
+  const assertOwner = () => {
+    if (!ownerCurrent) throw new Error('Account switched');
+  };
+  h.row = { status: 'active', pinnedAt: null, queued: 0, snoozedAt: null, worktreePath: null };
+  let wrote = false;
+  h.patch.mockImplementationOnce(async (_id, _patch, options) => {
+    ownerCurrent = false;
+    options.beforeWrite();
+    wrote = true;
+  });
+  await expect(archiveQuietScheduledTarget('active-task', 1000, 500, assertOwner)).rejects.toThrow('Account switched');
+  expect(wrote).toBe(false);
+});

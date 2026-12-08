@@ -54,27 +54,36 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       return row?.archivedAt ?? null;
     },
 
-    async archiveIfUntouched(id: string, since: number, archivedAt: number | null = null): Promise<void> {
-      ports.assertOwner?.();
+    async archiveIfUntouched(
+      id: string,
+      since: number,
+      archivedAt: number | null = null,
+      assertCallerOwner?: () => void,
+    ): Promise<void> {
+      const assertCurrent = () => {
+        ports.assertOwner?.();
+        assertCallerOwner?.();
+      };
+      assertCurrent();
       const earlyRow = await getDbClient().queryOne<{ status: string }>(
         'SELECT s.status FROM sessions s WHERE s.id = ?', [id],
       );
-      ports.assertOwner?.();
+      assertCurrent();
       if (!earlyRow || earlyRow.status !== 'active') return;
       if (ports.waitForSettlement) {
         await ports.waitForSettlement(id, since);
-        ports.assertOwner?.();
+        assertCurrent();
       }
       if (!untouched(id, since)) return;
       if (ports.flushQueueSnapshots) {
         await ports.flushQueueSnapshots(id);
-        ports.assertOwner?.();
+        assertCurrent();
       }
       if (!untouched(id, since)) return;
 
       let stage = 'scheduler:quiet-run-archive:check';
       await withSessionRouteLock(id, async () => {
-        ports.assertOwner?.();
+        assertCurrent();
         const db = getDbClient();
         const row = await db.queryOne<ArchiveCandidateRow & { snoozedAt: number | null }>(CANDIDATE_SQL, [id]);
         if (!row || row.status !== 'active' || row.pinnedAt != null || row.queued
@@ -84,7 +93,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
 
         const superseded = new Error('Quiet round no longer owns the idle task');
         const beforeWrite = () => {
-          ports.assertOwner?.();
+          assertCurrent();
           if (!untouched(id, since)) throw superseded;
         };
         try {

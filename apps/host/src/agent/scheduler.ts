@@ -285,7 +285,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...deps,
           hookEnv: buildHostScheduleHookEnv,
           readTargetArchivedAt: hostQuietArchive.targetArchivedAt,
-          rearchiveDeferredTarget: hostQuietArchive.archiveIfUntouched,
+          rearchiveDeferredTarget: (sessionId, sinceMs, archivedAt, assertCallerOwner) =>
+            hostQuietArchive.archiveIfUntouched(sessionId, sinceMs, archivedAt, assertCallerOwner),
           modelGroupStart: ports.modelGroupStart,
           ...(ports.recoverBoundModelGroup ? {
             recoverBoundModelGroup: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => {

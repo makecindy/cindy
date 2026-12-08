@@ -16,6 +16,7 @@ export interface RestoreScheduledTargetOptions {
   allowUnrestoredWorktreeFallback?: boolean;
   restoreArchivedStatus?: boolean;
   routeLockHeld?: boolean;
+  onArchivedStatusRestored?: () => void;
 }
 
 export function createScheduledTargetRestorer(runtime: {
@@ -46,6 +47,7 @@ return async function restoreScheduledTarget(
     if (target.status === 'archived' && restoreArchivedStatus) {
       stage = 'scheduler:restore-target:unarchive';
       await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
+      options?.onArchivedStatusRestored?.();
     } else if (target.status === 'archived') {
       const current = await runtime.getSessionRowSnapshotStrict(sessionId);
       if (!current || current.status === 'deleted' || (current.status === 'archived' && isManagedScheduledTarget(current))) {

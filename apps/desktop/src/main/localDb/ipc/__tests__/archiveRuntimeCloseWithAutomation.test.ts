@@ -157,9 +157,10 @@ describe('archive runtime close with active bound automations', () => {
     expect(h.removeWorktreeForSession).not.toHaveBeenCalled();
   });
 
-  it('serializes active automation binding writes against in-flight worktree resource locks on archived tasks', async () => {
+  it.each(['archived', 'active'] as const)('serializes active automation binding writes against in-flight worktree resource locks on %s tasks', async (status) => {
+    const taskId = `task-lock-${status}`;
     sqlite.prepare('INSERT INTO sessions (id, status, source, working_dir, worktree_path, remote_host_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run('task-lock', 'archived', 'desktop', WORKTREE_PATH, WORKTREE_PATH, null);
+      .run(taskId, status, 'desktop', WORKTREE_PATH, WORKTREE_PATH, null);
 
     const events: string[] = [];
     const lockAcquired = Promise.withResolvers<void>();
@@ -173,7 +174,7 @@ describe('archive runtime close with active bound automations', () => {
     });
 
     await lockAcquired.promise;
-    const activation = withAutomationBindingWorktreeLock(h.db as never, 'task-lock', async () => {
+    const activation = withAutomationBindingWorktreeLock(h.db as never, taskId, async () => {
       events.push('activate:write');
     });
 

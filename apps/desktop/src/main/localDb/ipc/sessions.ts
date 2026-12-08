@@ -898,7 +898,6 @@ export async function withAutomationBindingWorktreeLock<T>(
   if (!trimmedId) return work();
   let row:
     | {
-        status: string;
         workingDir: string | null;
         worktreePath: string | null;
         remoteHostId: string | null;
@@ -907,7 +906,6 @@ export async function withAutomationBindingWorktreeLock<T>(
   try {
     [row] = await db
       .select({
-        status: sessions.status,
         workingDir: sessions.workingDir,
         worktreePath: sessions.worktreePath,
         remoteHostId: sessions.remoteHostId,
@@ -919,7 +917,7 @@ export async function withAutomationBindingWorktreeLock<T>(
     if (isMissingSchemaError(error)) return work();
     throw error;
   }
-  if (!row || row.status !== 'archived' || row.remoteHostId) return work();
+  if (!row || row.remoteHostId) return work();
   const root =
     (row.worktreePath ? managedWorktreeRoot(row.worktreePath) : null) ??
     (row.workingDir ? managedWorktreeRoot(row.workingDir) : null);

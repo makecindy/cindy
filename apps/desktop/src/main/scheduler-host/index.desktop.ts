@@ -134,7 +134,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         ),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       readTargetArchivedAt: readScheduledTargetArchivedAt,
-      rearchiveDeferredTarget: archiveQuietScheduledTarget,
+      rearchiveDeferredTarget: (sessionId, sinceMs, archivedAt, assertOwner) =>
+        archiveQuietScheduledTarget(sessionId, sinceMs, archivedAt, assertOwner),
       onModelDispatched: recordDispatchedModel,
       applyPiModelSelectionUnderLock: applyPiImModelSelectionUnderLock,
       resolveModelSelection: (selection, location) => {
