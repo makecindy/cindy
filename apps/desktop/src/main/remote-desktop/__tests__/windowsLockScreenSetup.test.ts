@@ -166,4 +166,31 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
     expect(await readWindowsDesktopSupport()).toBe('missing');
     expect(execFile).toHaveBeenCalledTimes(3);
   });
+
+  it('does not retry a probe that already burned its time budget', async () => {
+    helperPrints('ready');
+    desktopOpen.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      throw new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE');
+    });
+    expect(await readWindowsDesktopSupport()).toBe('missing');
+    expect(desktopOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('verifies a fresh install instead of joining a read that started during it', async () => {
+    const callbacks: Array<(stdout: string) => void> = [];
+    execFile.mockImplementation((_binary, _args, _options, callback) => {
+      callbacks.push((stdout) => callback(null, { stdout, stderr: '' }));
+    });
+    const setup = configureWindowsDesktopSupport(true);
+    await vi.waitFor(() => expect(callbacks).toHaveLength(1));
+    const raced = readWindowsDesktopSupport();
+    await vi.waitFor(() => expect(callbacks).toHaveLength(2));
+    callbacks[0]('ready');
+    await vi.waitFor(() => expect(callbacks).toHaveLength(3));
+    callbacks[2]('ready');
+    expect(await setup).toBeUndefined();
+    callbacks[1]('missing');
+    expect(await raced).toBe('missing');
+  });
 });

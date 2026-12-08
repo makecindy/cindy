@@ -204,6 +204,7 @@ export class WindowsDesktopSetupError extends Error {
 const SUPPORT_READY_TTL_MS = 30_000;
 const PROBE_ATTEMPTS = 2;
 const PROBE_RETRY_MS = 300;
+const PROBE_RETRY_WINDOW_MS = 1_000;
 let supportEpoch = 0;
 let supportReadyUntil = 0;
 let supportReading: Promise<WindowsDesktopSupport | undefined> | null = null;
@@ -239,13 +240,17 @@ async function probeWindowsDesktopSupport(): Promise<WindowsDesktopSupport | und
     log.warn('lock-screen setup unavailable:', readWindowsDesktopDetail(stdout) ?? status);
     return 'unavailable';
   }
+  const startedAt = performance.now();
   for (let attempt = 1; ; attempt += 1) {
     try {
       const connection = await openWindowsDesktopConnection({ mode: 'probe' });
       connection.close();
       return 'ready';
     } catch (error) {
-      if (attempt >= PROBE_ATTEMPTS) {
+      if (
+        attempt >= PROBE_ATTEMPTS ||
+        performance.now() - startedAt >= PROBE_RETRY_WINDOW_MS
+      ) {
         log.warn('service is running but refused a pipe probe', error);
         return 'missing';
       }
@@ -283,6 +288,7 @@ export async function configureWindowsDesktopSupport(enabled: boolean): Promise<
       : ['--elevate-uninstall'];
     await exec(binary, args, { timeout: 130_000, maxBuffer: 1024, windowsHide: true });
     if (enabled) {
+      resetWindowsDesktopSupportCache();
       const support = await readWindowsDesktopSupport();
       if (support !== 'ready') {
         log.warn('lock-screen setup finished but the service reports', support);

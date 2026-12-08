@@ -407,8 +407,8 @@ export class DesktopInputHost {
       if (platform === 'win32' && !this.runtime.platform) {
         const support = await readWindowsDesktopSupport();
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-        const secureDesktop =
-          support === 'missing' && (await readDesktopLockState()) === 'locked';
+        const lockState = support === 'missing' ? await readDesktopLockState() : 'unlocked';
+        const secureDesktop = support === 'missing' && lockState !== 'unlocked';
         if (support !== 'missing' || secureDesktop) {
           const attempts = support === 'ready' ? 1 : 2;
           let failure: unknown;
@@ -431,7 +431,7 @@ export class DesktopInputHost {
               failure = error;
             }
           }
-          if (secureDesktop || (await readDesktopLockState()) === 'locked') {
+          if (secureDesktop && (await readDesktopLockState()) !== 'unlocked') {
             log.warn('Windows lock-screen input needs the system service', failure);
             throw new Error('DESKTOP_INPUT_UNAVAILABLE');
           }
