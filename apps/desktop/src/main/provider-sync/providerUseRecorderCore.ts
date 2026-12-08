@@ -250,7 +250,7 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
       if (!view) return 'idle';
       const known = mine.entries.get(recordId(fact));
       if (known) {
-        if (known.def?.hash === hash || own(view.index.entries, known.key)?.deleted) continue;
+        if ((known.def?.hash === hash && !known.defPending) || own(view.index.entries, known.key)?.deleted) continue;
         const at = known.defPending?.hash === hash ? known.defPending.at : ports.now();
         const base = known.def?.stamp;
         const change = { fingerprint: hash, at, ...(base ? { base } : {}) };

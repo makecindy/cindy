@@ -10,7 +10,7 @@ import {
 import { AccountPreferenceError, createAccountPreferences } from '../../account-preferences/accountPreferencesCore.js';
 import { providerIdDigest, type LocalProviderFact, type ProviderIdScope } from '../localProviderFacts.js';
 import { createProviderSync } from '../providerSyncCore.js';
-import { PROVIDER_USE_RECORD_MAX_DELAY_MS, createProviderUseRecorder } from '../providerUseRecorderCore.js';
+import { PROVIDER_USE_RECORD_DELAY_MS, PROVIDER_USE_RECORD_MAX_DELAY_MS, createProviderUseRecorder } from '../providerUseRecorderCore.js';
 import { chatServer, disk, type Session } from './providerSyncFixtures.js';
 
 const STUDIO = 'studio-1';
@@ -937,6 +937,27 @@ describe('recording this computer in the account\'s provider list', () => {
       studio.session.online = true;
       await vi.advanceTimersByTimeAsync(PROVIDER_USE_RECORD_MAX_DELAY_MS);
       expect(defined(server, 'deepseek')).toEqual(placed('https://deepseek.example/v2'));
+    });
+
+    it('writes the original fingerprint again when the intervening edit was saved but its reply was lost', async () => {
+      const server = chatServer();
+      const studio = await recorded(server, { id: STUDIO }, [api('deepseek')]);
+      server.loseNextReply();
+      studio.local.providers = [api('deepseek', { baseUrl: 'https://deepseek.example/v2' })];
+      studio.recorder.schedule();
+      await vi.advanceTimersByTimeAsync(PROVIDER_USE_RECORD_DELAY_MS);
+      expect(defined(server, 'deepseek')).toEqual(placed('https://deepseek.example/v2', STUDIO));
+      const interveningStamp = defined(server, 'deepseek')!.updatedAt as number;
+
+      server.log.length = 0;
+      await studio.changed([api('deepseek')]);
+      expect(defined(server, 'deepseek')).toEqual(placed('https://deepseek.example/v1', STUDIO));
+      expect(defined(server, 'deepseek')!.updatedAt).toBeGreaterThan(interveningStamp);
+      expect(posts(server)).toEqual([`POST ${definitionOf('deepseek')}`]);
+
+      server.log.length = 0;
+      await studio.changed();
+      expect(server.log).toEqual([]);
     });
 
     it('does not undo a later edit from another computer with one made earlier that could not be sent', async () => {
