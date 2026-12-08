@@ -25,7 +25,7 @@ export function BotGroupMessageEditBox({
   attachments,
 }: BotGroupMessageEditBoxProps) {
   const { t } = useTranslation();
-  const [text, setText] = useState(edit.loadText);
+  const [text, setText] = useState(() => edit.getDraftText?.() ?? edit.loadText);
   const [stoppingVoice, setStoppingVoice] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastLoadNonceRef = useRef(edit.loadNonce);

@@ -848,11 +848,15 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           })}>
           <div ref={contentRef} className="flex min-w-0 flex-col">
             <ThreadMessageWindow items={[
-              { key: 'root', messageId: root?.id },
+              { key: 'root', messageId: root?.id, keepMounted: Boolean(root?.id && editingMessageId === root.id) },
               ...(hasMore ? [{ key: 'earlier' }] : []),
               ...liveEntries.map(entry => entry.kind === 'work'
                 ? { key: `work:${entry.value.executionId ?? entry.value.member.botId}`, keepMounted: true }
-                : { key: adoptedKeysRef.current.get(entry.value.id) ?? entry.value.id, messageId: entry.value.id }),
+                : {
+                    key: adoptedKeysRef.current.get(entry.value.id) ?? entry.value.id,
+                    messageId: entry.value.id,
+                    keepMounted: editingMessageId === entry.value.id,
+                  }),
             ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} focus={focus} onLocated={onLocated}
               renderItem={itemIndex => {
                 if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies">

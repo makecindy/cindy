@@ -39,7 +39,10 @@ vi.mock('node:http', async () => {
       end: (data?: string) => {
         void Promise.resolve().then(() => fixture.handle(new URL(url).pathname.slice(3) + new URL(url).search, options.method, data ? JSON.parse(data) : undefined))
           .then(result => {
-            const response = Object.assign(new EventEmitter(), { statusCode: result?.status ?? 200 });
+            const response = Object.assign(new EventEmitter(), {
+              statusCode: result?.status ?? 200,
+              headers: (result as { headers?: Record<string, string> } | undefined)?.headers ?? {},
+            });
             callback(response);
             response.emit('data', Buffer.from(JSON.stringify(result?.body ?? {})));
             response.emit('end');
@@ -569,7 +572,7 @@ describe('server group feature parity', () => {
     const patchCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
     const continueCalls: Array<{ route: string; body: Record<string, unknown> }> = [];
     let continueAttempts = 0;
-    let continueErrorMode: 'normal' | 'plan_open' = 'normal';
+    let continueErrorMode: 'normal' | 'plan_open' | 'rate_limited' = 'normal';
     let serverExecutions: Array<{ id: string; source_message_id: string; status: string; plan_id: string | null }> = [
       { id: execution.id, source_message_id: msgId, status: 'running', plan_id: null },
     ];
@@ -606,6 +609,9 @@ describe('server group feature parity', () => {
         continueCalls.push({ route, body: body as Record<string, unknown> });
         if (continueErrorMode === 'plan_open') {
           return { status: 409, body: { error: { code: 'PLAN_OPEN' } } };
+        }
+        if (continueErrorMode === 'rate_limited') {
+          return { status: 429, headers: { 'retry-after': '60' }, body: { error: { code: 'RATE_LIMITED' } } };
         }
         continueAttempts += 1;
         if (continueAttempts === 1) {
@@ -701,12 +707,19 @@ describe('server group feature parity', () => {
     });
     expect(planBlocked).toEqual({ ok: true, revision: 5, rerun: 'blocked_by_plan' });
     expect(continueCalls).toHaveLength(4);
+
+    continueErrorMode = 'rate_limited';
+    const rateLimited = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'rate limited edit', expectedRevision: 5, clientId: 'edit-op-rate-1', rerunIfActive: true,
+    });
+    expect(rateLimited).toEqual({ ok: true, revision: 6, rerun: 'stop_timeout' });
+    expect(continueCalls).toHaveLength(5);
     continueErrorMode = 'normal';
     serverExecutions = [];
 
     forcePatchConflict = true;
     const raceConflict = await service.chatServer!.editMessage!({
-      groupId: roomId, messageId: msgId, text: 'race edit', expectedRevision: 5, clientId: 'edit-op-race-1',
+      groupId: roomId, messageId: msgId, text: 'race edit', expectedRevision: 6, clientId: 'edit-op-race-1',
     });
     expect(raceConflict).toEqual({
       ok: false,

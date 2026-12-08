@@ -28,6 +28,7 @@ export interface BotGroupInlineEditProps {
   activeWorkMode: BotGroupEditActiveWorkMode;
   loadNonce: number;
   loadText: string;
+  getDraftText?: () => string;
   onSubmit: (text: string, options?: { overwriteConflict?: boolean }) => Promise<boolean>;
   onReloadLatest: () => void;
   onCancel: () => void;
@@ -324,6 +325,8 @@ export function useBotGroupMessageEdit(options: {
     [assistantDeviceWaits, hasOpenPlan, session, speakers],
   );
 
+  const getDraftText = useCallback(() => draftTextRef.current, []);
+
   const editSession = useMemo<BotGroupInlineEditProps | null>(() => {
     if (!session) return null;
     return {
@@ -336,12 +339,13 @@ export function useBotGroupMessageEdit(options: {
       activeWorkMode,
       loadNonce: session.loadNonce,
       loadText: session.loadText,
+      getDraftText,
       onSubmit,
       onReloadLatest,
       onCancel,
       onDraftTextChange,
     };
-  }, [activeWorkMode, onCancel, onDraftTextChange, onReloadLatest, onSubmit, session]);
+  }, [activeWorkMode, getDraftText, onCancel, onDraftTextChange, onReloadLatest, onSubmit, session]);
 
   return {
     editingMessageId: session?.messageId ?? null,

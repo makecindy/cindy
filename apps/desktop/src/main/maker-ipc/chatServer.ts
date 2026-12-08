@@ -2947,6 +2947,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         for (const [key, entry] of pendingEditReruns) {
           if (now - entry.createdAt > 5 * 60_000) pendingEditReruns.delete(key);
         }
+        const clearPendingEditRerun = (match: { clientId: string; targetRevision: number; continueOpId: string }) => {
+          const entry = pendingEditReruns.get(rerunKey);
+          if (
+            entry
+            && entry.clientId === match.clientId
+            && entry.targetRevision === match.targetRevision
+            && entry.continueOpId === match.continueOpId
+          ) {
+            pendingEditReruns.delete(rerunKey);
+          }
+        };
         const runPendingEditRerun = async (continueOpId: string) => {
           const deadline = Date.now() + 12_000;
           const delays = [150, 250, 400, 500];
@@ -2969,13 +2980,16 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 rerun = 'skipped';
                 break;
               }
-              const remaining = deadline - Date.now();
-              if (remaining <= 0) {
+              const currentTime = Date.now();
+              const remaining = deadline - currentTime;
+              const serverRetryAt = chatRetryDeadline(continueError);
+              if (remaining <= 0 || serverRetryAt > deadline) {
                 rerun = 'stop_timeout';
                 break;
               }
               if (waitingStop) executionCore.checkRoomLeases(room);
-              const waitMs = Math.min(delays[Math.min(attempt, delays.length - 1)]!, remaining);
+              const serverWaitMs = serverRetryAt > currentTime ? serverRetryAt - currentTime : 0;
+              const waitMs = Math.max(Math.min(delays[Math.min(attempt, delays.length - 1)]!, remaining), serverWaitMs);
               attempt += 1;
               await new Promise(resolve => setTimeout(resolve, waitMs));
             }
@@ -3006,7 +3020,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               if (planning.get(room)?.sourceMessageId === i.messageId) retirePlanning(room);
               executionCore.checkRoomLeases(room);
               const rerun = await runPendingEditRerun(pending.continueOpId);
-              pendingEditReruns.delete(rerunKey);
+              clearPendingEditRerun({ clientId: pending.clientId, targetRevision: pending.targetRevision, continueOpId: pending.continueOpId });
               return { ok: true, revision: currentRevision, unchanged: true, rerun };
             }
             return { ok: true, revision: currentRevision, unchanged: true };
@@ -3029,21 +3043,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             .then(list => list.some(e => e.source_message_id === i.messageId && !e.plan_id && ['queued', 'running'].includes(e.status)))
             .catch(() => executionCore.hasActiveSource(room, i.messageId))
         );
+        const targetRevision = currentRevision + 1;
         const existingPending = pendingEditReruns.get(rerunKey);
         const continueOpId = shouldRerun
-          ? (existingPending && existingPending.clientId === i.clientId && existingPending.targetRevision === currentRevision + 1
+          ? (existingPending && existingPending.clientId === i.clientId && existingPending.targetRevision === targetRevision
               ? existingPending.continueOpId
               : randomUUID())
           : undefined;
-        if (continueOpId) {
+        const ownedPending = continueOpId
+          ? { clientId: i.clientId, targetRevision, continueOpId }
+          : undefined;
+        if (ownedPending) {
           pendingEditReruns.set(rerunKey, {
-            clientId: i.clientId,
-            targetRevision: currentRevision + 1,
-            continueOpId,
+            ...ownedPending,
             createdAt: Date.now(),
           });
-        } else {
-          pendingEditReruns.delete(rerunKey);
         }
         try {
           const patched = z.object({ id, revision: z.number().int().positive() }).parse(
@@ -3060,13 +3074,19 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           if (planning.get(room)?.sourceMessageId === i.messageId) retirePlanning(room);
           executionCore.checkRoomLeases(room);
           changed(room);
-          if (!continueOpId) return { ok: true, revision: patched.revision };
-          const rerun = await runPendingEditRerun(continueOpId);
-          pendingEditReruns.delete(rerunKey);
+          if (!ownedPending) {
+            const stalePending = pendingEditReruns.get(rerunKey);
+            if (stalePending && stalePending.targetRevision <= patched.revision) {
+              pendingEditReruns.delete(rerunKey);
+            }
+            return { ok: true, revision: patched.revision };
+          }
+          const rerun = await runPendingEditRerun(ownedPending.continueOpId);
+          clearPendingEditRerun(ownedPending);
           return { ok: true, revision: patched.revision, rerun };
         } catch (error) {
           if (error instanceof ChatResponseError && error.message === 'REVISION_CONFLICT') {
-            pendingEditReruns.delete(rerunKey);
+            if (ownedPending) clearPendingEditRerun(ownedPending);
             const fresh = await api<Message>(`/conversations/${room}/messages/${i.messageId}`).catch(() => undefined);
             if (fresh) {
               await history()?.mergeMessage(room, fresh).catch(() => undefined);
@@ -3091,8 +3111,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             changed(room);
             return { ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true };
           }
-          if (error instanceof ChatResponseError && !retryableResponse(error)) {
-            pendingEditReruns.delete(rerunKey);
+          if (ownedPending && error instanceof ChatResponseError && !retryableResponse(error)) {
+            clearPendingEditRerun(ownedPending);
           }
           throw error;
         }

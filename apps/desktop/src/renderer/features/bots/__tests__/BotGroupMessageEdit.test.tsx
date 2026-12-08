@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { cleanup, fireEvent, render as renderUI, screen, waitFor } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 import { discardDraft } from '@/lib/composerDraftStore';
 import type { BotGroupAssistantDeviceWait, BotGroupMemberView, BotGroupMessageView, BotGroupSpeaker } from '../../../../shared/botGroupChat';
 import { BotGroupComposer } from '../BotGroupComposer';
+import { BotGroupMessageEditBox } from '../BotGroupMessageEditBox';
 import { BotGroupTimelineItem } from '../BotGroupTimelineItem';
 import { useBotGroupMessageEdit } from '../useBotGroupMessageEdit';
 
@@ -496,5 +497,41 @@ describe('BotGroupMessageEdit', () => {
       rerunIfActive: true,
     });
     await waitFor(() => expect(screen.queryByTestId('bot-group-edit-box')).toBeNull());
+  });
+
+  it('preserves unsaved edit draft when the inline editor unmounts and remounts', async () => {
+    const VirtualizedHarness = ({ mounted }: { mounted: boolean }) => {
+      const messages = useMemo(() => [makeMessage({ content: 'Original text', revision: 1 })], []);
+      const edit = useBotGroupMessageEdit({
+        groupId: GROUP_ID,
+        scopeKey: DRAFT_KEY,
+        messages,
+        enabled: true,
+        readOnly: false,
+        sharing: false,
+      });
+      return (
+        <div>
+          <button type="button" data-testid="start-virtual-edit" onClick={() => edit.startEdit(messages[0]!)}>
+            Start
+          </button>
+          {mounted && edit.editSession ? (
+            <BotGroupMessageEditBox edit={edit.editSession} />
+          ) : null}
+        </div>
+      );
+    };
+
+    const { rerender } = render(<VirtualizedHarness mounted />);
+    fireEvent.click(screen.getByTestId('start-virtual-edit'));
+    const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Unsaved thread draft' } });
+
+    rerender(<VirtualizedHarness mounted={false} />);
+    expect(screen.queryByTestId('bot-group-edit-input')).toBeNull();
+
+    rerender(<VirtualizedHarness mounted />);
+    const remountedInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    expect(remountedInput.value).toBe('Unsaved thread draft');
   });
 });
