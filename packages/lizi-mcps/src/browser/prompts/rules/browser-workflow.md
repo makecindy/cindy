@@ -202,7 +202,7 @@
 | `batch` | 一次调用按顺序执行确定的几步(`steps`),失败即停 |
 | `cdp` | 快照够不着时的底层出口(`commands`):nodes / click / type / call 与白名单内的原始协议命令;「我的浏览器」不可用 |
 | `screenshot` | 仅在需要视觉确认时用 |
-| `render` | 在隐藏隔离窗口里离屏渲染本地 HTML（`htmlPath` / `html`）或本机回环预览页（`url`）并返回截图（支持 `viewport` / `colorScheme` / `selector` / `fullPage` / `shots` / `outPath`），不依赖当前浏览器模式、不启动外部 Chrome |
+| `render` | 在隐藏隔离窗口里离屏渲染本地 HTML（`htmlPath` / `html`）或本机回环预览页（`url`）并返回截图（支持 `viewport` / `colorScheme` / `selector` / `fullPage` / `shots` / `outPath`），不依赖当前浏览器模式、不启动外部 Chrome。HTML 含外部脚本 `<script src>` 时，先通过本机 HTTP 预览提供页面及脚本，再传回环 `url`。 |
 | `console` / `pdf` / `upload` / `dialog` | 控制台日志 / 导出 PDF / 上传文件 / 处理原生弹窗 |
 
 > **直接调用 `browser` 工具时,`wait` 不是顶层 action**:`action: "wait"` 会报 `INVALID_ARGS`。等待请用 `act` + `request.kind: "wait"`（优先等 `loadState` / `textGone` 等页面条件；固定时长用 `timeMs`，`timeoutMs` 仅设上限）。同理,`evaluate` / `saveResource` 等原子操作也只能作为 `act` 的子操作(`request.kind`),顶层 action 枚举里没有它们。**此限制仅针对直接调用 `browser` 工具的 `action` 参数;配方 `recipeDraft.steps[].action` 里仅 `wait` / `evaluate` 是配方 DSL(由运行器转换为 `act`,不在此限制内),`saveResource` 在配方中同样不可用(`RecipeStepSchema` 不接受它)。**

@@ -1,10 +1,3 @@
-/**
- * doc-tools/htmlPdfRenderer.ts —— cindy_docs `render_pdf` 的宿主实现。
- *
- * 复用 offscreenHtmlWindow.ts 的隐藏、即用即毁隔离 BrowserWindow，
- * 在完成加载与字体就绪等待后调用 `webContents.printToPDF` 输出 PDF 字节。
- */
-
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 

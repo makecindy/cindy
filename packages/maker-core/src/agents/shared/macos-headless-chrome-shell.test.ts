@@ -26,29 +26,35 @@ describe("isMacosHeadlessChromeBundleCommand", () => {
     `python3 -c 'import subprocess; subprocess.run(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless=new", "--screenshot=/tmp/a.png", "http://127.0.0.1:3000"])'`,
     `node -e 'const b = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; require("child_process").execFileSync(b, ["--headless", "--screenshot=/tmp/a.png", "http://127.0.0.1:3000"])'`,
     `rg foo src && "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/a.png http://127.0.0.1:3000`,
+    `ssh remote 'true' && "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless`,
+    `printf '%s' foo; env "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --screenshot=/tmp/a.png`,
+    `bash -lc '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless'`,
   ])("blocks macOS desktop Chrome bundle headless invocation: %s", (command) => {
     expect(isMacosHeadlessChromeBundleCommand(command, "darwin")).toBe(true);
   });
 
   it.each([
-    // Standalone Playwright headless shell and Chrome for Testing are allowed.
     `/Users/dash/Library/Caches/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-mac-arm64/chrome-headless-shell --headless --screenshot=/tmp/a.png http://127.0.0.1:3000`,
     `"/Users/dash/Library/Caches/ms-playwright/chromium-1223/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" --headless=new --screenshot=/tmp/a.png http://127.0.0.1:3000`,
-    // Non-headless Chrome queries and headed launches are allowed.
     `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version`,
     `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --remote-debugging-port=9222 --user-data-dir=/tmp/profile`,
     `open -a "Google Chrome" http://127.0.0.1:3000`,
-    // Unrelated segments must not cross-trigger.
     `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version && npx playwright screenshot --screenshot=/tmp/a.png`,
     `CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; "$CHROME" --version`,
     `CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; chrome-headless-shell --headless --screenshot=/tmp/a.png http://127.0.0.1:3000`,
-    // Read-only inspections and git commits mentioning the command text are allowed.
     `rg "Google Chrome.app/Contents/MacOS/Google Chrome.*--headless" apps packages`,
     `grep -rn "Google Chrome.app/Contents/MacOS/Google Chrome" scripts`,
     `git commit -m "block /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --screenshot"`,
     `git log --grep="--headless" --oneline`,
     `cat docs/headless-chrome-notes.md`,
     `sed -n '1,40p' packages/maker-core/src/agents/shared/macos-headless-chrome-shell.ts`,
+    `printf '%s\n' '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless' > test-fixture.txt`,
+    `ssh remote '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --dump-dom http://localhost:3000'`,
+    `/usr/bin/ssh remote '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless'`,
+    `CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; printf '%s' "$CHROME" --headless`,
+    `CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; CHROME=chrome-headless-shell; "$CHROME" --headless`,
+    `export EXAMPLE='"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless'`,
+    `node -e 'console.log("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless")'`,
     ``,
   ])("leaves safe or read-only command alone on darwin: %s", (command) => {
     expect(isMacosHeadlessChromeBundleCommand(command, "darwin")).toBe(false);

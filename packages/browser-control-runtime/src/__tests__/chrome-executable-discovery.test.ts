@@ -111,7 +111,6 @@ describe('macOS Chrome executable discovery', () => {
 
       const baseConfig = { headless: false } as ResolvedBrowserConfig;
 
-      // Headless via config or explicit override picks the newest chrome-headless-shell.
       expect(
         resolveBrowserExecutableForPlatform({ ...baseConfig, headless: true }, 'darwin'),
       ).toEqual({ kind: 'chromium', path: newerShell });
@@ -119,7 +118,6 @@ describe('macOS Chrome executable discovery', () => {
         resolveBrowserExecutableForPlatform(baseConfig, 'darwin', { headless: true }),
       ).toEqual({ kind: 'chromium', path: newerShell });
 
-      // Explicit executablePath still wins in headless mode.
       expect(
         resolveBrowserExecutableForPlatform(
           { ...baseConfig, headless: true, executablePath: customBin },
@@ -127,7 +125,6 @@ describe('macOS Chrome executable discovery', () => {
         ),
       ).toEqual({ kind: 'custom', path: customBin });
 
-      // Headed mode never selects chrome-headless-shell; it keeps desktop Chrome.
       expect(
         resolveBrowserExecutableForPlatform(baseConfig, 'darwin', { headless: false }),
       ).toEqual({ kind: 'chrome', path: stablePath });

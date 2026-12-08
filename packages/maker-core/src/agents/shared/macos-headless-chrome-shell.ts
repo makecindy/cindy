@@ -1,12 +1,5 @@
-import { extractExecutedShellSegments } from "./desktop-input-shell.js";
+import { extractExecutedShellSegments, shellWords } from "./desktop-input-shell.js";
 
-/**
- * Matches desktop Chromium-family macOS `.app/Contents/MacOS/<binary>` paths that register
- * with LaunchServices and pollute macOS Dock `recent-apps` when spawned in headless mode.
- *
- * Deliberately excludes Playwright's `chrome-headless-shell` (not an `.app` bundle) and
- * `Google Chrome for Testing.app` (separate testing bundle).
- */
 const SPACE = "(?:\\\\\\s|\\s)";
 const APP_NAMES = [
   `Google${SPACE}Chrome(?:${SPACE}(?:Beta|Canary|Dev))?`,
@@ -23,45 +16,65 @@ const MACOS_CHROMIUM_APP_BUNDLE_RE = new RegExp(
 const HEADLESS_OR_CAPTURE_FLAG_RE =
   /(?:^|[\s'"`(=])--(?:headless(?:=(?:new|old|shell))?|screenshot(?:=[^\s'"`)]*)?|print-to-pdf(?:=[^\s'"`)]*)?|dump-dom)(?=[\s'"`),;|&]|$)/i;
 
-const VAR_ASSIGNMENT_RE =
-  /(?:^|[\s;(])(?:(?:export|local|readonly|declare(?:\s+-\w+)*)\s+)?([A-Za-z_]\w*)=([^\n;]+)/g;
+const CHROME_CAPTURE_FLAG_RE =
+  /^--(?:headless(?:=(?:new|old|shell))?|screenshot(?:=.*)?|print-to-pdf(?:=.*)?|dump-dom)$/i;
+const LAUNCH_PREFIXES = new Set([
+  "if", "then", "elif", "else", "do", "!", "command", "exec", "env", "nohup", "time", "sudo",
+]);
+const SHELL_ASSIGNMENT = /^([A-Za-z_]\w*)=([\s\S]*)$/;
+const SHELL_VARIABLE = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))$/;
+
+function isDesktopChromeExecutable(executable: string): boolean {
+  const match = MACOS_CHROMIUM_APP_BUNDLE_RE.exec(executable);
+  return match !== null && match.index + match[0].length === executable.length &&
+    (match.index === 0 || executable[match.index - 1] === "/");
+}
+
+function runsHeadlessChrome(command: string, chromeVars: Set<string>, depth: number): boolean {
+  if (depth > 4) return false;
+  for (const segment of extractExecutedShellSegments(command)) {
+    const words = shellWords(segment);
+    let index = 0;
+    for (; index < words.length; index += 1) {
+      const word = words[index]!;
+      const assignment = SHELL_ASSIGNMENT.exec(word);
+      if (assignment) {
+        const name = assignment[1]!;
+        if (isDesktopChromeExecutable(assignment[2]!)) chromeVars.add(name);
+        else chromeVars.delete(name);
+        continue;
+      }
+      if (/^(?:export|local|readonly|declare)$/.test(word) && SHELL_ASSIGNMENT.test(words[index + 1] ?? "")) continue;
+      const prefix = word.split("/").pop() ?? "";
+      if (!LAUNCH_PREFIXES.has(prefix)) break;
+      if (prefix === "command" && /^-[vV]$/.test(words[index + 1] ?? "")) break;
+      if (words[index + 1] === "--") index += 1;
+    }
+    const executable = words[index] ?? "";
+    const args = words.slice(index + 1);
+    const variable = SHELL_VARIABLE.exec(executable);
+    if ((isDesktopChromeExecutable(executable) || (variable && chromeVars.has(variable[1] ?? variable[2]!))) &&
+      args.some((arg) => CHROME_CAPTURE_FLAG_RE.test(arg))) return true;
+
+    const head = executable.split("/").pop() ?? "";
+    if (/^(?:ba|z|da|k)?sh$/.test(head)) {
+      const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg));
+      if (flag >= 0 && runsHeadlessChrome(args[flag + 1] ?? "", new Set(chromeVars), depth + 1)) return true;
+    }
+    if (!/^(?:python[\d.]*|node(?:js)?)$/.test(head)) continue;
+    const flag = args.findIndex((arg) => /^(?:-c|-e|--eval)$/.test(arg));
+    const script = flag >= 0 ? args[flag + 1] ?? "" : "";
+    if (/\b(?:subprocess\.(?:run|Popen|call|check_call|check_output)|execFile(?:Sync)?|spawn(?:Sync)?|exec(?:Sync)?|os\.system)\s*\(/.test(script) &&
+      MACOS_CHROMIUM_APP_BUNDLE_RE.test(script) && HEADLESS_OR_CAPTURE_FLAG_RE.test(script)) return true;
+  }
+  return false;
+}
 
 export function isMacosHeadlessChromeBundleCommand(
   command: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  if (platform !== "darwin") return false;
-  const segments = extractExecutedShellSegments(command);
-  if (segments.length === 0) return false;
-
-  const assignedChromeVars = new Set<string>();
-  for (const segment of segments) {
-    if (
-      MACOS_CHROMIUM_APP_BUNDLE_RE.test(segment) &&
-      HEADLESS_OR_CAPTURE_FLAG_RE.test(segment)
-    ) {
-      return true;
-    }
-    for (const match of segment.matchAll(VAR_ASSIGNMENT_RE)) {
-      const varName = match[1];
-      const rhs = match[2];
-      if (varName && rhs && MACOS_CHROMIUM_APP_BUNDLE_RE.test(rhs)) {
-        assignedChromeVars.add(varName);
-      }
-    }
-  }
-
-  if (assignedChromeVars.size === 0) return false;
-
-  for (const segment of segments) {
-    if (!HEADLESS_OR_CAPTURE_FLAG_RE.test(segment)) continue;
-    for (const varName of assignedChromeVars) {
-      const varRefRe = new RegExp(`\\$(?:\\{${varName}\\}|${varName}\\b)`);
-      if (varRefRe.test(segment)) return true;
-    }
-  }
-
-  return false;
+  return platform === "darwin" && runsHeadlessChrome(command, new Set(), 0);
 }
 
 export const SHELL_MACOS_HEADLESS_CHROME_DENIAL_CODE =

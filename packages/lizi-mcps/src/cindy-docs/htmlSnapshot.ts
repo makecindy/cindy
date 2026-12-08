@@ -1,12 +1,3 @@
-/**
- * cindy-docs/htmlSnapshot.ts —— HTML 本地资源安全快照（供 render_pdf 与 cindy_browser render 共用）。
- *
- * 将 HTML 与任务工作目录内的相对资源（CSS / 图片 / 字体 / SVG）在受控边界内展开为
- * data URI，并用目录快照（dev/ino/mtime/ctime）阻断 TOCTOU 目录替换；显式 file://
- * URL 一律拒绝。是否同时拒绝外部 http(s) URL 由调用方按工具契约控制（render_pdf
- * 严格报错；browser render 交由离屏渲染窗的请求闸静默拦截并上报 blockedRequests）。
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,15 +13,10 @@ import {
 import { decodeCssText, decodeUnicodeText } from './_textEncoding.js';
 import type { DocsMcpSessionCtx } from './types.js';
 
-/** 自包含 HTML 允许内联图片/字体，但仍需限制主进程读取和模板复制的内存上界。 */
 export const RENDER_HTML_MAX_BYTES = 16 * 1024 * 1024;
-/** 单个任务目录资源的上限,避免 HTML 引用一个超大本地文件拖垮 main。 */
 const MAX_LOCAL_RESOURCE_BYTES = 8 * 1024 * 1024;
-/** 一个 HTML 快照允许带入的本地资源总量。 */
 const MAX_LOCAL_RESOURCE_TOTAL_BYTES = 32 * 1024 * 1024;
-/** 资源展开成 data URI 后的 HTML 硬上限,防止重复引用放大主进程字符串。 */
 const MAX_SNAPSHOT_HTML_BYTES = 64 * 1024 * 1024;
-/** 单次 HTML 快照允许处理的本地资源引用次数,防止重复 token 拖垮主进程。 */
 const MAX_LOCAL_RESOURCE_REFERENCES = 4_096;
 
 const LOCAL_RESOURCE_MIME_TYPES: Record<string, string> = {
@@ -51,7 +37,6 @@ const LOCAL_RESOURCE_MIME_TYPES: Record<string, string> = {
 
 export interface HtmlSnapshotOptions {
   toolName?: string;
-  /** True for render_pdf (reject remote URLs loudly); false for offscreen browser render (window request gate cancels them). */
   rejectRemoteUrls?: boolean;
 }
 
@@ -636,6 +621,20 @@ function readHtmlAttribute(tag: string, attributeName: string): string | undefin
   return undefined;
 }
 
+export async function assertNoExternalScriptSources(html: string): Promise<void> {
+  await replaceHtmlTagsAsync(
+    html,
+    (tag) => /^<script(?=[\t\n\f\r />])/i.test(tag) && readHtmlAttribute(tag, 'src') !== undefined,
+    async () => {
+      throw new DocsPathError(
+        'PATH_NOT_ALLOWED',
+        'HTML 包含外部脚本 <script src>，隔离截图窗口不会加载该脚本。',
+        'htmlPath / html 截图不支持外部脚本 <script src>。请通过本机 HTTP 预览提供页面及其脚本，再用 url 传入回环地址（例如 http://127.0.0.1:5173/）。',
+      );
+    },
+  );
+}
+
 async function rewriteHtmlAttributes(
   tag: string,
   attributeNames: readonly string[],
@@ -950,10 +949,6 @@ export interface PreparedHtmlSourceSnapshot {
   sourcePath?: string;
 }
 
-/**
- * Load an HTML file (`htmlPath`) or inline `html` string and inline any local relative
- * assets within the session root into data URIs.
- */
 export async function prepareHtmlSourceSnapshot(params: {
   root: string;
   htmlPath?: string;
@@ -961,6 +956,7 @@ export async function prepareHtmlSourceSnapshot(params: {
   sessionCtx?: DocsMcpSessionCtx;
   toolName: string;
   rejectRemoteUrls: boolean;
+  rejectExternalScripts?: boolean;
   maxHtmlBytes?: number;
   limitLabel?: string;
 }): Promise<PreparedHtmlSourceSnapshot> {
@@ -1020,6 +1016,7 @@ export async function prepareHtmlSourceSnapshot(params: {
       );
     }
   }
+  if (params.rejectExternalScripts) await assertNoExternalScriptSources(sourceHtml);
   const snapshotHtml = await inlineLocalResources(
     params.root,
     sourceSnapshotPath ?? sourcePath ?? path.join(params.root, '__cindy_inline__.html'),

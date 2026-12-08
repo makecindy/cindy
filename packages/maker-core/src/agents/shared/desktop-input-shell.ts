@@ -179,7 +179,7 @@ export function splitShellSegments(command: string): string[] {
   return segments;
 }
 
-function shellWords(segment: string): string[] {
+export function shellWords(segment: string): string[] {
   const words: string[] = [];
   let current = "";
   let quote: "'" | '"' | null = null;

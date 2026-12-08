@@ -518,10 +518,6 @@ export interface BrowserRenderScreenshotOutput {
   blockedRequests: number;
 }
 
-/**
- * Host-supplied offscreen HTML/loopback screenshot renderer (Electron hidden
- * BrowserWindow on Desktop). Kept injected so @cindy/mcps never imports electron.
- */
 export type RenderHtmlScreenshotFn = (
   input: BrowserRenderScreenshotInput,
 ) => Promise<BrowserRenderScreenshotOutput>;

@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { BrowserControlRuntime } from '@cindy/browser-control-runtime';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createBrowserMcpServer } from './server.js';
 import { INLINE_IMAGE_TARGET_BYTES, type BrowserMcpDeps } from '../types.js';
@@ -2518,7 +2518,6 @@ describe('browser action: render (stateless offscreen screenshot)', () => {
 
       let capturedInput: unknown;
       const h = await makeHarness({
-        // Backend is user-browser (no screenshot capability) and getRuntime throws if touched.
         getBackendKind: () => 'user-browser',
         getRuntime: () => {
           throw new Error('render must never call getRuntime()');
@@ -2561,7 +2560,6 @@ describe('browser action: render (stateless offscreen screenshot)', () => {
         expect(html).toContain(
           `data:text/css;base64,${Buffer.from('body { color: #111; }', 'utf8').toString('base64')}`,
         );
-        // Remote URLs are allowed through snapshot so the sandboxed BrowserWindow blocks them cleanly.
         expect(html).toContain('https://cdn.example.test/x.png');
       } finally {
         await h.cleanup();
@@ -2608,7 +2606,6 @@ describe('browser action: render (stateless offscreen screenshot)', () => {
         }
         expect(renderCalled).toBe(0);
 
-        // Loopback origins succeed.
         for (const url of ['http://127.0.0.1:3000/', 'http://localhost:5173/app', 'http://[::1]:8080/']) {
           const res = await invokeRaw(h, { action: 'render', url });
           expect(res.isError).toBe(false);
@@ -2619,6 +2616,70 @@ describe('browser action: render (stateless offscreen screenshot)', () => {
       }
     } finally {
       await fs.rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['file', 'inline with workdir', 'inline without workdir'] as const)(
+    'rejects external script sources before rendering %s HTML and suggests a loopback preview',
+    async (inputKind) => {
+      const workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-render-script-'));
+      const renderHtmlScreenshot = vi.fn(async () => {
+        throw new Error('must reject external scripts before invoking the renderer');
+      });
+      const h = await makeHarness({
+        getSessionContext: inputKind === 'inline without workdir'
+          ? undefined
+          : () => ({ agentKind: 'claude-code', workingDir: workdir }),
+        renderHtmlScreenshot,
+      });
+      try {
+        for (const html of [
+          '<ScRiPt type="module"\nSrC = ./app.js></ScRiPt>',
+          '<script defer src="https://cdn.example.test/app.js"></script>',
+        ]) {
+          if (inputKind === 'file') await fs.writeFile(path.join(workdir, 'index.html'), html);
+          const res = await invokeRaw(h, {
+            action: 'render',
+            ...(inputKind === 'file' ? { htmlPath: 'index.html' } : { html }),
+          });
+          expect(res.isError).toBe(true);
+          expect(res.images).toHaveLength(0);
+          expect(res.body).toMatchObject({ errorCode: 'PATH_NOT_ALLOWED' });
+          expect(res.body.message).toContain('<script src>');
+          expect(res.body.message).toContain('本机 HTTP 预览');
+          expect(res.body.message).toContain('http://127.0.0.1:');
+          expect(res.body.message).toContain('url');
+        }
+        expect(renderHtmlScreenshot).not.toHaveBeenCalled();
+      } finally {
+        await h.cleanup();
+        await fs.rm(workdir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('passes inline scripts and inert script-like markup through to the renderer', async () => {
+    const html = [
+      '<!-- <script src="comment.js"></script> -->',
+      '<template><script src="template.js"></script></template>',
+      '<textarea><script src="text.js"></script></textarea>',
+      '<script data-note="src=example.js > inline">const markup = \'<script src="string.js">\';</script>',
+    ].join('');
+    const h = await makeHarness({
+      renderHtmlScreenshot: async (input) => {
+        expect(input.source.kind).toBe('html');
+        if (input.source.kind === 'html') expect(Buffer.from(input.source.htmlBytes).toString('utf8')).toBe(html);
+        return {
+          shots: [{ buffer: Buffer.from('ok'), mimeType: 'image/png', width: 100, height: 100, deviceScaleFactor: 1 }],
+          fontsReady: true,
+          blockedRequests: 0,
+        };
+      },
+    });
+    try {
+      expect((await invokeRaw(h, { action: 'render', html })).isError).toBe(false);
+    } finally {
+      await h.cleanup();
     }
   });
 
@@ -2652,7 +2713,6 @@ describe('browser action: render (stateless offscreen screenshot)', () => {
         }),
       });
       try {
-        // Extension mismatch and duplicate outPath fail fast.
         expect(
           (await invokeRaw(h, { action: 'render', html: '<p>x</p>', type: 'jpeg', outPath: 'a.png' })).isError,
         ).toBe(true);
@@ -2664,7 +2724,6 @@ describe('browser action: render (stateless offscreen screenshot)', () => {
           })).isError,
         ).toBe(true);
 
-        // Multi-shot write: PNG exceeds INLINE_IMAGE_TARGET_BYTES -> saved uncompressed on disk, compressed inline.
         const ok = await invokeRaw(h, {
           action: 'render',
           html: '<p>hi</p>',
@@ -2684,7 +2743,6 @@ describe('browser action: render (stateless offscreen screenshot)', () => {
         const desktopAbs = path.join(workdir, 'shots', 'desktop.png');
         expect(writes.get(desktopAbs)?.byteLength).toBe(bigBytes.byteLength);
 
-        // Overwrite protection rejects re-writing without overwrite:true.
         const noOverwrite = await invokeRaw(h, {
           action: 'render',
           html: '<p>hi</p>',
@@ -2712,14 +2770,12 @@ describe('browser action: render (stateless offscreen screenshot)', () => {
       ).rules['browser-workflow'] as string;
       expect(rules).toContain('action: "render"');
 
-      // Render is not allowed in batch.
       const batchRes = await invokeRaw(h, {
         action: 'batch',
         steps: [{ action: 'render', html: '<p>x</p>' }],
       });
       expect(batchRes.isError).toBe(true);
 
-      // Render-only params on another action are rejected.
       const leaked = await invokeRaw(h, {
         action: 'status',
         htmlPath: 'index.html',

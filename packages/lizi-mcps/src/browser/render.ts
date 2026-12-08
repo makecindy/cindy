@@ -1,14 +1,3 @@
-/**
- * browser/render.ts —— cindy_browser `action: "render"` 的工具层实现。
- *
- * 在独立、不可见、即用即毁的隔离渲染窗里把本地 HTML 文件（htmlPath）、内联源码（html）
- * 或本机回环预览页（http://127.0.0.1 / localhost）离屏渲染为截图并返回内联图片
- * （可选同时落盘到工作目录）。
- *
- * 独立于当前 Browser Use 后端（external / rsb-webview / user-browser）：不占用户页签、
- * 不切浏览器模式、不启动外部 Chrome、不会在 macOS Dock 产生重复图标。
- */
-
 import path from 'node:path';
 import { z } from 'zod';
 
@@ -22,6 +11,7 @@ import {
   type PreparedDocsPath,
 } from '../cindy-docs/_paths.js';
 import {
+  assertNoExternalScriptSources,
   prepareHtmlSourceSnapshot,
   RENDER_HTML_MAX_BYTES,
 } from '../cindy-docs/htmlSnapshot.js';
@@ -86,10 +76,6 @@ export interface BrowserRenderArgs {
   shots?: Array<z.infer<typeof BrowserRenderShotSchema>>;
 }
 
-/**
- * Only loopback HTTP(S) origins (no credentials) are allowed for `action: "render"` URL mode.
- * Public / intranet / cloud-metadata URLs are rejected so offscreen render stays a local preview primitive.
- */
 export function isLoopbackHttpUrl(raw: string): boolean {
   let parsed: URL;
   try {
@@ -297,7 +283,6 @@ export async function handleBrowserRenderAction(
   const overwrite = args.overwrite === true;
 
   try {
-    // Prepare output paths up front (fail-fast before launching offscreen window).
     let outputRoot: string | undefined;
     const preparedOutputs: Array<PreparedDocsPath | undefined> = normalized.shots.map(() => undefined);
     if (hasAnyOutPath) {
@@ -331,7 +316,6 @@ export async function handleBrowserRenderAction(
       }
     }
 
-    // Prepare source input.
     let source: BrowserRenderSource;
     if (normalized.sourceKind === 'url') {
       source = { kind: 'loopback-url', url: args.url!.trim() };
@@ -349,6 +333,7 @@ export async function handleBrowserRenderAction(
         sessionCtx,
         toolName: 'browser_render',
         rejectRemoteUrls: false,
+        rejectExternalScripts: true,
         maxHtmlBytes: RENDER_HTML_MAX_BYTES,
         limitLabel: '离屏渲染',
       });
@@ -363,6 +348,7 @@ export async function handleBrowserRenderAction(
           sessionCtx,
           toolName: 'browser_render',
           rejectRemoteUrls: false,
+          rejectExternalScripts: true,
           maxHtmlBytes: RENDER_HTML_MAX_BYTES,
           limitLabel: '离屏渲染',
         });
@@ -376,6 +362,7 @@ export async function handleBrowserRenderAction(
             `这份 HTML 有 ${(bytes / 1024 / 1024).toFixed(1)} MB,超出离屏渲染上限(16 MB)。请压缩内联图片/字体后重试。`,
           );
         }
+        await assertNoExternalScriptSources(rawHtml);
         if (/file:\/\//i.test(rawHtml)) {
           throw new DocsPathError(
             'PATH_NOT_ALLOWED',

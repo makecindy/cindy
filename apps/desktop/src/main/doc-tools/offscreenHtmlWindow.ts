@@ -1,14 +1,3 @@
-/**
- * doc-tools/offscreenHtmlWindow.ts —— 离屏不可见渲染窗的共享安全基线（供 PDF 与离屏截图共用）。
- *
- * 与 electron-security-and-process-boundaries §3 / §3.1 对账：
- * - 显式硬编码全部 11 项安全 webPreferences，无 preload，永不 show()，skipTaskbar: true，
- *   每次渲染独占 ephemeral `temp:` partition，即用即毁（跨任务零残留）。
- * - 导航与弹窗按 §6 fail closed：setWindowOpenHandler 一律 deny；HTML 模式拒绝全部
- *   will-navigate / will-redirect 及外部请求，回环预览模式仅允许同 origin（同协议+主机+端口）。
- * - 全局串行队列（同刻并发 1）：PDF 排版与离屏截图共享同一并发配额，避免压垮主进程。
- */
-
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,11 +5,8 @@ import path from 'node:path';
 import { BrowserWindow, app } from 'electron';
 
 export interface OffscreenRequestPolicy {
-  /** Exact top-level entry file:// URL allowed for `resourceType === 'mainFrame'`. */
   entryFileUrl?: string;
-  /** Exact loopback origin (protocol + host + port) allowed in loopback-url mode. */
   allowedOrigin?: string;
-  /** Optional counter callback for blocked requests (no URLs logged or exposed). */
   onBlocked?: () => void;
 }
 
@@ -44,7 +30,6 @@ export function runSerializedOffscreenRender<T>(fn: () => Promise<T>): Promise<T
       activeRenders -= 1;
     }
   };
-  // Both success and failure continue into the next queued job so one failed render never stalls the queue.
   const run = renderChain.then(start, start);
   renderChain = run.catch(() => undefined);
   return run;
@@ -77,13 +62,10 @@ export function createOffscreenRenderWindow(
     show: false,
     width: viewport.width,
     height: viewport.height,
-    // 永不进入用户视野：不上任务栏、不抢焦点、不参与窗口切换。
     skipTaskbar: true,
     paintWhenInitiallyHidden: true,
     webPreferences: {
-      // 每次渲染独占非持久 partition，不与主窗口/OAuth/浏览器共享 Cookie、缓存或 localStorage。
       partition,
-      // ── electron-security §3: 全部安全字段显式写死 ──
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -96,7 +78,6 @@ export function createOffscreenRenderWindow(
       navigateOnDragDrop: false,
       webviewTag: false,
       spellcheck: false,
-      // 有意不设 preload，不设 enableBlinkFeatures。
       backgroundThrottling: false,
     },
   });
@@ -204,7 +185,6 @@ export function createWindowFailurePromise(win: BrowserWindow): Promise<never> {
       },
     );
   });
-  // Prevent unhandledRejection when timeout or cleanup wins before a late event fires.
   failure.catch(() => undefined);
   return failure;
 }

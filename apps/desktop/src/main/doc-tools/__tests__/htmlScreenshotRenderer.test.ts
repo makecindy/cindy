@@ -261,7 +261,6 @@ describe('htmlScreenshotRenderer security and Electron 42 lifecycle', () => {
     });
     expect(prefs.preload).toBeUndefined();
 
-    // Critical Electron 42 invariant: navigation MUST finish before debugger.attach & Emulation.
     const loadIdx = FakeBrowserWindow.calls.indexOf('loadFile');
     const attachIdx = FakeBrowserWindow.calls.indexOf('debugger.attach:1.3');
     const emuIdx = FakeBrowserWindow.calls.indexOf('cdp:Emulation.setDeviceMetricsOverride');
@@ -269,7 +268,6 @@ describe('htmlScreenshotRenderer security and Electron 42 lifecycle', () => {
     expect(attachIdx).toBeGreaterThan(loadIdx);
     expect(emuIdx).toBeGreaterThan(attachIdx);
 
-    // Temp HTML directory is removed on completion.
     const remaining = await fs.readdir(tempRoot);
     expect(remaining).toEqual([]);
   });
@@ -295,7 +293,6 @@ describe('htmlScreenshotRenderer security and Electron 42 lifecycle', () => {
   });
 
   it('locks requests, navigations, and redirects fail-closed in HTML mode and same-origin in loopback mode', async () => {
-    // 1. HTML mode: only entry file:// on mainFrame + data:/blob:/about:; all external blocked.
     FakeBrowserWindow.loadBehavior = async (win, file) => {
       const check = (url: string, resourceType = 'image') => {
         let cancel: boolean | undefined;
@@ -331,7 +328,6 @@ describe('htmlScreenshotRenderer security and Electron 42 lifecycle', () => {
     });
     expect(htmlRes.blockedRequests).toBe(3);
 
-    // 2. Loopback URL mode: same origin allowed; cross-port, external, and file:// blocked.
     FakeBrowserWindow.loadBehavior = async (win) => {
       const check = (url: string, resourceType = 'stylesheet') => {
         let cancel: boolean | undefined;
@@ -364,10 +360,89 @@ describe('htmlScreenshotRenderer security and Electron 42 lifecycle', () => {
     expect(FakeBrowserWindow.instances[1]!.loadedUrl).toBe('http://127.0.0.1:4173/preview');
   });
 
+  it.each([
+    { mode: 'viewport', fullPage: false },
+    { mode: 'selector', fullPage: false, selector: '#card' },
+    { mode: 'fullPage', fullPage: true },
+  ])('rejects an oversized $mode viewport before creating a window', async ({ mode: _mode, ...shot }) => {
+    await expect(renderHtmlScreenshot({
+      source: { kind: 'html', htmlBytes: Buffer.from('<div id="card">hi</div>') },
+      shots: [{ ...BASE_SHOT, ...shot, viewport: { width: 3840, height: 2400 }, deviceScaleFactor: 3 }],
+      timeoutMs: 10_000,
+      fontTimeoutMs: 2_000,
+    })).rejects.toThrow(/3200 万像素/);
+
+    expect(FakeBrowserWindow.instances).toHaveLength(0);
+  });
+
+  it('checks later shots before rendering and accounts for fractional DPR pixel rounding', async () => {
+    await expect(renderHtmlScreenshot({
+      source: { kind: 'html', htmlBytes: Buffer.from('<p>hi</p>') },
+      shots: [BASE_SHOT, { ...BASE_SHOT, viewport: { width: 2000, height: 2000 }, deviceScaleFactor: 2.8284 }],
+      timeoutMs: 10_000,
+      fontTimeoutMs: 2_000,
+    })).rejects.toThrow(/3200 万像素/);
+
+    expect(FakeBrowserWindow.instances).toHaveLength(0);
+  });
+
+  it('accepts a viewport at exactly the pixel limit', async () => {
+    const viewport = { width: 3200, height: 1600 };
+    const deviceScaleFactor = 2.5;
+    const result = await renderHtmlScreenshot({
+      source: { kind: 'html', htmlBytes: Buffer.from('<p>hi</p>') },
+      shots: [{ ...BASE_SHOT, viewport, deviceScaleFactor }],
+      timeoutMs: 10_000,
+      fontTimeoutMs: 2_000,
+    });
+
+    expect(FakeBrowserWindow.cdpCommands).toContainEqual({
+      method: 'Emulation.setDeviceMetricsOverride',
+      params: { ...viewport, deviceScaleFactor, mobile: false },
+    });
+    expect(result.shots[0]).toMatchObject({ width: 8000, height: 4000, deviceScaleFactor });
+  });
+
+  it.each([
+    { contentWidth: 2000, captureWidth: 2000, truncated: undefined },
+    { contentWidth: 20_000, captureWidth: 10_000, truncated: true },
+  ])('captures fullPage horizontal overflow within budget ($contentWidth CSS px)', async ({
+    contentWidth, captureWidth, truncated,
+  }) => {
+    FakeBrowserWindow.cdpHandler = (method) => {
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssContentSize: { width: contentWidth, height: 800 } };
+      }
+      if (method === 'Page.captureScreenshot') {
+        return { data: Buffer.from('img').toString('base64') };
+      }
+      return {};
+    };
+
+    const result = await renderHtmlScreenshot({
+      source: { kind: 'html', htmlBytes: Buffer.from('<p>hi</p>') },
+      shots: [{ ...BASE_SHOT, fullPage: true, deviceScaleFactor: 2 }],
+      timeoutMs: 10_000,
+      fontTimeoutMs: 2_000,
+    });
+
+    expect(FakeBrowserWindow.cdpCommands.find(({ method }) => method === 'Page.captureScreenshot')?.params)
+      .toMatchObject({
+        captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width: captureWidth, height: 800, scale: 1 },
+      });
+    expect(result.shots[0]).toMatchObject({
+      width: captureWidth * 2,
+      height: 1600,
+      contentSize: { width: contentWidth, height: 800 },
+    });
+    expect(result.shots[0]?.truncated).toBe(truncated);
+  });
+
   it('captures multi-shot viewport, dark colorScheme, selector, and clamped fullPage with DPR scaling', async () => {
     FakeBrowserWindow.cdpHandler = (method) => {
       if (method === 'Page.getLayoutMetrics') {
-        return { cssContentSize: { width: 1000, height: 25_000 } };
+        return { cssContentSize: { width: 2000, height: 25_000 } };
       }
       if (method === 'Page.captureScreenshot') {
         return { data: Buffer.from('img').toString('base64') };
@@ -407,19 +482,18 @@ describe('htmlScreenshotRenderer security and Electron 42 lifecycle', () => {
     expect(result.shots[0]).toMatchObject({
       name: 'dark-card',
       mimeType: 'image/jpeg',
-      width: 640, // 320 * dpr 2
-      height: 360, // 180 * dpr 2
+      width: 640,
+      height: 360,
       deviceScaleFactor: 2,
     });
-    // 32_000_000 / (1000 * 2 * 2) = 8000 CSS px -> 16000 physical px height, truncated=true
     expect(result.shots[1]).toMatchObject({
       name: 'full-clamped',
       mimeType: 'image/png',
-      width: 2000,
-      height: 16_000,
+      width: 4000,
+      height: 8000,
       deviceScaleFactor: 2,
       truncated: true,
-      contentSize: { width: 1000, height: 25_000 },
+      contentSize: { width: 2000, height: 25_000 },
     });
 
     const captures = FakeBrowserWindow.cdpCommands.filter(
@@ -434,7 +508,7 @@ describe('htmlScreenshotRenderer security and Electron 42 lifecycle', () => {
     expect(captures[1]?.params).toMatchObject({
       format: 'png',
       captureBeyondViewport: true,
-      clip: { x: 0, y: 0, width: 1000, height: 8000, scale: 1 },
+      clip: { x: 0, y: 0, width: 2000, height: 4000, scale: 1 },
     });
 
     const mediaCmds = FakeBrowserWindow.cdpCommands.filter(
@@ -466,7 +540,6 @@ describe('htmlScreenshotRenderer security and Electron 42 lifecycle', () => {
     expect(FakeBrowserWindow.instances[0]!.webContents.debugger.detachedCount).toBe(1);
     expect(await fs.readdir(tempRoot)).toEqual([]);
 
-    // Queue remains healthy and serializes screenshot + PDF renders (max active = 1).
     let maxActive = 0;
     let releaseFirst!: () => void;
     const firstGate = new Promise<void>((resolve) => {

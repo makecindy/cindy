@@ -1,12 +1,3 @@
-/**
- * doc-tools/htmlScreenshotRenderer.ts —— cindy_browser `action: "render"` 的宿主实现。
- *
- * 复用 offscreenHtmlWindow.ts 的隐藏、即用即毁隔离 BrowserWindow，通过内置
- * `webContents.debugger` 的 CDP `Emulation` + `Page.captureScreenshot` 完成离屏截图。
- * 全程留在当前 Electron 主进程，不启动外部 Chrome，不产生 macOS Dock / Recent Apps 记录，
- * 也不受系统屏幕高度限制或当前 Browser Use 后端（user-browser / rsb-webview / external）影响。
- */
-
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
@@ -33,14 +24,9 @@ import {
 
 const log = createLogger('doc-tools/html-screenshot');
 
-/** Hard ceiling for full-page CSS height and total captured pixel area (matches Electron §3.1 32M px cap). */
 const MAX_FULLPAGE_HEIGHT_CSS = 16_000;
 const MAX_CAPTURE_PIXELS = 32_000_000;
 
-/**
- * Main-side loopback URL validation (electron-security §1: Main never trusts caller validation alone).
- * Only `http:` / `https:` on `127.0.0.1`, `localhost`, or `[::1]` without userinfo are accepted.
- */
 function parseTrustedLoopbackUrl(raw: string): URL {
   let parsed: URL;
   try {
@@ -124,33 +110,53 @@ interface LayoutMetricsResult {
 }
 
 function clampCaptureRect(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  dpr: number,
-  maxCssHeight: number,
-): { x: number; y: number; width: number; height: number; truncated: boolean } {
-  const safeWidth = Math.max(1, Math.ceil(width));
-  const rawHeight = Math.max(1, Math.ceil(height));
-  const pixelBudgetHeight = Math.max(1, Math.floor(MAX_CAPTURE_PIXELS / (safeWidth * dpr * dpr)));
-  const clampedHeight = Math.min(rawHeight, maxCssHeight, pixelBudgetHeight);
+  rect: ElementRect,
+  budgetDpr: number,
+  viewportHeight: number,
+): ElementRect & { truncated: boolean } {
+  const rawWidth = Math.ceil(rect.width);
+  const rawHeight = Math.ceil(rect.height);
+  const firstViewportHeight = Math.min(rawHeight, viewportHeight, MAX_FULLPAGE_HEIGHT_CSS);
+  const firstViewportPixelHeight = Math.ceil(firstViewportHeight * budgetDpr);
+  const pixelBudgetWidth = Math.floor(MAX_CAPTURE_PIXELS / firstViewportPixelHeight);
+  const width = Math.min(rawWidth, Math.floor(pixelBudgetWidth / budgetDpr));
+  const pixelBudgetHeight = Math.floor(MAX_CAPTURE_PIXELS / Math.ceil(width * budgetDpr));
+  const height = Math.min(
+    rawHeight,
+    MAX_FULLPAGE_HEIGHT_CSS,
+    Math.floor(pixelBudgetHeight / budgetDpr),
+  );
   return {
-    x: Math.max(0, x),
-    y: Math.max(0, y),
-    width: safeWidth,
-    height: clampedHeight,
-    truncated: clampedHeight < rawHeight,
+    x: Math.max(0, rect.x),
+    y: Math.max(0, rect.y),
+    width,
+    height,
+    truncated: width < rawWidth || height < rawHeight,
   };
 }
 
 async function renderScreenshotOnce(
   input: BrowserRenderScreenshotInput,
 ): Promise<BrowserRenderScreenshotOutput> {
-  if (!input.shots.length) {
+  const firstShot = input.shots[0];
+  if (!firstShot) {
     throw new Error('至少需要一张截图配置');
   }
-  const firstShot = input.shots[0]!;
+  const shots = input.shots.map((shot, index) => {
+    const { width, height } = shot.viewport;
+    const budgetDpr = Math.max(shot.deviceScaleFactor, Math.fround(shot.deviceScaleFactor));
+    if (
+      !Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1 ||
+      !Number.isFinite(budgetDpr) || budgetDpr < 1
+    ) {
+      throw new Error(`第 ${index + 1} 张截图的视口尺寸或设备像素比不合法`);
+    }
+    const viewportPixels = Math.ceil(width * budgetDpr) * Math.ceil(height * budgetDpr);
+    if (viewportPixels > MAX_CAPTURE_PIXELS) {
+      throw new Error(`第 ${index + 1} 张截图的视口超过 3200 万像素，请降低视口尺寸或设备像素比`);
+    }
+    return { shot, budgetDpr };
+  });
   let cleanupDir: string | undefined;
   let entryFilePath: string | undefined;
   let loopbackUrl: URL | undefined;
@@ -184,10 +190,6 @@ async function renderScreenshotOnce(
     const work = (async (): Promise<BrowserRenderScreenshotOutput> => {
       const failure = createWindowFailurePromise(target);
 
-      // Load the entry document BEFORE attaching webContents.debugger or calling
-      // Emulation.setDeviceMetricsOverride: on Electron 42, issuing
-      // Emulation.setDeviceMetricsOverride on a hidden BrowserWindow before the
-      // initial navigation creates a RenderWidgetHostView segfaults the main process.
       if (entryFilePath) {
         await Promise.race([target.loadFile(entryFilePath), failure]);
       } else {
@@ -239,7 +241,7 @@ async function renderScreenshotOnce(
       ]);
 
       const outputs: BrowserRenderShotOutput[] = [];
-      for (const shot of input.shots) {
+      for (const { shot, budgetDpr } of shots) {
         if (abortController.signal.aborted) {
           throw new Error(`离屏渲染超时(${input.timeoutMs}ms timeout)`);
         }
@@ -272,28 +274,10 @@ async function renderScreenshotOnce(
         let outputHeight = shot.viewport.height;
         let truncated = false;
         let contentSize: { width: number; height: number } | undefined;
+        let captureRect: ElementRect | undefined;
 
         if (shot.selector) {
-          const rect = await Promise.race([measureSelectorRect(target, shot.selector), failure]);
-          const clamped = clampCaptureRect(
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-            shot.deviceScaleFactor,
-            MAX_FULLPAGE_HEIGHT_CSS,
-          );
-          captureParams.clip = {
-            x: clamped.x,
-            y: clamped.y,
-            width: clamped.width,
-            height: clamped.height,
-            scale: 1,
-          };
-          captureParams.captureBeyondViewport = true;
-          outputWidth = clamped.width;
-          outputHeight = clamped.height;
-          truncated = clamped.truncated;
+          captureRect = await Promise.race([measureSelectorRect(target, shot.selector), failure]);
         } else if (shot.fullPage) {
           const metrics = (await Promise.race([
             dbg.sendCommand('Page.getLayoutMetrics'),
@@ -303,17 +287,14 @@ async function renderScreenshotOnce(
           const contentW = Math.max(shot.viewport.width, Math.ceil(rawSize?.width ?? shot.viewport.width));
           const contentH = Math.max(shot.viewport.height, Math.ceil(rawSize?.height ?? shot.viewport.height));
           contentSize = { width: contentW, height: contentH };
-          const clamped = clampCaptureRect(
-            0,
-            0,
-            shot.viewport.width,
-            contentH,
-            shot.deviceScaleFactor,
-            MAX_FULLPAGE_HEIGHT_CSS,
-          );
+          captureRect = { x: 0, y: 0, ...contentSize };
+        }
+
+        if (captureRect) {
+          const clamped = clampCaptureRect(captureRect, budgetDpr, shot.viewport.height);
           captureParams.clip = {
-            x: 0,
-            y: 0,
+            x: clamped.x,
+            y: clamped.y,
             width: clamped.width,
             height: clamped.height,
             scale: 1,

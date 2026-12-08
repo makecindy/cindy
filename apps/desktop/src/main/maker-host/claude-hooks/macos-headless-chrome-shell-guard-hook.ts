@@ -13,7 +13,6 @@ import {
 const BASH_TOOL_NAME = 'Bash';
 
 export interface MacosHeadlessChromeShellGuardOptions {
-  /** Override platform for unit tests; defaults to `process.platform`. */
   platform?: NodeJS.Platform;
 }
 

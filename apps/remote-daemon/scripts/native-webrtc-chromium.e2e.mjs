@@ -41,8 +41,6 @@ async function findChromiumExecutable() {
       ? ['chrome-mac-arm64', 'chrome-mac-x64', 'chrome-mac']
       : ['chrome-mac-x64', 'chrome-mac-arm64', 'chrome-mac'];
 
-    // Prefer Playwright's standalone chrome-headless-shell before desktop .app bundles
-    // so headless e2e runs do not pollute macOS Dock recent-apps.
     const headlessShellCandidates = [];
     const chromiumCacheCandidates = [];
     for (const pwDir of cacheDirs) {
