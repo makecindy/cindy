@@ -19,7 +19,8 @@ import type {
   SessionSendResult,
   TurnPermissionPolicy,
 } from '@cindy/maker-core';
-import { DiscordIM, type ChannelIM, type DiscordIMOptions, type IMHost, type IMMessageEvent } from '@cindy/im';
+import { BlueBubblesIM, DiscordIM, type ChannelIM, type DiscordIMOptions, type IMHost, type IMMessageEvent } from '@cindy/im';
+import { wireIMessageOrchestrator } from '../../imessage/adapter';
 import { setMainLocale } from '../../../i18n.desktop';
 import { desktopDiscordAdapterPorts } from '../../discord/adapter.desktop';
 import { buildDiscordAdapterCore } from '../../discord/adapterCore';
@@ -99,6 +100,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
+vi.mock('../orchestrator', () => ({ createImOrchestrator: (adapter: ImChannelAdapter) => adapter }));
 vi.mock('../taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
 vi.mock('../../../logger', () => ({
   createLogger: () => mocks.logger,
@@ -646,6 +648,49 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   afterEach(async () => {
     await runner?.disposeAllSessions();
     runner = null;
+  });
+
+  it('explains an iMessage image budget rejection, retains input and accepts the next small image', async () => {
+    const im = new BlueBubblesIM({} as never, {} as never);
+    const sendText = vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'fixture-reply' });
+    vi.spyOn(im, 'isGroup').mockReturnValue(false);
+    const adapter = wireIMessageOrchestrator(im, {} as never, {
+      instanceKey: 'fixture', companionBotId: 'fixture-bot', connectionId: 'fixture-connection',
+    }) as unknown as ImChannelAdapter;
+    const h = setupSession(async () => ({
+      accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'acp-image-prompt-too-large',
+    }));
+    mocks.persistUserMessage.mockResolvedValue({ clientId: 'large-input' });
+    const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+    const complete = vi.fn();
+    const chat = 'any;-;fixture@example.test';
+    const image = { kind: 'image' as const, absPath: '/fixture/large.jpg', originalName: 'large.jpg', mimeType: 'image/jpeg' };
+    const args = { botContextId: 'fixture-bot', userId: chat, userMessageId: 'large',
+      text: 'large input', attachments: [image, image], requesterIsOwner: true, onTurnComplete: complete };
+    try {
+      const persisted = await localRunner.persistInboundUserMessageEarly!(args);
+      await localRunner.runAgentTurn({ ...args, prePersistedUserMessage: persisted! });
+      expect(sendText).toHaveBeenCalledExactlyOnceWith(chat,
+        '消息未发送。请减少本次发送的图片数量，或缩小图片后重试。', { threadTs: undefined });
+      expect(mocks.persistUserMessage).toHaveBeenCalledWith(expect.objectContaining({ text: args.text, attachments: args.attachments }));
+      expect(mocks.logger.error).toHaveBeenCalledWith('imessage session send failed before dispatch',
+        expect.objectContaining({ reason: 'provider-rejected-before-dispatch', diagnostic: 'acp-image-prompt-too-large' }));
+      expect(complete).toHaveBeenCalledTimes(1);
+      h.send.mockImplementation(async (_message, opts) => {
+        await opts?.afterTurnReserved?.();
+        await opts?.beforeProviderStart?.();
+        await opts?.onAccepted?.();
+        return { accepted: true };
+      });
+      await localRunner.runAgentTurn({ ...args, userMessageId: 'small', text: 'small input', attachments: [image] });
+      h.emit({ type: 'text', data: { text: 'small image accepted', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(2));
+      expect(sendText).toHaveBeenCalledWith(chat, 'small image accepted');
+    } finally {
+      await localRunner.disposeAllSessions();
+      await im.dispose();
+    }
   });
 
   it('keeps child events out of personal IM streaming, attachments and completion', async () => {
