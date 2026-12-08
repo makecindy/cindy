@@ -455,6 +455,46 @@ describe('active-catalog discovered augment', () => {
     expect(mediaModel?.modalities?.input).toContain('image');
   });
 
+  // Test value
+  // - Production entry and observable result: per-agent image-input overrides project into the media catalog.
+  // - Bug basis: PR #6333 review P2; an input declaration must affect image media calls as well as chat models.
+  // - Existing coverage gap: declarations stored in provider config were tested, but the settings override layer was not.
+  // - Minimal failure input: one Pi image model with text-only modalities and an in-scope local supportsImageInput=true patch.
+  // - Tier: unit; real active catalog projection with in-memory configuration and override state.
+  it('projects a scoped local image-input override into the matching media model', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    setLocalCatalogOverrides({
+      version: 1,
+      additions: {},
+      patches: {
+        'custom-image:image-model': {
+          agents: ['pi'],
+          base: { supportsImageInput: true },
+        },
+      },
+    });
+    setCustomProviderConfigs([{
+      id: 'custom-image',
+      name: 'Custom image provider',
+      auth: { method: 'apiKey' },
+      runtimes: { pi: {
+        baseUrl: 'https://image.example.invalid/v1',
+        imageApi: 'openai-images',
+        models: [{
+          id: 'image-model',
+          name: 'Image model',
+          mode: 'image_generation',
+          modalities: { input: ['text'], output: ['image'] },
+        }],
+      } },
+    }]);
+
+    const mediaModel = getActiveCatalog().providers.find((provider) => provider.id === 'custom-image')
+      ?.imageModels?.find((model) => model.id === 'image-model');
+    expect(mediaModel?.sourceAgent).toBe('pi');
+    expect(mediaModel?.modalities?.input).toContain('image');
+  });
+
   it('keeps native subscription maxima through Registry refresh and Claude projection', () => {
     for (const window of [272000, 400000]) {
       const catalog = structuredClone(BUNDLED_CATALOG);
