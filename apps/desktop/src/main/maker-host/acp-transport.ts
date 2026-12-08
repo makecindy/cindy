@@ -26,6 +26,7 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
   const exited = new Promise<void>((resolve) => { markExited = resolve; });
 
   const decoder = new AcpLineDecoder((line) => {
+    if (proc.hostStopReason === 'byok-model-relay-revoked') return;
     for (const listener of [...lineListeners]) listener(line);
   });
   const fireClose = (info: AcpTransportClosed): void => {
@@ -59,7 +60,8 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
     }
     fireClose({
       reason: closingByClient ? 'closed-by-client' : 'peer-exited', detail,
-      ...(!closingByClient && proc.hostStopReason ? { hostStopReason: proc.hostStopReason } : {}),
+      ...(proc.hostStopReason && (!closingByClient || proc.hostStopReason === 'byok-model-relay-revoked')
+        ? { hostStopReason: proc.hostStopReason } : {}),
     });
     markExited();
   });
