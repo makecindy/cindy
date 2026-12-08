@@ -78,7 +78,7 @@ export interface ProviderGroupRuntime {
 export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): ProviderGroupRuntime {
   interface OwnerRuntime {
     owner: string;
-    directory: ProviderGroupDirectory;
+    directory: ReturnType<typeof createProviderGroupDirectory>;
     router: ReturnType<typeof createProviderGroupRouter>;
     externalLoad: ProviderGroupExternalLoad;
     applicationLoad: ReturnType<typeof createLocalAgentLoadRegistry>;
@@ -113,7 +113,11 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       });
       ports.onRemotePushChannel((deviceId, channel, payload) => {
         if (current?.owner !== ports.ownerKey()) return;
-        if (channel === DEVICE_LINK_PUSH.ACCESS_REVOKED || channel === PLUGIN_ENGINES_PUSH.CHANGED || isModelCatalogSourceChange(channel)) {
+        if (channel === PLUGIN_ENGINES_PUSH.CHANGED) {
+          current.directory.invalidatePluginGroups(deviceId);
+          return;
+        }
+        if (channel === DEVICE_LINK_PUSH.ACCESS_REVOKED || isModelCatalogSourceChange(channel)) {
           current.directory.invalidate(deviceId);
           return;
         }

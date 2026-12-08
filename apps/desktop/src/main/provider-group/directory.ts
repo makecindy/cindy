@@ -125,7 +125,7 @@ function isInterruptedCatalogRead(error: unknown): boolean {
   return row.message === 'Metadata scope changed' || row.code === 'MODEL_VISIBILITY_NOT_READY';
 }
 
-export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): ProviderGroupDirectory {
+export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): ProviderGroupDirectory & { invalidatePluginGroups(agentDeviceId?: string): void } {
   const catalogs = new Map<string, { at: number; ok: boolean; promise: Promise<CatalogReadResult> }>();
   let devices: { at: number; promise: Promise<readonly DeviceLinkDeviceView[]> } | null = null;
   const shareOfflineSince = new Map<string, number>();
@@ -586,6 +586,10 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
       if (member.kind !== 'share') return member.label ?? member.key;
       const shareId = member.agentDeviceId?.slice(PROVIDER_SHARE_AGENT_DEVICE_PREFIX.length) ?? '';
       return deps.listReceivedShares().find((s) => s.shareId === shareId)?.owner.displayName ?? '';
+    },
+
+    invalidatePluginGroups(agentDeviceId) {
+      pluginGroups?.invalidate(agentDeviceId);
     },
 
     invalidate(agentDeviceId, options) {
