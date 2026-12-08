@@ -1490,6 +1490,7 @@
     "openPermissionInNewWindow": "在新視窗開啟"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "同時執行的終端機數量已達上限。請關閉一個執行中的終端機後再試一次。",
     "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",
     "DEVICE_LINK_STANDBY": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
     "DEVICE_LINK_NOT_CONNECTED": "遠端連線尚未就緒，請檢查網路後重試。",
@@ -2982,7 +2983,8 @@
           "zoomOut": "縮小",
           "exportFailed": "未能匯出調整後的頭像"
         }
-      }
+      },
+      "myQrCode": "我的 QR 碼"
     },
     "contactChange": {
       "phone": {
@@ -12519,6 +12521,7 @@
       "processExited": "處理程序已退出（退出碼 {{code}}）",
       "processKilled": "處理程序已終止（訊號 {{signal}}）",
       "restart": "重啟",
+      "capacityReached": "執行中的終端機已達上限。關閉一個執行中的終端機後再試。",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "無法啟動終端：{{detail}}",
       "restoreFailed": "無法恢復終端輸出。",
@@ -14304,6 +14307,9 @@
           "myProfile": "我在本群的資料",
           "groupAvatar": "修改本群頭像",
           "groupAvatarHint": "僅在本群顯示，不影響帳號或其他群。恢復預設後使用帳號頭像。",
+          "groupPicture": "群頭像",
+          "changeGroupPicture": "更換群頭像",
+          "groupPictureHint": "群成員都能看到。恢復預設後顯示成員頭像。",
           "editProfile": "修改暱稱與頭像",
           "nickname": "我在本群的暱稱",
           "nicknameHint": "僅在本群顯示；留空使用個人暱稱。",
@@ -14888,6 +14894,30 @@
         "backupFailed": "原始資料備份失敗，尚未套用更正。請檢查可用磁碟空間後重試。",
         "saveFailed": "夥伴尚未恢復，你填寫的內容仍保留在這裡。請稍後重試。",
         "reload": "重新讀取"
+      },
+      "sync": {
+        "label": "雲端同步",
+        "onHint": "對話、資料和記憶在雲端存一份，換電腦或這台電腦離線時也能接著用",
+        "offHint": "只在這台電腦上執行，對話和資料不經過雲端",
+        "clearing": "只在這台電腦上執行 · 正在刪除雲端保存的內容…",
+        "cleared": "只在這台電腦上執行 · 雲端保存的內容已刪除",
+        "clearAction": "刪除雲端保存的內容",
+        "offTitle": "關閉「{{name}}」的雲端同步？",
+        "offDescription": "之後 {{name}} 只在這台電腦上執行，對話、資料、記憶和技能都不再上傳，其他裝置透過裝置互聯找它。",
+        "offDescriptionClear": "之後 {{name}} 只在這台電腦上執行，對話、資料、記憶和技能都不再上傳，其他裝置透過裝置互聯找它。訊息裡的附件檔案要等伺服器支援後才能徹底刪除。",
+        "offLimits": "關閉期間，{{name}} 不能加入群組，也不能換主力電腦；這台電腦離線時，其他裝置看不到它。",
+        "offClear": "同時刪除雲端已保存的對話和資料",
+        "offConfirm": "關閉同步",
+        "onTitle": "開啟「{{name}}」的雲端同步？",
+        "onDescription": "資料、記憶和技能會重新上傳；只有開啟之後的新對話會同步到雲端。",
+        "onConfirm": "開啟同步",
+        "clearTitle": "刪除「{{name}}」在雲端保存的內容？",
+        "clearDescription": "會刪除雲端保存的對話、資料、記憶和技能，這台電腦上的紀錄不受影響。訊息裡的附件檔案要等伺服器支援後才能徹底刪除。",
+        "clearConfirm": "刪除",
+        "notHere": "只能在 {{name}} 執行的電腦上更改雲端同步",
+        "offline": "連不上雲端，請稍後再試",
+        "stillClearing": "雲端內容還在刪除，刪完後再開啟同步",
+        "failed": "沒能更改 {{name}} 的雲端同步，請稍後再試"
       }
     },
     "market": {
@@ -19310,6 +19340,13 @@
       "untitled": "未命名任務",
       "startedOne": "開了任務",
       "handedToOne": "交給任務",
+      "orcaHandedTo": "已交給",
+      "orcaSeparator": "、",
+      "orcaAnd": " 和 ",
+      "orcaUnnamed_one": "{{count}}\u00a0位未命名 Worker",
+      "orcaUnnamed_other": "{{count}}\u00a0位未命名 Worker",
+      "orcaMore": "等 {{count}}\u00a0位 Worker",
+      "orcaCollapse": "收合",
       "status": {
         "running": "執行中",
         "needsAction": "待確認",
@@ -19471,7 +19508,19 @@
       "costHint": "較大的視窗可容納更多內容，也可能增加費用。",
       "technical": "技術詳情",
       "auto": "自動壓縮",
-      "autoHelp": "Codex 會在接近壓縮門檻時自動整理上下文。"
+      "autoHelp": "Codex 會在接近壓縮門檻時自動整理上下文。",
+      "breakdownTitle": "上下文分佈",
+      "breakdownEstimated": "估算值",
+      "breakdownTopItems": "主要占用項",
+      "breakdownNote": "分類與主要佔用項用量由本地對話歷史估算得出，總 Token 數以模型執行階段回報為準。",
+      "breakdownCategoryUser": "使用者",
+      "breakdownCategoryAssistant": "助手",
+      "breakdownCategoryTools": "工具",
+      "breakdownCategoryMedia": "媒體",
+      "breakdownCategoryUnattributed": "未歸因",
+      "breakdownTruncatedBadge": "已截斷",
+      "breakdownTruncatedNote": "部分工具輸出在儲存時已截斷，僅按已保存片段估算；未計入部分歸入「未歸因」。",
+      "breakdownJumpHint": "前往對話中的對應訊息"
     },
     "contextWindowBudget": {
       "menuTitle": "任務上下文視窗",
@@ -20906,6 +20955,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "未知",
     "off": "關閉",
     "minimal": "最小",
     "low": "低",
@@ -26790,7 +26840,32 @@
     "keepEditing": "繼續編輯",
     "discard": "放棄修改",
     "colors": {
-      "default": "預設色（跟隨主題）"
+      "default": "預設色（跟隨主題）",
+      "soft": "柔和",
+      "vivid": "鮮明",
+      "gradient": "漸層",
+      "peach": "蜜桃",
+      "apricot": "杏色",
+      "butter": "奶油黃",
+      "lime": "青檸",
+      "mint": "薄荷",
+      "aqua": "湖水",
+      "sky": "晴空",
+      "periwinkle": "長春花",
+      "lilac": "丁香",
+      "orchid": "蘭花",
+      "sakura": "櫻粉",
+      "rosy": "薔薇",
+      "gradient-sunset": "日落",
+      "gradient-glow": "晚霞",
+      "gradient-grape": "葡萄",
+      "gradient-ocean": "海洋",
+      "gradient-forest": "森林",
+      "gradient-lime": "青檸",
+      "gradient-rainbow": "彩虹",
+      "gradient-holo": "全息",
+      "gradient-polar": "極地",
+      "gradient-tropic": "熱帶"
     },
     "directories": "專案目錄",
     "directoriesHint": "從下一輪起套用至此專案的所有任務。既有任務個別加入的目錄會保留。",

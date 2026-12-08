@@ -1283,6 +1283,26 @@ describe('makerChatStore text delta batching', () => {
     });
   });
 
+  it.each([
+    ['done', { stopReason: 'end_turn' }, { terminalPlanSnapshot: true }],
+    ['done', { stopReason: 'cancelled' }, { turnCompleted: false }],
+    ['error', { isTerminal: true, message: 'interrupted' }, { turnCompleted: false }],
+  ] as const)('settles only the ACP plan that owns the %s event', (type, data, stamp) => {
+    const input = { plan: [{ step: 'Review', status: 'pending' }] };
+    for (const id of ['old', 'current']) {
+      onEvent?.({ sessionId: SESSION_ID, persistId: id, event: { type: 'tool_use',
+        data: { toolUseId: `plan:${id}`, toolName: 'update_plan', runtimeActivity: 'snapshot', input } } });
+    }
+    onEvent?.({ sessionId: SESSION_ID, event: { type, data: { ...data, acpPlanTurnId: 'current' } } });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'done', data: { stopReason: 'end_turn', acpPlanTurnId: 'current' } } });
+    onEvent?.({ sessionId: SESSION_ID, persistId: 'current', event: { type: 'tool_use',
+      data: { toolUseId: 'plan:current', toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: [] } } } });
+    const plans = makerChatStore.getSnapshot(SESSION_ID).messages.filter(m => m.toolName === 'update_plan');
+    expect(plans[1]?.terminalPlanSnapshot === true).toBe(type === 'done' && 'stopReason' in data && data.stopReason === 'end_turn');
+    expect(plans[0]).not.toMatchObject(stamp);
+    expect(plans[1]).toMatchObject({ ...stamp, toolInput: input });
+  });
+
   it('accepts the terminal persisted plan when the renderer mounted with stale progress', () => {
     onEvent?.({
       sessionId: SESSION_ID,
