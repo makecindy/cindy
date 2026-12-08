@@ -7,22 +7,14 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 
-/** 一个可放上桌面的入口：新建任务，或某台电脑上的某位伙伴。 */
 internal data class EntryTarget(
   val id: String,
   val title: String,
   val subtitle: String,
   val url: String,
-  /** 已解码好的图标文件；空表示用应用图标。 */
   val iconFile: String?,
 )
 
-/**
- * 同 `cindy-entry-widget` 的 SharedPreferences 与快照文件。
- *
- * 目标由 JS 写入（伙伴名单只在 JS 里），图标以 PNG 落成文件 —— 桌面每次重绘都读文件，
- * 不重新解码 base64；每个组件选的入口按 appWidgetId 记在偏好里。
- */
 internal object EntryWidgetStore {
   private const val PREFS = "cindy-entry-widget"
 
@@ -61,11 +53,6 @@ internal object EntryWidgetStore {
     return result
   }
 
-  /**
-   * 原子写入快照：图标先写成新文件（名字带内容指纹），再换快照文件，最后才回收不再被引用的
-   * 旧图标。桌面重绘时看到的要么是旧快照 + 旧图标、要么是新快照 + 新图标，不会读到只写了一半
-   * 的名单或半张 PNG。返回写入条数；失败返回 -1，调用方不要把失败当成「没有目标」。
-   */
   fun write(context: Context, json: String): Int = try {
     val rows = JSONObject(json).optJSONArray("targets") ?: JSONArray()
     val normalized = JSONArray()
@@ -88,8 +75,6 @@ internal object EntryWidgetStore {
           .put("icon", file?.absolutePath ?: ""),
       )
     }
-    // 先换快照再回收旧图标：换完之前旧快照一直能读到自己那份文件，桌面同时重绘也不会读到
-    // 已经被删掉的图；快照写入失败时旧名单也还完整。换掉的头像不能留着，否则越攒越多。
     writeAtomically(snapshotFile(context), JSONObject().put("targets", normalized).toString())
     directory.listFiles()?.forEach { if (it !in keep) it.delete() }
     normalized.length()
@@ -97,13 +82,6 @@ internal object EntryWidgetStore {
     -1
   }
 
-  /**
-   * 图标两种形态：JS 已经画好的 PNG（头像），或一个字 + 背景色（头像取不到时）。
-   * 字由原生画，因为 JS 侧没有能产出 PNG 的文字渲染。
-   *
-   * 文件名带上内容的指纹：同一个目标换了头像就写一份新文件，旧快照在换掉之前仍指向旧文件，
-   * 不会被覆盖成半张 PNG。内容没变时直接复用，不再解码 / 编码。
-   */
   private fun iconFile(directory: File, id: String, icon: JSONObject): File? {
     val kind = icon.optString("kind").trim()
     if (kind != "image" && kind != "glyph") return null
@@ -122,7 +100,6 @@ internal object EntryWidgetStore {
     return writeIcon(bitmap, file)
   }
 
-  /** 先写临时文件再改名，最终路径上永远不会出现半张 PNG。 */
   private fun writeIcon(bitmap: android.graphics.Bitmap, file: File): File? {
     val temporary = File(file.parentFile, file.name + ".tmp")
     return try {
@@ -140,13 +117,11 @@ internal object EntryWidgetStore {
     }
   }
 
-  /** 内容指纹：只有真正画进图标的字段参与，布局 / 标题之类的变化不该让图标重写。 */
   private fun fingerprint(vararg parts: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(parts.joinToString("\u0001").toByteArray())
     return digest.take(8).joinToString("") { "%02x".format(it) }
   }
 
-  /** 这份组件选中的入口；还没选过时为 null，由调用方退回目标列表的第一项。 */
   fun selection(context: Context, appWidgetId: Int): String? =
     preferences(context).getString("target.$appWidgetId", null)?.trim()?.ifEmpty { null }
 

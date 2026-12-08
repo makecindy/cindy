@@ -1,7 +1,3 @@
-/**
- * 头像 → 桌面组件图标的适配层。与对话头像用同一份缓存和预签名路径，
- * 但只做「取一张图」，失败由 `resolveDesktopEntryIcon` 回退到字 / 应用图标。
- */
 import { useCallback, useRef } from 'react';
 
 import { useAuth } from '@/auth/AuthContext';

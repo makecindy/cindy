@@ -3187,7 +3187,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearAllMobileOfflineInboxIntents().catch(() => undefined),
         clearHomeSessionPrCache().catch(() => undefined),
         clearPluginResultCardCache().catch(() => undefined),
-        // 新建任务的默认电脑 / 工作区按账号保存在本机，登出与终止会话时清掉这一份。
         clearNewSessionDefaultsForAccount(cleanupAccountKey).catch(() => undefined),
         clearCanaryChannel().catch(() => undefined),
         analyticsCleanup,

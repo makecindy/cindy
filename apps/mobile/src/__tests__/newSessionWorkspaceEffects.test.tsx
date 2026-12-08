@@ -49,7 +49,6 @@ interface WorkspaceState {
   selectRecentProject(path: string): void;
   openProjectBrowse(): void;
   switchDevice(deviceId: string): void;
-  /** 模拟在「新建任务默认」弹窗里保存一份新默认。 */
   replaceDefaults(next: NewSessionDefaults): void;
 }
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -378,7 +377,6 @@ describe('new session workspace page effects', () => {
     expect(page.current.draft).toMatchObject({ workspaceKind: 'dialogue', workingDir: '' });
   });
 
-  // 「新建任务默认」：应用内 / 桌面小组件两份档案、保存后立即生效、手动选择不被覆盖。
   it('opens on the in-app default computer and project even when the remembered choice differs', async () => {
     const page = mountWorkspace({
       defaults: {

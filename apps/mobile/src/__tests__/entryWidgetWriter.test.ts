@@ -1,22 +1,9 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`createEntryWidgetWriter` 是 `useEntryWidgetSync` 真正交给原生的那份
- *   快照。用户看到的是桌面组件上的名单与头像 —— 同步期间的变化不能丢，退登后不能还显示上一个
- *   账号的伙伴名、头像和电脑名。
- * - Bug／规则依据：PR #12217 review 的两条 P1 —— 等头像时再来一次名单变化会被丢弃；退登只停止
- *   同步，组件仍从磁盘读旧快照。也锁住「换账号重新取图」与「内容没变不重复写原生」。
- * - 覆盖缺口：Kotlin 侧的 SharedPreferences / RemoteViews 没有 JS 单测宿主，这里只锁 JS 交出去
- *   的那份快照与写入次数，图标文件的落盘顺序由原生实现保证。
- * - 最小失败输入：`resolveIcon` 挂起时再 `update` 一次；`resolveIcon` 挂起时退登或切号。
- * - tier：unit（注入 write / resolveIcon，无 native / React / 网络）。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { createEntryWidgetWriter, type EntryWidgetInput } from '@/device-link/entryWidgetWriter';
 import type { DesktopEntryRow } from '@/device-link/useDesktopEntryRows';
 import type { EntryWidgetTarget } from '../../modules/cindy-entry-widget/src';
 
-// 深链 scheme 在真机上来自 expo-linking（会拖进 react-native 的 Flow 源码）。
 vi.mock('expo-linking', () => ({ createURL: (path: string) => `cindycn://${path}` }));
 
 function row(title: string, extra: Partial<DesktopEntryRow> = {}): DesktopEntryRow {
@@ -44,7 +31,6 @@ function input(rows: DesktopEntryRow[], extra: Partial<EntryWidgetInput> = {}): 
   };
 }
 
-/** 记录每次交给原生的快照，并给「头像要等一等」这类时序留一个闸门。 */
 function harness(options: { gate?: Promise<void> } = {}) {
   const written: EntryWidgetTarget[][] = [];
   const write = async (targets: readonly EntryWidgetTarget[]) => {
@@ -95,7 +81,6 @@ describe('桌面入口写入队列', () => {
     const signedOut = writer.update(input([], { authenticated: false }));
     pending.release();
     await Promise.all([signedIn, signedOut]);
-    // 旧账号的名单一次都没写出去，桌面直接从有列表切到空态。
     expect(written).toEqual([[]]);
   });
 

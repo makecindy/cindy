@@ -1,4 +1,3 @@
-/** 新建任务页的来源：应用内入口，或 Android 桌面「Cindy 任务」组件。 */
 export type NewSessionOrigin = 'app' | 'widget';
 
 export const NEW_SESSION_ORIGIN_PARAM = 'newSessionOrigin';

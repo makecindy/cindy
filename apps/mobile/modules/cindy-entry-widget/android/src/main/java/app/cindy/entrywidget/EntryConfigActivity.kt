@@ -7,10 +7,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 
-/**
- * 组件的设置页：加组件时（以及桌面的「编辑组件」）列出「新建任务」和每位伙伴。
- * 列表来自 App 写下的快照；还没有快照时只留「新建任务」，并提示先打开 App。
- */
 class EntryConfigActivity : Activity() {
   private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
 
@@ -23,7 +19,6 @@ class EntryConfigActivity : Activity() {
 
     val targets = EntryWidgetStore.targets(this)
     if (targets.isEmpty()) {
-      // 还没有名单：组件本身能显示「打开 App」的空态，不拦着用户放上去。
       return done(null)
     }
     val ids = targets.map { it.id }

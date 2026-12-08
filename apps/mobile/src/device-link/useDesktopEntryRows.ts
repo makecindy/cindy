@@ -1,7 +1,3 @@
-/**
- * 设置页与桌面组件共用的一行伙伴：与首页伙伴区同样的顺序与展示名，
- * 只保留能绑定到桌面组件所需的信息。
- */
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
@@ -12,7 +8,6 @@ import { useStableValue } from '@/utils/useStableValue';
 import { deviceDisplayName } from './deviceName';
 import type { DesktopEntryAvatar } from './desktopEntryModel';
 
-/** 一位能放上桌面的伙伴：电脑 + 伙伴集合 + 伙伴 + 它的对话。 */
 export interface DesktopEntryRow {
   deviceId: string;
   deviceName: string;
@@ -47,6 +42,5 @@ export function useDesktopEntryRows(): DesktopEntryRow[] {
     }
     return rows;
   }, [i18n.language, roster]);
-  // Roster state objects refresh often; identical rows must not re-run the widget sync.
   return useStableValue(rows, (left, right) => JSON.stringify(left) === JSON.stringify(right));
 }

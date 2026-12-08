@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`resolveNewSessionDefaultDevice` / `resolveNewSessionDefaultWorkspace`
- *   决定新建任务页打开在哪个电脑、哪个项目或对话；用户看到的是选择器和一行回退提示。
- * - Bug／规则依据：Android「新建任务默认」的两份档案（应用内 / 桌面小组件）、入口明确目标
- *   优先、默认不可用回退、项目默认绑定电脑。旧逻辑只有「记住上次」，没有这层默认。
- * - 现有覆盖缺口：`newSession.test.ts` 覆盖的是 `pickNewSessionDefaultDevice` 等旧记忆链，
- *   不覆盖新档案、`follow-app` 委托与项目绑定电脑的回退分支。
- * - 最小失败输入：配置的默认电脑不在 `deviceOptions`；项目默认属于另一台电脑；
- *   组件档案 `follow-app` 而应用内档案 `follow-last`。
- * - tier：unit（纯函数，无 React / 存储）。
- * - 实测耗时：本机单文件约 4.3s（含收集；测试执行约 16ms）。
- */
 import { describe, expect, it } from 'vitest';
 
 import type { NewSessionDeviceOption } from '@/session/newSession';
@@ -79,7 +66,6 @@ describe('new session defaults normalization', () => {
     });
     expect(normalized.app.device).toEqual({ kind: 'follow-last' });
     expect(normalized.app.workspace).toEqual({ kind: 'follow-last' });
-    // 设备名缺失时退回 id；项目缺少所属电脑时回到跟随应用内。
     expect(normalized.widget.device).toEqual({ kind: 'device', deviceId: 'a', name: 'a' });
     expect(normalized.widget.workspace).toEqual({ kind: 'follow-app' });
   });
@@ -138,7 +124,6 @@ describe('new session default device', () => {
     const resolved = resolveNewSessionDefaultDevice({
       defaults: defaults({ appDevice: { kind: 'device', deviceId: 'a', name: 'A' } }),
       profile: 'app',
-      // a 不在可打开目录里（例如入口只带这一台），回退链仍返回它。
       deviceOptions: [],
       routeDevice: devices[0],
       routeDeviceExplicit: false,
@@ -244,7 +229,6 @@ describe('new session default workspace', () => {
       recentWorkspaces: [],
     })).toMatchObject({ kind: 'project', workingDir: '', needsBrowse: true });
 
-    // 从未记过模式时，保留页面初始的「对话」，不擅自换成最近项目。
     expect(resolveNewSessionDefaultWorkspace({
       defaults: createDefaultNewSessionDefaults(),
       profile: 'app',

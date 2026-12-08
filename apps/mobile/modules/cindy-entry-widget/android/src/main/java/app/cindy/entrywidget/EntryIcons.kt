@@ -7,10 +7,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 
-/**
- * 桌面图标。头像 PNG 裁成圆形；只有字时按背景色画一个圆形底色 —— 与设置页里那套
- * 「头像优先、取不到就画字」的规则一致，桌面因此在离线时也不会出现空白方块。
- */
 internal object EntryIcons {
   private const val SIZE = 192
 
@@ -30,9 +26,6 @@ internal object EntryIcons {
       textSize = SIZE * 0.46f
       typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    // JS 已经按用户看到的字符切好了一段（ZWJ emoji 也是完整的），这里原样画整段 ——
-    // 再按 code point 截断就会把 `👨‍👩‍👧` 画成 `👨‍`，桌面显示的不再是用户选的头像。
-    // 万一更长，按可用宽度缩字号，而不是切字。
     val available = SIZE * 0.86f
     val width = paint.measureText(text)
     if (width > available) paint.textSize = paint.textSize * available / width

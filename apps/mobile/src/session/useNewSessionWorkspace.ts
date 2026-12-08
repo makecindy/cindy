@@ -43,7 +43,6 @@ type RestoredDraftArgs =
     ? Rest
     : never;
 
-/** Consume only the failed task addressed by this form, then protect it from late defaults. */
 export function useNewSessionStashedDraft(input: {
   sessionId?: string;
   deviceId: string;
@@ -135,13 +134,10 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   setSelectedDeviceId: Setter<string>;
   setSelectedDeviceName: Setter<string>;
   setDevicePickerOpen: Setter<boolean>;
-  /** 读取期间用户已保存过默认：不要用迟到的读取结果覆盖。 */
   defaultsEditedRef?: RefObject<boolean>;
-  /** 档案若显式指定了工作区，由 useNewSessionInitialWorkspace 落定记忆模式不再插手。 */
   originProfile?: NewSessionDefaultProfileKey;
 }
 
-/** The initial async preference read never replaces a choice made in this form. */
 export function useNewSessionWorkspacePreferences(
   input: NewSessionWorkspacePreferencesInput,
 ): void {
@@ -175,11 +171,9 @@ export function useNewSessionWorkspacePreferences(
   useEffect(() => {
     let cancelled = false;
     setNewSessionPreferencesLoaded(false);
-    // 默认设置与上次选择一起读完再落设备 / 工作区，避免先按旧记忆画一次再跳。
     void Promise.all([readNewSessionPreferences(), readNewSessionDefaults()])
       .then(([preferences, defaults]) => {
         if (cancelled) return;
-        // A late initial read must not replace directories explicitly chosen while it was pending.
         setNewSessionPreferences({
           ...preferences,
           workingDirByDevice: {
@@ -192,8 +186,6 @@ export function useNewSessionWorkspacePreferences(
           },
         });
         if (!input.defaultsEditedRef?.current) setNewSessionDefaults(defaults);
-        // 工作区模式统一由 useNewSessionInitialWorkspace 按默认设置 / 上次选择决定，
-        // 这里不再先写一次，避免弹窗改默认后无法重新生效。
       })
       .finally(() => {
         if (!cancelled) setNewSessionPreferencesLoaded(true);
@@ -202,8 +194,6 @@ export function useNewSessionWorkspacePreferences(
       cancelled = true;
     };
   }, []);
-  // 设置弹窗保存后默认会变；用户已经手动动过电脑或工作区时，不把新默认套到
-  // 当前这次新建上（Q10）。首次读取（previous 为 null）仍按默认落设备。
   const appliedDeviceDefaultsRef = useRef<string | null>(null);
   useEffect(() => {
     if (!newSessionPreferencesLoaded || deferDefaultDevice) return;
@@ -247,8 +237,6 @@ export function useNewSessionWorkspacePreferences(
     routeDeviceId,
     routeDeviceName,
   ]);
-  // Apply the settled device's own remembered workspace mode once preferences load,
-  // preserving explicit entry (initialWorkingDir) and restored/manual workspace choices.
   useEffect(() => {
     if (!newSessionPreferencesLoaded || appliedInitialWorkspaceKindRef.current) {
       return;
@@ -307,7 +295,6 @@ export interface NewSessionWorkspaceActionsInput extends Pick<
   setWorkspacePickerOpen: Setter<boolean>;
 }
 
-/** All explicit workspace choices update the same per-device preference. */
 export function useNewSessionWorkspaceActions(
   input: NewSessionWorkspaceActionsInput,
 ) {
@@ -410,7 +397,6 @@ export function useNewSessionWorkspaceActions(
   const selectRecentProject = useCallback(
     (workingDir: string) => {
       userTouchedWorkspaceRef.current = true;
-      // 显式点选最近项目 = 该设备的目录记忆(#4103);设备未定时只记模式。
       const remembered = rememberWorkingDirForDevice(workingDir);
       void saveNewSessionPreferences({
         workspaceKind: "project",
@@ -429,7 +415,6 @@ export function useNewSessionWorkspaceActions(
     patchDraft({ workspaceKind: "project" });
     setWorkspacePickerOpen(false);
     setBrowseOpen(true);
-    // 用户显式选择浏览时,消费初始工作区决策,避免 auto-select effect 关掉浏览改选最近项目。
     initialWorkspaceKeyRef.current = `${selectedDeviceId}:${initialWorkingDir ?? ""}`;
     void loadBrowsePath(draft.workingDir.trim() || "~");
   }, [
@@ -468,56 +453,31 @@ export interface NewSessionInitialWorkspaceInput extends Pick<
 > {
   browseOpen: boolean;
   recentWorkspaces: ReturnType<typeof buildRecentWorkspaceOptions>;
-  /** 被控端登记项目目录这次读是否已落定;没落定时先别用清单定初始工作区。 */
   registeredProjectsSettled: boolean;
-  /**
-   * 用户正在显式选设备/工作区/目录(或在建项目)。这时兜底先别动:
-   * 到点把用户正在用的面板换成目录浏览器,是打断而不是帮忙。
-   */
   explicitSelectionOpen?: boolean;
-  /** 落定具体目录(项目模式 + 关闭原生目录页),与用户手选走同一路径。 */
   selectWorkingDir: (path: string) => void;
-  /** 当前页来源：应用内 / 桌面小组件。决定读哪一份默认档案。 */
   originProfile: NewSessionDefaultProfileKey;
   patchDraft: (patch: Partial<NewSessionDraft>) => void;
 }
 
-/** 被控端「最近项目」登记表:与桌面 folder picker 同源,任务归档不会让它消失。 */
 const REGISTERED_PROJECTS_CHANNEL = "local-db:recent-workdirs:list";
 
-/** 读不到时的稳定空列表:避免每次渲染都换引用,拖动调用方的 memo。 */
 const NO_REGISTERED_PROJECTS: RegisteredProjectRow[] = [];
 const NO_HOST_RECENT_WORKDIRS: RemoteRecentWorkdirRow[] = [];
 
-/**
- * 登记项目只是展示数据:瞬时失败最多重试 3 次,其余交给恢复后的补读,
- * 免得一条列表读在坏链路上反复打满被控端。
- */
 const REGISTERED_PROJECTS_MAX_ATTEMPTS = 3;
 
-/**
- * 初始工作区最多空等这么久:清单空着时先等登记行,到点按老路径回落
- * (打开目录浏览器)。被控端接了请求却一直不回时,这次读要等十几秒
- * (默认 15s 超时 × 3 次重试),不能让它一直空等。
- */
 export const INITIAL_WORKSPACE_WAIT_MS = 3000;
 
-/** 一台电脑上那次登记目录读的状态(在途/已落定/失败)。 */
 interface RegisteredProjectsRead {
   promise: Promise<unknown>;
-  /** 这次读是否已经结束(成功或失败)。 */
   done: boolean;
-  /** 这次读是否失败:失败后恢复补读要重新发一份。 */
   failed: boolean;
-  /** 发这次读时的链路重连代次:重连过就补读一次拿新数据。 */
   epoch: number;
-  /** 这次读已作废(电脑掉线):重试链在下一次退避前停下,结果也不再进缓存。 */
   cancelled: boolean;
-  /** 这次读还在路上时有人要刷新:等它结束后再补发一次,别两条同时打被控端。 */
   dirty?: boolean;
 }
 
-/** 设备链路读取(与 DeviceLinkContextValue.invoke 同签名)。 */
 export type RegisteredProjectsInvoke = (
   deviceId: string,
   channel: string,
@@ -525,26 +485,12 @@ export type RegisteredProjectsInvoke = (
   opts?: DeviceLinkInvokeOptions,
 ) => Promise<unknown>;
 
-/** 被控端登记的项目目录 + 这次读是否已经落定。 */
 export interface RegisteredProjectsCatalog {
-  /** 登记的项目目录(仅保留存在的目录,还没读到时是空的)。 */
   rows: RegisteredProjectRow[];
-  /** 完整合法的宿主登记目录(含 `exists: false`,供工作区选择器展示缺失清理入口与可移除标记)。 */
   allRows: RemoteRecentWorkdirRow[];
-  /** 本次登记目录响应是否完整合法并已成功加载(用于避免移除后被会话历史复活)。 */
   authoritative: boolean;
-  /**
-   * 这次读是否已经落定:读到结果、老被控端没这个 channel、或电脑已知不可达
-   * (这次读不会发生)都算落定。落定前 rows 可能还是空的,别据此认定
-   * 「这台电脑没有项目」。
-   */
   settled: boolean;
-  /**
-   * 作废这份缓存并重读一次:电脑上刚建了项目(登记目录变了),清单要跟上,
-   * 否则新建的项目在清单里看不到,重开页面才会出现。
-   */
   refresh: () => void;
-  /** 在远端移除最近目录成功后同步本地状态,无需立刻重发全量目录探测。 */
   removeLocalRow: (path: string) => void;
 }
 
@@ -563,31 +509,16 @@ function parseRegisteredProjects(value: unknown): RegisteredProjectRow[] {
     const { path, lastUsedAt, exists } = item as { path?: unknown; lastUsedAt?: unknown; exists?: unknown };
     if (typeof path !== "string" || !path.trim()) continue;
     if (typeof lastUsedAt !== "string") continue;
-    // 电脑上目录已经没了(登记目录只有显式移除才退出,删掉的目录还留着):
-    // 选它就是给 Agent 一个不存在的 cwd,创建时必失败。桌面那边同样只留 exists !== false 的行。
     if (exists === false) continue;
     rows.push({ path, lastUsedAt });
   }
   return rows;
 }
 
-/**
- * 读取被控端登记的项目目录。
- *
- * 手机上归档任务会把任务从本地会话里移走,项目下的任务全部归档后,只从会话推导的
- * 项目清单就少了这个项目,新建页选不到它(#13362)。被控端登记的项目目录与任务归档
- * 无关,新建页用它补齐项目候选。
- *
- * 电脑不可达时读不到东西,这次读失败不写成「这个项目不存在」:可用性或链路代次变化
- * (电脑恢复)会补读一次,恢复后这个项目重新出现在清单里。老被控端没有这个 channel
- * 时保持空列表兜底,页面照旧只显示会话推导出的项目。
- */
 export function useRegisteredProjects(
   deviceId: string | undefined,
   invoke: RegisteredProjectsInvoke,
-  /** 该电脑当前是否可达(null = 还没定论);不可达时不读,等它恢复。 */
   availability?: boolean | null,
-  /** 链路重连代次;重连后补读一次。 */
   connectionEpoch?: number,
 ): RegisteredProjectsCatalog {
   const [state, setState] = useState<{
@@ -597,25 +528,17 @@ export function useRegisteredProjects(
     authoritative: boolean;
     settled: boolean;
   } | null>(null);
-  // 熔断打开时 invoke 会本地直拒 DEVICE_UNRESPONSIVE(永久失败,不重试);熔断恢复
-  // 后既没有 presence 变化也没有链路代次变化,不订阅这个信号就永远补不上这次读,
-  // 熔断期间打开的新建页会一直是空的登记清单。
   const unresponsiveDevices = useSyncExternalStore(
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,
   );
   const breakerOpen = deviceId ? unresponsiveDevices.has(deviceId) : false;
-  // 同一台电脑的重跑接上在途读,不向被控端发第二份(那份读要 stat 每条登记路径、
-  // 还会扫会话行)。按电脑记:切走再切回同一台电脑时复用原来那次。
   const readsRef = useRef(new Map<string, RegisteredProjectsRead>());
-  // 手动刷新用:作废这台电脑的缓存读,重读一次(电脑上刚建了项目时用)。
   const [refreshToken, setRefreshToken] = useState(0);
   const refresh = useCallback(() => {
     if (!deviceId) return;
     const current = readsRef.current.get(deviceId);
     if (current && !current.done) {
-      // 这次读还在路上(被控端在扫会话表、还 stat 每条登记路径):记一个「要重来」,
-      // 等它结束后再补发一次。两条同时打被控端,那些活儿要跑两遍。
       current.dirty = true;
       return;
     }
@@ -634,7 +557,6 @@ export function useRegisteredProjects(
         : previous
     ));
   }, [deviceId]);
-  // 页面真的卸载了才停读:依赖变化引起的重跑不算(重跑要接上在途读)。
   const unmountedRef = useRef(false);
   useEffect(() => {
     unmountedRef.current = false;
@@ -642,14 +564,7 @@ export function useRegisteredProjects(
   }, []);
   useEffect(() => {
     if (!deviceId) return;
-    // 电脑不可达时这次读不会发生:标成已落定,别让调用方一直等(否则既不选目录
-    // 也不开浏览器,页面什么都不发生)。
     if (availability === false) {
-      // 顺手作废这台电脑上次读到的结果:那是掉线前读的,恢复后清单可能已经变了
-      // (掉线期间电脑上加了或改了项目目录)。链路代次是全局的,单机掉线重连不改它,
-      // 不丢这份缓存的话恢复后会复用旧结果,清单一直停在掉线前。
-      // 还在途的那次一起作废:它是唯一的合并把手,留着的话恢复后会另发一条读,
-      // 两条链并行打被控端(那份读要扫会话表、还 stat 每条登记路径)。
       const stale = readsRef.current.get(deviceId);
       if (stale) {
         stale.cancelled = true;
@@ -662,8 +577,6 @@ export function useRegisteredProjects(
     }
     let disposed = false;
     const cached = readsRef.current.get(deviceId);
-    // 在途的读接着用(可用性刚定论、链路重连都不能再发一份);上次失败的补读一次;
-    // 读到过的在链路没重连时直接复用,切回同一台电脑不重复读。
     const reusable = cached
       && !cached.failed
       && (!cached.done || cached.epoch === (connectionEpoch ?? 0))
@@ -671,8 +584,6 @@ export function useRegisteredProjects(
       : null;
     let read = reusable;
     if (!read) {
-      // 这次读刚发出去:还没落定,别让调用方把「这台电脑没有项目」当成结论。
-      // 只在真的要翻回去时改状态,否则这次 setState 是空转。
       setState((previous) => (
         previous?.deviceId === deviceId && previous.settled
           ? { ...previous, settled: false }
@@ -687,9 +598,6 @@ export function useRegisteredProjects(
       };
       created.promise = withTransientRemoteRetry(
         async () => {
-          // 页面卸载后不再发新的 invoke:这条重试链到此为止(被控端那边这份读
-          // 要扫会话表、还 stat 每条登记路径,没人要了就不该再打)。
-          // 电脑掉线时那次读同样作废:恢复后会另发一条,不该两条链并行。
           if (unmountedRef.current || created.cancelled) throw new Error("registered projects read abandoned");
           return invoke(deviceId, REGISTERED_PROJECTS_CHANNEL, []);
         },
@@ -702,8 +610,6 @@ export function useRegisteredProjects(
       readsRef.current.set(deviceId, created);
       read = created;
     }
-    // 这次读结束了:期间有人要刷新(电脑上刚建了项目),这时再补发一次,
-    // 不与刚才那次并行(被控端那份读要扫会话表、还 stat 每条登记路径)。
     const followUpIfDirty = () => {
       if (disposed) return;
       const current = readsRef.current.get(deviceId);
@@ -726,9 +632,6 @@ export function useRegisteredProjects(
                   settled: true,
                 }
               : {
-                  // 响应结构异常时不能拿部分解析结果与旧的权威缓存混拼:
-                  // 降级为非权威(清空 allRows / authoritative),避免旧权威列表
-                  // 把有效项目藏掉或残留已被主机删掉的目录。
                   deviceId,
                   rows: parseRegisteredProjects(result),
                   allRows: [],
@@ -741,8 +644,6 @@ export function useRegisteredProjects(
       },
       (error) => {
         if (disposed) return;
-        // 老被控端没有这个 channel:清空权威缓存并空列表兜底(会话推导出的项目仍在清单里)。
-        // 其它失败是临时故障:保留上一次读到的行,等恢复后补读。
         if (isHostProjectOrderChannelMissing(error) || isWorktreeChannelNotAllowedError(error)) {
           setState({ deviceId, rows: [], allRows: [], authoritative: false, settled: true });
           followUpIfDirty();
@@ -758,7 +659,6 @@ export function useRegisteredProjects(
       disposed = true;
     };
   }, [deviceId, invoke, availability, connectionEpoch, breakerOpen, refreshToken]);
-  // 换电脑时旧电脑的行不能留在清单里;这台电脑还没读到时也别当成「没有项目」。
   if (!state || state.deviceId !== deviceId) {
     return {
       rows: NO_REGISTERED_PROJECTS,
@@ -779,12 +679,6 @@ export function useRegisteredProjects(
   };
 }
 
-/**
- * 先按来源档案的默认工作区落定；档案是「跟随上次」时再走原来的记忆链。
- * 定下新建页的初始目录:有候选(记住的目录、会话推导或登记行里的项目)就直接用;
- * 只有清单空着时等登记行一小会儿,最多等 INITIAL_WORKSPACE_WAIT_MS,到点回落成
- * 打开目录浏览器——不能因为一次远端读一直空等。
- */
 export function useNewSessionInitialWorkspace(
   input: NewSessionInitialWorkspaceInput,
 ): void {
@@ -810,7 +704,6 @@ export function useNewSessionInitialWorkspace(
     setBrowseOpen,
     loadBrowsePath,
   } = input;
-  // 等登记行的上限计时器:同一个决定只起一次表,不因为 effect 重跑而顺延。
   const waitTimerRef = useRef<{
     key: string;
     timer: ReturnType<typeof setTimeout>;
@@ -822,20 +715,14 @@ export function useNewSessionInitialWorkspace(
     waitTimerRef.current = null;
   }, []);
   useEffect(() => () => {
-    // 页面离开了就别再兜底:这个决定已经没有意义了。
     clearWaitTimer();
   }, [clearWaitTimer]);
-  // 设置弹窗保存后默认会变；换电脑仍要恢复那台电脑的记忆，但用户已经手动换过
-  // 电脑时，不把新默认套用到当前这次新建上（Q10「未手动动过才立即生效」）。
   const workspaceTriggerRef = useRef<{ deviceId: string; defaultsKey: string } | null>(null);
   useEffect(() => {
     if (!selectedDeviceId || !newSessionPreferencesLoaded) {
       clearWaitTimer();
       return;
     }
-    // 用户已手动选过本次工作区时不再覆盖默认；但换电脑会清空目录，这时仍要
-    // 恢复那台电脑的记忆（原逻辑同样在空目录时继续）。手动选的「对话」跨换电脑
-    // 保留，不被另一台电脑的模式默认顶掉。
     if (
       input.userTouchedWorkspaceRef.current
       && (browseOpen || draft.workspaceKind === 'dialogue' || draft.workingDir.trim())
@@ -843,7 +730,6 @@ export function useNewSessionInitialWorkspace(
       clearWaitTimer();
       return;
     }
-    // 等默认设备同步完成再选工作区，避免借用上一台电脑的路径。
     if (
       !userTouchedDeviceRef.current &&
       selectedDeviceId !== preferredDefaultDevice?.deviceId
@@ -852,7 +738,6 @@ export function useNewSessionInitialWorkspace(
       return;
     }
 
-    // 默认设置变化时:用户已经手动动过电脑的，不把新默认套用到当前这次新建上。
     const defaults = newSessionDefaults ?? DEFAULT_NEW_SESSION_DEFAULTS;
     const defaultsKey = JSON.stringify(defaults);
     const previousTrigger = workspaceTriggerRef.current;
@@ -864,8 +749,6 @@ export function useNewSessionInitialWorkspace(
       return;
     }
     workspaceTriggerRef.current = { deviceId: selectedDeviceId, defaultsKey };
-    // 档案里有具体工作区就先用它；「跟随上次」优先用这台电脑记住的档位：
-    // 显式记过「对话」时它比这台电脑的旧项目目录更权威，全局旧模式只是兜底。
     const decision = resolveNewSessionDefaultWorkspace({
       defaults,
       profile: originProfile,
@@ -881,8 +764,6 @@ export function useNewSessionInitialWorkspace(
         ?? null,
       recentWorkspaces,
     });
-    // 键包含默认本身与当前档位：弹窗改默认能重新应用；偏好里的「这台电脑上次的模式」
-    // 会先改草稿档位、再由这里的默认覆盖，不能因为键没变就跳过。最近项目重排不会反复改草稿。
     const key = [
       selectedDeviceId,
       initialWorkingDir ?? "",
@@ -894,16 +775,12 @@ export function useNewSessionInitialWorkspace(
       clearWaitTimer();
       return;
     }
-    // 换了决定(切电脑、改默认等)就别让上一台电脑的计时器到点改写这个决定。
     if (waitTimerRef.current?.key !== key) clearWaitTimer();
 
-    // 有候选(档案默认、记住的目录或最近项目)就直接落定:不等远端清单落定,
-    // 这跟本次改动之前的行为一致,不会因为一次远端读把新建页卡住。
     if (!decision.needsBrowse) {
       clearWaitTimer();
       initialWorkspaceKeyRef.current = key;
       if (decision.kind === "project" && decision.workingDir) {
-        // 具体目录走 selectWorkingDir:与用户手选同一条路径(关目录页、清浏览态)。
         if (draft.workspaceKind !== "project") patchDraft({ workspaceKind: "project" });
         if (draft.workingDir !== decision.workingDir) selectWorkingDir(decision.workingDir);
       } else if (
@@ -915,16 +792,11 @@ export function useNewSessionInitialWorkspace(
       return;
     }
 
-    // 没有候选:兜底打开目录浏览器。用户正在显式选设备/工作区/目录(或在建项目)时
-    // 先别动——到点把用户正在用的面板换成目录浏览器是打断而不是帮忙;
-    // 等他选完(这个标记变 false)再由下面的分支接手。
     if (explicitSelectionOpen) {
       clearWaitTimer();
       return;
     }
 
-    // 清单空着:登记目录可能还在路上,等它一小会儿,但有上限——被控端不回时这次读
-    // 要等十几秒,不能一直空等(否则既不选目录也不开浏览器,页面什么都不发生)。
     if (!registeredProjectsSettled) {
       if (waitTimerRef.current?.key !== key) {
         const timer = setTimeout(() => {

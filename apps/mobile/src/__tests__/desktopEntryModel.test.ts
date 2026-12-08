@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：`@/device-link/desktopEntryModel` 的公开函数。用户可见结果是桌面上
- *   那枚组件卡片的标题 / 头像，以及点开后落到哪个页面；被篡改的深链不能把用户带到别处。
- * - Bug／规则依据：组件把深链和图标一次性写进系统那份快照，组件自己不联网，所以标题必须在写入
- *   前就压成一行、链接必须能独立校验。白名单来自 docs/dev-rules/mobile-development.md
- *   「安卓桌面不做固定快捷方式」与「Android 桌面入口组件」。
- * - 现有覆盖缺口：原生与组件渲染跑不到这些分支（Kotlin / RemoteViews 没有 JS 单测宿主），
- *   写入快照前的纯函数是唯一能在 CI 里锁住它们的接缝。
- * - 最小失败输入：同一位伙伴在两台电脑上、被篡改的 URL 带 `desktopEntry=1`、超长中文名、
- *   会拆开的 ZWJ emoji。
- * - tier：unit（纯函数，无 native / React / 网络）。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -137,12 +124,10 @@ describe('头像回退到字', () => {
     const media = { kind: 'media' as const, value: 'a', fallbackText: '阿' };
     const signature = desktopEntryAvatarSignature(media, '阿明');
     expect(desktopEntryAvatarSignature({ ...media }, '阿明')).toBe(signature);
-    // 底色、回退字、名字首字都真的画在图标上，任一变化都要让桌面重算。
     expect(desktopEntryAvatarSignature({ ...media, color: '#112233' }, '阿明')).not.toBe(signature);
     expect(desktopEntryAvatarSignature({ ...media, fallbackText: '贝' }, '阿明')).not.toBe(signature);
     expect(desktopEntryAvatarSignature({ kind: 'media', value: 'a' }, 'bob'))
       .not.toBe(desktopEntryAvatarSignature({ kind: 'media', value: 'a' }, 'alice'));
-    // 只改电脑名 / 标题以外不改图的内容时不重算：同一位伙伴同一份头像得到同一个签名。
     expect(desktopEntryAvatarSignature({ kind: 'emoji', value: '🦊' }, '随便什么名字'))
       .toBe(desktopEntryAvatarSignature({ kind: 'emoji', value: '🦊' }, '另一个名字'));
     expect(desktopEntryAvatarSignature(null, '   ')).toBe('');

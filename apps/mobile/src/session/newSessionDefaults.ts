@@ -1,14 +1,3 @@
-/**
- * 新建任务的默认电脑与默认工作区（Android「新建任务默认」弹窗）。
- *
- * 两层：应用内新建、桌面小组件新建各一份档案；每份档案里的电脑 / 工作区分别可选
- * 「跟随上次」「跟随应用内默认」（仅组件档案）或一个具体值。显式默认优先，未设置时
- * 完全沿用新建页原有的「记住上次选择」逻辑（`pickNewSessionDefaultDevice` /
- * `pickInitialNewSessionWorkspace`）。
- *
- * 纯函数、不读 React / 存储，便于单测。持久化见 `newSessionDefaultsStore.ts`，
- * 页面接线见 `app/sessions/new.tsx`。
- */
 import {
   pickNewSessionDefaultDevice,
   type NewSessionDeviceOption,
@@ -43,7 +32,6 @@ export interface NewSessionDefaults {
   widget: NewSessionDefaultProfile;
 }
 
-/** 未配置时的初始值：应用内沿用原来的「记住上次」，组件跟随应用内。 */
 export function createDefaultNewSessionDefaults(): NewSessionDefaults {
   return {
     app: {
@@ -95,14 +83,12 @@ function normalizeWorkspace(
   if (value.kind === 'dialogue') return { kind: 'dialogue' };
   if (value.kind === 'project') {
     const deviceId = readString(value.deviceId).trim();
-    // 目录原样保留（首尾空格可能是路径的一部分），只用 trim 判空。
     const workingDir = readString(value.workingDir);
     if (deviceId && workingDir.trim()) return { kind: 'project', deviceId, workingDir };
   }
   return fallback;
 }
 
-/** 存储 / 旧数据归一：组件档案允许 follow-app，应用内档案不允许。 */
 export function normalizeNewSessionDefaults(value: unknown): NewSessionDefaults {
   const fallback = createDefaultNewSessionDefaults();
   if (!isRecord(value)) return fallback;
@@ -123,7 +109,6 @@ export function normalizeNewSessionDefaults(value: unknown): NewSessionDefaults 
 export interface ResolvedNewSessionDefaultDevice {
   device: NewSessionDeviceOption | null;
   source: 'entry' | 'default' | 'last';
-  /** 配置了默认电脑、这次用不了时带出，供新建页显示一行说明；不改写已保存的默认。 */
   unavailable: { deviceId: string; name: string } | null;
 }
 
@@ -156,10 +141,6 @@ function followLastDevice(input: NewSessionDefaultDeviceInput): ResolvedNewSessi
   };
 }
 
-/**
- * 解析一份档案的默认电脑。入口明确指定的电脑永远优先（项目＋、任务页新建、
- * 首页正筛选某台电脑）；组件档案的「跟随应用内默认」递归到应用内档案。
- */
 export function resolveNewSessionDefaultDevice(
   input: NewSessionDefaultDeviceInput,
 ): ResolvedNewSessionDefaultDevice {
@@ -173,7 +154,6 @@ export function resolveNewSessionDefaultDevice(
     const found = findUsableDevice(input.deviceOptions, field.deviceId);
     if (found) return { device: found, source: 'default', unavailable: null };
     const last = followLastDevice(input);
-    // 回退链最终仍落在这台电脑上时不算「用不了」，避免提示里前后是同一台。
     if (last.device?.deviceId === field.deviceId) {
       return { ...last, source: 'default', unavailable: null };
     }
@@ -200,9 +180,7 @@ export interface ResolvedNewSessionDefaultWorkspace {
   kind: NewSessionWorkspaceKind;
   workingDir: string;
   source: 'entry' | 'default' | 'last';
-  /** 跟随上次时没有可用的目录：调用方应打开远程目录浏览器让用户选。 */
   needsBrowse: boolean;
-  /** 配置的项目默认属于另一台电脑 / 当前没有电脑，这次用不了。 */
   unavailableDefault: boolean;
 }
 
@@ -212,9 +190,7 @@ export interface NewSessionDefaultWorkspaceInput {
   deviceId: string;
   initialWorkingDir?: string | null;
   followLastKind?: NewSessionWorkspaceKind | null;
-  /** 当前电脑自己记住的模式；优先于全局「上次」模式，且明确的「对话」不会被项目目录顶掉。 */
   rememberedKind?: NewSessionWorkspaceKind | null;
-  /** 没有任何「上次」模式时，打开新建页时的初始模式（无入口目录 = 对话）。 */
   initialKind?: NewSessionWorkspaceKind;
   rememberedWorkingDir?: string | null;
   recentWorkspaces: readonly RecentWorkspaceOption[];
@@ -241,10 +217,6 @@ const projectDecision = (
   unavailableDefault: false,
 });
 
-/**
- * 解析一份档案的默认工作区。入口明确带的项目目录永远优先；具体项目只在它绑定的
- * 电脑就是这次解析出的电脑时适用，否则按「跟随上次」回退。
- */
 export function resolveNewSessionDefaultWorkspace(
   input: NewSessionDefaultWorkspaceInput,
 ): ResolvedNewSessionDefaultWorkspace {
@@ -256,7 +228,6 @@ export function resolveNewSessionDefaultWorkspace(
     const remembered = input.rememberedWorkingDir?.trim()
       ? input.rememberedWorkingDir
       : '';
-    // 当前电脑显式记过「对话」时，它比这台电脑的旧项目目录更权威；全局旧模式只是兜底。
     if (input.rememberedKind === 'dialogue' || (kind === 'dialogue' && !remembered))
       return dialogueDecision('last');
     const recent = input.recentWorkspaces[0]?.workingDir ?? '';
@@ -296,7 +267,6 @@ export function resolveNewSessionDefaultWorkspace(
   return resolveProfile(input.profile);
 }
 
-/** 换默认电脑：具体项目若不在新电脑上，回到「跟随上次」。 */
 export function withNewSessionDefaultDevice(
   defaults: NewSessionDefaults,
   profile: NewSessionDefaultProfileKey,
@@ -316,7 +286,6 @@ export function withNewSessionDefaultDevice(
   };
 }
 
-/** 换默认工作区：选具体项目时把该档案的电脑钉到项目所在电脑。 */
 export function withNewSessionDefaultWorkspace(
   defaults: NewSessionDefaults,
   profile: NewSessionDefaultProfileKey,
@@ -350,7 +319,6 @@ export function withNewSessionDefaultProject(
   );
 }
 
-/** 默认项目在设置行里的短名（目录最后一段）。 */
 export function newSessionDefaultProjectName(workingDir: string): string {
   const trimmed = workingDir.replace(/[\\/]+$/, '');
   const parts = trimmed.split(/[\\/]/).filter(Boolean);

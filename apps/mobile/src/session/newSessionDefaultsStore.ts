@@ -10,17 +10,12 @@ import {
   type NewSessionDefaults,
 } from './newSessionDefaults';
 
-/**
- * 新建任务默认（电脑 / 工作区）。按登录账号分开存，退登时由 AuthContext 清掉
- * 当前账号这一份；不跨手机同步。
- */
 const STORAGE_KEY = 'xdt-maker.mobile.new-session.defaults.v1';
 
 export function newSessionDefaultsStorageKey(accountKey: string): string {
   return `${STORAGE_KEY}.${encodeURIComponent(accountKey)}`;
 }
 
-// 与新建偏好一致：连续修改不同字段时，读改写按操作顺序执行。
 let writeChain: Promise<void> = Promise.resolve();
 
 export async function readNewSessionDefaults(): Promise<NewSessionDefaults> {
@@ -55,11 +50,9 @@ export function saveNewSessionDefaults(next: NewSessionDefaults): Promise<void> 
   return run;
 }
 
-/** 登出 / 终止会话时清掉这次会话所属账号的默认；账号切换保留各自的一份。 */
 export async function clearNewSessionDefaultsForAccount(accountKey: string): Promise<void> {
   const key = accountKey.trim();
   if (!key) return;
-  // 先等在途写入落完，避免「先删后写」把刚清掉的默认又写回来。
   await writeChain;
   await AsyncStorage.removeItem(newSessionDefaultsStorageKey(key)).catch(() => undefined);
 }

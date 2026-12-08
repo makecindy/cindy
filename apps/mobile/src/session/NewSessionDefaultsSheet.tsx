@@ -1,11 +1,3 @@
-/**
- * Android「新建任务默认」弹窗：分「在应用内新建」「从桌面小组件新建」两份档案，
- * 每份设置默认电脑与默认工作区。
- *
- * 交互：点一行在同一弹窗内进入二级选择；选中即保存（无保存按钮）；「跟随上次」
- * 的完整顺序放在底部可展开说明里。具体项目只存在于一台电脑上，选项目会同时把
- * 该档案的电脑钉到项目所在电脑。
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -105,7 +97,6 @@ export function NewSessionDefaultsSheet({
   preferences: NewSessionStoredPreferences | null;
   rememberedDeviceId: string | null;
   routeDevice: NewSessionDeviceOption | null;
-  /** 父页同一份会话快照；避免弹窗再订阅一次会话 store。 */
   sessions: readonly RemoteSession[];
   currentOrigin: NewSessionOrigin;
   currentUntouched: boolean;
@@ -157,9 +148,7 @@ export function NewSessionDefaultsSheet({
       profile: target,
       deviceOptions,
       rememberedDeviceId,
-      // 组件入口没有路由电脑；应用内预览仍可把首页带来的电脑当第一台可用。
       routeDevice: target === 'widget' ? null : routeDevice,
-      // 设置页展示的是「默认」，不把当前入口的显式目标算进来。
       routeDeviceExplicit: false,
     }),
     [defaults, deviceOptions, rememberedDeviceId, routeDevice],
