@@ -1,6 +1,8 @@
 import {
   desktopStunServers,
+  isDesktopIceRegion,
   selectDesktopAnswerIce,
+  type DesktopIceRouteOverride,
   type DesktopIceServer,
   type DesktopVideoIceConfig,
   type DesktopInput,
@@ -27,8 +29,12 @@ import {
 export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
 const RECENT_UNLOCK_WINDOW_MS = 2500;
 
-function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string): DesktopIceServer[] {
-  const { iceServers } = selectDesktopAnswerIce(config, region);
+function nativeDesktopIceServers(
+  config: DesktopVideoIceConfig,
+  region?: string,
+  route?: DesktopIceRouteOverride,
+): DesktopIceServer[] {
+  const { iceServers } = selectDesktopAnswerIce(config, region, route);
   const compatible = iceServers.flatMap((server) => {
     const urls = server.urls.filter((url) => url.startsWith('stun:') ||
       (url.startsWith('turn:') && !url.endsWith('?transport=tcp')));
@@ -79,7 +85,10 @@ export interface PlatformDesktopAdapter {
 
 export interface RemoteDesktopServiceOptions {
   adapter: PlatformDesktopAdapter;
-  loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
+  loadDesktopVideoIce?: (
+    peerDeviceId: string,
+    nodeIds?: readonly string[],
+  ) => Promise<DesktopVideoIceConfig>;
   getSettings: () => RemoteDaemonSettings;
   credentialProvider?: RemoteCredentialProvider;
   mediaBinaryPath?: string;
@@ -218,13 +227,22 @@ export class RemoteDesktopService {
           }
         };
         try {
-          const iceServers = this.adapter.loadIceServers
-            ? await this.adapter.loadIceServers()
-            : options.loadDesktopVideoIce && ice
-              ? await options.loadDesktopVideoIce(ice.peerDeviceId)
-                .then((config) => nativeDesktopIceServers(config, ice.region))
-                .catch(() => desktopStunServers())
-              : desktopStunServers();
+          const iceServers =
+            ice?.route === 'direct'
+              ? desktopStunServers()
+              : this.adapter.loadIceServers
+                ? await this.adapter.loadIceServers()
+                : options.loadDesktopVideoIce && ice
+                  ? await options
+                      .loadDesktopVideoIce(
+                        ice.peerDeviceId,
+                        ice.region && isDesktopIceRegion(ice.region)
+                          ? [ice.region]
+                          : undefined,
+                      )
+                      .then((config) => nativeDesktopIceServers(config, ice.region, ice.route))
+                      .catch(() => desktopStunServers())
+                  : desktopStunServers();
           requireCurrentLease();
           const lastUnlockedAt = this.credentialProvider?.getLastUnlockedAt?.() ?? null;
           const recentlyUnlocked =

@@ -1846,7 +1846,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     attemptId = null,
     retries = 0,
     exchangeId = 0;
-  let configPending = false;
+  let configPending = false,
+    attemptConnectMs = null,
+    attemptSwitchRetryMs = null;
   let videoPresented = false,
     videoFrameCallback = null,
     videoPaintCallback = null;
@@ -1927,6 +1929,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function closeRtc(preserveFrame = true) {
     configPending = false;
+    attemptConnectMs = null;
+    attemptSwitchRetryMs = null;
     if (preserveFrame) retainFrame();
     generation++;
     clearRtcTimers();
@@ -1957,14 +1961,25 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function failRtc(reason, canRetry = true) {
     const failedAttempt = attemptId;
+    const switchRetryDelay =
+      (reason === "connect-timeout" || reason === "transport") &&
+      attemptSwitchRetryMs !== null
+        ? attemptSwitchRetryMs
+        : null;
     release();
     closeRtc();
     post({ type: "fallback", attemptId: failedAttempt, reason });
     const capturePending = reason === "capture-pending";
-    if (canRetry && epoch && (capturePending || retries < net.retryMs.length)) {
+    if (
+      canRetry &&
+      epoch &&
+      (capturePending || switchRetryDelay !== null || retries < net.retryMs.length)
+    ) {
       const delay = capturePending
         ? net.retryMs[net.retryMs.length - 1]
-        : net.retryMs[retries++];
+        : switchRetryDelay !== null
+          ? switchRetryDelay
+          : net.retryMs[retries++];
       retryTimer = setTimeout(() => {
         retryTimer = null;
         if (epoch) connect();
@@ -2061,7 +2076,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       deadlineTimer = setTimeout(() => {
         if (g === generation && rtc.connectionState !== "connected")
           failRtc("connect-timeout");
-      }, net.connectMs);
+      }, attemptConnectMs ?? net.connectMs);
       exchangeUntil = Date.now() + net.exchangeMs;
       pollIce();
     } catch {
@@ -2093,6 +2108,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     configPending = false;
     clearTimeout(deadlineTimer);
     deadlineTimer = null;
+    attemptConnectMs =
+      Number.isInteger(message.connectMs) &&
+      message.connectMs >= 1000 &&
+      message.connectMs <= 60000
+        ? message.connectMs
+        : null;
+    attemptSwitchRetryMs =
+      Number.isInteger(message.switchRetryMs) &&
+      message.switchRetryMs >= 50 &&
+      message.switchRetryMs <= 5000
+        ? message.switchRetryMs
+        : null;
     await startRtc(generation, message.iceServers, message.iceTransportPolicy);
   }
   function isLinkLocalHostCandidate(line) {

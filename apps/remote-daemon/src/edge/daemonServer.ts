@@ -218,7 +218,8 @@ export class RemoteDaemonServer {
 
     this.remoteDesktop = new RemoteDesktopService({
       adapter: options.adapter,
-      loadDesktopVideoIce: (peerDeviceId) => this.loadDesktopVideoIce(peerDeviceId),
+      loadDesktopVideoIce: (peerDeviceId, nodeIds) =>
+        this.loadDesktopVideoIce(peerDeviceId, nodeIds),
       credentialProvider: options.credentialProvider,
       getSettings: () => this.settings ?? DENY_REMOTE_SETTINGS,
       mediaBinaryPath: options.mediaBinaryPath,
@@ -447,9 +448,13 @@ export class RemoteDaemonServer {
     return this.invokeUpstream(srcDeviceId, channel, args, timeoutMs);
   }
 
-  private async loadDesktopVideoIce(peerDeviceId: string): Promise<DesktopVideoIceConfig> {
+  private async loadDesktopVideoIce(
+    peerDeviceId: string,
+    nodeIds?: readonly string[],
+  ): Promise<DesktopVideoIceConfig> {
     if (!this.upstream?.desktopVideoIce || this.upstreamUpgrading) return { kind: 'stun' };
-    const config = await this.invokeUpstream(peerDeviceId, REMOTE_DAEMON_LOAD_VIDEO_ICE, [],
+    const args = nodeIds && nodeIds.length > 0 ? [{ nodeIds: [...nodeIds] }] : [];
+    const config = await this.invokeUpstream(peerDeviceId, REMOTE_DAEMON_LOAD_VIDEO_ICE, args,
       REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS).catch(() => null);
     return (config as DesktopVideoIceConfig | null) ?? { kind: 'stun' };
   }

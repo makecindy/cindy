@@ -1,9 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
   desktopStunServers,
+  isAllowedDesktopIceProbeHost,
   parseDesktopIceConfig,
+  parseDesktopIceNodes,
+  resolveDesktopIceNodes,
   resolveDesktopIceServers,
   resolveDesktopVideoIceConfig,
+  sanitizeDesktopIceTelemetry,
   selectDesktopAnswerIce,
   remoteDesktopVideoIcePath,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
@@ -426,4 +430,144 @@ it("bounds a stalled API independently of another peer and ignores late credenti
   await Promise.resolve();
   expect(fallback[0].username).toBeUndefined();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("builds video ICE paths with optional bounded nodeIds while preserving legacy format", () => {
+  expect(remoteDesktopVideoIcePath("peer-1")).toBe(
+    "/api/device-link/ice-servers?peerDeviceId=peer-1",
+  );
+  expect(remoteDesktopVideoIcePath("peer-1", ["hk-1", "sg-1", "jp-1"])).toBe(
+    "/api/device-link/ice-servers?peerDeviceId=peer-1&nodeIds=hk-1,sg-1",
+  );
+  expect(remoteDesktopVideoIcePath(undefined, ["hk-1", "hk-1", "INVALID!"])).toBe(
+    "/api/device-link/ice-servers?nodeIds=hk-1",
+  );
+  expect(remoteDesktopVideoIcePath(undefined, [])).toBe(
+    "/api/device-link/ice-servers",
+  );
+});
+
+it("validates ICE node catalog strictly against the official probe domain allowlist", async () => {
+  expect(isAllowedDesktopIceProbeHost("hk-cn2-1.turn.cindy.app")).toBe(true);
+  expect(isAllowedDesktopIceProbeHost("sh-1.turn.cindy.com.cn")).toBe(true);
+  expect(isAllowedDesktopIceProbeHost("edge.turn.cloudflare.com")).toBe(true);
+  for (const denied of [
+    "cindy.app",
+    "127.0.0.1",
+    "192.168.1.1",
+    "169.254.169.254",
+    "[::1]",
+    "evil.example.test",
+    "cindy.app.evil.test",
+  ]) {
+    expect(isAllowedDesktopIceProbeHost(denied)).toBe(false);
+  }
+
+  const parsed = parseDesktopIceNodes({
+    version: 1,
+    ttlSec: 9999,
+    nodes: [
+      {
+        id: "hk-1",
+        probe: {
+          stun: "hk-1.turn.cindy.app:3478",
+          udpEcho: "hk-1.turn.cindy.app:3479",
+          https: "https://hk-1.turn.cindy.app/probe",
+        },
+        transports: ["udp", "tcp", "tls"],
+        status: "healthy",
+        loadPenaltyMs: 15,
+      },
+    ],
+  });
+  expect(parsed.ttlSec).toBe(600);
+  expect(parsed.nodes).toHaveLength(1);
+
+  expect(
+    await resolveDesktopIceNodes(async () => ({
+      version: 1,
+      ttlSec: 300,
+      nodes: [
+        {
+          id: "ssrf",
+          probe: {
+            stun: "169.254.169.254:3478",
+            https: "https://hk-1.turn.cindy.app/probe",
+          },
+          transports: ["udp"],
+          status: "healthy",
+          loadPenaltyMs: 0,
+        },
+      ],
+    })),
+  ).toBeNull();
+
+  expect(
+    await resolveDesktopIceNodes(async () => ({
+      version: 1,
+      ttlSec: 300,
+      nodes: [
+        {
+          id: "bad-path",
+          probe: {
+            stun: "hk-1.turn.cindy.app:3478",
+            https: "https://hk-1.turn.cindy.app/other",
+          },
+          transports: ["udp"],
+          status: "healthy",
+          loadPenaltyMs: 0,
+        },
+      ],
+    })),
+  ).toBeNull();
+
+  expect(
+    await resolveDesktopIceNodes(async () => {
+      throw Object.assign(new Error("404"), { status: 404 });
+    }),
+  ).toBeNull();
+});
+
+it("sanitizes ICE telemetry payloads and strips unexpected fields", () => {
+  const sanitized = sanitizeDesktopIceTelemetry({
+    v: 1,
+    event: "rerouted",
+    platform: "desktop",
+    routePref: "auto",
+    nodeId: "hk-1",
+    selectedKind: "relay",
+    transport: "udp",
+    connectMs: 640.4,
+    durationSec: 412,
+    estRttMs: 58.6,
+    p50RttMs: 62,
+    p95RttMs: 89,
+    lossPct: 3.46,
+    failReason: null,
+    switchReason: "loss",
+    prevNodeId: "jp-1",
+    proxiedHint: true,
+    ip: "1.2.3.4",
+    credential: "secret",
+  });
+  expect(sanitized).toEqual({
+    v: 1,
+    event: "rerouted",
+    platform: "desktop",
+    routePref: "auto",
+    nodeId: "hk-1",
+    selectedKind: "relay",
+    transport: "udp",
+    connectMs: 640,
+    durationSec: 412,
+    estRttMs: 59,
+    p50RttMs: 62,
+    p95RttMs: 89,
+    lossPct: 3.5,
+    failReason: null,
+    switchReason: "loss",
+    prevNodeId: "jp-1",
+    proxiedHint: true,
+  });
+  expect(sanitizeDesktopIceTelemetry({ v: 2, event: "connected" })).toBeNull();
 });

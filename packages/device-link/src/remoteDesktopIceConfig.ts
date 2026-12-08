@@ -5,8 +5,44 @@ import {
 export { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from "./remoteDesktopIce.js";
 
 export const REMOTE_DESKTOP_ICE_CONFIG_PATH = "/api/device-link/ice-servers";
-export function remoteDesktopVideoIcePath(peerDeviceId: string): string {
-  return `${REMOTE_DESKTOP_ICE_CONFIG_PATH}?peerDeviceId=${encodeURIComponent(peerDeviceId)}`;
+export const REMOTE_DESKTOP_ICE_NODES_PATH = "/api/device-link/ice-nodes";
+export const REMOTE_DESKTOP_ICE_TELEMETRY_PATH = "/api/device-link/ice-telemetry";
+export const REMOTE_DESKTOP_ICE_NODES_TIMEOUT_MS = 4_000;
+export const REMOTE_DESKTOP_ICE_TELEMETRY_TIMEOUT_MS = 3_000;
+export const REMOTE_DESKTOP_MAX_ICE_NODES = 24;
+export const REMOTE_DESKTOP_MAX_ICE_NODE_IDS_PER_REQUEST = 2;
+
+export function normalizeDesktopIceNodeIds(
+  nodeIds?: readonly string[],
+  limit = REMOTE_DESKTOP_MAX_ICE_NODE_IDS_PER_REQUEST,
+): string[] {
+  if (!Array.isArray(nodeIds) || !nodeIds.length || limit <= 0) return [];
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const id of nodeIds) {
+    if (!isDesktopIceRegion(id) || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+    if (unique.length >= limit) break;
+  }
+  return unique;
+}
+
+export function remoteDesktopVideoIcePath(
+  peerDeviceId?: string,
+  nodeIds?: readonly string[],
+): string {
+  const params: string[] = [];
+  if (typeof peerDeviceId === "string" && peerDeviceId.length > 0) {
+    params.push(`peerDeviceId=${encodeURIComponent(peerDeviceId)}`);
+  }
+  const normalized = normalizeDesktopIceNodeIds(nodeIds);
+  if (normalized.length > 0) {
+    params.push(`nodeIds=${normalized.join(",")}`);
+  }
+  return params.length > 0
+    ? `${REMOTE_DESKTOP_ICE_CONFIG_PATH}?${params.join("&")}`
+    : REMOTE_DESKTOP_ICE_CONFIG_PATH;
 }
 
 export function isDesktopIceRegion(value: unknown): value is string {
@@ -391,4 +427,318 @@ export function resolveDesktopVideoIceConfig(
     { kind: "stun" },
     diagnostic,
   );
+}
+
+export type DesktopIceNodeTransport = "udp" | "tcp" | "tls";
+export type DesktopIceNodeStatus = "healthy" | "degraded";
+export interface DesktopIceNodeProbeEndpoints {
+  stun: string;
+  udpEcho?: string;
+  https: string;
+}
+export interface DesktopIceNode {
+  id: string;
+  probe: DesktopIceNodeProbeEndpoints;
+  transports: DesktopIceNodeTransport[];
+  status: DesktopIceNodeStatus;
+  loadPenaltyMs: number;
+}
+export interface DesktopIceNodeCatalog {
+  version: 1;
+  ttlSec: number;
+  nodes: DesktopIceNode[];
+}
+
+const ALLOWED_ICE_PROBE_HOST_SUFFIXES = [
+  ".cindy.app",
+  ".cindy.com.cn",
+  ".turn.cloudflare.com",
+] as const;
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const ICE_NODE_TRANSPORTS = new Set<DesktopIceNodeTransport>(["udp", "tcp", "tls"]);
+
+export function isAllowedDesktopIceProbeHost(value: unknown): value is string {
+  if (typeof value !== "string" || value.length < 4 || value.length > 253)
+    return false;
+  const host = value.toLowerCase();
+  if (
+    host.includes(":") ||
+    host.startsWith(".") ||
+    host.endsWith(".") ||
+    /^\d+(?:\.\d+){3}$/.test(host)
+  )
+    return false;
+  const labels = host.split(".");
+  if (labels.some((label) => !DNS_LABEL.test(label))) return false;
+  return ALLOWED_ICE_PROBE_HOST_SUFFIXES.some(
+    (suffix) => host.endsWith(suffix) && host.length > suffix.length,
+  );
+}
+
+export function parseDesktopIceHostPort(
+  value: unknown,
+): { host: string; port: number } | null {
+  if (typeof value !== "string" || value.length > 260) return null;
+  const sep = value.lastIndexOf(":");
+  if (sep <= 0 || sep === value.length - 1 || value.indexOf(":") !== sep)
+    return null;
+  const host = value.slice(0, sep).toLowerCase();
+  const portRaw = value.slice(sep + 1);
+  if (!/^[0-9]{1,5}$/.test(portRaw)) return null;
+  const port = Number(portRaw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  if (!isAllowedDesktopIceProbeHost(host)) return null;
+  return { host, port };
+}
+
+function parseDesktopIceProbeHttps(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 300) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    parsed.pathname !== "/probe"
+  )
+    return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!isAllowedDesktopIceProbeHost(host)) return null;
+  if (parsed.port) {
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
+  return parsed.toString();
+}
+
+export function parseDesktopIceNodes(value: unknown): DesktopIceNodeCatalog {
+  const fail = (): never => {
+    throw new Error("INVALID_DESKTOP_ICE_NODES");
+  };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return fail();
+  const v = value as Record<string, unknown>;
+  if (v.version !== 1) return fail();
+  if (
+    typeof v.ttlSec !== "number" ||
+    !Number.isFinite(v.ttlSec) ||
+    v.ttlSec <= 0
+  )
+    return fail();
+  if (
+    !Array.isArray(v.nodes) ||
+    v.nodes.length > REMOTE_DESKTOP_MAX_ICE_NODES
+  )
+    return fail();
+  const seen = new Set<string>();
+  const nodes = v.nodes.map((entry): DesktopIceNode => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry))
+      return fail();
+    const item = entry as Record<string, unknown>;
+    if (!isDesktopIceRegion(item.id) || seen.has(item.id)) return fail();
+    seen.add(item.id);
+    if (
+      !item.probe ||
+      typeof item.probe !== "object" ||
+      Array.isArray(item.probe)
+    )
+      return fail();
+    const probe = item.probe as Record<string, unknown>;
+    const stun = parseDesktopIceHostPort(probe.stun);
+    const https = parseDesktopIceProbeHttps(probe.https);
+    const udpEcho =
+      probe.udpEcho === undefined
+        ? null
+        : parseDesktopIceHostPort(probe.udpEcho);
+    if (!stun || !https || (probe.udpEcho !== undefined && !udpEcho))
+      return fail();
+    if (
+      !Array.isArray(item.transports) ||
+      item.transports.length === 0 ||
+      item.transports.length > 3
+    )
+      return fail();
+    const transportSet = new Set<DesktopIceNodeTransport>();
+    for (const transport of item.transports) {
+      if (
+        typeof transport !== "string" ||
+        !ICE_NODE_TRANSPORTS.has(transport as DesktopIceNodeTransport) ||
+        transportSet.has(transport as DesktopIceNodeTransport)
+      )
+        return fail();
+      transportSet.add(transport as DesktopIceNodeTransport);
+    }
+    if (item.status !== "healthy" && item.status !== "degraded") return fail();
+    if (
+      typeof item.loadPenaltyMs !== "number" ||
+      !Number.isInteger(item.loadPenaltyMs) ||
+      item.loadPenaltyMs < 0 ||
+      item.loadPenaltyMs > 500
+    )
+      return fail();
+    return {
+      id: item.id,
+      probe: {
+        stun: `${stun.host}:${stun.port}`,
+        ...(udpEcho ? { udpEcho: `${udpEcho.host}:${udpEcho.port}` } : {}),
+        https,
+      },
+      transports: [...transportSet],
+      status: item.status,
+      loadPenaltyMs: item.loadPenaltyMs,
+    };
+  });
+  return {
+    version: 1,
+    ttlSec: Math.min(600, Math.max(60, Math.round(v.ttlSec))),
+    nodes,
+  };
+}
+
+export async function resolveDesktopIceNodes(
+  fetchNodes: () => Promise<unknown>,
+  timeoutMs = REMOTE_DESKTOP_ICE_NODES_TIMEOUT_MS,
+): Promise<DesktopIceNodeCatalog | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const value = await Promise.race([
+      Promise.resolve().then(fetchNodes),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("ICE_NODES_TIMEOUT")),
+          timeoutMs,
+        );
+      }),
+    ]);
+    return parseDesktopIceNodes(value);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export type DesktopIceTelemetryEventName =
+  | "attempt-failed"
+  | "connected"
+  | "rerouted"
+  | "session-ended";
+export type DesktopIceTelemetryPlatform = "desktop" | "ios" | "android" | "web";
+export type DesktopIceTelemetryKind = "host" | "srflx" | "prflx" | "relay" | "none";
+export type DesktopIceTelemetryFailReason =
+  | "connect-timeout"
+  | "transport"
+  | "region-unavailable";
+export type DesktopIceTelemetrySwitchReason =
+  | "loss"
+  | "rtt"
+  | "fps"
+  | "manual";
+
+export interface DesktopIceTelemetryEvent {
+  v: 1;
+  event: DesktopIceTelemetryEventName;
+  platform: DesktopIceTelemetryPlatform;
+  routePref: RemoteDesktopConnectionRoute;
+  nodeId: string | null;
+  selectedKind: DesktopIceTelemetryKind;
+  transport: DesktopIceNodeTransport | null;
+  connectMs: number | null;
+  durationSec: number | null;
+  estRttMs: number | null;
+  p50RttMs: number | null;
+  p95RttMs: number | null;
+  lossPct: number | null;
+  failReason: DesktopIceTelemetryFailReason | null;
+  switchReason: DesktopIceTelemetrySwitchReason | null;
+  prevNodeId: string | null;
+  proxiedHint: boolean;
+}
+
+const TELEMETRY_EVENTS = new Set<DesktopIceTelemetryEventName>([
+  "attempt-failed",
+  "connected",
+  "rerouted",
+  "session-ended",
+]);
+const TELEMETRY_PLATFORMS = new Set<DesktopIceTelemetryPlatform>([
+  "desktop",
+  "ios",
+  "android",
+  "web",
+]);
+const TELEMETRY_KINDS = new Set<DesktopIceTelemetryKind>([
+  "host",
+  "srflx",
+  "prflx",
+  "relay",
+  "none",
+]);
+const TELEMETRY_FAIL_REASONS = new Set<DesktopIceTelemetryFailReason>([
+  "connect-timeout",
+  "transport",
+  "region-unavailable",
+]);
+const TELEMETRY_SWITCH_REASONS = new Set<DesktopIceTelemetrySwitchReason>([
+  "loss",
+  "rtt",
+  "fps",
+  "manual",
+]);
+
+function clampMetric(value: unknown, max: number, round = true): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
+    return null;
+  const clamped = Math.min(max, value);
+  return round ? Math.round(clamped) : Math.round(clamped * 10) / 10;
+}
+
+export function sanitizeDesktopIceTelemetry(
+  value: unknown,
+): DesktopIceTelemetryEvent | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (
+    v.v !== 1 ||
+    !TELEMETRY_EVENTS.has(v.event as DesktopIceTelemetryEventName) ||
+    !TELEMETRY_PLATFORMS.has(v.platform as DesktopIceTelemetryPlatform) ||
+    !isRemoteDesktopConnectionRoute(v.routePref)
+  )
+    return null;
+  return {
+    v: 1,
+    event: v.event as DesktopIceTelemetryEventName,
+    platform: v.platform as DesktopIceTelemetryPlatform,
+    routePref: v.routePref,
+    nodeId: isDesktopIceRegion(v.nodeId) ? v.nodeId : null,
+    selectedKind: TELEMETRY_KINDS.has(v.selectedKind as DesktopIceTelemetryKind)
+      ? (v.selectedKind as DesktopIceTelemetryKind)
+      : "none",
+    transport: ICE_NODE_TRANSPORTS.has(v.transport as DesktopIceNodeTransport)
+      ? (v.transport as DesktopIceNodeTransport)
+      : null,
+    connectMs: clampMetric(v.connectMs, 600_000),
+    durationSec: clampMetric(v.durationSec, 86_400 * 7),
+    estRttMs: clampMetric(v.estRttMs, 10_000),
+    p50RttMs: clampMetric(v.p50RttMs, 10_000),
+    p95RttMs: clampMetric(v.p95RttMs, 10_000),
+    lossPct: clampMetric(v.lossPct, 100, false),
+    failReason: TELEMETRY_FAIL_REASONS.has(
+      v.failReason as DesktopIceTelemetryFailReason,
+    )
+      ? (v.failReason as DesktopIceTelemetryFailReason)
+      : null,
+    switchReason: TELEMETRY_SWITCH_REASONS.has(
+      v.switchReason as DesktopIceTelemetrySwitchReason,
+    )
+      ? (v.switchReason as DesktopIceTelemetrySwitchReason)
+      : null,
+    prevNodeId: isDesktopIceRegion(v.prevNodeId) ? v.prevNodeId : null,
+    proxiedHint: v.proxiedHint === true,
+  };
 }

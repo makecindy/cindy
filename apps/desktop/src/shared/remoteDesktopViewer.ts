@@ -1,15 +1,27 @@
 import { REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES } from '@cindy/device-link';
 import type {
+  DesktopIceNodeCatalog,
+  DesktopIceTelemetryEvent,
   DesktopVideoIceConfig,
   RemoteDesktopConnectionRoute,
+  RemoteDesktopIceProbeReport,
   RemoteDesktopRequest,
 } from '@cindy/device-link';
+
+export interface RemoteViewerIceProbeSnapshot {
+  catalog: DesktopIceNodeCatalog;
+  report: RemoteDesktopIceProbeReport;
+  proxiedHint: boolean;
+  networkGeneration: number;
+}
 
 export const REMOTE_VIEWER = {
   OPEN: 'remote-desktop-viewer:open',
   STATE: 'remote-desktop-viewer:state',
   REQUEST: 'remote-desktop-viewer:request',
   ICE: 'remote-desktop-viewer:ice',
+  ICE_PROBES: 'remote-desktop-viewer:ice-probes',
+  ICE_TELEMETRY: 'remote-desktop-viewer:ice-telemetry',
   CLIPBOARD: 'remote-desktop-viewer:clipboard',
   CLOSE: 'remote-desktop-viewer:close',
   CLOSE_REQUESTED: 'remote-desktop-viewer:close-requested',
@@ -53,6 +65,7 @@ export interface LiveScreenEmbedBridge {
     generation: number,
     mediaAttempt: string,
     direct?: boolean,
+    nodeIds?: readonly string[],
   ): Promise<DesktopVideoIceConfig>;
   close(embedId: string): Promise<void>;
   channelReply(
@@ -177,7 +190,17 @@ export interface RemoteDesktopViewerApi {
     request: RemoteDesktopRequest,
     mediaAttempt?: string,
   ): Promise<unknown>;
-  ice(generation: number, mediaAttempt: string, direct?: boolean): Promise<DesktopVideoIceConfig>;
+  ice(
+    generation: number,
+    mediaAttempt: string,
+    direct?: boolean,
+    nodeIds?: readonly string[],
+  ): Promise<DesktopVideoIceConfig>;
+  iceProbes?(
+    generation: number,
+    options?: { refresh?: boolean; maxWaitMs?: number },
+  ): Promise<RemoteViewerIceProbeSnapshot | null>;
+  iceTelemetry?(generation: number, event: DesktopIceTelemetryEvent): Promise<void>;
   clipboard(generation: number, action: 'copy' | 'paste'): Promise<void>;
   close(generation: number): Promise<void>;
   fullscreen(): Promise<void>;

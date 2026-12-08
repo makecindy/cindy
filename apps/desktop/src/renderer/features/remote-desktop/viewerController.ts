@@ -1,4 +1,6 @@
 import {
+  DesktopDegradationMonitor,
+  DesktopIceFailureBackoff,
   DESKTOP_KEY_CODES,
   REMOTE_DESKTOP_NETWORK,
   REMOTE_DESKTOP_ICE_SERVERS,
@@ -13,9 +15,20 @@ import {
   isDesktopInput,
   isRemoteDesktopChannelRequest,
   parseRemoteDesktopChannelReply,
+  parseRemoteDesktopIceProbeReport,
+  rankDesktopIceNodes,
   remoteDesktopChannelTimeoutMs,
+  shouldSwitchRelayNode,
+  extractDesktopIceProbeRttMs,
+  type DesktopDegradationDecision,
+  type DesktopDegradationSnapshot,
+  type DesktopIceNodeTransport,
+  type DesktopIceTelemetryEvent,
+  type DesktopIceTelemetryKind,
+  type DynamicDesktopIcePlan,
   type RemoteDesktopCapabilities,
   type RemoteDesktopConnectionRoute,
+  type RemoteDesktopIceProbeReport,
   type RemoteDesktopLease,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoSettings,
@@ -230,6 +243,23 @@ export class DesktopViewerController {
   private runtime: ReturnType<typeof mountRemoteDesktopViewer>;
   private timers: ReturnType<typeof setInterval>[];
   private unsubscribers: (() => void)[];
+  private readonly iceBackoff = new DesktopIceFailureBackoff();
+  private readonly degradation = new DesktopDegradationMonitor();
+  private hostIceProbes: RemoteDesktopIceProbeReport | null = null;
+  private probeNetworkGeneration = 0;
+  private proxiedHint = false;
+  private attemptStartedAt = 0;
+  private streamingStartedAt = 0;
+  private lastEstRttMs: number | null = null;
+  private rttSamples: number[] = [];
+  private lossSamples: number[] = [];
+  private selectedKind: DesktopIceTelemetryKind = 'none';
+  private selectedTransport: DesktopIceNodeTransport | null = null;
+  private pendingVerification: {
+    candidateNodeId: string;
+    previous: DesktopDegradationSnapshot;
+  } | null = null;
+  private rerouting = false;
   constructor(
     private readonly api: RemoteDesktopViewerApi,
     private readonly root: HTMLElement,
@@ -239,7 +269,11 @@ export class DesktopViewerController {
     this.media = new RemoteDesktopViewerMedia({
       request: this.request,
       send: (message) => this.runtime.receive(message),
-      loadIce: (attempt) => api.ice(this.scope.generation, attempt),
+      loadIce: (attempt, nodeIds) =>
+        nodeIds
+          ? api.ice(this.scope.generation, attempt, undefined, nodeIds)
+          : api.ice(this.scope.generation, attempt),
+      selectDynamicPlan: (_attempt, route) => this.selectDynamicIcePlan(route),
       beginDirect: (attempt) => api.ice(this.scope.generation, attempt, true),
       current: () =>
         this.session.lease && this.state.caps
@@ -254,7 +288,19 @@ export class DesktopViewerController {
             }
           : null,
       onIceAvailability: (turnAvailable) => this.publish({ turnAvailable }),
-      onAttempt: () => this.clearVideoQuality(),
+      onAttempt: () => {
+        this.attemptStartedAt = Date.now();
+        this.clearVideoQuality();
+      },
+      onNodeAttemptFailed: ({ nodeId, reason }) => {
+        if (nodeId) this.iceBackoff.recordFailure(nodeId);
+        this.emitIceTelemetry({
+          event: 'attempt-failed',
+          nodeId: nodeId ?? null,
+          failReason:
+            reason === 'connect-timeout' || reason === 'transport' ? reason : null,
+        });
+      },
       onOfferStart: (lease) => {
         this.offers.set(lease, (this.offers.get(lease) ?? 0) + 1);
         this.videoStream++;
@@ -452,7 +498,15 @@ export class DesktopViewerController {
     this.clipboardQueue = Promise.resolve();
     this.clipboardQueued = 0;
     this.opening = false;
+    if (this.streaming && this.streamingStartedAt > 0) {
+      this.emitSessionEndedTelemetry();
+    }
     this.streaming = false;
+    this.streamingStartedAt = 0;
+    this.hostIceProbes = null;
+    this.pendingVerification = null;
+    this.rerouting = false;
+    this.degradation.resetForLease();
     this.lastLoggedRoute = null;
     this.abandonChannelRequests();
     this.media.reset();
@@ -508,6 +562,10 @@ export class DesktopViewerController {
         },
       });
       if (epoch !== this.epoch) return;
+      this.hostIceProbes = parseRemoteDesktopIceProbeReport(lease.iceProbes);
+      this.degradation.resetForLease();
+      this.pendingVerification = null;
+      this.rerouting = false;
       this.publish({
         caps,
         displayId: lease.display.id,
@@ -1241,14 +1299,34 @@ export class DesktopViewerController {
         if (message.mode === 'fit' || message.mode === 'actual' || message.mode === 'custom')
           this.publish({ scaleMode: message.mode });
         break;
-      case 'streaming':
+      case 'streaming': {
         if (!this.media.streaming(message.attemptId)) break;
+        const now = Date.now();
         this.streaming = true;
+        this.streamingStartedAt = now;
+        this.rttSamples = [];
+        this.lossSamples = [];
+        this.selectedKind = 'none';
+        this.selectedTransport = null;
         this.lastLoggedRoute = null;
+        const verification = this.pendingVerification;
+        this.pendingVerification = null;
+        this.degradation.onStreamingStarted(
+          now,
+          this.media.activeNodeId,
+          verification ?? undefined,
+        );
+        this.emitIceTelemetry({
+          event: 'connected',
+          nodeId: this.media.activeNodeId ?? null,
+          connectMs: this.attemptStartedAt > 0 ? Math.max(0, now - this.attemptStartedAt) : null,
+          estRttMs: this.lastEstRttMs,
+        });
         this.publish({ transport: 'video', latency: null, videoQuality: null });
         this.present('live');
         void this.syncHidden();
         break;
+      }
       case 'framePresented':
         if (this.streaming) break;
         this.publish({ transport: 'screenshots', latency: null, videoQuality: null });
@@ -1256,8 +1334,14 @@ export class DesktopViewerController {
         break;
       case 'fallback':
         if (!this.media.fallback(message)) break;
+        if (this.streaming && this.streamingStartedAt > 0) {
+          this.emitSessionEndedTelemetry();
+        }
         this.mediaChanging = false;
         this.streaming = false;
+        this.streamingStartedAt = 0;
+        this.pendingVerification = null;
+        this.degradation.onStreamingStopped();
         this.lastLoggedRoute = null;
         this.abandonChannelRequests();
         this.publish({ transport: 'screenshots', status: 'compatibility', latency: null, videoQuality: null });
@@ -1320,18 +1404,57 @@ export class DesktopViewerController {
             });
           }
         }
+        const videoQuality = this.mediaChanging ? null : readVideoReceiveQuality(message);
+        const receiveRate =
+          typeof message.bytesPerSecond === 'number' &&
+          Number.isFinite(message.bytesPerSecond) &&
+          message.bytesPerSecond >= 0
+            ? message.bytesPerSecond
+            : null;
+        const now = Date.now();
+        if (route?.localType) {
+          this.selectedKind = route.localType as DesktopIceTelemetryKind;
+        } else if (transport === 'relay') {
+          this.selectedKind = 'relay';
+        }
+        const proto = route?.relayProtocol ?? route?.protocol ?? null;
+        if (proto === 'udp' || proto === 'tcp' || proto === 'tls') {
+          this.selectedTransport = proto;
+        }
+        if (latency !== null) {
+          this.rttSamples.push(latency);
+          if (this.rttSamples.length > 60) this.rttSamples.shift();
+        }
+        if (videoQuality?.packetLossPercent !== null && videoQuality?.packetLossPercent !== undefined) {
+          this.lossSamples.push(videoQuality.packetLossPercent);
+          if (this.lossSamples.length > 60) this.lossSamples.shift();
+        }
         this.publish({
           transport,
-          videoQuality: this.mediaChanging ? null : readVideoReceiveQuality(message),
-          receiveRate:
-            typeof message.bytesPerSecond === 'number' &&
-            Number.isFinite(message.bytesPerSecond) &&
-            message.bytesPerSecond >= 0
-              ? message.bytesPerSecond
-              : null,
+          videoQuality,
+          receiveRate,
           latency,
         });
-        this.statsAt = Date.now();
+        this.statsAt = now;
+        if (!this.mediaChanging && !this.rerouting) {
+          const decision = this.degradation.onSample(
+            {
+              at: now,
+              transport,
+              latencyMs: latency,
+              packetLossPercent: videoQuality?.packetLossPercent ?? null,
+              bytesPerSecond: receiveRate,
+            },
+            {
+              routePreference: this.state.preferences.connectionRoute,
+              visible: !this.hidden,
+              online: typeof navigator === 'undefined' || navigator.onLine !== false,
+            },
+          );
+          if (decision.action !== 'none') {
+            void this.handleDegradationDecision(decision);
+          }
+        }
         break;
       }
       case 'inputOverflow':
@@ -1369,6 +1492,250 @@ export class DesktopViewerController {
           });
         break;
     }
+  }
+  private async selectDynamicIcePlan(
+    route: RemoteDesktopConnectionRoute,
+  ): Promise<DynamicDesktopIcePlan | null> {
+    if (!this.api.iceProbes) return null;
+    const generation = this.scope.generation;
+    const snapshot = await this.api
+      .iceProbes(generation, { maxWaitMs: 600 })
+      .catch(() => null);
+    if (!snapshot || !snapshot.catalog.nodes.length || this.disposed) return null;
+    if (snapshot.networkGeneration !== this.probeNetworkGeneration) {
+      this.probeNetworkGeneration = snapshot.networkGeneration;
+      this.iceBackoff.resetForNetworkChange();
+      this.degradation.resetForNetworkChange();
+    }
+    this.proxiedHint = snapshot.proxiedHint;
+    const ranked = rankDesktopIceNodes({
+      catalog: snapshot.catalog,
+      viewerProbes: snapshot.report.nodes,
+      viewerHttpsOnly: false,
+      hostProbes: this.hostIceProbes,
+      backoff: this.iceBackoff,
+    });
+    if (!ranked.candidateIds.length) return null;
+    const best = ranked.ranked[0];
+    const rttV = extractDesktopIceProbeRttMs(best?.viewerProbe);
+    const rttH = extractDesktopIceProbeRttMs(best?.hostProbe);
+    this.lastEstRttMs =
+      rttV !== null && rttH !== null ? rttV + rttH : (rttV ?? null);
+    const initialPolicy =
+      route === 'relay'
+        ? 'relay'
+        : route === 'auto'
+          ? ranked.initialAutoRoute
+          : 'all';
+    log.info('remote-desktop dynamic ice selection', {
+      nodeCount: snapshot.catalog.nodes.length,
+      topNodeIds: ranked.candidateIds,
+      initialPolicy,
+      usedHostProbes: ranked.usedHostProbes,
+      clearedBackoff: ranked.clearedBackoff,
+      proxiedHint: snapshot.proxiedHint,
+    });
+    return {
+      queue: ranked.candidateIds,
+      initialPolicy,
+    };
+  }
+  private async handleDegradationDecision(
+    decision: Exclude<DesktopDegradationDecision, { action: 'none' }>,
+  ): Promise<void> {
+    const lease = this.session.lease;
+    const caps = this.state.caps;
+    if (
+      this.rerouting ||
+      this.disposed ||
+      !lease ||
+      !caps?.iceNodeSelection ||
+      !this.api.iceProbes
+    )
+      return;
+    this.rerouting = true;
+    const leaseId = lease.lease;
+    const generation = this.scope.generation;
+    const routePref = this.state.preferences.connectionRoute;
+    try {
+      const now = Date.now();
+      if (decision.action === 'rollback') {
+        this.iceBackoff.recordFailure(decision.failedNodeId, now);
+      } else if (
+        decision.snapshot.transport === 'direct' &&
+        routePref === 'auto'
+      ) {
+        this.iceBackoff.recordDirectDegraded(now);
+      }
+
+      const [viewerSnapshot, hostReply] = await Promise.all([
+        this.api
+          .iceProbes(generation, { refresh: true, maxWaitMs: 1_000 })
+          .catch(() => null),
+        new Promise<unknown>((resolve) => {
+          const timer = setTimeout(() => resolve(null), 1_000);
+          void this.request<{ iceProbes?: unknown }>({
+            op: 'iceProbes',
+            lease: leaseId,
+            refresh: true,
+          })
+            .then((reply) => {
+              clearTimeout(timer);
+              resolve(reply);
+            })
+            .catch(() => {
+              clearTimeout(timer);
+              resolve(null);
+            });
+        }),
+      ]);
+
+      if (
+        this.disposed ||
+        this.session.lease?.lease !== leaseId ||
+        this.scope.generation !== generation ||
+        !viewerSnapshot ||
+        !viewerSnapshot.catalog.nodes.length
+      )
+        return;
+
+      if (viewerSnapshot.networkGeneration !== this.probeNetworkGeneration) {
+        this.probeNetworkGeneration = viewerSnapshot.networkGeneration;
+        this.iceBackoff.resetForNetworkChange();
+        this.degradation.resetForNetworkChange();
+      }
+      this.proxiedHint = viewerSnapshot.proxiedHint;
+      const freshHostProbes = parseRemoteDesktopIceProbeReport(
+        (hostReply as { iceProbes?: unknown } | null)?.iceProbes,
+      );
+      if (freshHostProbes) this.hostIceProbes = freshHostProbes;
+
+      const ranked = rankDesktopIceNodes({
+        catalog: viewerSnapshot.catalog,
+        viewerProbes: viewerSnapshot.report.nodes,
+        viewerHttpsOnly: false,
+        hostProbes: this.hostIceProbes,
+        backoff: this.iceBackoff,
+      });
+      if (!ranked.ranked.length) {
+        this.degradation.recordCooldown(Date.now());
+        return;
+      }
+
+      let nextQueue: string[] = [];
+      let prevNodeId: string | null = null;
+      if (
+        decision.action === 'reroute' &&
+        decision.snapshot.transport === 'direct' &&
+        routePref === 'auto'
+      ) {
+        nextQueue = ranked.candidateIds;
+      } else {
+        const currentId =
+          decision.action === 'rollback'
+            ? decision.failedNodeId
+            : decision.snapshot.nodeId;
+        prevNodeId = currentId ?? null;
+        const alternatives = ranked.ranked.filter((item) => item.id !== currentId);
+        const bestAlt = alternatives[0];
+        if (!bestAlt) {
+          this.degradation.recordCooldown(Date.now());
+          return;
+        }
+        if (decision.action === 'reroute') {
+          const currentRanked = ranked.ranked.find((item) => item.id === currentId);
+          const shouldSwitch = shouldSwitchRelayNode({
+            currentScore: currentRanked?.baseScore ?? Number.POSITIVE_INFINITY,
+            candidateScore: bestAlt.baseScore,
+            currentLossPct: decision.snapshot.avgLossPct,
+            candidateZeroLoss: bestAlt.zeroObservedLoss,
+          });
+          if (!shouldSwitch) {
+            this.degradation.recordCooldown(Date.now());
+            return;
+          }
+        }
+        nextQueue = alternatives.slice(0, 3).map((item) => item.id);
+      }
+      if (!nextQueue.length) return;
+
+      const rerouteNow = Date.now();
+      this.degradation.recordReroute(rerouteNow);
+      this.pendingVerification =
+        decision.action === 'reroute'
+          ? { candidateNodeId: nextQueue[0]!, previous: decision.snapshot }
+          : null;
+      this.media.setDynamicPlan(leaseId, routePref, nextQueue, 'relay');
+      this.emitIceTelemetry({
+        event: 'rerouted',
+        nodeId: nextQueue[0] ?? null,
+        prevNodeId,
+        switchReason: decision.reason,
+      });
+      log.info('remote-desktop auto reroute', {
+        action: decision.action,
+        reason: decision.reason,
+        prevNodeId,
+        nextNodeId: nextQueue[0] ?? null,
+      });
+      this.pendingSettings = true;
+      if (this.settingsTimer) clearTimeout(this.settingsTimer);
+      this.settingsTimer = setTimeout(() => {
+        this.settingsTimer = null;
+        this.applySettings();
+      }, 0);
+    } finally {
+      this.rerouting = false;
+    }
+  }
+  private emitSessionEndedTelemetry(): void {
+    const durationSec =
+      this.streamingStartedAt > 0
+        ? Math.max(0, Math.round((Date.now() - this.streamingStartedAt) / 1000))
+        : null;
+    const sortedRtt = [...this.rttSamples].sort((a, b) => a - b);
+    const p50RttMs = sortedRtt.length
+      ? sortedRtt[Math.floor(sortedRtt.length * 0.5)]!
+      : null;
+    const p95RttMs = sortedRtt.length
+      ? sortedRtt[Math.min(sortedRtt.length - 1, Math.floor(sortedRtt.length * 0.95))]!
+      : null;
+    const lossPct = this.lossSamples.length
+      ? this.lossSamples.reduce((a, b) => a + b, 0) / this.lossSamples.length
+      : null;
+    this.emitIceTelemetry({
+      event: 'session-ended',
+      nodeId: this.media.activeNodeId ?? null,
+      durationSec,
+      p50RttMs,
+      p95RttMs,
+      lossPct,
+    });
+  }
+  private emitIceTelemetry(
+    patch: Partial<DesktopIceTelemetryEvent> & Pick<DesktopIceTelemetryEvent, 'event'>,
+  ): void {
+    if (!this.api.iceTelemetry || this.disposed) return;
+    const payload: DesktopIceTelemetryEvent = {
+      v: 1,
+      event: patch.event,
+      platform: 'desktop',
+      routePref: this.state.preferences.connectionRoute,
+      nodeId: patch.nodeId ?? null,
+      selectedKind: patch.selectedKind ?? this.selectedKind,
+      transport: patch.transport ?? this.selectedTransport,
+      connectMs: patch.connectMs ?? null,
+      durationSec: patch.durationSec ?? null,
+      estRttMs: patch.estRttMs ?? this.lastEstRttMs,
+      p50RttMs: patch.p50RttMs ?? null,
+      p95RttMs: patch.p95RttMs ?? null,
+      lossPct: patch.lossPct ?? null,
+      failReason: patch.failReason ?? null,
+      switchReason: patch.switchReason ?? null,
+      prevNodeId: patch.prevNodeId ?? null,
+      proxiedHint: this.proxiedHint,
+    };
+    void this.api.iceTelemetry(this.scope.generation, payload).catch(() => {});
   }
   private clipboardIntent(action: 'copy' | 'paste', pasteId?: unknown): void {
     if (this.scope.target?.handoff) {

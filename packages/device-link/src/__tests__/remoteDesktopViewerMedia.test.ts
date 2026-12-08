@@ -569,3 +569,127 @@ it("falls back to iceRoute=all when the viewer ICE fetch fails or times out whil
     expect.any(Function),
   );
 });
+
+it("walks a 3-node dynamic queue using <=2 groups per ICE fetch, caches T2, fetches T3 on demand, and relaxes to all", async () => {
+  const transport = vi.fn(async (request: Record<string, unknown>) =>
+    request.retire
+      ? { attemptId: request.attemptId, candidates: [], next: 0, complete: true }
+      : { sdp: "answer" },
+  );
+  const state = {
+    lease: {
+      lease: "lease",
+      controlling: true,
+      display: { id: "screen", name: "Screen", width: 800, height: 600 },
+    },
+    caps: {
+      version: 1 as const,
+      enabled: true,
+      platform: "darwin" as const,
+      canControl: true,
+      displays: [],
+      trickleIce: true,
+      iceRegion: true,
+      iceTransportPolicy: true,
+      iceNodeSelection: true,
+    },
+    settings: { fps: 30 as const, quality: "auto" as const, audio: false },
+    route: "auto" as const,
+  };
+  const send = vi.fn();
+  const onNodeAttemptFailed = vi.fn();
+  const loadIce = vi.fn(async (_attemptId: string, nodeIds?: readonly string[]) => {
+    const requested = nodeIds ?? [];
+    const iceServers = requested.map((id, i) => ({
+      urls: [`turn:${id}.example.test:3478`, `turns:${id}.example.test:443?transport=tcp`],
+      username: `u-${i}`,
+      credential: `c-${i}`,
+    }));
+    return resolveDesktopVideoIceConfig(async () => ({
+      iceServers,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      iceServerGroups: requested.map((region, idx) => ({ region, indexes: [idx] })),
+    }));
+  });
+  const selectDynamicPlan = vi.fn(async () => ({
+    queue: ["hk-1", "sg-1", "jp-1"],
+    initialPolicy: "relay" as const,
+  }));
+  const media = new RemoteDesktopViewerMedia({
+    request: transport as unknown as DesktopViewerRequest,
+    send,
+    loadIce,
+    selectDynamicPlan,
+    onNodeAttemptFailed,
+    current: () => state,
+  });
+
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a1" });
+  expect(loadIce).toHaveBeenCalledTimes(1);
+  expect(loadIce).toHaveBeenLastCalledWith("a1", ["hk-1", "sg-1"]);
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: "iceConfig",
+      attemptId: "a1",
+      iceTransportPolicy: "relay",
+      connectMs: 6_000,
+      switchRetryMs: 300,
+    }),
+  );
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a1", sdp: "sdp1" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "hk-1", iceRoute: "relay" }),
+    expect.any(Function),
+  );
+
+  media.fallback({ attemptId: "a1", reason: "connect-timeout" });
+  expect(onNodeAttemptFailed).toHaveBeenLastCalledWith({
+    attemptId: "a1",
+    nodeId: "hk-1",
+    reason: "connect-timeout",
+  });
+
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a2" });
+  expect(loadIce).toHaveBeenCalledTimes(1);
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a2", sdp: "sdp2" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "sg-1", iceRoute: "relay" }),
+    expect.any(Function),
+  );
+
+  media.fallback({ attemptId: "a2", reason: "transport" });
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a3" });
+  expect(loadIce).toHaveBeenCalledTimes(2);
+  expect(loadIce).toHaveBeenLastCalledWith("a3", ["jp-1"]);
+  expect(send.mock.calls.at(-1)?.[0]).not.toHaveProperty("switchRetryMs");
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a3", sdp: "sdp3" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "jp-1", iceRoute: "relay" }),
+    expect.any(Function),
+  );
+
+  media.fallback({ attemptId: "a3", reason: "connect-timeout" });
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a4" });
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: "iceConfig",
+      attemptId: "a4",
+      connectMs: 10_000,
+    }),
+  );
+  expect(send.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceTransportPolicy");
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a4", sdp: "sdp4" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "jp-1", iceRoute: "all" }),
+    expect.any(Function),
+  );
+
+  media.setDynamicPlan("lease", "auto", ["cn-sh-2", "hk-1"], "relay");
+  await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a5" });
+  expect(loadIce).toHaveBeenLastCalledWith("a5", ["cn-sh-2", "hk-1"]);
+  await media.handle({ type: "offer", epoch: "lease", attemptId: "a5", sdp: "sdp5" });
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ op: "offer", iceRegion: "cn-sh-2", iceRoute: "relay" }),
+    expect.any(Function),
+  );
+});

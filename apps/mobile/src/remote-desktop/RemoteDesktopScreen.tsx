@@ -110,10 +110,25 @@ import { BACKGROUND_TRANSITION_TIMEOUT_MS } from "@/device-link/backgroundConnec
 import { useAuth } from "@/auth/AuthContext";
 import { DEVICE_LINK_API_BASE_URL } from "@/config/env";
 import {
+  DesktopDegradationMonitor,
+  DesktopIceFailureBackoff,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+  extractDesktopIceProbeRttMs,
+  parseRemoteDesktopIceProbeReport,
+  rankDesktopIceNodes,
   remoteDesktopVideoIcePath,
   resolveDesktopVideoIceConfig,
+  shouldSwitchRelayNode,
+  type DesktopDegradationDecision,
+  type DesktopDegradationSnapshot,
+  type DesktopIceTelemetryEvent,
+  type DynamicDesktopIcePlan,
+  type RemoteDesktopIceProbeReport,
 } from "@cindy/device-link";
+import {
+  MobileIceProbeClient,
+  reportMobileIceTelemetry,
+} from "./iceProbeClient";
 import { Text } from "@/components/AppText";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
@@ -670,16 +685,21 @@ export function RemoteDesktopSession({
           epoch: command.epoch ?? owner?.lease,
           ...(command.type === "init"
             ? {
-                net:
-                  owner?.display.id === "wayland-portal"
+                net: {
+                  ...REMOTE_DESKTOP_NETWORK,
+                  ...(capsRef.current?.value.iceNodeSelection === true &&
+                  connectionRouteRef.current !== "direct"
+                    ? { connectMs: REMOTE_DESKTOP_NETWORK.connectTurnMs }
+                    : {}),
+                  ...(owner?.display.id === "wayland-portal"
                     ? {
-                        ...REMOTE_DESKTOP_NETWORK,
                         retryMs: [
                           ...Array<number>(15).fill(8000),
                           ...REMOTE_DESKTOP_NETWORK.retryMs,
                         ],
                       }
-                    : REMOTE_DESKTOP_NETWORK,
+                    : {}),
+                },
                 iceServers: REMOTE_DESKTOP_ICE_SERVERS,
                 diagnostics: mobileDebugEnabled(),
               }
@@ -862,10 +882,98 @@ export function RemoteDesktopSession({
   };
   const authRef = useRef(auth);
   authRef.current = auth;
-  const loadIceConfig = (attemptId: string) =>
+  const iceProbeClientRef = useRef<MobileIceProbeClient | null>(null);
+  if (!iceProbeClientRef.current) {
+    iceProbeClientRef.current = new MobileIceProbeClient();
+  }
+  const iceBackoffRef = useRef<DesktopIceFailureBackoff | null>(null);
+  if (!iceBackoffRef.current) {
+    iceBackoffRef.current = new DesktopIceFailureBackoff();
+  }
+  const degradationRef = useRef<DesktopDegradationMonitor | null>(null);
+  if (!degradationRef.current) {
+    degradationRef.current = new DesktopDegradationMonitor();
+  }
+  const hostIceProbesRef = useRef<RemoteDesktopIceProbeReport | null>(null);
+  const probeNetworkGenerationRef = useRef(0);
+  const attemptStartedAtRef = useRef(0);
+  const streamingStartedAtRef = useRef(0);
+  const lastEstRttMsRef = useRef<number | null>(null);
+  const rttSamplesRef = useRef<number[]>([]);
+  const lossSamplesRef = useRef<number[]>([]);
+  const pendingVerificationRef = useRef<{
+    candidateNodeId: string;
+    previous: DesktopDegradationSnapshot;
+  } | null>(null);
+  const reroutingRef = useRef(false);
+
+  const emitMobileIceTelemetry = useCallback(
+    (
+      patch: Partial<DesktopIceTelemetryEvent> &
+        Pick<DesktopIceTelemetryEvent, "event">,
+    ) => {
+      const payload: DesktopIceTelemetryEvent = {
+        v: 1,
+        event: patch.event,
+        platform: Platform.OS === "ios" ? "ios" : "android",
+        routePref: connectionRouteRef.current,
+        nodeId: patch.nodeId ?? null,
+        selectedKind: patch.selectedKind ?? "none",
+        transport: patch.transport ?? null,
+        connectMs: patch.connectMs ?? null,
+        durationSec: patch.durationSec ?? null,
+        estRttMs: patch.estRttMs ?? lastEstRttMsRef.current,
+        p50RttMs: patch.p50RttMs ?? null,
+        p95RttMs: patch.p95RttMs ?? null,
+        lossPct: patch.lossPct ?? null,
+        failReason: patch.failReason ?? null,
+        switchReason: patch.switchReason ?? null,
+        prevNodeId: patch.prevNodeId ?? null,
+        proxiedHint: false,
+      };
+      reportMobileIceTelemetry(authRef.current.apiFetch, payload);
+    },
+    [],
+  );
+
+  const emitMobileSessionEndedTelemetry = useCallback(
+    (activeNodeId?: string) => {
+      const durationSec =
+        streamingStartedAtRef.current > 0
+          ? Math.max(
+              0,
+              Math.round((Date.now() - streamingStartedAtRef.current) / 1000),
+            )
+          : null;
+      const sortedRtt = [...rttSamplesRef.current].sort((a, b) => a - b);
+      const p50RttMs = sortedRtt.length
+        ? sortedRtt[Math.floor(sortedRtt.length * 0.5)]!
+        : null;
+      const p95RttMs = sortedRtt.length
+        ? sortedRtt[
+            Math.min(sortedRtt.length - 1, Math.floor(sortedRtt.length * 0.95))
+          ]!
+        : null;
+      const lossPct = lossSamplesRef.current.length
+        ? lossSamplesRef.current.reduce((a, b) => a + b, 0) /
+          lossSamplesRef.current.length
+        : null;
+      emitMobileIceTelemetry({
+        event: "session-ended",
+        nodeId: activeNodeId ?? null,
+        durationSec,
+        p50RttMs,
+        p95RttMs,
+        lossPct,
+      });
+    },
+    [emitMobileIceTelemetry],
+  );
+
+  const loadIceConfig = (attemptId: string, nodeIds?: readonly string[]) =>
     resolveDesktopVideoIceConfig(
       () =>
-        authRef.current.apiFetch(remoteDesktopVideoIcePath(deviceId), {
+        authRef.current.apiFetch(remoteDesktopVideoIcePath(deviceId, nodeIds), {
           baseUrl: DEVICE_LINK_API_BASE_URL,
           timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
           cache: "no-store",
@@ -885,17 +993,77 @@ export function RemoteDesktopSession({
   } | null>(null);
   const prefetchIce = (lease: string, source: "connect" | "display") => {
     if (connectionRouteRef.current === "direct") return;
+    if (capsRef.current?.value.iceNodeSelection === true) {
+      if (AppState.currentState === "active") {
+        iceProbeClientRef.current?.warm(authRef.current.apiFetch);
+      }
+      return;
+    }
     const previous = icePrefetch.current;
     if (previous?.owner === lease && previous.peer === deviceId && Date.now() - previous.at < 30_000)
       return;
     icePrefetch.current = { at: Date.now(), owner: lease, peer: deviceId, config: loadIceConfig(source) };
   };
+  const selectDynamicIcePlan = useCallback(
+    async (
+      _attemptId: string,
+      route: RemoteDesktopConnectionRoute,
+    ): Promise<DynamicDesktopIcePlan | null> => {
+      if (AppState.currentState !== "active") return null;
+      const snapshot = await iceProbeClientRef.current
+        ?.getProbeSnapshot({
+          apiFetch: authRef.current.apiFetch,
+          maxWaitMs: 600,
+        })
+        .catch(() => null);
+      if (!snapshot || !snapshot.catalog.nodes.length) return null;
+      if (snapshot.networkGeneration !== probeNetworkGenerationRef.current) {
+        probeNetworkGenerationRef.current = snapshot.networkGeneration;
+        iceBackoffRef.current?.resetForNetworkChange();
+        degradationRef.current?.resetForNetworkChange();
+      }
+      const ranked = rankDesktopIceNodes({
+        catalog: snapshot.catalog,
+        viewerProbes: snapshot.report.nodes,
+        viewerHttpsOnly: true,
+        hostProbes: hostIceProbesRef.current,
+        backoff: iceBackoffRef.current ?? undefined,
+      });
+      if (!ranked.candidateIds.length) return null;
+      const best = ranked.ranked[0];
+      const rttV = extractDesktopIceProbeRttMs(best?.viewerProbe);
+      const rttH = extractDesktopIceProbeRttMs(best?.hostProbe);
+      lastEstRttMsRef.current =
+        rttV !== null && rttH !== null ? rttV + rttH : (rttV ?? null);
+      const initialPolicy =
+        route === "relay"
+          ? "relay"
+          : route === "auto"
+            ? ranked.initialAutoRoute
+            : "all";
+      mobileDebugLog("info", "device-link", "remote desktop dynamic ICE selection", {
+        nodeCount: snapshot.catalog.nodes.length,
+        topNodeIds: ranked.candidateIds,
+        initialPolicy,
+        usedHostProbes: ranked.usedHostProbes,
+      });
+      return {
+        queue: ranked.candidateIds,
+        initialPolicy,
+      };
+    },
+    [],
+  );
   const viewerMedia = useMemo(
     () =>
       new RemoteDesktopViewerMedia({
         request,
         send,
-        loadIce: (attemptId) => {
+        loadIce: (attemptId, nodeIds) => {
+          if (nodeIds && nodeIds.length > 0) {
+            icePrefetch.current = null;
+            return loadIceConfig(attemptId, nodeIds);
+          }
           const prefetched = icePrefetch.current;
           icePrefetch.current = null;
           return prefetched && prefetched.owner === active.current?.lease &&
@@ -903,6 +1071,7 @@ export function RemoteDesktopSession({
             ? prefetched.config
             : loadIceConfig(attemptId);
         },
+        selectDynamicPlan: selectDynamicIcePlan,
         current: () => {
           const lease = active.current,
             caps = capsRef.current?.deviceId === deviceId ? capsRef.current.value : null;
@@ -926,11 +1095,23 @@ export function RemoteDesktopSession({
           if (alive.current) setTurnAvailable(available);
         },
         onAttempt: (attempt) => {
+          attemptStartedAtRef.current = Date.now();
           if (mediaAttempt.current !== attempt) {
             abandonChannelRequests();
             setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
           }
           mediaAttempt.current = attempt;
+        },
+        onNodeAttemptFailed: ({ nodeId, reason }) => {
+          if (nodeId) iceBackoffRef.current?.recordFailure(nodeId);
+          emitMobileIceTelemetry({
+            event: "attempt-failed",
+            nodeId: nodeId ?? null,
+            failReason:
+              reason === "connect-timeout" || reason === "transport"
+                ? reason
+                : null,
+          });
         },
         onOfferStart: (lease) =>
           pendingMediaOffers.current.set(
@@ -949,7 +1130,7 @@ export function RemoteDesktopSession({
           setSettingNotice(t("remoteDesktop.videoSettingsFailed"));
         },
       }),
-    [request, send, t, abandonChannelRequests, deviceId],
+    [request, send, t, abandonChannelRequests, deviceId, selectDynamicIcePlan, emitMobileIceTelemetry],
   );
   const safety = useRemoteDesktopSafety(
     deviceId,
@@ -1081,6 +1262,15 @@ export function RemoteDesktopSession({
       finishBackgroundTransition.current?.();
       finishBackgroundTransition.current = null;
       const previous = active.current;
+      if (streaming.current && streamingStartedAtRef.current > 0) {
+        emitMobileSessionEndedTelemetry(viewerMedia.activeNodeId);
+      }
+      iceProbeClientRef.current?.abort();
+      hostIceProbesRef.current = null;
+      pendingVerificationRef.current = null;
+      reroutingRef.current = false;
+      streamingStartedAtRef.current = 0;
+      degradationRef.current?.resetForLease();
       abandonChannelRequests();
       icePrefetch.current = null;
       setExitLockPending(Boolean(previous && (exiting || ended) && exitLock.current));
@@ -1420,6 +1610,10 @@ export function RemoteDesktopSession({
         const display = next.display;
         recovery.current.displayId = display.id;
         mark("capture-started");
+        hostIceProbesRef.current = parseRemoteDesktopIceProbeReport(next.iceProbes);
+        degradationRef.current?.resetForLease();
+        pendingVerificationRef.current = null;
+        reroutingRef.current = false;
         prefetchIce(next.lease, "connect");
         active.current = next;
         recovery.current.returned = false;
@@ -1671,9 +1865,14 @@ export function RemoteDesktopSession({
     const subscription = AppState.addEventListener("change", (state) => {
       setAppState(state);
       send({ type: "statsVisibility", hidden: state !== "active" });
-      if (state !== "active")
+      if (state !== "active") {
+        iceProbeClientRef.current?.abort();
         setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
-      if (state === "active") presentationReturnedToActive.current = true;
+      }
+      if (state === "active") {
+        iceProbeClientRef.current?.invalidateNetwork();
+        presentationReturnedToActive.current = true;
+      }
       if (state === "inactive") {
         send({ type: "releaseInput" });
         if (
@@ -2380,8 +2579,27 @@ export function RemoteDesktopSession({
         if (mediaAttempt.current === message.attemptId)
           timing.current?.("video-frame-ready");
         break;
-      case "streaming":
+      case "streaming": {
         if (!viewerMedia.streaming(message.attemptId)) return;
+        const now = Date.now();
+        streamingStartedAtRef.current = now;
+        rttSamplesRef.current = [];
+        lossSamplesRef.current = [];
+        const verification = pendingVerificationRef.current;
+        pendingVerificationRef.current = null;
+        degradationRef.current?.onStreamingStarted(
+          now,
+          viewerMedia.activeNodeId,
+          verification ?? undefined,
+        );
+        emitMobileIceTelemetry({
+          event: "connected",
+          nodeId: viewerMedia.activeNodeId ?? null,
+          connectMs:
+            attemptStartedAtRef.current > 0
+              ? Math.max(0, now - attemptStartedAtRef.current)
+              : null,
+        });
         if (NativeRemoteDesktopView)
           webview.current?.postMessage(
             JSON.stringify({
@@ -2398,12 +2616,19 @@ export function RemoteDesktopSession({
         setNetwork(null);
         setStatus("live");
         break;
+      }
       case "framePresented":
         timing.current?.("screenshot-presented");
         setFrameReady(true);
         break;
       case "fallback":
         if (!viewerMedia.fallback(message)) return;
+        if (streaming.current && streamingStartedAtRef.current > 0) {
+          emitMobileSessionEndedTelemetry(viewerMedia.activeNodeId);
+        }
+        streamingStartedAtRef.current = 0;
+        pendingVerificationRef.current = null;
+        degradationRef.current?.onStreamingStopped();
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
           appState: AppState.currentState,
@@ -2455,13 +2680,47 @@ export function RemoteDesktopSession({
           typeof value === "number" && Number.isFinite(value) && value >= 0
             ? value
             : null;
+        const videoQuality = readVideoReceiveQuality(message);
+        const bytesPerSecond = metric(message.bytesPerSecond);
+        const latencyMs = metric(message.latencyMs);
+        const now = Date.now();
+        if (latencyMs !== null) {
+          rttSamplesRef.current.push(latencyMs);
+          if (rttSamplesRef.current.length > 60) rttSamplesRef.current.shift();
+        }
+        if (
+          videoQuality?.packetLossPercent !== null &&
+          videoQuality?.packetLossPercent !== undefined
+        ) {
+          lossSamplesRef.current.push(videoQuality.packetLossPercent);
+          if (lossSamplesRef.current.length > 60) lossSamplesRef.current.shift();
+        }
         setNetwork({
           transport,
-          videoQuality: readVideoReceiveQuality(message),
-          bytesPerSecond: metric(message.bytesPerSecond),
-          latencyMs: metric(message.latencyMs),
-          at: Date.now(),
+          videoQuality,
+          bytesPerSecond,
+          latencyMs,
+          at: now,
         });
+        if (!reroutingRef.current && capsRef.current?.value.iceNodeSelection === true) {
+          const decision = degradationRef.current?.onSample(
+            {
+              at: now,
+              transport,
+              latencyMs,
+              packetLossPercent: videoQuality?.packetLossPercent ?? null,
+              bytesPerSecond,
+            },
+            {
+              routePreference: connectionRouteRef.current,
+              visible: focusedRef.current && AppState.currentState === "active",
+              online: linkRef.current.status === "online",
+            },
+          );
+          if (decision && decision.action !== "none") {
+            void handleMobileDegradation(decision);
+          }
+        }
         break;
       }
       case "fieldTap": {
@@ -2661,6 +2920,155 @@ export function RemoteDesktopSession({
       if (active.current === current && foregroundRestorePending.current)
         restoreInlinePresentationRef.current();
       if (alive.current) setSettingsRevision((value) => value + 1);
+    }
+  };
+  const handleMobileDegradation = async (
+    decision: Exclude<DesktopDegradationDecision, { action: "none" }>,
+  ) => {
+    const current = active.current;
+    const currentCaps =
+      capsRef.current?.deviceId === deviceId ? capsRef.current.value : null;
+    if (
+      reroutingRef.current ||
+      !alive.current ||
+      !current ||
+      currentCaps?.iceNodeSelection !== true ||
+      AppState.currentState !== "active"
+    )
+      return;
+    reroutingRef.current = true;
+    const leaseId = current.lease;
+    const routePref = connectionRouteRef.current;
+    try {
+      const now = Date.now();
+      if (decision.action === "rollback") {
+        iceBackoffRef.current?.recordFailure(decision.failedNodeId, now);
+      } else if (
+        decision.snapshot.transport === "direct" &&
+        routePref === "auto"
+      ) {
+        iceBackoffRef.current?.recordDirectDegraded(now);
+      }
+
+      const [viewerSnapshot, hostReply] = await Promise.all([
+        iceProbeClientRef.current
+          ?.getProbeSnapshot({
+            apiFetch: authRef.current.apiFetch,
+            refresh: true,
+            maxWaitMs: 1_000,
+          })
+          .catch(() => null),
+        new Promise<unknown>((resolve) => {
+          const timer = setTimeout(() => resolve(null), 1_000);
+          void request<{ iceProbes?: unknown }>({
+            op: "iceProbes",
+            lease: leaseId,
+            refresh: true,
+          })
+            .then((reply) => {
+              clearTimeout(timer);
+              resolve(reply);
+            })
+            .catch(() => {
+              clearTimeout(timer);
+              resolve(null);
+            });
+        }),
+      ]);
+
+      if (
+        !alive.current ||
+        active.current?.lease !== leaseId ||
+        AppState.currentState !== "active" ||
+        !viewerSnapshot ||
+        !viewerSnapshot.catalog.nodes.length
+      )
+        return;
+
+      if (viewerSnapshot.networkGeneration !== probeNetworkGenerationRef.current) {
+        probeNetworkGenerationRef.current = viewerSnapshot.networkGeneration;
+        iceBackoffRef.current?.resetForNetworkChange();
+        degradationRef.current?.resetForNetworkChange();
+      }
+      const freshHostProbes = parseRemoteDesktopIceProbeReport(
+        (hostReply as { iceProbes?: unknown } | null)?.iceProbes,
+      );
+      if (freshHostProbes) hostIceProbesRef.current = freshHostProbes;
+
+      const ranked = rankDesktopIceNodes({
+        catalog: viewerSnapshot.catalog,
+        viewerProbes: viewerSnapshot.report.nodes,
+        viewerHttpsOnly: true,
+        hostProbes: hostIceProbesRef.current,
+        backoff: iceBackoffRef.current ?? undefined,
+      });
+      if (!ranked.ranked.length) {
+        degradationRef.current?.recordCooldown(Date.now());
+        return;
+      }
+
+      let nextQueue: string[] = [];
+      let prevNodeId: string | null = null;
+      if (
+        decision.action === "reroute" &&
+        decision.snapshot.transport === "direct" &&
+        routePref === "auto"
+      ) {
+        nextQueue = ranked.candidateIds;
+      } else {
+        const currentId =
+          decision.action === "rollback"
+            ? decision.failedNodeId
+            : decision.snapshot.nodeId;
+        prevNodeId = currentId ?? null;
+        const alternatives = ranked.ranked.filter((item) => item.id !== currentId);
+        const bestAlt = alternatives[0];
+        if (!bestAlt) {
+          degradationRef.current?.recordCooldown(Date.now());
+          return;
+        }
+        if (decision.action === "reroute") {
+          const currentRanked = ranked.ranked.find((item) => item.id === currentId);
+          const shouldSwitch = shouldSwitchRelayNode({
+            currentScore: currentRanked?.baseScore ?? Number.POSITIVE_INFINITY,
+            candidateScore: bestAlt.baseScore,
+            currentLossPct: decision.snapshot.avgLossPct,
+            candidateZeroLoss: bestAlt.zeroObservedLoss,
+          });
+          if (!shouldSwitch) {
+            degradationRef.current?.recordCooldown(Date.now());
+            return;
+          }
+        }
+        nextQueue = alternatives.slice(0, 3).map((item) => item.id);
+      }
+      if (!nextQueue.length) return;
+
+      degradationRef.current?.recordReroute(Date.now());
+      pendingVerificationRef.current =
+        decision.action === "reroute"
+          ? { candidateNodeId: nextQueue[0]!, previous: decision.snapshot }
+          : null;
+      viewerMedia.setDynamicPlan(leaseId, routePref, nextQueue, "relay");
+      icePrefetch.current = null;
+      emitMobileIceTelemetry({
+        event: "rerouted",
+        nodeId: nextQueue[0] ?? null,
+        prevNodeId,
+        switchReason: decision.reason,
+      });
+      mobileDebugLog("info", "device-link", "remote desktop auto reroute", {
+        action: decision.action,
+        reason: decision.reason,
+        prevNodeId,
+        nextNodeId: nextQueue[0] ?? null,
+      });
+      if (active.current?.lease === leaseId) {
+        pendingRouteChange.current = active.current;
+        setSettingsRevision((value) => value + 1);
+      }
+    } finally {
+      reroutingRef.current = false;
     }
   };
   const changeConnectionRoute = (next: RemoteDesktopConnectionRoute) => {

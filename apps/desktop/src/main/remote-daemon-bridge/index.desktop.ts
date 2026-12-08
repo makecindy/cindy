@@ -263,10 +263,10 @@ async function connectDesktopBridge(
     appVersion: app.getVersion(),
     capabilities: options.capabilities,
     onInvoke: options.onInvoke,
-    loadDesktopVideoIce: loadIce && (async (peerDeviceId) => {
+    loadDesktopVideoIce: loadIce && (async (peerDeviceId, nodeIds) => {
       const owner = activeOwnerScopeKey();
       if (activeClient !== client || isAppSessionBoundaryPending()) return { kind: 'stun' };
-      const ice = await loadIce(peerDeviceId);
+      const ice = nodeIds ? await loadIce(peerDeviceId, nodeIds) : await loadIce(peerDeviceId);
       return activeClient === client && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()
         ? ice : { kind: 'stun' };
     }),

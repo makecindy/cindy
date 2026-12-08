@@ -10592,7 +10592,8 @@ app.on('ready', async () => {
     void ensureAndAttachIndependentRemoteDaemon({
       capabilities: sameAccountCapabilities(),
       onInvoke: dispatchDaemonBusinessInvoke,
-      loadDesktopVideoIce: (peer) => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
+      loadDesktopVideoIce: (peer, nodeIds) =>
+        loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer, undefined, nodeIds),
       getSettings: () => {
         const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
         return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };

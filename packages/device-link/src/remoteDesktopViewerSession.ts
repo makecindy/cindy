@@ -341,6 +341,9 @@ export function handoffWindowCapabilities(
     ...(caps.trickleIce ? { trickleIce: true } : {}),
     ...(caps.iceRegion === true && caps.trickleIce === true ? { iceRegion: true } : {}),
     ...(caps.iceTransportPolicy === true ? { iceTransportPolicy: true } : {}),
+    ...(caps.iceNodeSelection === true && caps.iceRegion === true && caps.trickleIce === true
+      ? { iceNodeSelection: true }
+      : {}),
     ...(caps.channelRequests ? { channelRequests: true } : {}),
     ...(caps.autoControl ? { autoControl: true } : {}),
     ...(caps.backgroundViewing ? { backgroundViewing: true } : {}),
@@ -365,6 +368,9 @@ export function liveScreenCapabilities(
     ...(caps.trickleIce ? { trickleIce: true } : {}),
     ...(caps.iceRegion === true && caps.trickleIce === true ? { iceRegion: true } : {}),
     ...(caps.iceTransportPolicy === true ? { iceTransportPolicy: true } : {}),
+    ...(caps.iceNodeSelection === true && caps.iceRegion === true && caps.trickleIce === true
+      ? { iceNodeSelection: true }
+      : {}),
     ...(caps.channelRequests ? { channelRequests: true } : {}),
     ...(caps.autoControl ? { autoControl: true } : {}),
     ...(caps.backgroundViewing ? { backgroundViewing: true } : {}),

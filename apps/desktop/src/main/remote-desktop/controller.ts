@@ -19,6 +19,7 @@ import {
   type RemoteDesktopPermissions,
   type RemoteDesktopIceRequest,
   type RemoteDesktopIceReply,
+  type RemoteDesktopIceProbeReport,
   type RemoteDesktopLeaseScreen,
   type RemoteLiveScreen,
   type DesktopIceRouteOverride,
@@ -109,6 +110,7 @@ const LIVE_SCREEN_OPS = new Set([
   'input',
   'offer',
   'ice',
+  'iceProbes',
   'viewerHidden',
   'screenShape',
 ]);
@@ -121,6 +123,7 @@ const HANDOFF_WINDOW_OPS = new Set([
   'input',
   'offer',
   'ice',
+  'iceProbes',
   'viewerHidden',
   'frame',
 ]);
@@ -183,6 +186,8 @@ export interface DesktopControllerDeps {
     ice?: DesktopOfferIceContext,
   ): Promise<string>;
   ice?(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply>;
+  readCachedIceProbes?(): RemoteDesktopIceProbeReport | undefined;
+  probeIceNodes?(refresh?: boolean): Promise<RemoteDesktopIceProbeReport>;
   editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
   displayModes?(displayId: string): Promise<RemoteDesktopDisplayMode[]>;
   displayPresent?(displayId: string): boolean | Promise<boolean>;
@@ -1019,14 +1024,21 @@ export class RemoteDesktopController {
         this.idleStopped.delete(peer);
         this.coveredExits.delete(peer);
       }
+      const iceProbes = this.deps.readCachedIceProbes?.();
       const lease: RemoteDesktopLease = handoff
         ? {
             lease: randomUUID(),
             display: { ...display, width: handoff.width, height: handoff.height },
             controlling: false,
             window: { app: handoff.app, ...(handoff.title ? { title: handoff.title } : {}) },
+            ...(iceProbes ? { iceProbes } : {}),
           }
-        : { lease: randomUUID(), display, controlling: false };
+        : {
+            lease: randomUUID(),
+            display,
+            controlling: false,
+            ...(iceProbes ? { iceProbes } : {}),
+          };
       this.active = {
         ...lease,
         peer,
@@ -1112,6 +1124,7 @@ export class RemoteDesktopController {
       }
       this.liveShape = opened.shape;
       this.watchLiveShape = opened.watchShape;
+      const iceProbes = this.deps.readCachedIceProbes?.();
       const lease: RemoteDesktopLease = {
         lease: leaseId,
         display: {
@@ -1122,6 +1135,7 @@ export class RemoteDesktopController {
         },
         controlling: false,
         screen: opened.screen,
+        ...(iceProbes ? { iceProbes } : {}),
       };
       this.active = {
         ...lease,
@@ -1584,6 +1598,13 @@ export class RemoteDesktopController {
         const result = await this.deps.ice(request);
         this.require(peer, request.lease);
         return result;
+      }
+      case 'iceProbes': {
+        const iceProbes = this.deps.probeIceNodes
+          ? await this.deps.probeIceNodes(request.refresh === true)
+          : (this.deps.readCachedIceProbes?.() ?? { ageMs: 0, nodes: [] });
+        this.require(peer, request.lease);
+        return { iceProbes };
       }
     }
   }

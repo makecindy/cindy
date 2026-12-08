@@ -25,6 +25,7 @@ import { release as osRelease } from 'node:os';
 import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { loadDesktopVideoIceConfig } from './iceConfig';
+import { desktopIceProbeService } from './iceProbeService';
 import { remoteCredentialHost } from './credentialHost';
 import {
   isDesktopAttemptId,
@@ -690,7 +691,15 @@ function loadOfferIce(
 ): Promise<DesktopVideoIceConfig> {
   if (context?.route === 'direct') return Promise.resolve({ kind: 'stun' });
   const peer = context?.peerDeviceId;
-  return loadDesktopVideoIceConfig(peer?.startsWith('web:') ? undefined : peer, onDiagnostic);
+  const nodeIds =
+    context?.region !== undefined && isDesktopIceRegion(context.region)
+      ? [context.region]
+      : undefined;
+  return loadDesktopVideoIceConfig(
+    peer?.startsWith('web:') ? undefined : peer,
+    onDiagnostic,
+    nodeIds,
+  );
 }
 function summarizeIceServerUrls(servers: DesktopIceServer[]) {
   const turnUrls = servers
@@ -1339,6 +1348,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       trickleIce: true,
       iceRegion: true,
       iceTransportPolicy: true,
+      iceNodeSelection: true,
       backgroundViewing: true,
       systemAudio: supportsSystemAudio(),
       viewerDisplay,
@@ -1568,6 +1578,13 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
   releaseInput: () => input.release(),
   pauseVideo,
   resumeVideo,
+  readCachedIceProbes: () => desktopIceProbeService.getCachedReport(),
+  probeIceNodes: (refresh) =>
+    desktopIceProbeService.probeReport({
+      maxWaitMs: 800,
+      refresh: refresh === true,
+      throttleMs: 15_000,
+    }),
   ...(process.platform === 'darwin' ||
   (process.platform === 'win32' && WINDOWS_PRIVACY_SCREEN_ENABLED) ||
   process.platform === 'linux'
@@ -1641,6 +1658,7 @@ export function registerRemoteDesktopIpc(
     clearInterval(timer);
     disposeRemoteDesktopPowerListeners?.();
     disposeRemoteDesktopPowerListeners = null;
+    desktopIceProbeService.dispose();
     permissions.dismiss();
     remoteDesktop.stop(undefined, undefined, 'shutdown');
     flushPendingCaptureDestroys();
@@ -1796,11 +1814,16 @@ export function registerRemoteDesktopIpc(
   const stopLockScreen = onPowerMonitorEvent('lock-screen', () => sessionChanged());
   const stopUnlockScreen = onPowerMonitorEvent('unlock-screen', () => {
     sessionChanged(true);
+    desktopIceProbeService.invalidateNetwork();
     void linuxWindows.unlock().catch(() => {});
+  });
+  const stopResume = onPowerMonitorEvent('resume', () => {
+    desktopIceProbeService.invalidateNetwork();
   });
   disposeRemoteDesktopPowerListeners = () => {
     stopLockScreen();
     stopUnlockScreen();
+    stopResume();
   };
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown) => {
     captureWindow.assertSender(event);

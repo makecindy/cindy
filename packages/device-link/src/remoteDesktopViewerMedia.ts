@@ -3,6 +3,7 @@ import {
   isDesktopIceCursor,
   parseDesktopIceCandidates,
   parseDesktopIceReply,
+  REMOTE_DESKTOP_NETWORK,
 } from "./remoteDesktopIce.js";
 import {
   remoteDesktopVideoSettingsWire,
@@ -15,11 +16,17 @@ import {
   desktopStunServers,
   selectDesktopAnswerIce,
   desktopVideoIceIsFresh,
+  normalizeDesktopIceNodeIds,
   type DesktopIceRouteOverride,
   type DesktopIceTransportPolicy,
   type DesktopVideoIceConfig,
   type RemoteDesktopConnectionRoute,
 } from "./remoteDesktopIceConfig.js";
+
+export interface DynamicDesktopIcePlan {
+  queue: string[];
+  initialPolicy?: DesktopIceTransportPolicy;
+}
 
 type MediaAttempt = {
   id: string;
@@ -38,9 +45,12 @@ type MediaAttempt = {
 type RegionPlan = {
   lease: string;
   route: RemoteDesktopConnectionRoute;
-  region?: string;
-  backup?: string;
+  queue: string[];
+  index: number;
+  dynamic?: boolean;
+  initialPolicy?: DesktopIceTransportPolicy;
   relayFallback?: boolean;
+  cachedConfig?: DesktopVideoIceConfig;
   retiring?: Promise<void>;
 };
 
@@ -51,7 +61,14 @@ export class RemoteDesktopViewerMedia {
   constructor(
     private readonly deps: {
       request: DesktopViewerRequest;
-      loadIce: (attemptId: string) => Promise<DesktopVideoIceConfig>;
+      loadIce: (
+        attemptId: string,
+        nodeIds?: readonly string[],
+      ) => Promise<DesktopVideoIceConfig>;
+      selectDynamicPlan?: (
+        attemptId: string,
+        route: RemoteDesktopConnectionRoute,
+      ) => Promise<DynamicDesktopIcePlan | null>;
       beginDirect?: (attemptId: string) => Promise<unknown> | void;
       send: (message: object) => void;
       current: () => {
@@ -65,6 +82,18 @@ export class RemoteDesktopViewerMedia {
       onOfferSettled?: (lease: RemoteDesktopLease) => void;
       onOfferFailure?: () => void;
       onIceAvailability?: (hasTurn: boolean) => void;
+      onNodeSelected?: (selection: {
+        attemptId: string;
+        nodeId?: string;
+        iceTransportPolicy: DesktopIceTransportPolicy;
+        dynamic: boolean;
+        relayFallback: boolean;
+      }) => void;
+      onNodeAttemptFailed?: (info: {
+        attemptId: string;
+        nodeId?: string;
+        reason: string;
+      }) => void;
     },
   ) {}
   reset(): void {
@@ -75,6 +104,28 @@ export class RemoteDesktopViewerMedia {
   resetPlan(): void {
     this.plan = null;
   }
+  setDynamicPlan(
+    lease: string,
+    route: RemoteDesktopConnectionRoute,
+    queue: readonly string[],
+    initialPolicy?: DesktopIceTransportPolicy,
+    cachedConfig?: DesktopVideoIceConfig,
+  ): void {
+    const normalized = normalizeDesktopIceNodeIds(queue, 3);
+    if (!normalized.length) {
+      this.plan = null;
+      return;
+    }
+    this.plan = {
+      lease,
+      route,
+      queue: normalized,
+      index: 0,
+      dynamic: true,
+      ...(initialPolicy === undefined ? {} : { initialPolicy }),
+      ...(cachedConfig === undefined ? {} : { cachedConfig }),
+    };
+  }
   retireAttempt(): void {
     this.attempt = null;
   }
@@ -83,6 +134,12 @@ export class RemoteDesktopViewerMedia {
   }
   get attemptId(): string | undefined {
     return this.attempt?.id;
+  }
+  get activeNodeId(): string | undefined {
+    return this.attempt?.region;
+  }
+  get activeTransportPolicy(): DesktopIceTransportPolicy | undefined {
+    return this.attempt?.iceTransportPolicy;
   }
   streaming(attemptId: unknown): boolean {
     const attempt = this.attempt;
@@ -97,40 +154,70 @@ export class RemoteDesktopViewerMedia {
     if (!attempt) return message.reason === "unsupported";
     if (attempt.id !== message.attemptId) return false;
     const plan = this.plan?.lease === attempt.lease ? this.plan : null;
-    if (
+    const connectionFailed =
       message.retry !== false &&
       (message.reason === "connect-timeout" ||
         message.reason === "transport") &&
       attempt.answered &&
-      !attempt.streaming &&
-      !plan?.retiring
-    ) {
-      const switchingRegion =
+      !attempt.streaming;
+    if (connectionFailed) {
+      this.deps.onNodeAttemptFailed?.({
+        attemptId: attempt.id,
+        ...(attempt.region === undefined ? {} : { nodeId: attempt.region }),
+        reason: String(message.reason),
+      });
+    }
+    if (connectionFailed && !plan?.retiring) {
+      const currentRegion = plan?.queue[plan.index];
+      const hasNextCandidate =
         plan !== null &&
-        plan.region !== undefined &&
-        plan.region === attempt.region &&
-        Boolean(plan.backup);
-      const nextPlan: RegionPlan | null = switchingRegion
-        ? { lease: plan!.lease, route: plan!.route, region: plan!.backup }
+        currentRegion !== undefined &&
+        currentRegion === attempt.region &&
+        plan.index + 1 < plan.queue.length;
+      const nextPlan: RegionPlan | null = hasNextCandidate
+        ? {
+            lease: plan!.lease,
+            route: plan!.route,
+            queue: plan!.queue,
+            index: plan!.index + 1,
+            ...(plan!.dynamic ? { dynamic: true } : {}),
+            ...(plan!.initialPolicy === undefined
+              ? {}
+              : { initialPolicy: plan!.initialPolicy }),
+            ...(plan!.cachedConfig === undefined
+              ? {}
+              : { cachedConfig: plan!.cachedConfig }),
+          }
         : attempt.route === "auto" &&
             !plan?.relayFallback &&
             (attempt.iceTransportPolicy === "relay" || attempt.canRelaxPolicy)
           ? {
               lease: attempt.lease,
               route: "auto",
-              ...(plan?.region === undefined ? {} : { region: plan.region }),
+              queue: plan?.queue ?? [],
+              index: plan?.index ?? 0,
+              ...(plan?.dynamic ? { dynamic: true } : {}),
+              ...(plan?.cachedConfig === undefined
+                ? {}
+                : { cachedConfig: plan.cachedConfig }),
               relayFallback: true,
             }
           : null;
       if (nextPlan) {
         const needsRetire =
           attempt.canRetire &&
-          (switchingRegion || attempt.iceTransportPolicy === "relay");
+          (hasNextCandidate || attempt.iceTransportPolicy === "relay");
         if (!needsRetire) {
           this.plan = nextPlan;
         } else {
           const retiringPlan =
-            plan ?? (this.plan = { lease: attempt.lease, route: attempt.route });
+            plan ??
+            (this.plan = {
+              lease: attempt.lease,
+              route: attempt.route,
+              queue: [],
+              index: 0,
+            });
           const check = () => {
             if (
               this.plan !== retiringPlan ||
@@ -248,8 +335,121 @@ export class RemoteDesktopViewerMedia {
             return true;
           }
         }
-        const config = await this.deps.loadIce(id);
-        if (!valid() || attempt.offerStarted) return true;
+        const preFetchLatest = this.deps.current();
+        if (!preFetchLatest || preFetchLatest.lease.lease !== lease)
+          return true;
+        const preFetchRoute = preFetchLatest.route ?? attempt.route;
+        attempt.route = preFetchRoute;
+        if (this.plan && this.plan.route !== preFetchRoute) this.plan = null;
+        const preFetchNegotiated =
+          preFetchLatest.caps.iceRegion === true &&
+          preFetchLatest.caps.trickleIce === true;
+        const dynamicCapable =
+          preFetchNegotiated &&
+          preFetchLatest.caps.iceNodeSelection === true &&
+          preFetchLatest.caps.iceTransportPolicy === true;
+        if (
+          dynamicCapable &&
+          (!this.plan || this.plan.queue.length === 0) &&
+          this.deps.selectDynamicPlan
+        ) {
+          const dynamicSelection = await this.deps.selectDynamicPlan(
+            id,
+            preFetchRoute,
+          );
+          if (!valid() || attempt.offerStarted) return true;
+          const postSelectLatest = this.deps.current();
+          if (!postSelectLatest || postSelectLatest.lease.lease !== lease)
+            return true;
+          const postSelectRoute = postSelectLatest.route ?? preFetchRoute;
+          attempt.route = postSelectRoute;
+          if (postSelectRoute === "direct") {
+            attempt.iceTransportPolicy = "all";
+            attempt.offerIceRoute = "direct";
+            send({ type: "iceConfig", iceServers: desktopStunServers() });
+            return true;
+          }
+          if (
+            dynamicSelection &&
+            dynamicSelection.queue.length > 0 &&
+            (!this.plan || this.plan.queue.length === 0)
+          ) {
+            const normalized = normalizeDesktopIceNodeIds(
+              dynamicSelection.queue,
+              3,
+            );
+            if (normalized.length > 0) {
+              this.plan = {
+                lease,
+                route: postSelectRoute,
+                queue: normalized,
+                index: 0,
+                dynamic: true,
+                ...(dynamicSelection.initialPolicy === undefined
+                  ? {}
+                  : { initialPolicy: dynamicSelection.initialPolicy }),
+                ...(this.plan?.relayFallback ? { relayFallback: true } : {}),
+              };
+            }
+          }
+        }
+
+        let config: DesktopVideoIceConfig;
+        const activeDynamicPlan =
+          this.plan?.dynamic === true && this.plan.queue.length > 0
+            ? this.plan
+            : null;
+        if (activeDynamicPlan) {
+          const targetRegion = activeDynamicPlan.queue[activeDynamicPlan.index];
+          const cached = activeDynamicPlan.cachedConfig;
+          if (
+            cached &&
+            cached.kind === "grouped" &&
+            desktopVideoIceIsFresh(cached) &&
+            targetRegion !== undefined &&
+            cached.groups.some((group) => group.region === targetRegion)
+          ) {
+            config = cached;
+          } else {
+            const batch = activeDynamicPlan.queue.slice(
+              activeDynamicPlan.index,
+              activeDynamicPlan.index + 2,
+            );
+            config = await this.deps.loadIce(id, batch);
+            if (!valid() || attempt.offerStarted) return true;
+            if (
+              this.plan === activeDynamicPlan &&
+              config.kind === "grouped" &&
+              desktopVideoIceIsFresh(config)
+            ) {
+              activeDynamicPlan.cachedConfig = config;
+              if (
+                targetRegion !== undefined &&
+                !config.groups.some((group) => group.region === targetRegion)
+              ) {
+                const matchedIndex = activeDynamicPlan.queue.findIndex(
+                  (candidate, idx) =>
+                    idx >= activeDynamicPlan.index &&
+                    config.kind === "grouped" &&
+                    config.groups.some((group) => group.region === candidate),
+                );
+                if (matchedIndex >= 0) {
+                  activeDynamicPlan.index = matchedIndex;
+                } else {
+                  activeDynamicPlan.dynamic = false;
+                  activeDynamicPlan.queue = config.groups.map(
+                    (group) => group.region,
+                  );
+                  activeDynamicPlan.index = 0;
+                }
+              }
+            }
+          }
+        } else {
+          config = await this.deps.loadIce(id);
+          if (!valid() || attempt.offerStarted) return true;
+        }
+
         const latest = this.deps.current();
         if (!latest || latest.lease.lease !== lease) return true;
         const activeRoute = latest.route ?? route;
@@ -267,25 +467,30 @@ export class RemoteDesktopViewerMedia {
           negotiated &&
           config.kind === "grouped" &&
           desktopVideoIceIsFresh(config) &&
-          (!this.plan || this.plan.region === undefined)
+          (!this.plan || this.plan.queue.length === 0)
         ) {
-          const [primary, backup] = config.groups;
-          if (primary)
+          const regions = config.groups.map((group) => group.region);
+          if (regions.length > 0)
             this.plan = {
               lease,
               route: activeRoute,
-              region: primary.region,
-              backup: backup?.region,
+              queue: regions,
+              index: 0,
               ...(this.plan?.relayFallback ? { relayFallback: true } : {}),
             };
         }
-        const region = negotiated ? this.plan?.region : undefined;
+        const region = negotiated ? this.plan?.queue[this.plan.index] : undefined;
+        const isDynamic = this.plan?.dynamic === true;
         const routeOverride: DesktopIceRouteOverride | undefined =
           activeRoute === "relay"
             ? "relay"
             : activeRoute === "auto" && this.plan?.relayFallback === true
               ? "all"
-              : undefined;
+              : activeRoute === "auto" &&
+                  isDynamic &&
+                  this.plan?.initialPolicy !== undefined
+                ? this.plan.initialPolicy
+                : undefined;
         const selected = selectDesktopAnswerIce(config, region, routeOverride);
         this.deps.onIceAvailability?.(selected.hasTurn);
         if (selected.kind === "grouped") attempt.region = region;
@@ -295,20 +500,49 @@ export class RemoteDesktopViewerMedia {
             ? "relay"
             : activeRoute === "auto" && this.plan?.relayFallback === true
               ? "all"
-              : undefined;
+              : activeRoute === "auto" &&
+                  isDynamic &&
+                  this.plan?.initialPolicy === "relay" &&
+                  selected.hasTurn
+                ? "relay"
+                : activeRoute === "auto" &&
+                    isDynamic &&
+                    this.plan?.initialPolicy === "all"
+                  ? "all"
+                  : undefined;
         if (
           activeRoute === "auto" &&
           selected.iceTransportPolicy === "relay" &&
           !this.plan
         ) {
-          this.plan = { lease, route: "auto" };
+          this.plan = { lease, route: "auto", queue: [], index: 0 };
         }
+        this.deps.onNodeSelected?.({
+          attemptId: id,
+          ...(attempt.region === undefined ? {} : { nodeId: attempt.region }),
+          iceTransportPolicy: selected.iceTransportPolicy,
+          dynamic: isDynamic,
+          relayFallback: this.plan?.relayFallback === true,
+        });
+        const connectMs = isDynamic
+          ? selected.hasTurn && this.plan?.relayFallback !== true
+            ? REMOTE_DESKTOP_NETWORK.connectTurnMs
+            : REMOTE_DESKTOP_NETWORK.connectFallbackMs
+          : undefined;
+        const switchRetryMs =
+          isDynamic &&
+          this.plan !== null &&
+          this.plan.index + 1 < this.plan.queue.length
+            ? REMOTE_DESKTOP_NETWORK.switchRetryMs
+            : undefined;
         send({
           type: "iceConfig",
           iceServers: selected.iceServers,
           ...(selected.iceTransportPolicy === "relay"
             ? { iceTransportPolicy: "relay" }
             : {}),
+          ...(connectMs === undefined ? {} : { connectMs }),
+          ...(switchRetryMs === undefined ? {} : { switchRetryMs }),
         });
       } catch (error) {
         if (valid() && !attempt.offerStarted) throw error;
@@ -330,7 +564,7 @@ export class RemoteDesktopViewerMedia {
         route !== "direct" &&
         current.caps.iceRegion === true &&
         current.caps.trickleIce === true
-          ? this.plan?.region
+          ? this.plan?.queue[this.plan.index]
           : undefined;
       const relayFallback =
         route === "auto" &&

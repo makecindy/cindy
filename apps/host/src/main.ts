@@ -873,7 +873,7 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
         activeDeviceLink.handleDaemonInboundLinkClosed(event);
       }
     },
-    loadDesktopVideoIce: async (peerDeviceId) => {
+    loadDesktopVideoIce: async (peerDeviceId, nodeIds) => {
       const owner = activeOwner;
       const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
       const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
@@ -882,7 +882,7 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
         !shuttingDown && !isAppSessionBoundaryPending();
       if (!baseUrl || !isAttached()) return { kind: 'stun' };
       const ice = await resolveDesktopVideoIceConfig(() => serverApi(
-        peerDeviceId.startsWith('web:') ? REMOTE_DESKTOP_ICE_CONFIG_PATH : remoteDesktopVideoIcePath(peerDeviceId),
+        remoteDesktopVideoIcePath(peerDeviceId.startsWith('web:') ? undefined : peerDeviceId, nodeIds),
         { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true },
       ));
       return isAttached() ? ice : { kind: 'stun' };
