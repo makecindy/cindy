@@ -21,6 +21,7 @@ function fixture() {
   const dependencies = {
     tryGetOrcaCollabService: () => ({ sendToSession: send }),
     captureBotCreatedTaskResponsibility: capture,
+    beginTeammateTaskCreation: () => () => {},
     reportGroupTaskCreated: report,
     normalizeAutoTitle,
     getDeviceId: () => 'local',

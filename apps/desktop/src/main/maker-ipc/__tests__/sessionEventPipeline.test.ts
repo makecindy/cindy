@@ -5203,3 +5203,18 @@ describe('fallback turn-start git snapshots', () => {
     }
   });
 });
+
+it('reports only a top-level product safety refusal to the teammate receipt handler', async () => {
+  const h = harness(undefined, 'acp');
+  const notify = vi.fn(async () => {});
+  Object.assign(h.dependencies, { onTeammateTaskRefused: notify });
+  const data = { reason: 'provider-safety-refusal', message: 'Synthetic stop', isTerminal: true };
+  try {
+    h.emit(event('error', { ...data, reason: 'turn-failed' }));
+    h.emit(event('error', { ...data, isTerminal: false }));
+    h.emit(event('error', data, { turnScope: 'background' }));
+    expect(notify).not.toHaveBeenCalled();
+    h.emit(event('error', data));
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({sessionId:'task', instanceId:h.session.instanceId}));
+  } finally { await h.dispose(); }
+});

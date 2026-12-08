@@ -176,6 +176,7 @@ import {
   listBotSkillsForSession,
   saveBotSkillForSession,
 } from '../maker-ipc/botSkillService.js';
+import { beginTeammateTaskCreation } from '../maker-ipc/teammateRefusalReceipt.js';
 import { captureBotCreatedTaskResponsibility } from '../maker-ipc/botTaskCreation.js';
 import { runBotProjectsTool } from '../maker-ipc/botLinkedProjects.js';
 import { createTaskDigestReader } from './taskDigest.js';
@@ -1947,6 +1948,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         if (!svc) {
           return { ok: false, errorCode: 'HOST_NOT_READY', message: 'orca collab service not initialized' };
         }
+        let finishCreation: (() => void) | undefined;
         try {
           const hasExecutionOverrides =
             agentKind !== undefined
@@ -1955,6 +1957,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             || effort !== undefined
             || fast !== undefined;
           const recordCreation = targetSessionId ? null : await captureBotCreatedTaskResponsibility(dispatcherSessionId);
+          if (recordCreation && dispatcherSessionId) finishCreation = beginTeammateTaskCreation(dispatcherSessionId);
           const result = await svc.sendToSession({
             sourceFiles: filePaths,
             ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
@@ -1993,6 +1996,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         } catch (err) {
           const errorCode = err instanceof TaskActionAuthorizationError ? err.code : 'INTERNAL';
           return { ok: false, errorCode, message: err instanceof Error ? err.message : String(err) };
+        } finally {
+          finishCreation?.();
         }
       },
       botMessaging: {
