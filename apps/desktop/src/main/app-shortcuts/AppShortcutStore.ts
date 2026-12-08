@@ -86,7 +86,7 @@ export class AppShortcutStore {
   inspectHost() { return this.hostFile().inspect(); }
 
   async commitHost(overrides: AppShortcutOverrides, editableIds: readonly AppShortcutId[], options: OverrideSettingsCommitOptions) {
-    const result = await this.hostFile().commitAtomic((state, stored) => {
+    const result = await this.hostFile().commitAtomic(state => {
       const current = { ...((state.value.overrides ?? {}) as AppShortcutOverrides) };
       for (const id of editableIds) delete current[id];
       Object.assign(current, overrides);
@@ -95,10 +95,7 @@ export class AppShortcutStore {
         const reason = this.validateOverride(id, combo, current);
         if (reason) throw new Error(`Shortcut ${reason}`);
       }
-      const hasLegacyKeys = Object.keys(stored).some(isAppShortcutId);
-      return Object.keys(current).length || hasLegacyKeys
-        ? { set: { version: 1, overrides: current } }
-        : { clear: ['version', 'overrides'] };
+      return { set: { version: 1, overrides: current } };
     }, options);
     this.overrides = normalizeAppShortcutOverrides(result.value.overrides, this.options.platform);
     const snapshot = { ...this.overrides };

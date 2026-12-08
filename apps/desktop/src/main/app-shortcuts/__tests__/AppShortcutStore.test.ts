@@ -79,19 +79,26 @@ describe('AppShortcutStore', () => {
   });
 
   it.each([
-    { format: 'bare', file: { 'toggle-sidebar': null, future: true } },
-    { format: 'versioned with legacy keys', file: { version: 1, overrides: { 'toggle-sidebar': null }, 'toggle-sidebar': null, future: true } },
-  ])('does not restore cleared legacy shortcuts from a $format file', async ({ file }) => {
+    { format: 'bare', file: { 'toggle-sidebar': null, future: true }, migrate: false },
+    { format: 'migrated legacy', file: { 'toggle-sidebar': null, future: true }, migrate: true },
+    { format: 'versioned', file: { version: 1, overrides: { 'toggle-sidebar': null }, future: true }, migrate: false },
+  ])('keeps an empty versioned map after clearing a $format file', async ({ file, migrate }) => {
     const store = makeStore('darwin');
     fs.writeFileSync(filePath(), JSON.stringify(file));
+    if (migrate) {
+      expect(await store.portableSettings().applyPatch(() => ({ 'save-file': null }))).toBe(true);
+      expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toMatchObject({ version: 1, 'toggle-sidebar': null });
+    }
     const before = store.inspectHost();
     if (before.status !== 'ready') throw new Error('fixture');
-    expect(before.value.overrides).toEqual({ 'toggle-sidebar': null });
+    expect(before.value.overrides).toEqual(migrate ? { 'toggle-sidebar': null, 'save-file': null } : { 'toggle-sidebar': null });
 
-    const saved = await store.commitHost({}, ['toggle-sidebar'], { expectedRevision: before.revision });
+    const saved = await store.commitHost({}, ['toggle-sidebar', 'save-file'], { expectedRevision: before.revision });
 
     expect(saved.value.overrides).toEqual({});
-    expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toMatchObject({ future: true });
+    const onDisk = JSON.parse(fs.readFileSync(filePath(), 'utf8'));
+    expect(onDisk).toMatchObject({ version: 1, future: true });
+    expect(onDisk.overrides).toEqual({});
     const reopened = makeStore('darwin');
     expect(reopened.inspectHost()).toMatchObject({ status: 'ready', value: { overrides: {} } });
     expect(reopened.getOverrides()).toEqual({});

@@ -40,6 +40,15 @@ afterEach(async () => {
 });
 
 describe('Desktop window shortcut saves on a file other writers share', () => {
+  it('writes an empty versioned map when the window clears the last legacy override', async () => {
+    for (const channel of ['app-shortcuts:clear-override', 'app-shortcuts:reset-all']) {
+      fs.writeFileSync(file(), JSON.stringify({ 'toggle-sidebar': null }));
+      expect(await handlers.get(channel)!({}, 'toggle-sidebar')).toEqual({ overrides: {} });
+      expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ version: 1, overrides: {} });
+      expect(new AppShortcutStore({ getFilePath: file, platform: process.platform }).getOverrides()).toEqual({});
+    }
+  });
+
   it('rereads the file instead of writing back a cached copy over a locked write', async () => {
     await handlers.get('app-shortcuts:clear-override')!({}, 'toggle-sidebar');
     const lockedWriter = new AppShortcutStore({ getFilePath: file, platform: process.platform });

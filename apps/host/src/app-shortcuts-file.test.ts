@@ -64,6 +64,17 @@ test('a bare map an earlier Host wrote stays readable on both sides and becomes 
   }
 });
 
+test('Host clear and reset write an empty versioned map after the last legacy override', async (t) => {
+  for (const change of [{ op: 'clear', id: 'toggle-sidebar' }, { op: 'reset' }]) {
+    const { file, input, saved, host, desktop } = profile(t);
+    fs.writeFileSync(file, JSON.stringify({ 'toggle-sidebar': null }));
+    assert.deepEqual(plain(await host(change)), { platform: PLATFORM, overrides: {} });
+    assert.deepEqual(saved(), { version: 1, overrides: {} });
+    assert.deepEqual(plain(readProfileSettings(input).appShortcuts.overrides), {});
+    assert.deepEqual(desktop().getOverrides(), {});
+  }
+});
+
 test('a Desktop window save waits for a locked writer, then rereads and applies on top of its result', async (t) => {
   const { saved, desktop } = profile(t);
   const window = desktop();
