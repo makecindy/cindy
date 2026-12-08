@@ -1,5 +1,11 @@
 import fsp from 'node:fs/promises';
-import { markSessionSendTerminal, readSessionSendTerminalStatus, MAIN_OWNED_SEND_CONTEXT, TurnDispatchRejectedError } from '@cindy/maker-core';
+import {
+  expandMessageContentSlashInvocation,
+  markSessionSendTerminal,
+  readSessionSendTerminalStatus,
+  MAIN_OWNED_SEND_CONTEXT,
+  TurnDispatchRejectedError,
+} from '@cindy/maker-core';
 
 import { DeviceLinkError, type RemoteAgentMethod, type RemoteAgentReply, type RemoteAgentReverseRequest, type RemoteAgentTeardownReason } from '@cindy/device-link';
 import type {
@@ -250,6 +256,7 @@ export interface RemoteHandleDeps {
   stopLocalBackgroundTask?(taskId: string): boolean;
   findLocalBackgroundTaskOutputFile?(taskId: string): string | undefined;
   peekReconnectLocalBackgroundJobsNote?(): { note: string; consume(): void } | undefined;
+  expandSlashInvocation?: (text: string) => Promise<string | null>;
 }
 
 export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permission' }>, 'kind' | 'requestId'>;
@@ -428,6 +435,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       }
     }
     if (method === 'send' && deps.takeGroupNewRound?.()) encoded.wire.groupNewRound = true;
+    if (deps.expandSlashInvocation) {
+      wireMessage.content = await expandMessageContentSlashInvocation(wireMessage.content, deps.expandSlashInvocation);
+    }
     const localBackgroundNotice = method === 'send'
       ? deps.peekReconnectLocalBackgroundJobsNote?.()
       : undefined;

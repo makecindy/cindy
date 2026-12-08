@@ -488,6 +488,7 @@ export interface ChatMessage {
   toolInput?: unknown;
   payloadCompacted?: true;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
   planUpdatedAtMs?: number;
   terminalPlanSnapshot?: boolean;
   terminalPlanAtMs?: number;
@@ -625,6 +626,7 @@ export interface AgentTaskUpdate {
   workflowName?: string;
   model?: string | null;
   reasoningEffort?: string;
+  observedThinking?: string | null;
   receiverThreadIds?: string[];
   workflowProgress?: WorkflowProgressEntry[];
   createdAt?: string;
@@ -2338,6 +2340,7 @@ export type SessionChatLightState = Pick<
 > & {
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
+  inputNotDispatched: boolean;
   worktreeRestoreRecheckKey: string | null;
 };
 
@@ -2526,6 +2529,7 @@ export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   ...EMPTY_SESSION_STATE,
   historyWindowHasIsland: false,
   queueHeadRetry: false,
+  inputNotDispatched: false,
   worktreeRestoreRecheckKey: null,
 });
 
@@ -5103,6 +5107,8 @@ function normalizeAgentTaskUpdate(
       : typeof raw.model === 'string' && raw.model
         ? { model: raw.model }
         : {}),
+    ...(raw.observedThinking === null || typeof raw.observedThinking === 'string'
+      ? { observedThinking: raw.observedThinking } : {}),
     ...(typeof raw.reasoningEffort === 'string' && raw.reasoningEffort
       ? { reasoningEffort: raw.reasoningEffort }
       : {}),
@@ -9346,6 +9352,8 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     outputLimit: state.outputLimit,
     recoverableError: state.recoverableError,
     errorRetryText: state.errorRetryText,
+    inputNotDispatched: state.inputRecovery?.kind === 'queue-head'
+      && queueHead?.clientId === state.inputRecovery.clientId,
     worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
     queueHeadRetry: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId
@@ -9413,6 +9421,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.errorRetryText === b.errorRetryText &&
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
     a.queueHeadRetry === b.queueHeadRetry &&
+    a.inputNotDispatched === b.inputNotDispatched &&
     a.errorCanContinue === b.errorCanContinue &&
     a.errorPersistId === b.errorPersistId &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
@@ -17453,6 +17462,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
+        ...(typeof m.agentMeta?.observedThinking === 'string'
+          ? { observedThinking: m.agentMeta.observedThinking } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true
           ? {
               terminalPlanSnapshot: true,

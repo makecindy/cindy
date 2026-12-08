@@ -8,6 +8,8 @@ import { readAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js'
 import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
 import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
+import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
+import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
 import { createBlobStore } from '../../cindy-media/blobStore.js';
@@ -2310,6 +2312,105 @@ describe('maker SEND transaction', () => {
       }
       expect(source.send).not.toHaveBeenCalled();
       expect(target.send).toHaveBeenCalledTimes(scenario === 'same choice' ? 1 : 0);
+    },
+  );
+
+  it.each(['slow', 'stop-read', 'stop-write', 'stalled'] as const)(
+    'settles the queued Claude send across two remote history endpoints (%s)', async scenario => {
+      vi.useFakeTimers();
+      try {
+        const sourceId = '12345678-1234-1234-1234-123456789012';
+        const targetId = '23456789-1234-1234-1234-123456789012';
+        const source = Buffer.from('abc');
+        const destination = Buffer.alloc(source.length);
+        const pendingSwitches = createPendingAgentSwitchRegistry();
+        const sessionId = 'session-1';
+        const target = createSession({ agentKind: 'claude-code', agentDeviceId: 'target' });
+        let live: (MakerSendTransactionSession & { sdkSessionId?: string }) | undefined;
+        let row: AgentSwitchSessionRow = {
+          id: sessionId, model: 'model', providerId: 'a', agentKind: 'cc', status: 'active',
+          sdkSessionId: sourceId, remoteHostId: null, orcaRole: null, agentDeviceId: 'source', workingDir: target.workDir,
+        };
+        await pendingSwitches.set(sessionId, { targetAgentKind: 'claude-code', model: 'model', providerId: 'a', targetAgentDeviceId: 'target' });
+        const blocked = Promise.withResolvers<void>();
+        let firstAttempt = true;
+        const trace: string[] = [];
+        const relocateNativeHistory = createNativeHistoryRelocator(target.workDir, async (device, _channel, args, options) => {
+          options?.preSend?.();
+          const { op, command } = args[0] as { op: string; command: NativeHistoryCommand };
+          if (op === 'caps') return { ok: true, result: {
+            version: 1, maxRuns: 1, uploadChunkBytes: 1024, maxPayloadBytes: 1024, nativeHistoryTransfer: true,
+          } };
+          trace.push(`${device}:${command.action}`);
+          if (firstAttempt && (scenario === 'stop-' + command.action || scenario === 'stalled' && command.action === 'read')) await blocked.promise;
+          if (scenario === 'slow' && (command.action === 'read' || command.action === 'write')) {
+            await new Promise(resolve => setTimeout(resolve, 35_000));
+          }
+          switch (command.action) {
+            case 'export': return { ok: true, result: { id: 'export', manifest: {
+              kind: command.kind, nativeId: sourceId, bytes: source.length, sha256: createHash('sha256').update(source).digest('hex'),
+            } } };
+            case 'import': return { ok: true, result: { id: 'import' } };
+            case 'read': return { ok: true, result: { data: source.subarray(command.offset, command.offset + 1).toString('base64') } };
+            case 'write': destination.set(Buffer.from(command.data, 'base64'), command.offset); return { ok: true, result: { offset: command.offset + 1 } };
+            case 'restore': expect(destination).toEqual(source); return { ok: true, result: { nativeId: targetId } };
+            case 'release': return { ok: true, result: {} };
+            default: throw new Error('unexpected history command');
+          }
+        });
+        const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+          pendingSwitches, relocateNativeHistory, getSessionRow: async () => ({ ...row }), getLiveSession: () => live,
+          closeSession: async () => { live = undefined; }, listMessagesForHandoff: async () => [],
+          applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
+          setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary', applyResumeFallbackAtomically: vi.fn(),
+          setPendingHandoff: vi.fn(), bootstrapSwitchedSession: async () => { live = { ...target, sdkSessionId: row.sdkSessionId! }; },
+          withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+        };
+        const { deps } = createDeps({ getSession: () => live, applyPendingAgentSwitch: (id, opts) =>
+          applyPendingAgentSwitchIfIdle(switchDeps, id, opts) });
+        const transaction = createMakerSendTransaction(deps);
+        const coordinator = new AgentInputCoordinator({
+          sendToAgent: async (id, msg, createOpts, sendOpts) =>
+            (await transaction.sendToAgentAccepted(id, msg, { id, ...createOpts }, sendOpts)).outcome,
+          isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
+          getSdkSessionId: async () => row.sdkSessionId ?? undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+          steerToAgent: vi.fn(), abortSession: async () => {}, createUserMessage: vi.fn(),
+        });
+        const input: AgentInputQueuedMessage = { clientId: 'input', text: 'continue', persistedContent: 'continue',
+          permissionMode: 'default', workingDir: target.workDir, model: 'model', effort: 'medium',
+          createOpts: { agentKind: 'claude-code', workingDir: target.workDir, model: 'model' },
+          chatMessage: { role: 'user', clientId: 'input', content: 'continue', createdAt: new Date().toISOString() } };
+        coordinator.enqueue(sessionId, input, { manualUiSend: true });
+        await vi.advanceTimersByTimeAsync(0);
+        if (scenario === 'slow') {
+          await vi.advanceTimersByTimeAsync(120_001);
+          expect(pendingSwitches.get(sessionId)?.preparation).toBe('preparing');
+          await vi.advanceTimersByTimeAsync(90_000);
+        } else {
+          expect(trace.at(-1)).toBe(scenario === 'stop-write' ? 'target:write' : 'source:read');
+          if (scenario === 'stalled') await vi.advanceTimersByTimeAsync(120_000);
+          else coordinator.stop(sessionId);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(live).toBeUndefined();
+          expect(row.sdkSessionId).toBe(sourceId);
+          expect(pendingSwitches.get(sessionId)?.preparation).toBe(scenario === 'stalled' ? 'failed' : undefined);
+          expect(coordinator.getProjection(sessionId).turnInProgress).toBe(false);
+          expect(target.send).not.toHaveBeenCalled();
+          firstAttempt = false;
+          blocked.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(trace.slice(-2)).toEqual(['source:release', 'target:release']);
+          expect(trace).not.toContain('target:restore');
+          if (scenario === 'stalled') await coordinator.retryLastError(sessionId);
+          else coordinator.enqueue(sessionId, { ...input, clientId: 'after-stop',
+            chatMessage: { ...input.chatMessage, clientId: 'after-stop' } }, { manualUiSend: true });
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(row).toMatchObject({ agentDeviceId: 'target', sdkSessionId: targetId });
+        expect(trace.slice(-3)).toEqual(['target:restore', 'source:release', 'target:release']);
+        expect(target.send).toHaveBeenCalledOnce();
+        expect(deps.createDbMessage).toHaveBeenCalledOnce();
+      } finally { vi.useRealTimers(); }
     },
   );
 

@@ -110,7 +110,8 @@ import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, setFo
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
-import { onBotReadStateChanged } from './botReadStateStore.js';
+import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
+import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
@@ -603,6 +604,7 @@ import {
 import { MAC_ACCESSIBILITY_SETTINGS_URL, parseComputerPermissionGrantRequest } from '../computer-permission-guide/request.js';
 import { getComputerPermissionGuideMode } from './computerPermissionGuideEligibility.js';
 import {
+  readVisibleSessionQueueBlock,
   resolveSessionQueueCounts,
   type SessionQueueInspectionEntry,
 } from './sessionQueueInspection.js';
@@ -630,6 +632,7 @@ import {
   createCanonicalSessionActivityBatchReader,
   readCanonicalSessionActivity,
   setSessionActivityProvisioningLookup,
+  setSessionActivityTurnRunningLookup,
   setSessionActivityWorkerPermissionLookup,
 } from './sessionActivityProjection.js';
 import { snapshotSessionBackgroundTasks } from './sessionBackgroundTasksSnapshot.js';
@@ -873,6 +876,7 @@ import { t } from '../i18n.desktop.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createSessionActionRuntime, type SessionRuntimeAction } from './sessionActionRuntime.js';
+import { hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
 import {
   desktopClaudeAuthAdapter,
   desktopCodexAuthAdapter,
@@ -1041,6 +1045,7 @@ import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordina
 import {
   getRemoteNewMakerDefaults,
   getRemoteNewMakerDefaultsByVendor,
+  resolveRemoteAgentDeviceDraftPref,
   getWorkerDefaultsFromNewMaker,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
@@ -8045,6 +8050,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onChanged: broadcastWorktreeProvisioningChanged,
   });
   setSessionActivityProvisioningLookup((sessionId) => handoffProvisioningHolder?.getSnapshot(sessionId) ?? null);
+  setSessionActivityTurnRunningLookup((sessionId) => maker.getSession(sessionId)?.isTurnRunning() === true);
   setSessionRuntimeCleanup(createSessionRuntimeCleanup({
     forgetPendingModelSelection: (sessionId) => agentSwitchPending.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchHolder?.clearDeferredSelection(sessionId),
@@ -8406,6 +8412,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       supportsScheduleModelGroup: true,
       supportsScheduleGroupDelivery: true,
       supportsRemoteScheduleDirectoryCheck: true,
+      supportsNewMakerAgentDevicePref: true,
     };
   });
 
@@ -8428,7 +8435,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       taskProviderId?: unknown;
       modelGroup?: unknown;
       deviceId?: unknown;
+      agentDeviceId?: unknown;
+      agentDeviceName?: unknown;
     };
+    const agentDevice = resolveRemoteAgentDeviceDraftPref(p);
+    if (agentDevice === null || (agentDevice !== undefined && (p.taskProviderId !== undefined
+      || (p.agent !== 'claude-code' && p.agent !== 'codex' && p.agent !== 'pi')))) {
+      throwIpcError('INVALID_PARAMS', 'agentDeviceId must be a valid agent device id for a built-in agent without taskProviderId');
+    }
     const hasModelGroup = 'modelGroup' in p && p.modelGroup !== undefined;
     let modelGroup: { type: 'route'; id: string } | null | undefined;
     if (hasModelGroup) {
@@ -8529,6 +8543,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(p.fast !== undefined ? { fast: p.fast } : {}),
       ...(p.thinking !== undefined ? { thinking: p.thinking } : {}),
       ...(hasModelGroup ? { modelGroup } : {}),
+      ...(agentDevice ? agentDevice : {}),
     });
   });
 
@@ -15891,6 +15906,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (current()) getAgentIslandService()?.setGroupChat(groupId, input);
     },
     onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
+    readGroupFailureAcknowledgements: () => {
+      try { return loadAcknowledgedBotReadState(); } catch { return {}; }
+    },
+    onGroupFailureAcknowledged: (listener) => onBotReadStateChanged((keys) => {
+      const groupIds = new Set(keys.flatMap(key => key.startsWith(GROUP_FAILURE_READ_PREFIX)
+        ? [key.slice(GROUP_FAILURE_READ_PREFIX.length).split('.', 1)[0]] : []));
+      if (groupIds.size) listener([...groupIds]);
+    }),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;
@@ -16062,6 +16085,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
     return chat ? chat.acceptInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+  });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_HIDDEN_GROUPS, async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const chat = botGroupChatServiceHolder?.chatServer;
+    return chat?.hiddenGroups ? chat.hiddenGroups(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_MANAGE, async (event, input) => {
     assertTrustedAppRendererEvent(event);
@@ -20297,7 +20325,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (entry) schedulePendingPermissionTimeout(requestId, entry);
     },
   };
+  const readQueueBlock = (id: string) => {
+    const scope = captureDataOwnerBroadcastScope();
+    return readVisibleSessionQueueBlock(
+      () => isDataOwnerBroadcastScopeCurrent(scope) ? inputCoordinator.getVisibleQueueBlock(id) : undefined,
+      () => getSessionRowSnapshotStrict(id),
+    );
+  };
   const sessionControlService = createSessionControlService({
+    readQueueBlock,
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
       interactions: sessionExecutionInteractions,
@@ -20740,6 +20776,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return staged ? { ...result, runtime: { ...result.runtime, pendingMutation: staged } } : result;
   };
   const readSessionRuntimeWithAcp = createLocalSessionRuntimeReader({
+    readQueueBlock,
     readAcpTask: async (id) => {
       const [row] = await getDbClient().drizzle.select({
         model: sessions.model, providerId: sessions.providerId, effort: sessions.effort,
@@ -21974,7 +22011,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       );
       if (!snapshot) return null;
       if (snapshot.state === 'sealed') {
-        return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+        return snapshot.plan.every((item) => item.status === 'completed')
+          ? { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId }
+          : null;
       }
       const openSteps = snapshot.plan
         .filter((item) => item.status !== 'completed')
@@ -26255,6 +26294,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const getOrResumeSessionForHistory = createSessionActionRuntime({
     getLive: (sessionId) => maker.getSession(sessionId),
     ownerGeneration: () => getActiveAppSession().generation,
+    hasPendingMessageRewind,
     load: async (sessionId) => {
       const [row] = await getDbClient().drizzle.select().from(sessions)
         .where(eq(sessions.id, sessionId)).limit(1);

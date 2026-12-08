@@ -1,6 +1,6 @@
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST, scrubSharedProviderCatalog, type InvokeResultPayload } from '@cindy/device-link';
 import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
-import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, MODEL_CATALOG_READ_CHANNELS, type ControlledModelLocation } from '../../shared/controlledModelCatalog.js';
+import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, MODEL_CATALOG_READ_CHANNELS, isLiveShareCatalogRead, type ControlledModelLocation } from '../../shared/controlledModelCatalog.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
@@ -112,8 +112,10 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
       && Object.keys(providerOptions).every(key => key === 'capabilities')
       && Array.isArray(providerOptions.capabilities)
       && providerOptions.capabilities.every((value: unknown) => typeof value === 'string'));
+    const liveShareRead = isProviderShareAgentDeviceId(request.agentDeviceId)
+      && isLiveShareCatalogRead(request.channel as string, request.args);
     if (agentRead ? request.args.length !== 1 || !['claude-code', 'codex', 'pi'].includes(request.args[0] as string)
-      : request.channel === 'maker:provider:list' ? !validProviderOptions && !shareStatusRead : request.args.length !== 0) {
+      : request.channel === 'maker:provider:list' ? !validProviderOptions && !shareStatusRead && !liveShareRead : request.args.length !== 0) {
       throwIpcError('INVALID_PARAMS', 'Invalid model catalog arguments');
     }
     const deviceId = request.agentDeviceId;

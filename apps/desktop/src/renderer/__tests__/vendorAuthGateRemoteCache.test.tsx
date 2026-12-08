@@ -126,6 +126,55 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it('maps real controlled-host share offline and missing-location errors accurately', async () => {
+    const offlineRead = createControlledModelCatalogReader({
+      retryShareDirectory: async () => { throw new Error('Unexpected directory retry'); },
+      assertCaller: () => {}, captureOwner: () => () => {},
+      locations: async () => ({ status: 'complete', locations: [{ agentDeviceId: 'share:b-only', name: 'Shared' }] }),
+      invoke: async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'host offline' } }),
+    });
+    invoke.mockImplementation(async (_host, _channel, args) => offlineRead(args[0]));
+    const { result } = renderHook(() => useVendorAuthGate());
+    await expect(result.current.checkAndConfirm('pi', { deviceId: modelCatalogKey('share:b-only', 'host-b') }))
+      .resolves.toEqual({ proceed: false });
+    expect(confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'logic.confirm.remoteModelUnavailableTitle',
+      description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+    }));
+
+    const absentRead = createControlledModelCatalogReader({
+      retryShareDirectory: async () => { throw new Error('Unexpected directory retry'); },
+      assertCaller: () => {}, captureOwner: () => () => {},
+      locations: async () => ({ status: 'complete', locations: [] }),
+      invoke: async () => { throw new Error('should not invoke absent location'); },
+    });
+    invoke.mockImplementation(async (_host, _channel, args) => absentRead(args[0]));
+    await expect(result.current.checkAndConfirm('pi', { deviceId: modelCatalogKey('share:b-only', 'host-b') }))
+      .resolves.toEqual({ proceed: false });
+    expect(confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'logic.confirm.remoteModelUnavailableTitle',
+      description: 'logic.confirm.remoteModelUnavailableDescription',
+    }));
+  });
+
+  it('rejects a fresh-window continuity provider snapshot when live share status fails offline', async () => {
+    invoke.mockImplementation(async (_device, channel) => (
+      channel === 'maker:agent:status'
+        ? Promise.reject(new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner offline'))
+        : {
+            providers: [provider({ agents: ['pi'], routing: { pi: {} } as ProviderView['routing'], models: { pi: [] } })],
+            providerContinuity: { stale: false, remainingMs: 12_000 },
+          }
+    ));
+    const { result } = renderHook(() => useVendorAuthGate());
+    await expect(result.current.checkAndConfirm('pi', { deviceId: 'share:b-only' }))
+      .resolves.toEqual({ proceed: false });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: 'logic.confirm.remoteModelUnavailableTitle',
+      description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+    }));
+  });
+
   it('blocks a failed host read even when the controller is ready', async () => {
     revalidate.mockResolvedValue('ready');
     invoke.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));

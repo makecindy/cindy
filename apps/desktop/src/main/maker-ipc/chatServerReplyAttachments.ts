@@ -49,7 +49,7 @@ function stripMediaFromOperation(operation: Record<string, unknown>): boolean {
   const props = asRecord(operation.props);
   const patch = operation.op === 'patch';
   let changed = false;
-  if (props && 'src' in props && (patch || ['image', 'video', 'audio'].includes(String(operation.kind)))
+  if (props && 'src' in props && (patch || ['image', 'video', 'audio', 'annotate'].includes(String(operation.kind)))
     && !canShareMediaSource(props.src)) {
     if (patch) props.src = '';
     else delete props.src;

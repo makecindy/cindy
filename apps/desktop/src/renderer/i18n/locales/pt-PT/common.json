@@ -14492,6 +14492,9 @@
           "myProfile": "O meu perfil neste grupo",
           "groupAvatar": "Alterar avatar do grupo",
           "groupAvatarHint": "Visível apenas neste grupo. A sua conta e os outros grupos mantêm-se inalterados. Reponha para usar o avatar da sua conta.",
+          "groupPicture": "Fotografia do grupo",
+          "changeGroupPicture": "Alterar fotografia do grupo",
+          "groupPictureHint": "Visível para todos no grupo. Reponha para mostrar os avatares dos membros.",
           "editProfile": "Editar nome e fotografia",
           "nickname": "O meu nome neste grupo",
           "nicknameHint": "Visível apenas aqui. Deixe em branco para usar o nome do seu perfil.",
@@ -14719,6 +14722,9 @@
         "dissolve": "Dissolver grupo",
         "dissolveNote": "Esta ação não pode ser anulada. O envio de mensagens será interrompido para todos, o trabalho em curso será interrompido e os convites irão expirar. Os membros mantêm o acesso ao histórico que já podem ler.",
         "hide": "Remover da minha lista",
+        "hiddenGroups": "Conversas de grupo ocultas",
+        "hiddenGroupsEmpty": "Sem conversas de grupo ocultas",
+        "unhide": "Mostrar",
         "hideNote": "Remover esta conversa da sua lista em todos os seus dispositivos. Esta ação não altera os membros, não elimina o histórico, não interrompe o trabalho em curso nem afeta os outros membros.",
         "leave": "Sair do grupo",
         "leaveNote": "O utilizador e os seus amigos irão sair deste grupo. Deixará de receber novas mensagens e de ter acesso ao respetivo histórico.",
@@ -19527,6 +19533,7 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (só de leitura)",
       "mailLegacy": "Histórico de rascunhos (só de leitura)",
+      "mailSending": "A enviar…",
       "taskAutoArchived": "«{{title}}» arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",
@@ -20244,6 +20251,7 @@
       "taskInfo": {
         "harness": "Ícone do harness",
         "project": "Ícone do projeto",
+        "projectPinnedHint": "Sempre visível em Afixados",
         "projectName": "Nome do projeto",
         "automation": "Ícone de automatização",
         "teammate": "Avatar do amigo",
@@ -21326,6 +21334,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Desconhecido",
     "off": "Desativado",
     "minimal": "Mínimo",
     "low": "Baixo",
@@ -23778,6 +23787,10 @@
       "remoteCodexNoSourceDescription": "«{{device}}» não tem nenhuma fonte de modelos ligada para o Codex, pelo que não é possível iniciar sessões a partir daqui. Abra {{appName}} nesse dispositivo, inicie sessão na OpenAI ou ligue outra fonte em Definições → Fornecedores e tente novamente.",
       "remoteCcNoSourceTitle": "Nenhuma fonte do Claude ligada no dispositivo remoto",
       "remoteCcNoSourceDescription": "«{{device}}» não tem nenhuma fonte de modelos Claude ligada, pelo que não é possível iniciar sessões a partir daqui. Abra {{appName}} nesse dispositivo, ligue uma fonte em Definições → Fornecedores e tente novamente.",
+      "remoteModelUnavailableTitle": "Não é possível utilizar este modelo",
+      "remoteModelUnavailableDescription": "Não foi possível carregar este modelo neste momento. Tenta novamente mais tarde ou escolhe outro modelo para continuar.",
+      "remotePiNoSourceTitle": "Nenhuma fonte do Pi ligada no dispositivo remoto",
+      "remotePiNoSourceDescription": "«{{device}}» não tem nenhuma fonte de modelos Pi ligada, pelo que não é possível iniciar sessões a partir daqui. Abra {{appName}} nesse dispositivo, ligue uma fonte em Definições → Fornecedores e tente novamente.",
       "gotIt": "Compreendido"
     },
     "fileTypes": {
@@ -26750,6 +26763,7 @@
     "refresh": "Atualizar quota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Atualizar quota restante",
     "managementUnavailable": "Não é possível gerir contas de subscrição nesta janela.",
     "pluginLoginTimeout": "O tempo para iniciar sessão expirou. Tente novamente.",
     "pluginLoginBusy": "Já está a iniciar sessão. Aguarde a conclusão.",
