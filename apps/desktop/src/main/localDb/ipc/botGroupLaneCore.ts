@@ -3,7 +3,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import {
   botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey,
   chatGroupThreadRouteKey, effectiveBotLanePermissionMode, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
-  type ChatLaneAccess,
+  isReadOnlyProjectGroupLane, type ChatLaneAccess,
 } from '../../../shared/botGroupChat.js';
 import { groupBotModelRoute, type GroupBotModelRouteOverride } from '../../../shared/groupBotSettings.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
@@ -19,7 +19,15 @@ import { botSessionAgentKind, botSessionPayload, botSessionRouteFields } from '.
 
 export type EnsureBotGroupLaneResult =
   | { ok: true; sessionId: string; workingDir?: string; created: boolean; replacedSessionId?: string; permissionSynced?: boolean }
-  | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL'; message: string };
+  | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL' | 'READ_ONLY_ENGINE_UNSUPPORTED'; message: string };
+
+const READ_ONLY_ENGINE_UNSUPPORTED = {
+  ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED', message: 'Read-only project access requires a supported local engine',
+} as const;
+
+function readOnlyLaneEngineUnsupported(routeKey: string, route: { agentKind: string | null; agentDeviceId?: string | null }): boolean {
+  return isReadOnlyProjectGroupLane(routeKey) && (route.agentKind === 'acp' || !!route.agentDeviceId);
+}
 
 export interface BotGroupLaneInput {
   botId: string;
@@ -151,6 +159,7 @@ export async function ensureBotGroupLane(
     ? existing.workingDir !== chatDir || priorProject !== wantedProject || modelChanged
     : (!input.plan && (priorProject !== wantedProject || legacyHome)) || modelChanged);
   if (existing && !moves) {
+    if (readOnlyLaneEngineUnsupported(routeKey, existing)) return READ_ONLY_ENGINE_UNSUPPORTED;
     await ports.syncLanePermission(existing.sessionId);
     owner.assertCurrent();
     return { ok: true, sessionId: existing.sessionId, workingDir: existing.workingDir ?? undefined, created: false, permissionSynced: true };
@@ -159,6 +168,7 @@ export async function ensureBotGroupLane(
   owner.assertCurrent();
   if (!loaded.ok) return loaded;
   const routeFields = botSessionRouteFields(loaded.config, loaded.primaryRoute);
+  if (readOnlyLaneEngineUnsupported(routeKey, routeFields)) return READ_ONLY_ENGINE_UNSUPPORTED;
   routeFields.permissionMode = effectiveBotLanePermissionMode(routeFields.permissionMode, 'group', routeKey);
   const workspaceKind = wantedProject && !conversationOnly ? ('project' as const) : ('dialogue' as const);
   const now = Date.now();
