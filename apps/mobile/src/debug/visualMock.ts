@@ -635,6 +635,7 @@ export function seedVisualMockStore(): void {
     name: device.name,
   })));
   remoteSessionStore.setDeviceSessions(VISUAL_MOCK_DEVICE_ID, VISUAL_MOCK_DEVICE_NAME, sessions);
+  remoteSessionStore.setOrcaWorkerActivityHost(VISUAL_MOCK_DEVICE_ID, true);
   for (const session of sessions) {
     remoteSessionStore.setMessages(session.id, visualMockMessages(session.id));
     remoteSessionStore.setInputProjection(session.id, visualMockProjection(session.id));

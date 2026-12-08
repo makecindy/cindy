@@ -2091,9 +2091,9 @@ export class Session {
     return this.getStatus() === 'active' && this.handle.hasReclaimedSharedRun?.() === true;
   }
 
-  isTurnRunning(): boolean {
+  isTurnRunning(options?: { excludePreparingSend?: boolean }): boolean {
     return (
-      this.sendReservation !== null ||
+      (this.sendReservation !== null && !(options?.excludePreparingSend && this.isPreDispatchReservation())) ||
       this.eventStreamHoldFence ||
       this.hostTurnLeases.size > 0 ||
       this.permissionModeChangesInFlight > 0 ||
