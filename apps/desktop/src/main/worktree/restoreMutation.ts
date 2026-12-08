@@ -250,7 +250,7 @@ export async function restoreWorktreeFromPlan(
   try {
     await gitExec(['worktree', 'prune'], parsed.baseRepo).catch(() => undefined);
     await ensureLocalBranchForRestore(parsed.baseRepo, branch);
-    const pending = await findPendingSnapshot(restorePlanReads, parsed.baseRepo, sessionId, parsed.name);
+    const pending = await findPendingSnapshot({ getRestorableSnapshotSha, getRestorableAutoStashSha }, parsed.baseRepo, sessionId, parsed.name);
     const restoredExtras = await addRestoredWorktree(parsed.baseRepo, status.worktreePath, branch, pending?.sha);
     const extrasKey = pendingExtrasKey(sessionId, status.worktreePath, owner);
     snapshotApplied = await applyPendingSnapshot(
