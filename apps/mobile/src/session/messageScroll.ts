@@ -547,9 +547,9 @@ export function doesMobileReplyOverflowViewport(input: {
   viewportHeight: number;
   contentHeight: number;
   replyGrowthDeltaPx?: number;
-  measuredReplyHeightPx?: number | null;
   topInsetPx?: number;
   bottomInsetPx?: number;
+  measuredReplyHeightPx?: number | null;
 }): boolean {
   const topInset = typeof input.topInsetPx === 'number' && Number.isFinite(input.topInsetPx) ? Math.max(0, input.topInsetPx) : 0;
   const bottomInset = typeof input.bottomInsetPx === 'number' && Number.isFinite(input.bottomInsetPx) ? Math.max(0, input.bottomInsetPx) : 0;
@@ -558,32 +558,11 @@ export function doesMobileReplyOverflowViewport(input: {
   if (input.viewportHeight <= 0 || input.contentHeight <= input.viewportHeight || unobscuredHeight <= 0) {
     return false;
   }
-  const threshold = Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
-
-  if (
-    typeof input.measuredReplyHeightPx === 'number'
-    && Number.isFinite(input.measuredReplyHeightPx)
-    && input.measuredReplyHeightPx > 0
-  ) {
-    return input.measuredReplyHeightPx > threshold;
+  if (typeof input.measuredReplyHeightPx === 'number' && Number.isFinite(input.measuredReplyHeightPx) && input.measuredReplyHeightPx > 0) {
+    return input.measuredReplyHeightPx > Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
   }
-
+  const threshold = Math.max(120, unobscuredHeight - DEFAULT_TURN_TOP_PADDING_PX);
   const estimatedLines = Math.max(input.lineCount, Math.ceil(input.textLength / 22));
   const estimatedHeight = estimatedLines * 22;
-
-  if (estimatedHeight > threshold) {
-    return true;
-  }
-
-  const hasSubstantialText = input.lineCount > 1 || input.textLength > 40 || input.viewportHeight <= 150;
-  if (
-    hasSubstantialText
-    && typeof input.replyGrowthDeltaPx === 'number'
-    && Number.isFinite(input.replyGrowthDeltaPx)
-    && input.replyGrowthDeltaPx > threshold
-  ) {
-    return true;
-  }
-
-  return false;
+  return estimatedHeight > threshold;
 }

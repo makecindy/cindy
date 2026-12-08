@@ -64,6 +64,19 @@ describe('message entry lifecycle', () => {
     expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, viewPosition: 0, viewOffset: 24, animated: false });
   });
 
+  it('relinquishes top-anchor ownership when restoring an eligible saved bookmark', () => {
+    const h = fixture(null, { atEnd: false, anchor: { key: 'older', viewportOffset: 24 } });
+    h.bindings.anchoredTurnTopKeyRef.current = 'latest';
+    h.layout();
+    expect(h.bindings.anchoredTurnTopKeyRef.current).toBeNull();
+    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+      index: 0,
+      viewPosition: 0,
+      viewOffset: 24,
+      animated: false,
+    });
+  });
+
   it('defers an explicit message seek while the task is hidden and applies it once on return', async () => {
     const h = fixture('older');
     h.bindings.historyPositioning = false;

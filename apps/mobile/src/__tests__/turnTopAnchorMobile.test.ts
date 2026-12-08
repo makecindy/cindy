@@ -388,7 +388,7 @@ describe('turnTopAnchorMobile', () => {
       expect(result).toBe(false);
     });
 
-    it('returns true when reply streaming growth delta exceeds threshold based on unobscured height', () => {
+    it('returns false when reply streaming growth delta is provided for a short answer without overflow', () => {
       expect(doesMobileReplyOverflowViewport({
         textLength: 100,
         lineCount: 5,
@@ -397,7 +397,7 @@ describe('turnTopAnchorMobile', () => {
         replyGrowthDeltaPx: 600,
         topInsetPx: 96,
         bottomInsetPx: 132,
-      })).toBe(true);
+      })).toBe(false);
 
       expect(doesMobileReplyOverflowViewport({
         textLength: 100,
@@ -415,7 +415,7 @@ describe('turnTopAnchorMobile', () => {
         viewportHeight: 800,
         contentHeight: 2500,
         replyGrowthDeltaPx: 790,
-      })).toBe(true);
+      })).toBe(false);
 
       expect(doesMobileReplyOverflowViewport({
         textLength: 100,
@@ -438,11 +438,10 @@ describe('turnTopAnchorMobile', () => {
 
     it('handles small viewport heights respecting the 120px minimum threshold', () => {
       expect(doesMobileReplyOverflowViewport({
-        textLength: 20,
-        lineCount: 1,
+        textLength: 150,
+        lineCount: 7,
         viewportHeight: 130,
         contentHeight: 1000,
-        replyGrowthDeltaPx: 125,
       })).toBe(true);
 
       expect(doesMobileReplyOverflowViewport({
@@ -450,7 +449,6 @@ describe('turnTopAnchorMobile', () => {
         lineCount: 1,
         viewportHeight: 130,
         contentHeight: 1000,
-        replyGrowthDeltaPx: 110,
       })).toBe(false);
     });
 
@@ -632,6 +630,7 @@ const callbackNames = [
   'maybeTriggerHistoryTouch',
   'handleScrollBeginDrag', 'handleScrollEndDrag',
   'handleHistoryTouchStart', 'handleHistoryTouchEnd',
+  'handleMomentumScrollBegin', 'handleMomentumScrollEnd',
   'handleContentSize', 'reconcileReopeningAnchor',
 ] as const;
 type CallbackName = typeof callbackNames[number];
@@ -1228,6 +1227,32 @@ function productionHarness(options: {
 
       h.callbacks.handleHistoryTouchEnd({ nativeEvent: { pageY: 200 } } as any);
       expect(h.historyTouchStartYRef.current).toBeNull();
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+    });
+
+    it('reevaluates deferred top-anchoring when momentum scrolling ends', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      h.nearBottomRef.current = true;
+      h.scrollMetricsRef.current.contentHeight = 800;
+      h.scrollMetricsRef.current.offsetY = 0;
+
+      const longBody = Array.from({ length: 60 }, (_, i) => `Paragraph line ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Hello'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+
+      h.callbacks.handleMomentumScrollBegin();
+      expect(h.isMomentumScrollingRef.current).toBe(true);
+
+      h.callbacks.handleContentSize(400, 2400);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(true);
+
+      h.callbacks.handleMomentumScrollEnd();
+      expect(h.isMomentumScrollingRef.current).toBe(false);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.nearBottomRef.current).toBe(false);
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);

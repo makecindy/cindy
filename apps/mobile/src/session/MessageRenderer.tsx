@@ -2688,8 +2688,11 @@ export function MessageRenderer({
     historyTouchTriggeredRef.current = false;
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
-    if (typeof checkTurnTopAnchor === 'function') {
-      const turnTopAction = checkTurnTopAnchor(scrollMetricsRef.current.contentHeight);
+    const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+      ? checkTurnTopAnchorRef.current
+      : (typeof checkTurnTopAnchor !== 'undefined' ? checkTurnTopAnchor : null);
+    if (typeof anchorChecker === 'function') {
+      const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
       if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
         acknowledgeCompanionReadRef.current();
         return;
@@ -2697,7 +2700,6 @@ export function MessageRenderer({
     }
     runStickToLatestVerify();
   }, [
-    checkTurnTopAnchor,
     maybeTriggerHistoryTouch,
     runStickToLatestVerify,
     scheduleHistoryPrependUserHandoffSettle,
@@ -2710,15 +2712,18 @@ export function MessageRenderer({
     historyTouchTriggeredRef.current = false;
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
-    if (typeof checkTurnTopAnchor === 'function') {
-      const turnTopAction = checkTurnTopAnchor(scrollMetricsRef.current.contentHeight);
+    const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+      ? checkTurnTopAnchorRef.current
+      : (typeof checkTurnTopAnchor !== 'undefined' ? checkTurnTopAnchor : null);
+    if (typeof anchorChecker === 'function') {
+      const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
       if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
         acknowledgeCompanionReadRef.current();
         return;
       }
     }
     runStickToLatestVerify();
-  }, [checkTurnTopAnchor, runStickToLatestVerify, scheduleHistoryPrependUserHandoffSettle, scheduleQueuedLoadEarlierFlush]);
+  }, [runStickToLatestVerify, scheduleHistoryPrependUserHandoffSettle, scheduleQueuedLoadEarlierFlush]);
 
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!historyPositioningRef.current) return;
@@ -2772,6 +2777,16 @@ export function MessageRenderer({
     isMomentumScrollingRef.current = false;
     scheduleHistoryPrependUserHandoffSettle();
     scheduleQueuedLoadEarlierFlush();
+    const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+      ? checkTurnTopAnchorRef.current
+      : (typeof checkTurnTopAnchor !== 'undefined' ? checkTurnTopAnchor : null);
+    if (typeof anchorChecker === 'function') {
+      const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
+      if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+        acknowledgeCompanionReadRef.current();
+        return;
+      }
+    }
     runStickToLatestVerify();
   }, [
     handleScroll,
@@ -2942,6 +2957,9 @@ export function MessageRenderer({
     const key = anchor.identityKey ? (mobileMessageHistoryRowKeyByIdentity(rows, anchor.identityKey) ?? anchor.key) : anchor.key;
     const index = rows.findIndex((item) => item.key === key);
     if (index < 0) return 'waiting-for-row';
+    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+      anchoredTurnTopKeyRef.current = null;
+    }
     reopeningAnchorRef.current = { anchor, expires: Date.now() + 1500, corrections: 0 };
     nearBottomRef.current = false;
     setIsAwayFromBottom(true);
@@ -3026,7 +3044,11 @@ export function MessageRenderer({
         return;
       }
       const saved = readingPosition?.read();
-      if (seekReadingBookmark(saved) === 'waiting-for-row') return;
+      const seekResult = seekReadingBookmark(saved);
+      if (seekResult === 'waiting-for-row') return;
+      if (seekResult === 'applied' && typeof anchoredTurnTopKeyRef !== 'undefined') {
+        anchoredTurnTopKeyRef.current = null;
+      }
       entryBookmarkRef.current = saved ?? null;
     }
     if (entryBookmarkRef.current === undefined) entryBookmarkRef.current = readingPosition?.read() ?? null;
