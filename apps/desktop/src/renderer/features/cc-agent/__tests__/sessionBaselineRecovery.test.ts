@@ -511,7 +511,7 @@ it.each([[false, true], [true, true], [false, false], [true, false]] as const)(
   await expect(send('send via standby', 'model', '', 'ask', undefined, undefined, { literalText: true }))
     .resolves.toBe(true);
   expect(confirm).not.toHaveBeenCalled();
-  expect(invoke).toHaveBeenCalledWith('share:selected', 'maker:provider:list', []);
+  expect(invoke).toHaveBeenCalledWith('share:selected', 'maker:provider:list', useCache ? [{ liveShareCatalog: true }] : []);
 });
 
 it.each([
@@ -534,6 +534,26 @@ it.each([
   expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
   }));
+});
+
+it.each([false, true])('checks the live standby behind a recently cached owner catalog (routed=%s)', async routed => {
+  const share = 'share:selected';
+  const deviceId = routed ? modelCatalogKey(share, 'controlled')! : share;
+  const providers = [{ id: 'shared', name: 'Shared', connected: true, agents: ['pi'], routing: {},
+    models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }];
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    const request = routed ? args[0] as { channel: string; args: unknown[] } : { channel, args };
+    if (request.channel === 'maker:agent:status') throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner device offline');
+    if (request.args.length === 0) return { providers, providerContinuity: { stale: false, remainingMs: 60_000 } };
+    expect(request.args).toEqual([{ liveShareCatalog: true }]);
+    return { providers };
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: deviceId });
+  await expect(send('send via standby', 'model', '', 'ask', undefined, undefined, { literalText: true })).resolves.toBe(true);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledTimes(3);
 });
 
 it('does not mistake a fresh-window host snapshot for an online standby catalog', async () => {

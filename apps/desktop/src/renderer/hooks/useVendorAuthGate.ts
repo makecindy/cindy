@@ -1,6 +1,6 @@
 import { deviceDisplayName } from '@/lib/deviceName';
 import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
-import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
+import { LIVE_SHARE_CATALOG_REQUEST, parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare';
 
 import { useCallback, useMemo } from 'react';
@@ -276,9 +276,11 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         const earlyDefinitiveKey = selectedShare
           ? firstRejectedErrorKey([providersRes, statusRes], definitiveShareErrorKey)
           : null;
-        if (!earlyDefinitiveKey && statusOfflineOrStale && cachedSourceReady) {
+        const mayBeContinuitySnapshot = providersRes.status === 'fulfilled'
+          && readProviderMetadataContinuity(providersRes.value) !== undefined;
+        if (!earlyDefinitiveKey && statusOfflineOrStale && (cachedSourceReady || mayBeContinuitySnapshot)) {
           const [liveProvidersRes] = await Promise.allSettled([
-            invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', []),
+            invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST]),
           ]);
           providersRes = liveProvidersRes;
           providersFromCache = false;
