@@ -6,11 +6,12 @@ import {
   forgetBotGroupDetail,
   preloadBotGroupDetail,
 } from './botGroupDetailCache';
+import { BotGroupRouteDetailContext, newerGroupSummary, withBotGroupMembership } from './botGroupRouteDetail';
 import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, latestBotGroupMainReadMessage, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
@@ -282,10 +283,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const handledNotification = useRef<string | null>(null);
   const threadFocusNonce = useRef(0);
   const previousNavigationKey = useRef(location.key);
-  const [state, setState] = useState<GroupViewState>(() => {
+  const [timeline, setState] = useState<GroupViewState>(() => {
     const group = cachedBotGroupDetail(groupId, direct);
     return group ? { kind: 'ready', group, older: [], olderPlans: [], olderHasMore: group.hasMoreBefore, readToken: 0 } : { kind: 'loading' };
   });
+  const listed = useBotGroupSummary(timeline.kind === 'missing' || (direct && timeline.kind === 'ready') ? null : groupId);
+  const state = useMemo<GroupViewState>(() => {
+    if (timeline.kind !== 'ready' || !listed || !newerGroupSummary(listed, timeline.group)) return timeline;
+    const group = withBotGroupMembership(timeline.group, listed);
+    return { ...timeline, group };
+  }, [timeline, listed]);
   const stateRef = useRef(state); stateRef.current = state;
   const [pendingShares, setPendingShares] = useState<Array<{ sourceId: string; row: BotGroupTimelineMessage;
     revision?: string; owner: ReturnType<typeof getDataOwnerGeneration>; receiptId?: string }>>([]);
@@ -535,7 +542,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           hasTimeline = true;
           const cachedGroup = applyBufferedAttachmentsToGroup(cached, readAttachmentSeq);
           cacheDetail(cachedGroup);
-          syncBotGroupSummaryFromDetail(cachedGroup);
+          syncBotGroupSummaryFromDetail(cachedGroup, 'cache');
           setState({ kind: 'ready', group: cachedGroup, older: [], olderPlans: [], olderHasMore: cachedGroup.hasMoreBefore, readToken: 0 });
         }).catch(() => undefined);
         const shown = displayed.kind === 'ready' && displayed.readToken > 0 && displayed.group.id === groupId;
@@ -838,7 +845,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [staleSharesKey]);
 
   const group = state.kind === 'ready' ? state.group : null;
-  const listed = useBotGroupSummary(state.kind === 'loading' || state.kind === 'error' ? groupId : null);
+  const confirmed = state.kind === 'ready' && state.readToken > 0;
+  const publishDetail = useContext(BotGroupRouteDetailContext);
+  useLayoutEffect(() => {
+    if (!direct && group) publishDetail?.({ group, confirmed });
+    return () => publishDetail?.(null);
+  }, [direct, group, confirmed, publishDetail]);
   const headerGroup = group ?? listed;
   const members = useStableByKey(headerGroup?.members ?? [], JSON.stringify(headerGroup?.members ?? []));
   const memberById = useMemo(() => new Map(members.map((member) => [member.botId, member])), [members]);
@@ -1016,8 +1028,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     [rows, unreadBoundary, cachedReadSequence, latestSequence, start],
   );
   const messageNavigationVisible = !sharing && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
-  const readRequest = useRef<string | null>(null);
+  const readRequest = useRef<{ groupId: string; messageId: string; hadError: boolean; failureAt: number } | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
+  const latestFailureAt = state.kind === 'ready' ? state.group.latestFailureAt : undefined;
+  const hasGroupError = state.kind === 'ready' && state.group.teammateActivity?.phase === 'error';
+  useEffect(() => {
+    if (state.kind === 'ready' && !hasGroupError && readRequest.current?.groupId === groupId) {
+      readRequest.current.hadError = false;
+    }
+  }, [groupId, state.kind, hasGroupError]);
   const acknowledge = useCallback(() => {
     if (separate || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const element = scrollRef.current;
@@ -1029,12 +1048,23 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (!direct && current.kind === 'ready') {
       acknowledgeVisibleGroupTaskResults(current.group, readMessages.current, element);
     }
-    const latest = readMessages.current.at(-1);
-    if (current.kind === 'ready' && current.group.serverUnread && latest && readRequest.current !== latest.id) {
-      readRequest.current = latest.id;
-      void window.electronAPI.maker.chatServer.manage({ groupId, action: { type: 'read', messageId: latest.id, ...(direct ? { conversationKind: 'direct' as const } : {}) } })
-        .then(result => { if (!result.ok && readRequest.current === latest.id) readRequest.current = null; })
-        .catch(() => { if (readRequest.current === latest.id) readRequest.current = null; });
+    const latest = latestBotGroupMainReadMessage(readMessages.current);
+    const currentError = current.kind === 'ready' && current.group.teammateActivity?.phase === 'error';
+    const currentFailureAt = current.kind === 'ready' ? current.group.latestFailureAt ?? 0 : 0;
+    const previous = readRequest.current;
+    const needsRead = Boolean(latest) && (
+      !previous
+      || previous.groupId !== groupId
+      || previous.messageId !== latest!.id
+      || (currentError && (!previous.hadError || currentFailureAt > previous.failureAt))
+    );
+    if (current.kind === 'ready' && (current.group.serverUnread || (current.group.serverBacked && currentError)) && latest && needsRead) {
+      const next = { groupId, messageId: latest.id, hadError: currentError, failureAt: currentFailureAt };
+      readRequest.current = next;
+      void window.electronAPI.maker.chatServer.manage({ groupId, action: { type: 'read', messageId: latest.id,
+        ...(direct ? { conversationKind: 'direct' as const } : { failureReadAt: currentError ? currentFailureAt : 0 }) } })
+        .then(result => { if (!result.ok && readRequest.current === next) readRequest.current = null; })
+        .catch(() => { if (readRequest.current === next) readRequest.current = null; });
     }
   }, [groupId, direct, waitingForServerRead, separate]);
   const lastAcknowledgeRef = useRef(0);
@@ -1059,7 +1089,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     window.addEventListener('focus', acknowledge);
     document.addEventListener('visibilitychange', acknowledge);
     return () => { cancelAnimationFrame(frame); window.removeEventListener('focus', acknowledge); document.removeEventListener('visibilitychange', acknowledge); };
-  }, [acknowledge, latestIncomingAt, latestSequence]);
+  }, [acknowledge, latestIncomingAt, latestSequence, latestFailureAt, hasGroupError]);
 
   const plans = useMemo(
     () => (state.kind === 'ready' ? mergeBotGroupPlans([...page.plans, ...state.olderPlans], state.group.plans) : []),
@@ -1391,7 +1421,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left hover:bg-[var(--surface-hover)]"
           style={WINDOW_NO_DRAG_STYLE}
         >
-          <BotGroupAvatarStack members={shown} className="[@container(max-width:239px)]:hidden" />
+          <BotGroupAvatarStack members={shown} group={direct ? undefined : headerGroup} className="[@container(max-width:239px)]:hidden" />
           <span className="flex min-w-0 flex-col">
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{headerGroup.name}</span>
@@ -1406,7 +1436,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       </div>
     );
     return { header, contentActions: actionsInContent ? actions : null };
-  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, locateLoadedHistoryMention, effectiveThreadPanelKey, hasUnreadThreads, effectiveThreadListOpen, t]);
+  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.avatarUrl, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, locateLoadedHistoryMention, effectiveThreadPanelKey, hasUnreadThreads, effectiveThreadListOpen, t]);
   useRegisterContentHeader(header);
 
   const running = group?.round.status === 'running';

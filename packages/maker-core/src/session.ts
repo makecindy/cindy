@@ -307,6 +307,7 @@ function safeActiveToolLabel(agentKind: EngineKind, data: Record<string, unknown
 
 type TurnControlState = {
   generation: number;
+  acpPlanTurnId?: string;
   toolLoopMonitor: ToolLoopMonitor | null;
   pendingToolLoop: { toolUseId: string; verdict: HardToolLoopVerdict } | null;
   awaitingToolResultSummaries: Set<string>;
@@ -2366,6 +2367,9 @@ export class Session {
     if (event.type === 'tool_use') {
       const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : null;
       if (data.runtimeActivity === 'snapshot') {
+        if (this.agentKind === 'acp' && data.toolName === 'update_plan' && toolUseId?.startsWith('plan:')) {
+          control.acpPlanTurnId = toolUseId.slice('plan:'.length);
+        }
         return;
       }
       if (toolUseId) {
@@ -2725,6 +2729,10 @@ export class Session {
     const terminalBoundaryObserved =
       settleAsCurrentGeneration && isTerminal && !isBackgroundEvent && !preDispatchReservation;
     if (terminalBoundaryObserved && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
+      const control = this.turnControlState;
+      if (!fromEventLoop && control?.generation === resolvedGeneration && control.acpPlanTurnId) {
+        event.data = { ...(event.data as object), acpPlanTurnId: control.acpPlanTurnId };
+      }
       this.terminalEventObservedGeneration = this.turnGeneration;
       if (fromEventLoop) {
         this.providerTerminalObservedGeneration = this.turnGeneration;

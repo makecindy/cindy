@@ -98,11 +98,12 @@ mountPage({
       ...(ctx.case === 'legacy-upgrade-shared' && suffix === 'one' ? { connected: false, suspended: true } : {}),
       models: { codex: [{ id: 'fixture-model', name: 'Fixture model', efforts: [], defaultEffort: null }] },
     })));
-    if (ctx.case.startsWith('legacy-upgrade')) snapshot.providerOrder = providers.map(item => item.id);
-    if (ctx.case === 'builtin-save-guard') snapshot.providers.push({
+    if (ctx.case === 'builtin-save-guard' || ctx.case.endsWith('-key-editor')) snapshot.providers.push({
       ...provider('anthropic'), id: 'gemini', name: 'Gemini', connected: false,
+      removed: ctx.case.endsWith('-key-editor') ? false : undefined,
       agents: [], auth: { method: 'apiKey' }, audioModels: [{ id: 'fixture-media', name: 'Fixture' }],
     });
+    if (ctx.case.startsWith('legacy-upgrade') || ctx.case.endsWith('-key-editor')) snapshot.providerOrder = providers.map(item => item.id);
     return {
       subscriptionAccounts: {
         command: async (command: SubscriptionAccountCommand) => {

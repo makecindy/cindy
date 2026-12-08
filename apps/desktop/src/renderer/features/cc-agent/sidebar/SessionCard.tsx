@@ -139,6 +139,7 @@ export type SessionCardProps = SessionItemProps & {
 export const SessionCard = withSidebarNavigation<SessionCardProps>(function SessionCard({
   navigate,
   inboxMode = false,
+  pinnedRow = false,
   inboxRemoteRank,
   hideInboxActions = false,
   session,
@@ -244,6 +245,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const rowIdentity = resolveSidebarRowIdentity({
     session,
     taskInfoFields,
+    pinnedRow,
     inboxMode,
     sourceLabel,
     hideRemoteIcon,

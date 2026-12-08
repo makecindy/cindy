@@ -512,6 +512,134 @@ it.each([false, true])("downloads over the Agent-Net session when the computer o
   } finally { off(); }
 });
 
+it.each([
+  ["relay" as const, 2],
+  ["direct" as const, 4],
+])("caps mobile stream-read pipelining on %s path to %d in-flight blocks", async (routePath, expectedMaxInFlight) => {
+  const off = installPeerStreamTransport(
+    (device) => device === "device",
+    () => routePath,
+  );
+  const block = 256 * 1024;
+  const size = 5 * block;
+  let activeReads = 0;
+  let maxInFlight = 0;
+  let gateOpen = false;
+  const pendingReads: Array<() => void> = [];
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, idleMs: 300_000, sessionBound: true, streamTransport: true, rangeReads: true };
+    if (request.action === "stream-open") return { connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" };
+    if (request.action === "open") return { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "video/mp4", version: "a".repeat(64) };
+    if (request.action === "stream-read") {
+      activeReads += 1;
+      maxInFlight = Math.max(maxInFlight, activeReads);
+      try {
+        if (!gateOpen) {
+          await new Promise<void>((resolve) => {
+            pendingReads.push(resolve);
+          });
+        }
+        const length = request.offset >= size ? 0 : Math.min(request.maxBytes, size - request.offset);
+        return Buffer.alloc(length, request.offset % 251).toString("base64");
+      } finally {
+        activeReads -= 1;
+      }
+    }
+    return { ok: true };
+  });
+  try {
+    const download = state.download("device", "cindy-file://unit/pipelined.mp4");
+    await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
+    await Promise.resolve();
+    expect(pendingReads.length).toBe(expectedMaxInFlight);
+    gateOpen = true;
+    for (const release of pendingReads.splice(0)) release();
+    const result = await download;
+    expect(result).toMatchObject({ size, mimeType: "video/mp4" });
+    expect(maxInFlight).toBe(expectedMaxInFlight);
+  } finally {
+    gateOpen = true;
+    for (const release of pendingReads.splice(0)) release();
+    off();
+  }
+});
+
+it("adjusts mobile stream-read pipelining dynamically when route switches between direct and relay", async () => {
+  let routePath: "direct" | "relay" = "direct";
+  let pathReads = 0;
+  const off = installPeerStreamTransport(
+    (device) => device === "device",
+    () => {
+      pathReads += 1;
+      return routePath;
+    },
+  );
+  const block = 256 * 1024;
+  const blocks = 10;
+  const size = blocks * block;
+  let gateOpen = false;
+  const pendingReads: Array<() => void> = [];
+  const issuedOffsets: number[] = [];
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, idleMs: 300_000, sessionBound: true, streamTransport: true, rangeReads: true };
+    if (request.action === "stream-open") return { connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" };
+    if (request.action === "open") return { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "video/mp4", version: "a".repeat(64) };
+    if (request.action === "stream-read") {
+      issuedOffsets.push(request.offset);
+      if (!gateOpen) {
+        await new Promise<void>((resolve) => {
+          pendingReads.push(resolve);
+        });
+      }
+      const length = request.offset >= size ? 0 : Math.min(request.maxBytes, size - request.offset);
+      return Buffer.alloc(length, request.offset % 251).toString("base64");
+    }
+    return { ok: true };
+  });
+  try {
+    const download = state.download("device", "cindy-file://unit/pipelined-switch.mp4");
+    await vi.waitFor(() => expect(pendingReads.length).toBe(4));
+    expect(pathReads).toBe(1);
+    expect(issuedOffsets).toEqual([0, block, 2 * block, 3 * block]);
+
+    routePath = "relay";
+    pendingReads.shift()!();
+    await vi.waitFor(() => expect(pathReads).toBe(2));
+    expect(pendingReads.length).toBe(3);
+    expect(issuedOffsets.length).toBe(4);
+    expect(state.written).toEqual([block]);
+
+    pendingReads.shift()!();
+    await vi.waitFor(() => expect(pathReads).toBe(3));
+    expect(pendingReads.length).toBe(2);
+    expect(issuedOffsets.length).toBe(4);
+    expect(state.written).toEqual([block, block]);
+
+    pendingReads.shift()!();
+    await vi.waitFor(() => expect(pathReads).toBe(4));
+    expect(pendingReads.length).toBe(2);
+    expect(issuedOffsets).toEqual([0, block, 2 * block, 3 * block, 4 * block]);
+    expect(state.written).toEqual([block, block, block]);
+
+    routePath = "direct";
+    pendingReads.shift()!();
+    await vi.waitFor(() => expect(pathReads).toBe(5));
+    expect(pendingReads.length).toBe(4);
+    expect(issuedOffsets).toEqual([0, block, 2 * block, 3 * block, 4 * block, 5 * block, 6 * block, 7 * block]);
+
+    gateOpen = true;
+    for (const release of pendingReads.splice(0)) release();
+    const result = await download;
+    expect(result).toMatchObject({ size, mimeType: "video/mp4" });
+    expect(issuedOffsets).toEqual([...Array.from({ length: blocks }, (_, i) => i * block), size]);
+    expect(state.written).toEqual(Array.from({ length: blocks }, () => block));
+  } finally {
+    gateOpen = true;
+    for (const release of pendingReads.splice(0)) release();
+    off();
+  }
+});
+
 it('starts range activity only after dequeue and reports actual acknowledged file bytes', async () => {
   state.holdReceive = true;
   const stalled = new AbortController();

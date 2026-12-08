@@ -135,6 +135,7 @@ const CREDENTIAL_SWITCH_RETRY_DELAY_MS = 10_000;
 const BOT_CAPABILITY_REFRESH_RETRY_DELAY_MS = 2_000;
 const TERMINAL_DONE_FALLBACK_DELAY_MS = 250;
 const REWIND_BOUNDARY_POLL_INTERVAL_MS = 100;
+const RESTORED_INPUT_AUTO_RESUME_MAX_AGE_MS = 60 * 60_000;
 
 type QueuedAttachment = NonNullable<AgentInputQueuedMessage['files']>[number];
 
@@ -1897,6 +1898,7 @@ export class AgentInputCoordinator {
 
   private canAutoReleaseRestorePausedQueue(state: SessionInputState): boolean {
     const head = state.pendingQueue[0];
+    const now = this.deps.now?.() ?? Date.now();
     return Boolean(
       state.queuePaused &&
       state.queuePausedByRestore &&
@@ -1907,7 +1909,13 @@ export class AgentInputCoordinator {
       !state.error &&
       !state.autoResumePending &&
       !state.queueAbortPending &&
-      state.queueInteractionLocks.length === 0,
+      state.queueInteractionLocks.length === 0 &&
+      state.pendingQueue.every(item => {
+        if (isAutomaticOriginItem(item)) return true;
+        const acceptedAt = item.hostAcceptedAtMs;
+        return typeof acceptedAt === 'number' && Number.isSafeInteger(acceptedAt) && acceptedAt > 0 &&
+          acceptedAt <= now && now - acceptedAt <= RESTORED_INPUT_AUTO_RESUME_MAX_AGE_MS;
+      }),
     );
   }
 

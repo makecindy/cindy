@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js';
 import { TerminalScreen } from './terminal-screen.js';
 
 export interface SetupTokenTerminal {
@@ -19,14 +20,19 @@ export type ClaudeSetupTokenResult =
 const COLS = 2000;
 const ROWS = 60;
 const TOKEN = /^sk-ant-oat\d{2}-[A-Za-z0-9_-]{80,}$/;
-const CREATED = /token created successfully/i;
+const CREATED = /token created successfully|\blong-lived authentication token created$/i;
 const AFTER_TOKEN = /Store this token securely/i;
 const NOT_PERMITTED = /does not permit/i;
 const SETTLE_MS = 250;
+const log = createLogger('claude-native-cli');
+
+function tokenLines(lines: readonly string[]): string[] {
+  return lines.map(line => line.trim()).filter(line => TOKEN.test(line));
+}
 
 export function readSetupTokenScreen(lines: readonly string[]): string | null {
   if (!lines.some(line => CREATED.test(line)) || !lines.some(line => AFTER_TOKEN.test(line))) return null;
-  const tokens = lines.map(line => line.trim()).filter(line => TOKEN.test(line));
+  const tokens = tokenLines(lines);
   return tokens.length === 1 ? tokens[0] : null;
 }
 
@@ -90,12 +96,21 @@ export function runClaudeSetupToken(options: {
       clearTimeout(settleTimer);
       settleTimer = setTimeout(inspect, SETTLE_MS);
     });
-    terminal.onExit(() => {
+    terminal.onExit(({ exitCode }) => {
       if (settled) return;
       const lines = screen.lines();
       const token = readSetupTokenScreen(lines);
       if (token) finish({ ok: true, token });
-      else finish({ ok: false, reason: lines.some(line => NOT_PERMITTED.test(line)) ? 'token_not_permitted' : 'login_failed' });
+      else if (lines.some(line => NOT_PERMITTED.test(line))) finish({ ok: false, reason: 'token_not_permitted' });
+      else {
+        log.warn('claude setup-token exited without a recognized token', {
+          exitCode,
+          sawSuccessTitle: lines.some(line => CREATED.test(line)),
+          sawStorageHint: lines.some(line => AFTER_TOKEN.test(line)),
+          tokenLineCount: tokenLines(lines).length,
+        });
+        finish({ ok: false, reason: 'login_failed' });
+      }
     });
   });
 }
