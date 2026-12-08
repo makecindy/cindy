@@ -1,18 +1,26 @@
-import type { BigIntStats } from 'node:fs';
-import fs from 'node:fs/promises';
+import fs, { type BigIntStats } from 'node:fs';
 import path from 'node:path';
 
-type Identity = Pick<BigIntStats, 'dev' | 'ino'>;
 type Uncertain = { kind: 'uncertain'; reason: string };
-type DomainKey = { kind: 'key'; key: string; ancestor: Identity; caseSensitive: boolean };
-type TargetComparison = { kind: 'same' | 'different' } | Uncertain;
-type Snapshot = { name: string; physical: string; entry: BigIntStats; stat: BigIntStats };
+type Identity = Readonly<Pick<BigIntStats, 'dev' | 'ino' | 'birthtimeNs'>>;
+type DirectorySnapshot = Readonly<{
+  kind: 'directory';
+  path: string;
+  physicalPath: string;
+  entry: Identity;
+  identity: Identity;
+}>;
+type Observations = Map<string, BigIntStats | null>;
+type Target = { physicalPath: string; entry: BigIntStats; identity: BigIntStats };
 
 class UncertainPath extends Error {}
 
 const DARWIN_APFS_TYPE = 26n;
-type CaseMode = { witness: Snapshot; directory: string | null; caseSensitive: boolean };
-const caseModes = new Map<bigint, CaseMode>();
+const NON_ASCII = /[^\x00-\x7f]/;
+
+function requireEvidence(condition: unknown, reason: string): asserts condition {
+  if (!condition) throw new UncertainPath(reason);
+}
 
 function absolute(input: string): string {
   if (typeof input !== 'string' || !input || input.includes('\0') || /[\uD800-\uDFFF]/u.test(input)) {
@@ -23,175 +31,216 @@ function absolute(input: string): string {
   return `${process.cwd()}${path.sep}${input}`;
 }
 
-function sameIdentity(left: Identity, right: Identity): boolean {
-  return left.dev === right.dev && left.ino === right.ino;
+function sameInode(a: Identity, b: Identity): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
 }
 
-async function readEntry(name: string): Promise<BigIntStats | null> {
+function sameIncarnation(a: Identity | null, b: Identity | null): boolean {
+  return a === b || (a !== null && b !== null && sameInode(a, b) && a.birthtimeNs === b.birthtimeNs);
+}
+
+function readEntry(name: string, observed: Observations): BigIntStats | null {
+  let entry = null;
   try {
-    return await fs.lstat(name, { bigint: true });
+    entry = fs.lstatSync(name, { bigint: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  const before = observed.get(name);
+  requireEvidence(before === undefined || sameIncarnation(before, entry), 'path_changed');
+  observed.set(name, entry);
+  return entry;
 }
 
-async function snapshot(name: string): Promise<Snapshot | null> {
-  const entry = await readEntry(name);
-  if (!entry) return null;
-  const physical = await fs.realpath(name);
-  const stat = await readEntry(physical);
-  if (!stat?.dev || !stat.ino || stat.isSymbolicLink() || !entry.dev || !entry.ino) {
-    throw new UncertainPath('identity_unavailable');
-  }
-  if (entry.dev !== stat.dev) throw new UncertainPath('mount_boundary');
-  if (!entry.isSymbolicLink() && !sameIdentity(entry, stat)) throw new UncertainPath('path_changed');
-  return { name, physical, entry, stat };
-}
-
-async function unchanged(name: string, expected: Snapshot | null): Promise<boolean> {
-  const actual = await snapshot(name);
-  if (!actual || !expected) return actual === expected;
-  return actual.physical === expected.physical
-    && sameIdentity(actual.entry, expected.entry) && actual.entry.birthtimeNs === expected.entry.birthtimeNs
-    && sameIdentity(actual.stat, expected.stat) && actual.stat.birthtimeNs === expected.stat.birthtimeNs;
-}
-
-async function checkParents(name: string): Promise<void> {
-  const parts = name.split(process.platform === 'win32' ? /[\\/]/ : '/');
-  for (const [index, part] of parts.entries()) {
-    if (part !== '..') continue;
-    const prefix = parts.slice(0, index).join(path.sep);
-    const previous = path.isAbsolute(prefix) ? prefix : path.parse(name).root;
-    const before = await snapshot(previous);
-    const after = await snapshot(`${previous}${path.sep}..`);
-    if (!before || !after || before.stat.dev !== after.stat.dev) throw new UncertainPath('ambiguous_parent');
-  }
-}
-
-function alternateCase(name: string): string {
-  return name.replace(/[A-Za-z]/, ch => ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase());
-}
-
-async function caseWitness(ancestor: Snapshot, uniform: boolean): Promise<Snapshot> {
-  const leaf = path.basename(ancestor.physical);
-  if (uniform && alternateCase(leaf) !== leaf) {
-    const parent = await snapshot(path.dirname(ancestor.physical));
-    if (parent?.stat.dev === ancestor.stat.dev) {
-      return { ...ancestor, name: ancestor.physical, entry: ancestor.stat };
-    }
-  }
-  const directory = await fs.opendir(ancestor.physical);
+function checked<R>(read: (observed: Observations) => R): R | Uncertain {
   try {
-    for (let index = 0; index < 32; index += 1) {
-      const entry = await directory.read();
+    const observed: Observations = new Map();
+    const result = read(observed);
+    for (const name of observed.keys()) readEntry(name, observed);
+    return result;
+  } catch (error) {
+    const reason = error instanceof UncertainPath ? error.message : (error as NodeJS.ErrnoException)?.code;
+    return { kind: 'uncertain', reason: reason ?? 'filesystem_probe_failed' };
+  }
+}
+
+function readTarget(name: string, observed: Observations): Target | null {
+  const entry = readEntry(name, observed);
+  if (!entry) return null;
+  const physicalPath = fs.realpathSync.native(name);
+  const identity = readEntry(physicalPath, observed);
+  requireEvidence(entry.dev && entry.ino && identity?.dev && identity.ino, 'identity_unavailable');
+  requireEvidence(entry.dev === identity.dev, 'mount_boundary');
+  requireEvidence(!identity.isSymbolicLink() && (entry.isSymbolicLink() || sameIncarnation(entry, identity)),
+    'path_changed');
+  requireEvidence(process.platform === 'darwin' &&
+    fs.statfsSync(physicalPath, { bigint: true }).type === DARWIN_APFS_TYPE, 'unsupported_filesystem');
+  return { physicalPath, entry, identity };
+}
+
+function checkTraversal(name: string, observed: Observations, rejectLinks = false): void {
+  let prefix = path.parse(name).root;
+  for (const component of name.slice(prefix.length).split('/').filter(Boolean)) {
+    const raw = `${prefix}${prefix.endsWith('/') ? '' : '/'}${component}`;
+    if (rejectLinks) {
+      const entry = readEntry(raw, observed);
+      requireEvidence(entry && !entry.isSymbolicLink(), 'symlink_or_missing_path');
+    }
+    if (component === '..') {
+      const from = readTarget(prefix, observed);
+      const to = readTarget(raw, observed);
+      requireEvidence(from && to && from.identity.dev === to.identity.dev, 'ambiguous_parent');
+    }
+    prefix = raw;
+  }
+}
+
+function takeIdentity({ dev, ino, birthtimeNs }: BigIntStats): Identity {
+  return { dev, ino, birthtimeNs };
+}
+
+export function captureDirIdentity(input: string, { followSymlink = false } = {}): DirectorySnapshot | Uncertain {
+  const name = absolute(input);
+  return checked(observed => {
+    checkTraversal(name, observed);
+    const target = readTarget(name, observed);
+    const terminal = name.replace(/(?:\/\.?)+$/, '') || '/';
+    requireEvidence(target && target.identity.isDirectory() &&
+      (followSymlink || sameIncarnation(readEntry(terminal, observed), target.identity)), 'directory_unavailable');
+    return {
+      kind: 'directory', path: name, physicalPath: target.physicalPath,
+      entry: takeIdentity(target.entry), identity: takeIdentity(target.identity),
+    };
+  });
+}
+
+export function verifyDirIdentity(expected: DirectorySnapshot): { kind: 'current' | 'changed' } | Uncertain {
+  return checked(observed => {
+    checkTraversal(expected.path, observed);
+    const actual = readTarget(expected.path, observed);
+    return { kind: actual?.physicalPath === expected.physicalPath &&
+      sameIncarnation(actual.entry, expected.entry) && sameIncarnation(actual.identity, expected.identity)
+      ? 'current' : 'changed' };
+  });
+}
+
+export function lockDomainKey(
+  anchorDir: string,
+  resourceName: string,
+): { kind: 'key'; key: string; anchor: DirectorySnapshot } | Uncertain {
+  if (typeof resourceName !== 'string' || !resourceName) throw new TypeError('Invalid lock resource name');
+  const anchor = captureDirIdentity(anchorDir, { followSymlink: true });
+  if (anchor.kind === 'uncertain') return anchor;
+  const { dev, ino } = anchor.identity;
+  return { kind: 'key', key: JSON.stringify([String(dev), String(ino), resourceName]), anchor };
+}
+
+type CaseProof = { original: string; entry: BigIntStats; alternate: BigIntStats | null };
+const caseProofs = new Map<bigint, CaseProof>();
+
+function hasAsciiCase(name: string): boolean {
+  return !NON_ASCII.test(name) && /[a-z]/i.test(name);
+}
+
+function caseWitness(ancestor: Target, observed: Observations): string {
+  let original = ancestor.physicalPath;
+  for (;;) {
+    const parent = path.dirname(original);
+    if (parent === original || readEntry(parent, observed)?.dev !== ancestor.identity.dev) break;
+    if (hasAsciiCase(path.basename(original))) return original;
+    original = parent;
+  }
+  const listing = fs.opendirSync(ancestor.physicalPath);
+  try {
+    for (let count = 0; count < 32; count += 1) {
+      const entry = listing.readSync();
       if (!entry) break;
-      if (entry.isSymbolicLink() || alternateCase(entry.name) === entry.name) continue;
-      const witness = await snapshot(path.join(ancestor.physical, entry.name));
-      if (witness?.stat.dev === ancestor.stat.dev) return witness;
+      if (entry.isDirectory() && hasAsciiCase(entry.name)) return path.join(ancestor.physicalPath, entry.name);
     }
   } finally {
-    await directory.close();
+    listing.closeSync();
   }
   throw new UncertainPath('case_probe_unavailable');
 }
 
-async function probeCase(ancestor: Snapshot, apfs: boolean): Promise<boolean> {
-  const directory = apfs ? null : ancestor.physical;
-  const device = ancestor.stat.dev;
-  const cached = caseModes.get(device);
-  if (cached?.directory === directory && await unchanged(cached.witness.name, cached.witness)) {
-    return cached.caseSensitive;
-  }
-  const witness = await caseWitness(ancestor, apfs);
-  const alternate = path.join(path.dirname(witness.physical), alternateCase(path.basename(witness.physical)));
-  const other = await snapshot(alternate);
-  if (other && other.stat.dev !== device) throw new UncertainPath('mount_boundary');
-  const aliases = other !== null && sameIdentity(witness.entry, other.entry);
-  if (aliases && witness.physical !== other.physical) throw new UncertainPath('case_probe_ambiguous');
-  if (!await unchanged(witness.name, witness) || !await unchanged(alternate, other)) {
+function caseSensitiveAt(ancestor: Target, observed: Observations): boolean {
+  const { dev } = ancestor.identity;
+  const original = caseWitness(ancestor, observed);
+  const alternateName = path.join(path.dirname(original), path.basename(original).replace(/[a-z]/i,
+    letter => letter === letter.toUpperCase() ? letter.toLowerCase() : letter.toUpperCase()));
+  const cached = caseProofs.get(dev);
+  if (cached?.original === original) caseProofs.delete(dev);
+  const entry = readEntry(original, observed);
+  const alternate = readEntry(alternateName, observed);
+  if (cached?.original === original &&
+      (!sameIncarnation(cached.entry, entry) || !sameIncarnation(cached.alternate, alternate))) {
     throw new UncertainPath('case_probe_changed');
   }
-  if (caseModes.size >= 32) caseModes.clear();
-  caseModes.set(device, { witness, directory, caseSensitive: !aliases });
-  return !aliases;
+  requireEvidence(entry && entry.isDirectory() && entry.dev === dev && entry.ino &&
+    (!alternate || (alternate.dev === dev && alternate.ino)), 'case_probe_unavailable');
+  readEntry(original, observed);
+  readEntry(alternateName, observed);
+  if (caseProofs.size >= 32) caseProofs.clear();
+  caseProofs.set(dev, { original, entry, alternate });
+  return !alternate || !sameInode(entry, alternate);
 }
 
-function normalizeComponent(component: string, caseSensitive: boolean, apfs: boolean): string {
-  const nfc = component.normalize('NFC');
-  if (caseSensitive) return nfc;
-  if (!apfs && /[^\u0000-\u007f]/.test(nfc)) throw new UncertainPath('case_fold_unavailable');
-  return Array.from(nfc, ch => ch === 'ı' ? ch : ch.toLowerCase().toUpperCase().toLowerCase())
-    .join('').normalize('NFC');
-}
-
-function uncertain(error: unknown): Uncertain {
-  const reason = error instanceof UncertainPath ? error.message : (error as NodeJS.ErrnoException)?.code;
-  return { kind: 'uncertain', reason: reason ?? 'filesystem_probe_failed' };
-}
-
-async function prepareKey(name: string, target: Snapshot | null) {
+function missingSlot(name: string, observed: Observations) {
   const tail: string[] = [];
-  let missing: string | null = null;
-  let cursor = target ? path.dirname(target.physical) : name;
-  if (target && cursor !== target.physical) tail.push(path.basename(target.physical));
-  let ancestor = await snapshot(cursor);
-  while (!ancestor) {
-    missing = cursor;
+  for (let cursor = name; ; cursor = path.dirname(cursor)) {
     const leaf = path.basename(cursor);
-    if (leaf !== '.') tail.unshift(leaf);
-    const parent = path.dirname(cursor);
-    if (parent === cursor) throw new UncertainPath('ancestor_unavailable');
-    cursor = parent;
-    ancestor = await snapshot(cursor);
-  }
-  if (!ancestor.stat.isDirectory()) throw new UncertainPath('ancestor_not_directory');
-  const { dev, ino } = ancestor.stat;
-  if (target && target.stat.dev !== dev) throw new UncertainPath('mount_boundary');
-  const apfs = process.platform === 'darwin'
-    && (await fs.statfs(ancestor.physical, { bigint: true })).type === DARWIN_APFS_TYPE;
-  const caseSensitive = await probeCase(ancestor, apfs);
-  const normalized = tail.map(component => normalizeComponent(component, caseSensitive, apfs));
-  const result: DomainKey = { kind: 'key', key: JSON.stringify([String(dev), String(ino), normalized]),
-    ancestor: { dev, ino }, caseSensitive };
-  const captured = ancestor;
-  async function check(): Promise<void> {
-    if (!await unchanged(name, target) || !await unchanged(captured.name, captured) || (missing && await readEntry(missing))) {
-      throw new UncertainPath('path_changed');
-    }
-  }
-  return { result, check };
-}
-
-export async function fsDomainKey(input: string): Promise<DomainKey | Uncertain> {
-  const name = absolute(input);
-  try {
-    await checkParents(name);
-    const prepared = await prepareKey(name, await snapshot(name));
-    await prepared.check();
-    return prepared.result;
-  } catch (error) {
-    return uncertain(error);
+    requireEvidence(leaf && leaf !== '..' && leaf !== '.' && !NON_ASCII.test(leaf), 'unproven_missing_name');
+    tail.unshift(leaf);
+    const parent = readTarget(path.dirname(cursor), observed);
+    if (!parent) continue;
+    requireEvidence(parent.identity.isDirectory(), 'ancestor_not_directory');
+    const spelling = tail.join('/');
+    return { identity: parent.identity, spelling: caseSensitiveAt(parent, observed) ? spelling : spelling.toLowerCase() };
   }
 }
 
-export async function sameFsTarget(left: string, right: string): Promise<TargetComparison> {
+export function sameFsTarget(left: string, right: string): { kind: 'same' | 'different' } | Uncertain {
   const a = absolute(left);
   const b = absolute(right);
-  try {
-    await checkParents(a);
-    await checkParents(b);
-    const first = await snapshot(a);
-    const second = await snapshot(b);
-    if (first || second) {
-      if (!await unchanged(a, first) || !await unchanged(b, second)) throw new UncertainPath('path_changed');
-      return { kind: first && second && sameIdentity(first.stat, second.stat) ? 'same' : 'different' };
-    }
-    const ak = await prepareKey(a, null);
-    const bk = await prepareKey(b, null);
-    await Promise.all([ak.check(), bk.check()]);
-    return { kind: ak.result.key === bk.result.key ? 'same' : 'different' };
-  } catch (error) {
-    return uncertain(error);
+  return checked(observed => {
+    checkTraversal(a, observed);
+    checkTraversal(b, observed);
+    const first = readTarget(a, observed);
+    const second = readTarget(b, observed);
+    if (first && second) return { kind: sameInode(first.identity, second.identity) ? 'same' : 'different' };
+    const firstSlot = first ? null : missingSlot(a, observed);
+    const secondSlot = second ? null : missingSlot(b, observed);
+    return { kind: firstSlot && secondSlot && sameInode(firstSlot.identity, secondSlot.identity) &&
+      firstSlot.spelling === secondSlot.spelling ? 'same' : 'different' };
+  });
+}
+
+function physicalParents(target: Target, observed: Observations, stopAt?: bigint): Set<bigint> {
+  const parents = new Set<bigint>();
+  let cursor = target.identity.isDirectory() ? target.physicalPath : path.dirname(target.physicalPath);
+  for (;;) {
+    const parent = readEntry(cursor, observed);
+    requireEvidence(parent && parent.isDirectory() && parent.ino && parent.dev, 'ancestor_unavailable');
+    if (parent.dev !== target.identity.dev || parents.has(parent.ino)) return parents;
+    parents.add(parent.ino);
+    if (parent.ino === stopAt) return parents;
+    cursor = `${cursor}/..`;
   }
+}
+
+export function isPhysicallyWithin(child: string, ancestor: string): { kind: 'within' | 'outside' } | Uncertain {
+  const childPath = absolute(child);
+  const ancestorPath = absolute(ancestor);
+  return checked(observed => {
+    checkTraversal(childPath, observed, true);
+    checkTraversal(ancestorPath, observed, true);
+    const target = readTarget(childPath, observed);
+    const root = readTarget(ancestorPath, observed);
+    requireEvidence(target && root && root.identity.isDirectory(), 'directory_unavailable');
+    requireEvidence(target.identity.dev === root.identity.dev, 'mount_boundary');
+    const parents = physicalParents(target, observed, root.identity.ino);
+    if (parents.has(root.identity.ino)) return { kind: 'within' };
+    requireEvidence([...physicalParents(root, observed)].some(ino => parents.has(ino)), 'unproven_parent_chain');
+    return { kind: 'outside' };
+  });
 }
