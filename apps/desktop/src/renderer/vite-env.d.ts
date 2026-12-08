@@ -2637,7 +2637,7 @@ interface ElectronAPI {
     name: string;
     avatarUrl: string | null;
   }>;
-  profileChooseAvatar: () => Promise<{
+  profileChooseAvatar: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => Promise<{
     canceled: boolean;
     previewDataUrl?: string;
   }>;
