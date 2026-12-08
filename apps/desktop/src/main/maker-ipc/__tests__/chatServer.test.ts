@@ -7435,6 +7435,35 @@ describe('Chat Server result delivery and refresh', () => {
       });
     });
 
+    it('says when the account change stream is back, and whether what it missed can be replayed', async () => {
+      const resumed = vi.fn();
+      const changedKeys = vi.fn();
+      deps.onAccountChangesResumed = resumed;
+      deps.onAccountPreferenceChanged = changedKeys;
+      const socket = await live();
+      expect(resumed.mock.calls).toEqual([[false]]);
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '42',
+        changes: [{ type: 'preference.changed', entityId: 'providers.index.v1' }, { type: 'preference.changed' }] }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changedKeys.mock.calls).toEqual([['providers.index.v1']]);
+      expect(resumed).toHaveBeenCalledOnce();
+
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(500);
+      const next = fixture.sockets.at(-1)!;
+      Object.defineProperty(next, 'readyState', { value: 1 });
+      next.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed.mock.calls).toEqual([[false], [false]]);
+      next.emit('message', JSON.stringify({ type: 'scope_error', scope: `actor:${selfId}`, error: { code: 'CURSOR_AHEAD' } }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed.mock.calls).toEqual([[false], [false], [true]]);
+      next.emit('message', JSON.stringify({ type: 'scope_error', scope: `actor:${selfId}`, error: { code: 'RESET_REQUIRED', details: { head: '99' } } }));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(next.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `actor:${selfId}`, after: '99' }));
+      expect(resumed.mock.calls).toEqual([[false], [false], [true], [true]]);
+    });
+
     it('claims for several owned companions at once', async () => {
       const otherBot = '20000000-0000-4000-8000-000000000002';
       fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }, { id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' }];

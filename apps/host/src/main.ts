@@ -49,7 +49,7 @@ import { hasActivePiSubagentRuns, hasActivePiSubagentRunsSync } from '@cindy/mak
 import { createHostGroupEntry } from './agent/group-entry.js';
 import { readHostCompanionDirectory } from './agent/companion-directory.js';
 import { createHostGroupChatRequest } from './agent/group-chat-request.js';
-import { createHostProviderSync } from './agent/provider-sync.js';
+import { createHostProviderSync, createHostProviderUse, type HostProviderUse } from './agent/provider-sync.js';
 import { createAccountPreferenceChanges } from '../../desktop/src/main/account-preferences/accountPreferencesCore.js';
 import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
 import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
@@ -218,8 +218,9 @@ import { reconcileSavepointRefsForDeletedSessions } from '../../desktop/src/main
 import { createHostMcpRuntime } from './agent/mcp-runtime.js';
 import { createHostOrcaMcp } from './agent/orca-mcp.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
-import { readModelDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
-import { listPluginEngineViews } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { onProviderDisableChange, readModelDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
+import { readProviderRunLocation } from '../../desktop/src/main/maker-host/provider-run-location-store.js';
+import { listPluginEngineViews, onPluginEnginesChanged } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { createHostOrca, type HostOrca } from './agent/orca.js';
 import { createHostRemoteWorker } from './agent/orca-remote-worker.js';
 import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../desktop/src/main/localDb/orcaTeamStore.js';
@@ -264,7 +265,7 @@ import { createHostUsageRecording } from './agent/usage-recording.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
-import { getActiveCatalog, getXdGatewayModels, isXdGatewayPaymentRequiredRoute, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
+import { getActiveCatalog, getActiveCustomProviderConfigs, getXdGatewayModels, isXdGatewayPaymentRequiredRoute, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
 import { cindyAiAccountName } from '../../desktop/src/shared/cindyAiPresentation.js';
 import { createHostAuxiliaryModels, hostOneshotCredentials } from './agent/auxiliary-models.js';
 import {
@@ -1078,6 +1079,7 @@ let gitSnapshot: HostGitSnapshot | null = null;
 const hostLog = createLogger('host');
 const companionLog = createLogger('host-companion');
 const providerSyncLog = createLogger('host-provider-sync');
+let hostProviderUse: HostProviderUse | null = null;
 const groupLog = createLogger('host-group');
 const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
 const hostGroupTools = createHostGroupToolAuthority(groupI18n.t);
@@ -2023,6 +2025,10 @@ const windowTerminalAssembly = assembleWindowTerminal({
   environmentForCwd: getMultiboxEnvForWorkingDir,
   publish: event => eventHub.publish(event),
 });
+eventHub.subscribe((event: { type?: string }) => {
+  if (event.type === 'auth_changed') hostProviderUse?.resumed(false);
+});
+profileWritableListeners.add(() => hostProviderUse?.resumed(false));
 const taskTags = createTaskTagService({
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
@@ -3959,6 +3965,8 @@ async function disposeOwnerRuntime(): Promise<void> {
   unsubscribeCompanionAuth = undefined;
   stopCompanionRuntime();
   companionAssembly = null;
+  hostProviderUse?.stop();
+  hostProviderUse = null;
   groupEntry = null;
   groupTaskHandoff = null;
   hostWorktreeProvisioning?.onOwnerChanged();
@@ -4887,16 +4895,50 @@ function startDeviceLink(): void {
   const accountPreferenceChanges = createAccountPreferenceChanges({
     onListenerError: () => hostLog.warn('account preference change listener failed'),
   });
+  const providerSyncFacts = () => ({
+    owner: activeOwnerScopeKey(), realm: chatRealm(), endpoint: chatEndpoint(), deviceId: currentDeviceId,
+    signedIn: remoteIdentityReady && account.authenticated && !authClosed && !isAppSessionBoundaryPending(),
+    appVersion: layout.version,
+  });
   const providerSync = createHostProviderSync({
-    facts: () => ({
-      owner: activeOwnerScopeKey(), realm: chatRealm(), endpoint: chatEndpoint(), deviceId: currentDeviceId,
-      signedIn: remoteIdentityReady && account.authenticated && !authClosed && !isAppSessionBoundaryPending(),
-    }),
+    facts: providerSyncFacts,
     request: (...args) => chatRequest(...args),
     assertWritable: () => assertHostIpcWritable(),
     log: providerSyncLog,
   });
   accountPreferenceChanges.subscribe(key => providerSync.notifyPreferenceChanged(key));
+  hostProviderUse?.stop();
+  const providerUse = hostProviderUse = createHostProviderUse({
+    sync: providerSync,
+    facts: providerSyncFacts,
+    assertWritable: () => assertHostIpcWritable(),
+    deviceName: () => readHostDeviceName(),
+    localProviders: {
+      ready: () => providerConfig !== null && !inputQueue.isHeldForDesktop(),
+      providers: async () => {
+        const config = providerConfig;
+        if (!config) throw new Error('HOST_NOT_READY');
+        return config.publicViewsReadOnly(Boolean(currentGateway()?.credential));
+      },
+      customConfigs: () => getActiveCustomProviderConfigs(),
+      pluginEngines: () => listPluginEngineViews(),
+      runLocation: id => readProviderRunLocation(id),
+      remoteAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) === true,
+    },
+    onLocalChange(listener) {
+      const offs = [
+        eventHub.subscribe((event: { channel?: string }) => {
+          if (event.channel === MAKER_PUSH.PROVIDER_CHANGED || event.channel === MAKER_PUSH.AUTH_STATE_CHANGED) listener();
+        }),
+        onProviderDisableChange(() => listener()),
+        onPluginEnginesChanged(listener),
+        remoteProviderAccessStore?.onRemoteProviderAccessChanged(() => listener()),
+      ];
+      return () => { for (const off of offs) off?.(); };
+    },
+    log: providerSyncLog,
+  });
+  providerUse.start();
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
     projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
@@ -5003,6 +5045,7 @@ function startDeviceLink(): void {
       groupEntry?.refreshExecution();
     },
     accountPreferenceChanged: key => accountPreferenceChanges.notify(key),
+    accountChangesResumed: missed => providerUse.resumed(missed),
     log: companionLog,
   });
   const refreshCompanionAndDirectory = (authChanged?: boolean) => {

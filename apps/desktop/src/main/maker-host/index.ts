@@ -164,6 +164,7 @@ import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js'
 import { createSubscriptionFastPolicy } from './subscription-fast-policy.js';
 import { getProviderGroupGuestSwitch } from '../provider-group/guestSwitch.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
+import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChanges.js';
 import {
   captureRemoteControlTargetAccess,
   getSelfDeviceId,
@@ -568,6 +569,7 @@ export function refreshSelectableModelsAndBroadcast(payload: Record<string, unkn
     }
   }
   tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, payload);
+  notifyLocalProvidersChanged();
   followReferenceModelPricingAfterProviderChange();
 }
 
@@ -1829,6 +1831,7 @@ export function getMaker(): Maker {
         } catch {
         }
       }
+      notifyLocalProvidersChanged();
       invalidatePiEnvironment();
     });
     desktopClaudeAuthAdapter.setOnInvalidatedBroadcast((reason) => {
@@ -1847,6 +1850,7 @@ export function getMaker(): Maker {
         } catch {
         }
       }
+      notifyLocalProvidersChanged();
       invalidatePiEnvironment();
     });
     void desktopCodexAuthAdapter.warmUp();
@@ -2863,6 +2867,7 @@ export async function broadcastCodexAuthStateChanged(): Promise<void> {
       } catch {
       }
     }
+    notifyLocalProvidersChanged();
   } catch (e) {
     desktopMakerLogger.warn('broadcastCodexAuthStateChanged: broadcast state failed', {
       error: e instanceof Error ? e.message : String(e),
@@ -2881,6 +2886,7 @@ export async function broadcastClaudeAuthStateChanged(): Promise<void> {
       } catch {
       }
     }
+    notifyLocalProvidersChanged();
   } catch (e) {
     desktopMakerLogger.warn('broadcastClaudeAuthStateChanged: broadcast state failed', {
       error: e instanceof Error ? e.message : String(e),
@@ -2896,6 +2902,7 @@ export function broadcastXaiAuthStateChanged(): void {
     } catch {
     }
   }
+  notifyLocalProvidersChanged();
 }
 
 export async function softCloseCcSessionsForHost(
