@@ -1856,3 +1856,50 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   await waitFor(() => expect(onSendEmpty).toHaveBeenCalledTimes(1));
   expect(modeOf(onSendEmpty)).toBe('queue');
 });
+
+it('expands and collapses the composer without remounting the editor', async () => {
+  render(<ChatInput {...props} onSend={vi.fn()} />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const editor = h.editor;
+  const card = document.querySelector('[data-split-group-composer-drop-target]') as HTMLElement;
+  const expand = screen.getByRole('button', { name: 'newChat.chatInput.expandEditor' });
+  expect(expand.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(expand);
+  const collapse = screen.getByRole('button', { name: 'newChat.chatInput.collapseEditor' });
+  expect(collapse.getAttribute('aria-expanded')).toBe('true');
+  expect(card.style.maxHeight).toBe('min(70vh, 720px)');
+  expect(card.style.getPropertyValue('--composer-editor-min-h')).toBe('min(34vh, 360px)');
+  expect(card.style.getPropertyValue('--composer-editor-max-h')).toBe('min(48vh, 520px)');
+  expect(h.editor).toBe(editor);
+  fireEvent.click(collapse);
+  expect(screen.getByRole('button', { name: 'newChat.chatInput.expandEditor' }).getAttribute('aria-expanded')).toBe('false');
+  expect(card.style.maxHeight).toBe('');
+  expect(card.style.getPropertyValue('--composer-editor-min-h')).toBe('');
+  expect(h.editor).toBe(editor);
+});
+
+it('collapses the composer after a successful send', async () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  h.localProviders = [sshNativeCodexProvider([sshModel('fixture-chat')])];
+  render(
+    <ChatInput
+      {...props}
+      deviceLinkDeviceId={null}
+      initialModel="fixture-chat"
+      initialProviderId="openai"
+      onSend={onSend}
+    />,
+  );
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => { h.editor!.commands.setContent('<p>Send after expand</p>'); });
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.chatInput.expandEditor' }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+  });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: 'newChat.chatInput.expandEditor' }).getAttribute('aria-expanded'),
+    ).toBe('false'),
+  );
+});
