@@ -147,7 +147,7 @@ async function runDesktop(channel: string, payload: unknown, outcome: () => Prom
 
 async function runCore(channel: BillingServerChannel, payload: unknown, outcome: () => Promise<unknown>) {
   const { fetch, requests } = recorder(outcome);
-  const { requests: operations } = createBillingOperations({ ...environment, fetch });
+  const { requests: operations } = createBillingOperations({ ...environment, fetch, paymentHistoryFallbacks: new Map() });
   const result = await settle(() => operations[channel](payload));
   return { result, requests };
 }
@@ -217,7 +217,7 @@ describe('billing core shared by Desktop and Host', () => {
         opened.push(target);
       },
     });
-    const core = createBillingOperations({ ...environment, fetch });
+    const core = createBillingOperations({ ...environment, fetch, paymentHistoryFallbacks: new Map() });
 
     await expect(core.requestSubscriptionPortalSession()).resolves.toEqual({ url });
     await expect(
