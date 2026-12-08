@@ -155,6 +155,23 @@ export interface BotGroupExecutionFailureView {
   localDiagnostic?: BotGroupLocalFailureDiagnostic;
   planId: string | null;
   updatedAt?: number;
+  requesterId?: string;
+  maskOwnerId?: string;
+  planCreatorId?: string;
+}
+
+export interface BotGroupFailureAlert {
+  key: string;
+  executionId: string;
+  epoch: number;
+  sourceMessageId: string;
+  threadRootId?: string | null;
+  botId: string;
+  botName: string;
+  code: BotGroupRuntimeFailureCode;
+  reason?: BotGroupRuntimeFailureReason;
+  planId: string | null;
+  updatedAt: number;
 }
 
 export function readBotGroupExecutionFailure(value: unknown, roomId: string): BotGroupExecutionFailureView | null {
@@ -171,7 +188,9 @@ export function readBotGroupExecutionFailure(value: unknown, roomId: string): Bo
     botId: row.bot_id, botName: '', code: isBotGroupRuntimeFailureCode(row.failure_code) ? row.failure_code : 'RUNTIME_ERROR',
     ...(reason ? { reason } : {}),
     planId: typeof row.plan_id === 'string' ? row.plan_id : null,
-    ...(Number.isFinite(updatedAt) ? { updatedAt } : {}) };
+    ...(Number.isFinite(updatedAt) ? { updatedAt } : {}),
+    ...(typeof row.requester_id === 'string' && row.requester_id ? { requesterId: row.requester_id } : {}),
+    ...(typeof row.mask_owner_id === 'string' && row.mask_owner_id ? { maskOwnerId: row.mask_owner_id } : {}) };
 }
 
 export const BOT_GROUP_RUNTIME_FAILURE_PREFIX = 'cindy-runtime-error:';
@@ -951,6 +970,7 @@ export interface BotGroupSummary {
   supportsMentionAudiences?: boolean;
   allowMentionAllBots?: boolean;
   teammateActivity?: { phase: string };
+  failureAlerts?: BotGroupFailureAlert[];
   conversationKind?: 'direct' | 'group';
   serverBacked?: boolean;
   serverUnread?: { count: number; mentioned: boolean };
@@ -965,6 +985,7 @@ export interface BotGroupSummary {
   assistantComputers?: Array<{ id: string; name: string }>;
   assistantSelfDeviceId?: string | null;
   assistantDeviceWaits?: BotGroupAssistantDeviceWait[];
+  assistantSessionIds?: string[];
   supportsNotificationSettings?: boolean;
   notificationMode?: ChatGroupNotificationMode;
   notificationModeInherited?: boolean;
@@ -1227,6 +1248,7 @@ export const BOT_GROUP_CHAT_PRIMITIVE = 'bot-group-chat';
 export const BOT_GROUP_READ_ONLY_PRIMITIVE = 'bot-group-chat-read-only';
 export const BOT_GROUP_EXECUTION_PRIMITIVE = 'bot-group-chat-execution';
 export const BOT_GROUP_MEMBER_LINK_REL = 'member';
+export const BOT_GROUP_ASSISTANT_SESSION_LINK_REL = 'assistant-session';
 
 export type BotGroupRemoteActionId =
   | 'create'

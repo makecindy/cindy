@@ -591,6 +591,19 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         && ports.prefs.isCredentialConsentSkipped(shareId);
     },
 
+    receivedShareCredentialTrustInfo(agentDeviceId: string): { ownerName: string; providerLabel?: string } | null {
+      const rt = runtime;
+      const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+      if (!rt || !current(rt) || shareId === null) return null;
+      if (rt.retained.has(shareId)) return null;
+      const share = findReceivedShare(shareId);
+      if (!share || share.status !== 'active' || rt.knownMembers.get(shareId) !== share.memberId) return null;
+      const ownerName = share.owner.displayName?.trim();
+      if (!ownerName) return null;
+      const providerLabel = share.providerLabel?.trim() || undefined;
+      return providerLabel ? { ownerName, providerLabel } : { ownerName };
+    },
+
     findReceivedShareForExecution(shareId: string, options?: { existingLease: true }): ProviderShareReceived | null {
       const rt = runtime;
       if (!rt || !current(rt)) return null;

@@ -117,6 +117,10 @@ export type RenderItem =
       settled: boolean;
       resultTsMs?: number;
       media?: ToolMediaItem[];
+      html?: string;
+      placement?: string;
+      dataGhostPlacement?: string;
+      ghostCardPlacement?: string;
     }
   | WorkGroupRenderItem;
 
@@ -183,7 +187,7 @@ function isDeliveryProseItem(it: RenderItem): boolean {
   );
 }
 
-function isAssistantAnswerCandidate(it: RenderItem): it is MessageRenderItem {
+export function isAssistantAnswerCandidate(it: RenderItem): it is MessageRenderItem {
   return (
     it.type === 'message' &&
     it.message.role === 'assistant' &&
