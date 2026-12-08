@@ -12,8 +12,17 @@ export function withScheduleReplyOrigin<T>(origin: ReplyOriginMutation, work: ()
   return mutation.run(origin, work);
 }
 
+export function hasActiveScheduleReplyOrigin(): boolean {
+  return mutation.getStore() !== undefined;
+}
+
 export interface ScheduleReplyOriginPersistence {
-  prepare(id: string, targetSessionId: string | undefined, targetExplicit?: boolean): Promise<() => Promise<void>>;
+  prepare(
+    id: string,
+    targetSessionId: string | undefined,
+    targetExplicit?: boolean,
+    assertWrite?: () => void,
+  ): Promise<() => Promise<void>>;
 }
 
 export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
@@ -23,47 +32,57 @@ export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
     this.tail = operation.catch(() => undefined);
     return operation;
   }
-  constructor(private readonly capture: () => {
+  constructor(private readonly capture: (assertWrite?: () => void) => {
     assertCurrent(): void;
     read(id: string): Promise<string | null>;
     write(id: string, value: string): Promise<void>;
   }) {}
 
-  async prepare(id: string, targetSessionId: string | undefined, targetExplicit = targetSessionId !== undefined): Promise<() => Promise<void>> {
+  async prepare(
+    id: string,
+    targetSessionId: string | undefined,
+    targetExplicit = targetSessionId !== undefined,
+    assertWrite?: () => void,
+  ): Promise<() => Promise<void>> {
+    assertWrite?.();
     const origin = mutation.getStore();
     if (!origin && !targetExplicit) return async () => {};
     if (origin && (!targetSessionId || origin.targetSessionId !== targetSessionId ||
         (origin.request && origin.request.sessionId !== targetSessionId))) throw new ChannelReplyUnavailableError();
-    const storage = this.capture();
+    const storage = this.capture(assertWrite);
+    const assertCurrent = () => {
+      assertWrite?.();
+      storage.assertCurrent();
+    };
     if (!origin) {
       const raw = await this.serialize(async () => {
-        storage.assertCurrent();
+        assertCurrent();
         const value = await storage.read(id);
-        storage.assertCurrent();
+        assertCurrent();
         return value;
       });
       const current = raw === null ? null : JSON.parse(raw);
       if (current === null || (current.state === 'active' && current.targetSessionId === targetSessionId)) return async () => {};
     }
     const record = { version: 1, revision: randomUUID(), targetSessionId: targetSessionId ?? null, request: origin?.request ?? null };
-    storage.assertCurrent();
+    assertCurrent();
     await this.serialize(async () => {
-      storage.assertCurrent();
+      assertCurrent();
       await storage.write(id, JSON.stringify({ ...record, state: 'pending' }));
     });
-    storage.assertCurrent();
+    assertCurrent();
     return () => this.serialize(async () => {
-      storage.assertCurrent();
+      assertCurrent();
       const raw = await storage.read(id);
       const pending = raw === null ? null : JSON.parse(raw);
       if (pending?.state !== 'pending' || pending.revision !== record.revision) {
-        storage.assertCurrent();
+        assertCurrent();
         await storage.write(id, JSON.stringify({ ...record, state: 'pending' }));
         throw new ChannelReplyUnavailableError();
       }
-      storage.assertCurrent();
+      assertCurrent();
       await storage.write(id, JSON.stringify({ ...record, state: 'active' }));
-      storage.assertCurrent();
+      assertCurrent();
     });
   }
 

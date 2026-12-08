@@ -488,3 +488,36 @@ test('local client restores an archived task and its untracked bytes through the
   assert.equal(f.git('-C', checkout, 'branch', '--show-current'), branch);
   assert.deepEqual(await f.invoke(id), { state: 'present', worktreePath: checkout, hasSnapshot: false });
 });
+
+test('local Host restore succeeds when an archived peer bound to an active automation shares the worktree path', async t => {
+  const f = await fixture(t, true);
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => { commitVolatileAppSession('signed-out'); });
+  fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+    version: 1, phase: 'stable', ownerId: OWNER, transitionId: 'restore-shared-automation', updatedAt: Date.now(),
+  }));
+  f.git('config', 'core.autocrlf', 'false');
+  const checkout = path.join(f.repo, '.cindy-worktrees', 'shared-archived');
+  const branch = 'cindy/shared-archived';
+  const id = 'archived-primary';
+  f.git('worktree', 'add', '-b', branch, checkout);
+  f.add(id, checkout, f.repo, null, 'archived');
+  f.add('archived-automation-peer', checkout, f.repo, null, 'archived');
+  await f.client.exec('CREATE TABLE schedules (id TEXT PRIMARY KEY, target_session_id TEXT, status TEXT NOT NULL)');
+  await f.client.exec("INSERT INTO schedules (id, target_session_id, status) VALUES ('sch-active-peer', 'archived-automation-peer', 'active')");
+  const bytes = Buffer.from('shared archived draft\n');
+  fs.writeFileSync(path.join(checkout, 'shared-draft.txt'), bytes);
+  const record = await newRecycleRecord({ sessionId: id, name: 'shared-archived', baseRepo: f.repo, branch,
+    path: checkout, sourceBranch: 'main', createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: OWNER } });
+  record.snapshot = await captureWorktreeContent(checkout, 'refs/cindy/worktree-recovery/' + record.id + '/' + randomUUID(),
+    { includeUntracked: true, captureConflictState: true });
+  f.git('worktree', 'remove', '--force', checkout);
+  record.phase = 'removed';
+  await writeRecycleRecord(record);
+  assert.equal(fs.existsSync(checkout), false);
+
+  assert.deepEqual(await f.restore(id), { ok: true, snapshotApplied: true });
+  assert.deepEqual(fs.readFileSync(path.join(checkout, 'shared-draft.txt')), bytes);
+  assert.equal(f.git('-C', checkout, 'branch', '--show-current'), branch);
+  assert.deepEqual(await f.invoke(id), { state: 'present', worktreePath: checkout, hasSnapshot: false });
+});

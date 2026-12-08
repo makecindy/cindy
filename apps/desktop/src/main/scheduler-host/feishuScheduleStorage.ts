@@ -13,6 +13,7 @@ import { DrizzleScheduleStorage as SharedScheduleStorage } from './storage.js';
 const ORPHAN_SWEEP_LIMIT = 16;
 
 const cleanupAdmission = new WeakMap<object, () => void>();
+const sidecarAccess = new WeakMap<object, () => boolean>();
 const sweepPending = new WeakMap<object, number>();
 let sweepGeneration = 0;
 
@@ -25,13 +26,18 @@ function assertCleanup(storage: object): void {
   cleanupAdmission.get(storage)?.();
 }
 
-async function sweepOrphanGrants(storage: object): Promise<void> {
+function canAccessSidecars(storage: object): boolean {
+  return sidecarAccess.get(storage)?.() ?? true;
+}
+
+async function sweepOrphanGrants(storage: object, assertAdmitted: () => void): Promise<void> {
   const generation = sweepPending.get(storage);
-  if (generation === undefined) return;
+  if (generation === undefined || !canAccessSidecars(storage)) return;
   try {
-    assertCleanup(storage);
-    const feishu = await pruneOrphanScheduleGrants(() => assertCleanup(storage), ORPHAN_SWEEP_LIMIT);
-    const cindyGroup = await pruneOrphanGroupScheduleGrants(() => assertCleanup(storage), ORPHAN_SWEEP_LIMIT);
+    assertAdmitted();
+    const feishu = await pruneOrphanScheduleGrants(assertAdmitted, ORPHAN_SWEEP_LIMIT);
+    assertAdmitted();
+    const cindyGroup = await pruneOrphanGroupScheduleGrants(assertAdmitted, ORPHAN_SWEEP_LIMIT);
     if (feishu.settled && cindyGroup.settled && sweepPending.get(storage) === generation) sweepPending.delete(storage);
   } catch {
   }
@@ -45,25 +51,41 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     assertWrite?: ConstructorParameters<typeof SharedScheduleStorage>[3],
     assertCleanupAdmitted?: () => void,
     replyOrigins?: ConstructorParameters<typeof SharedScheduleStorage>[4],
+    canAccessAccountSidecars?: () => boolean,
   ) {
     super(getDb, broadcast, withReplanRequestLimit, assertWrite, replyOrigins);
     if (assertCleanupAdmitted) {
       cleanupAdmission.set(this, assertCleanupAdmitted);
       markSweepPending(this);
     }
+    if (canAccessAccountSidecars) {
+      sidecarAccess.set(this, canAccessAccountSidecars);
+    }
   }
 
   override async insert(...args: Parameters<SharedScheduleStorage['insert']>) {
-    await sweepOrphanGrants(this);
+    await sweepOrphanGrants(this, () => {
+      this.admitWrite();
+      assertCleanup(this);
+    });
+    this.admitWrite();
     return super.insert(...args);
   }
 
   override async update(...args: Parameters<SharedScheduleStorage['update']>) {
-    await sweepOrphanGrants(this);
+    await sweepOrphanGrants(this, () => {
+      this.admitWrite();
+      assertCleanup(this);
+    });
+    this.admitWrite();
     const [id, patch] = args;
     if (!Object.hasOwn(patch, 'groupDelivery')) return super.update(...args);
+    if (!canAccessSidecars(this)) {
+      throw new Error('[PRECONDITION_FAILED] Account mismatch; group delivery update rejected');
+    }
     const owner = getCurrentDbClientSnapshot();
     const check = () => {
+      this.admitWrite();
       if (!owner || owner !== getCurrentDbClientSnapshot()) throw new Error('GROUP_ACCOUNT_CHANGED');
       assertCleanup(this);
     };
@@ -87,15 +109,36 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
   }
 
   override async insertRun(...args: Parameters<SharedScheduleStorage['insertRun']>) {
-    await sweepOrphanGrants(this);
+    await sweepOrphanGrants(this, () => {
+      this.admitWrite();
+      assertCleanup(this);
+    });
+    this.admitWrite();
     return super.insertRun(...args);
   }
 
   override async delete(id: string) {
-    await sweepOrphanGrants(this);
+    await sweepOrphanGrants(this, () => {
+      this.admitWrite();
+      assertCleanup(this);
+    });
+    this.admitWrite();
+    const allowSidecars = canAccessSidecars(this);
     const owner = getCurrentDbClientSnapshot();
     await super.delete(id);
+    if (!allowSidecars) return;
     if (!owner || owner !== getCurrentDbClientSnapshot()) {
+      markSweepPending(this);
+      return;
+    }
+    const check = () => {
+      this.admitWrite();
+      if (owner !== getCurrentDbClientSnapshot()) throw new Error('CARD_ACCOUNT_CHANGED');
+      assertCleanup(this);
+    };
+    try {
+      check();
+    } catch {
       markSweepPending(this);
       return;
     }
@@ -104,10 +147,6 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     if (!grant.readable || !groupGrant.readable) {
       markSweepPending(this);
     }
-    const check = () => {
-      if (owner !== getCurrentDbClientSnapshot()) throw new Error('CARD_ACCOUNT_CHANGED');
-      assertCleanup(this);
-    };
     if (grant.readable && grant.grant) {
       try {
         check();

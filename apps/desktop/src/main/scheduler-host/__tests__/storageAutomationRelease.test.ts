@@ -4,6 +4,8 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule } from '@cindy/maker-scheduler';
 
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import * as schema from '../../localDb/schema.js';
 
 const h = vi.hoisted(() => ({
@@ -137,10 +139,12 @@ describe('DrizzleScheduleStorage worktree recycle trigger on automation release'
     h.captureSessionRecycleScope.mockReturnValue(scope);
     h.isSessionRecycleScopeCurrent.mockReturnValue(true);
     h.assertSessionRecycleScopeCurrent.mockImplementation(() => {});
+    setCurrentDbClient({ drizzle: db } as unknown as DbClient, 'owner-a');
     storage = new DrizzleScheduleStorage(() => db as never);
   });
 
   afterEach(() => {
+    clearCurrentDbClient();
     sqlite.close();
   });
 
@@ -173,6 +177,13 @@ describe('DrizzleScheduleStorage worktree recycle trigger on automation release'
     h.captureSessionRecycleScope.mockReturnValue({ ownerScope: null, mediaDb: {} });
     await storage.update('sch-1', { status: 'paused' });
     expect(h.scheduleWorktreeRecycleAfterAutomationRelease).not.toHaveBeenCalled();
+
+    h.captureSessionRecycleScope.mockImplementationOnce(() => {
+      throw new Error('Unexpected recycle scope failure');
+    });
+    await expect(storage.update('sch-1', { prompt: 'should-propagate' })).rejects.toThrow(
+      'Unexpected recycle scope failure',
+    );
   });
 
   it('serializes active schedule insertion, resumption, and retargeting through withAutomationBindingWorktreeLock', async () => {

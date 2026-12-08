@@ -545,7 +545,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async insert(s: Schedule): Promise<Schedule> {
     const db = this.getDb();
-    const commitReplyOrigin = await this.replyOrigins?.prepare(s.id, s.targetSessionId);
+    this.admitWrite();
+    const commitReplyOrigin = await this.replyOrigins?.prepare(
+      s.id,
+      s.targetSessionId,
+      undefined,
+      () => this.admitWrite(),
+    );
     const row = scheduleCreateToRow(s);
     this.admitWrite();
     await db.insert(schedules).values(row);
@@ -562,7 +568,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const db = this.getDb();
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
-    const commitReplyOrigin = await this.replyOrigins?.prepare(id, patch.targetSessionId, Object.hasOwn(patch, 'targetSessionId'));
+    this.admitWrite();
+    const commitReplyOrigin = await this.replyOrigins?.prepare(
+      id,
+      patch.targetSessionId,
+      Object.hasOwn(patch, 'targetSessionId'),
+      () => this.admitWrite(),
+    );
     const setObj = {
       ...schedulePatchToRow(patch),
       ...(changesScheduling && mode !== 'replan' ? {

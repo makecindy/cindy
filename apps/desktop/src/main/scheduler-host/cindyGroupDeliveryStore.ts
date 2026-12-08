@@ -281,6 +281,7 @@ export interface OrphanGroupGrantSweep {
 }
 
 export async function pruneOrphanGroupScheduleGrants(check: () => void, limit = 16): Promise<OrphanGroupGrantSweep> {
+  check();
   const before = grants.inspect();
   if (before.status !== 'ready') return { pruned: 0, settled: false };
   if (before.value.entries.length === 0) return { pruned: 0, settled: true };

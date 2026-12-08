@@ -3202,7 +3202,7 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
 it('round-trips schedule groupDelivery through SQLite and clears it on update', async () => {
   const h = createStorageHarness();
   try {
-    const storage = h.storage;
+    const storage = new CoreDrizzleScheduleStorage(() => h.db, () => {});
     const roomA = '20000000-0000-4000-8000-000000000001';
     const roomB = '20000000-0000-4000-8000-000000000002';
     const threadRoot = '30000000-0000-4000-8000-000000000001';

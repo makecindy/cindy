@@ -30,10 +30,12 @@ export async function shouldSendScheduleOwnerNotification(schedule: { id: string
   return !await hasFeishuOutputAssociation(schedule.targetSessionId);
 }
 
-export const scheduleReplyOrigins = new ScheduleReplyOrigins(() => {
+export const scheduleReplyOrigins = new ScheduleReplyOrigins((assertWrite) => {
+  assertWrite?.();
   const owner = activeOwnerScopeKey();
   const root = ownerScopedUserDataPath('scheduler-reply-origins');
   const assertCurrent = () => {
+    assertWrite?.();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('CHANNEL_REPLY_OWNER_CHANGED');
   };
   return createScheduleReplyOriginFiles(root, assertCurrent);

@@ -155,6 +155,7 @@ export interface OrphanGrantSweep {
 }
 
 export async function pruneOrphanScheduleGrants(check: () => void, limit = 16): Promise<OrphanGrantSweep> {
+  check();
   const before = grants.inspect();
   if (before.status !== 'ready') return { pruned: 0, settled: false };
   if (before.value.entries.length === 0) return { pruned: 0, settled: true };
