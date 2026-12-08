@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "非表示のグループチャット",
+    "empty": "非表示のグループチャットはありません",
+    "restore": "再表示",
+    "loading": "読み込み中…",
+    "conflict": "グループの表示状態が変わりました。もう一度お試しください。"
+  },
   "assistant": {
     "actingFor": "{{name}} · {{person}} の代わり"
   },
@@ -204,7 +211,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "ダウンロードの失敗と添付数の上限により、一部の添付ファイルを {{name}} に渡せませんでした。今回必要なファイルを再送してください。",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} さん、Cindy に代わりに作業してもらうには、あなたの Cindy を接続してください（現在オンラインの Cindy がありません）。",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}さん、このグループで使うコンピュータを選ぶと、この依頼を続行できます。",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}さんがこのグループで選んだコンピュータはオフラインです。"
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}さんがこのグループで選んだコンピュータはオフラインです。",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはプロジェクトの読み取り専用アクセスに対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えてください。"
     }
   },
   "plan": {
@@ -649,6 +657,8 @@
     "nickname": "このグループでの名前",
     "nicknameHint": "このグループだけに表示。空欄ならプロフィール名を使用します。",
     "groupAvatarHint": "このグループにのみ表示されます。アカウントや他のグループには影響しません。リセットするとアカウントのアバターに戻ります。",
+    "changeGroupPicture": "グループ画像を変更",
+    "resetGroupPicture": "メンバーのアバターを表示",
     "companionTitle": "このグループでの {{name}}",
     "accessQuestion": "ほかのメンバーは {{name}} をどう使えますか？",
     "accessNoneTitle": "自分だけ",
@@ -678,6 +688,7 @@
     "changeAvatar": "このグループのアイコンを変更",
     "resetAvatar": "デフォルトに戻す",
     "avatarFailed": "このグループのアイコンを変更できませんでした。もう一度お試しください。",
+    "groupPictureFailed": "グループ画像を変更できませんでした。もう一度お試しください。",
     "inviteLinkNote": "リンクを友だちに送ると、相手が確認して参加します。",
     "publicAddressHint": "このグループの公開リンクです。メンバー全員が同じリンクを共有します。",
     "copy": "コピー",
@@ -749,5 +760,14 @@
     "unknownMember": "メンバー",
     "you": "あなた",
     "formerMember": "退出済み"
+  },
+  "failureHint": {
+    "title": "返信に失敗",
+    "one": "{{name}} の返信に失敗",
+    "oneAnonymous": "1 件の返信に失敗",
+    "many_one": "{{count}} 件の返信に失敗",
+    "many_other": "{{count}} 件の返信に失敗",
+    "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
+    "dismissAll": "すべてクリア"
   }
 }

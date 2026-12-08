@@ -137,7 +137,7 @@ export function createTaskImageDelivery({
   async function captureTaskImages(
     sessionId: string,
     client?: DbClient,
-    options: { anyLocalPath?: boolean } = {},
+    options: { anyLocalPath?: boolean; requireWorkingDir?: boolean } = {},
   ) {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot || (client && client !== snapshot.client)) return null;
@@ -161,7 +161,7 @@ export function createTaskImageDelivery({
       .where(eq(sessions.id, sessionId))
       .limit(1);
     assertStillValid();
-    if (!session || session.remoteHostId || session.status === 'deleted') return null;
+    if (!session || session.remoteHostId || session.status === 'deleted' || (options.requireWorkingDir && !session.workingDir)) return null;
     const roots = options.anyLocalPath ? null : await taskImageRoots(session);
     assertStillValid();
     const newRefs: string[] = [];
@@ -226,12 +226,13 @@ export function createTaskImageDelivery({
     sessionId: string,
     text: string,
     log?: { warn(msg: string): void },
+    options: { requireWorkingDir?: boolean } = {},
   ) {
     const client = getCurrentDbClientSnapshot()?.client;
     const unchanged = { text, replacements: new Map<string, string>(), failures: [] as string[] };
     if (!client || !hasLocalTaskImages(text)) return unchanged;
     return withSessionMediaRefLock(client.drizzle, sessionId, () =>
-      materializeTaskImageTextUnlocked(client, sessionId, unchanged, log),
+      materializeTaskImageTextUnlocked(client, sessionId, unchanged, log, options),
     );
   }
 
@@ -243,10 +244,11 @@ export function createTaskImageDelivery({
     sessionId: string,
     unchanged: Awaited<ReturnType<typeof materializeTaskImageMarkdown>>,
     log?: { warn(msg: string): void },
+    options: { requireWorkingDir?: boolean } = {},
   ) {
     let scope: Awaited<ReturnType<typeof captureTaskImages>> = null;
     try {
-      scope = await captureTaskImages(sessionId, client, { anyLocalPath: true });
+      scope = await captureTaskImages(sessionId, client, { anyLocalPath: true, ...options });
       if (!scope) {
         log?.warn('task image import skipped: task is unavailable on this host');
         return unchanged;

@@ -1,3 +1,4 @@
+import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
@@ -188,6 +189,7 @@ import { resolveMcpToolTarget } from '../shared/mcp-tool-target.js';
 import { scanRemotePiSkills } from '../shared/remote-skill-scanner.js';
 import {
   assertReviewMessageContentPaths,
+  confineReadOnlyMessageContent,
   buildReviewReadGrants } from '../shared/review-read-scope.js';
 import { resolveAgentCredentialMode } from '../credential-mode.js';
 import { PI_RPC_OVERSIZED_FRAME_ERROR, PiRpcProcess, type PiRpcEvent } from './rpc-client.js';
@@ -4034,6 +4036,7 @@ export class PiAgent extends BaseAgent {
           task.status,
           task.output,
           task.outputTruncated,
+          task.observedThinking,
           task.error,
           task.pendingApproval?.id,
         ]),
@@ -4080,6 +4083,7 @@ export class PiAgent extends BaseAgent {
             ? { returnedResultTruncated: true }
             : {}),
           ...(onlyModel ? { model: onlyModel } : taskModels.size > 1 ? { model: null } : {}),
+          observedThinking: commonObservedThinking(status.tasks),
           ...(onlyThinking ? { reasoningEffort: onlyThinking } : {}),
           usage: {
             ...(typeof status.totalTokens === 'number' ? { totalTokens: status.totalTokens } : {}),
@@ -7009,6 +7013,11 @@ export class PiAgent extends BaseAgent {
           rejectIfCancelled(sendOpts, 'send');
           if (reviewMode) {
             await assertReviewMessageContentPaths(message.content, opts.workingDir, reviewReadGrants);
+          } else if (readOnlyTools) {
+            message = {
+              ...message,
+              content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+            };
           }
           let { text, images } = await buildPiPrompt(message, { remote });
           const pinnedSkill = sendOpts?.[PINNED_SKILL_INVOCATION];
@@ -7318,6 +7327,11 @@ export class PiAgent extends BaseAgent {
         }
         if (reviewMode) {
           await assertReviewMessageContentPaths(message.content, opts.workingDir, reviewReadGrants);
+        } else if (readOnlyTools) {
+          message = {
+            ...message,
+            content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+          };
         }
         let { text, images } = await buildPiPrompt(message, { remote });
         rejectIfCancelled(sendOpts, 'steer');

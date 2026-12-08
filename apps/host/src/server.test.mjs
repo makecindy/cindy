@@ -729,7 +729,7 @@ test('private Host pushes are native-only in live SSE and both replay modes', as
   await native.through(ready);
   const channels = ['ghosts:recommendations-changed', 'ghosts:unread-snapshot', 'ghosts:badge',
     'ghosts:recent-usage-changed', 'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed',
-    HOST_IM_STATUS_INVALIDATED, 'maker:goal:status-changed'];
+    HOST_IM_STATUS_INVALIDATED, 'maker:goal:status-changed', 'worktree:create-progress'];
   const full = channels.map(channel => events.publish({ type: 'plugin_push', channel,
     payload: { privateFixture: channel }, ownerStamp: { dataOwnerId: 'fixture-owner', ownerGeneration: 1 } }));
   const fence = events.publish({ type: 'done', sessionId: 'public-task' });

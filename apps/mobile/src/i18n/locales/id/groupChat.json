@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Chat grup tersembunyi",
+    "empty": "Tidak ada chat grup tersembunyi",
+    "restore": "Tampilkan",
+    "loading": "Memuat…",
+    "conflict": "Visibilitas grup berubah. Coba lagi."
+  },
   "assistant": {
     "actingFor": "{{name}} · untuk {{person}}"
   },
@@ -204,7 +211,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh dan batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "Pilih komputer yang harus menangani permintaan ini untuk {{name}}.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline."
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya."
     }
   },
   "plan": {
@@ -649,6 +657,8 @@
     "nickname": "Nama panggilanmu di grup ini",
     "nicknameHint": "Hanya tampil di grup ini; biarkan kosong untuk memakai nama profil.",
     "groupAvatarHint": "Hanya tampil di grup ini. Akun dan grup lain tidak terpengaruh. Setelah dipulihkan ke bawaan, avatar akun yang dipakai.",
+    "changeGroupPicture": "Ubah foto grup",
+    "resetGroupPicture": "Tampilkan foto anggota",
     "companionTitle": "{{name}} di grup ini",
     "accessQuestion": "Bagaimana anggota lain bisa memakai {{name}}?",
     "accessNoneTitle": "Hanya kamu",
@@ -678,6 +688,7 @@
     "changeAvatar": "Ganti avatarmu di grup ini",
     "resetAvatar": "Pulihkan avatar bawaan",
     "avatarFailed": "Gagal mengganti avatar-mu di grup ini. Coba lagi.",
+    "groupPictureFailed": "Gagal mengubah foto grup. Coba lagi.",
     "inviteLinkNote": "Kirim tautannya ke teman. Mereka bergabung setelah mengonfirmasi.",
     "publicAddressHint": "Ini adalah tautan publik grup. Semua anggota menggunakan tautan yang sama.",
     "copy": "Salin",
@@ -749,5 +760,14 @@
     "unknownMember": "Anggota",
     "you": "Kamu",
     "formerMember": "Mantan anggota"
+  },
+  "failureHint": {
+    "title": "Rekan gagal membalas",
+    "one": "{{name}} tidak dapat membalas",
+    "oneAnonymous": "Rekan tidak dapat membalas",
+    "many_one": "{{count}} kegagalan balasan",
+    "many_other": "{{count}} kegagalan balasan",
+    "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
+    "dismissAll": "Hapus semua"
   }
 }

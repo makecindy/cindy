@@ -7,6 +7,8 @@ import {
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
   InterruptedTurnAutoResumeGuard,
   isInterruptedTurnError,
   isContinuationOnlyAutoResumeReason,
@@ -444,6 +446,11 @@ it.each([
   [{ reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, true],
   [{ reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, true],
   [{ reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): Resource not found' }, false],
+  [{ reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, true],
+  [{ reason: 'acp-request-failed', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, true],
+  [{ reason: 'acp-request-failed', errorStatus: 400, providerId: 'acp-plugin:_root__other:dsh', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, false],
+  [{ reason: 'acp-request-failed', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Invalid value at contents[0]' }, false],
+  [{ reason: 'acp-request-failed', sdkError: 'invalid_request', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, false],
   [{ reason: 'acp-request-failed', message: 'User denied permission' }, false],
   [{ reason: 'acp-request-failed', message: 'Prompt too long for context window' }, false],
 ] as const)('classifies plugin engine failure %j for companion candidate fallback = %s', async (signals, expected) => {
@@ -456,6 +463,9 @@ it.each([
   ['the Antigravity upstream transient 404',
     { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' },
     ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON, 1],
+  ['the Antigravity upstream transient 400',
+    { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' },
+    ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON, 1],
   ['an ACP gateway 503',
     { reason: 'acp-request-failed', errorStatus: 503, message: 'ACP session/prompt failed (-32603): 503 Service Unavailable' },
     'acp-request-failed', undefined],
@@ -522,6 +532,11 @@ describe('model group failure handling', () => {
     ['a rejected approval', { reason: 'acp-request-failed', message: 'User denied permission' }, null],
     ['a transient ACP upstream entity-not-found 404 without status', { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
     ['a transient ACP upstream entity-not-found 404 with status', { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
+    ['a transient ACP upstream invalid-argument 400 without status', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, 'transient'],
+    ['a transient ACP upstream invalid-argument 400 with status', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, 'transient'],
+    ['a non-Antigravity ACP 400 with the same text', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__other:dsh', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, null],
+    ['a deterministic ACP invalid-argument 400 with field detail', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument: unsupported tool' }, null],
+    ['an explicit invalid_request tag alongside Antigravity 400 text', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', sdkError: 'invalid_request', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, null],
     ['a local permission denial', { sdkError: 'permission_error' }, null],
     ['a provider permission denial', { sdkError: 'permission_error', errorStatus: 403 }, 'model'],
     ['a malformed request', { reason: 'turn-failed', errorStatus: 422 }, null],
@@ -531,6 +546,7 @@ describe('model group failure handling', () => {
   });
 
   function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true, isBot = false) {
+    const observeSleepDecision = vi.fn();
     const item = { clientId: 'input', createOpts: {} };
     const botFallbackInputs = new WeakSet<object>();
     if (isBot) botFallbackInputs.add(item.createOpts);
@@ -551,6 +567,7 @@ describe('model group failure handling', () => {
     });
     const finalize = vi.fn();
     const hooks = createInterruptedTurnAutoResumeHooks({
+      observeSleepDecision,
       inputCoordinator: { isExecutionPaused: vi.fn(() => false), isAutoResumeAttemptCurrent: vi.fn(() => true),
         autoRetryLastError: resume },
       interruptedTurnAutoResumeGuard: guard,
@@ -586,7 +603,7 @@ describe('model group failure handling', () => {
       const call = fallback.mock.calls.at(-1)!;
       return { progress, requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
     };
-    return { fail, fallback, delays, resume, finalize, log, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
+    return { fail, fallback, delays, resume, finalize, log, observeSleepDecision, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
 
   it.each([
@@ -598,6 +615,20 @@ describe('model group failure handling', () => {
     if (progress) expect(h.noteProgress()).toBe(true);
     await h.fail(signals, true);
     expect(h.resume).toHaveBeenCalledTimes(expectedSends);
+  });
+
+  it('observes retry budget and immediate source switch without changing the recovery', async () => {
+    const h = groupHarness();
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched' });
+    expect(await h.fail({ errorStatus: 403, sdkError: 'permission_error' })).toMatchObject({
+      requireRouteChange: true, progress: { recoveryAction: 'switch-source', attempt: 1 },
+    });
+    expect(h.observeSleepDecision.mock.calls).toEqual([
+      ['would-not-count', { sessionId: 's', attempt: 1 }],
+      ['would-not-switch', { sessionId: 's', attempt: 1 }],
+    ]);
+    expect(h.delays).toEqual([0]);
+    expect(h.resume).toHaveBeenCalledOnce();
   });
 
   it('retries a transient failure on the same source twice before switching, and gives the new source its own retries', async () => {
@@ -963,9 +994,21 @@ describe('model group failure handling', () => {
     })).toBe('model');
   });
 
-  it('rebuilds broken Antigravity ACP runtime and stops after 2 consecutive transient 404s', async () => {
+  it.each([
+    [
+      'transient 404s',
+      'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+      ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+    ],
+    [
+      'transient 400s',
+      'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
+      ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+    ],
+  ])('rebuilds broken Antigravity ACP runtime and stops after 2 consecutive %s', async (_label, transientMsg, expectedReason, expectedMaxAttempts) => {
     const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
-    const AGY_404_MSG = 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.';
     const sid = 'agy-s1';
     const guard = new InterruptedTurnAutoResumeGuard({
       isEnabled: () => true,
@@ -1051,18 +1094,18 @@ describe('model group failure handling', () => {
       clientId: 'u-fresh',
       createOpts: { agentKind: 'acp' as const, providerId: AGY_PROVIDER, workingDir: '/w', model: 'gemini-4-neon' },
     } as never;
-    expect(hooks.canRecoverTurn({ reason: 'acp-request-failed', message: AGY_404_MSG, hasRecoverableSessionContext: false }, freshItem)).toBe(false);
-    expect(hooks.onResumableTurnError!(sid, { reason: 'acp-request-failed', message: AGY_404_MSG, hasRecoverableSessionContext: false }, freshItem)).toBeNull();
+    expect(hooks.canRecoverTurn({ reason: 'acp-request-failed', message: transientMsg, hasRecoverableSessionContext: false }, freshItem)).toBe(false);
+    expect(hooks.onResumableTurnError!(sid, { reason: 'acp-request-failed', message: transientMsg, hasRecoverableSessionContext: false }, freshItem)).toBeNull();
 
     const attempt1 = hooks.onResumableTurnError!(
       sid,
-      { reason: 'acp-request-failed', message: AGY_404_MSG, hasRecoverableSessionContext: true },
+      { reason: 'acp-request-failed', message: transientMsg, hasRecoverableSessionContext: true },
       freshItem,
     );
     expect(attempt1).toMatchObject({
-      reason: ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+      reason: expectedReason,
       attempt: 1,
-      maxAttempts: ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+      maxAttempts: expectedMaxAttempts,
     });
     const drainingSession = liveSession!;
     expect(shouldPreserveWaitingRuntimeRebuildAutoResume({
@@ -1095,13 +1138,13 @@ describe('model group failure handling', () => {
     } as never;
     const attempt2 = hooks.onResumableTurnError!(
       sid,
-      { reason: 'acp-request-failed', message: AGY_404_MSG, hasRecoverableSessionContext: false },
+      { reason: 'acp-request-failed', message: transientMsg, hasRecoverableSessionContext: false },
       resumedItem,
     );
     expect(attempt2).toMatchObject({
-      reason: ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+      reason: expectedReason,
       attempt: 2,
-      maxAttempts: ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+      maxAttempts: expectedMaxAttempts,
     });
     await scheduledRuns.shift()!.run();
     expect(closeSessionForRebuild).toHaveBeenCalledTimes(1);
@@ -1113,7 +1156,7 @@ describe('model group failure handling', () => {
 
     guard.noteAttemptEvent(sid, 2);
     guard.noteAttemptSettled(sid, 2);
-    expect(hooks.onResumableTurnError!(sid, { reason: 'acp-request-failed', message: AGY_404_MSG }, resumedItem)).toBeNull();
+    expect(hooks.onResumableTurnError!(sid, { reason: 'acp-request-failed', message: transientMsg }, resumedItem)).toBeNull();
   });
 
   it('preserves Bot and model-group fallback for text-only model_not_found alongside 404 entity-not-found', async () => {

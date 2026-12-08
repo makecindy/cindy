@@ -19,7 +19,13 @@ function imBindingReadsFor(ctx: HostAssemblyContext): HostImBindingReads | undef
   return existing;
 }
 
+declare module './family-ports.js' {
+  interface HostFamilySources { readonly imBindings?: HostImBindingAssemblyPorts; }
+  interface HostFamilyPorts { readonly imBindings: HostImBindingAssemblyPorts | undefined; }
+}
+
 export const imBindingsAssembly = {
+  ports: { imBindings: 'eager' },
   family: 'im-bindings',
   resultFields: IM_BINDINGS_RESULT_FIELDS,
   bind: ctx => imBindingsIpcBindings({

@@ -34,6 +34,7 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
     params: { buffer: Uint8Array; mimeType: string },
     db?: LedgerDb,
   ): Promise<IngestedChatImage> {
+    if (!db) getDbClient();
     const written = await blobStore.writeBlob({
       buffer: params.buffer,
       mimeType: params.mimeType,

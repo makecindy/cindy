@@ -535,7 +535,8 @@ export class RemoteVoiceCallBridge {
     if (
       inner.type === 'dictation-suspended' ||
       inner.type === 'realtime-request-rejected' ||
-      inner.type === 'realtime-idle-ended'
+      inner.type === 'realtime-idle-ended' ||
+      inner.type === 'realtime-reconnect-audio-lost'
     ) {
       return;
     }

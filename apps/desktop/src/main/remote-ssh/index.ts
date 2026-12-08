@@ -1,6 +1,8 @@
-import { app, ipcMain, BrowserWindow, dialog } from 'electron';
+import { normalizeAgentProxyInput } from './sshHostPrefsCore.js';
+import { app, ipcMain, BrowserWindow } from 'electron';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop.js';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -78,9 +80,6 @@ import {
   getSshHostAutoConnect,
   getSshHostDisplayName,
   hasAnyAutoConnectHost,
-  isAllowedAgentProxyRemotePort,
-  LEGACY_AGENT_PROXY_REMOTE_PORT,
-  normalizeAgentProxyUrl,
   readSshHostPrefs,
   patchSshHostPref,
   removeSshHostPref,
@@ -805,40 +804,6 @@ function broadcastStatus(snapshot: HostSnapshot): void {
   }
 }
 
-function normalizeAgentProxyInput(raw: unknown): SshHostAgentProxyPref | null | undefined {
-  if (raw === undefined) return undefined;
-  if (raw === null) return null;
-  const obj = requireObject(raw, 'agentProxy');
-  const enabled = obj.enabled === true;
-  if (!enabled) return null;
-  const mode = obj.mode === 'env' ? 'env' : 'tunnel';
-  if (mode === 'env') {
-    const proxyUrl = normalizeAgentProxyUrl(obj.proxyUrl);
-    if (!proxyUrl) {
-      throwIpcError(
-        'INVALID_PARAMS',
-        'agentProxy.proxyUrl must be a remote-reachable http(s)/socks5 URL without whitespace/quotes, e.g. http://127.0.0.1:7890',
-      );
-    }
-    return { enabled: true, mode: 'env', proxyUrl };
-  }
-  const localHost = requireString(obj.localHost, 'agentProxy.localHost').trim();
-  if (!localHost || /\s/.test(localHost) || localHost.includes("'") || localHost.includes('"')) {
-    throwIpcError('INVALID_PARAMS', 'agentProxy.localHost must be a plain host (no whitespace/quotes), e.g. 127.0.0.1');
-  }
-  const localPort = typeof obj.localPort === 'number' && Number.isInteger(obj.localPort) && obj.localPort > 0 && obj.localPort < 65536
-    ? obj.localPort
-    : NaN;
-  if (!Number.isInteger(localPort)) {
-    throwIpcError('INVALID_PARAMS', 'agentProxy.localPort must be an integer in 1..65535');
-  }
-  const remotePortRaw = obj.remotePort === undefined ? LEGACY_AGENT_PROXY_REMOTE_PORT : obj.remotePort;
-  if (!isAllowedAgentProxyRemotePort(remotePortRaw)) {
-    throwIpcError('INVALID_PARAMS', 'agentProxy.remotePort must be an integer in 1024..65535 (privileged/service ports are rejected)');
-  }
-  return { enabled: true, mode: 'tunnel', localHost, localPort, remotePort: remotePortRaw };
-}
-
 function normalizeAddInput(
   raw: unknown,
   options: { allowIdentityFileUnchanged?: boolean } = {},
@@ -1557,22 +1522,18 @@ export function registerRemoteSshIpc(): void {
         getHost: () => getPool().get(id),
         store,
         isWindowAlive: () => !parent.isDestroyed(),
-        confirm: async (mismatch) => {
-          const result = await dialog.showMessageBox(parent, {
-            type: 'warning',
+        confirm: async (mismatch) =>
+          confirmInWindow(parent, {
             title: t('settings.remote.hostKey.title'),
             message: t('settings.remote.hostKey.explanation').replace('{{host}}', () => mismatch.host),
             detail: t('settings.remote.hostKey.details')
               .replace('{{trusted}}', () => mismatch.trusted)
               .replace('{{presented}}', () => mismatch.presented)
               .replace('{{file}}', () => store.filePath),
-            buttons: [t('settings.remote.hostKey.cancel'), t('settings.remote.hostKey.trust')],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true,
-          });
-          return result.response === 1;
-        },
+            confirmText: t('settings.remote.hostKey.trust'),
+            cancelText: t('settings.remote.hostKey.cancel'),
+            confirmVariant: 'destructive',
+          }),
       });
       return { updated };
     } catch {
