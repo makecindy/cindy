@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   isRouteErrorResponse,
@@ -8,7 +8,8 @@ import {
   useRouteError,
 } from 'react-router-dom';
 
-import { enterRouteError } from '@/contexts/appShellRouteErrorStore';
+import { useAppShellCover } from '@/contexts/appShellCoverState';
+
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
@@ -59,16 +60,17 @@ export function RouteErrorFallback({
   variant?: 'fullscreen' | 'section';
 }) {
   const { t } = useTranslation();
+  const { enterRouteErrorFallback } = useAppShellCover();
   const error = useRouteError();
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { message, stack } = useMemo(() => normalizeRouteError(error), [error]);
   const crashedAt = useMemo(() => new Date().toISOString(), [error]);
 
-  useEffect(() => {
-    if (variant !== 'fullscreen') return;
-    return enterRouteError();
-  }, [variant]);
+  useLayoutEffect(() => {
+    if (variant !== 'fullscreen') return undefined;
+    return enterRouteErrorFallback();
+  }, [variant, enterRouteErrorFallback]);
 
   useEffect(() => {
     log.error('route render crashed', { variant, message, stack });

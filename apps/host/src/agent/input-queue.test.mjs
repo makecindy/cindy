@@ -5725,6 +5725,47 @@ test('a send carries the open steps of an interrupted Codex plan', { timeout: 30
   assert.match(sent, /continue$/);
 });
 
+for (const reason of ['end_turn', 'cancelled']) {
+  test(`ACP plan snapshots settle one row on ${reason} and survive a scheduler turn`, { timeout: 30_000 }, async t => {
+    t = lifoCleanup(t);
+    const db = await recoveryDatabase(t);
+    const id = 'acp-plan';
+    await db.createTask(id);
+    db.db.prepare("UPDATE sessions SET agent_kind = 'acp' WHERE id = ?").run(id);
+    const { h } = assembledRuntime(t, db, {
+      readSession: async () => ({ id, status: 'active', agentKind: 'acp', model: 'fixture',
+        workingDir: db.root, providerId: 'fixture', permissionMode: 'ask', planModeEnabled: false }),
+    });
+    await enqueue(h, id, { clientId: 'first', text: 'work' });
+    const session = h.maker.getSession(id);
+    const owner = 'prompt-one';
+    const plan = [{ step: 'Read', status: 'completed' }, { step: 'Ship', status: 'pending' }];
+    for (const entries of [plan.slice(1), plan]) {
+      session.emit({ type: 'tool_use', data: { runtimeActivity: 'snapshot', toolUseId: `plan:${owner}`,
+        toolName: 'update_plan', input: { plan: entries } } });
+    }
+    session.emit({ type: 'done', data: { type: 'acp/prompt_end', stopReason: reason, acpPlanTurnId: owner } });
+    await waitFor(() => !h.queue.projection(id).turnInProgress);
+    const rows = () => db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'tool_use'").all(id);
+    assert.equal(rows().length, 1);
+    const content = JSON.parse(rows()[0].content);
+    assert.deepEqual(content.input.plan, plan);
+    if (reason === 'end_turn') assert.equal(content.terminalPlanSnapshot, true);
+    else assert.equal(content.turnCompleted, false);
+    const snapshot = JSON.parse(db.db.prepare("SELECT codex_plan_json FROM sessions WHERE id = ?").get(id).codex_plan_json);
+    assert.deepEqual(snapshot, { turnId: owner, plan, state: reason === 'end_turn' ? 'sealed' : 'interrupted' });
+    const note = buildPlanReconcileNote({ openSteps: ['Ship'], totalSteps: 2 });
+    await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({ sessionId: id }));
+    await waitFor(() => session.sent.length === 2);
+    assert.ok(!session.sent.at(-1).includes(note));
+    session.emit({ type: 'done', data: { type: 'acp/prompt_end', stopReason: 'end_turn' } });
+    await waitFor(() => !h.queue.projection(id).turnInProgress);
+    assert.deepEqual(JSON.parse(rows()[0].content), content);
+    await enqueueUntilSent(h, id, { clientId: 'ordinary', text: 'continue' }, 3);
+    assert.equal(session.sent.at(-1).includes(note), reason === 'cancelled');
+  });
+}
+
 test('a send after a goal verdict, with no running goal, carries the inactive-goal note', { timeout: 30_000 }, async t => {
   const { db, h } = await notesFixture(t);
   await db.createTask('goal-task');

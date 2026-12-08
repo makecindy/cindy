@@ -1634,7 +1634,7 @@ test('refreshes local bot_profiles on companion materialization after actor.chan
 });
 
 test('discovers newly materialized local companion even before actor.changed arrives', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { loopback: true });
   const earlyActorId = randomUUID();
   const earlyBotId = 'early-materialized-buddy';
   const earlyActor = { id: earlyActorId, kind: 'bot', externalId: earlyBotId, name: 'Early buddy', homeDeviceId: hostId };
@@ -1644,6 +1644,8 @@ test('discovers newly materialized local companion even before actor.changed arr
   await f.database.drizzle.insert(botProfileVersions).values({ id: randomUUID(), botId: earlyBotId, version: 1, createdAt: t0 }).run();
   f.refreshExecution();
   await f.advance(500);
+  await until(() => f.requests.some(({ route, body }) =>
+    route === '/executions/availability' && body.botIds.includes(earlyActorId)), 'early companion in the execution directory');
   await f.send('Reach early materialized buddy', [earlyBotId]);
   await f.advance(500);
   const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'early companion claims work');
