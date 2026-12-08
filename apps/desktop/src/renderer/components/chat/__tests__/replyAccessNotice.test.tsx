@@ -7,6 +7,7 @@ import type { ChatMessage } from '@/hooks/useCCAgentChat';
 
 const mocks = vi.hoisted(() => ({
   state: { remoteControlEnabled: false, revokedControllers: [] as string[] },
+  getState: vi.fn(),
   setEnabled: vi.fn(),
   restore: vi.fn(),
   error: vi.fn(),
@@ -18,6 +19,9 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, success: vi.fn() } }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'this-mac' }));
+vi.mock('@/features/device-link/stickySessionOrigin', () => ({
+  getStickySessionDeviceId: (sessionId?: string) => sessionId === 'remote-host-task' ? 'other-mac' : undefined,
+}));
 
 import { BotStartedTasksFooter, collectReplyAccessPrompts } from '../BotStartedTasks';
 
@@ -39,6 +43,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   controlListeners.clear();
   mocks.state = { remoteControlEnabled: false, revokedControllers: [] };
+  mocks.getState.mockImplementation(async () => ({ ...mocks.state }));
   mocks.setEnabled.mockImplementation(async (enabled: boolean) => {
     setAccess({ ...mocks.state, remoteControlEnabled: enabled });
     return { remoteControlEnabled: enabled };
@@ -49,7 +54,7 @@ beforeEach(() => {
   });
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
-    value: { deviceLink: { getState: async () => ({ ...mocks.state }), setEnabled: mocks.setEnabled, restore: mocks.restore,
+    value: { deviceLink: { getState: mocks.getState, setEnabled: mocks.setEnabled, restore: mocks.restore,
       onControlEnabledChanged: (listener: (state: typeof mocks.state) => void) => {
         controlListeners.add(listener);
         return () => controlListeners.delete(listener);
@@ -101,6 +106,13 @@ describe('reply access notice under a cross-computer send', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'chat.botStartedTasks.replyAccess.allow' }));
     await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('chat.botStartedTasks.replyAccess.failed'));
     expect(screen.getByRole('button', { name: 'chat.botStartedTasks.replyAccess.allow' })).toBeTruthy();
+  });
+
+  it('does not show reply access or read local control settings for a task hosted on another computer', () => {
+    render(<BotStartedTasksFooter tasks={[]} hostSessionId="remote-host-task"
+      replyAccess={[{ block: 'remote-control', deviceId: 'studio', delivered: true }]} />);
+    expect(screen.queryByTestId('reply-access-notice')).toBeNull();
+    expect(mocks.getState).not.toHaveBeenCalled();
   });
 
   it('keeps separate target prompts and updates them when settings change in another window', async () => {
