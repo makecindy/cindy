@@ -6875,7 +6875,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
               files: rehydratedFiles,
               mentions,
-              ...(remoteCollabOptions
+              ...(shouldEnableCollab && remoteCollabOptions
                 ? {
                     remoteCollab: {
                       deviceId,
