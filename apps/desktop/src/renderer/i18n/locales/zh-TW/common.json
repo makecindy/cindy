@@ -14532,7 +14532,8 @@
           "attachmentsUnsupported": "編輯訊息時暫不支援修改附件。",
           "rerunPending": "編輯已儲存，但原任務仍在停止中，若未自動重跑請稍後重試",
           "activeWorkStopOnly": "儲存將中止目前任務，不會自動重跑",
-          "rerunBlockedByPlan": "編輯已儲存，但群內仍有進行中的安排或分工，未自動重跑"
+          "rerunBlockedByPlan": "編輯已儲存，但群內仍有進行中的安排或分工，未自動重跑",
+          "rerunFailed": "編輯已儲存，但無法自動重新執行原任務。"
         }
       },
       "lifecycle": {

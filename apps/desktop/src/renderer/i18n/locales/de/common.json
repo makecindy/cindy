@@ -14601,7 +14601,8 @@
           "attachmentsUnsupported": "Anhänge können beim Bearbeiten einer Nachricht nicht geändert werden.",
           "rerunPending": "Bearbeitung gespeichert, aber die vorherige Aufgabe wird noch gestoppt. Falls sie nicht neu startet, versuche es gleich erneut.",
           "activeWorkStopOnly": "Beim Speichern wird die laufende Aufgabe ohne automatischen Neustart gestoppt.",
-          "rerunBlockedByPlan": "Bearbeitung gespeichert, aber der automatische Neustart wurde übersprungen, da in dieser Gruppe ein offener Plan aktiv ist."
+          "rerunBlockedByPlan": "Bearbeitung gespeichert, aber der automatische Neustart wurde übersprungen, da in dieser Gruppe ein offener Plan aktiv ist.",
+          "rerunFailed": "Bearbeitung gespeichert, aber die vorherige Aufgabe konnte nicht automatisch neu gestartet werden."
         }
       },
       "lifecycle": {

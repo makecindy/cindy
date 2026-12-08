@@ -14734,7 +14734,8 @@
           "attachmentsUnsupported": "Os anexos não podem ser alterados ao editar uma mensagem.",
           "rerunPending": "Edição guardada, mas a tarefa anterior ainda está a parar. Tenta novamente em breve se não reiniciar.",
           "activeWorkStopOnly": "Guardar irá interromper a tarefa atual sem reiniciar automaticamente.",
-          "rerunBlockedByPlan": "Edição guardada, mas a reexecução automática foi ignorada porque existe um plano aberto neste grupo."
+          "rerunBlockedByPlan": "Edição guardada, mas a reexecução automática foi ignorada porque existe um plano aberto neste grupo.",
+          "rerunFailed": "Edição guardada, mas a tarefa anterior não pôde ser reiniciada automaticamente."
         }
       },
       "lifecycle": {

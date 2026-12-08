@@ -14585,7 +14585,8 @@
           "empty": "Pesan tidak boleh kosong.",
           "attachmentsUnsupported": "Lampiran tidak dapat diubah saat mengedit pesan.",
           "rerunPending": "Edit tersimpan, tetapi tugas sebelumnya masih dihentikan. Coba lagi sebentar jika tidak mulai ulang otomatis.",
-          "rerunBlockedByPlan": "Edit tersimpan, tetapi jalankan ulang otomatis dilewati karena ada rencana aktif di grup ini."
+          "rerunBlockedByPlan": "Edit tersimpan, tetapi jalankan ulang otomatis dilewati karena ada rencana aktif di grup ini.",
+          "rerunFailed": "Perubahan disimpan, tetapi tugas sebelumnya tidak dapat dimulai ulang secara otomatis."
         }
       },
       "lifecycle": {

@@ -283,6 +283,8 @@ export function useBotGroupMessageEdit(options: {
           toast.info(t('bots.groupChat.server.edit.rerunPending'));
         } else if (result.rerun === 'blocked_by_plan') {
           toast.info(t('bots.groupChat.server.edit.rerunBlockedByPlan'));
+        } else if (result.rerun === 'failed') {
+          toast.warning(t('bots.groupChat.server.edit.rerunFailed'));
         }
         onSaved?.();
         return true;

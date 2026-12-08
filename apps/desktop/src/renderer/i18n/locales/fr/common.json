@@ -14734,7 +14734,8 @@
           "attachmentsUnsupported": "Les pièces jointes ne peuvent pas être modifiées lors de l'édition d'un message.",
           "rerunPending": "Modification enregistrée, mais la tâche précédente est encore en cours d’arrêt. Réessayez bientôt si elle ne redémarre pas.",
           "activeWorkStopOnly": "L’enregistrement arrêtera la tâche en cours sans la relancer automatiquement.",
-          "rerunBlockedByPlan": "Modification enregistrée, mais la relance automatique a été ignorée car un plan actif est en cours dans ce groupe."
+          "rerunBlockedByPlan": "Modification enregistrée, mais la relance automatique a été ignorée car un plan actif est en cours dans ce groupe.",
+          "rerunFailed": "Modification enregistrée, mais la tâche précédente n’a pas pu être relancée automatiquement."
         }
       },
       "lifecycle": {

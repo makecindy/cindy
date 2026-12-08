@@ -14532,7 +14532,8 @@
           "attachmentsUnsupported": "编辑消息时暂不支持修改附件。",
           "rerunPending": "编辑已保存，但原任务仍在停止中，如未自动重跑请稍后重试",
           "activeWorkStopOnly": "保存将中止当前任务，不会自动重跑",
-          "rerunBlockedByPlan": "编辑已保存，但群内仍有进行中的安排或分工，未自动重跑"
+          "rerunBlockedByPlan": "编辑已保存，但群内仍有进行中的安排或分工，未自动重跑",
+          "rerunFailed": "编辑已保存，但无法自动重新运行原任务。"
         }
       },
       "lifecycle": {

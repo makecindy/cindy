@@ -14600,7 +14600,8 @@
           "attachmentsUnsupported": "Attachments can't be changed while editing a message.",
           "rerunPending": "Edit saved, but the previous task is still stopping. Retry shortly if it does not restart.",
           "activeWorkStopOnly": "Saving will stop the current task without auto-restarting.",
-          "rerunBlockedByPlan": "Edit saved, but automatic re-run was skipped because an active arrangement or plan is open in this group."
+          "rerunBlockedByPlan": "Edit saved, but automatic re-run was skipped because an active arrangement or plan is open in this group.",
+          "rerunFailed": "Edit saved, but the previous task could not be restarted automatically."
         }
       },
       "lifecycle": {

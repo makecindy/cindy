@@ -14734,7 +14734,8 @@
           "attachmentsUnsupported": "No se pueden cambiar los archivos adjuntos al editar un mensaje.",
           "rerunPending": "Cambio guardado, pero la tarea anterior aún se está deteniendo. Reintenta en unos segundos si no se reinicia.",
           "activeWorkStopOnly": "Al guardar, se detendrá la tarea en curso sin reiniciarla automáticamente.",
-          "rerunBlockedByPlan": "Cambio guardado, pero se omitió la reejecución automática porque hay un plan activo en este grupo."
+          "rerunBlockedByPlan": "Cambio guardado, pero se omitió la reejecución automática porque hay un plan activo en este grupo.",
+          "rerunFailed": "Cambio guardado, pero no se pudo reiniciar automáticamente la tarea anterior."
         }
       },
       "lifecycle": {

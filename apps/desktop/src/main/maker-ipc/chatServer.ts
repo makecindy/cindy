@@ -3294,7 +3294,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           const deadline = Date.now() + 12_000;
           const delays = [150, 250, 400, 500];
           let attempt = 0;
-          let rerun: 'restarted' | 'stop_timeout' | 'blocked_by_plan' | 'skipped' = 'stop_timeout';
+          let rerun: 'restarted' | 'stop_timeout' | 'blocked_by_plan' | 'failed' | 'skipped' = 'stop_timeout';
           while (current()) {
             while (current()) {
               const waits = [
@@ -3363,7 +3363,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 }
                 if (!waitingStop && !transient) {
                   if (pendingEditReruns.get(rerunKey)?.continueOpId === continueOpId) pendingEditReruns.delete(rerunKey);
-                  rerun = 'skipped';
+                  rerun = 'failed';
                   done = true;
                 } else {
                   const currentTime = Date.now();
@@ -3413,6 +3413,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           invalidateMessage(i.messageId, source.threadRootId, false);
           changed(room);
           if (currentRevision > i.expectedRevision && built.ok && built.unchanged) {
+            if (i.rerunIfActive === false) {
+              cancelMessagePendingEditReruns(room, i.messageId);
+              return { ok: true, revision: currentRevision, unchanged: true };
+            }
             while (current() && inFlightManualContinues.get(room)?.size) {
               await Promise.all(Array.from(inFlightManualContinues.get(room)!));
             }
@@ -4223,6 +4227,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     continueRound: groupId => safe(async () => {
       const parsed = id.safeParse(groupId);
       const resolvedRoom = parsed.success ? await groupRoom(parsed.data).catch(() => undefined) : undefined;
+      const stopGenAtStart = resolvedRoom ? (roomEditStopGenerations.get(resolvedRoom) ?? 0) : 0;
       let releaseManualContinue: (() => void) | undefined;
       let manualContinueDone: Promise<void> | undefined;
       if (resolvedRoom) {
@@ -4242,6 +4247,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             ];
             if (waits.length === 0) break;
             await Promise.all(waits);
+          }
+          if ((roomEditStopGenerations.get(resolvedRoom) ?? 0) !== stopGenAtStart) {
+            return { ok: true as const };
           }
         }
         return await executionCore.continueRound(groupId);

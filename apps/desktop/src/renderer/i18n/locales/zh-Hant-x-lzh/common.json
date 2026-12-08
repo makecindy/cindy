@@ -14532,7 +14532,8 @@
           "attachmentsUnsupported": "改言之際，暫不可易附件。",
           "rerunPending": "改已存，然舊務未竟止，若未自復請少頃再試",
           "activeWorkStopOnly": "存改則止今務，不自復行",
-          "rerunBlockedByPlan": "改已存，然群中尚有未竟之署，故未自復行"
+          "rerunBlockedByPlan": "改已存，然群中尚有未竟之署，故未自復行",
+          "rerunFailed": "改已存，然舊務未能自復行。"
         }
       },
       "lifecycle": {

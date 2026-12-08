@@ -305,13 +305,14 @@ describe('BotGroupMessageEdit', () => {
     fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
     const input3 = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
     expect(screen.getByTestId('bot-group-edit-active-work').getAttribute('data-mode')).toBe('stop_only');
-    mocks.editMessage.mockResolvedValueOnce({ ok: true, revision: 4 });
+    mocks.editMessage.mockResolvedValueOnce({ ok: true, revision: 4, rerun: 'failed' });
     fireEvent.change(input3, { target: { value: 'Edited while awaiting computer' } });
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
     await waitFor(() => expect(mocks.editMessage).toHaveBeenLastCalledWith(expect.objectContaining({
       messageId: MSG_ID,
       rerunIfActive: false,
     })));
+    await waitFor(() => expect(mocks.toastWarning).toHaveBeenCalledWith('bots.groupChat.server.edit.rerunFailed'));
   });
 
   it('handles silent remote sync, dirty conflict reload/overwrite, retry idempotency, and remote deletion', async () => {

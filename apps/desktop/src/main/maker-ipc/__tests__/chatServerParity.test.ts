@@ -767,7 +767,7 @@ describe('server group feature parity', () => {
     let patchCount = 0;
     let holdNextPatch: 'before_commit' | 'after_commit' | null = null;
     let releaseHeldPatch: (() => void) | null = null;
-    let holdNextContinue: 'ok_succeeded' | 'ok_running' | '503' | '401' | null = null;
+    let holdNextContinue: 'ok_succeeded' | 'ok_running' | '503' | '401' | '403' | null = null;
     let releaseHeldContinue: (() => void) | null = null;
     let moveExecutionToStoppingOnPatch = false;
     let firstContinueReturnsActive = false;
@@ -858,6 +858,9 @@ describe('server group feature parity', () => {
           holdNextContinue = null;
           if (outcome === '401') {
             return { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } };
+          }
+          if (outcome === '403') {
+            return { status: 403, body: { error: { code: 'FORBIDDEN' } } };
           }
           executionStatus = outcome === 'ok_succeeded' ? 'succeeded' : 'cancelled';
           return new Promise<{ status?: number; body: Record<string, unknown> }>((resolve) => {
@@ -1289,6 +1292,55 @@ describe('server group feature parity', () => {
     expect(concurrentManualContinue).toEqual({ ok: true });
     expect(matchingRetryDuringManual).toEqual({ ok: true, revision: 35, unchanged: true });
     expect(continueOps).toHaveLength(21);
+
+    executionStatus = 'running';
+    failNextPatchAfterCommit = true;
+    const committedBeforeStopOnlyRetry = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v36 stop-only retry vetoes rerun', expectedRevision: 35, clientId: 'edit-stop-only-retry-1',
+    });
+    expect(committedBeforeStopOnlyRetry.ok).toBe(false);
+    expect(storedMessage.revision).toBe(36);
+    executionStatus = 'cancelled';
+    const stopOnlyRetry = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v36 stop-only retry vetoes rerun', expectedRevision: 35, clientId: 'edit-stop-only-retry-1', rerunIfActive: false,
+    });
+    expect(stopOnlyRetry).toEqual({ ok: true, revision: 36, unchanged: true });
+    expect(continueOps).toHaveLength(21);
+    const followUpRetryAfterVeto = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v36 stop-only retry vetoes rerun', expectedRevision: 35, clientId: 'edit-stop-only-retry-1', rerunIfActive: true,
+    });
+    expect(followUpRetryAfterVeto).toEqual({ ok: true, revision: 36, unchanged: true });
+    expect(continueOps).toHaveLength(21);
+
+    releaseHeldPatch = null;
+    executionStatus = 'running';
+    executionId = '90000000-0000-4000-8000-000000000099';
+    holdNextPatch = 'before_commit';
+    const patchBeforeStopAndQueuedManualPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v37 stop cancels queued manual continue', expectedRevision: 36, clientId: 'edit-stop-cancels-queued-manual-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
+    const queuedManualBeforeStopPromise = service.continueRound(roomId);
+    await Promise.resolve();
+    const stopDuringQueuedManual = await service.stopRound(roomId);
+    expect(stopDuringQueuedManual).toEqual({ ok: true });
+    expect(executionStatus).toBe('stopping');
+    releaseHeldPatch!();
+    const [queuedManualAfterStop, patchAfterStop] = await Promise.all([
+      queuedManualBeforeStopPromise,
+      patchBeforeStopAndQueuedManualPromise,
+    ]);
+    expect(queuedManualAfterStop).toEqual({ ok: true });
+    expect(patchAfterStop).toEqual({ ok: true, revision: 37, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(21);
+
+    executionStatus = 'running';
+    holdNextContinue = '403';
+    const permanentRerunFailure = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v38 permanent rerun rejection', expectedRevision: 37, clientId: 'edit-permanent-rerun-fail-1',
+    });
+    expect(permanentRerunFailure).toEqual({ ok: true, revision: 38, rerun: 'failed' });
+    expect(continueOps).toHaveLength(22);
   });
 
   it('keeps another message pending edit rerun when manual continue resumes a different source', async () => {

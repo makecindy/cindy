@@ -1491,7 +1491,7 @@ export interface ChatServerApi {
     clientId: string;
     rerunIfActive?: boolean;
   }): Promise<
-    | { ok: true; revision: number; unchanged?: boolean; rerun?: 'restarted' | 'stop_timeout' | 'blocked_by_plan' | 'skipped' }
+    | { ok: true; revision: number; unchanged?: boolean; rerun?: 'restarted' | 'stop_timeout' | 'blocked_by_plan' | 'failed' | 'skipped' }
     | {
         ok: false;
         errorCode: string;
