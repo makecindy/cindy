@@ -36,6 +36,8 @@ import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.t
 
 import { createHostHistoryReader, readMessagesList } from './history.ts';
 import { createInputQueue, holdTaskForProfile, PROFILE_HOLD_LOCK } from './input-queue.mjs';
+import { assertSshPlainContent } from '../ssh/task-dispatch.ts';
+import { collectQueuedAttachmentRefs } from '../../../desktop/src/shared/queuedAttachmentRefs.ts';
 import { attachMainOwnedInputBoundary } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -2112,6 +2114,47 @@ test('updateText and move modify pending queue entries', async () => {
   assert.deepEqual(proj2.pendingQueue.map((item) => item.clientId), ['c', 'b']);
 });
 
+test('SSH text policy accepts ordinary prose and excludes session links from message content', () => {
+  assert.doesNotThrow(() => assertSshPlainContent({ text: 'Read the product guide at https://example.test/guide' }));
+  const sessionLink = 'cindy://session/example';
+  assert.throws(() => assertSshPlainContent({ text: sessionLink }), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.throws(() => assertSshPlainContent({ text: 'Plain text', persistedContent: JSON.stringify({ text: sessionLink }) }),
+    { code: 'UNSUPPORTED_CAPABILITY' });
+});
+
+test('SSH text policy rejects references recognized by the queued attachment reader', () => {
+  const text = 'Draft';
+  assert.doesNotThrow(() => assertSshPlainContent({ text, persistedContent: JSON.stringify({ text, images: [], files: [] }) }));
+  const fixtures = [
+    { images: [{ url: 'fixture-image' }], files: [] },
+    { images: [], files: [{ path: 'fixture-file' }] },
+    { images: [{ url: 'fixture-image' }], files: [{ path: 'fixture-file' }] },
+  ];
+  for (const attachments of fixtures) {
+    const input = { text, persistedContent: JSON.stringify({ text, ...attachments }) };
+    assert.equal(collectQueuedAttachmentRefs(input).size, attachments.images.length + attachments.files.length);
+    assert.throws(() => assertSshPlainContent(input), { code: 'UNSUPPORTED_CAPABILITY' });
+  }
+});
+
+test('local text edits reuse the queued route without reading the session store', async t => {
+  const sessionId = 'local-text-edit';
+  let reads = 0;
+  const harness = createHarness({
+    readSession: async id => {
+      reads++;
+      return { id, status: 'active', agentKind: 'claude-code', workingDir: '/tmp', model: 'stored-model' };
+    },
+  });
+  t.after(() => harness.queue.dispose());
+  harness.queue.orcaCoordinator().setExecutionPaused(sessionId, true);
+  await harness.queue.enqueue(sessionId, { clientId: 'queued', text: 'Original draft' });
+  const readsBeforeEdit = reads;
+  const saved = await harness.queue.updateText(sessionId, 'queued', 'Edited draft', { sessionRefDevices: { example: 'desktop' } });
+  assert.equal(saved.pendingQueue[0].text, 'Edited draft');
+  assert.equal(reads, readsBeforeEdit);
+});
+
 test('setExpanded, setInteractionLock, setEditLock, clearSession update projection state', async () => {
   const h = createHarness();
   let proj = await h.queue.setExpanded('task-7', true);
@@ -2314,7 +2357,7 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
       payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, codex_plan_json TEXT,
       provider_id TEXT);
-      INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped')`);
+      INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped'), ('old-input')`);
     setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
   };
   t.after(() => { clearCurrentDbClient(); sqlite?.close(); rmSync(root, { recursive: true, force: true }); });
@@ -2339,6 +2382,11 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
   await first.queue.enqueue('user-stopped', { clientId: 's-2', text: 'queued-s' });
   await first.queue.stop('user-stopped', { keepQueue: true, pauseQueue: true });
   await first.queue.dispose();
+  const { items } = await loadAgentInputQueueSnapshotState('unpaused');
+  assert.equal(items.length, 1);
+  await saveAgentInputQueueSnapshot('old-input', items.map(item => ({
+    ...item, hostAcceptedAtMs: Date.now() - 90 * 24 * 60 * 60_000,
+  })));
   clearCurrentDbClient();
   sqlite.close();
   reopen();
@@ -2349,6 +2397,16 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
     assert.equal(restarted.queue.resumeRestoredQueueForStartup('unpaused'), true);
     await waitFor(() => restarted.maker.getSession('unpaused')?.sent.length === 1);
     assert.deepEqual(restarted.maker.getSession('unpaused').sent, ['queued-u']);
+
+    await restarted.queue.ensureQueueRestored('old-input');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('old-input'), false);
+    const old = await restarted.queue.getProjection('old-input');
+    assert.equal(old.queuePaused, true);
+    assert.deepEqual(old.pendingQueue.map(item => item.clientId), ['u-2']);
+    assert.equal(restarted.maker.getSession('old-input'), null);
+    await restarted.queue.resume('old-input');
+    await waitFor(() => restarted.maker.getSession('old-input')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('old-input').sent, ['queued-u']);
 
     await restarted.queue.ensureQueueRestored('user-stopped');
     assert.equal(restarted.queue.resumeRestoredQueueForStartup('user-stopped'), false);
@@ -5666,6 +5724,47 @@ test('a send carries the open steps of an interrupted Codex plan', { timeout: 30
   assert.ok(sent.includes(buildPlanReconcileNote({ openSteps: ['Write the fix'], totalSteps: 2 })), sent);
   assert.match(sent, /continue$/);
 });
+
+for (const reason of ['end_turn', 'cancelled']) {
+  test(`ACP plan snapshots settle one row on ${reason} and survive a scheduler turn`, { timeout: 30_000 }, async t => {
+    t = lifoCleanup(t);
+    const db = await recoveryDatabase(t);
+    const id = 'acp-plan';
+    await db.createTask(id);
+    db.db.prepare("UPDATE sessions SET agent_kind = 'acp' WHERE id = ?").run(id);
+    const { h } = assembledRuntime(t, db, {
+      readSession: async () => ({ id, status: 'active', agentKind: 'acp', model: 'fixture',
+        workingDir: db.root, providerId: 'fixture', permissionMode: 'ask', planModeEnabled: false }),
+    });
+    await enqueue(h, id, { clientId: 'first', text: 'work' });
+    const session = h.maker.getSession(id);
+    const owner = 'prompt-one';
+    const plan = [{ step: 'Read', status: 'completed' }, { step: 'Ship', status: 'pending' }];
+    for (const entries of [plan.slice(1), plan]) {
+      session.emit({ type: 'tool_use', data: { runtimeActivity: 'snapshot', toolUseId: `plan:${owner}`,
+        toolName: 'update_plan', input: { plan: entries } } });
+    }
+    session.emit({ type: 'done', data: { type: 'acp/prompt_end', stopReason: reason, acpPlanTurnId: owner } });
+    await waitFor(() => !h.queue.projection(id).turnInProgress);
+    const rows = () => db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'tool_use'").all(id);
+    assert.equal(rows().length, 1);
+    const content = JSON.parse(rows()[0].content);
+    assert.deepEqual(content.input.plan, plan);
+    if (reason === 'end_turn') assert.equal(content.terminalPlanSnapshot, true);
+    else assert.equal(content.turnCompleted, false);
+    const snapshot = JSON.parse(db.db.prepare("SELECT codex_plan_json FROM sessions WHERE id = ?").get(id).codex_plan_json);
+    assert.deepEqual(snapshot, { turnId: owner, plan, state: reason === 'end_turn' ? 'sealed' : 'interrupted' });
+    const note = buildPlanReconcileNote({ openSteps: ['Ship'], totalSteps: 2 });
+    await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({ sessionId: id }));
+    await waitFor(() => session.sent.length === 2);
+    assert.ok(!session.sent.at(-1).includes(note));
+    session.emit({ type: 'done', data: { type: 'acp/prompt_end', stopReason: 'end_turn' } });
+    await waitFor(() => !h.queue.projection(id).turnInProgress);
+    assert.deepEqual(JSON.parse(rows()[0].content), content);
+    await enqueueUntilSent(h, id, { clientId: 'ordinary', text: 'continue' }, 3);
+    assert.equal(session.sent.at(-1).includes(note), reason === 'cancelled');
+  });
+}
 
 test('a send after a goal verdict, with no running goal, carries the inactive-goal note', { timeout: 30_000 }, async t => {
   const { db, h } = await notesFixture(t);

@@ -77,6 +77,7 @@ export const {
   onAgentTaskUpdateEvent,
   preserveTurnPersistStateForBackground,
   onToolUseEvent,
+  persistAcpPlanTerminal,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   persistSessionPlanOnDone,

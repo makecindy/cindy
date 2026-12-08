@@ -8,9 +8,14 @@ import {
   isProjectImageDraft,
   parseAutomaticProjectIcon,
   parseProjectIconReadOptions,
+  PROJECT_ICON_SOFT_COLORS,
+  PROJECT_ICON_GRADIENT_COLORS,
+  PROJECT_ICON_GRADIENT_STOP_COUNTS,
+  parseProjectLetters,
+  parseProjectSymbol,
 } from "../projectIcons";
 import { projectSymbolDrawing } from "../projectSymbolIcons";
-import { hostProjectSymbols, hostSupportsProjectIcon } from "../projectAliasSync";
+import { hostProjectSymbols, hostProjectIconColors, hostSupportsProjectIcon } from "../projectAliasSync";
 it.each([
   ...PROJECT_EMOJIS,
   "👩🏽‍💻",
@@ -147,6 +152,24 @@ it("offers the brand symbols only to hosts that can save them", () => {
   expect(hostSupportsProjectIcon("symbol:BrandArrow:blue", 10)).toBe(true);
   expect(hostSupportsProjectIcon("symbol:Folder:blue", 9)).toBe(true);
   expect(hostSupportsProjectIcon(undefined, 2)).toBe(true);
+});
+
+it("keeps legacy vivid colors and gates new project colors at settings version 11", () => {
+  expect(PROJECT_ICON_SOFT_COLORS).toHaveLength(12);
+  expect(PROJECT_ICON_GRADIENT_COLORS).toHaveLength(10);
+  expect(PROJECT_ICON_GRADIENT_STOP_COUNTS).toEqual([2, 3, 2, 2, 2, 2, 4, 4, 4, 3]);
+  expect(hostProjectIconColors(10)).toContain('blue');
+  expect(hostProjectIconColors(10)).not.toContain('peach');
+  expect(hostProjectIconColors(10)).not.toContain('gradient-holo');
+  expect(hostProjectIconColors(11, true)).toContain('peach');
+  expect(hostProjectIconColors(11, true)).not.toContain('gradient-holo');
+  expect(parseProjectSymbol('symbol:CindyMark:gradient-holo')?.color).toBe('gradient-holo');
+  expect(parseProjectLetters('text:CY:peach')?.color).toBe('peach');
+  expect(parseProjectLetters('text:CY:gradient-holo')).toBeNull();
+  expect(hostSupportsProjectIcon('symbol:Folder:peach', 10)).toBe(false);
+  expect(hostSupportsProjectIcon('symbol:Folder:gradient-holo', 10)).toBe(false);
+  expect(hostSupportsProjectIcon('symbol:Folder:gradient-holo', 11)).toBe(true);
+  expect(projectSymbolDrawing('CindyMark', 'gradient-holo').node.some(([, attrs]) => attrs.fill === '#F70121')).toBe(false);
 });
 
 it.each([

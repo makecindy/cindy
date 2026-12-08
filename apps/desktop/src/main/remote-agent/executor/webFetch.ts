@@ -127,7 +127,13 @@ function attribute(tag: string, name: string): string | null {
 }
 
 function stripTags(html: string): string {
-  return decodeEntities(html.replace(/<[^>]*>/g, ''));
+  let stripped = html;
+  let previous: string;
+  do {
+    previous = stripped;
+    stripped = stripped.replace(/<[^>]*>/g, '');
+  } while (stripped !== previous);
+  return decodeEntities(stripped);
 }
 
 const LINK_OPEN = '\u0001';

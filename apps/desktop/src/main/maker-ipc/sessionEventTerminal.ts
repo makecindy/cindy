@@ -9,6 +9,7 @@ import {
   refreshSessionListPreview,
 } from '../sessionTaskSummary.js';
 
+import { PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { createLogger } from '../logger.js';
 import {
   consumeLastAssistantPersistId,
@@ -21,6 +22,7 @@ import {
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
   clearCodexPlanRowsForSession,
+  persistAcpPlanTerminal,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   persistSessionPlanOnDone,
@@ -70,6 +72,7 @@ export interface FinishSessionTerminalEventDeps {
   readonly silentStopAutoResumeGuard: { noteProgress(sessionId: string): void };
   readonly saveRemoteNativeHistory?: (sessionId: string, data: unknown, anchor: string, persisted: Promise<unknown>) => void;
   readonly sessionListActivityTracker: SessionListActivityTracker;
+  readonly onTeammateTaskRefused?: (owner: ProductTurnFailureOwner) => Promise<void>;
   readonly onPluginTaskTerminal?: (sessionId: string, execution: { instanceId: string; generation: number }, outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputMessageId?: string, inputClientIds?: string[]) => void;
   readonly onSuccessfulProductTurn?: (
     sessionId: string,
@@ -406,6 +409,9 @@ export function finishSessionTerminalEvent(
           : null;
       persistCodexPlanOnTerminalError(session.id, errorTurnId);
     }
+    if (!isContinuationBoundary && session.agentKind === 'acp') {
+      persistAcpPlanTerminal(session.id, event);
+    }
     if (!isContinuationBoundary && event.source === 'codex' && event.type === 'done') {
       persistCodexPlanOnDone(
         session.id,
@@ -484,7 +490,7 @@ export function finishSessionTerminalEvent(
           }
         }
       }
-      clearCodexPlanRowsForSession(session.id);
+      if (session.agentKind !== 'acp') clearCodexPlanRowsForSession(session.id);
     }
     preserveTurnPersistStateForBackground(session.id);
     resetTurnPersistState(session.id);
@@ -592,6 +598,10 @@ export function finishSessionTerminalEvent(
         !recoveryOwnsUnsuccessfulBoundary &&
         !autoResumeSuppressesPersist
       ) {
+        if (terminalOwner && isTerminalTurnErrorEvent(event) && event.turnScope !== 'background'
+          && !eventAgentMeta?.parentUuid && workerTerminalDoneData?.reason === PROVIDER_SAFETY_REFUSAL_REASON) {
+          void deps.onTeammateTaskRefused?.(terminalOwner).catch(() => deps.log.warn('Teammate refusal receipt could not be delivered'));
+        }
         notifyUnsuccessfulProductTurn();
       }
       if (
