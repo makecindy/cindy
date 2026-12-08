@@ -236,6 +236,7 @@ export function startHostCompanionRuntime(ports: {
       denied(error: unknown) {
         const status = (error as { status?: number } | null)?.status;
         if (status === 403 || (status === 404 && !media)) room('deny');
+        else if (status === 404 && media) room('observe');
         if (media && (status === 403 || status === 404)) media('deny');
       },
     };

@@ -809,6 +809,42 @@ test('a missing attachment still fences an earlier reply for that attachment', a
   assert.equal(f.pendingProofs(), 0);
 });
 
+for (const restoreRoom of [true, false]) {
+  const title = restoreRoom ? 'a missing attachment keeps its business error across a transcript grant'
+    : 'a newer room denial fences a missing attachment reply';
+  test(title, async t => {
+    const f = await fixture(t);
+    f.setMessageStatus(403);
+    const denialReply = f.beforeFinalReply();
+    const denied = Promise.allSettled([f.request('transcript', 'known')]);
+    await denialReply.entered;
+
+    f.setMediaStatus(404);
+    const missingReply = f.beforeFinalReply();
+    const missing = Promise.allSettled([f.request('attachment', 'known', media)]);
+    await missingReply.entered;
+
+    if (restoreRoom) {
+      f.setMessageStatus(200);
+      await f.request('transcript', 'known');
+    } else {
+      await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    }
+
+    missingReply.release();
+    const [attachment] = await missing;
+    denialReply.release();
+    const [transcript] = await denied;
+
+    assert.equal(attachment?.status, 'rejected');
+    assert.match(String(attachment.reason), restoreRoom ? /PERMISSION_DENIED/ : /OWNER_CHANGED/);
+    assert.equal(transcript?.status, 'rejected');
+    assert.match(String(transcript.reason), restoreRoom ? /OWNER_CHANGED/ : /PERMISSION_DENIED/);
+    assert.deepEqual(f.replies, restoreRoom ? [200, 403, 409] : [403, 409, 403]);
+    assert.equal(f.pendingProofs(), 0);
+  });
+}
+
 for (const repeatDenial of [false, true]) {
   const title = repeatDenial ? 'a repeated transcript denial still fences an attachment reply'
     : 'an attachment success does not clear a transcript denial';
