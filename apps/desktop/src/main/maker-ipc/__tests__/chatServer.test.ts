@@ -4006,6 +4006,21 @@ describe('Chat Server result delivery and refresh', () => {
     } finally { open.mockRestore(); }
   });
 
+  it('does not route a local reply image into an importer when the session has no working directory', async () => {
+    replyScope.snapshot = { client: { drizzle: { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [{ workingDir: null, remoteHostId: null, status: 'active', clearedAt: null }],
+    }) }) }) } } };
+    onTestFinished(() => { replyScope.snapshot = null; });
+    replyFiles.prepare.mockImplementation((text, id, check, fallback, allow, dir) =>
+      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, allow, dir));
+    replyImages.mockImplementation((await vi.importActual<typeof import('../chatServerReplyImages.js')>('../chatServerReplyImages.js')).prepareChatReplyImages);
+    await startFileReply();
+    await service.settleLaneTurn({ ...terminal, resultText: 'Before ![Screenshot](/fixture/screenshot.png) after' });
+    expect(deliveries()[0]?.[2].content).toContainEqual(expect.objectContaining({ text: expect.stringContaining('Before Screenshot after') }));
+    const { materializeTaskImageTextResult } = await import('../../cindy-media/taskImageDelivery.js');
+    expect(materializeTaskImageTextResult).not.toHaveBeenCalled();
+  });
+
   it.each(['component', 'file', 'revoked'] as const)('checks delivery of a playable MP4 (%s)', async form => {
     const file = fileURLToPath(new URL('../../../renderer/assets/wallpapers/cindy-studio.mp4', import.meta.url));
     const bytes = await realReplyFs.readFile(file);
