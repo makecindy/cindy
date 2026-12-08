@@ -63,7 +63,13 @@
       "auto": "Ein KI-Modell genehmigt Aktionen. Das kann zusätzliche Wartezeit erfordern; bei Bedarf bestätigst du.",
       "bypass": "Routineaktionen sind direkt erlaubt, einschließlich Dateien außerhalb des Arbeitsbereichs und Netzwerkbefehlen.",
       "plan": "Analysiert und plant, ohne Dateien zu ändern."
-    }
+    },
+    "trustShareTitle": "{{name}} vertrauen",
+    "trustShareTitleWithProvider": "{{name}} ({{provider}}) vertrauen",
+    "trustShareScope": "Gilt für diese Freigabe auf dem Computer der Aufgabe. Künftige Rückfragen entfallen.",
+    "trustShareAction": "Vertrauen & erlauben",
+    "trustShareConfirm": "Zum Vertrauen & Erlauben erneut tippen",
+    "trustShareAccessibility": "Dieser Freigabe von {{name}} vertrauen und Aktion erlauben"
   },
   "planMode": {
     "label": "Planmodus",

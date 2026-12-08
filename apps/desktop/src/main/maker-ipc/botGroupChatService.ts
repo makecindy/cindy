@@ -182,6 +182,9 @@ export interface BotGroupChatServiceDeps {
   onChatMessageNotification?: (payload: import('./chatMessageNotifications.js').ChatMessageNotification, current: () => boolean) => void;
   onChatGroupAttention?: (groupId: string, input: import('../agent-island/groupChat.js').AgentIslandGroupChatInput | null, current: () => boolean) => void;
   onAccountPreferenceChanged?: (key: string) => void;
+  onAccountChangesResumed?: (missed: boolean) => void;
+  readGroupFailureAcknowledgements?: () => Readonly<Record<string, number>>;
+  onGroupFailureAcknowledged?: (listener: (groupIds: readonly string[]) => void) => () => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
@@ -189,6 +192,7 @@ export interface BotGroupChatServiceDeps {
   memberTurnTimeoutMs?: number;
   stepTurnTimeoutMs?: number;
   log?: { warn: (message: string, meta?: Record<string, unknown>) => void; info?: (message: string, meta?: Record<string, unknown>) => void };
+  watchConnectivity?: (onChange: () => void) => () => void;
 }
 
 export interface BotGroupPreparedAttachments {

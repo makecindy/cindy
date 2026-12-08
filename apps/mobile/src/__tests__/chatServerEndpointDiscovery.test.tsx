@@ -12,11 +12,15 @@ const h = vi.hoisted(() => ({
   history: new Map<string, string>(),
   sockets: [] as any[],
 }));
+vi.mock('expo-file-system', () => ({ Paths: { cache: { uri: 'file:///cache/' } } }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-generation' }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: async (key: string) => h.storage.get(key) ?? null,
   setItem: async (key: string, value: string) => { h.storage.set(key, value); },
+  mergeItem: async (key: string, value: string) => {
+    h.storage.set(key, JSON.stringify({ ...JSON.parse(h.storage.get(key) ?? '{}'), ...JSON.parse(value) }));
+  },
   getAllKeys: async () => [...h.storage.keys()],
   removeItem: async (key: string) => { h.storage.delete(key); },
 } }));
@@ -110,6 +114,40 @@ it('keeps another topic execution in the real group hook for group-wide settings
   hooks = await import('@/chat/useChatServer'); await render();
   expect(group.state.kind).toBe('ready');
   expect(group.state.group.round.speakers).toMatchObject([{ botId, executionId, threadRootId: rootId }]);
+});
+
+it.each([1, 2])('restores acknowledgements for %i of two group failures after immediately leaving the chat', async seen => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => texts.global })));
+  await (await import('@/config/clientEndpointStartup')).runStartupEndpointResolve();
+  const request = h.auth.apiFetch.getMockImplementation()!;
+  const at = '2026-10-09T12:00:00Z';
+  const ids = ['run-a', 'run-b'];
+  h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+    if (path.endsWith('/executions')) return ids.map(id => ({ id, epoch: 1, requester_id: self, status: 'failed', updated_at: at }));
+    return request(path, options);
+  });
+  hooks = await import('@/chat/useChatServer');
+  await render();
+  const phase = () => roster.items[0]?.item.display.teammateActivity?.phase;
+  expect(phase()).toBe('error');
+  await act(async () => {
+    for (const id of ids.slice(0, seen)) group.markFailureRead(`execution-failure:${id}:1`, Date.parse(at));
+    root!.unmount();
+  });
+  const expected = seen === ids.length ? 'idle' : 'error';
+  root = undefined;
+  h.auth.user = { id: 'another-phone-owner' };
+  h.auth.accountGeneration++;
+  await render();
+  expect(phase()).toBe('error');
+  act(() => root!.unmount());
+  root = undefined;
+  h.auth.user = { id: 'phone-owner' };
+  h.auth.accountGeneration++;
+  h.auth.apiFetch.mockRejectedValue(new Error('Offline'));
+  await render();
+  expect(roster.error).toBeTruthy();
+  expect(phase()).toBe(expected);
 });
 
 it('updates cached external badges in both directions after snapshot failure', async () => {

@@ -27,6 +27,7 @@ export type NativeCarPlay = {
   prepareConnectionCredentials(): Promise<boolean>;
   bootStatus(reason: string): Promise<void>;
   addListener(event: 'protectedData', callback: () => void): { remove(): void };
+  addListener(event: 'enabledChanged', callback: () => void): { remove(): void };
   markReady(): Promise<void>;
   getConnection(): Promise<Connection>;
   microphoneGranted(): Promise<boolean>;

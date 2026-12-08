@@ -72,6 +72,7 @@ import {
 } from '@cindy/maker-shared/device-link-contract';
 import {
   applyCodexPlanSnapshotOnDone,
+  readAcpPlanTerminal,
   getLatestMessageTodoState,
   isAgentPlanToolName,
   isSubagentParentToolUseId,
@@ -127,6 +128,7 @@ import type {
 import { normalizeAgentInputClearBoundaryMs } from '../../shared/agentInputQueue';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
+import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
 import { readBotCollaborationMeta } from '../../shared/botCollaboration';
 import { readBotDirectMessageMeta } from '../../shared/botDirectMessage';
 import {
@@ -487,6 +489,7 @@ export interface ChatMessage {
   toolInput?: unknown;
   payloadCompacted?: true;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
   planUpdatedAtMs?: number;
   terminalPlanSnapshot?: boolean;
   terminalPlanAtMs?: number;
@@ -624,6 +627,7 @@ export interface AgentTaskUpdate {
   workflowName?: string;
   model?: string | null;
   reasoningEffort?: string;
+  observedThinking?: string | null;
   receiverThreadIds?: string[];
   workflowProgress?: WorkflowProgressEntry[];
   createdAt?: string;
@@ -658,6 +662,7 @@ export interface PendingPermission {
   displayName?: string;
   description?: string;
   suggestions?: unknown[];
+  sharedProviderTrust?: SharedProviderCredentialTrustInfo;
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   autoReviewReason?: string;
@@ -2337,6 +2342,7 @@ export type SessionChatLightState = Pick<
 > & {
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
+  inputNotDispatched: boolean;
   worktreeRestoreRecheckKey: string | null;
 };
 
@@ -2525,6 +2531,7 @@ export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   ...EMPTY_SESSION_STATE,
   historyWindowHasIsland: false,
   queueHeadRetry: false,
+  inputNotDispatched: false,
   worktreeRestoreRecheckKey: null,
 });
 
@@ -5102,6 +5109,8 @@ function normalizeAgentTaskUpdate(
       : typeof raw.model === 'string' && raw.model
         ? { model: raw.model }
         : {}),
+    ...(raw.observedThinking === null || typeof raw.observedThinking === 'string'
+      ? { observedThinking: raw.observedThinking } : {}),
     ...(typeof raw.reasoningEffort === 'string' && raw.reasoningEffort
       ? { reasoningEffort: raw.reasoningEffort }
       : {}),
@@ -5683,6 +5692,10 @@ export function handleStreamEvent(
             )
           : -1;
       if (existingUpdatableToolIdx >= 0) {
+        const previous = finalized.messages[existingUpdatableToolIdx];
+        if (toolName === 'update_plan' && !event.source &&
+            (event.data as { runtimeActivity?: unknown })?.runtimeActivity === 'snapshot' &&
+            (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) return finalized;
         const messages = finalized.messages.slice();
         messages[existingUpdatableToolIdx] = {
           ...messages[existingUpdatableToolIdx],
@@ -5808,15 +5821,17 @@ export function handleStreamEvent(
         terminalData?.cancelled === true ||
         terminalData?.reason === 'turn_continuation_cancelled' ||
         terminalData?.reason === 'user_stop_unconfirmed_wake_tasks';
+      const acpPlan = readAcpPlanTerminal(event);
       const doneMessages =
-        event.source === 'codex'
+        event.source === 'codex' || acpPlan
           ? applyCodexPlanSnapshotOnDone(
               cleanedMessages,
               terminalData?.plan,
-              terminalTurnId,
-              terminalTurnStatus,
+              acpPlan?.turnId ?? terminalTurnId,
+              acpPlan?.status ?? terminalTurnStatus,
               Date.now(),
               terminalCancelled,
+              Boolean(acpPlan),
             ).messages
           : cleanedMessages;
 
@@ -5959,8 +5974,10 @@ export function handleStreamEvent(
       const preservedRetryText = finalized.errorRetryText || null;
       const isPlannedUpgradeClose =
         reason === 'remote_daemon_closed' && isSessionUpgrading(event.sessionId);
-      const terminalErrorMessages =
-        event.source === 'codex'
+      const acpPlan = readAcpPlanTerminal(event);
+      const terminalErrorMessages = acpPlan
+        ? applyCodexPlanSnapshotOnDone(finalized.messages, null, acpPlan.turnId, acpPlan.status, undefined, false, true).messages
+        : event.source === 'codex'
           ? markCodexPlanTurnFailed(finalized.messages).messages
           : finalized.messages;
       return {
@@ -6025,6 +6042,7 @@ export function handleStreamEvent(
         displayName?: string;
         description?: string;
         suggestions?: unknown[];
+        sharedProviderTrust?: SharedProviderCredentialTrustInfo;
         autoReviewUnavailable?: boolean;
         autoReviewQuotaExhausted?: boolean;
         autoReviewReason?: string;
@@ -6040,6 +6058,7 @@ export function handleStreamEvent(
           description: data.description,
           sourceDescription: data.sourceDescription,
           suggestions: data.suggestions,
+          ...(data.sharedProviderTrust ? { sharedProviderTrust: data.sharedProviderTrust } : {}),
           autoReviewUnavailable: data.autoReviewUnavailable === true,
           ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
           autoReviewReason: data.autoReviewReason,
@@ -7973,6 +7992,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         });
         return;
       }
+      const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
       const data: CCAgentPermissionRequestPayload = {
         sessionId,
         requestId: request.requestId,
@@ -7982,6 +8002,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         displayName: typeof request.displayName === 'string' ? request.displayName : undefined,
         description: typeof request.description === 'string' ? request.description : undefined,
         suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
+        ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
         autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
         ...(metadata?.autoReviewUnavailable === true && metadata?.autoReviewUnavailableReason === 'quota_exhausted' ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: typeof metadata?.autoReviewReason === 'string' && metadata.autoReviewReason.trim()
@@ -9337,6 +9358,8 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     outputLimit: state.outputLimit,
     recoverableError: state.recoverableError,
     errorRetryText: state.errorRetryText,
+    inputNotDispatched: state.inputRecovery?.kind === 'queue-head'
+      && queueHead?.clientId === state.inputRecovery.clientId,
     worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
     queueHeadRetry: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId
@@ -9404,6 +9427,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.errorRetryText === b.errorRetryText &&
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
     a.queueHeadRetry === b.queueHeadRetry &&
+    a.inputNotDispatched === b.inputNotDispatched &&
     a.errorCanContinue === b.errorCanContinue &&
     a.errorPersistId === b.errorPersistId &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
@@ -17444,6 +17468,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
+        ...(typeof m.agentMeta?.observedThinking === 'string'
+          ? { observedThinking: m.agentMeta.observedThinking } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true
           ? {
               terminalPlanSnapshot: true,

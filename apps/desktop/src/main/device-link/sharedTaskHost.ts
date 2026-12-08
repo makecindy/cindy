@@ -261,20 +261,27 @@ export class SharedTaskHost {
     for (const id of candidates) {
       if (!unavailable.has(id) && !ownedIds.has(id) && (this.closed.has(id) || !this.entries.has(id))) this.settled.add(id);
     }
+    const failures: unknown[] = [];
     for (const item of owned) {
-      this.assertCurrent();
-      const session = await this.options.readSession(item.sessionId);
-      this.assertCurrent();
-      if (!session || session.status !== 'active' || !CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) {
-        this.revokeLocally(item.sharedTaskId, item.sessionId);
-        await this.options.journal.close(item);
+      try {
         this.assertCurrent();
+        const session = await this.options.readSession(item.sessionId);
+        this.assertCurrent();
+        if (!session || session.status !== 'active' || !CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) {
+          this.revokeLocally(item.sharedTaskId, item.sessionId);
+          await this.options.journal.close(item);
+          this.assertCurrent();
+        }
+        if (this.closed.has(item.sharedTaskId)) {
+          await this.options.api.close(item.sharedTaskId);
+          this.settled.add(item.sharedTaskId);
+        } else await this.refresh(item.sharedTaskId);
+      } catch (error) {
+        this.assertCurrent();
+        failures.push(error);
       }
-      if (this.closed.has(item.sharedTaskId)) {
-        await this.options.api.close(item.sharedTaskId);
-        this.settled.add(item.sharedTaskId);
-      } else await this.refresh(item.sharedTaskId);
     }
+    if (failures.length) throw failures[0];
     if (unavailable.size === 0 && !active.authorityIncomplete) this.listedAfterFailedCreates = failedCreates;
   }
 

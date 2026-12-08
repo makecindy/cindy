@@ -638,6 +638,14 @@ it('derives transcription language without emitting echo-prone keyword prompts, 
     { role: 'user', content: '看看这周合并了哪些 PR' },
     { role: 'assistant', content: '好，我让后台去查一下这周的合并记录。' },
   ]);
+
+  call.beginNativeTurn('a2');
+  call.nativeTurn('a2', 'assistant', '这条回复中途被打断了。', true);
+  call.nativeInterrupt('a2', true);
+  expect(call.nativeReconnectContext().callResumeTurns).toEqual([
+    { role: 'user', content: '看看这周合并了哪些 PR' },
+    { role: 'assistant', content: '好，我让后台去查一下这周的合并记录。' },
+  ]);
 });
 
 it('emits throttled taskProgress milestones for long handoffs and retries if voice is busy', async () => {
@@ -1436,4 +1444,18 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   });
   await vi.advanceTimersByTimeAsync(700);
   expect(call.nativeReconnectContext().liveSessionState?.inFlightHandoffs).toBeUndefined();
+
+  call.nativeTurn('u-replayed', 'user', '待重放的用户发言', true);
+  expect(call.hasCompletedNativeUserTurn('u-replayed')).toBe(true);
+  expect(
+    call.nativeReconnectContext({ excludeTurnId: 'u-replayed' }).callResumeTurns?.map((t) => t.content),
+  ).not.toContain('待重放的用户发言');
+  expect(
+    call.nativeReconnectContext().callResumeTurns?.map((t) => t.content),
+  ).toContain('待重放的用户发言');
+  call.beginNativeTurn('u-replayed', 'user');
+  expect(call.sidecarUserTurn('asr-after-replay', '重连后的下一句')).toBe(true);
+  expect(
+    call.nativeReconnectContext().callResumeTurns?.map((t) => t.content),
+  ).toContain('重连后的下一句');
 });
