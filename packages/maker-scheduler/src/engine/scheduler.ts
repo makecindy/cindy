@@ -267,7 +267,7 @@ export interface SchedulerOptions {
   runner: ScheduleRunner;
   captureFireContext?: () => () => void;
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
-  canTick?: () => boolean;
+  canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
@@ -1275,7 +1275,15 @@ export class Scheduler extends EventEmitter {
   }
 
   private async fireOne(schedule: Schedule, tickHandle: ReturnType<typeof setInterval> | null): Promise<void> {
-    if (this.tickHandle !== tickHandle || this.canTick?.() === false) return;
+    if (this.tickHandle !== tickHandle) return;
+    if (this.canTick) {
+      const plannedFireAt = schedule.nextFireAt;
+      if (this.canTick(plannedFireAt === undefined ? undefined : {
+        scheduleId: schedule.id,
+        plannedFireAt,
+        lateMs: Math.max(0, this.clock.now() - plannedFireAt),
+      }) === false) return;
+    }
     const runId = this.generateId();
     const now = this.clock.now();
     this.beginInflightAttempt({
