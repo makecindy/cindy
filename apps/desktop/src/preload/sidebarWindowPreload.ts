@@ -3,6 +3,7 @@ import { invokeOpenPath } from './openPath';
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,
   MAIN_CONFIRMATION_DISMISSED_CHANNEL,
+  MAIN_CONFIRMATION_READY_CHANNEL,
   MAIN_CONFIRMATION_REQUEST_CHANNEL,
   type MainConfirmationApi,
   type MainConfirmationChoice,
@@ -119,6 +120,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onPayload(MAIN_CONFIRMATION_DISMISSED_CHANNEL, listener),
     answer: (requestId: string, choice: MainConfirmationChoice): Promise<boolean> =>
       ipcRenderer.invoke(MAIN_CONFIRMATION_ANSWER_CHANNEL, requestId, choice),
+    notifyReady: (ready: boolean): void =>
+      ipcRenderer.send(MAIN_CONFIRMATION_READY_CHANNEL, ready),
   } satisfies MainConfirmationApi,
   onSelectionContextMenuAddToChat: (callback: () => void): (() => void) =>
     onPayload(SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL, () => callback()),

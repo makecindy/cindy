@@ -1790,6 +1790,7 @@
 | `window-close` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `window-close-self` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `window-confirmation:answer` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `mainConfirmation.ts` |
+| `window-confirmation:ready` | event | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `mainConfirmation.ts` |
 | `window-drag-move-start` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `windowManualDragIpc.ts` |
 | `window-drag-move-stop` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `windowManualDragIpc.ts` |
 | `window-exit-fullscreen` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |

@@ -2,7 +2,7 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import { Notification, type BrowserWindow } from 'electron';
 import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger';
-import { confirmInWindow, isMainConfirmationHostWindow } from '../mainConfirmation.js';
+import { confirmInWindow, isMainConfirmationHostReady } from '../mainConfirmation.js';
 import { legacyNodeExecutable, usesLegacyNode } from './pre-run-hook.js';
 
 import { isTeammateProjectElsewhere } from './teammateHomeGuard.js';
@@ -26,7 +26,7 @@ export async function warnMissingHookNode(active: Iterable<Schedule>, owner: Bro
   }
   const message = t('schedulerNodeMissing.title');
   const detail = affected.map(schedule => schedule.name).join('\n') + '\n\n' + t('schedulerNodeMissing.repair');
-  if (owner && !owner.isDestroyed() && isMainConfirmationHostWindow(owner)) {
+  if (owner && !owner.isDestroyed() && isMainConfirmationHostReady(owner)) {
     void confirmInWindow(owner, {
       title: message,
       message,

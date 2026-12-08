@@ -34,6 +34,7 @@ export function MainConfirmationHost() {
             confirmVariant: request.confirmVariant,
             showCancel: request.showCancel,
             autoFocusConfirm: false,
+            blocking: true,
           };
           const choice: MainConfirmationChoice = request.tertiaryText
             ? await confirmThree(
@@ -53,7 +54,9 @@ export function MainConfirmationHost() {
         }
       })();
     });
+    api.notifyReady?.(true);
     return () => {
+      api.notifyReady?.(false);
       offRequest();
       offDismiss();
       for (const [id, controller] of pending) {

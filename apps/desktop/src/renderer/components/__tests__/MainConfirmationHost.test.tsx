@@ -20,6 +20,7 @@ import { MainConfirmationHost } from '../MainConfirmationHost';
 let onRequestListener: ((request: MainConfirmationRequest) => void) | null = null;
 let onDismissedListener: ((requestId: string) => void) | null = null;
 let answerSpy: ReturnType<typeof vi.fn<(requestId: string, choice: MainConfirmationChoice) => Promise<boolean>>>;
+let notifyReadySpy: ReturnType<typeof vi.fn<(ready: boolean) => void>>;
 
 beforeEach(() => {
   dialogMock.confirm.mockReset();
@@ -27,6 +28,7 @@ beforeEach(() => {
   onRequestListener = null;
   onDismissedListener = null;
   answerSpy = vi.fn(async () => true);
+  notifyReadySpy = vi.fn();
   (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI = {
     mainConfirmation: {
       onRequest: (cb: (request: MainConfirmationRequest) => void) => {
@@ -42,6 +44,7 @@ beforeEach(() => {
         };
       },
       answer: answerSpy,
+      notifyReady: notifyReadySpy,
     },
   };
 });
@@ -77,9 +80,11 @@ describe('MainConfirmationHost', () => {
         cancelText: 'Cancel',
         confirmVariant: 'destructive',
         autoFocusConfirm: false,
+        blocking: true,
       }),
       expect.any(AbortSignal),
     );
+    expect(notifyReadySpy).toHaveBeenCalledWith(true);
     expect(answerSpy).toHaveBeenCalledWith('req-1', 'confirm');
   });
 
@@ -141,6 +146,7 @@ describe('MainConfirmationHost', () => {
     });
     view.unmount();
     expect(signals[1].aborted).toBe(true);
+    expect(notifyReadySpy).toHaveBeenLastCalledWith(false);
     expect(answerSpy).toHaveBeenCalledWith('req-unmount', 'cancel');
   });
 

@@ -43,6 +43,7 @@ import { REMOTE_PLUGIN_SETTINGS_STATUS } from '../shared/remotePluginSettings.js
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,
   MAIN_CONFIRMATION_DISMISSED_CHANNEL,
+  MAIN_CONFIRMATION_READY_CHANNEL,
   MAIN_CONFIRMATION_REQUEST_CHANNEL,
   type MainConfirmationApi,
   type MainConfirmationChoice,
@@ -1221,6 +1222,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     answer: (requestId: string, choice: MainConfirmationChoice): Promise<boolean> =>
       ipcRenderer.invoke(MAIN_CONFIRMATION_ANSWER_CHANNEL, requestId, choice),
+    notifyReady: (ready: boolean): void =>
+      ipcRenderer.send(MAIN_CONFIRMATION_READY_CHANNEL, ready),
   } satisfies MainConfirmationApi,
   modelFavoritesHost: {
     ready: () => ipcRenderer.send(FAVORITE_HOST_READY),

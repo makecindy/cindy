@@ -1,7 +1,8 @@
-import { ipcMain, type BrowserWindow, type WebContents } from 'electron';
+import { BrowserWindow, ipcMain, type IpcMainEvent, type WebContents } from 'electron';
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,
   MAIN_CONFIRMATION_DISMISSED_CHANNEL,
+  MAIN_CONFIRMATION_READY_CHANNEL,
   MAIN_CONFIRMATION_REQUEST_CHANNEL,
   isMainConfirmationChoice,
   type MainConfirmationChoice,
@@ -15,6 +16,7 @@ import {
 } from './appSessionState.js';
 import {
   assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererWindow,
 } from './security/trustedAppRenderer.js';
 import { WindowDecisionBridge } from './windowConfirmationBridge.js';
@@ -55,7 +57,9 @@ const AUXILIARY_WINDOW_MODES = new Set(['direct', 'files', 'recording']);
 const bridge = new WindowDecisionBridge<MainConfirmationPayload, MainConfirmationChoice>('cancel');
 const tracked = new WeakSet<WebContents>();
 const tertiaryRequestIds = new Set<string>();
+const readyHostContents = new Set<number>();
 let unsubscribeSessionInvalidated: (() => void) | null = null;
+let readyListener: ((event: IpcMainEvent, ready: unknown) => void) | null = null;
 
 export function isMainConfirmationHostWindowUrl(rawUrl: string): boolean {
   if (!rawUrl.trim()) return false;
@@ -94,6 +98,12 @@ export function isMainConfirmationHostWindow(
   }
 }
 
+export function isMainConfirmationHostReady(
+  win: BrowserWindow | null | undefined,
+): win is BrowserWindow {
+  return isMainConfirmationHostWindow(win) && readyHostContents.has(win.webContents.id);
+}
+
 export function cancelAllMainConfirmations(): void {
   bridge.cancelAll();
   tertiaryRequestIds.clear();
@@ -104,6 +114,28 @@ export function registerMainConfirmationIpc(): void {
   unsubscribeSessionInvalidated = onAppSessionInvalidated(() => {
     cancelAllMainConfirmations();
   });
+  readyHostContents.clear();
+  if (readyListener && typeof ipcMain.removeListener === 'function') {
+    ipcMain.removeListener(MAIN_CONFIRMATION_READY_CHANNEL, readyListener);
+  }
+  readyListener = (event, ready: unknown) => {
+    if (!guardTrustedAppRendererIpcOnEvent(event, MAIN_CONFIRMATION_READY_CHANNEL)) return;
+    if (ready === true) {
+      readyHostContents.add(event.sender.id);
+      const ownerWindow =
+        typeof BrowserWindow?.fromWebContents === 'function'
+          ? BrowserWindow.fromWebContents(event.sender)
+          : null;
+      if (ownerWindow && !ownerWindow.isDestroyed()) {
+        attachWindowLifecycle(ownerWindow, event.sender);
+      }
+    } else {
+      readyHostContents.delete(event.sender.id);
+    }
+  };
+  if (typeof ipcMain.on === 'function') {
+    ipcMain.on(MAIN_CONFIRMATION_READY_CHANNEL, readyListener);
+  }
   if (typeof ipcMain.removeHandler === 'function') {
     ipcMain.removeHandler(MAIN_CONFIRMATION_ANSWER_CHANNEL);
   }
@@ -129,7 +161,10 @@ export function registerMainConfirmationIpc(): void {
 function attachWindowLifecycle(parent: BrowserWindow, contents: WebContents): void {
   if (tracked.has(contents)) return;
   tracked.add(contents);
-  const cancel = () => bridge.cancelRequester(contents.id);
+  const cancel = () => {
+    readyHostContents.delete(contents.id);
+    bridge.cancelRequester(contents.id);
+  };
   parent.on('close', cancel);
   contents.once('destroyed', cancel);
   contents.on('render-process-gone', cancel);
