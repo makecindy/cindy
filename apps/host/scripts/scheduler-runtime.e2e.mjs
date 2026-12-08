@@ -683,11 +683,22 @@ setInterval(() => {}, 1000);
   assert.ok((await fs.stat(startedMarker)).isFile(), 'hook spawned its grandchild before timing out');
   await invoke('delete', timedHook.id);
   await delay(1200);
-  for (const [route, marker] of Object.entries(lateMarkers)) {
-    if (process.platform !== 'win32') {
-      await assert.rejects(fs.stat(marker), { code: 'ENOENT' }, `timed-out ${route} descendants cannot write later`);
-    } else if (await fs.stat(marker).then(() => true, () => false)) {
+  if (process.platform === 'win32') {
+    const survivingRoutes = [];
+    for (const [route, marker] of Object.entries(lateMarkers)) {
+      const survived = await fs.stat(marker).then(() => true, error => {
+        if (error.code !== 'ENOENT') throw error;
+        return false;
+      });
+      if (survived) survivingRoutes.push(route);
+    }
+    assert.ok(survivingRoutes.length < 2, 'timed-out Windows process trees: both script and hook descendants survived');
+    for (const route of survivingRoutes) {
       console.log(`KNOWN-DIFF win32 scheduler tree kill: descendant survived taskkill /T (${route})`);
+    }
+  } else {
+    for (const [route, marker] of Object.entries(lateMarkers)) {
+      await assert.rejects(fs.stat(marker), { code: 'ENOENT' }, `timed-out ${route} descendants cannot write later`);
     }
   }
   const beforeBoundSessions = opened.db.prepare('SELECT count(*) AS n FROM sessions').get().n;
