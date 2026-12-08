@@ -3,8 +3,8 @@ import { syncBuiltinESMExports } from 'node:module';
 
 export const SLOW_FS_MARK = Symbol.for('cindy.testSlowFs');
 export const SLOW_FS_OPS = ['rm', 'rename', 'writeFile', 'unlink', 'copyFile', 'mkdir', 'appendFile', 'cp'] as const;
-export const SLOW_FS_FD_OPS = ['write', 'fsync'] as const;
-export const SLOW_FS_HANDLE_OPS = ['write', 'writeFile', 'appendFile', 'sync', 'datasync'] as const;
+export const SLOW_FS_FD_OPS = ['write', 'writev', 'fsync'] as const;
+export const SLOW_FS_HANDLE_OPS = ['write', 'writev', 'writeFile', 'appendFile', 'sync', 'datasync'] as const;
 
 type AnyFunction = (this: unknown, ...args: unknown[]) => unknown;
 
