@@ -19967,10 +19967,11 @@
         "expand": "Expand this device"
       },
       "deviceView": {
-        "label": "List layout",
-        "list": "Single list",
         "devices": "By device",
-        "moreDevices": "More devices"
+        "moreDevices": "More devices",
+        "deviceBar": "Device bar",
+        "barShown": "Show",
+        "barHidden": "Hide"
       },
       "foldAll": {
         "collapseGroups": "Collapse all groups",

@@ -20177,10 +20177,11 @@
         "expand": "Développer cet appareil"
       },
       "deviceView": {
-        "label": "Affichage de la liste",
-        "list": "Une seule liste",
         "devices": "Par appareil",
-        "moreDevices": "Autres appareils"
+        "moreDevices": "Autres appareils",
+        "deviceBar": "Barre d’appareils",
+        "barShown": "Afficher",
+        "barHidden": "Masquer"
       },
       "foldAll": {
         "collapseGroups": "Réduire tous les groupes",

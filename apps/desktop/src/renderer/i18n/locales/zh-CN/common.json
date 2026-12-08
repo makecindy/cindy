@@ -19866,10 +19866,11 @@
         "expand": "展开该设备"
       },
       "deviceView": {
-        "label": "列表展示方式",
-        "list": "一个列表",
         "devices": "按设备查看",
-        "moreDevices": "更多设备"
+        "moreDevices": "更多设备",
+        "deviceBar": "设备标签栏",
+        "barShown": "显示",
+        "barHidden": "隐藏"
       },
       "foldAll": {
         "collapseGroups": "收起所有分组",

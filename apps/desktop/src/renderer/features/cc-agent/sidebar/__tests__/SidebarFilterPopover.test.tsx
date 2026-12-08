@@ -44,6 +44,7 @@ vi.mock('@/features/provider-share/providerShareStore', () => ({
 }));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({
   useEffectiveSelectedMachineId: () => 'all',
+  useMachineSwitcher: () => ({ devices: [], select: vi.fn() }),
 }));
 vi.mock('../../hooks/useRemoteHostProjectOrders', () => ({
   useLocalHostProjectOrder: () => ({ snapshot: undefined }),
@@ -186,7 +187,7 @@ describe('sidebar display settings menu', () => {
     expect(toggleProject).not.toHaveBeenCalled();
   });
 
-  it('changes status and row style in place, and keeps task and project sorting in one submenu', async () => {
+  it('changes status and row style from submenus, and keeps task and project sorting in one submenu', async () => {
     const setMainViewMode = vi.fn();
     mainView.setMode = setMainViewMode;
     const filter = makeFilter({ groupAutomation: true });
@@ -196,12 +197,15 @@ describe('sidebar display settings menu', () => {
     expect(rowLabels(rows)).toEqual(['任务模式', '分组', '排序', '任务状态', '筛选', '隐藏', '显示', '任务信息']);
     expect(within(rows[1]).getByLabelText('设备、项目、对话、自动化').querySelectorAll('svg')).toHaveLength(4);
 
-    fireEvent.click(within(root).getByRole('radio', { name: '已归档' }));
+    expect(within(root).queryAllByRole('radio').map((radio) => radio.textContent)).toEqual(['任务列表', '收件箱']);
+    expect(rows[3].textContent).toContain('活跃');
+    const status = await openSubmenu(/^任务状态/);
+    expect(rowLabels(within(status).getAllByRole('menuitem'))).toEqual(['活跃', '已归档', '全部']);
+    fireEvent.click(within(status).getByRole('menuitem', { name: '已归档' }));
     expect(filter.setStatus).toHaveBeenCalledWith('archived');
-    fireEvent.click(within(root).getByRole('radio', { name: '文字' }));
+    const display = await openSubmenu(/^显示/);
+    fireEvent.click(within(display).getByRole('menuitem', { name: '文字' }));
     expect(setMainViewMode).toHaveBeenCalledWith('text');
-    fireEvent.keyDown(screen.getByRole('menuitem', { name: /^任务状态/ }), { key: 'ArrowLeft' });
-    expect(filter.setStatus).toHaveBeenLastCalledWith('all');
 
     const submenu = await openSubmenu(/^排序/);
     expect(root.contains(submenu)).toBe(false);
