@@ -19,6 +19,16 @@ export interface CloudComputerReconnectDialogProps {
 }
 
 type StepStatus = 'pending' | 'active' | 'done';
+type ReconnectErrorCode = Extract<CloudComputerReconnectOutcome, { ok: false }>['code'];
+
+const RECONNECT_ERROR_MESSAGES = {
+  UNAVAILABLE: 'cloudComputer.reconnect.errorUnavailable',
+  PERMISSION_DENIED: 'cloudComputer.reconnect.errorPermission',
+  RESULT_UNKNOWN: 'cloudComputer.operationResultUnknown',
+  ACCOUNT_REAUTH_REQUIRED: 'logic.confirm.sessionExpiredDescription',
+  PRECONDITION_FAILED: 'ipcError.PRECONDITION_FAILED',
+  FAILED: 'cloudComputer.reconnect.errorFailed',
+} as const satisfies Record<ReconnectErrorCode, string>;
 
 function remainingMinutes(expiresAt: string | null | undefined, nowMs: number): number | null {
   if (!expiresAt) return null;
@@ -29,13 +39,6 @@ function remainingMinutes(expiresAt: string | null | undefined, nowMs: number): 
   return Math.max(1, Math.ceil(diff / 60_000));
 }
 
-/**
- * 云主机登录失效一键重新连接弹窗（云主机专属）。
- *
- * 复用服务端 `POST /api/model-access/personal/cloud-computer/computers/:id/reconnect`
- * 开放 15 分钟单次重连窗口，并实时展示 4 步恢复进度；支持点「后台进行」收起弹窗，
- * 卡片仍继续展示等待状态并在上线后自动完成。
- */
 export function CloudComputerReconnectDialog({
   open,
   machine,
@@ -47,7 +50,7 @@ export function CloudComputerReconnectDialog({
   const { t } = useTranslation();
   const [submitting, setSubmitting] = useState(false);
   const [startedInSession, setStartedInSession] = useState(false);
-  const [errorCode, setErrorCode] = useState<'UNAVAILABLE' | 'PERMISSION_DENIED' | 'FAILED' | null>(null);
+  const [errorCode, setErrorCode] = useState<ReconnectErrorCode | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const activeWindow = machine ? hasActiveReconnectWindow(machine, nowMs) : false;
@@ -64,7 +67,6 @@ export function CloudComputerReconnectDialog({
     }
   }, [activeWindow, open]);
 
-  // Keep the remaining-minutes readout ticking only while the dialog is open and waiting.
   useEffect(() => {
     if (!open || !isWaiting) return;
     setNowMs(Date.now());
@@ -191,15 +193,11 @@ export function CloudComputerReconnectDialog({
                 ))}
               </ol>
 
-              {errorCode && (
+              {errorCode && !(errorCode === 'RESULT_UNKNOWN' && activeWindow) && (
                 <div className="flex items-start gap-2 rounded-lg border border-[var(--error-border)] bg-[var(--surface)] px-3 py-2 text-12 text-[var(--error-fg)]">
                   <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden />
                   <span>
-                    {errorCode === 'UNAVAILABLE'
-                      ? t('cloudComputer.reconnect.errorUnavailable')
-                      : errorCode === 'PERMISSION_DENIED'
-                        ? t('cloudComputer.reconnect.errorPermission')
-                        : t('cloudComputer.reconnect.errorFailed')}
+                    {t(RECONNECT_ERROR_MESSAGES[errorCode])}
                   </span>
                 </div>
               )}

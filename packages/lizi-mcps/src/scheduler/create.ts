@@ -1,22 +1,7 @@
-/**
- * scheduler/create.ts — schedule_create tool
- *
- * 接收 CreateScheduleInput 同形 payload，透传给 scheduler.create()，返回新建
- * 出的 Schedule（含自动算好的 nextFireAt）。
- *
- * 注意：
- *  - kind 默认 'cron'（当前唯一支持的 kind）
- *  - effort 通过 zod enum 提前白名单校验（runner 也校验，UI 也校验，三道防线）
- *  - notify 是嵌套对象 `{desktop, feishu}`，与 Phase 1 Schedule 类型一致
- *  - timezone 必须是 IANA tz id（'Asia/Shanghai' / 'America/New_York' 等）；
- *    cron parser 验证不通过时 scheduler.create() 抛 'invalid timezone' →
- *    INVALID_PARAMS
- */
-
 import { z } from 'zod';
 
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
-import { assertCronAndTimezoneValid, buildJsonResult, withScheduler } from './_shared.js';
+import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
 import { isLocalDevice, runOnDevice } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
@@ -248,6 +233,20 @@ export function registerScheduleCreateTool(
         })
         .optional()
         .describe('通知开关。省略时由执行设备的能力决定默认值'),
+      groupDelivery: z
+        .strictObject({
+          groupId: z.string().uuid().describe('目标 Cindy 群聊 ID（UUID，可先用 cindy_helper list_groups 查询）'),
+          threadRootId: z.string().uuid().optional().describe('可选：目标群内话题根消息 ID（UUID）；省略则发到主群时间线'),
+          sender: z
+            .enum(['assistant', 'bot'])
+            .optional()
+            .describe('群内发送身份：assistant=群里 @Cindy，bot=已入群伙伴（伙伴会话里省略时默认 bot 并取当前伙伴，否则默认 assistant）'),
+          botId: z.string().min(1).max(128).optional().describe('sender=bot 时的伙伴 ID；伙伴会话内省略时自动取当前伙伴'),
+          groupName: z.string().min(1).max(128).optional().describe('可选：目标群名称（仅用于离线展示）'),
+        })
+        .nullable()
+        .optional()
+        .describe('可选：将自动化结果自动投递到指定 Cindy 群聊（以群 @Cindy 或已入群伙伴身份发，不借用人类账号）。绑定在群内会话上时即使省略也会自动识别回投原群。'),
       expireAt: z
         .number()
         .int()
@@ -268,6 +267,13 @@ export function registerScheduleCreateTool(
         };
         device?: string;
       };
+      if (rest.groupDelivery) {
+        try {
+          rest.groupDelivery = await resolveGroupDeliveryInput(rest.groupDelivery, deps, getSessionContext?.());
+        } catch (err) {
+          return buildJsonResult({ ok: false, ...classifySchedulerError(err) }, true);
+        }
+      }
       if (!isLocalDevice(device)) {
         try {
         if (bindToCurrentSession) {
@@ -294,7 +300,6 @@ export function registerScheduleCreateTool(
           if (!input.scriptConfig?.command?.trim() || !(input.workingDir ?? '').trim()) {
             throw new Error('invalid request: executionMode="script" 需要 scriptConfig.command 和目标电脑上已存在的 workingDir');
           }
-          // Older receiving devices may still require an explicit empty string.
           input = { ...input, prompt: input.prompt ?? '', workspaceKind: 'project' };
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
@@ -348,9 +353,6 @@ export function registerScheduleCreateTool(
             throw new Error('invalid request: dedicatedSession.baseRef 不能与 useWorktree=false 同时使用');
           }
         }
-        // script 模式工具层前置校验(引擎也校验,这里保证报错落 INVALID_PARAMS 且
-        // 消息可直接指导模型自纠;agent 模式则补回 prompt 非空校验——schema 里
-        // prompt 已放宽为 optional 以兼容 script 模式)。
         if ((input.executionMode ?? 'agent') === 'script') {
           if (!input.scriptConfig?.command?.trim()) {
             throw new Error('invalid request: executionMode="script" 需要 scriptConfig.command');
@@ -368,8 +370,6 @@ export function registerScheduleCreateTool(
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
         }
         if (input.intervalMs !== undefined || dedicatedSession) {
-          // intervalMs 模式下引擎不解析 cronExpr / timezone,工具层补回这道校验;
-          // dedicatedSession 模式下提前校验,避免无效 cron/timezone 造成无谓建任务再回滚。
           assertCronAndTimezoneValid(input.cronExpr, input.timezone);
         }
         if (input.preRunHook?.command?.trim() && !deps.hookScript?.stabilizeCommand) {
@@ -378,9 +378,6 @@ export function registerScheduleCreateTool(
           );
         }
         if (bindToCurrentSession) {
-          // 代码确定地把"跟进当前对话"翻成 targetSessionId,杜绝 agent 复用上下文里
-          // 过期的 session id 绑错会话(fork / 接管场景尤其容易踩)。识别不到当前会话
-          // 时报错(消息含 "invalid" → INVALID_PARAMS)而非静默绑错。
           const sessionId = getSessionContext?.().sessionId;
           if (!sessionId) {
             throw new Error(
@@ -442,6 +439,9 @@ export function registerScheduleCreateTool(
           input = { ...withoutDir, useWorktree: false, targetSessionId: provisioned.sessionId };
         }
         const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
+        const authorizeGroupDelivery = getSessionContext
+          ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
+          : undefined;
         let created;
         try {
           if (input.preRunHook?.command?.trim()) {
@@ -456,7 +456,9 @@ export function registerScheduleCreateTool(
             const source = await deps.getSessionProject(caller);
             if (!source.remoteHostId && source.projectDir) input = { ...input, inheritedProjectDir: source.projectDir };
           }
-          created = await scheduler.create(input);
+          created = await (caller && input.targetSessionId === caller && deps.withReplyOrigin
+            ? deps.withReplyOrigin(caller, () => scheduler.create(input))
+            : scheduler.create(input));
         } catch (err) {
           if (provisioned) {
             await provisioned.rollback().catch(() => undefined);
@@ -467,6 +469,7 @@ export function registerScheduleCreateTool(
           await provisioned.commit();
         }
         await authorizeDelivery?.(created);
+        await authorizeGroupDelivery?.(created);
         const withWarning = await attachMultiPrSessionWarning(scheduler, created);
         if (!provisioned) return withWarning;
         return {

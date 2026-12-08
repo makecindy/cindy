@@ -6,9 +6,6 @@ import { buildAgentCapabilitiesCacheKey, commitAgentCapabilities, getAgentCapabi
 import { cacheNewSessionHostDefaults, clearNewSessionHostDefaults, getNewSessionHostDefaults } from '@/session/newSessionHostDefaultsCache';
 import { activateColdStartScope, clearColdStartAccount, coldStartRelayKey, flushColdStartCache, getColdStartValue, installColdStartStorage, LAST_SESSION_WINDOW_MS, putColdStartValue } from '@/session/mobileColdStartCache';
 
-// 生产入口：取主机目录、能力和默认模型后重新挂载存储，检查冷启动可选项及真实落盘数据。
-// 依据 P1-4 与 engineering-conventions §8。原有缓存测试只驱逐内存，没有覆盖持久化、迟到读与跨域。
-// 最小输入为同名设备、两个认证域及一个含敏感字段的目录。tier: unit，无网络或原生设备。
 const entries = new Map<string, string>();
 const store = {
   getItem: vi.fn(async (key: string) => entries.get(key) ?? null),

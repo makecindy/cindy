@@ -90,12 +90,6 @@
     "authTrial": "Interactive demo only. No third-party site opens or real account connects.",
     "authConnected": "Connected",
     "authDisconnected": "Not connected",
-    "cliDetect": {
-      "groupLabel": "CLIs on Cloud Cindy",
-      "action": "Use its account",
-      "hintLoggedIn": "{{cli}} is signed in on Cloud Cindy. You can connect with that account",
-      "hintInstalled": "{{cli}} is installed on Cloud Cindy"
-    },
     "mcpCredentials": "Authentication",
     "mcpCredentialsAfterSave": "After saving, add credentials under Authentication.",
     "mcpClearCredentialsBeforeUrl": "Remove the saved token and headers before changing the URL.",

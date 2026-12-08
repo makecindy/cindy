@@ -433,6 +433,11 @@
     "waitingMessage": "送信待ちのメッセージ:{{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "{{from}} から {{to}} に移動しました",
+      "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
+      "anotherComputer": "別のコンピューター"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}} がこのタスクに {{model}} を選びました",
       "kept": {

@@ -7,20 +7,19 @@ import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
 import { invalidateSessionScrollBookmark } from '@/lib/sessionScrollStore';
 import { toast } from '@/lib/toast';
-import { readRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
-import { markScheduleRunsReadAndSync } from '@/features/scheduler/lib/scheduleRunReadSync';
+import { readAndSyncRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
+import {
+  formatScheduleReadSyncError,
+  markScheduleRunsReadAndSync,
+} from '@/features/scheduler/lib/scheduleRunReadSync';
 import { getPublishedAutomationScheduleSessionIndex } from './useAutomationScheduleSessionIndex';
 
 const log = createLogger('sessionReadActions');
 
 export function useMarkSessionsRead() {
   const { t } = useTranslation();
-  // Marks tasks read: clears their attention, dismisses pending alerts and marks unread
-  // automation runs read on the computer that owns them. `announce` shows the read count.
   const markSessionsRead = useCallback(
     async (sessionIds: readonly string[], deviceId: string | undefined, { announce }: { announce: boolean }) => {
-      // 远程任务拿不到被控端的 pending-alerts 处置通道，用户显式标已读即按 explicit
-      // 清除（对错误提醒同样生效），并经既有已读回执桥接到所属电脑。
       clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
       if (!deviceId) {
         for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
@@ -39,27 +38,54 @@ export function useMarkSessionsRead() {
       let index = getPublishedAutomationScheduleSessionIndex();
       if (deviceId) {
         try {
-          index = await readRemoteScheduleIndex(deviceId);
+          const synced = await readAndSyncRemoteScheduleIndex(deviceId);
+          if (synced.status !== 'ok') {
+            log.warn('remote schedule index sync superseded', { deviceId, status: synced.status });
+            toast.error(
+              announce
+                ? t('ccAgent.layout.markAllReadFailed', {
+                    error: formatScheduleReadSyncError(t, { failed: [], refreshResult: synced.status }),
+                  })
+                : t('ccAgent.sidebar.inbox.completeFailed'),
+            );
+            return false;
+          }
+          index = synced.index;
         } catch (error) {
-          toast.error(t('ccAgent.layout.markAllReadFailed', { error: String(error) }));
+          log.warn('remote schedule index read failed', { deviceId, error });
+          toast.error(
+            announce
+              ? t('ccAgent.layout.markAllReadFailed', {
+                  error: formatScheduleReadSyncError(t, {
+                    failed: [],
+                    firstError: error instanceof Error ? error.message : String(error),
+                  }),
+                })
+              : t('ccAgent.sidebar.inbox.completeFailed'),
+          );
           return false;
         }
       }
       const unreadRunIds = sessionIds.flatMap(id => index.get(id)?.unreadRunIds ?? []);
-      if (!deviceId && unreadRunIds.length === 0) {
+      if (unreadRunIds.length === 0) {
         for (const id of sessionIds) invalidateSessionScrollBookmark(id, deviceId);
         return true;
       }
-      // Refresh the remote mirror even on a no-op: another device may already have read the run.
-      const { processed, failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
+      const { processed, failed, firstError, refreshResult } = await markScheduleRunsReadAndSync(
+        unreadRunIds,
+        deviceId,
+      );
       if (announce && processed.length > 0 && firstError === undefined) {
         toast.success(t('ccAgent.layout.markedAsRead', { count: processed.length }));
       }
       if (failed.length > 0 || firstError !== undefined) {
+        log.warn('mark schedule runs read failed', { deviceId, failed, firstError, refreshResult });
         toast.error(
-          t('ccAgent.layout.markAllReadFailed', {
-            error: firstError ?? String(failed.length),
-          }),
+          announce
+            ? t('ccAgent.layout.markAllReadFailed', {
+                error: formatScheduleReadSyncError(t, { failed, firstError, refreshResult }),
+              })
+            : t('ccAgent.sidebar.inbox.completeFailed'),
         );
       }
       const succeeded = failed.length === 0 && firstError === undefined;

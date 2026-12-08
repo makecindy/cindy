@@ -5,14 +5,8 @@ import { makerApiForSticky } from '@/lib/makerTransport';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { BotDelegationView } from '../../../shared/botDelegation';
 
-/**
- * Read-only view of the V1 background tasks ("委派") a teammate chat started. Nothing creates or
- * updates these rows any more, so each parent session is read once and shared by its cards and the
- * glance; no push subscription. An older remote host may still run tasks: a reconnect re-reads.
- */
 interface SessionEntry {
   rows: BotDelegationView[];
-  /** The first read has landed (success or failure): a missing row is then a definite "unknown". */
   resolved: boolean;
   stale: boolean;
   listeners: Set<() => void>;
@@ -34,7 +28,6 @@ async function read(sessionId: string, entry: SessionEntry): Promise<void> {
   try {
     const result = await makerApiForSticky(sessionId).listBotDelegations(sessionId);
     if (!current()) return;
-    // A failed read keeps what was already shown.
     if (result.ok) entry.rows = result.delegations;
     entry.stale = !result.ok;
   } catch {
@@ -70,14 +63,11 @@ function subscribe(sessionId: string, listener: () => void): () => void {
 }
 
 export interface BotDelegationRecord {
-  /** The stored row; null until read, or when this card's row is not found. */
   row: BotDelegationView | null;
-  /** `resolved && row === null` means the task cannot be verified. */
   resolved: boolean;
   stale: boolean;
 }
 
-/** One stored background task of a teammate chat, for its history card. */
 export function useBotDelegationRecord(sessionId: string | null, delegationId: string): BotDelegationRecord {
   const [record, setRecord] = useState<BotDelegationRecord>({ row: null, resolved: false, stale: false });
   const snapshot = useCallback((): BotDelegationRecord => {
@@ -99,7 +89,6 @@ export function useBotDelegationRecord(sessionId: string | null, delegationId: s
   return record;
 }
 
-/** Every stored background task of a teammate chat (the glance's outputs). */
 export function useBotDelegationRecords(sessionId: string | null): readonly BotDelegationView[] {
   const [rows, setRows] = useState<readonly BotDelegationView[]>([]);
   useEffect(() => {

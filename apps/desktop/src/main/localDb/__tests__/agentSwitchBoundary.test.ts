@@ -1,17 +1,3 @@
-/**
- * agentSwitchBoundary.test.ts
- * ---------------------------------------------------------------------------
- * 单元测试「位置提示行不是引擎切换边界」的两条判定:
- *   - SQL 片段(NOT_POSITION_HINT_SQL):真实 SQLite 上按 role 过滤边界行,
- *     位置提示行(switchReason='start-failed')被排除,真正的边界行照旧命中;
- *   - 行扫描判定(isPositionHintContent):同一份 content 的两种读法口径一致。
- *
- * 业务背景:供应商组换机后那一台没启动成功时补的「这一轮实际跑在哪」是位置提示行,
- * 不是引擎切换边界,跨过它复制历史不会混引擎,不该拦住回退/分叉/停泊绑定。
- *
- * tier:unit(独立内存 SQLite + 纯函数,不碰真实数据库与进程)。
- */
-
 import Database from 'better-sqlite3';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -57,7 +43,6 @@ describe('NOT_POSITION_HINT_SQL (位置提示行不是引擎切换边界)', () =
         ))
         .all()
         .map(row => row.id);
-      // 位置提示行被排除；真正的边界行和解析不出来的行都保守地留着。
       expect(rows).toEqual(['real', 'broken']);
     } finally {
       sqlite.close();

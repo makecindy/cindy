@@ -1,0 +1,129 @@
+import { mailTextParagraphs } from './mailTextEdit.js';
+import { forwardedRequestDisplayText, isHookSchedulerOrigin } from './messageSource.js';
+import { stripChatQuoteMarkerLines } from './chatQuotes.js';
+
+export interface OrcaCommunicationContent {
+  orcaSource: 'lead' | 'worker';
+  content: string;
+}
+
+export function isOwnImSender(origin?: { sender?: { isOwner: boolean } }): boolean {
+  return !origin?.sender || origin.sender.isOwner;
+}
+
+export function parseOrcaCommunicationContent(content: string): OrcaCommunicationContent | null {
+  try {
+    const parsed = JSON.parse(content) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    if (record.orcaSource !== 'lead' && record.orcaSource !== 'worker') return null;
+    if (typeof record.content !== 'string') return null;
+    return {
+      orcaSource: record.orcaSource,
+      content: record.content,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function stripThreadContextPrefix(text: string): string {
+  const opening = '<thread_context>';
+  const closing = '</thread_context>';
+  if (!text.startsWith(opening)) return text;
+  const end = text.indexOf(closing, opening.length);
+  if (end < 0) return text;
+  const rest = text.slice(end + closing.length).trimStart();
+  const hint = '(thread 历史中的';
+  if (rest.startsWith(hint)) {
+    for (let i = hint.length; i < rest.length; i++) {
+      const char = rest[i];
+      if (char === ')') return rest.slice(i + 1).trimStart();
+      if (char === '\r' || char === '\n' || char === '\u2028' || char === '\u2029') break;
+    }
+  }
+  return rest;
+}
+
+export function isFeishuIm(im: string | undefined): boolean {
+  return im === 'feishu' || im === 'lark';
+}
+
+const paragraphFormattingTags = /<\/?(?:p|strong|b|em|i|s|u|del|sub|sup|span)\s*>|<br\s*\/?>/gi;
+const remainingMarkup = /<(?:[!?]|\/?[a-z][\w:-]*(?:[\s/>]|$))/i;
+function hasCodeWithMarkup(text: string): boolean {
+  if (text.includes('```')) return true;
+  let inCode = false;
+  let hasMarkup = false;
+  for (const char of text) {
+    if (char === '`') {
+      if (inCode && hasMarkup) return true;
+      inCode = true;
+      hasMarkup = false;
+    } else if (char === '\r' || char === '\n') {
+      inCode = false;
+      hasMarkup = false;
+    } else if (inCode && char === '<') {
+      hasMarkup = true;
+    }
+  }
+  return false;
+}
+
+export function paragraphsAsText(fragment: string): string {
+  if (hasCodeWithMarkup(fragment) || remainingMarkup.test(fragment.replace(paragraphFormattingTags, ''))) {
+    return fragment;
+  }
+  const text = mailTextParagraphs(fragment, { preserveMultilineWhitespace: true })
+    .map((paragraph) => paragraph.text).join('\n\n');
+  return text.trim() ? text : fragment;
+}
+
+function displayImParagraphs(im: string | undefined, text: string): string {
+  if (!isFeishuIm(im)) return text;
+  const fragment = text.trim();
+  if (!/^<p(?:\s[^>]*)?>/i.test(fragment) || !/<\/p>$/i.test(fragment)) return text;
+  return paragraphsAsText(fragment);
+}
+
+export interface UserDisplayTextSource {
+  content: string;
+  hookSource?: { im?: string; userText?: string } | null;
+  automationOrigin?: { kind: string };
+}
+
+export function resolveUserDisplayText(
+  source: UserDisplayTextSource,
+  orcaCommunication: OrcaCommunicationContent | null = parseOrcaCommunicationContent(
+    source.content,
+  ),
+): string {
+  const rawDisplayContent = orcaCommunication?.content ?? source.content;
+  if (!source.hookSource) return source.automationOrigin?.kind === 'session'
+    ? forwardedRequestDisplayText(rawDisplayContent) : rawDisplayContent;
+  return displayImParagraphs(
+    source.hookSource.im,
+    source.hookSource.userText ?? stripThreadContextPrefix(rawDisplayContent).trim(),
+  );
+}
+
+export function isOwnQuestion(source: {
+  sourcePlugin?: unknown;
+  sharedAuthorName?: string;
+  automationOrigin?: unknown;
+  hookSource?: { origin?: { sender?: { isOwner: boolean } } } | null;
+}, orca: OrcaCommunicationContent | null): boolean {
+  return !orca && !source.sourcePlugin && !source.sharedAuthorName
+    && (!source.automationOrigin || (Boolean(source.hookSource) && isHookSchedulerOrigin(source.automationOrigin)))
+    && isOwnImSender(source.hookSource?.origin);
+}
+
+export const NAV_RAIL_PROMPT_MAX_CHARS = 160;
+export function promptPreviewLine(visibleText: string, isOwn = false): string {
+  const lines = stripChatQuoteMarkerLines(visibleText).split('\n');
+  const ownLines = lines.filter((line) => line.trim() && !line.trimStart().startsWith('>'));
+  const own = isOwn ? ownLines.join(' ') : ownLines[0];
+  const anyLine = lines.find((line) => line.trim()) ?? '';
+  const preview = (own || anyLine).replace(/^\s*>\s?/, '').trim();
+  return isOwn ? preview.replace(/\s+/g, ' ').slice(0, NAV_RAIL_PROMPT_MAX_CHARS) : preview;
+}

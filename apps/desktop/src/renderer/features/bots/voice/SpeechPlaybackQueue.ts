@@ -4,11 +4,6 @@ import type { SpeechPlayer } from './PcmSpeechPlayer';
 type Segment = { text: string; streaming: boolean };
 type Prepared = { requestId: string; ready: Promise<SpeechStartResult | { error: unknown }> };
 
-/** Ordered playback with one bounded lookahead. Text may keep arriving while
- * audio plays; an empty queue is not the end of an unfinished model reply.
- * HTTP adapters share this scheduler; native text-streaming adapters can later
- * replace preparation without owning a second player or interruption lifecycle.
- */
 export class SpeechPlaybackQueue {
   private queued: Segment[] = [];
   private prepared: Prepared[] = [];
@@ -39,8 +34,6 @@ export class SpeechPlaybackQueue {
     if (this.cancelled) return;
     this.queued.push(...texts.map((text) => ({ text, streaming: !complete })));
     this.complete ||= complete;
-    // Once done is known, queued text no longer bypasses outgoing processing.
-    // Only the tracker can declare completion, after ghostReplyPending clears.
     if (complete) for (const segment of this.queued) segment.streaming = false;
     this.pump();
   }
@@ -81,7 +74,6 @@ export class SpeechPlaybackQueue {
           ...(segment.streaming ? { streaming: true } : {}),
         })
         .catch((error: unknown) => ({ error }));
-      // Observe rejection immediately, even if playback never reaches this segment.
       this.prepared.push({ requestId, ready });
     }
   }

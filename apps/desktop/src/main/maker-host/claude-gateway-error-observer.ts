@@ -1,11 +1,3 @@
-/**
- * Claude Opus 套餐错误观察器。
- *
- * 路由 transform 与响应 observer 通过 proxy reqId 关联，只有同一个 Opus 请求
- * 确认走 Gateway 或 Claude.ai 订阅且收到特定 400 套餐错误时才留下待消费证据。
- * terminal event 到达时还要求它仍是该会话最新请求；后续 retry / tool 请求会使旧证据失效。
- */
-
 import type { ResponseObserver, ResponseObserverCtx } from '@cindy/anthropic-compat-proxy';
 
 import {
@@ -88,7 +80,6 @@ export function createClaudeGatewayErrorObserver(): ResponseObserver {
   };
 }
 
-/** terminal error 转发点一次性消费；后续请求已开始时保守放弃旧证据。 */
 export function consumeClaudeOpusPlanMismatch(
   sessionId: string,
 ): ClaudeOpusPlanMismatchReason | null {

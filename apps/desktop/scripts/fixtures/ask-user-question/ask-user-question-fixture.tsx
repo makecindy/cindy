@@ -298,7 +298,7 @@ void mountPage({
     }} />
     <AskUserQuestionBubble sessionId="question-evidence" message={{
       clientId: 'question-combo-image', role: 'ask_user', content: '', isStreaming: false,
-      askUserStatus: 'answered', askUserQuestions: [{ question: '你希望按哪一版调整？' }],
+      askUserStatus: 'answered', askUserQuestions: [{ question: '你希望按哪一版调整？', options: [{ label: '可以，按这版实现' }] }],
       askUserAnswers: { '你希望按哪一版调整？': JSON.stringify(['可以，按这版实现', '按钮位置参考附图 MARK-B']) },
       askUserImages: [{ url: FIXTURE_IMAGE_B, mimeType: 'image/svg+xml', originalName: 'layout-b.png' }],
     }} />

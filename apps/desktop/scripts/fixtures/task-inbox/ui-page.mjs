@@ -16,7 +16,6 @@ export default {
     },
     structure: {
       about: 'Switch modes and filter automation tasks from the inbox menu',
-      // Leave room next to the sidebar for its cascading desktop menus.
       viewport: { width: 880, height: 560 },
     },
     list: { about: 'Default list-row presentation with inbox actions at narrow width' },
@@ -164,7 +163,6 @@ export default {
       assert.equal(await doneTarget.getByRole('button', { name: snoozeLabel, exact: true }).count(), 1);
       await ui.capture('offline-actions');
 
-      // Queue offline Complete -> moves to Archived with pending-archive subtitle
       await doneTarget.getByRole('button', { name: completeLabel, exact: true }).click();
       const archivedSection = page.locator('section > button')
         .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.archived') }).locator('..');
@@ -172,7 +170,6 @@ export default {
       await archivedSection.locator('[data-session-id="offline-done-target"]').waitFor();
       await archivedSection.getByText(await ui.t('ccAgent.sidebar.inbox.pendingArchiveSync')).waitFor();
 
-      // Queue offline Snooze -> moves to Snoozed with pending-sync indicator
       await snoozeTarget.hover();
       await snoozeTarget.getByRole('button', { name: snoozeLabel, exact: true }).click();
       await page.getByRole('menuitem').filter({ hasText: await ui.t('ccAgent.sidebar.inbox.tomorrow') }).click();
@@ -183,7 +180,6 @@ export default {
       await snoozedSection.getByText(new RegExp(await ui.t('ccAgent.sidebar.inbox.pendingSync'))).waitFor();
       await ui.capture('offline-queued-states');
 
-      // Offline Undo on queued Complete restores it back to Pending
       await doneTarget.hover();
       await doneTarget.getByRole('button', { name: unarchiveLabel, exact: true }).click();
       const pendingSection = page.locator('section > button')
@@ -200,11 +196,9 @@ export default {
       await pinnedRow.waitFor();
       await pinnedChild.waitFor();
       await inboxRow.waitFor();
-      // Same inbox display rules: no inline project name and no automation mark in pinned rows.
       assert.equal(await pinnedScope.locator('[data-project-source]').count(), 0, 'No project name beside pinned titles in inbox mode');
       assert.equal(await pinnedScope.locator('.lucide-timer').count(), 0, 'No automation mark in pinned rows in inbox mode');
       await pinnedRow.hover();
-      // The sole difference from inbox rows: no Snooze, Done, More, or Archive buttons on hover.
       const doneLabel = await ui.t('ccAgent.sidebar.inbox.complete');
       const snoozeLabel = await ui.t('ccAgent.sidebar.inbox.snooze');
       const moreLabel = await ui.t('ccAgent.sidebar.sessionMenu.moreActions');
@@ -216,7 +210,6 @@ export default {
         assert.equal(await row.getByRole('button', { name: moreLabel, exact: true }).count(), 0);
         assert.equal(await row.getByRole('button', { name: archiveLabel, exact: true }).count(), 0);
       }
-      // Regular inbox rows right below still expose Snooze + Done on hover.
       await inboxRow.hover();
       assert.equal(await inboxRow.getByRole('button', { name: snoozeLabel, exact: true }).count(), 1);
       assert.equal(await inboxRow.getByRole('button', { name: doneLabel, exact: true }).count(), 1);
@@ -230,7 +223,6 @@ export default {
       await working.locator('> button').click();
       await page.locator('[data-session-id="ready"]').click();
       await scroller.evaluate((node) => { node.scrollTop = 0; });
-      // Reading a row inside the list must allow it to change sections.
       await page.locator('[data-session-id="ready"]').hover({ position: { x: 30, y: 10 } });
       await page.evaluate(() => window.__replyToReady());
       await working.locator('[data-session-id="ready"]').waitFor();
@@ -250,7 +242,6 @@ export default {
       await page.getByRole('button', { name: await ui.t('featureIntro.taskInbox.start'), exact: true }).click();
       await intro.waitFor({ state: 'detached' });
       assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
-      // Shown once: leaving and entering again goes straight to the inbox.
       await toggle.click();
       await toggle.click();
       assert.equal(await intro.count(), 0);
@@ -263,7 +254,6 @@ export default {
       await project.click();
       assert.equal(await inbox.count(), 0);
       await ui.capture('task-list-mode');
-      // The toggle at the right end of the top chrome row switches modes and shows pressed in the inbox.
       const toggle = page.locator('[data-task-list-mode-toggle]');
       assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
       assert.ok(await toggle.getAttribute('aria-description'), 'Unread inbox result in task list mode');
@@ -283,7 +273,6 @@ export default {
         .filter({ hasText: await ui.t('ccAgent.sidebar.inbox.archived') })
         .click();
       await page.locator('[data-session-id="done"]').waitFor();
-      // The project icon is enough: no project name beside inbox titles (2026-11-18 user decision).
       assert.equal(await page.locator('[data-project-source]').count(), 0, 'No project name beside inbox titles');
       await ui.capture('inbox-mode');
       const pending = page.locator('section > button').filter({ hasText: await ui.t('ccAgent.sidebar.inbox.inbox') });
@@ -295,8 +284,6 @@ export default {
       const menuRow = async (key) => page.getByRole('menuitem', { name: new RegExp(`^${await ui.t(key)}`) });
       const modeChoice = async (mode) =>
         page.getByRole('radio', { name: await ui.t(`ccAgent.sidebar.taskListMode.${mode}`), exact: true });
-      // The menu keeps the list mode switch and shows each mode its own rows (2026-11-28 user decision).
-      // Wait for each open and close to finish: keys sent while a panel is still animating go astray.
       async function openSettings() {
         await settings.focus();
         await settings.press('Enter');
@@ -311,7 +298,6 @@ export default {
         assert.equal(await page.getByRole('menuitem', { name: taskStatusHeading }).count(), inboxMode ? 0 : 1);
         assert.equal(await (await modeChoice('inbox')).getAttribute('aria-checked'), String(inboxMode));
       }
-      // What to hide is its own row beside the filters, checked like the grouping choices.
       async function openHidden(inboxMode = true) {
         await openMenu(inboxMode);
         await (await menuRow('ccAgent.sidebar.hideHeading')).press('ArrowRight');
@@ -336,7 +322,6 @@ export default {
       assert.equal(await hide.getAttribute('aria-checked'), 'false');
       await hide.click();
       await report.waitFor({ state: 'detached' });
-      // Every teammate's tasks are hidden from the same submenu (2026-11-28 user decision).
       await page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.hideOptions.teammates'), exact: true }).click();
       await teammate.waitFor({ state: 'detached' });
       await page.locator('[data-session-id="ready"]').waitFor();
@@ -345,14 +330,12 @@ export default {
       await toggle.click();
       await pending.waitFor();
       assert.equal(await report.count(), 0);
-      // Each mode keeps its own hidden kinds: showing automations again here leaves the task list as it was.
       await openHidden();
       await hide.click();
       await report.waitFor();
       assert.equal(Number(await pending.locator('span').last().innerText()), count);
       await closeMenu();
 
-      // Row style is chosen in place, and each mode keeps its own.
       const rowStyle = async (key) => page.getByRole('radio', { name: await ui.t(key), exact: true });
       const compact = 'ccAgent.sidebar.viewStyleList';
       const wide = 'ccAgent.sidebar.viewStyleListWide';
@@ -368,14 +351,12 @@ export default {
       await pending.waitFor();
       await openSettings();
       assert.equal(await (await rowStyle(compact)).getAttribute('aria-checked'), 'true', 'Inbox restores its row style');
-      // 「收件箱使用技巧」 reopens the introduction, which otherwise shows once per computer.
       await (await menuRow('ccAgent.sidebar.taskListMode.inboxTips')).click();
       const introduction = page.getByRole('dialog', { name: await ui.t('featureIntro.taskInbox.title') });
       await introduction.waitFor();
       await page.keyboard.press('Escape');
       await introduction.waitFor({ state: 'detached' });
       await openSettings();
-      // The switch inside the menu changes the list and the menu's own rows without closing it.
       await (await modeChoice('tasks')).click();
       await project.waitFor();
       assert.equal(await page.getByRole('menuitem', { name: taskStatusHeading }).count(), 1);
@@ -384,8 +365,6 @@ export default {
       return;
     }
 
-    // Hidden inbox actions must not reserve a second column beside the task row.
-    // Check a non-hovered row after focusing a different task so keyboard actions remain covered.
     await page.mouse.move(1, 639);
     const ready = page.locator('[data-session-id="ready"]');
     const sectionHeader = page.locator('section > button').first();
@@ -410,14 +389,11 @@ export default {
     await workingSection.locator('[data-session-id="following"]').waitFor();
     assert.equal(await workingSection.locator('[data-session-id="running"]').count(), 1);
     assert.equal(await workingSection.locator('[data-session-id="waiting"]').count(), 0);
-    // Schedules have loaded ('following' sits in Working). The inbox still shows no automation
-    // mark, although 'ready' and 'following' are bound to automations (2026-11-18 user decision).
     for (const key of ['ccAgent.sidebar.scheduleBinding.viewTask', 'ccAgent.sidebar.scheduleBinding.label']) {
       assert.equal(await page.locator(`[aria-label="${await ui.t(key)}"]`).count(), 0, 'No automation mark in inbox rows');
     }
     await ui.capture('all-sections');
     await ready.hover();
-    // Inbox shows a one-click Done instead of the two-step archive.
     const archiveLabel = await ui.t('ccAgent.sidebar.inbox.complete');
     const snoozeLabel = await ui.t('ccAgent.sidebar.inbox.snooze');
     const pinned = page.locator('[data-session-id="waiting"]');
@@ -434,8 +410,6 @@ export default {
     await page.getByRole('menuitem', { name: snoozeLabel, exact: true }).waitFor();
     await ui.capture('context-menu');
     await page.keyboard.press('Escape');
-    // One click on Done archives at once (even for the open task). The list holds still while
-    // hovered, but an explicit Done leaves its slot immediately; restore brings it back.
     await ready.hover();
     await ready.getByRole('button', { name: archiveLabel, exact: true }).click();
     const archivedSection = page.locator('section > button')
@@ -513,7 +487,6 @@ export default {
       expectedCustom,
     );
     assert.equal(await dialog.count(), 0);
-    // A pinned task snoozes like any other; the write carries only the snooze, so it stays pinned.
     const pinnedTask = page.locator('[data-session-id="waiting"]');
     await pinnedTask.hover();
     await pinnedTask.getByRole('button', { name: snoozeLabel, exact: true }).click();

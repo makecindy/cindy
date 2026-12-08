@@ -1,22 +1,13 @@
 import { isCanonicalBase64 } from '@cindy/maker-shared';
 
-/**
- * Bytes supplied by the plugin itself, never a Host path, URL or existing media URI.
- * The Host decides from the bytes whether it is an image, audio/video or another file;
- * the plugin never reports a MIME type.
- */
 export interface PluginMessageAttachment {
   base64: string;
   name?: string;
 }
-/** Kinds the Host accepts, as reported by `tasks.capabilities().messageAttachments.kinds`. */
 export const PLUGIN_ATTACHMENT_KINDS = ['image', 'video', 'audio', 'file'] as const;
-/** One attachment: the same 30 MiB cap Cindy's own IM channels apply to inbound files. */
 export const PLUGIN_ATTACHMENT_MAX_ITEM_BYTES = 30 * 1024 * 1024;
-/** One send: shown attachments and model-only context attachments together. */
 export const PLUGIN_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
 export const PLUGIN_ATTACHMENT_MAX_COUNT = 10;
-/** Model-only reference attachments (group history, quoted messages); `tasks.send` only. */
 export const PLUGIN_CONTEXT_ATTACHMENT_MAX_COUNT = 10;
 
 export function pluginAttachmentDecodedBytes(base64: string): number {
@@ -38,7 +29,6 @@ function validList(value: unknown, maxCount: number): value is PluginMessageAtta
   if (value === undefined) return true;
   return Array.isArray(value) && value.length <= maxCount && value.every(validItem);
 }
-/** Total decoded bytes of one or more validated lists. */
 export function pluginAttachmentBytes(...lists: Array<PluginMessageAttachment[] | undefined>): number {
   return lists.reduce((total, list) =>
     total + (list ?? []).reduce((sum, item) => sum + pluginAttachmentDecodedBytes(item.base64), 0), 0);
@@ -46,7 +36,6 @@ export function pluginAttachmentBytes(...lists: Array<PluginMessageAttachment[] 
 export function validPluginMessageAttachments(value: unknown): value is PluginMessageAttachment[] | undefined {
   return validList(value, PLUGIN_ATTACHMENT_MAX_COUNT) && pluginAttachmentBytes(value) <= PLUGIN_ATTACHMENT_MAX_BYTES;
 }
-/** `tasks.send`: both lists are valid and share one byte budget. */
 export function validPluginMessageAttachmentSet(attachments: unknown, contextAttachments: unknown): boolean {
   return validList(attachments, PLUGIN_ATTACHMENT_MAX_COUNT)
     && validList(contextAttachments, PLUGIN_CONTEXT_ATTACHMENT_MAX_COUNT)

@@ -1,12 +1,3 @@
-/**
- * cindy_slack MCP server tests: 真 McpServer + InMemoryTransport 驱动三个网关
- * 工具, 假 SlackToolBridge 注入。覆盖:
- *   - slack_status: 本地不可用视角 / server status 合并 / 桥错误透传
- *   - slack_list_tools / slack_call_tool: 透传 + 参数组装
- *   - 桥缺失(null)fail-closed
- *   - 大结果泄洪: >50k 自动落盘 / 显式 out_file / 路径越界拒绝 / 无 workdir 截断
- */
-
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,9 +66,6 @@ function tmpWorkdir(): string {
 }
 
 describe('cindy_slack MCP server', () => {
-  // #7756 review: partial image filtering previously claimed an intact result.
-  // Unit MCP call: mixed valid/unsupported/over-count blocks expose omissions;
-  // large valid blocks share the existing inline budget. Existing test has one small image.
   it('fits large images to one budget and reports each omitted image', async () => {
     const image = { type: 'image', data: Buffer.alloc(160_000).toString('base64'), mimeType: 'image/png' };
     const { bridge } = makeBridge({ onCall: () => ({ ok: true, result: {
@@ -96,7 +84,6 @@ describe('cindy_slack MCP server', () => {
       } });
     } finally { await client.close(); }
   });
-  // Unit regression: the gateway previously serialized MCP image blocks into unreadable JSON.
   it('returns large image blocks directly while preserving text metadata', async () => {
     const data = Buffer.alloc(50_000, 1).toString('base64');
     const { bridge } = makeBridge({
@@ -191,8 +178,6 @@ describe('cindy_slack MCP server', () => {
     expect(r.hint).toContain('重新完成一次授权');
   });
 
-  // #8762: existing coverage only used the legacy `arguments` spelling. Drive
-  // tools/call through the real MCP schema so unknown-field stripping is exercised.
   it.each([
     { label: 'args object', input: { args: { channel_id: 'C1', limit: 10 } }, expected: { channel_id: 'C1', limit: 10 } },
     { label: 'stringified args', input: { args: '{"channel_id":"C1","limit":10}' }, expected: { channel_id: 'C1', limit: 10 } },
@@ -271,13 +256,12 @@ describe('cindy_slack MCP server', () => {
   it('自动泄洪撞上不可用 workingDir(如已删目录/远程路径): 降级截断而非 PATH_NOT_ALLOWED', async () => {
     const big = { blob: 'x'.repeat(60_000) };
     const { bridge } = makeBridge({ onCall: () => ({ ok: true, result: big }) });
-    // 不存在的 workingDir: resolvePathInsideRoot 会抛 PathBoundaryError
     const client = await connectServer({
       getBridge: () => bridge,
       workingDir: path.join(os.tmpdir(), 'lizi-slack-gone-' + Date.now().toString(36)),
     });
     const raw = await client.callTool({ name: 'slack_list_tools', arguments: {} });
-    expect(raw.isError).toBeUndefined(); // 数据已拿到, 不整体报错
+    expect(raw.isError).toBeUndefined();
     const r = firstText(raw) as { truncated: boolean; hint: string };
     expect(r.truncated).toBe(true);
     expect(r.hint).toContain('落盘未成功');
@@ -296,9 +280,6 @@ describe('cindy_slack MCP server', () => {
   });
 });
 
-// Unit, user-requested Slack attachment flow: the existing gateway tests only
-// exercise JSON forwarding. A binary bill, a DM and one parent message prove
-// which bytes reached which upload, and that a replay cannot post it twice.
 describe('Slack personal file delivery', () => {
   const uncertainReceipts = {
     repeated: 'File upload completed successfully!\nFile ID: F1\nFile ID: F1',
@@ -347,7 +328,6 @@ describe('Slack personal file delivery', () => {
         let body: unknown = { ok: true, files: [{ id: 'F1' }] };
         if (args?.name === 'slack_get_file_upload_url') {
           expect(args.arguments).toEqual({ filename: 'bill.pdf', content_length: bytes.length });
-          // Production MCP wraps the human-readable reservation in a JSON text block.
           const lines = [
             'Upload URL generated successfully!', '', 'File ID: F1',
             'Upload URL: ' + (scenario === 'wrong_origin' ? 'https://example.org/upload/v1/token'
@@ -482,7 +462,6 @@ describe('Slack personal file delivery', () => {
     writeFileSync(path.join(approved, 'bill.pdf'), 'approved bytes');
     writeFileSync(path.join(other, 'bill.pdf'), 'unapproved bytes');
     const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
-    // While the user is looking at the approval prompt, the approved folder is swapped for a link.
     setSessionPathAuthorizer(async () => {
       renameSync(approved, path.join(outside, 'approved-old'));
       symlinkSync(other, approved);

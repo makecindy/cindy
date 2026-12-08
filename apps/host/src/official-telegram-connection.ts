@@ -44,7 +44,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   const logger = createLogger('host:official-telegram');
   const feishuLogger = createLogger('host:official-feishu');
   const discordLogger = createLogger('host:official-discord');
-  // Server diagnostics may contain provider responses or authorization material.
   const log = {
     info() {},
     warn() { logger.warn('Official Telegram operation failed'); },
@@ -112,8 +111,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       discord?.notify(discordView);
       if (view.status === 'connected') identityRejection = null;
       const current = attempt;
-      // The shared manager creates an optimistic pending row with no attempt
-      // ID only when it actually writes a local start frame.
       if (current && view.binding?.state === 'pending' && view.binding.attemptId === null) {
         current.started = true;
       }
@@ -122,7 +119,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
         if (current.id === view.binding.attemptId && view.binding.state === 'awaiting_confirmation' &&
             !current.replacement) {
           current.replacement = true;
-          // The shared manager is still applying this provider frame.
           queueMicrotask(() => {
             try {
               if (listening && ports.isCurrent() && manager.snapshot().telegram.binding?.attemptId === current.id) {
@@ -236,8 +232,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     const current = { started: false, id: null as string | null, replacement: false };
     bindingCommandRunning = true;
     try {
-      // On an enabled lane, let any reconnect retire the cache before acting.
-      // The shared toggle starts a new attempt only after authoritative none.
       if (enabled) await waitForBinding(signal, view => !view.enabled || manager.providerBindingIsCurrent(telegram));
       assertCurrent();
       const before = snapshot();
@@ -288,7 +282,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   }
 
   return {
-    /** Only an owner-local control endpoint may call this function. */
     async control(action: string, bindingId?: unknown) {
       assertCurrent();
       switch (action) {

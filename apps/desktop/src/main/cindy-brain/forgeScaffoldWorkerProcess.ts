@@ -1,17 +1,3 @@
-/**
- * Forge scaffold 的 cwd-bound utility worker。
- *
- * 防御策略（见 plugin-security-and-authoring.md §Review 清单 6.5a）：
- *   mkdir(atomic no-clobber gate) → pre-check（fast fail）→ per-entry 操作 →
- *   post-loop verifyParent → dev/ino-guarded cleanup（仅 catch 失败时触发）→
- *   finally 清理 staging。
- * per-entry 复验（lstat + isDir + isSymlink + dev/ino + realpath in bigint）
- * 在每次 rename 前执行，缩窄 TOCTOU 窗口到单 await 边界。
- * 最后一个 per-entry 检查与最后一个 rename 之间的间隙是 Node.js 未暴露
- * renameat 的硬边界，不可消除——dev/ino-guarded cleanup 提供补偿控制。
- * 再增加 pre-check 不能关闭此间隙；安全方向是保持当前的 post-loop
- * verifyParent + identity-guarded cleanup，而不是叠加更多路径检查。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -109,12 +95,6 @@ async function run(request: Request): Promise<void> {
     if (!stagingStat.isDirectory() || stagingStat.isSymbolicLink()) {
       throw new Error('Forge scaffold staging directory changed');
     }
-    // Use mkdir as an atomic no-clobber gate: mkdir on the target name
-    // succeeds iff the target does not exist, and fails with EEXIST if it
-    // does (cross-platform, including POSIX where rename would silently
-    // replace an existing directory).  Once mkdir succeeds, the target is
-    // exclusively owned by this worker; rename each entry from staging
-    // into it, then rmdir the now-empty staging.
     try {
       await fs.promises.mkdir(request.targetName);
     } catch (error) {
@@ -128,10 +108,6 @@ async function run(request: Request): Promise<void> {
     let targetIno: bigint = 0n;
     try {
       await verifyParent(request.expectedParent);
-      // Validate that the just-created target is still a real directory
-      // owned by this worker before moving entries into it.  A concurrent
-      // process could delete the empty directory and replace it with a
-      // symlink/junction between mkdir and the rename loop.
       const targetStat = await fs.promises.lstat(request.targetName, { bigint: true });
       if (!targetStat.isDirectory() || targetStat.isSymbolicLink()) {
         throw new Error('Forge scaffold target replaced after mkdir');
@@ -140,10 +116,6 @@ async function run(request: Request): Promise<void> {
       targetDev = targetStat.dev;
       targetIno = targetStat.ino;
       for (const entry of await fs.promises.readdir(staging, { withFileTypes: true })) {
-        // Per-entry revalidation: a concurrent swap between the single-shot
-        // lstat check above and each rename would let path.join follow the
-        // swapped link. Re-check the target identity (dev/ino + realpath)
-        // before every file move.
         const currentStat = await fs.promises.lstat(request.targetName, { bigint: true });
         if (!currentStat.isDirectory() || currentStat.isSymbolicLink()) {
           throw new Error('Forge scaffold target identity changed during publish');
@@ -163,11 +135,6 @@ async function run(request: Request): Promise<void> {
       await fs.promises.rmdir(staging);
       staging = null;
     } catch (error) {
-      // Publish failed after mkdir: the partially-populated target must be
-      // cleaned up so it doesn't block the next scaffold attempt.
-      // Only remove the directory that we created — if the target was
-      // replaced by a concurrent process (different dev/ino), leave it
-      // alone rather than destroying another process's directory.
       try {
         const cleanupStat = await fs.promises.lstat(request.targetName, { bigint: true });
         if (
@@ -179,8 +146,6 @@ async function run(request: Request): Promise<void> {
           await fs.promises.rm(request.targetName, { recursive: true, force: true });
         }
       } catch {
-        // Cleanup is best-effort; the next scaffold attempt will also
-        // reject the TARGET_EXISTS state.
       }
       throw error;
     }
@@ -194,7 +159,6 @@ async function run(request: Request): Promise<void> {
           await fs.promises.rm(staging, { recursive: true, force: true });
         }
       } catch {
-        // Keep the boundary fail-closed; never retry cleanup through an unknown path.
       }
     }
   }

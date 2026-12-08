@@ -1,10 +1,4 @@
 import { agentIslandSettings } from './AgentIslandSection.settings-search';
-/**
- * AgentIslandSection — macOS Agent Island settings.
- *
- * The island is a native macOS surface, but renderer owns user preferences and
- * synchronizes them to main through the Agent Island preload API.
- */
 
 import { useTranslation } from 'react-i18next';
 import {
@@ -71,10 +65,7 @@ const MASCOT_ANIMATION_MODES = ['idle', 'working', 'waitingApproval', 'completed
 type MascotAnimationMode = typeof MASCOT_ANIMATION_MODES[number];
 type MascotAnimationSteps = Record<AgentIslandMascotSkin, number>;
 const MASCOT_PREVIEW_VIEWBOX_SIZE = 16;
-/** 键帽圆角:原 SVG rect rx=0.12(键帽 1.8x0.7),换算成 CSS 双轴百分比。 */
 
-// 眼睛几何与配色必须与原生侧 SpriteMascotConfig 保持一致
-// (native/agent-island/macos-agent-island-helper.swift)，否则设置页预览和灵动岛实际渲染会不一样。
 const MASCOT_PREVIEW_CONFIGS: Record<Exclude<AgentIslandMascotSkin, 'pululu'>, MascotPreviewConfig> = {
   cindy: {
     eyeColor: 'rgb(107 61 50)',
@@ -151,7 +142,6 @@ const MASCOT_PREVIEW_CONFIGS: Record<Exclude<AgentIslandMascotSkin, 'pululu'>, M
   },
 };
 
-/** 让各角色的预览动画错峰起步(按皮肤顺序轮转到不同动画模式)，新增皮肤自动纳入。 */
 const DEFAULT_MASCOT_ANIMATION_STEPS: MascotAnimationSteps = Object.fromEntries(
   AGENT_ISLAND_MASCOT_SKINS.map((skin, index) => [skin, index % MASCOT_ANIMATION_MODES.length]),
 ) as MascotAnimationSteps;
@@ -195,11 +185,9 @@ export function AgentIslandSection() {
   } = useAgentIslandSettings();
   const { t } = useTranslation();
   const [animationSteps, setAnimationSteps] = useState<MascotAnimationSteps>(DEFAULT_MASCOT_ANIMATION_STEPS);
-  // The character list is a disclosure: the card shows only the current character until opened.
   const [skinsOpen, setSkinsOpen] = useState(false);
   const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
   useEffect(() => {
-    // Searching a character name lands here; never hide what the search pointed at.
     if (searchEntry?.id === agentIslandSettings.skinLabel.id) setSkinsOpen(true);
   }, [searchEntry, searchActivation]);
   const [soundResetPending, setSoundResetPending] = useState(false);
@@ -285,7 +273,6 @@ export function AgentIslandSection() {
     setAnimationSteps((current) => advanceMascotAnimationStep(current, skin));
   }, []);
 
-  // Character and sounds stay reachable when only the Live Activity is on.
   const sharedVisible = enabled || (liveActivitySupported && liveActivity);
 
   if (!supported) {
@@ -304,9 +291,7 @@ export function AgentIslandSection() {
 
   return (
     <SettingsSection variant="page" title={t('settings.agentIsland.title')}>
-      {/* 几张卡片同属一组，彼此 14px */}
       <SettingsSection>
-        {/* Agent Notch's own options grow out of its card, so they read as part of it. */}
         <SettingsCard className="flex flex-col">
           <SettingsRow
             title={<span id={agentIslandSettings.enableLabel.targetId}>{t(agentIslandSettings.enableLabel.titleKey)}</span>}
@@ -341,7 +326,6 @@ export function AgentIslandSection() {
                   </div>
                 }
               />
-              {/* 显示器选择整宽放在说明下面，不是左右一行 */}
               <SettingsField
                 title={<span id={agentIslandSettings.displayLabel.targetId}>{t(agentIslandSettings.displayLabel.titleKey)}</span>}
                 hint={t(agentIslandSettings.displayLabel.descriptionKey)}
@@ -370,7 +354,6 @@ export function AgentIslandSection() {
           )}
         </SettingsCard>
 
-        {/* Independent of our own island: the system shows it even when ours is off. */}
         {liveActivitySupported && (
           <SettingsCard>
             <SettingsRow
@@ -396,8 +379,6 @@ export function AgentIslandSection() {
           </SettingsCard>
         )}
 
-        {/* Character and event sounds serve Agent Notch and the Live Activity alike; they
-        show whenever either is on, so no heading is needed. */}
         {sharedVisible && (
           <>
             <SettingsCard className="flex flex-col">
@@ -410,7 +391,6 @@ export function AgentIslandSection() {
                 hint={t(agentIslandSettings.skinLabel.descriptionKey)}
                 trailing={
                   <span className="flex shrink-0 items-center gap-2">
-                    {/* The list's own preview, scaled down: sprite PNGs carry no eyes on their own. */}
                     <span className="relative h-8 w-9 overflow-hidden rounded-lg" aria-hidden="true">
                       <span className="absolute left-0 top-0 origin-top-left scale-[0.64]">
                         <MascotPreview skin={mascotSkin} mode={animationModeForStep(animationSteps[mascotSkin])} />
@@ -614,12 +594,6 @@ function MascotPreviewImage({
   );
 }
 
-/**
- * Sprite 皮肤预览:眼睛用绝对定位 HTML 元素表达(原为内联 SVG),
- * 让 eye-focus 等常驻动画挂在 HTML 上(规则 7)。
- * props(src / config)均为模块常量,memo 让 1.7s 轮播 tick 不再重渲此子树
- * (动画模式切换走父级 data-motion 属性,不经过本组件)。
- */
 const SpriteMascotPreview = memo(function SpriteMascotPreview({
   src,
   config,
@@ -640,7 +614,6 @@ const SpriteMascotPreview = memo(function SpriteMascotPreview({
           style={mascotViewBoxStyle(eyesBox.x, eyesBox.y, eyesBox.width, eyesBox.height)}
           aria-hidden="true"
         >
-          {/* 眼睛盒左边界 = 左眼左缘、右边界 = 右眼右缘,两眼贴边定位即可 */}
           {(['left', 'right'] as const).map((side) => (
             <span
               key={side}
@@ -658,7 +631,6 @@ const SpriteMascotPreview = memo(function SpriteMascotPreview({
   );
 });
 
-/** viewBox 坐标(x/y/宽/高)→ 相对父容器的百分比定位样式。 */
 function mascotViewBoxStyle(
   x: number,
   y: number,
@@ -673,7 +645,6 @@ function mascotViewBoxStyle(
   };
 }
 
-/** 两眼外接盒(即原 SVG <g> 的 fill-box,eye-focus 的 scaleY 以其中心为原点)。 */
 function getMascotEyesBox(config: MascotPreviewConfig) {
   const left = config.eyeLeftX - config.eyeRx;
   const top = config.eyeY - config.eyeRy;
@@ -748,7 +719,6 @@ function AgentIslandSoundRow({
       >
         {t(`settings.agentIsland.soundEvents.${event}`)}
       </label>
-      {/* Dense per-event list: compact 32px trigger filling its grid column. */}
       <Select data-setting-id={agentIslandSettings.soundLabel.id}
         id={`agent-island-sound-${event}`}
         size="compact"

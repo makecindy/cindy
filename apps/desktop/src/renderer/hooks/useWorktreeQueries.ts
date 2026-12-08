@@ -1,21 +1,3 @@
-/**
- * useWorktreeQueries — 三个一次性 IPC hook（M3）：
- *   - useDetectCwd(cwd, deviceLinkDeviceId?, refreshEpoch?) → 探测当前 cwd 是否合法 git 仓库
- *   - useBranches(baseRepo, deviceLinkDeviceId?) → 拉分支列表 + current
- *   - useSuggestName(baseRepo, deviceLinkDeviceId?) → 让 main 生成一个友好的 worktree 名
- *
- * 这三个 hook 都遵循同一约定：
- *   - baseRepo / cwd 为 null 时不发起 IPC
- *   - 失败时静默落地：console.warn + 返回空，组件不在 inline render 错误（错误归 toast）
- *   - 组件 unmount 后通过 cancelled flag 防止 setState on unmounted
- *
- * device-link 远程路由：deviceLinkDeviceId 非空时,cwd/baseRepo 是被控端路径,git 探测
- * 必须在被控端执行才有意义（控制端本机 git 对远程路径必然误报"不是 git 仓库"）。
- * 此时同名 worktree:* channel 经 deviceLink.invoke 隧道转发到被控端（allowlist 已收录）。
- * 老被控端无这些 channel → invoke reject（CHANNEL_NOT_ALLOWED）→ 与本机 IPC 失败同款
- * 静默落地,worktree 开关保持不可用降级。
- */
-
 import { useCallback, useEffect, useState } from 'react';
 import { createLogger } from '@/lib/logger';
 
@@ -27,7 +9,6 @@ import type {
   SuggestNameResp,
 } from '@/lib/worktree.types';
 
-/** 本机走既有 preload API;deviceId 非空走 device-link 隧道到被控端同名 channel。 */
 function invokeDetectCwd(cwd: string, deviceId?: string | null): Promise<DetectCwdResp> {
   if (deviceId) {
     return window.electronAPI.deviceLink.invoke(deviceId, 'worktree:detect-cwd', [
@@ -63,7 +44,6 @@ export interface DetectCwdState {
 export interface DetectCwdTarget {
   cwd: string;
   deviceLinkDeviceId: string | null;
-  /** 同设备/目录的重探代次；变化时旧结果也必须同步失效。 */
   refreshEpoch?: number;
 }
 
@@ -71,10 +51,6 @@ export interface DetectCwdSnapshot extends DetectCwdState {
   target: DetectCwdTarget | null;
 }
 
-/**
- * 只向当前设备/目录/重探代次暴露同 target 的探测结果。effect 要到 commit 后才会重置
- * state；render 阶段先做同步 fence，切项目、设备或同目标重连后的首帧不会复用旧结果。
- */
 export function detectCwdStateForTarget(
   snapshot: DetectCwdSnapshot,
   target: DetectCwdTarget | null,
@@ -91,14 +67,6 @@ export function detectCwdStateForTarget(
   return { data: snapshot.data, loading: snapshot.loading };
 }
 
-/**
- * 探测一个 cwd 是否：
- *   1. 已安装 git
- *   2. 是 git 仓库
- *   3. 已经身处 worktree 内（嵌套需要禁用）
- *
- * cwd 为空字符串 → 视作未选择目录，不拉。
- */
 export function useDetectCwd(
   cwd: string | null | undefined,
   deviceLinkDeviceId?: string | null,
@@ -148,9 +116,7 @@ interface BranchesState {
   branches: string[];
   current: string | null;
   loading: boolean;
-  /** true = 上次请求失败(与"仓库没有分支"的空列表区分开,UI 据此给重试入口)。 */
   failed: boolean;
-  /** 重新拉一次(与 useSuggestName.regenerate 同款 tick 惯例)。 */
   refetch: () => void;
 }
 
@@ -181,10 +147,6 @@ export function branchesStateForTarget(
   return { branches, current, loading, failed, remoteDefaultBranch };
 }
 
-/**
- * 拉 baseRepo 的本地分支列表。baseRepo 为 null 时返回空集合。
- * 失败置 failed(hook 不自动重试),由调用方经 refetch() 重拉。
- */
 export function useBranches(
   baseRepo: string | null,
   deviceLinkDeviceId?: string | null,
@@ -225,9 +187,6 @@ export function useBranches(
       prev.target?.deviceLinkDeviceId === requestTarget.deviceLinkDeviceId;
     let cancelled = false;
     setSnapshot((prev) => {
-      // Stale-while-revalidate: refreshing the same already-loaded repo (e.g. on
-      // popover open) must keep the resolved branch list and remoteDefaultBranch
-      // intact instead of flashing loading=true and collapsing `origin/main` to `main`.
       if (isSameTarget(prev) && !prev.failed && !prev.loading) {
         return prev;
       }
@@ -278,7 +237,6 @@ export function useBranches(
 interface SuggestNameState {
   name: string;
   loading: boolean;
-  /** 重新拉一次（"换一个"按钮可调）。 */
   regenerate: () => void;
 }
 
@@ -306,10 +264,6 @@ export function suggestNameStateForTarget(
   return { name: snapshot.name, loading: snapshot.loading };
 }
 
-/**
- * 让 main 生成一个 worktree 名（如 `pensive-lederberg`）。
- * baseRepo 切换会自动重拉一次；用户可调 regenerate() 手动换。
- */
 export function useSuggestName(
   baseRepo: string | null,
   deviceLinkDeviceId?: string | null,

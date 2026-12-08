@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, createContext, createElement as el } from 'react';
+import { act, createContext, createElement as el, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ cloudRefresh: vi.fn(async () => {}), cloudError: null as string | null, push: vi.fn(),
+const selection = createContext<'none' | 'custom'>('none');
+const h = vi.hoisted(() => ({ mode: 'dark' as 'dark' | 'light', selected: 'none' as 'none' | 'custom', cloudRefresh: vi.fn(async () => {}), cloudError: null as string | null, push: vi.fn(),
   openTeammate: vi.fn(async (_row: unknown) => {}),
   setTeammatesCollapsed: vi.fn(async (_collapsed: boolean) => {}),
   startBot: vi.fn(), startGroup: vi.fn(),
@@ -13,7 +14,7 @@ vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { subscribe
 vi.mock('react-native', () => ({
   View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
-  Pressable: ({ children, testID, disabled, onPress, onLongPress, accessibilityLabel }: any) => {
+  Pressable: ({ children, testID, disabled, onPress, onLongPress, accessibilityLabel, style }: any) => {
     if (testID?.startsWith('home.teammatesStrip.bot.')) h.stripRenders.push(testID);
     return el('button', {
       'data-testid': testID,
@@ -21,6 +22,7 @@ vi.mock('react-native', () => ({
       onClick: onPress,
       onContextMenu: onLongPress ? (event: MouseEvent) => { event.preventDefault(); onLongPress(); } : undefined,
       'aria-label': accessibilityLabel,
+      'data-fill': Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity)).backgroundColor,
     }, children);
   },
   ActivityIndicator: () => el('i', { 'data-testid': 'spinner' }),
@@ -56,9 +58,10 @@ vi.mock('@/device-link/remoteResourceCache', () => ({
 vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => h.push }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
-  const colors = tokens.lightColors;
-  return { ...tokens, useThemedStyles: (factory: (value: typeof colors) => unknown) => factory(colors), useTheme: () => ({ colors }) };
+  return { ...tokens, useThemedStyles: (factory: (value: typeof tokens.lightColors) => unknown) => factory(tokens.palettes[h.mode]), useTheme: () => ({ colors: tokens.palettes[h.mode], mode: h.mode }) };
 });
+vi.mock('@/theme/wallpaper', async importOriginal => ({ ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useWallpaper: () => ({ selected: useContext(selection), appearance: { visibility: 100, blur: 0 } }) }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BotGroupDuoAvatar: () => null,
   useBotGroupIdentities: () => { h.identityReads++; return () => ({}); } }));
 vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45 }));
@@ -118,6 +121,8 @@ vi.mock('@/session/TeammateList', () => ({
 vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({
   owner: 'owner', teammatesCollapsed: h.collapsed, showCollapsedTeammateAvatars: h.showAvatars, lastTeammate: null,
   setTeammatesCollapsed: h.setTeammatesCollapsed, openTeammate: h.openTeammate, openCreatedTeammate: async () => {} }) }));
+import { wallpaperReadingFill } from '@/theme/wallpaper';
+import { palettes } from '@/theme/tokens';
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
 import { getHomeViewSession } from '../session/homeViewSession';
 import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay';
@@ -128,20 +133,31 @@ const roster = { items: [item], createTargets: [], groupTargets: [], loading: fa
   isOnline: () => true, connectionState: undefined, refresh: vi.fn(async () => {}) };
 const groups = { items: [] as any[], supported: true, refreshing: false, error: null, isOnline: () => true, refresh: vi.fn(async () => {}) };
 let root: Root; let node: HTMLDivElement;
-beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); vi.clearAllMocks(); h.cloudActor = null; vi.useFakeTimers(); roster.error = 'LIST_FAILED'; h.collapsed = false; h.showAvatars = true; h.unread = false; groups.items = [];
+beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); vi.clearAllMocks(); h.cloudActor = null; vi.useFakeTimers(); roster.error = 'LIST_FAILED'; h.selected = 'none'; h.collapsed = false; h.showAvatars = true; h.unread = false; groups.items = [];
   h.cacheRevision = 0; h.unreadIds.clear(); h.stripRenders = []; h.avatarRenders = []; h.identityReads = 0;
   h.cloudError = null; getHomeViewSession().write('teammatesShowAll', false);
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
-const render = (refreshKey: number, overrides: Partial<Parameters<typeof HomeTeammatesSection>[0]> = {}) => act(async () => root.render(el(HomeTeammatesSection, {
+const render = (refreshKey: number, overrides: Partial<Parameters<typeof HomeTeammatesSection>[0]> = {}) => act(async () => root.render(el(selection.Provider, { value: h.selected }, el(HomeTeammatesSection, {
   context: { navigation: null, route: null, shared: { roster, groups } } as any, active: true, refreshKey,
   visible: true, query: '', showCollapsedAvatars: h.showAvatars, showFooter: false, runDisclosure: (apply: () => void) => apply(), prepareDisclosure: () => {},
   ...overrides,
-})));
+}))));
 const byId = (id: string) => node.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
-// Unit regression: a failed background read must not insert a row above cached teammates
-// or add a persistent refresh icon to the header; retry lives inside the header options sheet.
+it.each(['light', 'dark'] as const)('backs only the home header and occupied icon cells in %s mode', async mode => {
+  h.mode = mode;
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render(0, { viewMode: 'icons' });
+    const fill = selected === 'none' ? null : wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 });
+    expect(byId('home.teammatesHeader')!.getAttribute('data-fill')).toBe(fill ?? 'transparent');
+    const strip = byId('home.teammatesStrip')!;
+    expect(strip.querySelector('button')!.getAttribute('data-fill')).toBe(fill);
+    expect(strip.closest('[data-fill]')).toBeNull();
+  }
+});
+
 it('keeps cached teammates and clean header chrome, exposing retry inside header options on failure', async () => {
   await render(0);
   expect(node.textContent).toContain('Mimi');
@@ -173,7 +189,6 @@ it('never flashes a recovered background error', async () => {
   expect(node.textContent).toContain('Mimi');
 });
 
-// Pull-to-refresh lives on the home list; it reaches the section's cloud companions through the key.
 it('re-reads cloud companions on each manual home refresh', async () => {
   await render(0);
   h.cloudRefresh.mockClear();
@@ -181,8 +196,6 @@ it('re-reads cloud companions on each manual home refresh', async () => {
   expect(h.cloudRefresh).toHaveBeenCalledTimes(1);
 });
 
-// The new collapsed home must retain the chat receipt semantics of expanded rows:
-// a thread can be unread after main is read, while a server-read room stays quiet.
 it('uses server read receipts and thread unread state in the collapsed group strip', async () => {
   h.collapsed = true; h.showAvatars = true;
   const group = { ...item, key: 'host:group', chatUnread: { count: 1, threadCount: 1 },
@@ -200,9 +213,6 @@ it('uses server read receipts and thread unread state in the collapsed group str
   expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).not.toBeNull();
 });
 
-// PR #7079: unit-tier component coverage of the cloud/group routes that bypass the teammate hook.
-// Existing coverage only refreshed the roster. A deferred host push must prevent navigation until
-// drawer close; the creation receipt is a separate entry after its own sheet has already closed.
 it.each(['cloud', 'group', 'created-group'] as const)('defers the %s route until the drawer closes', async kind => {
   let routeAfterClose: (() => void) | undefined;
   const bot = { ...item, item: { ...item.item, revision: 'cloud' } };
@@ -219,12 +229,6 @@ it.each(['cloud', 'group', 'created-group'] as const)('defers the %s route until
   expect(h.push).toHaveBeenCalledExactlyOnceWith(kind === 'cloud' ? '/cloud-chat' : '/group-chat');
 });
 
-// Unit performance regression through the real home section: the old strip
-// subscribes ordinary bots to group identities and rerenders all cells on every
-// unrelated cache/parent update. Count work, then verify real unread/avatar/navigation
-// updates; no native FPS or wall-time claim is inferred from this synthetic load.
-// One bot plus one unrelated notification is the minimal trigger; 50 x 10
-// exercises the representative repeated-refresh load without a timing assertion.
 it('keeps a 50-companion strip quiet through ten refreshes and updates only the affected cell', async () => {
   h.collapsed = true; h.showAvatars = true;
   const items = Array.from({ length: 50 }, (_, index) => ({ ...item, key: `host:bot${index}`,
@@ -266,8 +270,6 @@ it('keeps a 50-companion strip quiet through ten refreshes and updates only the 
   expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(latest[17]);
 });
 
-// Integration: leaving the full home and mounting its sidebar used to collapse the
-// expanded roster and invalidate the retained scroll offset.
 it('keeps the expanded roster when the home presentation remounts', async () => {
   const original = roster.items;
   roster.items = Array.from({ length: 5 }, (_, index) => ({ ...item, key: String(index), item: { ...item.item, display: { title: `Teammate ${index}` } } }));
@@ -291,8 +293,6 @@ it('retries a cloud roster failure without restarting healthy computer or group 
   expect(roster.refresh).not.toHaveBeenCalled(); expect(groups.refresh).not.toHaveBeenCalled();
 });
 
-// Unit merge regression: a zero-computer invite must survive header-only and avatar-strip settings
-// inside the unified section header options sheet without permanent header '+' chrome.
 it.each([[false, false, false], [true, false, false], [false, true, false], [false, true, true]])(
   'retains invite access via header options with no computers (loading=%s, collapsed=%s, avatars=%s)', async (loading, collapsed, showAvatars) => {
   const original = roster.items;
@@ -311,8 +311,6 @@ it.each([[false, false, false], [true, false, false], [false, true, false], [fal
   } finally { roster.items = original; roster.loading = false; }
 });
 
-// Unit: explicitly hiding avatars must remove the entire body, including an empty create row.
-// Keep header-only/search transitions and the independent fold covered through the real section.
 it('keeps only the header when avatars are disabled, restores the strip when enabled, and never changes the fold when the setting changes', async () => {
   h.collapsed = true; h.showAvatars = false;
   await render(0);
@@ -380,8 +378,6 @@ it('carries unread and pending attention on the hidden header without opening it
   } } } as any);
   expect(byId('home.teammatesAttention')).not.toBeNull();
   expect(byId('home.teammatesStrip')).toBeNull();
-  // Merge regression: hidden avatars must keep a pending decision visible even
-  // when the host also sends generation/warning, without changing the fold or receipt.
   await render(0, { context: { navigation: null, route: null, shared: {
     roster: { ...roster, items: [{ ...item, item: { ...item.item, display: { title: 'Mimi',
       teammateActivity: { phase: 'needs-interaction' }, generation: { phase: 'replying', startedAt: 1 },
@@ -393,8 +389,6 @@ it('carries unread and pending attention on the hidden header without opening it
   expect(byId('home.teammatesStrip')).toBeNull();
 });
 
-// Unit: the list preview summarizes overflow on Show all. A horizontal strip uses
-// the header and includes every avatar because scrolling can move any of them offscreen.
 it.each([
   { collapsed: false, viewMode: 'list', pending: 'four', disclosure: 'home.teammatesShowAll', dot: 'home.teammatesMoreAttention' },
   { collapsed: true, viewMode: 'list', pending: 'four', disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
@@ -428,8 +422,6 @@ it.each([
   expect(byId(disclosure)?.getAttribute('aria-label')).not.toContain('devices.companions.awaiting');
 });
 
-// Unit: teammates display mode (list vs avatars) belongs inside the section's own options sheet,
-// and “Show avatars when collapsed” is shown and applied only while in list mode.
 it('switches between list and avatar modes inside header options and gates collapsed avatars to list mode', async () => {
   const onChangeViewMode = vi.fn();
   const onChangeShowCollapsedAvatars = vi.fn();
@@ -437,7 +429,6 @@ it('switches between list and avatar modes inside header options and gates colla
     byId('home.teammatesHeader')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
   });
 
-  // Expanded list mode shows List/Avatars plus Show avatars when collapsed.
   await render(0, { viewMode: 'list', onChangeViewMode, onChangeShowCollapsedAvatars });
   expect(byId('row.bot')).not.toBeNull();
   expect(byId('home.teammatesStrip')).toBeNull();
@@ -449,7 +440,6 @@ it('switches between list and avatar modes inside header options and gates colla
   expect(onChangeViewMode).toHaveBeenCalledWith('icons');
   expect(h.setTeammatesCollapsed).not.toHaveBeenCalled();
 
-  // Expanded avatar mode renders the horizontal strip and hides Show avatars when collapsed.
   await render(0, { viewMode: 'icons', onChangeViewMode, onChangeShowCollapsedAvatars });
   expect(byId('home.teammatesStrip')).not.toBeNull();
   expect(byId('row.bot')).toBeNull();
@@ -457,17 +447,14 @@ it('switches between list and avatar modes inside header options and gates colla
   expect(byId('home.teammatesOptions.view.icons')).not.toBeNull();
   expect(byId('home.teammatesOptions.showCollapsedAvatars')).toBeNull();
 
-  // Collapsing in avatar mode collapses to header-only even when showCollapsedAvatars is stored true.
   await act(async () => byId('home.teammatesHeader')!.click());
   expect(byId('home.teammatesStrip')).toBeNull();
   expect(byId('row.bot')).toBeNull();
-  // Search still shows matching rows while in avatar mode, then returns cleanly.
   await render(0, { viewMode: 'icons', query: 'Mimi', onChangeViewMode, onChangeShowCollapsedAvatars });
   expect(byId('row.bot')).not.toBeNull();
   await render(0, { viewMode: 'icons', onChangeViewMode, onChangeShowCollapsedAvatars });
   expect(byId('home.teammatesStrip')).toBeNull();
 
-  // Switching from collapsed list-with-avatars to Avatars expands so the strip does not vanish.
   h.collapsed = true;
   h.showAvatars = true;
   onChangeViewMode.mockClear();

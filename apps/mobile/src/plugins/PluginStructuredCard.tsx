@@ -33,17 +33,10 @@ import {
   type ThemeColors,
 } from '@/theme';
 
-/**
- * Generic structure hints a desktop host sends to phones that ask for `plugin-card-structured`
- * (see the desktop card projection). Plugins mark their own status, a segmented progress bar, a
- * callout and the expanded details region; the phone draws them with native parts. Nothing here
- * knows which plugin sent the card.
- */
 const STATUSES = ['running', 'queued', 'success', 'failure', 'waiting', 'cancelled', 'skipped'] as const;
 export type StructuredStatus = (typeof STATUSES)[number];
 const ICON_NAMES = ['settings', 'copy', 'rotate-ccw', 'refresh-cw', 'bell', 'file-text', 'external-link'] as const;
 export type StructuredIcon = (typeof ICON_NAMES)[number];
-/** Resolved when drawn, so importing this module never reads icons a caller did not draw. */
 function iconComponent(name: StructuredIcon): LucideIcon {
   switch (name) {
     case 'settings': return Settings;
@@ -71,7 +64,6 @@ export interface StructuredParts {
   callout?: string[];
   details?: StructuredBlock[];
 }
-/** What the structured layout reads from a card action (the full action type has more). */
 export interface StructuredAction {
   id: string;
   label: string;
@@ -125,7 +117,6 @@ function parseRow(value: unknown): StructuredRow | undefined {
   };
 }
 
-/** Validates the host's structure hints; anything malformed is dropped, never guessed. */
 export function parseStructuredParts(value: unknown): StructuredParts | undefined {
   if (!isRecord(value)) return undefined;
   const { status, progress, callout, details } = value;
@@ -167,7 +158,6 @@ export function parseStructuredParts(value: unknown): StructuredParts | undefine
   return Object.keys(parts).length ? parts : undefined;
 }
 
-/** The structured-card hints of one action; unknown values are dropped. */
 export function parseStructuredActionHints(item: Record<string, unknown>): Pick<StructuredAction, 'icon' | 'iconOnly' | 'disclosure' | 'zone' | 'modelSelect'> {
   const icon = typeof item.icon === 'string' && (ICON_NAMES as readonly string[]).includes(item.icon) ? (item.icon as StructuredIcon) : undefined;
   return {
@@ -193,7 +183,6 @@ function idGroup(id: string): string {
   return at > 0 ? id.slice(0, at) : id;
 }
 
-/** Splits one run of controls into switches, pickers, segmented choices and plain buttons. */
 function controlUnits<A extends StructuredAction>(actions: A[]): Unit<A>[] {
   const units: Unit<A>[] = [];
   let buttons: A[] = [];
@@ -201,7 +190,6 @@ function controlUnits<A extends StructuredAction>(actions: A[]): Unit<A>[] {
     if (buttons.length) units.push({ kind: 'buttons', actions: buttons });
     buttons = [];
   };
-  // An icon-only control right after a setting (e.g. its reset) stays in that setting's row.
   const accessory = (at: number): A | undefined => actions[at]?.iconOnly && !actions[at].toggle ? actions[at] : undefined;
   for (let i = 0; i < actions.length; i += 1) {
     const action = actions[i];
@@ -212,7 +200,6 @@ function controlUnits<A extends StructuredAction>(actions: A[]): Unit<A>[] {
       if (extra) i += 1;
       continue;
     }
-    // Neighbouring choices from one group with one of them selected read as a segmented control.
     let j = i;
     while (j + 1 < actions.length && !actions[j + 1].toggle && !actions[j + 1].modelSelect
       && idGroup(actions[j + 1].id) === idGroup(action.id)) j += 1;
@@ -230,7 +217,6 @@ function controlUnits<A extends StructuredAction>(actions: A[]): Unit<A>[] {
   return units;
 }
 
-/** The details region in document order, with text joined to the control it introduces. */
 function detailUnits<A extends StructuredAction>(blocks: StructuredBlock[], byId: Map<string, A>): Unit<A>[] {
   const units: Unit<A>[] = [];
   for (let i = 0; i < blocks.length; i += 1) {
@@ -270,7 +256,6 @@ function isSetting<A extends StructuredAction>(unit: Unit<A>): boolean {
   return unit.kind === 'toggle' || unit.kind === 'picker' || (unit.kind === 'segment' && !!unit.label);
 }
 
-/** The external-link mark reads as "opens elsewhere" after the label; other icons lead. Links inside the app get none. */
 function trailingIcon(action: StructuredAction): boolean {
   return action.icon === 'external-link' || (!!action.url && !action.icon && !!linkHost(action.url));
 }
@@ -303,14 +288,11 @@ export function PluginStructuredCard<A extends StructuredAction>({
   locked,
   choose,
 }: {
-  /** The card's remaining text lines: title first, then its subtitle and any other lines. */
   lines: string[];
   structured: StructuredParts;
   items: A[];
-  /** The card's live indicator (drawn by the caller, shared with other cards). */
   liveStatus?: ReactNode;
   busyAction?: string;
-  /** No action can be sent right now (one is in flight, unconfirmed, or the desktop is away). */
   locked: boolean;
   choose: (action: StructuredAction) => void;
 }) {
@@ -335,7 +317,6 @@ export function PluginStructuredCard<A extends StructuredAction>({
     .filter(action => !action.iconOnly && !action.toggle && !action.modelSelect)
     .sort((a, b) => Number(!!a.primary) - Number(!!b.primary));
   const units = structured.details ? detailUnits(structured.details, byId) : [];
-  // Controls of the details that no block places (e.g. a button inside a row) still show, after the details.
   const unplaced = items.filter(action => action.zone === 'details' && !placed.has(action.id));
   if (unplaced.length) units.push(...controlUnits(unplaced));
   const isDisabled = (action: StructuredAction) => action.disabled || (!action.url && locked);
@@ -595,7 +576,6 @@ export function PluginStructuredCard<A extends StructuredAction>({
     }
   };
 
-  // Settings-like units next to each other share one grouped box, like a settings list.
   const detailNodes: ReactNode[] = [];
   for (let i = 0; i < units.length; i += 1) {
     if (!isSetting(units[i])) { detailNodes.push(renderUnit(units[i], i)); continue; }
@@ -678,7 +658,6 @@ export function PluginStructuredCard<A extends StructuredAction>({
         </View>
       ) : null}
       {progress ? (disclosure ? (
-        // The progress stays readable while the desktop is away; only the press (and its chevron) waits.
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={[...progress.lines, progress.end].filter(Boolean).join(', ') || disclosure.label}
@@ -757,7 +736,6 @@ function segmentColor(state: StructuredStatus, styles: ReturnType<typeof makeSty
   }
 }
 
-/** A status mark in the app's status colours; the running mark turns unless motion is reduced. */
 function StatusIcon({ status, size, label }: { status: StructuredStatus; size: number; label?: string }) {
   const { colors } = useTheme();
   const spin = useRef(new Animated.Value(0)).current;
@@ -785,7 +763,6 @@ function StatusIcon({ status, size, label }: { status: StructuredStatus; size: n
     }
   })();
   const glyph = <Icon size={size} strokeWidth={iconStroke.regular} color={color} />;
-  // Labelled where the state is not already in a control's name (the header, plain rows).
   const a11y = label
     ? { accessible: true, accessibilityRole: 'image' as const, accessibilityLabel: label }
     : { accessible: false, importantForAccessibility: 'no-hide-descendants' as const };
@@ -808,7 +785,6 @@ const makeStyles = (c: ThemeColors) =>
     title: { color: c.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold },
     titleText: { flexShrink: 1 },
     titleIcon: { marginTop: (lineHeight.body - iconSize.sm) / 2 },
-    // Desktop's 32px gear frame; hitSlop keeps a 44px touch target.
     headerButton: { width: 32, height: 32, marginTop: -5, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
     headerButtonOpen: { backgroundColor: c.surfaceChip },
     note: { color: c.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
@@ -829,7 +805,6 @@ const makeStyles = (c: ThemeColors) =>
     chevronOpen: { transform: [{ rotate: '180deg' }] },
     callout: { gap: 2, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radius.control, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border, backgroundColor: c.surface },
     calloutTitle: { color: c.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium },
-    // The details region spans the card frame (its padding is spacing.md) under one divider.
     details: { gap: spacing.sm, marginHorizontal: -spacing.md, paddingHorizontal: spacing.md, paddingTop: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.border },
     rowGroup: { gap: spacing.xs },
     row: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, minHeight: 36, paddingVertical: spacing.xs },
@@ -858,7 +833,6 @@ const makeStyles = (c: ThemeColors) =>
     settingValue: { flexShrink: 1, color: c.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular },
     segments: { flexDirection: 'row', padding: 2, gap: 2, backgroundColor: c.surfaceChip, borderRadius: radius.pill, flexShrink: 1 },
     segmentsWide: { flex: 1, padding: spacing.xs, gap: spacing.xs },
-    // Visible height stays compact inside chat cards; hitSlop restores the 44pt touch target.
     segment: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.xs, minHeight: 30, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent' },
     segmentWide: { flex: 1, minWidth: 0, minHeight: 34 },
     segmentSelected: { backgroundColor: c.sheetActionSurface, borderColor: c.border },
@@ -867,7 +841,6 @@ const makeStyles = (c: ThemeColors) =>
     footer: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.sm },
     footerStart: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexShrink: 1 },
     footerEnd: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', gap: spacing.sm, marginLeft: 'auto' },
-    // 38pt buttons; hitSlop restores the 44pt touch target.
     button: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, minHeight: 38, paddingHorizontal: spacing.lg, borderRadius: radius.pill, backgroundColor: c.surfaceChip },
     primaryButton: { backgroundColor: c.cta },
     buttonLabel: { flexShrink: 1, color: c.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium },

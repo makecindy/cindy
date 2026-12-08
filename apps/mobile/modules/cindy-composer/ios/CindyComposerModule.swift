@@ -5,6 +5,7 @@ public class CindyComposerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyComposer")
     Constant("available") { true }
+    Constant("keyboardRecovery") { true }
     View(CindyComposerView.self) {
       Events("onDocumentChange", "onSelectionChange", "onFocusChange", "onContentHeight", "onScrollEdge", "onPasteText", "onPasteImages")
       Prop("document") { (view: CindyComposerView, value: [String: Any]) in view.apply(value) }
@@ -21,18 +22,17 @@ public class CindyComposerModule: Module {
       Prop("inputLabel") { (view: CindyComposerView, value: String) in view.editor.accessibilityLabel = value }
       Prop("inputHint") { (view: CindyComposerView, value: String) in view.editor.accessibilityHint = value }
       Prop("inputID") { (view: CindyComposerView, value: String) in view.editor.accessibilityIdentifier = value }
-      AsyncFunction("focus") { (view: CindyComposerView) in view.editor.becomeFirstResponder() }
+      AsyncFunction("focus") { (view: CindyComposerView) in view.focus() }
       AsyncFunction("blur") { (view: CindyComposerView) in view.blur() }
       AsyncFunction("setDocument") { (view: CindyComposerView, value: [String: Any], offset: Int, focus: Bool) in
         guard view.apply(value) else { return }
         view.editor.selectedRange = NSRange(location: min(max(0, offset), view.editor.attributedText.length), length: 0)
         view.revealCaret()
-        if focus { view.editor.becomeFirstResponder() }
+        if focus { view.focus() }
         view.emitSelection()
       }
       AsyncFunction("resolveLink") { (view: CindyComposerView, href: String, semantic: [String: Any]) in view.resolveLink(href, semantic: semantic) }
       AsyncFunction("insertNodes") { (view: CindyComposerView, nodes: [[String: Any]], revision: Int, start: Int, length: Int) in
-        // JS paste parsing must never replace text typed after the paste request.
         guard revision < 0 || revision == view.revision else { return false }
         if start >= 0 {
           guard start <= view.editor.attributedText.length, length >= 0, length <= view.editor.attributedText.length - start else { return false }
@@ -52,8 +52,6 @@ private let slashKey = NSAttributedString.Key("CindyComposerSlash")
 private let wireKey = NSAttributedString.Key("CindyComposerWire")
 
 final class ComposerTextView: UITextView {
-  // UITextView creates its own manager lazily after keyboard editing. Pasting
-  // semantic content must also work as the first edit in an empty composer.
   private let history = UndoManager()
   override var undoManager: UndoManager? { history }
   weak var owner: CindyComposerView?
@@ -61,8 +59,6 @@ final class ComposerTextView: UITextView {
   var atScrollBottom: Bool {
     !isScrollEnabled || contentOffset.y >= contentSize.height + adjustedContentInset.bottom - bounds.height - 1
   }
-  // Dragging past an edge resizes the composer (JS body drag). Not starting the
-  // pan here keeps UIKit's rubber band from claiming that touch first.
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
     if gestureRecognizer === panGestureRecognizer {
       let dy = panGestureRecognizer.translation(in: self).y
@@ -73,16 +69,12 @@ final class ComposerTextView: UITextView {
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
     if action == #selector(UIResponderStandardEditActions.paste(_:)) {
       guard isEditable, isSelectable, isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
-      // UITextView's default validation only considers its own supported paste
-      // types. Images are handled as attachments below, not as inline text.
-      // hasImages checks availability without reading clipboard contents.
       if owner != nil && UIPasteboard.general.hasImages { return true }
     }
     return super.canPerformAction(action, withSender: sender)
   }
   override func paste(_ sender: Any?) {
     guard isEditable, let owner else { return }
-    // Read clipboard only from the explicit system Paste action.
     if let images = UIPasteboard.general.images, !images.isEmpty {
       var payload: [String] = []
       var bytes = 0
@@ -116,7 +108,7 @@ final class ComposerTextView: UITextView {
   }
 }
 
-final class CindyComposerView: ExpoView, UITextViewDelegate {
+final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizerDelegate {
   let onDocumentChange = EventDispatcher()
   let onSelectionChange = EventDispatcher()
   let onFocusChange = EventDispatcher()
@@ -130,14 +122,21 @@ final class CindyComposerView: ExpoView, UITextViewDelegate {
   var foreground = UIColor.label
   var chipColor = UIColor.secondarySystemFill
   private var applying = false
-  // A sheet presented over the composer takes the keyboard away while the
-  // editor stays first responder, and UIKit does not bring it back: a later
-  // tap on the still-focused editor only opens the edit menu, and focus() is a
-  // no-op. The editor gives up first responder quietly so the next tap or
-  // focus() starts editing again with a keyboard; JS keeps the composer open.
   private var focusHeldForPresentation = false
   private var releasingForPresentation = false
-  // JS 写入的转写(未聚焦、系统不会自动滚)要跟住插入点;用户拖动或开始编辑后交还给系统。
+  private static let minSoftwareKeyboardHeight: CGFloat = 100
+  private var softwareKeyboardVisible = false
+  private var keyboardHiddenWhileFocused = false
+  private var recoveringKeyboard = false
+  private var recoveryGeneration: UInt = 0
+  private lazy var recoveryTap: UITapGestureRecognizer = {
+    let tap = UITapGestureRecognizer(target: self, action: #selector(handleRecoveryTap))
+    tap.cancelsTouchesInView = false
+    tap.delaysTouchesBegan = false
+    tap.delaysTouchesEnded = false
+    tap.delegate = self
+    return tap
+  }()
   private var followsCaret = false
   private var lastHeight: CGFloat = 0
   private var lastScrollEdge: (top: Bool, bottom: Bool)?
@@ -156,6 +155,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate {
     editor.adjustsFontForContentSizeCategory = true
     editor.keyboardDismissMode = .interactive
     editor.alwaysBounceVertical = false
+    editor.addGestureRecognizer(recoveryTap)
     placeholder.numberOfLines = 1
     placeholder.isUserInteractionEnabled = false
     placeholder.isAccessibilityElement = false
@@ -165,29 +165,119 @@ final class CindyComposerView: ExpoView, UITextViewDelegate {
     for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(keyboardHidden), name: name, object: nil)
     }
+    NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidHide), name: UIResponder.keyboardDidHideNotification, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidShow(_:)), name: UIResponder.keyboardDidShowNotification, object: nil)
     for name in [UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(otherInputBegan), name: name, object: nil)
     }
   }
-  // Typing moved to a field inside the sheet: the composer is no longer focused.
+  private static func isSoftwareKeyboardFrame(_ note: Notification) -> Bool {
+    guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
+      return true
+    }
+    return frame.height >= minSoftwareKeyboardHeight
+  }
   @objc private func otherInputBegan(_ note: Notification) {
-    guard focusHeldForPresentation, (note.object as AnyObject?) !== editor else { return }
+    guard (note.object as AnyObject?) !== editor else { return }
+    let hadPendingFocus = focusHeldForPresentation || (recoveringKeyboard && !editor.isFirstResponder)
+    guard hadPendingFocus else { return }
+    recoveryGeneration &+= 1
+    recoveringKeyboard = false
     focusHeldForPresentation = false
     onFocusChange(["focused": false])
   }
-  // Checked again when the keyboard has finished hiding: a SwiftUI sheet is
-  // registered as presented only after the hide has started.
   @objc private func keyboardHidden() {
     guard editor.isFirstResponder, coveredByPresentation else { return }
+    softwareKeyboardVisible = false
+    keyboardHiddenWhileFocused = false
+    recoveringKeyboard = false
+    recoveryGeneration &+= 1
     focusHeldForPresentation = true
     releasingForPresentation = true
     editor.resignFirstResponder()
     releasingForPresentation = false
   }
-  /// Something presented in this window sits above the editor: a React Native
-  /// modal, an alert, or a SwiftUI sheet presented by a child hosting controller.
+  @objc private func keyboardDidHide() {
+    let wasVisible = softwareKeyboardVisible
+    softwareKeyboardVisible = false
+    guard wasVisible, editor.isFirstResponder, !releasingForPresentation, !recoveringKeyboard else { return }
+    keyboardHiddenWhileFocused = true
+  }
+  @objc private func keyboardWillShow(_ note: Notification) {
+    guard Self.isSoftwareKeyboardFrame(note) else { return }
+    keyboardHiddenWhileFocused = false
+  }
+  @objc private func keyboardDidShow(_ note: Notification) {
+    guard Self.isSoftwareKeyboardFrame(note) else { return }
+    softwareKeyboardVisible = true
+    keyboardHiddenWhileFocused = false
+  }
+  @objc private func handleRecoveryTap() {
+    guard recoveryTap.state == .ended, editor.isEditable, editor.isFirstResponder, keyboardHiddenWhileFocused, !recoveringKeyboard else { return }
+    let generation = recoveryGeneration
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.recoveryGeneration == generation else { return }
+      self.recoverKeyboardIfNeeded()
+    }
+  }
+  func focus() {
+    if editor.isFirstResponder {
+      recoverKeyboardIfNeeded()
+      return
+    }
+    recoveryGeneration &+= 1
+    recoveringKeyboard = false
+    editor.becomeFirstResponder()
+  }
+  private func recoverKeyboardIfNeeded() {
+    guard editor.isEditable, editor.isFirstResponder, keyboardHiddenWhileFocused, !recoveringKeyboard, !coveredByPresentation, window != nil else { return }
+    keyboardHiddenWhileFocused = false
+    softwareKeyboardVisible = false
+    let selection = editor.selectedRange
+    releasingForPresentation = true
+    editor.resignFirstResponder()
+    releasingForPresentation = false
+    if editor.isFirstResponder {
+      keyboardHiddenWhileFocused = true
+      return
+    }
+    recoveringKeyboard = true
+    recoveryGeneration &+= 1
+    let generation = recoveryGeneration
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.recoveryGeneration == generation else { return }
+      self.recoveringKeyboard = false
+      if self.editor.isFirstResponder { return }
+      if self.coveredByPresentation {
+        self.focusHeldForPresentation = true
+        return
+      }
+      if self.editor.isEditable, self.window != nil {
+        self.editor.selectedRange = selection
+        if self.editor.becomeFirstResponder() && self.editor.isFirstResponder {
+          return
+        }
+      }
+      self.focusHeldForPresentation = false
+      self.onFocusChange(["focused": false])
+    }
+  }
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+    gestureRecognizer === recoveryTap
+  }
   private var coveredByPresentation: Bool {
-    guard let root = window?.rootViewController else { return false }
+    guard let window else { return false }
+    if let scene = window.windowScene {
+      for other in scene.windows where other !== window && !other.isHidden && other.alpha > 0.01 {
+        let name = NSStringFromClass(type(of: other))
+        if name.contains("Keyboard") || name.contains("TextEffects") { continue }
+        if other.windowLevel >= window.windowLevel && (other.isKeyWindow || other.rootViewController?.presentedViewController != nil) {
+          return true
+        }
+      }
+    }
+    guard let root = window.rootViewController else { return false }
     var pending = [root]
     var seen = Set<ObjectIdentifier>()
     while let controller = pending.popLast() {
@@ -201,7 +291,11 @@ final class CindyComposerView: ExpoView, UITextViewDelegate {
     return false
   }
   func blur() {
-    guard focusHeldForPresentation else { editor.resignFirstResponder(); return }
+    let wasRecoveringUnfocused = recoveringKeyboard && !editor.isFirstResponder
+    recoveryGeneration &+= 1
+    keyboardHiddenWhileFocused = false
+    recoveringKeyboard = false
+    guard focusHeldForPresentation || wasRecoveringUnfocused else { editor.resignFirstResponder(); return }
     focusHeldForPresentation = false
     onFocusChange(["focused": false])
   }
@@ -210,7 +304,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate {
     editor.frame = bounds
     placeholder.frame = CGRect(x: 0, y: 3, width: bounds.width, height: textFont.lineHeight)
     measure()
-    // 输入框随内容长高时 bounds 晚于文字到位,长高后再对齐一次插入点。
     if followsCaret { scrollCaretVisible() }
   }
   func updateStyle() {
@@ -330,7 +423,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate {
     return nodes
   }
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-    // A selected slash command is a mark on its existing letters, never on new typing.
     textView.typingAttributes = typingStyle
     return true
   }
@@ -343,8 +435,6 @@ final class CindyComposerView: ExpoView, UITextViewDelegate {
     if editor.markedTextRange == nil, let value = deferred { deferred = nil; apply(value) }
   }
   func textViewDidChangeSelection(_ textView: UITextView) { if !applying { emitSelection() } }
-  // Which end the text is scrolled to: JS decides from this whether a drag on the
-  // text scrolls it or resizes the composer.
   func scrollViewDidScroll(_ scrollView: UIScrollView) { emitScrollEdge() }
   private func emitScrollEdge() {
     let top = editor.atScrollTop
@@ -358,6 +448,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate {
   }
   func textViewDidBeginEditing(_ textView: UITextView) {
     focusHeldForPresentation = false
+    keyboardHiddenWhileFocused = false
     followsCaret = false
     onFocusChange(["focused": true])
   }
@@ -375,9 +466,11 @@ final class CindyComposerView: ExpoView, UITextViewDelegate {
     editor.scrollRectToVisible(rect, animated: false)
   }
   func textViewDidEndEditing(_ textView: UITextView) {
-    // The quiet release keeps JS focused until the user or focus()/blur() decides.
     guard !releasingForPresentation else { return }
+    recoveryGeneration &+= 1
+    recoveringKeyboard = false
     focusHeldForPresentation = false
+    keyboardHiddenWhileFocused = false
     onFocusChange(["focused": false])
   }
   private func measure() {
@@ -385,6 +478,9 @@ final class CindyComposerView: ExpoView, UITextViewDelegate {
     guard bounds.width > 0 else { return }
     let height = ceil(editor.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height)
     editor.isScrollEnabled = height > bounds.height + 1
+    if !editor.isScrollEnabled && editor.contentOffset != .zero {
+      editor.contentOffset = .zero
+    }
     if height != lastHeight { lastHeight = height; onContentHeight(["height": height]) }
     emitScrollEdge()
   }

@@ -8,15 +8,6 @@ import { cn } from '@/lib/utils';
 import type { Theme, ThemeBrandAsset } from '@/themes/types';
 import { ThemeSignature } from './ThemeSignature';
 
-/**
- * ThemeBrandLockup — 新建对话页与设置预览共用的品牌锁定组件。
- *
- * 布局跟随 2026-07 新设计固定为 50px icon + 110×37.5px logo。
- * 本地主题只替换素材，不提供尺寸配置；loader 提供的透明像素边界会在
- * 这里无损裁掉画布留白，原始文件不会被改写。主题包带签名
- * (decorations.signature)时，logo 位改画同一份签名的静态矢量，与启动画布一致。
- */
-
 export const BRAND_ICON_SIZE = 50;
 export const BRAND_LOGO_WIDTH = 110;
 export const BRAND_LOGO_HEIGHT = 37.5;

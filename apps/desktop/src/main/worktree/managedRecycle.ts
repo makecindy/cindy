@@ -3,8 +3,6 @@ import { randomUUID } from 'node:crypto';
 import originalFs from 'original-fs';
 import path from 'node:path';
 
-// Electron patches node:fs to treat .asar archives (such as node_modules/electron/.../default_app.asar)
-// as virtual read-only directories. Worktree inspection and fallback removal must target physical files.
 const fs = originalFs.promises;
 
 import {
@@ -40,7 +38,6 @@ export interface ManagedRecycleOptions {
   onRemoved?: () => Promise<void>;
 }
 
-/** Pool reset is destructive too: preserve the old generation before clean/reset. */
 export async function checkpointWorktreeForReuse(meta: WorktreeMeta): Promise<void> {
   const current = store.get(meta.sessionId);
   if (!current || current.pendingSessionTransfer || worktreeGeneration(current) !== worktreeGeneration(meta) || await hasOtherGeneration(meta)) throw new Error('pooled generation changed');
@@ -75,12 +72,10 @@ export async function checkpointWorktreeForReuse(meta: WorktreeMeta): Promise<vo
     await assertWorktreeGitIdentity(meta);
     if (await directoryIdentity(meta.path) !== record.directoryIdentity) throw new Error('pooled directory replaced');
   } catch (error) {
-    // Reuse is abandoned with the checkout intact, and no record names this ref yet.
     await releaseSnapshotRef(meta.baseRepo, snapshot);
     throw error;
   }
   record.phase = 'removed';
-  // Keep the ref if this throws: history may already be durable before the current record fails.
   await writeRecycleRecord(record);
 }
 
@@ -105,14 +100,6 @@ async function hasGitLink(worktreePath: string): Promise<boolean> {
   }
 }
 
-/**
- * Surviving files that removal may delete: none written after `sinceMs` and, when the lists are
- * known, each one either saved in the snapshot or under a path the snapshot left out on purpose.
- * The path check catches files moved or copied in with their old timestamps; content swapped
- * into a saved path with a preserved timestamp remains undetectable. Directories are not dated
- * (deleting children updates them), nor is status-change time (Git may clear a read-only flag
- * before failing to delete a file). Discardable directories are not walked.
- */
 async function residualFilesAllowed(
   root: string,
   sinceMs: number,
@@ -131,7 +118,6 @@ async function residualFilesAllowed(
     for (const entry of entries) {
       const relative = `${prefix}${entry.name}`;
       const entryPath = path.join(directory, entry.name);
-      // The worktree's own Git link predates removal and is never part of a snapshot.
       if (relative === '.git') continue;
       if (entry.isDirectory()) {
         if (saved && discarded(relative)) continue;
@@ -151,13 +137,6 @@ async function residualFilesAllowed(
   return walk(root, '');
 }
 
-/**
- * A partially removed directory may only lose bytes that existed when removal began. The full
- * tree was verified against the snapshot after `removingSince` was taken and before it was
- * recorded, so every file written before that moment was saved, ignored or nested. Older
- * clients' records compare their archive inventory instead, and the archive must still be
- * readable: an integrity failure throws and pauses the request with the directory kept.
- */
 async function residualFilesCovered(
   meta: WorktreeMeta,
   record: WorktreeRecycleRecord,
@@ -173,18 +152,11 @@ async function residualFilesCovered(
     const saved = discardable ? await snapshotTreePaths(meta.baseRepo, snapshot.tree) : null;
     if (!(await residualFilesAllowed(meta.path, since, saved, discardable))) return false;
   }
-  // While Git metadata survives, HEAD, the branch and staged content must be unchanged too.
   if (!(await gitMetadataUsable(meta.path))) return true;
   await assertWorktreeGitIdentity(meta);
   return worktreeStagedContentMatches(meta.path, snapshot);
 }
 
-/**
- * Residual-file check for an explicitly opted-in discard of an unmerged worktree.
- * Mirrors {@link residualFilesCovered}: no file written after `removingSince`, every remaining
- * file came from the frozen tree or discardable paths, and surviving Git metadata still matches
- * the frozen HEAD/index bytes.
- */
 async function residualFilesCoveredForUnmergedDiscard(
   meta: WorktreeMeta,
   record: WorktreeRecycleRecord,
@@ -200,7 +172,6 @@ async function residualFilesCoveredForUnmergedDiscard(
   return unmergedDiscardHeadAndIndexMatches(meta.path, baseline);
 }
 
-/** Written before the terminal status mutation, so a crash cannot lose the cleanup intent. */
 export async function requestWorktreeRecycle(
   sessionId: string,
   resourcePaths: readonly string[] = [],
@@ -240,8 +211,6 @@ export async function requestWorktreeRecycle(
       }
       if (previous?.generation === worktreeGeneration(meta) && previous.phase !== 'restored') {
         if (discardChanges && (previous.phase === 'pending' || previous.phase === 'snapshotted')) {
-          // Freeze the discard decision to the contents at archive time. If a borrower
-          // or an editor changes them before removal, the later contents stay recoverable.
           const currentIdentity = await directoryIdentity(meta.path);
           if (meta.quarantinePath || !previous.directoryIdentity || !currentIdentity
             || !(await isSameDirectoryIdentity(previous.directoryIdentity, currentIdentity, meta.baseRepo))) return;
@@ -260,15 +229,12 @@ export async function requestWorktreeRecycle(
             previous.discardRecovery = true;
           } catch (error) {
             if (!(error instanceof WorktreeUnmergedIndexError)) throw error;
-            // Explicit discard on a merge-conflicted index: freeze exact HEAD/index/tree
-            // without flattening conflicts into a synthetic recovery snapshot.
             previous.discardUnmerged = await captureUnmergedDiscardBaseline(meta.path);
             previous.snapshot = undefined;
             previous.archive = undefined;
             previous.phase = 'pending';
             previous.discardRecovery = true;
           }
-          // A fresh, explicitly frozen discard decision supersedes an earlier conflict pause.
           previous.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
           previous.reason = undefined;
           previous.attempts = 0;
@@ -290,7 +256,6 @@ export async function requestWorktreeRecycle(
   }
 }
 
-/** Complete a single durable request. Failure preserves registration and retry evidence. */
 export async function recycleManagedWorktree(meta: WorktreeMeta, options: ManagedRecycleOptions): Promise<boolean> {
   return withWorktreeRecycleSlot(() =>
     runWithLowPriorityGit(() => recycleManagedWorktreeInSlot(meta, options)),
@@ -304,7 +269,6 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
     if (registered && worktreeGeneration(registered) !== worktreeGeneration(meta)) return false;
     if (await hasOtherGeneration(meta)) return false;
     let record = await readRecycleRecord(meta.path);
-    // A restored record's snapshot ref is already released; never complete a removal on it.
     if (!record || record.generation !== worktreeGeneration(meta) || record.phase === 'restored') {
       record = await newRecycleRecord(meta);
       record.directoryIdentity = (await directoryIdentity(meta.path)) ?? undefined;
@@ -318,7 +282,6 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       await writeRecycleRecord(record);
       return false;
     };
-    // The owner still wants this generation gone (task archived/deleted, no newer registration).
     const ownerAllowsRemoval = async (): Promise<boolean> => {
       if (!legacyGuardHeld()) return false;
       if (!options.canRemove || !(await options.canRemove())) return false;
@@ -338,9 +301,7 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       if (!(await ownerAllowsRemoval())) return defer('referenced-or-runtime-unavailable');
       const identity = await directoryIdentity(meta.path);
       if (identity === null) {
-        // Prune before finishRemoval so branch occupancy sees the gone worktree as pruned.
         await gitExec(['worktree', 'prune'], meta.baseRepo).catch(() => undefined);
-        // Nothing left to delete, so other references cannot keep this request waiting.
         await finishRemoval(record, record.phase === 'removing');
         await options.onRemoved?.();
         if (await canRemove()) await unregisterResource(meta);
@@ -364,8 +325,6 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       }
       record.directoryIdentity = identity;
       await assertManagedResourcePath(meta, store.getAllPaths());
-      // Temporary-folder purges delete old files, .git included, and leave the folders behind.
-      // Close the alert without deleting unverified paths or unregistering a live resource.
       if ((record.phase === 'pending' || record.phase === 'snapshotted')
         && !(await hasGitLink(meta.path)) && await isEmptiedWorktree(meta.path)) {
         if (!(await canRemove())) return defer('referenced-before-removal');
@@ -378,25 +337,18 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
           return false;
         }
       }
-      // Once deletion may have started, the directory can be partial (Windows stops at the first
-      // locked file, with or without .git). Never snapshot it again: that would replace the
-      // snapshot verified before deletion with a tree missing the files already deleted.
       let discardingUnmerged = Boolean(record.discardRecovery && record.discardUnmerged && !record.snapshot);
       const resumingRemoval = record.phase === 'removing' && Boolean(record.snapshot || discardingUnmerged);
       if (!resumingRemoval) {
-        // A missing .git must never fall through to the parent repository.
         await assertWorktreeGitIdentity(meta);
         if (discardingUnmerged) {
           if (!(await unmergedDiscardBaselineMatches(meta.path, record.discardUnmerged!))) {
-            // Content changed after the discard opt-in: revoke discard and fall back to the
-            // safe snapshot path so newer edits are never silently discarded.
             delete record.discardRecovery;
             delete record.discardUnmerged;
             discardingUnmerged = false;
           }
         }
         if (!discardingUnmerged) {
-          // Git keeps tracked and new files; ignored files and nested repositories are not saved.
           let superseded: WorktreeRecycleRecord['snapshot'];
           if (!record.snapshot || !(await worktreeContentMatches(meta.path, record.snapshot))) {
             superseded = record.snapshot;
@@ -410,7 +362,6 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
           }
           record.phase = 'snapshotted';
           await writeRecycleRecord(record);
-          // The new snapshot holds everything still present; the older one can no longer be restored.
           if (superseded && superseded.ref !== record.snapshot.ref) await releaseSnapshotRef(meta.baseRepo, superseded);
         }
       }
@@ -427,17 +378,12 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
           ? residualFilesCoveredForUnmergedDiscard(meta, record, discardUnmerged)
           : residualFilesCovered(meta, record, snapshot!)
       );
-      // Before deletion: the whole tree must still match the snapshot (or frozen unmerged discard
-      // baseline). After it may have started: every surviving file must already have been covered
-      // when removal began.
       const contentUnchanged = async (): Promise<boolean> => {
         if (record.phase === 'removing') return verifyResidualFiles();
         if (!(await hasGitLink(meta.path))) return false;
         await assertWorktreeGitIdentity(meta);
         return verifyLiveContent();
       };
-      // Decide the removal command before the final revalidation so the probe does not widen
-      // the window between that check and the destructive operation.
       const useMultiboxForRemove = meta.multibox
         ? (await probeMultiboxVersion(meta.baseRepo)).available
         : await shouldUseMultibox(meta.baseRepo, { purpose: 'remove' });
@@ -449,11 +395,6 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       await assertManagedResourcePath(meta, store.getAllPaths());
       if (!(await contentUnchanged())) return defer(resumingRemoval ? 'residual-files-changed' : 'git-baseline-changed');
       if (!resumingRemoval) {
-        // Revalidate the full tree immediately before the destructive Git operation; a late
-        // editor/IDE write or a newly live reference keeps this generation protected. The
-        // boundary is taken first and recorded only once the verification has completed, so
-        // an interrupted verification leaves the request `snapshotted` and nothing unverified
-        // can ever count as covered.
         const since = Date.now();
         if (!(await canRemove())) return defer('referenced-before-removal');
         if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
@@ -475,7 +416,6 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
         if (await directoryIdentity(meta.path) !== identity) return defer('remove-unconfirmed');
         if (!(await canRemove())) return defer('referenced-before-fallback');
         await assertManagedResourcePath(meta, store.getAllPaths());
-        // Only bytes that existed when removal began (saved, ignored or nested) may be deleted.
         if (!(await verifyResidualFiles())) return defer('residual-files-changed');
         if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
         await fs.rm(meta.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
@@ -492,10 +432,6 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
   }));
 }
 
-/**
- * Names a lost `.git` link or Git directory so the pause says what happened; retrying cannot
- * prove the directory's identity again. A removal in progress may have deleted `.git` itself.
- */
 async function classifyRecycleFailure(meta: WorktreeMeta, record: WorktreeRecycleRecord, error: unknown): Promise<string> {
   const reason = recycleFailureReason(error);
   if (record.phase === 'removing' || (reason !== 'ENOENT' && reason !== 'recycle-failed')) return reason;
@@ -542,16 +478,10 @@ async function isBranchCheckedOutInWorktree(baseRepo: string, headRef: string): 
     const { stdout } = await gitExec(['worktree', 'list', '--porcelain'], baseRepo);
     return stdout.split(/\r?\n/).some((line) => line.trim() === `branch ${headRef}`);
   } catch {
-    // Fail closed: preserve the branch if worktree occupancy cannot be checked.
     return true;
   }
 }
 
-/**
- * Atomically CAS-delete this worktree's own managed `cindy/*` branch when the worktree had zero
- * uncommitted diff, zero unique commits (contained in another branch/remote ref), and no other
- * worktree has it checked out. Non-managed branches and branches with unique commits stay intact.
- */
 async function cleanupCleanManagedBranch(
   record: WorktreeRecycleRecord,
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
@@ -579,14 +509,11 @@ async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: bool
   } else if (removedByCindy && !record.discardRecovery && record.snapshot) {
     const snapshot = record.snapshot;
     if (await isSnapshotClean(record.meta.baseRepo, record, snapshot)) {
-      // Keep an independent pin on HEAD for as long as the archived task is restorable.
-      // Other branches may later be deleted or reset, even when they contain HEAD today.
       if (snapshot.commit !== snapshot.head && snapshot.ref.startsWith(SNAPSHOT_REF_PREFIX)) {
         const headRef = `${snapshot.ref}-head`;
         try {
           await gitExec(['update-ref', headRef, snapshot.head, '0'.repeat(40)], record.meta.baseRepo);
         } catch (error) {
-          // A crash after creating the pin but before journaling removal is safe to retry.
           const existing = await gitExec(['rev-parse', '--verify', headRef], record.meta.baseRepo).catch(() => null);
           if (existing?.stdout.trim() !== snapshot.head) throw error;
         }

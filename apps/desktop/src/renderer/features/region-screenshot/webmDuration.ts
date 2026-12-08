@@ -1,6 +1,3 @@
-/** MediaRecorder writes a streaming WebM without Duration. Finalize its Info so
- * local playback and saved files have a finite, seekable timeline. No remuxing or
- * frame decoding: only the small metadata prefix changes. */
 export function finalizeWebmDuration(bytes: Uint8Array<ArrayBuffer>, milliseconds: number): Uint8Array<ArrayBuffer> {
   type Element = { id: number; start: number; sizeAt: number; width: number; data: number; end: number; unknown: boolean };
   function element(start: number, limit: number): Element {
@@ -48,8 +45,6 @@ export function finalizeWebmDuration(bytes: Uint8Array<ArrayBuffer>, millisecond
   if (!info) throw new Error('WebM info missing');
   const metadata = children(info.data, info.end);
   if (metadata.some((item) => item.id === 0x4489)) return bytes;
-  // This is the streaming MediaRecorder format. Indexed files have offsets that
-  // must not be moved; they already carry final metadata and are not our output.
   if (top.some((item) => item.id === 0x114d9b74 || item.id === 0x1c53bb6b)) return bytes;
   const scale = metadata.find((item) => item.id === 0x2ad7b1);
   let nanoseconds = 1_000_000;

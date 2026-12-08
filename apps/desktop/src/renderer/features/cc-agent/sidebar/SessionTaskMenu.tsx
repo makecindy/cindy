@@ -34,14 +34,14 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isEmptyDraftSession } from '../lib/sessionDisplayTitle';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
-import {
-  TaskMoveSubmenu,
-  moveRemoteTaskProject,
-  type TaskMoveDestination,
-} from './TaskMoveSubmenu';
+import { TaskMoveSubmenu, moveRemoteTaskProject, moveRemoteTaskProjectWhenIdle } from './TaskMoveSubmenu';
+import { isTaskTurnRunning } from './runningTaskMove';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
-import { TaskMigrationDialog } from './TaskMigrationDialog';
+import { TaskMoveDialog } from './TaskMoveDialog';
+import { canContinueElsewhere } from './taskMoveClient';
 import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
+import { SessionProjectSettingsDialog } from './SessionProjectMenuButton';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
 import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { useAllProjectInfo } from '../hooks/useProjectInfo';
@@ -49,8 +49,6 @@ import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 
-// Native window dragging ignores portal stacking. Leave 8px below the 50px drag
-// strip so the first item remains clickable when a tall menu flips upward.
 const TASK_MENU_COLLISION_PADDING = { top: 58, right: 8, bottom: 8, left: 8 };
 
 interface Props {
@@ -58,11 +56,8 @@ interface Props {
   open: boolean;
   writeBlocked: boolean;
   snoozeAction?: SnoozeAction;
-  /** 收件箱离线待同步队列允许对断线的同账号远端任务执行「稍后处理 / 取回」。 */
   allowSnoozeWhenWriteBlocked?: boolean;
-  /** 离线待同步队列允许撤销本机暂存的离线「完成」或「归档」（取消归档）。 */
   allowUnarchiveWhenWriteBlocked?: boolean;
-  /** 所属电脑离线时，「归档」记成离线待同步意图，上线后补做。 */
   allowArchiveWhenWriteBlocked?: boolean;
   sideOffset?: number;
   returnFocus: () => void;
@@ -76,33 +71,26 @@ interface Props {
   shortcuts?: Partial<
     Record<'pin' | 'snooze' | 'rename' | 'mute' | 'archive' | 'delete' | 'openInNewWindow', string>
   >;
-  /**
-   * 仅在菜单实际展开后订阅当前激活任务的快捷键，避免侧栏大量闲置任务行各自持有订阅。
-   * 仅应对当前激活任务开启（键盘快捷键作用于当前打开的任务，非激活侧栏行不得误标）。
-   */
   showActiveTaskShortcuts?: boolean;
-  /** 为 false 时（如收件箱模式下 ⌘E 语义为「完成」而非「归档」）不在「归档」项展示该快捷键。 */
   archiveShortcutEnabled?: boolean;
   move: ReactNode;
   tags: ReactNode | ((shortcut: string | undefined) => ReactNode);
   copy: ReactNode | ((shortcut: string | undefined) => ReactNode);
   exportShare: ReactNode;
-  /** Optional top notice (e.g. out-of-window hydration loading/retry) rendered only when present. */
   statusNotice?: ReactNode;
 }
 
 type TaskMenuDialog =
   | { kind: 'custom-snooze' }
   | { kind: 'manage' }
-  | { kind: 'migration'; destination?: TaskMoveDestination }
+  | { kind: 'migration'; deviceId?: string }
   | { kind: 'browse-project' }
   | { kind: 'runtime-plugins' }
+  | { kind: 'project-settings' }
   | SharedTaskExitTarget;
 
-/** One menu order for the header, text rows and cards. Keep row-specific action handlers. */
 export function SessionTaskMenu(props: Props) {
   const [dialog, setDialog] = useState<TaskMenuDialog | null>(null);
-  // Do not mount sharing controls for every idle sidebar row.
   if (!props.open && !dialog) return null;
   return <ActiveSessionTaskMenu {...props} dialog={dialog} setDialog={setDialog} />;
 }
@@ -139,6 +127,7 @@ function ActiveSessionTaskMenu({
   setDialog: (dialog: TaskMenuDialog | null) => void;
 }) {
   const { t } = useTranslation();
+  const confirmThree = useOptionalConfirmDialog()?.confirmThree;
   const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const projectNotificationsMuted = isSessionProjectNotificationsMuted(
     session,
@@ -177,7 +166,6 @@ function ActiveSessionTaskMenu({
           : window.electronAPI.sharedTask.host(command))) as SharedTaskHostState;
         if (!disposed && isDataOwnerGenerationCurrent(owner)) setSharing(result);
       } catch {
-        /* Management retains its existing retry and upgrade UI. */
       }
     };
     void load();
@@ -248,7 +236,6 @@ function ActiveSessionTaskMenu({
   };
   const dismissDialog = () => {
     setDialog(null);
-    // Restore the row after the confirmation's focus scope has unmounted.
     requestAnimationFrame(returnFocus);
   };
   const archived = session.status === 'archived';
@@ -266,6 +253,11 @@ function ActiveSessionTaskMenu({
       declaredGhostControlPoints(ghost.manifest).some(isRuntimePluginPoint))
   );
   const pluginActions = !pluginPage && !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
+  const taskProjectInfo = session.deviceLinkDeviceId
+    ? remoteProjectInfo.get(session.deviceLinkDeviceId)
+    : localProjectInfo;
+  const showProjectSettings = session.workspaceKind === 'project' && !peer &&
+    (taskProjectInfo?.settingsVersion ?? 0) >= 6;
   const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
   const snoozeShortcut = useAppShortcutDisplay('snooze-task');
   const renameShortcut = useAppShortcutDisplay('rename-task');
@@ -334,9 +326,6 @@ function ActiveSessionTaskMenu({
           if (dialog) event.preventDefault();
         }}
       >
-        {/* -mx-1 px-1 + overflow-x-hidden: 下拉面板有 p-1，里面的 DropdownMenuSeparator
-            用 -mx-1 贴边；只写 overflow-y-auto 会被 CSS 推成 overflow-x:auto，触发 16px
-            透明横向滚动条把末项下方撑出空隙，且截断滚动区内分隔线两端。 */}
         <div className="-mx-1 min-h-0 overflow-x-hidden overflow-y-auto px-1" data-task-menu-scroll>
           {statusNotice}
           {!guest && (
@@ -352,7 +341,6 @@ function ActiveSessionTaskMenu({
                 />
               )}
               {item('rename', onRename, ownerActionsBlocked)}
-              {/* 提醒归任务所在的那台设备发，device-link 任务（别人的任务）在这里设不了。 */}
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}
@@ -445,13 +433,17 @@ function ActiveSessionTaskMenu({
             ))}
           {!guest && (
             <>
-              {!pluginPage && !archived && !empty && !session.remoteHostId && (
+              {!pluginPage && !archived && !empty && !session.remoteHostId && !session.taskMove && (
                 <TaskMoveSubmenu
                   session={session}
                   disabled={ownerActionsBlocked}
                   localProjects={move}
-                  onMigration={(destination) => setDialog({ kind: 'migration', destination })}
                   onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
+                  onContinueElsewhere={
+                    canContinueElsewhere(session)
+                      ? (deviceId) => setDialog({ kind: 'migration', deviceId })
+                      : undefined
+                  }
                 />
               )}
               {!pluginPage && exportShare}
@@ -463,6 +455,17 @@ function ActiveSessionTaskMenu({
               )}
               {pluginActions.length > 0 && <PluginUiSessionMenuItems sessionId={session.id}
                 disabled={ownerActionsBlocked || archived} className={MENU_ITEM_CLASS} />}
+              {showProjectSettings && (
+                <>
+                  {separator}
+                  <DropdownMenuItem
+                    className={MENU_ITEM_CLASS}
+                    onSelect={() => setDialog({ kind: 'project-settings' })}
+                  >
+                    {t('projectSettings.title')}
+                  </DropdownMenuItem>
+                </>
+              )}
             </>
           )}
         </div>
@@ -489,10 +492,13 @@ function ActiveSessionTaskMenu({
         />
       )}
       {dialog?.kind === 'runtime-plugins' && <TaskRuntimePluginsDialog session={session} onDismiss={dismissDialog} />}
+      {dialog?.kind === 'project-settings' && (
+        <SessionProjectSettingsDialog session={session} onClose={dismissDialog} />
+      )}
       {dialog?.kind === 'migration' && (
-        <TaskMigrationDialog
+        <TaskMoveDialog
           session={session}
-          destination={dialog.destination}
+          initialDeviceId={dialog.deviceId}
           onDismiss={dismissDialog}
         />
       )}
@@ -510,7 +516,9 @@ function ActiveSessionTaskMenu({
           onProjectAdded={async (target) => {
             if (target.kind !== 'device-link' || target.deviceId !== session.deviceLinkDeviceId)
               throw new Error('MIGRATION_ACCESS_REVOKED');
-            await moveRemoteTaskProject(session, target.path);
+            if (confirmThree && isTaskTurnRunning([session.id], session.deviceLinkDeviceId))
+              await moveRemoteTaskProjectWhenIdle(session, target.path, [], confirmThree, t);
+            else await moveRemoteTaskProject(session, target.path);
           }}
         />
       )}
@@ -519,7 +527,8 @@ function ActiveSessionTaskMenu({
         dialog.kind !== 'custom-snooze' &&
         dialog.kind !== 'manage' &&
         dialog.kind !== 'migration' &&
-        dialog.kind !== 'runtime-plugins' && (
+        dialog.kind !== 'runtime-plugins' &&
+        dialog.kind !== 'project-settings' && (
           <SharedTaskExitDialog
             target={dialog}
             onDismiss={dismissDialog}

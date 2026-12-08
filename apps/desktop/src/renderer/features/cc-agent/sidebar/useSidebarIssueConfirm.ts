@@ -9,8 +9,6 @@ export function useSidebarIssueConfirm(localSessionId: string | undefined): bool
     () => localSessionId !== undefined && makerChatStore.hasPendingIssueConfirm(localSessionId),
     [localSessionId],
   );
-  // The chat cache can purge per-session listeners. The global subscription
-  // survives eviction and a boolean snapshot keeps unrelated updates inert.
   return useSyncExternalStore(
     localSessionId === undefined ? subscribeNever : makerChatStore.subscribeAll,
     getSnapshot,

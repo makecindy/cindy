@@ -2,6 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { HOST_CONTRACT_CHANNELS, createHostChannelHandlers } from '../hostChannelContract';
 
 describe('HOST_CONTRACT_CHANNELS', () => {
+  it('keeps dedicated terminal channels out of the generic contract', () => {
+    expect(HOST_CONTRACT_CHANNELS.some(channel => channel.desktopChannel.startsWith('terminal:'))).toBe(false);
+  });
+
   it('has unique desktop channels and web paths', () => {
     const desktopChannels = HOST_CONTRACT_CHANNELS.map(c => c.desktopChannel);
     const webPaths = HOST_CONTRACT_CHANNELS.map(c => c.webPath);
@@ -23,7 +27,6 @@ describe('HOST_CONTRACT_CHANNELS', () => {
   });
 });
 
-// The preload passes two arguments. Shifting them made every approval return 404.
 it('preserves the preload interaction answer and acceptance result', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:resolve-interaction')!;
   const decision = { behavior: 'allow' };
@@ -38,16 +41,12 @@ it('asks for runtime sessions and preserves versioned snapshot options', () => {
   expect(entry.body?.([{ summary: true, snapshotVersion: 2 }])).toEqual({ options: { summary: true, snapshotVersion: 2 } });
 });
 
-// Regression: an explicit Host client must log out the credential owner, not
-// mutate the desktop client's unrelated local credential record.
 it('routes explicit Host logout to the same writer as refresh', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'auth:logout')!;
   expect(entry.hostPath).toBe('/api/auth/logout');
   expect(entry.body?.([])).toEqual({});
 });
 
-// The shared coordinator returns the authoritative queue state after steer;
-// older Hosts returned only a boolean. Both remain readable during upgrades.
 it('preserves the steer projection while accepting legacy Host replies', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:steer')!;
   const projection = { sessionId: 's', turnInProgress: true, pendingQueue: [] };
@@ -56,8 +55,6 @@ it('preserves the steer projection while accepting legacy Host replies', () => {
   expect(entry.map?.({ ok: false })).toBe(false);
 });
 
-// Regression: dropping the third argument let a request issued before /clear
-// mutate the queue that replaced it, clearing a newer stop point.
 it('forwards the remote control options for set-hold, like remove', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:set-hold')!;
   expect(entry.body?.(['s', 'c', { expectedClearBoundaryMs: 42 }]))
@@ -65,8 +62,17 @@ it('forwards the remote control options for set-hold, like remove', () => {
   expect(entry.body?.(['s', null])).toEqual({ sessionId: 's', clientId: null });
 });
 
-// Trusted Desktop settings must not silently become privileged Web shim calls.
-// Exercise dispatch, not only channel declarations; no network or timers.
+it('forwards queue-only resume intent without changing the legacy request', async () => {
+  const requests: unknown[] = [];
+  const handlers = createHostChannelHandlers(async (path, body) => { requests.push([path, body]); return {}; });
+  await handlers['maker.input.resume'](['s']);
+  await handlers['maker.input.resume'](['s', { resumeExecution: false }]);
+  expect(requests).toEqual([
+    ['/api/input/resume', { sessionId: 's' }],
+    ['/api/input/resume', { sessionId: 's', options: { resumeExecution: false } }],
+  ]);
+});
+
 it('keeps privileged browser settings out of the web adapter', async () => {
   const requests: string[] = [];
   const handlers = createHostChannelHandlers(async path => { requests.push(path); return { ok: true }; });
@@ -132,7 +138,6 @@ it('maps session runtime-control and around-client-id routes with trustedRendere
     expect(entry, desktopChannel).toBeDefined();
     expect(entry?.hostPath).toBe(hostPath);
     expect(entry?.trustedRenderer).toBe(true);
-    // trustedRenderer entries stay out of the web shim adapter (web/shim.js owns its own routes).
     expect(handlers[webPath]).toBeUndefined();
   }
   const setModel = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:set-model')!;
