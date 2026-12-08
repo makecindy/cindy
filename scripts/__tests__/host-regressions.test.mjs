@@ -8,15 +8,15 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { load } from 'js-yaml';
-import hostPackageInputs from '../../apps/host/scripts/host-package-inputs.json' with { type: 'json' };
+import { tsImport } from 'tsx/esm/api';
+
+const { HOST_PACKAGE_PR_INPUTS } = await tsImport('../../apps/host/scripts/host-package-inputs.ts', import.meta.url);
 
 test('Host release smoke includes each packaged startup, renderer and realm input in its PR paths', () => {
   const workflow = load(readFileSync(new URL('../../.github/workflows/host-release.yml', import.meta.url), 'utf8'));
   const paths = workflow.on.pull_request.paths;
   assert.ok(paths.every(pattern => !pattern.startsWith('!')), 'Host smoke paths must stay additive');
-  const { main, shim, rendererConfig, endpoints, additionalPrInputs } = hostPackageInputs;
-  const inputs = ['apps/host/scripts/host-package-inputs.json', main, shim, rendererConfig, ...endpoints, ...additionalPrInputs];
-  for (const input of inputs) assert.ok(paths.includes(input), `Host smoke is missing PR path: ${input}`);
+  for (const input of HOST_PACKAGE_PR_INPUTS) assert.ok(paths.includes(input), `Host smoke is missing PR path: ${input}`);
 });
 
 const env = { ...process.env };

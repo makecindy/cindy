@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
-import hostPackageInputs from './host-package-inputs.json' with { type: 'json' };
+import { HOST_PACKAGE_RENDERER_CONFIG } from './host-package-inputs.ts';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
@@ -80,7 +80,7 @@ async function build(output: string, commit: string) {
     const name = packageName(label, region);
     const dir = path.join(output, name);
     const endpointOptions = { allowEnvOverride: false, authRegion: region };
-    run(process.execPath, [pnpm, '--filter', 'desktop', 'exec', 'vite', 'build', '--config', path.posix.basename(hostPackageInputs.rendererConfig)], repo, {
+    run(process.execPath, [pnpm, '--filter', 'desktop', 'exec', 'vite', 'build', '--config', path.posix.basename(HOST_PACKAGE_RENDERER_CONFIG)], repo, {
       ...buildEnv, ...desktopClientBuildEnv(endpointOptions),
     });
     run(process.execPath, ['scripts/build.mjs', '--region', region, '--output', dir], host, buildEnv);
