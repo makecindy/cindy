@@ -179,6 +179,7 @@ export function DeliveryReceiptDialog({
     setSession(null);
     setFacts(null);
     setFailed(false);
+    setPreview(null);
     void getSession(sessionId)
       .then(async (next) => {
         if (disposed) return;
@@ -241,7 +242,7 @@ export function DeliveryReceiptDialog({
   const value = (text: string | null | undefined) => text?.trim() || t('deliveryReceipt.unknown');
 
   return (
-    <Dialog.Root open={dialog.open} onOpenChange={(open) => { if (!open) dialog.close(onClose); }}>
+    <Dialog.Root modal={!preview} open={dialog.open} onOpenChange={(open) => { if (!open) dialog.close(onClose); }}>
       <Dialog.Portal>
         <Dialog.Overlay
           className="modal-scrim fixed inset-0 z-modal"

@@ -14,5 +14,5 @@ export function DeliveryReceiptHost() {
     return subscribeDeliveryReceiptRequest(setSessionId);
   }, []);
   if (!sessionId) return null;
-  return <DeliveryReceiptDialog sessionId={sessionId} onClose={() => setSessionId(null)} />;
+  return <DeliveryReceiptDialog key={sessionId} sessionId={sessionId} onClose={() => setSessionId(null)} />;
 }
