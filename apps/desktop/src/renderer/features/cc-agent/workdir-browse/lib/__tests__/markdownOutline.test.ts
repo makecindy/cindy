@@ -163,6 +163,78 @@ describe('extractMarkdownHeadings', () => {
     ]);
   });
 
+  it('treats a dedented fence as a new top-level opener, not a list fence closer', () => {
+    const md = [
+      '# 开场',
+      '',
+      '## 导览',
+      '',
+      '## 设置',
+      '',
+      '- ~~~sh',
+      '  echo list',
+      '',
+      '~~~',
+      '# 这里只是代码注释',
+      'echo top',
+      '~~~',
+      '',
+      '## 后续操作',
+      '',
+      '## 核对',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-1', level: 1, text: '开场', line: 1 },
+      { id: 'h-3', level: 2, text: '导览', line: 3 },
+      { id: 'h-5', level: 2, text: '设置', line: 5 },
+      { id: 'h-15', level: 2, text: '后续操作', line: 15 },
+      { id: 'h-17', level: 2, text: '核对', line: 17 },
+    ]);
+  });
+
+  it('ends an unclosed list HTML comment before the next top-level heading', () => {
+    const md = [
+      '# 开场',
+      '',
+      '## 导览',
+      '',
+      '## 设置',
+      '',
+      '- <!-- 列表里未显式闭合的注释',
+      '  注释文字',
+      '',
+      '## 安装',
+      '',
+      '## 验收',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-1', level: 1, text: '开场', line: 1 },
+      { id: 'h-3', level: 2, text: '导览', line: 3 },
+      { id: 'h-5', level: 2, text: '设置', line: 5 },
+      { id: 'h-10', level: 2, text: '安装', line: 10 },
+      { id: 'h-12', level: 2, text: '验收', line: 12 },
+    ]);
+  });
+
+  it('keeps a list HTML comment open across blank lines and closes it on an indented terminator', () => {
+    const md = [
+      '1. <!--',
+      '',
+      '   ## Hidden',
+      '   -->',
+      '~~~',
+      '## Also hidden',
+      '~~~',
+      '## Visible',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(md)).toEqual([
+      { id: 'h-8', level: 2, text: 'Visible', line: 8 },
+    ]);
+  });
+
   it('scans adversarial fence-like lines with U+2028/U+2029 in linear time', () => {
     const crafted = [
       '# Start',
