@@ -62,6 +62,7 @@ vi.mock('ws', async () => {
     close() { this.emit('close'); }
   } };
 });
+import { refresh as mockAuthRefresh } from '../../authManager.js';
 import { withChatServer } from '../chatServer.js';
 import { createHostGroupEntry } from '../../../../../host/src/agent/group-entry.js';
 import { BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
@@ -763,7 +764,7 @@ describe('server group feature parity', () => {
     let failNextPatchBeforeCommit = false;
     let holdNextPatch = false;
     let releaseHeldPatch: (() => void) | null = null;
-    let holdNextContinue: 'ok_succeeded' | 'ok_running' | '503' | null = null;
+    let holdNextContinue: 'ok_succeeded' | 'ok_running' | '503' | '401' | null = null;
     let releaseHeldContinue: (() => void) | null = null;
     let moveExecutionToStoppingOnPatch = false;
     let firstContinueReturnsActive = false;
@@ -830,6 +831,9 @@ describe('server group feature parity', () => {
         if (holdNextContinue) {
           const outcome = holdNextContinue;
           holdNextContinue = null;
+          if (outcome === '401') {
+            return { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } };
+          }
           executionStatus = outcome === 'ok_succeeded' ? 'succeeded' : 'cancelled';
           return new Promise<{ status?: number; body: Record<string, unknown> }>((resolve) => {
             releaseHeldContinue = () => {
@@ -1035,6 +1039,43 @@ describe('server group feature parity', () => {
     });
     expect(editAfterWinningFinished).toEqual({ ok: true, revision: 20 });
     expect(continueOps).toHaveLength(11);
+
+    executionStatus = 'running';
+    failNextPatchBeforeCommit = true;
+    const sameClientTimedOut = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v21 same client retry', expectedRevision: 20, clientId: 'edit-same-client-1',
+    });
+    expect(sameClientTimedOut.ok).toBe(false);
+    expect(storedMessage.revision).toBe(20);
+    executionStatus = 'succeeded';
+    const sameClientNoRerun = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v21 same client retry', expectedRevision: 20, clientId: 'edit-same-client-1',
+    });
+    expect(sameClientNoRerun).toEqual({ ok: true, revision: 21 });
+    expect(continueOps).toHaveLength(11);
+    const laterEditAfterSameClient = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v22 no stale orphan rerun', expectedRevision: 21, clientId: 'edit-same-client-2',
+    });
+    expect(laterEditAfterSameClient).toEqual({ ok: true, revision: 22 });
+    expect(continueOps).toHaveLength(11);
+
+    let releaseRefresh: ((ok: boolean) => void) | null = null;
+    vi.mocked(mockAuthRefresh).mockImplementationOnce(() => new Promise<boolean>(resolve => {
+      releaseRefresh = resolve;
+    }));
+    executionStatus = 'running';
+    holdNextContinue = '401';
+    const authRetryEditPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v23 auth retry stopped', expectedRevision: 22, clientId: 'edit-auth-stop-1',
+    });
+    await vi.waitFor(() => expect(releaseRefresh).not.toBeNull());
+    expect(continueOps).toHaveLength(12);
+    const stopDuringRefresh = await service.stopRound(roomId);
+    expect(stopDuringRefresh).toEqual({ ok: true });
+    releaseRefresh!(true);
+    const authRetryEdit = await authRetryEditPromise;
+    expect(authRetryEdit).toEqual({ ok: true, revision: 23, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(12);
   });
 
   it('confirms server execution status instead of trusting a retained local running entry stopped remotely', async () => {

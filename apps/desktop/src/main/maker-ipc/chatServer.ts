@@ -797,7 +797,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       gate?.observe(error);
       if (error instanceof ChatResponseError && error.status === 429) backgroundGate.observe(error);
-      if (error instanceof WorkRequestDeferred) throw error;
+      if (error instanceof WorkRequestDeferred || (error instanceof Error && error.message === 'EDIT_RERUN_SUPERSEDED')) throw error;
       const routeTemplate = route.split('?')[0].split('/').map(part =>
         CHAT_ROUTE_WORDS.includes(part) || !part ? part : ':id').join('/');
       const operation = data && typeof data === 'object' && 'operationId' in data ? data.operationId : null;
@@ -3162,6 +3162,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             }
             return false;
           };
+          const editRerunSuperseded = new Error('EDIT_RERUN_SUPERSEDED');
           const deadline = Date.now() + 12_000;
           const delays = [150, 250, 400, 500];
           let attempt = 0;
@@ -3181,13 +3182,31 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             let waitMs = 0;
             let done = false;
             try {
-              await api(`/conversations/${room}/messages/${i.messageId}/continue`, 'POST', { operationId: continueOpId });
+              await request(
+                `/conversations/${room}/messages/${i.messageId}/continue`,
+                'POST',
+                { operationId: continueOpId },
+                undefined,
+                false,
+                undefined,
+                undefined,
+                false,
+                {
+                  check: () => {
+                    if (isRerunSuperseded()) throw editRerunSuperseded;
+                  },
+                },
+              );
               if (pendingEditReruns.get(rerunKey)?.continueOpId === continueOpId) pendingEditReruns.delete(rerunKey);
               rerun = 'restarted';
               changed(room);
               done = true;
             } catch (continueError) {
-              if (continueError instanceof ChatResponseError && continueError.message === 'PLAN_OPEN') {
+              if (continueError === editRerunSuperseded) {
+                if (pendingEditReruns.get(rerunKey)?.continueOpId === continueOpId) pendingEditReruns.delete(rerunKey);
+                rerun = 'skipped';
+                done = true;
+              } else if (continueError instanceof ChatResponseError && continueError.message === 'PLAN_OPEN') {
                 if (pendingEditReruns.get(rerunKey)?.continueOpId === continueOpId) pendingEditReruns.delete(rerunKey);
                 rerun = 'blocked_by_plan';
                 done = true;
@@ -3330,6 +3349,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             phase: 'patching',
             createdAt: Date.now(),
           });
+        } else {
+          pendingEditReruns.delete(rerunKey);
         }
         try {
           const patched = z.object({ id, revision: z.number().int().positive() }).parse(
@@ -3340,7 +3361,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             }),
           );
           const alreadySuperseded = (latestObservedEditRevisions.get(msgKey) ?? 0) > patched.revision;
-          observeEditRevision(room, i.messageId, patched.revision, rerunKey);
+          observeEditRevision(room, i.messageId, patched.revision, continueOpId ? rerunKey : '');
           if (!alreadySuperseded) {
             const updated: Message = { ...source, content: built.content, revision: patched.revision };
             await history()?.mergeMessage(room, updated).catch(() => undefined);
