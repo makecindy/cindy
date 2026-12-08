@@ -254,6 +254,12 @@ describe('background output route recovery', () => {
           const { finalRouteCurrent } = mocks.attach.mock.lastCall![2];
           mocks.limit.mockResolvedValueOnce([{ status: 'active' }]).mockResolvedValueOnce([]);
           expect(await finalRouteCurrent()).toBe(false);
+          if (direct) {
+            mocks.limit.mockResolvedValueOnce([{ status: 'active' }]);
+            mocks.replyInput.mockResolvedValueOnce(null);
+            expect(await finalRouteCurrent()).toBe(false);
+            expect(mocks.replyInput).toHaveBeenLastCalledWith(session.id, request.clientId);
+          }
         }
       }
     } finally { output.unregister(); }

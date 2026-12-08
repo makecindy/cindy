@@ -134,6 +134,13 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
           const [currentRow] = await getDbClient().drizzle.select({ status: sessionsTable.status }).from(sessionsTable)
             .where(eq(sessionsTable.id, session.id)).limit(1);
           if (currentRow?.status !== 'active' || !isImAccountGenerationCurrent(generation)) return false;
+          if (wecomDirectInput && request) {
+            const current = await readChannelReplyInput(session.id, request.clientId);
+            const original = wecomDirectInput.wecomDirectReply;
+            const reply = current?.im === 'wecom' ? current.wecomDirectReply : undefined;
+            if (!reply || !original || reply.userId !== original.userId || reply.botContextId !== original.botContextId ||
+                reply.companionId !== original.companionId || !isImAccountGenerationCurrent(generation)) return false;
+          }
           const currentLink = await readActiveChannelLink(session.id, role);
           const live = currentTargets();
           return currentLink?.botId === link.botId && currentLink.routeKey === link.routeKey &&
