@@ -7,7 +7,15 @@ import {
   DL_SESSION_HANDOFF_CHANNEL,
   type InvokeResultPayload,
 } from '@cindy/device-link';
-import { issueRemoteTaskActionReceipt, releaseRemoteTaskActionReceipt } from '../maker-ipc/remoteTaskActionReceipt.js';
+import {
+  assertRemoteTaskActionReceiptCurrent,
+  issueRemoteTaskActionReceipt,
+  markRemoteTaskActionReceiptSent,
+  releaseRemoteTaskActionReceipt,
+} from '../maker-ipc/remoteTaskActionReceipt.js';
+import { TASK_ACTION_LEASE_VERSION } from '../maker-ipc/taskActionLease.js';
+
+export type ReplyAccessBlock = 'remote-control' | 'controller-revoked';
 
 export interface QualifiedSessionTarget {
   deviceId: string;
@@ -19,9 +27,10 @@ export interface RemoteSessionHandoffRequest {
   action?: 'create';
   create?: RemoteSessionCreation;
   message: string;
-  sender: { sessionId: string; title?: string; messageClientId?: string } | { kind: 'plugin'; pluginId: string; name?: string };
+  sender: { sessionId: string; title?: string; messageClientId?: string; replyUnavailable?: true } | { kind: 'plugin'; pluginId: string; name?: string };
   requestSource?: ForwardedRequestSource;
   taskActionReceipt?: string;
+  taskActionLease?: typeof TASK_ACTION_LEASE_VERSION;
   silent?: boolean;
 }
 
@@ -32,12 +41,14 @@ export type RemoteSessionHandoffResult =
       wakeKind: 'resumed' | 'already-active' | 'queued' | 'created';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
+      replyAccess?: ReplyAccessBlock;
     } & Partial<RemoteSessionCreated>)
   | {
       ok: false;
       errorCode: RemoteSessionHandoffErrorCode;
       message: string;
       movedTo?: TaskMovedTo;
+      replyAccess?: ReplyAccessBlock;
     };
 
 export interface TaskMovedTo {
@@ -143,9 +154,13 @@ function transportFailure(
   }
 }
 
+export const LEGACY_TARGET_NEEDS_INBOUND_MESSAGE =
+  '对方电脑的 Cindy 版本较旧，只有本机允许其他电脑控制时才能把消息发过去，消息没有发出。更新对方电脑后可以直接发送，或在本机允许后重试。';
+
 export function createRemoteSessionHandoff(deps: {
   captureRequest?: (sessionId: string, supplement: string, target?: { sessionId?: string }) => Promise<CapturedAgentRequest>;
   captureAccess(): () => void;
+  inboundAccessBlock?(deviceId: string): ReplyAccessBlock | null;
   invoke(
     deviceId: string,
     channel: string,
@@ -182,6 +197,7 @@ export function createRemoteSessionHandoff(deps: {
     }
     let response: InvokeResultPayload;
     let taskActionReceipt: string | undefined;
+    let replyAccess: ReplyAccessBlock | undefined;
     let mutationStarted = false;
     const releaseReceipt = () => {
       if (taskActionReceipt) releaseRemoteTaskActionReceipt(taskActionReceipt);
@@ -206,7 +222,7 @@ export function createRemoteSessionHandoff(deps: {
         taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
         ordinaryCreatePluginEngine?: unknown; ordinaryCreateModelGroup?: unknown;
         ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
-        ordinaryCreateBaseRef?: unknown; silentDelivery?: unknown;
+        ordinaryCreateBaseRef?: unknown; silentDelivery?: unknown; taskActionLease?: unknown;
       } | null;
       if (capability?.taskActionVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer must support task-action authorization before a message can be sent.' };
@@ -222,6 +238,11 @@ export function createRemoteSessionHandoff(deps: {
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support silent delivery (silent=true). No message was sent.' };
       if ('pluginId' in sender && capability.pluginCaller !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer does not support Plugin callers; no message was sent.' };
+      const lease = capability.taskActionLease === TASK_ACTION_LEASE_VERSION;
+      replyAccess = deps.inboundAccessBlock?.(target.deviceId) ?? undefined;
+      if (!lease && replyAccess)
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess };
+      if (replyAccess && 'sessionId' in sender) sender = { ...sender, replyUnavailable: true };
       assertCurrent();
       const delivered = capability.plainRequestBody === 1 || !captured?.legacy ? captured : { ...captured, ...captured.legacy };
       const body = delivered?.message ?? request.message;
@@ -231,7 +252,15 @@ export function createRemoteSessionHandoff(deps: {
       }
       taskActionReceipt = issueRemoteTaskActionReceipt({ ...target, ...('pluginId' in sender
         ? { senderPluginId: sender.pluginId } : { senderSessionId: sender.sessionId }), message: body,
-        ...(creation ? { operation: creationOperation(creation) } : {}) }, assertCurrent);
+        ...(creation ? { operation: creationOperation(creation) } : {}) }, assertCurrent, { lease });
+      if (lease) {
+        try {
+          await assertRemoteTaskActionReceiptCurrent(taskActionReceipt);
+        } catch {
+          releaseReceipt();
+          return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
+        }
+      }
       const wire: RemoteSessionHandoffRequest = {
         sessionId: target.sessionId,
         ...(creation ? { action: 'create' as const, create: creation } : {}),
@@ -240,12 +269,17 @@ export function createRemoteSessionHandoff(deps: {
           ? { requestSource: source } : {}),
         sender,
         taskActionReceipt,
+        ...(lease ? { taskActionLease: TASK_ACTION_LEASE_VERSION } : {}),
         ...(request.silent === true ? { silent: true } : {}),
       };
       mutationStarted = true;
-      response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
-        preSend: assertCurrent,
-      });
+      try {
+        response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
+          preSend: assertCurrent,
+        });
+      } finally {
+        markRemoteTaskActionReceiptSent(taskActionReceipt);
+      }
       if (response.ok && (response.result as { ok?: boolean; wakeKind?: string } | null)?.ok === true
         && ['resumed', 'already-active'].includes((response.result as { wakeKind: string }).wakeKind)) releaseReceipt();
     } catch (error) {
@@ -321,6 +355,7 @@ export function createRemoteSessionHandoff(deps: {
       targetTitle: typeof result.targetTitle === 'string' ? result.targetTitle : null,
       targetLastUserSendAt:
         typeof result.targetLastUserSendAt === 'string' ? result.targetLastUserSendAt : null,
+      ...(replyAccess ? { replyAccess } : {}),
     };
   };
 }

@@ -48,6 +48,13 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `DL_SESSION_HANDOFF_CHANNEL` 追加 `get-context-window` / `set-context-window` 动作（`window` 为 `default`、`max` 或整数 tokens），接收端在 `task-action-capability` 申报 `sessionControlContextWindow: 1`；`set-runtime` 的 `patch.modelGroup` 可为 `null`（退出智能路由，必须单独提交），接收端申报 `sessionControlModelGroupDetach: 1`。
 - 控制端先探测能力位：旧端缺位时返回 `REMOTE_UNSUPPORTED`，不发送写入、不降级成别的操作。写入在途失败返回 `REMOTE_RESULT_UNKNOWN`，不自动重发。Desktop 与 Node Host 都接入两项能力。
 
+## 跨电脑任务动作租约（单方面发送）
+
+- 接收端在 `task-action-capability` 申报 `taskActionLease: 1`。发起端看到该位时，在 `send`、`create`、`steer`、`queue-update` 请求上带 `taskActionLease: 1`；接收端按「发起设备 + `taskActionReceipt`」在本机开租约，投递和延迟派发前只查本机租约，不再回调发起端 `validate-task-action`。缺位的旧接收端照旧反向验票，旧发起端发来的请求照旧走 `validate`。
+- 续约只走发起端到接收端方向：同一通道追加 `{ action: 'task-action-lease', renew: string[], revoke: string[] }`，每批最多 256 个、每个 1–128 字符，返回 `{ settled, unknown }`。发起端每 3 秒在本机复核授权，失效立即撤销，其余每 10 秒续约一次。接收端租约 25 秒未续约时最多再等 20 秒，仍无续约即拒绝投递；租约最长 1 小时。`settled` 表示已派发或已结束，发起端据此释放票据；`unknown` 只在请求已发出后才释放。不新增通道、relay 帧或服务端改动，接收端仍须允许同账号设备控制。
+- 发起电脑没有允许同账号设备控制，或撤销过目标电脑的控制权限时，会话发送方追加 `sender.replyUnavailable: true`，接收端写入 `origin.replyUnavailable`，提示目标任务把结果留在任务里而不是回发。旧接收端忽略该字段。目标为旧版本且本机不接受控制时，发起端在发送前返回 `UNSUPPORTED_CAPABILITY`，不发出消息。
+- `send_to_session` 结果追加可选 `reply_access`（`remote_control_off`、`controller_revoked`）、`reply_access_prompt` 和 `reply_access_note`，失败结果在 `data` 里附 `target_device_id`。桌面端据此在这条回复下提示允许；同一任务对同一目标电脑的成功发送只提示一次，未发出时每次提示。手机端忽略这些字段。
+
 ## 跨电脑 Agent 插件卸载
 
 - 插件资源的 `management:snapshot` 能力回包追加 `agentPluginUninstall: true`。能力缺失时，控制端返回 `REMOTE_UNSUPPORTED`，不会发送卸载。

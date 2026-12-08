@@ -19658,6 +19658,17 @@
         "needsAction": "A aguardar por si",
         "error": "Erro",
         "idle": "Inativa"
+      },
+      "replyAccess": {
+        "offSent": "Mensagem enviada, mas este computador não permite o controlo por dispositivos da mesma conta, por isso as respostas não conseguem voltar.",
+        "offNotSent": "Não enviada. O outro computador usa uma versão antiga e só a pode receber se este computador permitir o controlo por dispositivos da mesma conta.",
+        "revokedSent": "Mensagem enviada, mas revogou o controlo desse computador sobre este, por isso as respostas não conseguem voltar.",
+        "revokedNotSent": "Não enviada. O outro computador usa uma versão antiga e só a pode receber depois de restaurar o controlo dele sobre este computador.",
+        "allow": "Permitir controlo",
+        "restore": "Restaurar controlo",
+        "grantedSent": "Permitido. As respostas já podem voltar para aqui.",
+        "grantedNotSent": "Permitido. Peça a esta tarefa para enviar novamente.",
+        "failed": "Não foi possível alterar a definição. Tente novamente mais tarde."
       }
     },
     "botTaskLetter": {

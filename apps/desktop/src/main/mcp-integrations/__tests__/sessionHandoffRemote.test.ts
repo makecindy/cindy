@@ -7,7 +7,7 @@ import {
   type InvokeResultPayload,
 } from '@cindy/device-link';
 import { creationOperation } from '../../../shared/remoteSessionCreation.js';
-import { createRemoteSessionHandoff } from '../sessionHandoffRemote.js';
+import { createRemoteSessionHandoff, LEGACY_TARGET_NEEDS_INBOUND_MESSAGE } from '../sessionHandoffRemote.js';
 import { releaseRemoteTaskActionReceipt, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
 import { captureAgentRequest } from '../../maker-ipc/forwardedRequest.js';
 import { matchesForwardedRequest } from '../../../shared/forwardedRequest.js';
@@ -290,6 +290,33 @@ describe('cross-device send_to_session sender', () => {
       [{ sessionId: 's9', message: 'hi', sender: { sessionId: 'me', title: 'T' }, taskActionReceipt: expect.any(String) }],
       { preSend: expect.any(Function) },
     );
+  });
+
+  function oneWay(capability: Record<string, number>) {
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') return { ok: true, result: capability };
+      issued.push((args[0] as { taskActionReceipt: string }).taskActionReceipt);
+      return { ok: true, result: accepted };
+    });
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {}, inboundAccessBlock: () => 'remote-control' });
+    return { invoke, send: () => send({ deviceId: 'mbp', sessionId: 's9' }, { message: 'hi', sender: async () => ({ sessionId: 'me', title: 'T' }) }) };
+  }
+
+  it('sends one way under a lease when this computer does not accept replies, and tells the target', async () => {
+    const s = oneWay({ taskActionVersion: 1, taskActionLease: 1 });
+    expect(await s.send()).toEqual({ ...accepted, replyAccess: 'remote-control' });
+    expect(s.invoke.mock.calls[1]![2][0]).toMatchObject({
+      taskActionLease: 1,
+      sender: { sessionId: 'me', title: 'T', replyUnavailable: true },
+    });
+    expect(await validateRemoteTaskActionReceipt('mbp', { receiptId: issued.at(-1)!, sessionId: 'me', targetSessionId: 's9', message: 'hi' }))
+      .toBe(false);
+  });
+
+  it('stops before sending to an older target that would have to call this computer back', async () => {
+    const s = oneWay({ taskActionVersion: 1 });
+    expect(await s.send()).toEqual({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess: 'remote-control' });
+    expect(s.invoke).toHaveBeenCalledOnce();
   });
 
   it('says an older computer does not support it instead of failing silently', async () => {

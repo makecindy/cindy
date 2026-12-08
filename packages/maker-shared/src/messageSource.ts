@@ -194,6 +194,7 @@ export type MessageSourceSender =
       groupThread?: MessageSourceGroupThread;
       groupRequest?: MessageSourceGroupRequest;
       pluginReply?: MessageSourcePluginReply;
+      replyUnavailable?: true;
     }
   | { kind: 'plugin'; pluginId: string; name?: string; relay?: MessageSourcePluginRelay }
   | { kind: 'shared-member'; memberId: string; name?: string };
@@ -410,6 +411,7 @@ export function messageSourceSenderFromMeta(meta: unknown): MessageSourceSender 
       ...(sessionId ? { sessionId } : {}),
       ...(title ? { title } : {}),
       ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
+      ...(origin.replyUnavailable === true ? { replyUnavailable: true as const } : {}),
     };
   }
   const author = asRecord(record.sharedTaskAuthor);
@@ -563,6 +565,9 @@ export function buildMessageSourceReplyHint(
   if (!sender || sender.kind !== 'session' || !sender.sessionId || !hint
     || sender.groupThread || sender.groupRequest) return null;
   const remote = isCrossDeviceSourceSessionId(sender.sessionId);
+  if (remote && sender.replyUnavailable) {
+    return '发来这条消息的电脑没有允许其他电脑控制它，回复发不过去；把结果留在当前任务里，对方会来读取。';
+  }
   if (remote && !hint.supportsRemote) {
     return '需要回复时，当前任务不能直接给另一台电脑上的这个任务发消息。';
   }

@@ -1,5 +1,5 @@
 import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
-import { BotStartedTasksFooter, type BotStartedTask } from './BotStartedTasks';
+import { BotStartedTasksFooter, type BotStartedTask, type ReplyAccessPrompt } from './BotStartedTasks';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
@@ -127,6 +127,7 @@ interface AssistantMessageProps {
   starterOptionsLocked?: boolean;
   botTaskResults?: BotCollaborationMeta[];
   botStartedTasks?: readonly BotStartedTask[];
+  replyAccess?: ReplyAccessPrompt;
   turnMoney?: RegionalMoney;
   turnCostUsd?: number;
   turnCostIsEstimate?: boolean;
@@ -160,6 +161,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   simplifiedBotConversation = false,
   botTaskResults,
   botStartedTasks,
+  replyAccess,
   botLearning,
   botStarterOptions,
   starterOptionsLocked,
@@ -357,8 +359,9 @@ export const AssistantMessage = memo(function AssistantMessage({
             {t('chat.ghostHook.processing')}
           </div>
         )}
-        {!sharedGuest && botStartedTasks?.length ? (
-          <BotStartedTasksFooter tasks={botStartedTasks} hostSessionId={currentSessionId} messageClientId={messageClientId} />
+        {!sharedGuest && (botStartedTasks?.length || replyAccess) ? (
+          <BotStartedTasksFooter tasks={botStartedTasks ?? []} replyAccess={replyAccess}
+            hostSessionId={currentSessionId} messageClientId={messageClientId} />
         ) : null}
         {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}
       </ChatBubble>

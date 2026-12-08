@@ -19,11 +19,13 @@ import { runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../
 import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createRemoteSessionControl } from '../sessionControlRemote.js';
+import { LEGACY_TARGET_NEEDS_INBOUND_MESSAGE } from '../sessionHandoffRemote.js';
 import { runSubscriptionUsageRequest } from '../subscriptionUsageRemote.js';
 
 function createRoundTripFixture(
   runSessionAction: NonNullable<SessionControlServiceDeps['runSessionAction']> = vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
   extras: Partial<Pick<SessionControlServiceDeps, 'readSessionContextWindow' | 'commitSessionContextWindowBudget' | 'detachSessionModelGroup'>> = {},
+  sender: { inboundAccessBlock?: () => 'remote-control'; legacyPeer?: boolean } = {},
 ) {
   let queue: AgentInputQueuedMessage[] = [];
   let runtimeGeneration = 3;
@@ -101,7 +103,8 @@ function createRoundTripFixture(
         chatMessage: { clientId: queuedMessageId, role: 'user', content: message, createdAt: new Date(0).toISOString() },
         createOpts: { agentKind: 'codex', workingDir: '/repo', model: 'gpt-5', permissionMode: currentPermissionMode, userPrompt: '' },
         ...(remoteSender?.kind === 'session'
-          ? { origin: { kind: 'session', senderSessionId: remoteSender.senderSessionId, displayText: message, senderSessionTitle: remoteSender.senderSessionTitle } }
+          ? { origin: { kind: 'session', senderSessionId: remoteSender.senderSessionId, displayText: message, senderSessionTitle: remoteSender.senderSessionTitle,
+            ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}) } }
           : remoteSender?.kind === 'plugin'
             ? { sourcePlugin: remoteSender.sourcePlugin }
             : {}),
@@ -198,10 +201,15 @@ function createRoundTripFixture(
       { controllerDeviceId: 'macbook-1', channel: DL_SESSION_HANDOFF_CHANNEL } as DeviceLinkInvokeContext,
       () => receiver({}, args[0]),
     );
+    if (sender.legacyPeer && (args[0] as { action?: string }).action === 'task-action-capability') {
+      const { taskActionLease: _lease, ...legacy } = result as Record<string, unknown>;
+      return { ok: true, result: legacy };
+    }
     return { ok: true, result };
   };
   const remote = createRemoteSessionControl({
     captureAccess: () => () => {},
+    ...(sender.inboundAccessBlock ? { inboundAccessBlock: sender.inboundAccessBlock } : {}),
     resolveSender: async (callerSessionId) => ({ sessionId: callerSessionId ?? 'lead-1', title: 'Lead' }),
     invoke,
   });
@@ -316,6 +324,24 @@ describe('createRemoteSessionControl', () => {
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-1',
       })).toEqual({ ok: true, queuedMessageId: 'q-1' });
       expect(f.getQueue()).toHaveLength(0);
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('steers one way when this computer does not accept replies, and stops before an older target', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const steer = { deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', message: 'check logs' };
+      const current = createRoundTripFixture(undefined, {}, { inboundAccessBlock: () => 'remote-control' });
+      expect(await current.remote.steerSession(steer)).toMatchObject({ ok: true });
+      expect(current.getSteeredItem()?.origin).toMatchObject({ senderSessionId: 'macbook-1::lead-1', replyUnavailable: true });
+
+      const legacy = createRoundTripFixture(undefined, {}, { inboundAccessBlock: () => 'remote-control', legacyPeer: true });
+      expect(await legacy.remote.steerSession(steer)).toEqual({
+        ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE,
+      });
+      expect(legacy.getSteeredItem()).toBeNull();
     } finally {
       setRemoteBotSessionLookup(null);
     }

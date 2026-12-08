@@ -307,6 +307,7 @@ export interface AgentInputQueuedMessage {
         senderMessageClientId?: string;
         displayText: string;
         senderSessionTitle?: string;
+        replyUnavailable?: true;
         senderBotId?: string;
         senderBotName?: string;
         groupThread?: MessageSourceGroupThread;
