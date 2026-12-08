@@ -118,6 +118,19 @@ describe('mixed-source companion replay budget', () => {
     }
   });
 
+  it('keeps the direct input and latest report when attachment markers exceed the byte budget', () => {
+    const words = '校'.repeat(100);
+    const reports = Array.from({ length: 20 }, (_, index) => ({
+      ...report('Report ' + index + ': ' + 'a'.repeat(300), { kind: 'session', senderSessionId: 's-' + index }), createdAt: index + 1,
+    }));
+    const timeline = [msg('user', { text: words, files: [{ name: 'report.csv', path: '/report.csv' }] }), ...reports];
+    const { handoff } = buildHandoff(timeline, { ...options, targetContextWindow: 8000, maxUtf8Bytes: 6000 });
+    expect(handoff).toContain(words);
+    expect(handoff.indexOf('session_id: s-19) 发送]\nReport 19:')).toBeGreaterThan(handoff.indexOf(words));
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+  });
+
   it('reserves only the confirmed IM turn, not its thread, group or reply context', () => {
     const current = decision(cancel);
     const background = '群内引用，与本次决定无关。'.repeat(500);
