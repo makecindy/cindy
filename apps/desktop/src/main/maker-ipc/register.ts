@@ -22010,7 +22010,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       );
       if (!snapshot) return null;
       if (snapshot.state === 'sealed') {
-        return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+        return snapshot.plan.every((item) => item.status === 'completed')
+          ? { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId }
+          : null;
       }
       const openSteps = snapshot.plan
         .filter((item) => item.status !== 'completed')
