@@ -19443,6 +19443,17 @@
         "needsAction": "확인 대기 중",
         "error": "오류",
         "idle": "대기 중"
+      },
+      "replyAccess": {
+        "offSent": "메시지를 보냈지만 이 컴퓨터가 같은 계정 기기의 제어를 허용하지 않아 답장을 받을 수 없습니다.",
+        "offNotSent": "보내지 못했습니다. 상대 컴퓨터의 버전이 오래되어 이 컴퓨터에서 같은 계정 기기의 제어를 먼저 허용해야 합니다.",
+        "revokedSent": "메시지를 보냈지만 상대 컴퓨터의 이 컴퓨터 제어 권한을 취소해 두어 답장을 받을 수 없습니다.",
+        "revokedNotSent": "보내지 못했습니다. 상대 컴퓨터의 버전이 오래되어 이 컴퓨터 제어 권한을 먼저 복원해야 합니다.",
+        "allow": "제어 허용",
+        "restore": "제어 복원",
+        "grantedSent": "허용했습니다. 이제 답장을 여기서 받을 수 있습니다.",
+        "grantedNotSent": "허용했습니다. 이 작업에 다시 보내 달라고 요청하세요.",
+        "failed": "설정을 변경하지 못했습니다. 잠시 후 다시 시도하세요."
       }
     },
     "botTaskLetter": {
@@ -23591,10 +23602,10 @@
         "dirUnavailable": "{{device}}의 폴더를 일시적으로 사용할 수 없습니다. 연결 또는 네트워크 드라이브를 확인한 후 다시 시도하세요. Worker가 생성되지 않았습니다."
       },
       "memberLabel": "멤버",
-      "temporaryWorker": "임시 Worker",
+      "plainWorker": "Worker",
       "companionHint": "이 동반자의 모델, 메모리, 스킬 및 기능을 그대로 사용합니다.",
       "enableBotCollabTitle": "{{name}}와 협업 시작",
-      "enableBotCollabDescription": "{{name}}님이 이끄는 독립 협업 작업을 만들고, 참여할 동반자 또는 임시 Worker를 선택하세요.",
+      "enableBotCollabDescription": "{{name}}님이 이끄는 독립 협업 작업을 만들고, 참여할 동반자 또는 Worker를 선택하세요.",
       "companionLeadDefaultTitle": "{{name}} · 협업",
       "companionGoalLabel": "함께 진행할 작업",
       "carrySourceContext": "{{name}}님과의 최근 대화 맥락 포함 ({{count}}개)",

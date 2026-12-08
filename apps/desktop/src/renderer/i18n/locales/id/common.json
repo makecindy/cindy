@@ -19536,6 +19536,17 @@
         "needsAction": "Menunggu kamu",
         "error": "Galat",
         "idle": "Menganggur"
+      },
+      "replyAccess": {
+        "offSent": "Pesan terkirim, tetapi komputer ini tidak mengizinkan kontrol dari perangkat dengan akun yang sama, jadi balasan tidak bisa kembali.",
+        "offNotSent": "Tidak terkirim. Komputer lain memakai versi lama dan hanya bisa menerimanya jika komputer ini mengizinkan kontrol dari perangkat dengan akun yang sama.",
+        "revokedSent": "Pesan terkirim, tetapi Anda telah mencabut kontrol komputer itu atas komputer ini, jadi balasan tidak bisa kembali.",
+        "revokedNotSent": "Tidak terkirim. Komputer lain memakai versi lama dan baru bisa menerimanya setelah Anda memulihkan kontrolnya atas komputer ini.",
+        "allow": "Izinkan kontrol",
+        "restore": "Pulihkan kontrol",
+        "grantedSent": "Diizinkan. Balasan kini bisa kembali ke sini.",
+        "grantedNotSent": "Diizinkan. Minta tugas ini mengirim ulang.",
+        "failed": "Tidak dapat mengubah pengaturan. Coba lagi nanti."
       }
     },
     "botTaskLetter": {
@@ -23691,10 +23702,10 @@
         "dirUnavailable": "Direktori di {{device}} sementara tidak bisa diakses. Periksa koneksi atau drive jaringan, lalu coba lagi. Worker tidak dibuat."
       },
       "memberLabel": "Kolaborator",
-      "temporaryWorker": "Worker Sementara",
+      "plainWorker": "Worker",
       "companionHint": "Menggunakan model, memori, Skill, dan kemampuan rekan ini.",
       "enableBotCollabTitle": "Mulai kolaborasi dengan {{name}}",
-      "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker sementara.",
+      "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker.",
       "companionLeadDefaultTitle": "{{name}} · Kolaborasi",
       "companionGoalLabel": "Apa yang ingin dikerjakan bersama?",
       "carrySourceContext": "Sertakan percakapan terbaru dengan {{name}} ({{count}} pesan)",

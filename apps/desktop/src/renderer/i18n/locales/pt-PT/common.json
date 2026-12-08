@@ -19764,6 +19764,17 @@
         "needsAction": "A aguardar por si",
         "error": "Erro",
         "idle": "Inativa"
+      },
+      "replyAccess": {
+        "offSent": "Mensagem enviada, mas este computador não permite o controlo por dispositivos da mesma conta, por isso as respostas não conseguem voltar.",
+        "offNotSent": "Não enviada. O outro computador usa uma versão antiga e só a pode receber se este computador permitir o controlo por dispositivos da mesma conta.",
+        "revokedSent": "Mensagem enviada, mas revogou o controlo desse computador sobre este, por isso as respostas não conseguem voltar.",
+        "revokedNotSent": "Não enviada. O outro computador usa uma versão antiga e só a pode receber depois de restaurar o controlo dele sobre este computador.",
+        "allow": "Permitir controlo",
+        "restore": "Restaurar controlo",
+        "grantedSent": "Permitido. As respostas já podem voltar para aqui.",
+        "grantedNotSent": "Permitido. Peça a esta tarefa para enviar novamente.",
+        "failed": "Não foi possível alterar a definição. Tente novamente mais tarde."
       }
     },
     "botTaskLetter": {
@@ -24000,10 +24011,10 @@
         "dirUnavailable": "A pasta em {{device}} está temporariamente indisponível. Verifique a ligação ou a unidade de rede e tente novamente. O Worker não foi criado."
       },
       "memberLabel": "Colaborador",
-      "temporaryWorker": "Worker temporário",
+      "plainWorker": "Worker",
       "companionHint": "Utiliza o modelo, a memória, as competências e as capacidades deste parceiro.",
       "enableBotCollabTitle": "Iniciar colaboração com {{name}}",
-      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker temporário.",
+      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker.",
       "companionLeadDefaultTitle": "{{name}} · Colaboração",
       "companionGoalLabel": "No que vamos trabalhar em conjunto?",
       "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",

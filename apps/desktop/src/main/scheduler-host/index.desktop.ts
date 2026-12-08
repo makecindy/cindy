@@ -83,6 +83,7 @@ import { startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.j
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
 import { QUIT_RESWEEP_BUDGET_MS } from '../quit-budget.js';
+import { observeSleepDecision } from '../sleepAware.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -243,6 +244,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   ),
   getTeammateProjectState: ownTeammateProjectState,
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
+  canTick: (due) => {
+    if (due) observeSleepDecision('would-hold', due);
+    return true;
+  },
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   ensureResidentExecutor: input => residentSupervisor!.ensure(input),
   releaseResidentExecutor: input => residentSupervisor!.release(input),
