@@ -1,5 +1,6 @@
 import { insertUnsentInputs } from '@cindy/maker-shared/agent-input-projection';
 import type { UnsentInput } from '@cindy/device-link';
+import type { DeferredHistoryWork } from '@cindy/maker-shared/message-window';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 import { isHiddenPendingQueueClientId, queueItemVisibleText, type QueueRowPresentation } from '@cindy/maker-shared/queue';
 import { syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
@@ -15,7 +16,7 @@ import {
   stripChatQuoteMarkerLines,
 } from '@cindy/maker-shared/chat-quotes';
 import { i18n } from '@/i18n';
-import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, isLaterOutboxHostOrder, isOutboxHostTimelineRow, readOutboxTimelineOrder, type OutboxTimelineOrder } from '@/session/durableOutbox';
+import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, isLaterOutboxHostOrder, isOutboxHostTimelineRow, outboxHistoryTerminalId, readOutboxTimelineOrder, type OutboxTimelineOrder } from '@/session/durableOutbox';
 import type { MobileOutboxDisplayItem, MobileOutboxThumb } from '@/session/sessionOutbox';
 import {
   buildVisibleSentInlineTokens,
@@ -151,6 +152,16 @@ function renderGroupTimelineOrder(items: Iterable<OutboxTimelineOrder>): OutboxT
   return latest ?? (hasLive ? 'live' : undefined);
 }
 
+function renderHistoryGroupTimelineOrder(
+  children: readonly MobileMessageRenderItem[], deferred: DeferredHistoryWork | undefined,
+): OutboxTimelineOrder {
+  return renderGroupTimelineOrder([
+    ...children.map(renderItemTimelineOrder),
+    ...(deferred?.timelineBoundaries?.map(({ endedAtMs, isStreaming }) =>
+      isStreaming ? 'live' as const : endedAtMs > 0 ? timelineOrderAt(endedAtMs) : undefined) ?? []),
+  ]);
+}
+
 function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineOrder {
   switch (item.type) {
     case 'message':
@@ -162,15 +173,10 @@ function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineO
     case 'todo':
     case 'agent_task':
       return timelineOrderAt(Date.parse(item.createdAt ?? ''));
-    case 'work_group': {
-      const orders = item.children.map(renderItemTimelineOrder);
-      if (item.deferred && item.startedAtMs !== undefined && item.durationMs !== undefined) {
-        orders.push(timelineOrderAt(item.startedAtMs + item.durationMs));
-      }
-      return renderGroupTimelineOrder(orders);
-    }
+    case 'work_group':
+      return renderHistoryGroupTimelineOrder(item.children, item.deferred);
     case 'subagent_group':
-      return renderGroupTimelineOrder(item.childItems.map(renderItemTimelineOrder));
+      return renderHistoryGroupTimelineOrder(item.childItems, item.deferred);
     case 'pending_send':
       return item.historyAnchor ? timelineOrderAt(Date.parse(item.historyAnchor.createdAt), item.historyAnchor.rowid) : undefined;
     case 'fork_origin':
@@ -195,15 +201,14 @@ function renderItemMatchesClientIds(
     }
     case 'agent_task':
       return item.toolCall ? targets.has(item.toolCall.source.clientId) : false;
-    case 'work_group': {
-      const lastChild = item.children.at(-1);
-      return lastChild !== undefined ? renderItemMatchesClientIds(lastChild, targets)
-        : targets.has(item.key) || (item.deferred?.key !== undefined && targets.has(item.deferred.key));
-    }
+    case 'work_group':
     case 'subagent_group': {
-      const lastChild = item.childItems.at(-1);
+      const boundaries = item.deferred?.timelineBoundaries;
+      if (boundaries?.length) return boundaries.every(({ lastMessageId, isStreaming }) =>
+        !isStreaming && targets.has(outboxHistoryTerminalId(lastMessageId)));
+      const lastChild = (item.type === 'work_group' ? item.children : item.childItems).at(-1);
       return lastChild !== undefined ? renderItemMatchesClientIds(lastChild, targets)
-        : item.sourceClientId !== undefined && targets.has(item.sourceClientId);
+        : item.type === 'subagent_group' && item.sourceClientId !== undefined && targets.has(item.sourceClientId);
     }
     case 'pending_send':
       return Boolean(item.historyAnchor) && targets.has(item.clientId);

@@ -449,14 +449,51 @@ describe('reply before user echo', () => {
     expect(children).toHaveLength(1);
     const group = {
       type: 'work_group' as const, key: 'work', children,
-      startedAtMs: Date.parse(reply.createdAt) - 1000, durationMs: 1000,
-      deferred: { expanded: false, loading: false, failed: false, toggle: vi.fn(), retry: vi.fn() },
+      deferred: {
+        timelineBoundaries: [{ lastMessageId: reply.id, endedAtMs: Date.parse(reply.createdAt), isStreaming: false }],
+        expanded: false, loading: false, failed: false, toggle: vi.fn(), retry: vi.fn(),
+      },
     };
     const pending = build({ outbox: [outboxItem('sent', {
       deliveryAccepted: true, dispatching: true,
       historyAnchor: { createdAt: reply.createdAt, rowid: 31 },
     })] });
     expect(mergePendingSendItems([group], pending, NO_IDS)).toEqual([pending[0], group]);
+  });
+
+  it('uses the captured summary terminal across expansion, not a reused group key', () => {
+    const visible = row('visible', 'assistant', 7);
+    const summary = {
+      key: 'summary', revision: '1', anchorClientId: 'hidden', firstMessageId: 'hidden-start', lastMessageId: 'hidden-end',
+      startedAtMs: Date.parse(visible.createdAt) - 1000, endedAtMs: Date.parse(visible.createdAt),
+      messageCount: 2, toolCount: 0, isStreaming: false,
+    };
+    const timelineAnchor = captureOutboxTimelineAnchor({
+      busy: false, observedMessages: [], historySnapshot: {
+        ready: true, hasMore: false, items: [{ type: 'work', key: summary.key, summary }],
+      },
+    });
+    const pending = build({ outbox: [outboxItem('sent', {
+      deliveryAccepted: true, dispatching: true, timelineAnchor,
+    })] });
+    const children = buildMobileMessageRenderItems([visible]).filter(item => item.type === 'message');
+    expect(children).toHaveLength(1);
+    const collapsed = {
+      type: 'work_group' as const, key: summary.key, children: [],
+      deferred: { key: summary.key, timelineBoundaries: [summary], expanded: false, loading: false,
+        failed: false, toggle: vi.fn(), retry: vi.fn() },
+    };
+    const expanded = { ...collapsed, children, deferred: { ...collapsed.deferred, expanded: true } };
+    const changed = { ...expanded, deferred: { ...expanded.deferred,
+      timelineBoundaries: [{ ...summary, lastMessageId: 'new-end' }] } };
+    const combined = { ...expanded, deferred: { ...expanded.deferred,
+      timelineBoundaries: [summary, { ...summary, key: 'new-summary', lastMessageId: 'new-end' }] } };
+    for (const group of [collapsed, expanded]) {
+      expect(mergePendingSendItems([group], pending, NO_IDS)).toEqual([group, pending[0]]);
+    }
+    for (const group of [changed, combined]) {
+      expect(mergePendingSendItems([group], pending, NO_IDS)).toEqual([pending[0], group]);
+    }
   });
 
   it.each([false, true])('keeps consecutive sends above local cards after the host boundary is consumed (live=%s)', (withLive) => {

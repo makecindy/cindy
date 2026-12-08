@@ -2,7 +2,7 @@ import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
 import type { MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
 import type { HostModelGroupResult } from './hostModelGroups';
-import { historyViewLeaves, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { historyViewLeaves, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
@@ -182,6 +182,10 @@ export function findOutboxHistoryInsertionIndex<Row>(
   return liveTail ?? lastHostEnd;
 }
 
+export function outboxHistoryTerminalId(lastMessageId: string): string {
+  return `history-work-end:${lastMessageId}`;
+}
+
 export function captureOutboxTimelineAnchor(input: {
   busy: boolean;
   observedMessages: readonly Pick<RemoteMessage, 'id' | 'clientId' | 'createdAt' | 'agentMeta' | 'rowid'>[];
@@ -210,20 +214,19 @@ export function captureOutboxTimelineAnchor(input: {
     pushId(row.clientId);
     considerHostTime(row.createdAt, row.rowid);
   };
+  const considerSummary = (summary: HistoryWorkSummary) => {
+    if (summary.isStreaming) return;
+    if (summary.lastMessageId) pushId(outboxHistoryTerminalId(summary.lastMessageId));
+    if (summary.endedAtMs > 0) considerHostTime(undefined, undefined, summary.endedAtMs);
+  };
   const snapshot = input.historySnapshot;
   if (snapshot?.ready) {
     for (const item of historyViewLeaves(snapshot.items)) {
       if (item.type === 'messages') {
         for (const row of item.messages) considerRow(row);
-        if (item.deferred) {
-          pushId(item.deferred.anchorClientId);
-          pushId(item.deferred.key);
-          if (item.deferred.endedAtMs > 0) considerHostTime(undefined, undefined, item.deferred.endedAtMs);
-        }
+        if (item.deferred) considerSummary(item.deferred);
       } else {
-        pushId(item.summary.anchorClientId);
-        pushId(item.summary.key);
-        if (item.summary.endedAtMs > 0) considerHostTime(undefined, undefined, item.summary.endedAtMs);
+        considerSummary(item.summary);
       }
     }
   }
