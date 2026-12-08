@@ -21102,6 +21102,9 @@
     "remotePiNotFoundHint": "本轮任务在所选远程电脑上运行时，Pi 报告了此错误。请在该电脑上查看 Pi 日志并检查模型连接。",
     "billingWait": "正在等待点数或订阅恢复。恢复后，用此连接成功发送一条消息，即可继续运行定时任务。",
     "prTrigger": {
+      "githubReviewHint": "评审动态不包含 PR 对话区的普通评论。未接通 GitHub App 事件时，也可能漏掉已有评审讨论中的新回复。",
+      "githubHookTimedHint": "定时轮次仅检查 PR 状态，不执行前置检查脚本。只有出现所选变化时才执行脚本。需要每轮执行脚本，请选择「有新动态」。",
+      "githubHookEventHint": "只有出现所选变化时才执行前置检查脚本。选择「有新动态」可由脚本筛选 PR 事件；如需每轮检查，还需开启定时检查。",
       "fallback": "未接通 GitHub App 通知，仍会按计划检查。",
       "label": "PR / MR",
       "url": "PR 或 MR 链接",
@@ -21343,6 +21346,7 @@
       "boundPluginEngineTaskLocationRecovery": "绑定任务的插件引擎所在位置不支持运行此自动化。请将任务的引擎切换到受支持的电脑，或绑定兼容的任务。",
       "boundPluginEngineModelRecovery": "自动化的模型设置与绑定任务的插件引擎不匹配。请将自动化设为沿用任务的模型。",
       "queueWaitTimeoutRecovery": "排队等待超时，提示词未发送。目标任务空闲后可点击「{{action}}」补跑。",
+      "prHookStatusOnlyRecovery": "本轮只核对了 PR 状态，没有运行前置检查脚本。出现所选变化时才会运行；需要每轮运行，请把触发条件改成「有新动态」。",
       "automationHost": {
         "notSelected": "尚未为此插件选择自动化主机。",
         "mismatch": "本轮尝试执行的电脑不是已选自动化主机。",
