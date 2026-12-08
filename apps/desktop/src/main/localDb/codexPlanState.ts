@@ -325,7 +325,7 @@ export async function rebuildSessionPlanStateFromLedger(sessionId: string): Prom
       sessionId,
       update,
       await derivePlanLifecycle(db, sessionId, row, clearedAt, planFullyCompleted(update.plan)),
-      current?.engine ?? row.agentKind ?? undefined,
+      row.agentKind ?? current?.engine ?? undefined,
     );
     return;
   }

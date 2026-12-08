@@ -29,6 +29,7 @@ import {
   buildCompletedPlanGuardNote,
   buildPlanReconcileNote,
   shouldReconcileSessionPlan,
+  isForeignEnginePlanSnapshot,
 } from '../../../desktop/src/main/maker-ipc/planReconcile.ts';
 import { isCindyTodoWriteEnabled } from '../../../../packages/maker-core/src/agents/pi/cindy-plan-source.ts';
 import { peekGoalInactiveNote } from '../../../desktop/src/main/goal-host/inactiveNote.ts';
@@ -1111,6 +1112,7 @@ export function createTurnExecutor(deps) {
       if (!shouldReconcileSessionPlan(row?.agentKind ?? null, isCindyTodoWriteEnabled())) return null;
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;
+      if (isForeignEnginePlanSnapshot(snapshot, row?.agentKind ?? null)) return null;
       if (snapshot.state === 'sealed') {
         if (snapshot.consumed) return null;
         return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };

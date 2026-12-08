@@ -2,7 +2,7 @@ import {
   findLatestMessageTodoInsertion,
   type MessageRenderSourceMessageLike,
 } from '@cindy/maker-shared/message-render';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
 import { isCindyTodoWriteEnabled } from '@cindy/maker-core';
 import { getDbClient } from '../localDb/client/current.js';
 import { readCodexPlanState } from '../localDb/codexPlanState.js';
@@ -120,6 +120,13 @@ export interface SessionPlanReconcileDecision {
   sealedTurnId?: string;
 }
 
+export function isForeignEnginePlanSnapshot(
+  snapshot: { engine?: string },
+  agentKind: string | null | undefined,
+): boolean {
+  return typeof snapshot.engine === 'string' && snapshot.engine !== '' && typeof agentKind === 'string' && snapshot.engine !== agentKind;
+}
+
 export async function resolveSessionPlanReconcileDecision(
   sessionId: string,
 ): Promise<SessionPlanReconcileDecision | null> {
@@ -131,7 +138,7 @@ export async function resolveSessionPlanReconcileDecision(
   if (!shouldReconcileSessionPlan(row?.agentKind, isCindyTodoWriteEnabled())) return null;
   const snapshot = await readCodexPlanState(sessionId);
   if (snapshot) {
-    if (snapshot.engine && row?.agentKind && snapshot.engine !== row.agentKind) return null;
+    if (isForeignEnginePlanSnapshot(snapshot, row?.agentKind)) return null;
     if (snapshot.state === 'sealed') {
       if (snapshot.consumed) return null;
       return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
@@ -168,11 +175,16 @@ async function readRecentPlanRows(
   for (let page = 0; page < maxPages; page += 1) {
     const where = and(
       eq(messages.sessionId, sessionId),
-      eq(messages.role, 'tool_use'),
+      or(
+        and(
+          eq(messages.role, 'tool_use'),
+          sql`${toolName} IN (${sql.join(PLAN_TOOL_NAMES.map((name) => sql`${name}`), sql`, `)})`,
+        ),
+        eq(messages.role, 'tool_result'),
+      ),
       isNull(messages.rewindAt),
       sql`${messages.createdAt} > COALESCE((SELECT ${sessions.clearedAt} FROM ${sessions} WHERE ${sessions.id} = ${sessionId}), 0)`,
       sql`json_valid(${messages.content})`,
-      sql`${toolName} IN (${sql.join(PLAN_TOOL_NAMES.map((name) => sql`${name}`), sql`, `)})`,
       cursor
         ? sql`(${messages.createdAt} < ${cursor.createdAt} OR (${messages.createdAt} = ${cursor.createdAt} AND rowid < ${cursor.rowid}))`
         : undefined,

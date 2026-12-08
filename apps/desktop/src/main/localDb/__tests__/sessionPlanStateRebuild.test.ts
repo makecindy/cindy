@@ -66,6 +66,7 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     createdAt: number;
     subagent?: boolean;
     rewindAt?: number | null;
+    agentKind?: string | null;
   }) {
     seq += 1;
     const payload = input.toolName === 'TodoWrite'
@@ -73,8 +74,8 @@ describe('rebuildSessionPlanStateFromLedger', () => {
       : { toolName: 'update_plan', toolUseId: input.toolUseId, input: { plan: input.steps } };
     sqlite
       .prepare(
-        `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at)
-         VALUES (?, ?, ?, 'tool_use', ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at, agent_kind)
+         VALUES (?, ?, ?, 'tool_use', ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         `m-${seq}`,
@@ -85,10 +86,11 @@ describe('rebuildSessionPlanStateFromLedger', () => {
         input.subagent ? JSON.stringify({ parentUuid: 'toolu_parent_' + seq }) : null,
         input.createdAt,
         input.rewindAt ?? null,
+        input.agentKind ?? null,
       );
   }
 
-  type Snapshot = { turnId: string; plan: Array<{ step: string; status: string }>; state: string; consumed?: boolean };
+  type Snapshot = { turnId: string; plan: Array<{ step: string; status: string }>; state: string; consumed?: boolean; engine?: string };
 
   function snapshotOf(sessionId: string): Snapshot | null {
     const raw = sqlite
@@ -374,5 +376,32 @@ describe('rebuildSessionPlanStateFromLedger', () => {
 
     const decision = await resolveSessionPlanReconcileDecision('same');
     expect(decision?.note).toContain('ACP 待收尾步骤');
+  });
+
+  it('重建按选中计划行的引擎标记,不被旧快照引擎覆盖(mV4t)', async () => {
+    insertSession('rebuild-engine', null, 'pi');
+    sqlite
+      .prepare("UPDATE sessions SET codex_plan_json = ? WHERE id = 'rebuild-engine'")
+      .run(
+        JSON.stringify({
+          turnId: 'stale-acp',
+          plan: [{ step: '旧 ACP 计划', status: 'in_progress' }],
+          state: 'active',
+          engine: 'acp',
+        }),
+      );
+    insertPlanRow({
+      sessionId: 'rebuild-engine',
+      toolUseId: 'todo-pi',
+      toolName: 'TodoWrite',
+      steps: [{ step: 'Pi 新计划', status: 'in_progress' }],
+      createdAt: 100,
+      agentKind: 'pi',
+    });
+
+    await rebuildSessionPlanStateFromLedger('rebuild-engine');
+
+    expect(snapshotOf('rebuild-engine')?.engine).toBe('pi');
+    expect(snapshotOf('rebuild-engine')?.turnId).toBe('todo-pi');
   });
 });
