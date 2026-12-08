@@ -153,6 +153,42 @@ afterAll(async () => {
 });
 
 describe('executeCodexFileRestorePlan', () => {
+  it.each(['baseline', 'pre-rollback'] as const)(
+    'keeps the worktree and index intact when the %s snapshot only has an LFS pointer',
+    async (pointerSource) => {
+      const asset = 'asset sample.bin';
+      const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 4096\n`;
+      const isBaseline = pointerSource === 'baseline';
+      await writeFile('.gitattributes', '*.bin -diff -text\n');
+      await writeFile('app.txt', 'original\n');
+      if (isBaseline) await writeFile(asset, pointer);
+      await commitAll('baseline');
+      const turnStart = await shadowSavepoint('turn-start');
+
+      await writeFile(asset, isBaseline ? 'edited asset bytes\n' : pointer);
+      await writeFile('app.txt', 'edited\n');
+      await writeFile('turn-created.txt', 'new\n');
+      if (!isBaseline) await commitAll('after-edit');
+      const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
+      const currentHead = await head();
+      const indexBefore = await gitStdout(['ls-files', '--stage']);
+      const commitThreadRollback = async () => { throw new Error('thread rollback should not run'); };
+
+      await expect(executeCodexFileRestorePlanWithThreadRollback(
+        buildPlan([{ commit: afterEdit, baselineCommit: turnStart }], currentHead),
+        SESSION,
+        { commitThreadRollback },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('Git LFS') });
+
+      expect(await readFile(asset)).toBe(isBaseline ? 'edited asset bytes\n' : pointer);
+      expect(await readFile('app.txt')).toBe('edited\n');
+      expect(await readFile('turn-created.txt')).toBe('new\n');
+      expect(await head()).toBe(currentHead);
+      expect(await gitStdout(['ls-files', '--stage'])).toBe(indexBefore);
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
+
   it('restores edits, deletes turn-created files, recreates missing baseline files and keeps unrelated dirty state', async () => {
     const { turnStart, afterEdit, plan } = await seedTurnFixture();
     const headBefore = await head();

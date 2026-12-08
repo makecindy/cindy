@@ -176,18 +176,24 @@ async function executeCodexFileRestorePlanLocked(
   }
 
   let applied: WorktreeApplyResult;
+  let mutationStarted = false;
   try {
-    applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d);
+    applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d, {
+      preRollbackCommit,
+      onMutationStart: () => { mutationStarted = true; },
+    });
   } catch (err) {
-    await makeWorktreeMatchCommit(plan.repoRoot, preRollbackCommit, affectedPaths, d).catch(
-      (healErr) => {
-        log.warn('[file-restore] self-heal after failed restore also failed', {
-          repoRoot: plan.repoRoot,
-          rollbackId,
-          error: healErr instanceof Error ? healErr.message : String(healErr),
-        });
-      },
-    );
+    if (mutationStarted) {
+      await makeWorktreeMatchCommit(plan.repoRoot, preRollbackCommit, affectedPaths, d).catch(
+        (healErr) => {
+          log.warn('[file-restore] self-heal after failed restore also failed', {
+            repoRoot: plan.repoRoot,
+            rollbackId,
+            error: healErr instanceof Error ? healErr.message : String(healErr),
+          });
+        },
+      );
+    }
     throw toRewindGitFailed(err);
   }
 
@@ -292,11 +298,53 @@ interface WorktreeApplyResult {
   deleted: string[];
 }
 
+const GIT_LFS_POINTER_VERSIONS = [
+  'version https://git-lfs.github.com/spec/v1',
+  'version https://hawser.github.com/spec/v1',
+  'version https://git-media.io/v/2',
+];
+const GIT_LFS_POINTER_MAX_BYTES = 1024;
+const GIT_LFS_POINTER_FIELDS = /^(?:ext-[0-9]+-\S+ sha256:[0-9a-f]{64}\r?\n)*oid sha256:[0-9a-f]{64}\r?\nsize [0-9]+\r?\n?$/;
+
+async function assertMaterializedRestoreBlobs(
+  repoRoot: string,
+  commit: string,
+  paths: readonly string[],
+  deps: CodexFileRestoreExecutorDeps,
+): Promise<void> {
+  for (const chunk of chunkPathspecArgs(paths.map((p) => `:(literal)${p}`))) {
+    let candidates: string;
+    try {
+      ({ stdout: candidates } = await deps.gitExec([
+        'grep', '--no-textconv', '--no-recurse-submodules', '--color=never', '-a', '-F', '-l', '-z',
+        ...GIT_LFS_POINTER_VERSIONS.flatMap((version) => ['-e', version]), commit, '--', ...chunk,
+      ], repoRoot));
+    } catch (err) {
+      if (err instanceof GitExecError && err.exitCode === 1) continue;
+      throw err;
+    }
+    for (const object of candidates.split('\0')) {
+      if (!object) continue;
+      const { stdout: size } = await deps.gitExec(['cat-file', '-s', object], repoRoot);
+      if (Number(size.trim()) > GIT_LFS_POINTER_MAX_BYTES) continue;
+      const { stdout: content } = await deps.gitExec(['cat-file', 'blob', object], repoRoot);
+      const lineEnd = content.indexOf('\n');
+      if (
+        GIT_LFS_POINTER_VERSIONS.includes(content.slice(0, lineEnd).replace(/\r$/, ''))
+        && GIT_LFS_POINTER_FIELDS.test(content.slice(lineEnd + 1))
+      ) {
+        throw fenceAbort(object.slice(commit.length + 1), '快照只包含 Git LFS 指针，缺少实际文件内容');
+      }
+    }
+  }
+}
+
 async function makeWorktreeMatchCommit(
   repoRoot: string,
   targetCommit: string,
   paths: readonly string[],
   deps: CodexFileRestoreExecutorDeps,
+  protection?: { preRollbackCommit: string; onMutationStart: () => void },
 ): Promise<WorktreeApplyResult> {
   const pathspecs = paths.map((p) => `:(literal)${p}`);
   const worktreeTree = await deps.writeWorktreeTree(repoRoot, paths);
@@ -325,6 +373,13 @@ async function makeWorktreeMatchCommit(
       if (status.startsWith('D')) toDelete.push(filePath);
       else toRestore.push(filePath);
     }
+  }
+
+  if (toRestore.length === 0 && toDelete.length === 0) return { restored: [], deleted: [] };
+
+  await assertMaterializedRestoreBlobs(repoRoot, targetCommit, toRestore, deps);
+  if (protection) {
+    await assertMaterializedRestoreBlobs(repoRoot, protection.preRollbackCommit, [...toRestore, ...toDelete], deps);
   }
 
   const repoReal = await fs.realpath(repoRoot);
@@ -365,6 +420,7 @@ async function makeWorktreeMatchCommit(
     collisionsToClear.push({ filePath, realAbs: resolved.realAbs });
   }
 
+  protection?.onMutationStart();
   for (const { realAbs } of deletions) {
     await fs.rm(realAbs, { recursive: true, force: true }).catch((err: unknown) => {
       if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') return;

@@ -379,6 +379,22 @@ describe('executeCodexFileRewindPlan', () => {
     }
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('reports an overlapping revert as a conflict instead of accepting a configured merge driver', async () => {
+    const savepoint = await editedSavepoint('snapshot\n');
+    const currentHead = await commitFile('app.txt', 'later edit\n', 'later edit');
+    await fs.writeFile(await gitInternalPath('info/attributes'), 'app.txt merge=keep-current\n', 'utf8');
+    await gitExec(['config', 'merge.keep-current.driver', 'true'], repoPath);
+
+    await expect(executeCodexFileRewindPlan(await plan(savepoint), {
+      createRollbackId: () => 'rb-overlapping-revert',
+    })).rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT', conflictFiles: ['app.txt'] });
+
+    expect(await head()).toBe(currentHead);
+    expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('later edit\n');
+    expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
+    expect(await refExists('refs/xdt/pre-rollback/rb-overlapping-revert')).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it.skipIf(process.platform === 'win32')(
     'disables post-checkout and reference-transaction hooks across file rewind, compensation, and conflict abort',
     async () => {
