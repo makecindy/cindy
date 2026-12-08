@@ -573,6 +573,56 @@ function createDeps(overrides: Partial<MakerSendTransactionDeps> = {}, session =
   return { deps, session };
 }
 
+it.each(['pi', 'codex', 'claude-code', 'unavailable', 'disabled'])('projects queued buddy references after lazy startup (%s)', async kind => {
+  const { deps, session } = createDeps();
+  const hint = kind === 'unavailable' ? undefined : { agentKind: kind === 'disabled' ? 'pi' as const : kind as 'pi' | 'codex' | 'claude-code', supportsRemote: false };
+  Object.assign(session, { agentKind: hint?.agentKind ?? 'codex', sendToSessionHint: hint });
+  let started = false;
+  deps.getSession = vi.fn(() => started ? session : undefined);
+  deps.bootstrapSession = vi.fn(async () => {
+    started = true;
+    return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+  });
+  const accepted = vi.fn();
+  const transaction = createMakerSendTransaction(deps);
+  const queue = new AgentInputCoordinator({
+    sendToAgent: async (id, msg, opts, sendOpts) =>
+      (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
+    sendToSessionHint: () => started ? hint : undefined,
+    isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => session.agentKind,
+    getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+    steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+  });
+  const href = buildBotReferenceHref('fixture-buddy');
+  const chip = `[Buddy](${href})`;
+  const text = `${chip} Say hello.`;
+  const persistedContent = JSON.stringify({ text });
+  queue.enqueue(session.id, {
+    clientId: 'cold-buddy', text, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
+    toolsDisabled: kind === 'disabled',
+    chatMessage: { clientId: 'cold-buddy', content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
+    createOpts: { agentKind: session.agentKind, model: 'model', workingDir: session.workDir },
+    agentReferences: [{ kind: 'bot', start: 0, end: chip.length, href, botId: 'fixture-buddy', name: 'Buddy',
+      hostSnapshot: { availability: 'ready', activity: 'idle', activeDelegations: 0, mainSessionId: 'buddy-main' } }],
+  });
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+  expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  expect(deps.createDbMessage).toHaveBeenCalledOnce();
+  const persisted = vi.mocked(deps.createDbMessage).mock.calls[0]![1];
+  expect(persisted.content).toBe(persistedContent);
+  expect(persisted.agentMeta?.agentFacingWireContent).toEqual(vi.mocked(session.send).mock.calls[0]![0]);
+  const wire = JSON.stringify(vi.mocked(session.send).mock.calls[0]![0]);
+  if (kind === 'unavailable' || kind === 'disabled') {
+    expect(wire).toContain('delivery is unavailable in this task');
+    expect(wire).not.toContain('target_session_id');
+  } else {
+    expect(wire).toContain('buddy-main');
+    expect(wire).toContain('send_to_session');
+    expect(wire).not.toContain('delivery is unavailable in this task');
+    expect(wire.includes('cindy_mcp_call_tool')).toBe(kind === 'pi');
+  }
+});
+
 it.each([1, 2, 0])('persists hydrated buddy reference delivery through helper and the send transaction (%s recipients)', async recipients => {
   const client = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
   const targets = ['fixture-buddy-a', 'fixture-buddy-b'];
