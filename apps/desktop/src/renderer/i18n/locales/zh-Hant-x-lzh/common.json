@@ -26301,6 +26301,7 @@
     "refresh": "更新額度"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "更新餘額",
     "managementUnavailable": "此窗暫不可管理訂閱之帳號。",
     "pluginLoginTimeout": "登入逾時，請重試。",
     "pluginLoginBusy": "方登入，請俟其畢。",

@@ -26754,6 +26754,7 @@
     "refresh": "Actualizar cuota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Actualizar la cuota restante",
     "managementUnavailable": "Las cuentas de suscripción no se pueden gestionar en esta ventana.",
     "pluginLoginTimeout": "Se agotó el tiempo de inicio de sesión. Vuelve a intentarlo.",
     "pluginLoginBusy": "Ya hay un inicio de sesión en curso. Espera a que termine.",
