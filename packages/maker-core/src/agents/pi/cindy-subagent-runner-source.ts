@@ -952,7 +952,8 @@ function main() {
           return;
         }
         if (event.type === 'thinking_level_changed') {
-          task.observedThinking = thinkingLevels.has(event.level) ? event.level : undefined;
+          const level = event.thinkingLevel ?? event.level;
+          task.observedThinking = thinkingLevels.has(level) ? level : undefined;
           scheduleStatus();
         }
         cacheInputTracker.observe(event);

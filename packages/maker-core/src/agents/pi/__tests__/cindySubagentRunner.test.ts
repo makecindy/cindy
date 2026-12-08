@@ -151,6 +151,7 @@ async function makeFixture(options: {
   chain?: boolean;
   approval?: boolean;
   cacheQueries?: boolean;
+  thinkingChange?: { level: string } | { thinkingLevel: string };
   approvalIds?: string[];
   approvalMethod?: 'confirm' | 'input';
   modelError?: boolean;
@@ -372,6 +373,8 @@ process.stdin.on('data', (chunk) => {
         type: 'response', id: command.id, command: 'get_state', success: true,
         data: { thinkingLevel: 'low', systemPrompt: 'PRIVATE_STATE_FIXTURE' },
       }) + '\\n');
+      const change = ${JSON.stringify(options.thinkingChange ?? null)};
+      if (change) process.stdout.write(JSON.stringify({ type: 'thinking_level_changed', ...change }) + '\\n');
     }
     if (command.type === 'prompt') {
       fs.appendFileSync(process.env.CINDY_TEST_PI_PROMPTS, JSON.stringify(command.message) + '\\n');
@@ -666,6 +669,18 @@ describe('Cindy durable PI Subagent runner', () => {
     const [run] = await listPiSubagentRuns(fixture.root);
     expect(run?.state).toBe(state);
   });
+
+  it.each([{ level: 'high' }, { thinkingLevel: 'high' }])(
+    'persists a change from low to high after get_state for %j',
+    async (thinkingChange) => {
+      const fixture = await makeFixture({ thinkingChange });
+      const completed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'completed' ? run : null;
+      });
+      expect(completed.tasks[0]?.observedThinking).toBe('high');
+    },
+  );
 
   it('uses unique exact child session ids and persists terminal output/usage', async () => {
     const fixture = await makeFixture({ tasks: 2 });
