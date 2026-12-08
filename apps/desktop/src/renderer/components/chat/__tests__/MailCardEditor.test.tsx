@@ -354,6 +354,49 @@ it('opens plugin card external web links directly without confirmation dialog', 
   expect(screen.queryByRole('alertdialog')).toBeNull();
 });
 
+it.each(['new error', 'same error after syncing'])('locks an error-card retry until the host reports %s', async (outcome) => {
+  const dispatch = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
+  const mail: MailCardData = {
+    accountId: 'account', draftId: 'draft', key: '60000000-0000-0000-0000-000000000000',
+    from: 'sender@example.test',
+    fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '' })),
+    attachments: [], state: 'error', status: 'Send failed', sendLabel: 'Send', fromLabel: 'From',
+  };
+  const props = { callId: 'retry-send', sessionId: 'retry-session', height: 96 };
+  const html = renderMailCard(mail);
+  const view = render(<MailCardEditor {...props} html={html} />);
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+
+  const status = () => frame.contentDocument!.querySelector('body > div:last-child > div:last-child > span')!.textContent;
+  const send = () => frame.contentDocument!.querySelector<HTMLElement>(`[data-ghost-action="mail:send:${mail.key}"]`)!;
+  const body = () => screen.getByLabelText('body') as HTMLInputElement;
+
+  fireEvent.click(send());
+  expect(status()).toBe('chat.ghostCall.mailSending');
+  expect(body().disabled).toBe(true);
+  fireEvent.click(send());
+  await act(async () => {});
+  expect(dispatch).toHaveBeenCalledTimes(1);
+
+  view.rerender(<MailCardEditor {...props} html={html} />);
+  expect(status()).toBe('chat.ghostCall.mailSending');
+  expect(send().getAttribute('aria-disabled')).toBe('true');
+
+  const resultStatus = outcome === 'new error' ? 'Retry failed' : mail.status;
+  if (outcome === 'same error after syncing') {
+    view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...mail, state: 'syncing', status: 'Syncing…' })} />);
+    expect(status()).toBe('chat.ghostCall.mailSending');
+    expect(body().disabled).toBe(true);
+  }
+  view.rerender(<MailCardEditor {...props} html={renderMailCard({ ...mail, status: resultStatus })} />);
+  expect(status()).toBe(resultStatus);
+  expect(send().getAttribute('aria-disabled')).toBeNull();
+  expect(body().disabled).toBe(false);
+});
+
 it('keeps immediate sending feedback across fire-and-forget ack for Send and Send Now without snapping back', async () => {
   vi.useFakeTimers();
   try {

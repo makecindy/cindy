@@ -166,6 +166,7 @@ export function GhostCardPreview({ callId, ghostId, html, sessionId, onEscape, s
 type MailPendingSend = {
   kind: 'send' | 'now';
   key: string;
+  initialHtml?: string;
   fieldsSignature: string;
   submittedFieldsSignature: string;
   delivered: boolean;
@@ -176,10 +177,12 @@ function mailFieldsSignature(mail: MailCardData, overrides?: Record<string, stri
   return JSON.stringify(mail.fields.map((field) => [field.name, overrides?.[field.name] ?? field.value]));
 }
 
-function shouldClearMailPending(pending: MailPendingSend | null, mail: MailCardData | null): boolean {
+function shouldClearMailPending(pending: MailPendingSend | null, mail: MailCardData | null, html: string): boolean {
   if (!pending) return false;
   if (!mail || mail.key !== pending.key || mail.supersededBy) return true;
   if (pending.kind === 'send') {
+    if (html === pending.initialHtml) return false;
+    pending.initialHtml = undefined;
     if (['sending', 'sent', 'error', 'unconfirmed', 'deleting', 'deleted'].includes(mail.state)) return true;
     if (pending.delivered) {
       const signature = mailFieldsSignature(mail);
@@ -283,7 +286,7 @@ function GhostCardCanvas({
   }
   formState.current.values = mergeGhostCardFormValues(formState.current.values, formState.current.base, incoming);
   formState.current.base = incoming;
-  if (shouldClearMailPending(mailPendingSendRef.current, mail)) {
+  if (shouldClearMailPending(mailPendingSendRef.current, mail, html)) {
     const current = mailPendingSendRef.current;
     if (current?.timeoutId != null) window.clearTimeout(current.timeoutId);
     mailPendingSendRef.current = null;
@@ -700,6 +703,7 @@ function GhostCardCanvas({
             pendingSend = {
               kind: 'send',
               key: activeMail.key,
+              initialHtml: activeHtml,
               fieldsSignature: mailFieldsSignature(activeMail),
               submittedFieldsSignature: mailFieldsSignature(activeMail, formState.current.values),
               delivered: false,
@@ -745,7 +749,7 @@ function GhostCardCanvas({
                 unlock();
               } else if (mailPendingSendRef.current === pendingSend) {
                 pendingSend.delivered = true;
-                if (shouldClearMailPending(pendingSend, readMailCard(htmlRef.current))) {
+                if (shouldClearMailPending(pendingSend, readMailCard(htmlRef.current), htmlRef.current)) {
                   clearMailPendingSend(true);
                 } else {
                   pendingSend.timeoutId = window.setTimeout(() => {
@@ -825,7 +829,7 @@ function GhostCardCanvas({
             }
             if (mailPendingSendRef.current === pendingNow) {
               pendingNow.delivered = true;
-              if (shouldClearMailPending(pendingNow, readMailCard(htmlRef.current))) {
+              if (shouldClearMailPending(pendingNow, readMailCard(htmlRef.current), htmlRef.current)) {
                 clearMailPendingSend(true);
               } else {
                 pendingNow.timeoutId = window.setTimeout(() => {
