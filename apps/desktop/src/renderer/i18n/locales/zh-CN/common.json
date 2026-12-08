@@ -12520,6 +12520,7 @@
       "processExited": "进程已退出（退出码 {{code}}）",
       "processKilled": "进程已终止（信号 {{signal}}）",
       "restart": "重启",
+      "capacityReached": "正在运行的终端已达上限。关闭一个正在运行的终端后重试。",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "无法启动终端：{{detail}}",
       "restoreFailed": "未能恢复终端输出。",

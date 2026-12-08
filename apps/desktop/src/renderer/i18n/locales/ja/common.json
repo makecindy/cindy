@@ -12520,6 +12520,7 @@
       "processExited": "プロセスが終了しました (コード {{code}})",
       "processKilled": "プロセスが強制終了されました (シグナル {{signal}})",
       "restart": "再起動",
+      "capacityReached": "実行中のターミナル数が上限に達しました。実行中のターミナルを1つ閉じてから、もう一度お試しください。",
       "shellNotFound": "シェルが見つかりません: {{detail}}",
       "spawnFailed": "ターミナルを起動できません: {{detail}}",
       "restoreFailed": "ターミナルの出力を復元できませんでした。",

@@ -12582,6 +12582,7 @@
       "processExited": "Process exited (code {{code}})",
       "processKilled": "Process killed (signal {{signal}})",
       "restart": "Restart",
+      "capacityReached": "The limit for running terminals has been reached. Close one running terminal and try again.",
       "shellNotFound": "Shell not found: {{detail}}",
       "spawnFailed": "Failed to start terminal: {{detail}}",
       "restoreFailed": "Couldn’t restore terminal output.",

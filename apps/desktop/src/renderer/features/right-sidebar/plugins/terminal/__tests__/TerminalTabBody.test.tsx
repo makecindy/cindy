@@ -126,6 +126,24 @@ afterEach(() => {
 });
 
 
+describe('TerminalTabBody terminal capacity', () => {
+  it.each([
+    'TERMINAL_JOB_LIMIT',
+    'Error invoking remote method \'terminal:create\': Error: {"error":"internal_error","message":"TERMINAL_JOB_LIMIT"}',
+  ])('shows a capacity message and retries creation after %s', async (message) => {
+    entry.ptyAttached = false;
+    const create = vi.mocked(window.electronAPI.terminal.create);
+    create.mockRejectedValueOnce(new Error(message));
+    render(<TerminalTabBody state={{ created: false, exited: null, title: '', shellId: '', shellDisplayName: '' }} ctx={makeContext()} active />);
+
+    expect(await screen.findByText(/^rightSidebar\.terminal\.capacityReached/)).toBeTruthy();
+    expect(screen.queryByText(/TERMINAL_JOB_LIMIT/)).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' })));
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/^rightSidebar\.terminal\.capacityReached/)).toBeNull();
+  });
+});
+
 describe('TerminalTabBody exit display', () => {
   it('offers a non-destructive retry when the reconnect read fails', async () => {
     const ctx = makeContext();

@@ -12686,6 +12686,7 @@
       "processExited": "O processo terminou (código {{code}})",
       "processKilled": "O processo foi terminado (sinal {{signal}})",
       "restart": "Reiniciar",
+      "capacityReached": "Foi atingido o limite de terminais em execução. Feche um terminal em execução e tente novamente.",
       "shellNotFound": "Shell não encontrada: {{detail}}",
       "spawnFailed": "Falha ao iniciar o terminal: {{detail}}",
       "restoreFailed": "Não foi possível restaurar a saída do terminal.",

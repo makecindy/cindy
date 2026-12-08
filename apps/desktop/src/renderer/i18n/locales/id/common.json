@@ -12567,6 +12567,7 @@
       "processExited": "Proses berhenti (kode {{code}})",
       "processKilled": "Proses dihentikan (sinyal {{signal}})",
       "restart": "Mulai ulang",
+      "capacityReached": "Batas terminal yang berjalan telah tercapai. Tutup salah satu terminal yang berjalan, lalu coba lagi.",
       "shellNotFound": "Shell tidak ditemukan: {{detail}}",
       "spawnFailed": "Gagal memulai terminal: {{detail}}",
       "restoreFailed": "Tidak dapat memulihkan keluaran terminal.",
