@@ -375,25 +375,23 @@ function hasInFlightErrorMarker(err: unknown): boolean {
   return false;
 }
 
-function isPreDispatchRemoteOfflineError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const rec = err as { code?: unknown; message?: unknown };
+function isRemoteAgentOfflineError(rec: { code?: unknown; message?: unknown }): boolean {
   if (typeof rec.code !== 'string' || !PRE_DISPATCH_REMOTE_OFFLINE_CODES.has(rec.code)) return false;
-  if (hasInFlightErrorMarker(err)) return false;
   const message = typeof rec.message === 'string' ? rec.message : '';
   return parseAgentErrorCode(message)?.code === 'REMOTE_AGENT_OFFLINE';
 }
 
 function isLocalControlPreDispatchError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  if (hasInFlightErrorMarker(err)) return true;
-  const rec = err as { code?: unknown; name?: unknown };
+  const rec = err as { code?: unknown; message?: unknown; name?: unknown; remoteAgentCapabilityProbe?: unknown };
   if (typeof rec.name === 'string' && PRE_DISPATCH_NON_FALLBACK_ERROR_NAMES.has(rec.name)) return true;
+  const remoteOffline = isRemoteAgentOfflineError(rec);
+  if (hasInFlightErrorMarker(err) && !(remoteOffline && rec.remoteAgentCapabilityProbe === true)) return true;
   if (
     typeof rec.code === 'string' &&
     rec.code.length > 0 &&
     !PRE_DISPATCH_STARTUP_FAILURE_CODES.has(rec.code) &&
-    !isPreDispatchRemoteOfflineError(err)
+    !remoteOffline
   ) {
     return true;
   }

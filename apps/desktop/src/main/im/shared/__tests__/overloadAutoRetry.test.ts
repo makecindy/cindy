@@ -638,14 +638,19 @@ describe('createChannelModelGroupOverloadFallback', () => {
     );
   });
 
-  it.each([true, false])('classifies remote open disconnects with inFlight=%s before switching routes', async (inFlight) => {
+  it.each([
+    ['written open', ['open'], true, false],
+    ['unwritten open', ['open'], false, true],
+    ['written capability probe', ['caps'], true, true],
+    ['capability probe batched with open', ['caps', 'open'], true, false],
+  ] as const)('classifies a disconnect for a %s before switching routes', async (_name, ops, inFlight, canSwitch) => {
     const offline = new DeviceLinkError('DEVICE_OFFLINE', 'Agent-Net session closed');
     offline.inFlight = inFlight;
     const invoke = remoteAgentInvoker('peer-mac-mini', async () => { throw offline; });
-    const errorData = await invoke([{ op: 'open' }]).catch((error: unknown) => error);
+    const errorData = await invoke(ops.map((op) => ({ op }))).catch((error: unknown) => error);
 
     expect(errorData).toMatchObject({ code: 'DEVICE_OFFLINE', cause: offline });
-    expect(isPreDispatchFallbackCandidateError(errorData)).toBe(!inFlight);
+    expect(isPreDispatchFallbackCandidateError(errorData)).toBe(canSwitch);
     expect(decideChannelFallbackRecovery({
       errorData,
       sameSourceAttempt: 0,
@@ -655,9 +660,9 @@ describe('createChannelModelGroupOverloadFallback', () => {
       modelGroupAutoSwitch: true,
       botFallback: true,
       fromStartupFailure: true,
-    })).toMatchObject(inFlight
-      ? { action: 'stop' }
-      : { action: 'switch-model-group', locationUnavailable: true });
+    })).toMatchObject(canSwitch
+      ? { action: 'switch-model-group', locationUnavailable: true }
+      : { action: 'stop' });
   });
 
   it('allows only confirmed pre-dispatch remote offline errors with .code and blocks broad/unconfirmed/control codes', () => {

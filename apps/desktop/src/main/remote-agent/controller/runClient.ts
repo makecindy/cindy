@@ -640,15 +640,20 @@ export function remoteAgentInvoker(
   invoke: (deviceId: string, channel: string, args: unknown[], options?: Parameters<RemoteAgentInvoke>[1]) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>,
 ): RemoteAgentInvoke {
   return async (args, options) => {
+    const capabilityProbe = args.length === 1 && (args[0] as { op?: unknown } | null)?.op === 'caps';
+    const wrapLinkError = (error: unknown) => {
+      const wrapped = remoteAgentLinkError(error, deviceId);
+      return capabilityProbe ? Object.assign(wrapped, { remoteAgentCapabilityProbe: true }) : wrapped;
+    };
     let result: Awaited<ReturnType<typeof invoke>>;
     try {
       result = options ? await invoke(deviceId, REMOTE_AGENT_CHANNEL, args, options)
         : await invoke(deviceId, REMOTE_AGENT_CHANNEL, args);
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
-      throw remoteAgentLinkError(error, deviceId);
+      throw wrapLinkError(error);
     }
     if (result.ok) return result.result;
-    throw remoteAgentLinkError(result.error ?? {}, deviceId);
+    throw wrapLinkError(result.error ?? {});
   };
 }
