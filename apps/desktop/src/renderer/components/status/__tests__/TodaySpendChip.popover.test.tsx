@@ -214,7 +214,7 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 
-import { TodaySpendChip } from '../TodaySpendChip';
+import { TodaySpendChip, shouldRefreshQuotaEnteringTrigger } from '../TodaySpendChip';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { QuotaFullCelebrations, quotaFullCelebrations } from '../quotaFullCelebrations';
 import {
@@ -626,6 +626,47 @@ it('收起归还焦点（直点与同步）不触发额度刷新，真实聚焦�
   act(() => { trigger.blur(); });
   trigger.focus();
   expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
+});
+
+function usageChipRowOf(trigger: HTMLElement): HTMLElement {
+  let el: HTMLElement | null = trigger;
+  while (el !== null && !el.className.includes('gap-3')) el = el.parentElement;
+  expect(el).not.toBeNull();
+  return el as HTMLElement;
+}
+
+it('刷新额度：从行外直达 trigger 只刷新一次，跨间隙不重复', () => {
+  mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 300 } };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  const row = usageChipRowOf(trigger);
+  act(() => {
+    fireEvent.mouseEnter(trigger, { relatedTarget: document.body });
+    fireEvent.mouseEnter(trigger, { relatedTarget: row });
+  });
+  expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
+});
+
+describe('shouldRefreshQuotaEnteringTrigger', () => {
+  const chip = document.createElement('div');
+  const collapse = document.createElement('button');
+  const outside = document.createElement('span');
+  chip.appendChild(collapse);
+
+  it('collapse 控件来源：无论行内是否已刷新都补刷新', () => {
+    expect(shouldRefreshQuotaEnteringTrigger(collapse, collapse, chip, false)).toBe(true);
+    expect(shouldRefreshQuotaEnteringTrigger(collapse, collapse, chip, true)).toBe(true);
+  });
+
+  it('row gap 来源：行未刷新时补一次，已刷新时去重', () => {
+    expect(shouldRefreshQuotaEnteringTrigger(chip, collapse, chip, false)).toBe(true);
+    expect(shouldRefreshQuotaEnteringTrigger(chip, collapse, chip, true)).toBe(false);
+  });
+
+  it('行外来源与空 relatedTarget 不刷新', () => {
+    expect(shouldRefreshQuotaEnteringTrigger(outside, collapse, chip, false)).toBe(false);
+    expect(shouldRefreshQuotaEnteringTrigger(null, collapse, chip, false)).toBe(false);
+  });
 });
 
 it('不读 Codex 额度的形态在收起归还焦点时不发起全局额度读取', async () => {

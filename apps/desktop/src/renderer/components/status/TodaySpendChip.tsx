@@ -288,6 +288,17 @@ function formatPercent(value: number): string {
   return `${clamped.toFixed(1).replace(/\.0$/, '')}%`;
 }
 
+export function shouldRefreshQuotaEnteringTrigger(
+  relatedTarget: EventTarget | null,
+  collapseControl: Node | null | undefined,
+  chip: Node | null | undefined,
+  rowQuotaRefreshed: boolean,
+): boolean {
+  if (!(relatedTarget instanceof Node)) return false;
+  if (collapseControl?.contains(relatedTarget)) return true;
+  return relatedTarget === chip && !rowQuotaRefreshed;
+}
+
 function toEpochMs(epochSeconds: number | null | undefined): number | null {
   if (typeof epochSeconds !== 'number' || !Number.isFinite(epochSeconds) || epochSeconds <= 0) {
     return null;
@@ -1244,6 +1255,8 @@ export function TodaySpendChip({
   const quotaPopoverOpenTimerRef = React.useRef<number | null>(null);
   const quotaPopoverCloseTimerRef = React.useRef<number | null>(null);
   const quotaPopoverPointerInsideRef = React.useRef(false);
+  const chipRef = React.useRef<HTMLDivElement | null>(null);
+  const quotaRowRefreshedRef = React.useRef(false);
   const quotaPopoverFocusInsideRef = React.useRef(false);
   const quotaPopoverOpenSourceRef = React.useRef<'hover' | 'focus' | null>(null);
   const quotaPopoverFocusTakenRef = React.useRef(false);
@@ -1332,7 +1345,7 @@ export function TodaySpendChip({
   const handleQuotaPopoverTriggerMouseEnter = React.useCallback((event: React.MouseEvent) => {
     quotaPopoverPointerInsideRef.current = true;
     scheduleQuotaPopoverOpen();
-    if (event.relatedTarget instanceof Node && collapseControlRef.current?.contains(event.relatedTarget)) {
+    if (shouldRefreshQuotaEnteringTrigger(event.relatedTarget, collapseControlRef.current, chipRef.current, quotaRowRefreshedRef.current)) {
       refreshCodexRateLimits();
     }
   }, [scheduleQuotaPopoverOpen, refreshCodexRateLimits]);
@@ -1656,7 +1669,6 @@ export function TodaySpendChip({
     return crit >= 0 ? crit : chipWindows.findIndex((window) => !window.resetPending && window.level === 'warn');
   })();
 
-  const chipRef = React.useRef<HTMLDivElement | null>(null);
   const prevCollapsedRef = React.useRef(collapsed);
   const collapseControlOwnedFocusRef = React.useRef(false);
   React.useEffect(() => {
@@ -2167,7 +2179,11 @@ export function TodaySpendChip({
       ref={chipRef}
       className={cn('inline-flex items-center gap-3', collapsed ? 'h-5 min-w-0 max-w-full' : 'min-h-7 min-w-0 max-w-full')}
       onMouseEnter={(event) => {
-        if (collapseControlRef.current?.contains(event.target as Node)) return;
+        if (collapseControlRef.current?.contains(event.target as Node)) {
+          quotaRowRefreshedRef.current = false;
+          return;
+        }
+        quotaRowRefreshedRef.current = true;
         refreshCodexRateLimits();
       }}
       onFocusCapture={(event) => {

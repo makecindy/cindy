@@ -361,3 +361,33 @@ it('keeps the persisted record paired when another window writes mid-flight', as
     vi.unstubAllGlobals();
   }
 });
+
+it('keeps the adopted value when the record on disk is older', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  localStorage.setItem(
+    'usageChip.collapsed',
+    JSON.stringify({ value: false, revision: { t: 9000, w: 'aaa', c: 1 } }),
+  );
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(9000);
+    // reset-modules: 窗口已接受低 revision 基线，高 revision 事件到达时磁盘已被低 revision 晚到写入占据。
+    vi.resetModules();
+    const mod = await import('./useUsageChipCollapsed');
+    mod.__resetUsageChipCollapsedForTests();
+    const view = renderHook(() => mod.useUsageChipCollapsed());
+    expect(view.result.current.collapsed).toBe(false);
+    const adoptedRecord = JSON.stringify({ value: true, revision: { t: 9001, w: 'bbb', c: 1 } });
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: adoptedRecord }));
+    });
+    expect(view.result.current.collapsed).toBe(true);
+    expect(mod.getUsageChipCollapsed()).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    localStorage.removeItem('usageChip.collapsed');
+    localStorage.removeItem('usageChip.collapsed.rev');
+    vi.unstubAllGlobals();
+  }
+});

@@ -20,6 +20,7 @@ let canPersistPreference = true;
 let revCounter = 0;
 let revDurable = true;
 let latestChoice: PreferenceRevision | null = null;
+let latestValue: boolean | null = null;
 
 function parseRevision(raw: unknown): PreferenceRevision | null {
   if (typeof raw === 'string') {
@@ -71,11 +72,15 @@ function readPersistedRecord(): PersistedPreferenceRecord | null {
 }
 
 function refreshDurableChoice(): void {
-  const durable = readPersistedRecord()?.revision ?? null;
-  if (durable === null) return;
+  const durable = readPersistedRecord();
+  const durableRevision = durable?.revision ?? null;
+  if (durableRevision === null) return;
   const before = latestChoice;
-  noteAdopted(durable);
-  if (latestChoice !== before) revDurable = true;
+  noteAdopted(durableRevision);
+  if (latestChoice !== before) {
+    revDurable = true;
+    latestValue = durable!.value;
+  }
 }
 
 function nextLocalRevision(): PreferenceRevision {
@@ -108,10 +113,17 @@ export function getUsageChipCollapsed(): boolean {
   if (!canPersistPreference) return memoryPreference ?? true;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw === null) return true;
+    if (raw === null) return latestValue ?? true;
     const record = parseRecord(raw);
-    if (record !== null) return record.value;
-    return raw !== 'false';
+    if (record === null) return raw !== 'false';
+    if (
+      latestValue !== null
+      && latestChoice !== null
+      && compareRevisions(record.revision, latestChoice) < 0
+    ) {
+      return latestValue;
+    }
+    return record.value;
   } catch {
     return memoryPreference ?? true;
   }
@@ -121,6 +133,7 @@ export function __resetUsageChipCollapsedForTests(): void {
   memoryPreference = null;
   canPersistPreference = true;
   latestChoice = null;
+  latestValue = null;
   revDurable = true;
 }
 
@@ -164,6 +177,7 @@ function handleExternalSignal(data: unknown): void {
   if (type === 'persisted') {
     if (revision === null || !shouldAdoptExternal(revision)) return;
     noteAdopted(revision);
+    if (typeof value === 'boolean') latestValue = value;
     syncRevDurable(revision);
     adoptExternalPreferenceWrite();
     window.dispatchEvent(
@@ -185,7 +199,8 @@ function handleExternalSignal(data: unknown): void {
 
 function consumeExternalStorageEvent(event: StorageEvent): boolean {
   if (event.key === STORAGE_KEY) {
-    const revision = event.newValue === null ? null : parseRecord(event.newValue)?.revision ?? null;
+    const record = event.newValue === null ? null : parseRecord(event.newValue);
+    const revision = record?.revision ?? null;
     if (!shouldAdoptExternal(revision)) {
       return (
         revision !== null
@@ -194,7 +209,10 @@ function consumeExternalStorageEvent(event: StorageEvent): boolean {
       );
     }
     noteAdopted(revision);
-    if (revision !== null) revDurable = true;
+    if (revision !== null) {
+      revDurable = true;
+      latestValue = record!.value;
+    }
     adoptExternalPreferenceWrite();
     return true;
   }
@@ -208,6 +226,7 @@ if (typeof window !== 'undefined') {
   const seeded = readPersistedRecord();
   if (seeded !== null) {
     latestChoice = seeded.revision;
+    latestValue = seeded.value;
     revDurable = true;
   }
   try {
@@ -243,6 +262,7 @@ export function useUsageChipCollapsed() {
     setCollapsedState(next);
     const revision = nextLocalRevision();
     latestChoice = revision;
+    latestValue = next;
     let durableWrite = true;
     try {
       localStorage.setItem(STORAGE_KEY, encodeRecord(next, revision));
