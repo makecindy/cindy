@@ -385,6 +385,50 @@ test('encrypted keys require the window passphrase and the secret stays out of p
   assert.equal((await f.disconnect()).host.status, 'disconnected');
 });
 
+test('cancelled passphrase prompt preserves SSH_PASSPHRASE_REQUIRED over Host HTTP IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  await f.attachWindow(request => (request.method === 'ssh.passphrase' ? null : true));
+  await assert.rejects(f.connect(), { code: 'SSH_PASSPHRASE_REQUIRED' });
+  assert.equal(f.connects.length, 0);
+});
+
+test('unavailable ssh-agent preserves SSH_AGENT_UNAVAILABLE over Host HTTP IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await fs.writeFile(f.config, [
+    'Host fixture',
+    '  HostName 127.0.0.1',
+    `  Port ${f.port}`,
+    '  User fixture',
+    '  IdentityAgent $CINDY_UNSET_SSH_AGENT_FIXTURE',
+    '',
+  ].join('\n'));
+  await assert.rejects(f.connect(), { code: 'SSH_AGENT_UNAVAILABLE' });
+  await assert.rejects(f.installCodex(), { code: 'SSH_AGENT_UNAVAILABLE' });
+  assert.equal(f.connects.length, 0);
+});
+
+test('unsupported SSH config auth preserves SSH_CONFIG_AUTH_UNSUPPORTED and redacts identity paths over Host HTTP IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const identityPosix = f.keyPath.split(path.sep).join('/');
+  await fs.writeFile(f.config, [
+    'Host fixture',
+    '  HostName 127.0.0.1',
+    `  Port ${f.port}`,
+    '  User fixture',
+    '  IdentitiesOnly yes',
+    `  IdentityFile "${identityPosix}"`,
+    '',
+  ].join('\n'));
+  await assert.rejects(f.connect(), error => {
+    assert.equal(error.code, 'SSH_CONFIG_AUTH_UNSUPPORTED');
+    assert.equal(error.message.includes('<identity-file>'), true);
+    assert.equal(error.message.includes(f.keyPath), false);
+    assert.equal(error.message.includes(identityPosix), false);
+    return true;
+  });
+  assert.equal(f.connects.length, 0);
+});
+
 for (const boundary of ['window-closed', 'hold', 'removed-alias']) {
   test(`a scheduled reconnect respects ${boundary}`,
     { timeout: 20_000 }, async t => {

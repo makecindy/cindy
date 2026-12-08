@@ -7,6 +7,7 @@ import {
   HOST_IPC_ENTRIES,
   HOST_IPC_PROTOCOL,
   HOST_IPC_REJECTION,
+  PROFILE_UPDATE_CHANNEL,
   checkHostIpcArgs,
   checkHostIpcValue,
   hostIpcAccessForArgs,
@@ -80,7 +81,7 @@ export function createHostIpcRoute(deps) {
     return current !== null && sameOwner(expected, current);
   };
 
-  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient, onReplyFinished }) {
+  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient, onReplyFinished, assertCallerAuthorized }) {
     const audience = callerAudience(caller);
     if (audience !== 'local') return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     const instance = headers[HOST_INSTANCE_HEADER];
@@ -89,6 +90,9 @@ export function createHostIpcRoute(deps) {
     }
     if (!deps.instanceId || instance !== deps.instanceId) {
       return reject(409, HOST_IPC_REJECTION.instanceChanged, 'Host instance changed');
+    }
+    if (channel === PROFILE_UPDATE_CHANNEL && !trustedNativeClient) {
+      return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     }
     const entry = byChannel.get(channel);
     if (!entry) return reject(404, HOST_IPC_REJECTION.channelUnknown, 'Channel is not registered');
@@ -132,6 +136,7 @@ export function createHostIpcRoute(deps) {
       registerReplyCheck(check) { requestReplyChecks.push(check); },
       checkBeforeReply: check => { checkReply = check; },
       onReplyFinished,
+      ...(assertCallerAuthorized ? { assertCallerAuthorized } : {}),
     });
     let result;
     let isReplyCurrent;
@@ -146,6 +151,7 @@ export function createHostIpcRoute(deps) {
       }
     };
     try {
+      assertCallerAuthorized?.();
       if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
       result = await deps.bindings[channel](body.args, ctx);

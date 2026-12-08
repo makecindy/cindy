@@ -328,6 +328,8 @@ export type ModelAccessAvailability = "available" | "requires_payment";
 export type ModelAccessAccountTier = "free" | "paid" | "not_applicable";
 
 export interface ModelCatalogEntryV5 extends ModelCatalogEntry {
+  realtimePurpose?: import("./realtimeEndpoints.js").RealtimePurpose;
+  realtimeEndpoints?: import("./realtimeEndpoints.js").RealtimeEndpoint[];
   availability: ModelAccessAvailability;
   silentSwitch?: boolean;
 }

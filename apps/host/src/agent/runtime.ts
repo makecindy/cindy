@@ -711,6 +711,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     prepareCodexExtraSpawnConfig: undefined, disableCodexPluginRuntime: undefined, onCodexLocalModelsListed: undefined,
     resolveCodexSubagentRoutingSignature: undefined, resolveCodexLocalAuthPolicy: undefined, isCodexAccountProvider: undefined,
     isolateCodexAccountSessions: undefined, registerCodexTextOnlyPolicy: undefined, registerCodexSystemPromptForThread: undefined,
+    hasCodexUpstreamServerError: undefined,
     getRejectedCodexDownshiftModel: undefined,
     getObservedCodexUpstreamCapacity: undefined,
     subscribeCodexUpstreamCapacity: undefined,
@@ -908,6 +909,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     createOneShotUsageRecorder,
     agents,
     storage: options.storage,
+    listFallbackPluginEngineSkills: undefined,
     startDeviceAgentSession: options.deviceLink && createHostScheduleAgentStarter({
       link: options.deviceLink,
       rgPath: runtimeConfigs.getRipgrepBinaryPath,

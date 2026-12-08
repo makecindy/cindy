@@ -102,7 +102,7 @@ void mountPage({
           mentions: async ({ readIds }: { readIds?: string[] }) => {
             if (readIds && failMentionRead) {
               failMentionRead = false;
-              return { ok: false, errorCode: 'NETWORK_ERROR' };
+              return { ok: false, errorCode: 'SERVER_ERROR' };
             }
             if (readIds) fixtureMentions = fixtureMentions.filter(entry => !readIds.includes(entry.messageId));
             return { ok: true, mentions: fixtureMentions, hasMore: false };

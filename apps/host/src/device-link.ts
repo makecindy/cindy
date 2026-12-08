@@ -1,3 +1,4 @@
+import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
 import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
@@ -241,6 +242,7 @@ export interface HostDeviceLinkPorts {
   discord?(): Pick<ReturnType<typeof createHostDiscord>, 'readStatus' | 'listChannels' | 'setChannelAccess'> | null;
   refreshToken?(): Promise<void>;
   invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
+  invokeLearn?(channel: string, args: unknown[], assertAuthorized: () => void): Promise<unknown>;
   schedules?: ReturnType<typeof createScheduleOperations>;
   readMachineStatus?(): Promise<MachineStatus>;
   releaseAuthCaller?(caller: string): void;
@@ -458,6 +460,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource action request');
     return resourceResult(() => resources.invoke(context, request));
   });
+  const invokeLearn = deps.invokeLearn;
+  if (invokeLearn) {
+    for (const entry of HOST_IPC_FAMILIES.learn) {
+      registry.register(entry.channel, async args => {
+        const { controllerDeviceId } = remoteResourceContext(entry.channel);
+        const assertAuthorized = captureResourceAccess(controllerDeviceId, false);
+        assertAuthorized();
+        const result = await invokeLearn(entry.channel, args, assertAuthorized);
+        assertAuthorized();
+        return result;
+      });
+    }
+  }
   const interactions = createInteractionProjection(supportsRemotePluginOauth);
   for (const contract of HOST_CONTRACT_CHANNELS) {
     if (contract.hostPath.startsWith('/api/auth/accounts/')) continue;

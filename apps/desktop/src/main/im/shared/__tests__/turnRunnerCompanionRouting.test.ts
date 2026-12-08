@@ -637,6 +637,10 @@ describe('turnRunner: connection handed to a companion bot', () => {
       return null;
     });
     await runTurn(OWNER, 'accepted');
+    expect(mocks.persistUserMessage).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: id, source: expect.objectContaining({ im: 'wecom',
+        wecomDirectReply: { botContextId: BOT_CONTEXT, companionId: 'bot-mimi', userId: OWNER } }),
+    }));
     expect(h.send).toHaveBeenCalledOnce();
     expect(beginReply).toHaveBeenCalledOnce();
     expect(beginReply.mock.invocationCallOrder[0]!).toBeLessThan(h.send.mock.invocationCallOrder[0]!);

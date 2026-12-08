@@ -295,6 +295,8 @@ describe('cindy_helper session control tools', () => {
         lastActivityAtMs: null,
         currentActionSummary: null,
         gracefulStopState: 'none',
+        localAppToolPolicy: 'client-only',
+        permissionMode: 'bypassPermissions',
         routeSource: {
           kind: 'local',
           providerDeviceId: 'local',
@@ -307,6 +309,7 @@ describe('cindy_helper session control tools', () => {
     });
     const runtime = parse(await registry.call('get_session_runtime', {}));
     expect(runtime).toMatchObject({
+      local_app_tool_policy: 'client-only', permission_mode: 'bypassPermissions',
       ok: true,
       route_source: {
         managed_by: 'model-group',

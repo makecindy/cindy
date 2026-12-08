@@ -15,6 +15,7 @@ export const COMPANION_CLOUD_HAND_OVER_CHANNEL = 'maker:companion-cloud:hand-ove
 export const COMPANION_CLOUD_HAND_OVER_TIMEOUT_MS = 7 * 60_000;
 
 export const COMPANION_CLOUD_MERGE_CHANNEL = 'maker:companion-cloud:merge';
+export const COMPANION_CLOUD_MERGE_LEDGER_CHANNEL = 'maker:companion-cloud:merge-ledger:v1';
 export const COMPANION_CLOUD_MERGE_TIMEOUT_MS = 10 * 60_000;
 
 export const COMPANION_CLOUD_FLUSH_CHANNEL = 'maker:companion-cloud:flush';
@@ -22,6 +23,7 @@ export const COMPANION_CLOUD_FLUSH_CHANNEL = 'maker:companion-cloud:flush';
 export interface CompanionCloudCaps {
   companionCloud: number;
   companionCloudReceive?: number;
+  companionCloudMergeLedger?: 1;
 }
 
 export interface CompanionCloudRemoteTarget {
@@ -56,6 +58,11 @@ export function companionCloudReceiveVersion(value: unknown): number {
 
 export function isCompanionCloudCaps(value: unknown): value is CompanionCloudCaps {
   return companionCloudCapsVersion(value) >= COMPANION_CLOUD_RECEIVE_VERSION;
+}
+
+export function supportsCompanionCloudMergeLedger(value: unknown): boolean {
+  return companionCloudCapsVersion(value) >= COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION
+    && (value as { companionCloudMergeLedger?: unknown }).companionCloudMergeLedger === 1;
 }
 
 export function parseCompanionCloudRemoteTargets(value: unknown): CompanionCloudRemoteTarget[] {

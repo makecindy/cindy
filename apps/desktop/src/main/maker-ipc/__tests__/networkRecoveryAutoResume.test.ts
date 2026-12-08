@@ -676,7 +676,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     ['online', 'execution-pause'], ['offline', 'execution-pause'],
   ] as const)('keeps startup and queued turns ordered with a %s startup and %s queue', async (connectivity, pause) => {
     const sessionId = 'interrupted-with-tail';
-    const tail = makeQueuedItem('tail', 'follow-up input');
+    const tail = { ...makeQueuedItem('tail', 'follow-up input'), hostAcceptedAtMs: Date.now() };
     const dispatched = vi.fn();
     const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
       loadQueueSnapshot: async () => [tail],

@@ -102,6 +102,7 @@ export type RealtimeVoiceGuide = {
   speed?: { min: number; max: number; default: number };
   tools: { supported: boolean };
   inputTranscription: { supported: boolean };
+  revision?: string;
 };
 
 export function guidedRealtimeOutput(
@@ -154,10 +155,13 @@ export type RealtimeVoiceEvent =
   | { type: 'realtime-audio'; itemId: string }
   | { type: 'realtime-interrupt'; throughResponse: number }
   | { type: 'realtime-thinking' }
+  | { type: 'realtime-request-rejected' }
+  | { type: 'realtime-idle-ended' }
   | { type: 'realtime-input-start'; itemId: string }
   | { type: 'realtime-utterance'; itemId: string; text: string; question: boolean }
   | { type: 'realtime-reconnecting'; attempt: number; maxAttempts: number }
-  | { type: 'realtime-reconnected' };
+  | { type: 'realtime-reconnected' }
+  | { type: 'realtime-reconnect-audio-lost' };
 
 export function normalizeRealtimeVoiceSelection(
   value: unknown,
