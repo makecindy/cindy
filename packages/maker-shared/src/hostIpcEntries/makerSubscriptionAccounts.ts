@@ -47,7 +47,6 @@ const SUBSCRIPTION_REQUEST: HostIpcSchema = {
     methodId: optionalString(32),
     secret: optionalString(4096),
     taskId: optionalString(256),
-    refreshUsageAccountId: optionalString(64),
     retryStatus: {
       type: 'oneOf',
       variants: [{ type: 'boolean', literal: true }, { type: 'string', maxLength: 64 }],
@@ -121,7 +120,6 @@ const POOL_VIEW: HostIpcSchema = {
         engineKey: bounded(256),
         methods: { type: 'array', items: { type: 'json' }, maxItems: 32 },
         separate: { type: 'boolean', optional: true },
-        canRefreshUsage: { type: 'boolean', literal: true, optional: true },
         statusReadOnly: { type: 'boolean', literal: true, optional: true },
       },
     },
