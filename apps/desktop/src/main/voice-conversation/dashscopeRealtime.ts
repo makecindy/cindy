@@ -171,7 +171,7 @@ export class DashScopeRealtimeBridge {
   private readonly syntheticPredecessors = new Map<string, string | null>();
   private lastSyntheticEventId: string | null = null;
   private pendingSessionUpdates: Array<string | null> = [];
-  private lastErrorAttribution: 'response' | 'other' | 'unknown' | null = null;
+  private lastErrorAttribution: 'response' | 'trigger' | 'other' | 'unknown' | null = null;
 
   constructor(acceptLanguage?: string | null) {
     this.narrationLanguage = initialDashScopeNarrationLanguage(acceptLanguage);
@@ -191,7 +191,7 @@ export class DashScopeRealtimeBridge {
     return this.syntheticPredecessors.size;
   }
 
-  consumeLastErrorRejectedResponse(): 'response' | 'other' | 'unknown' | null {
+  consumeLastErrorRejectedResponse(): 'response' | 'trigger' | 'other' | 'unknown' | null {
     const attribution = this.lastErrorAttribution;
     this.lastErrorAttribution = null;
     return attribution;
@@ -337,14 +337,14 @@ export class DashScopeRealtimeBridge {
 
   private reconcileError(error: Record<string, unknown>): {
     hideEventId: boolean;
-    attribution: 'response' | 'other' | 'unknown';
+    attribution: 'response' | 'trigger' | 'other' | 'unknown';
   } {
     const reference = error.event_id;
     const param = error.param;
     const family = typeof param === 'string' ? param.split('.', 1)[0] : null;
     if (typeof reference === 'string' && reference === this.lastSyntheticEventId) {
       this.lastSyntheticEventId = null;
-      return { hideEventId: true, attribution: 'other' };
+      return { hideEventId: true, attribution: 'trigger' };
     }
     if (typeof reference === 'string') {
       const updateIdx = this.pendingSessionUpdates.findIndex((id) => id === reference);

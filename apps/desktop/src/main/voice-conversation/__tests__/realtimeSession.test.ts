@@ -3462,6 +3462,37 @@ describe('DashScope native realtime session', () => {
     expect(f.session.isStopped()).toBe(false);
   });
 
+  it('recovers queued narration when the synthetic trigger item is rejected', async () => {
+    const f = await fixture('qwen-audio-realtime', undefined, undefined, true);
+    expect(f.session.speakOpeningGreeting('我在，可以开始了。')).toBe(true);
+    await f.drainEvents();
+    const trigger = f.received.find((e) => String(e.item?.id ?? '').startsWith('qt_'));
+    expect(trigger).toBeDefined();
+    expect(f.session.deliverResult('task-after-trigger', 'queued result')).toBe(true);
+    await f.drainEvents();
+    const creates = () => f.received.filter((e) => e.type === 'response.create');
+    expect(creates()).toHaveLength(1);
+
+    f.send({
+      type: 'error',
+      error: {
+        type: 'invalid_request_error',
+        code: 'COMMON_ERROR',
+        event_id: trigger?.event_id,
+        message: 'trigger rejected',
+      },
+    });
+    await vi.waitFor(() => expect(creates()).toHaveLength(2));
+    expect(
+      f.received.some(
+        (e) =>
+          e.type === 'conversation.item.create' && JSON.stringify(e.item ?? {}).includes('queued result'),
+      ),
+    ).toBe(true);
+    expect(f.session.isStopped()).toBe(false);
+    f.session.stop();
+  });
+
   it('keeps a queued task result waiting when an unrelated session request is rejected', async () => {
     const f = await fixture('qwen-audio-realtime', undefined, undefined, true);
     expect(f.session.speakOpeningGreeting('我在，可以开始了。')).toBe(true);

@@ -281,18 +281,35 @@ describe('DashScopeRealtimeBridge', () => {
   });
 
   it('does not classify unrelated request errors as the awaited response', () => {
-    const bridge = new DashScopeRealtimeBridge();
-    bridge.handleIncoming({
+    const sessionBridge = new DashScopeRealtimeBridge();
+    sessionBridge.handleIncoming({
       type: 'error',
       error: { type: 'invalid_request_error', param: 'session', message: 'bad session' },
     });
-    expect(bridge.consumeLastErrorRejectedResponse()).toBe('other');
-    bridge.handleIncoming({
+    expect(sessionBridge.consumeLastErrorRejectedResponse()).toBe('other');
+
+    const emptyBridge = new DashScopeRealtimeBridge();
+    emptyBridge.handleIncoming({
       type: 'error',
       error: { type: 'invalid_request_error', message: 'unattributed rejection' },
     });
-    expect(bridge.consumeLastErrorRejectedResponse()).toBe('unknown');
-    expect(bridge.consumeLastErrorRejectedResponse()).toBeNull();
+    expect(emptyBridge.consumeLastErrorRejectedResponse()).toBe('unknown');
+    expect(emptyBridge.consumeLastErrorRejectedResponse()).toBeNull();
+
+    const triggerBridge = new DashScopeRealtimeBridge();
+    const trigger = triggerBridge
+      .prepareOutgoing({ type: 'response.create', event_id: 'triggered' })
+      .find((event) => String(event.type) === 'conversation.item.create');
+    expect(trigger).toBeDefined();
+    triggerBridge.handleIncoming({
+      type: 'error',
+      error: {
+        type: 'invalid_request_error',
+        event_id: trigger?.event_id,
+        message: 'trigger rejected',
+      },
+    });
+    expect(triggerBridge.consumeLastErrorRejectedResponse()).toBe('trigger');
   });
 
   it('reconciles rejected commit and response errors to keep trigger tracking in sync', () => {
