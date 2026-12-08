@@ -204,6 +204,8 @@ import { phoneDiagnosticRequests, type PhoneDiagnosticSnapshot } from '../phone-
 import { CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, isScopedPeer } from '@cindy/device-link';
 import { controllerHasTopic, controllerSupports } from '../device-link/subscriptions.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
+import { watchNetworkChanges } from '../device-link/networkChanges.js';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
 import { getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
@@ -298,6 +300,7 @@ import { discardQueuedInvitationWelcomes } from './queuedInvitationWelcome.js';
 import type { TurnUsageContext } from './turnUsageContext.js';
 import { retainProviderPresentationAfterAuthChange } from '../maker-host/provider-presentation-store.js';
 import { registerPluginListHandler } from './pluginListHandler.js';
+import { registerContextBreakdownIpc } from './contextBreakdown.js';
 import { initializeBotAuthorizationHost } from './botAuthorizationHost.js';
 import { resolveBotAuthorizationDelivery, buildBotAuthorizationContinuation, commitBotAuthorizationInput, type BotAuthorizationInputGuard, getBotAuthorizationService } from './botAuthorizationService.js';
 import { registerSessionSetModelHandler } from './sessionSetModelHandler.js';
@@ -15893,6 +15896,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     deviceName: getLocalDeviceDisplayName,
     log,
+    watchConnectivity: (onChange) => {
+      const stopNetworkWatch = watchNetworkChanges(onChange);
+      const stopResumeWatch = onPowerMonitorEvent('resume', onChange);
+      return () => { stopNetworkWatch(); stopResumeWatch(); };
+    },
   };
   botGroupChatServiceHolder = withBotGroupUiMock(withChatServer(createBotGroupChatService(botGroupChatDeps), botGroupChatDeps), botGroupChatDeps);
   unsubscribeCompanionCloudBroadcast?.();
@@ -22731,6 +22739,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
   );
+
+  registerContextBreakdownIpc(ipcMain);
 
   ipcMain.handle(
     MAKER_INVOKE.SESSION_PREWARM,

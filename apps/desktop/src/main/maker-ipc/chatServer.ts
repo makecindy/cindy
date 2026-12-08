@@ -54,6 +54,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { notificationPreview } from '../notificationPreview.js';
 import { createChatMessageNotifications, selectChatAttentionMessage } from './chatMessageNotifications.js';
 import WebSocket from 'ws';
+import { CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS, chatReconnectDelayMs, watchChatSocketLiveness, type ChatSocketLiveness } from './chatSocketLiveness.js';
 import { z } from 'zod';
 import { and, asc, eq, gt } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
@@ -489,6 +490,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let socket: WebSocket | undefined;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
   let reconnectDelay = 500;
+  let socketLiveness: ChatSocketLiveness | undefined;
   const groupIdentity = createChatIdentityCache<void>();
   let authRefresh: { promise: Promise<boolean>; background: boolean } | undefined;
   let authRefreshRetryAt = 0;
@@ -1161,9 +1163,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!current()) return;
     const url = new URL(`${config.baseUrl}/v1/ws`);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(url); socket = ws;
+    const ws = new WebSocket(url, { handshakeTimeout: CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS }); socket = ws;
+    let liveness: ChatSocketLiveness | undefined;
     ws.on('open', () => {
       if (!current() || socket !== ws) { ws.close(); return; }
+      liveness = watchChatSocketLiveness(ws, { onDead: reason => deps.log?.warn('Chat realtime socket stopped responding; reconnecting', { reason }) });
+      socketLiveness = liveness;
       ws.send(JSON.stringify({ type: 'auth', token: getAccessToken() }));
     });
     let frames = Promise.resolve();
@@ -1228,6 +1233,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       try {
         const event = JSON.parse(String(raw));
         if (event.type === 'ready') {
+          liveness?.ready(event.heartbeatSeconds);
           notificationBaselines.clear();
           messageReaders.clear(); messageReadersEpoch++; othersRead.clear();
           triggerClaim(undefined, 'reconnect');
@@ -1426,6 +1432,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }).catch(() => ws.close()); });
     ws.on('error', () => ws.close());
     ws.on('close', () => {
+      liveness?.dispose();
+      if (socketLiveness === liveness) socketLiveness = undefined;
       clearTimeout(listRetry);
       for (const reset of resetRetries.values()) clearTimeout(reset.timer);
       resetRetries.clear();
@@ -1434,9 +1442,20 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       connected = false;
       workPolling.shortenIdle();
       if (wasConnected) for (const cache of histories.values()) cache.reconnect();
-      reconnect = setTimeout(connect, reconnectDelay);
+      reconnect = setTimeout(() => { reconnect = undefined; connect(); }, chatReconnectDelayMs(reconnectDelay));
       reconnectDelay = Math.min(reconnectDelay * 2, 15000);
     });
+  }
+  function connectivityChanged() {
+    if (!current()) return;
+    if (reconnect) {
+      clearTimeout(reconnect);
+      reconnect = undefined;
+      reconnectDelay = 500;
+      connect();
+      return;
+    }
+    socketLiveness?.probe();
   }
   async function readSnapshot(roomId: string) {
     id.parse(roomId); await ensureRegistered();
@@ -2521,6 +2540,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   }, 2000);
   const heartbeat = setInterval(executionCore.heartbeat, 15000);
   timer.unref(); heartbeat.unref();
+  const stopConnectivityWatch = deps.watchConnectivity?.(connectivityChanged);
   const safe = <T>(fn: () => Promise<T>, failure = chatGroupFailure): Promise<T | BotGroupFailure> => fn().catch(error => {
     if (!(error instanceof WorkRequestDeferred)) deps.log?.warn('Chat group action failed', chatErrorDiagnostic(error));
     return failure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error);
@@ -3347,7 +3367,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       pendingChangeAttention.clear();
       autoContinueRooms.clear();
       threads.dispose(); threadIndexCache.dispose(); threadIndexRevisions.clear(); mentionThreadMessages.clear(); backfilledThreadMessages.clear(); threadBackfillState.clear();
-      clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); workPolling.dispose(); socket?.close();
+      clearInterval(timer); clearInterval(heartbeat); clearTimeout(reconnect); stopConnectivityWatch?.(); socketLiveness?.dispose(); workPolling.dispose(); socket?.close();
       companion?.dispose(); companion = undefined; deps.companionCloud?.homes.reset();
       for (const refresh of attachmentRefreshes.values()) clearTimeout(refresh);
       attachmentRefreshes.clear();

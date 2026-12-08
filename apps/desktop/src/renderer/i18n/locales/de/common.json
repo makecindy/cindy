@@ -19606,7 +19606,19 @@
       "costHint": "Ein größeres Fenster fasst mehr Inhalt und kann mehr kosten.",
       "technical": "Technische Details",
       "auto": "Automatische Komprimierung",
-      "autoHelp": "Codex komprimiert den Kontext automatisch, wenn die Komprimierungsschwelle fast erreicht ist."
+      "autoHelp": "Codex komprimiert den Kontext automatisch, wenn die Komprimierungsschwelle fast erreicht ist.",
+      "breakdownTitle": "Aufschlüsselung",
+      "breakdownEstimated": "Geschätzt",
+      "breakdownTopItems": "Hauptbestandteile",
+      "breakdownNote": "Kategoriewerte und Top-Einträge werden anhand des lokalen Verlaufs geschätzt. Die Gesamttokenanzahl wird von der Modell-Laufzeit gemeldet.",
+      "breakdownCategoryUser": "Benutzer",
+      "breakdownCategoryAssistant": "Assistent",
+      "breakdownCategoryTools": "Werkzeuge",
+      "breakdownCategoryMedia": "Medien",
+      "breakdownCategoryUnattributed": "Nicht zugeordnet",
+      "breakdownTruncatedBadge": "Gekürzt",
+      "breakdownTruncatedNote": "Einige gespeicherte Tool-Ausgaben wurden gekürzt und sind teilweise geschätzt; die verbleibende Laufzeitnutzung wird unter Nicht zugeordnet aufgeführt.",
+      "breakdownJumpHint": "Zur Nachricht im Chat springen"
     },
     "contextWindowBudget": {
       "menuTitle": "Kontextfenster der Aufgabe",

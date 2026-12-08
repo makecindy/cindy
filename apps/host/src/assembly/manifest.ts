@@ -16,6 +16,7 @@ import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
+import { profileFamily } from './profile.js';
 import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
@@ -34,6 +35,7 @@ export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
   makerSubscriptionPoolFamily,
   ownerLocationResetAssembly,
   pluginAuthorFamily,
+  profileFamily,
   providerCatalogFamily,
   providerCustomFamily,
   remoteSshAssembly,

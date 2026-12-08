@@ -2641,10 +2641,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     name: string;
     avatarUrl: string | null;
   }> => ipcRenderer.invoke('profile:get-state'),
-  profileChooseAvatar: (): Promise<{
+  profileChooseAvatar: (owner: DataOwnerPushStamp): Promise<{
     canceled: boolean;
     previewDataUrl?: string;
-  }> => ipcRenderer.invoke('profile:choose-avatar'),
+  }> => ipcRenderer.invoke('profile:choose-avatar', owner),
   profileUpdate: (params: {
     name: string | null;
     avatar:
@@ -7705,6 +7705,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
     ): Promise<import('@cindy/maker-core').ContextUsageData> =>
       ipcRenderer.invoke('maker:get-context-usage', sessionId, createOpts),
+
+    getContextBreakdown: (
+      sessionId: string,
+      opts?: { reportedContextTokens?: number; reportedContextWindow?: number },
+    ): Promise<import('../shared/contextBreakdown.js').ContextBreakdownResult | null> =>
+      ipcRenderer.invoke('maker:get-context-breakdown', sessionId, opts),
 
     getSessionTurnActive: (sessionId: string): Promise<{ inTurn: boolean }> =>
       ipcRenderer.invoke('maker:session:turn-active', sessionId),
