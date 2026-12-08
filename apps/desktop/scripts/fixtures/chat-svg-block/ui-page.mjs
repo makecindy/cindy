@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 
-// ```svg fences in replies draw natively through the cindy-ui vector path and open the
-// untouched original as an <img data:> layer. jsdom can neither decode the original image
-// nor lay out the stage, so the browser checks real decoding, switching and theme tokens.
 const flowchart = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 160" width="520" height="160">
   <title>Order flow</title>
   <defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="10" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#333"/></marker></defs>
@@ -25,7 +22,6 @@ const gradient = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200">
   <circle cx="230" cy="60" r="30" fill="url(#sun)" filter="url(#shadow)"/>
   <path d="M0 160 Q 75 110 150 160 T 300 160 V200 H0 Z" fill="#66BB6A"/>
 </svg>`;
-// Every hostile part tries to change the document title; none may run.
 const hostile = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" onload="document.title='pwned'">
   <script>document.title='pwned'</script>
   <a href="javascript:document.title='pwned'"><rect x="10" y="10" width="40" height="40" fill="#2563eb" onclick="document.title='pwned'"/></a>
@@ -38,7 +34,6 @@ const broken = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><tit
 const drawing = (page) => page.locator('[data-chat-svg-block] svg[data-chat-rich-svg]');
 const sourceCode = (page) => page.locator('[data-chat-svg-block] code.language-svg');
 const button = async (scope, ui, key) => scope.getByRole('button', { name: await ui.t(key), exact: true });
-// The drawing itself also opens the original; this is the toolbar action.
 const viewOriginal = async (page, ui) =>
   page.locator(`[data-chat-svg-block] button[aria-label="${await ui.t('chat.svg.viewOriginal')}"]`);
 
@@ -51,7 +46,6 @@ async function captureClipboard(page) {
   });
 }
 
-/** The original opens as one decoded <img>; backgrounds and fit / 1:1 switch in place. */
 async function checkViewer(page, ui) {
   const layer = page.locator('[data-svg-original-lightbox]');
   await layer.waitFor();
@@ -127,7 +121,6 @@ export default {
       const copy = await button(page, ui, 'chat.svg.copy');
       await copy.click();
       const copied = await page.evaluate(() => document.documentElement.dataset.copied);
-      // Like every code block, the copied fence body keeps its final newline.
       if (ui.data.source) assert.equal(copied, ui.data.source + '\n');
       else assert.ok(copied.startsWith('<svg') && copied.trimEnd().endsWith('</svg>') && copied.length > 128 * 1024, 'the whole original is copied');
       await (await viewOriginal(page, ui)).click();
@@ -158,7 +151,6 @@ export default {
       assert.notEqual(await page.title(), 'pwned', 'nothing in the svg ran');
       return;
     }
-    // default
     assert.equal(await drawing(page).getAttribute('aria-label'), 'Order flow');
     assert.equal(await (await button(page, ui, 'chat.svg.viewImage')).count(), 0);
     await (await button(page, ui, 'chat.svg.viewSource')).click();

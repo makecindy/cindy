@@ -1,14 +1,3 @@
-/**
- * MarkdownSvgBlock
- * ---------------------------------------------------------------------------
- * A ```svg fence in a reply. While the fence is still open (streaming) it is
- * plain source. Once closed, the SVG is converted into cindy-ui vector shapes
- * (maker-shared `svgToRichVector`) and drawn natively in theme colors through
- * the same renderer as the cindy-ui `svg` component — the model's markup is
- * never inserted into the page. What cannot be drawn shows as source; the
- * original image is always one click away in a static `<img>` viewer.
- */
-
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Code2, Copy, Expand, Eye } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -22,17 +11,11 @@ import { SvgOriginalLightbox } from './SvgOriginalLightbox';
 
 const FENCE_LINE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 
-/**
- * Whether `raw` is the body of a ```svg fence that is still open at the end of a
- * streaming source. The Markdown parser closes an open fence at the end of input
- * (and streaming repair may add the closing line), so only the original text knows.
- */
 export function isOpenTrailingSvgFence(source: string, raw: string): boolean {
   const body = openTrailingSvgFenceBody(source);
   return body !== null && body.trimEnd() === raw.trimEnd();
 }
 
-/** Body of the svg fence still open at the end of `source`, or null when there is none. */
 export function openTrailingSvgFenceBody(source: string): string | null {
   if (!/svg/i.test(source)) return null;
   let open: { marker: string; svg: boolean; body: string[] } | null = null;
@@ -61,7 +44,6 @@ const frame = cn('rounded-xl border border-[var(--msg-code-block-border)]', 'bg-
 
 interface MarkdownSvgBlockProps {
   raw: string;
-  /** The fence has not closed yet: show source only. */
   open?: boolean;
 }
 
@@ -103,7 +85,6 @@ export const MarkdownSvgBlock = memo(function MarkdownSvgBlock({ raw, open = fal
   }
 
   const drawn = node != null && !showSource;
-  // Small icons keep their own size instead of stretching across the reply.
   const intrinsicWidth = info?.width ?? Number(result?.ok ? result.viewBox.split(' ')[2] : 0);
   const label = result?.ok ? result.alt : undefined;
 

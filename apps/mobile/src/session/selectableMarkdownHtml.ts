@@ -654,7 +654,6 @@ function renderBlock(block: MobileMarkdownBlock, ctx: RenderContext): string {
     }
     case 'code':
       return `<pre><code>${highlightCodeHtml(block.text, block.language)}</code></pre>`;
-    // 选择 / 导出视图里 SVG 保持转义后的源码,原文不进页面。
     case 'svg':
       return `<pre><code>${highlightCodeHtml(block.text, 'svg')}</code></pre>`;
     case 'mermaid': {

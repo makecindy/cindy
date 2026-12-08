@@ -878,7 +878,6 @@ function RichDocumentView({
     </View>
   );
 }
-/** Native drawing of a cindy-ui `svg` node; ```svg fences draw through it too (SvgFenceBlock). */
 export function AnswerVector({
   node,
   palette,

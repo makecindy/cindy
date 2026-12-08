@@ -1,5 +1,3 @@
-/** SVG replies as models write them, plus limits and hostile input, for the ```svg fence. */
-
 export const flowchartWithArrows = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 160" width="520" height="160">
   <title>Order flow</title>
   <defs>
@@ -113,7 +111,6 @@ export function deepNesting(levels = 40): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">${'<g>'.repeat(levels)}<rect width="1" height="1"/>${'</g>'.repeat(levels)}</svg>`;
 }
 
-/** Each level uses the previous one 5 times: 1 + 5 + 25 + 125 + 625 expansions. */
 export const useExplosion = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
   <defs>
     <g id="a0"><rect width="1" height="1"/></g>
@@ -137,5 +134,4 @@ export const malicious = {
   breakout: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/><img src="x" onerror="alert(1)"></svg>`,
 } as const;
 
-/** Strings no conversion output may contain, whatever the input. */
 export const FORBIDDEN_OUTPUT = /script|javascript|alert|onload|onerror|onclick|evil\.example|url\(|<|>|foreignObject|iframe|cookie|steal/i;

@@ -1,12 +1,3 @@
-/**
- * 回复里已闭合的 ```svg 围栏。
- * ---------------------------------------------------------------------------
- * 内联:SVG 源码经 maker-shared `svgToRichVector` 转成 cindy-ui 矢量图形,用与 cindy-ui
- * `svg` 组件同一个 AnswerVector(react-native-svg)按主题色画出来;画不了的显示源码。
- * 模型给的原文从不直接进页面。
- * 查看原图:打开时才创建一个关脚本、CSP 只放行 data: 图片的 WebView,页面里只有一张
- * `<img>`,关闭即销毁;不在消息列表里内联 WebView。
- */
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Modal, Pressable, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
@@ -29,7 +20,6 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
   interactive = true,
 }: {
   text: string;
-  /** 源码形态(与普通代码块同一套渲染,自带复制)。 */
   source: ReactNode;
   interactive?: boolean;
 }) {
@@ -49,7 +39,6 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
     [result],
   );
   const drawn = node != null && !showSource;
-  // 小图标保持自身尺寸,不铺满整行。
   const intrinsicWidth = info.width ?? (result.ok ? Number(result.viewBox.split(' ')[2]) : 0);
 
   const copy = async () => {
@@ -164,7 +153,6 @@ function SvgOriginalViewer({ text, title, onClose }: { text: string; title?: str
       Alert.alert(t('message.svg.copyFailed'));
     }
   };
-  // 「下载」交给系统分享面板(存到文件,或发给其它 App);临时文件放缓存目录。
   const download = async () => {
     try {
       const { Directory, File, Paths } = await import('expo-file-system');

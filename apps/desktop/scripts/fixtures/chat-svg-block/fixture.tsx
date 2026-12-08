@@ -4,7 +4,6 @@ import { MarkdownRenderer } from '../../../src/renderer/components/chat/Markdown
 
 const fence = '```';
 
-/** Over the 128 KB conversion limit: must show source, never a truncated picture. */
 function tooLarge(): string {
   const rows = Array.from(
     { length: 1800 },

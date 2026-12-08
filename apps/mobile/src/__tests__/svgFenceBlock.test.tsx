@@ -45,7 +45,6 @@ vi.mock('@/session/PreviewChrome', () => ({
   PreviewFooter: ({ children }: any) => <footer>{children}</footer>,
   PreviewIconButton: ({ onPress, testID, label }: any) => <button data-testid={testID} aria-label={label} onClick={onPress} />,
 }));
-// AnswerVector itself is covered by richAnswer.test.tsx; here only the node handed to it matters.
 vi.mock('@/session/RichAnswer', () => ({
   richPalette: () => ({}),
   AnswerVector: ({ node }: any) => <svg data-testid="vector" data-shapes={node.props.shapes.length} />,
@@ -84,7 +83,6 @@ describe('SvgFenceBlock', () => {
     expect(byId('vector')).toBeNull();
     expect(byId('source')?.textContent).toBe(drawable);
     expect(byId('message.svgToggle')?.textContent).toBe('message.svg.viewImage');
-    // Source view keeps its own copy button; the original viewer stays reachable.
     expect(byId('message.svgCopy')).toBeNull();
     expect(byId('message.svgViewOriginal')).not.toBeNull();
     await press('message.svgToggle');
@@ -142,14 +140,13 @@ describe('svgOriginalHtml', () => {
     expect(page).toContain(`content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"`);
     expect(page.match(/<img /g)).toHaveLength(1);
     expect(page).toContain('src="data:image/svg+xml;charset=utf-8,');
-    // The model's markup never becomes part of the page itself.
     expect(page).not.toMatch(/<script|<svg|<rect/i);
   });
 
   it('cannot break out of the src attribute', () => {
     const page = html('<svg viewBox="0 0 10 10"><text>"><script>x</script></text></svg>');
     const img = page.slice(page.indexOf('<img '));
-    expect(img.match(/"/g)).toHaveLength(4); // alt="" and src="…" only
+    expect(img.match(/"/g)).toHaveLength(4);
     expect(page).not.toMatch(/<script/i);
   });
 });

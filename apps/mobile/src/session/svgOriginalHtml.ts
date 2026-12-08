@@ -3,11 +3,6 @@ import { svgDataUrl } from '@cindy/maker-shared/svg-to-rich-vector';
 export type SvgOriginalBackdrop = 'light' | 'dark' | 'checker';
 export type SvgOriginalSize = 'fit' | 'actual';
 
-/**
- * 查看原图页:整页只有一张 `<img src="data:image/svg+xml,…">`。WebView 关掉脚本,CSP 只放行
- * data: 图片和本页内联样式——SVG 作为图片解码,不执行脚本、不取外部资源;模型的原文
- * 不会成为页面的一部分。缩放交给 WebView 原生捏合。
- */
 export function svgOriginalHtml({
   source,
   backdrop,
@@ -19,13 +14,10 @@ export function svgOriginalHtml({
   source: string;
   backdrop: SvgOriginalBackdrop;
   size: SvgOriginalSize;
-  /** 原图固有尺寸(width/height 或 viewBox);未知时按图片自身尺寸。 */
   width?: number;
   height?: number;
-  /** 背景色取主题 token:浅色 / 深色固定取两套主题的底色,与当前外观无关。 */
   colors: { light: string; dark: string; checker: string };
 }): string {
-  // encodeURIComponent 不转义单引号;属性值用双引号,数据地址里不会出现双引号。
   const src = svgDataUrl(source).replace(/"/g, '%22');
   const background =
     backdrop === 'checker'

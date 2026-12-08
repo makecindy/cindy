@@ -176,7 +176,6 @@ function isMermaidCodeChild(child: ReactNode): boolean {
   return /\b(language-)?mermaid\b/.test(className);
 }
 
-/** Only a ```svg fence (the `language-svg` class) becomes a drawing; bare `<svg>` text stays text. */
 function isSvgCodeChild(child: ReactNode): boolean {
   if (!isValidElement(child)) return false;
   const className = (child.props as { className?: string })?.className ?? '';
@@ -1495,10 +1494,6 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
 }: MarkdownRendererProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
-  // The parsed tree cannot tell an open svg fence from a closed one: the streaming
-  // repair appends the closing fence, so both render the same chunk text and the
-  // memoized chunk would never redraw. Track the open fence body from the original
-  // text; the boolean joins the components deps so closing the fence re-renders.
   const openSvgBody = useMemo(
     () => (isStreaming ? openTrailingSvgFenceBody(throttledContent) : null),
     [isStreaming, throttledContent],

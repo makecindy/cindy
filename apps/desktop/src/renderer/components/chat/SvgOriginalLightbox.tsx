@@ -1,16 +1,3 @@
-/**
- * SvgOriginalLightbox — 「查看原图」 for a ```svg fence.
- *
- * Shows the reply's original SVG as-is through `<img src="data:image/svg+xml,…">`:
- * the browser treats it as a static picture (no scripts, no external loads), so the
- * model's markup never becomes part of the page. Follows mainstream SVG viewers:
- * zoom and drag, fit / 1:1, light / dark / checkerboard background, intrinsic size
- * and file size, copy and download.
- *
- * Frame and gestures reuse the preview chrome and lightbox gesture math of the
- * other full-screen viewers.
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { FocusScope } from '@radix-ui/react-focus-scope';
@@ -46,10 +33,6 @@ import {
 type Backdrop = 'light' | 'dark' | 'checker';
 type SizeMode = 'fit' | 'actual';
 
-/**
- * Backdrops stay the same in both app modes, like an image editor's canvas: the
- * lightbox tokens are the only theme colors fixed to white / black in both modes.
- */
 const WHITE = 'var(--lightbox-toolbar-fg-hover)';
 const CHECKER_SQUARE = 'color-mix(in srgb, var(--overlay-lightbox) 12%, transparent)';
 const BACKDROP_STYLE: Record<Backdrop, CSSProperties> = {
@@ -68,7 +51,6 @@ const BACKDROP_STYLE: Record<Backdrop, CSSProperties> = {
   },
 };
 
-/** Stage padding around the picture, matching the other viewers' breathing room. */
 const STAGE_INSET = { x: 80, y: 140 };
 
 export function SvgOriginalLightbox({
@@ -157,7 +139,6 @@ export function SvgOriginalLightbox({
     return () => observer.disconnect();
   }, []);
 
-  // Pinch / ctrl / ⌘ + wheel zooms at the cursor; plain wheel pans.
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
@@ -219,7 +200,6 @@ export function SvgOriginalLightbox({
     if (scale !== current.scale) applyViewport({ ...current, scale });
   };
 
-  // Base size of the picture before zoom: fitted into the stage, or its own pixels.
   const fitWidth = Math.max(1, stageSize.width - STAGE_INSET.x);
   const fitHeight = Math.max(1, stageSize.height - STAGE_INSET.y);
   const baseRatio =

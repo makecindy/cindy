@@ -1071,7 +1071,6 @@ function buildCodeBlock(
       text,
     };
   }
-  // 与 mermaid / math 同口径:fence 闭合前当普通代码,闭合后才升级成图。
   if (closed && isSvgFenceLanguage(normalized.language)) {
     return {
       type: 'svg',

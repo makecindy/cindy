@@ -54,7 +54,6 @@ describe('MarkdownSvgBlock', () => {
     expect(svg.getAttribute('aria-label')).toBe('Two steps');
     expect(svg.querySelectorAll('rect')).toHaveLength(2);
     expect(svg.querySelector('text')?.textContent).toBe('A');
-    // Colors are theme tokens, never the reply's own values.
     expect(svg.querySelector('rect')!.getAttribute('style')).toContain('var(--text-primary)');
     expect(container.innerHTML).not.toMatch(/#1976D2|#E3F2FD/i);
   });
@@ -141,8 +140,6 @@ describe('MarkdownRenderer svg fences', () => {
     const { container, rerender } = render(<MarkdownRenderer workingDir="" content={reply(false)} isStreaming />);
     expect(drawing(container)).toBeNull();
     expect(container.textContent).toContain('<rect');
-    // The streaming repair already appends a closing fence to the open one, so the
-    // parsed text is the same either way; the block must still redraw once it closes.
     rerender(<MarkdownRenderer workingDir="" content={reply(true)} isStreaming />);
     await waitFor(() => expect(drawing(container)).not.toBeNull());
     rerender(<MarkdownRenderer workingDir="" content={reply(true)} isStreaming={false} />);

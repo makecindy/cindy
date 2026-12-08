@@ -1,30 +1,17 @@
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 import type { RichColorRole } from './richAnswerVisual';
 
-/**
- * Converts the SVG text of a ```svg fence into the shapes of the cindy-ui `svg` component,
- * so a reply can show the drawing natively in Cindy's theme without ever inserting the
- * model's markup into a page. Only whitelisted geometry and named color roles leave
- * this module; everything else is dropped and listed, and the original stays
- * available through the copy and original-image actions.
- *
- * Over any limit the result is `ok: false` (show the source) — never a truncated picture.
- */
-
 type Element = DefaultTreeAdapterTypes.Element;
 type Node = DefaultTreeAdapterTypes.ChildNode | DefaultTreeAdapterTypes.Node;
 
 export const SVG_TO_RICH_VECTOR_LIMITS = {
-  /** UTF-8 bytes of the fence body. */
   sourceBytes: 128 * 1024,
-  /** Same cap `richVector` applies silently; reached here it fails instead. */
   shapes: 2048,
   depth: 32,
   useExpansions: 500,
 } as const;
 
 export type SvgVectorShapeType = 'path' | 'rect' | 'circle' | 'ellipse' | 'line' | 'polyline' | 'polygon' | 'text';
-/** Same flat form the cindy-ui `svg` component takes in `props.shapes`. */
 export type SvgVectorShape = { type: SvgVectorShapeType; text?: string } & Record<string, string | number | undefined>;
 export type SvgToRichVectorFailure =
   | 'empty'
@@ -40,14 +27,11 @@ export type SvgToRichVectorResult =
       viewBox: string;
       shapes: SvgVectorShape[];
       alt?: string;
-      /** Something visible was dropped or distinct colors share one theme role. */
       lossy: boolean;
-      /** What was removed, e.g. `element:filter`, `property:fill-rule`, `element:script`. */
       dropped: string[];
     }
   | { ok: false; reason: SvgToRichVectorFailure };
 
-/** Only a fence whose language is exactly `svg` (any case) is a drawing. */
 export function isSvgFenceLanguage(language: string | undefined | null): boolean {
   return language?.trim().toLowerCase() === 'svg';
 }
@@ -57,9 +41,6 @@ class ConversionStop extends Error {
     super(reason);
   }
 }
-
-// ---------------------------------------------------------------------------
-// Small helpers
 
 export function utf8ByteLength(text: string): number {
   let bytes = 0;
@@ -81,12 +62,6 @@ const round = (value: number): number => {
 };
 const num = (value: number): string => String(round(value));
 
-/**
- * Folds stroke-dashoffset into the dash list, which the vector format can carry: the
- * list is rotated to start where the offset points. Donut charts drawn as dashed
- * circles depend on it. A rotation that would need a zero-length dash returns
- * undefined when caps are not butt, since such a dash paints a dot.
- */
 function shiftDashes(dashes: number[], offset: number, linecap?: string): number[] | undefined {
   const pattern = dashes.length % 2 ? [...dashes, ...dashes] : dashes;
   const period = pattern.reduce((sum, n) => sum + n, 0);
@@ -96,10 +71,7 @@ function shiftDashes(dashes: number[], offset: number, linecap?: string): number
   let index = 0;
   while (pos >= pattern[index]) pos -= pattern[index++];
   const rest = [pattern[index] - pos, ...pattern.slice(index + 1), ...pattern.slice(0, index)];
-  // Starts inside a dash: close with the dash's head and an empty gap.
   if (index % 2 === 0) return pos > 0 ? [...rest, pos, 0] : rest;
-  // Starts inside a gap: lead with an empty dash and close with the gap's head (the
-  // list stays even, so dashes and gaps keep alternating when it repeats).
   if (linecap && linecap !== 'butt') return undefined;
   return [0, ...rest, pos];
 }
@@ -109,7 +81,6 @@ function attrMap(element: Element): Map<string, string> {
   const map = new Map<string, string>();
   for (const attr of element.attrs) {
     const name = attr.name.toLowerCase();
-    // xlink:href arrives as prefix "xlink" + name "href"; plain href wins.
     if (name === 'href' && attr.prefix === 'xlink' && map.has('href')) continue;
     map.set(name, attr.value);
   }
@@ -131,7 +102,6 @@ const numberList = (value: string): number[] => (value.match(NUMBER_GLOBAL) ?? [
 
 const ABSOLUTE_UNITS: Record<string, number> = { '': 1, px: 1, pt: 4 / 3, pc: 16, mm: 96 / 25.4, cm: 96 / 2.54, in: 96, q: 96 / 101.6 };
 
-/** A length in user units; relative units (%, em, …) cannot be resolved here. */
 function parseLength(value: string | undefined): number | 'relative' | undefined {
   if (value === undefined) return undefined;
   const match = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z%]*)\s*$/.exec(value);
@@ -142,9 +112,6 @@ function parseLength(value: string | undefined): number | 'relative' | undefined
   if (unit in ABSOLUTE_UNITS) return n * ABSOLUTE_UNITS[unit];
   return 'relative';
 }
-
-// ---------------------------------------------------------------------------
-// Colors
 
 type Rgb = { r: number; g: number; b: number; a: number };
 type Paint =
@@ -247,17 +214,12 @@ function hsl({ r, g, b }: Rgb): { h: number; s: number; l: number } {
 type Role = RichColorRole | 'none';
 type MappedPaint = { role: Role; alpha: number; tint: boolean; family?: string };
 
-/**
- * Black/white/gray follow lightness; colors follow hue. White fills are page background.
- * `family` groups source colors that may share a role without the user losing meaning.
- */
 function mapColor(color: Rgb, usage: 'fill' | 'stroke' | 'text'): MappedPaint {
   if (color.a <= 0.01) return { role: 'none', alpha: 0, tint: false };
   const { h, s, l } = hsl(color);
   const chroma = (Math.max(color.r, color.g, color.b) - Math.min(color.r, color.g, color.b)) / 255;
   if (chroma < 0.12 || s < 0.12) {
     if (l > 0.97) {
-      // White text sits on a colored shape; keep it readable instead of erasing it.
       if (usage === 'text') return { role: 'primary', alpha: color.a, tint: false, family: 'gray' };
       return { role: 'none', alpha: 0, tint: false };
     }
@@ -274,9 +236,6 @@ function mapColor(color: Rgb, usage: 'fill' | 'stroke' | 'text'): MappedPaint {
   return { role, alpha: color.a, tint: usage === 'fill' && l >= 0.8, family };
 }
 
-// ---------------------------------------------------------------------------
-// CSS: style attributes and simple <style> rules
-
 type Declarations = Map<string, string>;
 
 function parseDeclarations(text: string, drop: Dropper): Declarations {
@@ -287,7 +246,6 @@ function parseDeclarations(text: string, drop: Dropper): Declarations {
     const name = part.slice(0, colon).trim().toLowerCase();
     let value = part.slice(colon + 1).trim().replace(/\s*!important\s*$/i, '');
     if (!name || !value) continue;
-    // Only same-document paint references survive; any other url() or expression goes.
     if (/url\s*\(/i.test(value) && !/^url\(\s*['"]?#[\w.:-]+['"]?\s*\)(?:\s+\S+)?$/i.test(value)) {
       drop('css:url', false);
       continue;
@@ -307,7 +265,6 @@ type CssRule = { kind: 'tag' | 'class' | 'id' | 'tag-class'; tag?: string; name:
 function parseStyleSheet(text: string, drop: Dropper, order: { next: number }): CssRule[] {
   const rules: CssRule[] = [];
   let css = text.replace(/\/\*[\s\S]*?\*\//g, '');
-  // At-rules (imports, fonts, media, keyframes) are not drawn; nested blocks go with them.
   css = css.replace(/@[\w-]+[^;{]*;/g, () => {
     drop('css:at-rule', false);
     return '';
@@ -348,9 +305,6 @@ function parseStyleSheet(text: string, drop: Dropper, order: { next: number }): 
   return rules;
 }
 
-// ---------------------------------------------------------------------------
-// Transforms
-
 const TRANSFORM_FUNCTIONS: Record<string, string> = {
   translate: 'translate',
   scale: 'scale',
@@ -368,7 +322,6 @@ const TRANSFORM_ARITY: Record<string, number[]> = {
   skewY: [1],
 };
 
-/** Normalizes to `name(n n) name(n)`; undefined when any part is not a plain transform. */
 function normalizeTransform(value: string): string | undefined {
   const parts: string[] = [];
   const re = /\s*,?\s*([a-zA-Z]+)\s*\(([^)]*)\)/y;
@@ -393,9 +346,6 @@ function normalizeTransform(value: string): string | undefined {
 const joinTransform = (parent: string, own: string | undefined): string =>
   own ? (parent ? `${parent} ${own}` : own) : parent;
 
-// ---------------------------------------------------------------------------
-// Paths
-
 type Point = { x: number; y: number };
 type Direction = Point & { dx: number; dy: number };
 type ParsedPath = {
@@ -403,7 +353,6 @@ type ParsedPath = {
   start?: Direction;
   end?: Direction;
   bounds: number[];
-  /** Vertices when the path is a single straight-edged subpath (marker shapes). */
   vertices?: Point[];
   closed: boolean;
 };
@@ -554,7 +503,6 @@ function parsePath(d: string): ParsedPath | undefined {
       }
       case 'a': {
         const p = abs(args[5], args[6]);
-        // An arc's bounds stay within its radii around the chord.
         bounds.push(Math.min(from.x, p.x) - args[0], Math.min(from.y, p.y) - args[1], Math.max(from.x, p.x) + args[0], Math.max(from.y, p.y) + args[1]);
         segment(from, undefined, p);
         cx = p.x;
@@ -590,9 +538,6 @@ function parsePath(d: string): ParsedPath | undefined {
     };
   }
 }
-
-// ---------------------------------------------------------------------------
-// Conversion
 
 type Dropper = (item: string, visible: boolean) => void;
 
@@ -642,9 +587,7 @@ type Emitted = {
 
 const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
 const GROUPS = new Set(['g', 'a', 'switch']);
-/** Not drawn on their own: definitions, metadata and text-only children. */
 const SILENT = new Set(['defs', 'title', 'desc', 'metadata', 'style', 'symbol', 'marker', 'lineargradient', 'radialgradient', 'clippath', 'mask', 'pattern', 'filter']);
-/** Dropped without affecting the drawing; still listed. */
 const INERT = new Set(['script', 'animate', 'animatetransform', 'animatemotion', 'set', 'discard', 'cursor', 'view', 'handler', 'listener']);
 
 const PRESENTATION = new Set([
@@ -713,7 +656,6 @@ class Converter {
     };
   }
 
-  /** Ids, style sheets and the depth limit, iteratively so hostile nesting cannot recurse. */
   private index(): void {
     const order = { next: 0 };
     const stack: Array<{ node: Element; depth: number }> = [{ node: this.root, depth: 1 }];
@@ -738,7 +680,6 @@ class Converter {
     return clean ? clean.slice(0, 200) : undefined;
   }
 
-  /** Presentation attributes < tag < class < id rules < style attribute. */
   private declarations(element: Element, attrs: Map<string, string>): Declarations {
     const out: Declarations = new Map();
     for (const [name, value] of attrs) {
@@ -796,7 +737,6 @@ class Converter {
   private state(element: Element, attrs: Map<string, string>, parent: State): State {
     const decls = this.declarations(element, attrs);
     const next: State = { ...parent, opacity: parent.opacity };
-    // `color` first so currentColor in this element resolves against it.
     const color = decls.get('color');
     if (color) {
       const c = parseColor(color);
@@ -992,7 +932,6 @@ class Converter {
       return;
     }
     if (stack.includes(target) || target === element) {
-      // Browsers refuse a self-referencing use; it draws nothing.
       this.drop('use:cycle', false);
       return;
     }
@@ -1017,8 +956,6 @@ class Converter {
     }
     this.render(target, { ...state, transform }, depth + 1, stack);
   }
-
-  // --- Paint → role -------------------------------------------------------
 
   private resolvePaint(paint: Paint, usage: 'fill' | 'stroke' | 'text', context?: State): MappedPaint {
     switch (paint.t) {
@@ -1070,14 +1007,11 @@ class Converter {
     return mapped;
   }
 
-  // --- Emission -----------------------------------------------------------
-
   private push(entry: Emitted): void {
     if (this.emitted.length >= SVG_TO_RICH_VECTOR_LIMITS.shapes) throw new ConversionStop('too-many-shapes');
     this.emitted.push(entry);
   }
 
-  /** Paint, opacity and stroke props shared by every shape. */
   private paintProps(state: State, usage: 'shape' | 'line' | 'text'): { props: Record<string, string | number>; tint: boolean } | undefined {
     const props: Record<string, string | number> = {};
     let tint = false;
@@ -1208,12 +1142,10 @@ class Converter {
       if (state.markerStart && ends.start) this.renderMarker(state.markerStart, ends.start, true, state);
       if (state.markerEnd && ends.end) this.renderMarker(state.markerEnd, ends.end, false, state);
     } else if (state.markerStart || state.markerEnd) {
-      // Markers on closed shapes sit on vertices; rare in replies and not approximated.
       this.drop('marker:unsupported', true);
     }
   }
 
-  /** Common arrowheads: one straight-edged marker shape placed at the line end. */
   private renderMarker(id: string, at: Direction, isStart: boolean, line: State): void {
     const marker = this.ids.get(id);
     if (!marker || marker.tagName !== 'marker') {
@@ -1274,8 +1206,6 @@ class Converter {
         v = (p.y - refY) * scale;
       return { x: at.x + cos * u - sin * v, y: at.y + sin * u + cos * v };
     });
-    // Marker content inherits from the marker, not the line; an unpainted arrow takes the
-    // line's stroke, which is what replies mean by it.
     const markerState = this.state(marker, attrs, { ...ROOT_STATE });
     const declared = this.declarations(shape, shapeAttrs);
     const own = this.state(shape, shapeAttrs, markerState);
@@ -1346,7 +1276,6 @@ class Converter {
             y = first('y', childAttrs),
             dx = first('dx', childAttrs),
             dy = first('dy', childAttrs);
-          // A positioned tspan is its own line; an inline one only restyles words.
           if (tag === 'tspan' && (x !== undefined || y !== undefined || dy !== undefined)) {
             lines.push(current);
             current = { x: (x ?? current.x) + (dx ?? 0), y: (y ?? current.y) + (dy ?? 0), text: '', state: childState };
@@ -1365,7 +1294,6 @@ class Converter {
       if (!painted) continue;
       const s = line.state;
       let y = line.y;
-      // No baseline prop in the vector form: shift the common centered/hanging baselines.
       if (s.baseline && /^(?:middle|central)$/.test(s.baseline)) y += s.fontSize * 0.35;
       else if (s.baseline && /^(?:hanging|text-before-edge|text-top|before-edge)$/.test(s.baseline)) y += s.fontSize * 0.8;
       const shape: SvgVectorShape = { type: 'text', text, x: round(line.x), y: round(y), fontSize: round(s.fontSize), ...painted.props };
@@ -1385,10 +1313,6 @@ class Converter {
     }
   }
 
-  /**
-   * Theme roles are text colors, so a filled box would hide its own label. Labeled areas,
-   * pale fills and canvas backdrops become a light tint of their role.
-   */
   private tintLabeledAreas(viewBox: string): void {
     const labels = this.emitted.filter((e) => e.anchor);
     const [vx, vy, vw, vh] = viewBox.split(' ').map(Number);
@@ -1437,12 +1361,8 @@ function boundsOf(values: number[]): [number, number, number, number] | undefine
   return [x0, y0, x1, y1];
 }
 
-// ---------------------------------------------------------------------------
-// Original image
-
 export type SvgSourceInfo = {
   bytes: number;
-  /** Intrinsic size: width/height attributes, else the viewBox size. */
   width?: number;
   height?: number;
   viewBox?: string;
@@ -1466,11 +1386,6 @@ export function svgSourceInfo(source: string): SvgSourceInfo {
   return { bytes, ...(width !== undefined ? { width } : {}), ...(height !== undefined ? { height } : {}), ...(viewBox ? { viewBox } : {}) };
 }
 
-/**
- * The original text as an `image/svg+xml` data address, for an `<img>`-style viewer where
- * the browser treats it as a static picture (no scripts, no external loads). Only the
- * namespaces an image document needs are added when the reply omitted them.
- */
 export function svgDataUrl(source: string): string {
   let text = source.replace(/^﻿/, '').trim();
   const open = /<svg\b[^>]*>/i.exec(text);
@@ -1484,7 +1399,6 @@ export function svgDataUrl(source: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`;
 }
 
-/** File size label for the viewer, e.g. `812 B`, `3.4 KB`. */
 export function formatSvgBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;

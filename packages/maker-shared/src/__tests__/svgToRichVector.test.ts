@@ -27,7 +27,6 @@ function converted(source: string) {
   return result;
 }
 
-/** The shared renderer must keep every shape and every prop the converter produced. */
 function expectSurvivesRichVector(result: Extract<SvgToRichVectorResult, { ok: true }>) {
   const vector = richVector({ id: 'svg', kind: 'svg', props: { viewBox: result.viewBox, shapes: result.shapes }, children: [] }, palette);
   expect(vector.viewBox).toBe(result.viewBox);
@@ -49,22 +48,18 @@ describe('svgToRichVector — samples models draw', () => {
     expect(result.alt).toBe('Order flow');
     const rects = result.shapes.filter((s) => s.type === 'rect');
     expect(rects.map((r) => r.stroke)).toEqual(['primary', 'success', 'warning']);
-    // Pastel, labeled boxes become a light tint of their role, not a solid block.
     for (const rect of rects) expect(rect.fillOpacity).toBeLessThan(0.2);
     const texts = result.shapes.filter((s) => s.type === 'text');
     expect(texts.map((t) => t.text)).toEqual(['Start', 'Process', 'Done']);
     expect(texts.every((t) => t.fill === 'primary' && t.textAnchor === 'middle')).toBe(true);
-    // The multi-line path d is normalized to whitelisted characters.
     const path = result.shapes.find((s) => s.type === 'path')!;
     expect(path.d).toBe('M320 80 L386 80');
     const arrows = result.shapes.filter((s) => s.type === 'polygon');
     expect(arrows).toHaveLength(2);
-    // Tip at the line end (refX = tip), base 20 user units back (10 × stroke width 2).
     expect(arrows[0].points).toBe('176,73 196,80 176,87');
     expect(arrows[1].points).toBe('366,73 386,80 366,87');
     expect(arrows.every((a) => a.fill === 'primary')).toBe(true);
     expect(result.dropped).toEqual([]);
-    // Blue, green and orange stay distinct roles; only #333 and blue share primary.
     expect(result.lossy).toBe(true);
   });
 
@@ -74,7 +69,6 @@ describe('svgToRichVector — samples models draw', () => {
     expect(result.viewBox).toBe('0 0 400 220');
     const rects = result.shapes.filter((s) => s.type === 'rect');
     expect(rects).toHaveLength(2);
-    // White node fill is page background; class stroke and width apply.
     expect(rects[0]).toMatchObject({ fill: 'none', stroke: 'primary', strokeWidth: 1.5 });
     expect(rects[0].transform).toBe('translate(20 20) scale(2) translate(0 0)');
     expect(rects[1].transform).toBe('translate(20 20) translate(140 0) scale(2) translate(0 0)');
@@ -97,13 +91,10 @@ describe('svgToRichVector — samples models draw', () => {
     const rings = result.shapes.filter((s) => s.type === 'circle');
     expect(rings.map((r) => r.stroke)).toEqual(['success', 'warning', 'danger']);
     expect(rings.every((r) => r.transform === 'rotate(-90 100 100)' && r.strokeWidth === 30)).toBe(true);
-    // Each segment's dash offset is folded into its dash list: green 0–220, orange
-    // 220–340, red 340–440 along the ring, as the original draws them.
     expect(rings.map((r) => r.strokeDasharray)).toEqual(['220 440', '0 220 120 220', '0 340 100 100']);
     expect(result.dropped).not.toContain('property:stroke-dashoffset');
     expect(result.lossy).toBe(false);
     const label = result.shapes.find((s) => s.type === 'text')!;
-    // Centered baseline is approximated by shifting the y position.
     expect(label).toMatchObject({ text: '68%', fill: 'primary', fontWeight: '600', y: 107 });
   });
 
@@ -133,7 +124,6 @@ describe('svgToRichVector — samples models draw', () => {
     const result = converted(samples.gradientIllustration);
     expectSurvivesRichVector(result);
     const [sky, sun, hill] = result.shapes;
-    // A fill covering the canvas is a backdrop: a light tint, not a solid block.
     expect(sky).toMatchObject({ type: 'rect', fill: 'primary', fillOpacity: 0.14 });
     expect(sun).toMatchObject({ type: 'circle', fill: 'warning' });
     expect(sun.fillOpacity).toBeUndefined();
@@ -149,18 +139,15 @@ describe('svgToRichVector — samples models draw', () => {
       '<circle cx="5" cy="5" r="4" fill="url(#g)"/></svg>';
     expect(converted(source('stop-color="#FFD54F"')).shapes[0]).toMatchObject({ fill: 'warning' });
     expect(converted(source('stop-color="#e53935"')).shapes[0]).toMatchObject({ fill: 'danger' });
-    // A fully transparent stop paints nothing, so nothing is left to draw.
     expect(svgToRichVector(source('stop-color="#FFD54F" stop-opacity="0"'))).toEqual({ ok: false, reason: 'no-shapes' });
   });
 
   it('folds dash offsets of any sign into an even dash list', () => {
     const dashes = (attrs: string) =>
       converted(`<svg viewBox="0 0 10 10"><line x1="0" y1="5" x2="10" y2="5" stroke="#000" ${attrs}/></svg>`).shapes[0].strokeDasharray;
-    // Odd lists repeat once first, as SVG does; the offset lands inside a dash.
     expect(dashes('stroke-dasharray="4 2 1" stroke-dashoffset="1"')).toBe('3 2 1 4 2 1 1 0');
     expect(dashes('stroke-dasharray="4 2" stroke-dashoffset="-2"')).toBe('0 2 4 0');
     expect(dashes('stroke-dasharray="4 2" stroke-dashoffset="12"')).toBe('4 2');
-    // A rotation that would paint a dot with round caps is reported, not faked.
     const round = converted('<svg viewBox="0 0 10 10"><line x2="10" stroke="#000" stroke-linecap="round" stroke-dasharray="4 2" stroke-dashoffset="5"/></svg>');
     expect(round.shapes[0].strokeDasharray).toBe('4 2');
     expect(round.dropped).toContain('property:stroke-dashoffset');
@@ -175,7 +162,6 @@ describe('svgToRichVector — samples models draw', () => {
       ['Line one', 200, 110],
       ['Line two', 200, 122],
     ]);
-    // Indigo, purple and teal: two of them merge into primary.
     const strokes = result.shapes.filter((s) => s.type === 'polyline').map((s) => s.stroke);
     expect(strokes).toEqual(['primary', 'primary', 'success']);
     expect(result.lossy).toBe(true);
@@ -217,7 +203,6 @@ describe('svgToRichVector — hostile input', () => {
   for (const [name, source] of Object.entries(samples.malicious)) {
     it(`keeps ${name} out of the output`, () => {
       const result = svgToRichVector(source);
-      // `dropped` names what was removed; only the drawing reaches the page.
       const drawn = result.ok ? { viewBox: result.viewBox, shapes: result.shapes, alt: result.alt } : result;
       expect(JSON.stringify(drawn)).not.toMatch(samples.FORBIDDEN_OUTPUT);
       if (result.ok) expectSurvivesRichVector(result);
@@ -237,11 +222,8 @@ describe('svgToRichVector — hostile input', () => {
 
   it('draws the harmless part of a hostile svg', () => {
     expect(converted(samples.malicious.script).shapes).toEqual([{ type: 'rect', x: 0, y: 0, width: 5, height: 5, fill: 'primary' }]);
-    // The style rule's stroke survives; its url() fill is dropped and black remains.
     expect(converted(samples.malicious.styleUrl).shapes[0]).toMatchObject({ fill: 'primary', stroke: 'danger' });
-    // A self-referencing use draws its first level only.
     expect(converted(samples.malicious.useCycle).shapes).toHaveLength(1);
-    // A tag that breaks out of svg is outside the drawing.
     expect(converted(samples.malicious.breakout).shapes).toHaveLength(1);
     expect(svgToRichVector(samples.malicious.deepNesting)).toEqual({ ok: false, reason: 'too-deep' });
   });
