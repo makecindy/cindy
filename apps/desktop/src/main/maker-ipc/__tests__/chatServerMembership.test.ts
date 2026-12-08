@@ -218,6 +218,34 @@ describe('Chat Server membership notices', () => {
     expect(fixture.handle.mock.calls.some(([route, method]) => method === 'POST' && route.includes('/messages'))).toBe(false);
   });
 
+  it('restores a hidden joined group through the desktop service and reopens it', async () => {
+    lifecycle();
+    const original = fixture.handle.getMockImplementation()!;
+    let hidden = true;
+    let revision = 1;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route.startsWith('/conversation-list-state?')) return { body: [{ conversationId: roomId, hidden, revision }] };
+      if (route === '/conversations?limit=100&includeHidden=true') return {
+        body: [{ id: roomId, name: 'Group', kind: 'group', state: 'joined', archived: false, list_hidden: hidden, list_revision: revision }],
+      };
+      if (route === '/conversations/' + roomId + '/list-state') {
+        hidden = body.hidden;
+        return { body: { conversationId: roomId, hidden, revision: ++revision } };
+      }
+      return original(route, method, body);
+    });
+    expect(await service.listGroups()).toEqual({ ok: true, groups: [] });
+    expect(await service.chatServer!.hiddenGroups!({ type: 'list' })).toMatchObject({
+      ok: true, groups: [{ id: roomId, name: 'Group', revision: 1 }],
+    });
+    expect(await service.chatServer!.hiddenGroups!({ type: 'restore', id: roomId, revision: 1 })).toMatchObject({ ok: true });
+    expect(fixture.handle).toHaveBeenCalledWith('/conversations/' + roomId + '/list-state', 'POST', {
+      operationId: expect.any(String), hidden: false, expectedRevision: 1,
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ change: 'list', listState: { conversationId: roomId, hidden: false, revision: 2 } }), undefined);
+  });
+
   it('resyncs personal state and resumes actor events at the reset head', async () => {
     lifecycle();
     let states: unknown[] = [];

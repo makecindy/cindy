@@ -1163,6 +1163,16 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (supportsListRemoval) await raceAbort(force ? personalList.sync(request) : personalList.ensureSynced(request), options?.signal);
     },
     async resyncListState() { await identity(); if (supportsListRemoval) await personalList.resync(request); },
+    async listHiddenGroups() {
+      await identity();
+      if (!supportsListRemoval) return [];
+      return personalList.listHiddenGroups(request);
+    },
+    async restoreHiddenGroup(roomId: string, revision: number, operationId: string) {
+      await identity();
+      if (!supportsListRemoval) throw new Error('LIFECYCLE_UNAVAILABLE');
+      await personalList.restoreHiddenGroup(request, chatId(roomId), revision, operationId);
+    },
     async hide(roomId: string, operationId: string) {
       await identity();
       if (!supportsListRemoval) throw new Error('LIFECYCLE_UNAVAILABLE');
