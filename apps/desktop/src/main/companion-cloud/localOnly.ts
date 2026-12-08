@@ -19,8 +19,20 @@ export async function clearCompanionValues(input: {
   keep: ReadonlySet<string>;
 }): Promise<void> {
   const { api, state, botId, actorId } = input;
+  const rememberTombstone = (kind: 'prefs' | 'stored', key: string, revision: number) => {
+    const entry = state.bot(botId);
+    const known = entry?.actorId === actorId ? entry[kind]?.[key] : undefined;
+    if (known?.hash === TOMBSTONE_HASH && known.revision === revision) return;
+    state.update(botId, actorId, next => {
+      (next[kind] ??= {})[key] = { hash: TOMBSTONE_HASH, revision };
+    });
+  };
   for (const row of await readPreferences(api, actorId)) {
-    if (input.keep.has(row.key) || row.value === null || row.value === undefined) continue;
+    if (input.keep.has(row.key) || row.value === undefined) continue;
+    if (row.value === null) {
+      rememberTombstone('prefs', row.key, row.revision);
+      continue;
+    }
     let revision = row.revision;
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -34,7 +46,7 @@ export async function clearCompanionValues(input: {
         revision = conflict.revision;
       }
     }
-    state.update(botId, actorId, entry => { entry.prefs[row.key] = { hash: TOMBSTONE_HASH, revision }; });
+    rememberTombstone('prefs', row.key, revision);
   }
   const store = input.store;
   if (!store?.active()) {
@@ -46,9 +58,9 @@ export async function clearCompanionValues(input: {
   }
   const revisions = await store.revisions(actorId);
   for (const [key, entry] of revisions) {
-    if (input.keep.has(key) || entry.hash === TOMBSTONE_HASH) continue;
-    const revision = await store.write(actorId, key, null, entry.revision);
-    state.update(botId, actorId, next => { next.stored = { ...next.stored, [key]: { hash: TOMBSTONE_HASH, revision } }; });
+    if (input.keep.has(key)) continue;
+    const revision = entry.hash === TOMBSTONE_HASH ? entry.revision : await store.write(actorId, key, null, entry.revision);
+    rememberTombstone('stored', key, revision);
   }
 }
 

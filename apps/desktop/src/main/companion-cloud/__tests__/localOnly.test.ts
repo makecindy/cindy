@@ -3,8 +3,9 @@ import { carryCompanionCloudSync, readCompanionCloudSync, type CompanionCloudSyn
 import { createCompanionHomeRegistry } from '../homes.js';
 import { clearCompanionRoom, clearCompanionValues } from '../localOnly.js';
 import { COMPANION_INSTALL_KEY, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../runtime.js';
-import { STORE_OFF_RETRY_MS } from '../store.js';
-import { TOMBSTONE_HASH } from '../uploader.js';
+import { createCompanionStore, storedValueHash, STORE_OFF_RETRY_MS } from '../store.js';
+import type { CompanionApi } from '../types.js';
+import { createCompanionUploader, TOMBSTONE_HASH, valueHash } from '../uploader.js';
 import { fakeApi, fakeLocal, memoryState, rejection, type ApiHandler } from './fakes.js';
 
 const ROOM = '10000000-0000-4000-8000-000000000001';
@@ -55,7 +56,54 @@ describe('clearing what the cloud kept', () => {
     expect(state.bot('bot_mia')?.prefs).toEqual({
       'companion.profile.v1': { hash: TOMBSTONE_HASH, revision: 4 },
       'companion.memory.v1:a.md': { hash: TOMBSTONE_HASH, revision: 3 },
+      'companion.skill.v1:old': { hash: TOMBSTONE_HASH, revision: 2 },
     });
+  });
+
+  it('republishes unchanged values after observing cloud tombstones whose write responses were lost', async () => {
+    const { state } = memoryState();
+    const botId = 'bot_mia', actorId = 'actor-1';
+    const prefKey = 'companion.memory.v1:note', storeKey = 'companion.memory.v1:large';
+    const small = 'remember', large = 'a'.repeat(70 * 1024);
+    const pref = { key: prefKey, value: small as string | null, revision: 2 };
+    const blob = { key: storeKey, hash: storedValueHash(large, 0), revision: 3 };
+    state.update(botId, actorId, entry => {
+      entry.prefsSeeded = true;
+      entry.storeSeeded = true;
+      entry.prefs[prefKey] = { hash: valueHash(small), revision: pref.revision, local: true };
+      entry.stored = { [storeKey]: { hash: blob.hash, revision: blob.revision, local: true } };
+    });
+    const { api, calls } = fakeApi((route, method, data) => {
+      if (method === 'GET' && route === '/preferences') return [pref];
+      if (method === 'GET' && route.startsWith('/companion-store/changes?'))
+        return { entries: [blob], cursor: '1', hasMore: false };
+      const { value, expectedRevision } = data as { value: string | null; expectedRevision: number };
+      if (value !== null) return { revision: expectedRevision + 1 };
+      if (route === '/preferences') {
+        pref.value = null;
+        pref.revision++;
+      } else {
+        blob.hash = TOMBSTONE_HASH;
+        blob.revision++;
+      }
+      throw new Error('REQUEST_TIMEOUT');
+    });
+    const store = createCompanionStore(api, { enabled: () => true });
+    const clear = () => clearCompanionValues({ api, state, store, botId, actorId, keep: new Set() });
+    await expect(clear()).rejects.toThrow('REQUEST_TIMEOUT');
+    await expect(clear()).rejects.toThrow('REQUEST_TIMEOUT');
+    await clear();
+    expect(state.bot(botId)?.prefs[prefKey]).toEqual({ hash: TOMBSTONE_HASH, revision: 3 });
+    expect(state.bot(botId)?.stored?.[storeKey]).toEqual({ hash: TOMBSTONE_HASH, revision: 4 });
+    const uploader = createCompanionUploader({ api, state, store,
+      readValues: async () => [{ key: prefKey, value: small }, { key: storeKey, value: large }] });
+    expect(await uploader.syncBot(botId, actorId)).toBe(2);
+    expect(calls.filter(call => call.method === 'POST').map(call => call.data)).toEqual([
+      expect.objectContaining({ key: prefKey, value: null, expectedRevision: 2 }),
+      expect.objectContaining({ key: storeKey, value: null, expectedRevision: 3 }),
+      expect.objectContaining({ key: prefKey, value: small, expectedRevision: 3 }),
+      expect.objectContaining({ key: storeKey, value: expect.objectContaining({ value: large }), expectedRevision: 4 }),
+    ]);
   });
 
   it('deletes room messages newest first, a bounded batch per pass, and resumes where it stopped', async () => {
@@ -81,7 +129,7 @@ let runtime: CompanionCloudRuntime | undefined;
 afterEach(() => { runtime?.dispose(); runtime = undefined; vi.useRealTimers(); });
 
 function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting; handler?: ApiHandler; retireLocalCopy?: CompanionCloudHost['retireLocalCopy'];
-  patch?: (body: unknown) => unknown; storeEnabled?: () => boolean; backgroundCheck?: () => void;
+  patch?: (body: unknown) => unknown; storeEnabled?: () => boolean; backgroundCheck?: () => void; backgroundIdentityGate?: () => void;
   writeCloudSync?: CompanionCloudHost['writeCloudSync'];
   rows?: Array<{ id: string; createdAt: number }> } = {}) {
   const actors: CompanionRuntimeActor[] = [{ id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null,
@@ -119,6 +167,10 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     initialKick: false, uploadIntervalMs: 3_600_000, mirrorIntervalMs: 3_600_000,
     ...(options.storeEnabled ? { store: { enabled: options.storeEnabled } } : {}),
     ...(options.backgroundCheck ? { backgroundMirror: { api, check: options.backgroundCheck } } : {}),
+    ...(options.backgroundIdentityGate ? { backgroundIdentity: { api: async (route, method, data, actorId) => {
+      options.backgroundIdentityGate!();
+      return api(route, method, data, actorId);
+    }, isDeferred: error => error instanceof Error && error.message === 'DEFERRED' } } : {}),
     bots: () => actors.filter(a => !a.disabled && a.homeDeviceId === 'desk').map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
     actors: () => actors, refresh, refreshForeground: refresh, log: { warn: vi.fn(), info: vi.fn() },
     cloudSync: { read: () => sync, set: (_botId, next) => { sync = next; }, offIds: () => sync.off ? ['bot_mia'] : [] } });
@@ -236,6 +288,50 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', clearing: true }]);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(attempts).toBe(2);
+    expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]);
+  });
+
+  it.each([false, true])('ends temporary activation independently of value clearing (disable also rate-limited = %s)', async disableDeferred => {
+    vi.useFakeTimers();
+    let gated = false;
+    let attempts = 0;
+    let rejectDisable = disableDeferred;
+    const t = setup({ sync: { off: true }, backgroundIdentityGate: () => {
+      if (gated) throw new Error('DEFERRED');
+    }, patch: body => {
+      if ((body as { disabled: boolean }).disabled && rejectDisable) throw rejection(429, 'RATE_LIMIT');
+      return {};
+    }, handler: route => {
+      if (route === '/preferences') {
+        if (++attempts === 1) {
+          gated = true;
+          throw rejection(429, 'RATE_LIMIT');
+        }
+        return [];
+      }
+      if (route.includes('/messages?')) return [];
+      throw new Error(`unexpected ${route}`);
+    } });
+    t.actors[0]!.disabled = true;
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; entry.cloudClear = { stage: 'values' }; });
+    const reconcile = () => t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await reconcile();
+    expect(t.actors[0]?.disabled).toBe(!disableDeferred);
+    expect(t.state.bot('bot_mia')?.cloudClear?.disablePending).toBe(disableDeferred ? true : undefined);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    gated = false;
+    rejectDisable = false;
+    await reconcile();
+    await reconcile();
+    expect(t.actors[0]?.disabled).toBe(true);
+    expect(t.state.bot('bot_mia')?.cloudClear).toEqual({ stage: 'values' });
+    expect(attempts).toBe(1);
+    expect(t.calls.filter(call => call.method === 'PATCH').map(call => (call.data as { disabled: boolean }).disabled))
+      .toEqual(disableDeferred ? [false, true, true] : [false, true]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await reconcile();
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(t.runtime.localOnly()).toEqual([{ botId: 'bot_mia', cleared: true }]);
   });
 

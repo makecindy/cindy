@@ -889,7 +889,6 @@ export function startCompanionCloud(input: {
     const running = settling.get(botId);
     if (running) return running;
     const retryKey = `cloud-sync:${botId}`;
-    if (mode === 'background' && Date.now() < (autoRetryAt.get(retryKey) ?? 0)) return Promise.resolve();
     const task = (async () => {
       const api = mode === 'background' ? backgroundIdentityApi : input.api;
       const self = input.selfDeviceId;
@@ -900,10 +899,11 @@ export function startCompanionCloud(input: {
       if ((actor.homeDeviceId != null && actor.homeDeviceId !== self) || state.isDemoted(botId) || installOwner(botId) === 'other') {
         throw Object.assign(new Error('HOME_DEVICE_CONFLICT'), { status: 409, details: { homeDeviceId: actor.homeDeviceId } });
       }
-      const patch = async (disabled: boolean) => {
+      const patch = async (disabled: boolean, request = api) => {
+        fence.assertCurrent();
         const home = actor.homeDeviceId ?? null;
         try {
-          await api(`/actors/${actor.id}`, 'PATCH', { disabled, ...(home === null ? { homeDeviceId: self } : {}), expectedHomeDeviceId: home });
+          await request(`/actors/${actor.id}`, 'PATCH', { disabled, ...(home === null ? { homeDeviceId: self } : {}), expectedHomeDeviceId: home });
         } catch (error) {
           const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
           if (conflict) actor.homeDeviceId = typeof conflict.homeDeviceId === 'string' ? conflict.homeDeviceId : null;
@@ -913,18 +913,29 @@ export function startCompanionCloud(input: {
         actor.disabled = disabled;
         actor.homeDeviceId = self;
       };
+      const finishDisable = async (request: CompanionApi) => {
+        await patch(true, request);
+        state.update(botId, actor.id, entry => {
+          if (entry.cloudClear) delete entry.cloudClear.disablePending;
+        });
+        publish();
+      };
+      if (clear?.disablePending) {
+        await finishDisable(mode === 'background' ? input.backgroundMirror?.api ?? api : api);
+        return;
+      }
+      if (mode === 'background' && Date.now() < (autoRetryAt.get(retryKey) ?? 0)) return;
       if (clear?.stage === 'values') {
+        state.update(botId, actor.id, entry => { entry.cloudClear = { stage: 'values', disablePending: true }; });
         await patch(false);
         try {
           if (!state.bot(botId)?.roomId) await mirror.ensureRoom(botId, actor.id, actor.name);
           await clearCompanionValues({ api, state, ...(store ? { store } : {}), botId, actorId: actor.id, keep: new Set([COMPANION_INSTALL_KEY]) });
+          state.update(botId, actor.id, entry => { entry.cloudClear = { stage: 'room', disablePending: true }; });
         } finally {
-          await patch(true);
-          publish();
+          await finishDisable(input.api);
         }
-        clear = { stage: 'room' };
-        state.update(botId, actor.id, entry => { entry.cloudClear = { stage: 'room' }; });
-        publish();
+        clear = clearFor(actor);
       }
       if (!actor.disabled) {
         await patch(true);
@@ -932,7 +943,8 @@ export function startCompanionCloud(input: {
         publish();
       }
       if (clear?.stage === 'room' && mode === 'foreground') roomClears.kick(botId, 0);
-    })().then(() => { autoRetryAt.delete(retryKey); }, error => {
+      autoRetryAt.delete(retryKey);
+    })().catch(error => {
       autoRetryAt.set(retryKey, Date.now() + AUTO_RETRY_MS);
       throw error;
     }).finally(() => { settling.delete(botId); });
@@ -945,7 +957,7 @@ export function startCompanionCloud(input: {
       if (!live()) return;
       if (only && !only.has(botId)) continue;
       const entry = state.bot(botId);
-      if (!entry?.cloudClear || entry.cloudClear.stage !== 'room') continue;
+      if (!entry?.cloudClear || entry.cloudClear.stage !== 'room' || entry.cloudClear.disablePending) continue;
       const actor = cloudActor(botId);
       if (!actor?.disabled || actor.id !== entry.actorId || actor.homeDeviceId !== input.selfDeviceId) continue;
       if (entry.roomId) {
