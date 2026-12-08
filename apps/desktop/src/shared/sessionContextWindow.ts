@@ -125,6 +125,18 @@ export function resolveRouteContextWindowBounds(
   return { providerId: sourceProviderId, defaultWindow, maxWindow };
 }
 
+/** Resolve the model-level working budget through the same managed-Ollama route cap used by every harness. */
+export function clampManagedOllamaModelContextWindow(
+  catalog: Pick<Catalog, 'providers'>,
+  agent: AgentKind,
+  providerId: string,
+  modelId: string,
+  configuredWindow: number | null,
+): number | null {
+  const bounds = resolveRouteContextWindowBounds(catalog, agent, providerId, modelId);
+  return clampManagedOllamaContextWindow(providerId, configuredWindow, bounds?.maxWindow);
+}
+
 /** Codex and Pi report their effective runtime windows; catalogs cannot replace them. */
 export function resolveSessionContextWindow(
   catalog: Pick<Catalog, 'providers'>,
