@@ -344,11 +344,11 @@ describe('turnTopAnchorMobile', () => {
       expect(visible).toBe('ok');
     });
 
-    it('collapses bare long URLs conservatively', () => {
-      const input = `Visit https://example.com/${'b'.repeat(200)} today`;
+    it('preserves bare and autolink URLs fully for height estimation', () => {
+      const url = `https://example.com/${'b'.repeat(200)}`;
+      const input = `Visit ${url} today and <${url}>`;
       const visible = visibleMarkdownTextForHeightEstimate(input);
-      expect(visible.length).toBeLessThan(100);
-      expect(visible.startsWith('Visit https://example.com/')).toBe(true);
+      expect(visible).toBe(`Visit ${url} today and ${url}`);
     });
   });
 

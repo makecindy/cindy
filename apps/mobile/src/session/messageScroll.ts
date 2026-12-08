@@ -538,7 +538,7 @@ export function visibleMarkdownTextForHeightEstimate(markdown: string): string {
     .replace(/^\s*\[[^\]\n]+\]:\s*\S+.*$/gm, '')
     .replace(/!\[([^\]\n]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
     .replace(/\[([^\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
-    .replace(/https?:\/\/\S+/g, (url) => (url.length > 60 ? url.slice(0, 60) : url));
+    .replace(/<((?:https?|mailto):[^\s>]+)>/g, '$1');
 }
 
 export function doesMobileReplyOverflowViewport(input: {

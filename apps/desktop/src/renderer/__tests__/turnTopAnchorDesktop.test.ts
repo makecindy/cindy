@@ -292,6 +292,24 @@ describe('turnTopAnchorDesktop', () => {
       const key = selectLatestTurnReplyKeyFromRenderItems(items);
       expect(key).toBeNull();
     });
+
+    it('selects latest background assistant delivery when previous assistant completed without intervening user row', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'Run task' }),
+        createMessageItem('assistant-completed', {
+          role: 'assistant',
+          content: 'Task completed.',
+          turnCompleted: true,
+        }),
+        createMessageItem('assistant-bg-delivery', {
+          role: 'assistant',
+          content: 'Background result arrived.',
+        }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-bg-delivery');
+    });
   });
 
   describe('selectLatestTurnReplySpanFromRenderItems', () => {
@@ -350,6 +368,25 @@ describe('turnTopAnchorDesktop', () => {
       expect(selectLatestTurnReplySpanFromRenderItems(items)).toEqual({
         startKey: 'a1',
         endKey: 'a2',
+      });
+    });
+
+    it('does not merge across completed assistant turn boundary into background assistant delivery', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'Run task' }),
+        createMessageItem('assistant-completed', {
+          role: 'assistant',
+          content: 'Task completed.',
+          turnCompleted: true,
+        }),
+        createMessageItem('assistant-bg-delivery', {
+          role: 'assistant',
+          content: 'Background result arrived.',
+        }),
+      ];
+      expect(selectLatestTurnReplySpanFromRenderItems(items)).toEqual({
+        startKey: 'assistant-bg-delivery',
+        endKey: 'assistant-bg-delivery',
       });
     });
 

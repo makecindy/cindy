@@ -6,6 +6,7 @@ import {
 import {
   type RenderItem,
   isAssistantAnswerCandidate,
+  isCompletedAssistantMessage,
 } from './messageWorkGroups';
 
 function isTurnEndGhostCardItem(item: RenderItem): boolean {
@@ -28,29 +29,64 @@ function isTurnEndGhostCardItem(item: RenderItem): boolean {
   return false;
 }
 
+function isCompletedAssistantItem(item: RenderItem): boolean {
+  if (item.type !== 'message') return false;
+  const msg = item.message;
+  if (!msg || msg.role !== 'assistant') return false;
+  return Boolean(
+    msg.turnCompleted === true ||
+    (msg as any).isTurnFinalAssistant === true ||
+    (item as any).isTurnFinalAssistant === true ||
+    isCompletedAssistantMessage(msg)
+  );
+}
+
+function isNewTurnAssistantItem(item: RenderItem, previousCompleted: boolean): boolean {
+  if (previousCompleted) return true;
+  if (item.type !== 'message') return false;
+  const msg = item.message as any;
+  if (!msg) return false;
+  if (msg.isSyntheticTrigger === true || msg.isSynthetic === true || msg.source?.synthetic === true) return true;
+  if (msg.source?.agentMeta?.synthetic === true || msg.agentMeta?.synthetic === true) return true;
+  return false;
+}
+
 export function selectLatestTurnReplyKeyFromRenderItems(
   renderItems: readonly RenderItem[],
 ): string | null {
-  let hasSeenAssistantInTurn = false;
-  const candidates: TurnReplyCandidate[] = renderItems.map((item) => {
+  const candidates: TurnReplyCandidate[] = [];
+  let previousAssistantWasCompleted = false;
+
+  for (let i = 0; i < renderItems.length; i += 1) {
+    const item = renderItems[i];
     let kind: TurnReplyItemKind = 'other';
+    let hasContent = false;
+
     if (item.type === 'message') {
       if (item.message.role === 'user') {
         kind = 'user';
-        hasSeenAssistantInTurn = false;
+        previousAssistantWasCompleted = false;
       } else if (
         item.message.role === 'thinking' ||
         item.message.failedSamplingAttempt === true ||
         item.message.assistantPhase === 'commentary'
       ) {
         kind = 'work';
-        hasSeenAssistantInTurn = false;
+        previousAssistantWasCompleted = false;
       } else if (
         isAssistantAnswerCandidate(item) &&
         item.message.assistantPhase !== 'commentary'
       ) {
+        if (isNewTurnAssistantItem(item, previousAssistantWasCompleted)) {
+          candidates.push({
+            key: `synthetic-turn-boundary-${item.key}`,
+            kind: 'user',
+            hasContent: false,
+          });
+        }
         kind = 'assistant';
-        hasSeenAssistantInTurn = true;
+        hasContent = true;
+        previousAssistantWasCompleted = isCompletedAssistantItem(item);
       }
     } else if (
       item.type === 'work_group' ||
@@ -59,28 +95,30 @@ export function selectLatestTurnReplyKeyFromRenderItems(
       item.type === 'agent_plan'
     ) {
       kind = 'work';
-      hasSeenAssistantInTurn = false;
+      previousAssistantWasCompleted = false;
     } else if (item.type === 'ghost_card') {
       if (isTurnEndGhostCardItem(item)) {
         kind = 'other';
       } else {
         kind = 'work';
-        hasSeenAssistantInTurn = false;
+        previousAssistantWasCompleted = false;
       }
     } else if (item.type === 'tool_media') {
       if (item.key.startsWith('turn-end-media-')) {
         kind = 'other';
       } else {
         kind = 'work';
-        hasSeenAssistantInTurn = false;
+        previousAssistantWasCompleted = false;
       }
     }
-    return {
+
+    candidates.push({
       key: item.key,
       kind,
-      hasContent: kind === 'assistant',
-    };
-  });
+      hasContent,
+    });
+  }
+
   return findLatestTurnReplyKey(candidates);
 }
 
@@ -94,7 +132,9 @@ export function selectLatestTurnReplySpanFromRenderItems(
   let endIdx = startIdx;
   while (
     endIdx + 1 < renderItems.length &&
+    !isCompletedAssistantItem(renderItems[endIdx]) &&
     isAssistantAnswerCandidate(renderItems[endIdx + 1]) &&
+    !isNewTurnAssistantItem(renderItems[endIdx + 1], false) &&
     (renderItems[endIdx + 1].type !== 'message' || (renderItems[endIdx + 1] as any).message?.assistantPhase !== 'commentary')
   ) {
     endIdx += 1;
