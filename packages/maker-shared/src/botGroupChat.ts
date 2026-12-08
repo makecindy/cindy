@@ -985,6 +985,7 @@ export interface BotGroupSummary {
   assistantComputers?: Array<{ id: string; name: string }>;
   assistantSelfDeviceId?: string | null;
   assistantDeviceWaits?: BotGroupAssistantDeviceWait[];
+  assistantSessionIds?: string[];
   supportsNotificationSettings?: boolean;
   notificationMode?: ChatGroupNotificationMode;
   notificationModeInherited?: boolean;
@@ -1247,6 +1248,7 @@ export const BOT_GROUP_CHAT_PRIMITIVE = 'bot-group-chat';
 export const BOT_GROUP_READ_ONLY_PRIMITIVE = 'bot-group-chat-read-only';
 export const BOT_GROUP_EXECUTION_PRIMITIVE = 'bot-group-chat-execution';
 export const BOT_GROUP_MEMBER_LINK_REL = 'member';
+export const BOT_GROUP_ASSISTANT_SESSION_LINK_REL = 'assistant-session';
 
 export type BotGroupRemoteActionId =
   | 'create'

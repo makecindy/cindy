@@ -12,7 +12,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGen
 import { useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
-import { plainTextToTiptapDoc, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
+import { clearComposerVoiceDictation, plainTextToTiptapDoc, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/NewMakerDraftRoute';
 import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 import type { MarketSkill } from './hooks/useMarketList';
@@ -229,6 +229,7 @@ export function SkillhubMarketDetailView({
                       disabled={!learnSkillEnabled}
                       title={learnSkillEnabled ? undefined : t('learn.hub.disabledHint')}
                       onClick={() => {
+                        clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
                         saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
                           text: plainTextToTiptapDoc(`/learn hub:${skill.catalogScope ?? 'market'}:${skill.name} `),
                           attachments: [],
