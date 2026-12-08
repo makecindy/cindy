@@ -260,6 +260,103 @@ test('Host keeps legacy project skills visible until the workspace exists', { ti
   assert.deepEqual((await host.invoke<BotSkillSummary[]>('skills:list', projectBot)).map(skill => skill.slug), ['legacy-project-skill']);
 });
 
+test('Host migration preserves validated legacy Python interpreter aliases', { timeout: 60_000 }, async context => {
+  const host = await fixture(context);
+  await host.addBot(bot);
+  const home = botProfileDir(host.root, bot);
+  const shelf = path.join(host.root, 'bot-skills', bot);
+  const source = path.dirname(await writeShelfSkill(shelf, 'legacy-python', 'Legacy Python skill'));
+  const runtime = path.join(host.profile, 'fixture-python');
+  const executable = path.join(runtime, 'python3.12');
+  const bin = path.join('.venv', process.platform === 'win32' ? 'Scripts' : 'bin');
+  const alias = path.join(source, bin, 'python');
+  const relativeAlias = path.join(source, bin, 'python3');
+  const header = Buffer.from('7f454c460102030405060708', 'hex');
+  await fsp.mkdir(runtime);
+  await fsp.writeFile(executable, header, { mode: 0o700 });
+  await fsp.mkdir(path.dirname(alias), { recursive: true });
+  await fsp.writeFile(path.join(source, '.venv', 'pyvenv.cfg'), 'home = ' + runtime + '\n');
+  try { await fsp.symlink(executable, alias, 'file'); }
+  catch (error) { if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') { context.skip(); return; } throw error; }
+  await fsp.symlink('python', relativeAlias, 'file');
+
+  const migrated = path.join(home, 'skills', 'legacy-python', bin);
+  const receipt = path.join(home, '.cindy-bot-skill-scoped-v1.json');
+  const symlink = fsp.symlink;
+  const fault = context.mock.method(fsp, 'symlink', async (...args: Parameters<typeof symlink>) => {
+    if (String(args[1]).includes('.skill-migration-')) throw Object.assign(new Error('Interpreter link publication failed'), { code: 'EIO' });
+    return symlink(...args);
+  });
+  try {
+    await assert.rejects(host.migrate(), error => error instanceof AggregateError && error.errors.some(cause => cause.code === 'EIO'));
+  } finally {
+    fault.mock.restore();
+  }
+  assert.equal(fs.existsSync(migrated), false);
+  assert.equal(fs.existsSync(receipt), false);
+  assert.equal(await fsp.readlink(alias), executable);
+  assert.equal(await fsp.readlink(relativeAlias), 'python');
+  await host.reopen();
+  await host.migrate();
+  for (const name of ['python', 'python3']) {
+    assert.equal(await fsp.readlink(path.join(migrated, name)), await fsp.readlink(path.join(source, bin, name)));
+    assert.deepEqual(await fsp.readFile(path.join(migrated, name)), header);
+  }
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, 'legacy-python')).body, 'Legacy Python skill');
+  assert.ok(fs.existsSync(receipt));
+});
+
+test('Host migration keeps legacy skills with unsupported links intact and unsettled', { timeout: 60_000 }, async context => {
+  const host = await fixture(context);
+  await host.addBot(bot);
+  const home = botProfileDir(host.root, bot);
+  const shelf = path.join(host.root, 'bot-skills', bot);
+  const receipt = path.join(home, '.cindy-bot-skill-scoped-v1.json');
+  const outside = path.join(host.profile, 'fixture-outside');
+  await fsp.writeFile(outside, 'Outside fixture');
+  const inside = await writeShelfSkill(shelf, 'legacy-link-inside', 'Internal link');
+  const external = await writeShelfSkill(shelf, 'legacy-link-outside', 'External link');
+  const links = [[inside, 'SKILL.md'], [external, outside]] as const;
+  for (const [entrypoint, target] of links) {
+    try { await fsp.symlink(target, path.join(path.dirname(entrypoint), 'alias'), 'file'); }
+    catch (error) { if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') { context.skip(); return; } throw error; }
+  }
+  const original = new Map(await Promise.all(links.map(async ([entrypoint]) => [entrypoint, await fsp.readFile(entrypoint)] as const)));
+
+  await host.migrate();
+  assert.equal(fs.existsSync(receipt), false);
+  for (const [entrypoint, target] of links) {
+    assert.equal(fs.existsSync(path.join(home, 'skills', path.basename(path.dirname(entrypoint)))), false);
+    assert.deepEqual(await fsp.readFile(entrypoint), original.get(entrypoint));
+    assert.equal(await fsp.readlink(path.join(path.dirname(entrypoint), 'alias')), target);
+    await fsp.unlink(path.join(path.dirname(entrypoint), 'alias'));
+  }
+  assert.equal(await fsp.readFile(outside, 'utf8'), 'Outside fixture');
+  await host.reopen();
+  await host.migrate();
+  assert.ok(fs.existsSync(receipt));
+  for (const [entrypoint] of links) {
+    const slug = path.basename(path.dirname(entrypoint));
+    assert.deepEqual(await fsp.readFile(path.join(home, 'skills', slug, 'SKILL.md')), await fsp.readFile(entrypoint));
+  }
+
+  const oldHome = botProfileDir(host.profile, bot);
+  const oldSkill = path.dirname(await writeShelfSkill(oldHome, 'legacy-home-link', 'Legacy Home skill'));
+  const oldAlias = path.join(oldSkill, 'alias');
+  const migrated = path.join(home, 'skills', 'legacy-home-link');
+  const homeReceipt = path.join(home, '.cindy-home-migration-v1.json');
+  await fsp.symlink(outside, oldAlias, 'file');
+  await migrateLegacyBotProfileFolder(host.root, host.profile, bot);
+  assert.equal(fs.existsSync(migrated), false);
+  assert.equal(fs.existsSync(path.join(home, '.cindy-bot-skill-home-v1.json')), false);
+  assert.equal(fs.existsSync(homeReceipt), false);
+  assert.equal(await fsp.readlink(oldAlias), outside);
+  await fsp.unlink(oldAlias);
+  await migrateLegacyBotProfileFolder(host.root, host.profile, bot);
+  assert.ok(fs.existsSync(homeReceipt));
+  assert.deepEqual(await fsp.readFile(path.join(migrated, 'SKILL.md')), await fsp.readFile(path.join(oldSkill, 'SKILL.md')));
+});
+
 test('Host uses one verified physical workspace for relocated project skills', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   await h.addBot(projectBot, true);

@@ -6,6 +6,7 @@ import {
   provisionDecoupledWorkspace,
 } from '../workspace-migration/service.js';
 import { readBuddyWorkspaceRootForOwner } from '../buddy-workspace-settings.js';
+import { readImportSkillInterpreterAliases } from '../bot-import/skillFileStreams.js';
 import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { BOT_SKILL_SLOTS, botSkillSlot, isBotSkillTouched, logBotSkillMigrationConflict } from './botSkillMigrationState.js';
@@ -371,30 +372,53 @@ export async function migrateLegacyBotProfileFolder(
       changed = (await mergeMissingTree(staging, target)) > 0;
     }
     const skillsChanged = await migrateHostBotSkillHome(ownerRoot, legacyUserDataDir, botId, undefined, () => {}, undefined, true);
-    await writeBotHomeMigrationReceipt(receipt);
+    if (await fs.lstat(path.join(target, BOT_SKILL_HOME_RECEIPT)).catch(missingLegacyPath)) {
+      await writeBotHomeMigrationReceipt(receipt);
+    }
     return changed || skillsChanged;
   } finally {
     await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-async function copyRegularTree(source: string, target: string, skip?: (relative: string) => boolean): Promise<void> {
+async function copyRegularTree(source: string, target: string, skip?: (relative: string) => boolean,
+  copyLink?: (from: string, to: string) => Promise<boolean>): Promise<boolean> {
   const sourceStat = await fs.lstat(source);
   if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
     throw new BotProfileFolderError('INVALID_ARGS', 'legacy Bot Home must be a real directory');
   }
   await fs.mkdir(target, { recursive: true });
   for (const entry of await fs.readdir(source, { withFileTypes: true })) {
-    if (isLegacyOwnerClaimFile(entry.name) || skip?.(entry.name)) continue;
-    if (entry.isSymbolicLink()) continue;
+    if (skip?.(entry.name) || (!entry.isSymbolicLink() && isLegacyOwnerClaimFile(entry.name))) continue;
     const sourcePath = path.join(source, entry.name);
     const targetPath = path.join(target, entry.name);
-    if (entry.isDirectory()) {
-      await copyRegularTree(sourcePath, targetPath, skip && (relative => skip(`${entry.name}/${relative}`)));
+    if (entry.isSymbolicLink()) {
+      if (copyLink && !await copyLink(sourcePath, targetPath)) return false;
+    } else if (entry.isDirectory()) {
+      if (!await copyRegularTree(sourcePath, targetPath, skip && (relative => skip(`${entry.name}/${relative}`)), copyLink)) return false;
     } else if (entry.isFile()) {
       await fs.copyFile(sourcePath, targetPath);
     }
   }
+  return true;
+}
+
+async function stageLegacySkill(source: string, stage: string): Promise<boolean> {
+  let aliases: Map<string, string> | undefined;
+  const stagedAliases = new Map<string, string>();
+  const complete = await copyRegularTree(source, stage, undefined, async (from, to) => {
+    aliases ??= await readImportSkillInterpreterAliases(source).catch(() => new Map<string, string>());
+    const verified = aliases.get(from);
+    if (!verified) return false;
+    await fs.symlink(await fs.readlink(from), to, 'file');
+    stagedAliases.set(to, verified);
+    return true;
+  });
+  if (!complete) return false;
+  for (const [alias, verified] of stagedAliases) {
+    if (await fs.realpath(alias).catch(() => undefined) !== verified) return false;
+  }
+  return true;
 }
 
 function legacyOwnerClaimValue(ownerRoot: string): string {
@@ -519,10 +543,10 @@ function isRealSkillSlot(home: string, slot: string): boolean {
 
 async function mergeLegacySkillSlots(
   source: string, home: string, assertWritable: () => void, projectMode?: boolean, workspace?: string,
-): Promise<{ changed: boolean; deferredForWorkspace: boolean }> {
-  if (!isRealLegacyDirectory(home)) return { changed: false, deferredForWorkspace: false };
+): Promise<{ changed: boolean; deferred: boolean }> {
+  if (!isRealLegacyDirectory(home)) return { changed: false, deferred: false };
   let changed = false;
-  let deferredForWorkspace = false;
+  let deferred = false;
   for (const slot of BOT_SKILL_SLOTS) {
     if (!isRealSkillSlot(source, slot)) continue;
     const incoming = path.join(source, slot);
@@ -545,7 +569,7 @@ async function mergeLegacySkillSlots(
       assertWritable();
       const [targetRoot, targetRelative] = botSkillSlot(home, targetSlot, workspace);
       if (!isRealLegacyDirectory(targetRoot)) {
-        if (projectMode && targetSlot === PROJECT_SKILLS_SLOT) deferredForWorkspace = true;
+        if (projectMode && targetSlot === PROJECT_SKILLS_SLOT) deferred = true;
         continue;
       }
       let cursor = targetRoot;
@@ -559,9 +583,16 @@ async function mergeLegacySkillSlots(
         if (!isRealSkillSlot(source, slot)) continue;
         const sourceDir = path.join(incoming, entry.name);
         if (!isRealLegacyDirectory(sourceDir)) continue;
-        await copyRegularTree(sourceDir, stage);
+        if (!await stageLegacySkill(sourceDir, stage)) {
+          deferred = true;
+          continue;
+        }
         assertWritable();
-        if (occupied() || !isRealSkillSlot(targetRoot, targetRelative) || !isRealLegacyDirectory(stage)) continue;
+        if (occupied()) continue;
+        if (!isRealSkillSlot(targetRoot, targetRelative) || !isRealLegacyDirectory(stage)) {
+          deferred = true;
+          continue;
+        }
         renameSync(stage, path.join(cursor, entry.name));
         changed = true;
       } finally {
@@ -569,7 +600,7 @@ async function mergeLegacySkillSlots(
       }
     }
   }
-  return { changed, deferredForWorkspace };
+  return { changed, deferred };
 }
 
 export async function readLegacyBotSkillHomes(ownerRoot: string, profileRoot: string, botId: string) {
@@ -600,10 +631,10 @@ export async function migrateHostBotSkillHome(
     if (claim === 'current') {
       assertWritable();
       mkdirSync(home, { recursive: true });
-      const { changed: imported, deferredForWorkspace } = await mergeLegacySkillSlots(source, home, assertWritable, projectMode, workspace);
+      const { changed: imported, deferred } = await mergeLegacySkillSlots(source, home, assertWritable, projectMode, workspace);
       changed ||= imported;
       if (!homeSource && !await importLegacySkillPlugin(source, home, assertWritable)) continue;
-      if (deferredForWorkspace) continue;
+      if (deferred) continue;
     }
     if (claim === 'current' || claim === 'foreign') writeSourceReceipt(receipt, assertWritable);
   }

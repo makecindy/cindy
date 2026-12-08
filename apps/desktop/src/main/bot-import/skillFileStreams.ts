@@ -11,7 +11,11 @@ export type SkillEncoding = 'utf8' | 'utf16le' | 'utf16be' | 'binary';
 export interface SkillStreamFile { name: string; handle: FileHandle; executable: boolean; interpreterLink?: string }
 
 export async function readImportSkillInterpreters(root: string, budget?: ImportReadBudget): Promise<string[]> {
-  const interpreters: string[] = [];
+  return [...(await readImportSkillInterpreterAliases(root, budget)).values()];
+}
+
+export async function readImportSkillInterpreterAliases(root: string, budget?: ImportReadBudget): Promise<Map<string, string>> {
+  const interpreters = new Map<string, string>();
   for (const folder of ['.venv', 'venv']) {
     let config: string;
     try { config = (await readImportFile(root, path.join(root, folder, 'pyvenv.cfg'), budget)).bytes.toString('utf8'); }
@@ -27,7 +31,8 @@ export async function readImportSkillInterpreters(root: string, budget?: ImportR
     for await (const entry of entries) {
       budget?.reserve(128 + Buffer.byteLength(path.join(bin, entry.name)));
       if (!entry.isSymbolicLink() || !/^python(?:[23](?:\.\d+)?)?(?:\.exe)?$/.test(entry.name)) continue;
-      const real = await fs.realpath(path.join(bin, entry.name));
+      const alias = path.join(bin, entry.name);
+      const real = await fs.realpath(alias);
       if (path.dirname(real) !== realHome || !/^python(?:[23](?:\.\d+)?)?(?:\.exe)?$/.test(path.basename(real))) continue;
       const handle = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
@@ -35,7 +40,7 @@ export async function readImportSkillInterpreters(root: string, budget?: ImportR
         if (!stat.isFile() || process.platform !== 'win32' && !(stat.mode & 0o111)) continue;
         const header = Buffer.alloc(4);
         if ((await handle.read(header, 0, 4, 0)).bytesRead !== 4) continue;
-        if (['7f454c46', 'feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca'].includes(header.toString('hex')) || header.subarray(0, 2).toString() === 'MZ') interpreters.push(real);
+        if (['7f454c46', 'feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca'].includes(header.toString('hex')) || header.subarray(0, 2).toString() === 'MZ') interpreters.set(alias, real);
       } finally { await handle.close(); }
     }
   }
