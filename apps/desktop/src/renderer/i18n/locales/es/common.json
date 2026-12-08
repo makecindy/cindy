@@ -1522,6 +1522,7 @@
     "openPermissionInNewWindow": "Abrir en otra ventana"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Se ha alcanzado el límite de terminales en ejecución. Cierra uno y vuelve a intentarlo.",
     "taskActionSourceControlOff": "El control remoto está desactivado en el ordenador que inició esta acción. Abre la tarea de destino y realiza la acción allí.",
     "DEVICE_LINK_STANDBY": "Otra instancia de Cindy en esta computadora está usando la conexión remota. Ciérrala y esta instancia tomará el control automáticamente.",
     "DEVICE_LINK_NOT_CONNECTED": "La conexión remota no está lista. Revisa tu red e inténtalo de nuevo.",
@@ -3068,7 +3069,8 @@
           "zoomOut": "Alejar",
           "exportFailed": "No se pudo exportar el avatar ajustado"
         }
-      }
+      },
+      "myQrCode": "Mi código QR"
     },
     "contactChange": {
       "phone": {
@@ -12686,6 +12688,7 @@
       "processExited": "El proceso terminó (código {{code}})",
       "processKilled": "El proceso se finalizó (señal {{signal}})",
       "restart": "Reiniciar",
+      "capacityReached": "Se alcanzó el límite de terminales en ejecución. Cierra uno y vuelve a intentarlo.",
       "shellNotFound": "No se encontró el shell: {{detail}}",
       "spawnFailed": "No se pudo iniciar la terminal: {{detail}}",
       "restoreFailed": "No se pudo recuperar la salida de la terminal.",
@@ -15092,6 +15095,30 @@
         "backupFailed": "No se pudo guardar una copia del perfil original y no se aplicó la corrección. Comprueba el espacio libre y reintenta.",
         "saveFailed": "El amigo aún no se ha restaurado. Tus cambios siguen aquí; inténtalo de nuevo.",
         "reload": "Volver a cargar"
+      },
+      "sync": {
+        "label": "Sincronización en la nube",
+        "onHint": "Guarda una copia de las conversaciones, el perfil y los recuerdos en la nube para seguir desde otro ordenador o cuando este esté sin conexión",
+        "offHint": "Funciona solo en este ordenador. Las conversaciones y el perfil nunca pasan por la nube",
+        "clearing": "Solo en este ordenador · Borrando lo guardado en la nube…",
+        "cleared": "Solo en este ordenador · Se borró lo guardado en la nube",
+        "clearAction": "Borrar lo guardado en la nube",
+        "offTitle": "¿Desactivar la sincronización en la nube de «{{name}}»?",
+        "offDescription": "{{name}} funcionará solo en este ordenador. Las conversaciones, el perfil, los recuerdos y las habilidades dejarán de subirse; tus otros dispositivos lo encontrarán mediante la conexión entre dispositivos.",
+        "offDescriptionClear": "{{name}} funcionará solo en este ordenador. Las conversaciones, el perfil, los recuerdos y las habilidades dejarán de subirse; tus otros dispositivos lo encontrarán mediante la conexión entre dispositivos. Los archivos adjuntos de los mensajes se eliminarán por completo cuando el servidor lo admita.",
+        "offLimits": "Mientras esté desactivada, {{name}} no podrá unirse a chats de grupo ni cambiar de ordenador, y tus otros dispositivos no lo verán cuando este ordenador esté sin conexión.",
+        "offClear": "Borrar también las conversaciones y el perfil guardados en la nube",
+        "offConfirm": "Desactivar",
+        "onTitle": "¿Activar la sincronización en la nube de «{{name}}»?",
+        "onDescription": "El perfil, los recuerdos y las habilidades se vuelven a subir. Solo se sincronizan las conversaciones a partir de ahora.",
+        "onConfirm": "Activar",
+        "clearTitle": "¿Borrar lo que la nube guardó de «{{name}}»?",
+        "clearDescription": "Borra las conversaciones, el perfil, los recuerdos y las habilidades guardados en la nube. Los registros de este ordenador se conservan. Los archivos adjuntos de los mensajes se eliminarán por completo cuando el servidor lo admita.",
+        "clearConfirm": "Borrar",
+        "notHere": "La sincronización en la nube solo se puede cambiar en el ordenador donde funciona {{name}}",
+        "offline": "No se puede conectar con la nube. Inténtalo más tarde",
+        "stillClearing": "Todavía se está borrando lo guardado en la nube. Vuelve a activar la sincronización cuando termine",
+        "failed": "No se pudo cambiar la sincronización en la nube de {{name}}. Inténtalo más tarde"
       }
     },
     "market": {
@@ -19616,6 +19643,14 @@
       "untitled": "Tarea sin título",
       "startedOne": "Iniciada",
       "handedToOne": "Encargada a",
+      "orcaHandedTo": "Encargado a",
+      "orcaSeparator": ", ",
+      "orcaAnd": " y ",
+      "orcaUnnamed_one": "{{count}} Worker sin nombre",
+      "orcaUnnamed_many": "{{count}} Workers sin nombre",
+      "orcaUnnamed_other": "{{count}} Workers sin nombre",
+      "orcaMore": "{{count}} Workers en total",
+      "orcaCollapse": "Mostrar menos",
       "status": {
         "running": "En ejecución",
         "needsAction": "Esperando tu acción",
@@ -19777,7 +19812,19 @@
       "costHint": "Una ventana más grande admite más contenido y puede costar más.",
       "technical": "Detalles técnicos",
       "auto": "Compactación automática",
-      "autoHelp": "Codex compacta automáticamente el contexto cuando se acerca a su umbral de compactación."
+      "autoHelp": "Codex compacta automáticamente el contexto cuando se acerca a su umbral de compactación.",
+      "breakdownTitle": "Desglose",
+      "breakdownEstimated": "Estimado",
+      "breakdownTopItems": "Elementos principales",
+      "breakdownNote": "Las categorías y elementos principales se estiman a partir del historial local. Los tokens totales son reportados por el entorno del modelo.",
+      "breakdownCategoryUser": "Usuario",
+      "breakdownCategoryAssistant": "Asistente",
+      "breakdownCategoryTools": "Herramientas",
+      "breakdownCategoryMedia": "Medios",
+      "breakdownCategoryUnattributed": "No atribuido",
+      "breakdownTruncatedBadge": "Truncado",
+      "breakdownTruncatedNote": "Algunas salidas de herramientas guardadas se truncaron y se estiman parcialmente; el uso restante en ejecución se muestra en No atribuido.",
+      "breakdownJumpHint": "Ir al mensaje en el chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Ventana de contexto de la tarea",
@@ -27261,7 +27308,32 @@
     "keepEditing": "Seguir editando",
     "discard": "Descartar",
     "colors": {
-      "default": "Predeterminado (según el tema)"
+      "default": "Predeterminado (según el tema)",
+      "soft": "Suave",
+      "vivid": "Intenso",
+      "gradient": "Degradado",
+      "peach": "Melocotón",
+      "apricot": "Albaricoque",
+      "butter": "Mantequilla",
+      "lime": "Lima",
+      "mint": "Menta",
+      "aqua": "Aguamarina",
+      "sky": "Cielo",
+      "periwinkle": "Bígaro",
+      "lilac": "Lila",
+      "orchid": "Orquídea",
+      "sakura": "Sakura",
+      "rosy": "Rosa",
+      "gradient-sunset": "Atardecer",
+      "gradient-glow": "Resplandor",
+      "gradient-grape": "Uva",
+      "gradient-ocean": "Océano",
+      "gradient-forest": "Bosque",
+      "gradient-lime": "Lima",
+      "gradient-rainbow": "Arcoíris",
+      "gradient-holo": "Holográfico",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Directorios del proyecto",
     "directoriesHint": "Se aplica a todas las tareas de este proyecto a partir del siguiente turno. Se conservan los directorios propios de cada tarea.",

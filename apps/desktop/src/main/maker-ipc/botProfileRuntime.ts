@@ -1,4 +1,5 @@
 import {
+  effectiveBotLanePermissionMode,
   groupLaneGuestPolicy,
   groupLaneUsesChatWorkspace,
   isReadOnlyProjectGroupLane,
@@ -527,6 +528,7 @@ export async function hydrateBotProfileRuntime(
     toolCapabilityVersion: 1, memory: false, userContextSource: '', skills: [], skillMode: 'allowlist',
     mcpServers: [], mcpMode: 'allowlist', toolsets: [], toolsetMode: 'allowlist',
   } : rawCapabilities);
+  opts.permissionMode = effectiveBotLanePermissionMode(opts.permissionMode, row.role, row.routeKey);
   if (chatOnly) {
     opts.extraDirs = [];
     opts.writableDirs = [];
@@ -534,13 +536,10 @@ export async function hydrateBotProfileRuntime(
     opts.makerMemoryScopeKey = undefined;
   } else if (readOnlyProject) {
     opts.readOnlyTools = true;
-    opts.permissionMode = 'ask';
     opts.extraDirs = [];
     opts.writableDirs = [];
     opts.makerMemoryIndexSnapshot = '';
     opts.makerMemoryScopeKey = undefined;
-  } else if (guestPolicy === 'auto' && opts.permissionMode === 'bypassPermissions') {
-    opts.permissionMode = 'auto';
   }
   const configuredSkills = Array.isArray(config.skills)
     ? config.skills.filter((item): item is string => typeof item === 'string')
@@ -1026,9 +1025,14 @@ export async function hydrateBotProfileRuntime(
           pluginAuthorizationCardsEnabled: opts.remoteHostId == null })]
         : []),
       ...(privateChat ? [
-        'From this private chat you cannot post to a Cindy group or @mention its members there. '
-        + 'If asked, explain that nothing was sent and provide text the user can paste in the target group, '
-        + 'where they can select the member to mention.',
+        helperAvailable
+          ? 'When asked to post to a Cindy group as this teammate, check this turn’s cindy_helper group tools. '
+            + 'Use the available tool for the requested destination: send_group_message for the main timeline, or reply_group_thread with target_message_id for a thread. '
+            + 'Pass as_teammate=true and the target group_id. '
+            + 'For an @mention, resolve the member in that group and pass mention_actor_ids. '
+            + 'Report the host receipt or the specific blocker. Keep the requested sender identity.'
+          : 'The Cindy group posting tools are unavailable in this private chat. If asked to post, explain that nothing was sent '
+            + 'and provide text the user can paste in the target group, where they can select the member to mention.',
       ] : []),
     ],
   };

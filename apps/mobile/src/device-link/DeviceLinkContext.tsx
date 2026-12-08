@@ -1676,7 +1676,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       })
       : () => {};
     const offFileStreams = sessionLinks
-      ? installPeerStreamTransport((deviceId) => !isScopedPeer(deviceId) && outboundOnSession(routed, sessionLinks, deviceId)) : () => {};
+      ? installPeerStreamTransport(
+          (deviceId) => !isScopedPeer(deviceId) && outboundOnSession(routed, sessionLinks, deviceId),
+          (deviceId) => mobileAgentNetPeerRoute(deviceId, 'passive').path,
+        ) : () => {};
     meterDeviceLinkInvokes(client);
     const offOwnerChange = subscribeMobileAuthOwner(() => {
       if (clientOwner.accountKey !== '' && !getMobileAuthOwner().accountKey) {

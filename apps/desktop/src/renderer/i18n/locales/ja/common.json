@@ -1490,6 +1490,7 @@
     "openPermissionInNewWindow": "新しいウインドウで開く"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "同時に実行できるターミナル数の上限に達しました。実行中のターミナルを一つ閉じてから再試行してください。",
     "taskActionSourceControlOff": "この操作を開始したパソコンではリモート操作が無効です。対象のタスクを開き、そこで直接操作してください。",
     "DEVICE_LINK_STANDBY": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
     "DEVICE_LINK_NOT_CONNECTED": "リモート接続の準備ができていません。ネットワークを確認してから再試行してください。",
@@ -2982,7 +2983,8 @@
           "zoomOut": "縮小",
           "exportFailed": "調整したアバターを書き出せませんでした"
         }
-      }
+      },
+      "myQrCode": "マイ QR コード"
     },
     "contactChange": {
       "phone": {
@@ -12520,6 +12522,7 @@
       "processExited": "プロセスが終了しました (コード {{code}})",
       "processKilled": "プロセスが強制終了されました (シグナル {{signal}})",
       "restart": "再起動",
+      "capacityReached": "実行中のターミナル数が上限に達しました。実行中のターミナルを1つ閉じてから、もう一度お試しください。",
       "shellNotFound": "シェルが見つかりません: {{detail}}",
       "spawnFailed": "ターミナルを起動できません: {{detail}}",
       "restoreFailed": "ターミナルの出力を復元できませんでした。",
@@ -14889,6 +14892,30 @@
         "backupFailed": "元の資料をバックアップできず、修正は適用されていません。ディスクの空き容量を確認して再試行してください。",
         "saveFailed": "仲間はまだ復元されていません。編集内容はここに残っています。再試行してください。",
         "reload": "再読み込み"
+      },
+      "sync": {
+        "label": "クラウド同期",
+        "onHint": "会話・プロフィール・記憶のコピーをクラウドに保存し、別のパソコンやこのパソコンがオフラインのときも続けられます",
+        "offHint": "このパソコンだけで動作し、会話やプロフィールはクラウドを経由しません",
+        "clearing": "このパソコンだけで動作 · クラウドに保存された内容を削除中…",
+        "cleared": "このパソコンだけで動作 · クラウドに保存された内容は削除済み",
+        "clearAction": "クラウドに保存された内容を削除",
+        "offTitle": "「{{name}}」のクラウド同期をオフにしますか？",
+        "offDescription": "{{name}} はこのパソコンだけで動作し、会話・プロフィール・記憶・スキルはアップロードされなくなります。ほかのデバイスからはデバイス連携でアクセスします。",
+        "offDescriptionClear": "{{name}} はこのパソコンだけで動作し、会話・プロフィール・記憶・スキルはアップロードされなくなります。ほかのデバイスからはデバイス連携でアクセスします。メッセージの添付ファイルは、サーバーが対応してから完全に削除されます。",
+        "offLimits": "オフの間、{{name}} はグループチャットに参加できず、メインのパソコンも変更できません。このパソコンがオフラインのときは、ほかのデバイスから見えません。",
+        "offClear": "クラウドに保存済みの会話とプロフィールも削除する",
+        "offConfirm": "同期をオフ",
+        "onTitle": "「{{name}}」のクラウド同期をオンにしますか？",
+        "onDescription": "プロフィール・記憶・スキルを再アップロードします。クラウドに同期されるのはオンにした後の会話だけです。",
+        "onConfirm": "同期をオン",
+        "clearTitle": "「{{name}}」のクラウドに保存された内容を削除しますか？",
+        "clearDescription": "クラウドに保存された会話・プロフィール・記憶・スキルを削除します。このパソコンの記録はそのまま残ります。メッセージの添付ファイルは、サーバーが対応してから完全に削除されます。",
+        "clearConfirm": "削除",
+        "notHere": "クラウド同期は {{name}} が動いているパソコンでのみ変更できます",
+        "offline": "クラウドに接続できません。しばらくしてからもう一度お試しください",
+        "stillClearing": "クラウドの内容を削除中です。完了してから同期をオンにしてください",
+        "failed": "{{name}} のクラウド同期を変更できませんでした。しばらくしてからもう一度お試しください"
       }
     },
     "market": {
@@ -19311,6 +19338,13 @@
       "untitled": "名称未設定のタスク",
       "startedOne": "開始したタスク",
       "handedToOne": "引き継ぎ先",
+      "orcaHandedTo": "担当：",
+      "orcaSeparator": ", ",
+      "orcaAnd": " と ",
+      "orcaUnnamed_one": "名前のない Worker {{count}} 人",
+      "orcaUnnamed_other": "名前のない Worker {{count}} 人",
+      "orcaMore": "ほか全 {{count}} 人の Worker",
+      "orcaCollapse": "折りたたむ",
       "status": {
         "running": "実行中",
         "needsAction": "確認待ち",
@@ -19472,7 +19506,19 @@
       "costHint": "大きなウィンドウはより多くの内容を保持できますが、費用が増える場合があります。",
       "technical": "技術情報",
       "auto": "自動圧縮",
-      "autoHelp": "Codex は圧縮のしきい値に近づくとコンテキストを自動で整理します。"
+      "autoHelp": "Codex は圧縮のしきい値に近づくとコンテキストを自動で整理します。",
+      "breakdownTitle": "内訳",
+      "breakdownEstimated": "推定値",
+      "breakdownTopItems": "主な消費項目",
+      "breakdownNote": "カテゴリおよび上位項目の数値はローカル履歴に基づく推定値です。総トークン数はモデルランタイムの報告に準拠します。",
+      "breakdownCategoryUser": "ユーザー",
+      "breakdownCategoryAssistant": "アシスタント",
+      "breakdownCategoryTools": "ツール",
+      "breakdownCategoryMedia": "メディア",
+      "breakdownCategoryUnattributed": "未分類",
+      "breakdownTruncatedBadge": "切り詰め済み",
+      "breakdownTruncatedNote": "保存時に一部のツール出力が切り詰められたため、保存された断片のみで推定されています。未計上分は「未分類」に含まれます。",
+      "breakdownJumpHint": "チャット内のメッセージへ移動"
     },
     "contextWindowBudget": {
       "menuTitle": "このタスクのコンテキストウィンドウ",
@@ -26796,7 +26842,32 @@
     "keepEditing": "編集を続ける",
     "discard": "破棄",
     "colors": {
-      "default": "標準色（テーマに合わせる）"
+      "default": "標準色（テーマに合わせる）",
+      "soft": "ソフト",
+      "vivid": "鮮やか",
+      "gradient": "グラデーション",
+      "peach": "ピーチ",
+      "apricot": "アプリコット",
+      "butter": "バター",
+      "lime": "ライム",
+      "mint": "ミント",
+      "aqua": "アクア",
+      "sky": "スカイ",
+      "periwinkle": "ペリウィンクル",
+      "lilac": "ライラック",
+      "orchid": "オーキッド",
+      "sakura": "桜色",
+      "rosy": "ローズ",
+      "gradient-sunset": "夕焼け",
+      "gradient-glow": "夕霞",
+      "gradient-grape": "グレープ",
+      "gradient-ocean": "オーシャン",
+      "gradient-forest": "フォレスト",
+      "gradient-lime": "ライム",
+      "gradient-rainbow": "虹",
+      "gradient-holo": "ホログラム",
+      "gradient-polar": "極地",
+      "gradient-tropic": "トロピカル"
     },
     "directories": "プロジェクトのディレクトリ",
     "directoriesHint": "このプロジェクトの全タスクに次のターンから適用されます。タスク固有の既存ディレクトリは保持されます。",

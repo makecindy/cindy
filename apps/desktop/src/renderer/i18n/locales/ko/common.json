@@ -1490,6 +1490,7 @@
     "openPermissionInNewWindow": "새 윈도우에서 열기"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "동시에 실행할 수 있는 터미널 수에 도달했습니다. 실행 중인 터미널 하나를 닫고 다시 시도하세요.",
     "taskActionSourceControlOff": "이 작업을 시작한 컴퓨터에서 원격 제어가 꺼져 있습니다. 대상 작업을 열고 거기에서 직접 조작하세요.",
     "DEVICE_LINK_STANDBY": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
     "DEVICE_LINK_NOT_CONNECTED": "원격 연결이 아직 준비되지 않았습니다. 네트워크를 확인한 후 다시 시도해 주세요.",
@@ -2982,7 +2983,8 @@
           "zoomOut": "축소",
           "exportFailed": "조정한 아바타를 내보내지 못했습니다"
         }
-      }
+      },
+      "myQrCode": "내 QR 코드"
     },
     "contactChange": {
       "phone": {
@@ -12520,6 +12522,7 @@
       "processExited": "프로세스가 종료되었습니다 (코드 {{code}})",
       "processKilled": "프로세스가 강제 종료되었습니다 (신호 {{signal}})",
       "restart": "다시 시작",
+      "capacityReached": "실행 중인 터미널 수가 한도에 도달했습니다. 실행 중인 터미널을 하나 닫고 다시 시도하세요.",
       "shellNotFound": "셸을 찾을 수 없습니다: {{detail}}",
       "spawnFailed": "터미널을 시작할 수 없습니다: {{detail}}",
       "restoreFailed": "터미널 출력을 복원하지 못했습니다.",
@@ -14889,6 +14892,30 @@
         "backupFailed": "원본 자료를 백업하지 못해 수정 사항을 적용하지 않았습니다. 디스크 여유 공간을 확인하고 다시 시도하세요.",
         "saveFailed": "동반자가 아직 복원되지 않았습니다. 수정 내용은 여기에 남아 있습니다. 다시 시도하세요.",
         "reload": "다시 읽기"
+      },
+      "sync": {
+        "label": "클라우드 동기화",
+        "onHint": "대화, 프로필, 기억의 사본을 클라우드에 보관해 다른 컴퓨터에서나 이 컴퓨터가 오프라인일 때도 이어서 쓸 수 있어요",
+        "offHint": "이 컴퓨터에서만 실행되며 대화와 프로필은 클라우드를 거치지 않아요",
+        "clearing": "이 컴퓨터에서만 실행 · 클라우드에 저장된 내용 삭제 중…",
+        "cleared": "이 컴퓨터에서만 실행 · 클라우드에 저장된 내용을 삭제했어요",
+        "clearAction": "클라우드에 저장된 내용 삭제",
+        "offTitle": "“{{name}}”의 클라우드 동기화를 끌까요?",
+        "offDescription": "이제 {{name}}은(는) 이 컴퓨터에서만 실행되고 대화, 프로필, 기억, 스킬을 더 이상 업로드하지 않아요. 다른 기기에서는 기기 연결로 찾아요.",
+        "offDescriptionClear": "이제 {{name}}은(는) 이 컴퓨터에서만 실행되고 대화, 프로필, 기억, 스킬을 더 이상 업로드하지 않아요. 다른 기기에서는 기기 연결로 찾아요. 메시지 첨부 파일은 서버가 지원한 뒤에야 완전히 삭제돼요.",
+        "offLimits": "끄는 동안 {{name}}은(는) 그룹 채팅에 참여하거나 주 컴퓨터를 바꿀 수 없고, 이 컴퓨터가 오프라인이면 다른 기기에서 보이지 않아요.",
+        "offClear": "클라우드에 저장된 대화와 프로필도 삭제",
+        "offConfirm": "동기화 끄기",
+        "onTitle": "“{{name}}”의 클라우드 동기화를 켤까요?",
+        "onDescription": "프로필, 기억, 스킬을 다시 업로드해요. 클라우드에는 켠 이후의 대화만 동기화돼요.",
+        "onConfirm": "동기화 켜기",
+        "clearTitle": "“{{name}}”의 클라우드에 저장된 내용을 삭제할까요?",
+        "clearDescription": "클라우드에 저장된 대화, 프로필, 기억, 스킬을 삭제해요. 이 컴퓨터의 기록은 그대로 남아요. 메시지 첨부 파일은 서버가 지원한 뒤에야 완전히 삭제돼요.",
+        "clearConfirm": "삭제",
+        "notHere": "클라우드 동기화는 {{name}}이(가) 실행 중인 컴퓨터에서만 바꿀 수 있어요",
+        "offline": "클라우드에 연결할 수 없어요. 잠시 후 다시 시도해 주세요",
+        "stillClearing": "클라우드 내용을 아직 삭제하는 중이에요. 끝난 뒤 동기화를 켜 주세요",
+        "failed": "{{name}}의 클라우드 동기화를 바꾸지 못했어요. 잠시 후 다시 시도해 주세요"
       }
     },
     "market": {
@@ -19311,6 +19338,13 @@
       "untitled": "이름 없는 작업",
       "startedOne": "시작한 작업",
       "handedToOne": "넘긴 작업",
+      "orcaHandedTo": "전달 대상:",
+      "orcaSeparator": ", ",
+      "orcaAnd": " 및 ",
+      "orcaUnnamed_one": "이름 없는 Worker {{count}}명",
+      "orcaUnnamed_other": "이름 없는 Worker {{count}}명",
+      "orcaMore": "총 {{count}}명의 Worker",
+      "orcaCollapse": "접기",
       "status": {
         "running": "실행 중",
         "needsAction": "확인 대기 중",
@@ -19472,7 +19506,19 @@
       "costHint": "큰 창은 더 많은 내용을 담지만 비용이 늘어날 수 있습니다.",
       "technical": "상세 정보",
       "auto": "자동 압축",
-      "autoHelp": "Codex는 압축 임계값에 가까워지면 컨텍스트를 자동으로 정리합니다."
+      "autoHelp": "Codex는 압축 임계값에 가까워지면 컨텍스트를 자동으로 정리합니다.",
+      "breakdownTitle": "컨텍스트 구성",
+      "breakdownEstimated": "추정치",
+      "breakdownTopItems": "주요 항목",
+      "breakdownNote": "카테고리 및 상위 항목 수치는 로컬 대화 기록을 바탕으로 추정한 값이며, 전체 토큰 수는 모델 런타임 보고 기준입니다.",
+      "breakdownCategoryUser": "사용자",
+      "breakdownCategoryAssistant": "어시스턴트",
+      "breakdownCategoryTools": "도구",
+      "breakdownCategoryMedia": "미디어",
+      "breakdownCategoryUnattributed": "미분류",
+      "breakdownTruncatedBadge": "잘림",
+      "breakdownTruncatedNote": "일부 도구 출력이 저장 시 잘려 보존된 부분만으로 추정되었습니다. 미포함 사용량은 '미분류'에 반영됩니다.",
+      "breakdownJumpHint": "채팅 내 해당 메시지로 이동"
     },
     "contextWindowBudget": {
       "menuTitle": "이 작업의 컨텍스트 창",
@@ -26796,7 +26842,32 @@
     "keepEditing": "계속 편집",
     "discard": "변경 취소",
     "colors": {
-      "default": "기본 색상 (테마에 맞춤)"
+      "default": "기본 색상 (테마에 맞춤)",
+      "soft": "부드러운 색",
+      "vivid": "선명한 색",
+      "gradient": "그라데이션",
+      "peach": "복숭아",
+      "apricot": "살구",
+      "butter": "버터",
+      "lime": "라임",
+      "mint": "민트",
+      "aqua": "아쿠아",
+      "sky": "하늘",
+      "periwinkle": "페리윙클",
+      "lilac": "라일락",
+      "orchid": "난초",
+      "sakura": "벚꽃",
+      "rosy": "장미",
+      "gradient-sunset": "일몰",
+      "gradient-glow": "노을",
+      "gradient-grape": "포도",
+      "gradient-ocean": "바다",
+      "gradient-forest": "숲",
+      "gradient-lime": "라임",
+      "gradient-rainbow": "무지개",
+      "gradient-holo": "홀로그램",
+      "gradient-polar": "극지",
+      "gradient-tropic": "열대"
     },
     "directories": "프로젝트 디렉터리",
     "directoriesHint": "다음 턴부터 이 프로젝트의 모든 작업에 적용됩니다. 기존 작업별 디렉터리는 유지됩니다.",
