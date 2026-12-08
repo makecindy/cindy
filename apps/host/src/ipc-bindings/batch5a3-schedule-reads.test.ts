@@ -162,7 +162,7 @@ test('5A-3a: the four local projections retain shapes and remain read-only under
   f.clearGhosts();
   assert.deepEqual(await f.invoke(SCRIPT), ok({ statuses: [] }));
   assert.equal(f.counts().writableChecks, 0);
-  assert.ok(f.counts().reads > 0);
+  assert.equal(f.counts().reads, 2);
   assert.equal(f.storageWrites(), baseline);
   assert.equal(f.logs.some(log => log.outcome === 'result_mismatch'), false);
 });
@@ -203,12 +203,14 @@ test('5A-3a: disabling a Ghost in the same runtime before HTTP writeout updates 
   const gate = f.pauseReply();
   const pending = f.invoke(SCRIPT);
   await Promise.race([gate.entered, pending.then(() => assert.fail('response bypassed the reply latch'))]);
+  assert.equal(f.counts().reads, 1);
   f.disableFeishu();
   gate.release();
   const response = await pending;
   assert.equal(response.status, 200);
   assert.deepEqual(response.body.result.statuses.find((status: { capability: string }) => status.capability === 'feishu.read'),
     { capability: 'feishu.read', state: 'ghost-asleep', ghostName: 'Fixture Feishu' });
+  assert.equal(f.counts().reads, 2);
 });
 
 test('5A-3a: pending owner re-entry refuses every projection', { timeout: 15_000 }, async t => {

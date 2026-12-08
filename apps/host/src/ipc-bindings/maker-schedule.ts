@@ -277,8 +277,9 @@ export function makerScheduleIpcBindings(deps: MakerScheduleDeps): Record<string
       const ghosts = runtime?.readScheduleGhosts();
       return ghosts ? resolveScriptCapabilityStatuses(ghosts) : [];
     };
-    const result = { statuses: readStatuses() };
-    ctx.checkBeforeReply?.(async () => () => {
+    if (!ctx.checkBeforeReply) return { statuses: readStatuses() };
+    const result: { statuses: ReturnType<typeof readStatuses> } = { statuses: [] };
+    ctx.checkBeforeReply(async () => () => {
       result.statuses = readStatuses();
     });
     return result;
