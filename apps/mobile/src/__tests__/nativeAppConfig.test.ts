@@ -735,8 +735,38 @@ end
     const carplayPlugin = require(
       resolve(process.cwd(), 'plugins/with-carplay.js'),
     ) as {
+      patchAppDelegate(source: string, enabled?: boolean): string;
       patchSceneDelegate(source: string, enabled?: boolean): string;
     };
+
+    const baseAppDelegate = `internal import Expo
+import React
+
+@main
+class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {
+  public override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    reactNativeFactory = factory
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+}
+`;
+    const patchedAppDelegate = carplayPlugin.patchAppDelegate(baseAppDelegate, true);
+    expect(patchedAppDelegate).toContain('internal import CindyCarPlay');
+    expect(patchedAppDelegate).toContain('CindyCarPlayBootstrap.start =');
+    expect(patchedAppDelegate).toContain('configurationForConnecting connectingSceneSession: UISceneSession');
+    expect(patchedAppDelegate).toContain('CindyCarPlayBootstrap.sceneConfiguration(for: connectingSceneSession)');
+    expect(carplayPlugin.patchAppDelegate(patchedAppDelegate, true)).toBe(patchedAppDelegate);
+    expect(carplayPlugin.patchAppDelegate(patchedAppDelegate, false)).toBe(baseAppDelegate);
+
+    const easJson = JSON.parse(readFileSync(resolve(process.cwd(), 'eas.json'), 'utf8')) as {
+      build: Record<string, { env?: Record<string, string> }>;
+    };
+    expect(easJson.build['store-cn-base'].env?.CINDY_MOBILE_CARPLAY).toBe('1');
+    expect(easJson.build['store-global-base'].env?.CINDY_MOBILE_CARPLAY).toBe('1');
+    expect(easJson.build.adhoc.env?.CINDY_MOBILE_CARPLAY).toBeUndefined();
 
     const baseScene = `import Expo
 import UIKit

@@ -20,12 +20,19 @@ public class CindyCarPlayModule: Module {
   private var ownedScope: String?
   private var protectedDataObserver: NSObjectProtocol?
 
+  private static func isCarPlayEnabled() -> Bool {
+    let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
+    let scenes = manifest?["UISceneConfigurations"] as? [String: Any]
+    if scenes?["CPTemplateApplicationSceneSessionRoleApplication"] != nil {
+      return true
+    }
+    return CindyCarPlayBootstrap.hasConnectedScene
+  }
+
   public func definition() -> ModuleDefinition {
     Name("CindyCarPlay")
     Constants {
-      let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
-      let scenes = manifest?["UISceneConfigurations"] as? [String: Any]
-      return ["enabled": scenes?["CPTemplateApplicationSceneSessionRoleApplication"] != nil]
+      return ["enabled": Self.isCarPlayEnabled()]
     }
     Events("command", "connection", "protectedData")
     OnDestroy { [weak self] in
@@ -54,9 +61,7 @@ public class CindyCarPlayModule: Module {
       }
     }
     AsyncFunction("prepareConnectionCredentials") { () -> Bool in
-      let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
-      let scenes = manifest?["UISceneConfigurations"] as? [String: Any]
-      guard scenes?["CPTemplateApplicationSceneSessionRoleApplication"] != nil else { return false }
+      guard Self.isCarPlayEnabled() else { return false }
       let unlocked = await MainActor.run { UIApplication.shared.isProtectedDataAvailable }
       return try CindyCarPlayCredentialAccess.prepare(unlocked: unlocked)
     }

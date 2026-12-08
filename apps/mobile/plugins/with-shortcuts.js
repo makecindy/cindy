@@ -4,11 +4,13 @@ const {
   AndroidConfig,
   IOSConfig,
   withAndroidManifest,
+  withAppDelegate,
   withDangerousMod,
   withInfoPlist,
   withStringsXml,
   withXcodeProject,
 } = require('@expo/config-plugins');
+const withCarPlay = require('./with-carplay');
 
 const SOURCES = [
   'CindyShortcutEntities.swift',
@@ -261,6 +263,10 @@ module.exports = function withShortcuts(config) {
   });
 
   if (!hasCarPlayPlugin(config)) {
+    config = withAppDelegate(config, (mod) => {
+      mod.modResults.contents = withCarPlay.patchAppDelegate(mod.modResults.contents, true);
+      return mod;
+    });
     config = withDangerousMod(config, [
       'ios',
       async (mod) => {
@@ -271,7 +277,7 @@ module.exports = function withShortcuts(config) {
         );
         if (fs.existsSync(file)) {
           const current = fs.readFileSync(file, 'utf8');
-          fs.writeFileSync(file, patchSceneDelegate(current), 'utf8');
+          fs.writeFileSync(file, withCarPlay.patchSceneDelegate(current, true), 'utf8');
         }
         return mod;
       },

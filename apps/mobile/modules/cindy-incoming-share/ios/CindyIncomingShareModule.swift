@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import UIKit
 
 public final class CindyIncomingShareModule: Module {
   private var group: String {
@@ -9,35 +10,65 @@ public final class CindyIncomingShareModule: Module {
     }
   }
 
+  private func withBackgroundLockGuard<T>(_ operation: () throws -> T) throws -> T {
+    let lock = NSLock()
+    var taskId: UIBackgroundTaskIdentifier = .invalid
+    let endTask = {
+      lock.lock()
+      let current = taskId
+      taskId = .invalid
+      lock.unlock()
+      if current != .invalid {
+        UIApplication.shared.endBackgroundTask(current)
+      }
+    }
+    let started = UIApplication.shared.beginBackgroundTask(withName: "CindyIncomingShareLock") {
+      endTask()
+    }
+    lock.lock()
+    taskId = started
+    lock.unlock()
+    defer { endTask() }
+    return try operation()
+  }
+
   public func definition() -> ModuleDefinition {
     Name("CindyIncomingShare")
     let read = { (wait: Bool) throws -> String? in
-      try IncomingShareSlot.withStorage(group: self.group, wait: wait) { storage in
-        try IncomingShareSlot.read(storage.snapshot()) {
-          try storage.clear($0)
-        }.flatMap { String(data: $0, encoding: .utf8) }
+      try self.withBackgroundLockGuard {
+        try IncomingShareSlot.withStorage(group: self.group, wait: wait) { storage in
+          try IncomingShareSlot.read(storage.snapshot()) {
+            try storage.clear($0)
+          }.flatMap { String(data: $0, encoding: .utf8) }
+        }
       }
     }
     let ioQueue = DispatchQueue(label: "cindy.incoming-share.read")
     let clear = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
-      try IncomingShareSlot.withStorage(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
-        try storage.clear(Data(expected.utf8))
+      try self.withBackgroundLockGuard {
+        try IncomingShareSlot.withStorage(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
+          try storage.clear(Data(expected.utf8))
+        }
       }
     }
     let discard = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
       let bytes = Data(expected.utf8)
-      return try IncomingShareSlot.discard(bytes) { expected in
-        try IncomingShareSlot.withStorage(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
-          try storage.clear(expected)
+      return try self.withBackgroundLockGuard {
+        try IncomingShareSlot.discard(bytes) { expected in
+          try IncomingShareSlot.withStorage(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
+            try storage.clear(expected)
+          }
         }
       }
     }
     let completeDiscard = { (expected: String) throws -> Bool in
       let bytes = Data(expected.utf8)
-      return try IncomingShareSlot.completeDiscard(bytes) { expected in
-        try IncomingShareSlot.withStorage(group: self.group, wait: true, retryTimeoutMs: 0) { storage in
-          guard IncomingShareSlot.isRejected(expected) else { return false }
-          return try storage.clear(expected)
+      return try self.withBackgroundLockGuard {
+        try IncomingShareSlot.completeDiscard(bytes) { expected in
+          try IncomingShareSlot.withStorage(group: self.group, wait: true, retryTimeoutMs: 0) { storage in
+            guard IncomingShareSlot.isRejected(expected) else { return false }
+            return try storage.clear(expected)
+          }
         }
       }
     }

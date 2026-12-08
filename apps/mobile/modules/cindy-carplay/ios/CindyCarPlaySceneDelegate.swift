@@ -842,11 +842,26 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   }
 }
 
+@objc(CindyCarPlayUnsupportedSceneDelegate)
+public final class CindyCarPlayUnsupportedSceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+  public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
+                                      didConnect interfaceController: CPInterfaceController) {
+    let fallback = CPListTemplate(title: "Cindy", sections: [])
+    interfaceController.setRootTemplate(fallback, animated: false, completion: nil)
+  }
+}
+
+extension CindyCarPlayUnsupportedSceneDelegate {
+  public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
+                                      didDisconnect interfaceController: CPInterfaceController) {}
+}
+
 @available(iOS 26.4, *)
 @objc(CindyCarPlaySceneDelegate)
 public final class CindyCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
   public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
                                       didConnect interfaceController: CPInterfaceController) {
+    CindyCarPlayBootstrap.markSceneConnected()
     CindyCarPlayBootstrap.ensureStarted()
     CarPlayVoiceController.shared.connect(
       interfaceController,

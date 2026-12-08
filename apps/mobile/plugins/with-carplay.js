@@ -44,15 +44,36 @@ const appExtension = `reactNativeFactory = factory
       factory.startReactNative(withModuleName: "main", in: window, launchOptions: launchOptions)
     }`;
 
+const appSceneConfigAnchor = `return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }`;
+
+const appSceneConfigExtension = `${appSceneConfigAnchor}
+
+  public func application(
+    _ application: UIApplication,
+    configurationForConnecting connectingSceneSession: UISceneSession,
+    options: UIScene.ConnectionOptions
+  ) -> UISceneConfiguration {
+    CindyCarPlayBootstrap.sceneConfiguration(for: connectingSceneSession)
+  }`;
+
 function patchAppDelegate(source, enabled = true) {
-  source = source.replace(/^(?:internal )?import CindyCarPlay\n/m, '').replace(appExtension, 'reactNativeFactory = factory');
+  source = source
+    .replace(/^(?:internal )?import CindyCarPlay\n/m, '')
+    .replace(appExtension, 'reactNativeFactory = factory')
+    .replace(appSceneConfigExtension, appSceneConfigAnchor);
   if (!enabled) return source;
   const anchor = 'reactNativeFactory = factory';
   if (!source.includes(anchor)) throw new Error('CarPlay: Expo factory setup changed; review shared-root integration');
-  return 'internal import CindyCarPlay\n' + source.replace(anchor, appExtension);
+  if (!source.includes(appSceneConfigAnchor)) {
+    throw new Error('CarPlay: Expo AppDelegate launch return changed; review scene configuration routing');
+  }
+  return 'internal import CindyCarPlay\n' + source
+    .replace(anchor, appExtension)
+    .replace(appSceneConfigAnchor, appSceneConfigExtension);
 }
 function patchSceneDelegate(source, enabled = true) {
-  const hadCarPlay = source.includes('CindyCarPlayBootstrap');
+  const hadCarPlay = source.includes(sceneExtension);
   if (hadCarPlay) {
     source = source
       .replace(/^(?:internal )?import CindyCarPlay\n/m, '')
