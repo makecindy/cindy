@@ -24263,6 +24263,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     delete normalized.orcaReportDeliveryFence;
     delete normalized.mergedDeliveryClientIds;
     if (normalized.durableDelivery !== true) delete normalized.durableDelivery;
+    if (normalized.voiceDictation !== true) delete normalized.voiceDictation;
     delete normalized.toolsDisabled;
     delete normalized.feishuCardReply;
     delete normalized.directSessionRecovery;

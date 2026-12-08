@@ -390,6 +390,90 @@ describe('renderer input queue facade', () => {
     expect(snap.isFirstMessage).toBe(false);
   });
 
+  it('marks only dictated composer sends; typed queue items keep their exact shape', async () => {
+    const sid = `voice-${Math.random().toString(36).slice(2, 8)}`;
+    const identity = (clientId: string) => ({ clientId, createdAt: '2026-12-07T00:00:00.000Z' });
+
+    makerChatStore.sendMessage(sid, 'same text', MODEL, EFFORT, PERM, WD, undefined, undefined, {
+      firstMessageIdentity: identity('typed'),
+    });
+    makerChatStore.sendMessage(sid, 'same text', MODEL, EFFORT, PERM, WD, undefined, undefined, {
+      firstMessageIdentity: identity('dictated'),
+      voiceDictation: true,
+    });
+    await makerChatStore.steerMessage(sid, 'steer text', MODEL, EFFORT, PERM, WD, undefined, undefined, {
+      voiceDictation: true,
+    });
+    await flushPromises();
+
+    const items = input.enqueue.mock.calls.map((call) => call[1] as AgentInputQueuedMessage);
+    const typed = items.find((item) => item.clientId === 'typed')!;
+    const dictated = items.find((item) => item.clientId === 'dictated')!;
+    expect('voiceDictation' in typed).toBe(false);
+    expect(dictated.voiceDictation).toBe(true);
+    const { voiceDictation: _marker, ...dictatedWithoutMarker } = dictated;
+    const normalize = (item: object) => JSON.stringify(item).replace(/"(typed|dictated)"/g, '"<id>"');
+    expect(normalize(dictatedWithoutMarker)).toBe(normalize(typed));
+    expect(dictated.persistedContent).toBe(typed.persistedContent);
+    expect(JSON.stringify(dictated.chatMessage)).not.toContain('voiceDictation');
+    expect(input.steer).toHaveBeenCalledWith(
+      sid,
+      expect.objectContaining({ text: 'steer text', voiceDictation: true }),
+      { touchUserSend: true },
+    );
+  });
+
+  it('keeps the voice dictation marker when a queued row is edited', async () => {
+    const dictated = { ...queued('q-voice', 'dictated text'), voiceDictation: true as const };
+    const typed = queued('q-typed', 'typed text');
+
+    makerChatStore.initGlobalListeners();
+    for (const item of [dictated, typed]) {
+      const sid = `voice-edit-${item.clientId}-${Math.random().toString(36).slice(2, 8)}`;
+      projectionHandler?.(projection(sid, { pendingQueue: [item] }));
+      await makerChatStore.updateQueueItemContent(sid, item.clientId, {
+        content: {
+          text: `${item.text} edited`,
+          mentions: [],
+          hasQuotes: false,
+          agentReferences: [],
+          pastedTextRanges: [],
+          slashCommandRanges: [],
+        },
+        files: [],
+      });
+    }
+
+    const replacements = input.updateContent.mock.calls.map((call) => call[2] as AgentInputQueuedMessage);
+    expect(replacements.find((item) => item.clientId === 'q-voice')?.voiceDictation).toBe(true);
+    expect('voiceDictation' in replacements.find((item) => item.clientId === 'q-typed')!).toBe(false);
+  });
+
+  it('marks a typed queued row once the edit adds dictated text', async () => {
+    const typed = queued('q-typed-then-voice', 'typed text');
+    const sid = `voice-edit-added-${Math.random().toString(36).slice(2, 8)}`;
+
+    makerChatStore.initGlobalListeners();
+    projectionHandler?.(projection(sid, { pendingQueue: [typed] }));
+    await makerChatStore.updateQueueItemContent(sid, typed.clientId, {
+      content: {
+        text: 'typed text plus dictated words',
+        mentions: [],
+        hasQuotes: false,
+        agentReferences: [],
+        pastedTextRanges: [],
+        slashCommandRanges: [],
+      },
+      files: [],
+      voiceDictation: true,
+    });
+
+    const replacement = input.updateContent.mock.calls
+      .map((call) => call[2] as AgentInputQueuedMessage)
+      .find((item) => item.clientId === typed.clientId);
+    expect(replacement?.voiceDictation).toBe(true);
+  });
+
   it('clears first-message state when main broadcasts the persisted user row', () => {
     const sid = `db-user-${Math.random().toString(36).slice(2, 8)}`;
 

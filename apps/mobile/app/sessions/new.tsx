@@ -29,6 +29,11 @@ import {
   finishNewSessionVoiceRecording,
   newSessionVoiceComposerProps,
 } from '@/session/newSessionVoiceInput';
+import {
+  NEW_SESSION_VOICE_DICTATION_SCOPE,
+  applyNewSessionVoiceDictation,
+  useNewSessionVoiceDictationMarks,
+} from '@/session/useNewSessionVoiceDictation';
 import { durableOutboxUploadUri } from '@/session/durableOutboxFiles';
 import { completeCreationAttachments, handoffNewSessionAttachments, creationEditorAttachment, creationEditorAttachments, uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
@@ -1101,6 +1106,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const latestUploadError = useRef<string | null>(null);
   const outboxRecoveryRef = useRef<DurableOutboxRecord | null>(null);
   const userTouchedDeviceRef = useRef(false);
+  const {
+    marks: voiceDictationMarks,
+    noteRestoredFirstMessage: noteRestoredVoiceDictation,
+  } = useNewSessionVoiceDictationMarks(draft.firstMessage);
   const restoreCreationDraft = useCallback((
     saved: NewSessionDraft,
     files: RemoteSerializedAttachment[],
@@ -1132,7 +1141,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       plan,
       controlledDeviceId,
     );
-  }, []);
+    noteRestoredVoiceDictation(saved);
+  }, [noteRestoredVoiceDictation]);
   const leaveForeignOutboxRecovery = useCallback(() => {
     const record = outboxRecoveryRef.current;
     if (!record || record.accountId === getMobileAuthOwner().accountKey) return false;
@@ -2238,12 +2248,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const end = action.text.length;
     holdToTalkCreatePendingRef.current = action.type === 'send' ? action.text : null;
     patchDraft({ firstMessage: action.text });
+    voiceDictationMarks.mark(NEW_SESSION_VOICE_DICTATION_SCOPE);
     firstMessageSelectionRef.current = { start: end, end };
     setFirstMessageSelection({ start: end, end });
     if (action.type !== 'edit') return;
     if (composerPillOpen.onCollapsedPress) composerPillOpen.onCollapsedPress();
     else requestAnimationFrame(() => firstMessageInputRef.current?.focus());
-  }, [composerPillOpen.onCollapsedPress, patchDraft]);
+  }, [composerPillOpen.onCollapsedPress, patchDraft, voiceDictationMarks]);
   const holdToTalk = useComposerHoldToTalk({
     enabled: canHoldToTalk({
       editable: !creating && !creationPending,
@@ -4118,6 +4129,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       voiceStartupInFlightRef.current = true;
       void openLink(selectedDeviceId).catch(() => undefined);
       const currentDraft = firstMessageRef.current;
+      const voiceRun = voiceDictationMarks.beginVoiceRun(NEW_SESSION_VOICE_DICTATION_SCOPE, currentDraft);
       const initialSelection = { ...firstMessageSelectionRef.current };
       void refreshMobileVoiceDictionary(selectedDeviceId, () => maker.getVoiceDictionary());
       const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(selectedDeviceId) ?? Promise.resolve(null));
@@ -4171,7 +4183,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         },
         localVoiceInputHistory: () => localVoiceInputHistory,
         readCurrentDraft: () => firstMessageRef.current,
-        onDraftChanged: (text, selection, replacement) => publishNewSessionVoiceDraft(voiceSelectionInput, text, selection, replacement),
+        onDraftChanged: (text, selection, replacement) => {
+          publishNewSessionVoiceDraft(voiceSelectionInput, text, selection, replacement);
+          voiceDictationMarks.noteVoiceDraft(voiceRun, text);
+        },
         onStateChanged: (next) => {
           if (voiceStartupSeqRef.current !== startupSeq) return;
           if (next === 'listening') playHaptic('commit');
@@ -4244,7 +4259,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setVoiceError(formatRemoteError(err));
       return false;
     }
-  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, openLink, selectedDeviceId, setFirstMessageDraft, showVoiceSpeakerFiltered, voiceIsProcessing, voiceState]);
+  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, openLink, selectedDeviceId, setFirstMessageDraft, showVoiceSpeakerFiltered, voiceDictationMarks, voiceIsProcessing, voiceState]);
 
   const finishVoiceRecording = useCallback(async (): Promise<string | null> => {
     return finishNewSessionVoiceRecording({ voiceStopInFlightRef, voiceControllerSessionRef, voiceRecordingActiveRef, voiceState, voiceStartupSeqRef, voiceStartupInFlightRef, firstMessageSelectionRef, firstMessageInputRef, setVoiceState, setVoiceError, requestAnimationFrame, formatRemoteError });
@@ -4284,6 +4299,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ]);
       if (voiceRetryRunSeqRef.current !== retryRunSeq) return;
       const currentDraft = firstMessageRef.current;
+      const voiceRun = voiceDictationMarks.beginVoiceRun(NEW_SESSION_VOICE_DICTATION_SCOPE, currentDraft);
       const initialSelection = { ...firstMessageSelectionRef.current };
       const selectionBefore = takeRefinementContextTail(currentDraft.slice(0, initialSelection.start));
       const selectionAfter = currentDraft.slice(initialSelection.end, initialSelection.end + 1200);
@@ -4313,6 +4329,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onDraftChanged: (text, selection, replacement) => {
           if (voiceRetryRunSeqRef.current !== retryRunSeq) return;
           publishNewSessionVoiceDraft(voiceSelectionInput, text, selection, replacement);
+          voiceDictationMarks.noteVoiceDraft(voiceRun, text);
         },
         onStateChanged: (next) => {
           if (voiceRetryRunSeqRef.current !== retryRunSeq) return;
@@ -4355,7 +4372,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (voiceRetryAbortRef.current === retryAbort) voiceRetryAbortRef.current = null;
       voiceStopInFlightRef.current = false;
     }
-  }, [auth, clearVoiceSpeakerFiltered, failedVoiceRetry, selectedDeviceId, setVoiceState, voiceIsProcessing, voiceState]);
+  }, [auth, clearVoiceSpeakerFiltered, failedVoiceRetry, selectedDeviceId, setVoiceState, voiceDictationMarks, voiceIsProcessing, voiceState]);
 
   const openVoiceSettings = useCallback(() => {
     void Linking.openSettings().catch((err) => {
@@ -5238,6 +5255,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         if (latestDraftText === null) return;
         effectiveDraft = { ...effectiveDraft, firstMessage: latestDraftText };
       }
+      effectiveDraft = applyNewSessionVoiceDictation(
+        effectiveDraft, voiceDictationMarks.has(NEW_SESSION_VOICE_DICTATION_SCOPE));
       await waitForPastePlaceholdersSettled();
       if (!isCurrentOwner() || !ensureDeviceAlive() || !navigation.isFocused()) return;
       const sendAttachments = [...attachmentsRef.current];
