@@ -9,7 +9,7 @@ import { COMPANION_CLOUD_IPC } from './hostIpcEntries/companionCloud.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { GIT_GITHUB_IPC } from './hostIpcEntries/gitGithub.js';
-import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
+import { GIT_WORKTREE_IPC, WORKTREE_LIFECYCLE_IPC } from './hostIpcEntries/gitWorktree.js';
 import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
 import { LEARN_IPC } from './hostIpcEntries/learn.js';
 import { LOCAL_DB_RECORDS_IPC } from './hostIpcEntries/localDbRecords.js';
@@ -233,6 +233,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
   'skillhub': SKILLHUB_IPC,
+  'worktree-lifecycle': WORKTREE_LIFECYCLE_IPC,
 };
 
 const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0);

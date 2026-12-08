@@ -97,6 +97,10 @@ test('custom provider replies are scoped for every channel', () => {
   assertCompleteReplyFamily('provider-custom');
 });
 
+test('worktree lifecycle replies are scoped for every channel', () => {
+  assertCompleteReplyFamily('worktree-lifecycle');
+});
+
 test('companion cloud replies are scoped for every channel', () => {
   const family = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'companion-cloud');
   const channels = HOST_IPC_FAMILIES['companion-cloud'].map(entry => entry.channel).sort();

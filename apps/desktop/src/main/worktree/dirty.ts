@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+import { createReadOnlyGitBudget, readOnlyGitExec, readOnlyStatusArgs } from './readOnlyGit';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget';
 import { createLogger } from '../logger';
 
@@ -107,16 +108,22 @@ async function hasInitializedSubmodule(
   return false;
 }
 
-export async function isIncompleteCheckoutWorktreeDirty(worktreePath: string): Promise<boolean> {
+export async function isIncompleteCheckoutWorktreeDirty(
+  worktreePath: string,
+  assertWriteAllowed?: () => void,
+): Promise<boolean> {
   let tmpDir: string | null = null;
   try {
     const cached = await gitExec(
-      ['diff', '--cached', '--diff-filter=AMCRTU', '--name-only'],
+      ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--diff-filter=AMCRTU', '--name-only'],
       worktreePath,
       { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } },
     );
     if (cached.stdout.trim().length > 0) return true;
 
+    const budget = assertWriteAllowed ? createReadOnlyGitBudget() : undefined;
+    const statusArgs = budget ? await readOnlyStatusArgs(worktreePath, budget) : undefined;
+    assertWriteAllowed?.();
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-wt-index-'));
     const tmpIndex = path.join(tmpDir, 'index');
     const indexEnv = {
@@ -126,11 +133,11 @@ export async function isIncompleteCheckoutWorktreeDirty(worktreePath: string): P
     };
     await gitExec(['read-tree', 'HEAD'], worktreePath, { extraEnv: indexEnv });
     if (await hasInitializedSubmodule(worktreePath, indexEnv)) return true;
-    const { stdout } = await gitExec(
-      ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'],
-      worktreePath,
-      { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER },
-    );
+    const args = statusArgs ? [...statusArgs, '--porcelain=v1', '-z', '--untracked-files=all']
+      : ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'];
+    const listing = { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER };
+    const { stdout } = budget ? await readOnlyGitExec(args, worktreePath, budget, listing)
+      : await gitExec(args, worktreePath, listing);
     for (const entry of stdout.split('\0')) {
       if (!entry) continue;
       if (!entry.startsWith(' D ')) return true;
