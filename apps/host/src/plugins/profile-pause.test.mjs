@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import syncFs from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -12,6 +13,7 @@ import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPu
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
+import { pluginInstanceRegistryPath } from '../../../desktop/src/main/cindy-brain/pluginInstanceRegistry.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.ts';
@@ -23,6 +25,7 @@ import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts'
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createHostToolService } from '../agent/host-tools.ts';
+import { makerScheduleIpcBindings } from '../ipc-bindings/maker-schedule.ts';
 import { createHostConfirmations } from '../host-confirmations.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostProfileCoexistenceMonitor } from '../agent/profile-coexistence.ts';
@@ -86,7 +89,7 @@ const nodeWorker = String.raw`
   });
 `;
 
-async function fixture(t, { executable, resident = true, node = false, services = false, restartWithJournal = false, retainedBuiltin = false, badge = false, onCleaned } = {}) {
+async function fixture(t, { executable, resident = true, node = false, services = false, restartWithJournal = false, retainedBuiltin = false, badge = false, ghostId = 'pause-fixture', onCleaned } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-pause-'));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -110,7 +113,7 @@ async function fixture(t, { executable, resident = true, node = false, services 
   cleanup.after(() => manager.disposeNotificationIndex());
   const zip = new JSZip();
   zip.file('ghost.json', JSON.stringify({
-    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'pause-fixture',
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: ghostId,
     name: 'Pause fixture', kind: 'chip', version: '1.0.0', entry: 'main.js',
     settingsHtml: 'panel.html', ...(resident ? { launch: 'resident' } : {}),
     subscribe: { hooks: ['will-tool-call', 'did-tool-result'], topics: ['session'] },
@@ -1286,6 +1289,7 @@ test('resume finishes post-uninstall cleanup registered by an in-flight uninstal
 
 test('review schedule ghost status during desktop hold', async t => {
   const f = await fixture(t, { resident: false });
+  assert.ok(f.manager.ensureNamespaceMigrationCensus());
   await f.runtime.reconcile();
   const view = () => f.runtime.readScheduleGhosts()?.find(g => g.id === f.installed.manifest.id)?.enabled;
   assert.equal(view(), true);
@@ -1305,4 +1309,119 @@ test('review schedule ghost status during desktop hold', async t => {
   f.desktopExited();
   assert.equal(await f.runtime.resumeAfterDesktop(), true);
   await reads();
+});
+
+async function scheduleGhostFixture(t) {
+  const f = await fixture(t, { resident: false, ghostId: 'xd-feishu' });
+  await f.runtime.reconcile();
+  assert.ok(f.manager.ensureNamespaceMigrationCensus());
+  f.desktopEntered();
+  f.hold();
+  const invoke = makerScheduleIpcBindings({
+    assertWritable: () => assert.fail('status must be read-only'),
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+    getScheduleOperations: () => null,
+    getScheduleGhosts: () => f.runtime,
+  })['maker:schedule:script-capability-status'];
+  const statuses = () => invoke([], {
+    owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal,
+  }).statuses;
+  const initial = statuses();
+  assert.deepEqual(initial.find(status => status.capability === 'feishu.read'), { capability: 'feishu.read', state: 'ok' });
+  assert.deepEqual(initial.find(status => status.capability === 'jira.read'),
+    { capability: 'jira.read', state: 'ghost-missing', ghostName: 'xd-atlassian' });
+  const registry = pluginInstanceRegistryPath(f.manager.approvalStateRoot());
+  for (const method of ['list', 'listAsync', 'listReadOnly', 'ensureNamespaceMigrationCensus']) {
+    t.mock.method(f.manager, method, () => assert.fail('status must not scan or rebuild the registry'));
+  }
+  return { ...f, registry, statuses };
+}
+
+for (const schemaVersion of [1, 2]) {
+  test(`schedule Ghost status is empty for an empty v${schemaVersion} registry before census`, async t => {
+    const f = await scheduleGhostFixture(t);
+    const data = JSON.stringify({ schemaVersion, instances: {}, ...(schemaVersion === 2 ? { census: null } : {}) });
+    const versionPath = schemaVersion === 1
+      ? path.join(path.dirname(f.registry), 'plugin-instances.v1.json') : f.registry;
+    await fs.rm(f.registry);
+    await fs.writeFile(versionPath, data);
+    assert.deepEqual(f.statuses(), []);
+    assert.equal(await fs.readFile(versionPath, 'utf8'), data);
+  });
+}
+
+test('schedule Ghost status is empty if the registry file is missing', async t => {
+  const f = await scheduleGhostFixture(t);
+  await fs.rm(f.registry);
+  assert.deepEqual(f.statuses(), []);
+  await assert.rejects(fs.stat(f.registry), { code: 'ENOENT' });
+});
+
+test('schedule Ghost status is empty if the disabled marker point read fails with EIO', async t => {
+  const f = await scheduleGhostFixture(t);
+  const marker = path.join(f.installed.dir, '.disabled');
+  const lstat = syncFs.lstatSync;
+  let hit = false;
+  t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
+    if (name === marker) {
+      hit = true;
+      throw Object.assign(new Error('injected marker read failure'), { code: 'EIO' });
+    }
+    return lstat(name, ...args);
+  });
+  assert.deepEqual(f.statuses(), []);
+  assert.equal(hit, true);
+});
+
+test('schedule Ghost status is empty if the owner generation changes during a point read', async t => {
+  const f = await scheduleGhostFixture(t);
+  const marker = path.join(f.installed.dir, '.disabled');
+  const lstat = syncFs.lstatSync;
+  let hit = false;
+  t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
+    if (name === marker && !hit) {
+      hit = true;
+      commitVolatileAppSession('local', null, true);
+    }
+    return lstat(name, ...args);
+  });
+  assert.deepEqual(f.statuses(), []);
+  assert.equal(hit, true);
+});
+
+test('schedule Ghost status is empty if the install receipt point read fails with EIO', async t => {
+  const f = await scheduleGhostFixture(t);
+  const segments = installedGhostPhysicalRelId(f.installed).split('/');
+  const receipt = path.join(path.dirname(f.registry), ...segments.slice(0, -1), `${segments.at(-1)}.json`);
+  assert.ok((await fs.stat(receipt)).isFile());
+  const open = syncFs.openSync;
+  let hit = false;
+  t.mock.method(syncFs, 'openSync', (name, ...args) => {
+    if (name === receipt) {
+      hit = true;
+      throw Object.assign(new Error('injected receipt read failure'), { code: 'EIO' });
+    }
+    return open(name, ...args);
+  });
+  assert.deepEqual(f.statuses(), []);
+  assert.equal(hit, true);
+});
+
+test('schedule Ghost status is empty if the registry identity changes during a point read', async t => {
+  const f = await scheduleGhostFixture(t);
+  const marker = path.join(f.installed.dir, '.disabled');
+  const replacement = path.join(path.dirname(f.registry), 'replacement.json');
+  await fs.copyFile(f.registry, replacement);
+  const lstat = syncFs.lstatSync;
+  let hit = false;
+  t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
+    if (name === marker && !hit) {
+      hit = true;
+      syncFs.renameSync(replacement, f.registry);
+    }
+    return lstat(name, ...args);
+  });
+  assert.deepEqual(f.statuses(), []);
+  assert.equal(hit, true);
 });

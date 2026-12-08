@@ -2107,13 +2107,16 @@ export class GhostManager {
   }
 
   private isDisabledMarkerPresentSync(dir: string): boolean {
+    return this.readDisabledMarkerPresenceSync(dir) ?? true;
+  }
+
+  private readDisabledMarkerPresenceSync(dir: string): boolean | null {
     const marker = path.join(dir, DISABLED_MARKER_FILE);
     try {
       classifyGhostDirEntrySync(marker);
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      return true;
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? false : null;
     }
   }
 
@@ -2653,26 +2656,49 @@ export class GhostManager {
 
   readRegisteredGhostStates(): ReadonlyArray<{ id: string; name: string; enabled: boolean }> | null {
     try {
+      const owner = this.ownerContextKey;
+      const mutation = this.mutationTail;
       const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
-      if (this.activeMutationContext || this.ownerContextKeyForRoots(contentRoot, stateRoot) !== this.ownerContextKey) return null;
-      const read = createPluginInstanceRegistryStore(pluginInstanceRegistryPath(stateRoot)).read();
-      if (read.kind !== 'ok') return null;
+      if (this.activeMutationContext || this.ownerContextKeyForRoots(contentRoot, stateRoot) !== owner) return null;
+      const registryFile = pluginInstanceRegistryPath(stateRoot);
+      const readVersion = (file: string, isDirectory: boolean) => {
+        const stat = fs.lstatSync(file, { bigint: true });
+        if (stat.ino === 0n || !(isDirectory ? stat.isDirectory() : stat.isFile())) {
+          throw new Error('Unable to verify Ghost roster identity');
+        }
+        return [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs, stat.mtimeNs, stat.size].join(':');
+      };
+      const inputs = [
+        { file: registryFile, isDirectory: false },
+        { file: contentRoot, isDirectory: true },
+        { file: stateRoot, isDirectory: true },
+      ].map(input => ({ ...input, version: readVersion(input.file, input.isDirectory) }));
+      const read = createPluginInstanceRegistryStore(registryFile).read();
+      if (read.kind !== 'ok' || !read.registry.census) return null;
+      const installed = Object.values(read.registry.instances).filter(record => record.active);
+      const installedIds = new Set(installed.map(record => record.contentRelId));
+      if (read.registry.census.pendingRelIds.some(id => !installedIds.has(id))) return null;
       const receipts = new GhostInstallReceiptStore(() => stateRoot);
       const states = [];
-      for (const record of Object.values(read.registry.instances)) {
-        if (!record.active) continue;
+      for (const record of installed) {
         const relId = record.contentRelId;
         const identity = parsePluginInstallRelId(relId);
         if (identity?.ghostId !== record.ghostId || !assertManagedPluginParentSync(contentRoot, relId)
           || receipts.readPendingMutationSync(relId).state !== 'missing') return null;
         const dir = path.join(contentRoot, relId);
-        if (classifyGhostDirEntrySync(dir) !== 'directory') return null;
+        inputs.push({ file: dir, isDirectory: true, version: readVersion(dir, true) });
         const approval = this.readApproval(relId, () => receipts.read(relId));
         if (approval.state !== 'approved' || approval.receipt.id !== record.ghostId
           || approval.receipt.revision !== record.receiptRevision) return null;
+        const disabled = this.readDisabledMarkerPresenceSync(dir);
+        if (disabled === null) return null;
         const { manifest, enabled } = approval.receipt;
-        states.push({ id: manifest.id, name: manifest.name, enabled: !findFeatureRetirement(manifest) && this.effectiveEnabled(dir, enabled) });
+        states.push({ id: manifest.id, name: manifest.name, enabled: enabled && !disabled && !findFeatureRetirement(manifest) });
       }
+      const roots = this.resolvePhysicalRoots(true);
+      if (inputs.some(input => readVersion(input.file, input.isDirectory) !== input.version)
+        || this.mutationTail !== mutation || this.ownerContextKey !== owner
+        || this.ownerContextKeyForRoots(roots.contentRoot, roots.stateRoot) !== owner) return null;
       return states;
     } catch {
       return null;
