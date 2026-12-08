@@ -1247,8 +1247,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           );
         }
         try {
-          // A native session that still needs a scrub must go through context
-          // recovery above. A plain restart carries the same native id forward.
           const replacement = { ...(createOpts as CreateOpts), id: sessionId };
           await deps.reconcileCreateOptsWithDb?.(sessionId, replacement);
           const blocked = checkSharedNativeResume(sessionId, replacement);
