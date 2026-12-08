@@ -1,0 +1,9 @@
+{
+  "maker:plugin-setup:submit-inline": "93541e6133cbae70",
+  "maker:plugins:clear-enabled": "324702e240f6c8ca",
+  "maker:plugins:clear-project-enabled": "1da0f5d1bf32dd7f",
+  "maker:plugins:get-state": "28a9ed6b1d64b17b",
+  "maker:plugins:list": "4cd3458987ae4628",
+  "maker:plugins:set-enabled": "fc41308af6c6f873",
+  "maker:plugins:set-project-enabled": "059392ca166fc708"
+}

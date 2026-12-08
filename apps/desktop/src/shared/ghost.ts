@@ -7289,6 +7289,7 @@ export type GhostPipeEventPush =
       formChange?: boolean;
       modelSelection?: GhostCardModelSelection;
       spawnCallId: string;
+      clickId?: string;
       ts: number;
     };
 
