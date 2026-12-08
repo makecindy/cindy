@@ -14,7 +14,7 @@ import {
   taskActionInputGuard,
   type TaskActionDeliveryGuard,
 } from '../../maker-ipc/taskActionAuthorization.js';
-import { validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
+import { releaseRemoteTaskActionReceipt, renewTaskActionLeases, setTaskActionLeaseTransport, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
 import { runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
@@ -225,6 +225,41 @@ function createRoundTripFixture(
 }
 
 describe('createRemoteSessionControl', () => {
+  it.each(['steer', 'queue-update'] as const)('can revoke a leased %s that timed out before admission', async action => {
+    let authorized = true;
+    let receiptId = '';
+    const deviceId = 'timeout-' + action;
+    const remote = createRemoteSessionControl({
+      captureAccess: () => () => { if (!authorized) throw new Error('signed out'); },
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: async (_device, _channel, args) => {
+        const wire = args[0] as { action: string; taskActionReceipt: string };
+        if (wire.action === 'task-action-capability') {
+          return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1, sessionControlVersion: 1 } };
+        }
+        receiptId = wire.taskActionReceipt;
+        throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out before admission'), { inFlight: true });
+      },
+    });
+    const updateLease = vi.fn(async (_device: string, request: Record<string, unknown>): Promise<InvokeResultPayload> =>
+      ({ ok: true, result: { unknown: request.renew } }));
+    try {
+      const input = { deviceId, sessionId: 'studio-task', callerSessionId: 'lead-1', message: 'ping' };
+      const result = action === 'steer' ? await remote.steerSession(input)
+        : await remote.updateQueuedMessage({ ...input, queuedMessageId: 'q-1' });
+      expect(result).toMatchObject({ ok: false, errorCode: action === 'steer' ? 'DELIVERY_UNKNOWN' : 'REMOTE_RESULT_UNKNOWN' });
+      setTaskActionLeaseTransport(updateLease);
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [receiptId], revoke: [] });
+      authorized = false;
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [], revoke: [receiptId] });
+    } finally {
+      setTaskActionLeaseTransport(null);
+      if (receiptId) releaseRemoteTaskActionReceipt(receiptId);
+    }
+  });
+
   it('preserves a retry-not-started receipt across real transport ends without replay', async () => {
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {

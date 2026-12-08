@@ -51,7 +51,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 ## 跨电脑任务动作租约（单方面发送）
 
 - 接收端在 `task-action-capability` 申报 `taskActionLease: 1`。发起端看到该位时，在 `send`、`create`、`steer`、`queue-update` 请求上带 `taskActionLease: 1`；接收端按「发起设备 + `taskActionReceipt`」在本机开租约，投递和延迟派发前只查本机租约，不再回调发起端 `validate-task-action`。缺位的旧接收端照旧反向验票，旧发起端发来的请求照旧走 `validate`。
-- 续约只走发起端到接收端方向：同一通道追加 `{ action: 'task-action-lease', renew: string[], revoke: string[] }`，每批最多 256 个、每个 1–128 字符，返回 `{ settled, unknown }`。发起端每 3 秒在本机复核授权，失效立即撤销，其余每 10 秒续约一次。接收端租约 25 秒未续约时最多再等 20 秒，仍无续约即拒绝投递；租约最长 1 小时。`settled` 表示已派发或已结束，发起端据此释放票据；`unknown` 只在请求已发出后才释放。不新增通道、relay 帧或服务端改动，接收端仍须允许同账号设备控制。
+- 续约只走发起端到接收端方向：同一通道追加 `{ action: 'task-action-lease', renew: string[], revoke: string[] }`，每批最多 256 个、每个 1–128 字符，返回 `{ settled, unknown }`。发起端每 3 秒在本机复核授权，失效立即撤销，其余每 10 秒续约一次。接收端租约 25 秒未续约时最多再等 20 秒，仍无续约即拒绝投递；租约最长 1 小时。`settled` 表示已派发或已结束，发起端据此释放票据；只有发起端在本次续约发出前已收到原请求的成功回执，且票据未进入撤销流程时，才可根据 `unknown` 释放票据。超时等结果不明时继续保留票据并复核授权，直至终态或到期。不新增通道、relay 帧或服务端改动，接收端仍须允许同账号设备控制。
 - 发起电脑没有允许同账号设备控制，或撤销过目标电脑的控制权限时，会话发送方追加 `sender.replyUnavailable: true`，接收端写入 `origin.replyUnavailable`，提示目标任务把结果留在任务里而不是回发。旧接收端忽略该字段。目标为旧版本且本机不接受控制时，发起端在发送前返回 `UNSUPPORTED_CAPABILITY`，不发出消息。
 - `send_to_session` 结果追加可选 `reply_access`（`remote_control_off`、`controller_revoked`）、`reply_access_prompt` 和 `reply_access_note`，失败结果在 `data` 里附 `target_device_id`。桌面端据此在这条回复下提示允许；同一任务对同一目标电脑的成功发送只提示一次，未发出时每次提示。手机端忽略这些字段。
 

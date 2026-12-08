@@ -17,8 +17,8 @@ import type {
 import type { CapturedAgentRequest } from '../maker-ipc/forwardedRequest.js';
 import {
   assertRemoteTaskActionReceiptCurrent,
+  confirmRemoteTaskActionReceiptAdmission,
   issueRemoteTaskActionReceipt,
-  markRemoteTaskActionReceiptSent,
   releaseRemoteTaskActionReceipt,
 } from '../maker-ipc/remoteTaskActionReceipt.js';
 import { TASK_ACTION_LEASE_VERSION } from '../maker-ipc/taskActionLease.js';
@@ -447,8 +447,6 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
             throw error;
           }
         },
-      }).finally(() => {
-        if (receiptId) markRemoteTaskActionReceiptSent(receiptId);
       });
     } catch (error) {
       if (actionExpiredBeforeSend) {
@@ -543,6 +541,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     const parsed = params.validateResult(raw);
     if (!parsed) return unknownWriteFailure(unknownKind);
     if (built.releaseOnSuccess) releaseReceipt();
+    else if (receiptId) confirmRemoteTaskActionReceiptAdmission(receiptId);
     return parsed;
   }
 

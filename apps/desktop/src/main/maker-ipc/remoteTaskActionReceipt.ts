@@ -38,7 +38,7 @@ interface Receipt {
   operation?: string;
   expiresAt: number;
   assertCurrent(): Promise<void>;
-  lease?: { inFlight: boolean; revoked: boolean };
+  lease?: { admitted: boolean; revoked: boolean };
 }
 
 export type TaskActionLeaseTransport = (deviceId: string, request: Record<string, unknown>) => Promise<InvokeResultPayload>;
@@ -81,7 +81,7 @@ export function issueRemoteTaskActionReceipt(
       await guard?.();
       assertAccount();
     },
-    ...(options.lease ? { lease: { inFlight: true, revoked: false } } : {}),
+    ...(options.lease ? { lease: { admitted: false, revoked: false } } : {}),
   });
   if (options.lease) scheduleLeaseTick();
   return id;
@@ -94,9 +94,9 @@ export async function assertRemoteTaskActionReceiptCurrent(id: string): Promise<
   if (receipts.get(id) !== receipt) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
 }
 
-export function markRemoteTaskActionReceiptSent(id: string): void {
+export function confirmRemoteTaskActionReceiptAdmission(id: string): void {
   const lease = receipts.get(id)?.lease;
-  if (lease) lease.inFlight = false;
+  if (lease) lease.admitted = true;
 }
 
 export async function validateRemoteTaskActionReceipt(
@@ -209,7 +209,7 @@ export async function renewTaskActionLeases(now: () => number = Date.now): Promi
 }
 
 async function sendLeaseUpdate(transport: TaskActionLeaseTransport, deviceId: string, renew: string[], revoke: string[]): Promise<void> {
-  const sent = new Set(renew.filter(id => receipts.get(id)?.lease?.inFlight === false));
+  const admittedAtRenewal = new Set(renew.filter(id => receipts.get(id)?.lease?.admitted));
   let response: InvokeResultPayload;
   try {
     response = await transport(deviceId, { action: TASK_ACTION_LEASE_ACTION, renew, revoke });
@@ -223,6 +223,6 @@ async function sendLeaseUpdate(transport: TaskActionLeaseTransport, deviceId: st
     if (typeof id === 'string' && renew.includes(id)) receipts.delete(id);
   }
   for (const id of Array.isArray(result?.unknown) ? result.unknown : []) {
-    if (typeof id === 'string' && sent.has(id) && !receipts.get(id)?.lease?.revoked) receipts.delete(id);
+    if (typeof id === 'string' && admittedAtRenewal.has(id) && !receipts.get(id)?.lease?.revoked) receipts.delete(id);
   }
 }

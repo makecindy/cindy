@@ -9,8 +9,8 @@ import {
 } from '@cindy/device-link';
 import {
   assertRemoteTaskActionReceiptCurrent,
+  confirmRemoteTaskActionReceiptAdmission,
   issueRemoteTaskActionReceipt,
-  markRemoteTaskActionReceiptSent,
   releaseRemoteTaskActionReceipt,
 } from '../maker-ipc/remoteTaskActionReceipt.js';
 import { TASK_ACTION_LEASE_VERSION } from '../maker-ipc/taskActionLease.js';
@@ -273,15 +273,9 @@ export function createRemoteSessionHandoff(deps: {
         ...(request.silent === true ? { silent: true } : {}),
       };
       mutationStarted = true;
-      try {
-        response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
-          preSend: assertCurrent,
-        });
-      } finally {
-        markRemoteTaskActionReceiptSent(taskActionReceipt);
-      }
-      if (response.ok && (response.result as { ok?: boolean; wakeKind?: string } | null)?.ok === true
-        && ['resumed', 'already-active'].includes((response.result as { wakeKind: string }).wakeKind)) releaseReceipt();
+      response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
+        preSend: assertCurrent,
+      });
     } catch (error) {
       if (creation && !mutationStarted) {
         return error instanceof DeviceLinkError ? capabilityProbeFailure(error.code, error.message)
@@ -329,6 +323,8 @@ export function createRemoteSessionHandoff(deps: {
     ) {
       return transportFailure('UNKNOWN', '');
     }
+    if (result.wakeKind === 'resumed' || result.wakeKind === 'already-active') releaseReceipt();
+    else if (taskActionReceipt) confirmRemoteTaskActionReceiptAdmission(taskActionReceipt);
     return {
       ...(creation ? {
         targetSessionId: target.sessionId,

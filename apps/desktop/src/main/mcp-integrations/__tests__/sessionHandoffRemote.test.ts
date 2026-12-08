@@ -8,7 +8,7 @@ import {
 } from '@cindy/device-link';
 import { creationOperation } from '../../../shared/remoteSessionCreation.js';
 import { createRemoteSessionHandoff, LEGACY_TARGET_NEEDS_INBOUND_MESSAGE } from '../sessionHandoffRemote.js';
-import { releaseRemoteTaskActionReceipt, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
+import { releaseRemoteTaskActionReceipt, renewTaskActionLeases, setTaskActionLeaseTransport, validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
 import { captureAgentRequest } from '../../maker-ipc/forwardedRequest.js';
 import { matchesForwardedRequest } from '../../../shared/forwardedRequest.js';
 
@@ -41,6 +41,40 @@ function setup(outcome: unknown = { ok: true, result: accepted }) {
 }
 
 describe('cross-device send_to_session sender', () => {
+  it.each(['send', 'create'] as const)('can revoke a leased %s that timed out before admission', async action => {
+    let authorized = true;
+    let receiptId = '';
+    const deviceId = 'timeout-' + action;
+    const send = createRemoteSessionHandoff({
+      captureAccess: () => () => { if (!authorized) throw new Error('signed out'); },
+      invoke: async (_device, _channel, args) => {
+        const wire = args[0] as { action?: string; taskActionReceipt: string };
+        if (wire.action === 'task-action-capability') {
+          return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1, ordinaryCreateVersion: 1 } };
+        }
+        receiptId = wire.taskActionReceipt;
+        issued.push(receiptId);
+        throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out before admission'), { inFlight: true });
+      },
+    });
+    const updateLease = vi.fn(async (_device: string, request: Record<string, unknown>): Promise<InvokeResultPayload> =>
+      ({ ok: true, result: { unknown: request.renew } }));
+    try {
+      expect(await send({ deviceId, sessionId: 'b79f8186-1a97-4bcf-98e7-43048c9ecfb4' }, {
+        message: 'hi', sender: async () => ({ sessionId: 'me' }),
+        ...(action === 'create' ? { create: async () => ({ permissionMode: 'ask' as const }) } : {}),
+      })).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+      setTaskActionLeaseTransport(updateLease);
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [receiptId], revoke: [] });
+      authorized = false;
+      await renewTaskActionLeases();
+      expect(updateLease).toHaveBeenCalledWith(deviceId, { action: 'task-action-lease', renew: [], revoke: [receiptId] });
+    } finally {
+      setTaskActionLeaseTransport(null);
+    }
+  });
+
   it.each(['probe-return', 'probe-throw', 'create-return'] as const)(
     'classifies creation failure at the actual send phase (%s)', async phase => {
       const failure = { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'Error: [PRECONDITION_FAILED] Task visibility is not ready' } };
