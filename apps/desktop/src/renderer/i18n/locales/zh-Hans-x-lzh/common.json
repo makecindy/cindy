@@ -23539,10 +23539,10 @@
         "dirUnavailable": "{{device}} 上之目录暂不可达。请察相通或网络磁盘后再试。Worker 未立。"
       },
       "memberLabel": "与事者",
-      "temporaryWorker": "临时 Worker",
+      "plainWorker": "Worker",
       "companionHint": "沿用此伙伴之模型、记忆、技能与诸能。",
       "enableBotCollabTitle": "由 {{name}} 启协同",
-      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或临时 Worker 与事。",
+      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或 Worker 与事。",
       "companionLeadDefaultTitle": "{{name}} · 协同",
       "companionGoalLabel": "此番协同所谋何事",
       "carrySourceContext": "携与{{name}}近语脉络（{{count}}则）",

@@ -23934,10 +23934,10 @@
         "dirUnavailable": "A pasta em {{device}} está temporariamente indisponível. Verifique a conexão ou a unidade de rede e tente novamente. O Worker não foi criado."
       },
       "memberLabel": "Colaborador",
-      "temporaryWorker": "Worker temporário",
+      "plainWorker": "Worker",
       "companionHint": "Usa o modelo, a memória, as habilidades e os recursos deste parceiro.",
       "enableBotCollabTitle": "Iniciar colaboração com {{name}}",
-      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker temporário.",
+      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker.",
       "companionLeadDefaultTitle": "{{name}} · Colaboração",
       "companionGoalLabel": "No que vamos trabalhar juntos?",
       "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",

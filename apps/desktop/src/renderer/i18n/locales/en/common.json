@@ -23667,10 +23667,10 @@
         "dirUnavailable": "The folder on {{device}} is temporarily unavailable. Check the connection or network drive, then try again. The Worker wasn't created."
       },
       "memberLabel": "Collaborator",
-      "temporaryWorker": "Temporary Worker",
+      "plainWorker": "Worker",
       "companionHint": "Uses this companion’s model, memory, skills, and capabilities.",
       "enableBotCollabTitle": "Start collaboration with {{name}}",
-      "enableBotCollabDescription": "Create a dedicated collaboration task led by {{name}}, and pick a companion or temporary Worker to join.",
+      "enableBotCollabDescription": "Create a dedicated collaboration task led by {{name}}, and pick a companion or Worker to join.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "What should we work on together?",
       "carrySourceContext": "Include recent chat with {{name}} ({{count}} msgs)",

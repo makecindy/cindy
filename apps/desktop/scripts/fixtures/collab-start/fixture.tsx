@@ -61,6 +61,11 @@ const projects = ['cindy', 'design-system'].map((name) => ({
   missing: false,
 }));
 
+const buddies = [
+  { id: 'buddy-planner', name: '日程助手', description: '', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet', status: 'active' },
+  { id: 'buddy-writer', name: '写作伙伴', description: '', avatar: 'cindy://avatar/preset/dash', avatarColor: 'teal', status: 'active' },
+];
+
 let submitted: CreateWorkerForm | null = null;
 const remoteRoleCalls: Array<{ channel: string; args: unknown[] }> = [];
 const remoteRoles = {
@@ -195,6 +200,7 @@ void mountPage({
         },
       },
       localDb: {
+        ...(ctx.case === 'buddies' ? { bots: { list: async () => buddies } } : {}),
         orcaWorkflows: {
           listExecutionDevices: async () => ({
             devices:

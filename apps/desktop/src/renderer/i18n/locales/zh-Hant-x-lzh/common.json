@@ -23539,10 +23539,10 @@
         "dirUnavailable": "{{device}} 上之目錄暫不可達。請察相通或網路磁碟後再試。Worker 未立。"
       },
       "memberLabel": "與事者",
-      "temporaryWorker": "臨時 Worker",
+      "plainWorker": "Worker",
       "companionHint": "沿用此夥伴之模型、記憶、技能與諸能。",
       "enableBotCollabTitle": "由 {{name}} 啟協同",
-      "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同任務，擇一夥伴或臨時 Worker 與事。",
+      "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同任務，擇一夥伴或 Worker 與事。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "此番協同所謀何事",
       "carrySourceContext": "攜與{{name}}近語脈絡（{{count}}則）",

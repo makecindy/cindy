@@ -23934,10 +23934,10 @@
         "dirUnavailable": "La carpeta en {{device}} no está disponible temporalmente. Revisa la conexión o la unidad de red y vuelve a intentarlo. No se creó el Worker."
       },
       "memberLabel": "Colaborador",
-      "temporaryWorker": "Worker temporal",
+      "plainWorker": "Worker",
       "companionHint": "Usa el modelo, la memoria, las habilidades y las capacidades de este Amigo.",
       "enableBotCollabTitle": "Iniciar colaboración con {{name}}",
-      "enableBotCollabDescription": "Crea una tarea de colaboración independiente dirigida por {{name}} y elige un Amigo o un Worker temporal para unirse.",
+      "enableBotCollabDescription": "Crea una tarea de colaboración independiente dirigida por {{name}} y elige un Amigo o un Worker para unirse.",
       "companionLeadDefaultTitle": "{{name}} · Colaboración",
       "companionGoalLabel": "¿En qué trabajarán juntos?",
       "carrySourceContext": "Incluir chat reciente con {{name}} ({{count}} msgs)",
