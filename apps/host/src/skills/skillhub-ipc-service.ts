@@ -67,7 +67,7 @@ interface SkillhubPorts {
 export function createSkillhubMarketFetcher(
   request: ReturnType<typeof createHostServerApi>,
   endpoint: () => string | undefined,
-): (ctx: HostIpcHandlerContext) => SkillhubMarketFetcher {
+): (ctx: Pick<HostIpcHandlerContext, 'signal'>) => SkillhubMarketFetcher {
   return ctx => (route, options) => request(route, {
     ...options,
     signal: options?.signal ? AbortSignal.any([ctx.signal, options.signal]) : ctx.signal,

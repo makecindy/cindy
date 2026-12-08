@@ -643,7 +643,7 @@ void mountPage({
           ? <StructureSpecimen />
           : ctx.case === 'offline'
             ? <OfflineSpecimen />
-            : ctx.case === 'pinned'
+            : ctx.case === 'pinned' || ctx.case === 'pinned-icons'
               ? <PinnedInboxSpecimen />
               : ctx.case === 'health-single'
                 ? <HealthSpecimen mode="single" />

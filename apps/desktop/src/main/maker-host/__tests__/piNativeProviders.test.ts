@@ -6,6 +6,7 @@ import { getSupportedThinkingLevels, type Model } from '@earendil-works/pi-ai';
 import { streamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 
 import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, providerPresetOAuthRuntimes, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
+import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
 
 vi.mock('../managed-skills.js', () => ({
   listCindyManagedSkills: async () => [],
@@ -1170,9 +1171,23 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       expect(result.providers, id).toHaveLength(1);
       const provider = result.providers[0];
       const rows = PROVIDER_MODEL_CATALOG.providers[id];
-      expect(provider.models, id).toHaveLength(rows.length);
+      const openCodeAdditions = id === 'opencode' ? [
+        ['amazon-ergo-1.0', 'openai-completions'],
+        ['deepseek-v4.1-flash-ultra-fast', 'openai-completions'],
+        ['tinsel-alpha-free', 'openai-responses'],
+        ['subq-savant-1.4-free', 'openai-responses'],
+      ] : [];
+      expect(provider.models?.map(model => model.id), id).toEqual([
+        ...openCodeAdditions.map(([modelId]) => modelId),
+        ...rows.map(row => row.id),
+      ]);
+      for (const [modelId, api] of openCodeAdditions) {
+        const model = provider.models!.find(candidate => candidate.id === modelId)!;
+        expect(model.api ?? provider.api, modelId).toBe(api);
+        expect(model.baseUrl ?? provider.baseUrl, modelId).toBe('https://opencode.ai/inference/openai/v1');
+      }
       rows.forEach((row, index) => {
-        const model = provider.models![index];
+        const model = provider.models![index + openCodeAdditions.length];
         expect(model.api ?? provider.api, `${id}/${row.id}`).toBe(row.execution.pi.api);
         expect(model.baseUrl ?? provider.baseUrl).toBe(row.upstream);
         expect(model.contextWindow).toBe(row.contextWindow);
@@ -3680,6 +3695,43 @@ it.each([true, false])('keeps local image override %s above the custom connectio
     setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
     setCustomProviders([]);
   }
+});
+
+it.each([
+  ['opencode', 'tinsel-alpha-free', 'openai-responses', 'https://opencode.ai/inference/openai/v1'],
+  ['opencode', 'amazon-ergo-1.0', 'openai-completions', 'https://opencode.ai/inference/openai/v1'],
+  ['opencode-go', 'subq-savant-1.4-free', 'openai-responses', 'https://opencode.ai/inference/go/openai/v1'],
+  ['opencode-go', 'glm-5.4', 'openai-completions', 'https://opencode.ai/inference/go/openai/v1'],
+] as const)('launches saved %s model %s on its declared endpoint', (presetId, modelId, api, baseUrl) => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === presetId)!;
+  const candidate = preset.runtimes.pi!.models.find(model => model.id === modelId)!;
+  const config: Parameters<typeof buildUserProvider>[0] = JSON.parse(JSON.stringify({
+    id: 'saved-opencode', name: preset.name, runtimes: { pi: presetConnectionRuntime(preset, 'pi', [candidate]) },
+  }));
+  const olderPreset = structuredClone(preset);
+  olderPreset.runtimes.pi!.models = olderPreset.runtimes.pi!.models.filter(model => model.id !== modelId);
+  const presets = [olderPreset];
+  const modelRegistry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+  modelRegistry.models.push({
+    id: modelId, name: candidate.name, status: 'active',
+    routes: [{ providerId: presetId, modelId, agents: ['claude-code', 'codex'] }],
+  });
+  const launch = () => buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined, {
+    ...BUNDLED_CATALOG, modelRegistry, providers: [buildUserProvider(config, { presets, modelRegistry })],
+  }).providers;
+
+  expect(launch()[0]?.models[0]).toMatchObject({ id: modelId, api, baseUrl });
+
+  config.runtimes.pi!.baseUrl = 'https://custom.example/v1';
+  const custom = launch()[0];
+  expect(custom?.models[0]?.baseUrl ?? custom?.baseUrl).toBe('https://custom.example/v1');
+
+  config.runtimes.pi!.baseUrl = preset.runtimes.pi!.baseUrl;
+  modelRegistry.interfaceProfiles!.push({
+    id: 'retired-opencode-interface', providerId: presetId, api: candidate.api!,
+    inputBaseUrls: [config.runtimes.pi!.baseUrl], baseUrl, modelIds: [modelId], retired: true,
+  });
+  expect(launch().flatMap(provider => provider.models)).not.toContainEqual(expect.objectContaining({ id: modelId }));
 });
 
 it('keeps mixed OpenCode protocols and image inputs in the native Pi launch', () => {

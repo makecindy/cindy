@@ -35,7 +35,7 @@ import { assertCompanionIdentity, CompanionIdentityConflict, materializeCompanio
 import { createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import { createCompanionTranscriptCache, readAllRoomMessages, searchCompanionRooms, transcriptPageOf, type CompanionRoomSearchFilter, type CompanionRoomSearchResult } from './room.js';
 import { resolveCompanionSkillFiles } from './skillFiles.js';
-import { isCindyCompanion, mergeCompanionsInto, readProfileSnapshot } from './merge.js';
+import { flushCompanionMergeSource, isCindyCompanion, mergeCompanionsInto, readProfileSnapshot } from './merge.js';
 import { importCloudHistory } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isUnreachable, type CompanionApi, type CompanionLog } from './types.js';
@@ -783,34 +783,36 @@ export function startCompanionCloud(input: {
     }
   }
 
-  async function syncCopy(actor: CompanionRuntimeActor): Promise<CompanionCloudActionResult> {
-    const home = actor.homeDeviceId;
-    if (!home) return { ok: true };
-    if (home === input.selfDeviceId) {
-      const botId = actor.externalId;
-      const known = state.bot(botId);
-      if (known?.actorId === actor.id && known.demoted && !known.mirror && !known.prefsSeeded
-        && !known.backfill && !known.storeSeeded && !Object.keys(known.prefs).length && !Object.keys(known.stored ?? {}).length
-        && installOwner(botId) === 'mine' && !pick(null).some(bot => bot.botId === botId)) {
-        if (input.paused?.(botId)) return { ok: false, code: 'PAUSED' };
-        if (materializing.has(botId) || await input.host.isBotBusy?.(botId)) return { ok: false, code: 'BUSY' };
-        try {
-          const hasData = await input.host.hasLocalData?.(botId);
-          fence.assertCurrent();
-          if (materializing.has(botId)) return { ok: false, code: 'BUSY' };
-          if (actor.homeDeviceId !== input.selfDeviceId || installOwner(botId) !== 'mine') return { ok: false, code: 'HOME_CONFLICT' };
-          if (hasData === false) return { ok: true };
-        } catch { }
-        return { ok: false, code: 'FAILED' };
-      }
-      return flushOwn(botId);
+  async function flushLocalCopy(actor: CompanionRuntimeActor): Promise<CompanionCloudActionResult> {
+    const botId = actor.externalId;
+    const known = state.bot(botId);
+    if (known?.actorId === actor.id && known.demoted && !known.mirror && !known.prefsSeeded
+      && !known.backfill && !known.storeSeeded && !Object.keys(known.prefs).length && !Object.keys(known.stored ?? {}).length
+      && installOwner(botId) === 'mine' && !pick(null).some(bot => bot.botId === botId)) {
+      if (input.paused?.(botId)) return { ok: false, code: 'PAUSED' };
+      if (materializing.has(botId) || await input.host.isBotBusy?.(botId)) return { ok: false, code: 'BUSY' };
+      try {
+        const hasData = await input.host.hasLocalData?.(botId);
+        fence.assertCurrent();
+        if (materializing.has(botId)) return { ok: false, code: 'BUSY' };
+        if (actor.homeDeviceId !== input.selfDeviceId || installOwner(botId) !== 'mine') return { ok: false, code: 'HOME_CONFLICT' };
+        if (hasData === false) return { ok: true };
+      } catch { }
+      return { ok: false, code: 'FAILED' };
     }
+    return flushOwn(botId);
+  }
+
+  async function syncCopy(actor: CompanionRuntimeActor): Promise<CompanionCloudActionResult> {
     const link = input.host.homeLink;
-    if (!link?.flush) return { ok: true };
-    const version = await link.version(home).catch(() => 0);
-    if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: true };
-    try { return await link.flush(home, actor.externalId); }
-    catch (error) { return actionFailure(error, 'OFFLINE'); }
+    const flush = link?.flush;
+    return flushCompanionMergeSource({
+      homeDeviceId: actor.homeDeviceId, selfDeviceId: input.selfDeviceId, flushLocal: () => flushLocalCopy(actor),
+      ...(link && flush ? { remote: {
+        version: home => link.version(home), flush: home => flush.call(link, home, actor.externalId),
+        failure: error => actionFailure(error, 'OFFLINE'),
+      } } : {}),
+    });
   }
 
   async function settleBusy(botId: string, whenBusy: CompanionSwitchOptions['whenBusy']): Promise<boolean> {

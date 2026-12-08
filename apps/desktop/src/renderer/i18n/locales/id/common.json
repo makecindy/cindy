@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Aplikasi lokal · Akses penuh",
+    "clientPermissions": "Aplikasi lokal · Hanya alat aplikasi",
+    "permissionsManaged": "Aplikasi lokal mengontrol izin untuk tugas ini.",
     "createVisibleSessions": "Buat sesi yang terlihat di Cindy",
     "createVisibleSessionsHint": "Hanya berlaku untuk sesi yang dibuka aplikasi ini mulai sekarang. Pesan disimpan di Cindy; sesi yang sudah ada tetap disimpan saat dimatikan.",
     "saveFailed": "Gagal menyimpan pengaturan ini. Coba lagi.",
@@ -1503,6 +1506,7 @@
     "openPermissionInNewWindow": "Buka di jendela baru"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Jumlah terminal yang berjalan telah mencapai batas. Tutup salah satu terminal yang sedang berjalan, lalu coba lagi.",
     "taskActionSourceControlOff": "Kontrol jarak jauh mati di komputer yang memulai aksi ini. Untuk melanjutkan, buka tugas tujuan dan lakukan aksi di sana.",
     "DEVICE_LINK_STANDBY": "Instans Cindy lain di komputer ini sedang memakai koneksi jarak jauh. Tutup instans itu, lalu instans ini mengambil alih otomatis.",
     "DEVICE_LINK_NOT_CONNECTED": "Koneksi jarak jauh belum siap. Periksa jaringan Anda lalu coba lagi.",
@@ -12567,6 +12571,7 @@
       "processExited": "Proses berhenti (kode {{code}})",
       "processKilled": "Proses dihentikan (sinyal {{signal}})",
       "restart": "Mulai ulang",
+      "capacityReached": "Batas terminal yang berjalan telah tercapai. Tutup salah satu terminal yang berjalan, lalu coba lagi.",
       "shellNotFound": "Shell tidak ditemukan: {{detail}}",
       "spawnFailed": "Gagal memulai terminal: {{detail}}",
       "restoreFailed": "Tidak dapat memulihkan keluaran terminal.",
@@ -14381,6 +14386,9 @@
           "myProfile": "Profilku di grup ini",
           "groupAvatar": "Ubah avatar grup",
           "groupAvatarHint": "Hanya tampil di grup ini. Akun dan grup lain tidak terpengaruh. Setelah dipulihkan ke (Default), avatar akun akan dipakai.",
+          "groupPicture": "Foto grup",
+          "changeGroupPicture": "Ubah foto grup",
+          "groupPictureHint": "Terlihat oleh semua anggota grup. Setelah dipulihkan, avatar anggota akan ditampilkan.",
           "editProfile": "Ubah nama panggilan dan avatar",
           "nickname": "Nama panggilanku di grup ini",
           "nicknameHint": "Hanya tampil di grup ini; biarkan kosong untuk memakai nama profil.",
@@ -14591,6 +14599,9 @@
         "dissolve": "Bubarkan grup",
         "dissolveNote": "Pembubaran tidak bisa dipulihkan. Semua anggota tidak bisa mengirim pesan, pekerjaan yang berjalan berhenti, dan undangan tidak berlaku. Anggota tetap bisa melihat riwayat pesan yang memang boleh mereka akses.",
         "hide": "Hapus dari daftarku",
+        "hiddenGroups": "Chat grup tersembunyi",
+        "hiddenGroupsEmpty": "Tidak ada chat grup tersembunyi",
+        "unhide": "Tampilkan",
         "hideNote": "Menghapus obrolan ini dari daftar di semua perangkatmu. Keanggotaan tidak berubah, riwayat tidak dihapus, pekerjaan yang berjalan tidak berhenti, dan anggota lain tidak terpengaruh.",
         "leave": "Keluar dari grup",
         "leaveNote": "Kamu dan Rekan-mu akan keluar dari grup ini, tidak lagi menerima pesan baru, dan tidak bisa melihat riwayat grup.",
@@ -14611,6 +14622,15 @@
           "release": "Rilis",
           "repo": "Repositori"
         }
+      },
+      "failureHint": {
+        "title": "Rekan gagal membalas",
+        "one": "{{name}} tidak dapat membalas",
+        "oneAnonymous": "Rekan tidak dapat membalas",
+        "many_one": "{{count}} kegagalan balasan",
+        "many_other": "{{count}} kegagalan balasan",
+        "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
+        "dismissAll": "Hapus semua"
       }
     },
     "joined": {
@@ -18257,6 +18277,7 @@
       "acpImagePromptTooLarge": "Pesan kamu tidak terkirim. Kirim lebih sedikit gambar sekaligus atau perkecil ukurannya, lalu coba lagi.",
       "piRetryHistoryTooLarge": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mencoba lagi setelah satu frame melewati batas lokal 16 MiB. Kamu bisa melanjutkan di tugas baru.",
       "piRetryHistoryUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mengirimnya. Kamu bisa mencoba lagi, atau melanjutkan di tugas baru.",
+      "upstreamServerError": "Layanan penyedia model mengembalikan galat (server_error). Balasan ini tidak selesai.",
       "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
       "messageNotSent": "Pesanmu tidak terkirim.",
       "sharedTurnBusy": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent masih memproses pesan sebelumnya. Coba lagi sebentar lagi.",
@@ -18357,6 +18378,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} sedang sibuk sementara dan tidak ada kapasitas. Coba lagi nanti atau beralih ke model lain.",
       "streamInterruptedWithProvider": "Aliran balasan dari {{provider}} terputus di tengah respons. Klik Coba lagi untuk mencoba.",
       "streamInterruptedNoRetryWithProvider": "Aliran balasan dari {{provider}} terputus di tengah respons. Coba lagi nanti.",
+      "upstreamServerErrorWithProvider": "{{provider}} mengembalikan galat (server_error). Balasan ini tidak selesai.",
       "upstreamStatusErrorWithProvider": "{{provider}} mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
       "modelAccessDeniedWithProvider": "Akun {{provider}}-mu tidak punya akses ke model ini. Ganti model atau periksa akses model.",
       "providerQuotaExhaustedWithProvider": "Akun {{provider}}-mu kekurangan kuota atau saldo. Periksa akunmu.",
@@ -19367,6 +19389,7 @@
       "mailRemoveAttachment": "Hapus {{name}}",
       "mailUpdated": "Draf diperbarui (hanya baca)",
       "mailLegacy": "Riwayat draf (hanya baca)",
+      "mailSending": "Mengirim…",
       "taskAutoArchived": "Diarsipkan “{{title}}”",
       "taskAutoArchivedUndo": "Batalkan",
       "taskAutoArchivePending": "Akan diarsipkan otomatis saat kamu meninggalkan tugas ini",
@@ -19612,7 +19635,19 @@
       "costHint": "Jendela yang lebih besar menampung lebih banyak isi, dan bisa menambah biaya.",
       "technical": "Detail teknis",
       "auto": "Pemadatan otomatis",
-      "autoHelp": "Codex memadatkan konteks otomatis saat mendekati ambang pemadatan."
+      "autoHelp": "Codex memadatkan konteks otomatis saat mendekati ambang pemadatan.",
+      "breakdownTitle": "Rincian konteks",
+      "breakdownEstimated": "Estimasi lokal",
+      "breakdownTopItems": "Item terbesar",
+      "breakdownNote": "Rincian kategori diestimasi dari riwayat percakapan lokal. Total token berasal dari runtime model.",
+      "breakdownCategoryUser": "Pengguna",
+      "breakdownCategoryAssistant": "Asisten",
+      "breakdownCategoryTools": "Alat",
+      "breakdownCategoryMedia": "Media",
+      "breakdownCategoryUnattributed": "Belum teratribusi",
+      "breakdownJumpHint": "Lompat ke pesan terkait dalam percakapan",
+      "breakdownTruncatedBadge": "Terpotong",
+      "breakdownTruncatedNote": "Sebagian output alat dipotong saat disimpan sehingga hanya diestimasi sebagian; selisih runtime lainnya masuk ke Belum teratribusi."
     },
     "contextWindowBudget": {
       "menuTitle": "Jendela konteks tugas",
@@ -20028,6 +20063,7 @@
       "taskInfo": {
         "harness": "Ikon Harness",
         "project": "Ikon proyek",
+        "projectPinnedHint": "Selalu tampil di Sematan",
         "projectName": "Nama proyek",
         "automation": "Ikon otomatisasi",
         "teammate": "Foto profil Rekan",
@@ -21053,6 +21089,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Tidak diketahui",
     "off": "Nonaktif",
     "minimal": "Minimal",
     "low": "Rendah",
@@ -23486,6 +23523,10 @@
       "remoteCodexNoSourceDescription": "Perangkat jarak jauh “{{device}}” belum terhubung ke sumber model untuk Codex, jadi tugas tidak bisa dibuat dan dijalankan di sini. Buka {{appName}} di perangkat itu, masuk ke OpenAI atau hubungkan sumber lain di “Pengaturan → Penyedia model”, lalu coba lagi.",
       "remoteCcNoSourceTitle": "Belum ada sumber Claude di perangkat jarak jauh",
       "remoteCcNoSourceDescription": "Perangkat jarak jauh “{{device}}” belum terhubung ke sumber model Claude yang tersedia, jadi tugas tidak bisa dibuat dan dijalankan di sini. Buka {{appName}} di perangkat itu, hubungkan sumber di “Pengaturan → Penyedia model”, lalu coba lagi.",
+      "remoteModelUnavailableTitle": "Model ini tidak dapat digunakan",
+      "remoteModelUnavailableDescription": "Model ini belum dapat dimuat. Coba lagi nanti, atau pilih model lain untuk melanjutkan.",
+      "remotePiNoSourceTitle": "Belum ada sumber Pi di perangkat jarak jauh",
+      "remotePiNoSourceDescription": "Perangkat jarak jauh “{{device}}” belum terhubung ke sumber model Pi yang tersedia, jadi tugas tidak bisa dibuat dan dijalankan di sini. Buka {{appName}} di perangkat itu, hubungkan sumber di “Pengaturan → Penyedia model”, lalu coba lagi.",
       "gotIt": "Mengerti"
     },
     "fileTypes": {
@@ -26416,6 +26457,7 @@
     "refresh": "Segarkan kuota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Perbarui sisa kuota",
     "managementUnavailable": "Akun langganan tidak dapat dikelola di jendela ini.",
     "pluginLoginTimeout": "Waktu untuk masuk habis. Coba masuk lagi.",
     "pluginLoginBusy": "Proses masuk sedang berlangsung. Tunggu sampai selesai.",

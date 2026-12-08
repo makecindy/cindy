@@ -71,6 +71,7 @@ import { BotDeleteDialog } from './BotDeleteDialog';
 import { BotGroupSidebarRow } from './BotGroupSidebarRow';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { refreshBotGroups, useBotGroupList } from './botGroupStore';
+import { HiddenChatGroupsDialog } from './HiddenChatGroupsDialog';
 import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { BOT_GROUP_SETTINGS_PARAM, botGroupActivityAt } from './botGroupPresentation';
 import { preloadBotChatRoute } from './botRoutePreload';
@@ -161,6 +162,8 @@ export function TeammatesSection() {
     owner: ReturnType<typeof getDataOwnerGeneration>;
     origin: HTMLElement | null;
   } | null>(null);
+  const [hiddenGroupsOwner, setHiddenGroupsOwner] = useState<string>();
+  const canRecoverGroups = !!dataOwnerId && !!window.electronAPI?.maker?.chatServer?.hiddenGroups;
   const remoteRoute = matchPath('/bots/remote/:deviceId/:botId', pathname);
   const localRoute = [
     '/bots/:botId',
@@ -206,6 +209,7 @@ export function TeammatesSection() {
   const [avatarRowElement, setAvatarRowElement] = useState<HTMLDivElement | null>(null);
   const avatarCapacity = useAvatarRowCapacity(avatarRowElement);
   useEffect(() => {
+    setHiddenGroupsOwner(undefined);
     setCollapsed(readTeammatesSectionCollapsed(dataOwnerId));
     setViewMode(readTeammatesViewMode(dataOwnerId));
     setTemporaryListSource(null);
@@ -1133,8 +1137,20 @@ export function TeammatesSection() {
                   </DropdownMenuCheckboxItem>
                 </>
               ) : null}
+              {canRecoverGroups && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => setHiddenGroupsOwner(dataOwnerId ?? undefined)}>
+                    <Eye size={15} />
+                    {t('bots.groupChat.lifecycle.hiddenGroups')}
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
+          {canRecoverGroups && hiddenGroupsOwner === dataOwnerId && (
+            <HiddenChatGroupsDialog key={dataOwnerId} onClose={() => setHiddenGroupsOwner(undefined)} />
+          )}
         </div>
       </div>
 
@@ -1227,7 +1243,7 @@ export function TeammatesSection() {
                     >
                       <span data-teammate-selected={selected || undefined} className={cn('relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full', selected && 'ring-1 ring-[var(--text-tertiary)] ring-offset-2 ring-offset-sidebar')}>
                         {entry.kind === 'group' ? (
-                          <BotGroupSidebarAvatar members={entry.group.members} compact />
+                          <BotGroupSidebarAvatar members={entry.group.members} group={entry.group} compact />
                         ) : (entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) ? (
                           <BotAvatar bot={(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot)!} size="strip" />
                         ) : null}

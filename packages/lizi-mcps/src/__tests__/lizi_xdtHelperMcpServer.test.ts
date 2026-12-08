@@ -2658,6 +2658,18 @@ describe('cindy_helper groups progressive tools', () => {
       expect(names.indexOf('groups')).toBeGreaterThan(names.indexOf('history'));
       expect(overview.categories.find(c => c.name === 'groups')?.description).toContain('history');
 
+      const groupQuery = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '以伙伴身份发群消息' } })) as {
+        items: Array<{ key: string; summary: string }>;
+      };
+      expect(groupQuery.items[0]?.key).toBe('groups.messages');
+      const product = parsePayload(await client.callTool({
+        name: 'call_tool', arguments: { name: 'get_capabilities', args: { key: 'self-management' } },
+      })) as { capability: { detail: string } };
+      for (const guide of [groupQuery.items[0]?.summary, overview.categories.find(c => c.name === 'groups')?.description, product.capability.detail]) {
+        expect(guide).toContain('as_teammate=true');
+        expect(guide).toContain('group_id');
+      }
+
       for (const query of ['老对话', '查老对话', '聊天记录']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;

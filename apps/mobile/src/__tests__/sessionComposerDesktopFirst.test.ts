@@ -411,7 +411,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const composerVoicePlacement = voiceUiAvailable');
     expect(source).toContain('hasTrailingAction: composerSendSlotIsStop || composerShowSendButton');
     expect(source).toContain('const renderComposerVoiceButton = (buttonStyle?: StyleProp<ViewStyle>) => (');
-    expect(source).toContain('const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);');
+    expect(source).toContain('const voiceStatusVisible = (voiceUiAvailable || holdToTalk.notice != null) && Boolean(voiceStatusText);');
     expect(voiceButtonSource).toContain(') : voiceRecordingTimer.label !== null ? (');
     expect(voiceButtonSource).toContain('<VoiceRecordingPillContent');
     expect(voiceButtonSource).not.toContain('<Square');
@@ -435,7 +435,8 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('caretHidden={voiceIsListening}');
     expect(source).toContain('const handleComposerInputPressIn = useCallback(() => {');
     expect(source).toContain('onPressIn={handleComposerInputPressIn}');
-    expect(source).toContain("placeholder={voiceIsListening ? '' : composerLayout.input.placeholder}");
+    expect(source).toContain("placeholder={voiceIsListening ? '' : composerPlaceholder}");
+    expect(source).toContain("? t('session.screen.holdToTalkPlaceholder')\n    : composerLayout.input.placeholder;");
     expect(source).toContain('placeholderTextColor={colors.textPlaceholder}');
     expect(source).toContain('inputStyle={voiceIsListening ? styles.inputVoiceHidden : undefined}');
     expect(source).toContain('styles.voiceDraftOverlay');

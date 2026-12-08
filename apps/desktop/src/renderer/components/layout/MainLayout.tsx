@@ -2055,6 +2055,7 @@ export function MainLayout() {
               onOpenStorage={() => navigate('/settings?tab=storage')}
               peekState={sidebarPeek.isPeekVisible ? sidebarPeek.peekState : null}
               peekDrawerProps={sidebarPeek.drawerProps}
+              contentErrorResetKey={location.pathname}
             />
           </div>
         )}

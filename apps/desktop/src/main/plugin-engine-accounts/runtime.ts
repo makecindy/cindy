@@ -655,7 +655,7 @@ async function readUsage(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
   accountId: string,
-  force = false,
+  force: boolean | 'usage-only' = false,
 ): Promise<GhostHarnessUsage | null> {
   if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
   const key = accountKey(ref.engineKey, accountId);
@@ -668,14 +668,14 @@ async function readUsage(
     let probeResult: GhostHarnessUsage | null | undefined;
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
-        force,
+        force: Boolean(force),
         onProbeResult: result => { probeResult = result; },
       });
     } catch {
       usage = cached?.usage ?? null;
     }
     const probedAt = Date.now();
-    if (probeResult !== undefined && runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
+    if (force !== 'usage-only' && probeResult !== undefined && runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
       await state.statusFlights.get(key)?.catch(() => {});
       const snapshot = state.status.get(key);
       if (
@@ -1618,7 +1618,7 @@ function displayedPluginEngineAccounts(
 export async function readPluginEnginePoolView(
   providerId: string,
   taskId?: string,
-  refresh: boolean | { retryStatus?: true | string } = false,
+  refresh: boolean | { retryStatus?: true | string; refreshUsageAccountId?: string } = false,
 ): Promise<SubscriptionPoolView> {
   const ref = resolvePluginEngineProvider(providerId);
   const engine = ref && liveEngine(ref.engineKey);
@@ -1626,15 +1626,24 @@ export async function readPluginEnginePoolView(
   const state = currentRuntime();
   const pool = effectivePluginEnginePool(ref.engineKey);
   const accounts = engine.accounts.methods.length ? providerAccounts(pool, ref.suffix) : [DEFAULT_PLUGIN_ENGINE_ACCOUNT];
-  await Promise.all(accounts.map(account => {
-    const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
-    return Promise.all([
-      readStatus(state, ref, account.id, retry ? 'retry' : refresh === true),
-      readUsage(state, ref, account.id, refresh === true),
-    ]).catch(() => {});
-  }));
+  if (typeof refresh === 'object' && refresh.refreshUsageAccountId !== undefined) {
+    const target = accounts.find(account => account.id === refresh.refreshUsageAccountId);
+    if (!engine.reportsUsage || !target || blocksUsage(state.status.get(accountKey(ref.engineKey, target.id))))
+      throw new Error('Account not found');
+    await readUsage(state, ref, target.id, 'usage-only');
+  } else {
+    await Promise.all(accounts.map(account => {
+      const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
+      return Promise.all([
+        readStatus(state, ref, account.id, retry ? 'retry' : refresh === true),
+        readUsage(state, ref, account.id, refresh === true),
+      ]).catch(() => {});
+    }));
+  }
   assertOwner(state);
-  return projectPluginEnginePool(state, ref, engine.accounts, pool, accounts, taskId);
+  const view = projectPluginEnginePool(state, ref, engine.accounts, pool, accounts, taskId);
+  if (engine.reportsUsage && view.pluginEngine) view.pluginEngine.canRefreshUsage = true;
+  return view;
 }
 
 function projectPluginEnginePool(
@@ -1830,7 +1839,7 @@ export async function runPluginEngineAccountCommand(
   };
   switch (command.action) {
     case 'read':
-      return readPluginEnginePoolView(command.providerId, command.taskId, { retryStatus: command.retryStatus });
+      return readPluginEnginePoolView(command.providerId, command.taskId, command);
     case 'add': {
       if (!multi) throw new Error('Account not found');
       const pool = effectivePluginEnginePool(ref.engineKey);

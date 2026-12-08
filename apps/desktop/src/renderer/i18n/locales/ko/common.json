@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "로컬 앱 · 전체 접근",
+    "clientPermissions": "로컬 앱 · 앱 도구만",
+    "permissionsManaged": "이 작업의 권한은 로컬 앱에서 관리합니다.",
     "createVisibleSessions": "Cindy에 표시되는 세션 생성",
     "createVisibleSessionsHint": "앞으로 이 앱이 여는 세션에 적용됩니다. 메시지는 Cindy에 저장되며 꺼도 기존 세션은 유지됩니다.",
     "saveFailed": "설정을 저장하지 못했습니다. 다시 시도해 주세요.",
@@ -1490,6 +1493,7 @@
     "openPermissionInNewWindow": "새 윈도우에서 열기"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "동시에 실행할 수 있는 터미널 수에 도달했습니다. 실행 중인 터미널 하나를 닫고 다시 시도하세요.",
     "taskActionSourceControlOff": "이 작업을 시작한 컴퓨터에서 원격 제어가 꺼져 있습니다. 대상 작업을 열고 거기에서 직접 조작하세요.",
     "DEVICE_LINK_STANDBY": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
     "DEVICE_LINK_NOT_CONNECTED": "원격 연결이 아직 준비되지 않았습니다. 네트워크를 확인한 후 다시 시도해 주세요.",
@@ -12520,6 +12524,7 @@
       "processExited": "프로세스가 종료되었습니다 (코드 {{code}})",
       "processKilled": "프로세스가 강제 종료되었습니다 (신호 {{signal}})",
       "restart": "다시 시작",
+      "capacityReached": "실행 중인 터미널 수가 한도에 도달했습니다. 실행 중인 터미널을 하나 닫고 다시 시도하세요.",
       "shellNotFound": "셸을 찾을 수 없습니다: {{detail}}",
       "spawnFailed": "터미널을 시작할 수 없습니다: {{detail}}",
       "restoreFailed": "터미널 출력을 복원하지 못했습니다.",
@@ -14328,6 +14333,9 @@
           "myProfile": "이 그룹의 내 프로필",
           "groupAvatar": "그룹 아바타 변경",
           "groupAvatarHint": "이 그룹에만 표시되며 계정이나 다른 그룹에는 영향을 주지 않습니다. 초기화하면 계정 아바타를 사용합니다.",
+          "groupPicture": "그룹 사진",
+          "changeGroupPicture": "그룹 사진 변경",
+          "groupPictureHint": "그룹의 모든 멤버에게 표시됩니다. 초기화하면 멤버 아바타가 표시됩니다.",
           "editProfile": "이름과 사진 수정",
           "nickname": "이 그룹에서의 이름",
           "nicknameHint": "이 그룹에만 표시됩니다. 비워 두면 프로필 이름을 사용합니다.",
@@ -14538,6 +14546,9 @@
         "dissolve": "그룹 해산",
         "dissolveNote": "이 작업은 되돌릴 수 없습니다. 모든 멤버의 메시지 전송이 중단되고 진행 중인 작업이 멈추며 초대가 만료됩니다. 멤버는 기존에 열람할 수 있었던 기록을 계속 볼 수 있습니다.",
         "hide": "내 목록에서 제거",
+        "hiddenGroups": "숨긴 그룹 채팅",
+        "hiddenGroupsEmpty": "숨긴 그룹 채팅이 없습니다",
+        "unhide": "숨기기 해제",
         "hideNote": "내 모든 기기의 목록에서 이 채팅을 제거합니다. 멤버 자격, 기록, 진행 중인 작업 및 다른 멤버에게 영향을 주지 않습니다.",
         "leave": "그룹 나가기",
         "leaveNote": "나와 내 동반자가 이 그룹에서 나갑니다. 새 메시지를 받지 못하며 그룹 기록을 볼 수 없게 됩니다.",
@@ -14558,6 +14569,15 @@
           "release": "릴리스",
           "repo": "저장소"
         }
+      },
+      "failureHint": {
+        "title": "답변 실패",
+        "one": "{{name}} 답변 실패",
+        "oneAnonymous": "답변 실패 1건",
+        "many_one": "답변 실패 {{count}}건",
+        "many_other": "답변 실패 {{count}}건",
+        "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
+        "dismissAll": "모두 지우기"
       }
     },
     "joined": {
@@ -18180,6 +18200,7 @@
       "acpImagePromptTooLarge": "메시지를 보내지 못했습니다. 한 번에 보내는 이미지 수를 줄이거나 이미지 크기를 줄인 후 다시 보내세요.",
       "piRetryHistoryTooLarge": "메시지를 보내지 못했습니다. Pi가 재시도에 필요한 기록을 읽는 동안 데이터 프레임이 로컬 한도인 16 MiB를 초과했습니다. 새 작업에서 계속할 수 있습니다.",
       "piRetryHistoryUnavailable": "메시지를 보내지 못했습니다. Pi가 전송에 필요한 기록을 읽지 못했습니다. 다시 시도하거나 새 작업에서 계속할 수 있습니다.",
+      "upstreamServerError": "모델 프로바이더 서비스가 오류(server_error)를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "upstreamStatusError": "모델 프로바이더 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "messageNotSent": "메시지를 보내지 못했습니다.",
       "sharedTurnBusy": "메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터가 아직 이전 메시지를 처리하고 있습니다. 잠시 후 다시 시도하세요.",
@@ -18280,6 +18301,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 잠시 후 다시 시도하거나 다른 모델로 전환하세요.",
       "streamInterruptedWithProvider": "{{provider}}의 응답 스트림이 도중에 중단되었습니다. 「다시 시도」를 누르세요.",
       "streamInterruptedNoRetryWithProvider": "{{provider}}의 응답 스트림이 도중에 중단되었습니다. 잠시 후 다시 시도해 주세요.",
+      "upstreamServerErrorWithProvider": "{{provider}} 서비스가 오류(server_error)를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "upstreamStatusErrorWithProvider": "{{provider}} 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "modelAccessDeniedWithProvider": "현재 {{provider}} 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
       "providerQuotaExhaustedWithProvider": "{{provider}} 계정의 할당량 또는 잔액이 부족합니다. 계정 상태를 확인하세요.",
@@ -19281,6 +19303,7 @@
       "mailRemoveAttachment": "{{name}} 삭제",
       "mailUpdated": "업데이트된 초안 (읽기 전용)",
       "mailLegacy": "초안 기록 (읽기 전용)",
+      "mailSending": "전송 중…",
       "taskAutoArchived": "\"{{title}}\"을(를) 보관했습니다",
       "taskAutoArchivedUndo": "실행 취소",
       "taskAutoArchivePending": "이 작업을 나가면 자동으로 보관됩니다",
@@ -19526,7 +19549,19 @@
       "costHint": "큰 창은 더 많은 내용을 담지만 비용이 늘어날 수 있습니다.",
       "technical": "상세 정보",
       "auto": "자동 압축",
-      "autoHelp": "Codex는 압축 임계값에 가까워지면 컨텍스트를 자동으로 정리합니다."
+      "autoHelp": "Codex는 압축 임계값에 가까워지면 컨텍스트를 자동으로 정리합니다.",
+      "breakdownTitle": "컨텍스트 구성",
+      "breakdownEstimated": "추정치",
+      "breakdownTopItems": "주요 항목",
+      "breakdownNote": "카테고리 및 상위 항목 수치는 로컬 대화 기록을 바탕으로 추정한 값이며, 전체 토큰 수는 모델 런타임 보고 기준입니다.",
+      "breakdownCategoryUser": "사용자",
+      "breakdownCategoryAssistant": "어시스턴트",
+      "breakdownCategoryTools": "도구",
+      "breakdownCategoryMedia": "미디어",
+      "breakdownCategoryUnattributed": "미분류",
+      "breakdownTruncatedBadge": "잘림",
+      "breakdownTruncatedNote": "일부 도구 출력이 저장 시 잘려 보존된 부분만으로 추정되었습니다. 미포함 사용량은 '미분류'에 반영됩니다.",
+      "breakdownJumpHint": "채팅 내 해당 메시지로 이동"
     },
     "contextWindowBudget": {
       "menuTitle": "이 작업의 컨텍스트 창",
@@ -19942,6 +19977,7 @@
       "taskInfo": {
         "harness": "Harness 아이콘",
         "project": "프로젝트 아이콘",
+        "projectPinnedHint": "고정 목록에 항상 표시",
         "projectName": "프로젝트 이름",
         "automation": "자동화 아이콘",
         "teammate": "동반자 아바타",
@@ -20961,6 +20997,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "미상",
     "off": "끄기",
     "minimal": "최소",
     "low": "낮음",
@@ -23393,6 +23430,10 @@
       "remoteCodexNoSourceDescription": "원격 기기 \"{{device}}\"에 Codex에서 사용할 수 있는 모델 소스가 연결되어 있지 않아 여기에서 세션을 시작할 수 없습니다. 해당 기기에서 {{appName}}를 열고 설정 → 제공자에서 OpenAI에 로그인하거나 다른 소스를 연결한 후 다시 시도하세요.",
       "remoteCcNoSourceTitle": "원격 기기에 연결된 Claude 소스가 없습니다",
       "remoteCcNoSourceDescription": "원격 기기 \"{{device}}\"에 연결된 Claude 모델 소스가 없어 여기에서 세션을 시작할 수 없습니다. 해당 기기에서 {{appName}}를 열고 설정 → 제공자에서 소스를 연결한 후 다시 시도하세요.",
+      "remoteModelUnavailableTitle": "이 모델을 사용할 수 없습니다",
+      "remoteModelUnavailableDescription": "현재 이 모델을 불러올 수 없습니다. 나중에 다시 시도하거나 다른 모델을 선택해 계속하세요.",
+      "remotePiNoSourceTitle": "원격 기기에 연결된 Pi 소스가 없습니다",
+      "remotePiNoSourceDescription": "원격 기기 \"{{device}}\"에 연결된 Pi 모델 소스가 없어 여기에서 세션을 시작할 수 없습니다. 해당 기기에서 {{appName}}를 열고 설정 → 제공자에서 소스를 연결한 후 다시 시도하세요.",
       "gotIt": "확인"
     },
     "fileTypes": {
@@ -26306,6 +26347,7 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "남은 할당량 새로고침",
     "managementUnavailable": "이 창에서는 구독 계정을 관리할 수 없습니다.",
     "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",
     "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",

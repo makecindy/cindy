@@ -1,5 +1,7 @@
 {
   "picker": {
+    "nativePermissions": "本机应用 · 完全访问",
+    "clientPermissions": "本机应用 · 仅应用工具",
     "adjust": "调节",
     "chooseToAdjust": "选择要调节的模型",
     "useModel": "使用模型",
