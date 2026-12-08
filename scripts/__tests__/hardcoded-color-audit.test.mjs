@@ -118,6 +118,33 @@ test('JSX closing tags do not make later Markdown title numbers look like colors
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
 });
 
+// Test value
+// - Production entry and observable result: inspectFile continues blocking a literal HEX after JSX copy with an apostrophe.
+// - Bug basis: PR #8543 review; JSX text "Don't" was mistaken for a source-string opener.
+// - Existing coverage gap: no case put JSX text before separate strings whose brackets could hide a style literal.
+// - Minimal failure input: JSX contraction, bracket strings, then color: "#fff".
+// - Tier: unit; calls both matchBareColors and the production added-line inspector.
+test('JSX text apostrophes do not let unrelated strings exempt a real HEX color', () => {
+  const source = 'const title = <p>Don\'t</p>; const before = "["; const style = { color: "#fff" }; const after = "](help.md)";';
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const findings = inspect(`${renderer}components/Example.tsx`, source).filter(f => f.rule === 'bare-color');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].value, '#fff');
+  assert.equal(findings[0].disposition, 'block');
+});
+
+// Test value
+// - Production entry and observable result: a PR number in a valid Markdown label after prose stays excluded.
+// - Bug basis: PR #8543 review; the computed-call heuristic rejected the label because prose preceded "[".
+// - Existing coverage gap: Markdown labels were tested at the start of literals, not adjacent to ordinary copy.
+// - Minimal failure input: "See[#4022](pr.md)".
+// - Tier: unit; calls matchBareColors and inspectFile.
+test('Markdown link labels remain excluded when adjacent to prose', () => {
+  const source = 'const label = "See[#4022](pr.md)";';
+  assert.deepEqual(matchBareColors(source), []);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
+});
+
 test('markdown labels are the innermost brackets, not the surrounding statement', () => {
   for (const [source, values] of [
     ["const rows = [{ color: '#fff', help: '[Guide](https://example.org)' }];", ['#fff']],
