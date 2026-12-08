@@ -3,11 +3,13 @@ import { AppState } from 'react-native';
 import { isCredentialStoreReadable } from '@/auth/deviceId';
 import { MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
 import { native } from './native';
+import { useCarPlayEnabled } from './useCarPlayEnabled';
 
 export function useCarPlayLaunchGate(): boolean | null {
-  const [ready, setReady] = useState(MOBILE_VISUAL_MOCK_ENABLED || !native?.enabled);
+  const enabled = useCarPlayEnabled();
+  const [ready, setReady] = useState(MOBILE_VISUAL_MOCK_ENABLED);
   useEffect(() => {
-    if (ready || !native?.enabled) return;
+    if (ready || !enabled || !native) return;
     const car = native;
     let mounted = true;
     let revision = 0;
@@ -25,6 +27,6 @@ export function useCarPlayLaunchGate(): boolean | null {
     });
     void check();
     return () => { mounted = false; event.remove(); appState.remove(); };
-  }, [ready]);
-  return native?.enabled ? ready : null;
+  }, [enabled, ready]);
+  return enabled ? ready : null;
 }

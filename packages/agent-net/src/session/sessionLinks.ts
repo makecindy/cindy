@@ -168,6 +168,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
   ownsOutbound(deviceId: string): boolean { return this.peers.get(deviceId)?.outbound !== undefined && this.peers.get(deviceId)!.outbound !== 'idle'; }
   ownsInbound(deviceId: string): boolean { const peer = this.peers.get(deviceId); return !!peer && (peer.inbound || peer.offers.size > 0); }
+  hasInboundReplaceGrace(deviceId: string): boolean { return this.peers.get(deviceId)?.pendingReplaceOffline?.hadInbound === true; }
   ownsLinkOpen(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.offers.has(requestId) === true; }
   ownsRequest(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.requests.has(requestId) === true; }
   knows(deviceId: string): boolean { return this.ownsOutbound(deviceId) || this.ownsInbound(deviceId) || this.peers.get(deviceId)?.outboundLost === true; }

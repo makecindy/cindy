@@ -672,6 +672,32 @@ describe('idle reclaim by the provider', () => {
     } finally { resume.resolve(); await confirming; gate.mockRestore(); await host.dispose(); }
   });
 
+  it('names an unconfirmed instance only to executors that accept archive reasons', async () => {
+    const { host, handle } = await openBusy(0, { turn: false, background: 0, wake: 0 });
+    const controller = 'controller-1', sessionId = 'task-1';
+    const probe = { op: 'worker-archive', sessionId };
+    const reasons = { ...probe, acceptsArchiveReasons: true };
+    try {
+      vi.spyOn(handle(), 'close').mockRejectedValue(new Error('process still running'));
+      await expect(host.handle(controller, { ...reasons, runId: RUN_1 })).rejects.toThrow(/^\[REMOTE_AGENT_WORKER_UNCLOSED\] Worker provider stop is unconfirmed/);
+      await expect(host.handle(controller, { ...probe, runId: RUN_1 })).rejects.toThrow(/^\[REMOTE_AGENT_UNAVAILABLE\] Worker provider stop is unconfirmed/);
+      const save = vi.fn(async () => {}), closeRuntime = vi.fn(async () => {});
+      const execution = createOrcaRemoteWorkerHost({
+        getCaller: () => ({ controllerDeviceId: 'lead' }),
+        readSession: async () => ({ status: 'active', workingDir: '/', model: 'm', agentKind: 'claude-code', agentDeviceId: 'P',
+          orcaRemoteLead: { leadDeviceId: 'lead', leadDeviceName: '', leadSessionId: 'lead-1', leadTitle: '', workerLabel: 'w' } }),
+        openSession: async () => { throw new Error('unused'); }, writeRemoteLead: save,
+        withSessionLock: (_id, task) => task(), now: () => clock, closeRuntime,
+        providerArchive: (_device, id, runId) => host.handle(controller, { ...reasons, sessionId: id, ...(runId ? { runId } : {}) }),
+      });
+      const pinned = await execution.archive({ sessionId, prepare: true });
+      expect(pinned).toEqual({ sessionId, target: { deviceId: 'P', runId: RUN_1 } });
+      await expect(execution.archive(pinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 供应电脑上这个 Worker 还有未确认关闭的运行实例/);
+      expect(save).not.toHaveBeenCalled();
+      expect(closeRuntime).not.toHaveBeenCalled();
+    } finally { await host.dispose(); }
+  });
+
   it.each(['startup', 'startup-unprobed', 'provider', 'capacity'])('archives on B only after provider A settles its new startup (%s)', async refusal => {
     const sessionId = 'task-1';
     const controller = 'execution-device';
@@ -718,7 +744,7 @@ describe('idle reclaim by the provider', () => {
       admission = open(RUN_2);
       await entered.promise;
       if (refusal !== 'startup-unprobed') {
-        await expect(execution.archive(pinned)).rejects.toThrow(/starting/);
+        await expect(execution.archive(pinned)).rejects.toThrow(/^\[WORKER_STATE_CHANGED\] 先前的供应电脑上的 Worker 仍在执行任务或正在启动/);
         expect(save).not.toHaveBeenCalled();
       }
       resume.resolve();

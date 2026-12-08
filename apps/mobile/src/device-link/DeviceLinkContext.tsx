@@ -50,6 +50,7 @@ import {
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   providerPickerListArgs,
   DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1,
@@ -198,6 +199,7 @@ import {
   invalidateScheduleIndexesAfterLinkRecovery,
 } from '@/session/scheduleIndex';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
+import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import {
   runSessionMessagesSnapshotSingleFlight,
   runSessionPendingInteractionsSnapshotSingleFlight,
@@ -397,6 +399,7 @@ const CONTROLLER_CAPABILITIES = [
 const SAME_ACCOUNT_CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
   ...CONTROLLER_CAPABILITIES, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
 ];
 const controllerCapabilitiesFor = (deviceId: string) =>
   isScopedPeer(deviceId) ? CONTROLLER_CAPABILITIES : SAME_ACCOUNT_CONTROLLER_CAPABILITIES;
@@ -784,6 +787,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     }
   }, [bumpAvailabilityVersion]);
   const [connectionEpoch, setConnectionEpoch] = useState(0);
+  const [readRecoveryForegroundVersion, setReadRecoveryForegroundVersion] = useState(0);
   const connectionEpochRef = useRef(0);
   const crossAccountEpochRef = useRef(0);
   const scopedEpochsRef = useRef(new WeakMap<PeerLinks, number>());
@@ -1674,7 +1678,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       })
       : () => {};
     const offFileStreams = sessionLinks
-      ? installPeerStreamTransport((deviceId) => !isScopedPeer(deviceId) && outboundOnSession(routed, sessionLinks, deviceId)) : () => {};
+      ? installPeerStreamTransport(
+          (deviceId) => !isScopedPeer(deviceId) && outboundOnSession(routed, sessionLinks, deviceId),
+          (deviceId) => mobileAgentNetPeerRoute(deviceId, 'passive').path,
+        ) : () => {};
     meterDeviceLinkInvokes(client);
     const offOwnerChange = subscribeMobileAuthOwner(() => {
       if (clientOwner.accountKey !== '' && !getMobileAuthOwner().accountKey) {
@@ -2029,6 +2036,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         peerRecoverySchedulerRef.current?.cancel(snap.deviceId);
         clearDeviceResponsivenessTrackingFor(snap.deviceId);
         remoteSubscribedTopicsRef.current.delete(snap.deviceId);
+        remoteSessionStore.setOrcaWorkerActivityHost(snap.deviceId, false);
         if (explicitControlOff) {
           catalogRefresh.cancel(snap.deviceId);
           clearOnePresenceWipeTimer(wipeTimers, snap.deviceId);
@@ -2120,6 +2128,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       onLinkClosed: (deviceId, reason) => {
         resetMobilePeer(deviceId);
+        remoteSessionStore.setOrcaWorkerActivityHost(deviceId, false);
         if (isSharedTaskPeer(deviceId)) {
           if (reason === 'shutdown' || reason === 'toggle-off' || reason === 'user') {
             sharedTaskOfflinePeersRef.current.add(deviceId);
@@ -2305,6 +2314,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         diagnostics.foreground();
         const resumingFromBackground = backgroundReleaseInFlightRef.current;
         backgroundReleaseInFlightRef.current = false;
+        setReadRecoveryForegroundVersion(version => version + 1);
         backgroundConnection.active();
         if (client.getStatus() === 'online') recoverNetwork(true);
         if (sessionUpgrade && sessionLinks) {
@@ -2581,6 +2591,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     sessionUpgradeRef.current?.cancelPeer(deviceId);
     for (const listener of userCloseListeners.current.get(deviceId) ?? []) listener();
     resetMobilePeer(deviceId);
+    remoteSessionStore.setOrcaWorkerActivityHost(deviceId, false);
     registryRef.current.untrackOpenLink(deviceId);
     forcedPeerRecoveryIntentRef.current.cancel(deviceId);
     openLinkInFlightRef.current.delete(deviceId);
@@ -2746,6 +2757,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const getDevicePresenceEpoch = useCallback((deviceId: string): number => (
     capturePresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId)
   ), []);
+
+  const getReadRecoveryGeneration = useCallback((deviceId: string) => {
+    const client = clientRef.current;
+    if (!client || !canUsePeerData(client, deviceId) || revokedDevicesStore.has(deviceId)
+      || client.isOutboundExplicitlyClosed(deviceId) || presenceAvailableByDeviceRef.current.get(deviceId) === false) return undefined;
+    return JSON.stringify([connectionEpochFor(deviceId), getDevicePresenceEpoch(deviceId)]);
+  }, [connectionEpochFor, getDevicePresenceEpoch]);
+  useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
+    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]));
 
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current
@@ -3282,6 +3302,10 @@ async function sendOpenLink(
       appVersion: Constants.expoConfig?.version ?? '0.0.0',
       capabilities: controllerCapabilitiesFor(deviceId),
     });
+    remoteSessionStore.setOrcaWorkerActivityHost(
+      deviceId,
+      accepted.capabilities?.includes(CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1) === true,
+    );
     if (slot) settleDeviceSend(deviceId, slot, 'inconclusive');
     markRemoteResponseEvidence(deviceId);
     liftRehydrateSuppressionOnExplicitOpen(rehydrateSuppressedDeviceIds, deviceId);

@@ -806,6 +806,13 @@
     "untitled": "Untitled task",
     "startedOne": "Started",
     "handedToOne": "Handed to",
+    "orcaHandedTo": "Handed to",
+    "orcaSeparator": ", ",
+    "orcaAnd": " and ",
+    "orcaUnnamed_one": "{{count}} unnamed Worker",
+    "orcaUnnamed_other": "{{count}} unnamed Workers",
+    "orcaMore": "and {{count}} Workers in all",
+    "orcaCollapse": "Show less",
     "status": {
       "running": "Running",
       "needsAction": "Waiting for you",

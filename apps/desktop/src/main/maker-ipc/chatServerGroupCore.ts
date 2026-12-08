@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
-  BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS,
+  BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS, botGroupPictureUrl,
   botGroupMessageSummaryText, chatGroupNotificationPreference, groupAssistantNoticeCode, groupAssistantNoticeReason,
   isBotGroupAssistantNoticeHidden, readBotGroupAssistantNotice, readBotGroupCapabilityNotice,
   readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupQuoteCard,
@@ -42,6 +42,7 @@ export interface Room {
   project?: GroupRepository | null;
   assistant?: boolean;
   public_address?: string | null;
+  avatar?: string | null;
 }
 export interface Snapshot { assistantComputers?: Array<{ id: string; name: string }>; room: Room; members: Member[]; messages: Message[]; cursor: string; mentionReadIds?: string[]; historicalMutationCursor?: string; historicalTailCursor?: string; deletedRootIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; following?: boolean; muted?: boolean; notification_scope?: 'all' | 'mentions' | null }>; othersRead?: Array<{ thread_key: string; read_seq: string }> }
 
@@ -133,13 +134,17 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
   const caps = me.capabilities;
   return {
     supportsDissolve: caps?.groupLifecycleVersion === 1, supportsListRemoval: caps?.conversationListStateVersion === 1,
-    supportsMemberAvatar: caps?.groupMemberAvatar === 1, supportsMessageReaders: caps?.messageReaders === 1,
+    supportsMemberAvatar: caps?.groupMemberAvatar === 1, supportsGroupAvatar: caps?.groupAvatar === 1, supportsMessageReaders: caps?.messageReaders === 1,
     supportsNotificationSettings: caps?.groupNotificationSettings === 1, supportsMemberInvites: caps?.groupMemberInvites === 1,
     supportsMemberMentionAll: caps?.groupMemberMentionAll === 1, supportsMentionAudiences: caps?.groupMentionAudiences === 1,
     supportsPersonalMentionHistory: caps?.personalMentionHistory === 1, independentReplies: caps?.independentReplies === 1,
     groupAssistant: groupAssistantId(me) !== null, supportsPublicAddress: caps?.groupPublicAddress === 1,
     supportsGroupThreadIndex: caps?.groupThreadIndex === 1,
   };
+}
+
+export function chatGroupAvatarUrl(room: Pick<Room, 'kind' | 'avatar'>, supported: boolean): string | null {
+  return supported && room.kind === 'group' ? botGroupPictureUrl(room.avatar) : null;
 }
 
 export function chatGroupPublicAddress(room: Room, supported: boolean): string | null {
@@ -152,6 +157,7 @@ interface GroupCapabilities {
   supportsListRemoval: boolean;
   supportsDissolve: boolean;
   supportsMemberAvatar: boolean;
+  supportsGroupAvatar?: boolean;
   supportsMessageReaders: boolean;
   supportsNotificationSettings: boolean;
   supportsMemberInvites: boolean;
@@ -286,7 +292,9 @@ export function createChatGroupProjection(ports: {
   function summary(s: Snapshot, direct: boolean, capabilities: GroupCapabilities, mainChat: readonly Message[] = []) {
     const { supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
       supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory, supportsPublicAddress } = capabilities;
+    const supportsGroupAvatar = !direct && capabilities.supportsGroupAvatar === true;
     const publicAddress = direct ? null : chatGroupPublicAddress(s.room, supportsPublicAddress);
+    const avatarUrl = chatGroupAvatarUrl(s.room, supportsGroupAvatar);
     const selfId = ports.selfId();
     const ownerMembers = direct ? [] : s.members;
     const reads = s.reads ? new Map(s.reads.map(read => [read.thread_key, BigInt(read.read_seq)])) : null;
@@ -304,7 +312,8 @@ export function createChatGroupProjection(ports: {
       conversationKind: direct ? 'direct' as const : 'group' as const,
       serverBacked: true, supportsPersonalMentionHistory: !direct && supportsPersonalMentionHistory,
       supportsGroupLeave: !direct, supportsDissolve: !direct && supportsDissolve, supportsListRemoval,
-      supportsMemberAvatar: !direct && supportsMemberAvatar, ...(!direct && supportsMessageReaders ? { supportsMessageReaders: true } : {}),
+      supportsMemberAvatar: !direct && supportsMemberAvatar, ...(supportsGroupAvatar ? { supportsGroupAvatar: true } : {}),
+      ...(avatarUrl ? { avatarUrl } : {}), ...(!direct && supportsMessageReaders ? { supportsMessageReaders: true } : {}),
       supportsNotificationSettings: !direct && supportsNotificationSettings,
       ...(!direct && supportsNotificationSettings && s.reads ? chatGroupNotificationPreference(s.room, mainRead) : {}),
       supportsMemberInvites: !direct && supportsMemberInvites, allowMemberInvites: !direct && s.room.allow_member_invites === true,
@@ -390,7 +399,7 @@ export const groupUpdateInput = z.object({
 
 const actorAction = z.object({ actorId: chatId });
 export const groupActionInput = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('read'), messageId: chatId, conversationKind: z.literal('direct').optional() }).strict(),
+  z.object({ type: z.literal('read'), messageId: chatId, readSeq: z.string().regex(/^\d{1,30}$/).optional(), conversationKind: z.literal('direct').optional(), failureReadAt: z.number().int().nonnegative().optional() }).strict(),
   z.object({ type: z.literal('assistantDevice'), deviceId: z.string().min(1).max(200) }).strict(),
   z.object({ type: z.literal('cancelAssistantDeviceWait'), executionId: chatId }).strict(),
   z.object({ type: z.literal('notifications'), mode: z.enum(['all', 'mentions', 'none']) }).strict(),
@@ -401,6 +410,10 @@ export const groupActionInput = z.discriminatedUnion('type', [
     assistant: z.boolean().optional(), expectedRevision: z.number().int().positive() }).strict(),
   actorAction.extend({ type: z.literal('avatar'), avatar: z.discriminatedUnion('type', [
     z.object({ type: z.literal('keep') }).strict(), z.object({ type: z.literal('reset') }).strict(),
+    z.object({ type: z.literal('set'), data: z.instanceof(Uint8Array), mimeType: z.string() }).strict(),
+  ]) }).strict(),
+  z.object({ type: z.literal('groupAvatar'), avatar: z.discriminatedUnion('type', [
+    z.object({ type: z.literal('reset') }).strict(),
     z.object({ type: z.literal('set'), data: z.instanceof(Uint8Array), mimeType: z.string() }).strict(),
   ]) }).strict(),
   actorAction.extend({ type: z.literal('nickname'), nickname: z.string().trim().max(BOT_GROUP_NAME_MAX_CHARS).nullable() }).strict(),
@@ -416,7 +429,7 @@ export const groupActionInput = z.discriminatedUnion('type', [
 ]);
 
 type GroupAction = Exclude<z.infer<typeof groupActionInput>,
-  { type: 'assistantDevice' | 'cancelAssistantDeviceWait' | 'avatar' | 'hide' | 'retryAttachment' }>;
+  { type: 'assistantDevice' | 'cancelAssistantDeviceWait' | 'avatar' | 'groupAvatar' | 'hide' | 'retryAttachment' }>;
 type GroupUpdate = z.infer<typeof groupUpdateInput>;
 type ManageCapabilities = Pick<GroupCapabilities, 'supportsDissolve' | 'supportsNotificationSettings' |
   'supportsMemberInvites' | 'supportsMemberMentionAll' | 'supportsMentionAudiences' | 'groupAssistant'>;
@@ -432,6 +445,8 @@ export function createChatGroupManagement(ports: {
   request: ChatRequest;
   snapshot(roomId: string): Promise<Snapshot>;
   recentSnapshot(roomId: string): Promise<Snapshot>;
+  cachedSnapshot(roomId: string): Snapshot | undefined;
+  cachedMainMessageSeq?(roomId: string, messageId: string): string | undefined;
   writeReadState(roomId: string, body: Record<string, unknown>): Promise<unknown>;
   selfId(): string;
   selfDeviceId(): string | null;
@@ -492,6 +507,10 @@ export function createChatGroupManagement(ports: {
         await request(`/conversations/${room}/members`, 'POST', { operationId: randomUUID(), actorId, action: 'invite' }, manager(s));
       }
     },
+    async setGroupAvatar(room: string, avatar: string | null) {
+      const s = await ports.snapshot(room);
+      await request(`/conversations/${room}`, 'PATCH', { operationId: randomUUID(), expectedRevision: s.room.revision, avatar }, manager(s));
+    },
     async delete(room: string, s: Snapshot) {
       const self = ports.selfId();
       if (s.members.some(m => m.ownerActorId === self && m.role === 'owner')) {
@@ -504,13 +523,27 @@ export function createChatGroupManagement(ports: {
       const route = `/conversations/${room}`;
       const capabilities = ports.capabilities();
       if (action.type === 'read') {
-        const s = await ports.recentSnapshot(room);
+        const cached = ports.cachedSnapshot(room);
+        const s = cached ?? await ports.recentSnapshot(room);
         if (!s.reads) return;
-        const message = s.messages.find(m => m.id === action.messageId) ?? await request<Message>(`${route}/messages/${action.messageId}`);
-        if (message.threadRootId) throw new Error('MAIN_MESSAGE_REQUIRED');
+        let seq: string;
+        const known = s.messages.find(m => m.id === action.messageId);
+        if (known) {
+          if (known.threadRootId) throw new Error('MAIN_MESSAGE_REQUIRED');
+          seq = known.seq;
+        } else {
+          const cachedSeq = ports.cachedMainMessageSeq?.(room, action.messageId);
+          if (cachedSeq) {
+            seq = cachedSeq;
+          } else {
+            const message = await request<Message>(`${route}/messages/${action.messageId}`);
+            if (message.threadRootId) throw new Error('MAIN_MESSAGE_REQUIRED');
+            seq = message.seq;
+          }
+        }
         const read = s.reads.find(entry => entry.thread_key === 'main')?.read_seq ?? '0';
-        if (BigInt(message.seq) > BigInt(read)) await ports.writeReadState(room, {
-          operationId: `read-main:${room}:${message.seq}`, readSeq: message.seq,
+        if (BigInt(seq) > BigInt(read)) await ports.writeReadState(room, {
+          operationId: `read-main:${room}:${seq}`, readSeq: seq,
         });
         return;
       }

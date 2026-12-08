@@ -1737,4 +1737,17 @@ describe('properties from fix history', () => {
       { seed: 0x6a05, numRuns: 200 },
     );
   });
+
+  it('accepts a bounded request model and drops invalid pricing identities', () => {
+    const tokens = { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
+    const rows = normalizeTurnUsageSegments([
+      { ...tokens, model: 'served', requestModel: '  byok-company/model  ', extra: 'ignored' },
+      { ...tokens, requestModel: 'x'.repeat(513) },
+      { ...tokens, requestModel: 42 },
+    ]);
+    expect(rows[0]).toMatchObject({ model: 'served', requestModel: 'byok-company/model' });
+    expect(rows[0]).not.toHaveProperty('extra');
+    expect(rows[1]).not.toHaveProperty('requestModel');
+    expect(rows[2]).not.toHaveProperty('requestModel');
+  });
 });

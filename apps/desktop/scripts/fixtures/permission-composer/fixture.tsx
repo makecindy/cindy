@@ -32,10 +32,11 @@ void mountPage({
 
 function Fixture() {
   const attachments = useAttachments("fixture-permission");
+  const toolPolicy = ctx.case === 'native' || ctx.case === 'client-only' ? ctx.case : undefined;
   return <main className="flex h-screen flex-col justify-end bg-[var(--surface-base)] p-6 text-[var(--text-primary)]">
     <ChatInput attachmentState={attachments} sessionId={ctx.case === 'new-task' ? undefined : 'fixture-permission'}
       initialWorkingDir="/fixture" runtimeAgentKind="claude-code" vendorKey="cc"
-      initialPermissionMode="bypassPermissions" showFolderPicker={false}
+      initialPermissionMode={toolPolicy ? 'ask' : 'bypassPermissions'} localAppToolPolicy={toolPolicy} showFolderPicker={false}
       disableAutofocus onSend={async () => true} />
   </main>;
 }

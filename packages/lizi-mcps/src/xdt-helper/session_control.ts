@@ -1,3 +1,4 @@
+import { visibleSessionQueueBlock, type SessionQueueBlock } from '@cindy/maker-shared/queue';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
@@ -93,6 +94,8 @@ export interface SessionRuntimeRouteSource {
 }
 
 export interface SessionRuntimeSnapshot<Kind extends EngineKind = AgentKind> extends SessionActivitySnapshot {
+  queueBlock?: SessionQueueBlock;
+  localAppToolPolicy?: 'native' | 'client-only';
   permissionMode?: PermissionMode;
   runtimeGeneration?: number;
   baselineProfile?: SessionRuntimeProfile<Kind>;
@@ -618,6 +621,7 @@ export function registerGetSessionRuntimeTool(
     name: 'get_session_runtime',
     category: 'control',
     description:
+      'queue_block 标明当前受阻的队首 ID。先核对目标队列和历史，仅在目标可用且确认未受理后显式重试。' +
       '只读查询本机或同账号已授权电脑上 session 的统一状态（本机传 session_id 或省略查当前任务，跨电脑传 deviceId::sessionId）：' +
       '记录生命周期、运行/等待/正常结束/出错结束、标题工作流语义、开始时间、最后活动时间、动作摘要、优雅停止状态，' +
       '以及运行时模型组合（含 provider_device_id 供应电脑）、脱敏来源投影（route_source：local/device/share、设备名、本机订阅账号槽位、路由托管方与当前绑定的自定义路由/模型组 model_group）、' +
@@ -644,11 +648,14 @@ export function registerGetSessionRuntimeTool(
       });
       if (!result.ok) return mapControlFailure(result);
       const runtime = result.runtime;
+      const queueBlock = visibleSessionQueueBlock(runtime.queueBlock);
       return okPayload({
+        ...(queueBlock && { queue_block: queueBlock }),
         session_id: normalized.sessionId,
         phase: runtime.phase,
         active: runtime.phase === 'running' || runtime.phase === 'needs-interaction',
         record_status: runtime.recordStatus ?? null,
+        ...(runtime.localAppToolPolicy && { local_app_tool_policy: runtime.localAppToolPolicy }),
         ...(runtime.permissionMode !== undefined ? { permission_mode: runtime.permissionMode } : {}),
         source: runtime.source,
         attention: runtime.attention,

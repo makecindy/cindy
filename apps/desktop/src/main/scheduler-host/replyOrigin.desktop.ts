@@ -14,7 +14,7 @@ export async function scheduledReplyRequest(schedule: { id: string; targetSessio
     let source;
     try { source = await readFeishuReplyInput(request.sessionId, request.clientId); }
     catch (error) {
-      if (error instanceof ChannelReplyUnavailableError && !await hasFeishuOutputAssociation(schedule.targetSessionId)) return undefined;
+      if (error instanceof ChannelReplyUnavailableError && !await hasFeishuOutputAssociation(schedule.targetSessionId, { includeNotifications: true })) return undefined;
       throw error;
     }
     if (source) return request;
@@ -26,6 +26,7 @@ export async function scheduledReplyRequest(schedule: { id: string; targetSessio
 
 export async function shouldSendScheduleOwnerNotification(schedule: { id: string; targetSessionId?: string }): Promise<boolean> {
   if (!schedule.targetSessionId) return true;
+  if (await scheduledReplyRequest(schedule)) return false;
   return !await hasFeishuOutputAssociation(schedule.targetSessionId);
 }
 

@@ -1,3 +1,4 @@
+import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
@@ -34,7 +35,7 @@ import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledI
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
-import { normalizeAgentInputClearBoundaryMs } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
 import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.ts';
 import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
@@ -214,7 +215,7 @@ export function createInputQueue(deps) {
         attachmentLog.warn('attachment settlement deferred', { sessionId: id, error: errorText(error) });
       }); });
     }
-    async function prepareAttachments(id, item, admission) {
+    async function prepareAttachments(id, item, admission, sshEdit) {
       const check = () => {
         assertCurrent();
         if (closing || stateFor(id).closed || stateFor(id).admission !== admission) {
@@ -222,6 +223,7 @@ export function createInputQueue(deps) {
         }
       };
       check();
+      assertSshQueuedInput(sshEdit ? updateQueuedMessageContent(sshEdit.old, item) : item, sshEdit?.remoteHostId);
       const materialized = attachments ? await attachments.materialize(id, item, check) : { item };
       try { check(); }
       catch (error) { await materialized.cleanupBeforeAcceptance?.(); throw error; }
@@ -256,6 +258,12 @@ export function createInputQueue(deps) {
     function refuseWhileHeld() {
       if (profileHold) throw holdError(profileHold.reason);
     }
+    function assertLearnRevisionAvailable(id) {
+      if (deps.isLearnRevisionIsolated?.(id)) {
+        throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
+      }
+    }
+    const assertLearnRevisionSendAvailable = deps.assertLearnRevisionSendAvailable ?? assertLearnRevisionAvailable;
     function holdIfHeld(id) {
       if (profileHold) holdTaskForProfile(coordinator, id);
       if (deps.isWorktreeProvisioningBlocked?.(id)) {
@@ -367,6 +375,7 @@ export function createInputQueue(deps) {
       getOrcaTeam: () => deps.getOrca?.()?.team,
       touchActivity: deps.touchSessionActivity, log });
     const modelGroupInputs = new WeakMap();
+    const sshInputs = new WeakMap();
     const workerInputs = new WeakSet();
     const autoResume = createHostAutoResume({
       productTurn: () => productTurn,
@@ -472,7 +481,7 @@ export function createInputQueue(deps) {
       },
     });
     const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
-      && !states.get(id)?.removalHolds && deps.mayStartCompanionDispatch?.(id) !== false;
+      && !states.get(id)?.removalHolds && !deps.isLearnRevisionIsolated?.(id) && deps.mayStartCompanionDispatch?.(id) !== false;
     const remoteStartupRecovery = deps.supportsScheduledDeviceAgent === true
       ? {
           isEligible: async (id, signal) => {
@@ -493,6 +502,11 @@ export function createInputQueue(deps) {
       : undefined;
     const coordinatorDeps = hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
+      withSshDispatch(createOpts, send) {
+        const authority = sshInputs.get(createOpts);
+        sshInputs.delete(createOpts);
+        return runWithSshDispatch(authority, send);
+      },
       withGroupDispatch(id, clientId, autoResume, send) {
         const run = groupInput(id, autoResume ? resumeOrigins.get(id) ?? clientId : clientId);
         return run ? withGroupInput(id, run, send) : send();
@@ -596,6 +610,13 @@ export function createInputQueue(deps) {
       const currentBoundary = coordinator.getClearBoundaryMs(id);
       assertExpectedClearBoundary(id, check.expectedClearBoundary);
       return currentBoundary;
+    }
+    function assertEditBoundary(id, boundary) {
+      assertCurrent();
+      refuseWhileHeld();
+      routeStartup.signal.throwIfAborted();
+      assertTaskNotBeingRemoved(id);
+      assertControlBoundary(id, boundary);
     }
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
@@ -1092,6 +1113,7 @@ export function createInputQueue(deps) {
         forgetGroupInput(id, clientId);
       },
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
+        assertLearnRevisionAvailable(id);
         assertTaskNotBeingRemoved(id);
         assertTaskAcceptsInput(id);
         const continuationNotQueued = () => throwIpcError(
@@ -1125,6 +1147,11 @@ export function createInputQueue(deps) {
         const admission = stateFor(id).admission;
         const caller = getDeviceLinkInvokeContext();
         const assertDeliveryAccess = caller?.assertInputDeliveryAccess;
+        const ssh = handoff || schedulerContinuation || caller ? undefined : currentSshEnqueue(id, item?.clientId);
+        const assertSshAcceptance = () => {
+          ssh?.assertBeforeAcceptance();
+          ssh?.authority.assertCurrent();
+        };
         const ordinaryInput = !handoff && userInputOptions !== undefined && !caller?.sharedTask;
         const claimsRemoteAssignment = !handoff && item?.origin?.kind === 'orca';
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
@@ -1140,6 +1167,7 @@ export function createInputQueue(deps) {
         const assertAdmitted = state => {
           assertCurrent();
           refuseWhileHeld();
+          assertLearnRevisionAvailable(id);
           assertTaskAcceptsInput(id);
           assertDeliveryAccess?.();
           if (closing || state.closed || admission !== state.admission
@@ -1206,6 +1234,7 @@ export function createInputQueue(deps) {
           if ((handoff || ordinaryInput || assertCompanionInput) && (stored.botId || stored.source === 'bot')) {
             checkCompanion(stored);
           }
+          assertSshAcceptance();
           const restore = ordinaryInput && stored.status === 'archived';
           if (restore) {
             if (!routeSignal) return NEEDS_ARCHIVE_RESTORE_LOCK;
@@ -1220,6 +1249,7 @@ export function createInputQueue(deps) {
             queued.durableDelivery = true;
           }
           if (handoff) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
+          if (ssh) queued.createOpts.remoteHostId = ssh.authority.remoteHostId;
           const prepared = await prepareAttachments(id, queued, admission);
           if (schedulerContinuation) {
             prepared.item.origin = schedulerContinuation.origin;
@@ -1263,6 +1293,8 @@ export function createInputQueue(deps) {
             if (handoff?.onFirstGroupInputAccepted) {
               releaseFirstGroupInput = acceptedCallbacks.registerOwned(item.clientId, handoff.onFirstGroupInputAccepted);
             }
+            assertSshAcceptance();
+            if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
             coordinator.enqueue(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
@@ -1333,9 +1365,12 @@ export function createInputQueue(deps) {
         });
       },
       send(id, message, createOpts, sendOpts) {
+        refuseWhileHeld();
+        assertLearnRevisionSendAvailable(id);
         const signal = inputRouteSignal(id);
         return command(id, () => {
           refuseWhileHeld();
+          assertLearnRevisionSendAvailable(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
@@ -1377,13 +1412,17 @@ export function createInputQueue(deps) {
       }),
       clearError: id => command(id, () => coordinator.clearError(id)),
       steer(id, item, control) {
+        assertLearnRevisionAvailable(id);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
+          assertLearnRevisionAvailable(id);
           assertTaskAcceptsInput(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
-          const prepared = await prepareAttachments(id, composeInput(item, await deps.readSession(id), control?.handoff), admission);
+          const stored = await deps.readSession(id);
+          if (stored.remoteHostId) assertHostTaskExecutionSupported(stored);
+          const prepared = await prepareAttachments(id, composeInput(item, stored, control?.handoff), admission);
           if (control?.taskActionDeliveryGuard) bindTaskActionInput(id, prepared.item, control.taskActionDeliveryGuard);
           const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
           const previous = prepared.ownerId
@@ -1481,23 +1520,40 @@ export function createInputQueue(deps) {
         const remote = isDeviceLinkInvoke();
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
-        return mutate(id, () => coordinator.updateText(id, clientId, text, undefined, undefined, remote,
-          remote ? updated => {
-            const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
-            return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-          } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices)), parseControlBoundary(id, opts));
+        const sessionRefDevices = sanitizeSessionRefDevices(opts?.sessionRefDevices);
+        const boundary = parseControlBoundary(id, opts);
+        return mutate(id, () => {
+          assertEditBoundary(id, boundary);
+          assertLearnRevisionAvailable(id);
+          return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
+            remote ? updated => {
+              const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
+              return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
+            } : undefined, sessionRefDevices);
+        }, boundary);
       },
       updateContent(id, clientId, item) {
+        const boundary = parseControlBoundary(id);
         return command(id, async (state, admission) => {
-          refuseWhileHeld();
+          const assertEditAdmitted = () => {
+            assertEditBoundary(id, boundary);
+            if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
+          };
+          assertEditAdmitted();
           const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
           if (!old) return api.projection(id);
-          const composed = composeInput({ ...old, ...item, clientId,
-            persistedContent: item.persistedContent ?? item.text ?? old.persistedContent }, await deps.readSession(id));
-          const prepared = await prepareAttachments(id, composed, admission);
+          const stored = await deps.readSession(id);
+          assertEditAdmitted();
+          const edited = { ...old, ...item, clientId,
+            persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
+          const remoteHostId = stored.remoteHostId || old.createOpts.remoteHostId;
+          if (remoteHostId) assertSshInputFields(edited);
+          const composed = composeInput(edited, stored);
+          const prepared = await prepareAttachments(id, composed, admission, remoteHostId ? { old, remoteHostId } : undefined);
           let accepted = false;
           const pausedBeforeWrite = pauseForWrite(id);
           try {
+            assertEditAdmitted();
             const result = coordinator.updateContentWithResult(id, clientId, prepared.item);
             accepted = result.updated;
             if (accepted) {

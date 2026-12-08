@@ -2,9 +2,12 @@ import { expect, it } from "vitest";
 import {
   createFileTransferWatchdog,
   filePeerReuseMs,
+  filePeerStreamReadsInFlight,
   fileTransferPath,
   FILE_PEER_COMMAND_TIMEOUT_MS,
   FILE_PEER_RECEIVE_TIMEOUT_MS,
+  FILE_PEER_STREAM_READS_DIRECT,
+  FILE_PEER_STREAM_READS_RELAY,
 } from "../fileTransferPolicy";
 
 it("uses the advertised lifetime minus a command budget, rejecting invalid capabilities", () => {
@@ -56,4 +59,11 @@ it("renews the stall deadline only when more bytes arrive", () => {
   expect(watch(1_000_000)).toBeNull();
   time++;
   expect(watch(1_000_000)).toBe("stalled");
+});
+it("caps stream-read pipelining to 2 on relay or unknown paths and keeps 4 on direct paths", () => {
+  expect(filePeerStreamReadsInFlight("direct")).toBe(FILE_PEER_STREAM_READS_DIRECT);
+  expect(filePeerStreamReadsInFlight("relay")).toBe(FILE_PEER_STREAM_READS_RELAY);
+  expect(filePeerStreamReadsInFlight("unknown")).toBe(FILE_PEER_STREAM_READS_RELAY);
+  expect(filePeerStreamReadsInFlight(null)).toBe(FILE_PEER_STREAM_READS_RELAY);
+  expect(filePeerStreamReadsInFlight(undefined)).toBe(FILE_PEER_STREAM_READS_RELAY);
 });

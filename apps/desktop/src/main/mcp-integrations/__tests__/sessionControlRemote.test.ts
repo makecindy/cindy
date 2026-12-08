@@ -58,6 +58,7 @@ function createRoundTripFixture(
       source: 'live', turnGeneration: 9, startedAtMs: 1000, lastActivityAtMs: 2000,
       currentActionSummary: null, gracefulStopState: 'none',
     }),
+    readQueueBlock: async () => undefined,
     getSessionRuntimeDetails: async (id) => ({
       sessionId: id, phase: 'running', recordStatus: 'active', attention: false, workflow: null,
       source: 'live', turnGeneration: 9, startedAtMs: 1000, lastActivityAtMs: 2000,

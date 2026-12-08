@@ -2412,3 +2412,22 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     expect(h.sentTo).toEqual([]);
   });
 });
+
+it('queues a host refusal receipt once and absorbs a replay after it is persisted', async () => {
+  const known = new Set<string>();
+  const persisted = new Set<string>();
+  const enqueue = vi.fn(async ({ clientId }: { clientId: string }) => { known.add(clientId); });
+  const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
+    getPersistedInputClientIds: async () => persisted,
+    awaitAgentInputQueueSnapshotPersistence: async () => {},
+    inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
+    enqueueSendToSessionMessage: enqueue,
+  });
+  const receipt = { targetSessionId: 'creator', clientId: 'teammate-refusal:fixture',
+    forceQueue: true, message: 'Synthetic stopped task', silent: true };
+  for (let i = 0; i < 2; i++) expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
+  known.clear();
+  persisted.add(receipt.clientId);
+  expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
+  expect(enqueue).toHaveBeenCalledTimes(1);
+});

@@ -14,6 +14,7 @@ import {
   imChannelDisplayName,
   type ImContextSnapshot,
   type ImMessageOrigin,
+  type ImMessageSource,
 } from '../../../shared/imMessageSource';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -279,6 +280,7 @@ interface TurnState {
 
 interface QueuedSend {
   contextSnapshot?: ImContextSnapshot;
+  wecomDirectReply?: ImMessageSource['wecomDirectReply'];
   messageOrigin?: ImMessageOrigin;
   autoReviewReferences?: AutoReviewUserReferences;
   turn: TurnState;
@@ -325,6 +327,7 @@ interface SessionState {
   pendingTranspondFinals: number;
   relayedTurn: boolean;
   suppressChannelOutput?: boolean;
+  finalRouteCurrent?: () => Promise<boolean>;
   replyInputBound?: boolean;
   replyInputRequest?: ChannelReplyRequest;
   replyInputGeneration?: number | null;
@@ -337,6 +340,7 @@ interface ScheduledTranspond {
   header: string | null;
   origin: AgentEvent['turnOrigin'];
   held: boolean;
+  finalRouteCurrent?: () => Promise<boolean>;
   activity: TurnActivityState;
   activityTicker: ReturnType<typeof setInterval> | null;
   buffer: string;
@@ -433,7 +437,7 @@ export interface ImTurnRunner {
   attachSessionOutput(
     session: MakerSession,
     userId: string,
-    route?: { attached: boolean; scopeKey?: string; nativeChannel?: boolean; companionChannel?: boolean; replyInputBound?: boolean; replyRequest?: ChannelReplyRequest },
+    route?: { attached: boolean; scopeKey?: string; nativeChannel?: boolean; companionChannel?: boolean; finalRouteCurrent?: () => Promise<boolean>; replyInputBound?: boolean; replyRequest?: ChannelReplyRequest },
     source?: ChannelTurnSource,
   ): void;
   noteChannelTurnSource(session: MakerSession, source: ChannelTurnSource | undefined, request?: ChannelReplyRequest): boolean;
@@ -1547,6 +1551,8 @@ export function createTurnRunner(
     });
     const item: QueuedSend = {
       contextSnapshot: args.contextSnapshot,
+      ...(channel === 'wecom' && target.botOwned?.lane === 'canonical' && args.requesterIsOwner === true
+        ? { wecomDirectReply: { botContextId, companionId: target.botOwned.botId, userId } } : {}),
       ...(args.messageOrigin ? { messageOrigin: args.messageOrigin } : {}),
       ...(autoReviewReferences ? { autoReviewReferences } : {}),
       turn,
@@ -1688,7 +1694,8 @@ export function createTurnRunner(
             item.text,
             item.contextSnapshot,
             item.messageOrigin,
-          ), ...(item.channelToolScope?.channel === 'feishu' && item.channelToolScope.requesterIsOwner
+          ), ...(item.wecomDirectReply ? { wecomDirectReply: item.wecomDirectReply } : {}),
+          ...(item.channelToolScope?.channel === 'feishu' && item.channelToolScope.requesterIsOwner
             && item.turn.scopeKey?.startsWith('feishu-topic:') && item.channelToolScope.im.getOwnerOpenId()
             ? { feishuReply: { botContextId: item.channelToolScope.botId,
               ownerId: item.channelToolScope.im.getOwnerOpenId()!, scopeKey: item.turn.scopeKey,
@@ -3627,6 +3634,7 @@ export function createTurnRunner(
     t.streamingHandlePromise = (async () => {
       const handle = await richIm.startStreamingText(state.userId, undefined, {
         threadTs: state.scopeKey,
+        ...(t.finalRouteCurrent ? { activeOnly: true } : {}),
       });
       t.streamingHandle = handle;
       if (sessionStates.get(state.makerSession.id) !== state) handle.close();
@@ -3674,7 +3682,8 @@ export function createTurnRunner(
           ? ui.agent.scheduledTaskHeader(origin.scheduleName ?? null)
           : null,
         origin,
-        held: isSilencedTurnEvent(state.makerSession.id, event),
+        finalRouteCurrent: state.finalRouteCurrent,
+        held: !!state.finalRouteCurrent || isSilencedTurnEvent(state.makerSession.id, event),
         activity: createTurnActivity(Date.now()),
         activityTicker: null,
         buffer: '',
@@ -3809,6 +3818,7 @@ export function createTurnRunner(
         }
         return;
       }
+      if (t.finalRouteCurrent && (!await t.finalRouteCurrent() || sessionStates.get(state.makerSession.id) !== state)) return;
       const handle = await ensureTranspondHandle(state, t);
       if (sessionStates.get(state.makerSession.id) !== state) return;
       if (t.held) for (const absPath of t.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
@@ -5701,6 +5711,7 @@ export function createTurnRunner(
             existing.queue.length > 0 || existing.makerSession.isTurnRunning({ excludePreparingSend: true }))) {
           throw new ChannelReplyUnavailableError();
         }
+        existing.finalRouteCurrent = route?.finalRouteCurrent;
         existing.replyRequesterIsOwner = undefined;
         existing.suppressChannelOutput = false;
         existing.replyInputBound = route?.replyInputBound === true;
@@ -5742,6 +5753,7 @@ export function createTurnRunner(
         preserveSessionConfig: route?.attached === true || route?.companionChannel === true || route?.replyInputBound === true,
         replyInputBound: route?.replyInputBound === true,
         replyInputRequest: route?.replyRequest,
+        finalRouteCurrent: route?.finalRouteCurrent,
         replyInputGeneration: route?.replyInputBound ? captureImAccountGeneration() : undefined,
         userId,
         scopeKey: route?.scopeKey,
