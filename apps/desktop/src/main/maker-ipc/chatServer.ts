@@ -1,6 +1,6 @@
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
-  attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatMediaNames, createChatGroupProjection, displayText,
+  attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupAvatarUrl, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatMediaNames, createChatGroupProjection, displayText,
   createChatGroupManagement, groupActionInput, groupCreateInput, groupMembersInput, groupUpdateInput,
   isGroupRoom, projectThreadShare, readChatActors, readChatMe, groupAssistantId, createChatIdentityCache,
   readChatMessages, readChatRooms, readChatSnapshot, type Actor, type Member, type Message, type Room, type Snapshot,
@@ -281,6 +281,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let messageReadersEpoch = 0;
   const forgetMessageReaders = (roomId: string) => { messageReadersEpoch++; for (const key of messageReaders.keys()) if (key.startsWith(`${roomId}:`)) messageReaders.delete(key); };
   let supportsMemberAvatar = false;
+  let supportsGroupAvatar = false;
   let boundAssistantDevice = false;
   let supportsNotificationSettings = false;
   let supportsMentionAudiences = false;
@@ -428,7 +429,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   });
   const { isAssistant, isCompanion, memberName, publicMemberName, shownMessages, shownSnapshot, messageView, messageViews } = groupProjection;
   const groupCapabilities = () => ({
-    supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
+    supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsGroupAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
     groupAssistant: assistantActorId !== null, supportsPublicAddress, supportsGroupThreadIndex,
   });
@@ -1032,6 +1033,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsDissolve = groupCaps.supportsDissolve;
       supportsListRemoval = groupCaps.supportsListRemoval;
       supportsMemberAvatar = groupCaps.supportsMemberAvatar;
+      supportsGroupAvatar = groupCaps.supportsGroupAvatar === true;
       boundAssistantDevice = me.capabilities?.groupAssistantDevice === 1;
       supportsNotificationSettings = groupCaps.supportsNotificationSettings;
       supportsMentionAudiences = groupCaps.supportsMentionAudiences;
@@ -2737,6 +2739,19 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         changed(target);
         return {};
       }
+      const uploadAvatarImage = async (image: { type: 'set'; data: Uint8Array; mimeType: string }) => {
+        validateAvatarUpload(image, ({ buffer }) => {
+          const decoded = nativeImage.createFromBuffer(Buffer.from(buffer));
+          return decoded.isEmpty() ? null : decoded.getSize();
+        });
+        if (!current()) throw new Error('OWNER_CHANGED');
+        const uploaded = await uploadPublicAsset({ fetchImpl: (input, init) => net.fetch(input, init),
+          getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: () => current() ? getAccessToken() : null },
+        { scene: 'avatar', contentType: image.mimeType, body: image.data });
+        if (!current()) throw new Error('OWNER_CHANGED');
+        if (!uploaded.ok) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
+        return uploaded.publicUrl;
+      };
       if (action.type === 'avatar') {
         if (!supportsMemberAvatar) throw new Error('CHAT_UNAVAILABLE');
         const snapshot = await groupSnapshot(target);
@@ -2745,19 +2760,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (action.avatar.type === 'keep') return {};
         let avatar: string | null = null;
         if (action.avatar.type === 'set') {
-          validateAvatarUpload(action.avatar, ({ buffer }) => {
-            const image = nativeImage.createFromBuffer(Buffer.from(buffer));
-            return image.isEmpty() ? null : image.getSize();
-          });
-          if (!current()) throw new Error('OWNER_CHANGED');
-          const uploaded = await uploadPublicAsset({ fetchImpl: (input, init) => net.fetch(input, init),
-            getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: () => current() ? getAccessToken() : null },
-          { scene: 'avatar', contentType: action.avatar.mimeType, body: action.avatar.data });
-          if (!current()) throw new Error('OWNER_CHANGED');
-          if (!uploaded.ok) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
-          avatar = uploaded.publicUrl;
+          avatar = await uploadAvatarImage(action.avatar);
         }
         await api(`/conversations/${target}/nickname`, 'POST', { operationId: randomUUID(), actorId: action.actorId, avatar });
+        changed(target); return {};
+      }
+      if (action.type === 'groupAvatar') {
+        if (!supportsGroupAvatar) throw new Error('CHAT_UNAVAILABLE');
+        await groupManagement.setGroupAvatar(target, action.avatar.type === 'set' ? await uploadAvatarImage(action.avatar) : null);
         changed(target); return {};
       }
       if (action.type === 'hide') {
@@ -3109,10 +3119,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       };
     }
     const previous = summaries.get(room.id)?.value ?? inactiveSummaries.get(room.id);
+    const avatarUrl = chatGroupAvatarUrl(room, supportsGroupAvatar);
     if (previous) {
       return {
         ...previous,
         name: room.name,
+        avatarUrl,
         topic: room.topic ?? previous.topic,
         description: room.description ?? previous.description,
         revision: room.revision,
@@ -3138,6 +3150,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsDissolve,
       supportsListRemoval,
       supportsMemberAvatar,
+      ...(supportsGroupAvatar ? { supportsGroupAvatar: true } : {}),
+      ...(avatarUrl ? { avatarUrl } : {}),
       ...(supportsMessageReaders ? { supportsMessageReaders: true } : {}),
       supportsNotificationSettings,
       supportsMemberInvites,

@@ -1,3 +1,4 @@
+import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
@@ -4045,6 +4046,7 @@ export class PiAgent extends BaseAgent {
           task.status,
           task.output,
           task.outputTruncated,
+          task.observedThinking,
           task.error,
           task.pendingApproval?.id,
         ]),
@@ -4091,6 +4093,7 @@ export class PiAgent extends BaseAgent {
             ? { returnedResultTruncated: true }
             : {}),
           ...(onlyModel ? { model: onlyModel } : taskModels.size > 1 ? { model: null } : {}),
+          observedThinking: commonObservedThinking(status.tasks),
           ...(onlyThinking ? { reasoningEffort: onlyThinking } : {}),
           usage: {
             ...(typeof status.totalTokens === 'number' ? { totalTokens: status.totalTokens } : {}),
