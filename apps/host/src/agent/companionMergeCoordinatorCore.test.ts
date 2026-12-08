@@ -75,6 +75,8 @@ async function fixture(t: TestContext, waitForSettlementRetry?: (delayMs: number
   });
 
   const server = createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     try {
       const route = req.url ?? '';
       const input = [];
@@ -104,17 +106,18 @@ async function fixture(t: TestContext, waitForSettlementRetry?: (delayMs: number
         actorReads.push(id);
         res.end(JSON.stringify(roster.get(id) ?? null));
       } else if (route.startsWith('/preferences/')) {
-        const actor = route.slice('/preferences/'.length);
-        calls.push('mark:' + actor);
-        res.end(JSON.stringify([{ key: 'profile', value: null, revision: marks[actor] ?? 1 },
-          ...(conflictingMemory ? [{ key: COMPANION_MEMORY_PREFIX + 'facts.md', value: { content: actor }, revision: 1 }] : [])]));
+        const actor = roster.get(route.slice('/preferences/'.length));
+        if (!actor) { res.writeHead(404).end(); return; }
+        calls.push('mark:' + actor.id);
+        res.end(JSON.stringify([{ key: 'profile', value: null, revision: marks[actor.id] ?? 1 },
+          ...(conflictingMemory ? [{ key: COMPANION_MEMORY_PREFIX + 'facts.md', value: { content: actor.name }, revision: 1 }] : [])]));
       } else if (route.includes('/messages')) {
         res.end('[]');
       } else {
         res.writeHead(500).end();
       }
-    } catch (error) {
-      res.writeHead(500).end(JSON.stringify({ message: (error as Error).message }));
+    } catch {
+      res.writeHead(500).end();
     }
   });
   server.listen(0, '127.0.0.1');
