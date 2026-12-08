@@ -2556,7 +2556,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
               )
               : t('settings.voiceInput.shortcut.linuxUnsupported')
           }
-          trailing={supportsGlobalShortcutSetting ? (
+          trailing={(
             <div className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
               <button data-setting-id={voiceInputSettings.shortcutLabel.id}
                 ref={shortcutButtonRef}
@@ -2594,7 +2594,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                 {t('settings.voiceInput.shortcut.clear')}
               </Button>
             </div>
-          ) : null}
+          )}
         />
 
         <SettingsRow

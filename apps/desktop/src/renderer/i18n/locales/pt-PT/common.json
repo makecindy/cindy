@@ -3638,7 +3638,7 @@
       "shortcut": {
         "label": "Atalho",
         "hint": "Use uma combinação de teclas, uma tecla F1-F24 isolada ou mantenha premida a tecla Command, Option ou Control esquerda/direita, ou Fn.",
-        "linuxUnsupported": "As sessões Wayland ainda não suportam o atalho global de entrada de voz. Escolha uma sessão X11 (Xorg) ao iniciar sessão ou use o botão de entrada de voz na aplicação.",
+        "linuxUnsupported": "No Wayland, use este atalho num campo de texto do Cindy. Para o usar noutras aplicações, é necessária uma sessão X11 (Xorg).",
         "ariaLabel": "Definir atalho",
         "recording": "Prima um novo atalho",
         "none": "Não definido",

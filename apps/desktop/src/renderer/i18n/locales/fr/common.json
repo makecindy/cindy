@@ -3638,7 +3638,7 @@
       "shortcut": {
         "label": "Raccourci",
         "hint": "Utilisez une combinaison de touches, une touche F1-F24 seule, ou maintenez Command, Option, Control ou Fn gauche/droite.",
-        "linuxUnsupported": "Les sessions Wayland ne prennent pas encore en charge le raccourci global de saisie vocale. Choisissez une session X11 (Xorg) à la connexion ou utilisez plutôt le bouton de saisie vocale dans l'application.",
+        "linuxUnsupported": "Sous Wayland, utilisez ce raccourci dans un champ de saisie de Cindy. Son utilisation dans d’autres applications nécessite une session X11 (Xorg).",
         "ariaLabel": "Définir le raccourci",
         "recording": "Appuyez sur un nouveau raccourci",
         "none": "Non défini",

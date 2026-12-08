@@ -382,6 +382,10 @@ class X11Backend:
 
         x11.XSendEvent.argtypes = [c_void_p, c_ulong, c_int, c_long, POINTER(XEvent)]
         x11.XSendEvent.restype = c_int
+        x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        x11.XStringToKeysym.restype = c_ulong
+        x11.XQueryKeymap.argtypes = [c_void_p, POINTER(c_ubyte)]
+        x11.XQueryKeymap.restype = c_int
         x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
         x11.XKeysymToKeycode.restype = c_ubyte
 
@@ -738,6 +742,25 @@ class X11Backend:
             "currentPid": cur_pid,
         }
 
+    def shortcut_state(self, accelerator: str) -> dict[str, Any]:
+        *modifiers, key = accelerator.split("+")
+        names = {"Space": "space", "Esc": "Escape", "Backspace": "BackSpace", "Enter": "Return"}
+        symbol = names.get(key, key.lower() if len(key) == 1 else key)
+        keysym = self._x11.XStringToKeysym(symbol.encode("ascii"))
+        code = int(self._x11.XKeysymToKeycode(self.display, keysym)) if keysym else 0
+        if not code:
+            return {"ok": False, "reason": "shortcut_key_unmapped"}
+        keymap = (c_ubyte * 32)()
+        self._x11.XQueryKeymap(self.display, keymap)
+        target_down = bool(keymap[code // 8] & (1 << (code % 8)))
+        masks = {"Ctrl": CONTROL_MASK, "Shift": SHIFT_MASK, "Alt": MOD1_MASK, "Super": MOD4_MASK}
+        state = self.get_modifier_mask()
+        return {
+            "ok": True,
+            "pressed": target_down and all(state & masks[name] for name in modifiers),
+            "targetDown": target_down,
+        }
+
     def get_modifier_mask(self) -> int:
         root_ret = c_ulong(0)
         child_ret = c_ulong(0)
@@ -959,6 +982,8 @@ def main() -> int:
                 cmd = req.get("command")
                 if cmd == "capture-target":
                     resp = backend.capture_target(bool(req.get("withFocusedFrame")))
+                elif cmd == "shortcut-state":
+                    resp = backend.shortcut_state(req["accelerator"])
                 elif cmd == "paste-verified":
                     resp = backend.paste_verified(
                         _parse_xid(req.get("xid")),

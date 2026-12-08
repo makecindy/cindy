@@ -484,7 +484,7 @@ export function isVoiceInputMacNativeKeyboardShortcut(
 ): shortcut is VoiceInputShortcut & { trigger: 'keyboard' } {
   if (!shortcut || shortcut.trigger === 'modifier') return false;
   if (isVoiceInputBareFunctionKeyShortcut(shortcut)) return true;
-  if (!shortcut.modifiers.fn) return false;
+  if (!shortcut.modifiers.fn) return /^F2[1-4]$/.test(shortcut.code);
   return (
     shortcut.code in VOICE_INPUT_CODE_TO_MAC_NATIVE_KEY_CODE ||
     VOICE_INPUT_FUNCTION_KEY_CODE_PATTERN.test(shortcut.code)

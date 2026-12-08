@@ -177,6 +177,7 @@ beforeEach(() => {
   mocks.onSamples = null;
   mocks.captureVoiced = true;
   mocks.captureStarts = 0;
+  mocks.settings.shortcut = null;
   mocks.owner.generation = 1;
   mocks.guards.mockResolvedValue({ ok: true, permission: { ok: true }, readiness: { ok: true } });
   voiceApi.start.mockResolvedValue({ ok: true, runId: 'run-1', transport: 'direct' });
@@ -252,6 +253,24 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       </Tooltip.Provider>,
     );
     expect(button.className).toContain('opacity-40');
+  });
+
+  it('consumes repeats of the shortcut alone and ends a pending press on blur', async () => {
+    mocks.settings.shortcut = {
+      trigger: 'keyboard', code: 'Space', key: ' ',
+      modifiers: { ctrl: true, shift: true, alt: false, meta: false, fn: false },
+    };
+    render(<Tooltip.Provider><FieldHarness id="keyboard" /></Tooltip.Provider>);
+    const field = screen.getByRole('textbox', { name: 'keyboard' });
+    field.focus();
+    const chord = { code: 'Space', key: ' ', ctrlKey: true, shiftKey: true };
+    await act(async () => { expect(fireEvent.keyDown(field, chord)).toBe(false); });
+    expect(fireEvent.keyDown(field, { ...chord, repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(field, { code: 'KeyA', key: 'a', repeat: true })).toBe(true);
+    await act(async () => { fireEvent.blur(window); });
+    expect(voiceApi.start).toHaveBeenCalledTimes(1);
+    expect(voiceApi.stop).toHaveBeenCalledTimes(1);
+    expect((field as HTMLTextAreaElement).value).toBe('Hello world.');
   });
 
   it('arbitrates single active voice owner across mounted fields and returns finalized text on stop()', async () => {

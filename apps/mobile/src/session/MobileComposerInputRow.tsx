@@ -1,3 +1,5 @@
+import { requireNativeView, requireOptionalNativeModule } from 'expo';
+import type { ComposerVoiceShortcutEvent } from './composerKeyboardVoice';
 import type { ScrollViewInstance, ViewInstance } from 'react-native';
 import { ComposerFrame, nativeComposerFrameAvailable } from './ComposerFrame';
 import * as ReactNative from 'react-native';
@@ -82,7 +84,16 @@ const rnKeyboard: KeyboardEventSource | null =
     ? ((ReactNative as unknown as { Keyboard?: KeyboardEventSource }).Keyboard ?? null)
     : null;
 
+const ComposerKeyboardView = requireOptionalNativeModule('CindyComposerKeyboard')
+  ? requireNativeView<ViewProps & {
+    shortcutEnabled: boolean;
+    onVoiceShortcut(event: { nativeEvent: ComposerVoiceShortcutEvent }): void;
+  }>('CindyComposerKeyboard')
+  : null;
+
 export interface MobileComposerInputRowProps {
+  onKeyboardVoice?(event: ComposerVoiceShortcutEvent): void;
+  keyboardVoiceEnabled?: boolean;
   entryTransitionId?: string;
   onEntryTransitionComplete?(): void;
   collapsedHeight?: number;
@@ -146,6 +157,8 @@ export interface MobileComposerInputRowProps {
 }
 
 export function MobileComposerInputRow({
+  onKeyboardVoice,
+  keyboardVoiceEnabled,
   entryTransitionId,
   onEntryTransitionComplete,
   collapsedHeight,
@@ -394,7 +407,15 @@ export function MobileComposerInputRow({
             inputFrameAnimatedStyle,
           ]}
         >
-          {Platform.OS === 'android' ? (
+          {ComposerKeyboardView && onKeyboardVoice ? (
+            <ComposerKeyboardView
+              shortcutEnabled={editable && keyboardVoiceEnabled === true}
+              onVoiceShortcut={event => onKeyboardVoice(event.nativeEvent)}
+              renderToHardwareTextureAndroid={rowSurface != null}
+              style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}>
+              {inputContent}
+            </ComposerKeyboardView>
+          ) : Platform.OS === 'android' ? (
             <View collapsable={false} renderToHardwareTextureAndroid={rowSurface != null}
               style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}>
               {inputContent}

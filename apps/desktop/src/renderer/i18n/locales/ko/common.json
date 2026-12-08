@@ -3552,7 +3552,7 @@
       "shortcut": {
         "label": "단축키",
         "hint": "조합 키, F1-F24 단일 키, 또는 왼쪽/오른쪽 Command, Option, Control, Fn 길게 누르기를 사용할 수 있습니다.",
-        "linuxUnsupported": "Wayland 세션에서는 전역 음성 입력 단축키를 아직 지원하지 않습니다. 로그인할 때 X11(Xorg) 세션을 선택하거나 앱 내부의 음성 입력 버튼을 사용하세요.",
+        "linuxUnsupported": "Wayland에서는 Cindy 입력란에서 이 단축키를 사용할 수 있습니다. 다른 앱에서도 사용하려면 X11(Xorg) 세션이 필요합니다.",
         "ariaLabel": "단축키 설정",
         "recording": "새 단축키를 누르세요",
         "none": "설정 안 됨",

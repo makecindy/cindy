@@ -72,11 +72,14 @@ export type LinuxX11FocusRestoreResult = {
 };
 
 type HelperRequestPayload =
+  | { id: number; command: 'shortcut-state'; accelerator: string }
   | { id: number; command: 'capture-target'; withFocusedFrame: boolean }
   | { id: number; command: 'paste-verified'; xid?: string; pid?: number; processName?: string }
   | { id: number; command: 'restore-focus'; xid?: string; pid?: number };
 
 type HelperRawResponse = {
+  pressed?: boolean;
+  targetDown?: boolean;
   id?: number;
   event?: string;
   ok?: boolean;
@@ -396,6 +399,18 @@ export class LinuxTextInsertionClient {
         error: error instanceof Error ? error.message : String(error),
       });
     });
+  }
+
+  async shortcutState(accelerator: string): Promise<{ pressed: boolean; targetDown: boolean }> {
+    const response = await this.sendWithRetry({
+      id: this.nextRequestId++,
+      command: 'shortcut-state',
+      accelerator,
+    }, DEFAULT_CAPTURE_TIMEOUT_MS);
+    if (!response.ok || typeof response.pressed !== 'boolean' || typeof response.targetDown !== 'boolean') {
+      throw new Error('X11 shortcut state unavailable.');
+    }
+    return { pressed: response.pressed, targetDown: response.targetDown };
   }
 
   async captureTarget(options?: {

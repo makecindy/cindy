@@ -2,9 +2,10 @@ import { app } from 'electron';
 import { spawn, execFile, type ChildProcessByStdio } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Readable } from 'node:stream';
+import type { Readable, Writable } from 'node:stream';
 
 import {
+  VOICE_INPUT_CODE_TO_MAC_NATIVE_KEY_CODE,
   isVoiceInputBareFunctionKeyShortcut,
   isVoiceInputMacNativeKeyboardShortcut,
   isVoiceInputMacNativeKeyboardShortcutPressed,
@@ -50,7 +51,7 @@ export type MacInputMonitoringPermissionSnapshot =
 
 type ListenerPayload = {
   type?: unknown;
-  phase?: unknown;
+  down?: unknown;
   message?: unknown;
   code?: unknown;
   keys?: unknown;
@@ -60,11 +61,12 @@ type ListenerPayload = {
 
 type MacModifierShortcutListenerOptions = {
   onTrigger: (phase: ListenerTriggerPhase) => void;
+  registeredHotKey?: boolean;
   onKeys?: (keys: string[]) => void;
   onRestartLimitReached?: () => void;
 };
 
-type ListenerProcess = ChildProcessByStdio<null, Readable, Readable>;
+type ListenerProcess = ChildProcessByStdio<Writable, Readable, Readable>;
 
 export class MacModifierShortcutListener {
   private child: ListenerProcess | null = null;
@@ -100,7 +102,7 @@ export class MacModifierShortcutListener {
   }
 
   async setShortcut(shortcut: VoiceInputShortcut): Promise<ListenerStartResult> {
-    if (!isVoiceInputModifierShortcut(shortcut) && !isVoiceInputMacNativeKeyboardShortcut(shortcut)) {
+    if (!this.options.registeredHotKey && !isVoiceInputModifierShortcut(shortcut) && !isVoiceInputMacNativeKeyboardShortcut(shortcut)) {
       this.stop();
       return { ok: true };
     }
@@ -236,7 +238,14 @@ export class MacModifierShortcutListener {
     return new Promise<ListenerStartResult>((resolve) => {
       let settled = false;
       let stdoutBuffer = '';
-      const child = spawn(binary, [], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const shortcut = this.shortcut;
+      const args: string[] = [];
+      if (this.options.registeredHotKey && shortcut) {
+        const { meta, shift, alt, ctrl } = shortcut.modifiers;
+        const modifiers = (Number(meta) << 8) | (Number(shift) << 9) | (Number(alt) << 11) | (Number(ctrl) << 12);
+        args.push('--hotkey', String(VOICE_INPUT_CODE_TO_MAC_NATIVE_KEY_CODE[shortcut.code]), String(modifiers));
+      }
+      const child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'] });
       this.child = child;
       this.ready = false;
 
@@ -349,6 +358,10 @@ export class MacModifierShortcutListener {
       return;
     }
 
+    if (payload.type === 'hotkey' && this.options.registeredHotKey && this.child === child && typeof payload.down === 'boolean') {
+      this.functionKeyPhaseController.setPressed(payload.down);
+      return;
+    }
     if (payload.type === 'keys' && this.child === child) {
       const keys = Array.isArray(payload.keys)
         ? payload.keys.filter((key): key is string => typeof key === 'string')

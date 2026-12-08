@@ -266,6 +266,35 @@ describe('MacModifierShortcutListener start race', () => {
     listener.stop();
   });
 
+  it('registers Option+Space without monitoring and handles repeat, tap and hold releases', async () => {
+    const onTrigger = vi.fn();
+    const listener = new MacModifierShortcutListener({ registeredHotKey: true, onTrigger });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const starting = listener.setShortcut({
+        code: 'Space', key: ' ',
+        modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false },
+      });
+      await flush();
+      mocks.pendingCompilations[0]();
+      await flush();
+      expect(mocks.spawn).toHaveBeenCalledWith(expect.any(String), ['--hotkey', '49', '2048'], { stdio: ['pipe', 'pipe', 'pipe'] });
+      const emit = (payload: object) => mocks.stdoutDataHandlers[0](JSON.stringify(payload) + '\n');
+      emit({ type: 'ready' });
+      await expect(starting).resolves.toEqual({ ok: true });
+      emit({ type: 'hotkey', down: true });
+      emit({ type: 'hotkey', down: false });
+      emit({ type: 'hotkey', down: true });
+      vi.advanceTimersByTime(450);
+      emit({ type: 'hotkey', down: true });
+      emit({ type: 'hotkey', down: false });
+      expect(onTrigger.mock.calls.flat()).toEqual(['start', 'tap', 'start', 'end']);
+    } finally {
+      listener.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('ends a held function key once and replaces the helper on a system release', async () => {
     const onTrigger = vi.fn();
     const listener = new MacModifierShortcutListener({ onTrigger });

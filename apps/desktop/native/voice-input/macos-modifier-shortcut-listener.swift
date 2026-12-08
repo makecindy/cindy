@@ -1,5 +1,6 @@
 import ApplicationServices
 import AppKit
+import Carbon
 import Foundation
 
 func emitJson(_ payload: [String: Any]) {
@@ -39,6 +40,74 @@ if CommandLine.arguments.contains("--request-listen-event-access") {
   let granted = requestListenEventAccess()
   emitJson(["type": "permission", "permission": "input-monitoring", "granted": granted])
   exit(0)
+}
+
+FileHandle.standardInput.readabilityHandler = { handle in
+  if handle.availableData.isEmpty { exit(0) }
+}
+
+enum RegisteredHotKey {
+  static var keyDown = false
+  static var active = false
+  static var requiredModifiers: NSEvent.ModifierFlags = []
+  static var modifierTimer: Timer?
+
+  static func update(down next: Bool) {
+    guard keyDown != next else { return }
+    keyDown = next
+    guard next else {
+      release()
+      return
+    }
+    active = true
+    emitJson(["type": "hotkey", "down": true])
+    modifierTimer = Timer.scheduledTimer(withTimeInterval: 0.012, repeats: true) { _ in
+      if !NSEvent.modifierFlags.isSuperset(of: requiredModifiers) {
+        release()
+      }
+    }
+  }
+
+  static func release() {
+    guard active else { return }
+    active = false
+    modifierTimer?.invalidate()
+    modifierTimer = nil
+    emitJson(["type": "hotkey", "down": false])
+  }
+
+  static func run(code: UInt32, modifiers: UInt32) -> Never {
+    if modifiers & UInt32(cmdKey) != 0 { requiredModifiers.insert(.command) }
+    if modifiers & UInt32(shiftKey) != 0 { requiredModifiers.insert(.shift) }
+    if modifiers & UInt32(optionKey) != 0 { requiredModifiers.insert(.option) }
+    if modifiers & UInt32(controlKey) != 0 { requiredModifiers.insert(.control) }
+    _ = NSApplication.shared
+    let target = GetApplicationEventTarget()
+    var events = [
+      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
+    ]
+    var reference: EventHotKeyRef?
+    let installed = InstallEventHandler(target, { _, event, _ in
+      guard let event = event else { return OSStatus(eventNotHandledErr) }
+      RegisteredHotKey.update(down: GetEventKind(event) == UInt32(kEventHotKeyPressed))
+      return noErr
+    }, 2, &events, nil, nil)
+    let identifier = EventHotKeyID(signature: 0x43494E44, id: 1)
+    guard installed == noErr,
+      RegisterEventHotKey(code, modifiers, identifier, target, UInt32(kEventHotKeyExclusive), &reference) == noErr else {
+      emitJson(["type": "error", "message": "Could not register the voice shortcut. It may be in use."])
+      exit(3)
+    }
+    emitJson(["type": "ready"])
+    RunApplicationEventLoop()
+    exit(0)
+  }
+}
+
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--hotkey",
+  let code = UInt32(CommandLine.arguments[2]), let modifiers = UInt32(CommandLine.arguments[3]) {
+  RegisteredHotKey.run(code: code, modifiers: modifiers)
 }
 
 let keyCodeNames: [Int64: String] = [

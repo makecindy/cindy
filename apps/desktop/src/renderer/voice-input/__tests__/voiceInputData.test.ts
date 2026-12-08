@@ -253,6 +253,10 @@ describe('voice input shortcut recording helpers', () => {
     });
     expect(isVoiceInputMacNativeKeyboardShortcutPressed(['Function:F24'], f24!)).toBe(true);
 
+    const ctrlF24 = { ...f24!, modifiers: { ...f24!.modifiers, ctrl: true } };
+    expect(voiceInputShortcutNeedsMacNativeListener(ctrlF24, 'darwin')).toBe(true);
+    expect(isVoiceInputMacNativeKeyboardShortcutPressed(['ControlRight', 'Function:F24'], ctrlF24)).toBe(true);
+
     const modified = normalizeVoiceInputShortcut({
       trigger: 'keyboard',
       code: 'F16',

@@ -3552,7 +3552,7 @@
       "shortcut": {
         "label": "快捷鍵",
         "hint": "支援組合鍵、F1-F24 單鍵，亦可按住左/右 Command、Option、Control 或 Fn。",
-        "linuxUnsupported": "Wayland 會話暫不支援全域語音輸入快捷鍵。可於登入時擇 X11（Xorg）會話，或改用應用內之語音輸入鈕。",
+        "linuxUnsupported": "Wayland 下，此鍵可用於 Cindy 輸入框。欲通用於諸應用，須用 X11（Xorg）。",
         "ariaLabel": "設快捷鍵",
         "recording": "按新快捷鍵",
         "none": "未設",

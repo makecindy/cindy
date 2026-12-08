@@ -46,6 +46,7 @@ import {
   resolvePreferredSystemLocale,
 } from '../../shared/locale.js';
 import {
+  VOICE_INPUT_CODE_TO_MAC_NATIVE_KEY_CODE,
   createVoiceGlobalShortcutSupportedArgument,
   createVoiceOverlayAuthPersistedHintArgument,
   createVoiceOverlayOsReleaseArgument,
@@ -65,6 +66,7 @@ import {
   requestMacInputMonitoringPermission,
   type MacInputMonitoringPermissionSnapshot,
 } from './MacModifierShortcutListener.js';
+import { LinuxShortcutPress } from './LinuxShortcutPress.js';
 import { WindowsFunctionKeyShortcutListener } from './WindowsFunctionKeyShortcutListener.js';
 import {
   computeOverlayPositionRatio,
@@ -140,6 +142,11 @@ function handleNativeGlobalShortcutPhase(
   }
 }
 
+const linuxShortcutPress = new LinuxShortcutPress(
+  (accelerator) => linuxTextInsertionClient.shortcutState(accelerator),
+  handleNativeGlobalShortcutPhase,
+);
+
 function abandonNativeShortcutAfterRestartLimit(): void {
   if (registeredAccelerator) {
     globalShortcut.unregister(registeredAccelerator);
@@ -150,6 +157,8 @@ function abandonNativeShortcutAfterRestartLimit(): void {
   registeredNativeShortcutKey = null;
   notifyPendingShortcutRecoveryFailed();
 }
+
+let registeredMacHotKey: MacModifierShortcutListener | null = null;
 
 const macModifierShortcutListener = new MacModifierShortcutListener({
   onTrigger: handleNativeGlobalShortcutPhase,
@@ -173,6 +182,8 @@ const windowsFunctionKeyShortcutListener = new WindowsFunctionKeyShortcutListene
 });
 
 export function releaseActiveGlobalVoiceInputShortcut(): void {
+  linuxShortcutPress.stop();
+  registeredMacHotKey?.releaseActiveTrigger();
   macModifierShortcutListener.releaseActiveTrigger();
   windowsFunctionKeyShortcutListener.releaseActiveTrigger();
 }
@@ -859,6 +870,9 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     async (_event, shortcut: VoiceInputShortcut | null | undefined): Promise<VoiceInputSettingsUpdateResult> => {
       return queueShortcutMutation(async () => {
         const nextShortcut = shortcut ?? null;
+        if (process.platform === 'linux' && !supportsGlobalVoiceShortcut(process.platform, process.env)) {
+          return { ok: true, settings: voiceInputDataStore.updateSettings({ shortcut: nextShortcut }) };
+        }
         const registration = await setVoiceInputGlobalShortcut(nextShortcut);
         if (!registration.ok && registration.errorCode !== 'permission') return registration;
         if (!registration.ok) {
@@ -1224,9 +1238,12 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     registeredShortcut = null;
     registeredNativeShortcutLabel = null;
     registeredNativeShortcutKey = null;
+    registeredMacHotKey?.stop();
+    registeredMacHotKey = null;
     macModifierShortcutListener.stop();
     windowsFunctionKeyShortcutListener.stop();
     windowsTextInsertionClient.shutdown();
+    linuxShortcutPress.stop();
     linuxTextInsertionClient.shutdown();
     unregisterOverlayCancelShortcut();
     foregroundLightboxSeqByWebContents.clear();
@@ -1236,6 +1253,8 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
 }
 
 function stopNativeShortcutListenerPreservingCapture(): void {
+  registeredMacHotKey?.stop();
+  registeredMacHotKey = null;
   if (modifierShortcutRecordingWebContentsIds.size > 0) {
     macModifierShortcutListener.releaseShortcutKeepingCapture();
     return;
@@ -1275,6 +1294,7 @@ async function setVoiceInputGlobalShortcut(
   }
 
   if (!shortcut) {
+    linuxShortcutPress.stop();
     if (registeredAccelerator) {
       globalShortcut.unregister(registeredAccelerator);
       registeredAccelerator = null;
@@ -1365,6 +1385,8 @@ async function setVoiceInputGlobalShortcut(
       globalShortcut.unregister(registeredAccelerator);
     }
     registeredAccelerator = reservationAccelerator;
+    registeredMacHotKey?.stop();
+    registeredMacHotKey = null;
     windowsFunctionKeyShortcutListener.stop();
     registeredShortcut = shortcut;
     registeredNativeShortcutLabel = getNativeShortcutLogLabel(shortcut);
@@ -1457,10 +1479,38 @@ async function setVoiceInputGlobalShortcut(
     return { ok: true };
   }
 
+  if (process.platform === 'darwin' && Object.hasOwn(VOICE_INPUT_CODE_TO_MAC_NATIVE_KEY_CODE, shortcut.code)) {
+    const shortcutKey = stableVoiceInputShortcutKey(shortcut);
+    if (registeredNativeShortcutKey === shortcutKey && registeredMacHotKey?.isReady()) return { ok: true };
+    const listener = new MacModifierShortcutListener({
+      registeredHotKey: true,
+      onTrigger: handleNativeGlobalShortcutPhase,
+      onRestartLimitReached: abandonNativeShortcutAfterRestartLimit,
+    });
+    const result = await startMacNativeListener(() => listener.setShortcut(shortcut));
+    if (!result.ok) {
+      listener.stop();
+      return result;
+    }
+    stopNativeShortcutListenerPreservingCapture();
+    if (registeredAccelerator) globalShortcut.unregister(registeredAccelerator);
+    registeredAccelerator = null;
+    registeredMacHotKey = listener;
+    registeredShortcut = shortcut;
+    registeredNativeShortcutLabel = accelerator;
+    registeredNativeShortcutKey = shortcutKey;
+    void prewarmVoiceInputProvider();
+    setTimeout(() => prewarmGlobalVoiceInputOverlay(), 1500);
+    return { ok: true };
+  }
+
   if (registeredAccelerator === accelerator) {
     return { ok: true };
   }
-  const ok = globalShortcut.register(accelerator, handleGlobalVoiceInputShortcut);
+  const onShortcut = process.platform === 'linux'
+    ? () => linuxShortcutPress.trigger(accelerator)
+    : handleGlobalVoiceInputShortcut;
+  const ok = globalShortcut.register(accelerator, onShortcut);
   if (!ok) {
     log.warn('global shortcut registration failed', { accelerator });
     return { ok: false, error: `Global shortcut is already in use: ${accelerator}` };
@@ -1469,6 +1519,7 @@ async function setVoiceInputGlobalShortcut(
   if (registeredAccelerator && registeredAccelerator !== accelerator) {
     globalShortcut.unregister(registeredAccelerator);
   }
+  linuxShortcutPress.stop();
   registeredAccelerator = accelerator;
   registeredShortcut = shortcut;
   registeredNativeShortcutLabel = null;

@@ -349,6 +349,7 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     if (!enableShortcut || effectiveDisabled) return;
     let startedOnPress = false;
     let suppressRelease = false;
+    let shortcutTarget: string | null = null;
     let localHandledAt = -Infinity;
     let nativeHandledAt = -Infinity;
     let press: { shortcut: VoiceInputShortcut; long: boolean; timer: number } | null = null;
@@ -383,6 +384,11 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat && event.code === shortcutTarget) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (isInputFocused() && latest.current.voice.handleUndoKeyDown(event)) {
         event.preventDefault();
         event.stopPropagation();
@@ -427,6 +433,7 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
       event.preventDefault();
       event.stopPropagation();
       if (press || performance.now() - nativeHandledAt < SHORTCUT_DEDUPE_MS) return;
+      shortcutTarget = event.code;
       localHandledAt = performance.now();
       const state = latest.current.voice.getState();
       if (state === 'listening') void stop();
@@ -434,15 +441,23 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.code === shortcutTarget) shortcutTarget = null;
       if (!press || !isVoiceInputShortcutRelease(event, press.shortcut)) return;
       event.preventDefault();
       event.stopPropagation();
       finishPress();
     };
 
+    const handleWindowBlur = () => {
+      shortcutTarget = null;
+      if (!press) return;
+      clearPress();
+      void stop();
+    };
+
     window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('keyup', handleKeyUp, true);
-    window.addEventListener('blur', finishPress);
+    window.addEventListener('blur', handleWindowBlur);
 
     const unsubscribe = getVoiceInputBridge()?.onGlobalShortcutTrigger?.((payload) => {
       if (
@@ -491,7 +506,7 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
       unsubscribe?.();
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('keyup', handleKeyUp, true);
-      window.removeEventListener('blur', finishPress);
+      window.removeEventListener('blur', handleWindowBlur);
     };
   }, [cancel, draftKey, effectiveDisabled, enableShortcut, identity, inputRef, start, stop]);
 

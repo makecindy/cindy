@@ -3587,7 +3587,7 @@
       "shortcut": {
         "label": "Pintasan",
         "hint": "Mendukung kombinasi tombol, tombol tunggal F1-F24, serta menahan Command, Option, Control, atau Fn kiri/kanan.",
-        "linuxUnsupported": "Rilis pertama Linux belum mendukung pintasan input suara global. Pakai tombol input suara di dalam aplikasi.",
+        "linuxUnsupported": "Di Wayland, gunakan pintasan ini di kolom input Cindy. Penggunaan lintas aplikasi memerlukan sesi X11 (Xorg).",
         "ariaLabel": "Atur pintasan",
         "recording": "Tekan pintasan baru",
         "none": "Belum diatur",

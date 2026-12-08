@@ -3638,7 +3638,7 @@
       "shortcut": {
         "label": "Atajo",
         "hint": "Usa una combinación de teclas, una tecla F1-F24 independiente o mantén pulsada la tecla Comando, Opción, Control o Fn izquierda/derecha.",
-        "linuxUnsupported": "Las sesiones de Wayland aún no admiten el atajo global de entrada de voz. Elige una sesión X11 (Xorg) al iniciar sesión o usa el botón de entrada de voz de la aplicación.",
+        "linuxUnsupported": "En Wayland, usa este atajo en un campo de texto de Cindy. Para usarlo en otras aplicaciones se necesita una sesión X11 (Xorg).",
         "ariaLabel": "Establecer atajo",
         "recording": "Pulsa un nuevo atajo",
         "none": "No establecido",

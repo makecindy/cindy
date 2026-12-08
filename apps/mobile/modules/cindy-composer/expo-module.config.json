@@ -1,11 +1,18 @@
 {
   "platforms": [
-    "apple"
+    "apple",
+    "android"
   ],
   "apple": {
     "podspecPath": "./ios/CindyComposer.podspec",
     "modules": [
-      "CindyComposerModule"
+      "CindyComposerModule",
+      "CindyComposerKeyboardModule"
+    ]
+  },
+  "android": {
+    "modules": [
+      "com.cindy.composer.CindyComposerKeyboardModule"
     ]
   }
 }
