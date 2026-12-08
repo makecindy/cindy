@@ -83,8 +83,6 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
       ) ?? [];
     expect(mappedFallbacks).toHaveLength(4);
 
-    // selectableDevices 过滤了 isSelf：本机作为 Worker 时远端工作目录失败会被显示成
-    // unknownDevice，取名必须走含本机的设备目录（Codex P2，PR #16579）。
     expect(source).not.toContain(
       'selectableDevices.find((device) => device.deviceId === effectiveCollab.workerConfig?.executionDeviceId)',
     );
