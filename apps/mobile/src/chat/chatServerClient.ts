@@ -2,14 +2,14 @@ import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, chatGroupNotificationPreference, botGroupStopRunEpoch, canStopBotGroupWork, canStopBotGroupPlan } from '@cindy/maker-shared/botGroupChat';
 import { botGroupPictureAvatar, botGroupPictureUrl, readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
-import { isOwnBotGroupFailure, latestRelevantBotGroupFailureAt, teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
+import { isOwnBotGroupFailure, latestRelevantBotGroupFailureAt, selectActiveOwnGroupFailures, teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
 import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
 import { GROUP_READING_PAGE_SIZE } from '@cindy/maker-shared/bot-group-unread-window';
-import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupFailureAlert, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import i18next from 'i18next';
@@ -91,7 +91,8 @@ export interface ChatMessage {
 export interface ChatSnapshot { assistantComputers?: Array<{ id: string; name: string }>; cacheGeneration?: string; room: ChatRoom; members: ChatMember[]; messages: ChatMessage[]; cursor: string; mentionReadIds?: string[]; historicalMutationCursor?: string; historicalTailCursor?: string; deletedRootIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; muted?: boolean; following?: boolean; notification_scope?: 'all' | 'mentions' | null }> }
 export interface ChatExecutionFailure {
   id: string; conversation_id?: string; source_message_id: string; bot_id: string; epoch: number; status?: string;
-  failure_code?: unknown; updated_at?: string; plan_id?: string | null;
+  failure_code?: unknown; failure_reason?: unknown; updated_at?: string; plan_id?: string | null;
+  requester_id?: string; mask_owner_id?: string;
 }
 export interface ChatExecution extends ChatExecutionFailure { threadRootId?: string | null; requester_id?: string; mask_owner_id?: string; created_at?: string; status: string;
   executor?: { deviceId?: string } | null }
@@ -726,6 +727,44 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
   const open = plans.find(plan => ['proposed', 'running', 'waiting'].includes(plan.status));
   const currentStep = open?.steps.find(step => step.position === open.currentStep);
   const latestFailureAt = chatPageFailureAt(serverPage, selfId);
+  const failureAlerts: BotGroupFailureAlert[] = room.kind === 'group' && !room.archived && !room.dissolved_at
+    ? (() => {
+        const knownById = new Map<string, ChatMessage>();
+        for (const msg of page.snapshot.messages) knownById.set(msg.id, msg);
+        for (const msg of page.messages) knownById.set(msg.id, msg);
+        const failureByExecution = new Map(failures.map(item => [`${item.executionId}:${item.epoch}`, item] as const));
+        const activityInput = chatActivityInput(page.snapshot, page.executions ?? [], selfId);
+        return selectActiveOwnGroupFailures({
+          executions: activityInput.executions,
+          plans: page.failurePlans ?? page.plans ?? [],
+          archived: activityInput.archived,
+          isOwnFailure: activityInput.isOwnFailure,
+        }).slice(0, 20).flatMap(({ execution: row, updatedAt }) => {
+          const source = knownById.get(row.source_message_id);
+          if (source?.deleted) return [];
+          const member = members.find(candidate => candidate.id === row.bot_id);
+          const epoch = row.epoch ?? 1;
+          const failureView = failureByExecution.get(`${row.id}:${epoch}`);
+          const parsed = failureView ? null : readBotGroupExecutionFailure(row, room.id);
+          const code = failureView?.code ?? parsed?.code ?? 'RUNTIME_ERROR';
+          const reason = failureView?.reason ?? parsed?.reason;
+          const threadRootId = row.threadRootId !== undefined ? row.threadRootId : (source?.threadRootId ?? null);
+          return [{
+            key: `${row.id}:${epoch}`,
+            executionId: row.id,
+            epoch,
+            sourceMessageId: row.source_message_id,
+            threadRootId,
+            botId: row.bot_id,
+            botName: member ? memberName(member, ownerMembers, selfId) : '',
+            code,
+            ...(reason ? { reason } : {}),
+            planId: row.plan_id ?? null,
+            updatedAt,
+          }];
+        });
+      })()
+    : [];
   return { ...(page.snapshot.assistantComputers ? { assistantComputers: page.snapshot.assistantComputers, assistantDeviceId: room.assistant_device_id ?? null } : {}),
     ...(assistantDeviceWaits.length ? { assistantDeviceWaits } : {}), id: room.id, conversationKind: room.kind === 'direct' ? 'direct' : 'group',
     name: room.kind === 'direct' ? active.filter(member => member.id !== selfId).map(member => memberName(member, [])).join(', ') || room.name : room.name,
@@ -747,6 +786,8 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     openPlan: open ? { id: open.id, status: open.status, currentStep: open.currentStep, stepCount: open.steps.length,
       currentBotName: currentStep?.botName ?? null, currentStepStatus: currentStep?.status ?? null, ...(open.kind ? { kind: open.kind } : {}) } : null,
     plans, messages: projectBotGroupExecutionFailures(messages, failures),
+    executionFailures: failures,
+    ...(room.kind !== 'direct' && failureAlerts.length ? { failureAlerts } : {}),
     ...(latestFailureAt > 0 ? { latestFailureAt } : {}),
     ...(projectedMessageUpdates.length ? { messageUpdates: projectedMessageUpdates } : {}),
     ...(page.historyRevision ? { historyRevision: page.historyRevision } : {}),

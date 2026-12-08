@@ -14743,6 +14743,16 @@
           "release": "Versão",
           "repo": "Repositório"
         }
+      },
+      "failureHint": {
+        "title": "Respostas falhadas",
+        "one": "{{name}} falhou ao responder",
+        "oneAnonymous": "1 resposta falhada",
+        "many_one": "{{count}} resposta falhada",
+        "many_many": "{{count}} respostas falhadas",
+        "many_other": "{{count}} respostas falhadas",
+        "inlineMany": "{{names}} e {{count}} companheiros falharam ao responder",
+        "dismissAll": "Limpar tudo"
       }
     },
     "joined": {

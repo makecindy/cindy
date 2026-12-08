@@ -5993,3 +5993,94 @@ it('renders active-day date dividers, folds sparse 1-message days inline, and me
     vi.useRealTimers();
   }
 });
+
+it('renders Scheme C inline failure note on the thread summary row for own failures, hides peer failures, and supports the failure locate pill', async () => {
+  h.chat.server = true;
+  await render(group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'peer-user', actorId: 'peer-user', actorKind: 'human', name: 'Peer', avatar: '', avatarColor: '', status: 'active', isSelf: false },
+      { botId: 'my-bot', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+      { botId: 'peer-bot', name: 'PeerBot', avatar: '', avatarColor: '', status: 'active', isOwned: false },
+    ],
+    messages: [
+      message('m-self', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: '@Cindy hello', replyCount: 2, threadPreview: { replies: [{ id: 'r1', authorKind: 'bot', authorBotId: 'my-bot', authorName: 'Cindy', text: 'hi', attachments: [], createdAt: 2_010 }] }, createdAt: 2_000 }),
+      message('execution-failure:exec-peer:1', 2, { kind: 'notice', authorKind: 'system', authorName: 'PeerBot', noticeCode: 'member-failed', runtimeFailureCode: 'AUTH_REQUIRED', createdAt: 2_100 }),
+      message('m-peer', 2, { authorKind: 'user', isSelf: false, authorBotId: 'peer-user', authorName: 'Peer', content: '@PeerBot hi', createdAt: 2_100 }),
+    ],
+    executionFailures: [
+      { executionId: 'exec-own', epoch: 1, sourceMessageId: 'm-self', botId: 'my-bot', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_050 },
+      { executionId: 'exec-peer', epoch: 1, sourceMessageId: 'm-peer', botId: 'peer-bot', botName: 'PeerBot', code: 'AUTH_REQUIRED', planId: null, requesterId: 'peer-user', updatedAt: 2_150 },
+    ],
+    failureAlerts: [
+      { key: 'exec-own:1', executionId: 'exec-own', epoch: 1, sourceMessageId: 'm-self', threadRootId: null, botId: 'my-bot', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: '@Cindy hello', createdAt: 2_000 },
+  }), 'ready', undefined, '');
+
+  // Synthetic centered failure notice is stripped; peer bystander failure stays hidden.
+  expect(all('botGroup.notice')).toHaveLength(0);
+  expect(byId('botGroup.row.m-peer')?.querySelector('[data-testid="botGroup.inlineFailure"]')).toBeNull();
+  expect(node.textContent).not.toContain('name=PeerBot');
+
+  // Scheme C: inline failure note shares the footer row with the thread summary on m-self.
+  const row = byId('botGroup.row.m-self');
+  const sharedRow = row?.querySelector('[data-testid="botGroup.threadFailureRow"]');
+  expect(sharedRow?.querySelector('[data-testid="botGroup.thread.m-self"]')).not.toBeNull();
+  const inlineButton = sharedRow?.querySelector('[data-testid="botGroup.inlineFailure"]') as HTMLButtonElement | null;
+  expect(inlineButton).not.toBeNull();
+  expect(inlineButton?.textContent).toContain('groupChat.notice.runtimeFailure.AUTH_REQUIRED.summary(name=Cindy)');
+
+  // Tapping the inline note opens the detail sheet with full guidance.
+  await act(async () => { inlineButton!.click(); });
+  const inlineSheet = byId('botGroup.inlineFailureSheet');
+  expect(inlineSheet).not.toBeNull();
+  expect(inlineSheet?.textContent).toContain('groupChat.notice.runtimeFailure.AUTH_REQUIRED.advice');
+
+  // Bottom-right floating failure locate pill locates the source message and clears on tap.
+  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
+  expect(pillAction?.textContent).toContain('groupChat.failureHint.one(name=Cindy)');
+  await act(async () => { pillAction!.click(); });
+  expect(byId('botGroup.failureHint')).toBeNull();
+});
+
+it('opens the multi-failure sheet from the failure locate pill and supports dismiss all', async () => {
+  h.chat.server = true;
+  await render(group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+      { botId: 'b2', name: 'Dash', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m1', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: '@Cindy @Dash check', createdAt: 2_000 }),
+    ],
+    executionFailures: [
+      { executionId: 'e1', epoch: 1, sourceMessageId: 'm1', botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_010 },
+      { executionId: 'e2', epoch: 1, sourceMessageId: 'm1', botId: 'b2', botName: 'Dash', code: 'RATE_LIMITED', planId: null, updatedAt: 2_020 },
+    ],
+    failureAlerts: [
+      { key: 'e2:1', executionId: 'e2', epoch: 1, sourceMessageId: 'm1', threadRootId: 'root-9', botId: 'b2', botName: 'Dash', code: 'RATE_LIMITED', planId: null, updatedAt: 2_020 },
+      { key: 'e1:1', executionId: 'e1', epoch: 1, sourceMessageId: 'm1', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_010 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: '@Cindy @Dash check', createdAt: 2_000 },
+  }), 'ready', undefined, '');
+
+  const inlineButton = byId('botGroup.inlineFailure') as HTMLButtonElement | null;
+  expect(inlineButton?.textContent).toContain('groupChat.failureHint.inlineMany');
+
+  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
+  expect(pillAction?.textContent).toContain('groupChat.failureHint.many');
+  await act(async () => { pillAction!.click(); });
+
+  const sheet = byId('botGroup.failureSheet');
+  expect(sheet).not.toBeNull();
+  expect(byId('botGroup.failureSheet.item.e2:1')?.textContent).toContain('groupChat.thread.title');
+  expect(byId('botGroup.failureSheet.item.e1:1')?.textContent).toContain('groupChat.title');
+
+  const dismissAll = byId('botGroup.failureSheet.dismissAll') as HTMLButtonElement | null;
+  await act(async () => { dismissAll!.click(); });
+  expect(byId('botGroup.failureHint')).toBeNull();
+});

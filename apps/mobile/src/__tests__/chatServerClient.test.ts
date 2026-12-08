@@ -762,6 +762,39 @@ describe('direct Chat Server client', () => {
     expect(view.lastMessage?.preview).toBe('21');
     expect(JSON.stringify(view.messages)).not.toContain('private diagnostic');
   });
+  it('populates failureAlerts only for active own failures, skips deleted sources, and preserves threadRootId', () => {
+    const mainSource = message(20);
+    const threadSource = { ...message(21), threadRootId: mainSource.id };
+    const deletedSource = { ...message(22), deleted: true };
+    const snap = snapshot();
+    const view = chatGroupView({
+      snapshot: { ...snap, messages: [mainSource, threadSource, deletedSource] },
+      messages: [mainSource, threadSource, deletedSource],
+      before: null,
+      executions: [
+        { id: id(30), source_message_id: mainSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'AUTH_REQUIRED', updated_at: '2026-04-01T00:01:00Z' },
+        { id: id(31), source_message_id: mainSource.id, bot_id: id(10), requester_id: id(11), epoch: 2, status: 'succeeded', updated_at: '2026-04-01T00:02:00Z' },
+        { id: id(32), source_message_id: threadSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-04-01T00:03:00Z' },
+        { id: id(33), source_message_id: deletedSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RUNTIME_ERROR', updated_at: '2026-04-01T00:04:00Z' },
+        { id: id(34), source_message_id: mainSource.id, bot_id: id(99), requester_id: id(98), epoch: 1, status: 'failed', failure_code: 'RUNTIME_ERROR', updated_at: '2026-04-01T00:05:00Z' },
+      ],
+      failures: [
+        { id: id(32), source_message_id: threadSource.id, bot_id: id(10), requester_id: id(11), epoch: 1, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-04-01T00:03:00Z' },
+      ],
+    }, id(11));
+    expect(view.executionFailures).toHaveLength(1);
+    expect(view.failureAlerts).toEqual([
+      expect.objectContaining({
+        key: `${id(32)}:1`,
+        sourceMessageId: threadSource.id,
+        threadRootId: mainSource.id,
+        botId: id(10),
+        code: 'RATE_LIMITED',
+        planId: null,
+        updatedAt: Date.parse('2026-04-01T00:03:00Z'),
+      }),
+    ]);
+  });
   it('falls back only for a missing endpoint on an older server', async () => {
     const source = message(20);
     const request = vi.fn().mockResolvedValueOnce(snapshot()).mockResolvedValueOnce([]).mockResolvedValueOnce([source])

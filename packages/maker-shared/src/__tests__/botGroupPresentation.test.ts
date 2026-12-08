@@ -14,6 +14,7 @@ import {
   canSkipBotGroupPlanStep,
   isBotGroupDivisionBlocked,
   mergeBotGroupMessages,
+  groupOwnBotGroupMessageFailures,
   projectBotGroupExecutionFailures,
   botGroupExecutionFailureBatches,
   botGroupSidebarPlanPreview,
@@ -1218,4 +1219,34 @@ it('evicts deleted historical thread roots from preserved older pages and live o
 
   const overlaid = mergeBotGroupLiveThreadOverlay([...head, ...tail], [], 'all', false, undefined, undefined, mutSig);
   expect(overlaid.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
+});
+
+// Unit: inline failure attachment must hide peer bystanders' failures while showing own-requested and owned-bot failures.
+// Gap: projectBotGroupExecutionFailures projected every failure as a centered broadcast row regardless of viewer ownership.
+// Minimal failing input: a peer message targeting a peer bot alongside a self message and a peer message targeting an owned bot.
+it('groups only viewer-relevant runtime failures onto live source messages', () => {
+  const members = [
+    { botId: 'my-bot', actorId: 'my-bot', assistant: false, isOwned: true },
+    { botId: 'peer-bot', actorId: 'peer-bot', assistant: false, isOwned: false },
+    { botId: 'group-cindy', actorId: 'group-cindy', assistant: true, isOwned: false },
+  ];
+  const messages = [
+    { id: 'm-self', authorKind: 'user' as const, isSelf: true, deleted: false },
+    { id: 'm-peer-mine', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-peer-other', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-deleted', authorKind: 'user' as const, isSelf: true, deleted: true },
+  ];
+  const failures = [
+    { executionId: 'e1', epoch: 1, sourceMessageId: 'm-self', botId: 'group-cindy', botName: 'Cindy', code: 'AUTH_REQUIRED' as const, planId: null },
+    { executionId: 'e2', epoch: 1, sourceMessageId: 'm-peer-mine', botId: 'my-bot', botName: '小满', code: 'RUNTIME_TIMEOUT' as const, planId: null },
+    { executionId: 'e3', epoch: 1, sourceMessageId: 'm-peer-other', botId: 'peer-bot', botName: 'PeerBot', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e4', epoch: 1, sourceMessageId: 'm-peer-other', botId: 'group-cindy', botName: 'Cindy', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e5', epoch: 1, sourceMessageId: 'm-deleted', botId: 'my-bot', botName: '小满', code: 'RUNTIME_ERROR' as const, planId: null },
+  ];
+  const grouped = groupOwnBotGroupMessageFailures(messages, failures, members, 'self-actor');
+  expect([...grouped.keys()]).toEqual(['m-self', 'm-peer-mine']);
+  expect(grouped.get('m-self')?.map(f => f.executionId)).toEqual(['e1']);
+  expect(grouped.get('m-peer-mine')?.map(f => f.executionId)).toEqual(['e2']);
+  expect(grouped.has('m-peer-other')).toBe(false);
+  expect(grouped.has('m-deleted')).toBe(false);
 });

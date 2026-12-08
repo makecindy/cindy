@@ -453,6 +453,54 @@ describe('Chat Server result delivery and refresh', () => {
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
   });
 
+  // Unit: failureAlerts must filter out peer failures, resolve threadRootId, and cache off-window source lookups (including 404 misses).
+  // Gap: existing chatServer tests checked teammateActivity error phase without verifying failureAlerts ownership or off-window source caching.
+  // Minimal failing input: peer failure alongside own off-window thread failure and a 404 missing source across two getGroup reads.
+  it('builds own failureAlerts with resolved threadRootId and caches off-window source lookups across getGroup calls', async () => {
+    const peerId = '10000000-0000-4000-8000-000000000099';
+    const peerBotId = '20000000-0000-4000-8000-000000000099';
+    const rootMsgId = '30000000-0000-4000-8000-000000000020';
+    const offWindowMsgId = '30000000-0000-4000-8000-000000000021';
+    const missingMsgId = '30000000-0000-4000-8000-000000000022';
+    const peerFail = { ...execution, id: '40000000-0000-4000-8000-000000000094', bot_id: peerBotId, requester_id: peerId, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-10-03T00:01:00Z' };
+    const resolvedFail = { ...execution, id: '40000000-0000-4000-8000-000000000095', source_message_id: offWindowMsgId, bot_id: botId, requester_id: selfId, status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-10-03T00:02:00Z' };
+    const missingFail = { ...execution, id: '40000000-0000-4000-8000-000000000096', source_message_id: missingMsgId, bot_id: botId, requester_id: selfId, status: 'failed', failure_code: 'RATE_LIMITED', updated_at: '2026-10-03T00:03:00Z' };
+    let offWindowFetches = 0;
+    let missingFetches = 0;
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/executions')) return { body: [peerFail, resolvedFail, missingFail] };
+      if (route.endsWith(`/messages/${offWindowMsgId}`)) {
+        offWindowFetches += 1;
+        return { body: { id: offWindowMsgId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' }, createdAt: '2026-10-03T00:01:00Z', deleted: false, threadRootId: rootMsgId, content: [{ type: 'text', text: '@Bot check' }] } };
+      }
+      if (route.endsWith(`/messages/${missingMsgId}`)) {
+        missingFetches += 1;
+        return { status: 404, body: { error: { code: 'NOT_FOUND' } } };
+      }
+      if (route.endsWith('/snapshot')) return { body: {
+        ...response(route).body,
+        members: [
+          { id: selfId, kind: 'human', name: 'Me', state: 'joined', ownerActorId: selfId },
+          { id: botId, kind: 'bot', name: 'MyBot', state: 'joined', ownerActorId: selfId },
+          { id: peerBotId, kind: 'bot', name: 'PeerBot', state: 'joined', ownerActorId: peerId },
+        ],
+        messages: [],
+      } };
+      return response(route);
+    });
+
+    const first = await service.getGroup(roomId);
+    const second = await service.getGroup(roomId);
+    expect(offWindowFetches).toBe(1);
+    expect(missingFetches).toBe(1);
+    expect(first.ok && first.group.failureAlerts).toEqual([
+      expect.objectContaining({ sourceMessageId: missingMsgId, code: 'RATE_LIMITED' }),
+      expect.objectContaining({ sourceMessageId: offWindowMsgId, threadRootId: rootMsgId, code: 'RUNTIME_TIMEOUT' }),
+    ]);
+    expect(first.ok && first.group.failureAlerts?.[0]?.threadRootId).toBeUndefined();
+    expect(second.ok && second.group.failureAlerts).toEqual(first.ok ? first.group.failureAlerts : []);
+  });
+
   it('filters unrelated peer failures and clears own failure activity after reading the group', async () => {
     const peerId = '30000000-0000-4000-8000-000000000099';
     const peerBotId = '20000000-0000-4000-8000-000000000099';

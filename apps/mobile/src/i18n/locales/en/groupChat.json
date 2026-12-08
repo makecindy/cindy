@@ -752,5 +752,14 @@
     "unknownMember": "Member",
     "you": "You",
     "formerMember": "Former member"
+  },
+  "failureHint": {
+    "title": "Buddy failed to reply",
+    "one": "{{name}} couldn’t reply",
+    "oneAnonymous": "Buddy couldn’t reply",
+    "many_one": "{{count}} failed reply",
+    "many_other": "{{count}} failed replies",
+    "inlineMany": "{{names}} and {{count}} buddies failed to reply",
+    "dismissAll": "Clear all"
   }
 }

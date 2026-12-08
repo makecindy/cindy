@@ -1171,7 +1171,12 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       for (const message of mergedMessages) readingIdsRef.current.ids.add(message.id);
       if (needsAggregateRefresh) void request({ reason: 'push-message' });
       const shown = view({ ...result.page, messages: mergedMessages }, entry.self, entry.actors);
-      return { messages: shown.messages, plans: shown.plans, next: result.next };
+      return {
+        messages: shown.messages,
+        plans: shown.plans,
+        ...(shown.executionFailures?.length ? { executionFailures: shown.executionFailures } : {}),
+        next: result.next,
+      };
     } catch (error) {
       if (valid() && generation === accessGeneration.current && chatAccessLost(error)) loseAccess();
       throw error;

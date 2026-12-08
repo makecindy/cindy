@@ -4,6 +4,7 @@ import {
   isOwnBotGroupFailure,
   latestRelevantBotGroupFailureAt,
   resolveTeammateStatus,
+  selectActiveOwnGroupFailures,
   teammateChatActivity,
   teammateGroupActivity,
 } from '../teammateStatus';
@@ -178,5 +179,29 @@ describe('group failure ownership and read convergence', () => {
       executions: [...base.executions, { status: 'failed', bot_id: 'cindy', requester_id: 'self', updated_at: new Date(second).toISOString() }],
       lastReadAt: first,
     }).phase).toBe('error');
+  });
+
+  // Unit: selectActiveOwnGroupFailures supersedes retried/succeeded pairs and keeps buried/thread own failures for locate.
+  // Gap: prior tests did not cover same-(source_message_id, bot_id) superseding or buried failures before lastMessageAt.
+  // Minimal failing input: a failed execution followed by a newer succeeded retry for the same (source_message_id, bot_id).
+  it('supersedes retried failures and retains buried own failures sorted newest-first', () => {
+    const t1 = '2026-10-29T01:00:00Z';
+    const t2 = '2026-10-29T01:02:00Z';
+    const t3 = '2026-10-29T01:05:00Z';
+    const executions = [
+      { id: 'f-retried', source_message_id: 'm1', bot_id: 'my-bot', requester_id: 'self', status: 'failed', updated_at: t1 },
+      { id: 's-retry', source_message_id: 'm1', bot_id: 'my-bot', requester_id: 'self', status: 'succeeded', updated_at: t2 },
+      { id: 'f-peer', source_message_id: 'm2', bot_id: 'peer-bot', requester_id: 'peer', status: 'failed', updated_at: t3 },
+      { id: 'f-buried', source_message_id: 'm3', bot_id: 'cindy', requester_id: 'self', status: 'failed', updated_at: t1 },
+      { id: 'f-owned', source_message_id: 'm4', bot_id: 'my-bot', requester_id: 'peer', status: 'failed', updated_at: t3 },
+    ];
+    const active = selectActiveOwnGroupFailures({ executions, plans: [], isOwnFailure });
+    expect(active.map(entry => entry.execution.id)).toEqual(['f-owned', 'f-buried']);
+    expect(latestRelevantBotGroupFailureAt({
+      executions: executions.slice(0, 2),
+      plans: [],
+      lastMessageAt: 0,
+      isOwnFailure,
+    })).toBe(0);
   });
 });

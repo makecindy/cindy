@@ -60,6 +60,8 @@ import {
   isBotGroupMessageQuotable,
   type BotGroupQuoteView,
   type BotGroupAttachment,
+  type BotGroupExecutionFailureView,
+  type BotGroupFailureAlert,
   type BotGroupMemberView,
   type BotGroupQuoteDisplay,
   type BotGroupMessageView,
@@ -78,6 +80,7 @@ import {
   collapseBotGroupMemberJoined,
   continuableRoundEndId,
   findFirstUnreadBotGroupMessageId,
+  groupOwnBotGroupMessageFailures,
   hasUnreadBotGroupMessages,
   hasActionableGroupThreads,
   isBotGroupThreadActionable,
@@ -95,6 +98,7 @@ import {
   isSameBotTimelineDay,
   type BotTimelineDateLabels,
 } from '@cindy/maker-shared/botTimeline';
+import * as remoteResourceCache from '@/device-link/remoteResourceCache';
 import { markRemoteResourceRead, peekRemoteResourceReadAt, readRemoteResourceReadAt } from '@/device-link/remoteResourceCache';
 import { useIsFocused } from 'expo-router';
 import { AppState } from 'react-native';
@@ -119,6 +123,7 @@ import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
 import { BotGroupThreadListSheet } from './BotGroupThreadListSheet';
 import { SessionHeaderNativeBlur } from './SessionHeaderNativeControls';
 import { CompanionEntering } from './CompanionEntering';
+import { BotGroupFailurePill, BotGroupFailureSheet, BotGroupInlineFailureNote, BotGroupInlineFailureSheet } from './BotGroupFailureHint';
 import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupSendInput } from './BotGroupComposer';
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
@@ -411,6 +416,9 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     ...latestGroup, hasMoreBefore: reading.before !== null,
     messages: separate ? page.messages : mergeReadingMessages(page.messages, latestGroup.messages),
     plans: [...new Map([...page.plans, ...latestGroup.plans].map(plan => [plan.id, plan])).values()],
+    ...(latestGroup.executionFailures !== undefined || page.executionFailures?.length
+      ? { executionFailures: [...(latestGroup.executionFailures ?? []), ...(page.executionFailures ?? [])] }
+      : {}),
   }, [latestGroup, page, start, separate, reading]);
   const mask = useGroupPersonalMask(groupId, deviceId, !!group?.serverBacked && group.conversationKind !== 'direct' && (!deviceId || group.supportsPersonalMask === true), chat.act, group);
   const replyControls = BOT_GROUP_PERSONAL_REPLIES_ENABLED && mask.state ? mask : null;
@@ -793,6 +801,111 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     const route = botGroupRoute(host, groupId);
     router.push({ ...route, params: { ...route.params, threadRootId: rootId, ...(target ? { messageId: target } : {}) } });
   }, [deviceId, chat.server, threadRootId, openThread, rememberGroupPosition, host, groupId, router]);
+  const [failureSheetOpen, setFailureSheetOpen] = useState(false);
+  const locateAfterFailureSheet = useRef<BotGroupFailureAlert | null>(null);
+  const [inlineFailures, setInlineFailures] = useState<readonly BotGroupExecutionFailureView[] | null>(null);
+  const [localDismissedFailures, setLocalDismissedFailures] = useState<{ owner: string; keys: ReadonlySet<string> }>({
+    owner: '',
+    keys: new Set(),
+  });
+  const failureCacheRevision = useSyncExternalStore(
+    listener => {
+      try {
+        return typeof remoteResourceCache.subscribeRemoteResourceCache === 'function'
+          ? remoteResourceCache.subscribeRemoteResourceCache(listener)
+          : () => {};
+      } catch {
+        return () => {};
+      }
+    },
+    () => {
+      try {
+        return typeof remoteResourceCache.remoteResourceCacheRevision === 'function'
+          ? remoteResourceCache.remoteResourceCacheRevision()
+          : 0;
+      } catch {
+        return 0;
+      }
+    },
+  );
+  const failureBaselineAt = group?.lastMessage?.createdAt && Number.isFinite(group.lastMessage.createdAt) && group.lastMessage.createdAt > 0
+    ? Math.floor(group.lastMessage.createdAt) - 1
+    : 0;
+  const pendingFailures = useMemo(() => {
+    void failureCacheRevision;
+    if (!group || group.conversationKind === 'direct' || group.archived || group.dissolvedAt) return [];
+    const alerts = group.failureAlerts;
+    if (!alerts?.length) return [];
+    const scoped = threadRootId ? alerts.filter(alert => alert.threadRootId === threadRootId) : alerts;
+    if (!scoped.length) return [];
+    let filtered = scoped;
+    try {
+      if (typeof remoteResourceCache.filterPendingRemoteGroupFailures === 'function') {
+        filtered = remoteResourceCache.filterPendingRemoteGroupFailures(user?.id ?? '', deviceId, groupId, scoped, group.lastMessage?.createdAt);
+      }
+    } catch {
+      // Partial test mocks may omit failure dismissal helpers.
+    }
+    if (localDismissedFailures.owner !== viewportOwner || !localDismissedFailures.keys.size) return filtered;
+    return filtered.filter(alert => !localDismissedFailures.keys.has(alert.key));
+  }, [failureCacheRevision, group, threadRootId, user?.id, deviceId, groupId, localDismissedFailures, viewportOwner]);
+  const dismissFailureKeys = useCallback((keys: readonly string[]) => {
+    if (!keys.length) return;
+    setLocalDismissedFailures(previous => {
+      const next = new Set(previous.owner === viewportOwner ? previous.keys : undefined);
+      let added = false;
+      for (const key of keys) {
+        if (!next.has(key)) { next.add(key); added = true; }
+      }
+      return added ? { owner: viewportOwner, keys: next } : previous;
+    });
+    try {
+      if (typeof remoteResourceCache.dismissRemoteGroupFailureKeys === 'function') {
+        void remoteResourceCache.dismissRemoteGroupFailureKeys(user?.id ?? '', deviceId, groupId, keys, failureBaselineAt);
+      }
+    } catch {
+      // Partial test mocks may omit failure dismissal helpers.
+    }
+  }, [viewportOwner, user?.id, deviceId, groupId, failureBaselineAt]);
+  const dismissAllFailures = useCallback(() => {
+    if (!pendingFailures.length) return;
+    const keys = pendingFailures.map(alert => alert.key);
+    setLocalDismissedFailures(previous => {
+      const next = new Set(previous.owner === viewportOwner ? previous.keys : undefined);
+      for (const key of keys) next.add(key);
+      return { owner: viewportOwner, keys: next };
+    });
+    try {
+      if (typeof remoteResourceCache.dismissAllRemoteGroupFailures === 'function') {
+        void remoteResourceCache.dismissAllRemoteGroupFailures(user?.id ?? '', deviceId, groupId, pendingFailures, failureBaselineAt);
+      }
+    } catch {
+      // Partial test mocks may omit failure dismissal helpers.
+    }
+  }, [pendingFailures, viewportOwner, user?.id, deviceId, groupId, failureBaselineAt]);
+  const locateFailure = useCallback((alert: BotGroupFailureAlert) => {
+    dismissFailureKeys([alert.key]);
+    if (alert.threadRootId && alert.threadRootId !== threadRootId) {
+      if (!deviceId && chat.server) openTopic(alert.threadRootId, alert.sourceMessageId);
+      else locateMessage(alert.threadRootId);
+      return;
+    }
+    locateMessage(alert.sourceMessageId);
+  }, [dismissFailureKeys, threadRootId, deviceId, chat.server, openTopic, locateMessage]);
+  useEffect(() => {
+    if (!focused || !foreground || !pendingFailures.length) return;
+    const dismissVisible = () => {
+      const visibleKeys: string[] = [];
+      for (const alert of pendingFailures) {
+        if ((alert.threadRootId ?? undefined) !== threadRootId) continue;
+        if (previewVisibility.isVisible(alert.sourceMessageId)) visibleKeys.push(alert.key);
+      }
+      if (visibleKeys.length) dismissFailureKeys(visibleKeys);
+    };
+    const unsubscribe = previewVisibility.onViewportChange(dismissVisible);
+    dismissVisible();
+    return unsubscribe;
+  }, [focused, foreground, pendingFailures, threadRootId, previewVisibility, dismissFailureKeys]);
   const revealShare = useCallback((target: string | null) => {
     if (!target) return;
     if (!threadRootId) { locateMessage(target); return; }
@@ -1361,6 +1474,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       onContinue: continueRound,
       onPlanAction: runPlanAction,
       onEditStep: editPlanStep,
+      onInspectFailures: setInlineFailures,
     };
     const showLatestPane = !waitingForEntryPosition && (!isReading || showWarmLatest);
     const showReadingPane = isReading || dismissedReadingOwner === viewportOwner;
@@ -1442,8 +1556,14 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       </ChatMediaTintColor.Provider>
       </ProcessDisclosureViewport.Provider>
       {separate && page.failed && page.loaded ? <MainWindowActionButton action={{ label: t('groupChat.thread.retryOlder'), onPress: loadForward }} /> : null}
-      {!imageSelectionActive && (separate || isAwayFromBottom || newMessageCount > 0 || mask.mentions.length > 0 || actionableThreads.length > 0) ? <View
+      {!imageSelectionActive && (separate || isAwayFromBottom || newMessageCount > 0 || mask.mentions.length > 0 || actionableThreads.length > 0 || pendingFailures.length > 0) ? <View
         style={styles.newMessages} pointerEvents="box-none" accessibilityLiveRegion="polite">
+        {pendingFailures.length > 0 ? <BotGroupFailurePill
+          failures={pendingFailures}
+          onLocate={locateFailure}
+          onOpenList={() => setFailureSheetOpen(true)}
+          onDismiss={dismissAllFailures}
+        /> : null}
         {separate || isAwayFromBottom || newMessageCount > 0 ? <MessageScrollToBottomButton
           hasNewMessages={newMessageCount > 0}
           testID={newMessageCount > 0 ? 'botGroup.newMessages' : 'botGroup.jumpToLatest'}
@@ -1600,6 +1720,29 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         else router.push({ pathname: '/companions/groups/[groupId]', params: { groupId, deviceId, deviceName,
           messageId: mention.messageId, ...(mention.threadRootId ? { threadRootId: mention.threadRootId } : {}) } } as never);
       }} />
+      <BotGroupFailureSheet
+        visible={failureSheetOpen}
+        failures={pendingFailures}
+        onSelect={alert => {
+          locateAfterFailureSheet.current = alert;
+          setFailureSheetOpen(false);
+        }}
+        onDismissAll={() => {
+          dismissAllFailures();
+          setFailureSheetOpen(false);
+        }}
+        onClose={() => setFailureSheetOpen(false)}
+        onClosed={() => {
+          const alert = locateAfterFailureSheet.current;
+          locateAfterFailureSheet.current = null;
+          if (alert) locateFailure(alert);
+        }}
+      />
+      <BotGroupInlineFailureSheet
+        visible={inlineFailures !== null}
+        failures={inlineFailures ?? []}
+        onClose={() => setInlineFailures(null)}
+      />
       <MessagePayloadModal payload={diagramAvailable && focused && foreground && diagram?.owner === viewportOwner ? diagram.payload : null} onClose={closeDiagram} />
   </View></RichContentContext.Provider>;
 }
@@ -1725,7 +1868,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
   onMessageLayout, onLocateMessage, highlightId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
-  onOpenTopic, onRevealShare, onShare, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember,
+  onOpenTopic, onRevealShare, onShare, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures,
 }: {
   group: BotGroupRemoteChatData;
   workRows?: BotGroupWorkRow[];
@@ -1765,21 +1908,38 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   unreadBoundary?: BotGroupUnreadBoundary | null;
   earlierRead?: boolean;
   olderError?: boolean;
+  onInspectFailures?: (failures: readonly BotGroupExecutionFailureView[]) => void;
 }) {
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const readingSurface = useWallpaperReadingSurface(useWallpaper());
-  const canonicalIds = useMemo(() => new Set(group.messages.map(message => message.id)), [group.messages]);
+  const sourceMessages = useMemo(
+    () => (group.executionFailures !== undefined
+      ? group.messages.filter(message => !message.id.startsWith('execution-failure:'))
+      : group.messages),
+    [group.executionFailures, group.messages],
+  );
+  const canonicalIds = useMemo(() => new Set(sourceMessages.map(message => message.id)), [sourceMessages]);
   const rowIdentity = useRef({ groupId: group.id, ids: new Map<string, string>() });
   if (rowIdentity.current.groupId !== group.id) rowIdentity.current = { groupId: group.id, ids: new Map() };
   for (const row of pending) if (row.chat?.messageId) rowIdentity.current.ids.set(row.chat.messageId, `local:${row.item.clientId}`);
   const rowKey = (id: string) => rowIdentity.current.ids.get(id) ?? id;
   const local = useMemo(() => pending.length ? pending.filter(row => !row.chat?.messageId || !canonicalIds.has(row.chat.messageId)) : EMPTY_PENDING, [pending, canonicalIds]);
   const pendingById = useMemo(() => new Map(local.map(row => [`local:${row.item.clientId}`, row])), [local]);
-  const root = useMemo(() => threadRootId ? group.messages.find(message => message.id === threadRootId && !message.deleted) : undefined, [group.messages, threadRootId]);
+  const root = useMemo(() => threadRootId ? sourceMessages.find(message => message.id === threadRootId && !message.deleted) : undefined, [sourceMessages, threadRootId]);
   const messages = useMemo(() => threadRootId
-    ? [...(root ? [root] : []), ...group.messages.filter(message => message.threadRootId === threadRootId && !message.deleted), ...local.map(pendingChatMessage)]
-    : [...group.messages, ...local.map(pendingChatMessage)], [group.messages, local, root, threadRootId]);
+    ? [...(root ? [root] : []), ...sourceMessages.filter(message => message.threadRootId === threadRootId && !message.deleted), ...local.map(pendingChatMessage)]
+    : [...sourceMessages, ...local.map(pendingChatMessage)], [sourceMessages, local, root, threadRootId]);
+  const selfActorId = useMemo(
+    () => group.members.find(member => member.isSelf === true)?.actorId ?? group.members.find(member => member.isSelf === true)?.botId,
+    [group.members],
+  );
+  const failuresBySource = useMemo(
+    () => (group.executionFailures !== undefined
+      ? groupOwnBotGroupMessageFailures(messages, group.executionFailures, group.members, selfActorId)
+      : new Map<string, BotGroupExecutionFailureView[]>()),
+    [group.executionFailures, messages, group.members, selfActorId],
+  );
   const quotableMessages = useMemo(() => messages.map(mobileGroupQuoteSource), [messages]);
   const { messages: displayMessages, joinedNamesByMessageId } = useMemo(
     () => (threadRootId ? { messages, joinedNamesByMessageId: new Map<string, readonly string[]>() } : collapseBotGroupMemberJoined(messages)),
@@ -1979,8 +2139,12 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const key = rowKey(message.id);
       const selectable = selectedImages && !queued && message.kind === 'message' && !message.deleted
         && (!message.threadShare || message.threadShare.status === 'available');
-      const threadEntryNode = canActionMessage && onOpenThread && !message.threadRootId && !message.threadShare
+      const threadEntryNode = canActionMessage && onOpenThread && !message.threadRootId && !message.threadShare && (message.replyCount ?? 0) > 0
         ? <BotGroupThreadEntry message={message} identityFor={identityFor} onPress={() => onOpenThread(message)} />
+        : null;
+      const runtimeFailures = failuresBySource.get(message.id);
+      const inlineFailureNode = runtimeFailures?.length && onInspectFailures
+        ? <BotGroupInlineFailureNote failures={runtimeFailures} onPress={onInspectFailures} />
         : null;
       const shareThreadHeaderNode = canActionMessage && message.threadShare
         ? <BotGroupThreadEntry message={message} summary={shareRoot ?? message.threadShare}
@@ -1990,7 +2154,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const sharedNoticeNode = canActionMessage && shared
         ? <BotGroupThreadPosted messageId={message.id} shared={shared} onPress={revealShare} />
         : null;
-      const messageFooter = (canActionMessage || threadEntryNode || sharedNoticeNode) ? (
+      const messageFooter = (canActionMessage || threadEntryNode || inlineFailureNode || sharedNoticeNode) ? (
         <BotGroupMessageFooterSlot
           groupId={group.id}
           message={message}
@@ -2000,6 +2164,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
           onToggleReaction={(emoji, nextPresent) => onReact?.(message.id, emoji, nextPresent)}
           onInspectReactions={(initialEmoji) => setEmojiSheet({ mode: 'details', messageId: message.id, initialEmoji })}
           threadEntry={threadEntryNode}
+          inlineFailure={inlineFailureNode}
           sharedNotice={sharedNoticeNode}
         />
       ) : undefined;
@@ -2389,6 +2554,7 @@ const BotGroupMessageFooterSlot = memo(function BotGroupMessageFooterSlot({
   onToggleReaction,
   onInspectReactions,
   threadEntry,
+  inlineFailure,
   sharedNotice,
 }: {
   groupId: string;
@@ -2399,12 +2565,13 @@ const BotGroupMessageFooterSlot = memo(function BotGroupMessageFooterSlot({
   onToggleReaction(emoji: string, nextPresent: boolean): void;
   onInspectReactions(initialEmoji?: string): void;
   threadEntry: ReactNode;
+  inlineFailure?: ReactNode;
   sharedNotice: ReactNode;
 }) {
   const styles = useThemedStyles(makeStyles);
   const liveReactions = useOptimisticReactions(showReactions ? groupId : undefined, message).reactions;
   const hasReactions = showReactions && (liveReactions?.length ?? 0) > 0;
-  if (!hasReactions && !threadEntry && !sharedNotice) return null;
+  if (!hasReactions && !threadEntry && !inlineFailure && !sharedNotice) return null;
   return (
     <View style={[!ownMessage && styles.indented, styles.messageFooter, ownMessage && styles.ownMessageFooter]}>
       {hasReactions ? (
@@ -2417,7 +2584,18 @@ const BotGroupMessageFooterSlot = memo(function BotGroupMessageFooterSlot({
           onInspect={onInspectReactions}
         />
       ) : null}
-      {threadEntry}
+      {threadEntry || inlineFailure ? (
+        <View
+          style={[
+            styles.threadFailureRow,
+            ownMessage && (threadEntry && inlineFailure ? styles.ownThreadFailureRowSplit : styles.ownThreadFailureRow),
+          ]}
+          testID="botGroup.threadFailureRow"
+        >
+          {threadEntry}
+          {inlineFailure}
+        </View>
+      ) : null}
       {sharedNotice}
     </View>
   );
@@ -2463,6 +2641,17 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   threadEmpty: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, paddingVertical: spacing.sm },
   messageFooter: { width: '100%', alignItems: 'flex-start' },
   ownMessageFooter: { alignItems: 'flex-end' },
+  threadFailureRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    columnGap: spacing.md,
+    rowGap: spacing.xs,
+    maxWidth: '100%',
+  },
+  ownThreadFailureRow: { justifyContent: 'flex-end' },
+  ownThreadFailureRowSplit: { width: '100%', justifyContent: 'space-between' },
   timeline: { flexGrow: 1, justifyContent: 'flex-end', gap: spacing.xl, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
   item: { gap: spacing.md },
   indented: { paddingLeft: BOT_GROUP_MESSAGE_AVATAR_SIZE + REPLY_AVATAR_GAP },

@@ -9,7 +9,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: vi.fn(async () => [...disk.keys()]),
   multiRemove: vi.fn(async (keys: string[]) => { keys.forEach((key) => disk.delete(key)); }),
 } }));
-import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceErrorRead, markRemoteResourceRead, peekRemoteResourceErrorReadAt, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { cacheChatRoster, readCachedChatRoster, cacheRemoteResourceHome, cacheRemoteResourceItems, cachedTaskFollowers, clearRemoteResourceCache, dismissAllRemoteGroupFailures, dismissRemoteGroupFailureKeys, filterPendingRemoteGroupFailures, forgetRemoteResource, isRemoteResourceUnread, markRemoteResourceErrorRead, markRemoteResourceRead, peekRemoteResourceErrorReadAt, readRemoteResourceSnapshot, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { chatReadAt, chatRoomRow, type ChatSnapshot } from '@/chat/chatServerClient';
 const rows = (deviceId: string, lastReplyAt: number) => [{
   key: `${deviceId}:bot:writer`, host: { deviceId, deviceName: deviceId },
@@ -342,4 +342,28 @@ it('persists group error read watermarks, clears cached roster error phase, and 
   expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'idle' });
   await forgetRemoteResource('alice', 'group-1');
   expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(0);
+});
+
+it('filters and persists dismissed in-chat group failure alerts and clears them when forgotten', async () => {
+  const alerts = [
+    { key: 'exec-old:1', executionId: 'exec-old', epoch: 1, sourceMessageId: 'm0', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RUNTIME_ERROR' as const, planId: null, updatedAt: 1_000 },
+    { key: 'exec-1:1', executionId: 'exec-1', epoch: 1, sourceMessageId: 'm1', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED' as const, planId: null, updatedAt: 2_000 },
+    { key: 'exec-2:1', executionId: 'exec-2', epoch: 1, sourceMessageId: 'm2', threadRootId: 'root-1', botId: 'b2', botName: 'Dash', code: 'RATE_LIMITED' as const, planId: null, updatedAt: 2_500 },
+  ];
+  expect(filterPendingRemoteGroupFailures('alice', '', 'group-1', alerts, 2_000).map(item => item.key)).toEqual(['exec-1:1', 'exec-2:1']);
+
+  await dismissRemoteGroupFailureKeys('alice', '', 'group-1', ['exec-1:1'], 1_999);
+  expect(filterPendingRemoteGroupFailures('alice', '', 'group-1', alerts, 2_000).map(item => item.key)).toEqual(['exec-2:1']);
+
+  const saved = disk.get('cindy.remoteResources.v1.alice')!;
+  await clearRemoteResourceCache();
+  disk.set('cindy.remoteResources.v1.alice', saved);
+  await readRemoteResourceSnapshot('alice');
+  expect(filterPendingRemoteGroupFailures('alice', '', 'group-1', alerts, 2_000).map(item => item.key)).toEqual(['exec-2:1']);
+
+  await dismissAllRemoteGroupFailures('alice', '', 'group-1', alerts.slice(1), 1_999);
+  expect(filterPendingRemoteGroupFailures('alice', '', 'group-1', alerts, 2_000)).toEqual([]);
+
+  await forgetRemoteResource('alice', 'group-1');
+  expect(filterPendingRemoteGroupFailures('alice', '', 'group-1', alerts, 2_000).map(item => item.key)).toEqual(['exec-1:1', 'exec-2:1']);
 });
