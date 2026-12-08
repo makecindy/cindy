@@ -741,7 +741,7 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   const context = target ? `\nrequestedTarget=${shortDeviceRef(target)}; channel=${REMOTE_AGENT_CHANNEL}` : '';
   const wrapped = new Error(
     keepRemoteError ? message : `[${displayCode ?? 'REMOTE_AGENT_UNAVAILABLE'}] ${diagnostic}${context}`,
-    error instanceof DeviceLinkError && error.inFlight === false ? { cause: error } : undefined,
+    error instanceof DeviceLinkError && typeof error.inFlight === 'boolean' ? { cause: error } : undefined,
   );
   const failure = remoteSendFailureOf(error);
   if (failure) noteRemoteSendFailure(wrapped, failure);
