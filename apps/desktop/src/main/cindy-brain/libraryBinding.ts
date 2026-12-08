@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { libraryOrphanStateFile, readBoundedSettingsFileStrict, readEffectiveLibraryOrphanedStrict } from './libraryVault.js';
 
 import { isArchiveInstanceKey, isPluginInstanceKey } from '../../shared/pluginIdentity.js';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 
 export function isLibraryOwnerId(value: unknown): value is string {
   return isPluginInstanceKey(value) || isArchiveInstanceKey(value);
@@ -327,6 +328,8 @@ export async function validateLibraryCandidateLocation(req: {
   return { ok: true, libraryRoot, warnings };
 }
 
+class RelocationNeedsLock extends Error {}
+
 export class LibraryBindingStore {
   private static writeChain: Promise<unknown> = Promise.resolve();
 
@@ -336,8 +339,30 @@ export class LibraryBindingStore {
     return this.deps.now?.() ?? Date.now();
   }
 
-  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
-    const next = LibraryBindingStore.writeChain.then(fn, fn);
+  private lockHeld = false;
+
+  private runSerialized<T>(fn: () => Promise<T>, mutates = true): Promise<T> {
+    const locked = async (): Promise<T> => {
+      if (!mutates) {
+        try {
+          return await fn();
+        } catch (error) {
+          if (!(error instanceof RelocationNeedsLock)) throw error;
+        }
+      }
+      const file = this.deps.getFile();
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      return withCrossProcessLock(`${file}.lock`, { label: 'library-binding' }, async (lock) => {
+        if (!lock.held) throw new Error('library binding file is busy');
+        this.lockHeld = true;
+        try {
+          return await fn();
+        } finally {
+          this.lockHeld = false;
+        }
+      });
+    };
+    const next = LibraryBindingStore.writeChain.then(locked, locked);
     LibraryBindingStore.writeChain = next.catch(() => {});
     return next;
   }
@@ -401,6 +426,7 @@ export class LibraryBindingStore {
 
   private async recoverRelocation(data: LibraryBindingFileData, file: string): Promise<LibraryBindingFileData> {
     if (data.pendingRelocation === undefined) return data;
+    if (!this.lockHeld) throw new RelocationNeedsLock();
     const pending = data.pendingRelocation;
     if (!pending || pending.version !== 1 || pending.ownerFile !== path.resolve(file) ||
         !isLibraryOwnerId(pending.fromGhostId) || !isLibraryOwnerId(pending.toGhostId) ||
@@ -509,7 +535,7 @@ export class LibraryBindingStore {
   }
 
   getBinding(ghostId: string, opts?: { strict?: boolean }): Promise<LibraryBindingRecord | null> {
-    return this.runSerialized(async () => (await this.readData(opts?.strict)).bindings[ghostId] ?? null);
+    return this.runSerialized(async () => (await this.readData(opts?.strict)).bindings[ghostId] ?? null, false);
   }
 
   async assertCanRelocateBinding(fromGhostId: string, toGhostId: string): Promise<void> {
@@ -520,7 +546,7 @@ export class LibraryBindingStore {
     await this.runSerialized(async () => {
       const data = await this.readData(true);
       this.assertRelocationDestination(data, fromGhostId, toGhostId);
-    });
+    }, false);
   }
 
   private assertRelocationDestination(data: LibraryBindingFileData, fromGhostId: string, toGhostId: string): void {
