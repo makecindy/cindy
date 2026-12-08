@@ -145,6 +145,7 @@ const mocks = vi.hoisted(() => {
   const voiceInputReadyListeners: Array<() => void> = [];
 
   return {
+    shortcutOverrides: {} as Record<string, AppShortcutCombo | null>,
     handlers,
     onHandlers,
     registeredShortcuts,
@@ -313,6 +314,7 @@ vi.mock('../WindowsFunctionKeyShortcutListener.js', () => ({
 
 vi.mock('../../app-shortcuts', () => ({
   getAppShortcutStore: () => ({
+    getOverrides: () => mocks.shortcutOverrides,
     getEffectiveMap: (yieldTo: readonly AppShortcutCombo[] = []) => getEffectiveAppShortcuts({}, 'darwin', yieldTo),
     subscribe: () => () => {},
   }),
@@ -347,6 +349,7 @@ function setPlatform(value: NodeJS.Platform): void {
 describe('voice input global shortcut registration', () => {
   beforeEach(() => {
     vi.resetModules();
+    mocks.shortcutOverrides = {};
     setTimeoutSpy = vi
       .spyOn(globalThis, 'setTimeout')
       .mockImplementation(() => 0 as unknown as ReturnType<typeof setTimeout>);
@@ -415,6 +418,32 @@ describe('voice input global shortcut registration', () => {
     setPlatform(originalPlatform);
     setTimeoutSpy?.mockRestore();
     setTimeoutSpy = null;
+  });
+
+  it('rejects a retained away key before changing the saved voice key or its registration', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { onVoiceShortcutRegistrationChanged } = await import('../shortcutRegistrationEvents');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    const previous: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false } };
+    const candidate: VoiceInputShortcut = { ...previous, code: 'KeyK', key: 'k' };
+    mocks.setStoredShortcut(previous);
+    await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, previous);
+    const callback = mocks.registeredShortcuts.get('Ctrl+Shift+L');
+    expect(callback).toBeTypeOf('function');
+    mocks.shortcutOverrides = { 'away-guard': { code: 'KeyK', meta: false, ctrl: true, alt: false, shift: true } };
+    mocks.registerShortcut.mockClear();
+    const changed = vi.fn();
+    const unsubscribe = onVoiceShortcutRegistrationChanged(changed);
+    try {
+      expect(await mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, candidate)).toMatchObject({ ok: false });
+      expect(mocks.getSettings().shortcut).toEqual(previous);
+      expect(mocks.updateSettings).not.toHaveBeenCalled();
+      expect(mocks.registerShortcut).not.toHaveBeenCalled();
+      expect(mocks.registeredShortcuts.size).toBe(1);
+      expect(mocks.registeredShortcuts.get('Ctrl+Shift+L')).toBe(callback);
+      expect(changed).not.toHaveBeenCalled();
+    } finally { unsubscribe(); }
   });
 
   it('hands the away default to a newly selected voice key before persisting it', async () => {

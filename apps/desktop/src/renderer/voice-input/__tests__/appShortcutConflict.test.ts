@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { AppShortcutCombo } from '../../../shared/appShortcuts';
+import { getEffectiveAppShortcuts, type AppShortcutCombo, type AppShortcutOverrides } from '../../../shared/appShortcuts';
 import type { VoiceInputShortcut } from '../shortcut';
 import {
   findVoiceInputAppShortcutConflict,
@@ -36,6 +36,17 @@ function voiceShortcut(
 }
 
 describe('voice input app shortcut conflicts', () => {
+  it.each(['22.6.0', '23.0.0'])('reserves a retained custom away binding for voice recording on Darwin %s', osRelease => {
+    const binding = combo('KeyK', { ctrl: true, shift: true });
+    const overrides: AppShortcutOverrides = { 'away-guard': binding };
+    const effective = getEffectiveAppShortcuts(overrides, 'darwin', [], false, osRelease);
+    const entries = [{ id: 'away-guard' as const, combos: effective.get('away-guard') ?? [] }];
+    if (osRelease === '22.6.0') expect(entries[0].combos).toEqual([]);
+    expect(findVoiceInputAppShortcutConflict(voiceShortcut('KeyK', { ctrl: true, shift: true }), entries, overrides)).toBe('away-guard');
+    expect(findVoiceInputAppShortcutConflict(voiceShortcut('KeyL', { ctrl: true, shift: true }), [], {})).toBeNull();
+    expect(findVoiceInputAppShortcutConflict(voiceShortcut('KeyK', { ctrl: true, shift: true, fn: true }), entries, overrides)).toBeNull();
+  });
+
   it('converts regular keyboard voice shortcuts to app shortcut combos', () => {
     expect(voiceInputShortcutToAppShortcutCombo(voiceShortcut('KeyB', { meta: true }))).toEqual(
       expect.objectContaining({ code: 'KeyB', meta: true, ctrl: false, alt: false, shift: false }),

@@ -1253,6 +1253,16 @@ export function voiceInputShortcutToAppShortcutCombo(
   };
 }
 
+export function findVoiceInputOverrideConflict(shortcut: VoiceInputShortcut, overrides: AppShortcutOverrides): AppShortcutId | null {
+  const combo = voiceInputShortcutToAppShortcutCombo(shortcut);
+  if (!combo) return null;
+  for (const def of shortcutDefinitionsWithOverrides(overrides)) {
+    const binding = overrides[def.id];
+    if (binding && appShortcutCombosEqual(binding, combo)) return def.id;
+  }
+  return null;
+}
+
 export function appShortcutCombosEqual(a: AppShortcutCombo, b: AppShortcutCombo): boolean {
   return (
     a.code === b.code &&
