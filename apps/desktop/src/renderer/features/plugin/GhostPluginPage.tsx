@@ -72,6 +72,7 @@ import {
   getDraft as getComposerDraft,
   plainTextToTiptapDoc,
   saveDraft as saveComposerDraft,
+  clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { getDraft as getWorkspaceDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
@@ -1363,6 +1364,7 @@ function LocalPluginCatalogSource({
       toast.error(t('settings.ghosts.page.creatorUnavailable'));
       return;
     }
+    clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
     saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
       text: plainTextToTiptapDoc(`/${creator.name} ${t('settings.ghosts.page.createPrompt')}`),
       builtInSkillIntent: { name: CINDY_PLUGIN_CREATOR_NAME, commandName: creator.name },
