@@ -1869,7 +1869,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
             onDispatchRolledBack: restoreDeferredTargetRollback,
           });
         };
-        if (pluginEngineTarget && (!selection || (resolvedSelection ?? deferredSelection)?.agentKind === 'acp')) {
+        const skipEarlyPluginDispatchForBaseline =
+          deferredArchivedTargetRestore &&
+          !selection &&
+          !hasScheduledModelOverride(schedule) &&
+          Boolean(row.scheduledModelBaseline);
+        if (
+          pluginEngineTarget &&
+          !skipEarlyPluginDispatchForBaseline &&
+          (!selection || (resolvedSelection ?? deferredSelection)?.agentKind === 'acp')
+        ) {
           const pluginResult = await dispatchBoundPluginEngine(meta, row, resolvedSelection ?? deferredSelection);
           if (pluginResult !== null) return pluginResult;
         }
@@ -2551,8 +2560,39 @@ export class MakerScheduleRunner implements ScheduleRunner {
               schedule.effort || heartbeatEffort,
               schedule.id,
             );
-        if (pluginEngineRun && !deferredBaselineRestorePending) {
+        if (pluginEngineRun) {
           try {
+            if (this.deps.schedulerQueue) {
+              await this.admitBoundPluginEngine({
+                agentDeviceId,
+                providerId: heartbeatProviderId,
+                model: heartbeatModel,
+                effort: heartbeatEffort,
+              });
+              holder.releaseAgentSwitchLock?.();
+              holder.releaseAgentSwitchLock = undefined;
+              if (this.deps.schedulerQueue.hasQueuedPrompt(sessionId, schedule.id)) {
+                return await this.settleDuplicateQueuedFire(schedule, ctx, sessionId);
+              }
+              return await this.fireHeartbeatViaQueue(
+                schedule,
+                ctx,
+                sessionId,
+                holder,
+                {
+                  agentKind: 'acp',
+                  agentDeviceId,
+                  model: heartbeatModel,
+                  effort: heartbeatEffort,
+                  providerId: heartbeatProviderId,
+                },
+                {
+                  enqueuePrompt,
+                  onDispatched: markDeferredTargetDispatched,
+                  onDispatchRolledBack: restoreDeferredTargetRollback,
+                },
+              );
+            }
             pluginEngineRoute = await this.admitScheduledPluginEngine(
               {
                 ...schedule,
@@ -3223,6 +3263,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
       if (outcome.dispatched) {
         markDeferredTargetDispatched();
+      } else {
+        restoreDeferredTargetRollback();
       }
       if (!outcome.dispatched && outcome.reason === 'cancelled-before-dispatch') {
         const block = !ctx.signal.aborted && this.readTaskMoveBlock(schedule);

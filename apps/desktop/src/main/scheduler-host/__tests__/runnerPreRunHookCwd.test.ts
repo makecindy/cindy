@@ -1224,9 +1224,12 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       agentKind: 'codex',
       model: 'gpt-6-astra',
       workDir: target.workingDir,
-      send: vi.fn(async (_message, opts?: { onAccepted?: () => Promise<void> | void }): Promise<SessionSendResult> => {
+      stablePermissionModeState: { mode: 'ask', enabled: false },
+      stablePlanModeState: { enabled: false },
+      send: vi.fn(async (_message, opts?: { onAccepted?: () => Promise<void> | void; onDispatching?: () => void }): Promise<SessionSendResult> => {
         await opts?.onAccepted?.();
-        return { accepted: false, reason: 'cancelled-before-dispatch' } as unknown as SessionSendResult;
+        opts?.onDispatching?.();
+        return { accepted: false, reason: 'provider-rejected-before-dispatch' } as unknown as SessionSendResult;
       }),
       onEvent: vi.fn(() => () => {}),
       abort: vi.fn(async () => undefined),
@@ -1250,11 +1253,12 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       rearchiveDeferredTarget,
     });
 
-    const directResult = await directRunner.fire(
-      baseSchedule({ targetSessionId: 'owner', model: 'gpt-6-astra' }),
-      createFireContext(),
-    );
-    expect(directResult).toMatchObject({ skipped: true });
+    await expect(
+      directRunner.fire(
+        baseSchedule({ targetSessionId: 'owner', model: 'gpt-6-astra' }),
+        createFireContext(),
+      ),
+    ).rejects.toThrow();
     expect(maker.closeSession).toHaveBeenCalledWith('owner');
     expect(target.status).toBe('archived');
     expect(rearchiveDeferredTarget).toHaveBeenCalledExactlyOnceWith('owner', 1_700_000_000_100, 88_000, expect.any(Function));
