@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { useRemoteDraftDefaults, useRemoteDraftPush, useRemoteDraftSelection } from '../useRemoteDraftDefaults';
-import { recallAgentDeviceSelection } from '../agentDeviceDraftMemory';
+import { recallAgentDeviceSelection, rememberAgentDeviceSelection } from '../agentDeviceDraftMemory';
 import {
   controlledAgentDeviceDraftDefaults,
   useControlledLeadAgentMirror,
@@ -35,6 +35,7 @@ interface Page {
   leadAgent: () => string | null;
   setCatalog: (deviceId: string, capabilities: AgentCapabilities | null) => void;
   setDevicesLoaded: () => void;
+  pickModelManually: (model: string) => void;
   pushDefaults: (value: RemoteDraftDefaults) => void;
   read: (value: unknown) => Promise<void>;
 }
@@ -46,9 +47,13 @@ let seeds: (string | null)[];
 let leadAgent: string | null;
 let pending: boolean;
 let devicesLoaded: boolean;
+let manualTakeover: boolean;
+let pickManualModel: ((model: string) => void) | undefined;
 
 beforeEach(() => {
   devicesLoaded = true;
+  manualTakeover = false;
+  pickManualModel = undefined;
   taskDraft.__resetForTest();
   setDataOwnerGeneration('lead-agent-test');
   taskDraft.patchDraft({ deviceLinkDeviceId: hostDeviceId, deviceLinkDeviceName: 'workbook' });
@@ -85,14 +90,26 @@ function Harness() {
     draftAgentDeviceId: draft.agentDeviceId ?? null,
     remoteAgentDevices: devicesLoaded ? [{ deviceId: shareDeviceId, name: shareName }] : [],
     agentDevicesLoaded: devicesLoaded,
+    manualTakeover,
     onLeadChange,
   });
+  pickManualModel = (model: string) => {
+    manualTakeover = true;
+    remoteDefaults.dlRuntimeTouchedRef.current = true;
+    remoteDefaults.dlExplicitChoiceRef.current = true;
+    remoteDefaults.setDlSel({
+      model,
+      effort: 'medium',
+      fastMode: false,
+      providerId: shareProviderId,
+    });
+  };
   const effectiveAgentDeviceId = draft.agentDeviceId ?? undefined;
   const isAgentDeviceDraft = effectiveAgentDeviceId != null;
   const deviceDraftDefaults = useMemo<RemoteDraftDefaults | null>(() => {
     if (!isAgentDeviceDraft || !effectiveAgentDeviceId) return remoteDraftState.value;
-    const recalled = recallAgentDeviceSelection(effectiveAgentDeviceId, 'claude-code')
-      ?? controlledAgentDeviceDraftDefaults(effectiveAgentDeviceId, remoteDraftState.value);
+    const recalled = controlledAgentDeviceDraftDefaults(effectiveAgentDeviceId, remoteDraftState.value)
+      ?? recallAgentDeviceSelection(effectiveAgentDeviceId, 'claude-code');
     const taskComputerPermission = remoteDraftState.value?.permissionMode;
     return taskComputerPermission ? { ...recalled, permissionMode: taskComputerPermission } : recalled;
   }, [isAgentDeviceDraft, effectiveAgentDeviceId, remoteDraftState.value]);
@@ -136,6 +153,10 @@ function mount(): Page {
     leadAgent: () => leadAgent,
     setCatalog: (deviceId, capabilities) => {
       catalogs = { ...catalogs, [deviceId]: capabilities };
+      render();
+    },
+    pickModelManually: (model) => {
+      act(() => pickManualModel?.(model));
       render();
     },
     pushDefaults: (value) => act(() => push(
@@ -207,4 +228,32 @@ it('leaves an Agent device the draft already uses alone when that computer defau
   expect(taskDraft.getDraft().agentDeviceId).toBe('share:mine');
   expect(taskDraft.getDraft().agentDeviceName).toBe('Mine');
   expect(pending).toBe(false);
+});
+
+it('prefers the controlled computer default model over stale controller memory for the same Agent device', async () => {
+  rememberAgentDeviceSelection(shareDeviceId, 'claude-code', {
+    model: 'claude-fable-5-2',
+    effort: 'medium',
+    fastMode: false,
+    providerId: shareProviderId,
+  }, true);
+  const page = mount();
+  await page.read(sharedModelDefaults);
+  expect(page.leadAgent()).toBe(shareDeviceId);
+  page.setCatalog(shareDeviceId, catalog(['claude-fable-5-2', 'claude-opus-5-5']));
+  expect(page.seeds.at(-1)).toBe('claude-opus-5-5');
+});
+
+it('stops following remote defaults after the user manually changes models on the followed Agent device', async () => {
+  const page = mount();
+  await page.read(sharedModelDefaults);
+  page.setCatalog(shareDeviceId, catalog(['claude-fable-5-2', 'claude-opus-5-5']));
+  expect(page.seeds.at(-1)).toBe('claude-opus-5-5');
+
+  page.pickModelManually('claude-fable-5-2');
+  expect(page.seeds.at(-1)).toBe('claude-fable-5-2');
+
+  page.pushDefaults({ model: 'z-ai/glm-5.4', modelChosenByUser: true, effort: 'max' });
+  expect(page.leadAgent()).toBe(shareDeviceId);
+  expect(page.seeds.at(-1)).toBe('claude-fable-5-2');
 });

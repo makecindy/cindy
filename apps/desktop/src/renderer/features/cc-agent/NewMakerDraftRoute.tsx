@@ -2324,6 +2324,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     },
     [],
   );
+  const controlledLeadAgentManualTakeover =
+    (effectiveDeviceLinkDeviceId != null && (
+      (remoteDraftPluginEngine?.deviceId === effectiveDeviceLinkDeviceId && remoteDraftPluginEngine.manual === true) ||
+      (remoteDraftModelGroup?.deviceId === effectiveDeviceLinkDeviceId && remoteDraftModelGroup.manual === true)
+    )) ||
+    (dlRuntimeTouchedRef.current && catalogDeviceId != null && dlSeedKeyRef.current?.startsWith(`${catalogDeviceId}:`) === true);
   const controlledLeadAgent = useControlledLeadAgentMirror({
     enabled: isDeviceLinkDraft && !isSharedTaskPeer(effectiveDeviceLinkDeviceId),
     deviceId: effectiveDeviceLinkDeviceId,
@@ -2333,6 +2339,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     remoteAgentDevices,
     agentDevicesLoaded: remoteAgentDevices !== undefined
       || (selectableDevicesLoaded && providerShareDevicesLoaded && !deviceLinkHostProvidersLoading),
+    manualTakeover: controlledLeadAgentManualTakeover,
     onLeadChange: applyControlledLeadAgent,
   });
   const controlledLeadAgentPending = controlledLeadAgent.pending;
@@ -2342,8 +2349,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     (isAgentDeviceDraft && !isDeviceLinkDraft) || remoteDraftState.status === 'ready';
   const deviceDraftDefaults = useMemo<RemoteDraftDefaults | null>(() => {
     if (!isAgentDeviceDraft || !effectiveAgentDeviceId) return remoteDraftState.value;
-    const recalled = recallAgentDeviceSelection(effectiveAgentDeviceId, capabilityAgentKind)
-      ?? (isDeviceLinkDraft ? controlledAgentDeviceDraftDefaults(effectiveAgentDeviceId, remoteDraftState.value) : null);
+    const recalled = (isDeviceLinkDraft ? controlledAgentDeviceDraftDefaults(effectiveAgentDeviceId, remoteDraftState.value) : null)
+      ?? recallAgentDeviceSelection(effectiveAgentDeviceId, capabilityAgentKind);
     const taskComputerPermission = isDeviceLinkDraft
       ? remoteDraftState.value?.permissionMode
       : undefined;

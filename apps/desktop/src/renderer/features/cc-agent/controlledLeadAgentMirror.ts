@@ -65,9 +65,11 @@ export function nextControlledLeadAgentMirrorStep(input: {
   draftAgentDeviceId: string | null;
   readable: boolean;
   agentDevicesLoaded: boolean;
+  manualTakeover?: boolean;
 }): ControlledLeadAgentMirrorStep {
   const { current } = input;
   if (current.status === 'manual') return { kind: 'keep' };
+  if (input.manualTakeover) return { kind: 'takeover' };
   const followedLead = current.status === 'following' ? current.lead : null;
   if (input.draftAgentDeviceId !== followedLead) return { kind: 'takeover' };
   if (followedLead === input.mirroredLead) return { kind: 'keep' };
@@ -85,7 +87,9 @@ export function nextControlledLeadAgentMirrorStep(input: {
 export function isControlledLeadAgentMirrorPending(input: {
   mirroredLead: string | null | undefined;
   current: ControlledLeadAgentMirror | null;
+  manualTakeover?: boolean;
 }): boolean {
+  if (input.manualTakeover) return false;
   return input.mirroredLead != null && !(
     input.current && (input.current.status === 'manual' || input.current.lead === input.mirroredLead)
   );
@@ -99,6 +103,7 @@ export interface ControlledLeadAgentMirrorInput {
   draftAgentDeviceId: string | null;
   remoteAgentDevices: readonly { deviceId: string; name: string }[] | undefined;
   agentDevicesLoaded: boolean;
+  manualTakeover?: boolean;
   onLeadChange: (lead: string | null, agentDeviceName: string | null) => void;
 }
 
@@ -109,7 +114,11 @@ export function useControlledLeadAgentMirror(input: ControlledLeadAgentMirrorInp
     : undefined;
   const [mirror, setMirror] = useState<ControlledLeadAgentMirror | null>(null);
   const current = mirror?.deviceId === deviceId ? mirror : null;
-  const pending = isControlledLeadAgentMirrorPending({ mirroredLead, current });
+  const pending = isControlledLeadAgentMirrorPending({
+    mirroredLead,
+    current,
+    manualTakeover: input.manualTakeover,
+  });
 
   useLayoutEffect(() => {
     if (!deviceId || mirroredLead === undefined) return;
@@ -119,6 +128,7 @@ export function useControlledLeadAgentMirror(input: ControlledLeadAgentMirrorInp
       draftAgentDeviceId: input.draftAgentDeviceId,
       readable: remoteAgentDevices?.some((device) => device.deviceId === mirroredLead) === true,
       agentDevicesLoaded: input.agentDevicesLoaded,
+      manualTakeover: input.manualTakeover,
     });
     if (step.kind === 'keep' || step.kind === 'wait') return;
     if (step.kind === 'takeover') {
@@ -141,6 +151,7 @@ export function useControlledLeadAgentMirror(input: ControlledLeadAgentMirrorInp
     input.draftAgentDeviceId,
     remoteAgentDevices,
     input.agentDevicesLoaded,
+    input.manualTakeover,
     onLeadChange,
   ]);
 

@@ -6057,7 +6057,7 @@ export function ChatInput({
             modelId,
             active: true,
             markModelChoice,
-            ...(modelOnly && taskProviderId ? { taskProviderId } : {}),
+            ...(modelOnly && taskProviderId && !selectsDraftAgent ? { taskProviderId } : {}),
             ...(selectsDraftAgent ? { selectDraftAgent: true } : {}),
             ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
             ...(patch.fast !== undefined ? { fast: patch.fast } : {}),

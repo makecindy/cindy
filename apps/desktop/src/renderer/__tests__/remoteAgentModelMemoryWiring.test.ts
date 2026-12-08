@@ -79,6 +79,9 @@ describe('ChatInput:远程 Agent 的模型记忆', () => {
     expect(writeBack).toContain('writeAgentDeviceModelPrefs({');
     expect(writeBack).toContain('remoteAccepts: hostAcceptsNewMakerAgentDevicePref');
     expect(writeBack).toContain('markModelChoice: opts.markModelChoice === true');
+    expect(chatInputSource.slice(remoteWrites, chatInputSource.indexOf('.catch((err)', remoteWrites))).toContain(
+      '...(modelOnly && taskProviderId && !selectsDraftAgent ? { taskProviderId } : {}),',
+    );
   });
 
   it('模型选择写回任务所在电脑的发送入口由公共模块承担,聊天输入框只负责把设备与任务所在电脑交给它', () => {

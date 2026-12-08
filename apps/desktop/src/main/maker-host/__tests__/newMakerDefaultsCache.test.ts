@@ -234,6 +234,47 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     expect(getRemoteNewMakerDefaults('codex').selectedAgentKind).toBe('claude-code');
   });
 
+  it('本机备用路由与跨设备应用默认路由引擎不同时，selectedAgentKind 优先回报应用默认路由的引擎', () => {
+    const owner = { dataOwnerId: 'E2', ownerGeneration: 1 };
+    const shareDeviceId = 'share:40e7a801-4437-4b5e-b33e-52aff6a8fc81';
+    expect(syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedRoute: {
+        harness: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        effort: 'medium',
+        fastMode: false,
+      },
+      selectedAppDefaultRoute: {
+        harness: 'claude',
+        providerId: 'anthropic-sub-44037dfa',
+        model: 'claude-opus-5-5',
+        effort: 'xhigh',
+        fastMode: false,
+        agentDeviceId: shareDeviceId,
+      },
+      lastByVendor: {
+        cc: { model: 'xai/grok-4.6', effort: 'medium', providerId: null },
+        codex: { model: 'gpt-5.4', effort: 'medium', providerId: 'openai' },
+      },
+      effortByModel: {},
+      fastModeByModel: {},
+    }, owner, 'E2:1', false)).toBe(true);
+
+    expect(getRemoteNewMakerDefaults('codex').selectedAgentKind).toBe('claude-code');
+    expect(getRemoteNewMakerDefaults('claude-code')).toMatchObject({
+      selectedAgentKind: 'claude-code',
+      selectedAgentDevice: {
+        deviceId: shareDeviceId,
+        providerId: 'anthropic-sub-44037dfa',
+        model: 'claude-opus-5-5',
+        effort: 'xhigh',
+        fastMode: false,
+      },
+    });
+  });
+
   it('selectedAgentDevice 没有该设备的记忆时沿用路由自带的 effort / fastMode', () => {
     const owner = { dataOwnerId: 'F', ownerGeneration: 2 };
     syncNewMakerDraftCache({

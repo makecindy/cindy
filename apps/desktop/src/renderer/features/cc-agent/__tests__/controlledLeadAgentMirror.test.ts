@@ -185,10 +185,12 @@ describe('nextControlledLeadAgentMirrorStep', () => {
     })).toEqual({ kind: 'follow', lead: 'studio-mac' });
   });
 
-  it('草稿里已有别的 Agent 设备，或用户把跟随的 Agent 设备清掉后，交还给用户', () => {
+  it('草稿里已有别的 Agent 设备，或用户把跟随的 Agent 设备清掉、在同设备手动选模后，交还给用户', () => {
     expect(step({ draftAgentDeviceId: 'share:mine' })).toEqual({ kind: 'takeover' });
     expect(step({ current: following, draftAgentDeviceId: 'share:mine' })).toEqual({ kind: 'takeover' });
     expect(step({ current: following, draftAgentDeviceId: null })).toEqual({ kind: 'takeover' });
+    expect(step({ current: following, draftAgentDeviceId: shareDeviceId, manualTakeover: true }))
+      .toEqual({ kind: 'takeover' });
     expect(step({
       current: mirror({ status: 'manual' }),
       mirroredLead: null,
@@ -229,6 +231,11 @@ describe('isControlledLeadAgentMirrorPending', () => {
     expect(isControlledLeadAgentMirrorPending({
       mirroredLead: shareDeviceId,
       current: mirror({ status: 'manual' }),
+    })).toBe(false);
+    expect(isControlledLeadAgentMirrorPending({
+      mirroredLead: shareDeviceId,
+      current: null,
+      manualTakeover: true,
     })).toBe(false);
   });
 

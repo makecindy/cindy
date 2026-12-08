@@ -347,7 +347,7 @@ export function getRemoteNewMakerDefaults(
     agentKind === 'claude-code' ? 'cc' : agentKind === 'pi' ? 'pi' : 'codex';
   const providerModelMemory = providerMemoryCache ?? undefined;
   const modelChosenByUser = cache?.modelChosenByVendor?.[vendor];
-  const selectedAgentKind = selectedAgentKindFromRoute(cache?.selectedRoute ?? cache?.selectedAppDefaultRoute);
+  const selectedAgentKind = selectedAgentKindFromRoute(cache?.selectedAppDefaultRoute ?? cache?.selectedRoute);
   const selectedAgentDevice = selectedAgentDeviceForVendor(agentKind, vendor);
   const selectedModelGroup = cache
     ? sanitizeLocalCustomModelGroupSelection(cache.selectedModelGroup)
