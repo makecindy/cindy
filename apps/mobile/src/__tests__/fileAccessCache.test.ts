@@ -40,17 +40,14 @@ describe("file cache identity", () => {
     expect(
       getCachedPreviewText("account-b/device-a", "/same", "a", 1, "device-a"),
     ).toBeNull();
-    // A changed listing mtime doesn't block rendering the previous bounded text.
     expect(getCachedPreviewText("account-a/device-a", "/same", "a", 2, "device-a")?.lines).toEqual(['private']);
   });
   it("does not serve or retain shared-task preview bodies across opens", () => {
     const guest = sharedTaskHostPeer("shared-task", "host");
     const scope = JSON.stringify(["account", guest]);
     const body = { lines: ["private"], totalLines: 1, truncated: false };
-    // An old entry must not bypass the next host authorization check.
     storeCachedPreviewText(scope, "/shared", "old.md", 1, body, "host");
     expect(getCachedPreviewText(scope, "/shared", "old.md", 2, guest)).toBeNull();
-    // Even an authorized guest read must not seed a future cache-first reopen.
     storeCachedPreviewText(scope, "/shared", "new.md", 1, body, guest);
     expect(getCachedPreviewText(scope, "/shared", "new.md", 1, "host")).toBeNull();
   });
@@ -82,7 +79,6 @@ describe("file cache identity", () => {
     expect(b.fileBrowser.listAllFiles).toHaveBeenCalledWith("/real", 1);
   });
   it("retains host coverage on cold, concurrent and cached searches, including an exact cap", async () => {
-    // Exercise the Node host at test runtime without importing its timer/OS types into React Native.
     const { listAllFilesWalk } = await vi.importActual<{
       listAllFilesWalk(args: { workdir: string; cap: number }): ReturnType<MobileMakerTransport["fileBrowser"]["listAllFiles"]>;
     }>("../../../../packages/file-browser-core/src/listAllFiles");

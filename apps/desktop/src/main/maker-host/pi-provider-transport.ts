@@ -24,8 +24,6 @@ export function invocationModelRecord(model: CatalogModel, upstream: string, api
     ?? (selected ? providerPresetModelRecord(model.catalogPresetId, model.id, selected, upstream) : undefined)
     ?? providerModelGenerationRecord(model.id, upstream, selected, model.catalogPresetId);
   if (!selected && !known) return undefined;
-  // The active catalog is authoritative; unknown capability must not silently
-  // discard images in native bridges while the Pi runtime allows them.
   const supportsImageInput = model.supportsImageInput ?? model.modalities?.input.includes('image')
     ?? known?.supportsImageInput ?? known?.modalities?.input.includes('image') ?? true;
   return {
@@ -44,7 +42,6 @@ export function invocationModelRecord(model: CatalogModel, upstream: string, api
 
 export const NATIVE_ADAPTER_ERROR_BODY_LIMIT = 16 * 1024;
 
-/** Diagnostic prefix only. Cancel the remaining body so a huge error cannot hang the clone. */
 export async function readBoundedResponseText(
   response: Response,
   maxBytes = NATIVE_ADAPTER_ERROR_BODY_LIMIT,
@@ -64,8 +61,6 @@ export async function readBoundedResponseText(
       size += take.byteLength;
     }
   } finally {
-    // A cloned response's cancellation waits for the other branch to settle.
-    // The adapter cannot consume that branch until this diagnostic read returns.
     void reader.cancel().catch(() => undefined);
   }
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8');
@@ -85,8 +80,6 @@ const zeroUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tot
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
 const HISTORY_PREFIX = 'cindy-pi-history-v1:';
-// Pi Responses identifies a tool block as call_id|item_id. Only the first
-// field identifies the invocation in a harness tool result.
 function harnessCallId(id: string, api: Api): string {
   if (api !== 'openai-responses' && api !== 'azure-openai-responses') return id;
   const separator = id.indexOf('|');
@@ -104,7 +97,6 @@ function validHistoryContent(value: unknown): value is AssistantMessage['content
       && !Array.isArray(block.arguments) && (block.thoughtSignature === undefined || typeof block.thoughtSignature === 'string'))));
 }
 
-/** Remove only provider-invalid remnants from a failed assistant attempt. */
 export function sanitizePiAssistantContent(content: AssistantMessage['content']): AssistantMessage['content'] {
   return content.filter(block => !(block.type === 'thinking' && block.thinkingSignature === ''));
 }
@@ -121,18 +113,15 @@ function nativeHistory(request: ResponsesRequest, identity: string, api: Api): M
       if (content.length === 0) continue;
       const key = visibleHistoryKey(content, api);
       saved.set(key, [...(saved.get(key) ?? []), content]);
-    } catch { /* Foreign or incomplete opaque history never becomes native content. */ }
+    } catch { }
   }
   return saved;
 }
 
-/** Pi owns native payloads, thinking dialects and response parsing. Cindy translates harness envelopes. */
 export interface PiProviderTransportOptions {
   row: ProviderModelRecord;
   providerId: string;
-  /** Catalog preset the connection was created from; survives renames and endpoint edits. */
   catalogPresetId?: string;
-  /** Account-specific destination; the catalog row still identifies its adapter. */
   upstream?: string;
   copilotOAuth?: boolean;
   apiKey: string;
@@ -141,14 +130,6 @@ export interface PiProviderTransportOptions {
   fetchImpl: typeof fetch;
 }
 
-/**
- * Internal request header that carries the caller's stable conversation identity into
- * `createPiProviderFetch` (the Claude bridge sets it from `x-claude-code-session-id`).
- * The SDK rebuilds the outbound request from `options.headers`, so the inbound `init.headers`
- * never reach the upstream — this carrier is read here, handed to the adapter as `sessionId`
- * and turned into the provider-specific conversation header (OpenCode Go: `x-opencode-session`,
- * #5325). It is a per-request value, never shared mutable state.
- */
 export const NATIVE_BRIDGE_SESSION_HEADER = 'x-cindy-native-bridge-session';
 
 function nativeBridgeSessionId(init: RequestInit | undefined): string | undefined {
@@ -161,7 +142,6 @@ function nativeBridgeSessionId(init: RequestInit | undefined): string | undefine
   return trimmed || undefined;
 }
 
-/** Provider-specific authentication must not be bypassed by a matching harness wire. */
 export function requiresNativeProviderAuth(row: ProviderModelRecord | undefined): boolean {
   const identity = row && providerModelAdapterId(row);
   return identity === 'github-copilot' || identity === 'cloudflare-ai-gateway';
@@ -169,7 +149,6 @@ export function requiresNativeProviderAuth(row: ProviderModelRecord | undefined)
 
 const HOST_CREDENTIAL_APIS = new Set<string>(['google-vertex', 'bedrock-converse-stream']);
 
-/** Vertex ADC / Bedrock IAM may only target Main-approved cloud endpoints. */
 export function hostCredentialEndpointAllowed(api: string, destination: string): boolean {
   if (!HOST_CREDENTIAL_APIS.has(api)) return true;
   return Object.values(PROVIDER_MODEL_CATALOG.providers).some((rows) =>
@@ -210,11 +189,6 @@ function cloudflareGatewayHeaders(
   };
 }
 
-/**
- * Pi adapters read a missing level as "thinking off" (Z.AI sends `thinking.type=disabled`).
- * Models whose catalog marks `off` unsupported reject that: GLM-5.3 answers 400/1210 (#5402).
- * For those, a request without an effort uses the declared default instead.
- */
 function nativeThinkingLevel(requested: unknown, row: ProviderModelRecord, model: Model<Api>): ThinkingLevel | undefined {
   const efforts = row.efforts ?? [];
   const effort = reconcileOutboundReasoningEffort(requested, efforts);
@@ -248,7 +222,6 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
   return model;
 }
 
-/** Use the same SDK, model identity and destination as chat, with a bounded probe. */
 export async function probePiProvider(options: PiProviderTransportOptions, signal: AbortSignal, maxTokens?: number): Promise<AssistantMessage> {
   const model = nativeInvocationModel(options, options.row.id);
   const adapter = adapters[model.api];
@@ -305,7 +278,6 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
         const restored = savedHistory.get(visibleHistoryKey(sanitized, model.api))?.shift() ?? sanitized;
         for (const block of restored) {
           if (block.type !== 'toolCall') continue;
-          // Older transcripts return the full Pi ID. New results return the call ID.
           nativeTools.set(block.id, block);
           nativeTools.set(harnessCallId(block.id, model.api), block);
         }
@@ -323,8 +295,6 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     if (!adapter) throw new Error('Native API is not supported by the bundled Pi adapter');
     const abort = new AbortController();
     const signal = init?.signal ? AbortSignal.any([init.signal, abort.signal]) : abort.signal;
-    // Keep diagnostics local to this invocation. Adapter error messages may contain
-    // response bodies, credentials or user content, so never forward those strings.
     let httpStatus: number | undefined;
     let rejectionReason: 'context_length_exceeded' | undefined;
     const diagnosticFetch: typeof fetch = async (input, init) => {
@@ -333,9 +303,6 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
       const response = await options.fetchImpl(input, init);
       httpStatus = response.status;
       if (response.status !== 400 || !response.body) return response;
-      // Observe the SDK's existing read, with no tee, extra request or delayed body
-      // consumption. Only a complete bounded JSON object can supply a safe enum;
-      // arbitrary messages (including strings resembling codes) stay private.
       const chunks: Uint8Array[] = [];
       let size = 0;
       const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -356,7 +323,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
             if (code === 'context_length_exceeded' || type === 'context_length_exceeded') {
               rejectionReason = 'context_length_exceeded';
             }
-          } catch { /* Unknown, malformed or incomplete bodies retain the safe fallback. */ }
+          } catch { }
         },
       }));
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
@@ -374,9 +341,6 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
       return `Native provider request failed [phase=${phase}${status}; category=${category}${reason}; request=${responseId}]`;
     };
     const cloudflareGateway = model.provider === 'cloudflare-ai-gateway';
-    // Conversation identity is per request. OpenCode Go rejects requests without a stable
-    // `x-opencode-session`; without an inbound identity the route falls back to the helper's
-    // one-shot (per-request) value rather than inventing a shared or pseudo-stable id.
     const sessionId = nativeBridgeSessionId(init);
     const routeHeaders = withOpenCodeGoSessionHeader(withProviderAppAttribution(model.baseUrl, options.headers), {
       providerId: options.providerId, catalogPresetId: options.catalogPresetId, upstream: model.baseUrl, sessionId,
@@ -432,10 +396,6 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
               chunk({}, event.reason === 'toolUse' ? 'tool_calls' : event.reason === 'length' ? 'length' : 'stop',
                 { prompt_tokens: usage.input + usage.cacheRead + usage.cacheWrite, completion_tokens: usage.output,
                   prompt_tokens_details: { cached_tokens: usage.cacheRead } });
-              // Names such as create_worker/create_workers keep the shorter tool
-              // pending until finish(). Flush those reserved output indices before
-              // assigning an index to native history; otherwise history can occupy
-              // the pending tool's slot and the Anthropic bridge drops the call.
               const closingEvents: unknown[] = [];
               const terminalEvents: unknown[] = [];
               for (const value of translator.finish(true)) {
@@ -468,7 +428,6 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
 }
 
 
-/** Responses-facing adapter used by Codex. Cancellation remains owned by the inbound request. */
 export async function handlePiProviderRequest(
   fetchImpl: typeof fetch, body: ResponsesRequest, res: ServerResponse,
 ): Promise<void> {
@@ -501,8 +460,6 @@ export async function handlePiProviderRequest(
       if (!res.destroyed) res.end();
     } finally { await reader.cancel().catch(() => undefined); }
   } catch (error) {
-    // 「协议特性不支持」是确定性错误:必须落成终态 400,不能冒泡出去让代理兜底包成
-    // 502 —— Codex 把 502 当成瞬态网关故障,会反复重提同一个失败请求(自动续跑死循环,#9344)。
     if (isUnsupportedResponsesFeatureError(error) && !res.headersSent) {
       res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(unsupportedFeatureErrorBody(error)));

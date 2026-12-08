@@ -16,7 +16,6 @@ export function parseJsonObject(text: string): Record<string, unknown> {
       return value as Record<string, unknown>;
     }
   } catch {
-    // Converted to the stable package error below.
   }
   throw new WechatIlinkError(
     "BAD_RESPONSE",

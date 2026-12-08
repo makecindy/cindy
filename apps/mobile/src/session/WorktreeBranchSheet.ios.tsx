@@ -57,11 +57,6 @@ function localBranchForOccupiedCheck(branch: string): string {
     : branch;
 }
 
-/**
- * Native iOS SwiftUI sheet for selecting a worktree source branch or switching
- * the main repository branch, with inline branch sync, stash recovery, and
- * checkout status feedback.
- */
 export function WorktreeBranchSheet({
   visible,
   onClose,
@@ -265,7 +260,6 @@ export function WorktreeBranchSheet({
       ) : undefined}
     >
       <ComposerSectionSettingsHeader.Provider value={true}>
-        {/* Selected branch sync status + one-tap pull */}
         {showSyncCard ? (
           <Section>
             <HStack
@@ -337,7 +331,6 @@ export function WorktreeBranchSheet({
           </Section>
         ) : null}
 
-        {/* Checkout feedback notice (e.g. switched with undo button) */}
         {!worktreeEnabled && checkout.notice ? (
           <Section>
             <VStack
@@ -393,7 +386,6 @@ export function WorktreeBranchSheet({
           </Section>
         ) : null}
 
-        {/* Checkout error / block banner */}
         {!worktreeEnabled && checkoutBannerError ? (
           <Section>
             <NativeErrorNotice
@@ -403,7 +395,6 @@ export function WorktreeBranchSheet({
           </Section>
         ) : null}
 
-        {/* Checkout saved stashes recovery */}
         {!worktreeEnabled && checkoutStatus?.stashes.length ? (
           <Section>
             {checkoutStatus.stashes.map((stash) => {
@@ -460,7 +451,6 @@ export function WorktreeBranchSheet({
           </Section>
         ) : null}
 
-        {/* Running sessions checkout block with one-tap "Use worktree" escape hatch */}
         {!worktreeEnabled && checkoutRunningBlocked ? (
           <Section>
             <VStack
@@ -585,7 +575,6 @@ export function WorktreeBranchSheet({
           </Section>
         ) : null}
 
-        {/* Branch list states */}
         {loading ? (
           <Section>
             <HStack

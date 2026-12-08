@@ -14,8 +14,6 @@ import type { HelpAnswerResult } from '@/../shared/helpTypes';
 
 const KEY = 'xdt-help-thread-v1';
 
-// The store only touches `localStorage` and `window.electronAPI` — stub those
-// rather than pulling in jsdom for what is really a plain-state-machine test.
 function createStorageMock() {
   let store: Record<string, string> = {};
   return {
@@ -195,7 +193,6 @@ describe('markMessageFeedbackSubmitted', () => {
     expect(assistantId).toBeTruthy();
     markMessageFeedbackSubmitted(assistantId!, 'draft-1');
     expect(getHelpThreadState().messages[1].feedbackDraftId).toBe('draft-1');
-    // user row is untouched
     expect(getHelpThreadState().messages[0].feedbackDraftId).toBeUndefined();
   });
 

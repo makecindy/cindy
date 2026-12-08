@@ -1,13 +1,3 @@
-/**
- * HookTaskCard
- * ---------------------------------------------------------------------------
- * Hook(IM 渠道)消息的 Cindy 署名任务卡片 —— 左对齐渲染, 替代右对齐用户气泡。
- * 视觉语义采用左对齐的 "Hook Message — Tina Task Card"。
- *
- * 显示与 prompt 分离: 卡片正文渲染 source.userText(用户 @ 的干净原文),
- * 本条附带的引用消息与群聊背景分组折叠; prompt 中的技术指引不显示。
- */
-
 import '@/styles/chatContentDirection.css';
 import { useId, useState } from 'react';
 import { ChevronRight, MessageSquare, Send } from 'lucide-react';
@@ -30,13 +20,10 @@ type ThreadContextEntry = NonNullable<ImMessageSource['threadContext']>[number];
 
 interface HookTaskCardProps {
   im: string;
-  /** 谁、在哪说的(伙伴自有 bot 的专线里用户与别人的消息混在一条任务); 缺省按用户显示。 */
   origin?: ImMessageOrigin;
-  /** 用户 @ bot 的干净原文(卡片正文)。 */
   userText: string;
   collapseUserText?: boolean;
   threadContext?: ThreadContextEntry[];
-  /** 本条消息保存的群聊快照,不是当前群历史;技术指引已在投影层排除。 */
   groupContext?: string | null;
   replyContext?: string;
   groupMessageCount?: number;
@@ -62,11 +49,9 @@ export function ImIcon({ im }: { im: string }) {
   }
 }
 
-// Component-specific bare-text treatment registered in DESIGN.md §4.
 const disclosureClassName =
   'inline-flex min-h-6 min-w-6 items-center py-1 w-fit cursor-pointer text-12 text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-/** IM 渠道的显示名(卡片头与 Hook 来源标签共用)。未知渠道原样显示。 */
 export function imLabel(im: string, t: TFunction): string {
   switch (im) {
     case 'slack':
@@ -94,7 +79,6 @@ export function imLabel(im: string, t: TFunction): string {
   }
 }
 
-/** 卡片头: 用户 / 未知来源沿用「Cindy · 来自 X」; 别人说的写出发言人与群, 不冒充用户。 */
 export function hookTaskCardHeading(
   im: string,
   origin: ImMessageOrigin | undefined,
@@ -153,13 +137,11 @@ export default function HookTaskCard({
   return (
     <div
       className={cn(
-        // 顶部留白放在卡片上而不是头部:分享图摘掉头部后正文仍不贴边。
         'w-full rounded-xl overflow-hidden pt-2.5',
         'bg-[var(--msg-tool-card-bg)]',
         'border border-[var(--msg-tool-card-border)]',
       )}
     >
-      {/* Header: IM 图标 + Cindy 署名。属于来源标注,分享图不带(只留正文)。 */}
       <div
         {...{ [SHARE_SOURCE_ATTR]: '' }}
         className="flex items-center gap-2 px-3.5 pb-1.5"
@@ -178,7 +160,6 @@ export default function HookTaskCard({
         })()}
       </div>
 
-      {/* Body: 用户实际提问 */}
       <div className="px-3.5 pb-3 flex flex-col gap-2">
         <div className="relative text-14 leading-[1.6] text-[var(--text-primary)] whitespace-pre-wrap [overflow-wrap:anywhere]">
           {measureBody && (
@@ -207,7 +188,6 @@ export default function HookTaskCard({
           )}
         </div>
 
-        {/* 一条消息的附带上下文共用一个折叠入口;展开后按来源分组。 */}
         {(entries.length > 0 || hasReplyContext || hasGroupContext) && (
           <>
             <button
@@ -231,8 +211,6 @@ export default function HookTaskCard({
                   : t('chat.threadContext.attachedContext')}
               </span>
             </button>
-            {/* 父容器 gap-2 与 -mt-2 恒等相消,间距改由内层 pt-2 承担
-                (在 overflow-hidden 里随高度动画),挂载/卸载瞬间零跳变。 */}
             <Collapse open={expanded} id={contextId} className="-mt-2" innerClassName="pt-2">
               <div className="flex flex-col gap-3 pl-[18px] text-12 leading-[1.5] text-[var(--text-secondary)] break-words">
                 {(entries.length > 0 || hasReplyContext) && (
@@ -247,7 +225,6 @@ export default function HookTaskCard({
                     </h4>
                     {hasReplyContext && <div className="chat-content-text whitespace-pre-wrap">{displayImContext(im, replyContext, 'reply')}</div>}
                     {entries.map((entry, i) => (
-                      // biome-ignore lint/suspicious/noArrayIndexKey: 消息内容不可变,index 稳定。
                       <div key={i} className="chat-content-text whitespace-pre-wrap">
                         <bdi className="font-semibold">[{entry.author}]</bdi> {displayImContext(im, entry.text, 'reply')}
                       </div>

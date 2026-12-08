@@ -1,23 +1,9 @@
-/**
- * discord/guildDirectory.ts — 设置页「选频道」用的服务器 / 频道清单。
- * ---------------------------------------------------------------------------
- * 只读机器人当前连接缓存里的服务器和文字频道（不发请求、不读消息），并给出机器人在
- * 每个频道的权限，让用户在白名单里一眼看出「选了也用不了」的频道。结构类型，
- * 不依赖 discord.js 运行时，测试可用假对象。
- */
-
 export interface DiscordChannelPermissions {
-  /** 看得到频道（没有它其余都无意义）。 */
   view: boolean;
-  /** 发送消息。 */
   send: boolean;
-  /** 读取历史：表情回应与消息缓存未命中后的编辑需要它。 */
   readHistory: boolean;
-  /** 嵌入链接：审批 / 提问卡片是 embed。 */
   embed: boolean;
-  /** 上传文件。 */
   attachFiles: boolean;
-  /** 在 thread 里发言。 */
   sendInThreads: boolean;
 }
 

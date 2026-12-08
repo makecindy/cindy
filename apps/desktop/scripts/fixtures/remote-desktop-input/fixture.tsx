@@ -40,7 +40,6 @@ void mountPage({
             platform: ctx.case === 'saved-unlock' ? 'darwin' : 'linux',
             displays: [{ id: 'one', width: 800, height: 600 }],
           };
-        // Hold the lease request so the switches are checked before any frame can arrive.
         if (ctx.case === 'saved-unlock' && request.op === 'start') return new Promise(() => {});
         if (request.op === 'start')
           return {

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import base from '../provider-share-sources/ui-page.mjs';
 
-/** Design check: choose which of your computers runs a provider (hidden with one computer). */
 export default {
   name: 'provider-run-location',
   entry: './fixture.tsx',
@@ -58,23 +57,19 @@ export default {
       const accounts = page.getByTestId('subscription-accounts');
       await accounts.getByText('alex@example.com', { exact: true }).waitFor();
       await ui.capture('01-local-connected');
-      // Change only the simulated host snapshot, not rendered DOM or production logic.
       await page.evaluate(() => {
         const f = window.providerSourcesFixture;
         f.snapshot = { ...f.snapshot, providers: f.snapshot.providers.map(p => p.id === 'openai' ? { ...p, connected: false } : p) };
         window.dispatchEvent(new Event('repro-provider-change'));
         window.__uiPage.emit('subscriptionAccountsChanged', { providerId: 'openai' });
       });
-      // 2026-11-18: a disconnect never moves new tasks to another computer on its own.
       assert.doesNotMatch(await row.textContent() ?? '', /MBP-M5/);
       assert.equal(await page.getByTestId('provider-detail-actions').getByRole('button').count(), 1);
-      // The simulated host retains the same saved account throughout recovery.
       const saved = await page.evaluate(() => window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId: 'openai' }));
       assert.deepEqual(saved.accounts.map(a => a.id), ['default']);
       await ui.capture('02-local-disconnected-stays-here');
       await row.getByRole('combobox').click();
       const local = page.getByRole('option', { name: new RegExp(await ui.t('settings.providers.detail.runLocation.optionLocal')) });
-      // Choosing this computer means "do not use another computer", so it stays selectable.
       assert.notEqual(await local.getAttribute('aria-disabled'), 'true');
       await ui.capture('03-local-selectable');
       await page.keyboard.press('Escape');
@@ -122,10 +117,8 @@ export default {
       return;
     }
     if (ui.case === 'never-signed-in') {
-      // Review #9740: a built-in provider only another computer offers must not vanish from the list.
       await page.getByRole('button', { name: /^Anthropic/ }).first().click();
       await row.waitFor();
-      // Still listed, but new tasks stay here until the user chooses MBP-M5 (2026-11-18).
       assert.doesNotMatch(await row.textContent() ?? '', /MBP-M5/);
       await row.getByRole('combobox').click();
       await page.getByRole('option', { name: 'MBP-M5' }).waitFor();

@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与结果：中转共享模块判断「这个网络是不是这个账号的」（sharing.ts certified 用的 sameAccount）。
- * - Bug 依据：2026-11-10 实机，国内账号的中转分享给海外账号后，海外账号列「我分享的供应商」一直 PERMISSION_DENIED：
- *   中转把另一区域的账号记为 `x:global:<ID>`，对方网络证书里是原始 `<ID>`（self-hosted-relay-plan.md §5.5）。
- * - 最小失败输入：其他账号网络 + `x:global:<同一 ID>`；反例为用户网络、ID 不同、前缀伪造。
- * - tier：unit，纯函数，无网络与磁盘。
- * - 新增回归：真实 createAgentNetSharing.handle /provider-shares/received 进入领域列表；一个访客在两个
- *   网络收到同机多个供应商时，先过滤网络，再按主机合并状态查询，避免新增副本 HTTP 扇出。
- *   最小输入是网络 B 的绑定在前、网络 A 同机两份分享；既有账号匹配函数测试覆盖不到此调用链。
- * - 实测耗时：2026-11-13 与 cluster 文件同次运行时测试体 5 ms；单独墙钟见 PR 验证记录。
- */
 import { expect, it, vi } from 'vitest';
 import type { IncomingMessage } from 'node:http';
 import { emptySharingState, type SharingState } from '@cindy/device-link-sharing/repositories';
@@ -19,7 +7,6 @@ it('accepts a peer-region account only for its own network on a shared relay', (
   expect(sameAccount({ subject: 'abc' }, 'abc')).toBe(true);
   expect(sameAccount({ subject: 'abc', tenant: true }, 'x:global:abc')).toBe(true);
   expect(sameAccount({ subject: 'abc', tenant: true }, 'x:cn:abc')).toBe(true);
-  // 用户自己的网络只认本区域账号；ID 不同或前缀不是区域的一律不认。
   expect(sameAccount({ subject: 'abc' }, 'x:global:abc')).toBe(false);
   expect(sameAccount({ subject: 'abc', tenant: true }, 'x:global:abd')).toBe(false);
   expect(sameAccount({ subject: 'abc', tenant: true }, 'x:eu:abc')).toBe(false);
@@ -58,8 +45,6 @@ it('filters received providers by network before querying each host once per req
   expect(hostStatus.mock.calls).toEqual([['same-host', 'network-a'], ['same-host', 'network-b']]);
 });
 
-// Unit, protocol-compatibility.md: self-hosted relay accepts optional sessionSource on POST /shared-tasks,
-// stores it in the shared task record, and returns it in list/get while still allowing older 2-field creates.
 it('round-trips optional sessionSource through self-hosted shared-tasks endpoints', async () => {
   let state: SharingState = emptySharingState();
   const sharing = createAgentNetSharing({

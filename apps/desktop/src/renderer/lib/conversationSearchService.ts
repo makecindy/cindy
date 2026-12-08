@@ -123,8 +123,6 @@ async function searchOneOrigin(
       );
     }
     const page = finalizeRemoteResponse(response, origin, originRequest);
-    // A host can fill its directory page with ordinary dialogues. Once that
-    // happens we cannot prove later project results were absent.
     if (origin.projectTasksOnly && response.results.length >= (remoteRequest.limit ?? 24)
         && page.results.length < response.results.length) {
       return { ...page, poolCapped: true };

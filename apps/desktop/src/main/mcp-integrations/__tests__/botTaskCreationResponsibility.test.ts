@@ -4,7 +4,6 @@ import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 
-// Run the actual Desktop callback without importing unrelated Electron services.
 const source = readFileSync(new URL('../mcp-providers.ts', import.meta.url), 'utf8');
 const start = source.indexOf('      sendToSession: async ({');
 const callback = source.slice(start, source.indexOf('      botMessaging:', start));
@@ -30,7 +29,6 @@ function fixture() {
     captureRemotePluginTaskOpener: captureRemote,
     withRemotePluginTaskCreation,
     remoteSessionHandoff: async () => ({ ok: true, wakeKind: 'created', targetTitle: 'Fixture' }),
-    // No task here moved to another computer.
     movedTaskRejection: () => null,
   };
   const call = new Function(...Object.keys(dependencies), wired)(...Object.values(dependencies)) as

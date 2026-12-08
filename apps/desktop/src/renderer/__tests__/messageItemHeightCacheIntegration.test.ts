@@ -5,8 +5,6 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findRenderItemElement, rememberedItemIntrinsicSize } from '../components/chat/messageViewportCompensation';
 
-// Run the production capture callback and restore layout effect, including their
-// stable-key DOM matching. A missing card must never borrow its neighbour's height.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -53,8 +51,6 @@ function setup(keys: string[], mountedKeys: string[], cached = { before: 100, ca
     restoreSnapshotRef: { current: { itemHeights: { width: 720, byKey: cached } } },
     visibleRenderItems: keys.map((key) => ({ key })),
     visibleRenderItemsRef: { current: keys.map((key) => ({ key })) },
-    // saveScrollSnapshot 现在也从窗口首 item 取 store 裁剪地板;本 fixture 的 item
-    // 没有 message/toolCalls,取不到锚 → windowFloorClientId 省略,不影响高度缓存断言。
     collectDeleteAnchorClientIds: () => [],
     renderWindowFloorClientId: () => undefined,
     rememberedItemIntrinsicSize,
@@ -83,7 +79,6 @@ describe('message item height cache DOM alignment', () => {
     view.restore();
     expect(view.elements.get('after')!.style.containIntrinsicBlockSize).toBe('auto 600px');
     view.restoringRef.current = false;
-    // A newer measurement must survive subsequent streaming render effects.
     view.elements.get('after')!.style.containIntrinsicBlockSize = 'auto 800px';
     const measure = vi.spyOn(view.items, 'getBoundingClientRect');
     for (let batch = 0; batch < 3; batch++) view.restore();

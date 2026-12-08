@@ -1,5 +1,3 @@
-/** Node-safe profile JSON binding of the shared Worktree registry. */
-
 import path from 'node:path';
 
 import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
@@ -17,7 +15,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Synchronous atomic JSON, matching the store API used by the registry locks. */
 class ProfileJsonStore {
   constructor(
     private readonly file: string,
@@ -26,8 +23,6 @@ class ProfileJsonStore {
   ) {}
 
   private read(): Record<string, unknown> {
-    // Writes repair a .bak left by an interrupted Windows replacement; read-only bindings
-    // read the backup in place and leave the profile exactly as they found it.
     const text = readAtomicFileSync(this.file, { repair: this.options.repairReads !== false });
     if (text === null) return {};
     try {
@@ -48,7 +43,6 @@ class ProfileJsonStore {
   protected setValue(key: string, value: unknown): void {
     const current = this.read();
     current[key] = value;
-    // Shared helper: retries transient Windows locks and never drops the previous file.
     atomicWriteFileSync(this.file, `${JSON.stringify(current, null, 2)}\n`);
   }
 }
@@ -104,19 +98,11 @@ configureWorktreeStorePorts({
   getOwnerStamp: () => getActiveDataOwnerPushStamp(),
 });
 
-/**
- * Read-only registry snapshot for the Host's browse channels.
- *
- * It never restores a \`.bak\`, never rewrites the registry and never creates a directory: a
- * profile held by the Desktop (or one that crashed mid-replacement) is reported as it stands.
- * Contents still come from the backup when the main file is missing, so the value is complete.
- */
 export function readWorktreesForRead(profileDir: string): WorktreeMeta[] {
   const reader = new JsonWorktreesStore(path.join(profileDir, 'worktrees.json'), false, { repairReads: false });
   return Object.values(normalizeWorktreeRegistry(reader.get('worktrees', {})));
 }
 
-/** Existing Desktop test hook; production uses the profile-root JSON file. */
 export function _setStoreForTests(store: WorktreesStoreBackend | null): void {
   storeOverride = store;
 }

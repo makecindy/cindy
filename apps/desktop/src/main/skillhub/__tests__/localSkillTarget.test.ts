@@ -62,7 +62,6 @@ describe('local Skill removal targets', () => {
     fs.mkdirSync(path.dirname(alias), { recursive: true });
     fs.symlinkSync(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
     expect(inspectLocalSkillTarget(source, [alias])).toMatchObject({ operationPath: alias, linkOnly: true });
-    // Ownership is established only when this group also discovers the direct entry.
     expect(inspectLocalSkillTarget(source, [alias, source])).toMatchObject({
       operationPath: fs.realpathSync.native(source), linkOnly: false,
     });
@@ -124,9 +123,6 @@ describe('local Skill removal targets', () => {
     expect(isLocalSkillTargetCurrent(target)).toBe(false);
   });
 
-  // Windows file IDs can exceed Number.MAX_SAFE_INTEGER. Keep the real-filesystem
-  // replacement test above; inject colliding IDs here so this regression is
-  // deterministic on every filesystem, for both the entry and its physical target.
   it.each(['lstatSync', 'statSync'] as const)('detects replacement when %s file IDs collide as Numbers', (method) => {
     const dir = fs.realpathSync.native(directory('.claude', 'skills', `precision-${method}`));
     const original = fs[method];

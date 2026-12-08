@@ -3,8 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { createGhostDisplayListHandler } from '../ghostDisplayListIpc.js';
 
-// Unit: sendSync must reply during filesystem failures without leaking the last
-// account's roster or hiding a genuine empty installation list after recovery.
 describe('plugin display list recovery', () => {
   const ghost = { manifest: { id: 'hello' }, enabled: true } as InstalledGhost;
   function harness() {

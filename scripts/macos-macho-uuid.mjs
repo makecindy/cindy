@@ -1,17 +1,3 @@
-/**
- * Deterministic Mach-O LC_UUID patching for macOS Electron executables.
- *
- * Prebuilt Electron binaries share one stock LC_UUID per Electron release.
- * macOS Local Network privacy (nehelper) maps executables via their Mach-O
- * LC_UUID as well as bundle identity: when two Electron apps (or stock
- * Electron.app during development) share the same LC_UUID, macOS can silently
- * inherit a prior denial and skip both the one-time system permission prompt
- * and listing the app under System Settings > Privacy & Security > Local Network.
- *
- * Patching the main app executable's LC_UUID deterministically per
- * (bundleId, electronVersion) before code signing gives each Cindy build a
- * distinct, reproducible identity while staying stable across JS-only updates.
- */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 
@@ -42,7 +28,6 @@ export function parseUuidBytes(uuid) {
   return Buffer.from(uuid.replaceAll('-', ''), 'hex');
 }
 
-/** Deterministic RFC 4122 v5-shaped UUID derived from bundle ID and Electron version. */
 export function deriveMacAppMachoUuid(bundleId, electronVersion) {
   const id = typeof bundleId === 'string' ? bundleId.trim() : '';
   const version = typeof electronVersion === 'string' ? electronVersion.trim() : '';
@@ -101,10 +86,6 @@ function patchThinSlice(data, offset, limit, newUuidBytes) {
   throw new Error(`Mach-O slice at offset ${offset} has no LC_UUID load command`);
 }
 
-/**
- * Patch the LC_UUID load command of a thin 64-bit or fat/universal Mach-O buffer.
- * Returns a new Buffer and the previous UUID(s) found in each slice.
- */
 export function patchMachoUuidBuffer(source, uuid) {
   if (!Buffer.isBuffer(source) || source.length < 8) {
     throw new Error('Input must be a Mach-O Buffer');
@@ -155,7 +136,6 @@ export function patchMachoUuidBuffer(source, uuid) {
   return { buffer: data, previous, uuid: formatUuidBytes(uuidBytes) };
 }
 
-/** Patch a Mach-O executable on disk in place (must happen before codesign). */
 export function patchMachoUuid(binaryPath, uuid) {
   const source = fs.readFileSync(binaryPath);
   const patched = patchMachoUuidBuffer(source, uuid);

@@ -89,7 +89,6 @@ vi.mock('@expo/ui/swift-ui', async () => {
   }, children);
   return {
     ...Object.fromEntries(['Form', 'BottomSheet', 'Group', 'ZStack', 'Spacer', 'HStack', 'Picker', 'ProgressView', 'RNHostView', 'VStack', 'Text', 'TextField', 'Toggle', 'ScrollView', 'Capsule', 'Divider', 'Section'].map(key => [key, Container])),
-    // SF Symbol：记下是哪个符号，用例靠它分清空心星和实心星。
     Image: ({ systemName, testID }: any) => createElement('span', { 'data-testid': testID, 'data-symbol': systemName }),
     Menu: ({ label, children, testID, modifiers }: any) => createElement('div', {
       'data-testid': testID,
@@ -121,7 +120,6 @@ vi.mock('@/session/ComposerNativeRow', () => ({
         : null,
     ),
 }));
-// 贴着控件弹出的菜单：记下每个菜单此刻的选项和回调(按 testID)，用例直接触发某一项；画出来的仍只有触发控件本身。
 const nativeMenus = vi.hoisted(() => ({ byId: new Map<string, { actions: any[]; onAction(id: string): void }>() }));
 vi.mock('@/platform/chrome', () => ({
   NativePullDownMenu: ({ children, actions, onAction, testID }: any) => {
@@ -132,7 +130,6 @@ vi.mock('@/platform/chrome', () => ({
   usesNativePullDownMenu: () => true,
 }));
 vi.mock('@/components/MobileAgentMark', () => ({ MobileAgentMark: () => null }));
-// 远程标记由 mark 自己按 remote 画(字形不缩放不移位),桩里只留一个可数的记号。
 vi.mock('@/session/MobileProviderMark', () => {
   const stub = ({ remote }: any) => (remote ? createElement('span', { 'data-remote-mark': '' }) : null);
   return { MobileModelIconMark: stub, MobileProviderMark: stub };
@@ -157,10 +154,7 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
-// Unit regression: a missing roster RPC left the new-task picker with Claude alone.
-// Use the mock device and the new-task agent filter before checking the native picker rows.
 it('shows both available providers and two folded Studio models in the new-task visual mock', async () => {
-  // Metro resolves the platform view to SwiftUI on the iPhone.
   vi.doMock('@/session/UnifiedModelPickerView', () => ({ UnifiedModelPickerView: IosModelPickerView }));
   const { UnifiedModelPickerSheet } = await import('@/session/UnifiedModelPickerSheet');
   vi.doUnmock('@/session/UnifiedModelPickerView');
@@ -186,7 +180,6 @@ it('shows both available providers and two folded Studio models in the new-task 
   })));
   expect(host.textContent).toContain('Anthropic');
   expect(host.textContent).toContain('Sonnet 4.6');
-  // 来源栏就在列表页上：点「全部」那一格，不用先进一页「来源」。
   await act(async () => host.querySelector<HTMLElement>('[data-testid="visualPicker.source.all"]')!.click());
   expect(host.textContent).toContain('Anthropic');
   expect(host.textContent).toContain('Sonnet 4.6');
@@ -198,12 +191,10 @@ it('shows both available providers and two folded Studio models in the new-task 
   await act(async () => disclosure.click());
   expect(host.textContent).toContain('Studio Reasoning');
   expect(host.textContent).toContain('Studio Code');
-  // No redundant two-step adjust mode: every adjustable row exposes rowQuick directly and single-tap selects.
   expect(host.querySelector('[data-testid="visualPicker.quick.toggle"]')).toBeNull();
   const studioQuick = host.querySelector<HTMLElement>('[data-testid*="studio-reasoning"][data-testid$=".quick"]');
   expect(studioQuick).not.toBeNull();
 });
-// Unit: both native and virtualized lists expose folded rows and single-tap selection with inline rowQuick controls.
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'exposes the disclosure, rowQuick, and single-tap select from folded model rows on %s', async (_platform, Component) => {
     const row = { key: 'studio', subtitle: 'Studio · Medium', entry: { displayName: 'Studio Reasoning', modelId: 'studio-reasoning' },
@@ -224,8 +215,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     expect(onSelect).toHaveBeenCalledWith(row);
   },
 );
-// A pool is not one synthetic progress bar. Exercise both platform renderers,
-// including the native iOS source row, with separate known and unknown quotas.
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'renders independent account quota bars before allocation on %s', async (_platform, Component) => {
     const members = [{ remaining: 34, label: 'first@example.test · 34%' },
@@ -236,14 +225,12 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
       filters: [{ id: 'account', label: '3 accounts', providerMark: { name: 'Anthropic' },
         quota: { summary: '3 accounts', label: ['3 accounts', ...members.map(member => member.label)].join('\n'), members } }],
     } as any)));
-    // 账号明细不再进一页「来源」：点分组标题上的额度，就地展开，每个账号一条进度条，没有数的账号只写字。
     expect(host.querySelector('[data-testid="pool.group.account.quotaDetails"]')).toBeNull();
     await act(async () => (host.querySelector('[data-testid="pool.group.account.quota"]') as HTMLButtonElement).click());
     const details = host.querySelector('[data-testid="pool.group.account.quotaDetails"]')!;
     for (const member of members) expect(details.textContent).toContain(member.label);
     expect([...details.querySelectorAll('[data-testid^="pool.group.account.quota.member."]')].map(node => node.getAttribute('data-testid')))
       .toEqual(['pool.group.account.quota.member.0', 'pool.group.account.quota.member.1']);
-    // 再点一下收起。
     await act(async () => (host.querySelector('[data-testid="pool.group.account.quota"]') as HTMLButtonElement).click());
     expect(host.querySelector('[data-testid="pool.group.account.quotaDetails"]')).toBeNull();
   },
@@ -277,7 +264,6 @@ it.each([
       options: { row: { ...row, favorite: favorite ? { uid: 'saved' } : undefined }, agents: ['codex'], isFavorite, canReset:true },
     } as any)));
   };
-  // 两端都画 Desktop 同一颗 lucide 星(实心 = 填上描边的颜色)，不用系统符号。
   const filled = () => {
     expect(host.querySelector('[data-symbol^="star"]')).toBeNull();
     const star = host.querySelector('[data-star-fill]')!;
@@ -359,14 +345,10 @@ it.each([
     expect(virtualList.scrollToOffset).not.toHaveBeenCalled();
     expect(list.closest('[aria-hidden="true"]')).toBeNull();
   }
-  // 来源栏就在列表页上，没有单独的「来源」页可进。
   expect(host.querySelector('[data-testid="modelSheet.source.provider"]')).not.toBeNull();
   expect(host.querySelector('[data-testid="modelSheet.filter"]')).toBeNull();
 });
 
-// 规则：docs/product-rules/model-selector-unified.md §1.2「行尾强度标」(手机)。Android 的行尾只有一枚控件：能调的行是一枚胶囊，
-// 菜单里分「推理强度」「速度」两段、标出当前档与推荐档，最后一项进设置页；点档位只回调改配置，不选中这一行。
-// 不能调的行是一枚圆，直接进设置页，档位写在它左边。
 it('offers effort and speed in a menu at the row end on Android without selecting the row', async () => {
   nativeMenus.byId.clear();
   const row = (key: string) => ({
@@ -401,7 +383,6 @@ it('offers effort and speed in a menu at the row end on Android without selectin
     ['adjustable', 'high', false], ['adjustable', 'medium', true],
   ]);
   expect(onSelect).not.toHaveBeenCalled();
-  // 菜单最后一项进这个模型的设置页；不能调的行行尾那一枚直接进。两种都不选中这一行。
   expect(onOptions).not.toHaveBeenCalled();
   await act(async () => menu.onAction('more-settings'));
   expect(onOptions.mock.calls.map(([item]) => item.key)).toEqual(['adjustable']);
@@ -409,7 +390,6 @@ it('offers effort and speed in a menu at the row end on Android without selectin
   await act(async () => (host.querySelector('[data-testid="modelSheet.model.fixed.optionsButton"]') as HTMLElement).click());
   expect(onOptions.mock.calls.map(([item]) => item.key)).toEqual(['adjustable', 'fixed']);
   expect(onSelect).not.toHaveBeenCalled();
-  // 档位只写在行尾那一枚控件上：这一行的名字和说明里不重复它。
   const text = (key: string) => host.querySelector(`[data-testid="modelSheet.model.${key}"]`)?.textContent ?? '';
   expect(host.querySelector('[data-testid="modelSheet.model.adjustable.quick"]')?.textContent).toBe('models.options.effortLevels.medium');
   expect(host.querySelector('[data-testid="modelSheet.model.fixed.optionsButton"]')?.textContent).toBe('models.options.effortLevels.medium');
@@ -470,8 +450,6 @@ it('omits the recommended effort suffix in iOS model and plugin-engine quick men
   expect(pluginEffortMenu.textContent).not.toContain('models.unified.recommended');
 });
 
-// Unit, 2026-11-18 decision. Each platform must render the reason supplied
-// for a single remote copy on both the source and model rows.
 it.each([
   ['Android', UnifiedModelPickerView],
   ['iOS', IosModelPickerView],
@@ -494,20 +472,16 @@ it.each([
     visible: true, testID: 'modelSheet', title: 'Models', query: '', filter, filters, groups: [], onFilter,
   } as any)));
   await render('all');
-  // 来源栏就在列表页上。每台电脑一段，段首写电脑名(各写一次)，本机的来源排在前面。
   const tile = (id: string) => host.querySelector(`[data-testid="modelSheet.source.${id}"]`) as HTMLElement;
   const ids = [...host.querySelectorAll('[data-testid^="modelSheet.source."]')].map(node => node.getAttribute('data-testid'));
   expect(ids).toEqual(['all', 'account', 'remote:studio:Claude Sub', 'remote:studio:OpenRouter', 'remote:office:Codex Sub'].map(id => `modelSheet.source.${id}`));
   const text = host.textContent ?? '';
   expect(text.split('Studio Mac')).toHaveLength(2);
   expect(text.indexOf('Studio Mac')).toBeLessThan(text.indexOf('Office PC'));
-  // 没选中的格子只有图标；带电脑名的完整说法和「为什么用不了」读屏时念出来。
   expect(tile('remote:studio:Claude Sub').textContent).toBe('');
   expect(tile('remote:studio:Claude Sub').getAttribute('aria-label')).toContain('Claude Sub · Studio Mac');
   expect(tile('remote:studio:Claude Sub').getAttribute('aria-label')).toContain('Claude Sub on Home Mac is unavailable');
-  // 其他电脑的供应商图标带远程标记,本机的不带。
   expect(host.querySelectorAll('[data-remote-mark]')).toHaveLength(3);
-  // 点一格就换来源；选中后只反色，不出名字(完整说法留在读屏里，列表分组标题写来源名)。
   await act(async () => tile('remote:studio:Claude Sub').click());
   expect(onFilter).toHaveBeenCalledWith('remote:studio:Claude Sub');
   await render('remote:studio:Claude Sub');
@@ -608,8 +582,6 @@ it.each(["query", "filter"])(
   },
 );
 
-// Integration: chosen design C exposes reset warnings once per source and lets
-// a tap reach account details, without selecting a model or changing its route.
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'opens account details from the source average and reset warning on %s', async (_platform, Component) => {
     const quota = {remaining:57,summary:'Average 57%',resetSoon:true,reset:{remaining:80,time:'6h',level:'crit'},resetParts:['',' 后重置'],resetDescription:'Resets in 6h · Remaining 80%',label:'Account A 34% · Account B 80% · resets in 6h',
@@ -627,7 +599,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     expect(button.textContent).not.toContain('Average');
     expect(button.textContent).toContain('57%');
     expect(button.getAttribute('data-testid')).toBe('modelSheet.group.anthropic.quota');
-    // 点它就地展开账号明细(每个账号一条进度条)，不跳页、不换来源、不选模型。
     await act(async()=>button.click());
     const details=host.querySelector('[data-testid="modelSheet.group.anthropic.quotaDetails"]')!;
     expect(details.textContent).toContain('Account A 34%');
@@ -638,9 +609,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
   },
 );
 
-// Regression: opening a long catalog used to leave the selected model offscreen.
-// Existing view tests only exercised row contents. Unit tier: late rows, refresh,
-// and reopen through the production view, asserting the native list scroll command.
 it('locates a late selected model once per opening without snapping back on refresh', async () => {
   const frames: FrameRequestCallback[] = [];
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
@@ -669,8 +637,6 @@ it('locates a late selected model once per opening without snapping back on refr
   } finally { vi.unstubAllGlobals(); }
 });
 
-// Native boundary: the Form must receive a unique group + row target, even
-// when a favorite and provider entry share a model key. Native motion needs device verification.
 it('passes the first selected row target to the iOS form after late data', () => {
   const row = { key: 'same-model', selected: true, entry: { displayName: 'Selected', capabilities: {} }, config: { agent: 'codex' }, providerMark: {} };
   const filler = Array.from({ length: 4 }, (_, index) => ({ ...row, key: `filler-${index}`, selected: false }));
@@ -682,15 +648,10 @@ it('passes the first selected row target to the iOS form after late data', () =>
   expect(host.querySelector('[data-initial-scroll]')).toBeNull();
   render([{ key: 'favorites', title: 'Favorites', rows: [...filler, row] }, { key: 'provider', title: 'Provider', rows: [row] }]);
   expect(target()).toBe('favorites:same-model');
-  // 选中的那一行本来就在头几行里：不滚，滚了反而把分组标题顶到固定的搜索框和来源栏下面。
   render([{ key: 'favorites', title: 'Favorites', rows: [row] }, { key: 'provider', title: 'Provider', rows: [row] }]);
   expect(target() ?? null).toBeNull();
 });
 
-// PR #10552 / review r4573357542: exercise the real view's native callback
-// boundary for an unmeasured target outside the first render window. Previously
-// the FlatList stub discarded failure/layout/drag callbacks, so compensation,
-// its bound, and cancellation could all break unnoticed. Unit tier; fake time.
 function mountUnmeasuredModelTarget() {
   vi.useFakeTimers();
   let measured = false;
@@ -710,7 +671,7 @@ function mountUnmeasuredModelTarget() {
   });
   render();
   const tick = (ms: number) => act(() => vi.advanceTimersByTime(ms));
-  tick(20); // First animation frame: target is outside the measured window.
+  tick(20);
   return {
     render, tick, onQuery: props.onQuery,
     measure: () => { measured = true; },
@@ -739,7 +700,7 @@ it('stops compensation after five failed recovery attempts', () => {
   const picker = mountUnmeasuredModelTarget();
   try {
     picker.tick(1000);
-    expect(virtualList.scrollToIndex).toHaveBeenCalledTimes(6); // Initial try + five recoveries.
+    expect(virtualList.scrollToIndex).toHaveBeenCalledTimes(6);
     expect(picker.landed()).toBeNull();
     const offsets = virtualList.scrollToOffset.mock.calls.length;
     picker.measure();
@@ -773,9 +734,6 @@ it.each(['drag', 'search', 'close'] as const)('keeps pending compensation cancel
   } finally { picker.cleanup(); }
 });
 
-// model-groups.md §6.2, user 2026-11-20「漏了补全客户端」: the host's model groups are one section at the top of the
-// phone picker on both platforms. Production entry: the platform views. Observable: group rows with their hint,
-// the current one selected, a tap reports the group id. Minimal input: one group row. tier: unit (jsdom).
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'lists the host computer\'s model groups above the models on %s', async (_platform, Component) => {
     const onSelect = vi.fn();
@@ -793,7 +751,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
   },
 );
 
-// 2026-12-02 用户裁决：双端选中的自定义智能路由行尾带统一思考强度胶囊（仅思考强度），且自动视图隐藏冗余分组标题。
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'renders trailing quick effort control on selected custom route row on %s', async (_platform, Component) => {
     const onEffortChange = vi.fn();
@@ -817,8 +774,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
   },
 );
 
-// 2026-12-04 回归，2026-12-06 按电脑 #15763 改口径：各来源单独设档的自定义路由，行尾写路由默认档(不写「自定义」)，
-// 菜单最前面是勾着的「跟随路由」，不误选首档。
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'shows the route default and a follow-route option for mixed per-source custom routes on %s', async (platform, Component) => {
     const onEffortChange = vi.fn();
@@ -850,8 +805,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
   },
 );
 
-// 2026-12-06 用户要求：没选中的自定义路由行尾也有强度胶囊，写路由默认档；挑一档 = 选中它并只给这个任务定这一档，
-// 「跟随路由」= 选中它、不定档。没有 rowEffort 的入口(自动化、插件设置)仍只画收藏星，档位写在说明里。
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'puts a route-default effort chip on unselected custom routes on %s', async (platform, Component) => {
     const onPick = vi.fn();
@@ -900,8 +853,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
   },
 );
 
-// Cloud status gap 7 / unit: a confirmed missing model-groups endpoint keeps
-// the section and its explanation visible on each model picker view.
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'shows the unavailable model groups section on %s', async (_platform, Component) => {
     await act(async () => root.render(createElement(Component, {
@@ -913,11 +864,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
   },
 );
 
-// 生产入口：Android(UnifiedModelPickerView) 与 iOS(UnifiedModelPickerView.ios)；
-// 可观察结果：Antigravity 多配额分组在双端分组头内联分开显示 Gemini 与 Claude & GPT（与内置分组头一致，不画多余进度条），
-// 且各模型行分别渲染所属配额池的 quotaLabel。
-// 规则依据：用户需求「Gemini 与其他模型分开显示，参照其他模型风格」与双端一致性。
-// 最小失败输入与 tier：unit(jsdom)，任一端未分开显示 Gemini/Claude & GPT 或漏渲染行级 quotaLabel。
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'renders separate Gemini and Claude & GPT quota in header and model rows for Antigravity on %s', async (_platform, Component) => {
     await act(async () => root.render(createElement(Component, {
@@ -1027,8 +973,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
       },
     } as any)));
 
-    // 几组额度的引擎逐组写字，不画进度条；只有一组的引擎和内置供应商的分组标题一样，百分比前有一小条。
-    // (iOS 的条是原生画的、对读屏隐藏，这里只数得到 Android 的。)
     expect([...host.querySelectorAll('[data-quota]')].map(node => node.getAttribute('data-quota'))).toEqual(_platform === 'Android' ? ['64'] : []);
     expect(host.textContent).toContain('Gemini');
     expect(host.textContent).toContain('57%');
@@ -1036,15 +980,10 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     expect(host.textContent).toContain('24%');
     expect(host.textContent).toContain('1h · 57%');
     expect(host.textContent).toContain('4d · 24%');
-    // A single-pool engine keeps the weekly-first header value (reset details come from quota.reset).
     expect(host.textContent).toContain('64%');
   },
 );
 
-// 生产入口：Android(UnifiedModelPickerView) 与 iOS(UnifiedModelPickerView.ios)；
-// 可观察结果：两端都在「收藏」分组渲染插件引擎收藏行、在插件引擎行上提供配置入口、并渲染 pluginEngineOptions 收藏页。
-// 规则依据：protocol-compatibility/plugin-harnesses.md「插件引擎模型收藏」与双端一致性。
-// 最小失败输入与 tier：unit(jsdom)，任一端漏渲染收藏行或漏接 pluginEngineOptions.onFavorite。
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'renders plugin engine favorites and pluginEngineOptions page on %s', async (_platform, Component) => {
     const onSelect = vi.fn();
@@ -1100,7 +1039,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
   },
 );
 
-// 2026-12-01：「推荐」等非供应商分组标题承载单一来源配额时，百分比前带来源名；供应商分组标题不重复。
 it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
   'prefixes section quota with sourceName on non-provider headers on %s', async (_platform, Component) => {
     const row = {
@@ -1194,7 +1132,6 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     await act(async () => starBtn!.click());
     expect(onToggleRouteFav).toHaveBeenCalledWith('route-daily');
 
-    // Options page -> Harness sub-page displays host-routed plugin harnesses.
     await act(async () => root.render(createElement(Component, {
       visible: true,
       testID: 'picker',
@@ -1285,7 +1222,6 @@ it('does not exhaust Android initial scroll retries on premature content-size ch
   const picker = mountUnmeasuredModelTarget();
   try {
     expect(virtualList.scrollToIndex).toHaveBeenCalledTimes(1);
-    // Incremental layout heights below targetOffset (2400) must not burn retry attempts.
     for (const h of [400, 800, 1200, 1600, 2000]) {
       act(() => virtualList.props.onContentSizeChange(400, h));
     }
@@ -1327,11 +1263,9 @@ it('traverses otherModels in iOS initialScrollTargetId, dismisses keyboard on de
   };
   await act(async () => root.render(createElement(IosModelPickerView, baseProps as any)));
   expect(host.querySelector('[data-testid="picker.list"]')?.getAttribute('data-initial-scroll')).toBe('other:m-4');
-  // sourceRail attaches scrollPosition & scrollTargetLayout so selected source tile scrolls into view.
   expect(host.innerHTML).toContain('scrollPosition');
   expect(host.innerHTML).toContain('scrollTargetLayout');
 
-  // Entering detail view dismisses keyboard.
   await act(async () => root.render(createElement(IosModelPickerView, {
     ...baseProps,
     options: {
@@ -1342,7 +1276,6 @@ it('traverses otherModels in iOS initialScrollTargetId, dismisses keyboard on de
   } as any)));
   expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
 
-  // Closing a visible picker dismisses keyboard once more.
   await act(async () => root.render(createElement(IosModelPickerView, {
     ...baseProps,
     visible: false,
@@ -1368,7 +1301,6 @@ it('does not dismiss the keyboard when iOS picker mounts hidden', async () => {
   await act(async () => root.render(createElement(IosModelPickerView, hiddenProps as any)));
   expect(Keyboard.dismiss).not.toHaveBeenCalled();
 
-  // Staying hidden across subsequent renders (even with detail options present) still never dismisses keyboard.
   await act(async () => root.render(createElement(IosModelPickerView, {
     ...hiddenProps,
     options: {

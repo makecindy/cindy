@@ -7,10 +7,6 @@ import { darkColors, lightColors } from '@/theme/tokens';
 import { MobileLoginHandoffProvider, useLoginHandoff, type LoginHandoffContextValue } from '@/auth/MobileLoginHandoffContext';
 import { loginHandoffTotalMs, type LoginHandoffAction } from '@/auth/loginHandoff';
 
-// #9510: render the real brand stage and persistent Provider, unlike the existing
-// source guards for the root gates/outer splash. Minimal failure: a blocked stage
-// with auth-init pending still mounts a spinner. Unit tier; only native rendering,
-// animation and Metro asset resolution are adapted to the DOM (no network/storage).
 const fixture = vi.hoisted(() => ({
   mode: 'light' as 'light' | 'dark',
   gate: 'passthrough' as 'pending' | 'light' | 'passthrough',
@@ -82,8 +78,6 @@ const oldPng = require.extensions['.png'];
 const nodeModule = Module as unknown as { _resolveFilename(request: string, ...args: unknown[]): string };
 const resolveFilename = nodeModule._resolveFilename;
 beforeAll(async () => {
-  // Metro resolves these unsuffixed requires to density assets. Load the real
-  // component once after installing that native boundary, then restore it below.
   require.extensions['.png'] = (module, file) => { module.exports = file; };
   nodeModule._resolveFilename = function (request, ...args) {
     return resolveFilename.call(this, request.replace(
@@ -143,9 +137,6 @@ function expectStaticBrand() {
 }
 
 describe('blocked brand presentation', () => {
-  // #9515: the root hides its overlay as soon as a blocking gate is active.
-  // Pending first-launch storage must not also swallow the blocked action (or
-  // the mounted forced-update rechecker). Previous cases only used a ready gate.
   it.each(['light', 'dark'] as const)('keeps blocked content mounted while theme selection is pending in %s mode', async (mode) => {
     fixture.mode = mode;
     fixture.gate = 'pending';
@@ -219,7 +210,6 @@ describe('blocked brand presentation', () => {
     report({ type: 'endpoint', status: 'ready' }, { type: 'ota-ready' });
     expectStaticBrand();
     expect(handoff.state.phase).toBe('splash');
-    // Withdrawing the gate restores the normal stage under the same Provider.
     await renderStage();
     expect(container.querySelector('[data-spinner]')).not.toBeNull();
     report({ type: 'auth-init', authenticated: true });

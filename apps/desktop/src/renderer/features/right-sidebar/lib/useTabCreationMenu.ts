@@ -44,7 +44,6 @@ export interface TabCreationMenu {
   select: (kind: TabKindId, options?: TabCreationSelectionOptions) => void;
 }
 
-/** Both entry surfaces share the registry, eligibility, pending state and open actions. */
 export function useTabCreationMenu({
   sessionId,
   subagentsAvailable,
@@ -149,7 +148,6 @@ export function useTabCreationMenu({
     onSelect(kind);
   };
 
-  // Keep unavailable future entries last on both surfaces.
   return { items: [
     ...items.filter(item => item.enabled),
     ...pluginEntries.map(entry => ({

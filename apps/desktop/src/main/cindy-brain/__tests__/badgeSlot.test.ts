@@ -1,10 +1,3 @@
-/**
- * badgeSlot.test.ts — 未读角标槽单测(纯 DI,无 Electron)。
- * 覆盖:happy path(落盘 + 广播)、两道资格审(notify 槽 / notify.badge 声明)、
- * 沉睡拒、载荷校验(unread 形状、summary 形状/超长)、净化(控制字符剥除、换行
- * 坍缩、净化后为空不拒点)、限速只挡点亮方向、熄灭幂等免广播。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 import { GhostBadgeSlot, type BadgeSlotDeps } from '../badgeSlot';
@@ -92,7 +85,6 @@ describe('GhostBadgeSlot', () => {
     expect(slot.handleBadge('inbox', { unread: 'yes' })).toMatchObject({ ok: false });
     expect(slot.handleBadge('inbox', {})).toMatchObject({ ok: false });
     expect(slot.handleBadge('inbox', { unread: true, summary: 42 })).toMatchObject({ ok: false });
-    // 超长直接拒,不静默截断——作者需要知道自己超了。
     expect(
       slot.handleBadge('inbox', {
         unread: true,
@@ -131,10 +123,8 @@ describe('GhostBadgeSlot', () => {
     now += GHOST_BADGE_MIN_INTERVAL_MS - 1;
     expect(slot.handleBadge('inbox', { unread: true })).toMatchObject({ ok: false });
     expect(mark).toHaveBeenCalledTimes(1);
-    // 关键:熄灭是降级动作,被限速会留下一颗清不掉的死点。
     expect(slot.handleBadge('inbox', { unread: false })).toEqual({ ok: true });
     expect(clear).toHaveBeenCalledTimes(1);
-    // 过了窗口再点亮放行。
     now += 1;
     expect(slot.handleBadge('inbox', { unread: true })).toEqual({ ok: true });
     expect(mark).toHaveBeenCalledTimes(2);
@@ -150,8 +140,6 @@ describe('GhostBadgeSlot', () => {
     const { slot, broadcast } = makeSlot(fakeGhost(), { mark: () => false, now: () => 1_000 });
     const r = slot.handleBadge('inbox', { unread: true, summary: '新内容' });
     expect(r).toMatchObject({ ok: false });
-    // 广播了就会在 renderer 留下账本里根本不存在的点,而熄灭路径查不到记录
-    // → 不广播 → 那颗点再也清不掉。
     expect(broadcast).not.toHaveBeenCalled();
   });
 
@@ -161,7 +149,7 @@ describe('GhostBadgeSlot', () => {
     const { slot, broadcast } = makeSlot(fakeGhost(), { mark: () => ok, now: () => now });
     expect(slot.handleBadge('inbox', { unread: true })).toMatchObject({ ok: false });
     ok = true;
-    now += 1; // 远小于最小间隔
+    now += 1;
     expect(slot.handleBadge('inbox', { unread: true })).toEqual({ ok: true });
     expect(broadcast).toHaveBeenCalledTimes(1);
   });
@@ -171,7 +159,7 @@ describe('GhostBadgeSlot', () => {
     const { slot, mark } = makeSlot(fakeGhost(), { now: () => now });
     expect(slot.handleBadge('inbox', { unread: true })).toEqual({ ok: true });
     slot.forget('inbox');
-    now += 1; // 远小于最小间隔
+    now += 1;
     expect(slot.handleBadge('inbox', { unread: true })).toEqual({ ok: true });
     expect(mark).toHaveBeenCalledTimes(2);
   });

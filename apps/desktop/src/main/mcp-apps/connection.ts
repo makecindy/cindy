@@ -23,7 +23,6 @@ import { MCP_APPS_EXTENSION } from './protocol.js';
 
 export interface AppServerConfig {
   id: string;
-  /** User-configured display name; never upstream serverInfo or transport identity. */
   name?: string;
   url: string;
   transport: 'http' | 'sse' | 'in-process';
@@ -38,7 +37,6 @@ export interface AppServerConfig {
   generation?: number;
 }
 
-/** Credentials and the MCP client always stay in Main, never in a View. */
 export class AppConnection {
   private createClient(): Client {
     const capabilities = this.config.plugin ? {} : this.peer?.capabilities() ?? {};
@@ -70,8 +68,6 @@ export class AppConnection {
           pending.delete(extra.requestId);
         }
       };
-      // SDK 1.29 ignores cancellation of numeric request ID 0. Main owns these
-      // forwarded handlers, so cancel by exact ID without changing SDK internals.
       client.setNotificationHandler(CancelledNotificationSchema, (message) => {
         const requestId = message.params.requestId;
         if (requestId !== undefined) pending.get(requestId)?.abort(message.params.reason);
@@ -114,8 +110,6 @@ export class AppConnection {
               },
             })
           : new StreamableHTTPClientTransport(url!, { requestInit });
-      // A transport loss retires only this attempt. A later independent request
-      // may connect again; requests already sent are never replayed here.
       const retire = () => {
         if (this.client !== client) return;
         this.client = undefined;
@@ -148,8 +142,6 @@ export class AppConnection {
     }
     if (!signal) return this.connecting;
     const connecting = this.connecting;
-    // Initialization is shared. Cancel only this waiter, leaving peers and the
-    // bounded connection attempt intact; observe late failures after cancellation.
     return new Promise<Client>((resolve, reject) => {
       const abort = () => {
         signal.removeEventListener('abort', abort);
@@ -204,7 +196,6 @@ export class AppConnection {
       return { result };
     let cursor: string | undefined;
     const seen = new Set<string>();
-    // Metadata may live on resources/list. servers without listing still support read.
     try {
       do {
         const page = await client.listResources(cursor ? { cursor } : undefined, { signal });
@@ -216,7 +207,6 @@ export class AppConnection {
         if (cursor) seen.add(cursor);
       } while (cursor);
     } catch {
-      /* Resource reads do not require list support. */
     }
     return { result };
   }

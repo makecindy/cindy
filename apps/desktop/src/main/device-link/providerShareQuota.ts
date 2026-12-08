@@ -1,5 +1,6 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { MetadataContinuityReader } from '@cindy/device-link';
+import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS } from '../../shared/providerShareInsights.js';
 import type {
@@ -41,7 +42,6 @@ import { remoteBackgroundInvoke } from './index.js';
 
 const FRESH_MS = 30_000;
 const GROUP_FRESH_MS = 15_000;
-/** Short cache on transient unavailable results: still coalesces burst reads without stalling recovery. */
 const UNAVAILABLE_CACHE_MS = 3_000;
 const WEEK_MINUTES = 7 * 24 * 60;
 const SESSION_MAX_MINUTES = 6 * 60;
@@ -51,8 +51,6 @@ const empty = (state: ProviderShareQuotaAccount['state']): ProviderShareQuotaAcc
   windows: [],
   balance: null,
 });
-// Reuse bounded metadata storage/single-flight, with display-specific ages and
-// no stale-on-failure fallback. Never used for execution permission or quota admission.
 const quotaReader = new MetadataContinuityReader({ retryable: () => false });
 let quotaScope: { key: string } | undefined;
 function captureQuotaScope() {
@@ -74,10 +72,27 @@ function validTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
 }
 
+const MAX_WINDOW_MODELS = 200;
+const MAX_WINDOW_MODEL_ID_CHARS = 256;
+
+function sanitizeWindowModels(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const models: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > MAX_WINDOW_MODEL_ID_CHARS) continue;
+    if (!models.includes(trimmed)) models.push(trimmed);
+    if (models.length >= MAX_WINDOW_MODELS) break;
+  }
+  return models;
+}
+
 function pluginWindowKind(label: string, windowMinutes?: number): 'session' | 'week' | 'scoped' {
-  if (typeof windowMinutes === 'number' && Number.isFinite(windowMinutes) && windowMinutes > 0) {
-    if (windowMinutes >= WEEK_MINUTES) return 'week';
-    if (windowMinutes <= SESSION_MAX_MINUTES) return 'session';
+  const effectiveMinutes = effectivePluginWindowMinutes({ label, windowMinutes });
+  if (effectiveMinutes !== null) {
+    if (effectiveMinutes >= WEEK_MINUTES) return 'week';
+    if (effectiveMinutes <= SESSION_MAX_MINUTES) return 'session';
     return 'scoped';
   }
   if (/\b(?:week|weekly|7\s*d)\b/i.test(label)) return 'week';
@@ -98,16 +113,20 @@ function pluginEngineQuotaAccount(
         (row.resetsAt === undefined || (validTimestamp(row.resetsAt) && row.resetsAt > now)),
     )
     .slice(0, 32)
-    .map((row) => ({
-      kind: pluginWindowKind(row.label, row.windowMinutes),
-      label: typeof row.label === 'string' && row.label.trim() ? row.label.slice(0, 128) : null,
-      remainingPercent: Math.min(100, Math.max(0, row.remainingPercent)),
-      resetsAt: validTimestamp(row.resetsAt) ? row.resetsAt : null,
-      windowMinutes:
-        typeof row.windowMinutes === 'number' && Number.isFinite(row.windowMinutes)
-          ? row.windowMinutes
-          : null,
-    }));
+    .map((row) => {
+      const models = sanitizeWindowModels(row.models);
+      return {
+        kind: pluginWindowKind(row.label, row.windowMinutes),
+        label: typeof row.label === 'string' && row.label.trim() ? row.label.slice(0, 128) : null,
+        remainingPercent: Math.min(100, Math.max(0, row.remainingPercent)),
+        resetsAt: validTimestamp(row.resetsAt) ? row.resetsAt : null,
+        windowMinutes:
+          typeof row.windowMinutes === 'number' && Number.isFinite(row.windowMinutes)
+            ? row.windowMinutes
+            : null,
+        ...(models !== undefined ? { models } : {}),
+      };
+    });
   const balanceRow = (usage.balances ?? []).find(
     (row) => (row.currency === 'USD' || row.currency === 'CNY') && Number.isFinite(Number(row.amount)),
   );
@@ -170,7 +189,6 @@ function windowsAccount(value: ReturnType<typeof claudeSource>): ProviderShareQu
 async function readAccount(provider: ProviderView): Promise<ProviderShareQuotaAccount> {
   if (!provider.connected || provider.removed || provider.suspended) return empty('unavailable');
   const source = providerWeeklyQuotaSource(provider);
-  // Kimi and OpenCode Go account usage is only exposed to the owner, not through provider sharing.
   if (source === 'kimi' || source === 'opencode-go') return empty('unsupported');
   if (source) {
     const now = Date.now();
@@ -180,8 +198,6 @@ async function readAccount(provider: ProviderView): Promise<ProviderShareQuotaAc
         await readClaudeSubscriptionUsageSnapshotForDeviceLink(provider.id),
         now,
       );
-      // Cached-first reads return null/expired while a background refresh is in flight; wait once
-      // through the reader's adaptive throttle & backoff rather than replying unavailable.
       if (value.windows.length === 0) {
         value = claudeSource(
           provider,
@@ -292,10 +308,6 @@ export async function readProviderShareQuotaAccount(
   return JSON.stringify(latest) === key ? result : empty('unavailable');
 }
 
-/**
- * A subscription account pool lists each assignable signed-in account's own quota snapshot.
- * Only hosts without a pool use the provider's compatibility reader.
- */
 export async function readProviderShareQuotaAccounts(
   providerId: string,
 ): Promise<ProviderShareQuotaAccount[]> {
@@ -322,7 +334,7 @@ export async function readProviderShareQuotaAccounts(
     return windowsAccount(
       isClaude
         ? claudeSource(provider, entry.usage?.claudeUsage ?? null, now)
-        : // Pool buckets omit windows without a percentage; codexSource skips those.
+        :
           codexSource(provider, (entry.usage?.codexUsage ?? null) as unknown as CodexAccountUsagePayload | null, now),
     );
   });
@@ -353,7 +365,6 @@ async function readGroupQuota(providerId: string) {
                 command: { action: 'quota-account', providerId: member.providerId },
               },
             )) as ProviderShareQuotaAccountResult;
-            // Older computers return only their default account.
             return Array.isArray(raw?.accounts) && raw.accounts.length > 0
               ? raw.accounts.slice(0, MAX_SUBSCRIPTION_ACCOUNTS).map(sanitizeQuotaAccount)
               : [sanitizeQuotaAccount(raw)];
@@ -376,7 +387,6 @@ async function readGroupQuota(providerId: string) {
   assertCurrent();
   if (JSON.stringify(group) !== JSON.stringify(readProviderGroup(providerId)))
     throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
-  // Keep the existing v1 receiver limit, including for older recipients.
   return {
     group: true,
     partial:
@@ -386,8 +396,6 @@ async function readGroupQuota(providerId: string) {
   };
 }
 
-/** Group owners read this from member computers. The first account stays at the top level so
- * older owners keep showing one account; newer owners list every pooled account. */
 export async function readProviderShareQuotaAccountResult(
   providerId: string,
 ): Promise<ProviderShareQuotaAccountResult> {
@@ -418,13 +426,17 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
           ['session', 'week', 'scoped'].includes(window.kind) &&
           finite(window.remainingPercent),
       )
-      .map((window) => ({
-        kind: window.kind,
-        label: typeof window.label === 'string' ? window.label.slice(0, 128) : null,
-        remainingPercent: Math.min(100, Math.max(0, window.remainingPercent)),
-        resetsAt: finite(window.resetsAt) ? window.resetsAt : null,
-        windowMinutes: finite(window.windowMinutes) ? window.windowMinutes : null,
-      })),
+      .map((window) => {
+        const models = sanitizeWindowModels(window.models);
+        return {
+          kind: window.kind,
+          label: typeof window.label === 'string' ? window.label.slice(0, 128) : null,
+          remainingPercent: Math.min(100, Math.max(0, window.remainingPercent)),
+          resetsAt: finite(window.resetsAt) ? window.resetsAt : null,
+          windowMinutes: finite(window.windowMinutes) ? window.windowMinutes : null,
+          ...(models !== undefined ? { models } : {}),
+        };
+      }),
     balance:
       balance && finite(balance.remaining) && ['USD', 'CNY'].includes(balance.currency)
         ? {
@@ -452,7 +464,6 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
   };
 }
 
-/** 同一账号/组配置共享在途与短缓存，受邀者人数不会放大组内查询频率。 */
 export async function readProviderShareQuota(providerId: string) {
   const scope = captureQuotaScope();
   const { assertCurrent } = scope;

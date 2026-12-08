@@ -1,8 +1,3 @@
-/**
- * libraryBinding 单测:绑定/撤销/漂移三分支(disk-missing / binding-moved)、
- * 候选位置校验(受管根排斥/UNC 拒/云盘警告/可写探针)、损坏文件回落默认。
- * 注入 deps + os.tmpdir,零 Electron。identity 用例带平台能力探针。
- */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -208,9 +203,6 @@ describe('LibraryBindingStore', () => {
     expect(await fs.promises.readFile(path.join(candidate, 'hello', 'keep.txt'), 'utf8')).toBe('original');
   });
 
-  // Windows CI can round distinct native inode values to the same Number.
-  // Model an observable identity change for these recovery unit tests while
-  // retaining real files, the production recovery entry, and restoration/retry.
   async function mockChangedDirectoryIdentity(root: string, recordedInode: number) {
     const realRoot = await fs.promises.realpath(root);
     const lstat = fs.promises.lstat.bind(fs.promises);
@@ -405,7 +397,6 @@ describe('LibraryBindingStore', () => {
       version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 7, name: 'old',
     }));
 
-    // A→B（不传 clearOrphaned）：孤立态并入 meta.json，同时写 B 代次状态文件。
     expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
     expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
       version: 1, ghostId: '_ns__acme__hello', createdAt: 1, orphaned: { at: 7, name: 'old' },
@@ -413,7 +404,6 @@ describe('LibraryBindingStore', () => {
     expect(await readEffectiveLibraryOrphaned(dir, { ghostId: '_ns__acme__hello', createdAt: 1 }))
       .toEqual({ at: 7, name: 'old' });
 
-    // B→A 往返仍保留孤立态，旧 A 代次文件不会复活成未更新的陈旧状态。
     expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', 'hello')).toBe(true);
     expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
       version: 1, ghostId: 'hello', createdAt: 1, orphaned: { at: 7, name: 'old' },
@@ -421,7 +411,6 @@ describe('LibraryBindingStore', () => {
     expect(await readEffectiveLibraryOrphaned(dir, { ghostId: 'hello', createdAt: 1 }))
       .toEqual({ at: 7, name: 'old' });
 
-    // 崩溃重试幂等：owner 已是目标时直接返回 false。
     expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', 'hello')).toBe(false);
   });
 
@@ -458,7 +447,6 @@ describe('LibraryBindingStore', () => {
     expect(await relocateLibraryMetaOwner(root, 'hello', 'hello', () => {}, options)).toBe(true);
     expect(await readEffectiveLibraryOrphaned(dir, { ghostId: 'hello', createdAt: 1 })).toBeUndefined();
     expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
-    // 二次调用已无孤立态可清。
     expect(await relocateLibraryMetaOwner(root, 'hello', 'hello', () => {}, options)).toBe(false);
   });
 
@@ -473,7 +461,6 @@ describe('LibraryBindingStore', () => {
     await fs.promises.writeFile(file, legacyBytes);
     const options = { clearOrphaned: true };
     expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, options)).toBe(true);
-    // 老字段留在原处，但本代次的 cleared 状态使其不再生效；meta.json 一字未改。
     expect(await fs.promises.readFile(file, 'utf8')).toBe(legacyBytes);
     expect(await readEffectiveLibraryOrphaned(dir, {
       ghostId: '_ns__acme__hello', createdAt: 1, orphaned: { at: 2, name: 'old' },
@@ -493,7 +480,6 @@ describe('LibraryBindingStore', () => {
       version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 3, name: 'current',
     }));
 
-    // A→B 时当前代次状态优先于畸形老字段。
     expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
     expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
       version: 1, ghostId: '_ns__acme__hello', createdAt: 1, orphaned: { at: 3, name: 'current' },
@@ -501,7 +487,6 @@ describe('LibraryBindingStore', () => {
     expect(await readEffectiveLibraryOrphaned(dir, { ghostId: '_ns__acme__hello', createdAt: 1 }))
       .toEqual({ at: 3, name: 'current' });
 
-    // A→B→clear(B)→B→A 往返后仍保持未孤立，旧 A 代次状态不复活。
     expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', 'hello')).toBe(true);
     expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
     expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', '_ns__acme__hello', () => {}, { clearOrphaned: true })).toBe(true);
@@ -511,7 +496,6 @@ describe('LibraryBindingStore', () => {
       version: 1, ghostId: 'hello', createdAt: 1,
     });
 
-    // 崩溃重试幂等：owner 已是目标时再次重试直接返回 false。
     expect(await relocateLibraryMetaOwner(root, '_ns__acme__hello', 'hello')).toBe(false);
   });
 
@@ -577,7 +561,6 @@ describe('LibraryBindingStore', () => {
       if (checks === 2) throw new Error('REVOKED_AFTER_READ');
     }, { clearOrphaned: true })).rejects.toThrow('REVOKED_AFTER_READ');
     expect(checks).toBe(2);
-    // 读完后撤权：不发布 cleared，来源状态与 meta 原样保留。
     expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
     expect(await fs.promises.readFile(stateFile, 'utf8')).toBe(stateBytes);
     expect(fs.existsSync(path.join(dir, 'tmp')) ? fs.readdirSync(path.join(dir, 'tmp')) : []).toEqual([]);
@@ -610,7 +593,6 @@ describe('LibraryBindingStore', () => {
       spy.mockRestore();
     }
     expect(revoked).toBe(true);
-    // 目标状态未发布；来源 meta 与状态原样，临时文件已清。
     expect(fs.existsSync(targetState)).toBe(false);
     expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
     expect(JSON.parse(await fs.promises.readFile(sourceState, 'utf8'))).toMatchObject({ state: 'orphaned' });
@@ -642,7 +624,6 @@ describe('LibraryBindingStore', () => {
       spy.mockRestore();
     }
     expect(published).toBe(true);
-    // 已合法发布的目标状态保留；meta 仍是 A，重试幂等完成，无需跨文件回退。
     expect(JSON.parse(await fs.promises.readFile(targetState, 'utf8'))).toMatchObject({ state: 'orphaned', name: 'current' });
     expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toMatchObject({ ghostId: 'hello' });
     expect(fs.existsSync(path.join(dir, 'tmp')) ? fs.readdirSync(path.join(dir, 'tmp')) : []).toEqual([]);
@@ -682,12 +663,10 @@ describe('LibraryBindingStore', () => {
       spy.mockRestore();
     }
     expect(failed).toBe(true);
-    // 严格读取失败不能被当成 cleared：A 原样保留，B 没有任何状态文件。
     expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
     expect(await fs.promises.readFile(sourceState, 'utf8')).toBe(sourceStateBytes);
     expect(fs.existsSync(targetState)).toBe(false);
 
-    // 解除故障后重试：B 继承 A 的有效孤立态。
     expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
     expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toMatchObject({
       ghostId: '_ns__acme__hello', orphaned: { at: 3, name: 'current' },
@@ -709,7 +688,6 @@ describe('LibraryBindingStore', () => {
     await fs.promises.writeFile(sourceState, '{not json');
     await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello'))
       .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
-    // 错代记录（文件里 metaCreatedAt 与当前 meta 不符）同样拒绝。
     await fs.promises.writeFile(sourceState, JSON.stringify({
       version: 1, ghostId: 'hello', metaCreatedAt: 999, state: 'cleared', at: 4,
     }));
@@ -732,7 +710,6 @@ describe('LibraryBindingStore', () => {
       version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'cleared', at: 3,
     }));
     expect(await relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello')).toBe(true);
-    // cleared 迁移后仍是未孤立，且老式字段不会复活。
     expect(JSON.parse(await fs.promises.readFile(file, 'utf8'))).toEqual({
       version: 1, ghostId: '_ns__acme__hello', createdAt: 1,
     });
@@ -764,7 +741,6 @@ describe('LibraryBindingStore', () => {
       await fs.promises.symlink(outside, sourceState, 'file');
     }
 
-    // 无 O_NOFOLLOW 时 open 会跟随链接：必须按目录项拒绝，不能把库外 cleared 当成本库状态。
     const openSpy = vi.spyOn(fs.promises, 'open');
     try {
       await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { noFollowFlag: null }))
@@ -776,7 +752,6 @@ describe('LibraryBindingStore', () => {
     expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
     expect(fs.existsSync(targetState)).toBe(false);
 
-    // 换成真实记录后重试正常迁移。
     await fs.promises.rm(sourceState);
     await fs.promises.writeFile(sourceState, JSON.stringify({
       version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'orphaned', at: 5, name: 'current',
@@ -800,7 +775,6 @@ describe('LibraryBindingStore', () => {
     const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
     await fs.promises.symlink(path.join(tmp, 'absent-target.json'), sourceState, 'junction');
 
-    // open 的 ENOENT 来自悬空链接，不是真正缺失：不得回退老字段继续迁移。
     await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { noFollowFlag: null }))
       .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
     expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
@@ -814,7 +788,6 @@ describe('LibraryBindingStore', () => {
     await fs.promises.mkdir(dir, { recursive: true });
     await fs.promises.writeFile(file, JSON.stringify({ version: 1, ghostId: 'hello', createdAt: 1 }));
     const sourceState = libraryOrphanStateFile(dir, 'hello', 1);
-    // 损坏的来源状态：若被读取就会抛错；无操作与显式清除都不该读它。
     await fs.promises.writeFile(sourceState, '{not json');
 
     expect(await relocateLibraryMetaOwner(root, 'hello', 'hello')).toBe(false);
@@ -845,11 +818,8 @@ describe('LibraryBindingStore', () => {
     const after = await store.resolveLibraryRoot(GHOST_ID);
     expect(after.kind).toBe('custom');
     if (after.kind === 'custom' && after.root !== null) {
-      // 解析结果基于 realpath(CI Windows 的 tmpdir 带 8.3 短名,如 RUNNER~1,
-      // realpath 归一成长名)——按跨平台路径宪法用 realpath 构造期望值比对。
       expect(after.root).toBe(path.join(await fs.promises.realpath(candidate), GHOST_ID));
     }
-    // binding 文件持久化(新实例可读)。
     const fresh = new LibraryBindingStore(deps);
     const reread = await fresh.resolveLibraryRoot(GHOST_ID);
     expect(reread.kind).toBe('custom');
@@ -971,8 +941,6 @@ describe('LibraryBindingStore', () => {
       expect(missing.drift).toBe('disk-missing');
     }
 
-    // 原地重建:路径字符串相同,靠 identity 检出(Windows ino=0 时退化为放行,
-    // 已知平台限制,见模块头注释)。
     await fs.promises.mkdir(candidate, { recursive: true });
     const rebuilt = await store.resolveLibraryRoot(GHOST_ID);
     expect(rebuilt.kind).toBe('custom');
@@ -1030,8 +998,6 @@ describe('validateLibraryCandidateLocation', () => {
     expect(inside.ok).toBe(false);
     if (!inside.ok) expect(inside.errorCode).toBe('PATH_INVALID');
 
-    // UNC 在 POSIX 上先被「非绝对路径」拦下(宿主 path.isAbsolute 平台语义),
-    // 只有 win32 走得到「网络位置」分支——两平台都必须是拒绝,话术按平台断言。
     const unc = await validateLibraryCandidateLocation({
       candidate: '\\\\server\\share',
       ghostId: GHOST_ID,
@@ -1116,7 +1082,6 @@ describe('validateLibraryCandidateLocation', () => {
       reason: 'NO_FILE_IDENTITY',
       message: '该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）',
     });
-    // 界面文案按界面语言取（main 的 t 与 renderer 共用 common.json），英文界面不能出现中文提示。
     const i18n = createMainI18n(() => ['en']);
     expect(toLibraryValidationMessage(res as Exclude<typeof res, { ok: true }>, (key) => i18n.t(key, 'en'))).toBe(
       'This disk does not provide file IDs, so the library cannot be read or written reliably here. Choose a location on a local drive (NTFS / APFS).',

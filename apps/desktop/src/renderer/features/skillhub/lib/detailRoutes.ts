@@ -21,7 +21,6 @@ export function withSkillDetailReturn(route: string, returnTo: string): string {
   return `${pathname}?${search}`;
 }
 
-/** Legacy links remain resolvable; new links carry the same source identity in search. */
 export function skillDetailLocalParams(search: URLSearchParams) {
   return {
     kind: search.get('kind') ?? undefined,

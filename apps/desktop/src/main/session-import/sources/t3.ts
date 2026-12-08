@@ -1,14 +1,3 @@
-/**
- * T3 Code 来源适配器（换引擎续做，支持底层原生会话跨源去重）。
- *
- * - 数据源：`$T3CODE_HOME/userdata/statev2.sqlite`（缺省 `~/.t3/userdata/statev2.sqlite`，
- *   兼容旧版 `state.sqlite`），通过 `withSqliteSnapshot` 只读快照打开，不与运行中的 T3 抢锁；
- * - 表：`projection_projects`（精确 `workspace_root`）、`orchestration_v2_projection_threads`、
- *   `provider_session_runtime`（`resume_cursor_json`）、`orchestration_v2_projection_turn_items`；
- * - 去重：T3 自己从外部导入的 `import:<provider>:<id>` 与底层原生已落盘会话按 `underlyingNativeKey`
- *   交由扫描层跨源去重，保留原生续做能力、避免重复列出，同时补录 T3 独有记录。
- */
-
 import path from 'node:path';
 
 import type { NormalizedMessage, ReadContext, ScanContext, SourceAdapter, SourceListResult, SourceSession } from '../types.js';
@@ -56,7 +45,6 @@ function extractUnderlyingNativeKey(
   activeProviderThreadId: string,
   resumeCursorJson: string,
 ): string | undefined {
-  // 1. T3 从外部工具导入的线程：`import:claudeAgent:<uuid>`
   const impMatch = /^import:([^:]+):([^\s]+)$/.exec(threadId);
   if (impMatch) {
     const src = mapProviderToSource(impMatch[1]!);
@@ -66,7 +54,6 @@ function extractUnderlyingNativeKey(
   const src = mapProviderToSource(providerName);
   if (!src) return undefined;
 
-  // 2. provider_session_runtime.resume_cursor_json 里的真实原生编号
   if (resumeCursorJson) {
     try {
       const parsed = JSON.parse(resumeCursorJson) as unknown;
@@ -76,10 +63,9 @@ function extractUnderlyingNativeKey(
           return `${src}:${src === 'codex' ? resumeId.toLowerCase() : resumeId}`;
         }
       }
-    } catch { /* ignore */ }
+    } catch { }
   }
 
-  // 3. active_provider_thread_id 末尾的 `native-thread:<id>`（排除 pending:...）
   const nativeIdx = activeProviderThreadId.lastIndexOf(':native-thread:');
   if (nativeIdx >= 0) {
     const rawId = decodeURIComponent(activeProviderThreadId.slice(nativeIdx + ':native-thread:'.length));

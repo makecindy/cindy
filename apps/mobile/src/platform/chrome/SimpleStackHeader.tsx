@@ -22,24 +22,14 @@ import { useWallpaperReadingSurface } from "@/theme/useWallpaperReadingSurface";
 import type { WallpaperChoice } from "@/theme/wallpaper";
 import { lineHeight } from "@/theme/tokens";
 
-/**
- * 简单页在 iOS 打开系统导航栏;Android 继续自绘 ScreenHeader(外观走安卓)。
- * 不变量:顶栏只放单行 title。iOS UINavigationBar 的 compact 标题槽没有
- * eyebrow / subtitle,Android 的交互与信息跟随 iOS,同样不显示。
- */
 export function usesNativeStackHeader(): boolean {
   return Platform.OS === "ios";
 }
 
-/** iOS 系统顶栏已吃掉顶部安全区,根 SafeAreaView 不要再垫 top。 */
 export function simpleScreenSafeAreaEdges(): readonly Edge[] | undefined {
   return Platform.OS === "ios" ? ["left", "right", "bottom"] : undefined;
 }
 
-/**
- * 整页滚动的简单页(配合 `<SimpleStackHeader scrollEdge />`):iOS 上内容铺到透明顶栏
- * 和底部指示条下面,由滚动视图自己让出上下安全区,系统柔和边缘替代硬分界。
- */
 export function simpleScrollScreenSafeAreaEdges(): readonly Edge[] | undefined {
   return Platform.OS === "ios" ? ["left", "right"] : undefined;
 }
@@ -62,21 +52,14 @@ export function SimpleStackHeader({
 }: {
   action?: MainWindowAction;
   right?: ReactNode;
-  /** Native toolbar elements, rendered beside Stack.Screen rather than inside headerRight. */
   rightToolbar?: ReactNode;
   backTestID?: string;
-  /**
-   * @deprecated 两端都不渲染(iOS 系统顶栏无此槽,Android 跟随 iOS)。
-   * 仅为存量调用点保留类型兼容;新代码不要传,需要的信息放进页面内容。
-   */
   eyebrow?: string;
   onBack?: () => void;
-  /** @deprecated 同 eyebrow:两端都不渲染,仅保留类型兼容。 */
   subtitle?: string | null;
   title: string;
   titleTestID?: string;
   syncing?: boolean;
-  /** 页面根部是整页滚动视图时打开;配套使用 simpleScrollScreenSafeAreaEdges / simpleScrollInsetProps。 */
   scrollEdge?: boolean;
   wallpaper?: WallpaperChoice;
 }) {
