@@ -4988,6 +4988,9 @@ export function MessageStream({
       turnTopAnchoredKeyRef.current !== null &&
       (latestTurnReplyKey !== turnTopAnchoredKeyRef.current || hasTerminalError)
     ) {
+      if (hasTerminalError) {
+        explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+      }
       turnTopAnchoredKeyRef.current = null;
       setIsTurnTopAnchored(false);
       isNearBottomRef.current = true;

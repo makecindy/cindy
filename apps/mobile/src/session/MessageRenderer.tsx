@@ -2109,10 +2109,28 @@ export function MessageRenderer({
       }
       return 'follow-bottom';
     }
-    if (!nearBottomRef.current && (typeof anchoredTurnTopKeyRef === 'undefined' || !anchoredTurnTopKeyRef.current)) return 'follow-bottom';
     const currentItems = typeof listDataRef !== 'undefined'
       ? listDataRef.current
       : (typeof listData !== 'undefined' ? listData : []);
+    const hasTerminalError = currentItems.some(
+      (it) => it.type === 'message' && it.message?.role === 'error',
+    );
+    if (hasTerminalError) {
+      if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {
+        anchoredTurnTopKeyRef.current = null;
+        if (
+          (typeof focusedItemKeyRef === 'undefined' || !focusedItemKeyRef.current)
+          && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current || nearBottomRef.current)
+          && (typeof isDraggingRef === 'undefined' || !isDraggingRef.current)
+          && (typeof inlineEditorCountRef === 'undefined' || inlineEditorCountRef.current === 0)
+        ) {
+          nearBottomRef.current = true;
+          setIsAwayFromBottom(false);
+        }
+      }
+      return 'follow-bottom';
+    }
+    if (!nearBottomRef.current && (typeof anchoredTurnTopKeyRef === 'undefined' || !anchoredTurnTopKeyRef.current)) return 'follow-bottom';
     const reply = findMobileLatestTurnReply(currentItems);
     if (!reply) {
       if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {

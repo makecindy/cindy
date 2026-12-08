@@ -149,7 +149,14 @@ export function selectLatestTurnReplySpanFromRenderItems(
     if (
       (nextItem.type === 'bot_started_tasks' ||
         nextItem.type === 'ghost_card' ||
-        (nextItem.type === 'message' && (nextItem.message as any).systemCardType === 'bot-task')) &&
+        nextItem.type === 'agent_task' ||
+        (nextItem.type === 'message' && (
+          (nextItem.message as any).systemCardType === 'bot-session-task' ||
+          (nextItem.message as any).systemCardType === 'bot-session-task-result' ||
+          (nextItem.message as any).systemCardType === 'bot-session-task-message' ||
+          (nextItem.message as any).systemCardType === 'bot-direct-message' ||
+          (nextItem.message as any).systemCardType === 'bot-task'
+        ))) &&
       endIdx + 2 < renderItems.length
     ) {
       const candidateAfterCard = renderItems[endIdx + 2];
