@@ -751,7 +751,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   }, [readTarget, catchup, focused, foreground, previewVisibility, mask.markRead, mask.mentions]);
   const modalPresented = useHasActiveNativeModal();
   const timelineCovered = modalPresented || settings || threadsOpen || maskSettings || !!catchup || (diagramAvailable && diagram?.owner === viewportOwner);
-  const markFailureRead = chat.server ? chat.markFailureRead : undefined;
+  const markFailureRead = chat.markFailureRead;
   useEffect(() => {
     if (!focused || !foreground || timelineCovered || !markFailureRead || !group) return;
     const subscriptions = group.messages.filter(message => message.runtimeFailureCode && message.id.startsWith('execution-failure:'))

@@ -476,6 +476,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     } : {}),
     supportsOwnBotRemoval: record.supportsOwnBotRemoval === true,
     supportsReadReceipts: record.supportsReadReceipts === true,
+    supportsFailureNoticeRead: record.supportsFailureNoticeRead === true,
     ...(record.supportsLocalReadSync === true ? { supportsLocalReadSync: true } : {}),
     supportsPersonalMask: record.supportsPersonalMask === true,
     replyMode: record.replyMode === 'mentioned' ? 'mentioned' : 'all',

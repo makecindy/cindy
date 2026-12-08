@@ -2598,6 +2598,22 @@ describe('group settings', () => {
     expect(byId('botGroup.settings')).not.toBeNull();
   }
 
+  it('acknowledges only the visible failure on the connected-computer route', async () => {
+    const markFailureRead = vi.fn();
+    Object.assign(h.chat, { server: false, verified: true, markFailureRead });
+    const notices = [1, 2].map(epoch => message(`execution-failure:run:${epoch}`, epoch, {
+      kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT',
+    }));
+    await render(group({ serverBacked: true, supportsFailureNoticeRead: true, messages: notices }), 'ready', undefined, 'mac');
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      for (const [index, notice] of notices.entries()) {
+        (byId(`botGroup.row.${notice.id}`) as any).nativeLayout({ nativeEvent: { layout: { y: 50 + index * 800, height: 60 } } });
+      }
+    });
+    expect(markFailureRead.mock.calls).toEqual([[notices[0]!.id, notices[0]!.createdAt]]);
+  });
+
   it.each(['settings', 'catchup'])('acknowledges a visible failure arriving under %s only after dismissal', async sheet => {
     const markFailureRead = vi.fn();
     Object.assign(h.chat, { server: true, verified: true, markFailureRead });

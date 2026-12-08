@@ -241,6 +241,23 @@ it('forwards only the measured message to a read-capable host without a re-read 
   expect(reads()).toHaveLength(1);
 });
 
+it('negotiates an exact failure read with a connected computer', async () => {
+  const data = { ...groupData('官网'), serverBacked: true, supportsFailureNoticeRead: false };
+  h.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => channel === 'maker:remote-resources:get'
+    ? { ...resource('官网'), blocks: [{ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '', data }] } : { effects: [] });
+  await render();
+  expect(result.markFailureRead).toBeUndefined();
+  data.supportsFailureNoticeRead = true;
+  await act(async () => { result.reload(); });
+  await act(async () => {
+    result.markFailureRead!('execution-failure:run:1', 10);
+    result.markFailureRead!('execution-failure:run:1', 10);
+  });
+  const calls = h.link.invoke.mock.calls.filter(call => call[1] === 'maker:remote-resources:invoke');
+  expect(calls).toHaveLength(1);
+  expect(calls[0]![2][0]).toMatchObject({ actionId: 'read', input: { failureNoticeId: 'execution-failure:run:1' } });
+});
+
 async function pushRecovery() {
   await act(async () => {
     h.listeners.forEach(listener => listener('mac', { collectionId: 'bot-groups' }));

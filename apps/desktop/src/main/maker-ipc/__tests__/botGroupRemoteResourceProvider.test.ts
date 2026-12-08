@@ -1,8 +1,15 @@
 import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadAcknowledgedBotReadState } from '../botReadStateStore.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ sqlite: null as import('better-sqlite3').Database | null, ownerCurrent: (): boolean => true }));
+const h = vi.hoisted(() => ({ ownerDir: '', sqlite: null as import('better-sqlite3').Database | null, ownerCurrent: (): boolean => true }));
 
+vi.mock('../../appSessionState.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../appSessionState.js')>(), ownerScopedUserDataPath: () => h.ownerDir,
+}));
 vi.mock('../../localDb/client/current.js', async () => {
   const { drizzle } = await import('drizzle-orm/better-sqlite3');
   return { getDbClient: () => ({ drizzle: drizzle(h.sqlite!) }) };
@@ -385,6 +392,34 @@ describe('bot group remote resources', () => {
     expect(plain.blocks?.[0]).toMatchObject({ primitive: 'markdown' });
     expect(plain.blocks?.[0]?.data).toBeUndefined();
     expect(plain.blocks?.[0]?.fallbackMarkdown).toContain('**阿布**: 写好了');
+  });
+
+  it('stores only the failure notice opened on the connected phone', async () => {
+    h.ownerDir = mkdtempSync(join(tmpdir(), 'cindy-phone-failure-'));
+    try {
+      const group = detail({ serverBacked: true });
+      group.executionFailures = [1, 2].map(epoch => ({ executionId: 'run', epoch, updatedAt: 10, sourceMessageId: 'm1',
+        botId: 'abu', botName: '阿布', code: 'RUNTIME_TIMEOUT', planId: null }));
+      service.getGroup.mockResolvedValue({ ok: true, group });
+      const request = { client: client([BOT_GROUP_CHAT_PRIMITIVE]), ref: ref('g1') };
+      const rich = await remoteResourceRegistry.get(context, request);
+      const chat = rich.blocks![0]!.data as ReturnType<typeof botGroupRemoteChatData>;
+      expect(chat.supportsFailureNoticeRead).toBe(true);
+      const ids = chat.messages.filter(message => message.runtimeFailureCode).map(message => message.id);
+      expect(ids).toEqual(['execution-failure:run:1', 'execution-failure:run:2']);
+      const read = (failureNoticeId: string) => remoteResourceRegistry.invoke(context, { client: request.client,
+        collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'read', resourceRef: request.ref, input: { failureNoticeId } });
+      group.messages = [];
+      await expect(read('execution-failure:gone:1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await read(ids[0]!);
+      expect(loadAcknowledgedBotReadState()).toEqual({ 'thread:failure.g1.run.1': 10 });
+      await read(ids[1]!);
+      expect(loadAcknowledgedBotReadState()).toEqual({ 'thread:failure.g1.run.1': 10, 'thread:failure.g1.run.2': 10 });
+      expect(service.chatServer.manage).not.toHaveBeenCalled();
+    } finally {
+      rmSync(h.ownerDir, { recursive: true, force: true });
+      h.ownerDir = '';
+    }
   });
 
   it.each(['AUTH_REQUIRED', 'RUNTIME_TIMEOUT'] as const)('projects current failures for existing phones without putting notices into the message cache (%s)', code => {

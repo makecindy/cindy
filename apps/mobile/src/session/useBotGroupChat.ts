@@ -8,6 +8,7 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from './remoteHistoryDiskCache';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { latestBotGroupMainReadMessage } from '@cindy/maker-shared/botGroupPresentation';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
@@ -221,12 +222,19 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       return;
     }
     const seen = new Set(messageIds);
-    const message = state.value.group.messages.filter(message => seen.has(message.id) && !message.threadRootId)
-      .reduce<(typeof state.value.group.messages)[number] | undefined>((last, row) => !last || row.sequence > last.sequence ? row : last, undefined);
+    const message = latestBotGroupMainReadMessage(state.value.group.messages, row => !row.deleted && seen.has(row.id));
     if (message) await act('read', { messageId: message.id }).catch(() => undefined);
   }, [state, identity, act]);
   void presenceVersion;
   const online = status === 'online' && !!host.deviceId && getPresenceAvailability(host.deviceId) !== false;
+  const sentFailureReads = useRef({ identity, ids: new Set<string>() });
+  const markFailureRead = useCallback((noticeId: string) => {
+    if (sentFailureReads.current.identity !== identity) sentFailureReads.current = { identity, ids: new Set() };
+    const { ids } = sentFailureReads.current;
+    if (ids.has(noticeId)) return;
+    ids.add(noticeId);
+    void act('read', { failureNoticeId: noticeId }).catch(() => { ids.delete(noticeId); });
+  }, [act, identity]);
   const hostOffline = network !== 'unavailable'
     && status === 'online'
     && !!host.deviceId
@@ -234,5 +242,6 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   const serverMedia = online && state.verified && value.kind === 'ready' && value.group.serverBacked
     && typeof value.group.supportsGroupExecution === 'boolean' ? server.media : undefined;
   return !host.deviceId ? { ...server, server: true as const, hostOffline: false } : { state: value, reload, act, online, hostOffline, verified: value.kind === 'ready' && state.verified === true && (!notificationKey || state.verifiedNotification === notificationKey), server: false as const, listHidden: server.listHidden, loadOlder: undefined, loadReadingPage: undefined, loadingOlder: false, media: serverMedia, markRead,
+    markFailureRead: online && state.verified && value.kind === 'ready' && value.group.supportsFailureNoticeRead ? markFailureRead : undefined,
     uploadAttachment: undefined, pending: NO_PENDING, pendingAction: undefined, canQueue: false, threadMeta: undefined, followThread: undefined, shareToMain: undefined, react: undefined, reactors: undefined, listThreads: undefined, backfillThreads: undefined, threadsSyncing: false };
 }
