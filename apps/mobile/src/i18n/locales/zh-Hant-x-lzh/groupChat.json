@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "已隱群聊",
+    "empty": "並無已隱群聊",
+    "restore": "復顯",
+    "loading": "載入中…",
+    "conflict": "群聊顯隱有變，請重試。"
+  },
   "assistant": {
     "actingFor": "{{name}} · 代 {{person}}"
   },
@@ -649,6 +656,8 @@
     "nickname": "吾於此群之暱稱",
     "nicknameHint": "僅示於此群；留空則用個人暱稱。",
     "groupAvatarHint": "僅示於此群，不涉名籍與他群。復預設後用名籍之頭像。",
+    "changeGroupPicture": "更群頭像",
+    "resetGroupPicture": "顯成員頭像",
     "companionTitle": "{{name}} 於此群",
     "accessQuestion": "群中他人可如何使用 {{name}}？",
     "accessNoneTitle": "唯君可用",
@@ -678,6 +687,7 @@
     "changeAvatar": "易此群之頭像",
     "resetAvatar": "復預設頭像",
     "avatarFailed": "此群頭像未能更換，請再試。",
+    "groupPictureFailed": "群頭像未改，請復試。",
     "inviteLinkNote": "將連結傳予友人，彼確認後即加入。",
     "publicAddressHint": "此乃本群公開之址，眾人所分享者皆同一鏈。",
     "copy": "錄之",
@@ -749,5 +759,14 @@
     "unknownMember": "群中人",
     "you": "君",
     "formerMember": "已去"
+  },
+  "failureHint": {
+    "title": "復語未遂",
+    "one": "{{name}} 未克作復",
+    "oneAnonymous": "一語未復",
+    "many_one": "{{count}} 語未復",
+    "many_other": "{{count}} 語未復",
+    "inlineMany": "{{names}} 等 {{count}} 伴未克作復",
+    "dismissAll": "盡釋"
   }
 }

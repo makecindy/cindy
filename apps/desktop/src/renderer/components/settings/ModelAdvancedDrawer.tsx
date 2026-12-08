@@ -490,6 +490,12 @@ export function ModelAdvancedDrawer({
     }),
   );
   const fastSupport = planDetails ? planDetails.fast : primaryModel.supportsFastMode;
+  const engineFastSupport = chatAgents.map(agent => {
+    const model = row.byAgent[agent]!;
+    const details = subscriptionPlanModelDetails(provider, agent, model);
+    return { agent, state: details ? details.fast : model.supportsFastMode };
+  });
+  const fastMixed = engineFastSupport.some(({ state }) => state !== fastSupport);
   const codexModel = chatAgents.includes('codex') ? row.byAgent.codex : undefined;
   const ultrafastSupport = planDetails ? planDetails.ultrafast : codexModel
     ? codexModel.supportsUltrafastMode
@@ -685,10 +691,11 @@ export function ModelAdvancedDrawer({
                         const notes: string[] = [];
                         if (model) {
                           const details = subscriptionPlanModelDetails(provider, agent, model);
-                          const engineWindow = details ? details.contextWindow ?? 0 : model.contextWindow;
+                          const engineDefault = details ? details.contextWindow ?? 0 : model.contextWindow;
+                          const engineWindow = ctx.mixed ? model.contextWindowOverride ?? engineDefault : engineDefault;
                           const engineFast = details ? details.fast : model.supportsFastMode;
                           if (!supportsMillionContext && (ctx.limit === null || ctx.mixed) &&
-                              engineWindow > 0 && engineWindow !== engineWindowReference) {
+                              engineWindow > 0 && (ctx.mixed || engineWindow !== engineWindowReference)) {
                             notes.push(approxTokens(engineWindow));
                           }
                           if (
@@ -1182,12 +1189,21 @@ export function ModelAdvancedDrawer({
                         </Row>
                       ))}
                     <Row label="Fast" muted>
-                      <CapabilityValue
+                      {fastMixed ? <div className="flex flex-col items-end gap-1">
+                        {engineFastSupport.map(({ agent, state }) => (
+                          <span key={agent} className="inline-flex items-center gap-1.5">
+                            {AGENT_LABEL[agent]}
+                            <CapabilityValue state={state} label={t(
+                              `settings.providers.models.advanced.${state === true ? 'supported' : state === false ? 'unsupported' : 'undeclared'}`,
+                            )} />
+                          </span>
+                        ))}
+                      </div> : <CapabilityValue
                         state={fastSupport}
                         label={t(
                           `settings.providers.models.advanced.${fastSupport === true ? 'supported' : fastSupport === false ? 'unsupported' : 'undeclared'}`,
                         )}
-                      />
+                      />}
                     </Row>
                     <Row label={t('newChat.modelSelector.speed.ultrafast')} muted>
                       <CapabilityValue

@@ -191,6 +191,29 @@ describe('plugin engine account pool', () => {
     expect(h.login).not.toHaveBeenCalled();
   });
 
+  it('refreshes only the selected account quota from local settings', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const quota = (remainingPercent: number) => ({
+      updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent }],
+    });
+    h.usage.set(A, quota(73));
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    h.usage.set(B, quota(64));
+    const request = { action: 'read', providerId: PROVIDER, refreshUsageAccountId: B };
+    expect(() => parseSubscriptionAccountCommand(request, false)).toThrow();
+    const read = vi.spyOn(h.usage, 'get');
+    const status = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    status.mockClear();
+    try {
+      const view = await runPluginEngineAccountCommand(parseSubscriptionAccountCommand(request, true));
+      expect(read.mock.calls).toEqual([[B]]);
+      expect(status).not.toHaveBeenCalled();
+      expect([A, B].map(id => view.accounts.find(row => row.id === id)?.usage?.plugin?.windows?.[0]?.remainingPercent)).toEqual([73, 64]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it('shares a pending account probe between concurrent retries', async () => {
     await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);

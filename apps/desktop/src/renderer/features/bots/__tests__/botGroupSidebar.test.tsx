@@ -189,6 +189,22 @@ afterEach(() => {
 });
 
 describe('TeammatesSection group chats', () => {
+  it('finds and restores a personally hidden group from the sidebar display menu', async () => {
+    const hiddenGroups = vi.fn()
+      .mockResolvedValueOnce({ ok: true, groups: [{ id: 'hidden-group', name: 'Hidden project', revision: 3 }] })
+      .mockResolvedValueOnce({ ok: true, groups: [] });
+    window.electronAPI.maker.chatServer.hiddenGroups = hiddenGroups;
+    await renderSidebar();
+    expect(screen.queryByText('Hidden project')).toBeNull();
+    expect(hiddenGroups).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.lifecycle.hiddenGroups' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.list.unhideNamed:{"name":"Hidden project"}' }));
+    await screen.findByText('bots.groupChat.lifecycle.hiddenGroupsEmpty');
+    expect(hiddenGroups.mock.calls).toEqual([[{ type: 'list' }], [{ type: 'restore', id: 'hidden-group', revision: 3 }]]);
+    expect(mocks.refreshGroups).toHaveBeenCalledOnce();
+  });
+
   it('uses the server group result after stopping while preserving new failures and decisions', async () => {
     mocks.profiles = [bot('mimi', '咪咪', [{ id: 'failed-step', kind: 'group', role: 'group', groupId: 'g1' }])];
     mocks.islandActivity = new Map([['failed-step', { sessionId: 'failed-step', phase: 'error' }]]);

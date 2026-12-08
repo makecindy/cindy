@@ -7,6 +7,7 @@ import {
   type SharedTaskHostState,
 } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
+import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { clearSessionAttention } from '@/lib/sessionAttentionStore';
 import { SharedTaskButton } from '@/features/device-link/SharedTaskButton';
 import {
@@ -481,7 +482,7 @@ function ActiveSessionTaskMenu({
           <div className="shrink-0" data-task-menu-footer>
             {separator}
             {archived
-              ? item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
+              ? !isArchivedOrcaWorkerSession(session) && item('unarchive', onUnarchive, ownerActionsBlocked && !allowUnarchiveWhenWriteBlocked)
               : !empty && item('archived', onArchive, ownerActionsBlocked && !(allowArchiveWhenWriteBlocked && !guest))}
             {item('delete', onDelete, ownerActionsBlocked)}
           </div>

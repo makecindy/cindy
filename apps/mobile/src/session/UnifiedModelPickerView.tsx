@@ -678,7 +678,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   useEffect(() => {
     revealActiveSource();
   }, [activeFilter]);
-  const sourceTile = (item: SourceFilter) => {
+  const sourceTile = (item: SourceFilter, sourceLabel?: string) => {
     const selected = activeFilter === item.id;
     const remaining = item.quota?.remaining;
     return (
@@ -700,9 +700,18 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
           if (searching) p.onQuery("");
           p.onFilter(item.id);
         }}
-        style={({ pressed }) => [styles.sourceTile, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.sourceTile, sourceLabel && styles.sourceTileWithLabel, pressed && styles.pressed]}
         testID={`${p.testID}.source.${item.id}`}
       >
+        {sourceLabel ? (
+          <Text
+            numberOfLines={1}
+            style={styles.railDeviceName}
+            testID={`${p.testID}.sources.device.${item.remote?.deviceId}`}
+          >
+            {sourceLabel}
+          </Text>
+        ) : null}
         <View style={[styles.sourceTileBody, selected && styles.sourceTileSelected]}>
           {sourceMark(item, selected ? colors.ctaText : colors.textPrimary)}
           {typeof remaining === "number" ? (
@@ -738,18 +747,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       style={styles.rail}
       testID={`${p.testID}.sources`}
     >
-      {[...sources.pinned, ...sources.routes, ...sources.local].map(sourceTile)}
+      {[...sources.pinned, ...sources.routes, ...sources.local].map((item) => sourceTile(item))}
       {sources.devices.map((device) => (
         <Fragment key={device.deviceId}>
           <View style={styles.railDivider} />
-          <Text
-            numberOfLines={1}
-            style={styles.railDeviceName}
-            testID={`${p.testID}.sources.device.${device.deviceId}`}
-          >
-            {device.name}
-          </Text>
-          {device.filters.map(sourceTile)}
+          {device.filters.map((item, index) => sourceTile(item, index === 0 ? device.name : undefined))}
         </Fragment>
       ))}
     </ScrollView>
@@ -2292,6 +2294,11 @@ function makeStyles(colors: ThemeColors) {
       height: SOURCE_TILE,
       justifyContent: "center",
       width: SOURCE_TILE,
+    },
+    sourceTileWithLabel: {
+      flexDirection: "row",
+      minWidth: SOURCE_TILE,
+      width: "auto",
     },
     sourceTileBody: {
       alignItems: "center",

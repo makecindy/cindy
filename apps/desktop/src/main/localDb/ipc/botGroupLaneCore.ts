@@ -2,8 +2,8 @@ import path from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
   botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey,
-  chatGroupThreadRouteKey, groupLaneGuestPolicy, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
-  isReadOnlyProjectGroupLane, type ChatLaneAccess,
+  chatGroupThreadRouteKey, effectiveBotLanePermissionMode, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
+  type ChatLaneAccess,
 } from '../../../shared/botGroupChat.js';
 import { groupBotModelRoute, type GroupBotModelRouteOverride } from '../../../shared/groupBotSettings.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
@@ -159,12 +159,7 @@ export async function ensureBotGroupLane(
   owner.assertCurrent();
   if (!loaded.ok) return loaded;
   const routeFields = botSessionRouteFields(loaded.config, loaded.primaryRoute);
-  const guestPolicy = groupLaneGuestPolicy(routeKey);
-  if (isReadOnlyProjectGroupLane(routeKey)) {
-    routeFields.permissionMode = 'ask';
-  } else if (guestPolicy === 'auto' && routeFields.permissionMode === 'bypassPermissions') {
-    routeFields.permissionMode = 'auto';
-  }
+  routeFields.permissionMode = effectiveBotLanePermissionMode(routeFields.permissionMode, 'group', routeKey);
   const workspaceKind = wantedProject && !conversationOnly ? ('project' as const) : ('dialogue' as const);
   const now = Date.now();
   const sessionId = resolveBusinessSessionId(input.plan?.sessionId);

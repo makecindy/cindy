@@ -155,6 +155,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "ローカルアプリ · フルアクセス",
+    "clientPermissions": "ローカルアプリ · アプリのツールのみ",
+    "permissionsManaged": "このタスクの権限はローカルアプリが管理しています。",
     "createVisibleSessions": "Cindy に表示するセッションを作成",
     "createVisibleSessionsHint": "今後このアプリが開くセッションに適用します。メッセージは Cindy に保存され、オフにしても既存のセッションは残ります。",
     "saveFailed": "設定を保存できませんでした。もう一度お試しください。",
@@ -1490,6 +1493,7 @@
     "openPermissionInNewWindow": "新しいウインドウで開く"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "同時に実行できるターミナル数の上限に達しました。実行中のターミナルを一つ閉じてから再試行してください。",
     "taskActionSourceControlOff": "この操作を開始したパソコンではリモート操作が無効です。対象のタスクを開き、そこで直接操作してください。",
     "DEVICE_LINK_STANDBY": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
     "DEVICE_LINK_NOT_CONNECTED": "リモート接続の準備ができていません。ネットワークを確認してから再試行してください。",
@@ -2982,7 +2986,8 @@
           "zoomOut": "縮小",
           "exportFailed": "調整したアバターを書き出せませんでした"
         }
-      }
+      },
+      "myQrCode": "マイ QR コード"
     },
     "contactChange": {
       "phone": {
@@ -7966,7 +7971,26 @@
         "refusedNeedsApproval": "このデバイスの Agent-Net ID がクラウド上の記録と一致しないため Device Link にフォールバックしました。下から再参加するか、他のデバイスの「マイデバイス」でこのデバイスを削除してから再参加してください。",
         "refusedRejoin": "Agent-Net に再参加",
         "refusedRejoining": "再参加中…",
-        "refusedRejoinRequiresRemoval": "このデバイスの古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこのデバイスを削除してから、ここで「Agent-Net に再参加」を押してください。"
+        "refusedRejoinRequiresRemoval": "このデバイスの古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこのデバイスを削除してから、ここで「Agent-Net に再参加」を押してください。",
+        "unreadableCredentials": {
+          "bannerMessage": "このパソコンに暗号化保存された Agent-Net 認証情報を復号できません。通常の共有プロバイダーは Device Link 経由で引き続き利用できますが、暗号化 Agent-Net 機能は一時停止しています。",
+          "bannerMessageOnlyEncrypted": "このパソコンに暗号化保存された Agent-Net 認証情報を復号できません。暗号化専用モードが有効なため、ローカル認証情報をリセットするまで接続と共有は一時停止します。",
+          "bannerAction": "バックアップしてリセット",
+          "bannerDismiss": "通知を閉じる",
+          "cardHint": "システムの安全なストレージがローカルの Agent-Net 暗号化ファイルを復号できません（Windows 認証情報の変更後などに発生します）。通常の Device Link 接続と共有プロバイダーは引き続き利用できます。Agent-Net を復旧するにはローカル認証情報をバックアップしてリセットしてください。",
+          "cardHintOnlyEncrypted": "システムの安全なストレージがローカルの Agent-Net 暗号化ファイルを復号できません。暗号化専用モードが有効なため、ローカル認証情報をバックアップしてリセットするまで接続と共有は一時停止します。",
+          "cardAction": "ローカル認証情報をバックアップしてリセット",
+          "dialogTitle": "ローカル Agent-Net 認証情報をバックアップしてリセット",
+          "dialogIntro": "システムの安全なストレージがこのパソコンのローカル Agent-Net 暗号化ファイルを復号できません。",
+          "dialogStepBackup": "読み取れない暗号化ファイルは削除せず、このパソコン上に .bak バックアップとして名前変更して残します。",
+          "dialogStepRegenerate": "Cindy が新しいローカル Agent-Net 認証情報を作成し、このデバイスを自動で再接続します。",
+          "dialogStepReshare": "以前プライベート暗号化共有で参加した共有は再参加が必要になる場合があります。通常の共有プロバイダーは引き続き利用できます。",
+          "dialogOnlyEncryptedNote": "ローカル認証情報をリセットするまで、暗号化専用モードの制限は維持されます。",
+          "confirmAction": "認証情報をバックアップしてリセット",
+          "resetting": "リセット中…",
+          "resetDone": "読み取れない認証情報をバックアップし、再接続を開始しました",
+          "resetFailed": "ローカル Agent-Net 認証情報をリセットできませんでした"
+        }
       },
       "sshAccess": {
         "title": "自分の他のデバイスから SSH でこのコンピューターに接続することを許可",
@@ -12519,6 +12543,7 @@
       "processExited": "プロセスが終了しました (コード {{code}})",
       "processKilled": "プロセスが強制終了されました (シグナル {{signal}})",
       "restart": "再起動",
+      "capacityReached": "実行中のターミナル数が上限に達しました。実行中のターミナルを1つ閉じてから、もう一度お試しください。",
       "shellNotFound": "シェルが見つかりません: {{detail}}",
       "spawnFailed": "ターミナルを起動できません: {{detail}}",
       "restoreFailed": "ターミナルの出力を復元できませんでした。",
@@ -14305,6 +14330,9 @@
           "myProfile": "このグループでのプロフィール",
           "groupAvatar": "グループ内のアバターを変更",
           "groupAvatarHint": "このグループにのみ表示されます。アカウントや他のグループには影響しません。リセットするとアカウントのアバターに戻ります。",
+          "groupPicture": "グループ画像",
+          "changeGroupPicture": "グループ画像を変更",
+          "groupPictureHint": "グループの全員に表示されます。リセットするとメンバーのアバターを表示します。",
           "editProfile": "名前と画像を編集",
           "nickname": "このグループでの名前",
           "nicknameHint": "このグループだけに表示。空欄ならプロフィール名を使用します。",
@@ -14515,6 +14543,9 @@
         "dissolve": "グループを解散",
         "dissolveNote": "この操作は取り消せません。全員がメッセージを送信できなくなり、進行中の作業は停止し、招待は無効になります。メンバーはこれまで閲覧できた履歴を引き続き確認できます。",
         "hide": "自分のリストから削除",
+        "hiddenGroups": "非表示のグループチャット",
+        "hiddenGroupsEmpty": "非表示のグループチャットはありません",
+        "unhide": "再表示",
         "hideNote": "すべての自分のデバイスでリストからこのチャットを削除します。メンバーの状態、履歴、進行中の作業、他のメンバーには影響しません。",
         "leave": "グループを退出",
         "leaveNote": "あなたとあなたの仲間がグループから退出します。新しいメッセージは届かなくなり、グループの履歴を閲覧できなくなります。",
@@ -14535,6 +14566,15 @@
           "release": "リリース",
           "repo": "リポジトリ"
         }
+      },
+      "failureHint": {
+        "title": "返信に失敗",
+        "one": "{{name}} の返信に失敗",
+        "oneAnonymous": "1 件の返信に失敗",
+        "many_one": "{{count}} 件の返信に失敗",
+        "many_other": "{{count}} 件の返信に失敗",
+        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
+        "dismissAll": "すべてクリア"
       }
     },
     "joined": {
@@ -14889,6 +14929,30 @@
         "backupFailed": "元の資料をバックアップできず、修正は適用されていません。ディスクの空き容量を確認して再試行してください。",
         "saveFailed": "仲間はまだ復元されていません。編集内容はここに残っています。再試行してください。",
         "reload": "再読み込み"
+      },
+      "sync": {
+        "label": "クラウド同期",
+        "onHint": "会話・プロフィール・記憶のコピーをクラウドに保存し、別のパソコンやこのパソコンがオフラインのときも続けられます",
+        "offHint": "このパソコンだけで動作し、会話やプロフィールはクラウドを経由しません",
+        "clearing": "このパソコンだけで動作 · クラウドに保存された内容を削除中…",
+        "cleared": "このパソコンだけで動作 · クラウドに保存された内容は削除済み",
+        "clearAction": "クラウドに保存された内容を削除",
+        "offTitle": "「{{name}}」のクラウド同期をオフにしますか？",
+        "offDescription": "{{name}} はこのパソコンだけで動作し、会話・プロフィール・記憶・スキルはアップロードされなくなります。ほかのデバイスからはデバイス連携でアクセスします。",
+        "offDescriptionClear": "{{name}} はこのパソコンだけで動作し、会話・プロフィール・記憶・スキルはアップロードされなくなります。ほかのデバイスからはデバイス連携でアクセスします。メッセージの添付ファイルは、サーバーが対応してから完全に削除されます。",
+        "offLimits": "オフの間、{{name}} はグループチャットに参加できず、メインのパソコンも変更できません。このパソコンがオフラインのときは、ほかのデバイスから見えません。",
+        "offClear": "クラウドに保存済みの会話とプロフィールも削除する",
+        "offConfirm": "同期をオフ",
+        "onTitle": "「{{name}}」のクラウド同期をオンにしますか？",
+        "onDescription": "プロフィール・記憶・スキルを再アップロードします。クラウドに同期されるのはオンにした後の会話だけです。",
+        "onConfirm": "同期をオン",
+        "clearTitle": "「{{name}}」のクラウドに保存された内容を削除しますか？",
+        "clearDescription": "クラウドに保存された会話・プロフィール・記憶・スキルを削除します。このパソコンの記録はそのまま残ります。メッセージの添付ファイルは、サーバーが対応してから完全に削除されます。",
+        "clearConfirm": "削除",
+        "notHere": "クラウド同期は {{name}} が動いているパソコンでのみ変更できます",
+        "offline": "クラウドに接続できません。しばらくしてからもう一度お試しください",
+        "stillClearing": "クラウドの内容を削除中です。完了してから同期をオンにしてください",
+        "failed": "{{name}} のクラウド同期を変更できませんでした。しばらくしてからもう一度お試しください"
       }
     },
     "market": {
@@ -17364,7 +17428,13 @@
       "saveEdit": "テキストを保存"
     },
     "sharedProviderCredential": {
-      "description": "このタスクは共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。「このセッションで常に許可」を選ぶと、このタスクで共有に伴う認証情報の確認を繰り返しません。権限モードやプランモードを変更するか Cindy を終了すると、再度確認します。"
+      "description": "このタスクは共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。「このセッションで常に許可」を選ぶと、このタスクで共有に伴う認証情報の確認を繰り返しません。権限モードやプランモードを変更するか Cindy を終了すると、再度確認します。",
+      "descriptionWithOwner": "このタスクは {{name}} から共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。",
+      "sessionApprovalHint": "このタスクでは以降の認証情報確認を省略します。権限モードやプランモードの変更、または Cindy の終了後は再度確認が必要です。",
+      "trustHint": "{{name}} を信頼して毎回確認しない",
+      "trustHintWithProvider": "{{name}}（{{provider}}）を信頼して毎回確認しない",
+      "trustScope": "このパソコンのこの共有にのみ適用されます。「設定 → プロバイダー」からいつでもオフにできます。",
+      "trustAction": "信頼して許可"
     },
     "mediaDownload": {
       "title": "生成されたメディアをダウンロードしますか？",
@@ -18175,6 +18245,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "messageNotSent": "メッセージは送信されませんでした。",
       "sharedTurnBusy": "メッセージは送信されませんでした。Agent を実行しているパソコンが前のメッセージをまだ処理しています。しばらくしてから再試行してください。",
@@ -18275,6 +18346,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterruptedWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。「再試行」を押してください。",
       "streamInterruptedNoRetryWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。しばらくしてからもう一度お試しください。",
+      "upstreamServerErrorWithProvider": "{{provider}} のサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusErrorWithProvider": "{{provider}} のサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "modelAccessDeniedWithProvider": "現在の {{provider}} アカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、アクセス権を確認してください。",
       "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",
@@ -19276,6 +19348,7 @@
       "mailRemoveAttachment": "{{name}}を削除",
       "mailUpdated": "更新済みの下書き（読み取り専用）",
       "mailLegacy": "下書きの履歴（読み取り専用）",
+      "mailSending": "送信中…",
       "taskAutoArchived": "「{{title}}」をアーカイブしました",
       "taskAutoArchivedUndo": "元に戻す",
       "taskAutoArchivePending": "このタスクを離れると自動アーカイブします",
@@ -19353,6 +19426,13 @@
       "untitled": "名称未設定のタスク",
       "startedOne": "開始したタスク",
       "handedToOne": "引き継ぎ先",
+      "orcaHandedTo": "担当：",
+      "orcaSeparator": ", ",
+      "orcaAnd": " と ",
+      "orcaUnnamed_one": "名前のない Worker {{count}} 人",
+      "orcaUnnamed_other": "名前のない Worker {{count}} 人",
+      "orcaMore": "ほか全 {{count}} 人の Worker",
+      "orcaCollapse": "折りたたむ",
       "status": {
         "running": "実行中",
         "needsAction": "確認待ち",
@@ -19514,7 +19594,19 @@
       "costHint": "大きなウィンドウはより多くの内容を保持できますが、費用が増える場合があります。",
       "technical": "技術情報",
       "auto": "自動圧縮",
-      "autoHelp": "Codex は圧縮のしきい値に近づくとコンテキストを自動で整理します。"
+      "autoHelp": "Codex は圧縮のしきい値に近づくとコンテキストを自動で整理します。",
+      "breakdownTitle": "内訳",
+      "breakdownEstimated": "推定値",
+      "breakdownTopItems": "主な消費項目",
+      "breakdownNote": "カテゴリおよび上位項目の数値はローカル履歴に基づく推定値です。総トークン数はモデルランタイムの報告に準拠します。",
+      "breakdownCategoryUser": "ユーザー",
+      "breakdownCategoryAssistant": "アシスタント",
+      "breakdownCategoryTools": "ツール",
+      "breakdownCategoryMedia": "メディア",
+      "breakdownCategoryUnattributed": "未分類",
+      "breakdownTruncatedBadge": "切り詰め済み",
+      "breakdownTruncatedNote": "保存時に一部のツール出力が切り詰められたため、保存された断片のみで推定されています。未計上分は「未分類」に含まれます。",
+      "breakdownJumpHint": "チャット内のメッセージへ移動"
     },
     "contextWindowBudget": {
       "menuTitle": "このタスクのコンテキストウィンドウ",
@@ -19930,6 +20022,7 @@
       "taskInfo": {
         "harness": "Harness アイコン",
         "project": "プロジェクトアイコン",
+        "projectPinnedHint": "ピン留めでは常に表示",
         "projectName": "プロジェクト名",
         "automation": "自動化アイコン",
         "teammate": "仲間のアバター",
@@ -20949,6 +21042,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "不明",
     "off": "オフ",
     "minimal": "最小",
     "low": "低",
@@ -23381,6 +23475,10 @@
       "remoteCodexNoSourceDescription": "デバイス「{{device}}」には Codex で利用可能なモデルソースが接続されていないため、ここからセッションを開始できません。そのデバイスで {{appName}} を開き、「設定 → プロバイダー」で OpenAI にログインするか他のソースを接続してから再試行してください。",
       "remoteCcNoSourceTitle": "リモートデバイスに利用可能な Claude ソースがありません",
       "remoteCcNoSourceDescription": "デバイス「{{device}}」には利用可能な Claude モデルソースが接続されていないため、ここからセッションを開始できません。そのデバイスで {{appName}} を開き、「設定 → プロバイダー」でソースを接続してから再試行してください。",
+      "remoteModelUnavailableTitle": "このモデルを使用できません",
+      "remoteModelUnavailableDescription": "現在、このモデルを読み込めません。しばらくしてから再試行するか、別のモデルを選んで続けてください。",
+      "remotePiNoSourceTitle": "リモートデバイスに利用可能な Pi ソースがありません",
+      "remotePiNoSourceDescription": "デバイス「{{device}}」には利用可能な Pi モデルソースが接続されていないため、ここからセッションを開始できません。そのデバイスで {{appName}} を開き、「設定 → プロバイダー」でソースを接続してから再試行してください。",
       "gotIt": "OK"
     },
     "fileTypes": {
@@ -26294,6 +26392,7 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "残りの利用枠を更新",
     "managementUnavailable": "このウィンドウではサブスクリプションアカウントを管理できません。",
     "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",
     "pluginLoginBusy": "ログイン中です。完了するまでお待ちください。",
@@ -26838,7 +26937,32 @@
     "keepEditing": "編集を続ける",
     "discard": "破棄",
     "colors": {
-      "default": "標準色（テーマに合わせる）"
+      "default": "標準色（テーマに合わせる）",
+      "soft": "ソフト",
+      "vivid": "鮮やか",
+      "gradient": "グラデーション",
+      "peach": "ピーチ",
+      "apricot": "アプリコット",
+      "butter": "バター",
+      "lime": "ライム",
+      "mint": "ミント",
+      "aqua": "アクア",
+      "sky": "スカイ",
+      "periwinkle": "ペリウィンクル",
+      "lilac": "ライラック",
+      "orchid": "オーキッド",
+      "sakura": "桜色",
+      "rosy": "ローズ",
+      "gradient-sunset": "夕焼け",
+      "gradient-glow": "夕霞",
+      "gradient-grape": "グレープ",
+      "gradient-ocean": "オーシャン",
+      "gradient-forest": "フォレスト",
+      "gradient-lime": "ライム",
+      "gradient-rainbow": "虹",
+      "gradient-holo": "ホログラム",
+      "gradient-polar": "極地",
+      "gradient-tropic": "トロピカル"
     },
     "directories": "プロジェクトのディレクトリ",
     "directoriesHint": "このプロジェクトの全タスクに次のターンから適用されます。タスク固有の既存ディレクトリは保持されます。",

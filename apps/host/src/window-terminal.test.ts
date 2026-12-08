@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createHostWindowTerminal } from './window-terminal.ts';
+import { routeHostTerminal } from './ipc-bindings/terminal.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
 import type { AddressInfo } from 'node:net';
@@ -156,7 +157,23 @@ test('a fresh window can attach to retained running and exited PTYs at capacity 
   pty.exit(13);
   const running = await create('running');
   for (const index of Array.from({ length: 9 }, (_, index) => index)) await create('running-' + index);
-  await assert.rejects(create('new'), /TERMINAL_JOB_LIMIT/);
+  const createNewTab = () => routeHostTerminal({
+    pathname: '/api/terminal/create', body: { id: 'new', cwd, owner: stamp('owner') },
+    trustedNativeClient: true, held: false, service: terminal,
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await createNewTab();
+    assert.deepEqual(reply.finalizeReply!(), {
+      status: 409,
+      body: { error: 'TERMINAL_JOB_LIMIT', message: 'TERMINAL_JOB_LIMIT' },
+    });
+    const jobs = await invoke('/api/terminal/list') as PtySnapshot[];
+    assert.equal(jobs.filter(job => job.status !== 'exited').length, 10);
+  }
+  await invoke('/api/terminal/dispose', { id: 'running-0' });
+  const recovered = await createNewTab();
+  assert.equal(recovered.status, 200);
+  assert.equal((recovered.body as PtySnapshot).id, 'new');
   fs.rmdirSync(cwd);
   assert.deepEqual(await create('running'), running);
   const reattached = await create('exited');

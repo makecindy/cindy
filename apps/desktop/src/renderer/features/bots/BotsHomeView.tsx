@@ -600,7 +600,7 @@ export function BotSettings({
             </div>
             {!isRemote ? (
               <>
-                <BotHomeComputerSetting bot={bot} />
+                <BotHomeComputerSetting bot={bot} cloudSync />
                 <CindyMergeSetting bot={bot} />
               </>
             ) : cloudCompanionAt(cloud, target.deviceId!, bot.id) ? (

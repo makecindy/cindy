@@ -1,7 +1,7 @@
 import { useEffect, useRef, useMemo, useState, type ReactNode } from 'react';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
-import { AtSign, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserPlus } from 'lucide-react-native';
+import { AtSign, Camera, Check, Ellipsis, Plus, Reply, SlidersHorizontal, UserPlus } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
 import { BOT_GROUP_NAME_MAX_CHARS, type BotGroupMemberView, type BotGroupRemoteActionId, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
@@ -149,6 +149,16 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   };
 
   const identityOf = (member: BotGroupMemberView) => identityFor(member.botId, member.name);
+  const heroAvatar = <BotGroupDuoAvatar deviceId={host.deviceId} members={group.members.map(identityOf)} online={online}
+    picture={{ name: group.name, url: group.avatarUrl ?? null }} />;
+  const canChangePicture = writable && direct && group.conversationKind !== 'direct' && group.supportsGroupAvatar === true;
+  const changePicture = (reset: boolean) => void run(async () => {
+    if (reset) { await management!.act('group-avatar', { avatar: null }); return; }
+    const picked = await pickGroupAvatar();
+    if (!picked) return;
+    try { await management!.act('group-avatar', { avatar: await chat.uploadAvatar(picked) }); }
+    finally { picked.release(); }
+  }, 'groupChat.groupSettings.groupPictureFailed');
   const avatar = (identity: BotGroupIdentity, size = BOT_GROUP_ROW_AVATAR_SIZE) =>
     <BotGroupAvatar deviceId={host.deviceId} identity={identity} size={size} online={online} />;
 
@@ -240,7 +250,15 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
           <Text style={styles.retryText}>{t('groupChat.settings.retry')}</Text></Pressable> : null}
       </View> : null}
       <View style={styles.hero} testID="botGroup.settings.hero">
-        <BotGroupDuoAvatar deviceId={host.deviceId} members={group.members.map(identityOf)} online={online} />
+        {canChangePicture ? <BotGroupMenu title={k('changeGroupPicture')} accessibilityLabel={k('changeGroupPicture')} disabled={busy} testID="botGroup.settings.groupPicture"
+          sections={[{ id: 'picture', options: [{ id: 'pick', title: k('changeGroupPicture') }, ...(group.avatarUrl ? [{ id: 'reset', title: k('resetGroupPicture') }] : [])] }]}
+          onSelect={id => changePicture(id === 'reset')}>
+          {open => <Pressable accessibilityRole="button" accessibilityLabel={k('changeGroupPicture')} onPress={open} disabled={busy} hitSlop={8}
+            testID="botGroup.settings.groupPictureButton" style={({ pressed }) => pressed && mobileInteractionStyles.pressed}>
+            {heroAvatar}
+            <View style={styles.pictureBadge}><Camera size={iconSize.xs} color={colors.textSecondary} /></View>
+          </Pressable>}
+        </BotGroupMenu> : heroAvatar}
         <View style={styles.flex}>
           <Text accessibilityRole="header" style={styles.heroName}>{group.name}</Text>
           <Text style={styles.heroMeta}>{[t('groupChat.memberCount', { count }), roleLabel].filter(Boolean).join(' · ')}</Text>
@@ -629,6 +647,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   retry: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
   retryText: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
   hero: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  pictureBadge: { position: 'absolute', right: -2, bottom: -2, width: iconSize.xs + spacing.sm, height: iconSize.xs + spacing.sm, alignItems: 'center', justifyContent: 'center',
+    borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, backgroundColor: colors.surfaceElevated },
   heroName: { color: colors.textPrimary, fontSize: typeScale.subtitle, lineHeight: lineHeight.subtitle, fontWeight: fontWeight.medium },
   heroMeta: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   invite: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.md,
