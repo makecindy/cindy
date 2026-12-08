@@ -14,8 +14,6 @@ import {
 } from '../active-catalog.js';
 import { deriveAvailableModels } from '../catalog-to-descriptors.js';
 
-// Contract fixture extracted from cindy-server#581 providers.json at df0c1bd5b07e.
-// Keep this independent of bundled values: remote data must survive a future registry revision.
 function serverCatalog(): Catalog {
   const five = ['low', 'medium', 'high', 'xhigh', 'max'];
   const raw = structuredClone(BUNDLED_CATALOG);
@@ -64,7 +62,6 @@ function accept(incoming: Catalog) {
   setActiveCatalog(mergeWithBundled(incoming), { authorityCatalog: incoming });
 }
 
-/** OpenAI 订阅成员只来自账号清单；Server Registry 只为账号返回的型号补资料。 */
 function seedCodexAccount(...ids: string[]): void {
   setDiscoveredCodexModels(
     ids.map((id) => ({ id, name: id, contextWindow: 272000, efforts: [], defaultEffort: null })),
@@ -115,7 +112,6 @@ describe('Server catalog updates with independent Cindy native protocols', () =>
     expect(openai.models.codex!.find((model) => model.id === 'gpt-6-astra')?.contextWindowMax).toBe(
       300000,
     );
-    // An explicit Pi override is independent of the Codex/root window.
     expect(openai.models.pi!.find((model) => model.id.endsWith('gpt-6-astra'))?.contextWindow).toBe(
       272000,
     );
@@ -139,13 +135,11 @@ describe('Server catalog updates with independent Cindy native protocols', () =>
       piApi: 'openai-responses',
       contextWindow: 1234567,
     });
-    // Cindy AI serves Responses and Messages for Gemini: those engines start enabled.
     expect(models.codex.defaultEnabled).not.toBe(false);
     expect(models['claude-code'].defaultEnabled).not.toBe(false);
     const comparison = modelProtocolComparison(gateway, models);
     expect(comparison.forAgent('pi')?.mode).toBe('matching');
     expect(comparison.forAgent('codex')?.mode).toBe('matching');
-    // Matching the model at the outbound end does not erase a local bridge conversion.
     expect(
       modelProtocolComparison(gateway, {
         codex: {

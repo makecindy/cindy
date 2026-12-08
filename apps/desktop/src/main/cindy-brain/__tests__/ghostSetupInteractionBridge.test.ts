@@ -142,7 +142,6 @@ describe('GhostSetupInteractionBridge', () => {
     expect(bridge.submitInline('request-1', {})).toBe(false);
     expect(onCommand).not.toHaveBeenCalled();
 
-    // The retained entry still owns the delayed visual dismissal.
     expect(bridge.close('request-1', 'ready')).toBe(true);
     expect(broadcast).toHaveBeenLastCalledWith(MAKER_PUSH.INTERACTION_DISMISSED, {
       sessionId: 'session-1',
@@ -608,10 +607,6 @@ it('projects MCP form requests to existing read-only Desktop guidance without th
   expect(result?.requestId).not.toBe(requestId);
 });
 
-// Basis: Same-account remote controllers need the full ghost_grant_confirm snapshot when the host opts in with remoteConfirmSupported: true, while bounding inline previews well below Device Link's 4 MiB message cap and stripping unknown fields.
-// Coverage gap: Projection tests only covered unflagged ghost_grant_confirm and never exercised remoteConfirmSupported: true passthrough or oversized preview omission.
-// Minimal failing input: projectInteractionRequestForRemote({ kind: 'ghost_grant_confirm', remoteConfirmSupported: true, requestId: 'ghost-grant-1', items: [{ previewDataUrl: 'data:image/png;base64,' + 'A'.repeat(5_500_000) }] }).
-// Tier: unit
 it('preserves remote-capable ghost_grant_confirm snapshots while bounding inline previews for Device Link', () => {
   const smallPreview = `data:image/png;base64,${'A'.repeat(1024)}`;
   const hugePreview = `data:image/png;base64,${'B'.repeat(5_500_000)}`;
@@ -651,7 +646,6 @@ it('preserves remote-capable ghost_grant_confirm snapshots while bounding inline
   expect(totalPreviewBytes).toBeLessThanOrEqual(256 * 1024);
   expect(Buffer.byteLength(JSON.stringify(projected), 'utf8')).toBeLessThan(300 * 1024);
 
-  // Response-wide budget across GET_PENDING_INTERACTIONS: 16 preview-heavy grants share one 256 KiB preview cap.
   const multiGrantPending = Array.from({ length: 16 }, (_, idx) => ({
     requestId: `ghost-grant-${idx}`,
     request: {
@@ -683,7 +677,6 @@ it('preserves remote-capable ghost_grant_confirm snapshots while bounding inline
   expect(responsePreviewBytes).toBeLessThanOrEqual(256 * 1024);
   expect(Buffer.byteLength(JSON.stringify(projectedList), 'utf8')).toBeLessThan(512 * 1024);
 
-  // Mobile and unclassified controllers omit inline previewDataUrl thumbnails while keeping uniform ghost-grant-* IDs and file metadata.
   const mobilePending = projectPendingInteractionsForRemote(multiGrantPending.slice(0, 2), true, {
     includeGhostGrantPreviews: false,
   });

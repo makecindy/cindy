@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const remoteControlSettings = defineSettings({
   relay: {
     id: 'remoteControl.relay',
@@ -27,12 +26,15 @@ export const remoteControlSettings = defineSettings({
     targetId: 'settings-search-target-remote-devices',
     titleKey: 'settings.remoteControl.sections.myDevices',
     sectionKey: 'settings.sections.remoteControl',
-    // 「重新加入」: a removed computer's own card offers it here, so searching for it lands on this card.
-    keywordKeys: ['settings.devices.delete', 'settings.devices.deleteTitle', 'settings.devices.rejoin.action', 'settings.devices.rejoin.hint'],
+    keywordKeys: [
+      'settings.devices.delete',
+      'settings.devices.deleteTitle',
+      'settings.devices.rejoin.action',
+      'settings.devices.rejoin.hint',
+      'settings.remoteControl.myDevices.identityUntrustedHint',
+    ],
     aliases: ['device link', 'devices', 'device management', '设备互联', '我的设备', '设备列表', '设备管理'],
   },
-  // 「我的设备」里的「云主机」一行:开通、查看进度与管理都在账号中心完成,这里只是入口。
-  // 只有组织成员才有云主机入口(useCloudComputerEntry),个人账号搜不到这一行。
   cloudComputer: {
     id: 'remoteControl.cloudComputer',
     isVisible: ({ mode, membershipKind }) => mode === 'cloud' && membershipKind === 'org',
@@ -40,7 +42,6 @@ export const remoteControlSettings = defineSettings({
     targetId: 'settings-search-target-remote-devices',
     titleKey: 'settings.remoteControl.cloudComputer.title',
     sectionKey: 'settings.remoteControl.sections.myDevices',
-    // 按钮名在各语言里都能搜到(添加云主机 / 查看进度 / 管理云主机)。
     keywordKeys: [
       'settings.remoteControl.cloudComputer.actions.addCloud',
       'settings.remoteControl.cloudComputer.actions.preparingCloud',
@@ -48,7 +49,6 @@ export const remoteControlSettings = defineSettings({
     ],
     aliases: ['cloud computer', 'cloud desktop', 'cloud host', '云主机', '云电脑'],
   },
-  // 「这台电脑」卡片里的远程终端开关（默认关闭；同账号设备经 Device Link 发起轻量交互式终端）。
   remoteTerminal: {
     id: 'remoteControl.remoteTerminal',
     isVisible: ({ mode }) => mode === 'cloud',
@@ -60,7 +60,6 @@ export const remoteControlSettings = defineSettings({
     sectionKey: 'settings.remoteControl.sections.myDevices',
     aliases: ['remote terminal', 'terminal', 'remote cli', 'shell', 'pty', '远程终端', '终端', '命令行'],
   },
-  // 「这台电脑」卡片里的 SSH 访问(只在 macOS / Linux、非托管云实例上有;主开关关着时落到「我的设备」)。
   sshAccess: {
     id: 'remoteControl.sshAccess',
     isVisible: ({ mode, platform, managedCloudInstance }) =>

@@ -65,7 +65,6 @@ export function createHostLearnApply(scope: Storage, authorId: string) {
         await io.mkdir(path.dirname(into));
         await io.write(into, copy.bytes, (copy.stat.mode & 0o100n) !== 0n);
       }
-      // This copy belongs to the install transaction, outside the owner's Learn staging tree.
       checkStage();
       const copied = await collectLearnProposalFiles(stage);
       checkStage();

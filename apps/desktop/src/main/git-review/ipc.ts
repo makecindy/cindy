@@ -1,10 +1,3 @@
-/**
- * git-review IPC handlers.
- *
- * M1 exposes read-only status/diff data. Future write operations must enter
- * gitRepoWriteQueue before mutating index/HEAD/refs.
- */
-
 import { promises as fs } from 'node:fs';
 
 import { ipcMain, shell } from 'electron';
@@ -106,8 +99,6 @@ const defaultGitReviewDeps: GitReviewDeps = {
   readDiffs,
 };
 
-// Only panel reads opt into SVN. Git writes and Reviewer evidence keep their
-// original Git-only resolver, even if an older controller requests a write.
 export const panelReadDeps: GitReviewDeps = {
   resolveScope: id => resolveReviewScope(id, undefined, 'git-and-svn'),
   readStatus: scope => scope.vcs === 'svn' ? readSvnStatus(scope) : readStatus(scope),
@@ -303,10 +294,6 @@ export async function readReviewMarkdownPreview(
     request,
     scope.source === 'remote' ? createSshPreviewReaderDeps(scope) : {},
   );
-  // Repository Markdown is rendered with privileged links disabled in the
-  // renderer. Clearing a controlled-side baseDir is an additional boundary:
-  // future renderer changes cannot reinterpret an SSH path as a controller
-  // local file origin.
   return scope.source === 'remote' ? { ...preview, baseDir: null } : preview;
 }
 

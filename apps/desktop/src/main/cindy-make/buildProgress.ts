@@ -1,7 +1,6 @@
 import { parseCindyMakeBuildOutput } from '../../shared/cindyMakeBuildDiagnostic.js';
 import type { CindyMakePersonalBuildState } from '../../shared/cindyMakeSession.js';
 
-/** Buffer complete lines so split credentials are scrubbed before the UI sees them. */
 export function createMakeBuildLineOutput(onLine?: (line: string) => void) {
   let pending = '';
   let dropping = false;
@@ -33,7 +32,6 @@ export function createMakeBuildLineOutput(onLine?: (line: string) => void) {
   };
 }
 
-/** Coalesce noisy processes to one latest line per second and drain before the next stage. */
 export async function runMakeBuildStep(
   state: CindyMakePersonalBuildState,
   signal: AbortSignal,

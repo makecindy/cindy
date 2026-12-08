@@ -57,8 +57,6 @@ async function setup(agentKind: 'claude-code' | 'pi' | 'codex' | 'acp', origin?:
 const dismissedIds = (s: Awaited<ReturnType<typeof setup>>) => s.events.filter((e) => e.type === 'interaction_dismissed')
   .map((e) => (e.data as { requestId: string }).requestId);
 
-// Unit regression: a Host without a dispatcher must deliver a late channel answer
-// when another turn is active, without attaching the old question's reply observer.
 it('steers a late channel answer into a running standalone session', async () => {
   const s = await setup('codex', { kind: 'user' });
   const onDispatching = vi.fn();
@@ -74,8 +72,6 @@ it('steers a late channel answer into a running standalone session', async () =>
 });
 
 describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned async questions', (agentKind) => {
-  // Regression: obsolete cards should be explicitly withdrawn without consuming useful questions
-  // or an answer already admitted. Entry: production Session methods; tier: unit.
   it('lists each question and withdraws only obsolete questions after work ends', async () => {
     const s = await setup(agentKind);
     try {
@@ -100,7 +96,6 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
     } finally { await s.session.close(); }
   });
 
-  // Unit regression: the session may have moved on by the time an App answers the card.
   it('delivers a late answer with the originating turn identity', async () => {
     const origin = { kind: 'user', surface: 'im' } as const;
     const s = await setup(agentKind, origin);
@@ -226,8 +221,6 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
     } finally { await s.session.close(); }
   });
 
-  // Regression: generic Session inputs include automation and worker reports; the user is absent.
-  // Entry: real Session send/steer, minimum one unanswered question; tier: unit.
   it.each(['steer', 'send'] as const)('retains questions across unclassified or automatic %s', async (action) => {
     const s = await setup(agentKind);
     try {
@@ -281,7 +274,6 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
       s.end(); await flush();
       await expect(s.session.submitAsyncQuestionAnswer(id, answer)).resolves.toBe(true);
       expect(dispatch.mock.calls[1][0]).toBe(dispatch.mock.calls[0][0]);
-      // The Host stores this readable copy; the model's copy stays in the first argument.
       expect(dispatch.mock.calls[0][3]).toBe('> Which scope?\n\nBoth');
       s.resolvers[0](answer);
       await flush();
@@ -301,8 +293,6 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
     } finally { await s.session.close(); }
   });
 
-  // Issue #13109: pure-image async answers must not be dropped when text answers are empty.
-  // Entry: public Session.submitAsyncQuestionAnswer + fallback steer; tier: unit.
   it('delivers pure-image async answers with image attachments and no path text', async () => {
     const s = await setup(agentKind);
     try {
@@ -343,8 +333,6 @@ it('keeps Codex on its native question entry', async () => {
   } finally { await s.session.close(); }
 });
 
-// Receipt IDs must be the actual independently withdrawable IDs, including repeated titles.
-// Entry: public Session tool method and manager; tier: unit.
 it.each(['claude-code', 'pi'] as const)('%s returns each request ID and current pending count', async (agentKind) => {
   const s = await setup(agentKind);
   try {
@@ -359,8 +347,6 @@ it.each(['claude-code', 'pi'] as const)('%s returns each request ID and current 
   } finally { await s.session.close(); }
 });
 
-// #14423: a running ACP turn cannot steer. Exercise the public Session card,
-// answer admission and withdrawal entries with a host-owned queue (unit).
 it('admits a running ACP answer once to the host queue and discards a withdrawn answer', async () => {
   const s = await setup('acp');
   try {

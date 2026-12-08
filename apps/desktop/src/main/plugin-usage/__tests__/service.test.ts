@@ -67,8 +67,6 @@ afterEach(async () => {
 });
 const capture = () => service.capture(identity)!;
 
-// 通用调用统计：同一宿主调用的工具派发及投递共享身份，旧工具记录保留类型。
-// 现有 fixture 只覆盖工具派发；最小回归是两次接受同一个真实宿主 ID。
 it('records invocation kinds without counting a tool and its child delivery twice', async () => {
   await service.bind(identity);
   const handle = capture();

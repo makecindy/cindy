@@ -42,7 +42,6 @@ type DeliveryPorts = {
   log: Pick<Logger, 'warn' | 'info'>;
 };
 
-/** One gateway for event publication, hook requests and authenticated sandbox replies. */
 export function createSubscriptionGatewayReader(ports: DeliveryPorts) {
   const { getGhostRuntime, availableGhosts, listGhostNotificationCandidates, findGhostNotificationTarget,
     sendToGhostLogic, broadcastGhostWindowPush, ghostOwnerScope, log } = ports;
@@ -61,7 +60,6 @@ export function createSubscriptionGatewayReader(ports: DeliveryPorts) {
         },
         sendToGhost: (ghostId, payload, synchronousInstall) => {
           const ghost = synchronousInstall ?? findGhostNotificationTarget(ghostId);
-          // 适配:底层返回 false 表示投递失败(网关契约是抛错 → 走缓冲/熔断)。
           if (!ghost?.enabled || ('topic' in payload && !ghost.manifest.subscribe?.topics?.includes(payload.topic))
             || !sendToGhostLogic(installedGhostStoragePart(ghost), payload)) {
             throw new Error('ghost pipe send failed');
@@ -95,12 +93,10 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
   isGhostOwnerStampCurrent(stamp: DataOwnerPushStamp | undefined): boolean;
   findGhostForInstanceId(id: string, namespace?: string | null): InstalledGhost | null;
   modelRouteSources(): Parameters<typeof isGhostCardModelRouteAvailable>[1];
-  /** Optional best-effort Node worker pre-warm for latency-sensitive runtime hooks. */
   warmNodeWorker?(ghost: InstalledGhost): Promise<void>;
   onRuntimeControlApplied?(pluginId: string, sessionId: string): void;
 }
 
-/** 花名册广播时刷新默认生效快照:只在装卸/启停/换版的通知点做一次全量,派发不扫描。 */
 export function setRuntimePluginDefaultsFrom(ghosts: readonly InstalledGhost[]): void {
   setRuntimePluginDefaults(runtimePluginDefaultTargets(ghosts, installedGhostStoragePart));
 }
@@ -108,22 +104,12 @@ export function setRuntimePluginDefaultsFrom(ghosts: readonly InstalledGhost[]):
 export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   const { availableGhosts, findGhostNotificationTarget, getGhostOwnerPushStamp,
     isGhostOwnerStampCurrent, findGhostForInstanceId, log } = ports;
-  // 默认生效的纯优化插件由花名册写入快照:这里在宿主创建时先填一次(两个进程各自启动),
-  // 之后由花名册变化点刷新;派发只读快照,不在请求路径上枚举安装目录。
   try {
     setRuntimePluginDefaultsFrom(availableGhosts());
   } catch (error) {
     log.warn('runtime plugin defaults unavailable at startup', error);
   }
   const { getGhostSubscriptionGateway, dropGhost } = createSubscriptionGatewayReader(ports);
-  /**
-   * 会话是否在订阅事件的投递范围。默认只允许非 Orca 用户主任务；session-switch
-   * 额外允许已归一后的 Orca Lead，行级判定见 subscriptionGateway。
-   * outcome 三值:eligible / ineligible(查到行且明确不合格,可终身缓存)/
-   * retry(DB 未就绪、查询抛错、行还没落库——都是暂时态,调用方稍后重试;
-   * 2026-07-12 实测:启动期会话接线早于 DbClient 就绪,一次性判定会把
-   * 所有重连会话终身误杀)。
-   */
   async function isGhostEligibleSession(
     sessionId: string,
     scope: 'default' | 'session-switch' = 'default',
@@ -133,8 +119,6 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     | { outcome: 'retry' }
   > {
     try {
-      // 查询必须 await(DB 走 worker-thread 异步代理,全仓惯用法),不能用
-      // 同步 .all()——代理下拿不到真实行(2026-07-12 实测踩坑)。
       const rows = await getDbClient()
         .drizzle.select({
           source: localDbSchema.sessions.source,
@@ -146,7 +130,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
         .where(eq(localDbSchema.sessions.id, sessionId))
         .limit(1);
       const row = rows[0];
-      if (!row) return { outcome: 'retry' }; // 行未落库(极早期)→ 暂时态
+      if (!row) return { outcome: 'retry' };
       const isEligible =
         scope === 'session-switch'
           ? isGhostSessionSwitchEligibleRow(row)
@@ -172,7 +156,6 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
           : {}),
       };
     } catch (err) {
-      // DB 未就绪等基建失败:暂时态,绝不终身定性(也绝不影响会话)。
       log.debug('ghost eligibility: transient failure, will retry', {
         sessionId,
         error: err instanceof Error ? err.message : String(err),
@@ -181,20 +164,12 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     }
   }
 
-  /**
-   * 是否装有**启用中**的 will-user-message 拦截意识(纯本地判定,不触发钩子)。
-   *
-   * 调用方(自动起名)据此决定要不要把用户原话送去标题模型:那是一次独立的 AI 发送,
-   * 而拦截钩的全部意义就是不让某些内容到达 AI。这里只问"有没有人在管",不重复询问
-   * 钩子本身 —— 重复询问会让 Ghost 对同一条消息被问两次,产生它没预期的副作用。
-   */
   function hasEnabledUserMessageHookGhost(): boolean {
     try {
       return availableGhosts().some(
         (g) => g.enabled && g.manifest.subscribe?.hooks?.includes('will-user-message'),
       );
     } catch {
-      // 判定不了就按"有人在管"处理:宁可少一个智能标题,也不把内容送出去。
       return true;
     }
   }
@@ -209,7 +184,6 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
         (g) => g.enabled && g.manifest.subscribe?.hooks?.includes('will-user-message'),
       );
       if (!hasHookGhost) return { action: 'allow' };
-      // retry(DB 未就绪)也放行:拦截是尽力而为的旁路,fail-open 不挡发送。
       if ((await isGhostEligibleSession(sessionId)).outcome !== 'eligible')
         return { action: 'allow' };
       const result = await getGhostSubscriptionGateway().screenUserMessage(
@@ -264,11 +238,6 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     }
   }
 
-  /**
-   * 控制节点询问(定时任务、例行任务在运行前调用)。只问该任务选定的插件(preRunPlugin);
-   * 插件不可用或出错时按任务的 onFailure 处理。owner 在询问期间切换时按放行收口，调用方的
-   * 流程自己也会因 owner 失效而中止；网关本身异常同样按 onFailure 处理，不静默放行。
-   */
   function getGhostRuntimePluginControl(): ReturnType<typeof createRuntimePluginControl> {
     if (!ghostRuntimeControl) {
       const base = createRuntimePluginControl({
@@ -343,10 +312,6 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     }
   }
 
-  /**
-   * 保存任务的插件前置检查时把用户 / Agent 给的插件(实例 id 或唯一的插件 id)解析成
-   * 实例 id；插件不可选(没装、停用、没声明或没批准该节点)时报错，不保存一个必然失败的检查。
-   */
   function resolveGhostControlPointPlugin(point: GhostControlPointId, pluginId: string): string {
     const resolved = resolvePluginInstanceQuery(availableGhosts(), pluginId);
     if (resolved.status === 'ambiguous') throwIpcError('INVALID_PARAMS', 'Several installed plugins share this id; use the instance id');
@@ -357,7 +322,6 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     return installedGhostStoragePart(resolved.ghost);
   }
 
-  /** 卡内模型下拉框回传的模型:远程位置还须是当前可选的位置。 */
   async function isPluginModelRouteAvailableNow(route: PluginModelPickerRoute): Promise<boolean> {
     const owner = activeOwnerScopeKey();
     const available = await isGhostCardModelRouteAvailable(route, ports.modelRouteSources());

@@ -30,7 +30,6 @@ export function companionTurnContinuations(items: readonly MobileMessageRenderIt
   });
 }
 
-/** Display the reply's own clock above the first process row of its turn. */
 export function companionTimeGroupRows(
   items: readonly MobileMessageRenderItem[],
   groups: ReadonlyMap<string, number>,
@@ -49,7 +48,6 @@ export function companionTimeGroupRows(
       const owner = kind === 'reply' && continuations.has(item.key) ? processKey : undefined;
       rows.set(owner ?? item.key, timestamp);
     }
-    // A later clock must stay below any earlier clock, reply, or turn boundary.
     if (timestamp !== undefined || kind === 'reply' || kind === 'boundary') processKey = undefined;
   }
   return rows;
@@ -58,7 +56,6 @@ export function companionTimeGroupRows(
 const expandWorkGroups = (items: readonly MobileMessageRenderItem[]): MobileMessageRenderItem[] =>
   items.flatMap(item => item.type === 'work_group' ? expandWorkGroups(item.children) : [item]);
 
-/** Match Desktop: keep internal model prose in storage, with traces and work still accessible. */
 function withoutPrivateProse<T extends MobileMessageRenderItem>(items: readonly T[]): T[] {
   return items.filter(item => !(item.type === 'message' && item.message.kind === 'assistant'
     && !item.message.systemCardType && !item.message.companion
@@ -70,7 +67,6 @@ function withoutPrivateProse<T extends MobileMessageRenderItem>(items: readonly 
   });
 }
 
-/** Lift addressed replies without destroying the process tree or its lazy loader. */
 function liftReplies(group: MobileWorkGroupItem, isReply: (item: MobileMessageRenderItem) => boolean): MobileMessageRenderItem[] {
   if (!group.children.some(isReply)) return [group];
   const result: MobileMessageRenderItem[] = [];
@@ -103,10 +99,6 @@ function liftReplies(group: MobileWorkGroupItem, isReply: (item: MobileMessageRe
   return result;
 }
 
-/** Presentation only. The host's persisted messages and lazy history remain intact. */
-/** Companion chats keep their own teammate journal for an unanswered turn, so the running
- * process fold of normal tasks (a summary carrying `openTail`) is opened back into the
- * inner groups and narration it wraps, in their original order (same as desktop). */
 function withoutProcessFolds(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
   if (!items.some(item => item.type === 'work_group' && item.openTail !== undefined)) return items;
   return items.flatMap((item): MobileMessageRenderItem[] =>
@@ -115,8 +107,6 @@ function withoutProcessFolds(items: readonly MobileMessageRenderItem[]): readonl
 
 export function companionConversationItems(items: readonly MobileMessageRenderItem[]): MobileMessageRenderItem[] {
   items = withoutPrivateProse(withoutProcessFolds(items));
-  // The main timeline folds earlier background-wake seals into work groups; teammate chats
-  // still show every sealed reply, so find sealed runs with tools/thinking as boundaries.
   const sealed = new Set<string>();
   let sealedRun = false;
   let nextAssistantAt: number | null = null;
@@ -128,8 +118,6 @@ export function companionConversationItems(items: readonly MobileMessageRenderIt
     } else {
       const createdAt = Date.parse(item.message.createdAt);
       if (Number.isFinite(createdAt)) {
-        // Missing history may hide the user boundary between these messages.
-        // A newer final marker can only seal prose in the same loaded window.
         if (nextAssistantAt !== null && nextAssistantAt - createdAt > HISTORY_GAP_SPLIT_MS) sealedRun = false;
         nextAssistantAt = createdAt;
       }
@@ -154,17 +142,12 @@ export function companionConversationItems(items: readonly MobileMessageRenderIt
     if (item.type === 'thinking') return false;
     if (item.type !== 'message') return true;
     const message = item.message;
-    // Failed samples remain available inside the preserved work group, never as replies.
     if (message.kind === 'assistant' && message.failedSamplingAttempt) return false;
-    // Desktop drops persisted synthetic resume separators from teammate chats; only the live
-    // reconnect card (still in progress) remains. The composer status carries recovery copy.
     if (message.isSyntheticTrigger && message.systemCardType === 'auto-resume') {
       return message.systemCardData?.live === true;
     }
     if (message.systemCardType) return true;
     if (message.kind === 'thinking' || message.kind === 'tool') return false;
-    // Ordinary task grouping owns when prose enters the completed work fold.
-    // Metadata arriving after a text delta must not hide a still-visible row.
     return true;
   });
   return visible;
@@ -266,7 +249,6 @@ export function attachCompanionStartedTasks(items: readonly MobileMessageRenderI
   let replyIndex = -1;
   let previousEnd: number | null = null;
 
-  // Copy the timeline only when a turn actually contains a task receipt.
   function finishTurn(end: number) {
     if (tasks.size) {
       output ??= items.slice(0, end);

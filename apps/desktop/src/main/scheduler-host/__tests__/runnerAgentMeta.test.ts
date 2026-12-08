@@ -113,7 +113,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     recurring: true,
     manual: false,
     agentKind: 'codex',
-    // 留空模型要靠默认解析(本 harness 未接),这里显式给模型。
     model: 'gpt-6-astra',
     workspaceKind: 'project',
     workingDir: '/repo/project',
@@ -160,7 +159,6 @@ function createRunnerHarness(
   return { runner, logger, notifier, maker };
 }
 
-/** send 接受 + onAccepted 落库 + 终态事件,跑通完整 fire 主路径 */
 function acceptingSend(): SendImpl {
   return async (_message, opts) => {
     await opts?.onAccepted?.();
@@ -174,7 +172,6 @@ async function fireToCompletion(
   h: FakeSessionHarness,
 ): Promise<void> {
   const firePromise = runner.fire(schedule, createFireContext());
-  // 等 send/onAccepted 跑完、terminal listener 挂上,再 emit done 收尾
   await vi.waitFor(() => {
     expect(mocks.createMessage).toHaveBeenCalled();
   });
@@ -258,7 +255,6 @@ describe('MakerScheduleRunner agentMeta automation origin', () => {
 
     await fireToCompletion(runner, schedule, h);
 
-    // 绑定既有会话在非静默收尾时推进 userSendAt（>= firedAt）—— 既让它冒头，又不误伤轮内静默。
     expect(mocks.touchUserSendInDb).toHaveBeenCalledTimes(1);
     const [sid, atMs] = mocks.touchUserSendInDb.mock.calls[0];
     expect(sid).toBe('scheduler-session');

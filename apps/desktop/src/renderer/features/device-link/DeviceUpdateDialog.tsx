@@ -1,6 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Badge } from '@/components/ui/badge';
@@ -23,6 +24,13 @@ import {
   deserializeAutoUpdateWindow,
   serializeAutoUpdateWindow,
 } from './autoUpdateWindowOptions';
+import type { CloudHostUpdateReason } from '../../../shared/cloudComputer';
+import {
+  describeCloudHostUpdate,
+  useCloudHostUpdate,
+  type CloudHostUpdateOutcome,
+  type CloudHostUpdateView,
+} from './cloudHostUpdate';
 
 export interface DeviceUpdateDialogTarget {
   deviceId: string;
@@ -30,7 +38,25 @@ export interface DeviceUpdateDialogTarget {
   appVersion?: string | null;
   platform?: string | null;
   isHost?: boolean;
+  cloudComputerId?: string | null;
 }
+
+const CLOUD_HOST_REASON_KEYS: Partial<Record<CloudHostUpdateReason, string>> = {
+  not_running: 'settings.devices.updateDialog.cloudHost.reasonNotRunning',
+  not_delivered: 'settings.devices.updateDialog.cloudHost.reasonNotDelivered',
+  release_unavailable: 'settings.devices.updateDialog.cloudHost.reasonReleaseUnavailable',
+  expired: 'settings.devices.updateDialog.cloudHost.reasonExpired',
+};
+
+const CLOUD_HOST_OUTCOME_KEYS: Record<CloudHostUpdateOutcome, string> = {
+  updated: 'settings.devices.updateDialog.cloudHost.outcomeUpdated',
+  already_current: 'settings.devices.updateDialog.cloudHost.outcomeAlreadyCurrent',
+  busy: 'settings.devices.updateDialog.cloudHost.outcomeBusy',
+  not_changed: 'settings.devices.updateDialog.cloudHost.outcomeNotChanged',
+  rolled_back: 'settings.devices.updateDialog.cloudHost.outcomeRolledBack',
+  failed: 'settings.devices.updateDialog.cloudHost.outcomeFailed',
+  unreachable: 'settings.devices.updateDialog.cloudHost.outcomeUnreachable',
+};
 
 export interface DeviceUpdateDialogProps {
   open: boolean;
@@ -45,13 +71,6 @@ function resolveVersionText(entry: PeerUpdateEntry | undefined, fallback?: strin
   return trimmed ? trimmed : null;
 }
 
-/**
- * 跨设备更新弹窗（全设备通用：Mac / Windows / Linux 桌面 / 自建 Host / 云主机）。
- *
- * - 打开时按需向对端查一次状态（`device-link:peer-app-update:v1`），不后台轮询。
- * - 支持读写对端的「空闲时自动更新」开关与「更新时段」（与本机「关于」页同款控件）。
- * - 触发远程立即更新前仍走二次确认，并在重启期间交给 peerUpdateStore 持续观察。
- */
 export function DeviceUpdateDialog({
   open,
   target,
@@ -69,6 +88,9 @@ export function DeviceUpdateDialog({
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submittingInstall, setSubmittingInstall] = useState(false);
+  const [cloudConfirm, setCloudConfirm] = useState<'update' | 'force' | null>(null);
+  const cloudComputerId = target?.cloudComputerId ?? null;
+  const cloudHost = useCloudHostUpdate({ open, computerId: cloudComputerId });
 
   useEffect(() => {
     if (!open || !target) return;
@@ -87,21 +109,26 @@ export function DeviceUpdateDialog({
       setConfirmOpen(false);
       setSubmittingInstall(false);
       setSavingPolicy(false);
+      setCloudConfirm(null);
     }
   }, [open]);
 
+  const refreshCloudHost = cloudHost.refresh;
   const handleRecheck = useCallback(async () => {
     if (!target || checking) return;
     setChecking(true);
     try {
-      await probePeerUpdate(target.deviceId, { force: true, observedVersion: target.appVersion });
+      await Promise.all([
+        probePeerUpdate(target.deviceId, { force: true, observedVersion: target.appVersion }),
+        target.cloudComputerId ? refreshCloudHost() : undefined,
+      ]);
     } finally {
       setChecking(false);
     }
-  }, [checking, target]);
+  }, [checking, refreshCloudHost, target]);
 
   const policy = entry && 'policy' in entry ? entry.policy : undefined;
-  const isHost = policy?.runtimeKind === 'host' || target?.isHost === true;
+  const isHost = policy?.runtimeKind === 'host' || target?.isHost === true || cloudComputerId !== null;
   const currentVersion = resolveVersionText(entry, target?.appVersion);
   const autoRelaunchOnIdle = policy?.autoRelaunchOnIdle === true;
   const autoUpdateWindow = policy?.autoUpdateWindow ?? null;
@@ -205,6 +232,33 @@ export function DeviceUpdateDialog({
   const isUpdating = entry?.kind === 'updating';
   const canInstallNow = !isHost && entry?.kind === 'available';
 
+  const cloudView = cloudComputerId
+    ? describeCloudHostUpdate(cloudHost.status, currentVersion, cloudHost.startedHere)
+    : null;
+  const showCloudHost = cloudView !== null && cloudView.kind !== 'unsupported';
+  const cloudReady = cloudView?.kind === 'ready' ? cloudView : null;
+  const canUpdateCloudHost = cloudReady !== null && !cloudReady.upToDate;
+  const cloudUpdating = cloudView?.kind === 'in-progress';
+  const cloudNote = showCloudHost && cloudView ? cloudHostNote(t, cloudView, currentVersion) : null;
+  const recheckBusy = showCloudHost ? checking || cloudView?.kind === 'loading' : isCheckingStatus;
+
+  const requestCloudHostUpdate = cloudHost.request;
+  const handleConfirmCloudUpdate = useCallback(async () => {
+    if (!cloudConfirm) return;
+    const result = await requestCloudHostUpdate(cloudConfirm === 'force');
+    setCloudConfirm(null);
+    if (result.ok) return;
+    toast.error(
+      t(
+        result.code === 'UNAVAILABLE'
+          ? 'settings.devices.updateDialog.cloudHost.toastUnavailable'
+          : result.code === 'RESULT_UNKNOWN'
+            ? 'settings.devices.updateDialog.cloudHost.toastResultUnknown'
+            : 'settings.devices.updateDialog.cloudHost.toastFailed',
+      ),
+    );
+  }, [cloudConfirm, requestCloudHostUpdate, t]);
+
   const activityNotice = useMemo(() => {
     if (!target || !canInstallNow) return null;
     if (!entry.busy) {
@@ -269,7 +323,9 @@ export function DeviceUpdateDialog({
                       <span className="text-13 font-medium text-[var(--text-primary)]">
                         {t('settings.devices.updateDialog.versionSectionTitle')}
                       </span>
-                      {isCheckingStatus ? (
+                      {showCloudHost && cloudView ? (
+                        <CloudHostStatusBadge view={cloudView} />
+                      ) : isCheckingStatus ? (
                         <Badge size="xs" tone="neutral">
                           <Spinner size={11} />
                           <span>{t('settings.devices.updateDialog.statusChecking')}</span>
@@ -305,20 +361,75 @@ export function DeviceUpdateDialog({
                         </Badge>
                       )}
                     </div>
-                    {!isUpdating && (
+                    {!isUpdating && !cloudUpdating && (
                       <Button
                         variant="secondary"
                         size="sm"
-                        disabled={isCheckingStatus}
+                        disabled={recheckBusy}
                         onClick={() => void handleRecheck()}
                       >
-                        <Spinner icon={RefreshCw} size={12} spinning={isCheckingStatus} />
+                        <Spinner icon={RefreshCw} size={12} spinning={recheckBusy} />
                         {t('settings.devices.updateDialog.recheck')}
                       </Button>
                     )}
                   </div>
 
-                  {isHost ? (
+                  {showCloudHost && cloudView ? (
+                    <div className="mt-2.5 flex flex-col gap-2">
+                      {cloudNote && (
+                        <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">{cloudNote}</p>
+                      )}
+                      {cloudReady?.outcome && (
+                        <div
+                          data-testid="cloud-host-update-outcome"
+                          className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-2 text-12 text-[var(--text-secondary)]"
+                        >
+                          {cloudReady.outcome.status === 'updated' || cloudReady.outcome.status === 'already_current' ? (
+                            <CheckCircle2
+                              size={14}
+                              className="mt-0.5 shrink-0 text-[var(--status-success)]"
+                              aria-hidden
+                            />
+                          ) : (
+                            <AlertTriangle
+                              size={14}
+                              className="mt-0.5 shrink-0 text-[var(--warning-accent)]"
+                              aria-hidden
+                            />
+                          )}
+                          <span className="min-w-0 flex-1">
+                            {t(CLOUD_HOST_OUTCOME_KEYS[cloudReady.outcome.status], {
+                              version: cloudReady.outcome.targetVersion ?? cloudReady.latestVersion,
+                            })}
+                          </span>
+                          {cloudReady.outcome.status === 'busy' && canUpdateCloudHost && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={cloudHost.submitting}
+                              onClick={() => setCloudConfirm('force')}
+                            >
+                              {t('settings.devices.updateDialog.cloudHost.forceUpdate')}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {onOpenRemoteSettings && (
+                        <div>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              onOpenChange(false);
+                              onOpenRemoteSettings(target.deviceId);
+                            }}
+                          >
+                            {t('settings.devices.updateDialog.openRemoteSettings')}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : isHost ? (
                     <div className="mt-2.5 flex flex-col gap-2">
                       <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
                         {t('settings.devices.updateDialog.hostNote')}
@@ -472,6 +583,16 @@ export function DeviceUpdateDialog({
                     {t('settings.devices.updateDialog.installNow', { version: entry.targetVersion })}
                   </Button>
                 )}
+                {canUpdateCloudHost && (
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    disabled={cloudHost.submitting}
+                    onClick={() => setCloudConfirm('update')}
+                  >
+                    {t('settings.devices.updateDialog.installNow', { version: cloudReady.latestVersion })}
+                  </Button>
+                )}
               </div>
             </Dialog.Content>
           </Dialog.Overlay>
@@ -509,6 +630,111 @@ export function DeviceUpdateDialog({
         loading={submittingInstall}
         onConfirm={() => void handleConfirmInstall()}
       />
+
+      <ConfirmDialog
+        open={cloudConfirm !== null && canUpdateCloudHost}
+        onOpenChange={(next) => {
+          if (!next && !cloudHost.submitting) setCloudConfirm(null);
+        }}
+        zIndex={Z_INDEX_LAYERS.modal + 10}
+        title={t('settings.remoteControl.v2.peerUpdate.confirm.title', { name: target.deviceName })}
+        description={
+          cloudConfirm === 'force'
+            ? t('settings.devices.updateDialog.cloudHost.forceConfirmDescription')
+            : cloudReady && currentVersion
+              ? t('settings.devices.updateDialog.cloudHost.confirmDescription', {
+                  from: currentVersion,
+                  to: cloudReady.latestVersion,
+                })
+              : t('settings.devices.updateDialog.cloudHost.confirmDescriptionNoCurrent', {
+                  to: cloudReady?.latestVersion ?? '',
+                })
+        }
+        confirmText={
+          cloudConfirm === 'force'
+            ? t('settings.devices.updateDialog.cloudHost.forceUpdate')
+            : t('settings.remoteControl.v2.peerUpdate.confirm.action')
+        }
+        confirmVariant={cloudConfirm === 'force' ? 'destructive' : 'default'}
+        loading={cloudHost.submitting}
+        onConfirm={() => void handleConfirmCloudUpdate()}
+      />
     </>
   );
+}
+
+function CloudHostStatusBadge({ view }: { view: CloudHostUpdateView }) {
+  const { t } = useTranslation();
+  switch (view.kind) {
+    case 'loading':
+      return (
+        <Badge size="xs" tone="neutral">
+          <Spinner size={11} />
+          <span>{t('settings.devices.updateDialog.statusChecking')}</span>
+        </Badge>
+      );
+    case 'in-progress':
+      return (
+        <Badge size="xs" tone="accent">
+          <Spinner size={11} />
+          <span>{t('settings.devices.updateDialog.cloudHost.statusUpdating')}</span>
+        </Badge>
+      );
+    case 'ready':
+      return view.upToDate ? (
+        <Badge size="xs" tone="outline" icon={<CheckCircle2 size={11} />}>
+          {t('settings.devices.updateDialog.statusUpToDate')}
+        </Badge>
+      ) : (
+        <Badge size="xs" tone="accent">
+          {t('settings.devices.updateDialog.statusAvailable', { version: view.latestVersion })}
+        </Badge>
+      );
+    case 'unavailable':
+      return (
+        <Badge size="xs" tone="neutral">
+          {t('settings.devices.updateDialog.cloudHost.statusBlocked')}
+        </Badge>
+      );
+    default:
+      return (
+        <Badge size="xs" tone="neutral">
+          {t('settings.devices.updateDialog.statusUnavailable')}
+        </Badge>
+      );
+  }
+}
+
+function cloudHostNote(
+  t: TFunction,
+  view: CloudHostUpdateView,
+  currentVersion: string | null,
+): string | null {
+  switch (view.kind) {
+    case 'error':
+      return t('settings.devices.updateDialog.cloudHost.readFailed');
+    case 'unavailable':
+      return t(
+        (view.reason ? CLOUD_HOST_REASON_KEYS[view.reason] : undefined)
+          ?? 'settings.devices.updateDialog.cloudHost.reasonUnsupported',
+      );
+    case 'in-progress':
+      return view.targetVersion
+        ? t('settings.devices.updateDialog.cloudHost.updatingNote', { version: view.targetVersion })
+        : t('settings.devices.updateDialog.cloudHost.updatingNoteNoVersion');
+    case 'ready':
+      if (!view.upToDate) {
+        return currentVersion
+          ? t('settings.devices.updateDialog.cloudHost.availableNote', {
+              current: currentVersion,
+              target: view.latestVersion,
+            })
+          : t('settings.devices.updateDialog.cloudHost.availableNoteNoCurrent', { target: view.latestVersion });
+      }
+      return view.outcome
+        ? null
+        : t('settings.devices.updateDialog.upToDateNote', { version: currentVersion ?? view.latestVersion });
+    default:
+      return null;
+  }
 }

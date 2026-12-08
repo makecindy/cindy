@@ -1,9 +1,3 @@
-/** #6351: real app-server + local Responses stream; no account, private logs or API spend.
- * Unit notification fixtures cannot prove which notifications a truncated SSE
- * response actually emits. The minimum input is one completed assistant item
- * followed by EOF without response.completed; this opt-in integration tier
- * covers the native process/socket boundary through CodexAgent.startSession.
- */
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -61,8 +55,6 @@ it.skipIf(!binaryPath).each(['success', 'exhausted', 'stop', 'steer'] as const)(
       } else if (request === 2 && (ending === 'stop' || ending === 'steer')) {
         heldResponse = res;
       } else {
-        // The assistant item is complete, but response.completed is absent.
-        // Native Codex must retry this sampling request rather than complete the turn.
         res.end();
       }
     });
@@ -116,8 +108,6 @@ it.skipIf(!binaryPath).each(['success', 'exhausted', 'stop', 'steer'] as const)(
         }
       }
       await vi.waitFor(() => expect(settled).toBeGreaterThan(0), { timeout: 15_000 });
-      // A terminal native error may settle without a synthetic done. Steering
-      // adds a successful sampling request in the same turn after the held one.
       if (ending !== 'exhausted') {
         await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
       }

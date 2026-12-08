@@ -84,7 +84,6 @@ class Display:
         self.screen = self.library.XDefaultScreen(self.connection)
         self.width = self.library.XDisplayWidth(self.connection, self.screen)
         self.height = self.library.XDisplayHeight(self.connection, self.screen)
-        # Use the same authenticated display, never a new connection or shell.
         self.text_connection = self.typing.xdo_new_with_opened_display(self.connection, None, False)
         if not self.text_connection:
             raise ValueError("text input unavailable")
@@ -121,16 +120,11 @@ class Display:
             self.keys.discard(keycode)
 
     def wait_button(self, button, down, deadline):
-        # XSync only acknowledges requests. A WM's synchronous passive grab can
-        # still freeze/replay pointer events while keyboard events overtake them.
-        # Query the logical button state, which lags while input is frozen, before
-        # sending the next edge. No clipboard mutation or input replay is needed.
         mapping = (ctypes.c_ubyte * 256)()
         count = self.library.XGetPointerMapping(self.connection, mapping, len(mapping))
         if button > count:
             raise ValueError("button unavailable")
         logical = mapping[button - 1]
-        # Core X11 exposes masks only for buttons 1..5 (not horizontal wheel 6/7).
         if not 1 <= logical <= 5:
             return
         root, child = ctypes.c_ulong(), ctypes.c_ulong()
@@ -180,12 +174,9 @@ class Display:
         present = {symbol for symbols in mapping.values() for symbol in symbols}
         pressed = (ctypes.c_ubyte * 32)()
         self.library.XQueryKeymap(self.connection, pressed)
-        # Keep Unicode mappings across calls. libxdo's temporary single scratch
-        # key is removed before a busy Chromium client can resolve its KeyPress,
-        # losing characters even though XTest acknowledged the event.
         for code, (symbol, _) in list(self.text_mappings.items()):
             if symbol not in mapping[code] or any(x not in (0, symbol) for x in mapping[code]):
-                del self.text_mappings[code]  # another keyboard owner changed it
+                del self.text_mappings[code]
         for symbol in sorted(needed - present):
             available = [code for code, symbols in mapping.items() if not any(symbols)
                          and not (pressed[code // 8] & (1 << (code % 8)))]
@@ -197,8 +188,6 @@ class Display:
                 if not reusable:
                     raise ValueError("text mapping unavailable")
                 used, code = min(reusable)
-                # Bound reuse, rather than remapping the key immediately after
-                # release. Never take a physical binding or a key still held down.
                 remaining = 0.05 - (time.monotonic() - used)
                 if remaining > 0:
                     time.sleep(remaining)
@@ -210,8 +199,6 @@ class Display:
             if symbol in needed:
                 self.text_mappings[code] = (symbol, time.monotonic())
         self.library.XSync(self.connection, False)
-        # libxdo caches the keyboard layout. Reopen on the same Display so it sees
-        # the prepared mappings and never takes its ephemeral-scratch fallback.
         self.typing.xdo_free(self.text_connection)
         self.text_connection = self.typing.xdo_new_with_opened_display(self.connection, None, False)
         if not self.text_connection:
@@ -233,8 +220,6 @@ class Display:
             raise ValueError("text focus changed")
         focused, revert = ctypes.c_ulong(), ctypes.c_int()
         self.library.XGetInputFocus(self.connection, ctypes.byref(focused), ctypes.byref(revert))
-        # A WM can retain _NET_ACTIVE_WINDOW while a popup owns keyboard focus.
-        # Only the original client window or one of its descendants may receive text.
         current = focused.value
         for _ in range(64):
             if current == window:
@@ -285,8 +270,6 @@ class Display:
         deadline = time.monotonic() + 1.0
         self.validate_text_target(window, pid)
         modifiers, caps = self.text_modifiers(), self.caps_locked()
-        # Committed text already includes Shift/IME composition. Temporarily clear
-        # keyboard modifiers only; never alter pointer buttons or either clipboard.
         try:
             for code in modifiers:
                 self.test.XTestFakeKeyEvent(self.connection, code, False, 0)
@@ -298,8 +281,6 @@ class Display:
                     raise ValueError("text processing timeout")
                 self.prepare_text_mapping(character)
                 self.validate_text_target(window, pid)
-                # CURRENTWINDOW=0 forces XTest (not XSendEvent); all symbols have
-                # stable bindings prepared above. No CDP or DOM writes.
                 if self.typing.xdo_enter_text_window(self.text_connection, 0, character.encode("utf-8"), 12000):
                     raise ValueError("text input unavailable")
             self.validate_text_target(window, pid)
@@ -314,7 +295,6 @@ class Display:
     def command(self, args):
         if not isinstance(args, list) or len(args) > 2048 or not all(isinstance(arg, str) and len(arg) <= 32 for arg in args):
             raise ValueError("invalid command")
-        # Bound the entire batch below the host's 1.5s command timeout.
         deadline = time.monotonic() + 1.0
         offset = 0
         output = []

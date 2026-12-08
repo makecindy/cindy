@@ -1,19 +1,3 @@
-/**
- * Direct safe batch cleanup, disk size estimation, and optional auto-cleanup policy
- * for idle Cindy-managed worktrees.
- *
- * Security & data-safety invariants (fail-closed):
- *   1. Never trust renderer-supplied paths or classifications: re-discover linked worktrees
- *      via `git worktree list --porcelain -z` and verify the physical path lives directly
- *      under `<physicalBaseRepo>/.cindy-worktrees/` or `.xdt-worktrees/` (non-symlink).
- *   2. Re-check active/unarchived DB session references, `.worktree-keep` sentinel,
- *      working-tree cleanliness, and unpushed commits inside `withWorktreeResourceLock`.
- *   3. Never directly delete dirty worktrees or non-managed external worktrees.
- *   4. Unpushed managed worktrees are only removed when explicitly opted-in (`allowUnpushed`),
- *      after capturing a durable Git recovery snapshot ref.
- *   5. Auto-cleanup is opt-in (default OFF) and strictly limited to `category === 'safe'`
- *      managed worktrees whose newest activity exceeds the configured `idleDays`.
- */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import nodeFs from 'node:fs/promises';
@@ -51,18 +35,9 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasKeepSentinel } from './safety';
 import * as store from './worktreeStore';
 
-/**
- * The Desktop binds `original-fs` so asar interception never hides a real disk entry; the Node
- * Host keeps node:fs/promises. Bound at launcher startup, read at call time.
- */
 let fs: typeof nodeFs = nodeFs;
 export function configureWorktreeCleanupFs(next: typeof nodeFs): void { fs = next; }
 
-/**
- * The Desktop holds the legacy Windows Chromium startup barrier while recycling. That barrier is
- * an Electron/packaged-instance concern, so it arrives as a port. Without a launcher binding,
- * the cleanup guard remains unheld.
- */
 type RuntimeGuard = <T>(task: (isHeld: () => boolean) => Promise<T>) => Promise<T>;
 let runtimeGuard: RuntimeGuard = (task) => task(() => false);
 export function configureWorktreeCleanupRuntimeGuard(next: RuntimeGuard): void { runtimeGuard = next; }
@@ -170,7 +145,6 @@ export interface ParsedPorcelainWorktree {
   prunable?: boolean;
 }
 
-/** Parse `git worktree list --porcelain -z` (or newline-delimited porcelain) excluding repo root. */
 export function parsePorcelainWorktrees(
   porcelain: string,
   repoRootKey: string,
@@ -199,7 +173,6 @@ export function parsePorcelainWorktrees(
       }
     }
     if (!wtPath) continue;
-    // Git always lists the primary checkout as the first block, and we also match by repoRootKey.
     if (i === 0 || normalizePathKey(wtPath) === repoRootKey) continue;
     out.push({
       path: wtPath,
@@ -211,15 +184,6 @@ export function parsePorcelainWorktrees(
   return out;
 }
 
-/**
- * Resolve any existing directory inside a repository or linked worktree to the
- * physical main repository root.
- *
- * Pre-flights directory existence so missing/non-directory paths never trigger
- * Node `spawn ENOENT`. When `requireGitRepo` is true (overview/auto-cleanup
- * discovery), returns `null` for missing or confirmed non-Git directories and
- * propagates ambiguous Git spawn failures to the discovery sweep.
- */
 async function resolveMainRepoRoot(
   input: string,
   exec: typeof gitExec,
@@ -258,7 +222,6 @@ async function resolveMainRepoRoot(
     }
   } catch (err) {
     if (options?.requireGitRepo && isGitSpawnEnoent(err)) throw err;
-    // Exit 128 ("not a git repository") or spawn ENOENT cannot succeed on a second rev-parse in the same cwd.
     if (
       err instanceof GitExecError &&
       (err.exitCode === 128 || (err.exitCode === null && err.cause?.code === 'ENOENT'))
@@ -275,7 +238,6 @@ async function resolveMainRepoRoot(
     ).stdout.trim();
     if (topRaw) return await safeRealpath(topRaw, realpathFn);
   } catch (err) {
-    // A bare repository succeeds `--git-common-dir` but legitimately exits 128 on `--show-toplevel`.
     if (resolvedCommonDir) {
       return resolvedCommonDir;
     }
@@ -381,7 +343,6 @@ async function estimateViaBoundedWalk(
           totalBytes += stat.size;
         }
       } catch {
-        // Ignore vanished or unreadable files.
       }
     }
   }
@@ -428,9 +389,7 @@ export interface IdleCleanupDeps {
   realpath?: (p: string) => Promise<string>;
   resolveCheckout?: (p: string) => Promise<string | null>;
   resolveMissingCheckout?: (p: string) => Promise<string | null>;
-  /** The Host already validated the primary repository root. */
   primaryRepoResolved?: boolean;
-  /** Report a failed status or index check separately from a confirmed edit. */
   protectUninspectable?: boolean;
   readActiveSessionPaths?: () => Promise<Array<{ path: string; running: boolean }>>;
   loadLiveSessionKeys?: (contextPath?: string) => Promise<LiveSessionPathKeys>;
@@ -496,7 +455,6 @@ async function resolveFallbackDefaultRef(
         await exec(['rev-parse', '--verify', `${ref}^{commit}`], physicalRepo, GIT_READ_OPTS);
         return ref;
       } catch {
-        // Try next origin ref candidate.
       }
     }
   }
@@ -505,7 +463,6 @@ async function resolveFallbackDefaultRef(
       await exec(['rev-parse', '--verify', `${candidate}^{commit}`], physicalRepo, GIT_READ_OPTS);
       return candidate;
     } catch {
-      // Try next fallback ref.
     }
   }
   return undefined;
@@ -517,13 +474,11 @@ async function readWorktreeStatMtimeMs(wtPath: string): Promise<number> {
     const stat = await fs.lstat(wtPath, { bigint: true });
     latestMs = Math.max(latestMs, Number(stat.mtimeMs));
   } catch {
-    // Ignore missing dir stat.
   }
   try {
     const gitLinkStat = await fs.lstat(path.join(wtPath, '.git'), { bigint: true });
     latestMs = Math.max(latestMs, Number(gitLinkStat.mtimeMs));
   } catch {
-    // Ignore.
   }
   return latestMs;
 }
@@ -542,7 +497,6 @@ async function computeIdleDays(
       latestMs = Math.max(latestMs, sec * 1000);
     }
   } catch {
-    // Ignore.
   }
   try {
     const { stdout } = await exec(
@@ -596,21 +550,9 @@ interface InspectCandidatesOptions {
   sharedSnapshot?: SharedCleanupSnapshot;
   gitExecOverride?: typeof gitExec;
   probeConcurrency?: number;
-  /** Overview only counts protected worktrees; skip their disk size walks. */
   skipProtectedDiskSize?: boolean;
-  /** Auto-cleanup never uses disk sizes. */
   skipAllDiskSize?: boolean;
-  /**
-   * Overview only classifies safe vs caution vs protected without displaying
-   * per-item unpushed/dirty details or idleDays; skip unneeded git probes on
-   * unmanaged or already-dirty worktrees.
-   */
   skipCautionDetails?: boolean;
-  /**
-   * Auto-cleanup only considers managed worktrees idle at least this many days;
-   * skip unmanaged worktrees and short-circuit recent directories before running
-   * expensive status / ls-files / merge-base probes.
-   */
   autoCleanupMinIdleDays?: number;
 }
 
@@ -744,8 +686,6 @@ async function inspectCleanupCandidates(
 
   const { activeResolved, liveSessionKeys, failedKeySet, keptKeySet } = snapshot;
 
-  // Resolve the repository's default comparison ref lazily, at most once per repo,
-  // only if at least one eligible non-protected worktree needs merge/unpushed checks.
   let defaultRefPromise: Promise<string | undefined> | null = null;
   const getDefaultRef = (): Promise<string | undefined> => {
     defaultRefPromise ??= resolveFallbackDefaultRef(exec, physicalRepo, deps?.readDefaultRef);
@@ -814,7 +754,6 @@ async function inspectCleanupCandidates(
       ...(fields.protectedReason ? { protectedReason: fields.protectedReason } : {}),
     });
 
-    // Protected worktrees can never be cleaned; skip all Git probes and (for overview/auto) disk walks.
     if (isProtected) {
       const sizeEst =
         targetKey !== undefined || skipAllDiskSize || skipProtectedDiskSize
@@ -825,7 +764,6 @@ async function inspectCleanupCandidates(
       return buildCandidate({ category: 'protected', sizeEst, protectedReason });
     }
 
-    // Overview/auto-cleanup never classify unmanaged worktrees as safe; skip Git probes for them.
     if (!managed && (skipCautionDetails || autoCleanupMinIdleDays !== undefined)) {
       const sizeEst =
         targetKey !== undefined || skipAllDiskSize
@@ -836,7 +774,6 @@ async function inspectCleanupCandidates(
       return buildCandidate({ category: 'caution', sizeEst });
     }
 
-    // Auto-cleanup only removes existing managed worktrees idle at least `autoCleanupMinIdleDays`.
     if (autoCleanupMinIdleDays !== undefined) {
       if (!dirExists) {
         return buildCandidate({ category: 'caution', sizeEst: null });
@@ -914,7 +851,6 @@ async function inspectCleanupCandidates(
     });
   });
 
-  // Sort each category by largest disk usage first so heavy offenders float to the top.
   const order: Record<WorktreeCleanupCandidate['category'], number> = {
     safe: 0,
     caution: 1,
@@ -960,7 +896,6 @@ async function inspectMergeAndUnpushed(
   }
 
   if (!merged) {
-    // Check against configured upstream first, otherwise against defaultRef.
     let compareRef: string | undefined;
     try {
       const up = await exec(
@@ -982,7 +917,6 @@ async function inspectMergeAndUnpushed(
         const count = Number(countRes.stdout.trim());
         unpushedCommits = Number.isFinite(count) && count >= 0 ? count : 1;
       } catch {
-        // Fail-closed when unpushed count cannot be proven.
         unpushedCommits = 1;
       }
     } else {
@@ -1040,7 +974,6 @@ async function cleanupWorktrees(
         if (metaKey === targetKey) matching.push(meta);
       }
     } catch {
-      // Registry synchronization is best-effort, independent of Git removal.
     }
     return matching;
   };
@@ -1051,7 +984,6 @@ async function cleanupWorktrees(
         await store.del(meta.sessionId, meta);
       }
     } catch {
-      // Non-fatal: store sync cleanup failure does not undo directory removal.
     }
   };
 
@@ -1091,7 +1023,6 @@ async function cleanupWorktrees(
           if (!isLegacyGuardHeld()) {
             return { path: candidate.path, name: candidate.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
           }
-          // Re-verify all safety gates inside the worktree resource lock.
           const { items: [fresh] } = await inspectCleanupCandidates(physicalRepo, deps, { targetKey });
           if (!fresh) {
             return { path: candidate.path, name: candidate.name, ok: false, reclaimedBytes: 0, skippedReason: 'missing' };
@@ -1122,7 +1053,6 @@ async function cleanupWorktrees(
 
           const size = automatic ? null : await (deps?.estimateDiskBytes ?? estimateDirectoryDiskBytes)(fresh.path);
 
-          // If removing a managed worktree with unpushed commits, snapshot its state to a recovery ref first.
           if (fresh.unpushedCommits > 0) {
             const snapshotRef = `refs/cindy/worktree-recovery/direct-cleanup/${randomUUID()}`;
             try {
@@ -1143,11 +1073,8 @@ async function cleanupWorktrees(
             }
           }
 
-          // Resolve registry aliases while the leaf still exists. Only clear them after
-          // Git succeeds; once removed, realpath can no longer identify those records.
           const matchingStoreRecords = await findMatchingStoreRecords(targetKey);
 
-          // Verify directory is still a real non-symlink directory & clean right before deletion (tightens TOCTOU).
           try {
             const st = await fs.lstat(fresh.path, { bigint: true });
             if (st.isSymbolicLink() || !st.isDirectory()) {
@@ -1190,7 +1117,6 @@ async function cleanupWorktrees(
           invalidateWorktreeSizeCache(fresh.path);
           await cleanStaleStoreRecords(matchingStoreRecords);
 
-          // Optionally delete associated merged managed branch with safe `-d`.
           let branchDeleted = false;
           const currentPolicy = readAutoPolicy?.();
           const deleteMergedBranches = currentPolicy
@@ -1206,7 +1132,6 @@ async function cleanupWorktrees(
               await exec(['branch', '-d', fresh.branch], physicalRepo, GIT_READ_OPTS);
               branchDeleted = true;
             } catch {
-              // Safe `-d` refused (e.g. unmerged commits); keep branch intact.
             }
           }
 
@@ -1243,18 +1168,8 @@ async function cleanupWorktrees(
   return { removedCount, reclaimedBytes, results };
 }
 
-/* ============================================================================
- * Optional Auto-Cleanup Policy Store (override-only persistence)
- * ========================================================================== */
-
-// The policy math and its store boundary live in a zero-Electron core so the Node Host can read
-// the same overrides without loading electron-store; the Desktop binds that store at startup.
 export { getWorktreeAutoCleanupPolicy, setWorktreeAutoCleanupPolicy } from './autoCleanupPolicyCore.js';
 export { configureWorktreeAutoCleanupPolicyStore as _setWorktreeAutoCleanupPolicyStoreForTest } from './autoCleanupPolicyCore.js';
-
-/* ============================================================================
- * Cross-Repo Storage Overview & Background Auto-Cleanup Sweep
- * ========================================================================== */
 
 function extractActiveSessionPaths(
   refs: readonly LocalWorktreeReference[],
@@ -1301,10 +1216,8 @@ function collectKnownBaseReposFromEvidence(
   for (const ref of refs) {
     const rawDir = ref.worktreePath || ref.workingDir;
     if (!rawDir) continue;
-    // Skip Cindy's standalone dialogue directories (non-Git).
     const normalized = rawDir.replace(/\\/g, '/');
     if (normalized.includes('/dialogues/')) continue;
-    // Recover repo root if path is inside `.cindy-worktrees/<name>` or `.xdt-worktrees/<name>`.
     let candidate = rawDir;
     for (const dirName of MANAGED_WORKTREE_DIR_NAMES) {
       const idx = normalized.indexOf(`/${dirName}/`);
@@ -1336,7 +1249,6 @@ async function scanStorageOverview(
     mode.kind === 'auto' ? AUTO_CLEANUP_REPO_CONCURRENCY : OVERVIEW_REPO_CONCURRENCY;
   const limitedExec = wrapGitExecWithLimiter(rawExec, maxConcurrentGit);
 
-  // Load DB/journal/live-ref evidence ONCE per overview sweep instead of once per repository.
   const needsLiveKeysViaDefaultLoader = !admittedRepos && !deps?.loadLiveSessionKeys && !deps?.readActiveSessionPaths;
   const needsDefaultRefs = !admittedRepos && (
     !deps?.listKnownBaseRepos || !deps?.readActiveSessionPaths || needsLiveKeysViaDefaultLoader
@@ -1388,7 +1300,6 @@ async function scanStorageOverview(
       uniqueRoots.push(repoRoot);
     } catch (err) {
       if (await isGitUnavailable(err)) break;
-      // Skip deleted or non-git directories.
     }
   }
 
@@ -1438,7 +1349,6 @@ async function scanStorageOverview(
         const safeItems = listing.items.filter((i) => i.category === 'safe');
         const idleItems = listing.items.filter((i) => i.category !== 'protected');
         const unavailableCount = listing.items.filter((i) => i.protectedReason === 'check-unavailable').length;
-        // Exclude repos with no idle worktrees so the Settings overview never contradicts "No idle worktrees".
         if (idleItems.length === 0) return { unavailableCount };
         const activeCount = listing.items.length - idleItems.length;
         return {
@@ -1508,10 +1418,6 @@ export async function listWorktreeStorageOverview(
 let autoCleanupInFlight: Promise<number> | null = null;
 let autoCleanupDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * Schedule a short debounced auto-cleanup sweep after user enables/edits the policy,
- * giving them time to choose retention days (e.g. 30d) before any deletion starts.
- */
 export function scheduleIdleWorktreeAutoCleanupAfterPolicyChange(delayMs = 15_000): void {
   if (autoCleanupDebounceTimer) {
     clearTimeout(autoCleanupDebounceTimer);
@@ -1525,10 +1431,6 @@ export function scheduleIdleWorktreeAutoCleanupAfterPolicyChange(delayMs = 15_00
   autoCleanupDebounceTimer.unref?.();
 }
 
-/**
- * Low-priority background auto-cleanup sweep.
- * No-ops when disabled and re-checks live policy before each removal.
- */
 export async function runIdleWorktreeAutoCleanupIfEnabled(
   deps?: IdleCleanupDeps,
 ): Promise<number> {

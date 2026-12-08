@@ -14,7 +14,6 @@ import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { ShareContent, ShareOptions, SharePreparation } from '../../../shared/share';
 
-/** Manual link + image output, independent of the business and future platform SDKs. */
 export function ShareDialog({
   load,
   onClose,
@@ -83,7 +82,6 @@ export function ShareDialog({
         image.src = imageUrl;
         let failed = false;
         try {
-          // Keep the displayed image until its replacement is ready to paint.
           await image.decode?.();
         } catch {
           failed = true;

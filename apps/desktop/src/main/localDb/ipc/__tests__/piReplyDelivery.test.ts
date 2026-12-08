@@ -1,4 +1,3 @@
-/** Pi RPC → translator → Session → stream persistence → real in-memory SQLite. */
 import { PassThrough } from 'node:stream';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -158,7 +157,6 @@ function createReplay() {
       event, eventAgentMeta: event.agentMeta ?? null,
     } as PreparedSessionEvent);
     if (result.persistId) persistIds.push(result.persistId);
-    // The existing terminal consumer uses this same helper at done/error.
     if (event.type === 'done') flushAssistantBlock(session.id);
   });
   return {
@@ -224,7 +222,6 @@ describe('Pi successful reply delivery (#3696)', () => {
     await replay.feed(first.generation);
     const secondText = '第二条独立回复，不应覆盖上一条正文。';
     const second = piSuccessfulReplyFrames({ text: secondText });
-    // Queued follow-up: no tool boundary or product settlement between replies.
     await replay.feed([first.settlement[0], ...second.generation.slice(1)]);
     await replay.feed(second.settlement);
     expect(rows().filter((row) => row.role === 'assistant').map((row) => row.content))
@@ -233,7 +230,7 @@ describe('Pi successful reply delivery (#3696)', () => {
 
   it('does not duplicate an authoritative final snapshot or lose it when the consumer closes', async () => {
     const fixture = piSuccessfulReplyFrames();
-    await replay.feed(fixture.generation, 1); // UTF-8 characters split across stdout chunks.
+    await replay.feed(fixture.generation, 1);
     await replay.feed(fixture.generation.slice(-1));
     await replay.session.close();
     clearSessionPersistState('s1');

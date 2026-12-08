@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='cindy-gnome-test-') as temp:
             if owned: break
             time.sleep(0.2)
         assert owned, 'headless GNOME Shell did not start'
-        time.sleep(2)  # let the shell finish its startup animation
+        time.sleep(2)
 
         for args in ([capture_binary, '--check'], [input_binary, '--gnome', '--check']):
             result = subprocess.run(args, env=env, capture_output=True, timeout=5)
@@ -76,7 +76,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-gnome-test-') as temp:
                                     input=b'f', capture_output=True, timeout=5)
             assert result.returncode == 2 and not result.stdout, (bad, result)
 
-        # Another application's clipboard, which pasting must leave in place.
         RD = 'org.gnome.Mutter.RemoteDesktop'; RDS = RD + '.Session'
         def rd(path, iface, method, args=None, fds=None):
             if fds is not None:
@@ -93,7 +92,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-gnome-test-') as temp:
         def serve(conn, sender, path, iface, signal, params):
             serial = params.unpack()[1]
             if owned['recopy']:
-                # Copy again while the helper is saving the previous contents.
                 owned.update(recopy=False, text='copied again')
                 offer(['text/plain;charset=utf-8'])
             reply, fds = rd(owner, RDS, 'SelectionWrite', GLib.Variant('(u)', (serial,)),
@@ -136,9 +134,9 @@ with tempfile.TemporaryDirectory(prefix='cindy-gnome-test-') as temp:
             reply = []
             reader = threading.Thread(target=lambda: reply.append(pointer.stdout.readline()))
             reader.start()
-            while reader.is_alive(): pump(0.02)  # the clipboard owner keeps serving
+            while reader.is_alive(): pump(0.02)
             assert reply == [b'ok\n'], events
-            pump(0.3)  # one compositor frame for the cursor and damage
+            pump(0.3)
         overlay = start(capture_binary, 'cursor-overlay', '1', '65', 'gnome:' + connector)
         embedded = start(capture_binary, 'video', '1', '65', 'gnome:' + connector)
         def frame(helper):
@@ -157,7 +155,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-gnome-test-') as temp:
             return max(abs(p - q) for y in range(y0, y0 + 20) for x in range(x0, x0 + 14)
                        for p, q in zip(a(x, y), b(x, y)))
 
-        # Empty overview background at A; the pointer then leaves for B.
         A, B = (0.05, 0.5), (0.95, 0.93)
         send([{'kind': 'move', 'x': A[0], 'y': A[1]}])
         at_a = frame(overlay); embedded_at_a = frame(embedded)
@@ -171,21 +168,17 @@ with tempfile.TemporaryDirectory(prefix='cindy-gnome-test-') as temp:
         assert size == (1280, 800), size
         x0, y0 = round(A[0] * 1279), round(A[1] * 799)
         assert region_difference(before, after, x0, y0) <= 24, 'cursor drawn into video'
-        # Control: the embedded-cursor stream must show the pointer at A.
         _, with_cursor = pixels(embedded_at_a['jpeg']); _, without = pixels(embedded_at_b['jpeg'])
         assert region_difference(with_cursor, without, x0, y0) > 60, 'control saw no cursor'
 
-        # The search entry shows a text cursor; ASCII text types into it.
         send([{'kind': 'move', 'x': 0.5, 'y': 0.078}])
         assert frame(overlay)['cursor']['shape'] == 'text'
         send([{'kind': 'text', 'text': 'cindy'}])
         _, typed = pixels(frame(overlay)['jpeg'])
         send([{'kind': 'text', 'text': '中文'}])
         _, pasted = pixels(frame(overlay)['jpeg'])
-        # The pasted glyphs appear right after "cindy" in the search entry.
         assert region_difference(typed, pasted, 545, 52) > 60, 'Chinese text not pasted'
         assert clipboard() == 'copied before', 'pasting replaced the clipboard'
-        # A copy made mid-save replaces the type list the helper is reading.
         owned.update(text='copied first', recopy=True)
         offer(['text/plain;charset=utf-8', 'text/html', 'application/x-cindy-test'])
         pump(0.3)
@@ -204,7 +197,6 @@ with tempfile.TemporaryDirectory(prefix='cindy-gnome-test-') as temp:
             assert helper.wait(timeout=5) == 0, 'EOF did not exit cleanly'
         pump(1.0)
         assert clipboard() == 'copied before', 'clipboard lost when the helper exited'
-        # Without the compositor the helper exits instead of serving stale frames.
         orphan = start(capture_binary, 'cursor-overlay', '1', '65', 'gnome:' + connector)
         frame(orphan)
         shell.terminate(); shell.wait(timeout=10)

@@ -1,21 +1,5 @@
 import { parseSharedTaskPeer } from './sharedTaskPeer.js';
 
-/**
- * Per-peer backoff gate for automatic/background probes after a deterministic
- * `REMOTE_DISABLED` / `DEVICE_LINK_REMOTE_DISABLED` rejection.
- *
- * Unlike transient network or offline failures, a disabled remote-control
- * target stays rejected until the user re-enables remote control on that peer.
- * Polling every 5-30s produces continuous IPC handler error stacks, diagnostics
- * noise, and wasted relay round-trips.
- *
- * Bounds & recovery:
- * - Exponential backoff: 5m -> 10m -> 20m -> 30m max.
- * - Bounded peer table (LRU eviction above maxPeers).
- * - Cleared immediately on peer recovery evidence (presence re-enabled,
- *   peer link reopened, relay reconnected, successful read) or account change.
- * - Explicit user actions bypass this gate so interactive retries stay instant.
- */
 export const REMOTE_DISABLED_COOLDOWN_BASE_MS = 5 * 60_000;
 export const REMOTE_DISABLED_COOLDOWN_MAX_MS = 30 * 60_000;
 export const REMOTE_DISABLED_COOLDOWN_MAX_PEERS = 256;
@@ -44,11 +28,6 @@ export function isRemoteDisabledError(error: unknown): boolean {
   return typeof message === 'string' && REMOTE_DISABLED_MESSAGE_RE.test(message);
 }
 
-/**
- * Recognizes deterministic authorization/toggle refusals (target remote control
- * disabled, controller access revoked, or local control opt-out) that should
- * enter per-peer cooldown during automatic background probes.
- */
 export function isDeterministicRemoteRefusalError(error: unknown): boolean {
   if (typeof error === 'string') {
     return DETERMINISTIC_REMOTE_REFUSAL_MESSAGE_RE.test(error);
@@ -90,17 +69,14 @@ export class RemoteDisabledPeerCooldown {
     return this.entries.size;
   }
 
-  /** Returns true while automatic background probes for this peer should be skipped. */
   shouldSkip(peer: string): boolean {
     const entry = this.entries.get(peer);
     if (!entry) return false;
     const now = this.now();
-    // Clock jumped backwards past the maximum window: allow a probe instead of stalling.
     if (entry.nextProbeAt - now > this.maxMs) return false;
     return now < entry.nextProbeAt;
   }
 
-  /** Records a deterministic REMOTE_DISABLED rejection and extends backoff up to maxMs. */
   recordDisabled(peer: string): number {
     const prev = this.entries.get(peer);
     const failures = (prev?.failures ?? 0) + 1;
@@ -115,11 +91,6 @@ export class RemoteDisabledPeerCooldown {
     return delayMs;
   }
 
-  /**
-   * Arms a single base cooldown when live presence explicitly reports
-   * `remoteControlEnabled === false` for a same-account peer, without inflating
-   * backoff on repeated presence heartbeats.
-   */
   notePresenceDisabled(peer: string): void {
     const existing = this.entries.get(peer);
     if (existing) {
@@ -135,15 +106,10 @@ export class RemoteDisabledPeerCooldown {
     this.recordDisabled(peer);
   }
 
-  /** Clears cooldown for a single peer; returns true if it had been cooling down. */
   recordReachable(peer: string): boolean {
     return this.entries.delete(peer);
   }
 
-  /**
-   * Clears cooldown for a physical host device and any scoped shared-task peers
-   * hosted on that device. Returns true if any entry was removed.
-   */
   clearHostDevice(hostDeviceId: string): boolean {
     let cleared = this.entries.delete(hostDeviceId);
     for (const peer of [...this.entries.keys()]) {

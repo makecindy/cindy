@@ -1,9 +1,3 @@
-/**
- * 伙伴的「主力电脑」入口（docs/product-rules/cloud-companions.md §3.1）：伙伴设置里的一行，以及聊天
- * 头部近况浮层的「电脑」块（BotGlancePopover）。任何一台电脑上都能看到伙伴在哪里运行，点开列出可以换去的电脑：
- * 本机是主力电脑时由本机交出；主力电脑在线时请它交出；主力电脑连不上时只能在这台电脑继续。
- * 确认后打开换过去的伙伴。服务器不支持云端伙伴时不出现。
- */
 import { useRef, useState } from 'react';
 import { ChevronRight, Monitor } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -30,7 +24,7 @@ import type {
   CompanionTransferTarget,
 } from '../../../shared/companionCloud';
 import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
-import {
+import { isCompanionOutcomeUnknown,
   companionCloudApi,
   getCompanionCloudSnapshot,
   refreshCompanionCloud,
@@ -38,6 +32,7 @@ import {
 } from './companionCloudStore';
 
 const SWITCH_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
+  REMOTE_RESULT_UNKNOWN: 'bots.cloud.operationResultUnknown',
   HOME_CONFLICT: 'bots.cloud.switchConflict',
   LOCAL_CINDY_CONFLICT: 'bots.cloud.localCindyConflict',
   OFFLINE: 'bots.cloud.switchOffline',
@@ -57,25 +52,21 @@ const DESKTOP_TARGET_ERROR_KEYS: Partial<Record<CompanionCloudFailureCode, strin
   SKILL_TARGET_OUTDATED: 'bots.cloud.desktopSkillTargetOutdated',
 };
 
-/** How long a companion moved here from its online home may take to be built on this computer. */
 const ARRIVAL_TIMEOUT_MS = 2 * 60_000;
 const ARRIVAL_POLL_MS = 1_500;
 
 export interface CompanionHomeBot {
   id: string;
   name: string;
-  /** Local profile status; absent for companions read from another computer. */
   status?: string;
 }
 
-/** This computer runs the companion now: home here, the local copy built and no longer demoted. */
 export function companionArrivedHere(cloud: CompanionCloudSnapshot, botId: string, localBotIds: readonly string[]): boolean {
   if (!cloud.enabled || !cloud.selfDeviceId || cloud.demotedBotIds.includes(botId)) return false;
   const actor = cloud.actors.find((candidate) => candidate.externalId === botId);
   return actor?.homeDeviceId === cloud.selfDeviceId && localBotIds.includes(botId);
 }
 
-/** Wait until the automatic take-over here finished (or time out). */
 async function waitForArrival(botId: string, isCurrent: () => boolean): Promise<boolean | NonNullable<CompanionCloudSnapshot['actors'][number]['profileFailure']>> {
   const deadline = Date.now() + ARRIVAL_TIMEOUT_MS;
   while (isCurrent() && Date.now() < deadline) {
@@ -91,7 +82,6 @@ async function waitForArrival(botId: string, isCurrent: () => boolean): Promise<
   return false;
 }
 
-/** `inline`: the settings row shows failures under itself; `toast`: the 近况 popover has no room. */
 export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline' | 'toast') {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -100,9 +90,7 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
   const [choices, setChoices] = useState<CompanionHomeChoices | null>(null);
   const [choicesFailed, setChoicesFailed] = useState(false);
   const [pending, setPending] = useState<CompanionTransferTarget | null>(null);
-  /** The companion was still working when asked to move there: wait for it, or stop it. */
   const [busyTarget, setBusyTarget] = useState<CompanionTransferTarget | null>(null);
-  /** Another computer never uploaded a profile snapshot: ask before starting fresh here. */
   const [missingProfileTarget, setMissingProfileTarget] = useState<CompanionTransferTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -114,7 +102,6 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
   const home = actor?.homeDeviceId ?? null;
   const homeHere = !!home && home === cloud.selfDeviceId;
   const localStatus = useBotProfiles().find((profile) => profile.id === bot.id)?.status;
-  // Only a running companion syncs (and so can move); a paused one is resumed first.
   const status = bot.status ?? (homeHere ? localStatus : undefined);
   const movable = status === undefined || status === 'active';
   const targetName = (target: CompanionTransferTarget) =>
@@ -152,7 +139,6 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
       setPending(null);
       setBusyTarget(null);
       setMissingProfileTarget(null);
-      // Still working and nothing chosen yet: offer to wait for the turn or stop it.
       if (!result.ok && result.code === 'BUSY' && !options?.whenBusy) {
         setBusyTarget(target);
         return;
@@ -177,7 +163,6 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         navigate(`/bots/remote/${encodeURIComponent(target.deviceId)}/${encodeURIComponent(bot.id)}`);
         return;
       }
-      // Asked from another computer: this one builds the companion once the move reaches it.
       if (choices?.mode === 'remote') {
         toast.info(t('bots.cloud.takingOver', { name: bot.name }));
         const arrival = await waitForArrival(bot.id, current);
@@ -197,12 +182,14 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
       if (!current()) return;
       refreshCompanionCloud();
       navigate(`/bots/${encodeURIComponent(bot.id)}`);
-    } catch {
+    } catch (error) {
       if (!current()) return;
       setPending(null);
       setBusyTarget(null);
       setMissingProfileTarget(null);
-      report(t('bots.cloud.switchFailed', { name: bot.name, device }));
+      report(t(isCompanionOutcomeUnknown(error) ? 'bots.cloud.operationResultUnknown' : 'bots.cloud.switchFailed',
+        { name: bot.name, device }));
+      if (isCompanionOutcomeUnknown(error)) refreshCompanionCloud();
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -306,7 +293,6 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
   );
 }
 
-/** The 「主力电脑」 row in a companion's settings, on any computer. */
 export function BotHomeComputerSetting({ bot, className = 'mt-3' }: { bot: CompanionHomeBot; className?: string }) {
   const { t } = useTranslation();
   const state = useCompanionHomeSwitch(bot, 'inline');

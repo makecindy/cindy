@@ -21,8 +21,6 @@ export function createHostGroupChatRequest(ports: {
       return await ports.serverApi<T>(`/v1${route}`, {
         baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
         logLabel: '/v1/companion', timeoutMs: 10_000, signal,
-        // An IPC roster read may run while the profile is held. On a rejected
-        // token return the read failure and leave renewal to the account runtime.
         ...(readOnly ? { skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
         allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
           'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH',

@@ -23,12 +23,6 @@ function matchesBoundWorkingDir(
   return candidates.some((candidate) => normalizeWorkingDirForStorage(candidate) === normalizedWorkingDir);
 }
 
-/**
- * Probe a session cwd once. A timeout is usable evidence that the filesystem
- * did not answer, but it is not evidence that a directory is missing. Existing
- * sessions may continue with their already-bound cwd while the next operation
- * reports the real filesystem error.
- */
 export async function probeSessionWorkingDirectory(
   workingDir: string,
   deps: SessionWorkingDirectoryProbeDeps,

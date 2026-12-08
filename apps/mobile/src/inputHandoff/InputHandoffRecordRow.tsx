@@ -1,7 +1,3 @@
-/**
- * The one visible trace a 代输入 leaves in the task (matches Desktop): who
- * finished how many steps, where, and when. Never values or screen text.
- */
 import { StyleSheet, View } from "react-native";
 import { KeyRound } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
