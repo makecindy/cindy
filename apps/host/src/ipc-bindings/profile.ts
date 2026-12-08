@@ -12,7 +12,6 @@ import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields } from 
 
 type Account = {
   authEpoch: number;
-  profileRevision: number;
   id: string;
   name: string;
   avatar: string | null;
@@ -79,7 +78,22 @@ export function createHostProfile(ports: HostProfilePorts) {
   }
 
   const tails = new Map<string, Promise<void>>();
-  const pendingReadback = new Set<string>();
+  const pendingReadback = new Map<string, number>();
+  let dispatched = 0;
+  let adopted = { id: '', sequence: 0 };
+
+  const dispatchProjection = () => ++dispatched;
+
+  function markUnknown(id: string, completedThrough = dispatched): void {
+    if (adopted.id !== id || adopted.sequence <= completedThrough) pendingReadback.set(id, completedThrough);
+  }
+
+  function adoptProjection(id: string, sequence: number, publish: () => void): void {
+    if (sequence <= adopted.sequence) return;
+    adopted = { id, sequence };
+    publish();
+    if (sequence > (pendingReadback.get(id) ?? sequence)) pendingReadback.delete(id);
+  }
 
   function serialize<T>(id: string, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
     signal.throwIfAborted();
@@ -132,7 +146,7 @@ export function createHostProfile(ports: HostProfilePorts) {
       const latest = current();
       signal.throwIfAborted();
       if (!pendingReadback.has(account.id)) return latest;
-      let revisionAtRead = latest.profileRevision;
+      let sequence = 0;
       let membership: AuthMembership | undefined;
       try {
         const response = await fetchProfile(latest.authBaseUrl + '/api/me', {
@@ -141,7 +155,8 @@ export function createHostProfile(ports: HostProfilePorts) {
           cache: 'no-store',
         }, signal, () => {
           signal.throwIfAborted();
-          revisionAtRead = current().profileRevision;
+          current();
+          sequence = dispatchProjection();
         });
         if (response.ok) {
           const body = await response.json();
@@ -151,10 +166,11 @@ export function createHostProfile(ports: HostProfilePorts) {
       } catch {
       }
       signal.throwIfAborted();
-      const projection = current();
-      if (!membership || projection.profileRevision !== revisionAtRead) return projection;
-      ports.applyProfile(mapMembershipToAuthUser(membership));
-      pendingReadback.delete(account.id);
+      current();
+      if (membership) {
+        const profile = mapMembershipToAuthUser(membership);
+        adoptProjection(account.id, sequence, () => ports.applyProfile(profile));
+      }
       return current();
     });
   }
@@ -194,7 +210,7 @@ export function createHostProfile(ports: HostProfilePorts) {
             }),
           }, { scene: 'avatar', contentType: mimeType, body: buffer });
           if (putDispatched && !result.ok && (result.status === 0 || result.status >= 500)) {
-            pendingReadback.add(account.id);
+            markUnknown(account.id);
             currentAccount();
             throwIpcError('RESULT_UNKNOWN', 'The avatar upload reply could not be verified');
           }
@@ -208,7 +224,8 @@ export function createHostProfile(ports: HostProfilePorts) {
         },
         async patchProfile(patch) {
           const { token } = currentAccount();
-          let dispatched = false;
+          let sequence = 0;
+          let completedThrough = 0;
           try {
             const response = await fetchProfile(account.authBaseUrl + '/api/me/profile', {
               method: 'PATCH',
@@ -217,8 +234,8 @@ export function createHostProfile(ports: HostProfilePorts) {
             }, signal, () => {
               beforeDispatch();
               accepted = true;
-              dispatched = true;
-            });
+              sequence = dispatchProjection();
+            }).finally(() => { completedThrough = dispatched; });
             const body = await response.json().catch(() => null);
             currentAccount();
             if (response.status >= 500) throwIpcError('RESULT_UNKNOWN', 'The profile save reply could not be verified');
@@ -232,14 +249,14 @@ export function createHostProfile(ports: HostProfilePorts) {
             if (!parsed.success || parsed.data.id !== account.id) {
               throwIpcError('RESULT_UNKNOWN', 'Profile changed without a verifiable receipt');
             }
-            ports.applyProfile(mapMembershipToAuthUser(parsed.data));
-            pendingReadback.delete(account.id);
+            const profile = mapMembershipToAuthUser(parsed.data);
+            adoptProjection(account.id, sequence, () => ports.applyProfile(profile));
             return { ok: true };
           } catch (error) {
-            if (dispatched) pendingReadback.add(account.id);
+            if (sequence) markUnknown(account.id, completedThrough);
             currentAccount();
             if (isIpcError(error)) throw error;
-            if (dispatched) throwIpcError('RESULT_UNKNOWN', 'The profile save reply did not arrive');
+            if (sequence) throwIpcError('RESULT_UNKNOWN', 'The profile save reply did not arrive');
             return { ok: false, status: 0 };
           }
         },
@@ -249,6 +266,8 @@ export function createHostProfile(ports: HostProfilePorts) {
 
   return {
     readAccount,
+    dispatchProjection,
+    adoptProjection,
     bindings: { 'profile:update': ([input], ctx) => update(input, ctx) } satisfies Record<string, HostIpcBinding>,
     captureReplyScope() {
       const epoch = ports.account()?.authEpoch;
