@@ -253,13 +253,16 @@ export function RunHistoryCard({
     ) {
       return null;
     }
-    if (costMoney.amount > 0 || run.costAttribution === 'zero') {
+    if (costMoney.amount > 0) {
       return t('scheduler.runs.runCost', { cost: formatTurnCostMoney(costMoney) });
     }
     if (typeof run.totalTokens === 'number' && run.totalTokens > 0) {
       return t('scheduler.runs.runTokens', {
         tokens: formatCompactTokens(run.totalTokens),
       });
+    }
+    if (run.costAttribution === 'zero') {
+      return t('scheduler.runs.runCost', { cost: formatTurnCostMoney(costMoney) });
     }
     if (run.costAttribution) return t('scheduler.runs.costUnavailable');
     return null;

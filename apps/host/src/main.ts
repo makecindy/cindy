@@ -185,6 +185,7 @@ import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersi
 import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
+import { createStartupResumeCore, hostStartupResumePorts } from './agent/startupResumeCore.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
@@ -750,6 +751,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       void resumeGeneratedImageRecovery();
       void telegram?.start();
       void orca?.restoreReportQueues();
+      startupResume.resumeAfterHold();
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
   });
@@ -1945,6 +1947,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         log: (message, fields) => hostLog.info(message, fields),
       });
       startupQueuedResumeRunner = runner;
+      startupResume.start();
       void runner.run().catch((error: unknown) => {
         hostLog.warn('startup queued input auto-resume failed', {
           error: error instanceof Error ? error.message : String(error),
@@ -2547,11 +2550,16 @@ configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
 }));
 
 let startupQueuedResumeRunner: StartupQueuedInputResumeRunner | null = null;
+const startupResume = createStartupResumeCore(hostStartupResumePorts({
+  dispatcher: null, profileDir, isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),
+  publish: event => eventHub.publish(event), log: hostLog,
+}));
 
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
+  startupResume.cancel();
   stopCompanionRuntime();
   hostScheduler.beginStop();
   telegram?.stopIngress();
@@ -3689,15 +3697,7 @@ const serverDeps = {
     const { listErrorTailPendingSessionIds } = await import('../../desktop/src/main/localDb/sessionActiveTurn.ts');
     return listErrorTailPendingSessionIds();
   },
-  interruptedCandidates: async () => {
-    const { listInterruptedResumeCandidateRows } = await import('../../desktop/src/main/localDb/interruptedResumeCandidates.ts');
-    const rows = await listInterruptedResumeCandidateRows(() => false);
-    return rows.map((row) => ({
-      sessionId: row.sessionId,
-      interruptedAt: row.interruptedAt,
-      activity: row.lastToolUse?.toolName ?? null,
-    }));
-  },
+  interruptedCandidates: () => startupResume.candidates(),
   updateSession: (() => {
     const run = createHostSessionUpdate({
       isBusyForArchive: isHostTaskBusyForArchive,
@@ -4045,6 +4045,7 @@ async function disposeOwnerRuntime(): Promise<void> {
   try {
     startupQueuedResumeRunner?.cancel();
     startupQueuedResumeRunner = null;
+    startupResume.cancel();
     await attempt(() => hostScheduler.stop());
     await attempt(() => hostLearn.retire());
     const drainingOrca = orca?.close();
