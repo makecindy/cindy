@@ -20950,7 +20950,7 @@
     }
   },
   "effortLevels": {
-    "unknown": "알 수 없음",
+    "unknown": "미상",
     "off": "끄기",
     "minimal": "최소",
     "low": "낮음",
