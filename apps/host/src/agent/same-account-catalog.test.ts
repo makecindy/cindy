@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 
+import { AgentNetSessionLinks, SessionPeer, agentNetSessionLane, type SessionLane, type SessionRequest } from '@cindy/agent-net';
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DeviceLinkClient, LINK_OPEN_LOST, PROTOCOL_VERSION,
   type DeviceView, type Envelope, type InvokePayload,
@@ -198,7 +199,7 @@ async function fixture(t: TestContext) {
     assert.ok(invocations.every(frame => (frame.payload as InvokePayload).channel === 'maker:provider:list'));
   }
   return {
-    host, profile, location, frames, opens, invocations, accept, finish, sendRelay, drainWire, drain, assertReadsOnly,
+    host, profile, location, socket, frames, opens, invocations, accept, finish, sendRelay, drainWire, drain, assertReadsOnly,
     requestDirectory: (guard: DeviceDirectoryReadGuard) =>
       requestAccountDeviceDirectory(request, 'http://127.0.0.1:' + (http.address() as AddressInfo).port, guard),
     countGets: () => reads,
@@ -435,3 +436,102 @@ test('a new owner cannot consume an in-flight catalog and corrupt overrides are 
   assert.equal(f.opens.length, 1);
   f.assertReadsOnly(before);
 });
+
+for (const [boundary, coalesced] of [
+  ['revocation', false], ['hold round trip', false], ['owner switch', false], ['current request', false],
+  ['revocation', true], ['current request', true],
+] as const) {
+  test('AgentNet resume-only catalog after ' + boundary + (coalesced ? ' (coalesced)' : ''), { timeout: 5_000 }, async t => {
+    const f = await fixture(t);
+    const before = fingerprint(f.profile);
+    const firstRequest = Promise.withResolvers<void>();
+    const reopening = gate();
+    const requests: SessionRequest[] = [];
+    let caller: SessionPeer | null = null;
+    let callerWrites = 0;
+    const links = new AgentNetSessionLinks({
+      session: peer => peer === target ? caller : null,
+      connectionEpoch: () => 1,
+      selfDeviceId: () => 'host',
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+    });
+    t.after(() => links.stop());
+    function connect(replacement: boolean) {
+      type Receive = (lane: SessionLane, data: Uint8Array) => void;
+      const receive: Partial<Record<'caller' | 'target', Receive>> = {};
+      const wire = (side: 'caller' | 'target') => ({
+        bufferedAmount: 0,
+        onData(handler: Receive) { receive[side] = handler; },
+        write(lane: SessionLane, bytes: Uint8Array) {
+          if (side === 'caller') callerWrites++;
+          const data = bytes.slice();
+          queueMicrotask(() => receive[side === 'caller' ? 'target' : 'caller']?.(lane, data));
+        },
+      });
+      const remote = new SessionPeer({
+        wire: wire('target'), laneFor: agentNetSessionLane,
+        async onOpen(id) {
+          if (replacement) await reopening.wait();
+          remote.accept(id, { appVersion: 'fixture', allowlistHash: 'fixture',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+            agentNetResumeOnly: true, agentNetInvokeEpoch: 'stable-peer-epoch' });
+        },
+        onRequest(request) {
+          requests.push(request);
+          if (!replacement) firstRequest.resolve();
+          else remote.respond(request.id, { ok: true, result: { ok: true, result: catalog } });
+        },
+      });
+      const local = new SessionPeer({ wire: wire('caller'), laneFor: agentNetSessionLane, ...links.handlers(target) });
+      caller = local;
+      const dispose = () => {
+        local.dispose('SESSION_REPLACED');
+        remote.dispose('SESSION_REPLACED');
+      };
+      t.after(dispose);
+      return dispose;
+    }
+    const disconnect = connect(false);
+    t.mock.method(f.socket, 'openLink', links.openLink.bind(links));
+    t.mock.method(f.socket, 'invoke', (...[peer, payload, timeout, options]: Parameters<DeviceLinkClient['invoke']>) =>
+      links.invoke(peer, payload, timeout, coalesced ? {
+        ...options, noResultCache: false,
+        beforeDispatch: () => { assert.equal(requests.length, 0, 'first dispatch admits the listing once'); },
+      } : options));
+    const request = startRequest();
+    const read = f.location.readGuardedProviderCatalog(target, request.scope);
+    const settled = read.then(views => ({ views }), (error: unknown) => ({ error }));
+
+    await firstRequest.promise;
+    disconnect();
+    connect(true);
+    const reopened = links.openLink(target, { controllerName: 'fixture', protocolVersion: 1, appVersion: 'fixture' });
+    await reopening.entered;
+    const writesAtReopen = callerWrites;
+    switch (boundary) {
+      case 'revocation': request.revoke(); break;
+      case 'hold round trip': f.setHold(true); f.setHold(false); break;
+      case 'owner switch': f.ownerBoundary(); break;
+    }
+    reopening.release();
+    await reopened;
+    const result = await settled;
+    await f.drain();
+
+    assert.equal(f.countGets(), 1);
+    f.assertReadsOnly(before);
+    assert.equal(requests[0]?.channel, 'maker:provider:list');
+    assert.equal(requests[0]?.extra?.agentNetResumeOnly, undefined);
+    if (boundary === 'current request') {
+      assert.equal(requests.length, 2);
+      assert.equal(requests[1]?.id, requests[0]?.id);
+      assert.equal(requests[1]?.extra?.agentNetResumeOnly, true);
+      assert.ok('views' in result);
+      assert.deepEqual(result.views.map(view => view.id), ['same-name-provider']);
+    } else {
+      assert.equal(callerWrites, writesAtReopen, 'no frame after the old request loses authority');
+      assert.equal(requests.length, 1);
+      assert.ok('error' in result);
+    }
+  });
+}
