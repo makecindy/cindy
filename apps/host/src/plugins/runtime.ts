@@ -27,6 +27,7 @@ import { LibraryStagingStore } from '../../../desktop/src/main/cindy-brain/libra
 import { GhostNetworkSlot } from '../../../desktop/src/main/cindy-brain/networkSlot.js';
 import { GhostCardService } from '../../../desktop/src/main/cindy-brain/cardService.js';
 import { MailCardService } from '../../../desktop/src/main/cindy-brain/mailCards.js';
+import { createMailDraftRecordStore } from '../../../desktop/src/main/cindy-brain/mailRecordStore.js';
 import { sanitizeGhostCardHtml } from '../../../desktop/src/main/cindy-brain/cardSanitizer.js';
 import { getGhostCard, listGhostCardsBySession, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { trackCardPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
@@ -269,6 +270,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const kv = createGhostKvStore({ getRootDir: () => root('ghost-kv'), log });
   const models = createGhostKvStore({ getRootDir: () => root('ghost-published-models'), log });
   const harnesses = createGhostKvStore({ getRootDir: () => root('ghost-published-harnesses'), log });
+  const mailRecords = createMailDraftRecordStore({ getRootDir: () => root('ghost-mail-records'), log });
   const identityLookup = {
     getGhostManager: () => options.manager,
     isGhostAvailableForActiveSession: (id: string) => isGhostAvailableForSessionIn(options.manager, id),
@@ -343,6 +345,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       await upsertGhostCard(row);
     },
     broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); },
+    records: mailRecords,
+    legacyKv: kv,
     log,
   });
   const fsSlot = new GhostFsSlot({ getGhost, dataRootDir: () => root('ghost-fs'),
@@ -456,7 +460,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const cleanupUninstalledData = createGhostUninstallDataCleanup({
     withCredentialMutation: (id, remove) => authorization.withMutationLock(id, remove),
     removeSecrets: id => secret.removeGhostSecrets(id, { requireRemoved: true }),
-    stores: () => ({ kv, 'published-models': models, 'published-harnesses': harnesses }),
+    stores: () => ({ kv, 'published-models': models, 'published-harnesses': harnesses, 'mail-records': mailRecords }),
     removeDownloads: (id, check) => download.removePlugin(id, undefined, undefined, check),
     privateFiles: id => root('ghost-fs', id),
     removeHandoff: (id, check) => handoff.removeInstance(id, check),
@@ -521,7 +525,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         taskPlugins.getGhostSubscriptionGateway().handleVerdict(id, payload);
         return Promise.resolve({ ok: true });
       }
-      if (request?.type === 'mail-draft-update' || request?.type === 'mail-draft-read') {
+      if (request?.type === 'mail-draft-update' || request?.type === 'mail-draft-read' || request?.type === 'mail-draft-records') {
         const liveGhost = getGhost(id);
         if (!liveGhost?.enabled || (liveGhost.manifest as { mail?: unknown }).mail !== true) {
           return Promise.resolve({ ok: false });
@@ -530,7 +534,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         return track(
           request.type === 'mail-draft-read'
             ? mailCards.restore(id, payload, isMailCurrent)
-            : mailCards.handle(id, payload, isMailCurrent),
+            : request.type === 'mail-draft-records'
+              ? mailCards.handleRecords(id, payload, isMailCurrent)
+              : mailCards.handle(id, payload, isMailCurrent),
         );
       }
       if (request?.type === 'card-update') { cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }

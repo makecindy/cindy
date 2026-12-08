@@ -3,6 +3,7 @@ import path from 'node:path';
 
 const USER_DATA_PATHS = [
   ['ghost-kv', '.json'],
+  ['ghost-mail-records', '.json'],
   ['ghost-fs', ''],
   ['libraries', ''],
   ['library-staging', ''],

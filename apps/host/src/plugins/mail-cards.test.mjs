@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 
 import { readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { commitVolatileAppSession, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.ts';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { getGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.ts';
@@ -122,6 +123,9 @@ test('Node Host wires mail-draft-update and mail-draft-read for mail-declared pl
   let profileHeld = false;
   stubBrowser(t, async (payload, send) => {
     holdDuringRead = payload.callId === 'mail-held-call';
+    if (payload.type === 'mail-draft-records' && payload.holdProfile) {
+      profileHeld = true;
+    }
     try { return await send(); }
     finally { profileHeld = false; }
   });
@@ -257,4 +261,99 @@ test('Node Host wires mail-draft-update and mail-draft-read for mail-declared pl
   assert.equal(await getGhostCard('mail-held-call'), null);
   assert.equal(pushes.some(push => push.payload.callId === 'mail-held-call'), false);
   assert.equal(readMailCard((await getGhostCard('mail-call-2')).html)?.supersededBy, undefined);
+
+  const legacyKvPath = ownerScopedPath(profile, ownerId, 'ghost-kv', `${mailId}.json`);
+  const hostRecordsPath = ownerScopedPath(profile, ownerId, 'ghost-mail-records', `${mailId}.json`);
+  const legacyContinueKey = '32345678-1234-4234-8234-123456789abc';
+  const legacyMailDraftCards = {
+    [legacyContinueKey]: {
+      account: 'acc-1',
+      draftId: 'draft-continue',
+      callId: 'mail-call-continue',
+      state: 'sent',
+      receipt: { messageId: 'msg-continue' },
+      updatedAt: 100,
+    },
+  };
+  for (let i = 0; i < 270; i += 1) {
+    const id = `40000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    legacyMailDraftCards[id] = {
+      account: 'acc-1',
+      draftId: `legacy-${i}`,
+      fingerprint: 'f'.repeat(64),
+      callId: `legacy-call-${i}`,
+      state: 'sent',
+      receipt: { messageId: `m-${i}` },
+      updatedAt: 200 + i,
+    };
+  }
+  const oversizedLegacyKv = {
+    accountNicknames: { 'acc-1': 'Work' },
+    mailDraftCards: legacyMailDraftCards,
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(oversizedLegacyKv), 'utf8') > 64 * 1024);
+  await fs.mkdir(path.dirname(legacyKvPath), { recursive: true });
+  await fs.writeFile(legacyKvPath, JSON.stringify(oversizedLegacyKv), 'utf8');
+
+  const heldRecords = await runtime.callTool({
+    ghostId: mailId,
+    tool: 'run',
+    args: { payload: { type: 'mail-draft-records', op: 'read', holdProfile: true } },
+    timeoutMs: 2_500,
+  });
+  assert.equal(heldRecords.ok, true);
+  assert.deepEqual(heldRecords.result, { ok: false });
+  await assert.rejects(() => fs.access(hostRecordsPath));
+  assert.ok(Object.hasOwn(JSON.parse(await fs.readFile(legacyKvPath, 'utf8')), 'mailDraftCards'));
+
+  const deniedRecords = await runtime.callTool({
+    ghostId: plainId,
+    tool: 'run',
+    args: { payload: { type: 'mail-draft-records', op: 'read' } },
+    timeoutMs: 2_500,
+  });
+  assert.equal(deniedRecords.ok, true);
+  assert.deepEqual(deniedRecords.result, { ok: false });
+
+  const migratedRead = await runtime.callTool({
+    ghostId: mailId,
+    tool: 'run',
+    args: { payload: { type: 'mail-draft-records', op: 'read' } },
+    timeoutMs: 2_500,
+  });
+  assert.equal(migratedRead.ok, true);
+  assert.equal(migratedRead.result.ok, true);
+  assert.equal(Object.keys(migratedRead.result.records).length, 271);
+  assert.deepEqual(migratedRead.result.records[legacyContinueKey].receipt, { messageId: 'msg-continue' });
+  assert.deepEqual(JSON.parse(await fs.readFile(legacyKvPath, 'utf8')), { accountNicknames: { 'acc-1': 'Work' } });
+  const persistedDoc = JSON.parse(await fs.readFile(hostRecordsPath, 'utf8'));
+  assert.equal(persistedDoc.migratedFromKv, true);
+  assert.equal(persistedDoc.legacyKvCleaned, true);
+
+  const newRecordKey = '52345678-1234-4234-8234-123456789abc';
+  const mutated = await runtime.callTool({
+    ghostId: mailId,
+    tool: 'run',
+    args: {
+      payload: {
+        type: 'mail-draft-records',
+        op: 'mutate',
+        upsert: {
+          [newRecordKey]: {
+            account: 'acc-1',
+            draftId: 'draft-new',
+            callId: 'mail-call-new',
+            state: 'draft',
+            updatedAt: 999,
+          },
+        },
+        protectedKey: newRecordKey,
+      },
+    },
+    timeoutMs: 2_500,
+  });
+  assert.equal(mutated.ok, true);
+  assert.deepEqual(mutated.result, { ok: true });
+  assert.deepEqual(JSON.parse(await fs.readFile(legacyKvPath, 'utf8')), { accountNicknames: { 'acc-1': 'Work' } });
+  assert.equal(JSON.parse(await fs.readFile(hostRecordsPath, 'utf8')).records[newRecordKey].draftId, 'draft-new');
 });

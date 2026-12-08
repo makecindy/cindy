@@ -121,6 +121,8 @@ async function seedSourceResources() {
   }), { skillSourceDir: path.join(root, from) });
   fs.mkdirSync(path.join(scope.dir, 'ghost-kv'));
   fs.writeFileSync(path.join(scope.dir, 'ghost-kv', from + '.json'), JSON.stringify({ private: 'org' }));
+  fs.mkdirSync(path.join(scope.dir, 'ghost-mail-records'));
+  fs.writeFileSync(path.join(scope.dir, 'ghost-mail-records', from + '.json'), JSON.stringify({ version: 1, migratedFromKv: true, legacyKvCleaned: true, records: {} }));
   fs.mkdirSync(path.join(scope.dir, 'ghost-handoff', from, 'copy'), { recursive: true });
   cindy.writeGhostCindyInflightLimit(from, 3);
   errand.writePluginTaskConfig(from, { permissionMode: 'auto', workingDir: '/org-workspace' });
@@ -169,6 +171,8 @@ it('archives and restores source-owned data without changing logical UI placemen
   await relocateGhostUserDataResources(from, archive, resources);
   expect(fs.existsSync(path.join(scope.dir, 'ghost-handoff', archive, 'copy'))).toBe(true);
   expect(fs.existsSync(path.join(scope.dir, 'ghost-handoff', from))).toBe(false);
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', archive + '.json'))).toBe(true);
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', from + '.json'))).toBe(false);
   expect(await tasks.find(from, 'create', '', task.requestKey)).toBeUndefined();
   expect(await tasks.get(task.id)).toEqual({ ...task, pluginId: archive, revision: 1 });
   expect(await tasks.get(run.id)).toEqual({ ...run, pluginId: archive, revision: 1 });
@@ -187,6 +191,8 @@ it('archives and restores source-owned data without changing logical UI placemen
   expect(errand.readGhostErrandSessionId(from, 'draft')).toBe('org-keyed-session');
   expect(await cards.getGhostCard('org-card', db)).toMatchObject({ ghostId: from });
   expect(unread.readGhostUnread(from)).toMatchObject({ summary: 'org activity', at: 100 });
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', from + '.json'))).toBe(true);
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', archive + '.json'))).toBe(false);
 });
 
 it('keeps companion grants on same-source updates and rotates them on source rollback', async () => {

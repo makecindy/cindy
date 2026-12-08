@@ -257,37 +257,7 @@ var cindyMail = (function () {
             formatNotRetained: "The mail plugin did not retain the formatted content. The draft is saved; ask the assistant to check the plugin before sending.",
           };
     }
-    const MAIL_RECORDS_MAX_ENTRIES = 60;
-    const MAIL_RECORDS_MAX_KV_BYTES = 48 * 1024;
     const mailEdits = new Map();
-    function utf8ByteLength(text) {
-      if (typeof TextEncoder === "function") return new TextEncoder().encode(text).length;
-      return text.length * 3;
-    }
-    function pruneMailRecords(data, protectedKey) {
-      const records = data.mailDraftCards;
-      if (!records || typeof records !== "object") return;
-      const keys = Object.keys(records);
-      let count = keys.length;
-      if (count <= MAIL_RECORDS_MAX_ENTRIES && utf8ByteLength(JSON.stringify(data)) <= MAIL_RECORDS_MAX_KV_BYTES) {
-        return;
-      }
-      const settled = [];
-      for (const id of keys) {
-        const rec = records[id];
-        if (id === protectedKey || (rec?.state !== "sent" && rec?.state !== "deleted")) continue;
-        const ts = typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
-        settled.push({ id, ts });
-      }
-      settled.sort((older, newer) => older.ts - newer.ts);
-      for (const item of settled) {
-        if (count <= MAIL_RECORDS_MAX_ENTRIES && utf8ByteLength(JSON.stringify(data)) <= MAIL_RECORDS_MAX_KV_BYTES) {
-          return;
-        }
-        delete records[item.id];
-        count--;
-      }
-    }
     function validBaseValues(candidate) {
       if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return false;
       const entries = Object.entries(candidate);
@@ -300,24 +270,49 @@ var cindyMail = (function () {
       return navigator.locks.request(
         adapter.storageLock || "mail-compose-records",
         async function () {
-          var response = await fetch("/kv");
-          if (!response.ok)
-            throw Object.assign(new Error("草稿卡片状态无法读取，请检查邮箱。"), { code: "MAIL_KV_READ_FAILED" });
-          var data = await response.json();
-          var records = data.mailDraftCards || {};
-          if (!change) return records;
-          var result = change(records);
-          if (protectedKey && records[protectedKey] && typeof records[protectedKey] === "object") {
-            records[protectedKey].updatedAt = Date.now();
+          var loaded;
+          try {
+            loaded = await cindy.send({ type: "mail-draft-records", op: "read" });
+          } catch (_) {
+            loaded = null;
           }
-          data.mailDraftCards = records;
-          pruneMailRecords(data, protectedKey);
-          var saved = await fetch("/kv", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(data),
-          });
-          if (!saved.ok)
+          if (!loaded || loaded.ok !== true || !loaded.records || typeof loaded.records !== "object" || Array.isArray(loaded.records))
+            throw Object.assign(new Error("草稿卡片状态无法读取，请检查邮箱。"), { code: "MAIL_KV_READ_FAILED" });
+          var records = loaded.records;
+          if (!change) return records;
+          var beforeKeys = Object.keys(records);
+          var beforeSnapshot = new Map(beforeKeys.map(function (id) { return [id, JSON.stringify(records[id])]; }));
+          var result = change(records);
+          var now = Date.now();
+          var upsert = {};
+          var remove = [];
+          for (const [id, rec] of Object.entries(records)) {
+            if (!beforeSnapshot.has(id) || beforeSnapshot.get(id) !== JSON.stringify(rec)) {
+              if (id === protectedKey && rec && typeof rec === "object") {
+                rec.updatedAt = now;
+              }
+              upsert[id] = rec;
+            }
+          }
+          for (const id of beforeKeys) {
+            if (!Object.prototype.hasOwnProperty.call(records, id)) {
+              remove.push(id);
+            }
+          }
+          if (!Object.keys(upsert).length && !remove.length) return result;
+          var saved;
+          try {
+            saved = await cindy.send({
+              type: "mail-draft-records",
+              op: "mutate",
+              upsert: upsert,
+              remove: remove,
+              ...(protectedKey ? { protectedKey: protectedKey } : {}),
+            });
+          } catch (_) {
+            saved = null;
+          }
+          if (!saved || saved.ok !== true)
             throw Object.assign(
               new Error("草稿卡片状态无法保存，邮件未再次发送，请先检查邮箱。"),
               { code: "MAIL_KV_WRITE_FAILED" },
@@ -624,16 +619,30 @@ var cindyMail = (function () {
           });
       } catch (_) {
       }
-      await mailStatus(
+      const continued = Boolean(result && result.ok);
+      const shown = await mailStatus(
         message.callId,
-        result && result.ok
+        continued
           ? copy.sent + " · " + copy.continued
           : copy.continueFailed,
-        result && result.ok
+        continued
           ? ""
           : copy.continue,
         false, undefined, "sent",
       );
+      if (key) {
+        try {
+          await mailRecords(function (records) {
+            const current = records[key];
+            if (!current || current.callId !== message.callId) return;
+            current.state = "sent";
+            if (record.receipt && !current.receipt) current.receipt = record.receipt;
+            if (continued && shown?.ok) current.continuePending = false;
+            else if (!continued) current.continuePending = true;
+          }, key);
+        } catch (_) {
+        }
+      }
     }
     function scheduleMailSave(key, callId, failureMessage) {
       const edit = mailEdits.get(key);
@@ -842,6 +851,7 @@ var cindyMail = (function () {
           if (result.data.sent) {
             record.state = "sent";
             record.receipt = result.data.receipt;
+            record.continuePending = !sourceCallId;
             try {
               await mailRecords(function (records) {
                 records[key] = record;
@@ -1303,7 +1313,7 @@ var cindyMail = (function () {
       }
       var result = await requestMailSend(key);
       if (result.ok && result.data.sent && !result.data.alreadySent) {
-        record = { ...record, state: "sent", receipt: result.data.receipt };
+        record = { ...record, state: "sent", receipt: result.data.receipt, continuePending: true };
         await continueMailTask(message, record, copy, key);
       }
     }
