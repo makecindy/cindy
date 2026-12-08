@@ -14178,7 +14178,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência e ao limite de anexos. Reenvie os anexos necessários para este pedido.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, ligue o seu Cindy para que o Cindy possa trabalhar por si (nenhum Cindy seu está online neste momento).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, escolha um computador para este grupo para continuar o pedido.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador que {{name}} escolheu para este grupo está offline."
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador que {{name}} escolheu para este grupo está offline.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele."
         }
       },
       "settings": {
