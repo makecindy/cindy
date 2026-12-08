@@ -1522,6 +1522,7 @@
     "openPermissionInNewWindow": "Abrir em outra janela"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "O limite de terminais em execução foi atingido. Feche um terminal em execução e tente novamente.",
     "taskActionSourceControlOff": "O controle remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nela.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está usando a conexão remota. Feche-a e esta instância assumirá automaticamente.",
     "DEVICE_LINK_NOT_CONNECTED": "A conexão remota não está pronta. Verifique sua rede e tente novamente.",

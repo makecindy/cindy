@@ -1490,6 +1490,7 @@
     "openPermissionInNewWindow": "另启一窗"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "并行终端数已满。请关闭其一，再试。",
     "taskActionSourceControlOff": "发起操作之电脑已关闭远程控制。请开目标差事，于其中直接操作。",
     "DEVICE_LINK_STANDBY": "此机另一 Cindy 实例方用远程连接。阖之后，此实例将自行接管。",
     "DEVICE_LINK_NOT_CONNECTED": "远程连接尚未就绪，请察网络而后再试。",
