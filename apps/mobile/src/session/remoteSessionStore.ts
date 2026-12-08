@@ -2004,8 +2004,6 @@ function overlayLivePlanSnapshot(sessionId: string, message: RemoteMessage): Rem
   const snapshot = sessionSnapshots?.get(`persist:${message.id}`)
     ?? sessionSnapshots?.get(`persist:${message.clientId}`)
     ?? (toolUseId ? sessionSnapshots?.get(`tool:${toolUseId}`) : undefined);
-  // A reconnect can deliver the durable terminal row without its live done.
-  // Promote the seal into the overlay so a later ordinary DB echo cannot undo it.
   if (toolUseId?.startsWith('plan:') && isRecord(message.content) && message.content.toolName === 'update_plan' &&
       (message.content.terminalPlanSnapshot === true || message.content.turnCompleted === false)) {
     rememberLivePlanSnapshot(sessionId, { toolUseId, persistId: message.clientId || message.id, content: message.content });

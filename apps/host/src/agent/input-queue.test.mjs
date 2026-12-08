@@ -5725,7 +5725,6 @@ test('a send carries the open steps of an interrupted Codex plan', { timeout: 30
   assert.match(sent, /continue$/);
 });
 
-// Real Host queue, event stream and migrated profile. A prompt may finish with pending steps.
 for (const reason of ['end_turn', 'cancelled']) {
   test(`ACP plan snapshots settle one row on ${reason} and survive a scheduler turn`, { timeout: 30_000 }, async t => {
     t = lifoCleanup(t);

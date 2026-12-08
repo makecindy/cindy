@@ -949,7 +949,6 @@ describe('browser proxy credential persistence', () => {
 });
 
 describe('update_plan tool_use persistence', () => {
-  // One ACP prompt owns one durable snapshot, even when the provider reuses its plan id.
   it.each([
     ['done', { stopReason: 'end_turn' }, 'sealed'],
     ['done', { stopReason: 'cancelled' }, 'interrupted'],

@@ -307,7 +307,6 @@ function safeActiveToolLabel(agentKind: EngineKind, data: Record<string, unknown
 
 type TurnControlState = {
   generation: number;
-  /** Ownership for a host-generated interruption before the ACP prompt returns. */
   acpPlanTurnId?: string;
   toolLoopMonitor: ToolLoopMonitor | null;
   pendingToolLoop: { toolUseId: string; verdict: HardToolLoopVerdict } | null;
@@ -2730,8 +2729,6 @@ export class Session {
     const terminalBoundaryObserved =
       settleAsCurrentGeneration && isTerminal && !isBackgroundEvent && !preDispatchReservation;
     if (terminalBoundaryObserved && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
-      // A watchdog or session close may settle the prompt before the adapter's
-      // terminal arrives. Only a synthetic boundary may borrow this generation's key.
       const control = this.turnControlState;
       if (!fromEventLoop && control?.generation === resolvedGeneration && control.acpPlanTurnId) {
         event.data = { ...(event.data as object), acpPlanTurnId: control.acpPlanTurnId };

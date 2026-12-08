@@ -627,9 +627,7 @@ export interface CodexPlanSnapshotApplyResult<
   toolUseId: string | null;
 }
 
-/** Only the ACP prompt that published the snapshot can settle it. */
 export function readAcpPlanTerminal(event: { source?: unknown; type?: unknown; data?: unknown; turnScope?: unknown }) {
-  // ACP intentionally has no public AgentEvent.source. The translator owns this marker.
   if (event.source != null || event.turnScope === 'background') return null;
   const data = readRecord(event.data);
   const turnId = data?.acpPlanTurnId;

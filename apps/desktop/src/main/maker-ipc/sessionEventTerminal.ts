@@ -466,8 +466,6 @@ export function finishSessionTerminalEvent(
           }
         }
       }
-      // ACP removes its own row in persistAcpPlanTerminal. An unowned or late
-      // terminal must leave the current ACP prompt's row available.
       if (session.agentKind !== 'acp') clearCodexPlanRowsForSession(session.id);
     }
     preserveTurnPersistStateForBackground(session.id);

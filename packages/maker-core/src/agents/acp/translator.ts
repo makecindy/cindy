@@ -266,8 +266,6 @@ export class AcpUpdateTranslator {
             ? [{ content, priority: String(record.priority ?? 'medium'), status: String(record.status ?? 'pending') }]
             : [];
         });
-        // A provider can reuse its planId after a new prompt or session/load.
-        // Cindy stores one top-level plan per prompt, with a durable ownership key.
         const planKey = ownsTurnPlan ? this.planTurnId ?? randomUUID() : randomUUID();
         if (ownsTurnPlan) {
           this.plan = parsed;
