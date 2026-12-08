@@ -518,6 +518,40 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await refExists('refs/xdt/pre-rollback/rb-renamed')).toBe(false);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it.each(['current', 'revert'] as const)(
+    'stops before mutation when the %s side can relocate a path and filters are configured',
+    async (side) => {
+      const currentHead = await commitFile('app.txt', 'current\n', 'seed');
+      await gitExec(['config', 'filter.asset.required', 'true'], repoPath);
+      const move = 'D\0docs/guide.txt\0A\0manual/guide.txt\0';
+      const gitExecBeforeMutation = vi.fn(async (args: readonly string[]) => {
+        switch (args[0]) {
+          case 'rev-parse': return { stdout: `.git/${args[2]}\n`, stderr: '' };
+          case 'status': return { stdout: '', stderr: '' };
+          case 'diff-tree': {
+            const currentDiff = args.includes('--diff-filter=AD');
+            const stdout = side === 'current'
+              ? (currentDiff ? move : 'D\0docs/intro.txt\0')
+              : (currentDiff ? 'A\0manual/intro.txt\0' : move);
+            return { stdout, stderr: '' };
+          }
+          default: throw new Error(`unexpected git command before safety check: ${args[0]}`);
+        }
+      });
+      const commitThreadRollback = vi.fn();
+
+      await expect(executeCodexFileRewindPlanWithThreadRollback(
+        await plan('savepoint'), 'sess-1', { commitThreadRollback }, { gitExec: gitExecBeforeMutation },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('目录重命名') });
+
+      expect(gitExecBeforeMutation.mock.calls.map(([args]) => args[0])).not.toContain('update-ref');
+      expect(gitExecBeforeMutation.mock.calls.map(([args]) => args[0])).not.toContain('revert');
+      expect(commitThreadRollback).not.toHaveBeenCalled();
+      expect(await head()).toBe(currentHead);
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
+
   it('reports an overlapping revert as a conflict instead of accepting a configured merge driver', async () => {
     const savepoint = await editedSavepoint('snapshot\n');
     const currentHead = await commitFile('app.txt', 'later edit\n', 'later edit');

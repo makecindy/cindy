@@ -14,6 +14,7 @@ import {
 } from '../worktree/gitExec';
 
 let emptyHooksDir: Promise<string> | null = null;
+const FILTER_DRIVER_CONFIG_KEY = /^filter\.(.*)\.(clean|smudge|process|required)$/is;
 
 function canonicalGitConfigKey(key: string): string {
   const firstDot = key.indexOf('.');
@@ -38,7 +39,7 @@ const STATIC_ISOLATION_DRIVER_KEYS: ReadonlySet<string> = new Set(
 function isExecutableDriverKey(key: string): boolean {
   return (
     /^diff\.external$/i.test(key) ||
-    /^filter\..*\.(?:clean|smudge|process|required)$/is.test(key) ||
+    FILTER_DRIVER_CONFIG_KEY.test(key) ||
     /^diff\..*\.(?:textconv|command)$/is.test(key) ||
     /^merge\..*\.driver$/is.test(key)
   );
@@ -158,7 +159,7 @@ export function parseConfiguredFilterDrivers(stdout: string): ReadonlySet<string
     const nl = entry.indexOf('\n');
     const key = nl >= 0 ? entry.slice(0, nl) : entry;
     const value = nl >= 0 ? entry.slice(nl + 1) : 'true';
-    const match = /^filter\.(.+)\.(clean|smudge|process|required)$/is.exec(key);
+    const match = FILTER_DRIVER_CONFIG_KEY.exec(key);
     if (!match) continue;
     const driver = match[1];
     const field = match[2].toLowerCase();

@@ -6,7 +6,7 @@ import { GitExecError } from '../worktree/gitExec';
 import { buildCommitMessage, type SnapshotMeta } from './snapshotTrailers';
 import { getHead } from './gitSnapshotService';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
-import { isolatedGitExec } from './isolatedGitExec';
+import { isolatedGitExec, readConfiguredFilterDrivers } from './isolatedGitExec';
 import {
   assertSafeMaterializedCheckout,
   type SnapshotCheckoutCommitTarget,
@@ -235,63 +235,75 @@ async function assertSafeRevertCommits(
 ): Promise<void> {
   const targets: SnapshotCheckoutCommitTarget[] = [];
   const allAffected = new Set<string>();
-  for (const commit of commitsNewestFirst) {
-    let stdout: string;
-    try {
-      ({ stdout } = await deps.gitExec(
-        ['diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '-m', '--first-parent', '-z', '--root', commit],
-        repoRoot,
-      ));
-    } catch (err) {
-      throw toRewindGitFailed(err);
-    }
-    const paths = stdout.split('\0').filter(Boolean);
-    if (paths.length === 0) continue;
-    const possibleDestinations = await collectRevertRenameDestinations(repoRoot, commit, currentHead, paths, deps);
-    paths.push(...possibleDestinations);
-    for (const filePath of paths) allAffected.add(filePath);
-    targets.push({ commit, paths });
-    const parentCommit = await resolveParentCommit(repoRoot, commit, deps);
-    if (parentCommit) {
-      targets.push({ commit: parentCommit, paths });
-    }
-  }
-  if (allAffected.size === 0) return;
-  targets.push({ commit: currentHead, paths: [...allAffected] });
+  const priorTopologyPaths = new Set<string>();
+  let activeFilters: ReadonlySet<string> | undefined;
   try {
-    await assertSafeMaterializedCheckout(repoRoot, targets, deps.gitExec);
+    for (const commit of commitsNewestFirst) {
+      const historical = await readRevertTreeChanges(repoRoot, ['-m', '--first-parent', '--root', commit], deps);
+      if (historical.paths.length === 0) continue;
+      const revert = { added: historical.removed, removed: historical.added };
+      activeFilters ??= await readConfiguredFilterDrivers(repoRoot);
+      const current = commit === currentHead ? { added: [], removed: [] } :
+        await readRevertTreeChanges(repoRoot, ['--diff-filter=AD', commit, currentHead], deps);
+      const currentAdds = [...current.added, ...priorTopologyPaths];
+      const currentRemoves = [...current.removed, ...priorTopologyPaths];
+      if (activeFilters.size > 0 && (
+        mayRelocateAddedPath(revert.added, currentRemoves, currentAdds)
+        || mayRelocateAddedPath(currentAdds, revert.removed, revert.added)
+      )) {
+        throw new Error('Codex 文件 rewind 无法确认目录重命名后的 Git 过滤路径，已在写入前中止');
+      }
+      const affected = new Set(historical.paths);
+      const possibleDestinations = currentRemoves.some((filePath) => affected.has(filePath)) ? currentAdds : [];
+      const paths = [...affected, ...possibleDestinations];
+      for (const filePath of paths) allAffected.add(filePath);
+      for (const filePath of [...revert.added, ...revert.removed, ...possibleDestinations]) priorTopologyPaths.add(filePath);
+      targets.push({ commit, paths });
+      const parentCommit = await resolveParentCommit(repoRoot, commit, deps);
+      if (parentCommit) targets.push({ commit: parentCommit, paths });
+    }
+    if (allAffected.size === 0) return;
+    targets.push({ commit: currentHead, paths: [...allAffected] });
+    await assertSafeMaterializedCheckout(repoRoot, targets, deps.gitExec, activeFilters);
   } catch (err) {
     throw toRewindGitFailed(err);
   }
 }
 
-async function collectRevertRenameDestinations(
-  repoRoot: string,
-  commit: string,
-  currentHead: string,
-  affectedPaths: readonly string[],
-  deps: CodexFileRewindExecutorDeps,
-): Promise<string[]> {
-  if (commit === currentHead) return [];
-  let stdout: string;
-  try {
-    ({ stdout } = await deps.gitExec(
-      ['diff-tree', '--name-status', '--diff-filter=AD', '--no-renames', '-r', '-z', commit, currentHead],
-      repoRoot,
-    ));
-  } catch (err) {
-    throw toRewindGitFailed(err);
-  }
-  const affected = new Set(affectedPaths);
-  const additions: string[] = [];
-  let affectedSourceRemoved = false;
+async function readRevertTreeChanges(repoRoot: string, refs: readonly string[], deps: CodexFileRewindExecutorDeps) {
+  const { stdout } = await deps.gitExec(
+    ['diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', ...refs], repoRoot,
+  );
+  const paths: string[] = [];
+  const added: string[] = [];
+  const removed: string[] = [];
   const fields = stdout.split('\0');
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const [status, filePath] = [fields[i], fields[i + 1]];
-    if (status === 'A') additions.push(filePath);
-    if (status === 'D' && affected.has(filePath)) affectedSourceRemoved = true;
+    paths.push(filePath);
+    if (status === 'A') added.push(filePath);
+    if (status === 'D') removed.push(filePath);
   }
-  return affectedSourceRemoved ? additions : [];
+  return { paths, added, removed };
+}
+
+function mayRelocateAddedPath(otherAdded: readonly string[], removed: readonly string[], added: readonly string[]): boolean {
+  if (!otherAdded.length || !removed.length || !added.length) return false;
+  const addedDirs = new Set(added.map((filePath) => path.posix.dirname(filePath)));
+  const possibleSources = new Set<string>();
+  for (const filePath of removed) {
+    const dir = path.posix.dirname(filePath);
+    if (addedDirs.size === 1 && addedDirs.has(dir)) continue;
+    for (let ancestor = dir; ancestor !== '.'; ancestor = path.posix.dirname(ancestor)) {
+      possibleSources.add(ancestor);
+    }
+  }
+  return otherAdded.some((filePath) => {
+    for (let dir = path.posix.dirname(filePath); dir !== '.'; dir = path.posix.dirname(dir)) {
+      if (possibleSources.has(dir)) return true;
+    }
+    return false;
+  });
 }
 
 async function resolveParentCommit(

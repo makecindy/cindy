@@ -97,6 +97,7 @@ export async function assertSafeMaterializedCheckout(
   repoRoot: string,
   targets: readonly SnapshotCheckoutCommitTarget[],
   gitExec: SnapshotCheckoutGitExec,
+  configuredFilters?: ReadonlySet<string>,
 ): Promise<void> {
   const byCommit = new Map<string, Set<string>>();
   const allPaths = new Set<string>();
@@ -114,7 +115,7 @@ export async function assertSafeMaterializedCheckout(
   }
   if (allPaths.size === 0) return;
 
-  const activeFilters = await readConfiguredFilterDrivers(repoRoot);
+  const activeFilters = configuredFilters ?? await readConfiguredFilterDrivers(repoRoot);
   if (activeFilters.size > 0) {
     await assertNoActiveFilterAttributes(repoRoot, [...allPaths], activeFilters, gitExec);
     for (const [commit, commitPaths] of byCommit) {

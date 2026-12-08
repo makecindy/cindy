@@ -266,6 +266,8 @@ describe('isolatedGitExec', () => {
       'filter.lfs.clean\n',
       'filter.lfs.smudge\n',
       'filter.b64.clean\nbase64',
+      'filter..smudge\ncat',
+      'filter.clean\nignored',
       'filter.My.Filter.smudge\ncat',
       'filter.reqOnly.required',
       'filter.reqFalse.required\nfalse',
@@ -273,6 +275,7 @@ describe('isolatedGitExec', () => {
     ].join('\0');
 
     expect([...parseConfiguredFilterDrivers(stdout)].sort()).toEqual([
+      '',
       'My.Filter',
       'b64',
       'reqOnly',
@@ -280,7 +283,7 @@ describe('isolatedGitExec', () => {
 
     gitExecMock.mockResolvedValueOnce({ stdout, stderr: '' });
     const active = await readConfiguredFilterDrivers('/repo');
-    expect([...active].sort()).toEqual(['My.Filter', 'b64', 'reqOnly']);
+    expect([...active].sort()).toEqual(['', 'My.Filter', 'b64', 'reqOnly']);
     const args = gitExecMock.mock.calls[0][0] as string[];
     expect(args.slice(-3)).toEqual(['config', '--null', '--list']);
     expect(args).not.toContain('filter.lfs.clean=');
