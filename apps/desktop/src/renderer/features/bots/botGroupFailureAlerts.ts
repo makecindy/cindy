@@ -22,6 +22,7 @@ const MAX_DISMISSED_KEYS = 50;
 let revision = 0;
 const listeners = new Set<() => void>();
 const memoryFallback = new Map<string, StoreState>();
+const unsavedOwners = new Set<string>();
 const firstSightBaselines = new Map<string, number>();
 let storageListenerBound = false;
 
@@ -49,6 +50,7 @@ function ensureExternalSync(): void {
   try {
     dataOwnerGeneration.subscribeDataOwnerGeneration?.(() => {
       memoryFallback.delete('__anonymous__');
+      unsavedOwners.clear();
       firstSightBaselines.clear();
       notify();
     });
@@ -58,6 +60,7 @@ function ensureExternalSync(): void {
   window.addEventListener('storage', (event) => {
     const owner = currentOwnerKey();
     if (!owner || event.key !== storageKey(owner)) return;
+    unsavedOwners.delete(owner);
     notify();
   });
 }
@@ -76,6 +79,7 @@ function sanitizeGroupState(raw: unknown): GroupFailureDismissState | null {
 function readStore(): StoreState {
   const owner = currentOwnerKey();
   if (!owner) return memoryFallback.get('__anonymous__') ?? {};
+  if (unsavedOwners.has(owner)) return memoryFallback.get(owner) ?? {};
   try {
     const raw = window.localStorage.getItem(storageKey(owner));
     if (!raw) return memoryFallback.get(owner) ?? {};
@@ -106,8 +110,10 @@ function writeStore(next: StoreState): void {
   memoryFallback.set(owner, trimmed);
   try {
     window.localStorage.setItem(storageKey(owner), JSON.stringify(trimmed));
+    unsavedOwners.delete(owner);
   } catch {
-    // Ignore quota or restricted storage errors; in-memory state stays authoritative for this session.
+    // Keep the newer in-memory state authoritative for this session when storage writes fail.
+    unsavedOwners.add(owner);
   }
   notify();
 }
@@ -225,6 +231,7 @@ export function dismissAllGroupFailures(
 /** Test-only helper to reset in-memory state between cases. */
 export function resetBotGroupFailureAlertsForTest(): void {
   memoryFallback.clear();
+  unsavedOwners.clear();
   firstSightBaselines.clear();
   notify();
 }

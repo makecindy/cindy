@@ -2477,6 +2477,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const now = Date.now();
       const missingSources: string[] = [];
       for (const { execution } of ownFailedExecutions) {
+        if (execution.plan_id) continue;
         const sourceId = execution.source_message_id;
         if (!sourceId) continue;
         const cacheKey = `${roomId}\0${sourceId}`;
@@ -2538,14 +2539,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (missingFailureSources.has(parsed.sourceMessageId)) continue;
         const source = sourceMessages.get(parsed.sourceMessageId);
         if (source?.deleted) continue;
+        // Wait until non-plan off-window sources resolve their threadRootId so the locate pill
+        // never dispatches an unknown thread reply to main-chat locateQuoted.
+        if (!summaryOnly && !parsed.planId && !source) continue;
         seenKeys.add(alertKey);
         const member = s.members.find(value => value.id === parsed.botId);
+        const resolvedThreadRootId = parsed.planId ? null : source ? (source.threadRootId ?? null) : undefined;
         failureAlerts.push({
           key: alertKey,
           executionId: parsed.executionId,
           epoch: parsed.epoch,
           sourceMessageId: parsed.sourceMessageId,
-          ...(source ? { threadRootId: source.threadRootId ?? null } : {}),
+          ...(resolvedThreadRootId !== undefined ? { threadRootId: resolvedThreadRootId } : {}),
           botId: localBot(parsed.botId)?.id ?? parsed.botId,
           botName: member ? memberName(member, ownerMembers) : actors.find(actor => actor.id === parsed.botId)?.name ?? '',
           code: parsed.code,

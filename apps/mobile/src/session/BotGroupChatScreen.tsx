@@ -757,10 +757,17 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     return unsubscribe;
   }, [readTarget, catchup, focused, foreground, previewVisibility, mask.markRead, mask.mentions]);
   const loadForJump = useRef(false);
+  const pendingLocateFailureRef = useRef<{ owner: string; messageId: string; key: string } | null>(null);
+  const dismissFailureKeysRef = useRef<(keys: readonly string[]) => void>(() => {});
   const [jumpPass, setJumpPass] = useState(0);
   useEffect(() => {
     if (!jumpTarget || !group || loadForJump.current) return;
     if (group.messages.some(message => message.id === jumpTarget)) {
+      if (pendingLocateFailureRef.current?.owner === viewportOwner && pendingLocateFailureRef.current.messageId === jumpTarget) {
+        const key = pendingLocateFailureRef.current.key;
+        pendingLocateFailureRef.current = null;
+        dismissFailureKeysRef.current([key]);
+      }
       const y = messagePositions.current.get(jumpTarget);
       if (y !== undefined) positionAtMessage(jumpTarget, y);
       else scrollToGroupMessage(activeScroll(), jumpTarget,
@@ -769,12 +776,15 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     }
     if (chat.verified === false) return;
     if (!group.hasMoreBefore || !chat.loadOlder || jumpAttempts.current >= 5) {
+      if (pendingLocateFailureRef.current?.messageId === jumpTarget) pendingLocateFailureRef.current = null;
       Alert.alert(t('groupChat.quote.unavailable')); setJumpTarget(''); return;
     }
     loadForJump.current = true; jumpAttempts.current++;
-    void chat.loadOlder().catch(error => { report(error, 'groupChat.loadFailedTitle'); setJumpTarget(''); })
-      .finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight]);
+    void chat.loadOlder().catch(error => {
+      if (pendingLocateFailureRef.current?.messageId === jumpTarget) pendingLocateFailureRef.current = null;
+      report(error, 'groupChat.loadFailedTitle'); setJumpTarget('');
+    }).finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
+  }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);
@@ -829,14 +839,15 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     },
   );
   const failureBaselineAt = (() => {
+    if (!group) return 0;
     try {
       if (typeof remoteResourceCache.resolveRemoteGroupFailureBaseline === 'function') {
-        return remoteResourceCache.resolveRemoteGroupFailureBaseline(user?.id ?? '', deviceId, groupId, group?.lastMessage?.createdAt);
+        return remoteResourceCache.resolveRemoteGroupFailureBaseline(user?.id ?? '', deviceId, groupId, group.lastMessage?.createdAt);
       }
     } catch {
       // Partial test mocks may omit failure baseline helpers.
     }
-    return group?.lastMessage?.createdAt && Number.isFinite(group.lastMessage.createdAt) && group.lastMessage.createdAt > 0
+    return group.lastMessage?.createdAt && Number.isFinite(group.lastMessage.createdAt) && group.lastMessage.createdAt > 0
       ? Math.floor(group.lastMessage.createdAt) - 1
       : 0;
   })();
@@ -881,7 +892,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     baseline: number;
   } | null>(null);
   useEffect(() => {
-    if (!focused || !foreground || !pendingFailures.length) return;
+    if (!focused || !foreground || imageSelectionActive || !pendingFailures.length) return;
     const current = seenFailuresOnVisitRef.current;
     const alerts = current && current.owner === viewportOwner ? current.alerts : new Map<string, BotGroupFailureAlert>();
     for (const alert of pendingFailures) alerts.set(alert.key, alert);
@@ -895,7 +906,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       alerts,
       baseline: current && current.owner === viewportOwner ? current.baseline : failureBaselineAt,
     };
-  }, [focused, foreground, pendingFailures, viewportOwner, accountGeneration, user?.id, deviceId, groupId, threadRootId, failureBaselineAt]);
+  }, [focused, foreground, imageSelectionActive, pendingFailures, viewportOwner, accountGeneration, user?.id, deviceId, groupId, threadRootId, failureBaselineAt]);
   useEffect(() => () => {
     const seen = seenFailuresOnVisitRef.current;
     seenFailuresOnVisitRef.current = null;
@@ -931,6 +942,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       // Partial test mocks may omit failure dismissal helpers.
     }
   }, [viewportOwner, user?.id, deviceId, groupId, failureBaselineAt]);
+  dismissFailureKeysRef.current = dismissFailureKeys;
   const dismissAllFailures = useCallback(() => {
     if (!pendingFailures.length) return;
     const keys = pendingFailures.map(alert => alert.key);
@@ -954,14 +966,25 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     }
   }, [pendingFailures, viewportOwner, threadRootId, user?.id, deviceId, groupId, failureBaselineAt]);
   const locateFailure = useCallback((alert: BotGroupFailureAlert) => {
+    const locateOnCurrentTimeline = (targetMessageId: string) => {
+      if (groupMessagesRef.current?.some(message => message.id === targetMessageId)) {
+        dismissFailureKeys([alert.key]);
+      } else {
+        pendingLocateFailureRef.current = { owner: viewportOwner, messageId: targetMessageId, key: alert.key };
+      }
+      locateMessage(targetMessageId);
+    };
     const navigateTo = (resolvedThreadRootId: string | null) => {
-      dismissFailureKeys([alert.key]);
       if (resolvedThreadRootId && resolvedThreadRootId !== threadRootId) {
-        if (!deviceId && chat.server) openTopic(resolvedThreadRootId, alert.sourceMessageId);
-        else locateMessage(resolvedThreadRootId);
+        if (!deviceId && chat.server) {
+          dismissFailureKeys([alert.key]);
+          openTopic(resolvedThreadRootId, alert.sourceMessageId);
+        } else {
+          locateOnCurrentTimeline(resolvedThreadRootId);
+        }
         return;
       }
-      locateMessage(alert.sourceMessageId);
+      locateOnCurrentTimeline(alert.sourceMessageId);
     };
     if (alert.threadRootId !== undefined) {
       navigateTo(alert.threadRootId);

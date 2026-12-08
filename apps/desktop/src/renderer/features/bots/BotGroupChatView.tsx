@@ -1382,6 +1382,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       pinGroupFailureBaseline(group.id, failureBaseline);
     }
   }, [group, direct, pendingFailures.length, failureBaseline]);
+  const failurePillVisible = Boolean(
+    group && !direct && !sharing && !group.archived && !messageNavigationVisible && pendingFailures.length > 0,
+  );
   const seenFailuresOnVisitRef = useRef<{
     groupId: string;
     owner: ReturnType<typeof getDataOwnerGeneration>;
@@ -1389,7 +1392,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     baseline: number;
   } | null>(null);
   const recordSeenFailures = useCallback(() => {
-    if (!group || direct || pendingFailures.length === 0 || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    if (!group || !failurePillVisible || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const current = seenFailuresOnVisitRef.current;
     const alerts = current && current.groupId === group.id ? current.alerts : new Map<string, BotGroupFailureAlert>();
     for (const alert of pendingFailures) alerts.set(alert.key, alert);
@@ -1399,7 +1402,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       alerts,
       baseline: current && current.groupId === group.id ? current.baseline : failureBaseline,
     };
-  }, [group, direct, pendingFailures, failureBaseline]);
+  }, [group, failurePillVisible, pendingFailures, failureBaseline]);
   useEffect(() => () => {
     const seen = seenFailuresOnVisitRef.current;
     seenFailuresOnVisitRef.current = null;
@@ -1459,10 +1462,41 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [pendingFailures.length, recordSeenFailures, dismissVisibleFailures, realMessages.length]);
   const locateFailure = useCallback((alert: BotGroupFailureAlert) => {
     if (!group) return;
-    dismissGroupFailureKeys(group.id, [alert], failureBaseline);
-    if (alert.threadRootId) onOpenThread(alert.threadRootId, alert.sourceMessageId);
-    else void actionsRef.current.locateQuoted({ messageId: alert.sourceMessageId, sequence: null });
-  }, [group, failureBaseline, onOpenThread]);
+    const locateOwner = getDataOwnerGeneration();
+    const navigateMain = () => {
+      void actionsRef.current.locateQuoted({ messageId: alert.sourceMessageId, sequence: null }).then((found) => {
+        if (found && isDataOwnerGenerationCurrent(locateOwner)) {
+          dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+        }
+      });
+    };
+    if (typeof alert.threadRootId === 'string') {
+      dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+      onOpenThread(alert.threadRootId, alert.sourceMessageId);
+      return;
+    }
+    if (alert.threadRootId === null) {
+      navigateMain();
+      return;
+    }
+    const loaded = realMessages.find(message => message.id === alert.sourceMessageId);
+    if (loaded) {
+      if (loaded.deleted) {
+        dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+        toast.info(t('bots.groupChat.quote.deleted'));
+        return;
+      }
+      if (loaded.threadRootId) {
+        dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+        onOpenThread(loaded.threadRootId, alert.sourceMessageId);
+      } else {
+        navigateMain();
+      }
+      return;
+    }
+    // Unknown threadRootId and not yet loaded: refresh to resolve before navigating, keeping the alert for retry.
+    void loadRef.current();
+  }, [group, failureBaseline, onOpenThread, realMessages, t]);
   const dismissFailures = useCallback(() => {
     if (!group || pendingFailures.length === 0) return;
     dismissAllGroupFailures(group.id, pendingFailures, failureBaseline);
@@ -1700,30 +1734,34 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
   };
 
-  const locateQuoted = async (quote: Pick<BotGroupQuoteView, 'messageId' | 'sequence'>) => {
+  const locateQuoted = async (quote: Pick<BotGroupQuoteView, 'messageId' | 'sequence'>): Promise<boolean> => {
     entryScroll.current.settled = true;
-    if (locatingRef.current) return;
+    if (locatingRef.current) return false;
     const generation = quoteLocateGeneration.current;
     const find = (list: readonly BotGroupMessageView[]) => list.find(message => message.id === quote.messageId && !message.threadRootId);
-    const settle = (original: BotGroupMessageView | undefined) => {
-      if (original && !original.deleted) setJumpTarget(original.id);
-      else toast.info(t(original ? 'bots.groupChat.quote.deleted' : 'bots.groupChat.quote.unavailable'));
+    const settle = (original: BotGroupMessageView | undefined): boolean => {
+      if (original && !original.deleted) {
+        setJumpTarget(original.id);
+        return true;
+      }
+      toast.info(t(original ? 'bots.groupChat.quote.deleted' : 'bots.groupChat.quote.unavailable'));
+      return false;
     };
     const base = stateRef.current;
-    if (base.kind !== 'ready') return;
+    if (base.kind !== 'ready') return false;
     if (separate) {
       const original = find(page.messages);
-      if (original) { settle(original); return; }
+      if (original) return settle(original);
       reading.showLatest();
     }
     const latest = find(base.group.messages);
-    if (latest) { settle(latest); return; }
+    if (latest) return settle(latest);
     locatingRef.current = true;
     const paged = find(base.older);
     if (paged) {
       try {
         const read = await loadOlder(paged.sequence + 1, true);
-        if (!read || generation !== quoteLocateGeneration.current) return;
+        if (!read || generation !== quoteLocateGeneration.current) return false;
         const original = find(read.messages);
         if (original) setUnverifiedOriginals((previous) => {
           if (!previous.has(original.id)) return previous;
@@ -1731,24 +1769,23 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           next.delete(original.id);
           return next;
         });
-        settle(original);
+        return settle(original);
       } finally {
         locatingRef.current = false;
       }
-      return;
     }
     try {
       let hasMore = timelineHasMoreBefore(base);
       let before: number | undefined;
       for (let page = 0; hasMore && page < QUOTE_LOCATE_MAX_PAGES; page += 1) {
         const read = await loadOlder(before);
-        if (!read || generation !== quoteLocateGeneration.current) return;
+        if (!read || generation !== quoteLocateGeneration.current) return false;
         const original = find(read.messages);
-        if (original) { settle(original); return; }
+        if (original) return settle(original);
         hasMore = read.nextBefore !== null && (quote.sequence === null || read.nextBefore > quote.sequence);
         before = read.nextBefore ?? undefined;
       }
-      settle(undefined);
+      return settle(undefined);
     } finally {
       locatingRef.current = false;
     }

@@ -70,6 +70,7 @@ const h = vi.hoisted(() => ({
   speakerDisclosure: false,
   scrollToEnd: vi.fn(),
   markRead: vi.fn(),
+  resolveFailureBaseline: vi.fn((_userId: string, _deviceId: string, _groupId: string, lastAt?: number) => (lastAt ? Math.floor(lastAt) - 1 : 0)),
   dismissFailureKeys: vi.fn(),
   dismissAllFailures: vi.fn(),
   localReadAt: vi.fn(async (): Promise<number | null> => null),
@@ -265,6 +266,7 @@ vi.mock('@/device-link/remoteResourceCache', () => ({
   markRemoteResourceRead: h.markRead,
   peekRemoteResourceReadAt: () => undefined,
   readRemoteResourceReadAt: h.localReadAt,
+  resolveRemoteGroupFailureBaseline: h.resolveFailureBaseline,
   dismissRemoteGroupFailureKeys: h.dismissFailureKeys,
   dismissAllRemoteGroupFailures: h.dismissAllFailures,
 }));
@@ -6193,4 +6195,36 @@ it('auto-clears foreground-seen failure locate pill when leaving the group so it
     [expect.objectContaining({ key: 'offscreen-fail:1' })],
     expect.any(Number),
   );
+});
+
+it('waits until group data is ready before resolving first-sight failure baseline and retains alert when distant main-chat seek fails', async () => {
+  h.resolveFailureBaseline.mockClear();
+  h.dismissFailureKeys.mockClear();
+  h.chat.server = true;
+  await render(undefined, 'loading', undefined, '');
+  expect(h.resolveFailureBaseline).not.toHaveBeenCalled();
+
+  await render(group({
+    serverBacked: true,
+    hasMoreBefore: false,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m-latest', 10, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'latest', createdAt: 3_000 }),
+    ],
+    executionFailures: [],
+    failureAlerts: [
+      { key: 'distant:1', executionId: 'distant', epoch: 1, sourceMessageId: 'm-unreachable', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 3_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'latest', createdAt: 3_000 },
+  }), 'ready', undefined, '');
+  expect(h.resolveFailureBaseline).toHaveBeenCalledWith(expect.any(String), '', 'g1', 3_000);
+
+  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
+  await act(async () => { pillAction!.click(); await Promise.resolve(); });
+  // Distant message could not be loaded: alert must stay visible instead of being eagerly dismissed.
+  expect(byId('botGroup.failureHint')).not.toBeNull();
+  expect(h.dismissFailureKeys).not.toHaveBeenCalled();
 });

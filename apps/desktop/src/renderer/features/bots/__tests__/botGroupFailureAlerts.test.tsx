@@ -99,6 +99,27 @@ describe('botGroupFailureAlerts (in-chat locate state)', () => {
     };
     expect(getPendingInChatGroupFailures(afterNewMessages)).toEqual([failure]);
   });
+
+  it('keeps unsaved in-memory dismissal authoritative when localStorage.setItem throws over stale disk state', () => {
+    const failure = makeAlert({ key: 'quota:1', updatedAt: 2_000 });
+    const group = {
+      id: 'g-quota',
+      lastMessage: { authorKind: 'user' as const, authorName: 'Me', preview: 'hi', createdAt: 2_000 },
+      failureAlerts: [failure],
+    };
+    pinGroupFailureBaseline(group.id, 1_999);
+    expect(getPendingInChatGroupFailures(group)).toEqual([failure]);
+
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+    try {
+      dismissAllGroupFailures(group.id, [failure], 1_999);
+      expect(getPendingInChatGroupFailures(group)).toEqual([]);
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
 });
 
 describe('BotGroupThreadHint failure locate pill', () => {
