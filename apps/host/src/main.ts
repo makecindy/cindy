@@ -276,6 +276,7 @@ import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
 import { getActiveCatalog, getActiveCustomProviderConfigs, getXdGatewayModels, isXdGatewayPaymentRequiredRoute, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
 import { cindyAiAccountName } from '../../desktop/src/shared/cindyAiPresentation.js';
+import { resolveSessionContextWindow } from '../../desktop/src/shared/sessionContextWindow.js';
 import { createHostAuxiliaryModels, hostOneshotCredentials } from './agent/auxiliary-models.js';
 import {
   setClaudeBackgroundActivityBroadcaster,
@@ -3002,6 +3003,10 @@ const hostAssemblyContext = createHostAssemblyContext({
     getImBindingWrites: () => telegram?.bindingWrites,
   },
   remoteSsh: { getSshRuntime: () => hostSsh },
+  sessionReads: {
+    startupResumeSummary: () => startupResume.summary(),
+    resolveContextWindow: session => resolveSessionContextWindow(getActiveCatalog(), session),
+  },
   ownerLocationResets: () => ({ ...ownerLocations, ...taskWriteAdmission }),
   profile: hostProfile,
   github: {

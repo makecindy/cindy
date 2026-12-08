@@ -34,6 +34,10 @@ export function testAssemblyContext(sources = {}) {
       profileHoldGeneration: () => 0,
       assertWritable: () => { throw new Error('testAssemblyContext: localDbAdmission not configured'); },
     },
+    sessionReads: {
+      startupResumeSummary: async () => { throw new Error('No startup resume configured for this test'); },
+      resolveContextWindow: () => null,
+    },
     github: {
       owner: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
       isBoundaryPending: () => false,

@@ -87,6 +87,7 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
   const calls = { receipt: 0, probe: 0, resume: [] as string[], park: [] as string[], models: 0 };
   const control = {
     online: true,
+    unreadable: new Set<string>(),
     outcomes: new Map<string, StartupResumeOutcome | 'lost-reply'>(),
     probeGate: null as Promise<void> | null,
     resumeGate: null as { entered: PromiseWithResolvers<void>; release: Promise<void> } | null,
@@ -105,6 +106,7 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
   const dispatcher: StartupResumeDispatcher = {
     async receipt(sessionId) {
       calls.receipt += 1;
+      if (control.unreadable.has(sessionId)) throw new Error('receipt store unavailable');
       return store.get(sessionId) ?? null;
     },
     async isEligible() { return true; },
@@ -308,7 +310,7 @@ test('a hold during an online dispatch retries the same item after release', asy
   assert.deepEqual(await core.candidates(), []);
 });
 
-test('an unknown dispatch receipt stays covered until the restart reconciles it', async (t) => {
+test('an unknown dispatch receipt stays covered and pending until the restart reconciles it', async (t) => {
   const { root, open } = await fixture(t);
   seed(await open('owner-a'), 'lost-reply-task', 1_000);
   const store = new Map<string, StartupResumeReceipt>();
@@ -323,13 +325,68 @@ test('an unknown dispatch receipt stays covered until the restart reconciles it'
   assert.deepEqual(await first.candidates(), []);
   assert.equal(first.isAutoContinuePending('lost-reply-task', 1_000), true);
   first.cancel();
+  seed(await open('owner-a'), 'later-task', 3_000);
+  const restarted = h.create();
+  restarted.start();
+
+  assert.deepEqual(await restarted.summary(), { mode: 'resumed', count: 2 });
+  assert.equal(restarted.receiptId('lost-reply-task'), store.get('lost-reply-task')?.id);
+  assert.equal(restarted.isAutoContinuePending('lost-reply-task', 1_000), true);
+  assert.deepEqual(await restarted.candidates(), []);
+  assert.equal(h.calls.resume.length, 1);
+  assert.equal(h.calls.models, 1);
+});
+
+test('a database replaced under the same owner scope retires the batch until a new start reconciles it', async (t) => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'swapped-task', 1_000);
+  const h = harness(root, new Map());
+  const core = h.create();
+  core.start();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  h.timers.flushStagger();
+  await core.settled();
+  const itemId = core.receiptId('swapped-task');
+  assert.notEqual(itemId, null);
+  assert.deepEqual(await core.candidates(), []);
+
+  await open('owner-a');
+  assert.equal(core.receiptId('swapped-task'), null);
+  assert.deepEqual(await core.summary(), { mode: 'none', count: 0 });
+  assert.deepEqual(await core.candidates(), await mainCandidates());
+  core.resumeAfterHold();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  assert.equal(core.receiptId('swapped-task'), itemId);
+  assert.equal(core.isAutoContinuePending('swapped-task', 1_000), true);
+  assert.deepEqual(await core.candidates(), []);
+  assert.equal(h.calls.models, 1);
+});
+
+test('an unreadable receipt keeps the task hidden and undispatched until a later start reads it', async (t) => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'unreadable-task', 1_000);
+  const store = new Map<string, StartupResumeReceipt>([['unreadable-task', { kind: 'queued', id: 'queued-1' }]]);
+  const h = harness(root, store);
+  h.control.unreadable.add('unreadable-task');
+  const core = h.create();
+  core.start();
+
+  assert.deepEqual(await core.summary(), { mode: 'none', count: 0 });
+  h.timers.flushStagger();
+  await core.settled();
+  assert.deepEqual(await core.candidates(), []);
+  assert.equal(core.receiptId('unreadable-task'), null);
+  assert.deepEqual(h.calls.resume, []);
+  core.cancel();
+  h.control.unreadable.clear();
   await open('owner-a');
   const restarted = h.create();
   restarted.start();
 
   assert.deepEqual(await restarted.summary(), { mode: 'resumed', count: 1 });
-  assert.equal(restarted.receiptId('lost-reply-task'), store.get('lost-reply-task')?.id);
+  assert.equal(restarted.receiptId('unreadable-task'), 'queued-1');
+  assert.equal(restarted.isAutoContinuePending('unreadable-task', 1_000), true);
   assert.deepEqual(await restarted.candidates(), []);
-  assert.equal(h.calls.resume.length, 1);
-  assert.equal(h.calls.models, 1);
+  assert.deepEqual(h.calls.resume, []);
+  assert.equal(h.calls.models, 0);
 });

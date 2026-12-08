@@ -60,6 +60,7 @@ interface Batch {
   readonly covered: Map<string, string>;
   readonly unknown: Set<string>;
   readonly itemIds: Map<string, string>;
+  readonly restored: string[];
   waiters: Array<() => void>;
   summary: Promise<StartupResumeSummary>;
 }
@@ -159,12 +160,22 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
         else {
           b.covered.set(row.sessionId, receipt.id);
           b.kinds.set(row.sessionId, receipt.kind === 'queued' ? 'online' : 'offline');
+          if (receipt.kind === 'queued') b.restored.push(row.sessionId);
         }
       } catch {
         b.unknown.add(row.sessionId);
       }
     }
     return fresh;
+  };
+
+  const restoreMarkers = async (b: Batch) => {
+    for (const sessionId of b.restored) {
+      const startedAt = await ports.readInterruption(sessionId);
+      if (startedAt === null || !isCurrent(b)) continue;
+      markers.noteDispatchStarting(sessionId, startedAt);
+      markers.noteDispatched(sessionId);
+    }
   };
 
   const summarize = (b: Batch, ran: StartupResumeSummary): StartupResumeSummary => {
@@ -191,7 +202,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       parkForNetworkRecovery: sessionId => attempt(b, sessionId, 'offline'),
       onBatchScheduled: sessionIds => {
         for (const sessionId of sessionIds) b.kinds.set(sessionId, 'online');
-        markers.decide(b.scope, sessionIds);
+        markers.decide(b.scope, [...b.restored, ...sessionIds]);
       },
       onDispatchSettled: (sessionId, continued) => {
         if (continued || b.unknown.has(sessionId)) markers.noteDispatched(sessionId);
@@ -208,7 +219,10 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       ports.log('startup resume batch failed', { error: error instanceof Error ? error.message : String(error) });
       return NONE;
     } finally {
-      if (isCurrent(b)) markers.decide(b.scope, []);
+      if (isCurrent(b)) {
+        markers.decide(b.scope, b.restored);
+        await restoreMarkers(b);
+      }
       b.deciding = false;
     }
   };
@@ -227,7 +241,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
     cancel();
     const b: Batch = {
       scope: ports.scope(), db: ports.db(), deciding: true, runner: null,
-      kinds: new Map(), covered: new Map(), unknown: new Set(), itemIds: new Map(),
+      kinds: new Map(), covered: new Map(), unknown: new Set(), itemIds: new Map(), restored: [],
       waiters: [], summary: Promise.resolve(NONE),
     };
     if (b.db === null) return;
