@@ -14,6 +14,7 @@ import {
 import type { CodexFileRewindPlan } from '../git-snapshot/codexFileRewindPlanner';
 import { createSnapshot } from '../git-snapshot/gitSnapshotService';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
+import { isolatedGitExec } from '../git-snapshot/isolatedGitExec';
 import { buildCommitMessage } from '../git-snapshot/snapshotTrailers';
 import { gitExec, GitExecError } from '../worktree/gitExec';
 
@@ -516,6 +517,30 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
     expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
     expect(await refExists('refs/xdt/pre-rollback/rb-renamed')).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('checks earlier affected paths against every selected rewind attribute tree', async () => {
+    await commitFile('document.dat', 'baseline\n', 'seed document');
+    const earlier = await commitFile('document.dat', 'edited\n', 'edit document');
+    await commitFile('.gitattributes', '*.dat filter=rewind-preflight\n', 'record document attributes');
+    const later = await commitFile('.gitattributes', '*.dat -filter\n', 'remove document filter');
+    await gitExec(['config', 'filter.rewind-preflight.required', 'true'], repoPath);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn();
+    const gitExecBeforeMutation = vi.fn(async (...args: Parameters<typeof isolatedGitExec>) => {
+      if (args[0][0] === 'update-ref' || args[0][0] === 'revert') throw new Error('unexpected Git mutation');
+      return isolatedGitExec(...args);
+    });
+
+    await expect(executeCodexFileRewindPlanWithThreadRollback(
+      await planFor([later, earlier]), 'sess-1', { commitThreadRollback }, { gitExec: gitExecBeforeMutation },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('document.dat') });
+
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await head()).toBe(later);
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await fs.readFile(path.join(repoPath, 'document.dat'), 'utf8')).toBe('edited\n');
+    expect(await fs.readFile(path.join(repoPath, '.gitattributes'), 'utf8')).toBe('*.dat -filter\n');
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
   it.each(['current', 'revert'] as const)(

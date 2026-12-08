@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TestDirectoryTemplate } from '../../test/vitest/testDirectoryTemplate';
 import {
@@ -557,6 +557,28 @@ describe('executeCodexFileRestorePlan', () => {
     ).resolves.toBeTruthy();
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('checks a deleted path against target attributes before file restore starts', async () => {
+    await writeFile('.gitattributes', '*.dat filter=restore-preflight\n');
+    const currentHead = await commitAll('seed attributes');
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await writeFile('.gitattributes', '*.dat -filter\n');
+    await writeFile('created.dat', 'keep until safe\n');
+    const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+    await gitExec(['config', 'filter.restore-preflight.required', 'true'], repoPath);
+    const plan = buildPlan([{ commit: afterEdit, baselineCommit }], currentHead);
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const commitThreadRollback = vi.fn(async () => 'thread rollback');
+
+    await expect(executeCodexFileRestorePlanWithThreadRollback(plan, SESSION, { commitThreadRollback }))
+      .rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('created.dat') });
+
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await readFile('created.dat')).toBe('keep until safe\n');
+    expect(await readFile('.gitattributes')).toBe('*.dat -filter\n');
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await head()).toBe(currentHead);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('isolates hostile smudge/process filters and diff drivers during file restore and compensation', async () => {
     await writeFile('other.bin', 'tracked unrelated\n');
     const { plan } = await seedTurnFixture();
@@ -585,11 +607,11 @@ describe('executeCodexFileRestorePlan', () => {
       await gitExec(['config', 'diff.evil.textconv', pwnCmd], repoPath);
       await gitExec(['config', 'diff.external', pwnCmd], repoPath);
 
-      await expect(
-        gitExec(['restore', `--source=${plan.baselineCommit}`, '--worktree', '--', 'other.bin'], repoPath),
-      ).rejects.toThrow();
-      expect(await fs.readFile(pwnMarker, 'utf8')).toBe('pwned');
-      await fs.rm(pwnMarker, { force: true });
+      expect(await gitStdout(['check-attr', '-z', 'filter', '--', 'other.bin']))
+        .toBe(['other.bin', 'filter', 'evil', ''].join('\0'));
+      expect(await gitStdout(['check-attr', '-z', 'diff', '--', 'app.txt']))
+        .toBe(['app.txt', 'diff', 'evil', ''].join('\0'));
+      expect((await gitStdout(['config', '--get', 'filter.evil.process'])).trim()).toBe(pwnCmd);
 
       const result = await executeCodexFileRestorePlan(plan, {
         createRollbackId: () => 'rb-filter-isolated',

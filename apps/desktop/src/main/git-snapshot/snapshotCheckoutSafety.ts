@@ -117,10 +117,11 @@ export async function assertSafeMaterializedCheckout(
 
   const activeFilters = configuredFilters ?? await readConfiguredFilterDrivers(repoRoot);
   if (activeFilters.size > 0) {
-    await assertNoActiveFilterAttributes(repoRoot, [...allPaths], activeFilters, gitExec);
-    for (const [commit, commitPaths] of byCommit) {
+    const filterPaths = [...allPaths];
+    await assertNoActiveFilterAttributes(repoRoot, filterPaths, activeFilters, gitExec);
+    for (const commit of byCommit.keys()) {
       await withSnapshotTreeIndex(repoRoot, commit, (extraEnv) =>
-        assertNoActiveFilterAttributes(repoRoot, [...commitPaths], activeFilters, gitExec, extraEnv));
+        assertNoActiveFilterAttributes(repoRoot, filterPaths, activeFilters, gitExec, extraEnv));
     }
   }
 

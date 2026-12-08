@@ -341,11 +341,12 @@ async function makeWorktreeMatchCommit(
 
   if (toRestore.length === 0 && toDelete.length === 0) return { restored: [], deleted: [] };
 
+  const changedPaths = [...toRestore, ...toDelete];
   const checkoutTargets: SnapshotCheckoutCommitTarget[] = [
-    { commit: targetCommit, paths: toRestore },
+    { commit: targetCommit, paths: changedPaths },
   ];
   if (protection) {
-    checkoutTargets.push({ commit: protection.preRollbackCommit, paths: [...toRestore, ...toDelete] });
+    checkoutTargets.push({ commit: protection.preRollbackCommit, paths: changedPaths });
   }
   await assertSafeMaterializedCheckout(repoRoot, checkoutTargets, deps.gitExec);
 
