@@ -12,11 +12,14 @@ it('registers standalone history navigation and clears it when route ownership c
   const props = {
     ownsRoute: true, readOnly: false, sessionId: 'archived-worker', workdir: '/repo/worker',
     remoteHostId: null, deviceLinkDeviceId: 'remote-device', subagentsAvailable: true,
+    initialCollapsed: false, writeInitialCollapsedRecord: true,
     setAvailable, setSessionId, setWorkdir,
   };
   const view = render(<SessionRightSidebarRegistration {...props} />);
   expect(setAvailable).toHaveBeenLastCalledWith(true);
-  expect(setSessionId).toHaveBeenLastCalledWith('archived-worker', expect.objectContaining({ subagentsAvailable: true }));
+  expect(setSessionId).toHaveBeenLastCalledWith('archived-worker', {
+    subagentsAvailable: true, initialCollapsed: false, writeInitialCollapsedRecord: true,
+  });
   expect(setWorkdir).toHaveBeenLastCalledWith('/repo/worker', null, 'remote-device');
   view.rerender(<SessionRightSidebarRegistration {...props} ownsRoute={false} />);
   expect(setAvailable).toHaveBeenLastCalledWith(false);
