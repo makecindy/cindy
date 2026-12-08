@@ -33,6 +33,7 @@ async function fixture(
   protocol: RealtimeProtocol,
   selectionOverride?: Partial<RealtimeVoiceSelection>,
   depsOverride?: Partial<ConstructorParameters<typeof RealtimeVoiceSession>[0]>,
+  gatewayNative?: true,
 ) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
@@ -67,7 +68,7 @@ async function fixture(
       voice: 'voice',
       ...selectionOverride,
     },
-    connection: () => ({ protocol, url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+    connection: () => ({ protocol, gatewayNative, url: `ws://127.0.0.1:${address.port}`, headers: {} }),
     assertCurrent: () => {
       if (!current) throw new Error('owner_changed');
     },
@@ -3024,4 +3025,622 @@ it('keys opening greeting audio cache by serverModel and appliedVoice and invali
   };
   await openAndGreet(async () => guide);
   expect(responseCreates).toHaveLength(4);
+});
+
+describe('DashScope native realtime session', () => {
+  it('uses flat settings, replays completed turns after session.updated without a response, and triggers proactive taskResult after replay', async () => {
+    const f = await fixture(
+      'qwen-audio-realtime',
+      { voice: 'test-voice', speed: 1.5 },
+      {
+        reference: {
+          companionName: 'Test',
+          identity: 'Test',
+          locale: 'zh-CN',
+          callResumeTurns: [
+            { role: 'user', content: 'previous question' },
+            { role: 'assistant', content: 'previous answer' },
+          ],
+        },
+        loadGuide: async () => ({
+          voices: [{ id: 'test-voice', name: 'Test voice' }],
+          defaultVoiceId: 'test-voice',
+          speed: { min: 0.5, max: 2, default: 1 },
+          tools: { supported: true },
+          inputTranscription: { supported: false },
+        }),
+      },
+      true,
+    );
+    await f.drainEvents();
+    const config = f.received[0].session;
+    expect(config).toMatchObject({
+      voice: 'test-voice',
+      speech_rate: 1.5,
+      input_audio_format: 'pcm',
+      output_audio_format: 'pcm',
+      turn_detection: { type: 'server_vad', silence_duration_ms: 1200, threshold: 0.5 },
+      tools: [
+        expect.objectContaining({
+          type: 'function',
+          function: expect.objectContaining({ name: 'handoff_task' }),
+        }),
+        ...config.tools.slice(1),
+      ],
+    });
+    expect(config.instructions).not.toContain('previous answer');
+    expect(config.enable_search).toBeUndefined();
+    expect(config.input_audio_transcription).toBeUndefined();
+    expect(f.session.getAppliedSpeed()).toBe(1.5);
+    expect(f.received.slice(1)).toEqual([
+      {
+        type: 'conversation.item.create',
+        item: {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'previous question' }],
+        },
+      },
+      {
+        type: 'conversation.item.create',
+        item: {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'previous answer' }],
+        },
+      },
+    ]);
+
+    expect(f.session.deliverResult('task-after-replay', 'CI passed')).toBe(true);
+    await f.drainEvents();
+    const afterReplay = f.received.slice(3);
+    expect(afterReplay.map((event) => event.type)).toEqual([
+      'conversation.item.create',
+      'conversation.item.create',
+      'response.create',
+    ]);
+    expect(afterReplay[0].item.role).toBe('system');
+    expect(afterReplay[1].item.role).toBe('user');
+    expect(String(afterReplay[1].item.id).startsWith('qt_')).toBe(true);
+    expect(afterReplay[1].item.content[0].text).toContain('taskResult');
+    expect(afterReplay[1].item.content[0].text).toContain('task-after-replay');
+    expect(afterReplay[1].item.content[0].text).toContain('不要调用工具');
+  });
+
+  it('injects proactive greeting trigger, suppresses synthetic echoes, and learns reply language for later task narration', async () => {
+    const f = await fixture(
+      'qwen-audio-realtime',
+      undefined,
+      {
+        reference: { companionName: 'Test', identity: 'Test', locale: 'zh-CN' },
+      },
+      true,
+    );
+    expect(f.session.speakOpeningGreeting('我在，可以开始了。')).toBe(true);
+    await f.drainEvents();
+    expect(f.received.slice(1).map((event) => event.type)).toEqual([
+      'conversation.item.create',
+      'conversation.item.create',
+      'response.create',
+    ]);
+    const triggerId = f.received[2].item.id;
+    expect(String(triggerId).startsWith('qt_')).toBe(true);
+    expect(f.received[2].item.content[0].text).toBe('[system_event]');
+
+    f.send({
+      type: 'conversation.item.created',
+      previous_item_id: 'sys_greet',
+      item: { id: triggerId, type: 'message', role: 'user', status: 'completed', content: [] },
+    });
+    f.send({ type: 'response.created', response: { id: 'resp_greet' } });
+    f.send({ type: 'response.audio_transcript.done', response_id: 'resp_greet', item_id: 'a_greet', transcript: 'Hello there!' });
+    f.send({ type: 'response.done', response: { id: 'resp_greet', status: 'completed' } });
+    f.send({ type: 'conversation.item.deleted', item_id: triggerId });
+    await f.drainEvents();
+
+    f.send({ type: 'input_audio_buffer.speech_started', item_id: 'u_en' });
+    f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'u_en' });
+    f.send({ type: 'input_audio_buffer.committed', item_id: 'u_en', previous_item_id: triggerId });
+    f.send({ type: 'response.created', response: { id: 'resp_en' } });
+    f.send({
+      type: 'response.audio_transcript.done',
+      response_id: 'resp_en',
+      item_id: 'a_en',
+      transcript: 'Sure, let me check that pull request for you right now.',
+    });
+    f.send({ type: 'response.done', response: { id: 'resp_en', status: 'completed' } });
+    await f.drainEvents();
+
+    const beforeProgress = f.received.length;
+    expect(
+      f.session.deliverProgress('task-en-1', {
+        elapsedSec: 20,
+        summary: 'Still running checks',
+      }),
+    ).toBe(true);
+    await f.drainEvents();
+    const progressFrames = f.received.slice(beforeProgress);
+    expect(progressFrames.map((event) => event.type)).toEqual([
+      'conversation.item.create',
+      'conversation.item.create',
+      'response.create',
+    ]);
+    expect(progressFrames[1].item.content[0].text).toContain('in English');
+    expect(progressFrames[1].item.content[0].text).toContain('Do not call tools.');
+  });
+
+  it('cancels and deletes an interrupted native reply once without quoting unplayed transcript and omits in-flight replies on disconnect', async () => {
+    const interrupted = vi.fn();
+    const f = await fixture('qwen-audio-realtime', undefined, { interrupted }, true);
+    f.send({ type: 'response.created', response: { id: 'resp_cut' } });
+    f.send({
+      type: 'response.audio.delta',
+      item_id: 'item_cut',
+      response_id: 'resp_cut',
+      delta: Buffer.alloc(48_000).toString('base64'),
+    });
+    f.send({
+      type: 'response.audio_transcript.delta',
+      item_id: 'item_cut',
+      response_id: 'resp_cut',
+      delta: 'unplayed marker',
+    });
+    await f.drainEvents();
+    f.session.interrupt({ itemId: 'item_cut', playedMs: 520 });
+    f.send({ type: 'response.done', response: { id: 'resp_cut', status: 'cancelled' } });
+    await f.drainEvents();
+    expect(interrupted).toHaveBeenCalledWith('item_cut', true);
+    expect(f.received.slice(1).map((event) => event.type)).toEqual([
+      'response.cancel',
+      'conversation.item.delete',
+      'conversation.item.create',
+    ]);
+    expect(f.received[2].item_id).toBe('item_cut');
+    expect(f.received[3].item.content[0].text).toContain('520 ms');
+    expect(JSON.stringify(f.received)).not.toContain('unplayed marker');
+
+    f.send({ type: 'response.created', response: { id: 'resp_drop' } });
+    f.send({
+      type: 'response.audio.delta',
+      item_id: 'item_drop',
+      response_id: 'resp_drop',
+      delta: Buffer.alloc(480).toString('base64'),
+    });
+    await f.drainEvents();
+    f.closePeer(1011);
+    await vi.waitFor(() => expect(interrupted).toHaveBeenCalledWith('item_drop', true));
+  });
+
+  it('keeps active invalid_request_error nonfatal, recovers awaitingResponse, fails handshake errors immediately, and ends on native idle timeout', async () => {
+    const onDisconnect = vi.fn();
+    const f = await fixture('qwen-audio-realtime', undefined, { onDisconnect }, true);
+    expect(f.session.deliverResult('task-bad', 'result text')).toBe(true);
+    await f.drainEvents();
+    f.send({
+      type: 'error',
+      error: {
+        code: 'COMMON_ERROR',
+        message: 'InternalError.Algo.InvalidParameter: bad response request',
+      },
+    });
+    await f.drainEvents();
+    expect(f.events).toContainEqual({ type: 'realtime-request-rejected' });
+    expect(f.session.isStopped()).toBe(false);
+    expect(f.session.deliverResult('task-next', 'next result')).toBe(true);
+    await f.drainEvents();
+
+    f.send({
+      type: 'error',
+      error: { type: 'invalid_request_error', code: 'response_idle_timeout' },
+    });
+    await vi.waitFor(() => expect(f.events).toContainEqual({ type: 'realtime-idle-ended' }));
+    expect(f.session.getLastDisconnect()).toMatchObject({
+      reason: 'native_idle_timeout',
+      recoverable: false,
+    });
+    expect(onDisconnect).not.toHaveBeenCalled();
+
+    const badHandshakeServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(badHandshakeServer, 'listening');
+    const addr = badHandshakeServer.address();
+    if (!addr || typeof addr === 'string') throw new Error('listener');
+    badHandshakeServer.on('connection', (socket) => {
+      socket.on('message', () => {
+        socket.send(
+          JSON.stringify({
+            type: 'error',
+            error: { type: 'invalid_request_error', code: 'invalid_voice', message: 'bad voice' },
+          }),
+        );
+      });
+    });
+    cleanups.push(async () => {
+      for (const s of badHandshakeServer.clients) s.terminate();
+      await new Promise<void>((r) => badHandshakeServer.close(() => r()));
+    });
+    const badSession = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'qwen-audio-realtime',
+        providerId: 'xd',
+        modelId: 'qwen-audio-3.1-realtime-flash',
+        voice: 'missing',
+      },
+      connection: () => ({
+        protocol: 'qwen-audio-realtime',
+        gatewayNative: true,
+        url: `ws://127.0.0.1:${addr.port}`,
+        headers: {},
+      }),
+      assertCurrent: () => undefined,
+      reference: 'Buddy',
+      emit: () => undefined,
+      beginTurn: () => undefined,
+      turn: () => true,
+      handoff: async () => true,
+      interrupted: () => undefined,
+    });
+    await expect(badSession.start()).rejects.toThrow('realtime_unavailable');
+  });
+
+  it('hands native 1011 to reconnect, treats response_idle_timeout close reason as native_idle_timeout, and treats server_error as non-recoverable', async () => {
+    const onDisconnect1011 = vi.fn(() => true);
+    const f1011 = await fixture('qwen-audio-realtime', undefined, { onDisconnect: onDisconnect1011 }, true);
+    f1011.closePeer(1011);
+    await vi.waitFor(() =>
+      expect(onDisconnect1011).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reason: 'socket_close',
+          closeCode: 1011,
+          wasReady: true,
+          recoverable: true,
+        }),
+      ),
+    );
+
+    const onDisconnectIdle = vi.fn(() => true);
+    const fIdle = await fixture('qwen-audio-realtime', undefined, { onDisconnect: onDisconnectIdle }, true);
+    fIdle.closePeer(1000, 'response_idle_timeout');
+    await vi.waitFor(() => expect(fIdle.events).toContainEqual({ type: 'realtime-idle-ended' }));
+    expect(fIdle.session.getLastDisconnect()).toMatchObject({
+      reason: 'native_idle_timeout',
+      recoverable: false,
+    });
+    expect(onDisconnectIdle).not.toHaveBeenCalled();
+
+    const onDisconnectServer = vi.fn(() => true);
+    const fServer = await fixture('qwen-audio-realtime', undefined, { onDisconnect: onDisconnectServer }, true);
+    fServer.send({ type: 'error', error: { type: 'server_error', code: 'internal_error' } });
+    await vi.waitFor(() => expect(fServer.events).toContainEqual({ type: 'error', text: '' }));
+    expect(fServer.session.getLastDisconnect()).toMatchObject({
+      reason: 'native_server_error',
+      recoverable: false,
+    });
+    expect(onDisconnectServer).not.toHaveBeenCalled();
+  });
+
+  it('hard-refuses all tools including get_chat_state and list_tasks during greeting, result, progress, and tool-locked turns and bounds refused retries', async () => {
+    const getChatState = vi.fn(async () => ({ ok: true, session: null, recentMessages: [] }));
+    const listTasks = vi.fn(async () => ({
+      ok: true,
+      view: 'all' as const,
+      totalMatching: 0,
+      counts: { inbox: 0, working: 0, needsAttention: 0 },
+      tasks: [],
+    }));
+    const f = await fixture(
+      'qwen-audio-realtime',
+      undefined,
+      { getChatState, listTasks },
+      true,
+    );
+
+    expect(f.session.deliverResult('task-narrate', 'Build succeeded')).toBe(true);
+    await f.drainEvents();
+    f.send({ type: 'response.created', response: { id: 'resp_result' } });
+    f.send({
+      type: 'response.function_call_arguments.done',
+      response_id: 'resp_result',
+      item_id: 'fc_1',
+      call_id: 'call_read_1',
+      name: 'get_chat_state',
+      arguments: '{}',
+    });
+    f.send({ type: 'response.done', response: { id: 'resp_result', status: 'completed' } });
+    await vi.waitFor(() =>
+      expect(f.received.some((e) => e.item?.call_id === 'call_read_1')).toBe(true),
+    );
+    expect(getChatState).not.toHaveBeenCalled();
+    expect(JSON.parse(f.received.find((e) => e.item?.call_id === 'call_read_1').item.output)).toEqual({
+      status: 'not_accepted',
+      reason: 'NOT_ALLOWED',
+    });
+
+    f.send({ type: 'response.created', response: { id: 'resp_tool_lock_1' } });
+    f.send({
+      type: 'response.function_call_arguments.done',
+      response_id: 'resp_tool_lock_1',
+      item_id: 'fc_2',
+      call_id: 'call_list_2',
+      name: 'list_tasks',
+      arguments: '{}',
+    });
+    f.send({ type: 'response.done', response: { id: 'resp_tool_lock_1', status: 'completed' } });
+    await vi.waitFor(() =>
+      expect(f.received.some((e) => e.item?.call_id === 'call_list_2')).toBe(true),
+    );
+    expect(listTasks).not.toHaveBeenCalled();
+    expect(JSON.parse(f.received.find((e) => e.item?.call_id === 'call_list_2').item.output)).toEqual({
+      status: 'not_accepted',
+      reason: 'NOT_ALLOWED',
+    });
+
+    const createsBeforeThird = f.received.filter((e) => e.type === 'response.create').length;
+    f.send({ type: 'response.created', response: { id: 'resp_tool_lock_2' } });
+    f.send({
+      type: 'response.function_call_arguments.done',
+      response_id: 'resp_tool_lock_2',
+      item_id: 'fc_3',
+      call_id: 'call_list_3',
+      name: 'list_tasks',
+      arguments: '{}',
+    });
+    f.send({ type: 'response.done', response: { id: 'resp_tool_lock_2', status: 'completed' } });
+    await vi.waitFor(() =>
+      expect(f.received.some((e) => e.item?.call_id === 'call_list_3')).toBe(true),
+    );
+    await f.drainEvents();
+    expect(listTasks).not.toHaveBeenCalled();
+    expect(f.received.filter((e) => e.type === 'response.create').length).toBe(createsBeforeThird);
+  });
+
+  it('aborts queued mic audio before sending a 1000 close frame on stop without emitting an error', async () => {
+    let emitGate: ((pcm: ArrayBuffer) => void) | undefined;
+    const abort = vi.fn();
+    const f = await fixture(
+      'qwen-audio-realtime',
+      undefined,
+      {
+        createAudioGate: () => ({
+          begin: (onAudio) => {
+            emitGate = onAudio;
+          },
+          push: (pcm) => emitGate?.(pcm),
+          finish: async () => undefined,
+          abort,
+        }),
+      },
+      true,
+    );
+    const peerClosed = f.awaitPeerClose();
+    f.session.audio(new ArrayBuffer(640));
+    await f.drainEvents();
+    const appendsBeforeStop = f.received.filter((e) => e.type === 'input_audio_buffer.append').length;
+    expect(appendsBeforeStop).toBe(1);
+
+    f.session.stop();
+    emitGate?.(new ArrayBuffer(640));
+    f.session.audio(new ArrayBuffer(640));
+    await expect(peerClosed).resolves.toEqual([1000, expect.any(Buffer)]);
+    expect(abort).toHaveBeenCalledOnce();
+    expect(f.received.filter((e) => e.type === 'input_audio_buffer.append').length).toBe(
+      appendsBeforeStop,
+    );
+    expect(f.events).not.toContainEqual({ type: 'error', text: '' });
+  });
+
+  it('resumes queued narration after a native request rejection that cannot be attributed', async () => {
+    const f = await fixture('qwen-audio-realtime', undefined, undefined, true);
+    expect(f.session.deliverResult('task-first', 'first result')).toBe(true);
+    await f.drainEvents();
+    const createsAfterFirst = f.received.filter((e) => e.type === 'response.create').length;
+    expect(f.session.deliverResult('task-second', 'second result')).toBe(true);
+    await f.drainEvents();
+    expect(f.received.filter((e) => e.type === 'response.create').length).toBe(createsAfterFirst);
+
+    f.send({
+      type: 'error',
+      error: {
+        type: 'invalid_request_error',
+        code: 'COMMON_ERROR',
+        message: 'InternalError.Algo.InvalidParameter: rejected without a matching event id',
+        event_id: 'evt-unattributed',
+      },
+    });
+    await vi.waitFor(() => {
+      expect(f.received.filter((e) => e.type === 'response.create').length).toBe(
+        createsAfterFirst + 1,
+      );
+    });
+    const spoken = f.received.filter(
+      (e) =>
+        e.type === 'conversation.item.create' &&
+        JSON.stringify(e.item ?? {}).includes('second result'),
+    );
+    expect(spoken).toHaveLength(1);
+    expect(f.events).toContainEqual({ type: 'realtime-request-rejected' });
+    expect(f.session.isStopped()).toBe(false);
+  });
+
+  it('recovers queued narration when the synthetic trigger item is rejected', async () => {
+    const f = await fixture('qwen-audio-realtime', undefined, undefined, true);
+    expect(f.session.speakOpeningGreeting('我在，可以开始了。')).toBe(true);
+    await f.drainEvents();
+    const trigger = f.received.find((e) => String(e.item?.id ?? '').startsWith('qt_'));
+    expect(trigger).toBeDefined();
+    expect(f.session.deliverResult('task-after-trigger', 'queued result')).toBe(true);
+    await f.drainEvents();
+    const creates = () => f.received.filter((e) => e.type === 'response.create');
+    expect(creates()).toHaveLength(1);
+
+    f.send({
+      type: 'error',
+      error: {
+        type: 'invalid_request_error',
+        code: 'COMMON_ERROR',
+        event_id: trigger?.event_id,
+        message: 'trigger rejected',
+      },
+    });
+    await vi.waitFor(() => expect(creates()).toHaveLength(2));
+    expect(
+      f.received.some(
+        (e) =>
+          e.type === 'conversation.item.create' && JSON.stringify(e.item ?? {}).includes('queued result'),
+      ),
+    ).toBe(true);
+    expect(f.session.isStopped()).toBe(false);
+    f.session.stop();
+  });
+
+  it('keeps a queued task result waiting when an unrelated session request is rejected', async () => {
+    const f = await fixture('qwen-audio-realtime', undefined, undefined, true);
+    expect(f.session.speakOpeningGreeting('我在，可以开始了。')).toBe(true);
+    await f.drainEvents();
+    const creates = () => f.received.filter((e) => e.type === 'response.create');
+    expect(creates()).toHaveLength(1);
+    expect(f.session.deliverResult('task-queued', 'queued result')).toBe(true);
+    await f.drainEvents();
+    expect(creates()).toHaveLength(1);
+
+    f.send({
+      type: 'error',
+      error: {
+        type: 'invalid_request_error',
+        code: 'COMMON_ERROR',
+        param: 'session',
+        message: 'session update rejected',
+      },
+    });
+    await f.drainEvents();
+    expect(creates()).toHaveLength(1);
+    expect(f.session.isStopped()).toBe(false);
+
+    f.send({ type: 'response.created', response: { id: 'resp-greeting' } });
+    f.send({ type: 'response.done', response: { id: 'resp-greeting', status: 'completed' } });
+    await vi.waitFor(() => expect(creates()).toHaveLength(2));
+    expect(
+      f.received.some(
+        (e) =>
+          e.type === 'conversation.item.create' && JSON.stringify(e.item ?? {}).includes('queued result'),
+      ),
+    ).toBe(true);
+    f.session.stop();
+  });
+
+  it('keeps a reply out of reconnect history until its playback has finished', async () => {
+    let clock = 1_000_000;
+    const interruptedPlaying = vi.fn();
+    const playing = await fixture(
+      'qwen-audio-realtime',
+      undefined,
+      { interrupted: interruptedPlaying, now: () => clock },
+      true,
+    );
+    const reply = (f: Awaited<ReturnType<typeof fixture>>, id: string, text: string) => {
+      f.send({ type: 'response.created', response: { id: 'resp-' + id } });
+      f.send({
+        type: 'response.audio.delta',
+        response_id: 'resp-' + id,
+        item_id: id,
+        content_index: 0,
+        delta: Buffer.alloc(48_000).toString('base64'),
+      });
+      f.send({ type: 'response.done', response: { id: 'resp-' + id, status: 'completed' } });
+      f.send({
+        type: 'response.audio_transcript.done',
+        response_id: 'resp-' + id,
+        item_id: id,
+        transcript: text,
+      });
+    };
+    reply(playing, 'answer-long', 'a long reply');
+    await playing.drainEvents();
+    expect(await playing.session.read('answer-long')).toMatchObject({ done: true });
+    playing.closePeer(1011);
+    await vi.waitFor(() => expect(interruptedPlaying).toHaveBeenCalledWith('answer-long', true));
+
+    const interruptedFinished = vi.fn();
+    const finished = await fixture(
+      'qwen-audio-realtime',
+      undefined,
+      { interrupted: interruptedFinished, now: () => clock },
+      true,
+    );
+    reply(finished, 'answer-done', 'a fully played reply');
+    await finished.drainEvents();
+    expect(await finished.session.read('answer-done')).toMatchObject({ done: true });
+    clock += 60_000;
+    finished.closePeer(1011);
+    await vi.waitFor(() => expect(finished.session.isStopped()).toBe(true));
+    expect(interruptedFinished).not.toHaveBeenCalled();
+  });
+
+  it('stops answering Gemini tool calls once the disabled-turn refusal budget is spent', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    const sent: any[] = [];
+    const logs: string[] = [];
+    let peer!: WebSocket;
+    server.on('connection', (socket) => {
+      peer = socket;
+      socket.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        sent.push(msg);
+        if (msg.setup) socket.send(JSON.stringify({ setupComplete: {} }));
+      });
+    });
+    await once(server, 'listening');
+    const port = (server.address() as { port: number }).port;
+    cleanups.push(async () => {
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'gemini-live',
+        providerId: 'google',
+        agent: 'codex',
+        modelId: 'gemini-4-live',
+        voice: 'Puck',
+      },
+      connection: () => ({
+        url: 'ws://127.0.0.1:' + port + '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+        headers: { 'x-goog-api-key': 'test-google-key' },
+        protocol: 'gemini-live',
+      }),
+      assertCurrent: () => undefined,
+      reference: { companionName: 'Cindy', identity: 'Test', locale: 'zh-CN', userName: 'Dash' },
+      emit: () => undefined,
+      beginTurn: () => undefined,
+      turn: () => true,
+      interrupted: () => undefined,
+      handoff: async () => true,
+      log: { info: (msg: string) => logs.push(msg), warn: (msg: string) => logs.push(msg) },
+    });
+    cleanups.push(async () => session.stop());
+    await session.start();
+    expect(session.speakOpeningGreeting('Dash，我在。')).toBe(true);
+    await vi.waitFor(() => expect(sent.some((m) => Boolean(m.clientContent))).toBe(true));
+
+    const toolCalls = () => sent.filter((m) => Boolean(m.toolResponse)).length;
+    const call = (id: string) =>
+      peer.send(
+        JSON.stringify({ toolCall: { functionCalls: [{ id, name: 'list_tasks', args: {} }] } }),
+      );
+    call('fc_1');
+    await vi.waitFor(() => expect(toolCalls()).toBe(1));
+    call('fc_2');
+    await vi.waitFor(() => expect(toolCalls()).toBe(2));
+    call('fc_3');
+    await vi.waitFor(() => expect(logs).toContain('realtime disabled-turn tool call dropped'));
+    expect(toolCalls()).toBe(2);
+    expect(JSON.stringify(sent.filter((m) => Boolean(m.toolResponse)))).not.toContain('fc_3');
+
+    expect(session.deliverResult('task-after-drop', 'narration after drop')).toBe(true);
+    await vi.waitFor(() =>
+      expect(sent.some((m) => JSON.stringify(m.clientContent ?? {}).includes('narration after drop'))).toBe(true),
+    );
+    session.stop();
+  });
 });
