@@ -1,9 +1,14 @@
 import { ipcMain } from 'electron';
+import { ingestChatImageBuffer, ingestChatImageFromPath } from './cindy-media/chatAttachments';
 import { createLightboxMediaHandlers, type LightboxMediaDeps } from './lightboxMediaActions';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
 
-export function registerLightboxMediaIpc(deps: LightboxMediaDeps): void {
-  const lightboxMedia = createLightboxMediaHandlers(deps);
+export function registerLightboxMediaIpc(deps: Omit<LightboxMediaDeps, 'cacheImageFromPath' | 'cacheImageFromBuffer'>): void {
+  const lightboxMedia = createLightboxMediaHandlers({
+    ...deps,
+    cacheImageFromPath: ingestChatImageFromPath,
+    cacheImageFromBuffer: ingestChatImageBuffer,
+  });
   ipcMain.handle('media:open-with-default-app', (_event, params: { url: string }) =>
     lightboxMedia.openWithDefaultApp(params),
   );

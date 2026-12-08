@@ -9101,16 +9101,6 @@ const registerIpcHandlers = () => {
           : url.startsWith('xdt-video://')
             ? videoCacheStore.resolveSafe(url)
             : imageCacheStore.resolveSafe(url),
-      cacheImageFromPath: (params) =>
-        cindyChatAttachments.ingestChatImageFromPath({
-          sourcePath: params.sourcePath,
-          originalName: params.originalName,
-        }),
-      cacheImageFromBuffer: (params) =>
-        cindyChatAttachments.ingestChatImageBuffer({
-          buffer: params.buffer,
-          mimeType: params.mimeType,
-        }),
       showSaveDialog: async (opts) => {
         const targetWin = getWindow() ?? BrowserWindow.getFocusedWindow();
         const result = targetWin

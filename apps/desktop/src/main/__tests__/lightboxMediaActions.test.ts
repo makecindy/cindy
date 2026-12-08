@@ -595,10 +595,13 @@ describe('cacheForSession', () => {
   });
 });
 
-const { windows, handlers } = vi.hoisted(() => ({
+const { windows, handlers, ingestPath, ingestBuffer } = vi.hoisted(() => ({
+  ingestPath: vi.fn(async () => ({ url: 'cindy-media://fixture/path', filename: 'photo.png' })),
+  ingestBuffer: vi.fn(async () => ({ url: 'cindy-media://fixture/bytes', filename: 'remote.webp' })),
   windows: new WeakMap<object, object>(),
   handlers: new Map<string, Parameters<IpcMain['handle']>[1]>(),
 }));
+vi.mock('../cindy-media/chatAttachments', () => ({ ingestChatImageFromPath: ingestPath, ingestChatImageBuffer: ingestBuffer }));
 vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: (sender: object) => windows.get(sender) },
   ipcMain: { handle: (name: string, handler: Parameters<IpcMain['handle']>[1]) => handlers.set(name, handler) },
@@ -632,14 +635,21 @@ it('admit media reads and cache writes only from the content window that owns th
     }
     expect(deps.realpath).not.toHaveBeenCalled();
     expect(deps.readFile).not.toHaveBeenCalled();
-    expect(deps.cacheImageFromPath).not.toHaveBeenCalled();
+    expect(ingestPath).not.toHaveBeenCalled();
     for (const route of ['/', '/?secondaryWindow=1#/cc-agent/boot', '/#/sidebar-window']) {
       const event = senderEvent(route);
       await expect(invoke('media:read-image-bytes', event, params)).resolves.toMatchObject({ mimeType: 'image/png' });
       await expect(invoke('media:cache-for-session', event, params)).resolves.toMatchObject({ name: 'photo.png' });
     }
     expect(deps.readFile).toHaveBeenCalledTimes(3);
-    expect(deps.cacheImageFromPath).toHaveBeenCalledTimes(3);
+    expect(ingestPath).toHaveBeenCalledTimes(3);
+    expect(ingestPath).toHaveBeenLastCalledWith({
+      sessionId: 'chat', lifecycle: 'draft', sourcePath: path.resolve('/fixture/photo.png'), originalName: 'photo.png',
+    });
+    await invoke('media:cache-for-session', senderEvent('/'), { sessionId: 'other-chat', url: 'https://image.example/remote.webp' });
+    expect(ingestBuffer).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'other-chat', lifecycle: 'draft', mimeType: 'image/webp', buffer: Buffer.from('remote-bytes'),
+    }));
   } finally {
     vi.unstubAllGlobals();
   }
