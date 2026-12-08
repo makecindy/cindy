@@ -113,7 +113,7 @@ export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupC
           const { executions, plans: activityPlans, isOwnFailure } = mockFailureData(fixture.data);
           const failureAt = latestRelevantBotGroupFailureAt({ executions, plans: activityPlans, lastMessageAt: at, isOwnFailure });
           const prev = currentErrorReadAt(fixture.raw);
-          const next = Math.max(prev, Math.min(request.action.failureReadAt ?? failureAt, failureAt));
+          const next = Math.max(prev, Math.min(request.action.failureReadAt ?? 0, failureAt));
           readState = { raw: fixture.raw, errorReadAt: next };
           if (next > prev) changed();
           return { ok: true as const };

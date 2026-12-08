@@ -2654,7 +2654,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     manage: input => result(async () => {
       const requested = id.parse(input.groupId);
       const action = groupActionInput.parse(input.action);
-      const knownFailureAt = latestFailures.get(resolvedGroups.get(requested) ?? upgradedGroups.get(requested) ?? requested) ?? 0;
       const target = action.type === 'read' && action.conversationKind === 'direct'
         ? (await directSnapshot(requested)).room.id : await resolveGroup(requested);
       if (action.type === 'retryAttachment') {
@@ -2710,7 +2709,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         changed(target); return { listState: personalList.get(target) };
       }
       if (action.type === 'read' && action.conversationKind !== 'direct') {
-        const failureReadAt = Math.min(action.failureReadAt ?? knownFailureAt, knownFailureAt);
+        const failureReadAt = Math.min(action.failureReadAt ?? 0, latestFailures.get(target) ?? 0);
         pendingMainReads.set(target, (pendingMainReads.get(target) ?? 0) + 1);
         try {
           await groupManagement.manage(target, action);

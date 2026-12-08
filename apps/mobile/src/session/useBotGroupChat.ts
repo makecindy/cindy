@@ -221,10 +221,13 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       return;
     }
     const seen = new Set(messageIds);
-    const message = state.value.group.messages.filter(message => seen.has(message.id) && !message.threadRootId)
+    const failureReadAt = state.value.group.latestFailureAt;
+    const useMainMessage = !threadRootId && failureReadAt !== undefined && seen.size === 0;
+    const message = state.value.group.messages.filter(message => !message.threadRootId && !message.deleted
+      && !message.runtimeFailureCode && !message.id.startsWith('execution-failure:') && (seen.has(message.id) || useMainMessage))
       .reduce<(typeof state.value.group.messages)[number] | undefined>((last, row) => !last || row.sequence > last.sequence ? row : last, undefined);
-    if (message) await act('read', { messageId: message.id }).catch(() => undefined);
-  }, [state, identity, act]);
+    if (message) await act('read', { messageId: message.id, ...(failureReadAt !== undefined ? { failureReadAt } : {}) }).catch(() => undefined);
+  }, [state, identity, act, threadRootId]);
   void presenceVersion;
   const online = status === 'online' && !!host.deviceId && getPresenceAvailability(host.deviceId) !== false;
   const hostOffline = network !== 'unavailable'

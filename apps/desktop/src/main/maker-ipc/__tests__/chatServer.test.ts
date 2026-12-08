@@ -539,6 +539,8 @@ describe('Chat Server result delivery and refresh', () => {
     expect(workspaceSettings.get(roomId)).toMatchObject({ errorReadAt: firstFailureAt });
     expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
     expect((await read()).ok).toBe(true);
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { teammateActivity: { phase: 'error' } } });
+    expect((await read(Date.parse('2026-10-03T00:00:25Z'))).ok).toBe(true);
     const clearedAgain = await service.getGroup(roomId);
     expect(clearedAgain.ok && clearedAgain.group.teammateActivity?.phase).toBe('idle');
 
