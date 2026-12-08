@@ -1,0 +1,387 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  AWAY_GUARD_PREVIEW_MS,
+  AWAY_GUARD_RETRY_MS,
+  AwayGuardController,
+  consoleSessionLocked,
+  parseWindowsDisplayOffMs,
+  type AwayGuardDeps,
+} from '../awayGuard';
+import { DisplayDemand, SCHEDULE_LEAD_MS, SCHEDULE_REFRESH_MS } from '../displayDemand';
+
+const AWAY_MS = 5 * 60_000;
+const AWAY_MS_RETRY_PROBE = AWAY_GUARD_RETRY_MS / 2 + 1;
+
+function setup(overrides: Partial<AwayGuardDeps> = {}) {
+  const state = {
+    now: 0,
+    enabled: true,
+    locked: false,
+    sinceOwner: 0 as number | null,
+    awake: false,
+    events: [] as string[],
+    showFails: false,
+    lockFails: false,
+    extendFails: false,
+  };
+  const deps: AwayGuardDeps = {
+    enabled: () => state.enabled,
+    screenLocked: () => state.locked,
+    msSinceOwnerInput: () => state.sinceOwner,
+    awayAfterMs: () => AWAY_MS,
+    keepDisplayAwake: (awake) => {
+      state.awake = awake;
+    },
+    showMasks: async () => {
+      if (state.showFails) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      state.events.push('show');
+    },
+    coverNewDisplays: async () => {
+      if (state.extendFails) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      state.events.push('extend');
+    },
+    lockAndHideMasks: async () => {
+      state.events.push('lock');
+      if (state.lockFails) throw new Error('DESKTOP_LOCK_FAILED');
+      state.locked = true;
+    },
+    hideMasks: () => {
+      state.events.push('hide');
+    },
+    now: () => state.now,
+    notifyFailure: () => {},
+    log: () => {},
+    ...overrides,
+  };
+  const guard = new AwayGuardController(deps);
+  const away = async (ms: number) => {
+    state.now += ms;
+    state.sinceOwner = Number.POSITIVE_INFINITY;
+    await guard.tick();
+  };
+  return { state, guard, away };
+}
+
+describe('AwayGuardController', () => {
+  it('drops the cover as soon as the system locks, even if unlocked before the next tick', async () => {
+    const { state, guard, away } = setup();
+    await away(AWAY_MS);
+    expect(guard.masked).toBe(true);
+    guard.screenLockedNow();
+    expect(guard.masked).toBe(false);
+    expect(state.events).toEqual(['show', 'hide']);
+    expect(state.awake).toBe(false);
+    await away(1_000);
+    expect(guard.masked).toBe(false);
+  });
+
+  it('keeps the display awake and covers after absence even with no task running', async () => {
+    const { state, guard, away } = setup();
+    await away(AWAY_MS - 1_000);
+    expect(state.awake).toBe(true);
+    expect(state.events).toEqual([]);
+    await away(1_000);
+    expect(state.awake).toBe(true);
+    expect(state.events).toEqual(['show']);
+    expect(guard.masked).toBe(true);
+    await away(AWAY_MS * 3);
+    expect(state.awake).toBe(true);
+    expect(guard.masked).toBe(true);
+    await guard.coverRemoteExit();
+    await away(AWAY_MS);
+    expect(state.awake).toBe(true);
+    expect(guard.masked).toBe(true);
+  });
+  it('keeps the display awake while on and covers only after the chosen away time', async () => {
+    const { state, guard, away } = setup();
+    await guard.tick();
+    expect(state.awake).toBe(true);
+    await away(AWAY_MS - 1_000);
+    expect(state.events).toEqual([]);
+    await away(1_000);
+    expect(state.events).toEqual(['show']);
+    expect(guard.masked).toBe(true);
+    expect(state.awake).toBe(true);
+  });
+
+  it('hands the display back to the system when turned off, covered until it locks', async () => {
+    const { state, guard, away } = setup();
+    await away(AWAY_MS);
+    state.enabled = false;
+    await guard.tick();
+    expect(state.events).toEqual(['show']);
+    expect(state.awake).toBe(false);
+    expect(guard.inputShielded).toBe(true);
+    await away(AWAY_MS * 3);
+    expect(state.events).toEqual(['show']);
+    expect(state.awake).toBe(false);
+    state.enabled = true;
+    await away(1_000);
+    expect(state.awake).toBe(true);
+    state.enabled = false;
+    await away(1_000);
+    expect(state.awake).toBe(false);
+    state.locked = true;
+    await guard.tick();
+    expect(state.events).toEqual(['show', 'hide']);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(false);
+  });
+
+  it('stays covered and awake while nothing is running', async () => {
+    const { state, guard, away } = setup();
+    await away(AWAY_MS);
+    await away(60 * 60_000);
+    expect(state.events).toEqual(['show']);
+    expect(state.awake).toBe(true);
+    expect(guard.masked).toBe(true);
+  });
+
+  it('notifies once per background failure and re-arms after a successful cover', async () => {
+    const notifyFailure = vi.fn();
+    let denied = true;
+    const { guard, away, state } = setup({
+      notifyFailure,
+      showMasks: async () => { if (denied) throw new Error('DESKTOP_ACCESSIBILITY_REQUIRED'); },
+    });
+    await away(AWAY_MS);
+    await away(AWAY_GUARD_RETRY_MS);
+    expect(notifyFailure.mock.calls).toEqual([['permission']]);
+    expect(state.awake).toBe(false);
+    denied = false;
+    await away(AWAY_GUARD_RETRY_MS);
+    expect(guard.inputShielded).toBe(true);
+    guard.masksEnded();
+    denied = true;
+    await away(AWAY_MS);
+    expect(notifyFailure.mock.calls).toEqual([['permission'], ['permission']]);
+  });
+
+  it('falls back to the system lock when the masks cannot start', async () => {
+    const { state, guard, away } = setup();
+    state.showFails = true;
+    await away(AWAY_MS);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(false);
+    await away(AWAY_MS_RETRY_PROBE);
+    expect(state.awake).toBe(false);
+    state.showFails = false;
+    await away(AWAY_MS_RETRY_PROBE);
+    expect(state.events).toEqual(['show']);
+  });
+
+  it('does not cover again right after the owner unlocks while work continues', async () => {
+    const { state, guard, away } = setup();
+    await away(AWAY_MS);
+    guard.masksEnded();
+    state.locked = true;
+    await away(30 * 60_000);
+    expect(state.awake).toBe(false);
+    state.locked = false;
+    await away(2_000);
+    expect(state.events).toEqual(['show']);
+    expect(state.awake).toBe(true);
+    await away(AWAY_MS);
+    expect(state.events).toEqual(['show', 'show']);
+  });
+
+  it('never covers while the owner is active or their activity cannot be read', async () => {
+    const { state, guard } = setup();
+    state.now = AWAY_MS * 2;
+    state.sinceOwner = 1_000;
+    await guard.tick();
+    expect(state.events).toEqual([]);
+    expect(state.awake).toBe(true);
+    state.now += AWAY_MS * 2;
+    state.sinceOwner = null;
+    await guard.tick();
+    expect(state.events).toEqual([]);
+    expect(state.awake).toBe(false);
+  });
+
+  it.each([false, true])(
+    'covers a display added while covered, even while the masks are still going up (cannot cover: %s)',
+    async (extendFails) => {
+      let finishShow = () => {};
+      const { state, guard, away } = setup();
+      state.extendFails = extendFails;
+      await away(AWAY_MS);
+      await guard.displaysChanged();
+      expect(state.events).toEqual(extendFails ? ['show', 'lock'] : ['show', 'extend']);
+      expect(guard.inputShielded).toBe(!extendFails);
+      const slow = setup({
+        showMasks: () =>
+          new Promise<void>((resolve) => {
+            finishShow = resolve;
+          }),
+      });
+      slow.state.extendFails = extendFails;
+      const ticking = slow.away(AWAY_MS);
+      expect(slow.guard.masked).toBe(true);
+      expect(slow.guard.inputShielded).toBe(false);
+      await slow.guard.displaysChanged();
+      expect(slow.state.events).toEqual([]);
+      finishShow();
+      await ticking;
+      expect(slow.state.events).toEqual([extendFails ? 'lock' : 'extend']);
+      expect(slow.guard.inputShielded).toBe(!extendFails);
+    },
+  );
+
+  it('keeps covering through a remote desktop session', async () => {
+    const { state, guard, away } = setup();
+    await away(AWAY_MS);
+    await away(60_000);
+    expect(state.events).toEqual(['show']);
+    expect(guard.inputShielded).toBe(true);
+  });
+
+  it('releases the display but reports no unlock when the lock cannot be confirmed', async () => {
+    const { state, guard, away } = setup();
+    await away(AWAY_MS);
+    state.lockFails = true;
+    state.extendFails = true;
+    await guard.displaysChanged();
+    expect(state.events).toEqual(['show', 'lock']);
+    expect(state.awake).toBe(false);
+    expect(guard.masked).toBe(false);
+  });
+
+  it('previews the cover even with the setting off and no work, then uncovers when it runs out', async () => {
+    const { state, guard } = setup();
+    state.enabled = false;
+    await guard.preview();
+    await guard.tick();
+    expect(state.events).toEqual(['show']);
+    expect(state.awake).toBe(true);
+    state.now += AWAY_GUARD_PREVIEW_MS;
+    await guard.tick();
+    expect(state.events).toEqual(['show', 'hide']);
+    expect(state.awake).toBe(false);
+  });
+
+  it('keeps remote exit covered with automatic protection off until the system locks', async () => {
+    const { state, guard, away } = setup();
+    state.enabled = false;
+    await guard.coverRemoteExit();
+    expect(state.awake).toBe(false);
+    await away(AWAY_GUARD_PREVIEW_MS + AWAY_MS);
+    expect(state.events).toEqual(['show']);
+    expect(state.awake).toBe(false);
+    expect(guard.inputShielded).toBe(true);
+    state.locked = true;
+    await guard.tick();
+    expect(state.events).toEqual(['show', 'hide']);
+    expect(state.awake).toBe(false);
+    state.locked = false;
+    await away(AWAY_MS);
+    expect(state.events).toEqual(['show', 'hide']);
+  });
+
+  it.each([false, true])('adopts a preview without its expiry, pending=%s', async (pending) => {
+    let finish!: () => void;
+    const show = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let shows = 0;
+    const { state, guard, away } = setup({
+      showMasks: async () => {
+        shows++;
+        await show;
+      },
+    });
+    state.enabled = false;
+    const preview = guard.preview();
+    if (!pending) {
+      finish();
+      await preview;
+    }
+    const covering = guard.coverRemoteExit();
+    finish();
+    await Promise.all([preview, covering]);
+    await away(AWAY_GUARD_PREVIEW_MS + 1);
+    expect(shows).toBe(1);
+    expect(guard.inputShielded).toBe(true);
+    expect(state.events).toEqual([]);
+    expect(state.awake).toBe(false);
+  });
+
+  it('reports a failed remote cover for the caller to lock and permits a later retry', async () => {
+    const { state, guard } = setup();
+    state.enabled = false;
+    state.showFails = true;
+    await expect(guard.coverRemoteExit()).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(guard.inputShielded).toBe(false);
+    await guard.tick();
+    expect(state.awake).toBe(false);
+    state.showFails = false;
+    await guard.coverRemoteExit();
+    expect(guard.inputShielded).toBe(true);
+  });
+
+  it('reads this user\'s lock state from the console session list', () => {
+    const user = (uid: number, extra: string) =>
+      `{"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionUserIDKey"=${uid}${extra}}`;
+    const ioreg = (...users: string[]) => `"IOConsoleUsers" = (${users.join(',')})`;
+    expect(consoleSessionLocked(ioreg(user(501, ',"CGSSessionScreenIsLocked"=Yes')), 501)).toBe(true);
+    expect(consoleSessionLocked(ioreg(user(501, '')), 501)).toBe(false);
+    expect(consoleSessionLocked(ioreg(user(5010, ',"CGSSessionScreenIsLocked"=Yes'), user(501, '')), 501)).toBe(false);
+    expect(consoleSessionLocked(ioreg('{"kCGSSessionOnConsoleKey"=No,"kCGSSessionUserIDKey"=501}'), 501)).toBe(true);
+    expect(consoleSessionLocked(ioreg(user(502, '')), 501)).toBeNull();
+  });
+});
+
+describe('DisplayDemand', () => {
+  it('needs the screen for running tasks or an imminent schedule only', async () => {
+    let now = 0;
+    let running = 0;
+    let next: number | null | Error = 10 * 60_000;
+    let reads = 0;
+    const demand = new DisplayDemand({
+      runningTasks: () => running,
+      nextScheduledRunAt: async () => {
+        reads += 1;
+        if (next instanceof Error) throw next;
+        return next;
+      },
+      now: () => now,
+    });
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    expect(demand.needed()).toBe(false);
+    await settle();
+    expect(demand.needed()).toBe(false);
+    running = 1;
+    expect(demand.needed()).toBe(true);
+    running = 0;
+    now = SCHEDULE_REFRESH_MS - 1;
+    demand.needed();
+    expect(reads).toBe(1);
+    now = 10 * 60_000 - SCHEDULE_LEAD_MS;
+    expect(demand.needed()).toBe(true);
+    await settle();
+    next = new Error('db closed');
+    now += SCHEDULE_REFRESH_MS;
+    demand.needed();
+    await settle();
+    expect(demand.needed()).toBe(false);
+    expect(reads).toBe(3);
+  });
+});
+
+it.each([
+  [false, 600_000],
+  [true, 300_000],
+])('reads the Windows display-off time (battery %s)', (onBattery, expected) => {
+  const output = [
+    '    Power Setting GUID: 3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e  (Bildschirm ausschalten nach)',
+    '      Minimal möglicher Wert: 0x00000000',
+    '      Maximal möglicher Wert: 0xffffffff',
+    '      Mögliche Schritte für Einstellung: 0x00000001',
+    '      Mögliche Einheiten für Einstellung: Sekunden',
+    '    Aktueller Wechselstrom-Einstellungsindex: 0x00000258',
+    '    Aktueller Gleichstrom-Einstellungsindex: 0x0000012c',
+  ].join('\r\n');
+  expect(parseWindowsDisplayOffMs(output, onBattery)).toBe(expected);
+  expect(parseWindowsDisplayOffMs(output.replace('0x00000258', '0x00000000'), false)).toBe(0);
+  expect(parseWindowsDisplayOffMs('', false)).toBe(0);
+});

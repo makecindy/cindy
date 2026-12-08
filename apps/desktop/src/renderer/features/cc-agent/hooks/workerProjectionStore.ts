@@ -1,3 +1,4 @@
+import { readOrcaWorkerModelIdentity } from '@cindy/device-link';
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
@@ -12,29 +13,35 @@ import { isActiveWorkerStatus, type OrcaWorkerStatus } from '../../../../shared/
 
 const log = createLogger('workerProjectionStore');
 
+export interface WorkerBotIdentity {
+  id: string;
+  name: string;
+  avatar: string;
+  avatarColor: string;
+}
+
 export interface WorkerInfo {
   workerId: string;
   sessionId: string;
   role: string;
-  agent: 'claude-code' | 'codex' | 'pi';
+  bot?: WorkerBotIdentity;
+  agent: 'claude-code' | 'codex' | 'pi' | 'acp';
+  providerId?: string;
+  modelGroupRouteName?: string;
   model: string;
   effort: string | null;
   label: string | null;
   status: OrcaWorkerStatus;
   focused: boolean;
   idleSince: string | null;
-  /** Worker 的 Agent 在另一台电脑或分享上运行(远程供应商)；Agent 在任务所在电脑时无此字段。 */
   agentDeviceId?: string;
-  /** 在同账号另一台电脑运行的 Worker；本机 Worker 无此字段。 */
   executionDevice?: WorkerExecutionDevice;
 }
 
 export interface WorkerExecutionDevice {
   deviceId: string;
-  /** 运行设备上的真实任务 id；sessionId 是本机不跑 Agent 的代理任务。 */
   remoteSessionId: string;
   deviceName: string | null;
-  /** false = 暂时无法获取状态；null = 尚未探测。 */
   reachable: boolean | null;
   workingDir: string | null;
 }
@@ -56,6 +63,7 @@ function mapExecutionDevice(raw: unknown): WorkerExecutionDevice | undefined {
 
 export interface WorkersSnapshot {
   workers: WorkerInfo[];
+  leadDeviceId?: string;
   softLimit: number;
   hardLimit: number;
   workerStatus: 'idle' | 'applied' | 'failed';
@@ -181,22 +189,47 @@ function getEntry(leadSessionId: string): LeadEntry {
   return entry;
 }
 
+function mapWorkerBot(raw: unknown): WorkerBotIdentity | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.id !== 'string' || !value.id || typeof value.name !== 'string' || !value.name) {
+    return undefined;
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    avatar: typeof value.avatar === 'string' ? value.avatar : '🤖',
+    avatarColor: typeof value.avatarColor === 'string' ? value.avatarColor : 'violet',
+  };
+}
+
 function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const session = raw.session as Record<string, unknown> | undefined;
+  const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
+  const model = identity ?? session;
+  const bot = mapWorkerBot(raw.bot);
   return {
     workerId: raw.id as string,
     sessionId: raw.sessionId as string,
     role: (raw.role as string) ?? 'developer',
+    ...(bot ? { bot } : {}),
     agent:
-      session?.agentKind === 'codex' ? 'codex' : session?.agentKind === 'pi' ? 'pi' : 'claude-code',
-    model: (session?.model as string) ?? 'claude-sonnet-4-6',
-    effort: (session?.effort as string | null) ?? null,
+      model?.agentKind === 'codex' ? 'codex'
+        : model?.agentKind === 'pi' ? 'pi'
+          : model?.agentKind === 'acp' ? 'acp' : 'claude-code',
+    ...(typeof model?.providerId === 'string'
+      ? { providerId: model.providerId }
+      : {}),
+    ...(typeof model?.modelGroupRouteName === 'string' && model.modelGroupRouteName
+      ? { modelGroupRouteName: model.modelGroupRouteName } : {}),
+    model: (model?.model as string) ?? 'claude-sonnet-4-6',
+    effort: (model?.effort as string | null) ?? null,
     label: (raw.label as string | null) ?? null,
     status: (raw.status as WorkerInfo['status']) ?? 'idle',
     focused: (raw.focused as boolean) ?? false,
     idleSince: (raw.idleSince as string | null) ?? null,
-    ...(typeof session?.agentDeviceId === 'string' && session.agentDeviceId
-      ? { agentDeviceId: session.agentDeviceId }
+    ...(typeof model?.agentDeviceId === 'string' && model.agentDeviceId
+      ? { agentDeviceId: model.agentDeviceId }
       : {}),
     ...(mapExecutionDevice(raw.executionDevice)
       ? { executionDevice: mapExecutionDevice(raw.executionDevice) }
@@ -210,10 +243,12 @@ function writeWorkersSnapshot(
   requestId: number,
   status: WorkersSnapshot['workerStatus'],
   workers: WorkerInfo[],
+  leadDeviceId?: string,
 ): WorkersRefreshResult {
   entry.snapshot = {
     ...entry.snapshot,
     workers,
+    leadDeviceId: status === 'applied' ? leadDeviceId : entry.snapshot.leadDeviceId,
     workerStatus: status,
     requestId,
     updatedAt: nowMs(),
@@ -271,8 +306,7 @@ function hasOwnKey(value: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(value, key);
 }
 
-function projectionWorkflowsFor(leadSessionId: string) {
-  const deviceId = getStickySessionDeviceId(leadSessionId);
+function projectionWorkflowsFor(leadSessionId: string, deviceId: string | undefined) {
   return deviceId ? orcaWorkflowsForDevice(deviceId) : orcaWorkflowsFor(leadSessionId);
 }
 
@@ -386,7 +420,8 @@ function startRemoteLeadRequest(
   entry: LeadEntry,
   requestId: number,
 ): Promise<WorkersRefreshResult> {
-  const request = projectionWorkflowsFor(leadSessionId)
+  const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+  const request = projectionWorkflowsFor(leadSessionId, leadDeviceId)
     .listWorkersByLead(leadSessionId)
     .then((records) => {
       if (entry.requestSeq !== requestId) {
@@ -398,7 +433,7 @@ function startRemoteLeadRequest(
         };
       }
       const workers = (records as unknown as Array<Record<string, unknown>>).map(mapWorkerRecord);
-      return writeWorkersSnapshot(leadSessionId, entry, requestId, 'applied', workers);
+      return writeWorkersSnapshot(leadSessionId, entry, requestId, 'applied', workers, leadDeviceId);
     })
     .catch((err) => {
       if (entry.requestSeq === requestId) {
@@ -535,7 +570,7 @@ export function retainWorkerProjection(leadSessionId: string | undefined): () =>
   const entry = getEntry(leadSessionId);
   entry.ownerCount += 1;
   if (entry.ownerCount === 1) {
-    entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, () => invalidateLead(leadSessionId));
+    entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, () => invalidateLead(leadSessionId), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
     void requestWorkersProjection(leadSessionId);
   }
   return () => {
@@ -548,7 +583,6 @@ export function retainWorkerProjection(leadSessionId: string | undefined): () =>
       entry.queuedRefresh.resolve(failedWorkersResult(leadSessionId, entry));
       entry.queuedRefresh = null;
     }
-    // 无人持有后快照不再刷新;按持有范围派生的整表视图(listRetainedWorkerProjections)要随之收敛。
     emitGlobal();
   };
 }
@@ -625,11 +659,6 @@ export function getAllWorkerProjectionVersion(): number {
   return globalVersion;
 }
 
-/**
- * 当前有人持有的 Lead 投影。无人持有的条目不再订阅 Worker 变化(如协同已结束、Lead 已
- * 不在任何列表里),快照可能过期,不能作为跨 Lead 派生的依据。变化随
- * subscribeAllWorkerProjections / getAllWorkerProjectionVersion 广播。
- */
 export function listRetainedWorkerProjections(): Array<readonly [string, WorkersSnapshot]> {
   const result: Array<readonly [string, WorkersSnapshot]> = [];
   for (const [leadSessionId, entry] of entries) {
@@ -671,7 +700,7 @@ function requestWorkerSettings(
 
   const requestId = entry.settingsSeq + 1;
   entry.settingsSeq = requestId;
-  const request = projectionWorkflowsFor(leadSessionId)
+  const request = projectionWorkflowsFor(leadSessionId, getStickySessionDeviceId(leadSessionId))
     .getCollaborationSettings()
     .then((settings) => {
       if (entry.settingsSeq !== requestId) return { status: 'failed' as const, hardLimit: null };
@@ -761,7 +790,7 @@ export function clearWorkerProjectionStore(leadSessionId?: string): void {
     emitEntry(entry);
 
     if (entry.ownerCount > 0) {
-      entry.unsubscribe = subscribeOrcaWorkerChanged(id, () => invalidateLead(id));
+      entry.unsubscribe = subscribeOrcaWorkerChanged(id, () => invalidateLead(id), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
       void requestWorkersProjection(id);
     } else if (entry.listeners.size === 0) {
       entries.delete(id);

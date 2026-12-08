@@ -1,20 +1,7 @@
-/**
- * 伙伴任务在侧栏里怎么归组。
- *
- * 两条硬要求:
- *   1. **一个伙伴的任务聚在一起**,不按工作目录散进项目组 —— 同一个伙伴可以在
- *      多个项目里干活,按目录分会把它的对话切碎。
- *   2. **归属表还没到的时候,任务不能消失**。会话行本身不带 botId,归属只有伙伴
- *      档案知道;档案迟到的那一瞬间宁可落到未分类,也不能整个不见。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
-import { groupSessions } from '@/features/cc-agent/lib/projectGrouping';
-import type { Session } from '@/lib/ccAgent.types';
 import {
   botRouteForOwnedSession,
-  buildBotSessionOwners,
   createSessionEntryNavigator,
   findBotProfileForSession,
   remoteBotRouteForSession,
@@ -22,23 +9,6 @@ import {
   type BotSessionEntryTarget,
 } from '../botSessionOwners';
 import type { BotProfile } from '../botStore';
-
-function session(id: string, over: Partial<Session> = {}): Session {
-  return {
-    id,
-    title: id,
-    source: 'bot',
-    workingDir: '/w/project-a',
-    status: 'active',
-    createdAt: '2026-08-22T00:00:00.000Z',
-    updatedAt: '2026-08-22T00:00:00.000Z',
-    userSendAt: '2026-08-22T00:00:00.000Z',
-    pinnedAt: null,
-    workspaceKind: 'project',
-    _count: { messages: 3 },
-    ...over,
-  } as unknown as Session;
-}
 
 function profile(over: Partial<BotProfile> = {}): BotProfile {
   return {
@@ -57,8 +27,6 @@ function profile(over: Partial<BotProfile> = {}): BotProfile {
 }
 
 describe('伙伴归属表', () => {
-  // 测试价值: 灵动岛/通知统一入口遇到 IM channel 原先落入不可用的可写页。
-  // 最小失败输入: 只有一条 channel 投影; unit, 直接验证生产路由结果。
   it('opens hidden IM tasks in the ordinary task page', () => {
     const bot = profile({ sessions: [
       { id: 's/feishu', role: 'channel', kind: 'channel', status: 'active' },
@@ -68,8 +36,6 @@ describe('伙伴归属表', () => {
     });
   });
 
-  // Regression: kind=chat used to win over the unique durable canonical role.
-  // Unit, production route; the older fixture put canonical first and missed this ordering.
   it('keeps old chat links and ambiguous canonical projections on their original task', () => {
     const bot = profile({ sessions: [
       { id: 'old', kind: 'chat', role: 'history' },
@@ -81,20 +47,7 @@ describe('伙伴归属表', () => {
     expect(botRouteForOwnedSession([bot], 'current')?.route).toBe('/cc-agent/current');
   });
 
-  it('主对话、渠道任务、归档历史三种都收', () => {
-    const owners = buildBotSessionOwners([profile()]);
-    expect([...owners.keys()].sort()).toEqual(['s-main', 's-old', 's-telegram']);
-    expect(owners.get('s-telegram')).toEqual({
-      botId: 'bot-a',
-      displayName: '小柴',
-      avatar: 'shiba',
-      avatarColor: 'violet',
-    });
-  });
-
   it('没有注册表投影时不使用兼容镜像认领任务', () => {
-    const owners = buildBotSessionOwners([profile({ sessions: [] })]);
-    expect(owners.has('s-main')).toBe(false);
     expect(findBotProfileForSession([profile({ sessions: [] })], 's-main')).toBeUndefined();
   });
 
@@ -135,8 +88,6 @@ describe('伙伴归属表', () => {
     expect(botRouteForOwnedSession([bot], 'not-owned')).toBeNull();
   });
 
-  // 伙伴任务页只挂活的主对话;其它角色送过去只会落到「这个伙伴任务已不可用」,
-  // 那里没有能处置报错的横幅,灵动岛上的报错卡就永远消不掉。
   it('历史任务走普通任务路由，由任务页处理提醒', () => {
     expect(botRouteForOwnedSession([profile()], 's-old')).toEqual({
       route: '/cc-agent/s-old',
@@ -144,7 +95,6 @@ describe('伙伴归属表', () => {
     });
   });
 
-  // 普通任务页有自己的报错控件，入口不代为消除。
   it('委派执行任务进入普通任务页，保留页面自己的报错处理', () => {
     const bot = profile({
       sessions: [
@@ -158,7 +108,6 @@ describe('伙伴归属表', () => {
     });
   });
 
-  // 主力电脑在另一台设备的伙伴不在本机投影里：此前灵动岛点击只能落到普通任务页。
   it('主力电脑在别的设备上的伙伴，点击回到那台设备的伙伴页', () => {
     const remote = [{ id: 'opus', deviceId: 'mac studio', sessionId: 's-remote' }];
     expect(remoteBotRouteForSession(remote, 's-remote')).toEqual({
@@ -185,8 +134,6 @@ describe('伙伴归属表', () => {
 });
 
 describe('通知入口在伙伴投影未加载时的路由', () => {
-  // External task links carry a device, including this computer's own id. Resolve
-  // it within the existing latest-entry guard before consulting local Bot ownership.
   it.each([true, false])('routes an explicit device without letting a same-id local Bot win (remote=%s)', async (remote) => {
     const openOrdinary = vi.fn();
     const openBotRoute = vi.fn();
@@ -207,6 +154,19 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       expect(openBotRoute).toHaveBeenCalledWith('/bots/local', undefined, 'message-1', 'same');
       expect(openOrdinary).not.toHaveBeenCalled();
     }
+  });
+
+  it('keeps an explicitly local session out of the cached remote companion route', () => {
+    const openOrdinary = vi.fn();
+    const readKnownBotRoute = vi.fn(() => ({ route: '/bots/remote/other/bot', consumesAlert: false }));
+    const openBotRoute = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute, resolveBotRoute: vi.fn(), openBotRoute, consumeAlert: vi.fn(), openOrdinary,
+    });
+    open('same-id', undefined, undefined, 'local');
+    expect(openOrdinary).toHaveBeenCalledWith('same-id', undefined, expect.any(Function), 'local');
+    expect(readKnownBotRoute).not.toHaveBeenCalled();
+    expect(openBotRoute).not.toHaveBeenCalled();
   });
 
   it('drops a delayed device lookup after a newer entry has opened', async () => {
@@ -281,7 +241,6 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     expect(loadProfiles).toHaveBeenCalledTimes(1);
   });
 
-  // 灵动岛 / 通知点进普通任务曾要先等整份伙伴列表重读完（实测 0.1–7 秒）才开始跳转。
   it('投影不认识的任务立刻打开普通任务页，不等伙伴投影重读', () => {
     const openOrdinary = vi.fn();
     const resolveBotRoute = vi.fn(() => new Promise<BotSessionEntryTarget | null>(() => undefined));
@@ -311,12 +270,10 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     });
     open('first');
     open('second', 'message-1');
-    // A superseded click's late re-read neither navigates nor disposes its Session's alert.
     pending.get('first')!({ route: '/bots/groups/g-1', consumesAlert: true });
     await Promise.resolve();
     expect(openBotRoute).not.toHaveBeenCalled();
     expect(consumeAlert).not.toHaveBeenCalled();
-    // The ordinary path's own late async route checks the same latest gate.
     const isFirstLatest = openOrdinary.mock.calls[0]![2] as () => boolean;
     const isSecondLatest = openOrdinary.mock.calls[1]![2] as () => boolean;
     expect(isFirstLatest()).toBe(false);
@@ -483,7 +440,6 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       open.locationCommitted('/bots/groups/g-1');
       expect(consumeAlert).toHaveBeenCalledTimes(1);
       expect(consumeAlert).toHaveBeenCalledWith('s-lane', 'entry-1');
-      // A later commit (e.g. coming back to the group) never re-sends it.
       open.locationCommitted('/cc-agent/new');
       open.locationCommitted('/bots/groups/g-1');
       expect(consumeAlert).toHaveBeenCalledTimes(1);
@@ -494,9 +450,7 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       open.locationCommitted('/cc-agent/new');
       open('s-lane', undefined, 'entry-1');
       await settle();
-      // Delayed: nothing committed yet, nothing sent.
       expect(consumeAlert).not.toHaveBeenCalled();
-      // The next commit is somewhere else: this click is done without disposal.
       open.locationCommitted('/bots/bot-a');
       open.locationCommitted('/bots/groups/g-1');
       expect(consumeAlert).not.toHaveBeenCalled();
@@ -558,60 +512,5 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       loadProfiles: vi.fn(async () => { throw new Error('not ready'); }),
     };
     await expect(resolveBotRouteForSessionEntry('s-main', d)).resolves.toBeNull();
-  });
-});
-
-describe('侧栏按伙伴分组', () => {
-  it('同一个伙伴在不同项目里的任务聚在一组,不按目录切碎', () => {
-    const owners = buildBotSessionOwners([profile()]);
-    const result = groupSessions(
-      [
-        session('s-main', { workingDir: '/w/project-a' }),
-        session('s-telegram', { workingDir: '/w/project-b' }),
-        session('s-other', { workingDir: '/w/project-a', source: 'desktop' }),
-      ],
-      { botOwnerBySessionId: owners },
-    );
-    expect(result.bots).toHaveLength(1);
-    expect(result.bots[0]!.displayName).toBe('小柴');
-    expect(result.bots[0]!.sessions.map((s) => s.id).sort()).toEqual(['s-main', 's-telegram']);
-    // 普通会话照旧按目录进项目组,一点没受影响。
-    expect(result.projects.flatMap((p) => p.sessions.map((s) => s.id))).toEqual(['s-other']);
-  });
-
-  it('归属表还没到时任务不消失 —— 走原来的分组,宁可落到别处也不能不见', () => {
-    const result = groupSessions([session('s-main')], {});
-    const seen = [
-      ...result.bots.flatMap((b) => b.sessions.map((s) => s.id)),
-      ...result.projects.flatMap((p) => p.sessions.map((s) => s.id)),
-      ...result.unclassified.map((s) => s.id),
-      ...result.dialogues.map((s) => s.id),
-    ];
-    expect(seen).toContain('s-main');
-  });
-
-  it('用户 pin 过的伙伴任务仍然只出现在置顶区', () => {
-    const owners = buildBotSessionOwners([profile()]);
-    const result = groupSessions(
-      [session('s-main', { pinnedAt: '2026-08-22T01:00:00.000Z' }), session('s-telegram')],
-      { botOwnerBySessionId: owners },
-    );
-    expect(result.pinned.map((s) => s.id)).toEqual(['s-main']);
-    expect(result.bots[0]!.sessions.map((s) => s.id)).toEqual(['s-telegram']);
-  });
-
-  it('多个伙伴按最近活动倒序', () => {
-    const owners = buildBotSessionOwners([
-      profile(),
-      profile({ id: 'bot-b', name: '林律', canonicalSessionId: 's-b', sessions: [{ id: 's-b' }] as never }),
-    ]);
-    const result = groupSessions(
-      [
-        session('s-main', { updatedAt: '2026-08-22T00:00:00.000Z', userSendAt: '2026-08-22T00:00:00.000Z' }),
-        session('s-b', { updatedAt: '2026-08-22T09:00:00.000Z', userSendAt: '2026-08-22T09:00:00.000Z' }),
-      ],
-      { botOwnerBySessionId: owners },
-    );
-    expect(result.bots.map((b) => b.displayName)).toEqual(['林律', '小柴']);
   });
 });

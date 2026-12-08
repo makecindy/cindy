@@ -14,8 +14,6 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 const gates = vi.hoisted(() => ({
   desktop: true,
   feishu: false,
-  islandEnabled: false,
-  islandSupported: false,
 }));
 
 vi.mock('@/hooks/useNotificationSettings', () => ({
@@ -23,10 +21,6 @@ vi.mock('@/hooks/useNotificationSettings', () => ({
 }));
 vi.mock('@/hooks/useFeishuNotificationSettings', () => ({
   getFeishuNotificationsEnabled: () => gates.feishu,
-}));
-vi.mock('@/hooks/useAgentIslandSettings', () => ({
-  getAgentIslandEnabled: () => gates.islandEnabled,
-  isAgentIslandSupported: () => gates.islandSupported,
 }));
 
 const markAttention = vi.fn(() => Promise.resolve());
@@ -68,8 +62,6 @@ describe('shared session event notifications', () => {
     clearRemoteSessionActivity();
     gates.desktop = true;
     gates.feishu = false;
-    gates.islandEnabled = false;
-    gates.islandSupported = false;
     vi.clearAllMocks();
     getSession.mockResolvedValue({ source: 'desktop', feishuOpenId: null });
     resolveBinding.mockResolvedValue({ attached: false });
@@ -102,6 +94,16 @@ describe('shared session event notifications', () => {
     });
   });
 
+  it('forwards the alert identity for a needs-reply or error and drops it on completion', () => {
+    sendSessionEventNotification('session-1', 'Task', 'needs-reply', { alertEventId: 'turn:100:ask:1' });
+    sendSessionEventNotification('session-1', 'Task', 'error', { alertEventId: 'turn:100:error' });
+    sendSessionEventNotification('session-1', 'Task', 'done', { alertEventId: 'turn:100:error' });
+
+    expect(showSessionEvent.mock.calls.map(([payload]) => payload.alertEventId)).toEqual([
+      'turn:100:ask:1', 'turn:100:error', undefined,
+    ]);
+  });
+
   it('keeps the desktop reminder but skips duplicate phone and Feishu delivery for an input handoff', () => {
     gates.feishu = true;
 
@@ -116,8 +118,6 @@ describe('shared session event notifications', () => {
     });
   });
 
-  // #6754 review 4373832299 / unit: persisted sources and bindings do not prove
-  // that this request has an IM pointer. Main resolves the actual request target.
   it.each([
     { source: 'desktop', openId: null, attached: false, fallback: true },
     { source: 'feishu', openId: 'ou_native', attached: false, fallback: true },
@@ -132,7 +132,6 @@ describe('shared session event notifications', () => {
     resolveBinding.mockResolvedValue({ attached: entry.attached });
 
     sendSessionEventNotification('handoff', 'Task', 'needs-reply', { inputHandoff: true, inputHandoffRequestId: 'request-1' });
-    // Desktop must not wait for the asynchronous route lookup.
     expect(showSessionEvent).toHaveBeenCalledWith({
       sessionId: 'handoff', title: 'Task', kind: 'needs-reply',
       channels: { desktop: true, feishu: false, mobile: false },
@@ -178,21 +177,26 @@ describe('shared session event notifications', () => {
       inputHandoff: true, remoteDevice: true, remoteDeviceId: 'host',
     });
     expect(showSessionEvent).toHaveBeenCalledExactlyOnceWith({
-      sessionId: 'remote-handoff', title: 'Task', kind: 'needs-reply', markAttention: false,
+      sessionId: 'remote-handoff', title: 'Task', kind: 'needs-reply', markAttention: false, remoteDeviceId: 'host',
       channels: { desktop: false, feishu: false, mobile: false },
     });
     expect(getSession).not.toHaveBeenCalled();
     expect(resolveBinding).not.toHaveBeenCalled();
   });
 
-  it('lets Agent Island replace desktop notification without suppressing other channels', () => {
-    gates.islandSupported = true;
-    gates.islandEnabled = true;
+  it.each(['done', 'needs-reply', 'error'] as const)('leaves %s desktop arbitration to main while honoring the global desktop toggle', (kind) => {
     gates.feishu = true;
+    gates.desktop = true;
+    sendSessionEventNotification('session-2', 'Cindy', kind);
+    expect(showSessionEvent).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        channels: { desktop: true, feishu: true, mobile: true },
+      }),
+    );
 
-    sendSessionEventNotification('session-2', 'Cindy', 'done');
-
-    expect(showSessionEvent).toHaveBeenCalledWith(
+    gates.desktop = false;
+    sendSessionEventNotification('session-2', 'Cindy', kind);
+    expect(showSessionEvent).toHaveBeenLastCalledWith(
       expect.objectContaining({
         channels: { desktop: false, feishu: true, mobile: true },
       }),
@@ -204,7 +208,6 @@ describe('shared session event notifications', () => {
 
     sendSessionEventNotification('remote-1', 'Fix login', 'done', { remoteDevice: true });
 
-    // 未读归属那台设备:本机 Dock 角标两条标记路径都不记。
     expect(markAttention).not.toHaveBeenCalled();
     expect(showSessionEvent).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -214,33 +217,18 @@ describe('shared session event notifications', () => {
     );
   });
 
-  it.each([true, false])('uses the execution host decision for remote mobile/Feishu completion calls (%s)', async handled => {
+  it.each([true, false])('uses an older execution host decision for remote mobile/Feishu completion calls (%s)', async handled => {
     gates.feishu = true;
-    let resolve!: (handled: boolean) => void;
-    const relay = new SessionActivityRelay(payload => applyRemoteSessionActivity('host', payload), {
-      isCompletionHandledByTeammate: () => new Promise<boolean>(r => { resolve = r; }),
-    });
-    const running = { sessionId: 'remote-task', phase: 'running', recordStatus: 'active', compactDetail: 'Working', startedAtMs: 1, lastActivityAtMs: 1, currentActionSummary: 'Working', attention: false, workflow: null, turnGeneration: null, gracefulStopState: 'none', source: 'live' } as const;
-    relay.publish([running]);
-    // The native renderer transition can precede the activity relay frame.
+    const frame = { sessionId: 'remote-task', phase: 'completed', attention: true, compactDetail: 'Final result' } as const;
+    applyRemoteSessionActivity('host', { ...frame, completionNotification: 'pending' });
     sendSessionEventNotification('remote-task', 'Task', 'done', { remoteDevice: true, remoteDeviceId: 'host' });
     expect(showSessionEvent).not.toHaveBeenCalled();
-    relay.awaitCompletionTerminal('remote-task');
-    const completed = { ...running, phase: 'completed' as const, attention: true, compactDetail: 'Final result' };
-    relay.publish([completed]);
-    sendSessionEventNotification('remote-task', 'Task', 'done', { remoteDevice: true, remoteDeviceId: 'host' });
-    expect(showSessionEvent).not.toHaveBeenCalled();
-    relay.completeTerminal('remote-task');
+    applyRemoteSessionActivity('host', { ...frame, ...(handled ? { completionNotification: 'teammate' as const } : {}) });
     await Promise.resolve();
-    resolve(handled);
-    await relay.waitForCompletionNotification('remote-task');
     expect(showSessionEvent).toHaveBeenCalledTimes(handled ? 0 : 1);
-    if (!handled) expect(showSessionEvent).toHaveBeenCalledWith({ sessionId: 'remote-task', title: 'Task', kind: 'done', markAttention: false, channels: { desktop: false, feishu: true, mobile: true } });
+    if (!handled) expect(showSessionEvent).toHaveBeenCalledWith({ sessionId: 'remote-task', title: 'Task', kind: 'done', markAttention: false, remoteDeviceId: 'host', channels: { desktop: false, feishu: true, mobile: true } });
     expect(markAttention).not.toHaveBeenCalled();
     expect(getRemoteSessionActivity('remote-task', 'host')).toMatchObject({ phase: 'completed', attention: true, compactDetail: 'Final result' });
-    relay.replay([completed]);
-    expect(showSessionEvent).toHaveBeenCalledTimes(handled ? 0 : 1);
-    relay.dispose();
   });
 
   it.each(['running', 'read', 'error', 'needs-interaction'])('discards a pending remote completion on %s without losing action/error reminders', boundary => {

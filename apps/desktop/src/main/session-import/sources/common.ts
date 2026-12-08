@@ -1,10 +1,12 @@
-/** 各来源适配器共用的小工具。只处理通用形态，来源格式细节留在各自适配器里。 */
-
 import { constants as fsConstants, promises as fsp, statSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+import type Database from 'better-sqlite3';
+
+import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory.js';
 import type { NormalizedMessage } from '../types.js';
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -33,7 +35,6 @@ export function firstNonEmpty(...values: unknown[]): string {
   return '';
 }
 
-/** ISO 字符串、秒或毫秒时间戳统一成毫秒；无法识别返回 0。 */
 export function toMs(value: unknown): number {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
     return value > 10_000_000_000 ? Math.floor(value) : Math.floor(value * 1000);
@@ -49,26 +50,22 @@ export function toMs(value: unknown): number {
 }
 
 export function makeTitle(text: string, fallback: string): string {
-  return text.replace(/\s+/g, ' ').trim().slice(0, 120) || fallback;
+  const cleaned = cleanUserText(text);
+  if (TRUNCATED_REMINDER.test(cleaned)) return fallback;
+  return cleaned.replace(/\s+/g, ' ').trim().slice(0, 120) || fallback;
 }
 
-/**
- * 各工具以「用户」身份自动注入的上下文标签（按真实记录整理）。只认这些：用户自己发的
- * `<request>…</request>`、整段 HTML/XML 照常保留。
- */
+export function isTimestampTitle(text: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}(?:[-_ T:.]\d{2}){0,4}(?:\.\d+)?Z?$/.test(text.trim());
+}
+
 const INJECTED_CONTEXT_TAGS = new Set([
-  // Codex
   'environment_context', 'user_instructions', 'turn_aborted', 'subagent_notification', 'heartbeat',
   'guardian_tool_descriptions', 'node_repl_review_evidence', 'recommended_plugins', 'external_codex_apps_open_page',
-  // Claude 风格（Factory、WorkBuddy 复用）与 Kimi
   'system-reminder', 'system', 'local-command-caveat', 'local-command-stdout', 'local-command-stderr',
   'command-name', 'command-message', 'command-args', 'task-notification',
 ]);
 
-/**
- * 整条消息都是工具自动注入的上下文（`<environment_context>…</environment_context>`、
- * `# AGENTS.md instructions` 等），不是用户说的话。
- */
 export function isInjectedContextText(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
@@ -78,23 +75,42 @@ export function isInjectedContextText(text: string): boolean {
   return t.endsWith(`</${m[1]}>`);
 }
 
-/**
- * Cindy 运行任务时附在用户消息里给模型看的说明：界面语言提示、`[消息来源]` / `[客户端说明]` /
- * `[渠道说明]` / `[系统]` / `[UI_ACTION_TRIGGER]` / 分叉上下文段落与 `<cindy-…>` / `<bot_persona>` 块。出现它们说明这条记录是某个 Cindy（例如另一个
- * 测试版或另一个账号）自己运行的任务。
- */
 const CINDY_UI_LANGUAGE_NOTE = /\[UI language\] System note appended each turn\.[\s\S]*?Only user-facing error reports must use the interface language\.[ \t]*\n*/g;
 const CINDY_HOST_BLOCK = /<(cindy-[a-z0-9-]+|bot_persona)>[\s\S]*?<\/\1>\s*/g;
 const CINDY_TAGGED_PARAGRAPH = /^\[(?:消息来源|客户端说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\][^\n]*(?:\n(?!\n)[^\n]*)*\n*/gm;
 
-/** 识别只看开头标记（记录里的摘要常被截断，结束标记不一定在）。 */
-const CINDY_MARKER = /\[UI language\] System note appended each turn|<(?:cindy-[a-z0-9-]+|bot_persona)>|(?:^|\n)\[(?:消息来源|客户端说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\]/;
+const CINDY_MARKER = new RegExp(
+  [
+    String.raw`\[UI language\] System note appended each turn`,
+    String.raw`<(?:cindy-[a-z0-9-]+|bot_persona|ghost-roster|cindy-skills)>`,
+    String.raw`(?:^|\n)\[(?:(?:消息来源|客户端说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\]|From Orca Worker |From Orca Lead\b|Auto-bridged:)`,
+    String.raw`(?:^|\n)# Maker Memory\b`,
+    String.raw`\bmcp__(?:cindy_[a-z0-9_]+|orca_worker_bridge|companion_import|lizi_[a-z0-9_]+)__`,
+  ].join('|'),
+);
+
+const CINDY_TOOL_NAME = /^(?:mcp_+)?(?:cindy_[a-z0-9_]+|orca_worker_bridge|companion_import|lizi_[a-z0-9_]+)(?:_+|$)/i;
 
 export function hasCindyInjection(text: string): boolean {
   return CINDY_MARKER.test(text);
 }
 
-/** 去掉 Cindy 附加给模型的说明，只留下用户实际写的内容。 */
+export function isCindyToolName(name: string): boolean {
+  return !!name && CINDY_TOOL_NAME.test(name.trim());
+}
+
+export function hasCindyToolCall(content: unknown): boolean {
+  if (!Array.isArray(content)) return false;
+  for (const block of content) {
+    if (!isRecord(block)) continue;
+    const bt = str(block.type);
+    if ((bt === 'tool_use' || bt === 'toolCall' || bt === 'function_call') && isCindyToolName(str(block.name))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function stripCindyInjection(text: string): string {
   if (!text.includes('[') && !text.includes('<')) return text;
   return text
@@ -104,12 +120,21 @@ export function stripCindyInjection(text: string): string {
     .trim();
 }
 
-/** 工具自己附加给模型的 `<system-reminder>` 块（不是用户写的），从显示与标题里去掉。 */
+const SYSTEM_REMINDER_BLOCK = /<system-reminder(?:\s[^>]*)?>[\s\S]*?<\/system-reminder>\s*/g;
+const TRUNCATED_REMINDER = /^<system-reminder(?:[\s>]|$)/;
+
 export function stripSystemReminders(text: string): string {
-  return text.includes('<system-reminder>') ? text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/g, '').trim() : text;
+  return text.includes('<system-reminder') ? text.replace(SYSTEM_REMINDER_BLOCK, '').trim() : text;
 }
 
-/** 递归列出目录下符合条件的文件（带深度上限与 mtime），读取失败的目录跳过。 */
+const USER_QUERY_WRAPPER = /<user_query>\s*([\s\S]*?)\s*<\/user_query>/g;
+
+export function cleanUserText(text: string): string {
+  if (!text.includes('<') && !text.includes('[')) return text;
+  const out = stripSystemReminders(stripCindyInjection(text));
+  return out.includes('<user_query>') ? out.replace(USER_QUERY_WRAPPER, '$1').trim() : out;
+}
+
 export async function walkFiles(
   root: string,
   match: (name: string, full: string) => boolean,
@@ -145,7 +170,6 @@ export async function dirExists(p: string): Promise<boolean> {
   return !!stat?.isDirectory();
 }
 
-/** 同步判断目录是否存在（给 decodeDashedPath 逐段试探用）。 */
 export function dirExistsSync(p: string): boolean {
   try {
     return statSync(p).isDirectory();
@@ -159,7 +183,6 @@ export async function fileExists(p: string): Promise<boolean> {
   return !!stat?.isFile();
 }
 
-/** 把文本类内容块（text / input_text / output_text）拼成纯文本。 */
 export function blocksText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (isRecord(content) && typeof content.text === 'string') return content.text;
@@ -175,7 +198,6 @@ export function blocksText(content: unknown): string {
   return parts.join('\n\n');
 }
 
-/** data:image/...;base64,xxx → { mimeType, base64Data } */
 export function parseDataUrl(raw: string): { mimeType: string; base64Data: string } | null {
   const v = raw.trim();
   const comma = v.indexOf(',');
@@ -185,7 +207,6 @@ export function parseDataUrl(raw: string): { mimeType: string; base64Data: strin
   return { mimeType: parts[0], base64Data: v.slice(comma + 1) };
 }
 
-/** 尝试把 JSON 字符串参数解析成对象，失败保留原字符串。 */
 export function parseMaybeJson(value: unknown): unknown {
   if (typeof value !== 'string') return value ?? null;
   const t = value.trim();
@@ -211,11 +232,6 @@ export function stringifyOutput(value: unknown): string {
   }
 }
 
-/**
- * 把「路径分隔符被替换成 -」的目录名还原成磁盘上真实存在的路径（Cursor、Qwen 等用这种转码）。
- * `-` 在原路径里也可能出现，所以逐段试探：每一段要么开始新目录，要么与上一段用 `-` 连起来，
- * 只沿着磁盘上存在的前缀继续。找不到返回 null。
- */
 export function decodeDashedPath(name: string, exists: (p: string) => boolean): string | null {
   const tokens = name.replace(/^-+/, '').split('-').filter((t) => t.length > 0);
   if (tokens.length === 0) return null;
@@ -230,7 +246,6 @@ export function decodeDashedPath(name: string, exists: (p: string) => boolean): 
       return;
     }
     const token = tokens[i]!;
-    // 先试与当前段相连（目录名里本来就有 -），再试开新段。
     walk(i + 1, current, `${segment}-${token}`);
     const closed = `${current}/${segment}`;
     if (exists(closed)) walk(i + 1, closed, token);
@@ -239,17 +254,12 @@ export function decodeDashedPath(name: string, exists: (p: string) => boolean): 
   return best;
 }
 
-/** 环境变量里的目录（展开开头的 ~）；未设置返回 null。 */
 export function envDir(name: string, homeDir: string): string | null {
   const raw = process.env[name]?.trim();
   if (!raw) return null;
   return path.resolve(raw.replace(/^~(?=$|[\\/])/, homeDir));
 }
 
-/**
- * 其他工具的 SQLite 库：先拷一份快照再打开（APFS 上是写时复制，几乎不占时间与空间），
- * 原库与它的 -wal / -shm 一个字节都不动，也不和正在运行的工具抢锁。用完调用 dispose。
- */
 export async function snapshotSqlite(dbPath: string): Promise<{ file: string; dispose: () => Promise<void> } | null> {
   if (!(await fileExists(dbPath))) return null;
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-import-'));
@@ -270,15 +280,59 @@ export async function snapshotSqlite(dbPath: string): Promise<{ file: string; di
   }
 }
 
+export async function withSqliteSnapshot<T>(dbPath: string, fn: (db: Database.Database) => T): Promise<T | null> {
+  const snap = await snapshotSqlite(dbPath);
+  if (!snap) return null;
+  let db: Database.Database | null = null;
+  try {
+    db = createBetterSqliteDatabase(snap.file, { readonly: true, fileMustExist: true });
+    db.pragma('busy_timeout = 3000');
+    return fn(db);
+  } finally {
+    try { db?.close(); } catch { }
+    await snap.dispose();
+  }
+}
+
+export function fileUriToPath(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith('file://')) return path.isAbsolute(trimmed) ? trimmed : null;
+  try {
+    return fileURLToPath(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+export function editorGlobalStorageDirs(homeDir: string, productNames: readonly string[]): string[] {
+  const bases: string[] = [];
+  if (process.platform === 'darwin') {
+    bases.push(path.join(homeDir, 'Library', 'Application Support'));
+  } else if (process.platform === 'win32') {
+    const appData = envDir('APPDATA', homeDir) ?? path.join(homeDir, 'AppData', 'Roaming');
+    bases.push(appData);
+  } else {
+    bases.push(envDir('XDG_CONFIG_HOME', homeDir) ?? path.join(homeDir, '.config'));
+  }
+  const dirs: string[] = [];
+  for (const base of bases) {
+    for (const product of productNames) {
+      dirs.push(path.join(base, product, 'User', 'globalStorage'));
+    }
+  }
+  return dirs;
+}
+
+export function editorWorkspaceStorageDirs(homeDir: string, productNames: readonly string[]): string[] {
+  return editorGlobalStorageDirs(homeDir, productNames).map((d) => path.join(path.dirname(d), 'workspaceStorage'));
+}
+
 export interface ImageLike {
   mimeType: string;
   base64Data?: string;
 }
 
-/**
- * Anthropic 风格的内容块（text / thinking / tool_use / tool_result / image）→ 统一消息。
- * Factory 等「与 Claude Code 相似」的来源共用；Claude Code 自己的解析仍在 claude.ts。
- */
 export function anthropicBlocks(
   role: 'user' | 'assistant',
   content: unknown,
@@ -288,8 +342,9 @@ export function anthropicBlocks(
   const out: NormalizedMessage[] = [];
   let part = 0;
   if (typeof content === 'string') {
-    if (content.trim() && !(role === 'user' && isInjectedContextText(content))) {
-      out.push({ key: `${key}-${part++}`, role, content, createdAt });
+    const text = role === 'user' ? cleanUserText(content) : content;
+    if (text.trim() && !(role === 'user' && isInjectedContextText(text))) {
+      out.push({ key: `${key}-${part++}`, role, content: text, createdAt });
     }
     return out;
   }
@@ -297,7 +352,8 @@ export function anthropicBlocks(
   const texts: string[] = [];
   const images: ImageLike[] = [];
   const flushText = () => {
-    const text = texts.join('\n\n').trim();
+    const joined = texts.join('\n\n');
+    const text = (role === 'user' ? cleanUserText(joined) : joined).trim();
     texts.length = 0;
     if (!text && images.length === 0) return;
     if (role === 'user' && isInjectedContextText(text) && images.length === 0) return;
@@ -342,10 +398,6 @@ export function anthropicBlocks(
   return out;
 }
 
-/**
- * Google genai 风格的 parts（Gemini CLI、Qwen Code）：text / thought / functionCall /
- * functionResponse / inlineData。
- */
 export function genaiParts(
   role: 'user' | 'assistant',
   parts: unknown,
@@ -353,13 +405,17 @@ export function genaiParts(
   createdAt: number,
 ): NormalizedMessage[] {
   const out: NormalizedMessage[] = [];
-  if (typeof parts === 'string') return parts.trim() ? [{ key: `${key}-0`, role, content: parts, createdAt }] : out;
+  const clean = (text: string) => (role === 'user' ? cleanUserText(text) : text);
+  if (typeof parts === 'string') {
+    const text = clean(parts);
+    return text.trim() ? [{ key: `${key}-0`, role, content: text, createdAt }] : out;
+  }
   const list = Array.isArray(parts) ? parts : isRecord(parts) ? [parts] : [];
   let part = 0;
   const texts: string[] = [];
   const images: ImageLike[] = [];
   const flushText = () => {
-    const text = texts.join('').trim();
+    const text = clean(texts.join('')).trim();
     texts.length = 0;
     if (!text && images.length === 0) return;
     out.push({ key: `${key}-${part++}`, role, content: text, ...(role === 'user' && images.length ? { images: images.splice(0) } : {}), createdAt });

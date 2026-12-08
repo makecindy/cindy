@@ -1,11 +1,3 @@
-/**
- * ingest.test.ts — cindy-media 统一入库助手单测。
- * 覆盖:主路径(落盘+入账+挂引用)、全局去重(同内容多引用)、多 ref、
- * "先字节后记账"崩溃语义(记账失败字节仍在)、白名单外 mime 零副作用拒绝。
- * 文件落 os.tmpdir() 临时目录并收尾清理(规则 23);账本用内存 SQLite +
- * 真实 migration 建表(与 ledger.test.ts 同源做法,不手写建表语句)。
- */
-
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -15,12 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { LedgerDb } from '../ledger';
-import type { MediaRefCompensationScope } from '../refCompensationJournal';
+import type { MediaRefCompensationScope } from '../refCompensationJournal.desktop';
 import { fileSymlinkFixture } from './fileSymlinkFixture';
+import { dataOwnerStorageKey } from '../../dataOwnerPath';
 
 let tmpUserData = '';
 const OWNER_ID = 'owner-a';
-const OWNER_KEY = 'a'.repeat(20);
+const OWNER_KEY = dataOwnerStorageKey(OWNER_ID);
 const OWNER_SCOPE_KEY = 'cloud:owner-a:1';
 
 const symlinkSupported = (() => {
@@ -54,7 +47,7 @@ vi.mock('../../appSessionState', () => ({
 const schema = await import('../../localDb/schema');
 const ledger = await import('../ledger');
 const ingest = await import('../ingest');
-const refCompensation = await import('../refCompensationJournal');
+const refCompensation = await import('../refCompensationJournal.desktop');
 
 const MIGRATION_0070 = path.resolve(__dirname, '../../../../drizzle/0070_woozy_harpoon.sql');
 const { default: migration0071 } = (await import('../../../../drizzle/scripts/0071_bright_ultron')) as {
@@ -79,7 +72,6 @@ function freshDb(): LedgerDb {
 let db: LedgerDb;
 
 beforeAll(async () => {
-  // Use the store's native realpath so injected attacks also match Windows 8.3 aliases.
   tmpUserData = await fsp.realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-media-ingest-test-')));
 });
 
@@ -225,7 +217,6 @@ describe('ingestMedia(全局去重)', () => {
       db,
     );
     expect(db.select().from(schema.mediaBlobs).all()[0].isCache).toBe(true);
-    // 同字节被聊天附件(非 cache)引用 → 必须降级,否则 cache 回收器会清掉用户附件
     await ingest.ingestMedia(
       {
         buffer: PNG_BYTES,
@@ -235,7 +226,6 @@ describe('ingestMedia(全局去重)', () => {
       db,
     );
     expect(db.select().from(schema.mediaBlobs).all()[0].isCache).toBe(false);
-    // 反向不升:后续再有 cache 写入,非 cache 粘性保持
     await ingest.ingestMedia(
       { buffer: PNG_BYTES, mimeType: 'image/png', isCache: true, refs: [] },
       db,
@@ -355,7 +345,7 @@ describe('ingestMedia(崩溃语义:先字节后记账)', () => {
   it('记账失败照样抛错,但字节已落盘(无账 blob 交对账兜底,不产生坏账)', async () => {
     const bytes = Buffer.from('ledger-will-fail-on-this-one');
     const hash = createHash('sha256').update(bytes).digest('hex');
-    const brokenDb = drizzle(new Database(':memory:'), { schema }) as unknown as LedgerDb; // 未建表 → recordBlob 必炸
+    const brokenDb = drizzle(new Database(':memory:'), { schema }) as unknown as LedgerDb;
     await expect(
       ingest.ingestMedia({ buffer: bytes, mimeType: 'image/png', refs: [] }, brokenDb),
     ).rejects.toThrow();

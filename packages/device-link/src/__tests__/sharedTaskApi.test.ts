@@ -23,6 +23,16 @@ it('reads extended host device IDs in the shared task list', async () => {
   await expect(api.list()).resolves.toEqual([expect.objectContaining({ hostDeviceId: ' 主机~1 ' })]);
 });
 describe('sharedTask management client', () => {
+  it('preserves unavailable authority IDs for reconciliation and validates them', async () => {
+    const { api, request } = setup();
+    request.mockResolvedValue({ sharedTasks: [], unavailableSharedTaskIds: ['private-task'], authorityIncomplete: true });
+    const result = await api.list();
+    expect(result.unavailableSharedTaskIds).toEqual(['private-task']);
+    expect(result.authorityIncomplete).toBe(true);
+    expect(JSON.stringify(result)).toBe('[]');
+    request.mockResolvedValue({ sharedTasks: [], unavailableSharedTaskIds: ['bad/id'] });
+    await expect(api.list()).rejects.toThrow('identifier');
+  });
   it('observes a late create ID for host cleanup but never returns stale UI success', async () => {
     const { api, request, changeAccountOrRegion } = setup();
     const observed = vi.fn();
@@ -139,5 +149,32 @@ describe('sharedTask management client', () => {
     const { api, request } = setup();
     request.mockResolvedValue({ sharedTasks: [snapshot(), snapshot()] });
     await expect(api.list()).rejects.toThrow('Duplicate');
+  });
+  it('propagates optional sessionSource and falls back cleanly on older strict relays', async () => {
+    const { api, request } = setup();
+    request.mockResolvedValueOnce({ sharedTaskId: 'sharedTask', revision: 1 });
+    await api.create('session', 'Task', undefined, { sessionSource: 'desktop' });
+    expect(request).toHaveBeenLastCalledWith('/api/device-link/shared-tasks', expect.objectContaining({
+      method: 'POST',
+      body: { sessionId: 'session', title: 'Task', sessionSource: 'desktop' },
+    }));
+
+    request
+      .mockRejectedValueOnce(Object.assign(new Error('Unexpected fields'), { code: 'INVALID_PARAMS' }))
+      .mockResolvedValueOnce({ sharedTaskId: 'sharedTask', revision: 1 });
+    await expect(api.create('session', 'Task', undefined, { sessionSource: 'desktop' })).resolves.toEqual({ sharedTaskId: 'sharedTask', revision: 1 });
+    expect(request).toHaveBeenLastCalledWith('/api/device-link/shared-tasks', expect.objectContaining({
+      method: 'POST',
+      body: { sessionId: 'session', title: 'Task' },
+    }));
+
+    request.mockResolvedValueOnce({ sharedTasks: [{ ...snapshot(), sessionSource: 'desktop' }, { ...snapshot(), sharedTaskId: 'sharedTask2' }] });
+    const listed = await api.list();
+    expect(listed[0].sessionSource).toBe('desktop');
+    expect('sessionSource' in listed[1]).toBe(false);
+
+    request.mockResolvedValueOnce({ ...snapshot(), sessionSource: null });
+    const detail = await api.get('sharedTask');
+    expect(detail.sessionSource).toBeNull();
   });
 });

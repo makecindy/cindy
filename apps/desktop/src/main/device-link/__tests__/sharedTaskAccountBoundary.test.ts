@@ -41,7 +41,6 @@ describe('shared-task account boundary cleanup', () => {
     expect(h.options.onReleaseFailure.mock.calls).toEqual(releaseFails ? [[releaseError]] : []);
     expect(h.disposeDatabase).not.toHaveBeenCalled();
     expect(h.commitOwner).not.toHaveBeenCalled();
-    // The retained outgoing profile can make the closure durable on retry.
     await h.handover();
     expect(h.options.closeSharedTasks).toHaveBeenCalledTimes(2);
     expect(h.disposeDatabase).toHaveBeenCalledOnce();
@@ -83,7 +82,7 @@ describe('shared-task account boundary cleanup', () => {
       expect(site[1]).toContain('releaseOwnership: releaseDeviceLinkOwnershipBeforeLogout');
       expect(site[1]).toContain('onClosureFailure: () => markAccountBoundaryAbortedMidTeardown(reason)');
       const next = teardown.slice(site.index! + site[0].length).trimStart();
-      expect(next).toMatch(/^(?:try \{\s*)?await flushPluginTaskLifecycle\(\);\s*await flushPluginUsageLifecycle\(\);\s*await lifecycleDbClientManager\.dispose\(reason\);/);
+      expect(next).toMatch(/^(?:try \{\s*)?await flushPluginTaskLifecycle\(\);\s*await flushPluginUsageLifecycle\(\);\s*await flushSessionPiTurnUsage\(\);\s*await lifecycleDbClientManager\.dispose\(reason\);/);
     }
     expect(teardown).not.toContain('await closeSharedTasksBeforeLogout()');
   });

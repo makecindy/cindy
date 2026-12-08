@@ -34,7 +34,6 @@ export function CompanionNativeField({ field, values, onChange, busy }: { field:
     modifiers={[disabled(busy), accessibilityLabel(label), ...(field.kind === 'multiline' ? [lineLimit({ min: 3, max: 8 })] : [])]} /></Section>;
 }
 const AVATAR_SIZE = 48;
-// SF Symbols have different intrinsic widths; the title column must not depend on the glyph.
 const ROW_ICON_WIDTH = iconSize.xxl;
 const ROW_GAP = spacing.md;
 const Field = CompanionNativeField;
@@ -43,9 +42,14 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
   const { t, i18n } = useTranslation(); const { colors } = useTheme();
   const showReplyTargets = useCompanionReplyTargetPreference();
   const saveButtonStyle = useNativeGlassButtonStyle();
-  const modelSave = p.page === 'models' && p.panel?.action && !p.loading && !p.deleted && !p.confirmation
-    ? <Button onPress={() => p.onSubmit(p.panel!)} testID="companionProfile.models.save"
-        modifiers={[...saveButtonStyle, disabled(p.busy || !p.dirty || !p.online || p.conflict)]}>
+  const isModelPage = p.page === 'models';
+  const headerSavePanel = (isModelPage || p.page === 'profile' || p.page === 'memory' || p.page === 'permissions'
+    || (p.page === 'editor' && p.panel?.id === 'avatar')) && p.panel?.action && !p.loading && !p.deleted && !p.confirmation
+    ? p.panel : undefined;
+  const headerSave = headerSavePanel
+    ? <Button onPress={() => p.onSubmit(headerSavePanel)} testID={`companionProfile.${headerSavePanel.id}.save`}
+        modifiers={[...saveButtonStyle, disabled(p.busy || !p.dirty || !p.online || p.conflict
+          || (!isModelPage && !!headerSavePanel.action?.disabled))]}>
         <Text modifiers={[frame({ minWidth: 44, minHeight: 44 }), contentShape(shapes.rectangle())]}>{t('devices.common.save')}</Text>
       </Button>
     : undefined;
@@ -53,40 +57,42 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
   const label = (value: Parameters<typeof resolveRemoteText>[0]) => resolveRemoteText(value, i18n.language);
   const note = (text: string, error = false) => <Section><Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(error ? colors.errorText : colors.textSecondary)]}>{text}</Text></Section>;
   const action = (text: string, press: () => void, blocked = false, destructive = false) => <Button onPress={press} modifiers={[buttonStyle('plain'), listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }), disabled(blocked || p.busy), frame({ minHeight: 44 }), ...(destructive ? [foregroundStyle(colors.destructive)] : [])]}><HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}><Text>{text}</Text><Spacer /></HStack></Button>;
-  // A host entry with a subtitle (Android: the same row's detail line), e.g. a Skill that is turned off.
   const detailRow = (text: string, detail: string, press: () => void) => <Button onPress={press} modifiers={[buttonStyle('plain'), listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }), disabled(p.busy), accessibilityLabel(`${text}, ${detail}`)]}>
     <HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}>
       <VStack alignment="leading" spacing={spacing.xs}><Text>{text}</Text><Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary), lineLimit(2)]}>{detail}</Text></VStack><Spacer />
     </HStack>
   </Button>;
-  const row = (id: string, symbol: string, onPress = () => p.onOpen(id)) => <Button onPress={onPress} modifiers={[buttonStyle('plain'), listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }), alignmentGuide('listRowSeparatorLeading', ROW_ICON_WIDTH + ROW_GAP)]} testID={`companionProfile.${id}`}>
-    <HStack spacing={ROW_GAP} modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}><Image systemName={symbol as never} size={iconSize.action} modifiers={[foregroundStyle(colors.textSecondary), frame({ width: ROW_ICON_WIDTH })]} /><Text>{tr(id)}</Text><Spacer /><Image systemName="chevron.right" size={iconSize.xs} /></HStack>
+  const row = (id: string, symbol: string, onPress = () => p.onOpen(id), value?: string) => <Button onPress={onPress} modifiers={[buttonStyle('plain'), listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }), alignmentGuide('listRowSeparatorLeading', ROW_ICON_WIDTH + ROW_GAP)]} testID={`companionProfile.${id}`}>
+    <HStack spacing={ROW_GAP} modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}><Image systemName={symbol as never} size={iconSize.action} modifiers={[foregroundStyle(colors.textSecondary), frame({ width: ROW_ICON_WIDTH })]} /><Text>{tr(id)}</Text><Spacer />{value ? <Text modifiers={[foregroundStyle(colors.textSecondary), lineLimit(1)]}>{value}</Text> : null}<Image systemName="chevron.right" size={iconSize.xs} /></HStack>
   </Button>;
   const panel = (target?: ProfilePanel) => target?.action ? <>
-    {(target.id === 'capability' || target.id === 'follow-up' || target.id === 'project') && target.text ? note(target.text) : null}
+    {['capability', 'follow-up', 'project', 'automation'].includes(target.id) && target.text ? note(target.text) : null}
     {target.action.fields?.map(field => <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online || !!target.action?.disabled} />)}
-    <Section>{action(tr('save'), () => p.onSubmit(target), !p.online || !p.dirty || p.conflict || !!target.action.disabled)}</Section>
+    {headerSavePanel !== target ? <Section>{action(tr('save'), () => p.onSubmit(target), !p.online || !p.dirty || p.conflict || !!target.action.disabled)}</Section> : null}
   </> : note(target?.text || tr('hostUpgrade'));
+  const automationsView = p.page === 'editor' && p.panel?.id === 'automations' && p.automations?.rows?.length ? <Section footer={p.panel.text ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{p.panel.text}</Text> : undefined}>{p.automations.rows.map(row => <Toggle key={row.id} isOn={row.on}
+      onIsOnChange={on => p.automations!.toggle(row.id, on)} testID={`companionProfile.automation.${row.id}`}
+      modifiers={[tint(colors.inputCaret), disabled(!p.online || !!p.automations!.pending), accessibilityLabel(label(row.title))]}>
+      <VStack alignment="leading" spacing={2}><Text modifiers={[lineLimit(2)]}>{label(row.title)}</Text>{row.subtitle ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary), lineLimit(2)]}>{label(row.subtitle)}</Text> : null}</VStack>
+    </Toggle>)}</Section> : null;
   const home = <>
     <Section><HStack spacing={12} modifiers={[frame({ maxWidth: Infinity })]}>
       <RNHostView matchContents><View style={{ width: AVATAR_SIZE, height: AVATAR_SIZE }}><RemoteCompanionAvatar avatar={p.data?.resource.display.avatar ?? p.resource?.display.avatar} name={p.name} deviceId={p.deviceId} online={p.online} size={AVATAR_SIZE} /></View></RNHostView>
       <Text modifiers={[font({ textStyle: 'headline' }), lineLimit(2)]}>{p.name}</Text><Spacer />
     </HStack></Section>
-    <Section>{row('profile', 'person.crop.circle')}{row('memory', 'brain')}{row('models', 'slider.horizontal.3')}{row('skills', 'sparkles')}</Section>
-    {/* Device preference for every teammate's chat, not part of this teammate's host profile. */}
+    <Section>{row('profile', 'person.crop.circle')}{p.onOpenWallpaper ? row('wallpaper', 'photo', p.onOpenWallpaper, p.wallpaperValue) : null}{row('memory', 'brain')}{row('models', 'slider.horizontal.3')}{p.onOpenVoice ? row('voice', 'waveform', p.onOpenVoice) : null}{row('skills', 'sparkles')}</Section>
     <Section title={tr('chat')} footer={<Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{tr('showReplyTargetHint')}</Text>}>
       <Toggle label={tr('showReplyTarget')} isOn={showReplyTargets} onIsOnChange={value => void saveCompanionReplyTargetPreference(value)}
         modifiers={[tint(colors.inputCaret)]} testID="companionProfile.showReplyTarget" />
     </Section>
-    {p.data?.panels.filter(item => item.id === 'projects' || item.id === 'followUp').flatMap(item => item.entries ?? [])?.map(entry => <Section key={entry.id}>{action(label(entry.title), () => p.onEditor(entry.resourceId), !p.online)}</Section>)}
+    {p.data?.panels.filter(item => ['projects', 'automations', 'followUp'].includes(item.id)).flatMap(item => item.entries ?? [])?.map(entry => <Section key={entry.id}>{action(label(entry.title), () => p.onEditor(entry.resourceId), !p.online)}</Section>)}
     <Section>{row('channels', 'bubble.left.and.bubble.right')}{row('artifacts', 'doc.text')}{p.onSearch ? row('search', 'magnifyingglass', p.onSearch) : null}{row('permissions', 'hand.raised')}</Section>
     {p.onHome ? <Section>{row('home', 'desktopcomputer', p.onHome)}</Section> : null}
     <Section>{p.data?.panels.filter(item => ['restart', 'resume', 'delete'].includes(item.id) && item.action).map(item => <Button key={item.id} onPress={() => p.onConfirm(item)} modifiers={[buttonStyle('plain'), listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }), disabled(p.busy || !p.online), frame({ minHeight: 44 }), ...(item.id === 'delete' ? [foregroundStyle(colors.destructive)] : [])]}><HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}><Text>{label(item.action!.label)}</Text><Spacer /></HStack></Button>)}</Section>
-    {/* Same as Android: a host without the settings forms asks for a Cindy update on that computer. */}
     {p.online && p.data && !p.data.panels.some(item => item.id === 'profile') ? note(tr('hostUpgrade')) : null}
   </>;
   return <ComposerSheet visible={p.visible} title={p.title} onClose={p.onClose} onClosed={p.onClosed} onBack={p.onBack}
-    headerTrailing={modelSave}
+    headerTrailing={headerSave}
     nativeContent preventDismiss={p.dirty || p.busy || !!p.confirmation} testID="companionProfile">
     {!p.online ? note(tr('offline')) : null}
     {p.error ? <>{note(p.errorLabel || tr('readFailed'), true)}<Section>{action(t('devices.resources.retry'), p.onRetry, !p.online)}{p.dirty ? action(t('devices.companions.automation.discard'), () => p.onDiscard(false), false, true) : null}</Section></> : null}
@@ -98,7 +104,7 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
       <Section>{action(label(p.confirmation.action.confirmation.confirmLabel ?? p.confirmation.action.label), () => p.onSubmit(p.confirmation!, true), !p.online || p.confirmation.id === 'delete' && p.values.confirmName !== p.name, p.confirmation.action.tone === 'destructive')}
         {action(t('devices.common.cancel'), () => p.onConfirm(null))}</Section>
       {p.busy ? <Section><ProgressView /></Section> : null}
-    </> : p.page === 'home' ? home : p.loading ? <Section><ProgressView /></Section> : p.page === 'editor' ? p.panel ? <>{panel(p.panel)}{p.editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <Section key={item.id}>{action(label(item.action!.label), () => p.onConfirm(item), !p.online, true)}</Section>)}</> : <>{companionEditorSections(p.editor?.panels ?? []).map(section => <Section key={section.key} title={section.title ? label(section.title) : undefined}>{section.panels.flatMap(item => item.entries?.length ? item.entries.map(entry => <Fragment key={`${item.id}:${entry.resourceId}`}>{entry.subtitle ? detailRow(label(entry.title), label(entry.subtitle), () => p.onEditor(entry.resourceId)) : action(label(entry.title), () => p.onEditor(entry.resourceId))}</Fragment>) : [item.action ? <Fragment key={item.id}>{action(label(item.title ?? item.action.label), () => p.onEditorPanel(item))}</Fragment> : <Text key={item.id}>{item.text || tr('emptyEditor')}</Text>])}</Section>)}</>
+    </> : p.page === 'home' ? home : p.loading ? <Section><ProgressView /></Section> : p.page === 'editor' ? p.panel?.id === 'automations' ? automationsView ?? <Section><ProgressView /></Section> : p.panel ? <>{panel(p.panel)}{p.editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <Section key={item.id}>{action(label(item.action!.label), () => p.onConfirm(item), !p.online, true)}</Section>)}</> : <>{companionEditorSections(p.editor?.panels ?? []).map(section => <Section key={section.key} title={section.title ? label(section.title) : undefined}>{section.panels.flatMap(item => item.entries?.length ? item.entries.map(entry => <Fragment key={`${item.id}:${entry.resourceId}`}>{entry.subtitle ? detailRow(label(entry.title), label(entry.subtitle), () => p.onEditor(entry.resourceId)) : action(label(entry.title), () => p.onEditor(entry.resourceId))}</Fragment>) : [item.action ? <Fragment key={item.id}>{action(label(item.title ?? item.action.label), () => p.onEditorPanel(item))}</Fragment> : <Text key={item.id}>{item.text || tr('emptyEditor')}</Text>])}</Section>)}</>
       : p.page === 'models' ? p.panel?.action ? <Section><CompanionNativeContent>{p.models}</CompanionNativeContent></Section> : note(p.panel?.text || tr('hostUpgrade'))
       : p.page === 'settings' ? <Section>{row('permissions', 'hand.raised')}</Section>
       : p.page === 'skills' ? <>{p.data?.panels.find(item => item.id === 'skills')?.entries?.length ? <Section>{row('personalSkills', 'sparkles')}</Section> : note(p.data?.panels.find(item => item.id === 'skills')?.text || tr('skillsEmpty'))}{p.data?.panels.find(item => item.id === 'connections')?.entries?.length ? <Section>{row('connections', 'link')}</Section> : note(p.data?.panels.find(item => item.id === 'connections')?.text || tr('emptyEditor'))}</>

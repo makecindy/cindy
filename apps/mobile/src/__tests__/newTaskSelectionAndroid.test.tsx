@@ -1,15 +1,25 @@
+vi.mock("../session/ProjectPickerIcon", () => ({ ProjectPickerIcon: () => null }));
 // @vitest-environment jsdom
-import React, { act } from "react";
+import React, { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 
 const modal = vi.hoisted(() => ({ props: null as any }));
+const surface = vi.hoisted(() => ({ props: null as any, mounts: 0 }));
 const driveMenu = vi.hoisted(() => ({ props: null as any }));
 vi.mock("react-native", () => ({
   View: ({ children }: any) => <div>{children}</div>,
+  Pressable: ({ children, onPress, disabled, testID }: any) => (
+    <button data-testid={testID} disabled={disabled} onClick={onPress}>
+      {typeof children === "function" ? children({ pressed: false }) : children}
+    </button>
+  ),
   ActivityIndicator: () => <span>loading</span>,
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   useWindowDimensions: () => ({ width: 400, height: 800 }),
+}));
+vi.mock("@/platform/ClassicSwipeable", () => ({
+  default: ({ children }: any) => <div>{children}</div>,
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 20, bottom: 20 }),
@@ -21,8 +31,10 @@ vi.mock("@/components/AppText", () => ({
   Text: ({ children }: any) => <span>{children}</span>,
 }));
 vi.mock("@/theme", () => ({
+  fontWeight: {},
   iconSize: {},
   lineHeight: {},
+  radius: {},
   spacing: {},
   typeScale: {},
   useTheme: () => ({ colors: {} }),
@@ -36,6 +48,7 @@ vi.mock("lucide-react-native", () => ({
   FolderPlus: () => null,
   Laptop: () => null,
   MessageCircle: () => null,
+  X: () => null,
 }));
 vi.mock("@/session/NewTaskSelectionRow", () => ({
   NewTaskSelectionRow: ({ title, testID, selected, disabled, onPress }: any) => (
@@ -63,12 +76,11 @@ vi.mock("@/session/SheetModal", () => ({
   },
 }));
 vi.mock("@/session/SheetSurface", () => ({
-  SheetSurface: ({ children, footer }: any) => (
-    <>
-      {children}
-      {footer}
-    </>
-  ),
+  SheetSurface: (p: any) => {
+    surface.props = p;
+    useEffect(() => { surface.mounts++; }, []);
+    return <>{p.children}{p.footer}</>;
+  },
 }));
 vi.mock("@/session/ContextSheet", () => ({
   ContextSheetFooterButton: ({ label, testID, disabled, onPress }: any) => (
@@ -140,8 +152,6 @@ it("selects a device and retains the native presentation until its closing anima
   expect(modal.props.nativePresentation).toBe(true);
 });
 
-// #7237 / unit: the real selection sheet must disambiguate two ID-as-name
-// computers, a missing input in the single-device tests, and keep routing IDs.
 it("distinguishes unnamed device choices without changing their selection targets", () => {
   render({ devices: [
     { deviceId: "host-b", name: "host-b" },
@@ -224,4 +234,59 @@ it.each([
   expect(props.onProject).toHaveBeenCalledExactlyOnceWith(base);
   render({ workingDir: base });
   expect(row.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("keeps a loaded folder selectable while displaying a move error", () => {
+  render({ page: "directory", actionError: "Move failed" });
+  expect(container.textContent).toContain("Move failed");
+  click("remoteBrowseSelectCurrent");
+  expect(props.onChoose).toHaveBeenCalledExactlyOnceWith("D:/project");
+});
+
+it("shows the current project but does not dispatch its disabled selection", () => {
+  render({ page: "workspace", workspaces: [{ title: "Project", workingDir: "D:/project", disabled: true }] });
+  const row = container.querySelector('[data-testid="newSession.workspaceProjectOption"]') as HTMLButtonElement;
+  expect(row.getAttribute("aria-pressed")).toBe("true");
+  expect(row.disabled).toBe(true);
+  click("workspaceProjectOption");
+  expect(props.onProject).not.toHaveBeenCalled();
+});
+
+it("disables selecting a missing workspace row while keeping its remove button active", () => {
+  const onRemoveWorkspace = vi.fn();
+  render({
+    page: "workspace",
+    onRemoveWorkspace,
+    workspaces: [{ title: "Gone", workingDir: "D:/gone", exists: false, removable: true }],
+  });
+  const row = container.querySelector('[data-testid="newSession.workspaceProjectOption"]') as HTMLButtonElement;
+  const removeBtn = container.querySelector('[data-testid="newSession.workspaceProjectRemove"]') as HTMLButtonElement;
+  expect(row.disabled).toBe(true);
+  click("workspaceProjectOption");
+  expect(props.onProject).not.toHaveBeenCalled();
+  expect(removeBtn.disabled).toBe(false);
+  click("workspaceProjectRemove");
+  expect(onRemoveWorkspace).toHaveBeenCalledExactlyOnceWith("D:/gone");
+});
+
+it.each([false, true])("separates directory reads from workspace loading (%s)", workspaceLoading => {
+  render({ page: "workspace", loading: true, workspaceLoading });
+  click("workspaceDialogueOption"); click("workspaceProjectOption"); click("workspaceBrowseOption");
+  expect(props.onDialogue).toHaveBeenCalledTimes(workspaceLoading ? 0 : 1);
+  expect(props.onProject).toHaveBeenCalledTimes(workspaceLoading ? 0 : 1);
+  expect(props.onBrowse).toHaveBeenCalledTimes(workspaceLoading ? 0 : 1);
+});
+
+it("restores the surface after a busy drag-dismiss and retains the failure retry", () => {
+  render({ page: "directory", busy: true });
+  const mounts = surface.mounts;
+  act(() => { modal.props.onBackdropPress(); modal.props.onRequestClose(); surface.props.onClose(); });
+  expect(props.onClose).not.toHaveBeenCalled(); expect(props.onBack).not.toHaveBeenCalled();
+  expect(surface.mounts).toBe(mounts + 1);
+  render({ busy: false, actionError: "Move failed" });
+  expect(container.textContent).toContain("Move failed");
+  click("remoteBrowseSelectCurrent");
+  expect(props.onChoose).toHaveBeenCalledExactlyOnceWith("D:/project");
+  act(() => surface.props.onClose());
+  expect(props.onClose).toHaveBeenCalledOnce();
 });

@@ -38,7 +38,6 @@ describe('owned scroll container write observation', () => {
     expect(onChange).toHaveBeenCalledTimes(1);
     element.scrollTop = 900;
     await checkpoint();
-    // An unchanged write can cancel a native smooth scroll, so it must not be elided.
     expect(write).toHaveBeenCalledTimes(2);
     expect(onChange).toHaveBeenCalledTimes(1);
     stop();
@@ -85,5 +84,23 @@ describe('owned scroll container write observation', () => {
     stop();
     expect(element.scrollTop).toBe(20);
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('suppresses notifications for ignored internal writes while observing external writes', async () => {
+    const element = document.createElement('div');
+    const onChange = vi.fn();
+    let ignored = false;
+    const stop = observeProgrammaticScroll(element, onChange, () => ignored);
+    ignored = true;
+    element.scrollTop = 120;
+    ignored = false;
+    await checkpoint();
+    expect(element.scrollTop).toBe(120);
+    expect(onChange).not.toHaveBeenCalled();
+
+    element.scrollTop = 240;
+    await checkpoint();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    stop();
   });
 });

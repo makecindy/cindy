@@ -4,12 +4,21 @@ import { ApiError } from '@/api/client';
 
 const prewarmMobileRealtimeAudio = vi.fn();
 const createProvider = vi.fn();
+const readHistory = vi.fn(async (_deviceId: string, _synced?: readonly string[]) => [] as string[]);
 
+vi.mock('@/auth/secureStorage', () => ({
+  getSecureItem: vi.fn(async () => null),
+  setSecureItem: vi.fn(async () => undefined),
+  deleteSecureItem: vi.fn(async () => undefined),
+}));
 vi.mock('@/session/mobileRealtimeAudio', () => ({
   prewarmMobileRealtimeAudio: (...args: unknown[]) => prewarmMobileRealtimeAudio(...args),
 }));
 vi.mock('@/session/mobileRealtimeAsrProvider', () => ({
   createMobileAsrProvider: (...args: unknown[]) => createProvider(...args),
+}));
+vi.mock('@/session/mobileVoiceHistoryStore', () => ({
+  getMobileVoiceInputHistoryForHost: (deviceId: string, synced?: readonly string[]) => readHistory(deviceId, synced),
 }));
 const createCindyCredential = vi.fn();
 vi.mock('@/session/mobileCindyVoiceSession', () => ({
@@ -59,6 +68,8 @@ class FakeProvider implements AsrProvider {
 
   async flushAudio(): Promise<void> {}
 
+  rotateSession?: () => Promise<void>;
+
   private callback: (event: AsrEvent) => void = () => {};
 
   onEvent(callback: (event: AsrEvent) => void): void {
@@ -104,8 +115,6 @@ describe('mobileVoicePrewarm', () => {
     expect(claimed?.credential).toBe(CREDENTIAL);
     expect(__testing.hasPending()).toBe(false);
 
-    // The consumer's first start() joins the in-flight connect instead of
-    // restarting the provider.
     let started = false;
     const startPromise = claimed!.asr.start().then(() => {
       started = true;
@@ -117,9 +126,22 @@ describe('mobileVoicePrewarm', () => {
     await startPromise;
     expect(provider.startCalls).toBe(1);
 
-    // A later run on the same session starts the provider normally.
     void claimed!.asr.start();
     expect(provider.startCalls).toBe(2);
+  });
+
+  it('feeds recent voice history into a prewarmed ASR connection', async () => {
+    const provider = new FakeProvider();
+    createCindyCredential.mockReturnValue(CREDENTIAL);
+    createProvider.mockReturnValue(provider);
+    readHistory.mockResolvedValueOnce(['刚才提到 Mivo Canvas']);
+
+    prewarmMobileVoiceStart('device-1', AUTH);
+    await settle();
+    expect(createProvider.mock.calls[0]?.[1]?.recognitionHints?.recentContext)
+      .toEqual(['刚才提到 Mivo Canvas']);
+    discardPendingPrewarm();
+    provider.resolveStart();
   });
 
   it('does not hand a prewarmed connection to a different device', async () => {
@@ -167,12 +189,9 @@ describe('mobileVoicePrewarm', () => {
 
     prewarmMobileVoiceStart('device-1', AUTH);
     await settle();
-    // The speculative connect fails (e.g. transient network blip at pressIn).
     provider.failStart(new Error('blip'));
     await settle();
 
-    // The claimed connection must not block the recording with the stale
-    // failure: its first start() falls back to one fresh connect.
     const claimed = await takePrewarmedMobileVoiceAsr('device-1');
     const startPromise = claimed!.asr.start();
     await settle();
@@ -194,7 +213,6 @@ describe('mobileVoicePrewarm', () => {
 
     const claimed = await takePrewarmedMobileVoiceAsr('device-1');
     await expect(claimed!.asr.start()).rejects.toBe(limited);
-    // A second session request would hit the same account limit.
     expect(provider.startCalls).toBe(1);
   });
 
@@ -207,11 +225,8 @@ describe('mobileVoicePrewarm', () => {
     await settle();
     provider.resolveStart();
     await settle();
-    // The socket dies while parked (e.g. server-side idle timeout) — this
-    // event goes to the prewarm sentinel, not to any consumer.
     provider.emit({ type: 'disconnected', at: Date.now() });
 
-    // The claiming run must get a live transport, not the silently dead one.
     const claimed = await takePrewarmedMobileVoiceAsr('device-1');
     const startPromise = claimed!.asr.start();
     await settle();
@@ -246,7 +261,6 @@ describe('mobileVoicePrewarm', () => {
     expect(createCindyCredential).toHaveBeenCalledWith('device-1');
     expect(claimed?.credential).toBe(managedCredential);
     expect(claimed?.voiceContext).toBeDefined();
-    // The managed provider dials through voice-server tickets.
     expect(createProvider.mock.calls[0][1]).toHaveProperty('connectionProvider');
   });
 
@@ -261,5 +275,53 @@ describe('mobileVoicePrewarm', () => {
     expect(claimed).toBeNull();
     expect(createCindyCredential).not.toHaveBeenCalled();
     expect(createProvider).not.toHaveBeenCalled();
+  });
+
+  it('forwards rotateSession dynamically through withPrewarmedStart when supported by the inner provider', async () => {
+    const provider = new FakeProvider();
+    const rotate = vi.fn(async () => undefined);
+    const wrapped = __testing.withPrewarmedStart(provider, Promise.resolve());
+
+    expect(wrapped.rotateSession).toBeUndefined();
+    provider.rotateSession = rotate;
+    expect(typeof wrapped.rotateSession).toBe('function');
+    await wrapped.rotateSession?.();
+    expect(rotate).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays a parked connected event once on claim so asrConnectedMs is recorded', async () => {
+    const provider = new FakeProvider();
+    createCindyCredential.mockReturnValue(CREDENTIAL);
+    createProvider.mockReturnValue(provider);
+
+    prewarmMobileVoiceStart('device-1', AUTH);
+    await settle();
+    provider.emit({ type: 'connected', at: 1234 });
+    provider.resolveStart();
+    await settle();
+
+    const claimed = await takePrewarmedMobileVoiceAsr('device-1');
+    const seen: Array<{ type: string; at?: number }> = [];
+    claimed!.asr.onEvent((event) => seen.push(event));
+    await claimed!.asr.start();
+    expect(seen).toEqual([{ type: 'connected', at: 1234 }]);
+  });
+
+  it('does not duplicate connected when the consumer attaches before prewarm finishes connecting', async () => {
+    const provider = new FakeProvider();
+    createCindyCredential.mockReturnValue(CREDENTIAL);
+    createProvider.mockReturnValue(provider);
+
+    prewarmMobileVoiceStart('device-1', AUTH);
+    await settle();
+
+    const claimed = await takePrewarmedMobileVoiceAsr('device-1');
+    const seen: Array<{ type: string; at?: number }> = [];
+    claimed!.asr.onEvent((event) => seen.push(event));
+    const starting = claimed!.asr.start();
+    provider.emit({ type: 'connected', at: 5678 });
+    provider.resolveStart();
+    await starting;
+    expect(seen).toEqual([{ type: 'connected', at: 5678 }]);
   });
 });

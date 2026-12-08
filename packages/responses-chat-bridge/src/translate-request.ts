@@ -34,7 +34,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Collect system/developer messages in order and emit a single leading system message. */
+function contentParts(value: unknown): unknown[] | null {
+  if (Array.isArray(value)) return value;
+  return isPlainObject(value) && typeof value.type === 'string' ? [value] : null;
+}
+
 export function coalesceLeadingSystemMessages(messages: ChatMessage[]): ChatMessage[] {
   const systems: string[] = [];
   const rest: ChatMessage[] = [];
@@ -154,6 +158,22 @@ function mediaPart(
   return undefined;
 }
 
+function isEmptyAssistantMessageWithSupportedMetadata(item: Record<string, unknown>): boolean {
+  if (item.role !== 'assistant' || item.content !== null) return false;
+  if (item.type !== undefined && item.type !== 'message') return false;
+  if (['id', 'status', 'phase'].some((fieldName) => (
+    item[fieldName] !== undefined && typeof item[fieldName] !== 'string'
+  ))) return false;
+  return Object.keys(item).every((fieldName) => (
+    fieldName === 'type'
+    || fieldName === 'id'
+    || fieldName === 'role'
+    || fieldName === 'content'
+    || fieldName === 'status'
+    || fieldName === 'phase'
+  ));
+}
+
 function messageContent(
   item: Extract<ResponsesInputItem, { role: string }>,
   itemIndex: number,
@@ -162,7 +182,8 @@ function messageContent(
   dropUnsupportedHistoricalImages = false,
 ): string | ChatUserContentPart[] {
   if (typeof item.content === 'string') return item.content;
-  if (!Array.isArray(item.content)) {
+  const rawParts = contentParts(item.content);
+  if (!rawParts) {
     throw new UnsupportedResponsesFeatureError(`input[${itemIndex}].content`);
   }
 
@@ -172,7 +193,7 @@ function messageContent(
   let text = '';
   let hasMedia = false;
   const content: ChatUserContentPart[] = [];
-  for (const rawPart of item.content) {
+  for (const rawPart of rawParts) {
     if (!isPlainObject(rawPart) || typeof rawPart.type !== 'string') {
       throw new UnsupportedResponsesFeatureError(`input[${itemIndex}].content`);
     }
@@ -196,10 +217,6 @@ function messageContent(
       && hasImageSource(rawPart)
       && !isImagePartTranslatable(rawPart, mediaCapabilities)
     ) {
-      // Codex replays failed user input in later Responses requests. A Chat-only provider that
-      // rejected that image once would otherwise reject every subsequent text turn as well.
-      // Provider-scoped file IDs remain untranslatable even when the route accepts image URLs.
-      // Only replayed images are removed: the newest user turn remains fail-closed below.
       continue;
     }
     const translatedMedia = mediaPart(rawPart, mediaCapabilities);
@@ -233,7 +250,6 @@ function stringifyToolOutput(output: unknown): string {
   }
 }
 
-/** 带媒体来源但当前路由能力不支持、无法翻译的媒体 part。 */
 function isUntranslatableMediaPart(
   part: Record<string, unknown>,
   capabilities: ChatMediaCapabilities,
@@ -252,7 +268,6 @@ function isUntranslatableMediaPart(
 
 interface ToolMediaSink {
   media: ChatUserContentPart[];
-  /** 发生过任何替换(搬运或占位)时为 true:序列化必须用替换后的结构。 */
   substituted: boolean;
 }
 
@@ -272,11 +287,6 @@ function replaceToolMedia(
     return { type: 'text', text: TOOL_RESULT_MEDIA_MOVED_MARKER };
   }
   if (isUntranslatableMediaPart(value, mediaCapabilities)) {
-    // 路由不支持该媒体类型时降级为占位文本而不是 fail-closed 拒绝整单:
-    // 上下文压缩 / 历史重放会把此前由视觉桥等机制拦下的图片以 input_image
-    // 重新带进工具输出,一票否决会让会话此后每一轮都被拒、彻底卡死,只能
-    // 新建任务(#2805)。文本模型本就无法接收这类媒体,占位丢弃是唯一可
-    // 继续的表达;当轮媒体拦截 / 转换仍由上游(视觉桥)负责。
     sink.substituted = true;
     return { type: 'text', text: TOOL_RESULT_MEDIA_OMITTED_MARKER };
   }
@@ -346,11 +356,12 @@ function agentMessageText(item: Record<string, unknown>, itemIndex: number): str
   const author = normalizedAuthor || 'agent';
   let body = '';
   let omittedEncryptedContent = false;
+  const rawParts = contentParts(item.content);
   if (typeof item.content === 'string') {
     body = item.content;
-  } else if (Array.isArray(item.content)) {
+  } else if (rawParts) {
     const parts: string[] = [];
-    for (const part of item.content) {
+    for (const part of rawParts) {
       if (!isPlainObject(part) || typeof part.type !== 'string') {
         throw new UnsupportedResponsesFeatureError(`input[${itemIndex}].content`);
       }
@@ -368,6 +379,8 @@ function agentMessageText(item: Record<string, unknown>, itemIndex: number): str
       throw new UnsupportedResponsesFeatureError(`input[${itemIndex}].content.${part.type}`);
     }
     body = parts.join('\n');
+  } else if (item.content === null || item.content === undefined) {
+    body = '';
   } else {
     throw new UnsupportedResponsesFeatureError(`input[${itemIndex}].content`);
   }
@@ -410,11 +423,6 @@ function ensureToolCallCompatibility(message: ChatAssistantMessage, opts: Transl
   };
 }
 
-/**
- * Convert the Responses item timeline to strict Chat history. Besides format conversion this
- * repairs dangling/orphan tool rounds, because Kimi/Moonshot and several llama.cpp templates
- * reject any assistant tool call not followed immediately by its tool result.
- */
 function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOptions): ChatMessage[] {
   if (typeof input === 'string') return [{ role: 'user', content: input }];
   if (!Array.isArray(input)) throw new UnsupportedResponsesFeatureError('input');
@@ -424,6 +432,7 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
   for (let index = input.length - 1; index >= 0; index -= 1) {
     const item = input[index];
     if (!isPlainObject(item)) continue;
+    if ((item as Record<string, unknown>).type === 'additional_tools') continue;
     const role = (item as Record<string, unknown>).role;
     if (typeof role !== 'string') continue;
     if (role === 'user') {
@@ -436,8 +445,6 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
       && normalizeRole(role, opts.developerRole) === 'user'
     ) newestNormalizedUserMessageIndex = index;
   }
-  // Codex can append user-like synthetic reminders after the real user item. Treat the latest
-  // explicit user item as the current-turn boundary so a fresh image is never silently discarded.
   if (newestUserMessageIndex < 0) newestUserMessageIndex = newestNormalizedUserMessageIndex;
 
   const messages: ChatMessage[] = [];
@@ -520,8 +527,6 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
     if (assistant.content == null && !hasToolCalls && assistant.reasoning_content) assistant.content = '';
     ensureToolCallCompatibility(assistant, opts);
     messages.push(assistant);
-    // Preserve completed IDs from older rounds so late duplicates remain detectable, but retire
-    // an ID when the new assistant round explicitly reuses it.
     if (hasToolCalls) {
       for (const call of assistant.tool_calls ?? []) resolvedToolCallIds.delete(call.id);
     }
@@ -551,8 +556,6 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
     const bufferedAssistantReusesCallId = callId
       ? assistant?.tool_calls?.some((call) => call.id === callId) === true
       : false;
-    // A late duplicate from the completed round must not flush unrelated buffered calls. The
-    // same ID in the buffered assistant instead starts a legitimate new round and takes priority.
     if (callId && resolvedToolCallIds.has(callId) && !bufferedAssistantReusesCallId) return;
     flushAssistant();
     if (callId && resolvedToolCallIds.has(callId)) return;
@@ -590,7 +593,13 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
     if (!isPlainObject(item)) throw new UnsupportedResponsesFeatureError(`input[${index}]`);
     const record = item as Record<string, unknown>;
 
+    if (item.type === 'additional_tools') {
+      if (Array.isArray(record.tools)) continue;
+      throw new UnsupportedResponsesFeatureError(`input[${index}].tools`);
+    }
+
     if ('role' in item && typeof item.role === 'string') {
+      if (isEmptyAssistantMessageWithSupportedMetadata(record)) continue;
       const content = messageContent(
         item as Extract<ResponsesInputItem, { role: string }>,
         index,
@@ -617,9 +626,6 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
       } else {
         const role = normalizeRole(item.role, opts.developerRole);
         if (role === 'user') {
-          // 空 user(纯空白文本且无图片)整条跳过 —— Codex auto-compact 会把
-          // 无文字的纯图片消息折叠成空 input_text,部分上游(Moonshot/Kimi)
-          // 会以 "message at position N with role 'user' must not be empty" 400。
           const isEmptyUser =
             (typeof content === 'string' && content.trim().length === 0)
             || (Array.isArray(content) && content.length === 0);
@@ -751,6 +757,19 @@ function reportDroppedTools(
   });
 }
 
+function currentTurnInlineTools(input: ResponsesRequest['input']): unknown[] {
+  if (!Array.isArray(input)) return [];
+  for (let index = input.length - 1; index >= 0; index -= 1) {
+    const item = input[index];
+    if (
+      isPlainObject(item)
+      && item.type === 'additional_tools'
+      && Array.isArray(item.tools)
+    ) return item.tools;
+  }
+  return [];
+}
+
 function hasDroppedWebSearchTool(tools: ResponsesRequest['tools']): boolean {
   return (tools ?? []).some((tool) => (
     isPlainObject(tool) && tool.type === 'web_search'
@@ -761,7 +780,8 @@ function hasRetainedTool(
   tools: ResponsesRequest['tools'],
   kind: 'function' | 'custom',
   name: string,
-  namespace?: string,
+  namespace: string | undefined,
+  context: ChatBridgeToolContext,
 ): boolean {
   for (const tool of tools ?? []) {
     if (typeof tool === 'string') {
@@ -783,12 +803,17 @@ function hasRetainedTool(
       ))) return true;
     }
   }
+  if (context.chatTools !== undefined) {
+    const resolved = context.chatNameForToolChoice(name, namespace, kind);
+    if (context.lookupChatName(resolved) !== undefined) return true;
+  }
   return false;
 }
 
 function explicitlySelectsDroppedWebSearch(
   tools: ResponsesRequest['tools'],
   choice: unknown,
+  context: ChatBridgeToolContext,
 ): boolean {
   if (!isPlainObject(choice)) return false;
   if (choice.type === 'web_search') return true;
@@ -797,7 +822,7 @@ function explicitlySelectsDroppedWebSearch(
   const name = typeof choice.name === 'string' ? choice.name : nestedFunction?.name;
   if (name !== 'web_search') return false;
   const namespace = typeof choice.namespace === 'string' ? choice.namespace : undefined;
-  return !hasRetainedTool(tools, choice.type, name, namespace);
+  return !hasRetainedTool(tools, choice.type, name, namespace, context);
 }
 
 function translateToolChoice(
@@ -813,10 +838,13 @@ function translateToolChoice(
     (choice.type === 'function' || choice.type === 'custom')
     && typeof choice.name === 'string'
   ) {
+    if ('namespace' in choice && typeof choice.namespace !== 'string') {
+      throw new UnsupportedResponsesFeatureError('tool_choice.namespace');
+    }
     return {
       type: 'function',
       function: {
-        name: context.chatNameForResponse(
+        name: context.chatNameForToolChoice(
           choice.name,
           typeof choice.namespace === 'string' ? choice.namespace : undefined,
           choice.type,
@@ -893,7 +921,6 @@ export interface TranslateResponsesRequestOptions {
   model?: string;
   capabilities?: ChatBridgeCapabilities;
   onDroppedTool?: (type: string, index: number) => void;
-  /** Retained for callers compiled against the previous bridge API; supported built-in history is no longer dropped. */
   onDroppedInputItem?: (type: string, index: number) => void;
 }
 
@@ -902,7 +929,6 @@ export interface TranslatedResponsesChatRequest {
   toolContext: ChatBridgeToolContext;
 }
 
-/** Convert a Responses request and retain the request-scoped tool catalog for response restoration. */
 export function translateResponsesRequestWithContext(
   input: ResponsesRequest,
   opts: TranslateResponsesRequestOptions = {},
@@ -913,15 +939,15 @@ export function translateResponsesRequestWithContext(
   const capabilities = opts.capabilities ?? {};
   const developerRole = capabilities.developerRole ?? 'system';
   const toolContext = ChatBridgeToolContext.fromRequest(input);
+  const inlineTools = currentTurnInlineTools(input.input);
+  const declaredTools = [
+    ...(input.tools ?? []),
+    ...inlineTools,
+  ] as NonNullable<ResponsesRequest['tools']>;
   reportDroppedTools(input.tools, opts.onDroppedTool);
-  if (hasDroppedWebSearchTool(input.tools)) {
-    // Ordinary/auto requests keep degrading (web_search removed, other tools preserved). Stay
-    // fail-closed only when the request can be satisfied *solely* by the dropped web_search:
-    // either it explicitly selects web_search, or it demands `required` while every convertible
-    // tool was dropped, leaving no tool the upstream could call. Otherwise `required` is silently
-    // relaxed and a search-less provider answers as though no tool were requested.
+  if (hasDroppedWebSearchTool(declaredTools)) {
     const requiresDroppedWebSearch =
-      explicitlySelectsDroppedWebSearch(input.tools, input.tool_choice)
+      explicitlySelectsDroppedWebSearch(declaredTools, input.tool_choice, toolContext)
       || (
         input.tool_choice === 'required'
         && capabilities.forceAutoToolChoice !== true
@@ -997,7 +1023,6 @@ export function translateResponsesRequestWithContext(
   return { request, toolContext };
 }
 
-/** Backward-compatible request-only entry point used by package consumers and unit tests. */
 export function translateResponsesRequest(
   input: ResponsesRequest,
   opts: TranslateResponsesRequestOptions = {},

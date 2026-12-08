@@ -1,6 +1,9 @@
 import type { Display } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SnapshotHelper } from '../snapshotHost';
+import { setTraceOperationObserver } from '../../performance-trace/measure';
+import { projectTraceEvent } from '../../performance-trace/report';
+import type { PerformanceTraceEvent } from '../../../shared/performanceTrace';
 
 const mocks = vi.hoisted(() => ({ sources: vi.fn(), capture: vi.fn(), nativeOptions: vi.fn(), frame: vi.fn(), toPhysical: vi.fn(), createBitmap: vi.fn(), pixels: null as Buffer | null }));
 vi.mock('electron', () => ({
@@ -28,10 +31,8 @@ function bitmap(width: number, height: number) {
   };
 }
 const helper = { capture: mocks.capture } as unknown as SnapshotHelper;
-// Unit: exercise the real capture entry after a dead optional helper. The window
-// suite mocks this module itself, so it cannot cover backend fallback or cancellation.
-// Minimum failure: helper returns null, but Electron still offers the selected screen.
 describe('live region capture recovery', () => {
+  const events: PerformanceTraceEvent[] = [];
   beforeEach(() => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
     vi.clearAllMocks();
@@ -40,12 +41,21 @@ describe('live region capture recovery', () => {
     mocks.createBitmap.mockImplementation((_pixels, size) => bitmap(size.width, size.height));
     mocks.capture.mockResolvedValue(null);
     mocks.sources.mockResolvedValue([{ display_id: '1', thumbnail: bitmap(200, 400) }]);
+    events.length = 0;
+    setTraceOperationObserver(event => events.push(event));
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    setTraceOperationObserver(null);
+    vi.unstubAllGlobals();
+  });
 
-  // Unit: the first-frame path now prefers native capture. Existing live tests
-  // do not cover display selection, HDR fallback, or physical-pixel dimensions.
-  // Minimal inputs: two offset/DPI displays and one missing/wrong-size native frame.
+  function expectFallbackDiagnostic(reason: string) {
+    const event = projectTraceEvent(events.at(-1), 0, Date.now());
+    expect(event).toEqual({
+      at: expect.any(Number), kind: 'ipc', label: `region-screenshot:electron:${reason}`, durationMs: expect.any(Number),
+    });
+  }
+
   const sdr = { ...display, depthPerComponent: 8, colorSpace: '{primaries:BT709, transfer:SRGB, matrix:RGB, range:FULL}' };
   it('captures SDR displays at physical resolution without enumerating Electron sources', async () => {
     const second = { ...sdr, id: 2, bounds: { x: -100, y: 0, width: 100, height: 200 }, scaleFactor: 1 };
@@ -53,39 +63,71 @@ describe('live region capture recovery', () => {
     mocks.capture.mockImplementation(async rect => ({ width: rect.width, height: rect.height, data: new Uint8Array(rect.width * rect.height * 4).fill(77) }));
     const result = await captureScreenshotDisplays([sdr, second], helper);
     expect(result.backend).toBe('native');
+    expect(result.fallbackReason).toBeUndefined();
     expect(result.captures.map(c => [c.display.id, c.image.getSize()])).toEqual([
       [1, { width: 200, height: 400 }], [2, { width: 100, height: 200 }],
     ]);
     expect(mocks.capture.mock.calls).toEqual([
-      [{ x: 0, y: 0, width: 200, height: 400 }, 32768],
-      [{ x: -100, y: 0, width: 100, height: 200 }, 32768],
+      [{ x: 0, y: 0, width: 200, height: 400 }, 32768, true],
+      [{ x: -100, y: 0, width: 100, height: 200 }, 32768, true],
     ]);
     expect(mocks.createBitmap.mock.calls[0][0][0]).toBe(77);
     expect(mocks.createBitmap.mock.calls[0][1].scaleFactor).toBe(1);
     expect(mocks.sources).not.toHaveBeenCalled();
   });
-  it.each([null, { width: 1, height: 1, data: new Uint8Array(4) }])('recaptures the complete set when native pixels are unavailable or wrong-sized (%j)', async badFrame => {
+  it.each([null, { width: 1, height: 1, data: new Uint8Array(4) }])('recaptures just the display whose native pixels are unavailable or wrong-sized (%j)', async badFrame => {
     mocks.capture.mockResolvedValueOnce({ width: 100, height: 200, data: new Uint8Array(80000) }).mockResolvedValueOnce(badFrame);
     const second = { ...sdr, id: 2 };
     const electronFirst = bitmap(200, 400), electronSecond = bitmap(300, 600);
     mocks.sources.mockResolvedValueOnce([{ display_id: '2', thumbnail: electronSecond }, { display_id: '1', thumbnail: electronFirst }]);
     const result = await captureScreenshotDisplays([sdr, second], helper);
-    expect(result.backend).toBe('electron');
-    expect(result.captures.map(c => c.image)).toEqual([electronFirst, electronSecond]);
+    expect(result.backend).toBe('mixed');
+    const reason = badFrame ? 'native-size-mismatch' : 'native-frame-unavailable';
+    expect(result.fallbackReason).toBe(reason);
+    expectFallbackDiagnostic(reason);
+    expect(result.captures.map(c => c.image)).toEqual([mocks.createBitmap.mock.results[0].value, electronSecond]);
+  });
+  it.each([['BT2020', 'PQ'], ['P3', 'SRGB']])('keeps the SDR ICC and the HDR desktop rendition (%s/%s)', async (primaries, transfer) => {
+    const custom = { ...sdr, colorSpace: '{primaries:CUSTOM, transfer:custom curve, matrix:RGB, range:FULL}' };
+    const hdr = { ...sdr, id: 2, depthPerComponent: 10, colorSpace: `{primaries:${primaries}, transfer:${transfer}, matrix:RGB, range:FULL}` };
+    const icc = Uint8Array.of(42);
+    const frame = { width: 100, height: 200, data: new Uint8Array(80000) };
+    mocks.capture.mockResolvedValueOnce({ ...frame, sdrFromHdr: true }).mockResolvedValueOnce({ ...frame, icc });
+    const result = await captureScreenshotDisplays([hdr, custom], helper);
+    expect(result).toMatchObject({ backend: 'native', captures: [{ display: hdr, previewProfile: undefined }, { display: custom, previewProfile: icc }] });
+    expect(mocks.capture.mock.calls).toEqual([[hdr.bounds, 32768, 'verify-sdr'], [custom.bounds, 32768, 'verify-sdr']]);
+  });
+  it.each([8, 10])('pairs SDR P3 device pixels with their monitor profile at %i bpc', async depthPerComponent => {
+    const monitor = { ...sdr, depthPerComponent, colorSpace: '{primaries:P3, transfer:SRGB, matrix:RGB, range:FULL}' };
+    const frame = { width: 100, height: 200, data: new Uint8Array(80000) };
+    const icc = Uint8Array.of(42);
+    mocks.capture.mockResolvedValueOnce({ ...frame, icc }).mockResolvedValueOnce(frame);
+    expect(await captureScreenshotDisplays([monitor], helper)).toMatchObject({ backend: 'native', captures: [{ previewProfile: icc }] });
+    expect(await captureScreenshotDisplays([monitor], helper)).toMatchObject({ backend: 'electron', fallbackReason: 'color-space' });
   });
   it.each([
     ['darwin', sdr],
-    ['win32', { ...sdr, depthPerComponent: 10 }],
-    ['win32', { ...sdr, colorSpace: '{primaries:P3, transfer:SRGB, matrix:RGB, range:FULL}' }],
+    ['win32', { ...sdr, depthPerComponent: 10, colorSpace: '{primaries:BT2020, transfer:INVALID, matrix:RGB, range:FULL}' }],
     ['win32', { ...sdr, colorSpace: undefined }],
   ] as const)('preserves Electron capture for unsupported color/platform (%s, %j)', async (platform, monitor) => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
-    expect((await captureScreenshotDisplays([monitor as Display], helper)).backend).toBe('electron');
+    const reason = platform === 'darwin' ? 'platform' : 'color-space';
+    expect(await captureScreenshotDisplays([monitor as Display], helper)).toMatchObject({ backend: 'electron', fallbackReason: reason });
+    expectFallbackDiagnostic(reason);
     expect(mocks.capture).not.toHaveBeenCalled();
   });
   it('never guesses a missing source on a multi-display desktop', async () => {
     const result = await captureScreenshotDisplays([display, { ...display, id: 2 }]);
     expect(result.captures.map(c => c.display.id)).toEqual([1]);
+    expect(result.fallbackReason).toBe('helper-missing');
+    expectFallbackDiagnostic('helper-missing');
+  });
+  it('retains Electron recovery and a diagnostic when native bitmap conversion returns an empty image', async () => {
+    mocks.capture.mockResolvedValueOnce({ width: 100, height: 200, data: new Uint8Array(80000) });
+    mocks.createBitmap.mockReturnValueOnce({ isEmpty: () => true });
+    const result = await captureScreenshotDisplays([sdr], helper);
+    expect(result).toMatchObject({ backend: 'electron', fallbackReason: 'native-image-empty', captures: [{ display: sdr }] });
+    expectFallbackDiagnostic('native-image-empty');
   });
   it.each(['scroll', 'video', 'gif'] as const)('recovers %s capture and only returns the selected pixels', async mode => {
     const recording = new RegionVideoCapture(helper);
@@ -112,8 +154,6 @@ describe('live region capture recovery', () => {
     await expect(frame).rejects.toThrow('Region capture unavailable');
   });
 
-  // Unit: avoiding a copy must not expose a larger backing buffer through IPC.
-  // Electron's real native bitmap path is additionally covered by the benchmark.
   it('copies a sliced native buffer so only selection bytes can cross IPC', async () => {
     const bytes = 60 * 80 * 4;
     const backing = Buffer.alloc(bytes + 8, 99);
@@ -124,8 +164,6 @@ describe('live region capture recovery', () => {
     expect(frame.data.every(value => value === 17)).toBe(true);
   });
 
-  // Unit: only local Mac recording opts in, with the same crop and late-frame
-  // rejection. The remote adapter tests cannot establish this caller boundary.
   it('uses on-request Mac frames and still discards a frame after stopping', async () => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
     mocks.frame.mockResolvedValue({ jpeg: 'anBlZw==', cursor: null });

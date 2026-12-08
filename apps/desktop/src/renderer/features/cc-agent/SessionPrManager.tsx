@@ -1,3 +1,5 @@
+import { prNumberLabel } from '@cindy/maker-shared';
+import { remotePrStatuses, prStatusQuery } from '@cindy/maker-shared';
 import { useEffect, useRef, useState, type RefObject, type SyntheticEvent } from 'react';
 import { GitPullRequest, Menu, Pin, PinOff, RotateCcw, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -10,7 +12,7 @@ import {
 } from '@cindy/maker-shared';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
-import { PR_STATUS_ICON, PR_STATUS_COLOR } from './gitContextPrVisuals';
+import { PR_STATUS_ICON, prStatusColor } from './gitContextPrVisuals';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -22,7 +24,6 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { extractIpcError } from '@/utils/ipcError';
 import type { Session } from '@/lib/ccAgent.types';
 
-// Matches main/git-context/prStatusService.ts MAX_BATCH; it is not exported.
 const PR_STATUS_BATCH_SIZE = 10;
 const PR_MANAGER_STATUS_LIMIT = 20;
 
@@ -33,12 +34,6 @@ function statusCandidates(rows: SessionPrRef[]): SessionPrRef[] {
     .slice(0, PR_MANAGER_STATUS_LIMIT);
 }
 
-/**
- * Edits associations on their owning host; GitHub itself is never mutated.
- * Opened from the PR hover panel in the task header: mounted only while open,
- * owned by the badge so removing a PR cannot unmount it. Review tasks can only
- * view and open links.
- */
 export function SessionPrManager({
   session,
   anchorRef,
@@ -46,9 +41,7 @@ export function SessionPrManager({
   onClose,
 }: {
   session: Session;
-  /** Positions the panel; may be a container that outlives any single PR. */
   anchorRef: RefObject<HTMLElement | null>;
-  /** Where focus goes on close, unless the user already moved it. */
   returnFocus: () => void;
   onClose: () => void;
 }) {
@@ -73,7 +66,6 @@ export function SessionPrManager({
   const inputRef = useRef<HTMLInputElement>(null);
   const focusInput = useRef(false);
   const deviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(session.id);
-  // Each owner, device or task loads its own list; nothing carries over.
   useEffect(() => {
     setRows(null);
     setStatuses(new Map());
@@ -91,7 +83,6 @@ export function SessionPrManager({
     };
   }, [session.id, deviceId, dataOwnerId, readOnly]);
   useEffect(() => {
-    // The input stays disabled until the first list arrives.
     if (!busy && rows !== null && focusInput.current) {
       focusInput.current = false;
       inputRef.current?.focus();
@@ -102,7 +93,6 @@ export function SessionPrManager({
     if (!busy && reorderFocus.current) {
       const element = handleElements.current.get(reorderFocus.current);
       reorderFocus.current = null;
-      // Restore the moved handle after busy controls become enabled again.
       if (document.activeElement === document.body || document.activeElement === element) {
         element?.focus();
       }
@@ -125,8 +115,6 @@ export function SessionPrManager({
     });
     const sequence = ++statusSequence.current;
     for (const row of pending) requestedStatusIds.current.set(row.id, sequence);
-    // Add/restore may finish while an earlier batch is still in flight. Queue
-    // those rows too, so one open generation never makes concurrent requests.
     statusQueue.current = statusQueue.current.then(async () => {
       for (let offset = 0; offset < pending.length; offset += PR_STATUS_BATCH_SIZE) {
         if (gen !== generation.current) return;
@@ -134,12 +122,12 @@ export function SessionPrManager({
           .slice(offset, offset + PR_STATUS_BATCH_SIZE)
           .filter((row) => requestedStatusIds.current.get(row.id) === sequence);
         if (batch.length === 0) continue;
-        const queries = batch.map(({ owner, repo, prNumber }) => ({ owner, repo, prNumber }));
+        const queries = batch.map(prStatusQuery);
         try {
           const fetched = deviceId
-            ? ((await window.electronAPI.deviceLink.invoke(deviceId, 'git-context:pr-status', [
-                { sessionId: session.id, queries },
-              ])) as PrStatusResult[])
+            ? await remotePrStatuses(queries, session.id, (channel, args) =>
+                window.electronAPI.deviceLink.invoke(deviceId, channel, args),
+              )
             : await window.electronAPI.gitContext.getPrStatuses(queries);
           if (gen !== generation.current) return;
           setStatuses((previous) => {
@@ -156,7 +144,6 @@ export function SessionPrManager({
             return next;
           });
         } catch {
-          // A failed batch leaves its rows untitled; later batches still run.
         }
       }
     });
@@ -164,7 +151,6 @@ export function SessionPrManager({
   };
 
   const close = () => {
-    // Late results must not land after the host unmounts the manager.
     generation.current += 1;
     onClose();
   };
@@ -189,7 +175,6 @@ export function SessionPrManager({
     setError('');
     try {
       const result = await invokeManage(operation);
-      // The host mutation survives closing the manager; only UI updates expire.
       if (deviceId && operation.action !== 'list') invalidateRemotePrRefs(requestSessionId);
       if (!isCurrent()) return;
       setRows(result);
@@ -214,7 +199,24 @@ export function SessionPrManager({
                     : code === 'PRECONDITION_FAILED'
                       ? 'errors.verifyFailed'
                       : 'errors.failed';
-      setError(t(`ccAgent.gitContext.pr.manage.${key}`));
+      const detail = extractIpcError(err)?.message;
+      const glabReason = detail?.includes('glab-missing')
+        ? 'missing'
+        : detail?.includes('glab-not-logged-in')
+          ? 'notLoggedIn'
+          : null;
+      let host = '';
+      if (operation.action === 'add') {
+        try {
+          host = new URL(operation.url).hostname;
+        } catch {
+        }
+      }
+      setError(
+        glabReason && !deviceId && !session.remoteHostId && !readOnly
+          ? t(`ccAgent.gitContext.pr.gitlab.${glabReason}`, { host })
+          : t(`ccAgent.gitContext.pr.manage.${key}`),
+      );
       if (operation.action === 'reorder') {
         try {
           const refreshed = await invokeManage({ action: 'list' });
@@ -222,7 +224,6 @@ export function SessionPrManager({
           setRows(refreshed);
           void fetchStatuses(refreshed, gen);
         } catch {
-          // Keep the reorder explanation and last known rows if refresh also fails.
         }
       }
     } finally {
@@ -263,7 +264,7 @@ export function SessionPrManager({
             <Icon
               size={12}
               className="shrink-0"
-              style={{ color: kind ? PR_STATUS_COLOR[kind] : 'var(--text-tertiary)' }}
+              style={{ color: prStatusColor(kind, status?.ok ? status.conflicts : null) }}
             />
           )}
           <div className="min-w-0">
@@ -274,16 +275,16 @@ export function SessionPrManager({
                 void window.electronAPI.openExternal(sessionPrUrl(ref));
               }}
               className={`block truncate rounded-md hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${title ? 'text-13 text-[var(--text-primary)]' : 'text-12 text-[var(--text-secondary)]'}`}
-              title={title || `${ref.owner}/${ref.repo} #${ref.prNumber}`}
+              title={title || `${ref.owner}/${ref.repo} ${prNumberLabel(ref)}`}
             >
-              {title || `${ref.repo} #${ref.prNumber}`}
+              {title || `${ref.repo} ${prNumberLabel(ref)}`}
             </a>
             {title && (
               <div
                 className="truncate text-12 text-[var(--text-secondary)]"
-                title={`${ref.owner}/${ref.repo} #${ref.prNumber}`}
+                title={`${ref.owner}/${ref.repo} ${prNumberLabel(ref)}`}
               >
-                {ref.repo} #{ref.prNumber}
+                {ref.repo} {prNumberLabel(ref)}
                 {kind && <> · {t(`ccAgent.gitContext.pr.status.${kind}`)}</>}
               </div>
             )}
@@ -326,7 +327,7 @@ export function SessionPrManager({
                   disabled={busy}
                   aria-label={t('ccAgent.gitContext.pr.manage.dragHandle', {
                     repo: ref.repo,
-                    number: ref.prNumber,
+                    numberLabel: prNumberLabel(ref),
                   })}
                   aria-description={t('ccAgent.gitContext.pr.manage.reorderHint')}
                   tooltip={t('ccAgent.gitContext.pr.manage.reorderHint')}
@@ -360,8 +361,6 @@ export function SessionPrManager({
     );
   };
 
-  // React events cross the portal; keep them from reaching the opener (a
-  // sidebar row navigates on click and starts a task drag on dragstart).
   const stop = (event: SyntheticEvent) => event.stopPropagation();
   return (
     <div
@@ -384,8 +383,6 @@ export function SessionPrManager({
         <PopoverAnchor virtualRef={anchorRef as RefObject<HTMLElement>} />
         <PopoverContent
           onCloseAutoFocus={(event) => {
-            // There is no trigger to restore; the owner picks the target unless
-            // the user already moved focus elsewhere.
             event.preventDefault();
             if (document.activeElement === document.body) returnFocus();
           }}
@@ -466,7 +463,7 @@ export function SessionPrManager({
                       event.preventDefault();
                   }}
                   disabled={busy || rows === null}
-                  placeholder="https://github.com/…/pull/…"
+                  placeholder={t('ccAgent.gitContext.pr.gitlab.urlPlaceholder')}
                   maxLength={2048}
                   className="min-w-0 text-xs"
                 />

@@ -1,52 +1,45 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import type { WorktreeMeta } from '../worktree/types';
 
-// 按 store 文件名隔离的后备数据: worktrees.json 与 worktree-safe-directory-cleanup.json
-// 是两个物理文件, 单测同样按 name 隔离, 验证队列写入不会碰 worktrees 键。
-const storesByName = new Map<string, Record<string, unknown>>();
 const setWorktreePathInDbMock = vi.fn();
-
-vi.mock('electron-store', () => ({
-  default: class MockStore {
-    constructor(opts: { name?: string } = {}) {
-      this.name = opts.name ?? 'default';
-      if (!storesByName.has(this.name)) storesByName.set(this.name, {});
-    }
-
-    name: string;
-
-    get(key: string, fallback: unknown) {
-      const backing = storesByName.get(this.name) ?? {};
-      return backing[key] ?? fallback;
-    }
-
-    set(key: string, value: unknown) {
-      const backing = storesByName.get(this.name) ?? {};
-      backing[key] = value;
-      storesByName.set(this.name, backing);
-    }
-  },
-}));
+const lockGate = vi.hoisted(() => ({ beforeAcquire: null as (() => Promise<void>) | null }));
 
 vi.mock('../localDb/ipc/sessions', () => ({
   setWorktreePathInDb: (...args: unknown[]) => setWorktreePathInDbMock(...args),
 }));
 
-// 队列读改写走跨进程锁; 单测里直通持锁, 聚焦合并/去重语义, 不落真实锁文件。
 vi.mock('../device-link/crossProcessLock', () => ({
   withCrossProcessLock: (
     _lockPath: string,
     _opts: unknown,
     task: (status: unknown) => Promise<unknown>,
-  ) => task({ held: true }),
+  ) => {
+    const beforeAcquire = lockGate.beforeAcquire;
+    lockGate.beforeAcquire = null;
+    return beforeAcquire ? beforeAcquire().then(() => task({ held: true })) : task({ held: true });
+  },
 }));
 
 describe('worktreeStore', () => {
+  let profile = '';
+
   beforeEach(async () => {
-    storesByName.clear();
     setWorktreePathInDbMock.mockReset();
+    lockGate.beforeAcquire = null;
     vi.resetModules();
+    profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-worktree-store-'));
+    const { configureUserDataDir } = await import('../userDataPath');
+    configureUserDataDir(profile);
+    const { configureWorktreeStoreDbSync } = await import('../worktree/worktreeStoreCore');
+    configureWorktreeStoreDbSync((sessionId, worktreePath) => setWorktreePathInDbMock(sessionId, worktreePath));
+  });
+
+  afterEach(() => {
+    fs.rmSync(profile, { recursive: true, force: true });
   });
 
   it('keeps store metadata when DB sync fails', async () => {
@@ -67,6 +60,25 @@ describe('worktreeStore', () => {
 
     expect(store.get(meta.sessionId)).toEqual(meta);
     expect(setWorktreePathInDbMock).toHaveBeenCalledWith(meta.sessionId, meta.path);
+  });
+
+  it('can defer DB sync while publishing metadata for a pending session commit', async () => {
+    const store = await import('../worktree/worktreeStore');
+    const meta: WorktreeMeta = {
+      sessionId: 'deferred-db-sync',
+      name: 'auto-test',
+      path: '/repo/.xdt-worktrees/auto-test',
+      baseRepo: '/repo',
+      branch: 'xdt/auto-test',
+      sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+      ephemeral: false,
+    };
+
+    await store.set(meta.sessionId, meta, undefined, { syncDb: false });
+
+    expect(store.get(meta.sessionId)).toEqual(meta);
+    expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
   });
 
   it('adds and removes pending safe.directory cleanup paths (deduped)', async () => {
@@ -100,19 +112,37 @@ describe('worktreeStore', () => {
     await store.set(meta.sessionId, meta);
     await store.addPendingSafeDirectoryCleanups(['/deferred']);
 
-    // 两类写入落在不同 store 文件: worktrees.json 只含 worktrees 键,
-    // 队列文件只含 pending 键 —— 互相整体重写也不会抹掉对方的数据。
-    expect(Object.keys(storesByName.get('worktrees') ?? {})).toEqual(['worktrees']);
-    expect(storesByName.get('worktrees')?.worktrees).toEqual({ [meta.sessionId]: meta });
-    expect(storesByName.get('worktree-safe-directory-cleanup')).toEqual({ pending: ['/deferred'] });
+    const registry = JSON.parse(fs.readFileSync(path.join(profile, 'worktrees.json'), 'utf8'));
+    const cleanup = JSON.parse(fs.readFileSync(path.join(profile, 'worktree-safe-directory-cleanup.json'), 'utf8'));
+    expect(Object.keys(registry)).toEqual(['worktrees']);
+    expect(registry.worktrees).toEqual({ [meta.sessionId]: meta });
+    expect(cleanup).toEqual({ pending: ['/deferred'] });
+  });
+
+  it('does not publish metadata when the locked mutation guard fails', async () => {
+    const store = await import('../worktree/worktreeStore');
+    const meta: WorktreeMeta = {
+      sessionId: 'guarded', name: 'guarded', path: '/repo/.cindy-worktrees/guarded',
+      baseRepo: '/repo', branch: 'cindy/guarded', sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z', ephemeral: false,
+    };
+
+    await expect(store.set(meta.sessionId, meta, async () => {
+      throw new Error('profile held');
+    })).rejects.toThrow('profile held');
+    expect(store.get(meta.sessionId)).toBeNull();
+    expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
   });
 
   it('replaces pooled generations atomically in the registry', async () => {
     const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'pool-owner', true);
     const previous: WorktreeMeta = {
       sessionId: 'previous', name: 'old', path: '/repo/.xdt-worktrees/old',
       baseRepo: '/repo', branch: 'xdt/old', sourceBranch: 'main',
       createdAt: '2026-05-26T00:00:00.000Z', ephemeral: true,
+      ownerStamp: { dataOwnerId: 'pool-owner' },
     };
     const next: WorktreeMeta = {
       ...previous, sessionId: 'next', name: 'new', path: '/repo/.xdt-worktrees/new',
@@ -126,5 +156,51 @@ describe('worktreeStore', () => {
     expect(store.get(previous.sessionId)).toBeNull();
     expect(store.get(next.sessionId)).toEqual(next);
     expect(setWorktreePathInDbMock).toHaveBeenCalledWith(next.sessionId, next.path);
+  });
+
+  it.each(['switch', 'return'] as const)('does not publish when an account transition occurs under the write lock (%s)', async (transition) => {
+    const store = await import('../worktree/worktreeStore');
+    const { commitVolatileAppSession } = await import('../appSessionState');
+    commitVolatileAppSession('cloud', 'owner-a', true);
+    const meta: WorktreeMeta = {
+      sessionId: 'stale-owner', name: 'stale-owner', path: path.join(profile, 'checkout'),
+      baseRepo: profile, branch: 'cindy/stale-owner', sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+    };
+    await expect(store.set(meta.sessionId, meta, async () => {
+      commitVolatileAppSession('cloud', 'owner-b', true);
+      if (transition === 'return') commitVolatileAppSession('cloud', 'owner-a', true);
+    })).rejects.toThrow('Worktree ownership changed');
+    expect(store.get(meta.sessionId)).toBeNull();
+    expect(setWorktreePathInDbMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['path', 'generation', 'unchanged'] as const)('rechecks %s after waiting for the deletion lock', async (change) => {
+    const store = await import('../worktree/worktreeStore');
+    const previous: WorktreeMeta = {
+      sessionId: 'cleanup', name: 'cleanup', path: path.join(profile, 'old'),
+      baseRepo: profile, branch: 'cindy/cleanup', sourceBranch: 'main',
+      generation: 'old', createdAt: '2026-12-01T00:00:00.000Z',
+    };
+    await store.set(previous.sessionId, previous, undefined, { syncDb: false });
+    let entered!: () => void;
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { entered = resolve; });
+    const resume = new Promise<void>((resolve) => { release = resolve; });
+    lockGate.beforeAcquire = async () => { entered(); await resume; };
+    const deletion = store.del(previous.sessionId, previous);
+    await waiting;
+    const current = {
+      ...previous,
+      ...(change === 'path' ? { path: path.join(profile, 'new') } : {}),
+      ...(change === 'generation' ? { generation: 'new' } : {}),
+    };
+    try {
+      await store.set(current.sessionId, current, undefined, { syncDb: false });
+    } finally {
+      release();
+      await deletion;
+    }
+    expect(store.get(previous.sessionId)).toEqual(change === 'unchanged' ? null : current);
   });
 });

@@ -1,10 +1,8 @@
-// `pr.md`: the run described for the PR template's「UI 变化」section. The last line is a
-// placeholder that `pnpm ui:check:publish` replaces with links to the published screenshots.
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const PLATFORM = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' };
 
-// Arguments are pasted back into a shell, so quote anything a shell would expand.
 const shellArg = (arg) =>
   /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
 
@@ -58,7 +56,6 @@ export function prSnippet(summary, argv) {
         `  - 对照两侧都用当前版本：${page.compare.currentOnBothSides.map((file) => `\`${file}\``).join('、')}`,
       );
   }
-  // `--focus` measurements: the last capture where the element was visible, before → now.
   for (const variant of variants) {
     const now = variant.focus?.at(-1);
     if (!now) continue;
@@ -84,4 +81,70 @@ export function prSnippet(summary, argv) {
     '',
   );
   return lines.join('\n');
+}
+
+const THEMES = ['light', 'dark'];
+
+const captureName = (file) => path.basename(file, '.png').replace(/\.focus$/, '');
+const shotsOf = (variant) =>
+  variant?.focus?.length ? variant.focus.map((item) => item.file) : (variant?.screenshots ?? []);
+const pairedShots = (before, after, name) => {
+  const crop = (variant) => variant.focus?.find((item) => item.capture === name)?.file;
+  const full = (variant) => variant.screenshots.find((file) => captureName(file) === name);
+  const [b, a] =
+    crop(before) && crop(after) ? [crop(before), crop(after)] : [full(before), full(after)];
+  return { before: b ?? null, after: a };
+};
+
+export async function prShots(summary, dir, { cases } = {}) {
+  const variants = summary.variants.filter(
+    (variant) => variant.role === 'after' && (!cases?.length || cases.includes(variant.case)),
+  );
+  const size = (variant) => `${variant.viewport.width}×${variant.viewport.height}`;
+  const rows = [];
+  if (summary.compare) {
+    const bytes = (file) => readFile(path.join(dir, file));
+    for (const variant of variants) {
+      const before = summary.variants.find(
+        (other) => other.role === 'before' && other.id === variant.id,
+      );
+      if (!before) continue;
+      for (const name of variant.screenshots.map(captureName)) {
+        const { before: pair, after: file } = pairedShots(before, variant, name);
+        if (!file) continue;
+        if (pair && (await bytes(pair)).equals(await bytes(file))) continue;
+        rows.push({
+          title: `${variant.case} · ${name}`,
+          subtitle: `${variant.theme} · ${variant.locale} · ${size(variant)}`,
+          columns: [
+            { label: `改前（${summary.compare.ref}）`, file: pair ?? null },
+            { label: '改后', file },
+          ],
+        });
+      }
+    }
+  } else {
+    const groups = new Map();
+    for (const variant of variants) {
+      const file = shotsOf(variant).at(-1);
+      if (!file) continue;
+      const key = [variant.page, variant.case, variant.locale, size(variant)].join('|');
+      if (!groups.has(key))
+        groups.set(key, {
+          title: `${variant.case} · ${captureName(file)}`,
+          subtitle: `${variant.locale} · ${size(variant)}`,
+          columns: [],
+        });
+      groups.get(key).columns.push({
+        label: variant.theme === 'dark' ? 'Dark' : 'Light',
+        theme: variant.theme,
+        file,
+      });
+    }
+    for (const row of groups.values()) {
+      row.columns.sort((a, b) => THEMES.indexOf(a.theme) - THEMES.indexOf(b.theme));
+      rows.push(row);
+    }
+  }
+  return rows;
 }

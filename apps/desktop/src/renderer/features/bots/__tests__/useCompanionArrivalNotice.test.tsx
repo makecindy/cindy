@@ -39,15 +39,12 @@ describe('useCompanionArrivalNotice', () => {
     const first = renderHook(() => useCompanionArrivalNotice('mia', 'Mia'));
     expect(h.toast).toHaveBeenCalledTimes(1);
     expect(h.dismiss).toHaveBeenCalledTimes(1);
-    // A stale snapshot comes round again before main's dismissal is read back.
     first.rerender();
     expect(h.toast).toHaveBeenCalledTimes(1);
-    // The chat page closes, the dismissal lands and the snapshot is read back (now empty).
     first.unmount();
     pending.resolve();
     await settle();
     expect(h.refresh).toHaveBeenCalledTimes(1);
-    // The same companion arrives again with the same notice: new toast, new dismissal.
     renderHook(() => useCompanionArrivalNotice('mia', 'Mia'));
     expect(h.toast).toHaveBeenCalledTimes(2);
     expect(h.dismiss).toHaveBeenCalledTimes(2);
@@ -74,5 +71,14 @@ describe('useCompanionArrivalNotice', () => {
     setDataOwnerGeneration('owner-b');
     renderHook(() => useCompanionArrivalNotice('mia', 'Mia'));
     expect(h.toast).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows distinct notices for model_setup and partial_content arrivals', async () => {
+    h.notices = ['model_setup', 'partial_content'];
+    const view = renderHook(() => useCompanionArrivalNotice('mia', 'Mia'));
+    expect(h.toast).toHaveBeenCalledWith('bots.cloud.arrivalModelSetup');
+    expect(h.toast).toHaveBeenCalledWith('bots.cloud.arrivalPartialContent');
+    view.unmount();
+    await settle();
   });
 });

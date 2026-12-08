@@ -1,18 +1,16 @@
-import { useEffect, useRef, useState } from "react";
-import { Linking, View } from "react-native";
-import { useTranslation } from "react-i18next";
-import {
-  type SessionPrRef,
-  type SessionPrRefAction,
-  sessionPrUrl,
-} from "@cindy/maker-shared";
-import { Text, TextInput } from "@/components/AppText";
-import { ActionPill } from "@/components/MobilePrimitives";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
-import { useTheme } from "@/theme";
-import { radius, spacing, typeScale } from "@/theme/tokens";
+import { prNumberLabel } from '@cindy/maker-shared';
+import { useEffect, useRef, useState } from 'react';
+import { Linking, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import { type SessionPrRef, type SessionPrRefAction, sessionPrUrl } from '@cindy/maker-shared';
+import { Text, TextInput } from '@/components/AppText';
+import { ActionPill } from '@/components/MobilePrimitives';
+import { useAuth } from '@/auth/AuthContext';
+import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useTheme } from '@/theme';
+import { radius, spacing, typeScale } from '@/theme/tokens';
+import { notifySessionPrStripEdit } from './sessionPrStripModel';
 
-/** Uses the existing same-account association manager; historical links stay recoverable on phones. */
 export function SessionPrLinks({
   sessionId,
   deviceId,
@@ -25,6 +23,7 @@ export function SessionPrLinks({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const link = useDeviceLink();
+  const { accountGeneration } = useAuth();
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState(false);
   const [removed, setRemoved] = useState(false);
@@ -58,6 +57,7 @@ export function SessionPrLinks({
         "git-context:pr-refs:manage",
         [{ sessionId, ...action }],
       );
+      if (action.action !== "list") notifySessionPrStripEdit(String(accountGeneration), deviceId, sessionId);
       if (gen !== generation.current) return;
       setRows(result);
       if (action.action === "add") setUrl("");
@@ -122,7 +122,7 @@ export function SessionPrLinks({
                     fontSize: typeScale.body,
                   }}
                 >
-                  {row.owner}/{row.repo} #{row.prNumber}
+                  {row.owner}/{row.repo} {prNumberLabel(row)}
                 </Text>
                 {!readOnly && (
                   <View
@@ -197,7 +197,7 @@ export function SessionPrLinks({
             <>
               <TextInput
                 accessibilityLabel={label("addLabel")}
-                placeholder="https://github.com/owner/repo/pull/123"
+                placeholder={t('session.githubPrs.urlPlaceholder')}
                 placeholderTextColor={colors.textSecondary}
                 value={url}
                 onChangeText={setUrl}

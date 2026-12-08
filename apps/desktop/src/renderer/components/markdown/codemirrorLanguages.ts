@@ -1,26 +1,6 @@
-/**
- * Map highlight.js language aliases (used elsewhere in the app via
- * detectRenderable) to CodeMirror 6 language extensions.
- *
- * Two parser sources are wired up:
- *   1. `@codemirror/lang-*` packages — first-class Lezer parsers with the
- *      richest highlighting + indent + folding support. Used for the major
- *      web stack (js/ts/json/css/html/...) and a few popular system langs
- *      (cpp/java/rust/go/python/php/sql/yaml).
- *   2. `@codemirror/legacy-modes` (CodeMirror 5 stream parsers, repackaged for
- *      CM6 via `StreamLanguage.define`) — used for everything else where a
- *      first-party Lezer parser doesn't exist (csharp/kotlin/swift/dart/ruby
- *      /lua/shell/powershell/toml/...). Highlighting quality is good enough
- *      for read-only code preview; missing-language fallback would be plain
- *      monospace which looks broken (white text on dark — see why we added
- *      this in the first place).
- *
- * Adding a new language: pick a first-class lang-* if available, else find
- * the matching mode in legacy-modes and wrap with StreamLanguage.define().
- * Then add the alias case below.
- */
-
 import { type Extension } from '@codemirror/state';
+import { tags } from '@lezer/highlight';
+import { parser as solidityParser } from '@replit/codemirror-lang-solidity';
 import { StreamLanguage } from '@codemirror/language';
 
 import { python } from '@codemirror/lang-python';
@@ -58,9 +38,11 @@ import { r as legacyR } from '@codemirror/legacy-modes/mode/r';
 import { dockerFile as legacyDockerfile } from '@codemirror/legacy-modes/mode/dockerfile';
 import { diff as legacyDiff } from '@codemirror/legacy-modes/mode/diff';
 import { protobuf as legacyProtobuf } from '@codemirror/legacy-modes/mode/protobuf';
+import { fSharp as legacyFSharp } from '@codemirror/legacy-modes/mode/mllike';
+import { vb as legacyVb } from '@codemirror/legacy-modes/mode/vb';
+import { http as legacyHttp } from '@codemirror/legacy-modes/mode/http';
+import { graphqlLanguage } from 'cm6-graphql';
 
-// 把每个 legacy stream parser 包成 CM6 Extension。每个 wrap 是个常量,
-// 同一文件多次被打开也复用,不重复 define。
 const kotlin = StreamLanguage.define(legacyKotlin);
 const dart = StreamLanguage.define(legacyDart);
 const scala = StreamLanguage.define(legacyScala);
@@ -78,11 +60,31 @@ const r = StreamLanguage.define(legacyR);
 const dockerfile = StreamLanguage.define(legacyDockerfile);
 const diff = StreamLanguage.define(legacyDiff);
 const protobuf = StreamLanguage.define(legacyProtobuf);
+const fsharp = StreamLanguage.define(legacyFSharp);
+const vbnet = StreamLanguage.define(legacyVb);
+const http = StreamLanguage.define(legacyHttp);
+
+const solidity = StreamLanguage.define({
+  ...solidityParser,
+  tokenTable: {
+    ...solidityParser.tokenTable,
+    functionName: tags.function(tags.variableName),
+    parameterValue: tags.variableName,
+    addressFunction: tags.function(tags.variableName),
+    errorHandling: tags.keyword,
+    contractRelated: tags.keyword,
+    version: tags.number,
+    etherUnit: tags.unit,
+    doc: tags.docComment,
+    docReserve: tags.docComment,
+    mathematicalAndCryptographic: tags.standard(tags.variableName),
+    abi: tags.standard(tags.variableName),
+  },
+});
 
 export function getCodeMirrorLanguage(alias: string | undefined): Extension | null {
   if (!alias) return null;
   switch (alias.toLowerCase()) {
-    // ── First-class Lezer parsers ────────────────────────────────────────
     case 'python':
     case 'py':
       return python();
@@ -132,7 +134,10 @@ export function getCodeMirrorLanguage(alias: string | undefined): Extension | nu
     case 'c#':
       return csharpLezer();
 
-    // ── Stream parsers (legacy-modes) ────────────────────────────────────
+    case 'solidity':
+    case 'sol':
+      return solidity;
+
     case 'kotlin':
     case 'kt':
       return kotlin;
@@ -181,6 +186,14 @@ export function getCodeMirrorLanguage(alias: string | undefined): Extension | nu
     case 'protobuf':
     case 'proto':
       return protobuf;
+    case 'fsharp':
+      return fsharp;
+    case 'vbnet':
+      return vbnet;
+    case 'http':
+      return http;
+    case 'graphql':
+      return graphqlLanguage;
 
     default:
       return null;

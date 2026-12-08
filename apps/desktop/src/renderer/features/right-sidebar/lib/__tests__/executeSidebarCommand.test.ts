@@ -17,6 +17,7 @@ vi.mock('../openInSidebarBrowser', () => ({
 vi.mock('../openPluginTaskTab', () => ({
   openPluginTaskTab: vi.fn(async () => undefined),
 }));
+vi.mock('../openPluginUiView', () => ({ openPluginUiView: vi.fn(async () => undefined) }));
 vi.mock('../openInSidebarFileBrowser', () => ({
   openDirInSidebarFileBrowser: vi.fn(async () => undefined),
   openExternalFileInSidebarFileBrowser: vi.fn(async () => undefined),
@@ -37,6 +38,7 @@ import {
 } from '../../plugins/orca-workers/actions';
 import { executeSidebarCommand } from '../executeSidebarCommand';
 import { openPluginTaskTab } from '../openPluginTaskTab';
+import { openPluginUiView } from '../openPluginUiView';
 import {
   openDirInSidebarFileBrowser,
   openExternalFileInSidebarFileBrowser,
@@ -46,13 +48,37 @@ import { openUrlInSidebarBrowser } from '../openInSidebarBrowser';
 import { openSubagentsTab } from '../openSubagentsTab';
 
 describe('executeSidebarCommand', () => {
-  beforeEach(() => vi.clearAllMocks());
+  const getContext = vi.fn();
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getContext.mockResolvedValue({ available: true, sessionId: 's1', deviceLinkDeviceId: null });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { rightSidebarWindow: { getContext } } });
+  });
 
-  // PR #6939 discussion_r4357929340：分离宿主执行命令不能降级已验证的点击来源。
-  // unit：真实 executor 的输出是传给开页入口的来源协议；原用例未覆盖插件命令。
+  it('opens the global named resource in the actual sidebar renderer', async () => {
+    await executeSidebarCommand({ type: 'open-plugin-view', instanceId: 'sim', resourceViewId: 'board', resourceInput: { selected: 'one' } });
+    expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, { selected: 'one' });
+    expect(ensureHydrated).not.toHaveBeenCalled();
+  });
+
   it.each([true, false, undefined])('preserves plugin task intent, defaulting old commands to passive: %s', async (userInitiated) => {
     await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated });
     expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', { userInitiated: userInitiated === true });
+  });
+  it('passes the original usage event into task-tab acceptance', async () => {
+    const usageActivation = { eventId: '78b1bb39-21ef-46fd-b525-5c38ab3ea4dc', instanceId: 'sim',
+      kind: 'task-view' as const, source: 'user' as const, revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f',
+      owner: { dataOwnerId: 'owner', ownerGeneration: 1 } };
+    await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated: true, usageActivation });
+    expect(openPluginTaskTab).toHaveBeenCalledExactlyOnceWith('s1', 'sim', { userInitiated: true, usageActivation });
+  });
+
+  it('passes plugin preview reuse through the detached command executor', async () => {
+    const pluginPreview = { instanceId: 'sim', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, reuseExisting: true as const };
+    await executeSidebarCommand({ type: 'open-web-browser', sessionId: 's1', url: 'https://example.com/', pluginPreview });
+    expect(openUrlInSidebarBrowser).toHaveBeenCalledWith('s1', 'https://example.com/', {
+      pluginPreview, userInitiated: false,
+    });
   });
 
   it('dispatches every command kind to the current renderer host implementation', async () => {
@@ -125,11 +151,20 @@ describe('executeSidebarCommand', () => {
   });
 
   it('keeps Review when the detached host is still hidden', async () => {
+    getContext.mockResolvedValue({ available: true, sessionId: 's1', deviceLinkDeviceId: 'paired-device' });
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
     await executeSidebarCommand({ type: 'toggle-review-tab', sessionId: 's1' });
     expect(getBucket).toHaveBeenCalledWith('s1');
     expect(closeTab).not.toHaveBeenCalled();
     expect(addOrFocusSingletonTab).toHaveBeenCalledWith('s1', 'review', null);
+  });
+
+  it('ignores a forwarded Review toggle before task ownership is known', async () => {
+    getContext.mockResolvedValue({ available: true, sessionId: 's1', deviceLinkDeviceId: undefined });
+    await executeSidebarCommand({ type: 'toggle-review-tab', sessionId: 's1' });
+    expect(ensureHydrated).not.toHaveBeenCalled();
+    expect(closeTab).not.toHaveBeenCalled();
+    expect(addOrFocusSingletonTab).not.toHaveBeenCalled();
   });
 
   it('hides Review only after the detached host is already visible', async () => {

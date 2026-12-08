@@ -28,12 +28,13 @@ vi.mock('@/chat/useChatServer', async () => {
 });
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: h.readDeviceList }) }));
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
-import { clearRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { clearRemoteResourceCache, cacheChatRoster, patchCachedCloudHome } from '@/device-link/remoteResourceCache';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let result: ReturnType<typeof useCloudCompanionHome>;
-function Probe() { result = useCloudCompanionHome(true); return null; }
+let renders = 0;
+function Probe() { renders++; result = useCloudCompanionHome(true); return null; }
 const render = () => act(async () => root.render(createElement(Probe)));
 const actor = { id: 'actor', kind: 'bot', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'studio' };
 beforeEach(async () => {
@@ -64,9 +65,6 @@ it('publishes the companion roster before a slow optional computer-name request 
   expect(result.error).toBeNull();
 });
 
-// Tier: behavior. A successful actor refresh plus a failed optional directory read
-// previously replaced a known computer name with its ID. Pure row tests miss this
-// async failure path; drive the actual hook and its account fence.
 it('retains known names on directory failure while accepting a changed home, without leaking across accounts', async () => {
   await render();
   expect(result.deviceNames.get('studio')).toBe('Mac Studio');
@@ -95,7 +93,6 @@ it('ignores a late directory result after a newer refresh wins', async () => {
   expect(result.deviceNames.get('studio')).toBe('New name');
 });
 
-// Unit: delayed cloud identity must enrich without replacing independently read names.
 it('retains preset identities alongside computer labels and drops them across accounts', async () => {
   let finish: (ids: string[]) => void = () => {};
   h.cindyCompanionIds.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
@@ -109,4 +106,15 @@ it('retains preset identities alongside computer labels and drops them across ac
   h.capabilities.mockImplementation(() => new Promise(() => {}));
   await render();
   expect(result.cindyIds).toEqual([]);
+});
+
+it('isolates companion renders from ten unrelated roster updates and still publishes real changes', async () => {
+  await render();
+  const before = renders;
+  for (let i = 0; i < 10; i++) await act(async () => cacheChatRoster('owner', 'global', [], [String(i)]));
+  expect(renders - before).toBe(0);
+  await act(async () => patchCachedCloudHome('owner', 'global', { deviceNames: [['studio', 'Renamed']] }, () => true));
+  expect(result.deviceNames.get('studio')).toBe('Renamed');
+  await act(async () => clearRemoteResourceCache());
+  expect(result.actors).toEqual([]);
 });

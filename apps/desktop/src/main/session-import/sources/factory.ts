@@ -1,13 +1,3 @@
-/**
- * Factory（droid）来源适配器（换引擎续做）。
- *
- * Factory 不开源，格式按公开社区解析器与实际样本整理，读取尽量宽容：
- * - 历史：`~/.factory/sessions/<目录转码>/<会话编号>.jsonl`（也见过 `projects/` 下）；
- * - 首行 `session_start` 带 id / title / cwd；其后 `message` 行的 `message` 与 Claude Code
- *   相似（role + 字符串或 text / tool_use / tool_result / thinking 内容块）；
- * - 读不出任何消息时由导入执行层标为失败，不会生成空任务。
- */
-
 import path from 'node:path';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
@@ -46,7 +36,7 @@ async function head(file: string): Promise<{ id: string; title: string; cwd: str
     firstAt = firstAt || toMs(obj.timestamp);
     if (!firstUser) {
       const user = lineMessages(obj, lineNo).find((m) => m.role === 'user' && typeof m.content === 'string' && m.content.trim());
-      if (user) firstUser = user.content as string;
+      if (user) firstUser = makeTitle(user.content as string, '');
     }
     if (firstUser && id) break;
   }
@@ -66,7 +56,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
         const h = await head(f.file);
         const id = h.id || path.basename(f.file, '.jsonl');
         if (seen.has(id)) continue;
-        const title = makeTitle(h.title || h.firstUser, '');
+        const title = makeTitle(h.title, '') || h.firstUser;
         if (!title) continue;
         seen.add(id);
         const projectDir = path.basename(path.dirname(f.file));

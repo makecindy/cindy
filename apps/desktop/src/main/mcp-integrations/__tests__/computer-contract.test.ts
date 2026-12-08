@@ -10,8 +10,25 @@ const schemas = new Map(
   fixture.tools.map((tool) => [tool.name, tool.inputSchema as ComputerDriverToolSchema]),
 );
 describe('installed Computer Use contract', () => {
-  // Production argument adapter, unit tier: new incremental evidence requests
-  // must still dispatch with the existing old-driver fixture (previously untested).
+  it('preserves explicit capture-bound desktop input and rejects incompatible drivers', () => {
+    const args = { target: { kind: 'desktop', display_id: 'primary' }, capture_id: 'capture-1', x: 10, y: 20, delivery_mode: 'foreground' };
+    const modern = new Map<string, ComputerDriverToolSchema>([['click', {
+      properties: { target: {}, capture_id: {}, x: {}, y: {}, delivery_mode: {} }, additionalProperties: false,
+    }]]);
+    expect(adaptComputerDriverArgs('click', args, modern)).toEqual(args);
+    expect(() => adaptComputerDriverArgs('click', args, schemas)).toThrow('capture-bound desktop input');
+    expect(() => adaptComputerDriverArgs('get_desktop_state', {}, schemas)).toThrow('does not advertise');
+  });
+  it('adapts 0.47 desktop drag only after host capture validation', () => {
+    const driver = new Map<string, ComputerDriverToolSchema>([
+      ['get_desktop_state', {}],
+      ['drag', { properties: { target: {}, session: {}, from_x: {}, from_y: {}, to_x: {}, to_y: {} }, additionalProperties: false }],
+    ]);
+    const args = { target: { kind: 'desktop', display_id: 'primary' }, session: 'same-session', capture_id: 'observed', from_x: 1, from_y: 2, to_x: 3, to_y: 4 };
+    expect(() => adaptComputerDriverArgs('drag', args, driver)).toThrow('capture-bound');
+    const { capture_id: _captureId, ...expected } = args;
+    expect(adaptComputerDriverArgs('drag', args, driver, { desktopCaptureValidated: true })).toEqual(expected);
+  });
   it('preserves Markdown evidence diffs only for drivers advertising since', () => {
     const input = { pid: 1, window_id: 2, include_screenshot: false, tree_format: 'markdown', since: 'latest' };
     const modern = new Map<string, ComputerDriverToolSchema>([['get_window_state', {
@@ -63,7 +80,6 @@ describe('installed Computer Use contract', () => {
     ).toEqual({ capture_mode: 'ax' });
   });
   it('addresses token-only drivers with the observed row and asks for structured elements', () => {
-    // cua-driver 0.35+: Markdown-only reads by default, actions take only element_token.
     const tokenOnly = new Map<string, ComputerDriverToolSchema>([
       ['click', { properties: { pid: {}, window_id: {}, element_token: {} }, additionalProperties: false }],
       ['get_window_state', {
@@ -79,15 +95,39 @@ describe('installed Computer Use contract', () => {
       pid: 1, window_id: 2, element_index: 5, element_token: 's0000002d:5', snapshot_id: 's0000002d',
     }, tokenOnly)).toEqual({ pid: 1, window_id: 2, element_token: 's0000002d:5' });
     expect(() => adaptComputerDriverArgs('click', { pid: 1, window_id: 2, element_index: 5 }, tokenOnly))
-      .toThrow('fresh snapshot_id or element_token');
+      .toThrow(expect.objectContaining({
+        code: 'STALE_SNAPSHOT',
+        message: expect.stringContaining('fresh snapshot_id or element_token'),
+      }));
+    const snapshotScoped = new Map<string, ComputerDriverToolSchema>([
+      ['click', { properties: { pid: {}, window_id: {}, element_index: {}, snapshot_id: {} }, additionalProperties: false }],
+    ]);
+    expect(() => adaptComputerDriverArgs('click', { pid: 1, window_id: 2, element_index: 5 }, snapshotScoped))
+      .toThrow(expect.objectContaining({
+        code: 'STALE_SNAPSHOT',
+        message: expect.stringContaining('fresh driver snapshot_id or element_token'),
+      }));
     expect(adaptComputerDriverArgs('get_window_state', { pid: 1, window_id: 2 }, tokenOnly))
       .toMatchObject({ tree_format: 'both' });
     expect(adaptComputerDriverArgs('get_window_state', { pid: 1, window_id: 2, tree_format: 'markdown' }, tokenOnly))
       .toMatchObject({ tree_format: 'markdown' });
-    // Older drivers have no tree_format; Cindy's internal reads must still dispatch.
     expect(adaptComputerDriverArgs('get_window_state', { pid: 1, window_id: 2, tree_format: 'markdown' }, schemas))
       .not.toHaveProperty('tree_format');
   });
+  it('preserves scroll coordinates or rejects an older driver without them', () => {
+    const point = { pid: 1, window_id: 2, x: 1055.5, y: 609, direction: 'down', delivery_mode: 'foreground' };
+    const current = new Map<string, ComputerDriverToolSchema>([['scroll', {
+      properties: { pid: {}, window_id: {}, x: {}, y: {}, direction: {}, delivery_mode: {} },
+      additionalProperties: false,
+    }]]);
+    expect(adaptComputerDriverArgs('scroll', point, current)).toEqual(point);
+    const older = new Map<string, ComputerDriverToolSchema>([['scroll', {
+      properties: { pid: {}, window_id: {}, direction: {}, delivery_mode: {} },
+      additionalProperties: false,
+    }]]);
+    expect(() => adaptComputerDriverArgs('scroll', point, older)).toThrow('does not accept x');
+  });
+
   it('rejects unavailable tools and incompatible arguments before dispatch', () => {
     expect(() => adaptComputerDriverArgs('missing', {}, schemas)).toThrow('does not advertise');
     const olderClick = new Map([['click', {
@@ -117,9 +157,6 @@ describe('installed Computer Use contract', () => {
       adaptComputerDriverArgs('verify_state', { pid: 1, window_id: 2 }, schemas),
     ).toThrow('requires expect');
   });
-  // 测试价值：#6979 中 cua-driver 0.38 的闭合 schema 移除了旧光标样式字段；生产契约
-  // 协商必须在派发前跳过无兼容参数的可选装饰，避免每个新会话产生拒绝日志。旧覆盖只验证
-  // 必需动作的 fail-closed 适配；最小失败输入是一个仅声明新运动字段的闭合 schema，unit tier。
   it('negotiates optional cursor decoration against the advertised schema', () => {
     const legacyInput = {
       cursor_id: 'session',

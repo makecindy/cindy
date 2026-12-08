@@ -1,66 +1,55 @@
 import type { InvokePayload, InvokeResultPayload } from './protocol.js';
+import { normalizeRemoteListingArgsKey } from './invokePolicy.js';
 import { byteLength } from './transport.js';
+import {
+  applyInvokeResultPatchValue,
+  computeInvokeResultPatch,
+  sampleInvokeResultText,
+  isInvokeDeltaChannel,
+  type InvokeDeltaBases,
+  type InvokeResultDelta,
+  type InvokeResultPatch,
+} from './invokeDelta.js';
 
-/**
- * invoke 结果的传输编码（弱网减流量），与业务 channel 无关：
- *
- * - 控制端在 invoke payload 上可选携带 `transfer`：能解 gzip 时带 `gzip: 1`；
- *   本机已持有同一 channel + args 的上一份结果时带它的内容标签 `ifNoneMatch`。
- * - 被控端照常执行 handler，只在发出结果时改写：大结果附带内容标签；与
- *   `ifNoneMatch` 相同则只回 `notModified`；否则在控制端声明可解时 gzip。
- *
- * handler 每次都真实执行，`notModified` 只省略字节相同的结果，因此对任何
- * channel（包括有副作用的）语义不变。旧被控端忽略 `transfer` 回普通结果；
- * 旧控制端从不携带 `transfer`，被控端也就不会对它编码。
- */
-
-/** 控制端 → 被控端，逐请求可选。 */
 export interface InvokeTransferOptions {
-  /** 控制端能解开 `gzipBase64` 结果。 */
   gzip?: 1;
-  /** 控制端已持有的同 channel + args 结果的内容标签。 */
   ifNoneMatch?: string;
+  delta?: 1;
+  retired?: string[];
 }
 
-/** 被控端 → 控制端，只出现在 ok 结果上；有 `notModified` / `gzipBase64` 时 result 为 null。 */
+export interface InboundInvokeTransfer extends InvokeTransferOptions {
+  requestKey?: string;
+}
+
+const MAX_UNVERIFIED_DELTAS = 8;
+
 export interface InvokeResultTransfer {
-  /** 完整结果 JSON 的内容标签；控制端据此缓存。 */
   tag?: string;
   notModified?: true;
-  /** gzip(UTF-8 JSON.stringify(result)) 的 base64。 */
   gzipBase64?: string;
+  delta?: InvokeResultDelta;
 }
 
-/** host 注入：device-link 包保持零依赖，压缩与摘要由各端平台实现提供。 */
 export interface DeviceLinkTransferCodec {
-  /**
-   * 控制端：解开被控端的 gzip 结果。解出的字符串超过 maxChars 时必须在继续
-   * 分配前抛错——压缩包只受传输大小限制，高压缩比结果可以展开成数百 MB。
-   */
   gunzipBase64?(base64: string, maxChars: number): string;
-  /**
-   * 控制端可选：同 gunzipBase64，但允许离开调用线程解压。提供后 gzip 结果优先走它，
-   * 须遵守同样的 maxChars 约束；声明能力仍只看 gunzipBase64，wire 行为不变。
-   */
   gunzipBase64Async?(base64: string, maxChars: number): Promise<string>;
-  /** 被控端：压缩结果。 */
   gzipBase64?(text: string): string;
-  /** 被控端：结果内容标签，须抗碰撞（如 SHA-256）。 */
   contentTag?(text: string): string;
+  deflateRawBase64?(text: string, dictionary: string): string;
+  inflateRawBase64?(base64: string, maxChars: number, dictionary: string): string;
 }
 
-/** 小结果编码收益抵不过开销，原样发送。 */
 export const INVOKE_TRANSFER_MIN_CHARS = 4 * 1024;
-/**
- * 编码结果的解压上限，与传输层单条逻辑消息上限同量级：更大的结果被控端不编码，
- * 仍走原有的超限处理；控制端解压超过即判失败。
- */
+export const INVOKE_TRANSFER_MIN_GZIP_BYTES = 1024;
+const INVOKE_TRANSFER_GZIP_WRAPPER_BYTES = 48;
+const INVOKE_DELTA_GZIP_WRAPPER_BYTES = 16;
 export const INVOKE_TRANSFER_MAX_CHARS = 4 * 1024 * 1024;
 const MAX_TAG_CHARS = 128;
-/** 缓存键（channel + args）过长说明 args 本身就是大载荷，不值得缓存。 */
+const MAX_RETIRED_REQUEST_IDS = 8;
+const MAX_RETIRED_PEERS = 64;
 const MAX_CACHE_KEY_CHARS = 4 * 1024;
-const MAX_CACHE_ENTRIES = 32;
-/** JS 字符串按 UTF-16 计，约 8MB 内存。 */
+const MAX_CACHE_ENTRIES = 128;
 const MAX_CACHE_CHARS = INVOKE_TRANSFER_MAX_CHARS;
 const MAX_INBOUND_OPTIONS = 512;
 
@@ -73,14 +62,73 @@ export function parseInvokeTransferOptions(value: unknown): InvokeTransferOption
     && raw.ifNoneMatch.length <= MAX_TAG_CHARS) {
     options.ifNoneMatch = raw.ifNoneMatch;
   }
-  return options.gzip || options.ifNoneMatch ? options : null;
+  if (raw.delta === 1) options.delta = 1;
+  if (Array.isArray(raw.retired)) {
+    const retired: string[] = [];
+    const seen = new Set<string>();
+    for (const item of raw.retired) {
+      if (typeof item !== 'string' || item.length === 0 || item.length > MAX_TAG_CHARS || seen.has(item)) continue;
+      seen.add(item);
+      retired.push(item);
+      if (retired.length >= MAX_RETIRED_REQUEST_IDS) break;
+    }
+    if (retired.length > 0) options.retired = retired;
+  }
+  return options.gzip || options.ifNoneMatch || options.delta || options.retired ? options : null;
 }
 
-/** 被控端：按控制端在该请求上的声明改写 ok 结果；不满足条件时原样返回。 */
+export class RetiredInvokeTracker {
+  private readonly peers = new Map<string, string[]>();
+
+  note(dst: string, requestId: string): void {
+    if (!dst || !requestId || requestId.length > MAX_TAG_CHARS) return;
+    let list = this.peers.get(dst);
+    if (!list) {
+      list = [];
+      this.peers.set(dst, list);
+      if (this.peers.size > MAX_RETIRED_PEERS) {
+        this.peers.delete(this.peers.keys().next().value!);
+      }
+    } else {
+      this.peers.delete(dst);
+      this.peers.set(dst, list);
+    }
+    const existing = list.indexOf(requestId);
+    if (existing >= 0) list.splice(existing, 1);
+    list.push(requestId);
+    while (list.length > MAX_RETIRED_REQUEST_IDS) list.shift();
+  }
+
+  peek(dst: string): string[] | undefined {
+    const list = this.peers.get(dst);
+    return list && list.length > 0 ? [...list] : undefined;
+  }
+
+  acknowledge(dst: string, ids: readonly string[]): void {
+    const list = this.peers.get(dst);
+    if (!list || ids.length === 0) return;
+    const acked = new Set(ids);
+    const remaining = list.filter((id) => !acked.has(id));
+    if (remaining.length === 0) this.peers.delete(dst);
+    else this.peers.set(dst, remaining);
+  }
+
+  clear(dst?: string): void {
+    if (dst !== undefined) this.peers.delete(dst);
+    else this.peers.clear();
+  }
+}
+
+export interface InvokeResultDeltaContext {
+  src: string;
+  bases: InvokeDeltaBases;
+}
+
 export function encodeInvokeResultTransfer(
-  options: InvokeTransferOptions,
+  options: InboundInvokeTransfer,
   payload: InvokeResultPayload,
   codec: DeviceLinkTransferCodec,
+  deltaContext?: InvokeResultDeltaContext,
 ): InvokeResultPayload {
   if (!payload.ok || payload.transfer) return payload;
   let text: string | undefined;
@@ -89,30 +137,66 @@ export function encodeInvokeResultTransfer(
   } catch {
     return payload;
   }
-  if (text === undefined || text.length < INVOKE_TRANSFER_MIN_CHARS
-    || text.length > INVOKE_TRANSFER_MAX_CHARS) return payload;
-  const tag = codec.contentTag?.(text);
+  if (text === undefined || text.length > INVOKE_TRANSFER_MAX_CHARS) return payload;
+  const taggable = text.length >= INVOKE_TRANSFER_MIN_CHARS;
+  const bytes = options.gzip === 1 ? byteLength(text) : 0;
+  const compressible = options.gzip === 1 && bytes >= INVOKE_TRANSFER_MIN_GZIP_BYTES;
+  if (!taggable && !compressible) return payload;
+  const tag = taggable ? codec.contentTag?.(text) : undefined;
+  const requestKey = options.requestKey;
+  const delta = deltaContext && requestKey && tag !== undefined ? { ...deltaContext, requestKey } : undefined;
   if (tag !== undefined && options.ifNoneMatch === tag) {
+    delta?.bases.remember(delta.src, delta.requestKey, tag, text, tag);
     return { ok: true, result: null, transfer: { tag, notModified: true } };
   }
-  if (options.gzip && codec.gzipBase64) {
-    const gzipBase64 = codec.gzipBase64(text);
-    // Base64 is ASCII, whereas Chinese/emoji JSON takes multiple UTF-8 bytes
-    // per character. Compare transmitted bytes, not JS string lengths.
-    if (gzipBase64.length < byteLength(text) * 0.9) {
-      return { ok: true, result: null, transfer: { ...(tag ? { tag } : {}), gzipBase64 } };
+  if (delta && tag !== undefined) {
+    const base = options.ifNoneMatch ? delta.bases.get(delta.src, delta.requestKey, options.ifNoneMatch) : undefined;
+    delta.bases.remember(delta.src, delta.requestKey, tag, text, base ? options.ifNoneMatch : undefined);
+    const patch = base?.tag === options.ifNoneMatch && base
+      ? computeInvokeResultPatch(base.text, text, INVOKE_TRANSFER_MAX_CHARS) : null;
+    if (patch) {
+      return { ok: true, result: null, transfer: { tag, delta: encodeDelta(options, base!.tag, text, patch, codec) } };
     }
+  }
+  const gzipBase64 = compressible ? gzipWhenSmaller(text, bytes, INVOKE_TRANSFER_GZIP_WRAPPER_BYTES, codec) : undefined;
+  if (gzipBase64 !== undefined) {
+    return { ok: true, result: null, transfer: { ...(tag ? { tag } : {}), gzipBase64 } };
   }
   return tag ? { ...payload, transfer: { tag } } : payload;
 }
 
-/** 被控端：记住每个入站 invoke 的声明，供回结果（含补发 / 降级重发）时编码。 */
+function gzipWhenSmaller(text: string, bytes: number, wrapperBytes: number, codec: DeviceLinkTransferCodec): string | undefined {
+  if (bytes < INVOKE_TRANSFER_MIN_GZIP_BYTES || !codec.gzipBase64) return undefined;
+  const gzipBase64 = codec.gzipBase64(text);
+  return gzipBase64.length + wrapperBytes < bytes * 0.9 ? gzipBase64 : undefined;
+}
+
+function encodeDelta(
+  options: InvokeTransferOptions,
+  base: string,
+  text: string,
+  patch: InvokeResultPatch,
+  codec: DeviceLinkTransferCodec,
+): InvokeResultDelta {
+  const check = { base, length: text.length, sample: sampleInvokeResultText(text) };
+  const patchText = JSON.stringify(patch);
+  const patchBytes = options.gzip === 1 ? byteLength(patchText) : 0;
+  const gzipBase64 = gzipWhenSmaller(patchText, patchBytes, INVOKE_DELTA_GZIP_WRAPPER_BYTES, codec);
+  return gzipBase64 !== undefined ? { ...check, gzipBase64 } : { ...check, patch };
+}
+
 export class InboundInvokeTransferOptions {
-  private readonly options = new Map<string, InvokeTransferOptions>();
+  private readonly options = new Map<string, InboundInvokeTransfer>();
 
   record(src: string, requestId: string, payload: unknown): void {
-    const transfer = parseInvokeTransferOptions((payload as InvokePayload | undefined)?.transfer);
-    if (!transfer) return;
+    const invoke = payload as InvokePayload | undefined;
+    const parsed = parseInvokeTransferOptions(invoke?.transfer);
+    if (!parsed) return;
+    const transfer: InboundInvokeTransfer = parsed;
+    if (parsed.delta && isInvokeDeltaChannel(invoke?.channel)) {
+      const requestKey = invokeRequestKey(invoke!);
+      if (requestKey) transfer.requestKey = requestKey;
+    }
     const key = `${src}\u0000${requestId}`;
     this.options.delete(key);
     this.options.set(key, transfer);
@@ -121,7 +205,7 @@ export class InboundInvokeTransferOptions {
     }
   }
 
-  get(src: string, requestId: string): InvokeTransferOptions | undefined {
+  get(src: string, requestId: string): InboundInvokeTransfer | undefined {
     return this.options.get(`${src}\u0000${requestId}`);
   }
 
@@ -133,46 +217,45 @@ export class InboundInvokeTransferOptions {
 interface CachedResult {
   tag: string;
   text: string;
+  unverified?: number;
 }
 
-/** 控制端发出一次 invoke 前固定的编码上下文；结果回来时只用这份快照解码。 */
 export interface PreparedInvokeTransfer {
   payload: InvokePayload;
-  /** 只有走 gunzipBase64Async 时才返回 Promise；调用方统一 await。 */
   decode(
     result: InvokeResultPayload,
     observe?: InvokeDecodeObserver,
   ): InvokeResultPayload | Promise<InvokeResultPayload>;
+  retryWithoutBase(): boolean;
 }
 
-/** inflateMs 对异步解压是等待时长，不等于占用调用线程的时间；parseMs 总在调用线程。 */
 export type InvokeDecodeObserver = (timing: { inflateMs: number; parseMs: number }) => void;
 
 function decodeClock(): number {
   return globalThis.performance?.now?.() ?? Date.now();
 }
 
-/** 控制端：按 peer + channel + args 保留最近的大结果，有界 LRU，只在内存。 */
 export class InvokeResultCache {
   private readonly entries = new Map<string, CachedResult>();
   private chars = 0;
-  /** Bumped by clear(): a decode that finishes after it must not put its result back. */
   private epoch = 0;
 
   constructor(private readonly codec: DeviceLinkTransferCodec | undefined) {}
 
-  prepare(dst: string, payload: InvokePayload): PreparedInvokeTransfer {
-    const key = cacheKey(dst, payload);
+  prepare(dst: string, payload: InvokePayload, noResultCache = false): PreparedInvokeTransfer {
+    const key = noResultCache ? null : cacheKey(dst, payload);
     const epoch = this.epoch;
-    // 请求时固定快照：结果回来前即使被淘汰，notModified 仍能还原。
     const cached = key ? this.entries.get(key) : undefined;
     const transfer: InvokeTransferOptions = {};
     if (this.codec?.gunzipBase64) transfer.gzip = 1;
-    if (cached) transfer.ifNoneMatch = cached.tag;
-    const prepared = transfer.gzip || transfer.ifNoneMatch ? { ...payload, transfer } : payload;
+    if (cached && (cached.unverified ?? 0) < MAX_UNVERIFIED_DELTAS) transfer.ifNoneMatch = cached.tag;
+    if (key && transfer.gzip && isInvokeDeltaChannel(payload.channel)) transfer.delta = 1;
+    const prepared = transfer.gzip || transfer.ifNoneMatch || transfer.delta ? { ...payload, transfer } : payload;
+    const state = { deltaFailed: false };
     return {
       payload: prepared,
-      decode: (result, observe) => this.decode(key, epoch, cached, result, observe),
+      decode: (result, observe) => this.decode(key, epoch, cached, result, observe, state),
+      retryWithoutBase: () => state.deltaFailed,
     };
   }
 
@@ -182,12 +265,17 @@ export class InvokeResultCache {
     this.epoch += 1;
   }
 
+  fence(): void {
+    this.epoch += 1;
+  }
+
   private decode(
     key: string | null,
     epoch: number,
     cached: CachedResult | undefined,
     result: InvokeResultPayload,
     observe?: InvokeDecodeObserver,
+    state?: { deltaFailed: boolean },
   ): InvokeResultPayload | Promise<InvokeResultPayload> {
     if (!result.ok || !result.transfer) return result;
     const transfer = result.transfer;
@@ -209,12 +297,21 @@ export class InvokeResultCache {
       }
       try {
         observe?.({ inflateMs: inflatedAt - startedAt, parseMs: decodeClock() - inflatedAt });
-      } catch { /* Diagnostics must never affect delivery. */ }
+      } catch { }
       return this.finishDecode(key, epoch, transfer, text, value);
     };
     if (transfer.notModified) {
       if (!cached || cached.tag !== transfer.tag) return failed(new Error('unexpected notModified'));
-      return parsed(cached.text);
+      return this.finishDecodeParsed(parsed(cached.text), key, cached.unverified);
+    }
+    if (transfer.delta) {
+      return this.decodeDelta(key, cached, transfer, (text, value, inflatedAt) => {
+        try {
+          observe?.({ inflateMs: inflatedAt - startedAt, parseMs: decodeClock() - inflatedAt });
+        } catch { }
+        const unverified = this.codec?.contentTag ? 0 : (cached?.unverified ?? 0) + 1;
+        return this.finishDecode(key, epoch, transfer, text, value, unverified);
+      }, state);
     }
     if (typeof transfer.gzipBase64 === 'string') {
       if (this.codec?.gunzipBase64Async) {
@@ -236,7 +333,77 @@ export class InvokeResultCache {
     } catch (err) {
       return failed(err);
     }
-    return this.finishDecode(key, epoch, transfer, text, result.result);
+    return this.finishDecode(key, epoch, transfer, text, result.result, this.codec?.contentTag ? 0 : 1);
+  }
+
+  private finishDecodeParsed(result: InvokeResultPayload, key: string | null, unverified: number | undefined): InvokeResultPayload {
+    if (result.ok && key && unverified) {
+      const entry = this.entries.get(key);
+      if (entry) entry.unverified = unverified;
+    }
+    return result;
+  }
+
+  private decodeDelta(
+    key: string | null,
+    cached: CachedResult | undefined,
+    transfer: InvokeResultTransfer,
+    finish: (text: string, value: unknown, inflatedAt: number) => InvokeResultPayload,
+    state?: { deltaFailed: boolean },
+  ): InvokeResultPayload | Promise<InvokeResultPayload> {
+    const delta = transfer.delta!;
+    const failed = (err: unknown): InvokeResultPayload => {
+      if (key && this.entries.get(key) === cached) this.forget(key);
+      if (state) state.deltaFailed = true;
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: `[INTERNAL] invalid invoke result delta: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      };
+    };
+    const rebuild = (patch: unknown, inflatedAt = decodeClock()): InvokeResultPayload => {
+      try {
+        if (!cached || cached.tag !== delta.base) throw new Error('unexpected delta base');
+        const { text, value } = applyInvokeResultPatchValue(cached.text, patch as InvokeResultPatch, INVOKE_TRANSFER_MAX_CHARS);
+        if (text.length !== delta.length) throw new Error('delta length mismatch');
+        if (sampleInvokeResultText(text) !== delta.sample) throw new Error('delta sample mismatch');
+        if (this.codec?.contentTag && this.codec.contentTag(text) !== transfer.tag) throw new Error('delta tag mismatch');
+        return finish(text, value, inflatedAt);
+      } catch (err) {
+        return failed(err);
+      }
+    };
+    if (typeof delta.gzipBase64 === 'string') {
+      const parsePatch = (text: string) => {
+        const inflatedAt = decodeClock();
+        try {
+          return rebuild(JSON.parse(text), inflatedAt);
+        } catch (err) {
+          return failed(err);
+        }
+      };
+      if (this.codec?.gunzipBase64Async) {
+        return this.codec.gunzipBase64Async(delta.gzipBase64, INVOKE_TRANSFER_MAX_CHARS).then(parsePatch, failed);
+      }
+      if (!this.codec?.gunzipBase64) return failed(new Error('unexpected gzip delta'));
+      let text: string;
+      try {
+        text = this.codec.gunzipBase64(delta.gzipBase64, INVOKE_TRANSFER_MAX_CHARS);
+      } catch (err) {
+        return failed(err);
+      }
+      return parsePatch(text);
+    }
+    return rebuild(delta.patch);
+  }
+
+  private forget(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.chars -= entry.text.length;
+    this.entries.delete(key);
   }
 
   private finishDecode(
@@ -245,9 +412,14 @@ export class InvokeResultCache {
     transfer: InvokeResultTransfer,
     text: string,
     value: unknown,
+    unverified = 0,
   ): InvokeResultPayload {
-    if (key && epoch === this.epoch && typeof transfer.tag === 'string' && transfer.tag.length <= MAX_TAG_CHARS) {
-      this.remember(key, { tag: transfer.tag, text });
+    if (key && epoch === this.epoch) {
+      if (typeof transfer.tag === 'string' && transfer.tag.length <= MAX_TAG_CHARS) {
+        this.remember(key, { tag: transfer.tag, text, ...(unverified ? { unverified } : {}) });
+      } else {
+        this.forget(key);
+      }
     }
     return { ok: true, result: value };
   }
@@ -269,13 +441,28 @@ export class InvokeResultCache {
   }
 }
 
-function cacheKey(dst: string, payload: InvokePayload): string | null {
+function invokeRequestKey(payload: InvokePayload): string | null {
+  if (
+    payload.channel === 'local-db:sessions:list'
+    || payload.channel === 'maker:schedule:list-sidebar-index-runs'
+  ) {
+    const normalized = normalizeRemoteListingArgsKey(payload.channel, payload.args, {
+      preserveWireEncodingFlags: true,
+    });
+    if (normalized) return normalized.key.length <= MAX_CACHE_KEY_CHARS ? normalized.key : null;
+  }
   let args: string;
   try {
     args = JSON.stringify(payload.args ?? []);
   } catch {
     return null;
   }
-  const key = `${dst}\u0000${payload.channel}\u0000${args}`;
+  const key = `${payload.channel}\u0000${args}`;
   return key.length <= MAX_CACHE_KEY_CHARS ? key : null;
+}
+
+function cacheKey(dst: string, payload: InvokePayload): string | null {
+  const request = invokeRequestKey(payload);
+  const key = request ? `${dst}\u0000${request}` : null;
+  return key && key.length <= MAX_CACHE_KEY_CHARS ? key : null;
 }

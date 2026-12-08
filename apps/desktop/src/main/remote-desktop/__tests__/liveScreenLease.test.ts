@@ -110,7 +110,7 @@ describe('live screen leases', () => {
   it('starts as the screen it was asked for, with control and no desktop permission or input helper', async () => {
     const h = harness('missing');
     const lease = await h.start({ control: true });
-    expect(h.liveScreens.open).toHaveBeenCalledWith('sim', 'UDID-1', expect.any(Function));
+    expect(h.liveScreens.open).toHaveBeenCalledWith('sim', 'UDID-1', expect.any(Function), undefined);
     expect(lease).toMatchObject({
       controlling: true,
       screen,
@@ -178,7 +178,6 @@ describe('live screen leases', () => {
   it('allows only operations that stay on the screen', async () => {
     const h = harness();
     const { lease } = await h.start({ control: true });
-    // The relay still picture is never the desktop: a viewer polling it just gets nothing.
     expect(await h.controller.request('phone', { op: 'frame', lease })).toEqual({ jpeg: null });
     expect(h.deps.frame).not.toHaveBeenCalled();
     for (const request of [
@@ -193,13 +192,11 @@ describe('live screen leases', () => {
     ).toEqual({
       controlling: true,
     });
-    // Once the screen describes itself, heartbeats carry what it shows now.
     h.turn({ width: 2556, height: 1179 });
     expect(await h.controller.request('phone', { op: 'heartbeat', lease })).toEqual({
       controlling: true,
       shape: { width: 2556, height: 1179 },
     });
-    // Ending a look at a simulator never locks the computer.
     await h.controller.request('phone', { op: 'stop', lease, lockScreen: true });
     expect(h.deps.lockScreen).not.toHaveBeenCalled();
     expect(h.liveScreens.close).toHaveBeenCalledOnce();
@@ -210,11 +207,9 @@ describe('live screen leases', () => {
     const h = harness();
     const { lease } = await h.start({ control: true });
     h.turn({ width: 1179, height: 2556 });
-    // A shape the viewer does not know yet comes back at once.
     expect(await h.controller.request('phone', { op: 'screenShape', lease })).toEqual({
       shape: { width: 1179, height: 2556 },
     });
-    // The known one waits for the turn.
     const pending = h.controller.request('phone', {
       op: 'screenShape',
       lease,
@@ -232,7 +227,6 @@ describe('live screen leases', () => {
     const lease = await h.start({ takeover: true });
     expect(lease.screen?.id).toBe('UDID-1');
     expect(h.deps.stopVideo).toHaveBeenCalled();
-    // A desktop takeover ends the screen and closes it in the plugin.
     await h.controller.request('phone', { op: 'start', displayId: '1', takeover: true });
     expect(h.liveScreens.close).toHaveBeenCalledOnce();
   });
@@ -248,4 +242,17 @@ describe('live screen leases', () => {
     await expect(h.start()).rejects.toThrow('DESKTOP_SCREEN_NOT_RUNNING');
     expect(h.controller.state).toBeNull();
   });
+});
+
+it.each(['relay', 'media'] as const)('refuses desktop field detection from a restricted lease over %s', async (source) => {
+  const h = harness();
+  h.deps.editableAt = vi.fn(async () => true);
+  const { lease } = await h.start({ control: true });
+  await h.controller.request('phone', {
+    op: 'input', lease, sequence: 1, events: [{ kind: 'key', code: 'KeyA', key: 'a', down: true }],
+  }, source);
+  await expect(h.controller.request('phone', {
+    op: 'editableClick', lease, sequence: 1,
+  }, source)).rejects.toThrow('DESKTOP_SCREEN_ONLY');
+  expect(h.deps.editableAt).not.toHaveBeenCalled();
 });

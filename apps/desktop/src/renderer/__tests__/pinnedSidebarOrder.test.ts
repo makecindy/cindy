@@ -7,13 +7,66 @@ import {
   pinnedProjectEntryId,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
+  sortPinnedSidebarEntries,
+  type PinnedSidebarEntry,
 } from '@/features/cc-agent/lib/pinnedSidebarOrder';
+import type { Session } from '@/lib/ccAgent.types';
 import {
   mergeVisibleReorder,
   normalizeManualPinnedOrder,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
 describe('pinned sidebar mixed project/conversation order', () => {
+  it('sorts mixed pins by task activity and restores the untouched manual order', () => {
+    const task = (id: string, lastActivityAt: string, updatedAt = lastActivityAt) =>
+      ({ id, lastActivityAt, updatedAt }) as Session;
+    const old = task('old', '2026-11-01T00:00:00Z', '2026-11-16T00:00:00Z');
+    const newer = task('new', '2026-11-03T00:00:00Z');
+    const newest = task('project-newest', '2026-11-04T00:00:00Z');
+    const entries: PinnedSidebarEntry[] = [
+      { kind: 'session', id: old.id, session: old },
+      {
+        kind: 'project',
+        id: 'project:a',
+        project: { sessions: [old, newest] },
+        displaySessions: [old],
+      } as PinnedSidebarEntry,
+      { kind: 'session', id: newer.id, session: newer },
+    ];
+    expect(sortPinnedSidebarEntries(entries, 'recency').map((entry) => entry.id)).toEqual([
+      'project:a',
+      'new',
+      'old',
+    ]);
+    expect(sortPinnedSidebarEntries(entries, 'manual').map((entry) => entry.id)).toEqual([
+      'old',
+      'project:a',
+      'new',
+    ]);
+    expect(entries.map((entry) => entry.id)).toEqual(['old', 'project:a', 'new']);
+  });
+
+  it('keeps manual tie order and places pins without valid activity last', () => {
+    const task = (id: string, updatedAt: string) => ({ id, updatedAt }) as Session;
+    const entries: PinnedSidebarEntry[] = [
+      {
+        kind: 'project',
+        id: 'empty',
+        project: { sessions: [] },
+        displaySessions: [],
+      } as unknown as PinnedSidebarEntry,
+      { kind: 'session', id: 'first', session: task('first', '2026-11-01T00:00:00Z') },
+      { kind: 'session', id: 'invalid', session: task('invalid', 'invalid-date') },
+      { kind: 'session', id: 'second', session: task('second', '2026-11-01T00:00:00Z') },
+    ];
+    expect(sortPinnedSidebarEntries(entries, 'recency').map((entry) => entry.id)).toEqual([
+      'first',
+      'second',
+      'empty',
+      'invalid',
+    ]);
+  });
+
   it('encodes the stable project identity without depending on its display name', () => {
     const projectKey = 'remote:host-a:/workspace/my-project';
     const entryId = pinnedProjectEntryId(projectKey);

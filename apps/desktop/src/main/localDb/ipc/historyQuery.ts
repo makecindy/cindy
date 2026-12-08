@@ -3,21 +3,22 @@ import { DL_HISTORY_QUERY_CHANNEL } from '@cindy/device-link';
 import {
   XdtHelperToolRegistry,
   registerListSessionsTool,
+  registerListTeammatesTool,
   registerSearchChatHistoryTool,
   historyPayload,
   type XdtHelperHistoryDeps,
 } from '@cindy/mcps';
 import { listSessionsForHistory } from '../chatHistoryReader.js';
+import { readTeammateDirectory } from '../teammateDirectory.js';
 import { searchChatHistoryHybrid } from '../chatHistorySearch.js';
 import { capReferenceMessageRows } from './history.js';
 import { getDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { requireObject, throwIpcError } from '../../utils/ipcValidate.js';
 
-/** Reuse MCP's strict input validation and the exact same readers/formatters on the source host. */
 export function createHistoryQueryHandler(
-  deps: Pick<XdtHelperHistoryDeps, 'listSessions' | 'searchChatHistory'>,
+  deps: Pick<XdtHelperHistoryDeps, 'listSessions' | 'searchChatHistory' | 'listTeammates'>,
 ) {
-  const registry = new XdtHelperToolRegistry();
+  const registry = XdtHelperToolRegistry.forUnattributedRequests();
   const unsupported = async () => ({
     ok: false as const,
     errorCode: 'INTERNAL' as const,
@@ -29,10 +30,11 @@ export function createHistoryQueryHandler(
     getMessages: unsupported,
   };
   registerListSessionsTool(registry, { history });
+  registerListTeammatesTool(registry, { history });
   registerSearchChatHistoryTool(registry, { history });
   return async (value: unknown) => {
     const request = requireObject(value, 'request');
-    if (request.tool !== 'list_sessions' && request.tool !== 'search_chat_history') {
+    if (request.tool !== 'list_sessions' && request.tool !== 'search_chat_history' && request.tool !== 'list_teammates') {
       throwIpcError('INVALID_PARAMS', 'Unsupported history query');
     }
     const args = requireObject(request.args, 'args');
@@ -43,7 +45,6 @@ export function createHistoryQueryHandler(
     if (Array.isArray(result.hits)) {
       result.hits = result.hits.map((hit) => ({
         ...hit,
-        // Snippets are bounded; full text remains available via get_chat_history.
         context: capReferenceMessageRows(
           hit.context.map((row: Record<string, unknown>) => ({ ...row, agentMeta: null })),
           2000,
@@ -56,6 +57,7 @@ export function createHistoryQueryHandler(
 
 export function registerHistoryQueryIpc(): void {
   const execute = createHistoryQueryHandler({
+    listTeammates: async args => ({ ok: true, page: await readTeammateDirectory({ ...args, remoteVisibleOnly: true }) }),
     listSessions: async (args) => ({
       ok: true,
       page: await listSessionsForHistory({ ...args, remoteVisibleOnly: true }),
@@ -67,7 +69,6 @@ export function registerHistoryQueryIpc(): void {
   });
   ipcMain.handle(DL_HISTORY_QUERY_CHANNEL, async (_event, value: unknown) => {
     const context = getDeviceLinkInvokeContext();
-    // Not exposed through preload. Only the authenticated same-account tunnel may dispatch it.
     if (!context || context.sharedTask || context.channel !== DL_HISTORY_QUERY_CHANNEL) {
       throwIpcError('PERMISSION_DENIED', 'An authorized device link is required');
     }

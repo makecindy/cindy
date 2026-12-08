@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { useState } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { CindyAuthClient, reduceAuthFlow, type AuthFlowState } from '@cindy/auth-client';
@@ -11,6 +11,11 @@ import type {
   DesktopLoginActionResult,
   DesktopLoginState,
 } from '../../../../shared/authIpc';
+import {
+  HOST_START_FAILURE_REASONS,
+  hostStartFailureMessageKeys,
+  type HostStartFailureReason,
+} from '../../../../shared/hostStartFailure';
 
 const auth = vi.hoisted(() => ({
   value: {} as Record<string, unknown>,
@@ -23,6 +28,9 @@ const auth = vi.hoisted(() => ({
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth.value }));
+vi.mock('@/contexts/EnvCheckContext', () => ({
+  useEnvCheck: () => ({ status: 'passed' }),
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -42,10 +50,12 @@ let epoch: number;
 function Harness({
   addAccount = false,
   credentialStoreUnavailable = false,
+  hostUnavailableReason,
   initialState = null,
 }: {
   addAccount?: boolean;
   credentialStoreUnavailable?: boolean;
+  hostUnavailableReason?: HostStartFailureReason | null;
   initialState?: DesktopLoginState | null;
 }) {
   const [loginState, setLoginState] = useState<DesktopLoginState | null>(initialState);
@@ -53,6 +63,9 @@ function Harness({
   auth.value = {
     loginState,
     credentialStoreUnavailable,
+    ...(hostUnavailableReason !== undefined
+      ? { hostUnavailableReason }
+      : {}),
     loadLoginState: auth.loadLoginState,
     beginAddAccount: auth.beginAddAccount,
     cancelAddAccount: auth.cancelAddAccount,
@@ -81,7 +94,6 @@ beforeEach(async () => {
   }).getProviders();
   identifierState = reduceAuthFlow(null, { type: 'providers-loaded', providers });
 
-  // Model main's epoch contract: beginAddAccount invalidates any earlier provider load.
   auth.loadLoginState.mockImplementation(async () => {
     const loadEpoch = epoch;
     await Promise.resolve();
@@ -148,7 +160,6 @@ describe('login initialization ownership', () => {
         publishState(state);
         return { success: false, code: state.code, state };
       });
-      // Navigation remains local even though no provider config was loaded.
       auth.dispatchLoginAction.mockImplementation(async (action) => {
         if (action.type !== 'back') throw new Error('back must not retry');
         const state = { step: 'entry' } as const;
@@ -256,4 +267,57 @@ describe('login initialization ownership', () => {
     );
     expect(auth.loadLoginState).not.toHaveBeenCalled();
   });
+});
+
+describe('login while the Host serving this window did not start', () => {
+  it('keeps the sign-in form and Skip Sign-In when the context has no Host reason', async () => {
+    render(<Harness />);
+
+    await screen.findByTestId('login-panel-identifier');
+    expect(screen.getByTestId('login-input')).toBeTruthy();
+    expect(screen.getByTestId('login-skip-entry')).toBeTruthy();
+    expect(screen.queryByTestId('login-panel-host-unavailable')).toBeNull();
+  });
+
+  it('shows why for HOST_PROFILE_IN_USE_BY_DESKTOP, with no sign-in action or Skip Sign-In', async () => {
+    render(<Harness hostUnavailableReason="HOST_PROFILE_IN_USE_BY_DESKTOP" />);
+
+    const panel = await screen.findByTestId('login-panel-host-unavailable');
+    const { body, action } = hostStartFailureMessageKeys('HOST_PROFILE_IN_USE_BY_DESKTOP');
+    expect(panel.textContent).toContain('login.hostUnavailable.title');
+    expect(panel.textContent).toContain(body);
+    if (action) expect(panel.textContent).toContain(action);
+    await waitFor(() => expect(auth.loadLoginState).toHaveBeenCalled());
+    expect(screen.queryByTestId('login-panel-identifier')).toBeNull();
+    expect(screen.queryByTestId('login-local-mode')).toBeNull();
+    expect(screen.queryByTestId('login-skip-entry')).toBeNull();
+
+    expect(within(panel).queryAllByRole('button')).toEqual([]);
+    expect(auth.dispatchLoginAction).not.toHaveBeenCalled();
+    expect(auth.enterLocalMode).not.toHaveBeenCalled();
+  });
+
+  it.each(HOST_START_FAILURE_REASONS.filter((r) => r !== 'HOST_PROFILE_IN_USE_BY_DESKTOP'))(
+    'shows why for %s and allows entering delegated Host sign-in without Skip Sign-In',
+    async (reason) => {
+      render(<Harness hostUnavailableReason={reason} />);
+
+      const panel = await screen.findByTestId('login-panel-host-unavailable');
+      const { body, action } = hostStartFailureMessageKeys(reason);
+      expect(panel.textContent).toContain('login.hostUnavailable.title');
+      expect(panel.textContent).toContain(body);
+      if (action) expect(panel.textContent).toContain(action);
+      await waitFor(() => expect(auth.loadLoginState).toHaveBeenCalled());
+      expect(screen.queryByTestId('login-panel-identifier')).toBeNull();
+      expect(screen.queryByTestId('login-local-mode')).toBeNull();
+      expect(screen.queryByTestId('login-skip-entry')).toBeNull();
+
+      const signInBtn = within(panel).getByTestId('login-host-recovery-sign-in');
+      fireEvent.click(signInBtn);
+      await screen.findByTestId('login-panel-identifier');
+      expect(screen.queryByTestId('login-local-mode')).toBeNull();
+      expect(screen.queryByTestId('login-skip-entry')).toBeNull();
+      expect(auth.enterLocalMode).not.toHaveBeenCalled();
+    },
+  );
 });

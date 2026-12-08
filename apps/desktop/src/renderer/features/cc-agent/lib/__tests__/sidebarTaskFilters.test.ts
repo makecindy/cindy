@@ -1,0 +1,406 @@
+import { afterEach, describe, expect, it } from 'vitest';
+
+import type { Session } from '@/lib/ccAgent.types';
+import {
+  DIALOGUE_FILTER_KEY,
+  getSidebarFilterChangeSnapshot,
+  loadGroupIm,
+  loadHideIm,
+  loadHideTaskCreated,
+  persistCreators,
+  persistGroupIm,
+  persistHideAutomations,
+  persistHideIm,
+  persistHideTaskCreated,
+  persistLastActivity,
+  persistProjects,
+  persistVendor,
+  sidebarContentFilterCount,
+  sidebarHideCount,
+  sidebarNarrowFilterCount,
+  subscribeSidebarFilterChanges,
+} from '../../hooks/helpers/sidebarFilterCore';
+import {
+  collectSidebarHiddenSessionIds,
+  filterSidebarTasks,
+  isSessionHiddenBySidebarRules,
+  type SidebarVisibilityContext,
+} from '../sidebarTaskFilters';
+
+function makeSession(overrides: Partial<Session> & { id: string }): Session {
+  return {
+    userId: '',
+    title: overrides.id,
+    workingDir: '/repo',
+    projectDir: '/repo',
+    workspaceKind: 'project',
+    model: 'claude-sonnet-4-6',
+    effort: 'high',
+    permissionMode: 'ask',
+    status: 'active',
+    sdkSessionId: null,
+    totalTokenUsage: 0,
+    totalCostUsd: 0,
+    contextTokens: 0,
+    contextWindow: 0,
+    fastMode: false,
+    clearedAt: null,
+    pinnedAt: null,
+    userSendAt: '2026-11-26T10:00:00.000Z',
+    agentKind: 'cc',
+    source: 'desktop',
+    orcaRole: null,
+    parentSessionId: null,
+    forkedAtMessageId: null,
+    worktreePath: null,
+    usedProjectContext: false,
+    extraDirs: [],
+    createdAt: '2026-11-26T10:00:00.000Z',
+    updatedAt: '2026-11-26T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+const emptyCreators = new Map<string, ReadonlySet<string>>();
+
+describe('filterSidebarTasks', () => {
+  it('hides scheduler, legacy [Schedule] prefix, and teammate routine tasks when hideAutomations is enabled', () => {
+    const tasks: Session[] = [
+      makeSession({ id: 'user-task', title: 'Normal work' }),
+      makeSession({ id: 'sched-source', title: 'Daily digest', source: 'scheduler' }),
+      makeSession({ id: 'sched-legacy', title: '[Schedule] Nightly build', source: 'desktop' }),
+      makeSession({
+        id: 'bot-routine',
+        title: 'Morning check',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'routine', routineId: 'r-1' },
+      }),
+      makeSession({
+        id: 'bot-routine-legacy-host',
+        title: 'Legacy routine',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'routine' },
+      }),
+      makeSession({
+        id: 'bot-convo',
+        title: 'Chat with buddy',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'conversation' },
+      }),
+      makeSession({
+        id: 'task-created',
+        title: 'PR #42',
+        createdBySession: { kind: 'session', sessionId: 'user-task', title: 'Normal work' },
+      }),
+    ];
+
+    const filtered = filterSidebarTasks(
+      tasks,
+      { hideAutomations: true, hideTaskCreated: false, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(filtered.map((s) => s.id)).toEqual(['user-task', 'bot-convo', 'task-created']);
+  });
+
+  it('hides only task-created sessions when hideTaskCreated is enabled, preserving user and remote Orca Worker tasks', () => {
+    const tasks: Session[] = [
+      makeSession({ id: 'user-task' }),
+      makeSession({
+        id: 'task-created',
+        createdBySession: { kind: 'session', sessionId: 'user-task', title: 'Parent work' },
+      }),
+      makeSession({
+        id: 'orca-remote-worker',
+        orcaRemoteLead: {
+          leadDeviceId: 'dev-a',
+          leadDeviceName: 'Office Mac',
+          leadSessionId: 'lead-1',
+          leadTitle: 'Team Lead',
+          workerLabel: 'worker-a',
+        },
+      }),
+    ];
+
+    const filtered = filterSidebarTasks(
+      tasks,
+      { hideAutomations: false, hideTaskCreated: true, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(filtered.map((s) => s.id)).toEqual(['user-task', 'orca-remote-worker']);
+  });
+});
+
+describe('hideTaskCreated persistence and filter count', () => {
+  const originalStorage = globalThis.localStorage;
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalStorage });
+  });
+
+  it('persists hideTaskCreated independently for tasks and inbox modes and counts it in active filters', () => {
+    const backing = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => backing.get(k) ?? null,
+        setItem: (k: string, v: string) => { backing.set(k, v); },
+        removeItem: (k: string) => { backing.delete(k); },
+      },
+    });
+
+    expect(loadHideTaskCreated('tasks')).toBe(false);
+    expect(loadHideTaskCreated('inbox')).toBe(false);
+    persistHideTaskCreated(true, 'tasks');
+    expect(loadHideTaskCreated('tasks')).toBe(true);
+    expect(loadHideTaskCreated('inbox')).toBe(false);
+    persistHideTaskCreated(true, 'inbox');
+    persistHideTaskCreated(false, 'tasks');
+    expect(loadHideTaskCreated('tasks')).toBe(false);
+    expect(loadHideTaskCreated('inbox')).toBe(true);
+
+    const hideOnly = {
+      projects: 'all' as const,
+      vendor: 'all' as const,
+      lastActivity: 'all' as const,
+      creators: 'none' as const,
+      hideAutomations: true,
+      hideTaskCreated: true,
+    };
+    expect(sidebarNarrowFilterCount(hideOnly)).toBe(0);
+    expect(sidebarHideCount(hideOnly)).toBe(3);
+    expect(sidebarContentFilterCount(hideOnly)).toBe(3);
+
+    const combined = {
+      ...hideOnly,
+      projects: ['local:/repo'],
+      creators: ['cindy'],
+    };
+    expect(sidebarNarrowFilterCount(combined)).toBe(2);
+    expect(sidebarHideCount(combined)).toBe(2);
+    expect(sidebarContentFilterCount(combined)).toBe(4);
+  });
+
+  it('notifies subscribers whenever content filter preferences are persisted', () => {
+    const backing = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => backing.get(k) ?? null,
+        setItem: (k: string, v: string) => { backing.set(k, v); },
+        removeItem: (k: string) => { backing.delete(k); },
+      },
+    });
+    const before = getSidebarFilterChangeSnapshot();
+    let calls = 0;
+    const unsubscribe = subscribeSidebarFilterChanges(() => { calls += 1; });
+    persistHideAutomations(true, 'tasks');
+    persistHideTaskCreated(true, 'tasks');
+    persistCreators('none', 'owner-1', 'tasks');
+    persistProjects(['local:/repo'], 'owner-1', 'tasks');
+    persistVendor(['codex'], 'tasks');
+    persistLastActivity('7d', 'tasks');
+    expect(calls).toBe(6);
+    expect(getSidebarFilterChangeSnapshot()).toBe(before + 6);
+    unsubscribe();
+    persistHideAutomations(false, 'tasks');
+    expect(calls).toBe(6);
+  });
+});
+
+describe('isSessionHiddenBySidebarRules', () => {
+  const now = Date.parse('2026-11-30T12:00:00.000Z');
+  const baseContext = (overrides: Partial<SidebarVisibilityContext> = {}): SidebarVisibilityContext => ({
+    rules: {
+      mode: 'tasks',
+      hideAutomations: false,
+      hideTaskCreated: false,
+      creators: 'all',
+      projects: 'all',
+      vendor: 'all',
+      lastActivity: 'all',
+    },
+    hiddenProjectKeys: new Set(),
+    pinnedProjectKeys: new Set(),
+    taskCreatorIndex: emptyCreators,
+    localPlatform: 'darwin',
+    now,
+    ...overrides,
+  });
+
+  it('hides automations, task-created, and teammate tasks while exempting pinned tasks and pinned projects', () => {
+    const sessions: Session[] = [
+      makeSession({ id: 'normal', title: 'Normal' }),
+      makeSession({ id: 'auto', title: 'Daily', source: 'scheduler' }),
+      makeSession({ id: 'auto-pinned', title: 'Pinned Daily', source: 'scheduler', pinnedAt: '2026-11-29T00:00:00.000Z' }),
+      makeSession({
+        id: 'child',
+        title: 'AI child',
+        createdBySession: { kind: 'session', sessionId: 'normal', title: 'Normal' },
+      }),
+      makeSession({
+        id: 'child-in-pinned-proj',
+        title: 'Child in pinned repo',
+        workingDir: '/pinned-repo',
+        projectDir: '/pinned-repo',
+        createdBySession: { kind: 'session', sessionId: 'normal', title: 'Normal' },
+      }),
+      makeSession({
+        id: 'teammate-routine',
+        title: 'Bot routine',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'routine' },
+      }),
+    ];
+
+    const hidden = collectSidebarHiddenSessionIds(sessions, baseContext({
+      rules: {
+        mode: 'tasks',
+        hideAutomations: true,
+        hideTaskCreated: true,
+        creators: 'none',
+        projects: 'all',
+        vendor: 'all',
+        lastActivity: 'all',
+      },
+      pinnedProjectKeys: new Set(['local:/pinned-repo']),
+    }));
+
+    expect([...hidden].sort()).toEqual(['auto', 'child', 'teammate-routine']);
+  });
+
+  it('applies project, dialogue, hidden-project, vendor, lastActivity, and inbox snooze rules', () => {
+    const sessions: Session[] = [
+      makeSession({ id: 'repo-a-cc', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'repo-b-cc', workingDir: '/repo-b', projectDir: '/repo-b', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'repo-a-codex', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'codex', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'hidden-proj-task', workingDir: '/removed-repo', projectDir: '/removed-repo', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),
+      makeSession({ id: 'old-task', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'cc', updatedAt: '2026-11-20T11:00:00.000Z', userSendAt: '2026-11-20T11:00:00.000Z' }),
+    ];
+
+    const hidden = collectSidebarHiddenSessionIds(sessions, baseContext({
+      rules: {
+        mode: 'tasks',
+        hideAutomations: false,
+        hideTaskCreated: false,
+        creators: 'all',
+        projects: ['local:/repo-a', DIALOGUE_FILTER_KEY],
+        vendor: ['cc'],
+        lastActivity: '1d',
+      },
+      hiddenProjectKeys: new Set(['local:/removed-repo']),
+    }));
+    expect([...hidden].sort()).toEqual(['old-task', 'repo-a-codex', 'repo-b-cc']);
+
+    const snoozed = makeSession({
+      id: 'snoozed-task',
+      snoozedUntil: '2026-11-30T18:00:00.000Z',
+    });
+    expect(isSessionHiddenBySidebarRules(snoozed, baseContext())).toBe(false);
+    expect(isSessionHiddenBySidebarRules(snoozed, baseContext({
+      rules: { ...baseContext().rules, mode: 'inbox' },
+    }))).toBe(true);
+    expect(isSessionHiddenBySidebarRules(
+      { ...snoozed, pinnedAt: '2026-11-29T00:00:00.000Z' },
+      baseContext({ rules: { ...baseContext().rules, mode: 'inbox' } }),
+    )).toBe(false);
+  });
+
+  it('filters IM tasks across all origins with hideIm and persists hideIm per mode', () => {
+    const tasks: Session[] = [
+      makeSession({ id: 'desktop', source: 'desktop' }),
+      makeSession({ id: 'personal-feishu', source: 'feishu' }),
+      makeSession({ id: 'official-x', source: 'x' }),
+      makeSession({ id: 'official-slack', source: 'desktop', imChannel: 'slack' }),
+      makeSession({ id: 'plugin-wechat', source: 'plugin', imChannel: 'wechat' }),
+      makeSession({ id: 'plugin-plain', source: 'plugin' }),
+      makeSession({ id: 'bot-im', source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'telegram' } }),
+      makeSession({ id: 'bot-group', source: 'bot', companion: { id: 'b1', role: 'group' } }),
+    ];
+
+    const kept = filterSidebarTasks(
+      tasks,
+      { hideAutomations: false, hideIm: true, hideTaskCreated: false, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['desktop', 'plugin-plain', 'bot-group']);
+
+    const pinnedIm = makeSession({ id: 'pinned-wechat', source: 'plugin', imChannel: 'wechat', pinnedAt: '2026-11-29T00:00:00.000Z' });
+    const ctx = {
+      rules: {
+        mode: 'tasks' as const,
+        hideAutomations: false,
+        hideIm: true,
+        hideTaskCreated: false,
+        creators: 'all' as const,
+        projects: 'all' as const,
+        vendor: 'all' as const,
+        lastActivity: 'all' as const,
+      },
+      hiddenProjectKeys: new Set<string>(),
+      pinnedProjectKeys: new Set<string>(),
+      taskCreatorIndex: emptyCreators,
+      localPlatform: 'darwin',
+    };
+    expect(isSessionHiddenBySidebarRules(tasks[4], ctx)).toBe(true);
+    expect(isSessionHiddenBySidebarRules(pinnedIm, ctx)).toBe(false);
+    expect(sidebarHideCount({ creators: 'all', hideAutomations: false, hideIm: true, hideTaskCreated: false })).toBe(1);
+
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    });
+    expect(loadGroupIm()).toBe(true);
+    persistGroupIm(false);
+    expect(loadGroupIm()).toBe(false);
+
+    expect(loadHideIm('tasks')).toBe(false);
+    expect(loadHideIm('inbox')).toBe(false);
+    persistHideIm(true, 'tasks');
+    expect(loadHideIm('tasks')).toBe(true);
+    expect(loadHideIm('inbox')).toBe(false);
+    persistHideIm(true, 'inbox');
+    persistHideIm(false, 'tasks');
+    expect(loadHideIm('tasks')).toBe(false);
+    expect(loadHideIm('inbox')).toBe(true);
+  });
+
+  it('keeps manual follow-up desktop tasks visible when hideAutomations is enabled while hiding scheduler tasks', () => {
+    const prFollowUp = makeSession({
+      id: 'pr-15717',
+      title: '#15717 PR follow-up',
+      source: 'desktop',
+    });
+    const remoteFollowUp = makeSession({
+      id: 'pr-1961',
+      title: '#1961 Remote PR follow-up',
+      source: 'desktop',
+      deviceLinkDeviceId: 'remote-mac',
+    });
+    const scheduled = makeSession({
+      id: 'sched-daily',
+      title: 'Daily digest',
+      source: 'scheduler',
+    });
+
+    const kept = filterSidebarTasks(
+      [prFollowUp, remoteFollowUp, scheduled],
+      { hideAutomations: true, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['pr-15717', 'pr-1961']);
+
+    for (const mode of ['tasks', 'inbox'] as const) {
+      const ctx = baseContext({
+        rules: { ...baseContext().rules, mode, hideAutomations: true },
+      });
+      expect(isSessionHiddenBySidebarRules(prFollowUp, ctx)).toBe(false);
+      expect(isSessionHiddenBySidebarRules(remoteFollowUp, ctx)).toBe(false);
+      expect(isSessionHiddenBySidebarRules(scheduled, ctx)).toBe(true);
+    }
+  });
+
+});

@@ -17,12 +17,12 @@ const USER_DATA_REFERENCES = [
   'libraryMeta',
   'workdirPreferences',
   'cindyPreferences',
+  'companionPayloadPreferences',
   'errandPreferences',
   'pickedDirectories',
   'media',
   'cards',
   'unread',
-  'routines',
   'recommendations',
   'recentUsage',
 ] as const;

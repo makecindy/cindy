@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
+import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
 vi.mock('electron', () => ({ app: { getPath: () => path.resolve('snapshot-profile') } }));
+import { configureUserDataDir } from '../userDataPath';
+configureUserDataDir(path.resolve('snapshot-profile'));
 
 import { createGitSnapshotCoordinator as createHost, type GitSnapshotCoordinatorHostDeps } from '../maker-host/git-snapshot-host';
 const journal = vi.hoisted(() => ({ generation: 1, record: vi.fn(async (_sessionId: string, anchor?: string) => ({ id: 'attempt-1', anchor })) }));
@@ -21,11 +24,11 @@ import type {
 
 const logger = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
 beforeEach(() => { journal.record.mockClear(); journal.generation = 1; });
+afterEach(() => { vi.useRealTimers(); });
 
 function makeMaker(
   overrides: Partial<{
     getSessionMeta: ReturnType<typeof vi.fn>;
-    oneShot: ReturnType<typeof vi.fn>;
   }> = {},
 ) {
   return {
@@ -38,7 +41,6 @@ function makeMaker(
       createdAt: 1,
       updatedAt: 1,
     }),
-    oneShot: vi.fn().mockResolvedValue('更新登录逻辑'),
     ...overrides,
   };
 }
@@ -91,12 +93,12 @@ describe('createGitSnapshotCoordinator', () => {
       expect(initializeProjectGit).not.toHaveBeenCalled();
     },
   );
-  it('creates a local after-edit savepoint with anchor and prompt context', async () => {
+  it('creates a local after-edit savepoint with anchor and deterministic single-file label', async () => {
     const maker = makeMaker();
     const getLatestUserMessage = vi.fn().mockResolvedValue({
       clientId: 'msg-1',
-      text: 'please update login',
     });
+    const labels: string[] = [];
     const createShadowSavepoint = vi
       .fn()
       .mockImplementation(
@@ -105,7 +107,7 @@ describe('createGitSnapshotCoordinator', () => {
           input: CreateShadowSavepointInput,
         ): Promise<ShadowSavepointResult> => {
           if (typeof input.label === 'function') {
-            await input.label({ diffStat: ' src/a.ts | 1 +', diffText: '+x' });
+            labels.push(await input.label({ diffStat: ' src/a.ts | 1 +', diffText: '+x' }));
           }
           return {
             commit: 'hash123',
@@ -127,7 +129,6 @@ describe('createGitSnapshotCoordinator', () => {
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
 
-    // turn-start 基线 + after-edit 各一次。
     expect(createShadowSavepoint).toHaveBeenCalledTimes(2);
     const [repoRoot, input] = createShadowSavepoint.mock.calls[1] as [
       string,
@@ -142,16 +143,8 @@ describe('createGitSnapshotCoordinator', () => {
       attemptId: 'attempt-1',
     });
     expect(input.skipIfTreeEquals).toBe('hash123');
+    expect(labels).toEqual(['改动 a.ts']);
     expect(getLatestUserMessage).toHaveBeenCalledOnce();
-    expect(maker.oneShot).toHaveBeenCalledWith(
-      'codex',
-      expect.stringContaining('please update login'),
-      {
-        maxTokens: 80,
-        timeoutMs: 1_000,
-        signal: expect.any(AbortSignal),
-      },
-    );
   });
 
   it('skips remote sessions before repo detection', async () => {
@@ -233,6 +226,103 @@ describe('createGitSnapshotCoordinator', () => {
         meta: expect.objectContaining({ kind: 'turn-start' }),
       }),
     );
+  });
+
+  it('uses a deterministic after-edit label without calling maker.oneShot or holding the repo write lock for AI', async () => {
+    vi.useFakeTimers();
+    const oneShot = vi.fn((_agent: string, _prompt: string, opts?: { signal?: AbortSignal; timeoutMs?: number }) =>
+      new Promise<string>((_resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('oneShot timed out')), opts?.timeoutMs ?? 1_000);
+        opts?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(opts.signal?.reason ?? new Error('aborted'));
+        }, { once: true });
+      }),
+    );
+    const maker = { ...makeMaker(), oneShot };
+    const getLatestUserMessage = vi.fn().mockResolvedValue({
+      clientId: 'msg-1',
+    });
+    const labels: string[] = [];
+    const afterEditEntered = Promise.withResolvers<void>();
+    const releaseAfterEdit = Promise.withResolvers<void>();
+    let nextWrite: Promise<void> | undefined;
+    let nextWriteRan = false;
+    const createShadowSavepoint = vi
+      .fn()
+      .mockImplementation(
+        async (
+          repo: string,
+          input: CreateShadowSavepointInput,
+        ): Promise<ShadowSavepointResult> => {
+          if (typeof input.label === 'function') {
+            nextWrite = enqueueGitRepoWrite(repo, async () => {
+              nextWriteRan = true;
+            });
+            afterEditEntered.resolve();
+            await releaseAfterEdit.promise;
+            const rawLabel = input.label({
+              diffStat: ' src/login.ts | 12 ++++++++\n src/api.ts | 3 +-\n 2 files changed',
+              diffText: '+export function validate() {}',
+            });
+            labels.push(await rawLabel);
+          }
+          return {
+            commit: 'hash123',
+            tree: 'tree123',
+            includedFiles: [],
+            skippedFiles: [],
+            skippedFingerprints: [],
+          };
+        },
+      );
+    const coordinator = createGitSnapshotCoordinator(maker, {
+      readAutoSnapshotEnabled: () => true,
+      detectRepoRoot: vi.fn().mockResolvedValue('/workspace/project'),
+      getLatestUserMessage,
+      createShadowSavepoint,
+      logger,
+    });
+
+    await coordinator.onTurnStart('s1');
+    let endSettled = false;
+    const turnEnd = coordinator.onTurnEnd('s1').then(() => {
+      endSettled = true;
+    });
+    try {
+      await afterEditEntered.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(nextWrite).toBeDefined();
+      expect(nextWriteRan).toBe(false);
+
+      releaseAfterEdit.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(oneShot).not.toHaveBeenCalled();
+      expect(endSettled).toBe(true);
+      expect(nextWriteRan).toBe(true);
+      expect(labels).toEqual(['改动 2 个文件: login.ts, api.ts']);
+      expect(createShadowSavepoint).toHaveBeenCalledTimes(2);
+      const [repoRoot, input] = createShadowSavepoint.mock.calls[1] as [
+        string,
+        CreateShadowSavepointInput,
+      ];
+      expect(repoRoot).toBe('/workspace/project');
+      expect(input.sessionId).toBe('s1');
+      expect(input.meta).toMatchObject({
+        kind: 'after-edit',
+        anchor: 'msg-1',
+        baselineCommit: 'hash123',
+        attemptId: 'attempt-1',
+      });
+      expect(input.skipIfTreeEquals).toBe('hash123');
+      expect(getLatestUserMessage).toHaveBeenCalledOnce();
+    } finally {
+      releaseAfterEdit.resolve();
+      if (!endSettled || !nextWriteRan) {
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      await Promise.allSettled([turnEnd, ...(nextWrite ? [nextWrite] : [])]);
+    }
   });
 
   it('defaults to disabled until a host setting enables it', async () => {

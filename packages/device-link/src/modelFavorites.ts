@@ -1,4 +1,3 @@
-/** Host-owned favorite configuration copies. No credentials or executable routing data. */
 export const MODEL_FAVORITES_GET = "maker:model-favorites:get";
 export const MODEL_FAVORITES_APPLY = "maker:model-favorites:apply";
 export const MODEL_FAVORITES_CHANGED = "maker:model-favorites:changed";
@@ -10,6 +9,12 @@ export interface RemoteModelFavorite {
   effort?: string;
   fast?: true | "ultrafast";
 }
+export const PLUGIN_ENGINE_FAVORITE_WIRE_AGENT = "cc" as const;
+export const MODEL_GROUP_FAVORITE_PROVIDER_ID = "model-group-favorite:" as const;
+export const MODEL_GROUP_FAVORITE_WIRE_AGENT = "cc" as const;
+export function isModelGroupFavoriteProviderId(providerId: unknown): boolean {
+  return providerId === MODEL_GROUP_FAVORITE_PROVIDER_ID;
+}
 export type ModelFavoriteMutation =
   | { kind: "add"; item: Omit<RemoteModelFavorite, "uid"> }
   | {
@@ -19,15 +24,10 @@ export type ModelFavoriteMutation =
     }
   | { kind: "remove"; expected: RemoteModelFavorite };
 export const MODEL_FAVORITE_TEXT_MAX_LENGTH = 512;
+export const PROVIDER_SHARE_FAVORITE_SOURCE_MAX_LENGTH = 2048;
 const text = (v: unknown, max = MODEL_FAVORITE_TEXT_MAX_LENGTH): v is string =>
   typeof v === "string" && v.length > 0 && v.length <= max;
 
-/**
- * 收藏里「在同账号另一台电脑上运行」的来源：位置编进 providerId，收藏仍存在被控电脑上。
- * 不另加字段 —— 旧版解析会丢掉不认识的字段，把那台电脑的供应商当成被控电脑的同名供应商，
- * 任务就派错了地方；编进 providerId 后旧版只会看到一个不认识的供应商并把这条藏起来。
- * 只用于收藏的存储与匹配，绝不作为模型请求的 providerId。
- */
 const AGENT_DEVICE_FAVORITE_PREFIX = "agent-device-favorite:";
 export interface AgentDeviceFavoriteSource {
   deviceId: string;
@@ -46,6 +46,49 @@ export function parseAgentDeviceFavoriteSource(value: string): AgentDeviceFavori
     if (!Array.isArray(parts) || parts.length !== 2 || !parts.every((part) => text(part)))
       return null;
     return { deviceId: parts[0], providerId: parts[1] };
+  } catch {
+    return null;
+  }
+}
+
+const PROVIDER_SHARE_FAVORITE_PREFIX = "provider-share-favorite:";
+export interface ProviderShareFavoriteSource {
+  shareId: string;
+  memberId: string;
+  providerId: string;
+  owner: { region: "cn" | "global" };
+}
+export function providerShareFavoriteSource(source: ProviderShareFavoriteSource): string {
+  const key = PROVIDER_SHARE_FAVORITE_PREFIX + JSON.stringify([
+    source.shareId, source.memberId, source.providerId, source.owner.region,
+  ]);
+  if (!source.shareId || !source.memberId || !source.providerId
+    || key.length > PROVIDER_SHARE_FAVORITE_SOURCE_MAX_LENGTH)
+    throw new Error("Invalid shared favorite source");
+  return key;
+}
+export function parseProviderShareFavoriteSource(value: string): {
+  shareId: string; memberId: string; providerId: string; region: "cn" | "global";
+} | null {
+  if (!value.startsWith(PROVIDER_SHARE_FAVORITE_PREFIX)) return null;
+  try {
+    const parts: unknown = JSON.parse(value.slice(PROVIDER_SHARE_FAVORITE_PREFIX.length));
+    if (!Array.isArray(parts) || parts.length !== 4
+      || !parts.every((part) => typeof part === "string" && part.length > 0)
+      || (parts[3] !== "cn" && parts[3] !== "global"))
+      return null;
+    return { shareId: parts[0], memberId: parts[1], providerId: parts[2], region: parts[3] };
+  } catch {
+    return null;
+  }
+}
+export function isNonLocalModelFavoriteSource(providerId: string): boolean {
+  return providerId.startsWith(AGENT_DEVICE_FAVORITE_PREFIX) || providerId.startsWith(PROVIDER_SHARE_FAVORITE_PREFIX);
+}
+export function providerShareFavoriteWireKey(source: ProviderShareFavoriteSource): string | null {
+  try {
+    const key = providerShareFavoriteSource(source);
+    return key.length <= MODEL_FAVORITE_TEXT_MAX_LENGTH ? key : null;
   } catch {
     return null;
   }
@@ -82,7 +125,6 @@ export function parseRemoteModelFavorite(
 }
 export function parseModelFavoriteMutation(
   value: unknown,
-  // Local composite source keys may be longer; wire callers retain the default.
   providerIdMaxLength = MODEL_FAVORITE_TEXT_MAX_LENGTH,
 ): ModelFavoriteMutation {
   if (!value || typeof value !== "object")

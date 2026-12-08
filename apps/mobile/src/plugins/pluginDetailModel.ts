@@ -25,6 +25,7 @@ export interface PluginDetailModel {
     labelKey?: string;
   }>;
   description?: string;
+  readme?: boolean;
   version?: string;
   status?: PluginDetailStatus;
   statusAction?: "connect" | "retry" | "enable" | "settings" | "reconnect";
@@ -43,7 +44,6 @@ export interface PluginDetailModel {
   configuration?: PluginConfigurationSummary;
 }
 
-/** Presentation only. Every write still uses the existing Host action and authorization checks. */
 export function pluginDetailModel(
   row: HostedRemoteCollectionItem,
   resource: RemoteResource | undefined,
@@ -60,6 +60,7 @@ export function pluginDetailModel(
         tools?: unknown;
         permissions?: unknown;
         details?: unknown;
+        readme?: unknown;
       }
     | undefined;
   const usage = parsePluginUsageSummary(capabilities?.usage);
@@ -104,7 +105,6 @@ export function pluginDetailModel(
               ? "reconnect"
               : "settings"
             : undefined;
-  // Older Hosts have no usage facts; preserve their existing task entry, without claiming readiness.
   const taskUsable = usage?.taskUsable ?? true;
   const tools =
     Array.isArray(capabilities?.tools) &&
@@ -160,12 +160,12 @@ export function pluginDetailModel(
     permissions,
     description: resource?.blocks?.find((block) => block.id === "about")
       ?.fallbackMarkdown,
+    readme: capabilities?.readme === true,
     version: resource?.blocks?.find((block) => block.id === "version")
       ?.fallbackMarkdown,
     status,
     statusAction,
     taskUsable,
-    // Setup facts guide configuration; they do not remove task entry for an enabled plugin.
     canUseTasks: taskUsable && (!status || status === "setupRequired" || (status === "setupUnknown" && !!usage)) && usage?.runtimeIssue !== "fused",
     canToggle:
       online &&

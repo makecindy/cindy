@@ -6,6 +6,7 @@ import {
   deriveAgentTaskStatus,
   findAgentTaskUpdate,
   isAgentTaskToolName,
+  isRemoteSubagentControlUpdateRequired,
   isClaudeSubagentToolName,
   isSubagentResultError,
   isSubagentSpawnToolName,
@@ -14,6 +15,7 @@ import {
   PI_SUBAGENT_TOOL_NAME,
   normalizeAgentTaskUpdate,
   normalizeWorkflowProgressEntries,
+  remoteSubagentStopFailureKind,
   subagentSpawnResultIndicatesRunning,
   type AgentTaskUpdate,
   type WorkflowProgressEntry,
@@ -21,7 +23,36 @@ import {
 
 const NOW = '2026-06-24T00:00:00.000Z';
 
-/** Verbatim async launch receipt from Claude Code 2.1.280 (agent/output ids shortened). */
+describe('remote Pi Subagent control compatibility', () => {
+  it('offers an update only for an absent remote channel', () => {
+    for (const error of [
+      { code: 'CHANNEL_NOT_ALLOWED' },
+      { code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' },
+      new Error("Error invoking remote method 'device-link:invoke': Error: [CHANNEL_NOT_ALLOWED] channel 'maker:pi-subagent:control' not allowed remotely"),
+    ]) expect(isRemoteSubagentControlUpdateRequired(error)).toBe(true);
+    for (const error of [
+      { code: 'UNSUPPORTED_CAPABILITY', message: '[CHANNEL_NOT_ALLOWED] misleading text' },
+      { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] PI Subagent control requires an active run' },
+      new Error('failed: CHANNEL_NOT_ALLOWED'),
+    ]) expect(isRemoteSubagentControlUpdateRequired(error)).toBe(false);
+  });
+
+  it('classifies a failed stop for both desktop and mobile without treating capability refusal as an update', () => {
+    expect(remoteSubagentStopFailureKind({ code: 'CHANNEL_NOT_ALLOWED' })).toBe('unsupported');
+    expect(remoteSubagentStopFailureKind({ code: 'DEVICE_OFFLINE', message: 'offline' })).toBe('unreachable');
+    expect(remoteSubagentStopFailureKind(new Error('[DEVICE_LINK_BUSY] queue full'))).toBe('unreachable');
+    expect(remoteSubagentStopFailureKind({ code: 'UNSUPPORTED_CAPABILITY' })).toBeNull();
+  });
+
+  it.each(['INVOKE_TIMEOUT', 'BACKPRESSURE', 'LINK_NOT_OPEN', 'PEER_RESET'])(
+    'classifies raw %s as unreachable only when it is the error code',
+    (code) => {
+      expect(remoteSubagentStopFailureKind({ code })).toBe('unreachable');
+      expect(remoteSubagentStopFailureKind(new Error(`[${code}] transport error`))).toBeNull();
+    },
+  );
+});
+
 const CLAUDE_2_1_280_ASYNC_RECEIPT = [
   'Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)',
   "agentId: aedc178c75c770875 (internal ID - do not mention to user. Use SendMessage with to: 'aedc178c75c770875', summary: '<5-10 word recap>' to continue this agent.)",
@@ -32,23 +63,20 @@ const CLAUDE_2_1_280_ASYNC_RECEIPT = [
 ].join('\n');
 
 describe('isAgentTaskToolName', () => {
-  it('matches Task / Agent / collab:* and nothing else', () => {
+  it('matches spawn tools and nothing else', () => {
     expect(isAgentTaskToolName('Task')).toBe(true);
     expect(isAgentTaskToolName('Agent')).toBe(true);
     expect(isAgentTaskToolName('collab:spawn')).toBe(true);
+    expect(isAgentTaskToolName('collab:spawnAgent')).toBe(true);
     expect(isAgentTaskToolName('Read')).toBe(false);
     expect(isAgentTaskToolName('TodoWrite')).toBe(false);
     expect(isAgentTaskToolName('')).toBe(false);
   });
 
   it('matches the PI subagent tool so its card renders like Claude / Codex', () => {
-    // 这条判据是三家 harness 唯一的卡片入口:漏了 PI 的工具名,子代理调用会**静默**落进普通
-    // 工具组 —— 不报错、不缺数据,只是卡片不出现,极难从日志发现(review 要求补覆盖)。
     expect(isAgentTaskToolName(PI_SUBAGENT_TOOL_NAME)).toBe(true);
-    // 用字面量再钉一次:常量与判据一起被改坏时,只断言常量的测试会一起变绿。
     expect(isAgentTaskToolName('subagent')).toBe(true);
     expect(PI_SUBAGENT_TOOL_NAME).toBe('subagent');
-    // 大小写与近似名不得误命中(pi 工具名是精确匹配,不是前缀/模糊)。
     expect(isAgentTaskToolName('Subagent')).toBe(false);
     expect(isAgentTaskToolName('subagents')).toBe(false);
     expect(isAgentTaskToolName('sub-agent')).toBe(false);
@@ -56,13 +84,13 @@ describe('isAgentTaskToolName', () => {
 });
 
 describe('isSubagentSpawnToolName', () => {
-  it('separates real launches from Codex control cards', () => {
-    for (const name of ['Task', 'Agent', 'subagent', 'collab:spawn', 'collab:spawnAgent']) {
+  it('separates real launches from Codex control calls', () => {
+    for (const name of ['Task', 'Agent', 'subagent', 'collab:spawn', 'collab:spawnAgent', 'collab:spawn_agent']) {
       expect(isSubagentSpawnToolName(name)).toBe(true);
     }
     for (const name of ['collab:wait', 'collab:sendInput', 'collab:resumeAgent', 'collab:closeAgent']) {
       expect(isSubagentSpawnToolName(name)).toBe(false);
-      expect(isAgentTaskToolName(name)).toBe(true);
+      expect(isAgentTaskToolName(name)).toBe(false);
     }
   });
 });
@@ -122,6 +150,62 @@ describe('normalizeAgentTaskUpdate', () => {
     const update = normalizeAgentTaskUpdate({ parentToolUseId: 'tu-9', status: 'failed' });
     expect(update).toMatchObject({ taskId: 'tu-9', parentToolUseId: 'tu-9', status: 'failed' });
   });
+
+  it('normalizes, bounds, and merges recentActivities and lastToolSummary cleanly', () => {
+    const rawActivities = Array.from({ length: 10 }, (_, idx) => ({
+      id: `item-${idx}`,
+      toolName: 'exec',
+      detail: `cmd-${idx}-${'x'.repeat(200)}`,
+      status: idx === 9 ? 'failed' : 'completed',
+      ...(idx === 9 ? { error: `err-${'y'.repeat(200)}` } : {}),
+    }));
+    const first = normalizeAgentTaskUpdate(
+      {
+        taskId: 'codex-1',
+        status: 'running',
+        lastToolName: 'exec',
+        lastToolSummary: `pnpm test ${'z'.repeat(200)}`,
+        recentActivities: [
+          { id: '', toolName: 'exec', status: 'running' },
+          { id: 'bad-status', toolName: 'exec', status: 'unknown' },
+          ...rawActivities,
+        ],
+      },
+      'codex',
+    )!;
+    expect(first.recentActivities).toHaveLength(6);
+    expect(first.recentActivities?.[0].id).toBe('item-0');
+    expect(first.recentActivities?.[0].detail?.length).toBeLessThanOrEqual(140);
+    expect(first.lastToolSummary?.length).toBeLessThanOrEqual(160);
+
+    const tokenOnly = mergeAgentTaskUpdate(
+      first,
+      normalizeAgentTaskUpdate({ taskId: 'codex-1', status: 'running', usage: { totalTokens: 900 } }, 'codex')!,
+    );
+    expect(tokenOnly.lastToolName).toBe('exec');
+    expect(tokenOnly.lastToolSummary).toBe(first.lastToolSummary);
+    expect(tokenOnly.recentActivities).toEqual(first.recentActivities);
+
+    const nextTool = mergeAgentTaskUpdate(
+      tokenOnly,
+      normalizeAgentTaskUpdate(
+        {
+          taskId: 'codex-1',
+          status: 'running',
+          lastToolName: 'sleep',
+          recentActivities: [{ id: 'sleep-1', toolName: 'sleep', status: 'running' }],
+        },
+        'codex',
+      )!,
+    );
+    expect(nextTool.lastToolName).toBe('sleep');
+    expect(nextTool.lastToolSummary).toBeUndefined();
+    expect(nextTool.recentActivities).toEqual([{ id: 'sleep-1', toolName: 'sleep', status: 'running' }]);
+
+    const model = buildAgentTaskCardModel({ toolName: 'collab:spawn', update: first });
+    expect(model.lastToolSummary).toBe(first.lastToolSummary);
+    expect(model.recentActivities).toEqual(first.recentActivities);
+  });
 });
 
 describe('deriveAgentTaskStatus', () => {
@@ -174,7 +258,6 @@ describe('deriveAgentTaskStatus', () => {
   });
 
   it('explicit stopped / failed terminal status survives a paired error result', () => {
-    // live 用户中断 + SDK <tool_use_error> 回执:显式 stopped 不得被降级成 failed。
     expect(deriveAgentTaskStatus('stopped', '<tool_use_error>Interrupted</tool_use_error>', {
       resultIsError: true,
     })).toBe('stopped');
@@ -299,11 +382,6 @@ describe('applyAgentTaskUpdateEvent', () => {
     expect(applyAgentTaskUpdateEvent(undefined, { status: 'running' }, 'codex', NOW)).toBeNull();
   });
 });
-
-// ---------------------------------------------------------------------------
-// workflow_progress:字段无公开契约(SDK .d.ts 未声明,CLI 运行时携带),入口
-// 必须防御收窄;CLI 对纯心跳帧节流省略整个数组 = 沿用上一帧,merge 不得清树。
-// ---------------------------------------------------------------------------
 
 describe('normalizeWorkflowProgressEntries', () => {
   it('非数组一律返回 undefined', () => {
@@ -471,9 +549,6 @@ describe('findAgentTaskUpdate', () => {
 });
 
 describe('buildAgentTaskCardModel', () => {
-  // Review #3024 (head 954ed53) P1: the shared card model must narrow
-  // `<tool_use_error>` by tool name like the desktop callers — PI subagent /
-  // Codex collab work products may legitimately start with that marker.
   it('does not project a PI subagent protocol-marker work product as failed', () => {
     const model = buildAgentTaskCardModel({
       toolName: 'subagent',
@@ -686,7 +761,6 @@ describe('buildAgentTaskCardModel', () => {
   });
 
   it('surfaces the codex spawn receipt as structured spawnedAgentName, not raw summary', () => {
-    // translator 约定:collab:spawn 的 tool_result 只放 agentPath(= input.name)。
     const model = buildAgentTaskCardModel({
       toolName: 'collab:spawn',
       toolInput: { name: '/root/survey_startup', agentThreadId: 't-2' },
@@ -694,15 +768,12 @@ describe('buildAgentTaskCardModel', () => {
     });
     expect(model.spawnedAgentName).toBe('survey_startup');
     expect(model.title).toBe('survey_startup');
-    // 裸路径不进 summary,各端用 spawnedAgentName 按 locale 组装句子。
     expect(model.summary).toBeUndefined();
     expect(model.status).toBe('completed');
     expect(model.provider).toBe('codex');
   });
 
   it('drops the spawn receipt once live subagent state exists (card parity with claude)', () => {
-    // 子线程送来 tokens / 工具数后,title + 运行状态已表达同样信息;再显示
-    // 「Subagent X 已启动」会让 codex 卡比 Claude 子代理卡多一行冗余文案。
     const model = buildAgentTaskCardModel({
       toolName: 'collab:spawn',
       toolInput: { name: '/root/survey_startup', agentThreadId: 't-2' },
@@ -716,7 +787,6 @@ describe('buildAgentTaskCardModel', () => {
       },
     });
     expect(model.spawnedAgentName).toBeUndefined();
-    // 裸 agentPath 同样不许漏进 summary。
     expect(model.summary).toBeUndefined();
     expect(model.status).toBe('running');
     expect(model.totalTokens).toBe(1200);
@@ -764,15 +834,11 @@ describe('isSubagentResultError', () => {
   });
 
   it('returns false for generic <error> prefix (too generic for work product)', () => {
-    // A subagent returning <error>校验报告</error> as valid output must not be
-    // misclassified as failure. Only <tool_use_error> is a reliable protocol marker.
     expect(isSubagentResultError('<error>Transport failure</error>')).toBe(false);
     expect(isSubagentResultError('<error>校验报告</error>')).toBe(false);
   });
 
   it('returns false for JSON with error-looking fields (authority boundary)', () => {
-    // Subagent result content is arbitrary user work product.
-    // Fields like "errors", "status", "stderr" are data, not execution signals.
     expect(isSubagentResultError('{"errors":["not found"]}')).toBe(false);
     expect(isSubagentResultError('{"status":"failed"}')).toBe(false);
     expect(isSubagentResultError('{"stderr":"something went wrong"}')).toBe(false);
@@ -795,8 +861,6 @@ describe('isClaudeSubagentToolName', () => {
   });
 
   it('rejects tools whose successful output may legitimately start with <tool_use_error>', () => {
-    // 后台 Bash 把该标记当搜索命中打印、PI subagent / Codex collab 透传工作产物时,
-    // 按 Claude 协议收口会把成功任务误标成 failed。
     expect(isClaudeSubagentToolName('Bash')).toBe(false);
     expect(isClaudeSubagentToolName(PI_SUBAGENT_TOOL_NAME)).toBe(false);
     expect(isClaudeSubagentToolName('collab:spawn')).toBe(false);

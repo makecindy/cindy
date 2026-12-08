@@ -8,7 +8,7 @@ import type { XdtHelperHistoryDeps } from "./_history_types.js";
 import { resolveHistoryScope } from "./_history_scope.js";
 import { errorPayload, okPayload } from "./_payload.js";
 
-export type HistoryQueryTool = "list_sessions" | "search_chat_history";
+export type HistoryQueryTool = "list_sessions" | "search_chat_history" | "list_teammates";
 export interface HistoryDevice {
   deviceId: string;
   deviceName: string;
@@ -51,7 +51,6 @@ export function historyPayload(
   return value as Record<string, unknown>;
 }
 
-/** Qualify only Session identities; source-local cursors and message IDs stay opaque. */
 export function qualifyHistoryPayload(
   value: Record<string, unknown>,
   deviceId: string,
@@ -59,6 +58,9 @@ export function qualifyHistoryPayload(
 ): Record<string, unknown> {
   if (value.ok !== true) return value;
   const qualify = (id: string) => `${deviceId}::${id}`;
+  if (Array.isArray(value.relationships)) return { ...value, relationships: value.relationships.map((link: Record<string, unknown>) => ({
+    ...link, sessionId: qualify(String(link.sessionId)),
+  })) };
   if (Array.isArray(value.sessions)) {
     return {
       ...value,
@@ -148,7 +150,6 @@ export function registerHistoryDevicesTool(
   });
 }
 
-/** Reuses the same local tool handler on both hosts, without a second query/formatting implementation. */
 export async function queryHistoryDevices(
   registry: XdtHelperToolRegistry,
   deps: HistoryDeviceToolDeps,
@@ -175,7 +176,6 @@ export async function queryHistoryDevices(
       "INVALID_ARGS",
       "跨设备翻页请使用对应组的 deviceId 和 nextCursor。",
     );
-  // Qualified IDs must be routed to exactly their source. Never search a same-named local ID.
   const requested = args.session_ids as string[] | undefined;
   if (args.device === "all" && requested?.length)
     return errorPayload(
@@ -215,7 +215,6 @@ export async function queryHistoryDevices(
   if (!targets.length)
     return errorPayload("NOT_FOUND", "设备不在当前账号的可访问设备列表中。");
   const groups: Record<string, unknown>[] = [];
-  // Small bounded batches, no persistent state, background retries or new connections outside existing policy.
   for (let start = 0; start < targets.length; start += 3) {
     groups.push(
       ...(await Promise.all(

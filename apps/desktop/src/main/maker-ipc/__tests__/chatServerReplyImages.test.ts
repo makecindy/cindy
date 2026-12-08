@@ -5,7 +5,7 @@ const f = vi.hoisted(() => ({ realpath: vi.fn(), stat: vi.fn(), canRead: vi.fn()
 vi.mock('node:fs/promises', () => ({ default: { stat: f.stat, realpath: f.realpath } }));
 vi.mock('../../cindy-media/taskImageDelivery.js', () => ({ materializeTaskImageTextResult: f.materialize }));
 vi.mock('../../cindy-media/ledger.js', () => ({ sessionCanRead: f.canRead }));
-vi.mock('../../cindy-media/blobStore.js', async original => ({ ...await original<typeof import('../../cindy-media/blobStore.js')>(), resolveSafe: f.resolve }));
+vi.mock('../../cindy-media/blobStore.desktop.js', async original => ({ ...await original<typeof import('../../cindy-media/blobStore.desktop.js')>(), resolveSafe: f.resolve }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: f.db }) }));
 import { materializeTaskImageMarkdown } from '../../cindy-media/taskImageMarkdown.js';
 import { prepareChatReplyImages } from '../chatServerReplyImages.js';
@@ -13,8 +13,6 @@ const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 const other = `cindy-media://blobs/${'b'.repeat(64)}.png`;
 const rich = (...ops: Record<string, unknown>[]) => '```cindy-ui\n' + ops.map((op, i) =>
   JSON.stringify({ version: 1, seq: i + 1, op: 'create', id: `n${i}`, ...op })).join('\n') + '\n```';
-// Unit: public preparation entry; fake ledger/files isolate authorization and
-// Markdown collection from settlement. Actual task importer has its own tests.
 describe('generated reply image attachments', () => {
   beforeEach(() => {
     vi.resetAllMocks(); f.realpath.mockImplementation(async (source: string) => source); f.canRead.mockResolvedValue(true);
@@ -64,8 +62,6 @@ describe('generated reply image attachments', () => {
     expect(f.realpath).not.toHaveBeenCalled();
   });
 
-  // #6892: the production prepare entry must treat final component images as deliveries,
-  // while ignoring code examples and removed/obsolete nodes. Ledger and FS stay boundary fakes.
   it('delivers the same managed image from Markdown, components, or both without duplication', async () => {
     const component = rich({ kind: 'image', props: { src: url, alt: 'Diagram' } });
     for (const source of [`![Diagram](${url})`, component, `${component}\n![Diagram](${url})`]) {
@@ -88,6 +84,15 @@ describe('generated reply image attachments', () => {
     expect(result.text).toBe(source);
     expect(f.canRead.mock.calls.map(call => call[0])).toEqual(['a'.repeat(64), 'b'.repeat(64)]);
   });
+  it('delivers a task-owned video once and refuses it when the task loses ownership', async () => {
+    const video = url.replace('.png', '.mp4');
+    const source = rich({ kind: 'video', props: { src: video } }, { kind: 'video', props: { src: video } });
+    f.resolve.mockReturnValue({ absPath: path.resolve('fixture', 'video.mp4'), mimeType: 'video/mp4' });
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn());
+    expect(result.attachments).toEqual([expect.objectContaining({ url: video, mimeType: 'video/mp4', path: null })]);
+    f.canRead.mockResolvedValue(false);
+    await expect(prepareChatReplyImages(source, 'lane', vi.fn())).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+  });
   it('ignores code/text/src examples while collecting real image nodes', async () => {
     const source = rich(
       { kind: 'code', props: { text: `![example](${other})`, src: other } },
@@ -107,8 +112,6 @@ describe('generated reply image attachments', () => {
     expect(result.attachments.map(image => image.url)).toEqual([url]);
     expect(result.text).toBe(component + '\nAgain');
   });
-  // #7492 P1: file URLs were skipped with a successful empty delivery. Exercise
-  // the public prepare entry and real Markdown importer; only byte/ledger boundaries are fakes.
   it.each(['encoded', 'literal spaces', 'localhost'])('imports a component file URL with %s through the existing checks', async form => {
     const sourcePath = path.resolve('fixture', '图片 [copy] #1 %.png');
     const fileUrl = pathToFileURL(sourcePath).href;

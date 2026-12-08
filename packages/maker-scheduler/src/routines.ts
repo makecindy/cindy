@@ -2,16 +2,6 @@ import type { AgentKind, PreRunHookConfig, PreRunPluginConfig, Schedule } from "
 import { normalizePreRunPlugin } from "./types.js";
 import { nextRun } from "./engine/cron.js";
 
-/** Sources describe events, independently of the connector transporting them. */
-export interface RoutineSource {
-  id: string;
-  name: string;
-  events: Array<{ type: string; name: string; fields: string[] }>;
-  status: "listening" | "disconnected" | "error";
-  lastEventAt?: number;
-}
-
-/** The host supplies source identity; publishers cannot choose a target Bot or prompt. */
 export interface RoutineEvent {
   id: string;
   type: string;
@@ -37,19 +27,8 @@ export type RoutineTrigger =
       }>;
     };
 
-/** Host-owned rules: per-teammate follow-up and nightly learning. */
 export type RoutineBuiltin = "follow-up" | "nightly-learning";
 
-/**
- * Earlier releases stored the daily todo check as a host-owned rule. It is now an ordinary,
- * editable routine; loading drops the flag and keeps the rule, its choices and history.
- */
-export const LEGACY_TODO_CHECK_BUILTIN = "todo-check";
-
-/** Stable error prefix for attempts to delete or rewrite a host-owned routine. */
-export const BUILTIN_ROUTINE_ERROR = "BUILTIN_ROUTINE";
-
-/** A routine's explicit choice; null/absence follows its companion's choice. */
 export interface RoutineModel {
   agentKind: AgentKind;
   agentDeviceId?: string | null;
@@ -59,26 +38,14 @@ export interface RoutineModel {
   fastMode?: Schedule['fastMode'];
 }
 
-/** How a routine carries context from one trigger to the next. */
 export type RoutineSessionMode = "persistent" | "fresh";
 
-/** Delivery is separate from execution: no second model call unless explicitly selected. */
 export type RoutineDelivery =
   | { kind: 'companion'; mode: 'direct' | 'process' }
   | { kind: 'im'; targetId: string }
   | { kind: 'none' };
 
-/** Host-resolved destinations; IDs are opaque and contain no credentials. */
-export interface RoutineDeliveryTarget {
-  id: string;
-  channel: string;
-  name: string;
-  recipient: string;
-}
-
-/** A single standing instruction, with OR-combined time and event triggers. */
 export interface Routine {
-  /** Derived by the engine, never accepted as configuration. */
   activity?: "queued" | "running";
   id: string;
   botId: string;
@@ -86,28 +53,13 @@ export interface Routine {
   prompt: string;
   enabled: boolean;
   triggers: RoutineTrigger[];
-  /** Omitted on legacy rules: preserve their existing silent behavior; new omissions persist false. */
   silentWhenIdle?: boolean;
-  /** null explicitly removes the check; omission preserves it on older clients. */
   preRunHook?: PreRunHookConfig | null;
-  /** Plugin pre-run check; null removes it, omission preserves it on older clients. */
   preRunPlugin?: PreRunPluginConfig | null;
-  /** Omission preserves saved settings when an older client edits a rule. */
   modelOverride?: RoutineModel | null;
-  /** Omission keeps the legacy persistent routine lane. */
   sessionMode?: RoutineSessionMode;
-  /** Omission preserves saved choices; ordinary routines default to their initiating companion. */
   delivery?: RoutineDelivery;
-  /**
-   * 宿主内置规则（每个伙伴一条的「跟进」与「夜间学习」）。由宿主模板生成，不接受用户/模型
-   * 改写指令与触发条件、不能删除；可暂停（enabled），普通 Agent 规则可单独选模型。可选字段：旧数据与旧客户端缺省即普通规则，
-   * state 版本不变。
-   */
   builtin?: RoutineBuiltin;
-  /**
-   * 内置规则的宿主模板版本（可选，只由 ensureBuiltin 写）。版本变化时 ensure 一定重写规则；
-   * 旧数据缺省视为与任何显式版本不同，下次 ensure 补写。
-   */
   builtinVersion?: number;
   revision: number;
   createdAt: number;
@@ -119,6 +71,32 @@ export type RoutineInput = Pick<
   "name" | "prompt" | "enabled" | "triggers" | "silentWhenIdle" | "preRunHook" | "preRunPlugin" | "modelOverride"
   | "sessionMode" | "delivery"
 >;
+
+export interface RoutineRun {
+  id: string;
+  routineId: string;
+  revision: number;
+  triggerIds: string[];
+  events: Array<{ sourceId: string; event: RoutineEvent }>;
+  status:
+    "queued" | "running" | "success" | "failed" | "interrupted" | "cancelled" | "skipped";
+  createdAt: number;
+  finishedAt?: number;
+  error?: string;
+  scheduleRunId?: string;
+  sessionId?: string;
+  resultText?: string;
+  delivery?: { status: 'delivered' | 'failed' | 'suppressed'; error?: string };
+}
+
+export interface RoutineState {
+  version: 1;
+  routines: Routine[];
+  runs: RoutineRun[];
+  receipts: Record<string, number>;
+  next: Record<string, number>;
+  pausedBotIds?: string[];
+}
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -133,7 +111,6 @@ function string(value: unknown, max: number): string {
   return value;
 }
 
-/** Validate on the host boundary as well as when restoring persisted definitions. */
 export function parseRoutineInput(value: unknown): RoutineInput {
   const input = record(value);
   if (typeof input.enabled !== "boolean")
@@ -260,7 +237,6 @@ export function parseRoutineInput(value: unknown): RoutineInput {
   };
 }
 
-/** Event payloads are bounded data, never an alternate instruction or tool call. */
 export function parseRoutineEvent(value: unknown): RoutineEvent {
   const event = record(value);
   const rawData = record(event.data);
@@ -312,53 +288,4 @@ export function parseRoutineEvent(value: unknown): RoutineEvent {
       ? {}
       : { originRoutineId: string(event.originRoutineId, 128) }),
   };
-}
-
-/** Exact source/type/scope filtering happens before any model execution. */
-export function matchesRoutineEvent(
-  routine: Routine,
-  sourceId: string,
-  event: RoutineEvent,
-): string[] {
-  if (!routine.enabled || event.originRoutineId === routine.id) return [];
-  return routine.triggers
-    .filter((trigger) => {
-      if (
-        trigger.kind !== "event" ||
-        trigger.sourceId !== sourceId ||
-        trigger.eventType !== event.type
-      )
-        return false;
-      return trigger.filters.every((filter) => {
-        const actual =
-          filter.field === "subject"
-            ? event.subject
-            : Object.hasOwn(event.data, filter.field)
-              ? event.data[filter.field]
-              : undefined;
-        if (actual === undefined) return false;
-        switch (filter.operator) {
-          case "equals":
-            return String(actual) === filter.value;
-          case "not-equals":
-            return String(actual) !== filter.value;
-          case "contains":
-            return String(actual).includes(filter.value);
-        }
-      });
-    })
-    .map((trigger) => trigger.id);
-}
-
-export function nextRoutineTriggerAt(
-  trigger: RoutineTrigger,
-  from: number,
-): number | undefined {
-  if (trigger.kind === "event") return undefined;
-  if (trigger.kind === "once") return trigger.at > from ? trigger.at : undefined;
-  return trigger.kind === "interval"
-    ? trigger.anchorMs === undefined ? from + trigger.intervalMs
-      : trigger.anchorMs > from ? trigger.anchorMs
-        : trigger.anchorMs + (Math.floor((from - trigger.anchorMs) / trigger.intervalMs) + 1) * trigger.intervalMs
-    : nextRun(trigger.expression, from, trigger.timezone);
 }

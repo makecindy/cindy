@@ -1,10 +1,5 @@
-/**
- * handler 单测(不联网):mock global fetch,验证
- *   - prefs(effort / fast)→ 上游请求体的 reasoning.effort / service_tier 映射
- *   - 上游 SSE → Anthropic SSE 的端到端写回(经真实 ServerResponse)
- *   - count_tokens 本地估算、no-provider 400、buildHeaders 失败 502、未实现 wireProtocol fail-fast
- */
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createResponsesHandler, type BridgeSessionPrefs, type ResponsesBridgeHandler } from '../handler.js';
@@ -28,7 +23,6 @@ const OK_SSE = [
   JSON.stringify({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } }),
 ];
 
-/** 原样投递一段 SSE 文本(用于构造跨多行 data: 的事件)。 */
 function rawStream(text: string): ReadableStream<Uint8Array> {
   const enc = new TextEncoder();
   return new ReadableStream({
@@ -49,7 +43,6 @@ function providerConfig(overrides?: Partial<BridgeProviderConfig>): BridgeProvid
   };
 }
 
-/** 经真实 HTTP 往返调 handler(拿真 ServerResponse,断言写回字节)。 */
 async function invoke(
   handler: ResponsesBridgeHandler,
   body: unknown,
@@ -67,7 +60,6 @@ async function invoke(
   const addr = server.address();
   const port = typeof addr === 'object' && addr ? addr.port : 0;
   try {
-    // 用 node:http 直连 harness —— 全局 fetch 已被 stub 成 mock 上游,不能拿来打 harness。
     return await new Promise<{ status: number; text: string; headers: Record<string, string | string[] | undefined> }>((resolve, reject) => {
       const req = httpRequest({ hostname: '127.0.0.1', port, method: 'POST', path: '/' }, (res) => {
         const chunks: Buffer[] = [];
@@ -95,6 +87,37 @@ afterEach(() => {
 });
 
 describe('createResponsesHandler', () => {
+  it.each([
+    { prefix: 'xai/', model: 'grok-4.7', upstreamBase: 'https://api.x.ai/v1' },
+    { prefix: 'chatgpt/', model: 'gpt-5.5', upstreamBase: 'https://chatgpt.com/backend-api/codex' },
+  ])('delivers Claude Code tool images to $prefix Responses', async ({ prefix, model, upstreamBase }) => {
+    const seen: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      seen.push({ url: String(url), body: JSON.parse(String(init.body)) });
+      return new Response(sse(OK_SSE), { headers: { 'content-type': 'text/event-stream' } });
+    }));
+    const result = await invoke(createResponsesHandler({ providers: [providerConfig({ prefix, upstreamBase })] }), {
+      model: prefix + model, stream: true, messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'read_image', name: 'Read', input: { file_path: '/fixture.png' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'read_image', content: [
+          { type: 'text', text: 'image loaded' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } },
+        ] }] },
+      ],
+    });
+    expect(result.status).toBe(200);
+    expect(result.text).toContain('message_stop');
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe(upstreamBase + '/responses');
+    expect(seen[0].body.input).toEqual([
+      { type: 'function_call', call_id: 'read_image', name: 'Read', arguments: '{"file_path":"/fixture.png"}' },
+      { type: 'function_call_output', call_id: 'read_image', output: [
+        { type: 'input_text', text: 'image loaded' },
+        { type: 'input_image', image_url: 'data:image/png;base64,AA==' },
+      ] },
+    ]);
+  });
+
   it.each(['max', 'ultra'])('honors declared %s capability without changing legacy providers', async (effort) => {
     const seen: Array<{ reasoning: { effort: string } }> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
@@ -121,7 +144,7 @@ describe('createResponsesHandler', () => {
     const r = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], stream: true }, { prefs: { fast: true, reasoningEffort: 'xhigh' } });
     expect(r.status).toBe(200);
     expect(r.text).toContain('message_start');
-    expect(r.text).toContain('"chatgpt/gpt-5.5"'); // message_start 回显带前缀 model(记账判据)
+    expect(r.text).toContain('"chatgpt/gpt-5.5"');
     expect(r.text).toContain('"service_tier":"priority"');
     expect(r.text).toContain('message_stop');
     expect(seen).toHaveLength(1);
@@ -130,7 +153,6 @@ describe('createResponsesHandler', () => {
     expect(seen[0].body.service_tier).toBe('priority');
     expect((seen[0].body.reasoning as Record<string, unknown>).effort).toBe('xhigh');
 
-    // fast=false / provider 无 fastServiceTier → 不发 service_tier。
     seen.length = 0;
     const standard = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], stream: true }, { prefs: { fast: false } });
     expect(seen[0].body.service_tier).toBeUndefined();
@@ -164,7 +186,7 @@ describe('createResponsesHandler', () => {
     }));
     const handler = createResponsesHandler({
       providers: [
-        providerConfig(), // chatgpt/:未声明 strictFunctionTools → 默认全 false
+        providerConfig(),
         providerConfig({ prefix: 'xai/', strictFunctionTools: () => true }),
       ],
     });
@@ -179,7 +201,6 @@ describe('createResponsesHandler', () => {
         },
       },
       {
-        // Edit 真实形态:optional replace_all → 即使 provider 启用也回落 strict:false
         name: 'Edit',
         input_schema: {
           type: 'object',
@@ -196,9 +217,7 @@ describe('createResponsesHandler', () => {
     expect(seen).toHaveLength(2);
     const strictOf = (body: Record<string, unknown>): Array<boolean | undefined> =>
       (body.tools as Array<{ strict?: boolean }>).map((t) => t.strict);
-    // xai/:合规工具 strict:true,不合规工具回落 false
     expect(strictOf(seen[0].body)).toEqual([true, false]);
-    // chatgpt/:provider 未启用 → 全 false
     expect(strictOf(seen[1].body)).toEqual([false, false]);
   });
 
@@ -221,7 +240,6 @@ describe('createResponsesHandler', () => {
     expect(r.status).toBe(200);
     expect(r.text).toContain('event: error');
     expect(r.text).toContain('no translatable SSE events');
-    // 上游正文前缀进错误信息:真实错误不再被空 200 掩盖。
     expect(r.text).toContain('prompt too large for context window');
     expect(warns).toContain('upstream 2xx with non-SSE content-type');
     expect(warns).toContain('upstream stream yielded no translatable events');
@@ -245,8 +263,6 @@ describe('createResponsesHandler', () => {
   it('已写出部分事件后断流 → error 事件收尾,不补 message_stop 伪装正常完成(#941 review)', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(
       (() => {
-        // pull 式逐块投递:start 里 enqueue 后立即 error 会按 Streams 规范丢弃整个
-        // 未读队列,前面的块根本到不了 handler。
         let step = 0;
         return new ReadableStream<Uint8Array>({
           pull(c) {
@@ -265,7 +281,6 @@ describe('createResponsesHandler', () => {
     const r = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], stream: true });
     expect(r.text).toContain('message_start');
     expect(r.text).toContain('upstream stream error: socket reset');
-    // 截断响应必须以 error 事件收尾,不能以 message_stop 伪装正常完成。
     expect(r.text).not.toContain('message_stop');
   });
 
@@ -313,10 +328,8 @@ describe('createResponsesHandler', () => {
 
     await invoke(handler, { model: 'xai/grok-4.5', messages: [], stream: true });
     expect(seen[0].body.tools).toEqual([{ type: 'x_search' }]);
-    // 门控拿到的是剥掉前缀与 [1m] 后缀的真实 model id。
     expect(askedModels).toEqual(['grok-4.5']);
 
-    // 编码模型:门控返回空 → 完全不发 tools。
     seen.length = 0;
     await invoke(handler, { model: 'xai/grok-code-fast', messages: [], stream: true });
     expect(seen[0].body.tools).toBeUndefined();
@@ -373,15 +386,10 @@ describe('createResponsesHandler', () => {
       { type: 'text', text: 'hello' },
       { type: 'tool_use', id: 'call_1', name: 'Bash', input: { command: 'pwd' } },
     ]);
-    // 上游恒流式:codex 对 stream:false 返 400 `{"detail":"Stream must be set to true"}`,
-    // 非流式只体现在**下游**表示上。本用例同时覆盖上游直接给 Responses JSON 的兼容路径。
     expect(seen[0]).toMatchObject({ body: { stream: true }, accept: 'text/event-stream' });
   });
 
   it('省略 stream 字段(cc 非流式 fallback 的真实形态)→ 返回 Message JSON,不回 SSE', async () => {
-    // Claude Code 的非流式 fallback 走 SDK 的 messages.create(),请求体**没有 stream 字段**
-    // (随包 cc 二进制实测)。按 `stream !== false` 判会把它误当流式、回 SSE,CLI 随即报
-    // "empty or malformed response (HTTP 200)" —— 正是用户截图那条。
     vi.stubGlobal('fetch', vi.fn(async () => new Response(sse(OK_SSE), {
       status: 200,
       headers: { 'content-type': 'text/event-stream' },
@@ -457,8 +465,6 @@ describe('createResponsesHandler', () => {
   });
 
   it.each([true, false, undefined])('多行 data: 按事件合并（stream=%s）', async (stream) => {
-    // SSE 规范允许同一事件由多条 data: 行组成(以 \n 拼接)。逐行独立 JSON.parse 会在
-    // 第一段就抛错,把一个合法响应变成 502。
     const body = [
       'event: response.created',
       'data: {"type":"response.created",',
@@ -508,7 +514,6 @@ describe('createResponsesHandler', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(stream, {
       headers: { 'content-type': 'text/event-stream' },
     })));
-    // A byte per chunk splits JSON, CRLF and the multibyte text at every boundary.
     for (const byte of encoder.encode(OK_SSE.slice(0, 3).map(event => frame(event.replace('hi', '你好🌿'))).join(''))) {
       upstream.enqueue(Uint8Array.of(byte));
     }
@@ -575,7 +580,6 @@ describe('createResponsesHandler', () => {
   });
 
   it('resets the event limit at each blank line, including within one large chunk', async () => {
-    // More than the per-event limit overall; each complete event is below it.
     const padding = ': ' + 'x'.repeat(9 * 1024 * 1024) + '\n';
     const body = OK_SSE.map(event => `${padding}data: ${event}\n\n`).join('');
     vi.stubGlobal('fetch', vi.fn(async () => new Response(rawStream(body), {
@@ -783,5 +787,82 @@ describe('createResponsesHandler', () => {
     expect(() => createResponsesHandler({
       providers: [providerConfig({ wireProtocol: 'openai-chat' as never })],
     })).toThrow(/wireProtocol/);
+  });
+});
+
+describe('properties from fix history', () => {
+  const ending = fc.constantFrom('completed' as const, 'failed' as const, 'truncated' as const);
+  it('any SSE framing and byte chunking yields exactly the upstream text, and failures never end as success', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.array(fc.string({ unit: 'grapheme', maxLength: 6 }), { minLength: 1, maxLength: 4 }),
+      fc.record({
+        newline: fc.constantFrom('\n', '\r\n'),
+        multiline: fc.boolean(),
+        eventLines: fc.boolean(),
+        comments: fc.boolean(),
+        contentType: fc.boolean(),
+        stream: fc.boolean(),
+      }),
+      ending,
+      fc.array(fc.nat(), { maxLength: 8 }),
+      async (deltas, format, end, cuts) => {
+        const nl = format.newline;
+        const events: Array<Record<string, unknown>> = [
+          { type: 'response.created', response: { id: 'r', model: 'gpt-5.5' } },
+          { type: 'response.output_item.added', output_index: 0, item: { type: 'message' } },
+          ...deltas.map((delta) => ({ type: 'response.output_text.delta', output_index: 0, delta })),
+          { type: 'response.output_item.done', output_index: 0, item: { type: 'message' } },
+        ];
+        if (end === 'completed') events.push({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } });
+        if (end === 'failed') events.push({ type: 'response.failed', response: { status: 'failed', error: { code: 'server_error', message: 'boom' } } });
+        const body = events.map((event) => {
+          const json = format.multiline ? JSON.stringify(event, null, 1) : JSON.stringify(event);
+          return (format.comments ? `: ping${nl}` : '')
+            + (format.eventLines ? `event: ${String(event.type)}${nl}` : '')
+            + json.split('\n').map((line) => `data: ${line}`).join(nl) + nl + nl;
+        }).join('') + (end === 'completed' ? `data: [DONE]${nl}${nl}` : '');
+        const bytes = new TextEncoder().encode(body);
+        const offsets = [...new Set(cuts.map((cut) => cut % (bytes.length + 1)))].sort((a, b) => a - b);
+        const pieces = [0, ...offsets].map((start, index, all) => bytes.subarray(start, all[index + 1] ?? bytes.length));
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const piece of pieces) controller.enqueue(piece);
+            controller.close();
+          },
+        }), { status: 200, headers: format.contentType ? { 'content-type': 'text/event-stream' } : {} })));
+        const handler = createResponsesHandler({ providers: [providerConfig()] });
+        const result = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], ...(format.stream ? { stream: true } : {}) });
+        const text = deltas.join('');
+
+        if (!format.stream) {
+          if (end !== 'completed') {
+            expect(result.status).not.toBe(200);
+            return;
+          }
+          expect(result.status).toBe(200);
+          const message = JSON.parse(result.text) as { content: Array<{ type: string; text?: string }> };
+          expect(message.content.filter((block) => block.type === 'text').map((block) => block.text).join('')).toBe(text);
+          return;
+        }
+        expect(result.status).toBe(200);
+        const downstream = result.text.split('\n\n').filter(Boolean).map((frame) => ({
+          event: /^event: (.*)$/m.exec(frame)?.[1],
+          data: JSON.parse(/^data: (.*)$/m.exec(frame)?.[1] ?? 'null') as Record<string, unknown> | null,
+        }));
+        const streamed = downstream
+          .filter((frame) => frame.event === 'content_block_delta')
+          .map((frame) => (frame.data?.delta as { text?: string } | undefined)?.text ?? '')
+          .join('');
+        expect(streamed).toBe(text);
+        const stops = downstream.filter((frame) => frame.event === 'message_stop').length;
+        const errors = downstream.filter((frame) => frame.event === 'error').length;
+        if (end === 'completed') {
+          expect([stops, errors]).toEqual([1, 0]);
+        } else {
+          expect(errors).toBe(1);
+          expect(stops).toBe(0);
+        }
+      },
+    ), { seed: 0x5e06, numRuns: 80 });
   });
 });

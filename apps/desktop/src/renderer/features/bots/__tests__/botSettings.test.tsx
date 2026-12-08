@@ -6,9 +6,9 @@ import type { BotCapabilities, BotModelRoute, BotProfile } from '../botStore';
 import { MainViewHistoryContext, type MainViewHistory } from '@/contexts/MainViewHistoryContext';
 import type { CustomMcpListContext, CustomMcpListResult } from '../../../../shared/customMcp';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import type { ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
+import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
 
-// #6889 unit regression: the real settings picker must wait for crop
-// confirmation; the old upload-only assertion skipped cancellation entirely.
 vi.mock('@/components/settings/avatarCropImage', () => ({
   loadAvatarSource: async () => ({ bitmap: { close() {} }, size: { width: 800, height: 400 } }),
   exportAvatarCrop: async () => ({ blob: new Blob(['cropped'], { type: 'image/png' }) }),
@@ -16,6 +16,9 @@ vi.mock('@/components/settings/avatarCropImage', () => ({
 
 vi.mock('@/state/modelVisibilityPrefs', () => ({ migrateModelVisibilityDefaults: vi.fn() }));
 
+vi.mock('@/hooks/useControllableDevices', () => ({
+  useSelectableDevices: () => ({ devices: mocks.selectableDevices }),
+}));
 vi.mock('@/hooks/useProviderOnboarding', () => ({
   useProviderOnboarding: () => ({ visible: mocks.onboarding }),
 }));
@@ -25,7 +28,7 @@ vi.mock('@/components/onboarding/ConnectProviderCard', () => ({
 
 const translate = (key: string, opts?: Record<string, unknown>) =>
   key.startsWith('settings.builtinTools.plugins.') ? String(opts?.defaultValue ?? key) : opts ? `${key}:${JSON.stringify(opts)}` : key;
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'fixture-owner' }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'fixture-owner' }), useOptionalAuthDeviceId: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate, i18n: { language: 'en' } }) }));
 
 const mocks = vi.hoisted(() => {
@@ -34,7 +37,9 @@ const mocks = vi.hoisted(() => {
   navigate: vi.fn(),
   retryBotInvitation: vi.fn(async (_id: string) => {}),
   onboarding: false,
+  selectableDevices: [] as Array<{ deviceId: string; name: string; platform: string; online: boolean }>,
   readSession: sessionGet,
+  locationState: null as unknown,
   initialSearch: '' as string,
   listCustomMcpServers: vi.fn<(context?: CustomMcpListContext) => Promise<CustomMcpListResult>>(),
   getSession: sessionGet,
@@ -44,6 +49,8 @@ const mocks = vi.hoisted(() => {
   listToolsets: vi.fn(),
   profiles: [] as BotProfile[],
   profilesLoaded: true,
+  profileLoadError: false,
+  refreshBotProfiles: vi.fn(),
   params: {} as { botId?: string },
   availableVendors: new Set(['cc', 'codex', 'pi']),
   defaultModelChain: [] as BotModelRoute[],
@@ -59,6 +66,7 @@ const mocks = vi.hoisted(() => {
     avatarColor: 'violet',
   })),
   openPath: vi.fn(async (): Promise<{ success: boolean; error?: string }> => ({ success: true })),
+  projectRepository: vi.fn(),
   };
 });
 
@@ -70,6 +78,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
   return {
     ...actual,
     useParams: () => mocks.params,
+    useLocation: () => ({ state: mocks.locationState }),
     useNavigate: () => mocks.navigate,
     useSearchParams: () => {
       const [params, setParams] = useState(() => new URLSearchParams(mocks.initialSearch));
@@ -93,15 +102,14 @@ vi.mock('../botStore', () => ({
   setCanonicalBotSession: vi.fn(),
   useBotProfiles: () => mocks.profiles,
   hasLoadedBotProfiles: () => mocks.profilesLoaded,
+  useBotProfilesLoadState: () => mocks.profileLoadError ? 'error' : mocks.profilesLoaded ? 'ready' : 'pending',
+  refreshBotProfiles: mocks.refreshBotProfiles,
   canonicalBotSessionId: (bot: BotProfile) => bot.canonicalSessionId,
   getEffectiveBotModelChain: () => mocks.defaultModelChain,
   subscribeBotGlobalModel: (listener: () => void) => {
     mocks.modelListeners.add(listener);
     return () => mocks.modelListeners.delete(listener);
   },
-  useBotAutonomySettings: () => null,
-  setBotSchedulerBotId: vi.fn(),
-  resetBotAutonomySettings: vi.fn(),
 }));
 vi.mock('../BotLifecycleSettings', () => ({
   BotLifecycleSettings: () => <div data-testid="bot-lifecycle-settings" />,
@@ -115,15 +123,29 @@ vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ unifiedAgents, onUnifiedSelect, modelId, onEffortChange, onNavigateToProviders }: {
+  ModelSelector: ({ unifiedAgents, onUnifiedSelect, modelId, onEffortChange, onNavigateToProviders, pluginEngines, modelGroups }: {
     onNavigateToProviders?: () => void;
     modelId: string;
     onEffortChange: (effort: string) => void;
     unifiedAgents: string[];
     onUnifiedSelect: (selection: unknown) => void;
+    pluginEngines?: PluginEnginesPickerProps;
+    modelGroups?: ModelGroupsPickerProps;
   }) => <>{onNavigateToProviders && <button type="button" onClick={onNavigateToProviders}>connect-source</button>}<button data-testid="current-model" onClick={() => onEffortChange('high')}>{modelId}</button>{(['pi', 'codex'] as const).filter((engine) => unifiedAgents.includes(engine)).map((engine) => (
     <button key={engine} data-testid={engine === 'pi' ? 'model-selector' : 'codex-model-selector'} onClick={() => onUnifiedSelect({ engine, providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false })}>select-{engine}-model</button>
-  ))}<button data-testid="remote-model-selector" onClick={() => onUnifiedSelect({ engine: 'codex', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false, agentDevice: { deviceId: 'share:one' } })}>select-remote-model</button></>,
+  ))}<button data-testid="remote-model-selector" onClick={() => onUnifiedSelect({ engine: 'codex', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false, agentDevice: { deviceId: 'share:one' } })}>select-remote-model</button>
+    {pluginEngines?.onSelectMerged && (
+      <button type="button" onClick={() => {
+        pluginEngines.onSelectMerged?.({ providerId: 'acp-plugin:sample:engine', modelId: 'sample-model', deviceId: 'other-computer', effort: 'high' }, 'plugin-source');
+      }}>select-merged-plugin-model</button>
+    )}
+    {modelGroups?.onAttach && (
+      <button type="button" onClick={() => {
+        onUnifiedSelect({ engine: 'pi', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false });
+        modelGroups.onAttach?.({ type: 'route', id: 'builtin-source' }, 'high');
+      }}>select-merged-builtin-model</button>
+    )}
+  </>,
 }));
 vi.mock('@/hooks/useAvailableAgents', async () => {
   const { useSyncExternalStore } = await import('react');
@@ -160,7 +182,6 @@ vi.mock('../voice/CompanionVoiceSettings', () => ({
 
 import { BotsHomeView, BotSettings } from '../BotsHomeView';
 import { readBotSettingsPatch } from '../../../../main/localDb/ipc/botRemoteSettingsOps';
-import { normalizeBotProfileModelChain } from '../../../../shared/botModelChain';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
@@ -221,7 +242,6 @@ function renderSettings(overrides: Partial<BotProfile> = {}, initialSearch = 'se
   mocks.initialSearch = initialSearch;
   const onBack = vi.fn();
   const onOpenSession = vi.fn();
-  // The capability page asks before discarding an edited Skill, as in the app shell.
   const view = render(
     <BotSettings bot={bot(overrides)} onBack={onBack} onOpenSession={onOpenSession} />,
     { wrapper: ConfirmDialogProvider },
@@ -233,6 +253,7 @@ beforeEach(() => {
   mocks.navigate.mockReset();
   mocks.retryBotInvitation.mockClear();
   mocks.onboarding = false;
+  mocks.selectableDevices = [];
   mocks.readSession.mockReset();
   mocks.updateBotProfile.mockReset();
   mocks.updateBotProfile.mockImplementation(async (_id, patch) => ({
@@ -244,9 +265,13 @@ beforeEach(() => {
   mocks.openPath.mockReset();
   mocks.openPath.mockResolvedValue({ success: true });
   mocks.initialSearch = '';
+  mocks.locationState = null;
   mocks.profiles = [];
   mocks.profilesLoaded = true;
+  mocks.profileLoadError = false;
+  mocks.refreshBotProfiles.mockClear();
   mocks.params = {};
+  mocks.projectRepository.mockReset().mockResolvedValue('ready');
   mocks.availableVendors = new Set(['cc', 'codex', 'pi']);
   mocks.defaultModelChain = [];
   mocks.modelListeners.clear();
@@ -270,7 +295,7 @@ beforeEach(() => {
   ] }));
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     openPath: mocks.openPath,
-    localDb: { sessionsPush: { onPatched: mocks.onSessionPatched }, bots: { listSkills: vi.fn().mockResolvedValue([]) } },
+    localDb: { sessionsPush: { onPatched: mocks.onSessionPatched }, bots: { listSkills: vi.fn().mockResolvedValue([]), projectRepository: mocks.projectRepository } },
     maker: {
       onMcpChanged: mocks.onMcpChanged,
       listAgentSkills: mocks.listAgentSkills,
@@ -285,12 +310,83 @@ afterEach(() => {
   cleanup();
 });
 
+it('retains a long original and draft, offers full copy, and resumes saving after correction', async () => {
+  const original = 'x'.repeat(12001);
+  const writeText = vi.fn(async (_text: string) => undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  const view = renderSettings({ identitySource: original });
+  fireEvent.click(screen.getByRole('button', { name: 'bots.profile.personality' }));
+  const input = screen.getByRole('textbox', { name: 'bots.profile.personality' });
+  expect(input).toHaveProperty('value', original);
+  expect(screen.getByText('bots.profile.sourceLength:{"length":12001,"limit":12000}')).toBeTruthy();
+  expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+  const edited = 'y' + original.slice(1);
+  fireEvent.change(input, { target: { value: edited } });
+  await act(async () => { fireEvent.blur(input); });
+  expect(screen.queryByRole('button', { name: 'bots.autosave.retry' })).toBeNull();
+  expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.profile.sourceCopy' })); });
+  expect(writeText).toHaveBeenCalledWith(edited);
+  expect(screen.queryByRole('button', { name: 'chat.messageActionBar.copied' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.settingsBack' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'bots.memory.continueEditing' }));
+  expect(input).toHaveProperty('value', edited);
+  fireEvent.change(input, { target: { value: edited.slice(0, 12000) } });
+  await act(async () => { fireEvent.blur(input); });
+  expect(mocks.updateBotProfile).toHaveBeenCalledTimes(1);
+  expect(mocks.updateBotProfile).toHaveBeenCalledWith('bot-1', { identitySource: edited.slice(0, 12000) });
+  view.unmount();
+});
+
+it.each(['silent-drop', 'denied'] as const)('keeps the draft when clipboard write is %s', async failure => {
+  const original = 'x'.repeat(12001);
+  const writeText = vi.fn(async () => { if (failure === 'denied') throw new Error('write denied'); });
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  renderSettings({ identitySource: original });
+  fireEvent.click(screen.getByRole('button', { name: 'bots.profile.personality' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.profile.sourceCopy' })); });
+  if (failure === 'denied') expect(screen.getByText('chat.media.copyFailed')).toBeTruthy();
+  expect(writeText).toHaveBeenCalledWith(original);
+  expect(screen.queryByRole('button', { name: 'chat.messageActionBar.copied' })).toBeNull();
+  expect(screen.getByRole('textbox', { name: 'bots.profile.personality' })).toHaveProperty('value', original);
+  expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+});
+
+it('only discards an oversized edit on explicit confirmation and never resubmits on unmount', async () => {
+  const original = 'x'.repeat(12001);
+  const view = renderSettings({ identitySource: original });
+  fireEvent.click(screen.getByRole('button', { name: 'bots.profile.personality' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'bots.profile.personality' }), { target: { value: 'y' + original.slice(1) } });
+  fireEvent.click(screen.getByRole('button', { name: 'bots.settingsBack' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'bots.memory.discard' }));
+  await screen.findByRole('button', { name: 'bots.profile.personality' });
+  fireEvent.click(screen.getByRole('button', { name: 'bots.profile.personality' }));
+  expect(screen.getByRole('textbox', { name: 'bots.profile.personality' })).toHaveProperty('value', original);
+  view.unmount();
+  expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+});
+
 describe('Bot entry after deletion', () => {
   it('opens an ordinary teammate when Cindy is absent without flashing creation', () => {
     mocks.profiles = [bot()];
     render(<BotsHomeView />);
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1', { replace: true });
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('redirects /bots directly to the active canonical session when the entry target already has one', () => {
+    mocks.profiles = [
+      bot({
+        canonicalSessionId: 'session-1',
+        sessions: [{ id: 'session-1', kind: 'chat', role: 'canonical', status: 'active', title: 'PR steward', updatedAt: 1 }],
+      }),
+    ];
+    render(<BotsHomeView />);
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1/session/session-1', {
+      replace: true,
+      state: { botDirectEntry: true },
+    });
+    expect(mocks.readSession).not.toHaveBeenCalled();
   });
 
   it('prefers the last viewed ID over Cindy, independent of renamed profiles', () => {
@@ -320,6 +416,52 @@ describe('Bot entry after deletion', () => {
     expect(mocks.readSession).not.toHaveBeenCalled();
   });
 
+  it('offers read recovery without navigating or creating after a failed first roster read', () => {
+    mocks.profilesLoaded = false;
+    mocks.profileLoadError = true;
+    const view = render(<BotsHomeView />);
+    expect(screen.getByRole('alert').textContent).toContain('bots.rosterLoadFailed');
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.rosterReload' }));
+    expect(mocks.refreshBotProfiles).toHaveBeenCalledOnce();
+    mocks.profileLoadError = false;
+    mocks.profilesLoaded = true;
+    mocks.profiles = [bot()];
+    view.rerender(<BotsHomeView />);
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1', { replace: true });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('retains the creation draft after a loaded empty roster refresh fails', () => {
+    const view = render(<BotsHomeView />);
+    const name = screen.getByRole('textbox');
+    fireEvent.change(name, { target: { value: 'My draft buddy' } });
+    mocks.profileLoadError = true;
+    view.rerender(<BotsHomeView />);
+    expect(screen.getByRole('textbox')).toBe(name);
+    expect(screen.getByRole('textbox')).toHaveProperty('value', 'My draft buddy');
+    mocks.profileLoadError = false;
+    view.rerender(<BotsHomeView />);
+    expect(screen.getByRole('textbox')).toBe(name);
+    expect(screen.getByRole('textbox')).toHaveProperty('value', 'My draft buddy');
+  });
+
+  it('prioritizes initial roster recovery before provider onboarding', () => {
+    mocks.onboarding = true;
+    mocks.profilesLoaded = false;
+    mocks.profileLoadError = true;
+    const view = render(<BotsHomeView />);
+    expect(screen.getByRole('alert').textContent).toContain('bots.rosterLoadFailed');
+    expect(screen.queryByTestId('connect-provider-card')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.rosterReload' }));
+    expect(mocks.refreshBotProfiles).toHaveBeenCalledOnce();
+    mocks.profileLoadError = false;
+    mocks.profilesLoaded = true;
+    view.rerender(<BotsHomeView />);
+    expect(screen.getByTestId('connect-provider-card')).toBeTruthy();
+  });
+
   it('only shows creation once the loaded roster is empty', () => {
     mocks.params = { botId: 'deleted' };
     render(<BotsHomeView />);
@@ -329,42 +471,98 @@ describe('Bot entry after deletion', () => {
 });
 
 describe('Bot settings profile consolidation', () => {
-  it.each(['failed', 'welcome'] as const)('keeps model settings accessible while invitation is %s', async (stage) => {
+  it('does not turn a profile save into a model receipt when switching pages', async () => {
+    vi.useFakeTimers();
+    renderSettings();
+    const name = screen.getByLabelText('bots.nameLabel');
+    fireEvent.change(name, { target: { value: 'Updated name' } });
+    await act(async () => { fireEvent.blur(name); });
+    expect(screen.getByRole('status').textContent).toContain('bots.autosave.saved');
+    await act(async () => { fireEvent.click(screen.getByText('bots.settingsTabs.model')); });
+    expect(screen.getByRole('status').textContent).toContain('bots.autosave.saved');
+    expect(screen.getByRole('status').textContent).not.toContain('bots.autosave.savedModel');
+    expect(mocks.updateBotProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a reverted profile on screen after timeout and persists it after forced unmount', async () => {
+    vi.useFakeTimers();
+    let savedName = bot().name;
+    let finish!: () => void;
+    mocks.updateBotProfile.mockImplementation(async (_id, patch) => {
+      if (mocks.updateBotProfile.mock.calls.length === 1) {
+        await new Promise<void>(resolve => { finish = resolve; });
+      }
+      if (typeof patch.name === 'string') savedName = patch.name;
+      return { ...bot({ name: savedName }), currentVersion: 2 };
+    });
+    const beforeCloseRef = { current: null as (() => Promise<boolean>) | null };
+    const view = render(<BotSettings bot={bot()} onBack={vi.fn()} onOpenSession={vi.fn()} beforeCloseRef={beforeCloseRef} />,
+      { wrapper: ConfirmDialogProvider });
+    const name = screen.getByLabelText('bots.nameLabel');
+    fireEvent.change(name, { target: { value: 'Temporary edit' } });
+    fireEvent.blur(name);
+    await act(async () => {});
+    fireEvent.change(name, { target: { value: bot().name } });
+    let allowed: boolean | undefined;
+    await act(async () => { void beforeCloseRef.current!().then(value => { allowed = value; }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(allowed).toBe(false);
+    expect(screen.getByRole('alert').textContent).toContain('bots.autosave.unconfirmed');
+    expect(name).toHaveProperty('value', bot().name);
+    view.unmount();
+    await act(async () => { finish(); });
+    expect(mocks.updateBotProfile.mock.calls.map(([, patch]) => patch.name)).toEqual(['Temporary edit', bot().name]);
+    expect(savedName).toBe(bot().name);
+    renderSettings({ name: savedName });
+    expect(screen.getByLabelText('bots.nameLabel')).toHaveProperty('value', bot().name);
+    expect(mocks.updateBotProfile).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the current model read-only, says it follows the default, and opens the buddy model settings', async () => {
+    mocks.defaultModelChain = capabilities().modelChain;
+    renderSettings();
+    fireEvent.click(screen.getByText('bots.settingsTabs.model'));
+    const controls = within(screen.getByTestId('bot-primary-model-controls'));
+    expect(controls.getByTestId('current-model').textContent).toBe('claude-x');
+    expect(screen.getByText('bots.model.followsDefault')).toBeTruthy();
+    expect(screen.queryByText('bots.model.ownModel')).toBeNull();
+    expect(screen.getByText('bots.model.managedInSettings')).toBeTruthy();
+    fireEvent.click(controls.getByTestId('codex-model-selector'));
+    fireEvent.click(controls.getByTestId('remote-model-selector'));
+    await act(async () => {});
+    expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+    expect(screen.queryByText('bots.model.restoreDefault')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
+  });
+
+  it('says the buddy has its own model when an override is saved', () => {
+    const own = { ...capabilities().modelChain[0]!, model: 'own-model' };
+    renderSettings({ capabilities: capabilities({ modelChain: [own], modelChainOverride: [own] }) });
+    fireEvent.click(screen.getByText('bots.settingsTabs.model'));
+    expect(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('current-model').textContent).toBe('own-model');
+    expect(screen.getByText('bots.model.ownModel')).toBeTruthy();
+    expect(screen.queryByText('bots.model.followsDefault')).toBeNull();
+  });
+
+  it.each(['failed', 'welcome'] as const)('shows only the invitation header and keeps the read-only model page accessible while invitation is %s', async (stage) => {
+    mocks.defaultModelChain = capabilities().modelChain;
     renderSettings({ invitation: { stage }, canonicalSessionId: undefined });
+    expect(screen.getByText(/^bots\.invitation\.waiting:/)).toBeTruthy();
+    expect(screen.queryByRole('heading', { level: 1, name: 'PR steward' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'bots.profile.changeAvatar' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'bots.homeFolder.title' })).toBeTruthy();
     expect(screen.getByLabelText('bots.nameLabel')).toHaveProperty('readOnly', true);
     expect(screen.getByLabelText('bots.profile.summary')).toHaveProperty('readOnly', true);
     expect(screen.getByLabelText('bots.profile.personality')).toHaveProperty('readOnly', true);
     fireEvent.click(screen.getByRole('button', { name: 'bots.invitation.changeModel' }));
-    fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('codex-model-selector'));
-    await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalledWith('bot-1', expect.objectContaining({
-      capabilities: expect.objectContaining({ modelChainOverride: [expect.objectContaining({ model: 'custom-model', harness: 'codex' })] }),
-    })));
-  });
-
-  it('waits for the replacement model to be saved before retrying the same invitation', async () => {
-    let finishSave!: () => void;
-    mocks.updateBotProfile.mockImplementationOnce(async (_id, patch) => {
-      await new Promise<void>(resolve => { finishSave = resolve; });
-      return { id: 'bot-1', currentVersion: 2, ...patch };
-    });
-    renderSettings({ invitation: { stage: 'failed' } });
-    fireEvent.click(screen.getByRole('button', { name: 'bots.invitation.changeModel' }));
-    fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('codex-model-selector'));
-    fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
-    await waitFor(() => expect(finishSave).toBeTypeOf('function'));
-    expect(mocks.retryBotInvitation).not.toHaveBeenCalled();
-    await act(async () => finishSave());
-    await waitFor(() => expect(mocks.retryBotInvitation).toHaveBeenCalledWith('bot-1'));
-  });
-
-  it('does not retry with the old model when saving the replacement fails', async () => {
-    mocks.updateBotProfile.mockRejectedValue(new Error('save unavailable'));
-    renderSettings({ invitation: { stage: 'failed' } });
-    fireEvent.click(screen.getByRole('button', { name: 'bots.invitation.changeModel' }));
-    fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('codex-model-selector'));
-    fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
-    await screen.findByText('bots.invitation.retryFailed');
-    expect(mocks.retryBotInvitation).not.toHaveBeenCalled();
+    const controls = within(screen.getByTestId('bot-primary-model-controls'));
+    expect(controls.getByTestId('current-model').textContent).toBe('claude-x');
+    fireEvent.click(controls.getByTestId('codex-model-selector'));
+    await act(async () => {});
+    expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
   });
 
   it.each([true, false])('opens existing history without a model when onboarding is %s', async (onboarding) => {
@@ -381,6 +579,25 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByTestId('model-selector')).toBeNull();
     expect(createCanonicalSession).not.toHaveBeenCalled();
     expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+  });
+
+  it('preserves the source message jump when opening the canonical buddy task', async () => {
+    const existing = bot();
+    mocks.profiles = [existing];
+    mocks.params = { botId: existing.id };
+    mocks.locationState = {
+      searchJump: {
+        kind: 'conversation-search', sessionId: existing.canonicalSessionId,
+        messageId: 'source-message', messageIdKind: 'clientId',
+      },
+    };
+    mocks.readSession.mockResolvedValue({ id: existing.canonicalSessionId, status: 'active', source: 'bot' });
+
+    render(<BotsHomeView />);
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1/session/bot-1-chat', {
+      replace: true, state: mocks.locationState,
+    }));
   });
 
   it.each(['missing', 'archived', 'foreign'])('requires a model before rebuilding a %s canonical task', async (state) => {
@@ -410,6 +627,43 @@ describe('Bot settings profile consolidation', () => {
     await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalledWith(emptyBot.id, expect.objectContaining({
       capabilities: expect.objectContaining({ modelChainOverride: [expect.objectContaining({ model: 'custom-model', providerId: 'custom' })] }),
     })));
+  });
+
+  it.each([
+    ['plugin', { harness: 'acp', model: 'sample-model', providerId: 'acp-plugin:sample:engine', agentDeviceId: 'other-computer', modelGroup: 'plugin-source' }],
+    ['builtin', { harness: 'pi', model: 'custom-model', providerId: 'custom', modelGroup: 'builtin-source' }],
+  ])('saves the merged %s route in one update during empty-chain recovery', async (kind, selection) => {
+    const emptyBot = bot({
+      capabilities: capabilities({ modelChain: [], model: '' }),
+      sessions: [],
+      canonicalSessionId: undefined,
+    });
+    mocks.profiles = [emptyBot];
+    mocks.params = { botId: emptyBot.id };
+    mocks.selectableDevices = [{ deviceId: 'other-computer', name: 'Other computer', platform: 'win32', online: true }];
+    render(<BotsHomeView />);
+
+    fireEvent.click(screen.getByRole('button', { name: `select-merged-${kind}-model` }));
+
+    await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalledTimes(1));
+    const [[id, patch]] = mocks.updateBotProfile.mock.calls;
+    const route = { ...selection, effort: 'high', fastMode: false };
+    expect(id).toBe(emptyBot.id);
+    expect(patch.capabilities).toMatchObject({ modelChain: [route], modelChainOverride: [route] });
+    expect(patch.capabilities).not.toHaveProperty('modelGroup');
+  });
+
+  it('lets an empty-chain companion browse models when another computer is online', () => {
+    const emptyBot = bot({ capabilities: capabilities({ modelChain: [], model: '' }), sessions: [], canonicalSessionId: undefined });
+    mocks.profiles = [emptyBot];
+    mocks.params = { botId: emptyBot.id };
+    mocks.onboarding = true;
+    mocks.selectableDevices = [{ deviceId: 'other-computer', name: 'Other computer', platform: 'win32', online: true }];
+
+    render(<BotsHomeView />);
+
+    expect(screen.getByTestId('model-selector')).toBeTruthy();
+    expect(screen.queryByTestId('connect-provider-card')).toBeNull();
   });
 
   it('can connect a source from existing empty-chain recovery when onboarding is hidden', () => {
@@ -471,7 +725,6 @@ describe('Bot settings profile consolidation', () => {
       await waitFor(() => expect(createCanonicalSession).toHaveBeenCalledOnce());
       expect(screen.queryByTestId('model-selector')).toBeNull();
       expect(createCanonicalSession).toHaveBeenCalledWith(expect.objectContaining({ botId: emptyBot.id, expectedProfileVersion: 1 }));
-      // Further input refreshes while Main resolves the route must not restart creation.
       act(publish);
       expect(createCanonicalSession).toHaveBeenCalledOnce();
       await act(async () => release({ session: { id: 'recovered-chat', title: 'Recovered' } }));
@@ -512,127 +765,30 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('saves a task route with its own harness and restores inheritance without changing the primary', async () => {
-    mocks.defaultModelChain = capabilities().modelChain;
-    renderSettings();
-    fireEvent.click(screen.getByRole('button', { name: 'bots.settingsTabs.model' }));
-    const task = within(screen.getByTestId('bot-task-model-controls'));
-    await act(async () => { fireEvent.click(task.getByTestId('codex-model-selector')); });
-    await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalled());
-    const saved = mocks.updateBotProfile.mock.calls.at(-1)![1].capabilities;
-    expect(saved).toHaveProperty('taskModelOverride', { harness: 'codex', providerId: 'custom', model: 'custom-model', effort: 'high', fastMode: false });
-    expect(saved).not.toHaveProperty('modelChainOverride');
-    expect(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('current-model').textContent).toBe('claude-x');
-    mocks.updateBotProfile.mockClear();
-    await act(async () => { fireEvent.click(task.getByRole('button', { name: 'bots.model.inheritPrimary' })); });
-    await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalled());
-    expect(mocks.updateBotProfile.mock.calls.at(-1)![1].capabilities).toHaveProperty('taskModelOverride', null);
-    expect(task.getByTestId('current-model').textContent).toBe('claude-x');
+  it('drops an older controller\'s retired task model from a settings patch', () => {
+    const route = { harness: 'codex', model: 'm', providerId: 'p', effort: 'high', fastMode: false };
+    expect(readBotSettingsPatch({ capabilities: { memory: false, taskModelOverride: route } })).toEqual({ capabilities: { memory: false } });
+    expect(() => readBotSettingsPatch({ capabilities: { taskModelOverride: route } })).toThrow();
   });
 
-  // Unit regression: edit the actual form, pass its patch through the host's real
-  // admission/normalization, and reopen the saved profile. Picker-only tests missed
-  // the extra primary mirror rejected by the remote settings field contract.
-  it.each([0, 1])('saves route %i to a remote supplier and back, preserving the other route on reopen', async (index) => {
-    vi.useFakeTimers();
-    const primary: BotModelRoute = { harness: 'codex', model: 'primary', providerId: 'custom', effort: 'high', fastMode: false };
-    const fallback = { ...primary, model: 'backup' };
-    let saved = capabilities({ ...primary, modelChain: [primary, fallback], modelChainOverride: [primary, fallback] });
-    mocks.updateBotProfile.mockImplementation(async (_id, input) => {
-      const { acceptModelSelection: _action, ...patch } = input;
-      readBotSettingsPatch(patch);
-      saved = normalizeBotProfileModelChain({ ...saved, ...patch.capabilities as object }) as unknown as BotCapabilities;
-      return { ...bot({ capabilities: saved }), currentVersion: 2 };
-    });
-    const view = renderSettings({ capabilities: saved });
-    fireEvent.click(screen.getByText('bots.settingsTabs.model'));
-    fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getAllByTestId('remote-model-selector')[index]!);
-    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(saved.modelChain[index]).toMatchObject({ agentDeviceId: 'share:one', model: 'custom-model' });
-    expect(saved.modelChain[1 - index]).toEqual(index === 0 ? fallback : primary);
-    expect(saved.agentDeviceId ?? null).toBe(index === 0 ? 'share:one' : null);
-    view.unmount();
-    const reopened = renderSettings({ capabilities: saved });
-    fireEvent.click(screen.getByText('bots.settingsTabs.model'));
-    expect(within(screen.getByTestId('bot-primary-model-controls')).getAllByTestId('current-model')[index]!.textContent).toBe('custom-model');
-    fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getAllByTestId('codex-model-selector')[index]!);
-    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(saved.modelChain[index]?.agentDeviceId).toBeUndefined();
-    expect(saved.agentDeviceId ?? null).toBeNull();
-    expect(saved.modelChain[1 - index]).toEqual(index === 0 ? fallback : primary);
-    reopened.unmount();
-  });
-
-  it('clears the remote primary mirror when restoring local defaults', async () => {
-    vi.useFakeTimers();
-    const local: BotModelRoute = { harness: 'codex', model: 'default', providerId: 'custom', effort: 'high', fastMode: false };
-    const remote = { ...local, agentDeviceId: 'device-two' };
-    mocks.defaultModelChain = [local];
-    renderSettings({ capabilities: capabilities({ ...remote, modelChain: [remote], modelChainOverride: [remote] }) });
-    fireEvent.click(screen.getByText('bots.settingsTabs.model'));
-    fireEvent.click(screen.getByText('bots.model.restoreDefault'));
-    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
-    expect(mocks.updateBotProfile).toHaveBeenLastCalledWith('bot-1', expect.objectContaining({
-      capabilities: expect.objectContaining({ agentDeviceId: null, modelChainOverride: null, modelChain: [local] }),
-    }));
-  });
-
-  it('submits an explicit primary selection even when the configured route is unchanged', async () => {
-    const primary: BotModelRoute = { harness: 'pi', model: 'custom-model', providerId: 'custom', effort: 'high', fastMode: false };
-    const chain = [primary];
-    renderSettings({ capabilities: capabilities({ ...primary, modelChain: chain, modelChainOverride: chain,
-      modelOverride: { model: primary.model, providerId: primary.providerId, effort: primary.effort, fastMode: primary.fastMode } }) });
-    fireEvent.click(screen.getByRole('button', { name: 'bots.settingsTabs.model' }));
-    await act(async () => { fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('model-selector')); });
-    await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalledWith('bot-1', expect.objectContaining({
-      acceptModelSelection: true,
-    })));
-  });
-
-  // Unit regression: the autosave previously discarded every cause, so an invalid
-  // field and an offline host were indistinguishable. Exercise the real hook/UI.
   it.each([
     [createIpcError('INVALID_PARAMS', 'capabilities has an unsupported field'), 'ipcError.INVALID_PARAMS'],
     [createIpcError('INVALID_PARAMS', 'Model route unavailable'), 'ipcError.MODEL_SELECTION_UNAVAILABLE'],
     [createIpcError('DEVICE_LINK_DEVICE_OFFLINE', 'offline'), 'bots.profileSaveOffline'],
-    // Relay/link disconnects use a different IPC code from a known offline device.
     [createIpcError('DEVICE_LINK_NOT_CONNECTED', 'link not open'), 'bots.profileSaveOffline'],
     [createIpcError('DEVICE_LINK_TIMEOUT', 'timeout'), 'bots.remoteSettings.saveFailed'],
     [new Error('/private/profile.db failed'), 'bots.profileSaveFailed'],
   ])('shows a safe save failure reason and clears it after retry: %s', async (error, key) => {
     vi.useFakeTimers();
     mocks.updateBotProfile.mockRejectedValueOnce(error);
-    renderSettings({ capabilities: capabilities({ modelChainOverride: capabilities().modelChain }) });
-    fireEvent.click(screen.getByText('bots.settingsTabs.model'));
-    fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('remote-model-selector'));
+    renderSettings();
+    fireEvent.change(screen.getByLabelText('bots.nameLabel'), { target: { value: 'Renamed buddy' } });
     await act(async () => { await vi.runOnlyPendingTimersAsync(); });
     expect(screen.getByRole('alert').textContent).toContain(key);
     expect(screen.getByRole('alert').textContent).not.toContain('/private');
     await act(async () => { fireEvent.click(screen.getByText('bots.autosave.retry')); });
     expect(screen.queryByRole('alert')).toBeNull();
     expect(mocks.updateBotProfile).toHaveBeenCalledTimes(2);
-  });
-
-  it('keeps a same-model choice through a failed save and a newer host profile', async () => {
-    vi.useFakeTimers();
-    const primary: BotModelRoute = { harness: 'pi', model: 'custom-model', providerId: 'custom', effort: 'high', fastMode: false };
-    const config = (route: BotModelRoute) => capabilities({ ...route, modelChain: [route], modelChainOverride: [route],
-      modelOverride: { model: route.model, providerId: route.providerId, effort: route.effort, fastMode: route.fastMode } });
-    let rejectSave!: (error: Error) => void;
-    mocks.updateBotProfile.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSave = reject; }));
-    const view = renderSettings({ capabilities: config(primary) });
-    fireEvent.click(screen.getByRole('button', { name: 'bots.settingsTabs.model' }));
-    fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('model-selector'));
-    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    view.rerender(<BotSettings bot={bot({ currentVersion: 2, skills: ['release-check'],
-      capabilities: config({ ...primary, model: 'host-changed' }) })} onBack={view.onBack} onOpenSession={view.onOpenSession} />);
-    await act(async () => { rejectSave(new Error('Profile changed')); });
-    expect(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('current-model').textContent).toBe(primary.model);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.autosave.retry' })); });
-    expect(mocks.updateBotProfile).toHaveBeenLastCalledWith('bot-1', expect.objectContaining({ acceptModelSelection: true,
-      capabilities: expect.objectContaining({ modelChainOverride: [primary] }) }));
   });
 
   it('keeps a long description inside the single editable field', () => {
@@ -650,6 +806,24 @@ describe('Bot settings profile consolidation', () => {
     await waitFor(() => expect(mocks.openPath).toHaveBeenCalledWith('/managed/bots/bot-1'));
   });
 
+  it('shows the Git identity problem and retries only when requested', async () => {
+    let finish!: (value: string) => void;
+    mocks.projectRepository.mockResolvedValueOnce('needs-identity')
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    renderSettings();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.homeFolder.title' }));
+    await screen.findByText('bots.homeFolder.repository.needsIdentity');
+    expect(mocks.projectRepository).toHaveBeenCalledExactlyOnceWith('bot-1', false);
+    const retry = screen.getByRole('button', { name: 'bots.retry' });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(mocks.projectRepository).toHaveBeenLastCalledWith('bot-1', true);
+    expect(mocks.projectRepository).toHaveBeenCalledTimes(2);
+    await act(async () => finish('ready'));
+    expect(screen.getByText('bots.homeFolder.repository.ready')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+  });
+
   it('shows the open-folder failure in place', async () => {
     mocks.openPath.mockResolvedValue({ success: false, error: 'missing' });
     renderSettings();
@@ -658,27 +832,13 @@ describe('Bot settings profile consolidation', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('missing');
   });
 
-  it('keeps todos out of the routines page now that they live in 近况', async () => {
-    // 2026-10-21：待办只在聊天头部的近况里看、在对话里改；设置里的例行任务页不再列待办。
-    const api = window.electronAPI as unknown as Record<string, Record<string, unknown>>;
-    api.routines = {
-      list: vi.fn(async () => []), sources: vi.fn(async () => []),
-      history: vi.fn(async () => []), onChanged: vi.fn(() => () => undefined),
-    };
-    const list = vi.fn(async () => ({ items: [] }));
-    (api.localDb.bots as Record<string, unknown>).todos = { list };
-    mocks.initialSearch = 'settings=1&tab=growth';
-    render(<ConfirmDialogProvider><BotSettings bot={bot()} onBack={vi.fn()} onOpenSession={vi.fn()} /></ConfirmDialogProvider>);
-    fireEvent.click(screen.getByRole('button', { name: 'routines.title' }));
-    await waitFor(() => expect(api.routines.list).toHaveBeenCalled());
-    expect(screen.queryByRole('region', { name: 'teammateTodo.title' })).toBeNull();
-    expect(list).not.toHaveBeenCalled();
-  });
-
   it('starts at grouped settings and opens real inner pages without exposing hidden inputs', async () => {
-    renderSettings({}, 'settings=1&tab=growth');
+    renderSettings({ invitation: { stage: 'ready' } }, 'settings=1&tab=growth');
+    expect(screen.getByRole('heading', { level: 1, name: 'PR steward' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bots.profile.changeAvatar' })).toBeTruthy();
+    expect(screen.queryByText(/^bots\.invitation\.waiting:/)).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();
-    expect(screen.getByRole('button', { name: 'routines.title' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bots.historySearch.title' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'bots.profile.title' }));
     expect(screen.getByRole('textbox', { name: 'bots.nameLabel' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'bots.profile.changeAvatar' })).toBeTruthy();
@@ -691,7 +851,7 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByRole('textbox', { name: 'bots.nameLabel' })).toBeNull();
   });
 
-  it('lists messaging platforms after capabilities and opens it from the home row or a deep link', () => {
+  it('lists messaging platforms after capabilities and opens it from the home row or a deep link', async () => {
     const view = renderSettings();
     const rows = screen
       .getAllByRole('button')
@@ -699,20 +859,21 @@ describe('Bot settings profile consolidation', () => {
       .filter((text) => text === 'bots.capabilities.title' || text === 'bots.channels.title');
     expect(rows).toEqual(['bots.capabilities.title', 'bots.channels.title']);
     fireEvent.click(screen.getByRole('button', { name: 'bots.channels.title' }));
-    expect(screen.getByTestId('bot-channels-page').textContent).toBe('bot-1');
+    expect((await screen.findByTestId('bot-channels-page')).textContent).toBe('bot-1');
     expect(screen.getByRole('heading', { name: 'bots.channels.title' })).toBeTruthy();
     view.unmount();
 
     render(
       <BotSettings bot={bot()} initialPage="channels" onBack={vi.fn()} onOpenSession={vi.fn()} />,
+      { wrapper: ConfirmDialogProvider },
     );
-    expect(screen.getByTestId('bot-channels-page')).toBeTruthy();
+    expect(await screen.findByTestId('bot-channels-page')).toBeTruthy();
   });
 
   it('keeps the current inner page and its draft when saving before navigation fails', async () => {
     mocks.updateBotProfile.mockRejectedValue(new Error('offline'));
     const beforeCloseRef = { current: null as (() => Promise<boolean>) | null };
-    render(<BotSettings bot={bot()} onBack={vi.fn()} onOpenSession={vi.fn()} beforeCloseRef={beforeCloseRef} />);
+    render(<BotSettings bot={bot()} onBack={vi.fn()} onOpenSession={vi.fn()} beforeCloseRef={beforeCloseRef} />, { wrapper: ConfirmDialogProvider });
     fireEvent.click(screen.getByRole('button', { name: 'bots.profile.title' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'bots.nameLabel' }), { target: { value: 'Keep this draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'bots.settingsBack' }));
@@ -737,23 +898,19 @@ describe('Bot settings profile consolidation', () => {
 });
 
 describe('Bot settings unified autosave', () => {
-  it('clears an override with no default route and follows defaults when they recover', async () => {
+  it('follows defaults when they recover for a buddy with no own model, without saving', async () => {
     vi.useFakeTimers();
     const route = capabilities().modelChain[0]!;
-    const view = renderSettings({ capabilities: capabilities({ modelChainOverride: [route] }) });
-    fireEvent.click(screen.getByText('bots.model.restoreDefault'));
+    const view = renderSettings({ capabilities: capabilities({ modelChainOverride: null, modelChain: [], model: '' }) });
     await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
-    expect(mocks.updateBotProfile.mock.lastCall?.[1]).toMatchObject({
-      capabilities: { modelChainOverride: null, modelChain: [], model: '' },
-    });
-    const saves = mocks.updateBotProfile.mock.calls.length;
     act(() => {
       mocks.defaultModelChain = [{ ...route, model: 'recovered-model' }];
       for (const listener of mocks.modelListeners) listener();
     });
     expect(screen.getAllByTestId('current-model')[0]?.textContent).toBe('recovered-model');
+    expect(screen.getAllByText('bots.model.followsDefault').length).toBeGreaterThan(0);
     view.unmount();
-    expect(mocks.updateBotProfile).toHaveBeenCalledTimes(saves);
+    expect(mocks.updateBotProfile).not.toHaveBeenCalled();
   });
 
   it.each(['provider', 'runtime', 'global chain'] as const)(
@@ -781,18 +938,15 @@ describe('Bot settings unified autosave', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
       expect(mocks.updateBotProfile).not.toHaveBeenCalled();
       fireEvent.change(screen.getByLabelText('bots.nameLabel'), { target: { value: 'Pending name' } });
-      fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('current-model'));
       act(() => {
         mocks.defaultModelChain = [{ ...nextRoute, model: 'later-default' }];
         for (const listener of mocks.modelListeners) listener();
       });
-      expect(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('current-model').textContent).toBe('new-default');
+      expect(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('current-model').textContent).toBe('later-default');
       expect((screen.getByLabelText('bots.nameLabel') as HTMLInputElement).value).toBe('Pending name');
       await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
-      expect(mocks.updateBotProfile.mock.lastCall?.[1]).toMatchObject({
-        name: 'Pending name',
-        capabilities: { modelChainOverride: [{ ...nextRoute, effort: 'high' }] },
-      });
+      expect(mocks.updateBotProfile.mock.lastCall?.[1]).toMatchObject({ name: 'Pending name' });
+      expect((mocks.updateBotProfile.mock.lastCall?.[1] as { capabilities?: { modelChainOverride?: unknown } } | undefined)?.capabilities?.modelChainOverride).toBeUndefined();
       view.unmount();
     },
   );
@@ -821,7 +975,6 @@ describe('Bot settings unified autosave', () => {
       await vi.advanceTimersByTimeAsync(1600);
     });
     expect(mocks.updateBotProfile).toHaveBeenCalledTimes(1);
-    // Unedited identity and capabilities must not overwrite concurrent Bot updates.
     expect(mocks.updateBotProfile.mock.calls[0]?.[1]).toEqual({
       name: 'Release buddy',
       description: 'Own releases',
@@ -885,7 +1038,7 @@ describe('Bot settings unified autosave', () => {
     });
     renderSettings({ capabilities: capabilities({ memory: false }) });
     fireEvent.click(screen.getByRole('button', { name: 'bots.homeFolder.title' }));
-    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'bots.memory.enabled' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'bots.settingsBack' }));
     fireEvent.click(screen.getByRole('button', { name: 'bots.memory.title' }));
     expect(screen.getByText('bots.memory.disabledHint')).toBeTruthy();
@@ -924,14 +1077,12 @@ describe('settings text fields', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.profile.title' }));
     const name = screen.getByRole('textbox', { name: 'bots.nameLabel' });
     const summary = screen.getByLabelText('bots.profile.summary');
-    // A save already scheduled before the composition still fires, without the pinyin.
     fireEvent.change(summary, { target: { value: 'Own releases' } });
     fireEvent.compositionStart(name);
     fireEvent.change(name, { target: { value: 'PR stewardni' } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
-    // An explicit flush in the middle of the composition is held to the same snapshot.
     fireEvent.blur(summary);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -1051,27 +1202,6 @@ describe('same-Bot capability updates while editing settings', () => {
     },
   );
 
-  it('keeps a local model override and pending text when defaults change during catalog loading', async () => {
-    let finishOld!: (value: CustomMcpListResult) => void;
-    mocks.listCustomMcpServers.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }))
-      .mockResolvedValue(sseCatalog('codex'));
-    mocks.updateBotProfile.mockImplementation(() => new Promise(() => {}));
-    renderSettings();
-    await openCapabilities();
-    fireEvent.change(screen.getByLabelText('bots.nameLabel'), { target: { value: 'Pending name' } });
-    await act(async () => { fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('codex-model-selector')); });
-    const calls = mocks.listCustomMcpServers.mock.calls.length;
-    await act(async () => {
-      mocks.defaultModelChain = [{ ...capabilities().modelChain[0]!, model: 'later-default' }];
-      for (const listener of mocks.modelListeners) listener();
-      finishOld(sseCatalog('claude-code'));
-    });
-    expect(mocks.listCustomMcpServers).toHaveBeenCalledTimes(calls);
-    expect(mocks.listCustomMcpServers).toHaveBeenLastCalledWith(expect.objectContaining({ modelChain: [expect.objectContaining({ harness: 'codex', model: 'custom-model' })] }));
-    expect((screen.getByRole('switch', { name: /SSE Events/ }) as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText('bots.nameLabel') as HTMLInputElement).value).toBe('Pending name');
-  });
-
   it('uses the effective canonical fallback for every catalog despite a Claude primary', async () => {
     mocks.getSession.mockResolvedValue({ agentKind: 'cc', workingDir: '/bot/workspace', runtimeEffective: { agentKind: 'codex', model: 'codex-x', providerId: null, effort: 'medium', fastMode: false } });
     mocks.listCustomMcpServers.mockResolvedValue(sseCatalog('codex'));
@@ -1081,6 +1211,36 @@ describe('same-Bot capability updates while editing settings', () => {
     expect(mocks.listAgentSkills).toHaveBeenLastCalledWith('codex', expect.anything());
     expect(mocks.listToolsets).toHaveBeenLastCalledWith('/bot/workspace', true, expect.objectContaining({ agentKind: 'codex' }));
     expect((screen.getByRole('switch', { name: /SSE Events/ }) as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('loads selectable ACP skills while using the Pi toolset catalog', async () => {
+    mocks.getSession.mockResolvedValue({ agentKind: 'acp', workingDir: '/bot/workspace' });
+    mocks.listCustomMcpServers.mockResolvedValue({ agentKind: 'pi', engineKind: 'acp', servers: [] });
+    mocks.listAgentSkills.mockImplementation(async (kind) => ({
+      success: true,
+      skills: kind === 'acp'
+        ? [{ name: 'release-check' }, { name: 'same-name', description: 'ACP copy' }]
+        : [{ name: 'package-check', origin: 'package' }, { name: 'same-name', description: 'Package copy', origin: 'package' }],
+    }));
+    renderSettings({ skills: ['package-check'] });
+    await openCapabilities();
+    const packageSkill = screen.getByRole('switch', { name: 'package-check' });
+    expect(packageSkill.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(packageSkill);
+    await waitFor(() => expect(packageSkill.getAttribute('aria-checked')).toBe('false'));
+    fireEvent.click(packageSkill);
+    await waitFor(() => expect(packageSkill.getAttribute('aria-checked')).toBe('true'));
+    expect(screen.queryByText('bots.capabilities.notOnThisComputer')).toBeNull();
+    expect(screen.getAllByRole('switch', { name: 'same-name' })).toHaveLength(1);
+    expect(screen.getByText('Package copy')).toBeTruthy();
+    expect(mocks.listCustomMcpServers).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'acp' }));
+    expect(mocks.listAgentSkills).toHaveBeenCalledWith('acp', expect.objectContaining({ workingDir: '/bot/workspace' }));
+    expect(mocks.listToolsets).toHaveBeenCalledWith('/bot/workspace', true, expect.objectContaining({ agentKind: 'pi' }));
+    fireEvent.change(screen.getByPlaceholderText('bots.capabilities.search'), { target: { value: 'release-check' } });
+    const skill = screen.getByRole('switch', { name: 'release-check' });
+    expect(skill.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(skill);
+    await waitFor(() => expect(skill.getAttribute('aria-checked')).toBe('true'));
   });
 
   it('refreshes an open panel on pending fallback and ignores unrelated session pushes', async () => {
@@ -1114,7 +1274,6 @@ describe('same-Bot capability updates while editing settings', () => {
     let finishRefresh!: (result: CustomMcpListResult) => void;
     mocks.listCustomMcpServers.mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
     await act(async () => { mocks.onMcpChanged.mock.calls[0]![0](); });
-    // The old available catalog is invalidated immediately, while the selected ref stays removable.
     expect((screen.getByRole('switch', { name: /events/ }) as HTMLInputElement).disabled).toBe(false);
     await act(async () => { finishRefresh(change === 'deleted' ? { agentKind: 'claude-code', servers: [] }
       : { ...sseCatalog('claude-code'), servers: sseCatalog('claude-code').servers.map((entry) => ({ ...entry, available: false })) }); });
@@ -1176,22 +1335,6 @@ describe('same-Bot capability updates while editing settings', () => {
     expect(off).toHaveBeenCalledOnce();
   });
 
-  it('refreshes on a local model-chain edit and discards the preceding catalog response', async () => {
-    let finishOld!: (value: CustomMcpListResult) => void;
-    mocks.listCustomMcpServers.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }))
-      .mockResolvedValue(sseCatalog('codex'));
-    mocks.updateBotProfile.mockImplementationOnce(() => new Promise(() => {}));
-    renderSettings();
-    await openCapabilities();
-    await act(async () => { fireEvent.click(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('codex-model-selector')); });
-    expect(mocks.listCustomMcpServers).toHaveBeenLastCalledWith(expect.objectContaining({ modelChain: [expect.objectContaining({ harness: 'codex' })] }));
-    expect((screen.getByRole('switch', { name: /SSE Events/ }) as HTMLInputElement).disabled).toBe(true);
-    await act(async () => { finishOld(sseCatalog('claude-code')); });
-    expect((screen.getByRole('switch', { name: /SSE Events/ }) as HTMLInputElement).disabled).toBe(true);
-    expect(mocks.listAgentSkills).toHaveBeenCalledTimes(1);
-    expect(mocks.listAgentSkills).toHaveBeenLastCalledWith('codex', expect.anything());
-  });
-
   it('refreshes when the followed default model chain changes without reopening the panel', async () => {
     renderSettings();
     await openCapabilities();
@@ -1242,7 +1385,6 @@ describe('same-Bot capability updates while editing settings', () => {
     fireEvent.click(screen.getByRole('switch', { name }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(mocks.updateBotProfile).toHaveBeenLastCalledWith('bot-1', patch);
-    // Restore externally, then remove externally: re-adding must also be dirty.
     rerender({ ...selected, currentVersion: 3 });
     rerender({ ...empty, currentVersion: 4 });
     expect((screen.getByRole('switch', { name }) as HTMLButtonElement).getAttribute('aria-checked') === 'true').toBe(false);
@@ -1283,7 +1425,6 @@ describe('same-Bot capability updates while editing settings', () => {
     fireEvent.change(screen.getByLabelText('bots.profile.summary'), { target: { value: 'Own releases\n' } });
     await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
     expect(mocks.updateBotProfile).toHaveBeenLastCalledWith('bot-1', { description: 'Own releases' });
-    // The host stores the trimmed text; the field must not snap the caret back a line.
     view.rerender(<BotSettings bot={bot({ description: 'Own releases' })} onBack={view.onBack} onOpenSession={view.onOpenSession} />);
     await act(async () => {});
     expect((screen.getByLabelText('bots.profile.summary') as HTMLTextAreaElement).value).toBe('Own releases\n');
@@ -1339,13 +1480,13 @@ describe('same-Bot capability updates while editing settings', () => {
 
 it('opens voice settings from the companion settings list and supports the dedicated entry page', async () => {
   const companion = { ...bot(), canonicalSessionId: 'canonical-voice' };
-  const view = render(<BotSettings bot={companion} onBack={vi.fn()} onOpenSession={vi.fn()} />);
+  const view = render(<BotSettings bot={companion} onBack={vi.fn()} onOpenSession={vi.fn()} />, { wrapper: ConfirmDialogProvider });
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.settingsTitle' }));
-  expect(screen.getByTestId('companion-voice-settings').textContent).toBe(`${companion.id}:canonical-voice`);
+  expect((await screen.findByTestId('companion-voice-settings')).textContent).toBe(`${companion.id}:canonical-voice`);
   fireEvent.click(screen.getByRole('button', { name: 'bots.settingsBack' }));
   await waitFor(() => expect(screen.queryByTestId('companion-voice-settings')).toBeNull());
   expect(screen.getByRole('button', { name: 'bots.voiceMode.settingsTitle' })).toBe(document.activeElement);
   view.unmount();
-  render(<BotSettings bot={companion} initialPage="voice" onBack={vi.fn()} onOpenSession={vi.fn()} />);
-  expect(screen.getByTestId('companion-voice-settings')).toBeTruthy();
+  render(<BotSettings bot={companion} initialPage="voice" onBack={vi.fn()} onOpenSession={vi.fn()} />, { wrapper: ConfirmDialogProvider });
+  expect(await screen.findByTestId('companion-voice-settings')).toBeTruthy();
 });

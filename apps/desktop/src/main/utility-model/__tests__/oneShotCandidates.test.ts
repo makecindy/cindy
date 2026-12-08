@@ -1,5 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+const usageSink = vi.hoisted(() => ({ record: vi.fn(async () => {}), close: vi.fn(), begin: vi.fn() }));
+import { saveAuxiliaryModelSettings } from '../../maker-ipc/auxiliary-model-settings.js';
+vi.mock('../../app-settings/runtime.js', () => ({ registerRuntimeSettingsSection: vi.fn() }));
+vi.mock('../../cindyAiProviderName.js', () => ({ getCindyAiProviderName: () => 'Cindy AI' }));
+vi.mock('../oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+const writeChain = vi.hoisted(() => vi.fn());
+vi.mock('../auxiliary-model-settings-store.js', () => ({ writeAuxiliaryModelSettingsPatch: writeChain }));
+vi.mock('../../usage/auxiliaryUsage.js', () => ({
+  createAuxiliaryUsageRecorder: (attribution: unknown) => {
+    usageSink.begin(attribution);
+    return Object.assign(usageSink.record, { close: usageSink.close });
+  },
+}));
 const localReady = vi.hoisted(() => vi.fn(async () => {}));
+const acquireAccount = vi.hoisted(() => vi.fn(async (): Promise<import('../../subscription-accounts/runtime.js').SubscriptionAccountLease | null> => null));
+const poolMembership = vi.hoisted(() => ({ provider: 'pool-a' }));
+const projectedCatalog = vi.hoisted(() => vi.fn<() => import('@cindy/model-providers').Catalog | undefined>());
+vi.mock('../../subscription-accounts/placement.js', () => ({ accountProviderId: () => poolMembership.provider }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: acquireAccount }));
+vi.mock('../../maker-host/createDesktopProviderService.js', async () => {
+  const { getActiveCatalog } = await import('../../maker-host/active-catalog.js');
+  return { getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog() };
+});
 vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaReadyForSession: localReady }));
 
 vi.mock('electron', () => ({
@@ -40,6 +63,7 @@ vi.mock('../resolveAuxiliaryModelChain.js', () => ({
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => ownerState.key,
+  getActiveDataOwnerPushStamp: () => ({ dataOwnerId: ownerState.key, ownerGeneration: 1 }),
   isAppSessionBoundaryPending: () => ownerState.pending,
 }));
 
@@ -52,13 +76,15 @@ vi.mock('../../maker-host/anthropic-responses-bridge-host.js', () => ({
   getChatgptBridgeAuthForDispatch: vi.fn(),
 }));
 
-vi.mock('../../maker-host/grok-oauth-login.js', () => ({
+vi.mock('../../maker-host/grok-oauth-login.desktop.js', () => ({
   getGrokAccessToken: vi.fn(),
   getGrokOAuthCredentialGeneration: vi.fn(() => 0),
 }));
 
-vi.mock('../../maker-host/generic-oauth.js', () => ({
+vi.mock('../../maker-host/generic-oauth.desktop.js', () => ({
   readCachedGenericOAuthAccessToken: vi.fn(),
+  readGenericOAuthAccessToken: vi.fn(),
+  getGenericOAuthLoginGeneration: vi.fn(() => 0),
 }));
 
 vi.mock('../../maker-host/active-catalog.js', () => ({
@@ -88,8 +114,6 @@ vi.mock('undici', async (importOriginal) => {
   return { ...actual, fetch: vi.fn() };
 });
 
-// SUT 链(maker-host/runtime-configs → effectiveXdGatewayBaseUrl)运行期读
-// model-access 下发的 endpoint;mock 成 fixture 值。
 vi.mock('../../model-access/effectiveEndpoint.js', async () => {
   const { TEST_XD_GATEWAY_BASE_URL } = await import('../../../test/vitest/clientEndpointsFixture');
   return { effectiveXdGatewayBaseUrl: () => TEST_XD_GATEWAY_BASE_URL };
@@ -100,9 +124,6 @@ vi.mock('../../model-access/gatewayKeyRejection.js', () => ({
 }));
 
 import type { Maker } from '@cindy/maker-core';
-// model-compat's own profile table; one test adds a temporary gateway-object
-// profile because the only real one (cline-pass) shares its address with a
-// conflicting profile and never resolves.
 import upstreamProfiles from '../../../../../../packages/model-compat/src/upstream-profiles.json';
 import { BUNDLED_CATALOG, buildUserProvider, type PiModelApi } from '@cindy/model-providers';
 import { DictationDictionaryAdvisor } from '@cindy/voice-input-core';
@@ -112,8 +133,8 @@ import { fetch as undiciFetch } from 'undici';
 import { getAppCapabilities } from '../../appCapabilities.js';
 import { readClaudeApiKey } from '../../maker-host/auth-adapters.js';
 import { getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch } from '../../maker-host/anthropic-responses-bridge-host.js';
-import { getGrokAccessToken, getGrokOAuthCredentialGeneration } from '../../maker-host/grok-oauth-login.js';
-import { readCachedGenericOAuthAccessToken } from '../../maker-host/generic-oauth.js';
+import { getGrokAccessToken, getGrokOAuthCredentialGeneration } from '../../maker-host/grok-oauth-login.desktop.js';
+import { readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken } from '../../maker-host/generic-oauth.desktop.js';
 import {
   getActiveCatalog,
   isXdGatewayPaymentRequiredRoute,
@@ -135,15 +156,18 @@ import {
   requestUtilityText,
   toAnthropicApiModelId,
 } from '../oneShotCandidates.js';
+import { __testing as health, dismissAuxiliaryModelNotice, setAuxiliaryModelHealthBroadcaster, getAuxiliaryModelHealthSnapshot } from '../auxiliary-model-health.js';
 import { resetUtilityReasoningMemory } from '../utilityReasoningPlan.js';
 import { AUTO_AUXILIARY_MODEL_CHAIN } from '../../../shared/auxiliaryModelChain.js';
+import { setAuxiliaryChainOutcomeListener } from '../auxiliaryChainOutcomeSink.js';
+import { trustedHttpError } from '../auxiliaryUpstreamError.js';
 
 const getProfiles = vi.mocked(getUtilityModelChainProfiles);
 const appCapabilities = vi.mocked(getAppCapabilities);
 const readKey = vi.mocked(readClaudeApiKey);
 const readCodexCreds = vi.mocked(getChatgptBridgeAuth);
 const readCodexDispatchAuth = vi.mocked(getChatgptBridgeAuthForDispatch);
-const codexAuthorizationCurrent = vi.fn((_providerId: string) => true);
+const codexAuthorizationCurrent = vi.fn<(providerId: string) => boolean>(() => true);
 const readGrokToken = vi.mocked(getGrokAccessToken);
 const grokCredentialGeneration = vi.mocked(getGrokOAuthCredentialGeneration);
 const readGenericOAuthToken = vi.mocked(readCachedGenericOAuthAccessToken);
@@ -167,6 +191,10 @@ function makerMock(authenticated: boolean): Maker {
 describe('utility one-shot candidates', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    health.reset();
+    acquireAccount.mockReset().mockResolvedValue(null);
+    projectedCatalog.mockReset();
+    poolMembership.provider = 'pool-a';
     fetchMock.mockReset();
     resetUtilityReasoningMemory();
     chainState.source = 'auto';
@@ -184,6 +212,7 @@ describe('utility one-shot candidates', () => {
     readGrokToken.mockRejectedValue(new Error('not authenticated'));
     grokCredentialGeneration.mockReturnValue(0);
     readGenericOAuthToken.mockReturnValue(null);
+    vi.mocked(readGenericOAuthAccessToken).mockImplementation(async (...args) => readGenericOAuthToken(...args));
     providerRouteMutationInProgress.mockReturnValue(false);
     providerRouteCredentialRevision.mockReturnValue(0);
     readCustomKey.mockReturnValue(null);
@@ -244,9 +273,567 @@ describe('utility one-shot candidates', () => {
 
     afterEach(() => { vi.useRealTimers(); });
 
+    it.each([
+      [403, JSON.stringify({ error: { message: 'This account only allows Codex official clients', trace: 'PRIVATE_ECHO' } }), 'This account only allows Codex official clients'],
+      [200, 'data: {"type":"response.failed","response":{"error":{"message":"Stream failed."}}}\n\n', 'Stream failed.'],
+      [200, 'event: error\ndata: {"type":"error",\ndata: "error":{"code":"insufficient_quota","message":"Allowance used."}}\n\n', 'Allowance used.'],
+      [200, 'event: error\rdata: {"code":"insufficient_quota",\rdata: "message":"Quota empty."}\r\r', 'Quota empty.'],
+      [429, '{"error":"insufficient_quota"}', undefined],
+      [403, 'Cannot process cedar.', undefined],
+      [403, 'Invalid input: “ Q7 ”', undefined],
+      [403, 'Unknown project Q7X.', undefined],
+      [403, '{"message":"  ","error":{"message":"Nested detail."}}', 'Nested detail.'],
+      [503, ': keep-alive', undefined],
+      [403, 'Denied Today!\nTry again later.', 'Denied Today!\nTry again later.'],
+      [403, JSON.stringify({ message: 'Forbidden', request: 'PRIVATE_ECHO' }), 'Forbidden'],
+      [403, 'x'.repeat(5000), undefined],
+      [401, JSON.stringify({ detail: { message: 'Invalid review-a-secret.' } }), 'Invalid [REDACTED].'],
+      [404, 'data: {"type":"response.failed","response":{"error":{"message":"Gone."}}}\n\n', 'Gone.'],
+      [429, 'Slow down', 'Slow down'],
+      [429, 'insufficient_quota', 'insufficient_quota'],
+      [503, '', undefined],
+      [500, '<html>PRIVATE_ECHO</html>', undefined],
+      [502, '{"request":{"message":"PRIVATE_ECHO"}}', undefined],
+      [502, 'Request: name this conversation', undefined],
+      [502, 'Cookie: PRIVATE_ECHO', undefined],
+      [502, 'Adapter in /home/example/adapter.js failed', undefined],
+      [502, 'Error\n    at update (internal.js:22:8)', undefined],
+      [503, 'a'.repeat(1200), 'a'.repeat(1024) + '…'],
+    ] as const)('shows only the safe provider message in the owner’s UI (case %#)', async (status, body, message) => {
+      const push = vi.fn();
+      setAuxiliaryModelHealthBroadcaster(push);
+      try {
+        fetchMock.mockImplementation(async url => String(url).includes('review-a')
+          ? new Response(body, { status }) as never : response('Short title'));
+        const result = await requestUtilityText(makerMock(true), 'name this conversation about project cedar Q7 Q7X please', { source: 'title', sessionId: 'chat' });
+        expect(result).toMatchObject({ ok: true, providerId: 'review-b' });
+        expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+        const [row] = getAuxiliaryModelHealthSnapshot();
+        expect(row).toMatchObject({ httpStatus: status, switchedToBackup: true,
+          status: ([401, 403, 404].includes(status) || body.includes('insufficient_quota')) ? 'isolated' : 'monitoring', failureCount: 1, attemptCount: 1 });
+        expect(row.upstreamMessage).toBe(message);
+        expect(getAuxiliaryModelHealthSnapshot()[0].upstreamMessage).toBe(message);
+        expect(getAuxiliaryModelHealthSnapshot('elsewhere')).toEqual([]);
+        expect(JSON.stringify([result, push.mock.calls])).not.toMatch(/upstreamMessage|PRIVATE_ECHO/);
+        if (message) expect(JSON.stringify([result, push.mock.calls])).not.toContain(JSON.stringify(message).slice(1, -1));
+        ownerState.key = 'owner-b';
+        expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      } finally {
+        setAuxiliaryModelHealthBroadcaster(undefined);
+      }
+    });
+
+    it.each(['auto', 'env', 'custom'] as const)('limits conversation alerts to committed custom routing (%s)', async source => {
+      vi.useFakeTimers();
+      chainState.source = source;
+      const push = vi.fn();
+      setAuxiliaryModelHealthBroadcaster(push);
+      let status = 503;
+      fetchMock.mockImplementation(async url => String(url).includes('review-a') && status !== 200
+        ? new Response(JSON.stringify({ error: { message: 'Local refusal.' } }), { status }) as never
+        : response('Short title'));
+      const title = () => requestUtilityText(makerMock(true), 'Name this chat', { source: 'title', sessionId: 'chat' });
+      try {
+        for (const failure of [503, 402]) {
+          health.reset();
+          push.mockClear();
+          status = failure;
+          const limit = failure === 402 ? 1 : 5;
+          for (let count = 1; count <= limit; count++) {
+            expect(await title()).toMatchObject({ ok: true, providerId: 'review-b' });
+            const expected = count === limit ? 'isolated' : count >= 3 ? 'warning' : 'monitoring';
+            expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: expected, failureCount: count, switchedToBackup: true });
+            expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+          }
+          status = 200;
+          vi.advanceTimersByTime(60_001);
+          expect(await title()).toMatchObject({ ok: true, providerId: 'review-a' });
+          expect(getAuxiliaryModelHealthSnapshot()[0]?.status).toBe('recovered');
+          expect(push.mock.calls.some(([, event]) => event.notify)).toBe(false);
+          expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+        }
+      } finally { setAuxiliaryModelHealthBroadcaster(undefined); }
+    });
+
+    it.each(['auto', 'custom'] as const)('debounces a complete %s outage, then silently clears it on backup success', async source => {
+      chainState.source = source;
+      vi.useFakeTimers();
+      const push = vi.fn();
+      setAuxiliaryModelHealthBroadcaster(push);
+      const unavailable = () => new Response('Service temporarily unavailable.', { status: 503 }) as never;
+      const title = () => requestUtilityText(makerMock(true), 'Create title', { source: 'title', sessionId: 'chat' });
+      try {
+        fetchMock.mockImplementation(async () => unavailable());
+        for (let n = 1; n <= 5; n++) {
+          expect((await title()).ok).toBe(false);
+          expect(getAuxiliaryModelHealthSnapshot('chat')).toHaveLength(source === 'custom' && n >= 3 ? 2 : 0);
+        }
+        expect(push.mock.calls.filter(([, e]) => e.notify)).toHaveLength(source === 'custom' ? 1 : 0);
+        expect(getAuxiliaryModelHealthSnapshot().every(row => row.status === 'isolated')).toBe(true);
+        vi.advanceTimersByTime(60_001);
+        const sent = Promise.withResolvers<void>();
+        const pending = Promise.withResolvers<Response>();
+        fetchMock.mockResolvedValueOnce(unavailable()).mockImplementationOnce(async () => {
+          sent.resolve(); return await pending.promise as never;
+        });
+        push.mockClear();
+        const running = title();
+        await sent.promise;
+        expect(push.mock.calls.filter(([, e]) => e.notify)).toEqual([]);
+        pending.resolve(response('Backup title'));
+        expect(await running).toMatchObject({ ok: true, providerId: 'review-b' });
+        expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+        expect(push.mock.calls.filter(([, e]) => e.notify)).toEqual([]);
+      } finally { setAuxiliaryModelHealthBroadcaster(undefined); }
+    });
+
+    it('attributes each complete outage to its own operation and conversation', async () => {
+      vi.useFakeTimers();
+      const push = vi.fn();
+      setAuxiliaryModelHealthBroadcaster(push);
+      const run = (sessionId: string, source: string, automaticTitle?: boolean) =>
+        requestUtilityText(makerMock(true), 'local input', { sessionId, source, automaticTitle });
+      try {
+        fetchMock.mockImplementation(async () => new Response('Insufficient balance.', { status: 402 }) as never);
+        await run('chat', 'title', true);
+        expect(getAuxiliaryModelHealthSnapshot('chat').map(row => row.operation)).toEqual(['auto-title', 'auto-title']);
+        expect(push.mock.calls.find(([, event]) => event.notify)?.[1]).toMatchObject({ sessionId: 'chat', operation: 'auto-title' });
+        await run('other', 'title');
+        await run('chat', 'task-summary');
+        expect(getAuxiliaryModelHealthSnapshot('chat').map(row => row.operation)).toEqual(['task-summary', 'task-summary']);
+        expect(getAuxiliaryModelHealthSnapshot('other').map(row => row.operation)).toEqual(['title', 'title']);
+        expect(getAuxiliaryModelHealthSnapshot().every(row => row.operation === undefined)).toBe(true);
+        await run('other', 'unrecognized private source');
+        expect(getAuxiliaryModelHealthSnapshot('other').map(row => row.operation)).toEqual([undefined, undefined]);
+        vi.advanceTimersByTime(60_001);
+        fetchMock.mockResolvedValue(response('A summary'));
+        await run('chat', 'task-summary');
+        const recovered = getAuxiliaryModelHealthSnapshot('chat');
+        expect(recovered[0].status).toBe('recovered');
+        expect(recovered[0].operation).toBeUndefined();
+        dismissAuxiliaryModelNotice('chat', recovered[0].noticeId!);
+        fetchMock.mockImplementation(async () => new Response('Denied', { status: 403 }) as never);
+        await run('chat', 'title');
+        expect(getAuxiliaryModelHealthSnapshot('chat')[0]?.operation).toBe('title');
+      } finally { setAuxiliaryModelHealthBroadcaster(undefined); }
+    });
+
+    it('dismisses only the displayed incident and keeps diagnostics until real recovery', async () => {
+      vi.useFakeTimers();
+      const title = (sessionId: string) => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId });
+      fetchMock.mockImplementation(async () => new Response('Insufficient balance.', { status: 402 }) as never);
+      await title('chat');
+      const incident = getAuxiliaryModelHealthSnapshot('chat')[0].noticeId!;
+      await title('other');
+      dismissAuxiliaryModelNotice('chat', incident);
+      expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+      expect(getAuxiliaryModelHealthSnapshot('other')).toHaveLength(2);
+      vi.advanceTimersByTime(60_001);
+      await title('chat');
+      expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+      expect(getAuxiliaryModelHealthSnapshot().map(row => row.failureCount)).toEqual([2, 2]);
+      vi.advanceTimersByTime(60_001);
+      fetchMock.mockResolvedValueOnce(response('New title'));
+      expect((await title('chat')).ok).toBe(true);
+      expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+      await title('chat');
+      dismissAuxiliaryModelNotice('chat', incident);
+      expect(getAuxiliaryModelHealthSnapshot('chat')).toHaveLength(2);
+      expect(getAuxiliaryModelHealthSnapshot('chat')[0].noticeId).not.toBe(incident);
+    });
+
+    it.each(['primary', 'backup'])('silently retires other chats’ outages on %s success', async winner => {
+      vi.useFakeTimers();
+      const title = (sessionId: string) => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId });
+      const denied = () => new Response('Insufficient balance.', { status: 402 }) as never;
+      const push = vi.fn();
+      setAuxiliaryModelHealthBroadcaster(push);
+      try {
+        fetchMock.mockImplementation(async () => denied());
+        await title('A');
+        const incident = getAuxiliaryModelHealthSnapshot('A')[0].noticeId;
+        vi.advanceTimersByTime(60_001);
+        push.mockClear();
+        if (winner === 'backup') fetchMock.mockResolvedValueOnce(denied());
+        fetchMock.mockResolvedValueOnce(response('Title'));
+        expect((await title('B')).ok).toBe(true);
+        expect(getAuxiliaryModelHealthSnapshot('A')).toEqual([]);
+        expect(push.mock.calls.some(([, e]) => e.sessionId === 'A' && e.removed)).toBe(true);
+        expect(push.mock.calls.some(([, e]) => e.notify)).toBe(false);
+        await title('A');
+        expect(getAuxiliaryModelHealthSnapshot('A')[0].noticeId).not.toBe(incident);
+      } finally { setAuxiliaryModelHealthBroadcaster(undefined); }
+    });
+
+    it('keeps a dismissal through 33 other chats until the saved chain works again', async () => {
+      vi.useFakeTimers();
+      const title = (sessionId: string) => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId });
+      fetchMock.mockImplementation(async () => new Response('Insufficient balance.', { status: 402 }) as never);
+      await title('A');
+      const incident = getAuxiliaryModelHealthSnapshot('A')[0].noticeId!;
+      dismissAuxiliaryModelNotice('A', incident);
+      for (let i = 0; i < 33; i++) await title('other-' + i);
+      await title('A');
+      expect(getAuxiliaryModelHealthSnapshot('A')).toEqual([]);
+      vi.advanceTimersByTime(60_001);
+      fetchMock.mockResolvedValueOnce(response('Title'));
+      await title('B');
+      await title('A');
+      expect(getAuxiliaryModelHealthSnapshot('A')[0].noticeId).not.toBe(incident);
+    });
+
+    it.each(['agent_unavailable', 'auth_probe_failed'] as const)('debounces a failed %s preparation before rechecking the route', async reason => {
+      vi.useFakeTimers();
+      chainState.refs = ['codex-gpt-5.4-mini'];
+      const maker = makerMock(true);
+      const available = vi.spyOn(maker, 'listAvailableAgents');
+      const auth = vi.mocked(maker.getAgentAuthState);
+      if (reason === 'agent_unavailable') available.mockReturnValue([]);
+      else auth.mockRejectedValue(new Error('fixture'));
+      const run = () => requestUtilityText(maker, 'Title', { source: 'title', sessionId: 'chat' });
+      for (let n = 1; n <= 5; n++) {
+        expect((await run()).ok).toBe(false);
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ reason, failureCount: n, attemptCount: n });
+        expect(getAuxiliaryModelHealthSnapshot('chat').map(row => row.status)).toEqual(n < 3 ? [] : [n === 5 ? 'isolated' : 'warning']);
+      }
+      await run();
+      expect(available).toHaveBeenCalledTimes(5);
+      expect(auth).toHaveBeenCalledTimes(reason === 'agent_unavailable' ? 0 : 5);
+      vi.advanceTimersByTime(60_001);
+      available.mockReturnValue(['codex']);
+      auth.mockResolvedValue({ authenticated: true });
+      expect((await run()).ok).toBe(true);
+      expect(getAuxiliaryModelHealthSnapshot('chat')[0].status).toBe('recovered');
+    });
+
+    it.each(['auto', 'custom'] as const)('keeps %s fallback success silent when the preferred auth probe fails', async source => {
+      chainState.source = source;
+      chainState.refs = ['codex-gpt-5.4-mini', chainState.refs[1]];
+      const maker = makerMock(true);
+      vi.mocked(maker.getAgentAuthState).mockRejectedValue(new Error('fixture'));
+      fetchMock.mockResolvedValue(response('Backup title'));
+      for (let i = 0; i < 6; i++) {
+        expect(await requestUtilityText(maker, 'Title', { source: 'title', sessionId: 'chat' })).toMatchObject({ ok: true });
+      }
+      expect(maker.getAgentAuthState).toHaveBeenCalledTimes(5);
+      expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'isolated', failureCount: 5, attemptCount: 5 });
+      expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+    });
+
+    it('discards a failed preparation if its caller cancels before the backup', async () => {
+      chainState.refs.unshift('codex-gpt-5.4-mini');
+      const maker = makerMock(true);
+      vi.mocked(maker.getAgentAuthState).mockRejectedValue(new Error('fixture'));
+      await requestUtilityText(maker, 'Title', {
+        source: 'title', sessionId: 'chat',
+        beforeDispatch: async route => route.providerId === 'openai',
+      });
+      expect(maker.getAgentAuthState).toHaveBeenCalledOnce();
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+    });
+
+    it('requires evidence from every saved route including unavailable credentials, and ignores cancellation', async () => {
+      readCustomKey.mockImplementation(id => id === 'review-a' ? null : 'review-b-secret');
+      const run = (signal?: AbortSignal) => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId: 'chat', signal });
+      fetchMock.mockResolvedValueOnce(response('Title'));
+      await run();
+      expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+      const cancel = new AbortController();
+      fetchMock.mockImplementationOnce(async () => {
+        cancel.abort();
+        return new Response('Denied.', { status: 403 }) as never;
+      });
+      await run(cancel.signal);
+      expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+      fetchMock.mockResolvedValueOnce(new Response('Denied.', { status: 403 }) as never);
+      await run();
+      expect(getAuxiliaryModelHealthSnapshot('chat').map(row => row.reason)).toEqual(['api_key_missing', 'permission_denied']);
+    });
+
+    it('does not surface an automatic warning on a successful title after saving the same models', async () => {
+      chainState.source = 'auto';
+      fetchMock.mockImplementation(async url => String(url).includes('review-a')
+        ? new Response('Service temporarily unavailable.', { status: 503 }) as never : response('Title'));
+      const title = () => requestUtilityText(makerMock(true), 'Name this chat', { source: 'title', sessionId: 'chat' });
+      for (let i = 0; i < 3; i++) await title();
+      expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('warning');
+      fetchMock.mockResolvedValue(response('Title'));
+      writeChain.mockImplementationOnce(async () => { chainState.source = 'custom'; });
+      expect((await saveAuxiliaryModelSettings({ models: chainState.refs }, new Set(chainState.refs), new Set(),
+        { maker: makerMock(true) })).ok).toBe(true);
+      await title();
+      expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+    });
+
+    it('keeps the old notice policy until save succeeds and ignores a late custom failure after reset', async () => {
+      const refs = [...chainState.refs];
+      const save = (models: string[]) => saveAuxiliaryModelSettings({ models }, new Set(refs), new Set(), { maker: makerMock(true) });
+      writeChain.mockImplementation(async ({ models }: { models?: string[] }) => {
+        chainState.source = models?.length ? 'custom' : 'auto';
+      });
+      const title = () => requestUtilityText(makerMock(true), 'Create title', { source: 'title', sessionId: 'chat' });
+      let status = 402;
+      fetchMock.mockImplementation(async () => status !== 200
+        ? new Response('Insufficient balance.', { status }) as never : response('Title'));
+      chainState.source = 'auto';
+      try {
+        expect((await save(refs)).ok).toBe(false);
+        await title();
+        expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+        status = 200;
+        expect((await save(refs)).ok).toBe(true);
+        expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+        status = 402;
+        await title();
+        expect((await save(refs.slice(0, 1))).ok).toBe(false);
+        expect(getAuxiliaryModelHealthSnapshot('chat')[0]?.status).toBe('isolated');
+        vi.useFakeTimers();
+        vi.advanceTimersByTime(60_001);
+        const pending = Promise.withResolvers<Response>();
+        const sent = Promise.withResolvers<void>();
+        fetchMock.mockImplementationOnce(async () => { sent.resolve(); return await pending.promise as never; });
+        const late = title();
+        await sent.promise;
+        expect((await save([])).ok).toBe(true);
+        pending.resolve(new Response('Insufficient balance.', { status: 402 }));
+        await late;
+        expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'isolated', httpStatus: 402 });
+      } finally { writeChain.mockReset(); }
+    });
+
+    it('discards a pending title from an earlier custom A after saving B and then A', async () => {
+      const refs = [...chainState.refs];
+      const pending = Promise.withResolvers<Response>();
+      const sent = Promise.withResolvers<void>();
+      fetchMock.mockImplementationOnce(async () => { sent.resolve(); return await pending.promise as never; })
+        .mockResolvedValue(response('Title'));
+      writeChain.mockImplementation(async ({ models }: { models: string[] }) => { chainState.refs = [...models]; });
+      try {
+        const title = requestUtilityText(makerMock(true), 'Create title', { source: 'title', sessionId: 'chat' });
+        await sent.promise;
+        for (const models of [[refs[1]], refs]) {
+          expect((await saveAuxiliaryModelSettings({ models }, new Set(refs), new Set(), { maker: makerMock(true) })).ok).toBe(true);
+        }
+        pending.resolve(new Response('Insufficient balance.', { status: 402 }));
+        await title;
+        expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
+      } finally { writeChain.mockReset(); }
+    });
+
+    it('does not attach a newly isolated credential to a previous conversation that skipped the old one', async () => {
+      const title = (sessionId: string) => requestUtilityText(makerMock(true), 'Create title', { source: 'title', sessionId });
+      fetchMock.mockResolvedValueOnce(new Response('First key', { status: 402 }) as never).mockResolvedValueOnce(response('Title'));
+      await title('first');
+      const pending = Promise.withResolvers<Response>();
+      const sent = Promise.withResolvers<void>();
+      fetchMock.mockImplementationOnce(async () => { sent.resolve(); return await pending.promise as never; });
+      const skipped = title('skipped');
+      await sent.promise;
+      providerRouteCredentialRevision.mockImplementation(id => Number(id === 'review-a'));
+      fetchMock.mockResolvedValueOnce(new Response('Second key', { status: 402 }) as never).mockResolvedValueOnce(new Response('Second backup failure', {status: 403}) as never);
+      await title('new');
+      pending.resolve(new Response(JSON.stringify({ choices: [{ message: { content: 'Title' } }] })));
+      await skipped;
+      expect(getAuxiliaryModelHealthSnapshot('new')[0]?.status).toBe('isolated');
+      expect(getAuxiliaryModelHealthSnapshot('skipped')).toEqual([]);
+    });
+
+    it.each([
+      ['openai-chat', '/chat/completions'],
+      ['openai-responses', '/responses'],
+      ['anthropic-messages', '/messages'],
+    ] as const)('returns the safe upstream message on %s without activating the draft', async (wire, suffix) => {
+      const provider = getActiveCatalog().providers[0]!;
+      const routing = provider.routing.codex!;
+      routing.wireProtocol = wire;
+      routing.headerOverride = { Authorization: 'Token example-private-value' };
+      readCustomKey.mockReturnValue(null);
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: {
+        message: 'Rejected example-private-value.', trace: 'PRIVATE_ECHO',
+      } }), { status: 403 }) as never);
+      const models = chainState.refs.slice(0, 1);
+      const saved = await saveAuxiliaryModelSettings({ models }, new Set(models), new Set(), { maker: makerMock(true) });
+      expect(saved).toEqual({ ok: false, model: models[0], reason: 'permission_denied', httpStatus: 403,
+        upstreamMessage: 'Rejected [REDACTED].' });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(String(fetchMock.mock.calls[0][0]).endsWith(suffix)).toBe(true);
+      expect(writeChain).not.toHaveBeenCalled();
+    });
+
+    it.each([[200, 'billed-model'], [429, 'billed-model'], [200, 'PRIVATE_ECHO']] as const)(
+      'meters rejected HTTP %s with reported model %s on the default title chain', async (status, reported) => {
+        chainState.refs = chainState.refs.slice(0, 1);
+        const models = getActiveCatalog().providers[0].models.codex!;
+        models.push({ ...models[0], id: 'billed-model' });
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ model: reported, error: { message: 'Not now.', trace: reported === 'PRIVATE_ECHO' ? 'x'.repeat(5000) : '' },
+          usage: { prompt_tokens: 5, completion_tokens: 2 } }), { status }) as never);
+        await requestUtilityText(makerMock(true), 'Create title', { source: 'title' });
+        expect(usageSink.record).toHaveBeenCalledWith(expect.objectContaining({ inputTokens: 5, outputTokens: 2 }),
+          expect.objectContaining({ providerId: 'review-a', model: reported === 'PRIVATE_ECHO' ? 'small' : reported }));
+        expect(JSON.stringify(usageSink.record.mock.calls)).not.toMatch(/PRIVATE_ECHO|Not now/);
+      });
+
+    it('requires returned title text before enabling a model', async () => {
+      const models = chainState.refs.slice(0, 1);
+      const save = () => saveAuxiliaryModelSettings({ models }, new Set(models), new Set(), { maker: makerMock(true) });
+      for (const payload of [
+        { usage: { completion_tokens: 3 } },
+        { choices: [{ message: { content: '' }, finish_reason: 'stop' }] },
+      ]) {
+        fetchMock.mockImplementation(async () => new Response(JSON.stringify(payload)) as never);
+        expect(await save()).toMatchObject({ ok: false, model: models[0] });
+        expect(writeChain).not.toHaveBeenCalled();
+      }
+      fetchMock.mockResolvedValue(response('Desk organization'));
+      expect(await save()).toMatchObject({ ok: true, tested: models });
+      expect(writeChain).toHaveBeenCalledExactlyOnceWith({ models }, expect.any(Function));
+    });
+
+    it('keeps a rejected backup out of settings, then saves both tested routes after a retry', async () => {
+      const save = () => saveAuxiliaryModelSettings({ models: chainState.refs }, new Set(chainState.refs), new Set(), { maker: makerMock(true) });
+      fetchMock.mockResolvedValueOnce(new Response('Denied', { status: 403 }) as never);
+      fetchMock.mockResolvedValueOnce(response('Title'));
+      await requestUtilityText(makerMock(true), 'title', { source: 'title' });
+      expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('isolated');
+      fetchMock.mockClear();
+      fetchMock.mockResolvedValueOnce(response('Title'));
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'This account only allows Codex official clients.' }), { status: 403 }) as never);
+      expect(await save()).toEqual({ ok: false, model: chainState.refs[1], reason: 'permission_denied', httpStatus: 403, upstreamMessage: 'This account only allows Codex official clients.' });
+      expect(writeChain).not.toHaveBeenCalled();
+      expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('isolated');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      fetchMock.mockResolvedValue(response('Title'));
+      expect(await save()).toEqual({ ok: true, tested: chainState.refs });
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('recovered');
+      expect(writeChain).toHaveBeenCalledExactlyOnceWith({ models: chainState.refs }, expect.any(Function));
+    });
+
+    it('refuses to commit the chain after a tested primary credential is edited', async () => {
+      fetchMock.mockResolvedValueOnce(response('Title')).mockImplementationOnce(async () => {
+        providerRouteCredentialRevision.mockImplementation(id => id === 'review-a' ? 1 : 0);
+        return response('Title');
+      });
+      await expect(saveAuxiliaryModelSettings({ models: chainState.refs }, new Set(chainState.refs),
+        new Set(), { maker: makerMock(true) })).rejects.toThrow(/connection changed/);
+      expect(writeChain).not.toHaveBeenCalled();
+    });
+
+    it('discards late failures and retired pauses after a route credential changes', async () => {
+      chainState.refs = chainState.refs.slice(0, 1);
+      const run = () => requestUtilityText(makerMock(true), 'Generate title', { source: 'title' });
+      fetchMock.mockImplementationOnce(async () => {
+        providerRouteCredentialRevision.mockReturnValue(1);
+        return new Response('Old key.', { status: 401 }) as never;
+      });
+      await run();
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      fetchMock.mockResolvedValueOnce(new Response('Current key.', { status: 401 }) as never);
+      await run();
+      expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('isolated');
+      providerRouteCredentialRevision.mockReturnValue(2);
+      fetchMock.mockResolvedValueOnce(response('Short title'));
+      expect(await run()).toMatchObject({ ok: true });
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+    });
+
+    it('keeps separate backup outcomes when another conversation skips a paused primary', async () => {
+      const run = (sessionId: string) => requestUtilityText(makerMock(true), 'Generate title', { source: 'title', sessionId });
+      fetchMock.mockResolvedValueOnce(new Response('Private diagnostic.', { status: 403 }) as never)
+        .mockResolvedValueOnce(response('Short title'));
+      await run('first');
+      fetchMock.mockResolvedValueOnce(new Response('Other diagnostic.', { status: 403 }) as never);
+      await run('second');
+      expect(getAuxiliaryModelHealthSnapshot('first')).toEqual([]);
+      const second = getAuxiliaryModelHealthSnapshot('second').find(row => row.providerId === 'review-a');
+      expect(second?.upstreamMessage).toBeUndefined();
+      expect(second?.switchedToBackup).toBe(false);
+    });
+
+    it('drops alerts after replacing the chain and ignores a slow save superseded by reset', async () => {
+      const [first, backup] = chainState.refs;
+      fetchMock.mockResolvedValueOnce(new Response('Denied', { status: 403 }) as never);
+      fetchMock.mockResolvedValueOnce(response('Short title'));
+      await requestUtilityText(makerMock(true), 'title', { source: 'title' });
+      expect(getAuxiliaryModelHealthSnapshot()[0].auxiliaryRef).toBe(first);
+      const pending = Promise.withResolvers<Response>();
+      const dispatched = Promise.withResolvers<void>();
+      fetchMock.mockImplementationOnce(async () => { dispatched.resolve(); return await pending.promise as never; });
+      const save = (models: string[]) => saveAuxiliaryModelSettings({ models }, new Set([first, backup]), new Set(), { maker: makerMock(true) });
+      const slow = save([first]);
+      await dispatched.promise;
+      chainState.refs = [backup];
+      await save([]);
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      pending.resolve(new Response(JSON.stringify({ choices: [{ message: { content: 'Title' } }] })));
+      await expect(slow).rejects.toThrow(/newer/);
+      expect(writeChain).toHaveBeenCalledExactlyOnceWith({ models: [] }, expect.any(Function));
+    });
+
+    it('reports a missing credential without counting a network attempt', async () => {
+      chainState.refs = chainState.refs.slice(0, 1);
+      readCustomKey.mockReturnValue(null);
+      await requestUtilityText(makerMock(true), 'title', { source: 'title' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ reason: 'api_key_missing', status: 'isolated', attemptCount: 0 });
+    });
+
+    it('preserves caller validation fallback without pausing a working transport', async () => {
+      chainState.refs = chainState.refs.slice(0, 1);
+      fetchMock.mockResolvedValue(response('Plain text'));
+      for (let i = 0; i < 5; i++) {
+        const result = await requestUtilityText(makerMock(true), 'Return JSON', { validateResponse: () => false });
+        expect(result.ok).toBe(false);
+      }
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      expect(await requestUtilityText(makerMock(true), 'Generate title', { source: 'title' })).toMatchObject({ ok: true });
+    });
+
+    it('records an actual transport timeout without showing a warning or counting a skipped candidate', async () => {
+      chainState.refs = chainState.refs.slice(0, 1);
+      fetchMock.mockRejectedValueOnce(new DOMException('PRIVATE_ECHO', 'AbortError'));
+      await requestUtilityText(makerMock(true), 'title', { source: 'title' });
+      expect(getAuxiliaryModelHealthSnapshot()[0].upstreamMessage).toBeUndefined();
+      expect(getAuxiliaryModelHealthSnapshot()).toMatchObject([{ reason: 'timeout', attemptCount: 1, status: 'monitoring' }]);
+    });
+
+    it('retries a paused single model on real demand and discards an old owner’s in-flight outcome', async () => {
+      chainState.refs = chainState.refs.slice(0, 1);
+      vi.useFakeTimers();
+      fetchMock.mockResolvedValueOnce(new Response('Forbidden', { status: 403 }) as never);
+      const run = () => requestUtilityText(makerMock(true), 'title', { source: 'title', sessionId: 'chat' });
+      await run();
+      await run();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'isolated', switchedToBackup: false, attemptCount: 1 });
+      vi.advanceTimersByTime(60_001);
+      fetchMock.mockResolvedValueOnce(response('Short title'));
+      await run();
+      expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ status: 'recovered', failureRate: 0.5 });
+      fetchMock.mockImplementationOnce(async () => {
+        ownerState.key = 'owner-b';
+        return new Response('Forbidden', { status: 403 }) as never;
+      });
+      await run();
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      fetchMock.mockResolvedValueOnce(response('New title'));
+      expect(await run()).toMatchObject({ ok: true });
+    });
+
     it.each(['auto', 'env'] as const)('does not use a %s auxiliary chain', (source) => {
       chainState.source = source;
       expect(createCustomAutoReviewFallback()).toBeUndefined();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(readCustomKey).not.toHaveBeenCalled();
+    });
+
+    it.each(['text', 'review'] as const)('does not reinterpret remote pins for %s', async consumer => {
+      chainState.refs = ['remote-cat:other:cat:review-a:codex:small'];
+      const result = consumer === 'text'
+        ? await requestUtilityText(makerMock(true), prompt)
+        : await createCustomAutoReviewFallback()!(prompt, options);
+      expect(result.ok).toBe(false);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(readCustomKey).not.toHaveBeenCalled();
     });
@@ -287,8 +874,6 @@ describe('utility one-shot candidates', () => {
     it('preserves the decision budget instead of consuming it on optional chat thinking', async () => {
       fetchMock.mockImplementation(async (_url, init) => {
         const body = JSON.parse(String(init?.body));
-        // A thinking-enabled upstream consumes the short output cap on reasoning,
-        // then returns no final answer. Disabling thinking leaves room for JSON.
         return response(body.thinking?.type === 'disabled' ? '{"verdict":"block"}' : '');
       });
 
@@ -362,6 +947,19 @@ describe('utility one-shot candidates', () => {
       expect(body).not.toHaveProperty('thinking');
     });
 
+    it.each([400, 422])('keeps HTTP %s quota ahead of parameter retries', async (status) => {
+      chainState.refs = ['cat:review-a:codex:small'];
+      fetchMock.mockImplementation(async () => new Response(
+        '{"error":{"type":"insufficient_balance_error","message":"PRIVATE_ECHO"}}', { status },
+      ) as never);
+      const result = await createCustomAutoReviewFallback()!(prompt, options);
+      expect(result).toMatchObject({ ok: false, attempts: [expect.objectContaining({
+        reason: 'http_error', httpStatus: status, quotaExhausted: true,
+      })] });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_ECHO');
+    });
+
     it('does not expand an exhausted custom chain into defaults or the gateway', async () => {
       readKey.mockReturnValue('gateway-key');
       readCustomKey.mockReturnValue(null);
@@ -390,8 +988,6 @@ describe('utility one-shot candidates', () => {
         fetchMock.mockResolvedValueOnce({
           ok: true,
           text: async () => {
-            // Logout/reconnect may leave the same token in a reader cache. The
-            // native authorization proof/generation must still invalidate it.
             codexAuthorizationCurrent.mockImplementation((id) => id !== providerId);
             grokCredentialGeneration.mockImplementation((id) => id === providerId ? 1 : 0);
             return JSON.stringify({ output_text: '{"verdict":"allow"}' });
@@ -471,8 +1067,6 @@ describe('utility one-shot candidates', () => {
         const provider = getActiveCatalog().providers[0]!;
         if (change === 'endpoint') provider.routing.codex!.upstream = 'https://replacement.example/v1';
         if (change === 'headers') provider.routing.codex!.headerOverride = { 'X-Tenant': 'other-tenant' };
-        // Credential edits and delete/recreate commit monotonic revisions even
-        // when the provider id, endpoint and visible descriptors stay identical.
         if (change === 'credential') providerRouteCredentialRevision.mockReturnValue(1);
         if (change === 'recreated') providerRouteCredentialRevision.mockReturnValue(2);
         if (change === 'mutation') providerRouteMutationInProgress.mockReturnValue(true);
@@ -718,6 +1312,53 @@ describe('utility one-shot candidates', () => {
       ],
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe('auxiliary health outcome', () => {
+    const outcomes: string[] = [];
+    beforeEach(() => {
+      outcomes.length = 0;
+      setAuxiliaryChainOutcomeListener((outcome) => { outcomes.push(outcome); });
+    });
+    afterEach(() => setAuxiliaryChainOutcomeListener(null));
+
+    it.each([
+      ['no candidate can run', () => makerMock(false), [] as string[], 'no_candidate'],
+      ['every candidate failed', () => {
+        const maker = makerMock(true);
+        vi.mocked(maker.oneShot).mockRejectedValueOnce(new Error('codex down'));
+        return maker;
+      }, ['codex-gpt-5.4-mini'], 'failed'],
+      ['a candidate answered', () => makerMock(true), ['codex-gpt-5.4-mini'], 'success'],
+    ] as const)('%s', async (_name, makeMaker, refs, expected) => {
+      if (refs.length) chainState.refs = [...refs];
+      await requestUtilityText(makeMaker(), 'hello');
+      expect(outcomes).toEqual([expected]);
+    });
+
+    it('stays silent when the caller rejects the final LiteLLM dispatch', async () => {
+      chainState.refs = ['litellm-gpt-5.4-mini'];
+      readKey.mockReturnValue('proxy-key');
+      const beforeDispatch = vi.fn<() => Promise<boolean>>()
+        .mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValue(false);
+
+      const result = await requestUtilityText(makerMock(false), 'superseded', { beforeDispatch });
+
+      expect(result.ok).toBe(false);
+      expect(beforeDispatch).toHaveBeenCalledTimes(3);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(outcomes).toEqual([]);
+    });
+
+    it('stays silent when the account changes during the request', async () => {
+      const maker = makerMock(true);
+      vi.mocked(maker.getAgentAuthState).mockImplementation(async () => {
+        ownerState.key = 'owner-b';
+        return { authenticated: true };
+      });
+      await requestUtilityText(maker, 'hello');
+      expect(outcomes).toEqual([]);
+    });
   });
 
   it('falls through failed codex execution and succeeds on LiteLLM', async () => {
@@ -989,8 +1630,6 @@ describe('utility one-shot candidates', () => {
   });
 
   it('pinnedProfileId 钉住某一档时只用它,绕开默认链', async () => {
-    // 默认链(mock)是 codex-mini + litellm-mini;钉 deepseek 应当完全绕开它们,
-    // 只解析出 deepseek 这一个候选(取自真实档位表,不受链 mock 影响)。
     readKey.mockReturnValue('proxy-key');
     fetchMock.mockResolvedValueOnce({
       ok: true,
@@ -1008,7 +1647,6 @@ describe('utility one-shot candidates', () => {
       providerId: 'litellm-deepseek-v4-flash',
       model: 'deepseek/deepseek-v4-flash',
     });
-    // 钉住后链上的 mini 一次都不该被下单
     expect(JSON.parse(String(vi.mocked(fetchMock).mock.calls[0]?.[1]?.body))).toMatchObject({
       model: 'deepseek/deepseek-v4-flash',
     });
@@ -1049,7 +1687,6 @@ describe('utility one-shot candidates', () => {
       pinnedProfileId: 'no-such-profile',
     });
 
-    // 回落到链上第一个可用候选(codex 无凭证被跳过 → litellm-mini)
     expect(result).toMatchObject({
       ok: true,
       providerId: 'litellm-gpt-5.4-mini',
@@ -1175,6 +1812,29 @@ describe('utility one-shot candidates', () => {
     expect(headers.get('x-openrouter-title')).toBe(upstream.includes('openrouter.ai') ? 'Cindy' : null);
   });
 
+  it('tests, saves and dispatches a Google auxiliary choice with native catalog metadata', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'google-gemini-api')!;
+    const provider = buildUserProvider({ id: 'google-api', name: 'Google API', runtimes: {
+      pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: [{ id: 'gemini-2.5-flash', name: 'Gemini', api: 'google-generative-ai' }] },
+    } }, { presets: BUNDLED_CATALOG.presets });
+    activeCatalog.mockReturnValue({ ...BUNDLED_CATALOG, providers: [provider] });
+    readCustomKey.mockReturnValue('test-key');
+    fetchMock.mockResolvedValue({ ok: true, text: async () => JSON.stringify({ choices: [{ message: { content: 'title' } }] }) } as never);
+    const pin = `cat:${provider.id}:pi:gemini-2.5-flash`;
+    const maker = makerMock(false);
+    expect(await saveAuxiliaryModelSettings({ models: [pin] }, new Set([pin]), undefined, { maker })).toMatchObject({ ok: true });
+    expect(writeChain).toHaveBeenCalledWith(expect.objectContaining({ models: [pin] }), expect.anything());
+    chainState.source = 'custom';
+    chainState.refs = [pin];
+    expect(await requestUtilityText(maker, 'hello', { maxTokens: 80 })).toMatchObject({ ok: true, text: 'title', providerId: provider.id });
+    expect(maker.oneShot).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.every(([url]) => url === 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions')).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer test-key' }),
+    }));
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)![1]?.body))).toMatchObject({ model: 'gemini-2.5-flash', max_tokens: 80 });
+  });
+
   it('dispatches a saved Pi-only Go Flash auxiliary selection without launching an agent', async () => {
     const preset = BUNDLED_CATALOG.presets!.find((entry) => entry.id === 'opencode-go')!;
     const provider = buildUserProvider({ id: 'go', name: 'Go', runtimes: {
@@ -1235,8 +1895,6 @@ describe('utility one-shot candidates', () => {
     const pin = `cat:${provider.id}:${agent}:model`;
     chainState.source = 'custom';
     chainState.refs = [pin];
-    // Plugin catalog pins use the decoded explicit route; unpinned plugins and
-    // host auxiliary callers follow the shared saved chain.
     const options = entry === 'plugin-pin' ? decodeCatalogPin(pin)! : undefined;
     expect(await requestUtilityText(makerMock(false), 'hello', options)).toMatchObject({ ok: true, text: 'answer' });
     expect(fetchMock.mock.calls[0][0]).toBe('https://custom-path.example/tenant/infer?mode=fast');
@@ -1964,9 +2622,6 @@ describe('utility one-shot candidates', () => {
   });
 
   it('R22:显式候选执行前按真实来源重查停用,不做 transport 推断', async () => {
-    // 显式自定义 codex 供应商 → transport codex-responses。旧的 transport 推断会把
-    // 重查错映射到 'openai' 的 override 上;真实来源 'my-custom' 在凭证等待期被停用
-    // 时照旧下单。新逻辑按 (candidate.providerId, candidate.model) 重查 → 跳过。
     activeCatalog.mockReturnValue({
       providers: [{
         id: 'my-custom',
@@ -1985,8 +2640,6 @@ describe('utility one-shot candidates', () => {
         },
       }],
     } as never);
-    // 第一次读 = 入口裁决(未停用,放行);随后的读 = executeCandidates 派发前重查
-    // (此刻 'my-custom' 已被供应商级停用)。
     readDisableOverrides
       .mockReturnValueOnce({ disabledModels: {}, disabledProviders: {} })
       .mockReturnValue({ disabledModels: {}, disabledProviders: { 'my-custom': true } });
@@ -2196,6 +2849,120 @@ describe('utility one-shot candidates', () => {
     expect(init.headers['x-tenant']).toBe('tenant-a');
   });
 
+  it.each([
+    ['api.individual.githubcopilot.com', 'individual', 'api.individual.githubcopilot.com', true],
+    ['api.individual.githubcopilot.com', 'business', 'api.business.githubcopilot.com', true],
+    ['api.individual.githubcopilot.com', 'enterprise', 'api.enterprise.githubcopilot.com', true],
+    ['api.individual.githubcopilot.com', 'invalid', 'api.individual.githubcopilot.com', true],
+    ['custom.example', 'business', 'custom.example', false],
+    ['deployment.openai.azure.com', 'business', 'deployment.openai.azure.com', false],
+    ['api.individual.githubcopilot.com.example', 'business', 'api.individual.githubcopilot.com.example', false],
+  ] as const)('dispatches Copilot OAuth from %s for %s to %s', async (host, account, destination, official) => {
+    const token = `fixture;proxy-ep=proxy.${account}.githubcopilot.com;`;
+    readGenericOAuthToken.mockReturnValue(token);
+    const explicit = account === 'enterprise';
+    activeCatalog.mockReturnValue({ providers: [{
+      id: 'copilot', name: 'Copilot', source: 'user', agents: ['claude-code'],
+      auth: { method: 'oauth', oauth: { clientId: 'fixture' } },
+      routing: { 'claude-code': {
+        upstream: `https://${host}`, authStrategy: 'oauth-token',
+        headerOverride: explicit ? { 'x-InItIaToR': 'agent', 'eDiToR-Version': 'fixture-editor' } : {},
+      } },
+      models: { 'claude-code': [{ id: 'claude-haiku-5.5', name: 'Haiku' }] },
+    }] } as never);
+    fetchMock.mockResolvedValueOnce({ ok: true,
+      text: async () => JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }),
+    } as never);
+    const result = await requestUtilityText(makerMock(false), 'hello', {
+      providerId: 'copilot', agentKind: 'claude-code', model: 'claude-haiku-5.5',
+    });
+    expect(result.ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe(`https://${destination}/v1/messages`);
+    const headers = new Headers(init?.headers as Record<string, string>);
+    expect(headers.get('authorization')).toBe(`Bearer ${token}`);
+    expect(headers.get('x-initiator')).toBe(official ? (explicit ? 'agent' : 'user') : null);
+    expect(headers.get('openai-intent')).toBe(official ? 'conversation-edits' : null);
+    expect(headers.get('copilot-integration-id')).toBe(official ? 'vscode-chat' : null);
+    if (explicit) expect(headers.get('editor-version')).toBe('fixture-editor');
+  });
+
+  describe('Copilot auxiliary follow-up safeguards', () => {
+    const origin = 'https://api.individual.githubcopilot.com';
+    const token = 'fixture-token;proxy-ep=proxy.business.githubcopilot.com;';
+
+    function setCopilotRoute(
+      overrides: { upstream?: string; requestPath?: string; headerOverride?: Record<string, string> } = {},
+    ) {
+      activeCatalog.mockReturnValue({ providers: [{
+        id: 'copilot-followup', name: 'GitHub Copilot', source: 'user', agents: ['claude-code'],
+        auth: { method: 'oauth', oauth: { clientId: 'fixture' } },
+        routing: { 'claude-code': { upstream: origin, authStrategy: 'oauth-token', ...overrides } },
+        models: { 'claude-code': [{ id: 'claude-haiku-5.5', name: 'Haiku', contextWindow: 200_000, maxOutput: 16_384 }] },
+      }] } as never);
+      readGenericOAuthToken.mockReturnValue(token);
+      return { providerId: 'copilot-followup', agentKind: 'claude-code' as const, model: 'claude-haiku-5.5' };
+    }
+
+    it('skips Copilot host rewrite and protocol headers when a custom requestPath is set', async () => {
+      const route = setCopilotRoute({ requestPath: '/custom' });
+      fetchMock.mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'ok' }] }) as never);
+
+      expect((await requestUtilityText(makerMock(false), 'hello', route)).ok).toBe(true);
+      const [url, init] = fetchMock.mock.calls[0]!;
+      expect(String(url)).toBe(`${origin}/custom`);
+      const headers = new Headers(init?.headers as Record<string, string>);
+      for (const name of ['user-agent', 'editor-version', 'editor-plugin-version', 'copilot-integration-id', 'x-initiator', 'openai-intent']) {
+        expect(headers.has(name)).toBe(false);
+      }
+    });
+
+    it('uses the Messages catalog output limit when the caller omits maxTokens', async () => {
+      const route = setCopilotRoute();
+      fetchMock.mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'ok' }] }) as never);
+
+      expect((await requestUtilityText(makerMock(false), 'hello', route)).ok).toBe(true);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)).max_tokens).toBe(16_384);
+    });
+
+    it('keeps ordinary words from code-injected Copilot defaults while redacting user headers', async () => {
+      const route = setCopilotRoute({ headerOverride: { 'X-Private': 'fixture-private-value' } });
+      fetchMock.mockResolvedValueOnce(Response.json({
+        error: { message: 'The user cannot access fixture-private-value.' },
+      }, { status: 403 }) as never);
+
+      const result = await requestUtilityText(makerMock(false), 'hello', {
+        ...route, source: 'auxiliary-model-connection-test',
+      });
+      expect(result.ok).toBe(false);
+      expect(trustedHttpError(result.attempts?.[0])).toMatchObject({
+        httpStatus: 403, upstreamMessage: 'The user cannot access [REDACTED].',
+      });
+    });
+
+    it.each([
+      origin,
+      'https://custom-proxy.example',
+    ])('still redacts user-supplied Copilot header overrides on %s', async upstream => {
+      const route = setCopilotRoute({
+        upstream,
+        headerOverride: { 'X-Initiator': 'tenant-opaque-42', 'Editor-Version': 'tenant-ed-99' },
+      });
+      fetchMock.mockResolvedValueOnce(Response.json({
+        error: { message: 'Rejected tenant-opaque-42 and tenant-ed-99.' },
+      }, { status: 403 }) as never);
+
+      const result = await requestUtilityText(makerMock(false), 'hello', {
+        ...route, source: 'auxiliary-model-connection-test',
+      });
+      expect(result.ok).toBe(false);
+      expect(trustedHttpError(result.attempts?.[0])).toMatchObject({
+        httpStatus: 403, upstreamMessage: 'Rejected [REDACTED] and [REDACTED].',
+      });
+    });
+  });
+
   it('uses a generic OAuth token for a custom Claude provider without sending x-api-key', async () => {
     activeCatalog.mockReturnValue({
       providers: [{
@@ -2250,7 +3017,7 @@ describe('utility one-shot candidates', () => {
     expect(init.headers['X-Tenant']).toBe('tenant-a');
   });
 
-  it('uses a generic OAuth token for a custom Codex provider', async () => {
+  it.each([true, false])('waits for a generic OAuth token for a custom Codex provider (refresh succeeds=%s)', async succeeds => {
     activeCatalog.mockReturnValue({
       providers: [{
         id: 'codex-oauth',
@@ -2279,16 +3046,32 @@ describe('utility one-shot candidates', () => {
       }],
     } as never);
     readGenericOAuthToken.mockReturnValue('oauth-access-token');
+    let release!: (token: string) => void;
+    let fail!: (error: Error) => void;
+    vi.mocked(readGenericOAuthAccessToken).mockReturnValue(new Promise<string>((resolve, reject) => {
+      release = resolve;
+      fail = reject;
+    }));
     fetchMock.mockResolvedValueOnce({
       ok: true,
       text: async () => 'data: {"type":"response.output_text.delta","delta":"script"}\ndata: [DONE]\n',
     } as never);
 
-    const result = await requestUtilityText(makerMock(false), 'generate', {
+    const pending = requestUtilityText(makerMock(false), 'generate', {
       providerId: 'codex-oauth',
       agentKind: 'codex',
       model: 'codex-oauth-5-5',
     });
+    await vi.waitFor(() => expect(readGenericOAuthAccessToken).toHaveBeenCalled());
+    expect(fetchMock).not.toHaveBeenCalled();
+    if (!succeeds) {
+      fail(new Error('provider_oauth_refresh_failed'));
+      expect(await pending).toMatchObject({ ok: false });
+      expect(fetchMock).not.toHaveBeenCalled();
+      return;
+    }
+    release('oauth-access-token');
+    const result = await pending;
 
     expect(result).toMatchObject({ ok: true, providerId: 'codex-oauth' });
     const init = fetchMock.mock.calls[0]?.[1] as { headers: Record<string, string> };
@@ -2810,6 +3593,68 @@ describe('utility one-shot candidates', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each(['success', 'http-error', 'revoked', 'auth-error', 'moved', 'timeout', 'cancel'] as const)(
+    'uses and releases the selected subscription pool account: %s', async (outcome) => {
+      projectedCatalog.mockReturnValue({ providers: [{
+        id: 'pool-a', name: 'My subscription', source: 'builtin', subscriptionPool: 'openai',
+        agents: ['codex'], auth: { method: 'oauth' },
+        routing: { codex: { upstream: 'https://chatgpt.example/api/v1', authStrategy: 'oauth-passthrough' } },
+        models: { codex: [{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 272_000 }] },
+      }] } as never);
+      const lease = { account: { id: 'pool-account' }, assertDispatchable: vi.fn(),
+        observeFailure: vi.fn(), running: vi.fn(), release: vi.fn() };
+      const accountLease = lease as unknown as import('../../subscription-accounts/runtime.js').SubscriptionAccountLease;
+      if (outcome === 'timeout' || outcome === 'cancel') {
+        vi.useFakeTimers();
+        let finish!: (value: typeof accountLease) => void;
+        acquireAccount.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        const controller = new AbortController();
+        const pending = requestUtilityText(makerMock(false), 'garden title', {
+          providerId: 'pool-a', agentKind: 'codex', model: 'gpt-5.5',
+          timeoutMs: 12_000, signal: controller.signal,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        if (outcome === 'cancel') controller.abort();
+        else await vi.advanceTimersByTimeAsync(12_000);
+        await expect(pending).resolves.toMatchObject({ ok: false, reason: 'timeout' });
+        finish(accountLease);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(lease.release).toHaveBeenCalledOnce();
+        expect(lease.running).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+        return;
+      }
+      acquireAccount.mockResolvedValue(accountLease);
+      readCodexDispatchAuth.mockImplementation(async (_provider, account) => {
+        expect(_provider).toBe('openai');
+        expect(account).toBe(lease.account);
+        if (outcome === 'auth-error') throw new Error('expired');
+        if (outcome === 'moved') poolMembership.provider = 'pool-b';
+        return { accessToken: 'fake-pool-token', accountId: 'pool-account', canDispatch: () => outcome !== 'revoked' };
+      });
+      fetchMock.mockResolvedValue(outcome === 'http-error'
+        ? { ok: false, status: 503, text: async () => 'unavailable' } as never
+        : { ok: true, text: async () => 'data: {"type":"response.output_text.delta","delta":"garden"}\ndata: [DONE]\n' } as never);
+      const maker = makerMock(false);
+      const result = await requestUtilityText(maker, 'garden title', {
+        providerId: 'pool-a', agentKind: 'codex', model: 'gpt-5.5',
+      });
+      expect(result.ok).toBe(outcome === 'success');
+      expect(acquireAccount).toHaveBeenCalledWith('pool-a', 'gpt-5.5', [], false, { resuming: false });
+      expect(lease.release).toHaveBeenCalledOnce();
+      if (outcome === 'http-error') {
+        expect(lease.observeFailure).toHaveBeenCalledWith({ errorStatus: 503 }, 'gpt-5.5', 'run');
+        expect(lease.observeFailure.mock.invocationCallOrder[0]).toBeLessThan(lease.release.mock.invocationCallOrder[0]!);
+      }
+      expect(readCodexCreds).not.toHaveBeenCalled();
+      expect(maker.oneShot).not.toHaveBeenCalled();
+      if (outcome === 'revoked' || outcome === 'auth-error' || outcome === 'moved') expect(fetchMock).not.toHaveBeenCalled();
+      else expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
+        Authorization: 'Bearer fake-pool-token', 'chatgpt-account-id': 'pool-account',
+      });
+    },
+  );
+
   it('uses OpenAI Codex OAuth and strips the bridge model prefix on the selected route', async () => {
     activeCatalog.mockReturnValue({
       providers: [{
@@ -2844,7 +3689,6 @@ describe('utility one-shot candidates', () => {
       model: 'gpt-5.5',
       reasoning: { effort: 'low' },
     });
-    // ChatGPT Codex returns HTTP 400 for this public Responses API field.
     expect(body).not.toHaveProperty('max_output_tokens');
   });
 
@@ -2876,7 +3720,6 @@ describe('utility one-shot candidates', () => {
       disableReasoning: true,
     });
 
-    // The user's selection is still reported as chosen; only the wire id is bare.
     expect(result).toMatchObject({ ok: true, providerId: 'openai', model: selected });
     expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({ model: sent });
   });
@@ -2946,6 +3789,45 @@ describe('utility one-shot candidates', () => {
     });
   });
 
+  it.each([
+    [429, '{"type":"budget_exceeded","message":"ExceededBudget: PRIVATE_ECHO"}', true],
+    [429, '{"message":"Too Many Requests; rate limit exceeded"}', false],
+    [402, 'Payment Required', true],
+    [400, '{"type":"insufficient_balance_error","message":"PRIVATE_ECHO"}', true],
+    [422, '{"code":"insufficient_quota","message":"PRIVATE_ECHO"}', true],
+    [400, '{"message":"invalid parameter"}', false],
+    [422, '{"message":"invalid parameter"}', false],
+    [500, 'budget_exceeded', false],
+  ])('classifies HTTP %s body %s safely', async (status, body, quota) => {
+    readKey.mockReturnValue('synthetic-key');
+    fetchMock.mockResolvedValueOnce(new Response(body, { status }) as never);
+    const result = await requestDedicatedAutoReviewCandidateText('classify', DEDICATED_AUTO_REVIEW_CANDIDATES[0], { timeoutMs: 8000 });
+    expect(result).toMatchObject({ ok: false, attempts: [expect.objectContaining({
+      reason: 'http_error', httpStatus: status, ...(quota ? { quotaExhausted: true } : {}),
+    })] });
+    if (!result.ok && !quota) expect(result.attempts[0]).not.toHaveProperty('quotaExhausted');
+    expect(JSON.stringify(result)).not.toMatch(/PRIVATE_ECHO|Payment Required|Too Many Requests/);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([429, 400, 422].flatMap(status => [true, false].map(earlyQuota => [status, earlyQuota] as const)))(
+    'bounds and cancels an unfinished HTTP %s error stream (early quota=%s)', async (status, earlyQuota) => {
+    readKey.mockReturnValue('synthetic-key');
+    const cancel = vi.fn();
+    let chunks = 0;
+    const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+      if (++chunks > 2) { controller.close(); return; }
+      controller.enqueue(new TextEncoder().encode(earlyQuota ? 'budget_exceeded PRIVATE_ECHO' : 'x'.repeat(8192)));
+    });
+    fetchMock.mockResolvedValueOnce(new Response(new ReadableStream({ pull, cancel }), { status }) as never);
+    const result = await requestDedicatedAutoReviewCandidateText('classify', DEDICATED_AUTO_REVIEW_CANDIDATES[0], { timeoutMs: 8000 });
+    expect(result).toMatchObject({ ok: false, attempts: [expect.objectContaining({ reason: 'http_error', httpStatus: status })] });
+    if (!result.ok) expect(result.attempts[0]).toMatchObject(earlyQuota ? { quotaExhausted: true } : { reason: 'http_error' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(pull.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_ECHO');
+  });
+
   it('keeps Auto-review policy on the system channel and evidence on the user channel', async () => {
     readKey.mockReturnValue('xd-key');
     activeCatalog.mockReturnValue({ providers: [] } as never);
@@ -3000,7 +3882,6 @@ describe('utility one-shot candidates', () => {
   });
 
   it.each([
-    // Codex's review model is reachable for ChatGPT accounts without being a catalog entry.
     { candidateIndex: 1, model: 'codex-auto-review', catalogModel: 'gpt-5.4-nano' },
     { candidateIndex: 2, model: 'gpt-6-luna', catalogModel: 'gpt-6-luna' },
   ])('uses $model with a tool-free subscription Responses body', async ({ candidateIndex, model, catalogModel }) => {
@@ -3097,8 +3978,11 @@ describe('utility one-shot candidates', () => {
       }],
     } as never);
     let resolveAuth: ((auth: { accessToken: string; accountId: string }) => void) | undefined;
+    let authStarted!: () => void;
+    const started = new Promise<void>(resolve => { authStarted = resolve; });
     readCodexCreds.mockImplementationOnce(() => new Promise((resolve) => {
       resolveAuth = resolve;
+      authStarted();
     }));
     const controller = new AbortController();
 
@@ -3107,7 +3991,7 @@ describe('utility one-shot candidates', () => {
       DEDICATED_AUTO_REVIEW_CANDIDATES[1],
       { timeoutMs: 12_000, signal: controller.signal },
     );
-    await Promise.resolve();
+    await started;
     controller.abort();
     resolveAuth?.({ accessToken: 'late-token', accountId: 'late-account' });
 
@@ -3251,7 +4135,6 @@ describe('utility one-shot candidates', () => {
       return { client, advisor: new DictationDictionaryAdvisor({ client, model: 'auxiliary' }) };
     }
 
-    // Anthropic Messages 形态的自定义中继(Claude 订阅不再是辅助模型来源)。
     function selectClaude() {
       chainState.source = 'custom';
       chainState.refs = ['cat:claude-relay:claude-code:claude-haiku-4-5'];
@@ -3845,10 +4728,6 @@ describe('utility one-shot candidates', () => {
       });
     });
 
-    // The automatic chain's first request must stay byte-identical to the
-    // pre-plan Chat body however the Gateway describes efforts: omitted
-    // (projected as `[]` with no discovered declaration), an explicit `[]`,
-    // or a declared list.
     const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'];
     it.each(AUTO_CHAT_MODELS.flatMap((id) => [
       { id, case: 'omitted', efforts: [] as string[], discovered: undefined },
@@ -3907,8 +4786,6 @@ describe('utility one-shot candidates', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(urlOf(0)).toBe(`${GATEWAY}/v1/responses`);
       expect(urlOf(1)).toBe(`${GATEWAY}/v1/chat/completions`);
-      // Carries the Responses effort instead of Chat's "off" pair, which the
-      // Gateway translated into the rejected `none` for this model.
       expect(bodyOf(1)).toEqual({
         model: 'gpt-6.1-sol',
         max_tokens: 128,
@@ -3986,7 +4863,6 @@ describe('utility one-shot candidates', () => {
       });
 
       expect(result).toMatchObject({ ok: false });
-      // Messages off / low / medium, then Chat off: four requests, not the full six-step plan.
       expect(fetchMock).toHaveBeenCalledTimes(4);
       expect(urlOf(3)).toBe(`${GATEWAY}/v1/chat/completions`);
     });
@@ -4045,8 +4921,6 @@ describe('utility one-shot candidates', () => {
       expect(bodyOf(0)).toEqual({ model: 'plain-chat', messages: [{ role: 'user', content: 'hello' }] });
     });
 
-    // Built through the real custom-provider projection: the user's
-    // `reasoning: false` only survives in userModelConfig, not CatalogModel.reasoning.
     it.each([
       {
         agent: 'codex' as const,
@@ -4183,8 +5057,6 @@ describe('utility one-shot candidates', () => {
       expect(bodyOf(2)).toEqual({ model: 'tencent/hy3', max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] });
     });
 
-    // R1 regression matrix: custom routes keep origin/main's minimal-body
-    // fallback as their last step, declared tiers or not.
     describe('custom-route minimal-body fallback', () => {
       type Rule = 'rejectsMaxTokens' | 'rejectsAnyReasoning' | 'rejectsOffButAcceptsLow';
       const rejectsBody = (rule: Rule, body: Record<string, unknown>): boolean => {
@@ -4252,12 +5124,10 @@ describe('utility one-shot candidates', () => {
             input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
           };
         if (rule === 'rejectsOffButAcceptsLow') {
-          // Stops at the lowest tier instead of dropping everything.
           expect(last).toMatchObject(
             wireProtocol === 'openai-chat' ? { reasoning_effort: 'low' } : { reasoning: { effort: 'low' } },
           );
         } else if (rule === 'rejectsAnyReasoning' && tiers === 'no tiers') {
-          // Models without tiers reach "no reasoning parameters" (output budget kept) first.
           expect(last).not.toHaveProperty(reasoningField);
           expect(last).not.toHaveProperty('thinking');
           expect(last).toHaveProperty(wireProtocol === 'openai-chat' ? 'max_tokens' : 'max_output_tokens', 384);
@@ -4288,7 +5158,6 @@ describe('utility one-shot candidates', () => {
         await expect(request()).resolves.toMatchObject({ ok: true });
         fetchMock.mockClear();
         await expect(request()).resolves.toMatchObject({ ok: true });
-        // Starts from the reasoning ladder again, not from the remembered minimal body.
         expect(bodyOf(0)).toMatchObject({ thinking: { type: 'disabled' }, max_tokens: 384 });
       });
     });
@@ -4319,8 +5188,6 @@ describe('utility one-shot candidates', () => {
       expect(bodyOf(0)).toMatchObject({ reasoning_effort: 'low' });
       expect(bodyOf(0)).not.toHaveProperty('thinking');
 
-      // The upstream changed and now only accepts "off": the remembered `low` is
-      // rejected, the plan restarts from its first step, and "off" is remembered.
       fetchMock.mockClear();
       fetchMock.mockImplementation(async (_url, init) => {
         const body = JSON.parse(String((init as { body: string }).body)) as Record<string, unknown>;
@@ -4388,7 +5255,6 @@ describe('utility one-shot candidates', () => {
 
       it('does not reuse a remembered step after the provider route revision changes', async () => {
         await rememberLow('https://custom.example/v1', ['low', 'medium']);
-        // Same address and tiers; only headers / key changed, which bumps the revision.
         providerRouteCredentialRevision.mockReturnValue(1);
         fetchMock.mockResolvedValueOnce(chatOk('fresh') as never);
 
@@ -4401,14 +5267,12 @@ describe('utility one-shot candidates', () => {
         ownerState.key = 'owner-a';
         await rememberLow('https://custom.example/v1', ['low', 'medium']);
 
-        // Account B: same provider id, model, address and route revision.
         ownerState.key = 'owner-b';
         fetchMock.mockResolvedValueOnce(chatOk('account-b') as never);
         await expect(request()).resolves.toMatchObject({ ok: true, text: 'account-b' });
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(bodyOf(0)).toMatchObject({ thinking: { type: 'disabled' } });
 
-        // Back to the same account A scope: its remembered `low` is still used.
         fetchMock.mockClear();
         ownerState.key = 'owner-a';
         fetchMock.mockResolvedValueOnce(chatOk('account-a') as never);
@@ -4461,12 +5325,10 @@ describe('utility one-shot candidates', () => {
           return (isChat && acceptChat(body) ? chatOk('ok') : rejected(400)) as never;
         });
 
-        // Messages off / low / medium are rejected; Chat "off" succeeds and is remembered.
         await expect(xdRequest()).resolves.toMatchObject({ ok: true });
         expect(fetchMock).toHaveBeenCalledTimes(4);
         expect(urlOf(3)).toBe(`${GATEWAY}/v1/chat/completions`);
 
-        // The upstream now only accepts Chat `low`.
         fetchMock.mockClear();
         acceptChat = (body) => !body.thinking && body.reasoning_effort === 'low';
         await expect(xdRequest()).resolves.toMatchObject({ ok: true });
@@ -4477,7 +5339,6 @@ describe('utility one-shot candidates', () => {
         expect(bodyOf(0)).toMatchObject({ thinking: { type: 'disabled' } });
         expect(bodyOf(1)).toMatchObject({ reasoning_effort: 'low' });
 
-        // Chat `low` is remembered now.
         fetchMock.mockClear();
         await expect(xdRequest()).resolves.toMatchObject({ ok: true });
         expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -4489,7 +5350,6 @@ describe('utility one-shot candidates', () => {
           upstream: 'https://custom.example/v1',
           model: { id: 'custom-thinker', efforts: ['low', 'medium'] },
         }) as never);
-        // Remember `medium` (the third step).
         fetchMock
           .mockResolvedValueOnce(rejected(400) as never)
           .mockResolvedValueOnce(rejected(400) as never)
@@ -4500,7 +5360,6 @@ describe('utility one-shot candidates', () => {
         fetchMock.mockClear();
         fetchMock.mockResolvedValue(rejected(400) as never);
         await expect(request()).resolves.toMatchObject({ ok: false });
-        // medium, then off / low (restart, skipping medium), then the minimal body.
         expect(fetchMock).toHaveBeenCalledTimes(4);
         expect(bodyOf(0)).toMatchObject({ reasoning_effort: 'medium' });
         expect(bodyOf(1)).toMatchObject({ thinking: { type: 'disabled' } });
@@ -4551,15 +5410,18 @@ describe('utility one-shot candidates', () => {
     it('keeps the output-budget retry on the accepted native step', async () => {
       activeCatalog.mockReturnValue(xdCatalog('codex', [GPT_SOL]) as never);
       readKey.mockReturnValue('xd-key');
-      const truncated = {
-        ok: true,
-        text: async () => 'data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"output":[]}}\n',
-      };
+      const truncated = new Response('data: '+JSON.stringify({ type: 'response.incomplete', response: {
+        model: 'first-backend', usage: { input_tokens: 100, output_tokens: 200 },
+        incomplete_details: { reason: 'max_output_tokens' }, output: [],
+      } })+'\n\n', { headers: { 'content-type': 'text/event-stream' } });
       fetchMock
         .mockResolvedValueOnce(truncated as never)
-        .mockResolvedValueOnce(responsesOk('full answer') as never);
+         .mockResolvedValueOnce({ ok: true, text: async () =>
+          'data: {"type":"response.output_text.delta","delta":"full answer"}\n' +
+          'data: {"type":"response.completed","response":{"model":"second-backend","usage":{"input_tokens":110,"output_tokens":20}}}\n' } as never);
 
       const result = await requestExplicitUtilityText('summarize', {
+        source: 'task-summary', sessionId: 'task-1',
         providerId: 'xd',
         agentKind: 'codex',
         model: 'gpt-6.1-sol',
@@ -4569,6 +5431,14 @@ describe('utility one-shot candidates', () => {
 
       expect(result).toMatchObject({ ok: true, text: 'full answer' });
       expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(usageSink.record).toHaveBeenCalledTimes(2);
+      expect(usageSink.record).toHaveBeenNthCalledWith(1, expect.objectContaining({ inputTokens: 100, outputTokens: 200 }),
+        expect.objectContaining({ source: 'task-summary', sessionId: 'task-1', model: 'first-backend', providerId: 'xd' }));
+      expect(usageSink.record).toHaveBeenNthCalledWith(2, expect.objectContaining({ inputTokens: 110, outputTokens: 20 }),
+        expect.objectContaining({ model: 'second-backend' }));
+      expect(usageSink.close).toHaveBeenCalledOnce();
+      expect(bodyOf(0)).not.toHaveProperty('sessionId');
+      expect(bodyOf(0)).not.toHaveProperty('source');
       expect(urlOf(1)).toBe(`${GATEWAY}/v1/responses`);
       expect(bodyOf(1)).toMatchObject({ reasoning: { effort: 'low' } });
       expect(Number(bodyOf(1).max_output_tokens)).toBeGreaterThan(200);
@@ -4628,8 +5498,6 @@ describe('utility one-shot candidates', () => {
         disableReasoning: true,
       });
 
-      // Zhipu maps both "off" and `low` to `thinking: disabled`; the identical
-      // `low` request is skipped and the next distinct step is `medium`.
       expect(bodyOf(0)).toEqual({
         model: 'glm-5',
         messages: [{ role: 'user', content: 'hello' }],
@@ -4654,7 +5522,6 @@ describe('utility one-shot candidates', () => {
         disableReasoning: true,
       });
 
-      // Effort mapping would turn `minimal` into `low`, i.e. ask for some thinking.
       expect(bodyOf(0)).toEqual({
         model: 'deepseek-v4-flash',
         thinking: { type: 'disabled' },
@@ -4678,7 +5545,6 @@ describe('utility one-shot candidates', () => {
         disableReasoning: true,
       });
 
-      // Only `none`: no generic `thinking` rides along with the vendor spelling.
       expect(bodyOf(0)).toEqual({
         model: 'openai/gpt-oss-120b',
         reasoning_effort: 'none',
@@ -4717,8 +5583,6 @@ describe('utility one-shot candidates', () => {
       const body = bodyOf(0);
       expect(body).toMatchObject({ reasoning: { enabled: false } });
       expect(body).not.toHaveProperty('thinking');
-      // model-compat's gateway-object rule adds `reasoning` but leaves the
-      // `reasoning_effort: 'none'` it translated from (same as the chat path).
       expect(body).toMatchObject({ reasoning_effort: 'none' });
     });
 

@@ -1,17 +1,22 @@
+import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-preferences-'));
+configureAppDataDir(root);
+configureUserDataDir(root);
 vi.mock('electron', () => ({ app: { getPath: () => root } }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 beforeAll(async () => {
   const bundledRoot = path.join(root, 'bundled');
-  for (const name of ['cindy-skill-creator', 'learn', 'cindy-plugin-creator']) {
+  for (const name of ['cindy-skill-creator', 'learn', 'cindy-plugin-creator', 'cindy-theme-creator']) {
     fs.mkdirSync(path.join(bundledRoot, name), { recursive: true });
     fs.writeFileSync(path.join(bundledRoot, name, 'SKILL.md'), `# ${name}\n`);
   }
+  fs.mkdirSync(path.join(bundledRoot, '_versions'));
+  fs.writeFileSync(path.join(bundledRoot, '_versions', 'fixture.md'), 'fixture bundle\n');
   const { prepareBuiltInSkills } = await import('../../maker-host/built-in-skills');
   const result = await prepareBuiltInSkills({
     userDataDir: root, appDataDir: root, homeDir: path.join(root, 'fixture-home'), bundledRoot,
@@ -22,9 +27,6 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('Skill activation preferences', () => {
-  // Unit regression: a listing already verifies its descriptor snapshot. Reading
-  // activation intent must preserve live toggles/aliases without hashing that same
-  // bundle again for each item. Existing tests only cover standalone readers.
   it('uses a verified listing snapshot while still reading current activation preferences', async () => {
     const prefs = await import('../activationPreferences');
     const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);
@@ -39,6 +41,30 @@ describe('Skill activation preferences', () => {
       expect(prefs.readDisabledSkillPaths(descriptors)).not.toContain(prefs.skillActivationKey(learn.absolutePath));
     } finally {
       read.mockRestore();
+      await prefs.setCindySkillEnabled(learn.absolutePath, true);
+    }
+  });
+
+  it('verifies built-in Skill descriptors only once in isCindyLearnSkillEnabled when another Skill is disabled', async () => {
+    const prefs = await import('../activationPreferences');
+    const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);
+    const other = descriptors.find((descriptor) => descriptor.name === 'cindy-skill-creator')!;
+    const learn = descriptors.find((descriptor) => descriptor.name === 'learn')!;
+    await prefs.setCindySkillEnabled(other.absolutePath, false);
+    const read = vi.spyOn(fs, 'readFileSync');
+    const countSkillMdReads = () =>
+      read.mock.calls.filter(([file]) => typeof file === 'string' && path.basename(file) === 'SKILL.md').length;
+    try {
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(true);
+      expect(countSkillMdReads()).toBe(descriptors.length);
+
+      read.mockClear();
+      await prefs.setCindySkillEnabled(learn.absolutePath, false);
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(false);
+      expect(countSkillMdReads()).toBe(descriptors.length);
+    } finally {
+      read.mockRestore();
+      await prefs.setCindySkillEnabled(other.absolutePath, true);
       await prefs.setCindySkillEnabled(learn.absolutePath, true);
     }
   });
@@ -61,6 +87,27 @@ describe('Skill activation preferences', () => {
     await prefs.setCindySkillEnabled(other, true);
   });
 
+  it('preserves disabled intent if the skill is restored while cleanup waits for the settings lock', async () => {
+    const prefs = await import('../activationPreferences');
+    const { withCrossProcessLock } = await import('../../device-link/crossProcessLock');
+    const source = path.join(fs.realpathSync(root), 'restored-skill');
+    const lockPath = path.join(root, 'skillhub', 'activation-preferences.json.lock');
+    await prefs.setCindySkillEnabled(source, false);
+    const snapshot = prefs.snapshotSkillActivation(source)!;
+    let cleanup: Promise<unknown> | undefined;
+    try {
+      await withCrossProcessLock(lockPath, { label: 'fixture' }, async (lock) => {
+        expect(lock.held).toBe(true);
+        cleanup = prefs.clearSkillActivationSnapshot(snapshot, () => !fs.existsSync(source)).catch((error: unknown) => error);
+        fs.mkdirSync(source);
+      });
+      expect(await cleanup).toMatchObject({ message: 'Skill mutation context changed' });
+      expect(prefs.isCindySkillEnabled(source)).toBe(false);
+    } finally {
+      await prefs.setCindySkillEnabled(source, true);
+    }
+  });
+
   it('defaults to native behavior, persists only disabled paths, and preserves concurrent changes', async () => {
     const { isCindySkillEnabled, setCindySkillEnabled, readDisabledSkillPaths, skillActivationKey } = await import('../activationPreferences');
     const a = path.join(root, 'project-a', 'skill');
@@ -74,6 +121,9 @@ describe('Skill activation preferences', () => {
     await expect(setCindySkillEnabled(a, false, () => false)).rejects.toThrow('context changed');
     expect(isCindySkillEnabled(a)).toBe(true);
     vi.resetModules();
+    const paths = await import('../../userDataPath');
+    paths.configureAppDataDir(root);
+    paths.configureUserDataDir(root);
     const reloaded = await import('../activationPreferences');
     expect(reloaded.isCindySkillEnabled(b)).toBe(false);
     await reloaded.setCindySkillEnabled(b, true);
@@ -92,8 +142,6 @@ describe('Skill activation preferences', () => {
     expect(prefs.isCindyLearnSkillEnabled()).toBe(true);
     expect(prefs.isCindyLearnSkillEnabledForCommandListing()).toBe(true);
   });
-  // Unit regression: the command listing must follow the current Learn toggle.
-  // Existing toggle coverage had no historical profile key alongside shared Learn.
   it('shows reenabled shared Learn despite a historical profile disable', async () => {
     const prefs = await import('../activationPreferences');
     const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);
@@ -112,8 +160,6 @@ describe('Skill activation preferences', () => {
       await prefs.setCindySkillEnabled(learn.absolutePath, true);
     }
   });
-  // Unit: listing is a preference projection; only execution checks Skill bytes.
-  // The toggle-only cases cannot distinguish this from a full integrity scan.
   it('defers built-in Learn validity checks until execution', async () => {
     const prefs = await import('../activationPreferences');
     const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);
@@ -217,6 +263,9 @@ describe('Skill activation preferences', () => {
     fs.symlinkSync(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
     await prefs.setCindySkillEnabled(source, false, () => true, [alias]);
     vi.resetModules();
+    const paths = await import('../../userDataPath');
+    paths.configureAppDataDir(root);
+    paths.configureUserDataDir(root);
     const reloaded = await import('../activationPreferences');
     const { piDisabledDiscoveryPaths, applyPiDisabledSkillSettings } = await import(
       '../../../../../../packages/maker-core/src/agents/pi/skill-activation');

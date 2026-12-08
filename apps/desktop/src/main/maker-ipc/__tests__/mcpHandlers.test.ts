@@ -1,7 +1,3 @@
-/**
- * mcp:custom:* IPC handlers —— 内存 db + IpcHarness 直接 invoke handler body。
- */
-
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, it, expect, vi } from 'vitest';
@@ -10,21 +6,35 @@ import type { McpProvider } from '@cindy/maker-core';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import * as schema from '../../localDb/schema.js';
-import { createCustomMcpServer, listCustomMcpServers, listCustomMcpRuntimeGenerations } from '../../maker-host/custom-mcp-store.js';
+import { createCustomMcpServer, listCustomMcpServers, listCustomMcpRuntimeGenerations } from '../../maker-host/custom-mcp-store.desktop.js';
 import { buildBotMcpCatalog } from '../../maker-host/botMcpCatalog.js';
 import {
   getBuiltinMcpServerNames,
   refreshCustomMcpProviders,
   registerCustomMcpArrays,
   resetCustomMcpRegistry,
-} from '../../mcp-integrations/custom-mcp-registry.js';
+} from '../../mcp-integrations/custom-mcp-registry.desktop.js';
 import type { CustomMcpConfig } from '../../../shared/customMcp.js';
 import { MAKER_INVOKE } from '../channels.js';
-import { registerMcpHandlers, type McpHandlerDeps } from '../mcpHandlers.js';
+import { createCustomMcpServerForSetup, createCustomMcpServerFromMain, registerMcpHandlers, type McpHandlerDeps } from '../mcpHandlers.js';
 import { refreshCodexMcpEnvironment } from '../codexMcpRefresh.js';
 import { DeferredCodexRestartService } from '../deferredCodexRestart.js';
 import { CodexCredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch.js';
 import { IpcHarness } from './helpers/ipcHarness.js';
+import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
+
+vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+
+vi.mock('electron', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('electron')>();
+  return { ...actual, safeStorage: {
+    ...actual.safeStorage,
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptString: (value: string) => Buffer.from(value, 'utf8'),
+    decryptString: (value: Buffer) => value.toString('utf8'),
+  } };
+});
 
 vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomMcpToken: () => null }));
 
@@ -78,6 +88,7 @@ function makeDeps(over: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
 }
 
 afterEach(() => {
+  vi.mocked(assertTrustedAppRendererEvent).mockReset();
   resetCustomMcpRegistry();
   if (client) clearCurrentDbClient(client);
   raw?.close();
@@ -86,6 +97,33 @@ afterEach(() => {
 });
 
 describe('mcp:custom:* CRUD handlers', () => {
+  it('rejects untrusted duplicate reads and writes before accessing preferences', async () => {
+    const harness = new IpcHarness();
+    const deps = makeDeps({ listDuplicates: vi.fn(), chooseDuplicate: vi.fn() });
+    registerMcpHandlers(harness, deps);
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('[PERMISSION_DENIED]'); });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_DUPLICATES_LIST)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(harness.invoke(MAKER_INVOKE.MCP_DUPLICATES_CHOOSE, { id: 'a'.repeat(64), choice: 'claude' })).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(deps.listDuplicates).not.toHaveBeenCalled();
+    expect(deps.chooseDuplicate).not.toHaveBeenCalled();
+    expect(deps.broadcastChanged).not.toHaveBeenCalled();
+  });
+  it('validates duplicate choices and reports configuration drift without broadcasting success', async () => {
+    const harness = new IpcHarness();
+    const chooseDuplicate = vi.fn(async () => true);
+    const deps = makeDeps({ chooseDuplicate, listDuplicates: async () => ({ connections: [], complete: true }) });
+    registerMcpHandlers(harness, deps);
+    expect(await harness.invoke(MAKER_INVOKE.MCP_DUPLICATES_LIST)).toEqual({ connections: [], complete: true });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_DUPLICATES_CHOOSE, { id: '../config', choice: 'cindy' })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(chooseDuplicate).not.toHaveBeenCalled();
+    const input = { id: 'a'.repeat(64), choice: 'claude' };
+    expect(await harness.invoke(MAKER_INVOKE.MCP_DUPLICATES_CHOOSE, input)).toEqual({ ok: true });
+    expect(chooseDuplicate).toHaveBeenCalledWith(input.id, 'claude');
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+    chooseDuplicate.mockResolvedValue(false);
+    await expect(harness.invoke(MAKER_INVOKE.MCP_DUPLICATES_CHOOSE, input)).rejects.toThrow(/NOT_FOUND/);
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+  });
   it.each(['claude-code', 'codex', 'pi'] as const)(
     'projects registered MCP availability for %s while preserving the configuration list',
     async (agentKind) => {
@@ -99,7 +137,6 @@ describe('mcp:custom:* CRUD handlers', () => {
         { ...validConfig, id: '__proto__' },
         { ...validConfig, id: 'bad-headers', headers: { 'X-Test': 'line\nbreak' } },
       ];
-      // Legacy rows bypass CRUD validation, as they would in an upgraded database.
       for (const config of configs) {
         raw!.prepare(`INSERT INTO custom_mcp_servers
           (id, name, transport, url, headers, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1)`)
@@ -123,7 +160,6 @@ describe('mcp:custom:* CRUD handlers', () => {
       const result = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, { agentKind });
       expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind });
       expect(result).toEqual({ agentKind, servers: rawList.map((server) => ({
-        // Registered custom MCPs now use the Main-owned Apps facade for every harness.
         ...server, available: ['mytools', 'local-http', 'events', 'public-http'].includes(server.id),
       })) });
     },
@@ -141,6 +177,34 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(deps.resolveBotContext).toHaveBeenCalledWith('canonical', chain);
     expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: 'codex' });
     expect(deps.refreshProviders).not.toHaveBeenCalled();
+  });
+
+  it.each(['acp', 'codex'] as const)('accepts a legacy chain with %s first and returns its skill engine', async (first) => {
+    mountDb();
+    const ipc = new IpcHarness();
+    const acp = { harness: 'acp', model: 'plugin-model', providerId: 'acp-plugin:example:engine', effort: '', fastMode: false };
+    const codex = { ...acp, harness: 'codex', providerId: null };
+    const chain = first === 'acp' ? [acp, codex] : [codex, acp];
+    const deps = makeDeps({ resolveBotContext: vi.fn(async () => ({ agentKind: first })) });
+    registerMcpHandlers(ipc, deps);
+    expect(await ipc.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, {
+      agentKind: 'acp', botSessionId: 'canonical', modelChain: chain,
+    })).toEqual(first === 'acp'
+      ? { agentKind: 'pi', engineKind: 'acp', servers: [] }
+      : { agentKind: 'codex', servers: [] });
+    expect(deps.resolveBotContext).toHaveBeenCalledWith('canonical', chain);
+    expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: first === 'acp' ? 'pi' : 'codex' });
+  });
+
+  it('uses local Pi discovery for shared skills when the canonical ACP engine is on another device', async () => {
+    mountDb();
+    const ipc = new IpcHarness();
+    const deps = makeDeps({ resolveBotContext: async () => ({ agentKind: 'acp', agentDeviceId: 'other-computer' }) });
+    registerMcpHandlers(ipc, deps);
+    expect(await ipc.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, {
+      agentKind: 'acp', botSessionId: 'canonical',
+      modelChain: [{ harness: 'codex', model: 'saved', providerId: null, effort: '', fastMode: false }],
+    })).toEqual({ agentKind: 'pi', servers: [] });
   });
 
   it('does not fall back to a renderer hint for a missing canonical task', async () => {
@@ -178,7 +242,8 @@ describe('mcp:custom:* CRUD handlers', () => {
 
   it.each([null, {}, { agentKind: 'unknown' },
     { agentKind: 'codex', modelChain: [] },
-    { agentKind: 'codex', botSessionId: 'canonical', modelChain: [{ harness: 'unknown', model: 'x' }] },
+    { agentKind: 'codex', botSessionId: 'canonical', modelChain: [{ harness: 'unknown', model: 'x', providerId: null, effort: '', fastMode: false }] },
+    { agentKind: 'acp', botSessionId: 'canonical', modelChain: [{ harness: 'acp', model: 'x', providerId: null, effort: '', fastMode: false }] },
   ])('rejects an invalid catalog context: %j', async (context) => {
     mountDb();
     const harness = new IpcHarness();
@@ -207,12 +272,9 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(await listCustomMcpServers()).toHaveLength(1);
     expect(deps.refreshProviders).toHaveBeenCalledOnce();
     expect(deps.broadcastChanged).toHaveBeenCalledOnce();
-    // Codex 侧失效:让新 codex 会话按新 MCP 配置重 spawn。
     expect(deps.invalidateCodex).toHaveBeenCalledOnce();
   });
 
-  // P1 integration: both production write handlers reject the engine-owned id
-  // before storing or refreshing it; the config validator is not mocked.
   it('rejects native Apps collisions on create and update before side effects', async () => {
     mountDb();
     const harness = new IpcHarness();
@@ -236,7 +298,6 @@ describe('mcp:custom:* CRUD handlers', () => {
       }),
     });
     registerMcpHandlers(harness, deps);
-    // CRUD 已落库,Codex 失效抛错被吞,仍返回 ok。
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig)).resolves.toEqual({
       ok: true,
     });
@@ -331,7 +392,6 @@ describe('mcp:custom:* CRUD handlers', () => {
     const res = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, 'mytools');
     expect(res).toEqual({ ok: true });
     expect(await listCustomMcpServers()).toEqual([]);
-    // 再删一次(不存在)仍 ok。
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, 'mytools')).resolves.toEqual({
       ok: true,
     });
@@ -344,5 +404,60 @@ describe('mcp:custom:* CRUD handlers', () => {
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, '')).rejects.toThrow(
       /INVALID_PARAMS/,
     );
+  });
+});
+
+describe('MCP setup creation receipt', () => {
+  it.each([
+    ['false', 'ok', 'failed', null],
+    ['throw', 'ok', 'failed', null],
+    ['saved', 'known', 'saved', 'PERMISSION_DENIED'],
+    ['saved', 'unknown', 'saved', 'INTERNAL'],
+    ['false', 'known', 'failed', 'PERMISSION_DENIED'],
+    ['none', 'ok', 'not-requested', null],
+  ] as const)('separates token %s and refresh %s without disclosing exceptions', async (tokenMode, refreshMode, tokenResult, refreshError) => {
+    mountDb();
+    const writer = vi.fn(() => {
+      if (tokenMode === 'throw') throw new Error('fake-secret writer exception');
+      return tokenMode === 'saved';
+    });
+    const deps = makeDeps({
+      storeMcpToken: writer,
+      refreshProviders: vi.fn(async () => {
+        if (refreshMode === 'known') throw Object.assign(new Error('fake-secret refresh'), { code: 'PERMISSION_DENIED' });
+        if (refreshMode === 'unknown') throw new Error('fake-secret unknown refresh');
+      }),
+    });
+    registerMcpHandlers(new IpcHarness(), deps);
+    const receipt = await createCustomMcpServerForSetup(validConfig, tokenMode === 'none' ? null : 'fake-token');
+    expect(receipt).toEqual({ configurationSaved: true, token: tokenResult, refreshError });
+    expect(JSON.stringify(receipt)).not.toContain('fake-secret');
+    expect(await listCustomMcpServers()).toHaveLength(1);
+    expect(writer).toHaveBeenCalledTimes(tokenMode === 'none' ? 0 : 1);
+    expect(deps.refreshProviders).toHaveBeenCalledOnce();
+  });
+
+  it('rejects configuration failures before writing a token or reporting saved', async () => {
+    mountDb();
+    const deps = makeDeps({ storeMcpToken: vi.fn(() => true) });
+    registerMcpHandlers(new IpcHarness(), deps);
+    await expect(createCustomMcpServerForSetup({ ...validConfig, url: 'ftp://invalid' }, 'fake-token')).rejects.toThrow(/INVALID_PARAMS/);
+    raw!.exec("CREATE TRIGGER reject_mcp_insert BEFORE INSERT ON custom_mcp_servers BEGIN SELECT RAISE(ABORT, 'fake insert failure'); END;");
+    await expect(createCustomMcpServerForSetup(validConfig, 'fake-token')).rejects.toThrow('fake insert failure');
+    expect(await listCustomMcpServers()).toEqual([]);
+    expect(deps.storeMcpToken).not.toHaveBeenCalled();
+    expect(deps.refreshProviders).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy Main void and public IPC ok contracts and public refresh rejection', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const deps = makeDeps();
+    registerMcpHandlers(harness, deps);
+    await expect(createCustomMcpServerFromMain(validConfig, null)).resolves.toBeUndefined();
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'public-copy' })).resolves.toEqual({ ok: true });
+    vi.mocked(deps.refreshProviders).mockRejectedValueOnce(new Error('fake public refresh failure'));
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'public-failure' })).rejects.toThrow('fake public refresh failure');
+    expect(await listCustomMcpServers()).toHaveLength(3);
   });
 });

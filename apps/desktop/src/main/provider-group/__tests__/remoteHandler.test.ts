@@ -1,13 +1,13 @@
-/**
- * 组所在电脑这一侧(provider-groups.md §4–§6)：同账号其他电脑来问该用哪台、报告冷却与运行中的任务；
- * 目录只给同账号电脑补组摘要。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { encodeReliableFrames, MAX_FRAME_BYTES, MAX_TRANSPORT_MESSAGE_BYTES, PROVIDER_GROUP_REMOTE_CHANNEL, type Envelope } from '@cindy/device-link';
 
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup';
+import type { ProviderView } from '@cindy/model-providers';
+import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
 import {
+  normalizeProviderGroupConfig,
   parseProviderGroupRemoteRequest,
+  parseProviderGroupRemoteView,
   parseProviderGroupRemoteSessionGroup,
   providerGroupUsageRowsForWire,
   PROVIDER_GROUP_REMOTE_MAX_USAGE_ROWS,
@@ -28,7 +28,9 @@ import {
   sharedProviderGroupSize,
   type ProviderGroupRemoteHandlerDeps,
 } from '../remoteHandler';
-import type { ProviderGroupDirectory } from '../directory';
+import { createProviderGroupDirectory, type ProviderGroupDirectory } from '../directory';
+import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog';
+import { captureProviderMetadataContinuityScope, invokeProviderMetadataContinuity } from '../../device-link/providerMetadataContinuity';
 import {
   createProviderGroupRouter,
   PROVIDER_GROUP_DEFAULT_COOLDOWN_MS,
@@ -36,6 +38,40 @@ import {
   type ProviderGroupPickInput,
   type ProviderGroupRouter,
 } from '../router';
+import { createGroupContinuityClient } from '../continuityClient';
+import { createGroupContinuityExecutor } from '../continuityExecutor';
+
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://fixture.invalid' }));
+
+vi.mock('@cindy/device-link', async () => {
+  const [protocol, transport, metadata, group, share] = await Promise.all([
+    import('../../../../../../packages/device-link/src/protocol.js'),
+    import('../../../../../../packages/device-link/src/transport.js'),
+    import('../../../../../../packages/device-link/src/metadataContinuity.js'),
+    import('../../../../../../packages/device-link/src/providerGroup.js'),
+    import('../../../../../../packages/device-link/src/providerShareCatalog.js'),
+  ]);
+  return {
+    CATALOG_SOURCE_PUSH_CHANNELS: metadata.CATALOG_SOURCE_PUSH_CHANNELS,
+    CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2: protocol.CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
+    MAX_FRAME_BYTES: protocol.MAX_FRAME_BYTES,
+    MAX_TRANSPORT_MESSAGE_BYTES: transport.MAX_TRANSPORT_MESSAGE_BYTES,
+    MetadataContinuityReader: metadata.MetadataContinuityReader,
+    PROVIDER_GROUP_REMOTE_CHANNEL: group.PROVIDER_GROUP_REMOTE_CHANNEL,
+    PROVIDER_METADATA_TRUST_MS: metadata.PROVIDER_METADATA_TRUST_MS,
+    PROVIDER_SHARE_GROUP_STATUS_REQUEST: share.PROVIDER_SHARE_GROUP_STATUS_REQUEST,
+    REMOTE_CATALOG_FRESH_MS: metadata.REMOTE_CATALOG_FRESH_MS,
+    PROVIDER_RUNNING_TURNS_FIELD: group.PROVIDER_RUNNING_TURNS_FIELD,
+    encodeReliableFrames: transport.encodeReliableFrames,
+    isProviderAccessDeniedError: metadata.isProviderAccessDeniedError,
+    isScopedPeer: protocol.isScopedPeer,
+    parseProviderSharePeer: protocol.parseProviderSharePeer,
+    readProviderMetadataContinuity: metadata.readProviderMetadataContinuity,
+    readProviderRunningTurns: group.readProviderRunningTurns,
+    readProviderShareGuestRunning: share.readProviderShareGuestRunning,
+    scrubSharedProvider: share.scrubSharedProvider,
+  };
+});
 
 const MINI: ProviderGroupMember = {
   key: 'device:mini:anthropic-1a2b3c4d',
@@ -48,7 +84,7 @@ const MINI: ProviderGroupMember = {
   paused: false,
 };
 const CONFIG: ProviderGroupConfig = {
-  strategy: 'least',
+  strategy: 'expiring',
   autoSwitch: true,
   members: [{ key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false }, MINI],
 };
@@ -63,6 +99,7 @@ function deps(overrides: Partial<ProviderGroupRemoteHandlerDeps> = {}) {
       return { kind: 'member' as const, member: MINI, label: 'Mini', resolved: [] };
     }),
     view: vi.fn(async () => ({ providerId: 'anthropic', config: CONFIG, members: [] })),
+    memberViews: vi.fn<ProviderGroupRouter['memberViews']>(() => new Map()),
     running: vi.fn(() => 0),
     markCooling: vi.fn(),
     coolingUntil: vi.fn(() => null),
@@ -92,6 +129,73 @@ function deps(overrides: Partial<ProviderGroupRemoteHandlerDeps> = {}) {
 const PICK = { action: 'pick', sessionId: 's1', providerId: 'anthropic', agentKind: 'claude-code', model: 'opus', exclude: ['local'] };
 
 describe('provider-group:remote', () => {
+  it('balances concurrent external picks independently of busy sibling accounts', async () => {
+    let clock = 1_000;
+    const second = { ...MINI, key: 'device:second:anthropic-2', agentDeviceId: 'second', providerId: 'anthropic-2' };
+    const config = { ...CONFIG, members: [MINI, second] };
+    const externalLoad = createProviderGroupExternalLoad({ now: () => clock });
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [], localDeviceName: () => 'O',
+      listDevices: async () => config.members.map(m => ({ deviceId: m.agentDeviceId!, name: m.key, platform: 'darwin',
+        online: true, remoteControlEnabled: true, controlEnabled: true, isSelf: false, busy: false, appVersion: null, lastSeenAt: null })),
+      readDeviceProviders: async id => [{ id: id === 'mini' ? MINI.providerId : second.providerId, connected: true,
+        agents: ['claude-code'], models: { 'claude-code': [{ id: 'opus' }] }, routing: { 'claude-code': {} },
+        runningTurns: id === 'mini' ? 4 : 3 } as unknown as ProviderView],
+      listReceivedShares: () => [], isMobilePlatform: () => false, now: () => clock,
+    });
+    const router = createProviderGroupRouter({ directory, readGroup: () => config, listBindings: () => ({}),
+      isTurnRunning: () => false, now: () => clock,
+      externalRunning: (p, m) => externalLoad.running(p, m), externalPending: (p, m) => externalLoad.pending(p, m),
+      readPoolScheduling: async m => ({ version: 1, accounts: m.key === MINI.key ? 2 : 1,
+        running: m.key === MINI.key ? 0 : 3, totalRunning: m.key === MINI.key ? 4 : 3,
+        full: false, urgency: null, fiveHourTight: false }),
+    });
+    const d = deps({ scope: () => ({ router, externalLoad, isCurrent: () => true }), readGroup: () => config });
+    const picks = await Promise.all(Array.from({ length: 5 }, (_, i) => handleProviderGroupRemote(d,
+      i % 2 ? 'phone' : 'laptop', { ...PICK, sessionId: `parallel-${i}`, exclude: [] })));
+    expect(picks.map(pick => pick && 'member' in pick ? pick.member.key : null)).toEqual([MINI.key, MINI.key, MINI.key, second.key, MINI.key]);
+    expect(externalLoad.pending('anthropic', MINI.key)).toBe(4);
+    await handleProviderGroupRemote(d, 'laptop', { action: 'leases', seq: 1,
+      entries: [{ sessionId: 'parallel-0', providerId: 'anthropic', memberKey: MINI.key }] });
+    expect(externalLoad.pending('anthropic', MINI.key)).toBe(3);
+    clock += PROVIDER_GROUP_PROVISIONAL_MS;
+    expect(externalLoad.pending('anthropic', MINI.key)).toBe(0);
+    expect(externalLoad.running('anthropic', MINI.key)).toBe(1);
+  });
+  it('saves a task balancing preference on its host and rejects invalid requests', async () => {
+    const rebalancePreference = vi.fn(async () => true);
+    const d = deps({ rebalancePreference });
+    const request = { action: 'rebalance-preference', sessionId: 's1', enabled: false };
+    expect(await handleProviderGroupRemote(d, 'laptop', request)).toEqual({ ok: true });
+    expect(rebalancePreference).toHaveBeenCalledWith('s1', false);
+    expect(await handleProviderGroupRemote(deps(), 'laptop', request)).toEqual({ ok: false });
+    await expect(handleProviderGroupRemote(d, 'laptop', { ...request, enabled: 'false' })).rejects.toThrow('invalid enabled');
+  });
+  it('prepares continuity only after the original Fast binding and preserves a legacy pick without an optional acknowledgement', async () => {
+    const order: string[] = [];
+    const d = deps({ bindFastPolicy: async () => { order.push('fast'); }, prepareContinuity: async () => {
+      order.push('prepare'); return { id: 'grant', remainingMs: 1000, config: CONFIG };
+    } });
+    const request = { action: 'pick', providerId: 'anthropic', sessionId: 'task', agentKind: 'claude-code', model: 'model' };
+    expect(await handleProviderGroupRemote(d, 'C', request)).toMatchObject({ kind: 'member', continuity: { id: 'grant' } });
+    expect(order).toEqual(['fast', 'prepare']);
+    d.prepareContinuity = async () => { throw new Error('[INVALID_PARAMS] legacy endpoint'); };
+    const legacy = await handleProviderGroupRemote(d, 'C', request);
+    expect(legacy).toMatchObject({ kind: 'member' });
+    expect(legacy).not.toHaveProperty('continuity');
+  });
+  it('does not return a prepared route if the group was edited while its optional acknowledgement was pending', async () => {
+    let config: ProviderGroupConfig = CONFIG;
+    let finish!: () => void;
+    const d = deps({ readGroup: () => config, prepareContinuity: async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { id: 'grant', remainingMs: 1000, config: CONFIG };
+    } });
+    const pending = handleProviderGroupRemote(d, 'C', { action: 'pick', providerId: 'anthropic', sessionId: 'task', agentKind: 'claude-code', model: 'model' });
+    await Promise.resolve(); await Promise.resolve();
+    config = { ...CONFIG, autoSwitch: !CONFIG.autoSwitch }; finish();
+    expect(await pending).toEqual({ kind: 'unavailable' });
+  });
   it('tries another member when the selected executor cannot acknowledge a prohibited Fast policy', async () => {
     const bind = vi.fn().mockRejectedValueOnce(Error('[REMOTE_AGENT_PEER_TOO_OLD] update')).mockResolvedValue(undefined);
     const d = deps({ bindFastPolicy: bind });
@@ -101,7 +205,6 @@ describe('provider-group:remote', () => {
     expect(d.router.pick.mock.calls[1][0].exclude?.has(MINI.key)).toBe(true);
     expect(bind).toHaveBeenLastCalledWith({ group: 'anthropic', deviceId: null, sessionId: 's1', controllerDeviceId: 'laptop' });
   });
-  // Unit/protocol: old owners ignored the final rebalance constraints. Verify the real wire and acknowledgement.
   it('requires the owner to acknowledge the rebalance constraint before accepting its pick', async () => {
     const d = deps();
     let legacy = false;
@@ -125,7 +228,6 @@ describe('provider-group:remote', () => {
     expect(rebalanceDecision).toHaveBeenCalledWith('s1', MINI.key, false, 'message-a');
   });
 
-  // Unit protocol regression: the real host/client used to discard the reset at both boundaries.
   it.each([null, 5_000_000])('preserves verified quota exhaustion across computers (reset=%s)', async (resetAtMs) => {
     const d = deps();
     d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], usageLimit: { resetAtMs } } as never);
@@ -133,6 +235,56 @@ describe('provider-group:remote', () => {
       ok: true, result: await handleProviderGroupRemote(d, 'laptop', args[0]),
     }));
     expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs } });
+  });
+
+  it('stamps a group view with the host first-hop budget', async () => {
+    const view = await handleProviderGroupRemote(deps(), 'laptop', { action: 'view', providerId: 'anthropic' });
+    expect(view).toMatchObject({ providerContinuity: { stale: false, remainingMs: 30 * 60_000 } });
+  });
+
+  it.each([
+    { stale: true, remainingMs: 60_000 },
+    { stale: false, remainingMs: 45_000 },
+  ])('inherits the directory source budget (stale=$stale) instead of renewing it', async (source) => {
+    const target = 'device-mini';
+    const provider = {
+      id: 'openai', name: 'OpenAI', agents: ['codex'], connected: true, remoteInvocationEnabled: true,
+      models: { codex: [] }, routing: { codex: {} },
+    } as unknown as ProviderView;
+    const config = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true,
+      members: [{ kind: 'device', agentDeviceId: target, providerId: 'openai' }] }, 'openai')!;
+    const device: DeviceLinkDeviceView = {
+      deviceId: target, name: 'Mini', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: null,
+      online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false,
+    };
+    const invoke = async (deviceId: string, channel: string, args: unknown[], options?: { ownFreshness?: true }) => {
+      if (deviceId !== target || channel !== 'maker:provider:list') throw new Error('unexpected invoke');
+      return invokeProviderMetadataContinuity(deviceId, channel, args, async () => ({
+        ok: true, result: { providers: [provider], providerContinuity: source },
+      }), undefined, options?.ownFreshness ? { ownFreshness: true } : undefined);
+    };
+    const now = 1_000;
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [], localDeviceName: () => 'O', listDevices: async () => [device],
+      readDeviceProviders: async () => { throw new Error('array reader should not be used'); },
+      readDeviceProviderCatalog: (id, options) => readDeviceProviderCatalog(
+        invoke as Parameters<typeof readDeviceProviderCatalog>[0], id, { groupMember: true, ownFreshness: true, ...options }),
+      listReceivedShares: () => [], isMobilePlatform: () => false, now: () => now, mono: () => 0,
+    });
+    const router = createProviderGroupRouter({ directory, readGroup: () => config, listBindings: () => ({}),
+      isTurnRunning: () => false, now: () => now });
+    const externalLoad = createProviderGroupExternalLoad({ now: () => now });
+    const handler = await handleProviderGroupRemote({
+      scope: () => ({ router, externalLoad, isCurrent: () => true }),
+      readGroup: () => config, isRemoteAllowed: () => true, now: () => now,
+      replaceReportedUsage: vi.fn(), sessionGroup: async () => null,
+    }, 'C', { action: 'view', providerId: 'openai' });
+    const client = createProviderGroupRemoteClient(async () => ({ ok: true, result: handler }));
+    const view = await client.view('owner', 'openai');
+    expect(view.providerContinuity).toMatchObject({ stale: source.stale });
+    expect(view.providerContinuity!.remainingMs).toBeGreaterThan(0);
+    expect(view.providerContinuity!.remainingMs).toBeLessThanOrEqual(source.remainingMs);
+    expect(view.providerContinuity!.remainingMs).toBeLessThan(30 * 60_000);
   });
   it('carries the optional detail request across the same-account client and host without probing on ordinary reads', async () => {
     const d = deps();
@@ -146,8 +298,6 @@ describe('provider-group:remote', () => {
     expect(d.router.view).toHaveBeenLastCalledWith('anthropic', { includeGuestSupport: false });
   });
 
-  // Unit/protocol: a bridge/Pi pre-send read must reach the owner with its harness to select WHAM.
-  // Legacy model-only reads remain valid; invalid harness values cannot become quota selectors.
   it('carries the optional quota harness through the real client/parser/host path', async () => {
     const d = deps();
     const client = createProviderGroupRemoteClient(async (_device, _channel, args) => ({
@@ -235,6 +385,10 @@ describe('provider-group:remote', () => {
     expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined);
     await handleProviderGroupRemote(d, 'laptop', { action: 'cool', providerId: 'anthropic', memberKey: MINI.key, cause: 'auth' });
     expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined);
+    await client.cool('owner', { providerId: 'anthropic', memberKey: MINI.key, cause: 'overload', model: 'gpt-6.2-astra' });
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
+    await handleProviderGroupRemote(d, 'laptop', { action: 'cool', providerId: 'anthropic', memberKey: MINI.key, cause: 'overload' });
+    expect(d.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 10_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, undefined);
   });
 
   it('only falls back to a short cooldown when an old owner rejects model-scoped reports', async () => {
@@ -271,7 +425,6 @@ describe('provider-group:remote', () => {
     await handleProviderGroupRemote(d, 'laptop', { action: 'leases', seq: 5, entries: [lease, { ...lease, sessionId: 's2' }] });
     await handleProviderGroupRemote(d, 'desktop', { action: 'leases', seq: 1, entries: [{ ...lease, sessionId: 's9' }] });
     expect(d.externalLoad.running('anthropic', MINI.key)).toBe(3);
-    // 乱序到达的旧报告不能盖掉新的。
     await handleProviderGroupRemote(d, 'laptop', { action: 'leases', seq: 4, entries: [] });
     expect(d.externalLoad.running('anthropic', MINI.key)).toBe(3);
     await handleProviderGroupRemote(d, 'laptop', { action: 'leases', seq: 6, entries: [] });
@@ -283,13 +436,11 @@ describe('provider-group:remote', () => {
   it('keeps the usage other computers report through its groups, except what ran here or out of order', async () => {
     const replaceReportedUsage = vi.fn();
     const d = deps({ replaceReportedUsage });
-    // [day, providerId, memberKey, kind, model, turns, input, output, cacheRead, cacheCreate, costUsd, lastAt]
     const row = (providerId: string, memberKey: string) => ['2026-10-11', providerId, memberKey, 'claude-code', 'opus', 2, 30, 4, 0, 0, 0, 9_000];
     await handleProviderGroupRemote(d, 'laptop', {
       action: 'usage',
       seq: 7,
       sinceDay: '2026-10-10',
-      // 分到本机这台的本机自己记过；此刻没有组的供应商照收(组删了又建时历史不丢)。
       rows: [row('anthropic', MINI.key), row('anthropic', 'local'), row('openai', 'device:x:openai')],
     });
     expect(replaceReportedUsage).toHaveBeenCalledTimes(1);
@@ -300,7 +451,6 @@ describe('provider-group:remote', () => {
       },
       expect.objectContaining({ providerId: 'openai', memberKey: 'device:x:openai' }),
     ]);
-    // 乱序到达的旧报告丢弃；换了账号之后的也不收。
     await handleProviderGroupRemote(d, 'laptop', { action: 'usage', seq: 6, sinceDay: null, rows: [] });
     expect(replaceReportedUsage).toHaveBeenCalledTimes(1);
     d.switchAccount();
@@ -320,13 +470,12 @@ describe('provider-group:remote', () => {
   it('spreads requests that arrive together instead of sending them all to the same computer', async () => {
     const now = 10_000;
     const externalLoad = createProviderGroupExternalLoad({ now: () => now });
-    const config: ProviderGroupConfig = { strategy: 'least', autoSwitch: true, members: [MINI, { ...MINI, key: 'device:studio:anthropic', agentDeviceId: 'studio', providerId: 'anthropic', label: 'Studio' }] };
+    const config: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [MINI, { ...MINI, key: 'device:studio:anthropic', agentDeviceId: 'studio', providerId: 'anthropic', label: 'Studio' }] };
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     const directory: ProviderGroupDirectory = {
-      // 两个请求都在等目录时，读负载与选电脑要在目录回来后的同一步里完成。
       resolveMembers: async (_providerId, cfg) => {
         await gate;
         return cfg.members.map((m) => ({
@@ -356,7 +505,6 @@ describe('provider-group:remote', () => {
       isTurnRunning: () => false,
       externalRunning: (p, m) => externalLoad.running(p, m),
       now: () => now,
-      random: () => 0,
     });
     const d = {
       scope: () => ({ router, externalLoad, isCurrent: () => true }),
@@ -381,12 +529,10 @@ describe('provider-group:remote', () => {
       .toEqual({ group: { groupDeviceId: 'studio', providerId: 'anthropic' } });
     expect(await handleProviderGroupRemote(d, 'phone', { action: 'session-group', sessionId: 's2' }))
       .toEqual({ group: null });
-    // 只读：不碰分配器与负载，也不看这台有没有组。
     expect(d.router.pick).not.toHaveBeenCalled();
     expect(d.router.markCooling).not.toHaveBeenCalled();
     await expect(handleProviderGroupRemote(d, 'phone', { action: 'session-group', sessionId: '../x' }))
       .rejects.toThrow('[INVALID_PARAMS]');
-    // 问的一方读回包：格式不对一律按没归组。
     expect(parseProviderGroupRemoteSessionGroup({ group: { groupDeviceId: null, providerId: 'anthropic' } }))
       .toEqual({ groupDeviceId: null, providerId: 'anthropic' });
     expect(parseProviderGroupRemoteSessionGroup({ group: { providerId: 'anthropic' } }))
@@ -443,7 +589,6 @@ describe('完整用量报告分批传输', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(replace).toHaveBeenCalledTimes(1);
     expect(received).toEqual(rows);
-    // 完成后的旧份重送不再次记账。
     expect(await handleProviderGroupRemote(d, 'laptop', part(1, 0))).toMatchObject({ committed: true });
     expect(replace).toHaveBeenCalledTimes(1);
   });
@@ -567,7 +712,6 @@ describe('完整用量报告分批传输', () => {
     d.switchAccount();
     await handleProviderGroupRemote(d, 'laptop', part(1, 3000));
     expect(d.replaceReportedUsage).not.toHaveBeenCalled();
-    // 新账号是另一份 scope，不会承接旧账号首批。
     await expect(handleProviderGroupRemote(deps(), 'laptop', part(1, 3000))).rejects.toThrow('PRECONDITION_FAILED');
   });
 
@@ -580,7 +724,6 @@ describe('完整用量报告分批传输', () => {
     const d = deps();
     let current = true;
     const invoke = vi.fn<ProviderGroupRemoteInvoke>(async (_device, _channel, args, options) => {
-      // 模拟实际后台 invoke 在发送前的异步建链/排队；调用入口的检查此时已经通过。
       await Promise.resolve();
       current = false;
       options?.preSend?.();
@@ -616,13 +759,13 @@ describe('decorateProviderListWithGroups', () => {
     expect(result.other).toBe(1);
     expect(result.providers[0].group).toEqual({
       strategy: 'least',
+      pick: 'expiring',
       autoSwitch: true,
       members: [
         { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', paused: false },
         { key: MINI.key, kind: 'device', agentDeviceId: 'mini', providerId: MINI.providerId, label: 'Mini', paused: false },
       ],
     });
-    // 只有本机设置能产生组摘要；关闭远程调用的组仍需保留管理入口。
     expect(result.providers[1]).not.toHaveProperty('group');
     expect(result.providers[2].group).toEqual(result.providers[0].group);
   });
@@ -653,9 +796,7 @@ describe('decorateProviderListWithGroups', () => {
       () => null,
       new Map([['anthropic', 3], ['deepseek', 1]]),
     ) as { providers: Array<Record<string, unknown>> };
-    // 没在跑的为 0；结果里原有的值不认；没开放的不带。
     expect(result.providers.map((p) => p.runningTurns ?? null)).toEqual([3, 0, null]);
-    // 读不到运行数时都不带，组所在电脑照旧只算经组的。
     const unknown = decorateProviderListWithGroups({ providers }, () => null) as { providers: Array<Record<string, unknown>> };
     expect(unknown.providers.every((p) => !('runningTurns' in p))).toBe(true);
   });
@@ -683,7 +824,168 @@ describe('sharedProviderGroupSize', () => {
         share('s2', 'anthropic-x'),
       ],
     };
-    // 本机 + Mini(两个账号) + Kai 的那台(两个分享) = 3 台。
     expect(sharedProviderGroupSize({ readGroup: () => config, isRemoteAllowed: () => true }, 'anthropic')).toBe(3);
+  });
+});
+
+
+describe('O1 directory budget expiry stays resource-local', () => {
+  function o1Provider(): ProviderView {
+    return { id: 'openai', name: 'OpenAI', agents: ['codex'], connected: true,
+      remoteInvocationEnabled: true, models: { codex: [] }, routing: { codex: {} } } as unknown as ProviderView;
+  }
+
+  function o1Member(agentDeviceId: string) {
+    return { key: 'device:' + agentDeviceId + ':openai', kind: 'device' as const,
+      agentDeviceId, providerId: 'openai' };
+  }
+
+  function o1Config(...ids: string[]): ProviderGroupConfig {
+    return normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
+      members: ids.map(id => ({ kind: 'device', agentDeviceId: id, providerId: 'openai' })) }, 'openai')!;
+  }
+
+  function o1Device(agentDeviceId: string): DeviceLinkDeviceView {
+    return { deviceId: agentDeviceId, name: agentDeviceId, platform: 'darwin', appVersion: '1.0.0',
+      lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false };
+  }
+
+  function o1Directory(a: string, b: string, config: ProviderGroupConfig) {
+    const clock = { wall: 0, mono: 0 };
+    const now = () => clock.wall;
+    const mono = () => clock.mono;
+    const reads = new Map<string, number>();
+    const transport = vi.fn(async (deviceId: string, channel: string) => {
+      if (channel !== 'maker:provider:list') throw new Error('unexpected channel ' + channel);
+      reads.set(deviceId, (reads.get(deviceId) ?? 0) + 1);
+      const remainingMs = deviceId === a ? 1_000 : 2_000;
+      return { ok: true as const, result: { providers: [o1Provider()],
+        providerContinuity: { stale: false, remainingMs } } };
+    });
+    const directoryInvoke = (deviceId: string, channel: string, args: unknown[]) =>
+      invokeProviderMetadataContinuity(deviceId, channel, args, () => transport(deviceId, channel), () => true);
+    const directory = createProviderGroupDirectory({
+      listLocalProviders: async () => [], localDeviceName: () => 'O', localAppVersion: () => '1.0.0',
+      listDevices: async () => [o1Device(a), o1Device(b)],
+      readDeviceProviders: async () => { throw new Error('array reader should not be used'); },
+      readDeviceProviderCatalog: (agentDeviceId, options) => readDeviceProviderCatalog(
+        directoryInvoke, agentDeviceId, { groupMember: true, ...options }),
+      listReceivedShares: () => [], isMobilePlatform: () => false, now, mono,
+    });
+    const router = createProviderGroupRouter({ directory, readGroup: () => config,
+      listBindings: () => ({}), isTurnRunning: () => false, now });
+    const externalLoad = createProviderGroupExternalLoad({ now });
+    const view = async () => handleProviderGroupRemote({ scope: () => ({ router, externalLoad, isCurrent: () => true }),
+      readGroup: () => config, isRemoteAllowed: () => true, now,
+      replaceReportedUsage: () => undefined, sessionGroup: async () => null }, 'C', { action: 'view', providerId: 'openai' });
+    return { clock, reads, directory, view };
+  }
+
+  async function o1Client(owner: string, executor: string, config: ProviderGroupConfig) {
+    const grant = { id: 'grant-' + executor, group: 'openai', controller: 'C', providerId: 'openai',
+      agentKind: 'codex' as const, model: 'model', fastPolicyRequired: false, remainingMs: 1_500 };
+    const m = createGroupContinuityExecutor({
+      capture: (origin, controller) => {
+        const o = captureProviderMetadataContinuityScope(origin);
+        const c = captureProviderMetadataContinuityScope(controller);
+        return () => o() && c();
+      },
+      inspect: async () => ({ running: 0, fastPolicyRequired: false }),
+      bindFast: async () => undefined, wall: () => 0, mono: () => 0,
+    });
+    const ack = await m.handle(owner, { action: 'continuity-prepare', grant });
+    if (!('remainingMs' in ack)) throw new Error('fixture prepare did not ack');
+    let ownerMayRespond = true;
+    let ownerOnline = true;
+    const inspectAdmit = vi.fn<ProviderGroupRemoteInvoke>(async (_deviceId, channel, args, options) => {
+      options?.preSend?.();
+      if (channel !== PROVIDER_GROUP_REMOTE_CHANNEL) throw new Error('unexpected channel');
+      return { ok: true, result: await m.handle('C', args[0]) };
+    });
+    const pick = createGroupContinuityClient({
+      livePick: async () => {
+        if (!ownerOnline) throw Object.assign(new Error('[NOT_CONNECTED] owner offline'), { code: 'NOT_CONNECTED' });
+        return { kind: 'member', member: o1Member(executor), label: executor,
+          continuity: { id: ack.id, remainingMs: ack.remainingMs, config } };
+      },
+      invoke: inspectAdmit,
+      capture: (ownerDeviceId, executorDeviceId) => {
+        const ownerScope = captureProviderMetadataContinuityScope(ownerDeviceId);
+        const executorScope = executorDeviceId ? captureProviderMetadataContinuityScope(executorDeviceId) : () => false;
+        return () => ownerScope() && executorScope();
+      },
+      scopeKey: () => 'o1-scope:' + owner,
+      ownerMayRespond: () => ownerMayRespond,
+      retryable: error => (error as { code?: string }).code === 'NOT_CONNECTED',
+      wall: () => 0, mono: () => 0,
+    });
+    const input = { providerId: 'openai', agentKind: 'codex' as const, model: 'model', exclude: [] as string[] };
+    return { pick, inspectAdmit, config, owner, executor, grant,
+      setOwnerMayRespond: (value: boolean) => { ownerMayRespond = value; },
+      setOwnerOnline: (value: boolean) => { ownerOnline = value; },
+      task: (sessionId: string) => pick.pick(owner, { ...input, sessionId, allowOffline: true }) };
+  }
+
+  function o1PositiveBudget(entry: { providerContinuity?: { stale?: boolean; remainingMs?: number } } | undefined) {
+    return entry?.providerContinuity?.stale === false && (entry.providerContinuity.remainingMs ?? 0) > 900;
+  }
+
+  it('expires A without invalidating O or the healthy B ACK and offline fallback', async () => {
+    const A = 'o1-a', B = 'o1-b', O = 'o1-o', D = 'o1-d';
+    const config = o1Config(A, B);
+    const f = o1Directory(A, B, config);
+    await f.directory.resolveMembers('openai', config);
+    const first = await f.directory.resolveMembers('openai', config);
+    expect(f.reads.get(A)).toBe(1); expect(f.reads.get(B)).toBe(1);
+    expect(o1PositiveBudget(first.find(x => x.member.agentDeviceId === A))).toBe(true);
+    expect(o1PositiveBudget(first.find(x => x.member.agentDeviceId === B))).toBe(true);
+
+    f.clock.wall = 1_001; f.clock.mono = 1_001;
+    const second = await f.directory.resolveMembers('openai', config);
+    expect(f.reads.get(A)).toBe(1); expect(f.reads.get(B)).toBe(1);
+    expect(second.find(x => x.member.agentDeviceId === A)?.providerContinuity)
+      .toMatchObject({ stale: true, remainingMs: 0 });
+    expect(o1PositiveBudget(second.find(x => x.member.agentDeviceId === B))).toBe(true);
+
+    const view = parseProviderGroupRemoteView(await f.view(), 'openai');
+    expect(view.providerContinuity).toEqual({ stale: true, remainingMs: 0 });
+    const oScope = captureProviderMetadataContinuityScope(O);
+    const bScope = captureProviderMetadataContinuityScope(B);
+    const dScope = captureProviderMetadataContinuityScope(D);
+    expect(oScope()).toBe(true); expect(bScope()).toBe(true); expect(dScope()).toBe(true);
+
+    const c = await o1Client(O, B, config);
+    await c.task('ack');
+    expect(c.pick.readConfig(O, 'openai')).toEqual(config);
+    c.setOwnerMayRespond(false); c.setOwnerOnline(false);
+    await expect(c.task('fallback-before')).resolves.toMatchObject({ kind: 'member', member: { agentDeviceId: B } });
+    const before = c.inspectAdmit.mock.calls.length;
+
+    await expect(invokeProviderMetadataContinuity(O, PROVIDER_GROUP_REMOTE_CHANNEL,
+      [{ action: 'view', providerId: 'openai' }], async () => ({ ok: true, result: view })))
+      .rejects.toThrow('MODEL_VISIBILITY_NOT_READY');
+    expect(oScope()).toBe(true);
+    expect(bScope()).toBe(true); expect(dScope()).toBe(true);
+    expect(c.pick.readConfig(O, 'openai')).toEqual(config);
+    await expect(c.task('fallback-after')).resolves.toMatchObject({ kind: 'member', member: { agentDeviceId: B } });
+    expect(c.inspectAdmit.mock.calls.length).toBe(before + 2);
+  });
+
+  it('still fences O and its ACK for an explicit permission denial, leaving neighbours independent', async () => {
+    const B = 'o1-b2', O = 'o1-o2', D = 'o1-d2';
+    const config = o1Config(B);
+    const c = await o1Client(O, B, config);
+    await c.task('ack');
+    const oScope = captureProviderMetadataContinuityScope(O);
+    const bScope = captureProviderMetadataContinuityScope(B);
+    const dScope = captureProviderMetadataContinuityScope(D);
+    expect(oScope()).toBe(true); expect(bScope()).toBe(true); expect(dScope()).toBe(true);
+    await expect(invokeProviderMetadataContinuity(O, PROVIDER_GROUP_REMOTE_CHANNEL,
+      [{ action: 'view', providerId: 'openai' }], async () => ({ ok: false,
+        error: { code: 'ACCESS_REVOKED', message: 'revoked' } })))
+      .resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    expect(oScope()).toBe(false);
+    expect(bScope()).toBe(true); expect(dScope()).toBe(true);
+    expect(c.pick.readConfig(O, 'openai')).toBeNull();
   });
 });

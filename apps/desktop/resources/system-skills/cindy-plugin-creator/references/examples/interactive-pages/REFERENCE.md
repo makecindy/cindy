@@ -20,7 +20,8 @@
 | tools[工具名].resourceUri | 引用已声明资源；工具也必须在 tools[] 中 |
 | tools[工具名].visibility | model、app 或两者；有 UI 声明时省略代表两者 |
 
-CSP 各 origin 必须符合 network.hosts。只经工具调用后端时，connectDomains 和
+CSP 各 origin 必须符合 network.hosts。普通域名及 `*.domain` 沿用主机名匹配；精确 HTTP(S)/WS(S) origin 按协议、主机和端口匹配（默认端口等价，不能使用通配主机或端口）。
+只经工具调用后端时，connectDomains 和
 resourceDomains 都可为空。标准 SDK 由宿主提供，不必给 CDN 增加白名单。
 mcpApps 是 Cindy 的清单写法；标准页面使用 App SDK，不使用 window.openai。
 
@@ -56,7 +57,19 @@ cindy.send({ type: 'tool-progress', callId: msg.callId,
 
 progress 保持递增；total 可省略。cindy.pick、上传、下载等文件操作已报告自身进度，
 不必重复发。页面关闭时清理自己的计时器、订阅和事件；不依赖文档替换清除所有
-JavaScript 状态。临时输入要由页面自行保存，卡片重开默认显示最初工具结果。
+JavaScript 状态。
+
+宿主会在以下情况下销毁页面：手机端卡片所在消息不再被列表判为可见（定位高亮期间除外），或 App 离开前台；桌面端远程卡离屏；本机卡离屏通常会短暂保留后再销毁。
+窗口隐藏或最小化会立即释放本机卡保留的页面。不要依赖具体的销毁时机，应按页面随时可能重建来设计。
+回来后重建页面、重跑脚本，最初的工具输入和结果只重放给首次加载的文档（包内页面或加载器）；加载器换出的页面重新连接时收不到这份重放，应从自己 HTML 中写好的数据渲染，见 [§4.23 §5](../../plugin-interactive-pages.md#5-加载器显示首屏生成的页面自己连接)。
+仅留在页面变量或 DOM 里的未提交输入和浏览位置（如页码）都会丢失；
+少量草稿和浏览位置可用[宿主页面状态](../../plugin-interactive-pages.md#91-宿主保存单张卡片的页面状态)保存并在初始化时恢复，宿主未支持时或业务数据仍通过插件自己的工具和持久存储保存并读回。
+
+页面状态优先用 [§4.23 §9.2 的内置辅助模块](../../plugin-interactive-pages.md#92-内置页面状态辅助模块)：
+原生 JS 用 `createViewState`，React 把自己的实例传入 `createViewStateHooks(React)`。
+官方 `App` 没有可叠加的 teardown 注册接口；若页面要设置 `app.onteardown`，请先设置，再创建状态 helper，之后赋值会替换辅助模块的写出包装。
+旧查看端采用动态 import 兜底；模块不存在时仍保持本地交互，不能声称已保存。
+类型提示见 [cindy-ext-apps.d.ts](cindy-ext-apps.d.ts)，它不提供运行时代码。
 
 整页替换并重新连接后，旧请求会被取消，旧回复不会交给新页面。已被 Cindy 接收的
 sendMessage 消息仍会继续发送；不要因旧页面未收到回执而重复发送。尚未接收的消息
@@ -68,7 +81,7 @@ sendMessage 消息仍会继续发送；不要因旧页面未收到回执而重�
 | --- | --- |
 | callServerTool | 调页面可见的本插件工具；检查 isError 和 Promise 拒绝 |
 | getHostContext / onhostcontextchanged | 初始主题、样式、尺寸约束及后续变化；回调中重新读取完整 context |
-| getHostCapabilities | 调可选能力前检查，尤其 downloadFile |
+| getHostCapabilities | 连接后检查可选能力，如 `downloadFile` 和[「加到输入框」](../../plugin-interactive-pages.md#93-加入当前任务输入框)所需的 `experimental['cindy/composer-attachment']`；资源可拖还要检查其中的 `drag?.version === 1` |
 | sendMessage | 向对话发送用户可见内容；只由明确点击触发，不用来隐藏执行写操作 |
 | updateModelContext | 提交需要 AI 了解的精简上下文，不触发完整页面重新生成 |
 | openLink | 打开外部链接，只在响应用户点击时调用；是否另外提示由宿主决定；不当宿主鉴权接口 |
@@ -129,8 +142,9 @@ const attachments = app.getHostContext()?.toolInfo?.tool?._meta?.['cindy/attachm
 | as:library | 边下载边写入；成功后才提供完整文件，单件 8 GiB |
 | 页面拖放或 file input | 按不超过 2 MiB 原始字节分片，main.js 用 Library 写入；大文件优先 pick |
 
-页面消息包含 JSON 后不得超过 4 MiB，卡片持久结果应保持在 1 MiB 内；不要把 SDK
-或大文件字节重复塞进 HTML。远程传输还有额外开销，文件用引用传递。嵌入式下载
+页面消息包含 JSON 后不得超过 4 MiB，远程文档和消息批次不得超过 4 MiB − 64 KiB。
+整张持久卡片（含参数、工具元数据、结果）预算为 1 MiB；超限先把结果换成 `MCP_APP_RESULT_TOO_LARGE`，
+仍超限则报 `MCP_APP_CARD_TOO_LARGE`。不要把 SDK 或大文件字节重复塞进 HTML，文件用引用传递。嵌入式下载
 也受消息大小限制；一次下载最多 16 个文件，每个都由用户选择保存位置。
 
 文件选择在取消时返回 CANCELLED，系统对话框尚未关闭时可能返回 BUSY；不要
@@ -156,4 +170,4 @@ resource_link，不能让页面直接请求接口或把令牌拼进图片 URL。
 | 表单没有效果 | 检查是否忘了 preventDefault()、是否依赖原生 action；应在 submit 中调用工具 |
 | 文件读取失败 | 使用本次结果提供的 URL，文件是否仍存在，是否在执行电脑查看 |
 | 超时或取消 | 收起等待，核对写入结果后才重试，沿用请求编号 |
-| 页面关闭再开丢失输入 | 默认从最初结果恢复；需要恢复编辑状态时自行保存并读取 |
+| 页面离屏或关闭再开丢失输入、页码 | 离屏会触发销毁或短暂保留；触发条件与保留办法见[页面生命周期](#等待取消与页面生命周期) |

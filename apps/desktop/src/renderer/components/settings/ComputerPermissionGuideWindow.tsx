@@ -1,11 +1,4 @@
-/**
- * Independent Computer Use permission coach attached to macOS System Settings.
- *
- * The visible card mirrors the web prototype, while its draggable app row
- * starts a native Electron file drag for the actual app bundle that macOS must
- * authorize. The larger transparent window lets the cursor guide animation
- * travel beyond the card without being clipped.
- */
+import { computerUseSettings } from './ComputerUseSection.settings-search';
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -15,15 +8,12 @@ import computerIcon from '../../../../../../appicon/computer.png';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('ComputerPermissionGuideWindow');
-// Main restores the mouse-transparent guide after 12s. Prepare the follow-up
-// UI just before that restore when Chromium never emits dragend for startDrag.
 export const PERMISSION_APP_DRAG_UI_FALLBACK_MS = 11_750;
 export const PERMISSION_APP_DRAGGED_STORAGE_KEY = 'xdmaker.computer-permission-app-dragged';
 
 export type ComputerPermissionGuideStep = 'accessibility' | 'screen-recording' | 'complete';
 export type ComputerPermissionGuideInteraction = 'drag' | 'dragging' | 'turn-on';
 
-/** 把真实 macOS 权限快照映射成用户可理解的两步引导。 */
 export function resolveComputerPermissionGuideStep(
   permissionState: ComputerDriverPermissionState | null | undefined,
 ): ComputerPermissionGuideStep {
@@ -37,7 +27,6 @@ export function resolveComputerPermissionGuideStep(
   return 'complete';
 }
 
-/** Keeps the instructional demo, native drag, and follow-up action unambiguous. */
 export function resolveComputerPermissionGuideInteraction(
   dragging: boolean,
   awaitingUser: boolean,
@@ -47,7 +36,6 @@ export function resolveComputerPermissionGuideInteraction(
   return 'drag';
 }
 
-/** Restore the drag hint from this window lifecycle or an explicit query parameter. */
 export function resolveComputerPermissionGuideInitialAwaitingUser(
   search: string,
   storedValue?: string | null,
@@ -77,7 +65,6 @@ function dragIconDataUrl(image: HTMLImageElement | null): string | null {
   return canvas.toDataURL('image/png');
 }
 
-/** Mouse-through focus layer; System Settings remains the real drop target. */
 export function ComputerPermissionBackdrop() {
   return (
     <div
@@ -87,13 +74,12 @@ export function ComputerPermissionBackdrop() {
   );
 }
 
-/** Floating cursor + Drag pill from the approved web interaction. */
 function DragCoach() {
   const { t } = useTranslation();
   return (
     <span
       aria-hidden="true"
-      className="computer-permission-drag-guide pointer-events-none absolute -top-3 right-8 z-10 inline-flex items-center gap-2 text-[var(--text-primary)]"
+      className="computer-permission-drag-guide pointer-events-none absolute -top-3 right-8 z-raised inline-flex items-center gap-2 text-[var(--text-primary)]"
     >
       <span className="inline-flex size-10 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)]">
         <MousePointer2 size={19} strokeWidth={1.8} aria-hidden="true" />
@@ -105,7 +91,6 @@ function DragCoach() {
   );
 }
 
-/** Real System Settings coach, with a native-draggable Computer Use app row. */
 export function ComputerPermissionGuideWindow() {
   const { t } = useTranslation();
   const [permissionState, setPermissionState] = useState<ComputerDriverPermissionState | null>(null);
@@ -158,7 +143,6 @@ export function ComputerPermissionGuideWindow() {
       try {
         window.sessionStorage.removeItem(PERMISSION_APP_DRAGGED_STORAGE_KEY);
       } catch {
-        // Restricted profiles do not expose sessionStorage; the main state wins.
       }
       previousStepRef.current = step;
     }
@@ -189,8 +173,8 @@ export function ComputerPermissionGuideWindow() {
 
   const isAccessibility = step === 'accessibility';
   const label = isAccessibility
-    ? t('settings.computerUse.directControl.permissions.accessibilityLabel')
-    : t('settings.computerUse.directControl.permissions.screenRecordingLabel');
+    ? t(computerUseSettings.directControlPermissionsAccessibilityLabel.titleKey)
+    : t(computerUseSettings.directControlPermissionsScreenRecordingLabel.titleKey);
 
   const handleDragStart = (event: React.DragEvent<HTMLButtonElement>) => {
     const iconDataUrl = dragIconDataUrl(iconRef.current);
@@ -237,7 +221,6 @@ export function ComputerPermissionGuideWindow() {
         window.sessionStorage.removeItem(PERMISSION_APP_DRAGGED_STORAGE_KEY);
       }
     } catch {
-      // The main-process drag result remains authoritative in restricted profiles.
     }
   };
 
@@ -257,7 +240,7 @@ export function ComputerPermissionGuideWindow() {
                 ? t('settings.computerUse.directControl.permissionGuide.completeEyebrow')
                 : t('settings.computerUse.directControl.permissionGuide.step')}
             </span>
-            <button
+            <button data-settings-search-action="Cancel or drag the application into system permission settings"
               type="button"
               onClick={() => void cancel()}
               aria-label={t('commonUi.confirmDialog.cancel')}
@@ -289,7 +272,7 @@ export function ComputerPermissionGuideWindow() {
                   { permission: label },
                 )}
               </h1>
-              <button
+              <button data-settings-search-action="Cancel or drag the application into system permission settings"
                 type="button"
                 draggable
                 onDragStart={handleDragStart}

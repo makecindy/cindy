@@ -1,9 +1,5 @@
-/**
- * hook-control/interactions 单测: 卡片合成语义(对齐 IM cardBuilders 的 v1
- * 简化)与挂起注册表(按钮回流 / 超时默认 / 收口取消)。纯逻辑, 无 mock。
- */
-
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setMainLocale } from '../../i18n.desktop';
 
 import type { InteractionRequest } from '@cindy/maker-core';
 
@@ -25,6 +21,10 @@ const ASK: InteractionRequest = {
     },
   ],
 };
+
+
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
 
 describe('composeInteractionCard', () => {
   it('ask: 只渲染第一道问题, 按钮->answers 用 question 全文做 key', () => {
@@ -73,7 +73,7 @@ describe('composeInteractionCard', () => {
       plan: 'x'.repeat(2000),
     })!;
     expect(composed.card.buttons.map((b) => b.id)).toEqual(['plan:approve', 'plan:reject']);
-    expect(composed.card.body.length).toBeLessThanOrEqual(1501); // 1500 + 省略号
+    expect(composed.card.body.length).toBeLessThanOrEqual(1501);
     expect(composed.decisions.get('plan:approve')).toEqual({
       kind: 'plan_review',
       behavior: 'allow',
@@ -103,9 +103,6 @@ describe('composeInteractionCard', () => {
       { id: 'perm:deny', label: '拒绝', style: 'danger' },
     ]);
     expect(composed.decisions.get('perm:allow')).toEqual({ kind: 'permission', behavior: 'allow' });
-    // 「本任务总是允许」带会话级 addRules(claude 直接消费, codex 非空即会话放行)
-    // 注:按钮文案用「任务」(产品术语,与应用内 permissions.alwaysAllowForSession 一致),
-    // 但 addRules 的作用域仍是技术意义上的 agent session,两者刻意不同名。
     expect(composed.decisions.get('perm:always')).toEqual({
       kind: 'permission',
       behavior: 'allow',
@@ -141,9 +138,7 @@ describe('composeInteractionCard', () => {
       input: {},
     })!;
     expect(byTool.card.title).toContain('Bash');
-    // 空 input 不渲染摘要行
     expect(byTool.card.body).not.toContain('```');
-    // 超长入参截断(600 + 省略号), 卡片不被巨型 JSON 撑爆
     const huge = composeInteractionCard({
       kind: 'permission',
       requestId: 'int-9',
@@ -175,7 +170,7 @@ describe('composeInteractionCard', () => {
         behavior: 'deny',
         reason: 'hook_interaction_timeout',
       });
-      expect(fallback).toHaveBeenCalledWith('等待授权超时, 已拒绝该权限请求');
+      expect(fallback).toHaveBeenCalledWith('等待授权超时，已拒绝该权限请求');
     } finally {
       vi.useRealTimers();
     }
@@ -191,9 +186,9 @@ describe('挂起注册表', () => {
       composed,
       onFallback: fallback,
     });
-    expect(resolveHookInteraction('int-a', 'ask:nope')).toBe(false); // 未知按钮不消费
+    expect(resolveHookInteraction('int-a', 'ask:nope')).toBe(false);
     expect(resolveHookInteraction('int-a', 'ask:0')).toBe(true);
-    expect(resolveHookInteraction('int-a', 'ask:0')).toBe(false); // 已消费
+    expect(resolveHookInteraction('int-a', 'ask:0')).toBe(false);
     await expect(p).resolves.toEqual({
       kind: 'ask_user_question',
       answers: { '用哪个方案实现?': '方案 A' },
@@ -215,7 +210,7 @@ describe('挂起注册表', () => {
       await vi.advanceTimersByTimeAsync(1000);
       await expect(p).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
       expect(fallback).toHaveBeenCalledWith(composed.fallbackReason);
-      expect(resolveHookInteraction('int-b', 'ask:0')).toBe(false); // 迟到按压被忽略
+      expect(resolveHookInteraction('int-b', 'ask:0')).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -230,17 +225,35 @@ describe('挂起注册表', () => {
       onFallback: fallback,
     });
     expect(cancelHookInteraction('int-c', '任务已结束')).toBe(true);
-    expect(cancelHookInteraction('int-c', '任务已结束')).toBe(false); // 幂等
+    expect(cancelHookInteraction('int-c', '任务已结束')).toBe(false);
     await expect(p).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
     expect(fallback).toHaveBeenCalledWith('任务已结束');
   });
 });
 
-// unit: old generic channel cards offered always even for once-only page requests.
-// Minimum input is the existing permission envelope with Main's page scope metadata.
 it.each(['once', 'session'])('page scope %s controls the existing Hook answer choices', scope => {
   const result = composeInteractionCard({ kind: 'permission', requestId: 'page', toolName: 'MCP App: edit', input: {},
     metadata: { mcpApp: { scope } }, suggestions: scope === 'session' ? [{ destination: 'session' }] : undefined })!;
   expect(result.card.buttons.some(button => button.id === 'perm:always')).toBe(scope === 'session');
   expect(result.decisions.has('perm:always')).toBe(scope === 'session');
+});
+
+describe('hook card copy follows the UI language', () => {
+  beforeEach(() => setMainLocale('en'));
+
+  it('English UI renders English buttons, reusing the in-app wording for the same actions', () => {
+    const composed = composeInteractionCard({
+      kind: 'permission',
+      requestId: 'r-en',
+      toolName: 'Bash',
+      input: { command: 'ls' },
+    } as InteractionRequest);
+    expect(composed?.card.title).toBe('🔐 Permission request: Bash');
+    expect(composed?.card.buttons.map((b) => b.label)).toEqual([
+      'Allow once',
+      'Always allow for this session',
+      'Deny',
+    ]);
+    expect(composed?.fallbackReason).toBe('Timed out waiting for approval. The permission request was denied.');
+  });
 });

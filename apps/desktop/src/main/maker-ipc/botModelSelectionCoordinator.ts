@@ -1,6 +1,5 @@
 type Coordinator = <T>(sessionIds: readonly string[], operation: () => Promise<T>) => Promise<T>;
 
-// LocalDB may load before Maker. No automation can race before runtime wiring.
 let coordinator: Coordinator = async (_sessionIds, operation) => operation();
 
 export function configureBotModelSelectionCoordinator(next: Coordinator): void {
@@ -11,11 +10,9 @@ export function coordinateBotModelSelection<T>(sessionIds: readonly string[], op
   return coordinator(sessionIds, operation);
 }
 
-/** Serialize the profile transaction with baseline writers in every following lane.
- * Invalidation is synchronous: a queued automation must see the saved choice even
- * when the fire-and-forget runtime refresh has not acquired its lock yet. */
 export function createBotModelSelectionCoordinator(deps: {
   acquireSessionLock(sessionId: string): Promise<() => void>;
+  cancelRecovery(sessionId: string): void;
   invalidate(sessionId: string): void;
 }): Coordinator {
   return async (sessionIds, operation) => {
@@ -24,7 +21,10 @@ export function createBotModelSelectionCoordinator(deps: {
     try {
       for (const id of ids) releases.push(await deps.acquireSessionLock(id));
       const result = await operation();
-      for (const id of ids) deps.invalidate(id);
+      for (const id of ids) {
+        deps.cancelRecovery(id);
+        deps.invalidate(id);
+      }
       return result;
     } finally {
       for (const release of releases.reverse()) release();

@@ -59,11 +59,9 @@ describe('createSessionRefreshSequence', () => {
       { request: sequence.begin('session-a')!, effort: 'high' },
     ] as const;
 
-    // 最后一次 xhigh 已持久化并由 callback merge 回 UI。
     sequence.invalidate('session-a');
     renderedEffort = 'xhigh';
 
-    // 模拟三个旧 GET 乱序完成；它们都不得再整行覆盖 UI。
     for (const response of [pendingGets[1], pendingGets[0], pendingGets[2]]) {
       if (sequence.isLatest('session-a', response.request)) renderedEffort = response.effort;
     }
@@ -99,7 +97,6 @@ describe('createSessionSnapshotPatchBuffer', () => {
     patches.setSession('session-a');
     const initialGet = sequence.begin('session-a')!;
 
-    // sessions:patched 先到：没有 base 时不 invalidate 唯一完整 GET，只暂存新字段。
     patches.stage('session-a', { effort: 'xhigh', status: 'active' });
     expect(sequence.isLatest('session-a', initialGet)).toBe(true);
 
@@ -199,7 +196,6 @@ describe('createSessionSnapshotPatchBuffer', () => {
       status: 'draft',
     };
 
-    // 第一次 merge 模拟中断 render：没有 layout commit，不能确认这份 snapshot。
     expect(patches.merge('session-a', base).effort).toBe('xhigh');
     const committed = patches.merge('session-a', base);
     expect(committed.effort).toBe('xhigh');

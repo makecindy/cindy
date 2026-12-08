@@ -1,37 +1,23 @@
-/**
- * PluginBackgroundTasksSection — 插件详情页「后台任务」区块(2026-10)。
- * ---------------------------------------------------------------------------
- * 声明 `agent.hiddenTasks` 的插件可以把自己创建的任务放到后台(不进任务列表、搜索与
- * 通知)。这里是透明性兜底:列出本插件当前在后台的任务,每行可「打开任务」或
- * 「显示到任务列表」(与插件 `cindy.tasks.setHidden` 共用宿主写入口)。
- *
- * - 声明了 hiddenTasks 时总是渲染(空状态说明);其它已安装插件仅在确有后台任务时渲染
- *   (更新移除 hiddenTasks 甚至 tasks 声明后,已在后台的任务仍须可见可接手);
- * - 数据走 Desktop 专用 IPC `ghosts:background-tasks:*`,不进 device-link;
- * - 颜色只用语义 token,Light / Dark 由主题变量自动适配。
- */
 import { useCallback, useEffect, useState } from 'react';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
 import { formatRelative } from '@/hooks/useRelativeTime';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
-import { cn } from '@/lib/utils';
+import { SettingsCard } from '@/components/ui/settings-rows';
 import type { PluginBackgroundTask } from '../../../shared/pluginTasks';
+import { PluginLimitedList } from './PluginPermissionList';
 
 const SECTION_CLASS = 'mt-10';
 const HEADING_CLASS = 'text-18 font-medium leading-[1.444] text-[var(--text-primary)]';
-const SURFACE_CLASS =
-  'border border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]';
 
 export interface PluginBackgroundTasksSectionProps {
   ghostId: string;
-  /** 插件已安装(纯市场视图没有本机任务,不发起任何查询)。 */
   installed: boolean;
-  /** manifest 同时声明了 agent.hiddenTasks;声明时空列表也渲染空状态。 */
   hiddenTasksDeclared: boolean;
 }
 
@@ -59,7 +45,6 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
 
   useEffect(() => {
     void refresh();
-    // 插件转入后台 / 显示到任务列表都会广播 hiddenAt patch;据此刷新,不轮询。
     return sessionsStore.subscribePatches((_id, patch) => {
       if (Object.prototype.hasOwnProperty.call(patch, 'hiddenAt')) void refresh();
     });
@@ -79,7 +64,6 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
     }
   };
 
-  // 未声明 hiddenTasks:没有(或读不到)后台任务时整个区块不出现,不给其它插件多一块空区。
   if (!hiddenTasksDeclared && (items === null || items.length === 0)) return null;
 
   return (
@@ -88,19 +72,24 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
         <h2 id="ghost-background-tasks-title" className={HEADING_CLASS}>
           {t('settings.ghosts.backgroundTasks.title')}
         </h2>
-        <button
-          type="button"
-          onClick={() => void refresh()}
-          aria-label={t('settings.ghosts.backgroundTasks.refresh')}
-          className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] transition-colors duration-150 hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-        >
-          <RefreshCw size={14} aria-hidden="true" />
-        </button>
+        <Tip text={t('settings.ghosts.backgroundTasks.refresh')}>
+          <Button
+            type="button"
+            variant="secondary"
+            tone="quiet"
+            size="sm"
+            className="w-7 p-0"
+            onClick={() => void refresh()}
+            aria-label={t('settings.ghosts.backgroundTasks.refresh')}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+          </Button>
+        </Tip>
       </div>
-      <p className="mt-1 max-w-[760px] text-13 leading-5 text-[var(--text-secondary)]">
+      <p className="mt-1 text-13 leading-5 text-[var(--text-secondary)]">
         {t('settings.ghosts.backgroundTasks.description')}
       </p>
-      <div className={cn(SURFACE_CLASS, 'mt-4 max-w-[760px] rounded-xl')}>
+      <SettingsCard className="mt-4">
         {loadFailed ? (
           <p className="px-5 py-4 text-13 leading-5 text-[var(--warning-fg)]">
             {t('settings.ghosts.backgroundTasks.loadFailed')}
@@ -114,8 +103,8 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
             {t('settings.ghosts.backgroundTasks.empty')}
           </p>
         ) : (
-          <ul className="divide-y divide-[color-mix(in_srgb,var(--border-default)_72%,transparent)]">
-            {items.map((task) => (
+          <PluginLimitedList items={items} choiceKey="backgroundTasks" buttonClassName="mx-5 mb-3"
+            className="divide-y divide-[color-mix(in_srgb,var(--border-default)_72%,transparent)]" renderItem={task => (
               <li
                 key={task.taskId}
                 data-testid="plugin-background-task"
@@ -152,15 +141,13 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
                   {t('settings.ghosts.backgroundTasks.reveal')}
                 </Button>
               </li>
-            ))}
-          </ul>
+            )} />
         )}
-      </div>
+      </SettingsCard>
     </section>
   );
 }
 
-/** 与 /review 审查卡片「打开任务」同一路由;任务不在列表里也能按 id 打开。 */
 function OpenTaskButton({ taskId }: { taskId: string }) {
   const { t } = useTranslation();
   const navigate = useNavigate();

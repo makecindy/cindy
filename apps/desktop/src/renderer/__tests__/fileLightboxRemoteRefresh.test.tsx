@@ -1,0 +1,209 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect, useState } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import {
+  FileChangedBadge,
+  FilePreviewLightboxProvider,
+  useFilePreviewLightbox,
+} from '@/components/chat/FilePreviewLightboxHost';
+import { FileLightbox } from '@/components/chat/FileLightbox';
+import { i18n } from '@/i18n';
+import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
+
+vi.mock('@/features/cc-agent/workdir-browse/FileBodyView', () => ({
+  FileBodyView: ({ content }: { content: { kind: string; content?: string } }) => (
+    <pre data-testid="file-body">{content.kind === 'text' ? content.content : ''}</pre>
+  ),
+}));
+vi.mock('@/components/markdown/PlaintextEditor', async () => {
+  const { forwardRef, useImperativeHandle } = await import('react');
+  return {
+    PlaintextEditor: forwardRef(({ initialValue }: { initialValue: string }, ref) => {
+      useImperativeHandle(ref, () => ({ scrollToLine: vi.fn(), search: { clear: vi.fn() } }));
+      return <pre>{initialValue}</pre>;
+    }),
+  };
+});
+vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => <div /> }));
+
+const SESSION_ID = 'remote-session';
+const WORKDIR = '/remote/workdir';
+const REMOTE_FILE = '/remote/workdir/notes.txt';
+const REMOTE_PDF = '/remote/workdir/report.pdf';
+const CACHE_PATH = '/tmp/cindy-cache/notes.txt';
+
+const chatFetch = vi.fn();
+const readFile = vi.fn();
+
+let cachedContent = 'v1';
+let sessionMessages: ChatMessage[] = [];
+let notifyStore: (() => void) | null = null;
+
+function Harness() {
+  const [refreshToken, setRefreshToken] = useState(0);
+  return (
+    <ChatSessionFileProvider
+      value={{
+        sessionId: SESSION_ID,
+        workingDir: WORKDIR,
+        origin: { kind: 'device', deviceId: 'device-1' },
+      }}
+    >
+      <FileLightbox
+        filePath={REMOTE_FILE}
+        onClose={() => {}}
+        refreshToken={refreshToken}
+        changedBadge={<FileChangedBadge onClick={() => setRefreshToken((token) => token + 1)} />}
+      />
+    </ChatSessionFileProvider>
+  );
+}
+
+function OpenPreview({ filePath }: { filePath: string }) {
+  const previewHost = useFilePreviewLightbox();
+  useEffect(() => {
+    previewHost?.open({ kind: 'document', sessionId: SESSION_ID, filePath });
+  }, [previewHost, filePath]);
+  return null;
+}
+
+function HostHarness() {
+  return (
+    <ChatSessionFileProvider
+      value={{
+        sessionId: SESSION_ID,
+        workingDir: WORKDIR,
+        origin: { kind: 'device', deviceId: 'device-1' },
+      }}
+    >
+      <FilePreviewLightboxProvider>
+        <OpenPreview filePath={REMOTE_PDF} />
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>
+  );
+}
+
+const editMessage: ChatMessage = {
+  clientId: 'tool-edit',
+  role: 'tool_use',
+  content: '',
+  toolUseId: 'tu-edit',
+  toolName: 'Edit',
+  toolInput: { file_path: REMOTE_PDF },
+};
+
+const editResult: ChatMessage = {
+  clientId: 'tool-edit-result',
+  role: 'tool_result',
+  content: '',
+  toolUseId: 'tu-edit',
+  toolName: 'Edit',
+};
+
+beforeEach(() => {
+  cachedContent = 'v1';
+  sessionMessages = [];
+  notifyStore = null;
+  chatFetch.mockReset();
+  chatFetch.mockResolvedValue({ ok: true, cachePath: CACHE_PATH, size: 2, stale: false });
+  readFile.mockReset();
+  readFile.mockImplementation(async ({ relPath }: { relPath: string }) => ({
+    ok: true,
+    data: {
+      content: cachedContent,
+      relPath,
+      size: cachedContent.length,
+      mtimeMs: 1,
+      truncated: false,
+    },
+  }));
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      platform: 'darwin',
+      fileBrowser: {
+        chatFetch,
+        readFile,
+        onEvent: () => () => {},
+      },
+    },
+  });
+  const original = makerChatStore.getSnapshot(SESSION_ID);
+  vi.spyOn(makerChatStore, 'getSnapshot').mockImplementation(
+    () => ({ ...original, messages: sessionMessages }) as typeof original,
+  );
+  vi.spyOn(makerChatStore, 'subscribe').mockImplementation((_sessionId, cb) => {
+    notifyStore = cb;
+    return () => {
+      notifyStore = null;
+    };
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+it('re-fetches the remote file when the preview is refreshed', async () => {
+  render(<Harness />);
+  await waitFor(() => expect(screen.getByTestId('file-body').textContent).toBe('v1'));
+  expect(chatFetch).toHaveBeenCalledTimes(1);
+
+  cachedContent = 'v2';
+  fireEvent.click(screen.getByRole('button', { name: /文件已变更|File changed/ }));
+
+  await waitFor(() => expect(screen.getByTestId('file-body').textContent).toBe('v2'));
+  expect(chatFetch).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the changed prompt and marks the copy as stale when the refetch only reaches a cached copy', async () => {
+  render(<HostHarness />);
+  await waitFor(() => expect(screen.getByTestId('file-body').textContent).toBe('v1'));
+
+  sessionMessages = [editMessage, editResult];
+  act(() => notifyStore?.());
+  await waitFor(() => expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy());
+
+  cachedContent = 'v2';
+  chatFetch.mockResolvedValue({ ok: true, cachePath: CACHE_PATH, size: 2, stale: true });
+  fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+  await waitFor(() => expect(screen.getByTestId('file-body').textContent).toBe('v2'));
+
+  expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy();
+  expect(screen.getByText(i18n.t('chat.remoteFile.staleBadge'))).toBeTruthy();
+});
+
+it('keeps the changed prompt when the refetch fails', async () => {
+  render(<HostHarness />);
+  await waitFor(() => expect(screen.getByTestId('file-body').textContent).toBe('v1'));
+
+  sessionMessages = [editMessage, editResult];
+  act(() => notifyStore?.());
+  await waitFor(() => expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy());
+
+  chatFetch.mockResolvedValue({ ok: false, code: 'FETCH_FAILED' });
+  fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+  await waitFor(() => expect(screen.getByText(i18n.t('chat.remoteFile.staleBadge'))).toBeTruthy());
+
+  expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy();
+});
+
+it('clears the changed prompt once a fresh copy is fetched', async () => {
+  render(<HostHarness />);
+  await waitFor(() => expect(screen.getByTestId('file-body').textContent).toBe('v1'));
+
+  sessionMessages = [editMessage, editResult];
+  act(() => notifyStore?.());
+  await waitFor(() => expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy());
+
+  cachedContent = 'v2';
+  fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+  await waitFor(() => expect(chatFetch).toHaveBeenCalledTimes(2));
+
+  await waitFor(() => expect(screen.queryByText(i18n.t('chat.filePreview.changed'))).toBeNull());
+  expect(screen.getByTestId('file-body').textContent).toBe('v2');
+});

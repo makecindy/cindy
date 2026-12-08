@@ -222,7 +222,6 @@ export function PluginPage({
         documentRef.current = page;
         setContent({ document: page, assets });
         loadedCallback.current?.();
-        // Polling starts only after ready, so startup events cannot disappear before the WebView mounts.
       } catch {
         if (current()) setError(true);
       } finally {
@@ -472,7 +471,6 @@ export function PluginPage({
         rendered.current &&
         Number.isSafeInteger(message.seenAt)
       ) {
-        // An older frame acknowledgement must not clear a newer mark.
         await call("seen", { seenAt: message.seenAt }).catch(() => {});
       } else if (
         message.type === "events-ack" &&
@@ -614,6 +612,7 @@ export function PluginPage({
           key={nativeIntent.id}
           intent={nativeIntent}
           deviceId={deviceId}
+          pushRefreshActive={focused}
           onClose={() => void closeIntent()}
           readMedia={async (path, offset) => {
             const call = request.current;
@@ -672,7 +671,7 @@ export function PluginPage({
         />
       ) : null}
       {modelPicker && focused && !unavailable ? (
-        <PluginModelPicker key={modelPicker.requestId} request={modelPicker} deviceId={deviceId}
+        <PluginModelPicker key={modelPicker.requestId} request={modelPicker} deviceId={deviceId} pushRefreshActive={focused}
           onAnswer={async route => {
             const call = request.current;
             if (!call || !focusedRef.current || AppState.currentState !== 'active')

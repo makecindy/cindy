@@ -1,11 +1,6 @@
-/**
- * loadAllCommands 的 deviceId 透传单测(device-link「以被控端为准」)。
- * 远程会话:agent-builtin / agent-skill 走隧道从被控端读;desktop 命令列表始终本地
- * (控制端 UI,见 D2),且**全量可用** —— /goal /learn /cmd 的业务体由 main 按
- * ctx.deviceId 隧道路由到被控端,不再有静态黑名单剔除。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadAllCommands } from '@/lib/slashCommands';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 beforeEach(() => {
   vi.unstubAllGlobals();
@@ -16,7 +11,6 @@ function c(name: string, kind: string) {
 }
 
 function stubElectron() {
-  // desktop 含 goal / learn；正常会话由 agent-skill 覆盖/替代 learn，SSH 才保留兼容入口。
   const listDesktopCommands = vi.fn(async () => ({
     success: true,
     commands: [c('help', 'desktop'), c('goal', 'desktop'), c('learn', 'desktop')],
@@ -58,31 +52,48 @@ function stubElectron() {
 }
 
 describe('loadAllCommands deviceId', () => {
-  // Unit: task view and composer can ask for the same roster before either
-  // request finishes. Existing routing tests only make sequential calls.
-  // A refresh must still return a fresh roster, and a later read must see edits.
-  it('shares in-flight skill reads while a forced refresh supersedes the older flight', async () => {
+  it('does not read commands until task context is ready, then loads the real scope', async () => {
+    const s = stubElectron();
+    expect(await loadAllCommands('claude-code', null, {
+      sessionId: 'hydrating', contextReady: false,
+    })).toEqual([]);
+    expect(s.listDesktopCommands).not.toHaveBeenCalled();
+    expect(s.listAgentCommands).not.toHaveBeenCalled();
+    expect(s.listAgentSkills).not.toHaveBeenCalled();
+    expect(s.invoke).not.toHaveBeenCalled();
+    const commands = await loadAllCommands('codex', '/real-project', {
+      sessionId: 'hydrating', contextReady: true,
+    });
+    expect(commands.some(command => command.name === 'localskill')).toBe(true);
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(1);
+    expect(s.listAgentSkills).toHaveBeenCalledWith('codex', {
+      workingDir: '/real-project', sessionId: 'hydrating',
+    });
+  });
+
+  it.each([undefined, 'shared-read'])('shares a trailing refresh during a slow scan (session %s)', async (sessionId) => {
     const s = stubElectron();
     let finishOld!: (value: Awaited<ReturnType<typeof s.listAgentSkills>>) => void;
     let finishFresh!: typeof finishOld;
     s.listAgentSkills.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }))
       .mockImplementationOnce(() => new Promise((resolve) => { finishFresh = resolve; }));
-    const first = loadAllCommands('claude-code', '/w', { sessionId: 'shared-read' });
-    const second = loadAllCommands('claude-code', '/w', { sessionId: 'shared-read' });
+    const first = loadAllCommands('claude-code', '/w', { sessionId });
+    const second = loadAllCommands('claude-code', '/w', { sessionId });
     expect(s.listAgentSkills).toHaveBeenCalledTimes(1);
-    const refresh = loadAllCommands('claude-code', '/w', { sessionId: 'shared-read', forceReload: true });
-    expect(s.listAgentSkills).toHaveBeenCalledTimes(2);
+    const refresh = loadAllCommands('claude-code', '/w', { sessionId, forceReload: true });
+    const repeated = loadAllCommands('claude-code', '/w', { sessionId, forceReload: true });
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(1);
     finishOld({ success: true, skills: [c('old', 'agent-skill')] });
     expect((await first).some((x) => x.name === 'old')).toBe(true);
     expect((await second).some((x) => x.name === 'old')).toBe(true);
-    const duringRefresh = loadAllCommands('claude-code', '/w', { sessionId: 'shared-read' });
+    const duringRefresh = loadAllCommands('claude-code', '/w', { sessionId });
     expect(s.listAgentSkills).toHaveBeenCalledTimes(2);
     finishFresh({ success: true, skills: [c('fresh', 'agent-skill')] });
-    for (const result of await Promise.all([refresh, duringRefresh])) {
+    for (const result of await Promise.all([refresh, repeated, duringRefresh])) {
       expect(result.some((x) => x.name === 'fresh')).toBe(true);
       expect(result.some((x) => x.name === 'old')).toBe(false);
     }
-    expect((await loadAllCommands('claude-code', '/w', { sessionId: 'shared-read' }))
+    expect((await loadAllCommands('claude-code', '/w', { sessionId }))
       .some((x) => x.name === 'localskill')).toBe(true);
     expect(s.listAgentSkills).toHaveBeenCalledTimes(3);
   });
@@ -103,7 +114,25 @@ describe('loadAllCommands deviceId', () => {
     expect(results.slice(4).every((commands) => commands.some((x) => x.name === 'host-skill'))).toBe(true);
   });
 
-  // Unit: a rejected shared IPC must not poison subsequent reads after recovery.
+  it('drops a queued refresh when the data owner changes', async () => {
+    const s = stubElectron();
+    let finish!: (value: Awaited<ReturnType<typeof s.listAgentSkills>>) => void;
+    s.listAgentSkills.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const first = loadAllCommands('codex', '/w');
+    const queued = loadAllCommands('codex', '/w', { forceReload: true });
+    setDataOwnerGeneration('next-owner');
+    try {
+      const next = await loadAllCommands('codex', '/w');
+      expect(next.some(command => command.name === 'localskill')).toBe(true);
+      finish({ success: true, skills: [] });
+      await first;
+      expect((await queued).some(command => command.kind === 'agent-skill')).toBe(false);
+      expect(s.listAgentSkills).toHaveBeenCalledTimes(2);
+    } finally {
+      setDataOwnerGeneration(null);
+    }
+  });
+
   it('retries after a shared skill read fails', async () => {
     const s = stubElectron();
     s.listAgentSkills.mockRejectedValueOnce(new Error('temporarily disconnected'));
@@ -128,7 +157,6 @@ describe('loadAllCommands deviceId', () => {
       workingDir: '/w',
       sessionId: 'local-session',
     });
-    // 本地会话:goal 命令保留，learn 由可用的 Agent Skill 提供。
     expect(cmds.map((x) => x.name).sort()).toEqual([
       'compact', 'goal', 'help', 'learn', 'localskill',
     ]);
@@ -202,9 +230,7 @@ describe('loadAllCommands deviceId', () => {
       { sessionId: 'remote-session' },
       'dev-1',
     );
-    // desktop 始终本地
     expect(s.listDesktopCommands).toHaveBeenCalledWith({ deviceId: 'dev-1' });
-    // agent-builtin / agent-skill 不走本地、走隧道
     expect(s.listAgentCommands).not.toHaveBeenCalled();
     expect(s.listAgentSkills).not.toHaveBeenCalled();
     expect(s.invoke).toHaveBeenCalledWith('dev-1', 'maker:list-agent-commands', [
@@ -215,11 +241,9 @@ describe('loadAllCommands deviceId', () => {
       'claude-code',
       { workingDir: '/host/path', sessionId: 'remote-session' },
     ]);
-    // 结果 = 本地 desktop(help + goal)+ 被控端 builtin(host-cmd)+ 被控端 skills(learn + host-skill)
     expect(cmds.map((x) => x.name).sort()).toEqual([
       'goal', 'help', 'host-cmd', 'host-skill', 'learn',
     ]);
-    // device-link 下 /goal 保留:业务体经隧道到被控端 goal-host,palette 正常展示。
     expect(cmds.some((x) => x.name === 'goal')).toBe(true);
   });
 
@@ -245,7 +269,6 @@ describe('loadAllCommands deviceId', () => {
       'dev-1',
     );
 
-    // 控制端不扫描自己的 Pi 扩展目录；整份命令目录由被控主机的 Cindy 返回。
     expect(s.listAgentCommands).not.toHaveBeenCalled();
     expect(s.invoke).toHaveBeenCalledWith('dev-1', 'maker:list-agent-commands', [
       'pi',

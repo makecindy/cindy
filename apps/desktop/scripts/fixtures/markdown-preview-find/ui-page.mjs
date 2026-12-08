@@ -5,7 +5,7 @@ export default {
   entry: './markdown-preview-find-fixture.tsx',
   viewport: { width: 1040, height: 760 },
   real: 'TextLightbox, MarkdownRenderer, FindInPageBar, FileBodyView, WorkdirBrowseSidebar, ChatInput and AskUserQuestionPrompt keyboard handling, fullscreen video menus and shortcut ownership',
-  notCovered: 'Installed release, native menus/IME, PDF/draw.io, file/search backends, microphone capture and ASR; file/search data, video bytes and voice state are controlled fixtures',
+  notCovered: 'Installed release, native menus/IME, PDF/draw.io, file/search backends, microphone capture and ASR; file/search data, video bytes, voice state and draft UUIDs are controlled fixtures',
   stubs: {
     'src/renderer/voice-input/workletUrl': 'export function getVoiceInputWorkletUrl() { return "/fixture-worklet.js"; }',
     'src/renderer/voice-input/captureSession': `export async function startVoiceInputCaptureSession(options) {
@@ -31,24 +31,101 @@ export default {
       }`,
   },
   cases: {
+    'solidity-preview': { about: '#9479: real TextLightbox renders Solidity syntax and keeps document search' },
+    'solidity-file-body': { about: '#9479: real file-browser editor renders Solidity syntax' },
+    'markdown-images-preview': { about: 'Real TextLightbox renders Markdown carousel + images and opens document gallery ImageLightbox' },
+    'markdown-images-file-body': { about: 'Real FileBodyView renders Markdown carousel + inline images and opens ImageLightbox gallery' },
     default: { about: 'Document-only matching, visible pointer targets, table navigation and Escape order' },
     'background-editor': { about: 'An existing file-editor search yields shortcuts to the foreground preview' },
+    'source-find': { about: 'Markdown source search owns Find and Escape ahead of global search' },
+    'source-background-editor': { about: 'Source search reopens without stealing or closing a covered editor search' },
     'nested-mermaid': { about: 'A diagram opened from the document owns shortcuts until it closes' },
     'loading-editor': { about: 'The foreground document owns find and Escape before its file read completes' },
     'focus-restore': { about: 'Closing find restores the document toolbar opener for keyboard navigation' },
     'ime-escape': { about: 'An IME-cancelling Escape and its repeats keep search open until a new press' },
-    'outside-focus': { about: 'Escape closes find first even after Tab reaches the backdrop or covered page' },
+    'outside-focus': { about: 'Focus stays in the preview; Escape closes find first from the document body' },
     'background-project-search': { about: 'The covered project-search sidebar retains its mode and query until the document closes' },
     'background-ask-voice': { about: 'Preview Escape preserves question-card dictation and its answer draft' },
     'background-voice': { about: 'Preview Escape leaves the real composer voice-cancel handler untouched until the document closes' },
     'fullscreen-video': { about: 'Fullscreen video exit and menus preserve search until a fresh Escape' },
+    'json-preview': { about: 'Non-Markdown preview owns Cmd+F: the search bar lives inside the lightbox and matches JSON content' },
     'toolbar-tooltip': { about: 'Focused and hovered toolbar tooltips own Escape before document find' },
   },
   async check(page, ui) {
     const findKey = ui.platform === 'darwin' ? 'Meta+f' : 'Control+f';
-    // Keep a search open behind the preview to exercise retargeting and the
-    // editor capture listener that used to consume the same shortcut first.
-    const editor = ['background-editor', 'loading-editor'].includes(ui.case);
+    if (ui.case === 'markdown-images-preview') {
+      await page.getByTestId('open-preview').click();
+      const card = page.locator('[data-text-lightbox-card]');
+      await card.waitFor();
+      await card.locator('[data-markdown-carousel]').waitFor();
+      await card.locator('[data-markdown-carousel-counter]').getByText('1 / 2', { exact: true }).waitFor();
+      await ui.capture('markdown-images-carousel-slide1');
+      await card.getByRole('button', { name: await ui.t('chat.media.nextImage'), exact: true }).click();
+      await card.locator('[data-markdown-carousel-counter]').getByText('2 / 2', { exact: true }).waitFor();
+      await ui.capture('markdown-images-carousel-slide2');
+      await card.getByRole('button', { name: 'Light Mode', exact: true }).click();
+      await page.getByText('2 / 3', { exact: true }).waitFor();
+      await ui.capture('markdown-images-lightbox-gallery');
+      await page.keyboard.press('Escape');
+      await page.getByText('2 / 3', { exact: true }).waitFor({ state: 'detached' });
+      assert.equal(await card.isVisible(), true);
+      return;
+    }
+    if (ui.case === 'markdown-images-file-body') {
+      const root = page.locator('[data-images-file-body]');
+      await root.locator('[data-cm-md-carousel]').waitFor();
+      await root.locator('.cm-md-carousel-counter').getByText('1 / 2', { exact: true }).waitFor();
+      await ui.capture('markdown-file-body-carousel');
+      await root.locator('.cm-md-carousel-btn').last().click();
+      await root.locator('.cm-md-carousel-counter').getByText('2 / 2', { exact: true }).waitFor();
+      await root.locator('.cm-md-carousel-stage .cm-md-image-clickable').click();
+      await page.getByText('2 / 3', { exact: true }).waitFor();
+      await ui.capture('markdown-file-body-lightbox');
+      await page.keyboard.press('Escape');
+      await page.getByText('2 / 3', { exact: true }).waitFor({ state: 'detached' });
+      return;
+    }
+    if (ui.case.startsWith('solidity-')) {
+      if (ui.case === 'solidity-preview') await page.getByTestId('open-preview').click();
+      const root = page.locator(ui.case === 'solidity-preview' ? '[data-text-lightbox-card]' : '[data-solidity-file-body]');
+      await root.locator('.cm-content').waitFor();
+      await page.waitForFunction(selector => {
+        const content = document.querySelector(`${selector} .cm-content`);
+        if (!content) return false;
+        const spans = [...content.querySelectorAll('span')];
+        const color = token => {
+          const span = spans.find(el => el.textContent === token);
+          return span ? getComputedStyle(span).color : null;
+        };
+        const keyword = color('contract'), string = color('"hello"');
+        return keyword && string && keyword !== string
+          && keyword !== getComputedStyle(content).color
+          && color('require') === keyword && color('revert') === keyword;
+      }, ui.case === 'solidity-preview' ? '[data-text-lightbox-card]' : '[data-solidity-file-body]');
+      assert.match(await root.locator('.cm-content').innerText(), /string public message = "hello";/);
+      await ui.capture('solidity-highlighted');
+      await page.keyboard.press(findKey);
+      const bar = root.locator('[data-doc-search-bar]');
+      await bar.waitFor();
+      await bar.getByRole('textbox').fill('message');
+      await bar.getByText('1/1', { exact: true }).waitFor();
+      await ui.capture('solidity-search');
+      return;
+    }
+    if (ui.case === 'json-preview') {
+      await page.getByTestId('open-preview').click();
+      const card = page.locator('[data-text-lightbox-card]');
+      await card.waitFor();
+      await page.keyboard.press(findKey);
+      const bar = card.locator('[data-doc-search-bar]');
+      await bar.waitFor();
+      await bar.getByRole('textbox').fill('苹果');
+      await bar.getByText('1/1', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('searchbox').count(), 0);
+      await ui.capture('json-search');
+      return;
+    }
+    const editor = ['background-editor', 'loading-editor', 'source-background-editor'].includes(ui.case);
     const projectSearch = ui.case === 'background-project-search';
     const projectInput = page.locator('input[data-workdir-search-input]');
     if (projectSearch) {
@@ -58,6 +135,10 @@ export default {
       await page.keyboard.press(findKey);
       if (editor) await page.locator('[data-doc-search-bar]').waitFor();
       else await page.getByRole('searchbox').waitFor();
+    }
+    if (ui.case === 'source-background-editor') {
+      await page.locator('[data-doc-search-bar] input').fill('苹果');
+      await page.getByText('1/1', { exact: true }).waitFor();
     }
     if (ui.case === 'background-ask-voice') {
       await page.getByRole('textbox').fill('已有回答');
@@ -94,8 +175,6 @@ export default {
       try {
         await page.evaluate(() => window.dispatchEvent(new Event('fixture-preview-ready')));
         await card.getByText('1/2', { exact: true }).waitFor({ timeout: 3000 });
-        // The first result is below the fold: loading must reveal it without
-        // another keystroke that would otherwise skip to the second result.
         await page.waitForFunction(() => {
           const root = document.querySelector('[data-text-lightbox-search-root]');
           const match = [...(CSS.highlights.get('cindy-find-in-page-active') || [])][0];
@@ -113,13 +192,43 @@ export default {
       }
     }
     await card.getByRole('heading', { name: 'Markdown 查找验证', exact: true }).waitFor();
+    if (['source-find', 'source-background-editor'].includes(ui.case)) {
+      await card.getByRole('button', { name: await ui.t('attachmentPreview.find'), exact: true }).click();
+      const sourceInput = card.locator('[data-doc-search-bar] input');
+      await sourceInput.fill('苹果');
+      await card.getByText('1/2', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await sourceInput.waitFor({ state: 'detached' });
+      assert.equal(await card.isVisible(), true);
+      await page.keyboard.press(findKey);
+      await sourceInput.waitFor();
+      assert.equal(await sourceInput.evaluate(el => document.activeElement === el), true);
+      await sourceInput.fill('苹果');
+      await page.keyboard.press('Enter');
+      await card.getByText('2/2', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('searchbox').count(), 0);
+      await ui.capture('source-search');
+      await page.keyboard.press('Escape');
+      await sourceInput.waitFor({ state: 'detached' });
+      await page.keyboard.press('Escape');
+      await card.waitFor({ state: 'detached' });
+      if (editor) {
+        assert.equal(await page.locator('[data-doc-search-bar] input').inputValue(), '苹果');
+        await page.getByText('1/1', { exact: true }).waitFor();
+      } else {
+        await page.keyboard.press(findKey);
+        await page.getByRole('searchbox').fill('苹果');
+        await page.getByText('1/1', { exact: true }).waitFor();
+      }
+      return;
+    }
     const opener = card.getByRole('button', { name: await ui.t('chat.textLightbox.copyAll'), exact: true });
     if (['focus-restore', 'toolbar-tooltip'].includes(ui.case)) await opener.focus();
     await page.keyboard.press(findKey);
     await ui.capture('preview-find-opened');
     await body.waitFor();
     const input = card.getByRole('searchbox');
-    await input.click(); // Actual hit-testing catches the original z-index defect.
+    await input.click();
     await input.fill('苹果');
     await card.getByText('1/2', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => {
@@ -130,7 +239,6 @@ export default {
     if (ui.case === 'fullscreen-video') {
       const video = card.locator('video');
       await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2);
-      // Find must not focus a hidden sibling of the fullscreen video.
       await page.keyboard.press('Escape');
       await input.waitFor({ state: 'detached' });
       await video.evaluate(async player => {
@@ -142,8 +250,16 @@ export default {
       await page.keyboard.press(findKey);
       assert.equal(await input.count(), 0);
       assert.equal(await video.evaluate(player => document.activeElement === player), true);
-      await page.evaluate(() => document.exitFullscreen());
+      await video.evaluate(async player => {
+        const changed = new Promise(resolve => document.addEventListener('fullscreenchange', resolve, { once: true }));
+        await document.exitFullscreen();
+        await changed;
+        player.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        player.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', bubbles: true }));
+      });
       await page.waitForFunction(() => !document.fullscreenElement);
+      assert.equal(await card.isVisible(), true);
+      await ui.capture('fullscreen-exit-keeps-document-with-find-closed');
       await page.keyboard.press(findKey);
       await input.fill('苹果');
       await card.getByText('1/2', { exact: true }).waitFor();
@@ -160,8 +276,6 @@ export default {
         if (order === 'key-first') {
           await page.keyboard.press('Escape');
         } else {
-          // Actual Fullscreen API plus Chromium events exercises the alternate
-          // OS ordering; this is not a second native-keyboard claim.
           await video.evaluate(async player => {
             const changed = new Promise(resolve => document.addEventListener('fullscreenchange', resolve, { once: true }));
             await document.exitFullscreen();
@@ -226,7 +340,6 @@ export default {
       await ui.capture('tooltip-keeps-search');
     }
     if (ui.case === 'ime-escape') {
-      // Chromium composition/key event sequence, not a native IME candidate UI.
       await input.dispatchEvent('compositionstart');
       await input.dispatchEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true });
       await input.dispatchEvent('compositionend');
@@ -269,12 +382,18 @@ export default {
     await page.keyboard.press('Shift+Enter');
     await card.getByText('1/2', { exact: true }).waitFor();
     if (ui.case === 'outside-focus') {
-      for (const target of [page.locator('[data-text-lightbox-overlay] > [data-preview-scrim]'), page.getByTestId('open-preview')]) {
+      for (const key of ['Tab', 'Shift+Tab']) {
         await input.focus();
-        for (let tab = 0; tab < 20 && !await target.evaluate(el => document.activeElement === el); tab += 1) {
-          await page.keyboard.press('Tab');
+        for (let tab = 0; tab < 20; tab += 1) {
+          await page.keyboard.press(key);
+          assert.equal(await card.evaluate(el => el.contains(document.activeElement)), true);
         }
-        assert.equal(await target.evaluate(el => document.activeElement === el), true);
+        await page.getByTestId('open-preview').focus();
+        assert.equal(await card.evaluate(el => el.contains(document.activeElement)), true);
+        await input.focus();
+        await body.click({ position: { x: 20, y: 120 } });
+        await page.locator('[role="tooltip"]').waitFor({ state: 'detached' });
+        assert.equal(await input.evaluate(el => document.activeElement === el), false);
         await page.keyboard.press('Escape');
         await input.waitFor({ state: 'detached' });
         assert.equal(await card.count(), 1);
@@ -291,7 +410,7 @@ export default {
     await body.click({ position: { x: 20, y: 120 } });
     await page.keyboard.down('Escape');
     await input.waitFor({ state: 'detached' });
-    await page.keyboard.down('Escape'); // Repeated keydown from the same physical press.
+    await page.keyboard.down('Escape');
     await page.keyboard.up('Escape');
     await page.locator('[data-text-lightbox-overlay]').evaluate(async el => {
       await Promise.all(el.getAnimations().map(animation => animation.finished.catch(() => {})));
@@ -313,17 +432,16 @@ export default {
     }
     if (ui.case === 'focus-restore') {
       assert.equal(await opener.evaluate(el => document.activeElement === el), true);
-      // A toolbar tooltip owns its own Escape before the document. Reopen it
-      // deterministically because the held-key check may already have dismissed it.
       await body.click({ position: { x: 20, y: 120 } });
       await opener.focus();
-      const tooltip = page.locator('[role="tooltip"]');
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      const tooltip = page.getByRole('tooltip', { name: await ui.t('chat.textLightbox.copyAll'), exact: true });
       await tooltip.waitFor();
       await page.keyboard.press('Escape');
       await tooltip.waitFor({ state: 'detached' });
       assert.equal(await card.isVisible(), true);
     }
-    // Settle hover/focus tooltips before checking the document's own Escape.
     await body.click({ position: { x: 20, y: 120 } });
     await page.locator('[role="tooltip"]').waitFor({ state: 'detached' });
     await page.keyboard.press('Escape');

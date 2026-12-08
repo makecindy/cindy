@@ -7,7 +7,6 @@ function descriptors(ids: string[]): PermissionModeDescriptor[] {
   return ids.map((id) => ({ id, displayName: id }));
 }
 
-// cc 典型模式列表 (capabilities 返回顺序)
 const CC_MODES = descriptors(['ask', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']);
 
 describe('getNextPermissionMode', () => {
@@ -35,5 +34,11 @@ describe('getNextPermissionMode', () => {
     const two = descriptors(['acceptEdits', 'plan']);
     expect(getNextPermissionMode('acceptEdits', two)).toBe('plan');
     expect(getNextPermissionMode('plan', two)).toBe('acceptEdits');
+  });
+
+  it('recognizes ask and default as equivalent when advancing to the next mode', () => {
+    const agyModes = descriptors(['default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions']);
+    expect(getNextPermissionMode('ask', agyModes)).toBe('acceptEdits');
+    expect(getNextPermissionMode('default', CC_MODES)).toBe('acceptEdits');
   });
 });

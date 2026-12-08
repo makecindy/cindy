@@ -5,6 +5,12 @@ const MAX_FILE_COUNT = 20;
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 500 * 1024 * 1024;
 
+export class UploadSizeError extends Error {
+  constructor(readonly scope: 'file' | 'batch', readonly limit: number, message: string) {
+    super(message);
+  }
+}
+
 function isInside(parent: string, child: string): boolean {
   const fold = (value: string) =>
     process.platform === 'win32' ? value.toLowerCase() : value;
@@ -12,13 +18,6 @@ function isInside(parent: string, child: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-/**
- * Resolves upload candidates to their filesystem identity and confines every
- * file to a host-provided root. Realpath checks prevent a workdir symlink or
- * junction from granting access to a file outside that workdir. Files inside
- * the roots are not filtered by name (2026-10-30: no capability limits of our
- * own); every browser upload goes through the task's approval instead.
- */
 export async function resolveUploadFiles(
   candidates: unknown,
   allowedRoots: string[],
@@ -28,8 +27,6 @@ export async function resolveUploadFiles(
   return resolveUploadFilesSync(candidates, allowedRoots, maxBytes, maxTotalBytes);
 }
 
-/** Recipes consume the descriptor that was checked, never reopen its path.
- * The second path check also rejects an ancestor replaced during open. */
 export function openRecipeInputFileSync(
   candidate: string,
   allowedRoots: string[],
@@ -57,7 +54,6 @@ export function openRecipeInputFileSync(
 export function readRecipeInputFileSync(candidate: string, allowedRoots: string[]): Buffer {
   const descriptor = openRecipeInputFileSync(candidate, allowedRoots);
   try {
-    // Bound reads to this descriptor's checked size, including short reads.
     const size = fs.fstatSync(descriptor, { bigint: true }).size;
     if (size > BigInt(MAX_FILE_BYTES)) throw new Error('recipe input exceeds the byte limit');
     const bytes = Buffer.alloc(Number(size));
@@ -71,7 +67,6 @@ export function readRecipeInputFileSync(candidate: string, allowedRoots: string[
   } finally { fs.closeSync(descriptor); }
 }
 
-/** Desktop grants reads and metadata, but no path-based local export. */
 export function createRecipeFileBroker(inputRoots: string[], sessionRoots: string[], temporaryRoot?: string) {
   return {
     read: (file: string) => readRecipeInputFileSync(file, inputRoots),
@@ -81,13 +76,21 @@ export function createRecipeFileBroker(inputRoots: string[], sessionRoots: strin
   };
 }
 
-/** Synchronous adapters share exactly the same file policy as native uploads. */
 export function resolveUploadFilesSync(
   candidates: unknown,
   allowedRoots: string[],
   maxBytes = MAX_FILE_BYTES,
   maxTotalBytes = MAX_TOTAL_BYTES,
 ): string[] {
+  return resolveUploadBatchSync(candidates, allowedRoots, maxBytes, maxTotalBytes).files;
+}
+
+export function resolveUploadBatchSync(
+  candidates: unknown,
+  allowedRoots: string[],
+  maxBytes: number,
+  maxTotalBytes: number,
+): { files: string[]; totalBytes: number } {
   if (!Array.isArray(candidates) || candidates.length === 0) {
     throw new Error('paths must contain at least one file');
   }
@@ -103,7 +106,6 @@ export function resolveUploadFilesSync(
       const stat = fs.statSync(resolved);
       if (stat.isDirectory()) roots.push(resolved);
     } catch {
-      // A missing optional root grants nothing.
     }
   }
   if (roots.length === 0) {
@@ -131,13 +133,13 @@ export function resolveUploadFilesSync(
       throw new Error('upload files must stay inside the current session directory');
     }
     if (stat.size > maxBytes) {
-      throw new Error(`upload file exceeds ${maxBytes} bytes: ${path.basename(resolved)}`);
+      throw new UploadSizeError('file', maxBytes, `upload file exceeds ${maxBytes} bytes: ${path.basename(resolved)}`);
     }
     totalBytes += stat.size;
-    if (totalBytes > maxTotalBytes) {
-      throw new Error(`upload batch exceeds ${maxTotalBytes} bytes`);
-    }
     files.push(resolved);
   }
-  return files;
+  if (totalBytes > maxTotalBytes) {
+    throw new UploadSizeError('batch', maxTotalBytes, `upload batch exceeds ${maxTotalBytes} bytes`);
+  }
+  return { files, totalBytes };
 }

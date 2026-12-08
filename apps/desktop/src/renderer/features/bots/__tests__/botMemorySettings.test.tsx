@@ -123,7 +123,6 @@ describe('BotMemorySettings', () => {
   });
 
   it('opens the full memory once and steps back to the list', async () => {
-    // Each host reply is a new object; loading it must not retrigger another read.
     api.read.mockImplementation(async () => ({ ...detail }));
     const { backRef } = renderMemory();
     await openDetail();
@@ -185,7 +184,7 @@ describe('BotMemorySettings', () => {
     await openDetail();
     fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }), {
-      target: { value: '字'.repeat(3000) },
+      target: { value: '字'.repeat(20000) },
     });
     expect(screen.getByText('bots.memory.tooLong')).toBeTruthy();
     mocks.confirm.mockResolvedValueOnce(false);
@@ -195,7 +194,6 @@ describe('BotMemorySettings', () => {
     expect(mocks.confirm).toHaveBeenLastCalledWith(
       expect.objectContaining({ title: 'bots.memory.unsavedTitle' }),
     );
-    // Choosing to discard lets the user leave without writing anything.
     await act(async () => {
       expect(await leaveRef.current?.()).toBe(true);
     });

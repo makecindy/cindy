@@ -8,6 +8,8 @@ import {
   parseCommandLineExe,
   parseRegSubkeys,
   parseRegValues,
+  registeredLaunchArgs,
+  splitWindowsCommandLine,
   type OpenWithDeps,
 } from '../openWithApps';
 
@@ -17,7 +19,6 @@ describe('parseCommandLineExe', () => {
       'C:\\Program Files\\App\\app.exe',
     );
     expect(parseCommandLineExe('C:\\Tools\\a.exe %1')).toBe('C:\\Tools\\a.exe');
-    // 无引号但路径含空格的老注册表项:按 .exe 边界截。
     expect(parseCommandLineExe('C:\\Program Files\\App\\app.exe /open %1')).toBe(
       'C:\\Program Files\\App\\app.exe',
     );
@@ -71,7 +72,6 @@ describe('reg.exe output parsing', () => {
 
 describe('reg.exe output decoding', () => {
   it('decodes GBK bytes with codepage 936 (中文系统 reg.exe 实际输出)', () => {
-    // 「工作表」的 GBK 编码字节;按 UTF-8 解会全变 U+FFFD。
     const gbk = new Uint8Array([0xb9, 0xa4, 0xd7, 0xf7, 0xb1, 0xed]);
     expect(decodeRegOutput(gbk, 936)).toBe('工作表');
     expect(decodeRegOutput(gbk, null)).toContain('�');
@@ -91,7 +91,6 @@ describe('reg.exe output decoding', () => {
   });
 });
 
-/** 以「.xlsx 有 MRU + ProgId 两个来源」为形状的假注册表。 */
 function makeDeps(overrides: Partial<OpenWithDeps> = {}): OpenWithDeps & {
   spawnDetached: ReturnType<typeof vi.fn>;
 } {
@@ -164,7 +163,6 @@ describe('createOpenWithHandlers.open', () => {
   it('rejects appIds that never came from an enumeration', async () => {
     const deps = makeDeps();
     const handlers = createOpenWithHandlers(deps);
-    // 未 list 先 open:映射为空,任何 appId(包括看似路径的字符串)都拒绝。
     await expect(
       handlers.open({ filePath: FILE, appId: 'C:\\evil\\payload.exe' }),
     ).rejects.toThrow(/NOT_FOUND/);
@@ -180,10 +178,71 @@ describe('createOpenWithHandlers.open', () => {
   });
 });
 
+describe('createOpenWithHandlers.open with registered launch arguments', () => {
+  const DOC = 'C:\\work\\季度 报告.docx';
+  const progIdDeps = (command: string) =>
+    makeDeps({
+      regQuery: async (keyPath: string) =>
+        ({
+          'HKCR\\.docx\\OpenWithProgids': '    Some.Doc    REG_NONE    \r\n',
+          'HKCR\\Some.Doc\\shell\\open\\command': `    (Default)    REG_SZ    ${command}\r\n`,
+          'HKCR\\Some.Doc': '    (Default)    REG_SZ    Some Doc\r\n',
+        })[keyPath] ?? '',
+    });
+
+  it.each([
+    {
+      name: 'launcher-style commands keep the arguments in front of the file',
+      command: '"C:\\Ely\\ely-doc-start.exe" ely-doc ElyDoc "%1"',
+      exe: 'C:\\Ely\\ely-doc-start.exe',
+      args: ['ely-doc', 'ElyDoc', DOC],
+    },
+    {
+      name: 'switch-only commands keep passing just the file, as before',
+      command: '"C:\\Office\\WINWORD.EXE" /n "%1" /o "%u"',
+      exe: 'C:\\Office\\WINWORD.EXE',
+      args: [DOC],
+    },
+    {
+      name: 'an unquoted executable path with spaces does not become a launcher argument',
+      command: 'C:\\Program Files\\Office\\WINWORD.EXE /n "%1"',
+      exe: 'C:\\Program Files\\Office\\WINWORD.EXE',
+      args: [DOC],
+    },
+    {
+      name: 'commands without a file placeholder keep passing just the file',
+      command: '"C:\\Office\\WINWORD.EXE" /dde',
+      exe: 'C:\\Office\\WINWORD.EXE',
+      args: [DOC],
+    },
+  ])('$name', async ({ command, exe, args }) => {
+    const deps = progIdDeps(command);
+    const handlers = createOpenWithHandlers(deps);
+    const res = await handlers.list({ filePath: DOC });
+    expect(res.apps.map((a) => a.label)).toEqual(['Some Doc']);
+    await handlers.open({ filePath: DOC, appId: res.apps[0].id });
+    expect(deps.spawnDetached).toHaveBeenCalledWith(exe, args);
+  });
+
+  it('splits registered commands with Windows quoting rules', () => {
+    expect(splitWindowsCommandLine('"C:\\Program Files\\A\\a.exe" --name "Two Words" "%1"')).toEqual([
+      'C:\\Program Files\\A\\a.exe',
+      '--name',
+      'Two Words',
+      '%1',
+    ]);
+    expect(splitWindowsCommandLine('a.exe "C:\\dir\\\\" x\\"y')).toEqual(['a.exe', 'C:\\dir\\', 'x"y']);
+  });
+
+  it('drops unknown placeholders and expands environment variables in kept arguments', () => {
+    expect(
+      registeredLaunchArgs('"C:\\L\\start.exe" app %AppName% "%1" %u', 'D:\\f.docx', { AppName: 'Doc' }),
+    ).toEqual(['app', 'Doc', 'D:\\f.docx']);
+  });
+});
+
 describe('createOpenWithHandlers surface', () => {
   it('exposes only list/open — no system OpenAs dialog escape hatch', () => {
-    // 「选择其他应用…」已下线(系统 OpenAs 对话框实测起不来,且与 Codex 形态
-    // 不符),对应的 choose handler 与 showOpenAppDialog 依赖一并移除。
     const handlers = createOpenWithHandlers(makeDeps());
     expect(Object.keys(handlers).sort()).toEqual(['list', 'open']);
   });

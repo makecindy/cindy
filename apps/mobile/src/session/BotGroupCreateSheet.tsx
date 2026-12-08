@@ -1,9 +1,9 @@
-/** 在所选电脑创建群聊，可选最多 6 位同账号伙伴。 */
+import type { TextInputInstance } from 'react-native';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, View, type TextInput as NativeTextInput } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
 import { Check } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import { resolveRemoteText } from '@cindy/device-link';
+import { isCloudDeviceId, resolveRemoteText } from '@cindy/device-link';
 import {
   BOT_GROUP_MAX_MEMBERS,
   BOT_GROUP_NAME_MAX_CHARS,
@@ -32,11 +32,9 @@ export function BotGroupCreateSheet(props: {
   online: boolean;
   onClose(): void;
   onClosed?(): void;
-  /** The new group; the caller opens it after the sheet has closed. */
   onCreated(groupId: string): void;
 }) {
   const { accountGeneration } = useAuth();
-  // A new computer or account starts an empty form.
   return <CreateSheetContent key={`${accountGeneration}:${props.host?.deviceId ?? ''}`} {...props} />;
 }
 
@@ -53,7 +51,7 @@ function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreate
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const nameInput = useRef<NativeTextInput>(null);
+  const nameInput = useRef<TextInputInstance>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
@@ -71,9 +69,10 @@ function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreate
     return { id: row.externalId, name: row.name, avatar: botGroupMemberAvatar({ ...avatar, name: row.name, avatarColor: '' }),
       avatarUrl: avatar.avatarUrl, deviceId: row.homeDeviceId! };
   })];
-  // Speaking order follows the list order, not the tap order.
   const ordered = candidates.map(row => row.id).filter(botId => selected.includes(botId));
   const atLimit = ordered.length >= BOT_GROUP_MAX_MEMBERS;
+  const cloudHomeIds = new Set(cloud.rows.filter(row => isCloudDeviceId(row.homeDeviceId)).map(row => row.externalId));
+  const selectedCloudBuddy = candidates.some(row => selected.includes(row.id) && (cloudHomeIds.has(row.id) || isCloudDeviceId(row.deviceId)));
   const dirty = !!name.trim() || selected.length > 0;
 
   const toggle = (botId: string) => {
@@ -160,6 +159,7 @@ function CreateSheetContent({ visible, host, online, onClose, onClosed, onCreate
             </Pressable>;
           })}
         </View> : null}
+        {selectedCloudBuddy ? <Text style={styles.note}>{t('groupChat.create.cloudBuddyReplyLimit')}</Text> : null}
         {(teammates.loading || cloud.loading) && candidates.length === 0 ? <ActivityIndicator color={colors.textSecondary} style={styles.spinner} /> : null}
         {teammates.failed || cloud.failed ? <Text style={styles.note}>{t('devices.resources.loadFailed')}</Text> : null}
       </View>

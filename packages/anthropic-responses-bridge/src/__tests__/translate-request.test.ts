@@ -27,7 +27,6 @@ describe('translateRequest', () => {
       messages: [],
       tools: [
         {
-          // 合规:全必填 + additionalProperties:false
           name: 'Conforming',
           input_schema: {
             type: 'object',
@@ -37,7 +36,6 @@ describe('translateRequest', () => {
           },
         },
         {
-          // Edit 真实形态:replace_all 是 optional → 不合规,回落 strict:false
           name: 'Edit',
           input_schema: {
             type: 'object',
@@ -52,7 +50,6 @@ describe('translateRequest', () => {
           },
         },
         {
-          // 复杂 MCP schema 形态:propertyNames 在 strict 子集外 → 不合规
           name: 'ghost_call',
           input_schema: {
             type: 'object',
@@ -64,7 +61,6 @@ describe('translateRequest', () => {
           },
         },
         {
-          // 无 input_schema → 兜底 {} 不合规,strict:false
           name: 'NoSchema',
         },
       ],
@@ -72,15 +68,11 @@ describe('translateRequest', () => {
     const strictFlags = (opts: Parameters<typeof translateRequest>[1]): boolean[] =>
       (translateRequest(req, opts).tools ?? []).map((t) => (t as { strict?: boolean }).strict === true);
 
-    // 开关关闭(默认,所有非启用 provider):全部 strict:false
     expect(strictFlags({ model: 'grok-4.6' })).toEqual([false, false, false, false]);
-    // 开关开启:只有合规工具 strict:true,其余回落
     expect(strictFlags({ model: 'grok-4.6', strictFunctionTools: true })).toEqual([true, false, false, false]);
   });
 
   it('上游恒流式:调用方 stream:false 也发 stream:true(codex 对 stream:false 返 400)', () => {
-    // chatgpt.com/backend-api/codex 实测:stream:false → 400
-    // `{"detail":"Stream must be set to true"}`。非流式调用方由 handler 在下游缓冲满足。
     const req: AnthropicMessagesRequest = {
       model: 'chatgpt/gpt-5.5',
       messages: [{ role: 'user', content: 'hi' }],
@@ -135,7 +127,6 @@ describe('translateRequest', () => {
         {
           role: 'assistant',
           content: [
-            // signature 带出处前缀(translate-sse 发射时打的,见 signaturePrefix)。
             { type: 'thinking', thinking: 'let me think', signature: 'chatgpt/ENC_A' },
             { type: 'redacted_thinking', data: 'chatgpt/ENC_B' },
             { type: 'text', text: 'done' },
@@ -158,10 +149,8 @@ describe('translateRequest', () => {
         {
           role: 'assistant',
           content: [
-            // 新格式:translate-sse 把上游 item id 编进 blob 头。
             { type: 'thinking', thinking: 'step', signature: 'chatgpt/#id=rs_abc123#ENC_A' },
             { type: 'redacted_thinking', data: 'chatgpt/#id=rs_def456#ENC_B' },
-            // 老格式(无 id 头):照旧回放,不带 id。
             { type: 'thinking', thinking: 'legacy', signature: 'chatgpt/ENC_LEGACY' },
           ],
         },
@@ -201,10 +190,10 @@ describe('translateRequest', () => {
         {
           role: 'assistant',
           content: [
-            { type: 'thinking', thinking: 'from codex', signature: 'chatgpt/ENC_A' }, // 别家 bridge provider
-            { type: 'thinking', thinking: 'from opus', signature: 'AnthropicSigBase64' }, // Anthropic 原生
+            { type: 'thinking', thinking: 'from codex', signature: 'chatgpt/ENC_A' },
+            { type: 'thinking', thinking: 'from opus', signature: 'AnthropicSigBase64' },
             { type: 'redacted_thinking', data: 'chatgpt/ENC_B' },
-            { type: 'thinking', thinking: 'mine', signature: 'xai/ENC_C' }, // 本家:回放
+            { type: 'thinking', thinking: 'mine', signature: 'xai/ENC_C' },
             { type: 'text', text: 'done' },
           ],
         },
@@ -248,7 +237,7 @@ describe('translateRequest', () => {
     expect(out.input).toEqual([{ type: 'function_call_output', call_id: 'c1', output: 'r1\nr2' }]);
   });
 
-  it('tool_result 图像块降级为带说明的占位文案,图像数据不外泄 (#795)', () => {
+  it('preserves base64 and URL images inside the original tool result', () => {
     const req: AnthropicMessagesRequest = {
       model: 'gpt-5.5',
       messages: [
@@ -261,6 +250,8 @@ describe('translateRequest', () => {
               content: [
                 { type: 'text', text: 'screenshot below' },
                 { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAABBBB' } },
+                { type: 'text', text: 'second image' },
+                { type: 'image', source: { type: 'url', url: 'https://example.com/fixture.png' } },
               ],
             },
           ],
@@ -268,18 +259,41 @@ describe('translateRequest', () => {
       ],
     };
     const out = translateRequest(req, { model: 'gpt-5.5' });
-    // 先断言长度再取元素:input 缺失时给出清晰断言失败而不是 TypeError。
-    expect(out.input).toHaveLength(1);
-    const item = out.input![0] as { type: string; output: string };
-    expect(item.type).toBe('function_call_output');
-    expect(item.output).toContain('screenshot below');
-    // 占位文案要素:确认有图、说明送不到是路由限制、禁止臆测、给出改走 user 消息的出路。
-    expect(item.output).toContain('[image omitted:');
-    expect(item.output).toContain('Do NOT guess');
-    expect(item.output).toContain('attach the image');
-    // 图像字节与旧版裸占位符都不应出现。
-    expect(item.output).not.toContain('AAAABBBB');
-    expect(item.output).not.toContain('[image]');
+    expect(out.input).toEqual([{
+      type: 'function_call_output', call_id: 'c1', output: [
+        { type: 'input_text', text: 'screenshot below' },
+        { type: 'input_image', image_url: 'data:image/png;base64,AAAABBBB' },
+        { type: 'input_text', text: 'second image' },
+        { type: 'input_image', image_url: 'https://example.com/fixture.png' },
+      ],
+    }]);
+  });
+
+  it('preserves an image-only result separately from a sibling text-only error result', () => {
+    const out = translateRequest({ model: 'xai/grok-4.7', messages: [{ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'image', content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'AA==' } },
+      ] },
+      { type: 'tool_result', tool_use_id: 'error', is_error: true, content: [
+        { type: 'text', text: 'File not found' }, { type: 'text', text: 'Retry another path' },
+      ] },
+    ] }] }, { model: 'grok-4.7' });
+    expect(out.input).toEqual([
+      { type: 'function_call_output', call_id: 'image', output: [
+        { type: 'input_image', image_url: 'data:image/jpeg;base64,AA==' },
+      ] },
+      { type: 'function_call_output', call_id: 'error', output: 'File not found\nRetry another path' },
+    ]);
+  });
+
+  it('reports a missing image source without serializing the image block as text', () => {
+    const out = translateRequest({ model: 'xai/grok-4.7', messages: [{ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'c1', content: [
+        { type: 'text', text: 'screenshot' }, { type: 'image', source: { type: 'base64' } },
+      ] },
+    ] }] }, { model: 'grok-4.7' });
+    expect(out.input).toEqual([{ type: 'function_call_output', call_id: 'c1',
+      output: 'screenshot\n[image omitted: missing or unsupported image source]' }]);
   });
 
   it('serverSideTools 恒定追加在 function tools 之后(位置固定 → 前缀稳定)', () => {
@@ -295,15 +309,11 @@ describe('translateRequest', () => {
       { type: 'function', name: 'f', description: 'd', strict: false, parameters: { type: 'object', properties: {} } },
       { type: 'x_search' },
     ]);
-    // 本地 function tool 仍在 → 调用策略字段照发。
     expect(out.parallel_tool_calls).toBe(true);
     expect(out.tool_choice).toBe('auto');
   });
 
   it('tool_choice:any + 唯一 function tool → 收窄成指名该 function,工具声明不动', () => {
-    // required 作用于整个 tools 数组:带上 x_search 的话上游可以只跑搜索就满足 required,
-    // 调用方强制要的那次本地 function call 永远不发生。解法是收窄 tool_choice,
-    // 而不是摘掉服务端工具——后者会让 tools 前缀在会话中途变动、prompt 缓存全程失效。
     const out = translateRequest(
       {
         model: 'xai/grok-4.5',
@@ -314,13 +324,10 @@ describe('translateRequest', () => {
       { model: 'grok-4.5', serverSideTools: [{ type: 'x_search' }] },
     );
     expect(out.tool_choice).toEqual({ type: 'function', name: 'f' });
-    // 服务端工具照常声明:它只由 model 决定,不因某一轮的 tool_choice 增删。
     expect(out.tools?.at(-1)).toEqual({ type: 'x_search' });
   });
 
   it('tool_choice:any + 多个 function tool → 保留 required,工具声明仍不动(前缀稳定优先)', () => {
-    // Responses 无法表达「required 但只限这几个」;此时保留 required 并接受残余风险,
-    // 不为它牺牲 tools 声明的跨轮稳定性。
     const out = translateRequest(
       {
         model: 'xai/grok-4.5',
@@ -376,15 +383,12 @@ describe('translateRequest', () => {
   });
 
   it('tool_choice:none 且没有 function tool → 仍下发 none(否则等于放开服务端工具)', () => {
-    // none 是调用方显式禁止用工具;我们仍会声明 x_search(声明只由 model 决定),
-    // 不把 none 传下去就等于把调用方的禁令反过来。
     const out = translateRequest(
       { model: 'xai/grok-4.5', tool_choice: { type: 'none' }, messages: [] },
       { model: 'grok-4.5', serverSideTools: [{ type: 'x_search' }] },
     );
     expect(out.tools).toEqual([{ type: 'x_search' }]);
     expect(out.tool_choice).toBe('none');
-    // parallel_tool_calls 只描述本地 function tool 的并行策略,纯服务端工具轮不发。
     expect(out.parallel_tool_calls).toBeUndefined();
   });
 
@@ -425,7 +429,6 @@ describe('translateRequest', () => {
     );
 
     expect(out.tools).toEqual([{ type: 'x_search' }]);
-    // tool_choice 只描述本地 function tool 的调用策略;没有 function tool 时发它会指向不存在的工具。
     expect(out.tool_choice).toBeUndefined();
     expect(out.parallel_tool_calls).toBeUndefined();
   });
@@ -464,7 +467,6 @@ describe('translateRequest', () => {
   });
 
   it('role:"system" 消息 → developer(codex 拒绝 system 角色);string / block 内容都覆盖', () => {
-    // CC 会在 messages 里塞 role:"system"(ToolSearch 提醒等),content 常是 string。
     const strForm = translateRequest(
       { model: 'gpt-5.5', messages: [{ role: 'system', content: 'deferred tools available' }] },
       { model: 'gpt-5.5' },
@@ -472,7 +474,6 @@ describe('translateRequest', () => {
     expect(strForm.input).toEqual([
       { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'deferred tools available' }] },
     ]);
-    // block-array 形式的 system 消息同样映射到 developer + input_text。
     const blockForm = translateRequest(
       { model: 'gpt-5.5', messages: [{ role: 'system', content: [{ type: 'text', text: 'note' }] }] },
       { model: 'gpt-5.5' },
@@ -486,11 +487,9 @@ describe('translateRequest', () => {
     const high = translateRequest({ model: 'grok-4.3', messages: [] }, { model: 'grok-4.3', reasoningEffort: 'high' });
     expect(high.reasoning).toEqual({ effort: 'high', summary: 'auto' });
 
-    // grok-code-fast 这类不支持 reasoning 的模型 → 完全不发 reasoning 字段(否则上游 400)
     const none = translateRequest({ model: 'grok-code-fast', messages: [] }, { model: 'grok-code-fast', reasoningEffort: 'none' });
     expect(none.reasoning).toBeUndefined();
 
-    // 省略 → 回退默认(medium)
     const dflt = translateRequest({ model: 'gpt-5.5', messages: [] }, { model: 'gpt-5.5' });
     expect(dflt.reasoning).toEqual({ effort: 'medium', summary: 'auto' });
   });

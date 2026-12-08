@@ -1,22 +1,21 @@
 import { Button } from '@/components/ui/button';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { Bot, Link2, Plus, Store, Users } from 'lucide-react';
+import { Bot, Link2, Plus, Users } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BotRosterView } from './BotRosterView';
 import { BotGroupCreateDialog } from './BotGroupCreateDialog';
-import { BotMarketDialog } from './BotMarketDialog';
 import { ChatInviteDialog } from './ChatInviteDialog';
 import { useTranslation } from 'react-i18next';
 
-/** `header`:侧栏伙伴段头里的 20px 图标钮,与置顶 / 全部任务段头动作同尺寸。 */
 export function BotCreateMenu({ variant, label }: {
   variant?: 'header';
   label?: string;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [dialog, setDialog] = useState<'bot' | 'group' | 'market' | 'join' | null>(null);
+  const [dialog, setDialog] = useState<'bot' | 'group' | 'join' | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
   return (
@@ -50,10 +49,6 @@ export function BotCreateMenu({ variant, label }: {
           <DropdownMenuContent align="end" onCloseAutoFocus={event => {
             if (dialog) event.preventDefault();
           }}>
-            <DropdownMenuItem onSelect={() => setDialog('market')}>
-              <Store size={14} className="mr-2" />
-              {t('bots.market.heading')}
-            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setDialog('bot')}>
               <Bot size={14} className="mr-2" />
               {t('bots.list.createTeammate')}
@@ -62,8 +57,6 @@ export function BotCreateMenu({ variant, label }: {
               <Users size={14} className="mr-2" />
               {t('bots.groupChat.create.title')}
             </DropdownMenuItem>
-            {/* Clicking an invitation opens it directly; this is the fallback when the link
-                arrived as plain text that the sending app did not make clickable. */}
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => setDialog('join')}>
               <Link2 size={14} className="mr-2" />
@@ -78,11 +71,15 @@ export function BotCreateMenu({ variant, label }: {
           onClose={() => setDialog(null)}
         />
       ) : null}
-      {dialog === 'market' ? <BotMarketDialog onClose={() => { setDialog(null); trigger.current?.focus(); }} /> : null}
       {dialog === 'group' ? (
         <BotGroupCreateDialog
           onOpenChange={open => { if (!open) { setDialog(null); trigger.current?.focus(); } }}
-          onCreated={id => { setDialog(null); navigate(`/bots/groups/${encodeURIComponent(id)}`); }}
+          onCreated={(id, serverBacked) => {
+            setDialog(null);
+            navigate(`/bots/groups/${encodeURIComponent(id)}`, {
+              state: serverBacked ? { openGroupInviteMenu: { groupId: id, owner: getDataOwnerGeneration() } } : null,
+            });
+          }}
         />
       ) : null}
       {dialog === 'join' ? (

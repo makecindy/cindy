@@ -1,6 +1,3 @@
-/**
- * 「是不是同一个供应商」(provider-groups.md §3)：订阅账号按品牌、自定义供应商按名称。
- */
 import { describe, expect, it } from 'vitest';
 
 import { isSameProvider, providerBrand } from '../matching';
@@ -17,12 +14,22 @@ describe('providerBrand', () => {
 
   it('treats name-derived custom providers as brandless', () => {
     expect(providerBrand(view('deepseek', 'DeepSeek', { method: 'api-key' }))).toBeNull();
-    // 名称恰好以 8 位十六进制结尾的自定义供应商，不是登录账号。
     expect(providerBrand(view('gateway-deadbeef', 'Gateway deadbeef', { method: 'api-key' }))).toBeNull();
   });
 });
 
 describe('isSameProvider', () => {
+  it.each(['subscriptionAccountPool', 'subscriptionPool'] as const)(
+    'matches independent subscriptions by %s without changing their connection identity', (field) => {
+      const account = { ...view('openai-sub-12345678', 'Renamed account', { method: 'oauth' }), [field]: 'openai' as const };
+      expect(providerBrand(account)).toBe('openai');
+      expect(isSameProvider(view('openai', 'OpenAI'), account)).toBe(true);
+      expect(isSameProvider(account, { ...account, id: 'openai-sub-abcdef01', name: 'Another account' })).toBe(true);
+      expect(isSameProvider(view('anthropic', 'Anthropic'), account)).toBe(false);
+      expect(account.id).toBe('openai-sub-12345678');
+    },
+  );
+
   it('matches subscription accounts across computers even though their ids differ', () => {
     expect(isSameProvider(
       view('anthropic', 'Anthropic', { method: 'oauth', native: 'claude' }),

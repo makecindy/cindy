@@ -1,5 +1,6 @@
-import { existsSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { constants as fsConstants, existsSync } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
+import { execFile, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -27,11 +28,10 @@ export interface OllamaRuntimeDeps {
   env?: NodeJS.ProcessEnv;
   appExists?: (path: string) => boolean;
   openApp?: () => Promise<void>;
-  spawnSidecar?: (binary: string) => void;
+  spawnSidecar?: (binary: string) => ChildProcess | void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   signal?: AbortSignal;
-  /** Defaults to OLLAMA_START_TIMEOUT_MS. */
   startTimeoutMs?: number;
 }
 
@@ -86,19 +86,77 @@ export function windowsOfficialOllamaBinary(
   return windowsOfficialOllamaBinaries(env).find((filePath) => appExists(filePath)) ?? null;
 }
 
-function officialRuntimeInstalled(deps: OllamaRuntimeDeps): boolean {
+const LINUX_STANDARD_OLLAMA_DIRS = ['/usr/local/bin', '/usr/bin', '/bin'] as const;
+const MAX_LINUX_PATH_ENTRIES = 64;
+
+export function linuxOfficialOllamaBinaries(env: NodeJS.ProcessEnv = process.env): string[] {
+  const dirs: string[] = [];
+  if (env.HOME && path.posix.isAbsolute(env.HOME)) {
+    dirs.push(path.posix.join(env.HOME, '.local', 'bin'));
+  }
+  dirs.push(...LINUX_STANDARD_OLLAMA_DIRS);
+  if (env.PATH) {
+    let added = 0;
+    for (const entry of env.PATH.split(':')) {
+      const trimmed = entry.trim();
+      if (!trimmed || !path.posix.isAbsolute(trimmed)) continue;
+      dirs.push(trimmed);
+      added += 1;
+      if (added >= MAX_LINUX_PATH_ENTRIES) break;
+    }
+  }
+  const seen = new Set<string>();
+  const binaries: string[] = [];
+  for (const dir of dirs) {
+    const candidate = path.posix.join(dir, 'ollama');
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    binaries.push(candidate);
+  }
+  return binaries;
+}
+
+async function isExecutableFile(filePath: string): Promise<boolean> {
+  try {
+    const info = await stat(filePath);
+    if (!info.isFile()) return false;
+    await access(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function findLinuxOfficialOllamaBinary(
+  env: NodeJS.ProcessEnv = process.env,
+  appExists?: (filePath: string) => boolean,
+): Promise<string | null> {
+  const candidates = linuxOfficialOllamaBinaries(env);
+  if (appExists) {
+    return candidates.find((filePath) => appExists(filePath)) ?? null;
+  }
+  for (const filePath of candidates) {
+    if (await isExecutableFile(filePath)) return filePath;
+  }
+  return null;
+}
+
+async function officialRuntimeInstalled(deps: OllamaRuntimeDeps): Promise<boolean> {
   const appExists = deps.appExists ?? existsSync;
   if (macOllamaAppInstalled(deps.platform, appExists)) return true;
   if (deps.platform === 'win32') {
     return windowsOfficialOllamaBinary(deps.env ?? process.env, appExists) !== null;
   }
+  if (deps.platform === 'linux') {
+    return (await findLinuxOfficialOllamaBinary(deps.env ?? process.env, deps.appExists)) !== null;
+  }
   return false;
 }
 
-function canInstall(deps: OllamaRuntimeDeps): boolean {
+async function canInstall(deps: OllamaRuntimeDeps): Promise<boolean> {
   return (
     supportsManagedOllamaInstall(deps.platform, deps.arch ?? process.arch) &&
-    !officialRuntimeInstalled(deps)
+    !(await officialRuntimeInstalled(deps))
   );
 }
 
@@ -108,16 +166,20 @@ export async function defaultOpenOfficialOllamaApp(): Promise<void> {
   });
 }
 
-function localRuntimeAvailable(deps: OllamaRuntimeDeps): boolean {
-  if (officialRuntimeInstalled(deps)) return true;
-  return Boolean(deps.userDataDir && findInstalledSidecarBinary(deps.userDataDir));
-}
-
 export async function probeOllamaStatus(deps: OllamaRuntimeDeps): Promise<LocalRuntimeStatus> {
-  const appInstalled = localRuntimeAvailable(deps);
-  const canInstallRuntime = canInstall(deps);
+  deps.signal?.throwIfAborted();
+  const officialInstalled = await officialRuntimeInstalled(deps);
+  deps.signal?.throwIfAborted();
+  const appInstalled =
+    officialInstalled || Boolean(deps.userDataDir && findInstalledSidecarBinary(deps.userDataDir));
+  const canInstallRuntime =
+    supportsManagedOllamaInstall(deps.platform, deps.arch ?? process.arch) && !officialInstalled;
   try {
-    const info = await fetchOllamaVersion(deps.fetchImpl);
+    const info = await fetchOllamaVersion((url, init) => deps.fetchImpl(url, {
+      ...init,
+      signal: deps.signal ? AbortSignal.any([init.signal, deps.signal]) : init.signal,
+    }));
+    deps.signal?.throwIfAborted();
     return {
       runtime: 'ollama',
       kind: 'ready',
@@ -126,6 +188,7 @@ export async function probeOllamaStatus(deps: OllamaRuntimeDeps): Promise<LocalR
       version: info.version,
     };
   } catch (error) {
+    deps.signal?.throwIfAborted();
     if (error instanceof OllamaHttpError) {
       if (error.kind === 'conflict') {
         return {
@@ -167,6 +230,7 @@ export async function probeOllamaStatus(deps: OllamaRuntimeDeps): Promise<LocalR
 
 export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<LocalRuntimeStatus> {
   const current = await probeOllamaStatus(deps);
+  deps.signal?.throwIfAborted();
   if (
     current.kind === 'ready' ||
     current.kind === 'port-conflict' ||
@@ -174,6 +238,10 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
   ) {
     return current;
   }
+  const spawnSidecar = deps.spawnSidecar ?? spawnManagedSidecar;
+  let sidecar: ChildProcess | void = undefined;
+  let sidecarBinary: string | undefined;
+  let retriedExitedSidecar = false;
   if (macOllamaAppInstalled(deps.platform, deps.appExists ?? existsSync)) {
     const openApp = deps.openApp ?? defaultOpenOfficialOllamaApp;
     try {
@@ -188,28 +256,32 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
       };
     }
   } else {
-    const officialWindows =
+    const officialBinary =
       deps.platform === 'win32'
         ? windowsOfficialOllamaBinary(deps.env ?? process.env, deps.appExists ?? existsSync)
-        : null;
+        : deps.platform === 'linux'
+          ? await findLinuxOfficialOllamaBinary(deps.env ?? process.env, deps.appExists)
+          : null;
+    deps.signal?.throwIfAborted();
     const binary =
-      officialWindows ?? (deps.userDataDir ? findInstalledSidecarBinary(deps.userDataDir) : null);
+      officialBinary ?? (deps.userDataDir ? findInstalledSidecarBinary(deps.userDataDir) : null);
     if (!binary) {
       return {
         runtime: 'ollama',
         kind: 'absent',
         appInstalled: false,
-        canInstallRuntime: canInstall(deps),
+        canInstallRuntime: await canInstall(deps),
       };
     }
     try {
-      (deps.spawnSidecar ?? spawnManagedSidecar)(binary);
+      sidecarBinary = binary;
+      sidecar = spawnSidecar(binary);
     } catch (error) {
       return {
         runtime: 'ollama',
         kind: 'error',
         appInstalled: true,
-        canInstallRuntime: canInstall(deps),
+        canInstallRuntime: await canInstall(deps),
         message: error instanceof Error ? error.message : String(error),
       };
     }
@@ -223,6 +295,23 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
     if (deps.signal?.aborted) throw new Error('aborted');
     const next = await probeOllamaStatus(deps);
     if (next.kind === 'ready' || next.kind === 'port-conflict') return next;
+    deps.signal?.throwIfAborted();
+    if (
+      !retriedExitedSidecar && sidecar && sidecarBinary && !sidecar.killed
+      && (sidecar.exitCode !== null || sidecar.signalCode !== null)
+      && now() < deadline
+    ) {
+      retriedExitedSidecar = true;
+      try {
+        sidecar = spawnSidecar(sidecarBinary);
+      } catch (error) {
+        return {
+          runtime: 'ollama', kind: 'error', appInstalled: true,
+          canInstallRuntime: await canInstall(deps),
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
   }
   return {
     runtime: 'ollama',

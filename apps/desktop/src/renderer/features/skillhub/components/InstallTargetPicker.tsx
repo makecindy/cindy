@@ -1,20 +1,7 @@
-/**
- * InstallTargetPicker — F-UI-2
- *
- * 选择安装位置的弹窗。市场 Clone 与本地导入共用。
- *
- * 布局：固定全屏蒙版 + 居中弹窗（width=480, cornerRadius=12）。
- * 行高：全局行 + 项目行均为 h-12 (48px)，超出 4 行时容器内可滚动。
- *
- * 安装路径策略：
- *   - 全局：不传 installPath，main 内部默认 ~/.agents/skills/<name>/（双引擎共享）
- *   - 项目：传完整 installPath = joinSkillInstallPath(projectRoot, name)
- *   - 其他目录：dialog.showOpenDirectory 拿到 basePath，拼完整路径传入
- */
-
 import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Button } from '@/components/ui/button';
+import { DownloadMeter } from '@/components/ui/download-meter';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronRight, FolderOpen, Globe } from 'lucide-react';
 
@@ -29,14 +16,12 @@ import {
   normalizeInstallPathKey,
 } from '../lib/installTargetPaths';
 import type { SkillhubCatalogScope } from '../../../../shared/skillhubCatalog';
+import type { DownloadProgress } from '../../../../shared/downloadProgress';
 import { useSkillhubTarget } from '../SkillhubTargetContext';
 
-/** Minimal skill identity for the picker (market Clone or local import). */
 export interface InstallTargetSkill {
   name: string;
-  /** Shown in import / custom subtitle. */
   versionLabel?: string;
-  /** Market Clone passes latestVersion; used when versionLabel is absent. */
   latestVersion?: string | number;
   description?: string;
   catalogScope?: SkillhubCatalogScope;
@@ -51,25 +36,19 @@ interface InstallTargetPickerProps {
   skill: InstallTargetSkill | null;
   onClose: () => void;
   onInstallComplete: (result?: { absolutePath?: string; name: string }) => void;
-  /**
-   * Install / import executor. Defaults to market `skillhub.install`.
-   * Import mode passes a closure that calls `skillhub.importLocal`.
-   */
   runAction?: (params: {
     name: string;
     installPath?: string;
+    destinationGrantToken?: string;
     force?: boolean;
     catalogScope?: SkillhubCatalogScope;
   }) => Promise<InstallTargetActionResult>;
-  /** i18n key override for dialog title (default installPicker.title). */
   titleKey?: string;
-  /** When set, subtitle uses this key with { name, version, description }. */
   subtitleKey?: string;
   successToastKey?: string;
   failedToastKey?: string;
 }
 
-// 最多可见的项目行数（超出滚动）
 const MAX_VISIBLE_PROJECTS = 4;
 const PROJECT_ROW_H = 48;
 const INSTALL_PICKER_TITLE_ID = 'skillhub-install-picker-title';
@@ -77,12 +56,14 @@ const INSTALL_PICKER_TITLE_ID = 'skillhub-install-picker-title';
 async function runMarketInstall(params: {
   name: string;
   installPath?: string;
+  destinationGrantToken?: string;
   force?: boolean;
   catalogScope?: SkillhubCatalogScope;
 }): Promise<InstallTargetActionResult> {
   return window.electronAPI.skillhub.install({
     name: params.name,
     installPath: params.installPath,
+    destinationGrantToken: params.destinationGrantToken,
     force: params.force,
     catalogScope: params.catalogScope,
   });
@@ -101,6 +82,7 @@ export function InstallTargetPicker({
 }: InstallTargetPickerProps) {
   const { t } = useTranslation();
   const target = useSkillhubTarget();
+  const windowsPaths = !!target || window.electronAPI?.platform === 'win32';
   const { projects, loading: projectsLoading } = useProjectsForPicker();
   const { confirm } = useConfirmDialog();
   const [installing, setInstalling] = useState(false);
@@ -109,6 +91,30 @@ export function InstallTargetPicker({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [installedPaths, setInstalledPaths] = useState<Map<string, string>>(new Map());
+  const [installProgress, setInstallProgress] = useState<DownloadProgress | null>(null);
+
+  useEffect(() => {
+    setInstallProgress(null);
+    if (!installing || !skill) return;
+    return window.electronAPI.skillhub?.onInstallProgress?.((event) => {
+      if (event.name !== skill.name) return;
+      if (event.download) setInstallProgress(event.download);
+      else if (
+        event.phase === 'verifying' ||
+        event.phase === 'extracting' ||
+        event.phase === 'registering'
+      )
+        setInstallProgress(
+          (prev) =>
+            prev && {
+              ...prev,
+              phase: event.phase === 'verifying' ? 'verifying' : 'installing',
+              speedBps: 0,
+              etaSeconds: null,
+            },
+        );
+    });
+  }, [installing, skill?.name]);
 
   useEffect(() => {
     if (open && target) void target.refresh();
@@ -122,7 +128,7 @@ export function InstallTargetPicker({
       for (const local of target.state.skills) {
         if (local.registrySkillName !== skill.name || !local.registryEntry
           || (local.registryEntry.catalogScope ?? 'market') !== (skill.catalogScope ?? 'market')) continue;
-        paths.set(normalizeInstallPathKey(joinSkillInstallPath(local.projectRoot ?? 'remote-global', skill.name)), local.registryEntry.version);
+        paths.set(normalizeInstallPathKey(joinSkillInstallPath(local.projectRoot ?? 'remote-global', skill.name), { windows: windowsPaths }), local.registryEntry.version);
       }
       setInstalledPaths(paths);
       return;
@@ -134,7 +140,7 @@ export function InstallTargetPicker({
         if (cancelled || !res.success || !res.manifest) return;
         const paths = new Map<string, string>();
         for (const [p, entry] of Object.entries(res.manifest.installs)) {
-          paths.set(normalizeInstallPathKey(p), entry.version);
+          paths.set(normalizeInstallPathKey(p, { windows: windowsPaths }), entry.version);
         }
         setInstalledPaths(paths);
       })
@@ -142,7 +148,7 @@ export function InstallTargetPicker({
     return () => {
       cancelled = true;
     };
-  }, [open, skill?.name, skill?.catalogScope, target?.state.skills]);
+  }, [open, skill?.name, skill?.catalogScope, target?.state.skills, windowsPaths]);
 
   useEffect(() => {
     if (!open) {
@@ -154,21 +160,18 @@ export function InstallTargetPicker({
   if (!open || !skill) return null;
 
   const getInstalledVersion = (targetPath: string): string | null => {
-    return installedPaths.get(normalizeInstallPathKey(targetPath)) ?? null;
+    return installedPaths.get(normalizeInstallPathKey(targetPath, { windows: windowsPaths })) ?? null;
   };
 
-  // Global 行：找 registry 中不属于任何 projectRoot 的条目
   const globalInstalledVersion = (() => {
     for (const [p, v] of installedPaths) {
-      if (!isInstallPathForSkill(p, skill.name)) continue;
-      const isProjectPath = projects.some((proj) => isInstallPathUnderProject(p, proj.projectRoot));
+      if (!isInstallPathForSkill(p, skill.name, { windows: windowsPaths })) continue;
+      const isProjectPath = projects.some((proj) => isInstallPathUnderProject(p, proj.projectRoot, { windows: windowsPaths }));
       if (!isProjectPath) return v;
     }
     return null;
   })();
 
-  // 忙碌锁全流程覆盖:“其他目录”从原生目录选择开始就要持锁,否则快速连点
-  // 可启动两个选择请求;选择晚返回时还会在锁释放后再次执行安装。
   const beginInstallBusy = () => {
     if (installingRef.current) return false;
     installingRef.current = true;
@@ -180,7 +183,7 @@ export function InstallTargetPicker({
     setInstalling(false);
   };
 
-  const performInstall = async (installPath?: string) => {
+  const performInstall = async (installPath?: string, destinationGrantToken?: string) => {
     setBannerError(null);
     try {
       const execute = runAction ?? (target ? async (): Promise<InstallTargetActionResult> => {
@@ -191,7 +194,9 @@ export function InstallTargetPicker({
         if (!target.current()) return { success: false, errorCode: 'CANCELLED' };
         return result.phase === 'succeeded' ? { success: true } : { success: false, errorCode: result.phase === 'cancelled' ? 'CANCELLED' : 'UNAVAILABLE' };
       } : runMarketInstall);
-      const res = await execute({ name: skill.name, installPath, catalogScope: skill.catalogScope });
+      const request = { name: skill.name, installPath, catalogScope: skill.catalogScope,
+        ...(destinationGrantToken === undefined ? {} : { destinationGrantToken }) };
+      const res = await execute(request);
       if (res.success) {
         toast.success(
           t(successToastKey, {
@@ -214,7 +219,7 @@ export function InstallTargetPicker({
           cancelText: t('skillhub.installPicker.conflictDialog.cancel'),
         });
         if (!ok) return;
-        const forced = await execute({ name: skill.name, installPath, force: true, catalogScope: skill.catalogScope });
+        const forced = await execute({ ...request, force: true });
         if (forced.success) {
           toast.success(
             t(successToastKey, {
@@ -248,10 +253,11 @@ export function InstallTargetPicker({
   const handleOtherDirectory = async () => {
     if (target || !beginInstallBusy()) return;
     try {
-      const r = await window.electronAPI.dialog.showOpenDirectory({});
-      if (!r.success || !r.path) return;
-      const installPath = joinSkillInstallPath(r.path, skill.name);
-      await performInstall(installPath);
+      const selection = await window.electronAPI.skillhub.pickDestination(skill.name);
+      if (selection.canceled) return;
+      await performInstall(selection.installPath, selection.destinationGrantToken);
+    } catch (error) {
+      setBannerError(error instanceof Error ? error.message : String(error));
     } finally {
       endInstallBusy();
     }
@@ -262,16 +268,15 @@ export function InstallTargetPicker({
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next && !installingRef.current) onClose(); }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[9000]" />
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           aria-labelledby={INSTALL_PICKER_TITLE_ID}
           className={cn(
-            'modal-panel fixed inset-0 z-[9000] m-auto flex h-fit max-h-[88vh] w-[min(480px,calc(100vw-32px))] flex-col overflow-y-auto outline-none',
+            'modal-panel fixed inset-0 z-modal m-auto flex h-fit max-h-[88vh] w-[min(480px,calc(100vw-32px))] flex-col overflow-y-auto outline-none',
             '[&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-inset [&_button:focus-visible]:ring-[var(--focus-ring-soft)]',
           )}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            // Capture before moving focus: this dialog may be mounted already open.
             returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
             cancelRef.current?.focus();
           }}
@@ -280,11 +285,6 @@ export function InstallTargetPicker({
             if (returnFocusRef.current?.isConnected) returnFocusRef.current.focus();
           }}
           onEscapeKeyDown={(event) => {
-            // Escape 只归本弹窗消费:它可能叠在自带 window 级 Escape 监听的表面
-            // (如 SkillhubMarketPreviewPanel)之上。不拦截传播会让同一次 Escape
-            // 把底层面板一起关掉——opener 被卸载后无法归还焦点,安装中的关闭锁
-            // 也会被绕过。Radix 在 document 捕获阶段回调这里,先消费再决定是否
-            // 阻止关闭。
             event.stopPropagation();
             if (installingRef.current || event.isComposing || event.keyCode === 229) event.preventDefault();
           }}
@@ -292,9 +292,9 @@ export function InstallTargetPicker({
         >
         <div
           className="flex items-start justify-between gap-3"
-          style={{ padding: '20px 18px 12px 18px' }}
+          style={{ padding: 'var(--space-5) var(--space-4) var(--space-3) var(--space-4)' }}
         >
-          <div className="flex min-w-0 flex-col" style={{ gap: '6px' }}>
+          <div className="flex min-w-0 flex-col" style={{ gap: 'var(--space-1_5)' }}>
             <Dialog.Title
               id={INSTALL_PICKER_TITLE_ID}
               className="text-[var(--msg-assistant-text)]"
@@ -331,7 +331,7 @@ export function InstallTargetPicker({
           </div>
         )}
 
-        <div className="flex flex-col" style={{ padding: '4px 12px 12px 12px' }}>
+        <div className="flex flex-col" style={{ padding: 'var(--space-1) var(--space-3) var(--space-3) var(--space-3)' }}>
           <button
             type="button"
             disabled={installing || !!globalInstalledVersion || (!!target && !target.writable)}
@@ -345,7 +345,7 @@ export function InstallTargetPicker({
                 ? 'opacity-50 cursor-default'
                 : 'enabled:hover:bg-[var(--settings-menu-bg-hover)] disabled:opacity-60 disabled:cursor-default',
             )}
-            style={{ height: `${PROJECT_ROW_H}px`, padding: '0 12px' }}
+            style={{ height: `${PROJECT_ROW_H}px`, padding: '0 var(--space-3)' }}
           >
             <div
               className="flex shrink-0 items-center justify-center rounded-full bg-[var(--chat-input-chip-bg)]"
@@ -353,7 +353,7 @@ export function InstallTargetPicker({
             >
               <Globe size={14} className="shrink-0 text-[var(--settings-section-desc)]" />
             </div>
-            <div className="flex min-w-0 flex-1 flex-col" style={{ gap: '2px' }}>
+            <div className="flex min-w-0 flex-1 flex-col" style={{ gap: 'var(--space-0_5)' }}>
               <span className="text-[var(--msg-assistant-text)]" style={{ fontSize: 'var(--text-13)', fontWeight: 500 }}>
                 {t('skillhub.installPicker.global')}{target ? ` · ${target.name}` : ''}
               </span>
@@ -373,7 +373,7 @@ export function InstallTargetPicker({
             )}
           </button>
 
-          <div className="flex items-center gap-[10px]" style={{ padding: '10px 8px 6px 8px' }}>
+          <div className="flex items-center gap-2.5" style={{ padding: 'var(--space-2_5) var(--space-2) var(--space-1_5) var(--space-2)' }}>
             <span
               className="shrink-0 text-[var(--settings-theme-icon)]"
               style={{ fontSize: 'var(--text-10)', fontWeight: 500, letterSpacing: '0.5px' }}
@@ -402,7 +402,7 @@ export function InstallTargetPicker({
               className="flex flex-col overflow-y-auto"
               style={{
                 maxHeight: `${MAX_VISIBLE_PROJECTS * PROJECT_ROW_H + (MAX_VISIBLE_PROJECTS - 1) * 2}px`,
-                gap: '2px',
+                gap: 'var(--space-0_5)',
               }}
             >
               {projects.map((p) => {
@@ -424,7 +424,7 @@ export function InstallTargetPicker({
                         ? 'opacity-50 cursor-default'
                         : 'enabled:hover:bg-[var(--settings-menu-bg-hover)] disabled:opacity-60 disabled:cursor-default',
                     )}
-                    style={{ height: `${PROJECT_ROW_H}px`, padding: '0 12px' }}
+                    style={{ height: `${PROJECT_ROW_H}px`, padding: '0 var(--space-3)' }}
                   >
                     <div
                       className="flex shrink-0 items-center justify-center rounded-full bg-[var(--chat-input-chip-bg)]"
@@ -432,7 +432,7 @@ export function InstallTargetPicker({
                     >
                       <FolderOpen size={14} className="shrink-0 text-[var(--settings-section-desc)]" />
                     </div>
-                    <div className="flex min-w-0 flex-1 flex-col" style={{ gap: '2px' }}>
+                    <div className="flex min-w-0 flex-1 flex-col" style={{ gap: 'var(--space-0_5)' }}>
                       <span
                         className="truncate text-[var(--msg-assistant-text)]"
                         style={{ fontSize: 'var(--text-13)', fontWeight: 500 }}
@@ -459,6 +459,11 @@ export function InstallTargetPicker({
             </div>
           )}
         </div>
+          {installing && installProgress && (
+            <div className="px-4 pb-3">
+              <DownloadMeter label={skill.name} progress={installProgress} />
+            </div>
+          )}
           <div className="flex justify-end px-4 pb-4">
             <Button ref={cancelRef} variant="secondary" disabled={installing} onClick={onClose}>
               {t('skillhub.detail.cancel')}

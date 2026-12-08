@@ -6,8 +6,6 @@ import { CindyDeviceRow } from '../../../src/renderer/features/bots/CindyDeviceR
 import { cindyDeviceOptions } from '../../../src/renderer/features/bots/cindyDeviceRoster';
 import { Select } from '../../../src/renderer/components/ui/select';
 
-// Roster hooks are replaced at build time (ui-page.mjs `stubs`); the row, picker,
-// Radix select, routing, theme and fonts are the production implementations.
 type Roster = Parameters<typeof cindyDeviceOptions>;
 
 function DevicePickerPage({ data }: { data: Record<string, unknown> }) {
@@ -31,7 +29,6 @@ function DevicePickerPage({ data }: { data: Record<string, unknown> }) {
   const [opens, setOpens] = useState(0);
   const [selections, setSelections] = useState(0);
   const route = useLocation();
-  // Sidebar list containers mirror TeammatesSection (section > list > rows).
   const sidebar = (
     <div className="flex w-full flex-col gap-0.5 pt-3" data-sidebar-section="teammates">
       <div className="flex flex-col pt-1 pr-0 pl-3">
@@ -40,6 +37,7 @@ function DevicePickerPage({ data }: { data: Record<string, unknown> }) {
             current={current}
             options={options}
             selected={roster.selected}
+            status={current.unread ? 'unread' : 'idle'}
             subtitle={t('bots.list.startChat')}
             timestamp="13:56"
             onOpen={() => setOpens((count) => count + 1)}
@@ -64,7 +62,6 @@ function DevicePickerPage({ data }: { data: Record<string, unknown> }) {
         <output hidden data-testid="route">
           {route.pathname}
         </output>
-        {/* Control sample: the shared Select must keep its trigger-width menu. */}
         <div data-testid="ordinary-select" style={{ width: 180 }}>
           <Select
             label="Select"

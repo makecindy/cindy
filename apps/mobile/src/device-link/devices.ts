@@ -9,6 +9,38 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 
 export * from '@cindy/maker-shared/device-list';
 
+export interface DirectoryDisplayBudget {
+  wallUntil?: number;
+  monoUntil?: number;
+  expired: boolean;
+}
+
+export function observeDirectoryBudgetExpiry(
+  budget: DirectoryDisplayBudget,
+  wallNow = Date.now(),
+  monoNow = performance.now(),
+): boolean {
+  if (budget.expired) return true;
+  if (budget.wallUntil === undefined || budget.monoUntil === undefined) return false;
+  if (wallNow < budget.wallUntil && monoNow < budget.monoUntil) return false;
+  budget.expired = true;
+  return true;
+}
+
+export function scheduleDirectoryBudgetRetirement(
+  budget: DirectoryDisplayBudget & { token: number; owner: number; retired: boolean; retireScheduled: boolean },
+  retire: (token: number, owner: number) => void,
+): void {
+  if (!budget.expired || budget.retired || budget.retireScheduled) return;
+  const { token, owner } = budget;
+  budget.retireScheduled = true;
+  queueMicrotask(() => {
+    if (budget.token !== token || budget.owner !== owner) return;
+    budget.retireScheduled = false;
+    if (budget.expired) retire(token, owner);
+  });
+}
+
 export function toDeviceListItems<TDevice extends DeviceListDeviceLike>(
   devices: readonly TDevice[],
   now = Date.now(),

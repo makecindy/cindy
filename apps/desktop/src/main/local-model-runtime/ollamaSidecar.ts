@@ -57,7 +57,6 @@ export function findInstalledSidecarBinary(userDataDir: string): string | null {
     };
     if (typeof raw.binary === 'string' && existsSync(raw.binary)) return raw.binary;
   } catch {
-    /* missing or invalid */
   }
   return null;
 }
@@ -77,7 +76,14 @@ export function spawnManagedSidecar(
   binary: string,
   spawnImpl: typeof spawn = spawn,
 ): ChildProcess {
-  stopManagedSidecar();
+  if (
+    sidecarChild
+    && !sidecarChild.killed
+    && sidecarChild.exitCode === null
+    && sidecarChild.signalCode === null
+  ) {
+    return sidecarChild;
+  }
   const child = spawnImpl(binary, ['serve'], {
     stdio: 'ignore',
     windowsHide: true,

@@ -1,12 +1,13 @@
-/**
- * useDeviceProviders 的 deviceId-aware 缓存单测(device-link「以被控端为准」)。
- * 守住:远程走隧道 maker:provider:list、按 deviceId 隔离、inflight 去重、缓存命中不重拉、
- * evict 只清该设备、evict 在途结果丢弃不复活 —— 与 useAgentCapabilities 同范式。
- * 模块只加载一次；每例通过生产驱逐入口清理缓存。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as providerCache from '@/hooks/useDeviceProviders';
-import { modelCatalogKey } from '../../shared/controlledModelCatalog';
+import * as capabilities from '@/hooks/useAgentCapabilities';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL, modelCatalogKey } from '../../shared/controlledModelCatalog';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
+import { PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS } from '@cindy/device-link';
+import { invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderMetadataDenied } from '../../main/device-link/providerMetadataContinuity';
+vi.mock('../../main/appSessionState.js', () => ({ activeOwnerScopeKey: () => 'catalog-test-owner', isAppSessionBoundaryPending: () => false }));
+vi.mock('../../main/clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://catalog.invalid' }));
 import {
   connectedProvidersForAgent,
   visibleModelUnion,
@@ -15,10 +16,400 @@ import {
 
 beforeEach(() => {
   providerCache.evictAllDeviceProviders();
+  capabilities.evictAllRemoteCapabilities();
+  invalidateProviderMetadataContinuity();
 });
 
-// #8010 unit: the same source can have different access through two task hosts;
-// existing per-device cache tests did not exercise host-mediated reads.
+it('expires only the direct host entry and keeps a routed alias until its own budget', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const capsPayload = (label: string, remainingMs: number) => ({
+    availableModels: [{ id: 'm', displayName: label, contextWindow: 1, efforts: [], defaultEffort: null }],
+    hasFastMode: false, effortLevels: [], permissionModes: [],
+    providerContinuity: { stale: false, remainingMs },
+  });
+  const providerPayload = (label: string, remainingMs: number) => ({
+    ...result(label), providerContinuity: { stale: false, remainingMs },
+  });
+  const invoke = vi.fn(async (device: string, channel: string, args: unknown[]) => {
+    const request = args[0] as { op?: string; agentDeviceId?: string; channel?: string } | undefined;
+    if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && request?.op === 'read') {
+      if (request.channel === 'maker:provider:list') return providerPayload('sourceB', 2000);
+      if (request.channel === 'maker:get-capabilities') return capsPayload('sourceB', 2000);
+    }
+    if (channel === 'maker:provider:list') return providerPayload('host', 1000);
+    if (channel === 'maker:get-capabilities') return capsPayload('host', 1000);
+    throw new Error('unexpected channel ' + channel + ' for ' + device);
+  });
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const route = modelCatalogKey('sourceB', 'host')!;
+  try {
+    await Promise.all([
+      providerCache.prefetchDeviceProviders('host'),
+      providerCache.prefetchDeviceProviders(route),
+      capabilities.prefetchDeviceCapabilities('host'),
+      capabilities.prefetchDeviceCapabilities(route),
+    ]);
+    expect(providerCache.getCachedDeviceProviders('host')?.providers).toHaveLength(1);
+    expect(providerCache.getCachedDeviceProviders(route)?.providers).toHaveLength(1);
+    expect(capabilities.getCachedCapabilities('claude-code', 'host')).not.toBeNull();
+    expect(capabilities.getCachedCapabilities('claude-code', route)).not.toBeNull();
+    const readsBefore = invoke.mock.calls.length;
+
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(providerCache.getCachedDeviceProviders('host')).toBeNull();
+    expect(providerCache.getCachedDeviceProviders(route)?.providers).toHaveLength(1);
+    expect(capabilities.getCachedCapabilities('claude-code', 'host')).toBeNull();
+    expect(capabilities.getCachedCapabilities('claude-code', route)).not.toBeNull();
+    expect(invoke.mock.calls.length).toBe(readsBefore);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(providerCache.getCachedDeviceProviders(route)).toBeNull();
+    expect(capabilities.getCachedCapabilities('claude-code', route)).toBeNull();
+    expect(invoke.mock.calls.length).toBe(readsBefore);
+  } finally {
+    providerCache.evictAllDeviceProviders();
+    capabilities.evictAllRemoteCapabilities();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('bounds legacy provider and capability snapshots even after a disconnect', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const invoke = vi.fn(async (_device: string, channel: string) => channel === 'maker:provider:list'
+    ? result('host')
+    : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] });
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const providerListener = vi.fn();
+  const capabilityListener = vi.fn();
+  const offProvider = providerCache.subscribeDeviceProviders('host', providerListener);
+  const offCapability = capabilities.subscribeDeviceCapabilities('host', 'claude-code', capabilityListener);
+  try {
+    await providerCache.prefetchDeviceProviders('host');
+    await capabilities.prefetchDeviceCapabilities('host');
+    const reads = invoke.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1000);
+    remoteProjectsStore.setDeviceSessions('host', 'Host', []);
+    remoteProjectsStore.markDeviceDisconnected('host');
+    providerCache.evictDeviceProviders('host', { retainDisplaySnapshot: true, keepIdle: true });
+    capabilities.evictDeviceCapabilities('host', { retainDisplaySnapshot: true, keepIdle: true });
+    expect(providerListener).toHaveBeenLastCalledWith({ status: 'stale' });
+    expect(capabilityListener).toHaveBeenLastCalledWith({ status: 'stale' });
+
+    await vi.advanceTimersByTimeAsync(PROVIDER_METADATA_TRUST_MS - 1000);
+    expect(providerCache.getCachedDeviceProviders('host', { allowRetainedDisplay: true })).toBeNull();
+    expect(providerListener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }));
+    expect(capabilityListener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }));
+    expect(invoke).toHaveBeenCalledTimes(reads);
+  } finally {
+    offProvider();
+    offCapability();
+    remoteProjectsStore.removeDevice('host');
+    providerCache.evictAllDeviceProviders();
+    capabilities.evictAllRemoteCapabilities();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('re-reads a mounted catalog once when its budget ends instead of leaving the picker empty', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const capsPayload = {
+    availableModels: [{ id: 'm', displayName: 'M', contextWindow: 1, efforts: [], defaultEffort: null }],
+    hasFastMode: false, effortLevels: [], permissionModes: [],
+    providerContinuity: { stale: false, remainingMs: 1000 },
+  };
+  const invoke = vi.fn(async (_device: string, channel: string) => channel === 'maker:provider:list'
+    ? { ...result('host'), providerContinuity: { stale: false, remainingMs: 1000 } }
+    : capsPayload);
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const providerEvents: string[] = [];
+  const capabilityEvents: string[] = [];
+  const offProvider = providerCache.subscribeDeviceProviders('host', event => providerEvents.push(event.status));
+  const offCapability = capabilities.subscribeDeviceCapabilities('host', 'claude-code', event => capabilityEvents.push(event.status));
+  const providerReads = () => invoke.mock.calls.filter(([, channel]) => channel === 'maker:provider:list').length;
+  try {
+    await providerCache.prefetchDeviceProviders('host');
+    await capabilities.prefetchDeviceCapabilities('host');
+    providerEvents.length = 0; capabilityEvents.length = 0;
+    const reads = providerReads();
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(providerEvents).toEqual(['loading', 'ready']);
+    expect(capabilityEvents.at(-1)).toBe('ready');
+    expect(capabilityEvents).toContain('loading');
+    expect(providerCache.getCachedDeviceProviders('host')?.providers).toHaveLength(1);
+    expect(providerReads()).toBe(reads + 1);
+    providerEvents.length = 0;
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(providerEvents).toEqual(['loading', 'error']);
+    expect(providerReads()).toBe(reads + 1);
+  } finally {
+    offProvider();
+    offCapability();
+    providerCache.evictAllDeviceProviders();
+    capabilities.evictAllRemoteCapabilities();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('defers provider and capability listener notifications when a render-time getter observes expiry', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const capsPayload = {
+    availableModels: [{ id: 'm', displayName: 'M', contextWindow: 1, efforts: [], defaultEffort: null }],
+    hasFastMode: false, effortLevels: [], permissionModes: [],
+    providerContinuity: { stale: false, remainingMs: 1000 },
+  };
+  const invoke = vi.fn(async (_device: string, channel: string) => channel === 'maker:provider:list'
+    ? { ...result('host'), providerContinuity: { stale: false, remainingMs: 1000 } }
+    : capsPayload);
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  await providerCache.prefetchDeviceProviders('host');
+  await capabilities.prefetchDeviceCapabilities('host');
+  const providerEvents = vi.fn();
+  const capabilityEvents = vi.fn();
+  const offProvider = providerCache.subscribeDeviceProviders('host', providerEvents);
+  const offCapability = capabilities.subscribeDeviceCapabilities('host', 'claude-code', capabilityEvents);
+  try {
+    vi.setSystemTime(Date.now() + 2000);
+    expect(providerCache.getCachedDeviceProviders('host')).toBeNull();
+    expect(capabilities.getCachedCapabilities('claude-code', 'host')).toBeNull();
+    expect(providerEvents).not.toHaveBeenCalled();
+    expect(capabilityEvents).not.toHaveBeenCalled();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(providerEvents).toHaveBeenCalled();
+    expect(capabilityEvents).toHaveBeenCalled();
+  } finally {
+    offProvider();
+    offCapability();
+    providerCache.evictAllDeviceProviders();
+    capabilities.evictAllRemoteCapabilities();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps an in-flight routed alias read current when its direct host cache expires', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const capsPayload = (label: string, remainingMs: number) => ({
+    availableModels: [{ id: 'm', displayName: label, contextWindow: 1, efforts: [], defaultEffort: null }],
+    hasFastMode: false, effortLevels: [], permissionModes: [],
+    providerContinuity: { stale: false, remainingMs },
+  });
+  const providerPayload = (label: string, remainingMs: number) => ({
+    ...result(label), providerContinuity: { stale: false, remainingMs },
+  });
+  let releaseRoute!: () => void;
+  const routeGate = new Promise<void>((resolve) => { releaseRoute = resolve; });
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    const request = args[0] as { op?: string; agentDeviceId?: string; channel?: string } | undefined;
+    if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && request?.op === 'read') {
+      await routeGate;
+      if (request.channel === 'maker:provider:list') return providerPayload('sourceB', 1500);
+      if (request.channel === 'maker:get-capabilities') return capsPayload('sourceB', 1500);
+    }
+    if (channel === 'maker:provider:list') return providerPayload('host', 1000);
+    if (channel === 'maker:get-capabilities') return capsPayload('host', 1000);
+    throw new Error('unexpected channel ' + channel);
+  });
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const route = modelCatalogKey('sourceB', 'host')!;
+  try {
+    await providerCache.prefetchDeviceProviders('host');
+    await capabilities.prefetchDeviceCapabilities('host');
+    const routeProvider = providerCache.prefetchDeviceProviders(route);
+    const routeCaps = capabilities.prefetchDeviceCapabilities(route);
+    await Promise.resolve();
+    await Promise.resolve();
+    const readsBefore = invoke.mock.calls.length;
+
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(providerCache.getCachedDeviceProviders('host')).toBeNull();
+    expect(capabilities.getCachedCapabilities('claude-code', 'host')).toBeNull();
+
+    releaseRoute();
+    await Promise.all([routeProvider, routeCaps]);
+    expect(providerCache.getCachedDeviceProviders(route)?.providers).toHaveLength(1);
+    expect(capabilities.getCachedCapabilities('claude-code', route)).not.toBeNull();
+    expect(invoke.mock.calls.length).toBe(readsBefore);
+  } finally {
+    providerCache.evictAllDeviceProviders();
+    capabilities.evictAllRemoteCapabilities();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('still cascades routed aliases on an explicit device eviction', async () => {
+  const capsPayload = (label: string) => ({
+    availableModels: [{ id: 'm', displayName: label, contextWindow: 1, efforts: [], defaultEffort: null }],
+    hasFastMode: false, effortLevels: [], permissionModes: [],
+  });
+  const invoke = vi.fn(async (device: string, channel: string, args: unknown[]) => {
+    const request = args[0] as { op?: string; agentDeviceId?: string; channel?: string } | undefined;
+    if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && request?.op === 'read') {
+      if (request.channel === 'maker:provider:list') return result(request.agentDeviceId!);
+      return capsPayload(request.agentDeviceId!);
+    }
+    if (channel === 'maker:provider:list') return result(device);
+    if (channel === 'maker:get-capabilities') return capsPayload(device);
+    throw new Error('unexpected channel ' + channel);
+  });
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const routeA = modelCatalogKey('sourceA', 'host')!;
+  const routeB = modelCatalogKey('sourceB', 'host')!;
+  try {
+    await Promise.all([
+      providerCache.prefetchDeviceProviders('host'),
+      providerCache.prefetchDeviceProviders(routeA),
+      providerCache.prefetchDeviceProviders(routeB),
+      capabilities.prefetchDeviceCapabilities('host'),
+      capabilities.prefetchDeviceCapabilities(routeA),
+      capabilities.prefetchDeviceCapabilities(routeB),
+    ]);
+    expect(providerCache.getCachedDeviceProviders(routeA)).not.toBeNull();
+    expect(providerCache.getCachedDeviceProviders(routeB)).not.toBeNull();
+    providerCache.evictDeviceProviders('host');
+    capabilities.evictDeviceCapabilities('host');
+    expect(providerCache.getCachedDeviceProviders('host')).toBeNull();
+    expect(providerCache.getCachedDeviceProviders(routeA)).toBeNull();
+    expect(providerCache.getCachedDeviceProviders(routeB)).toBeNull();
+    expect(capabilities.getCachedCapabilities('claude-code', 'host')).toBeNull();
+    expect(capabilities.getCachedCapabilities('claude-code', routeA)).toBeNull();
+    expect(capabilities.getCachedCapabilities('claude-code', routeB)).toBeNull();
+  } finally {
+    providerCache.evictAllDeviceProviders();
+    capabilities.evictAllRemoteCapabilities();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('expires only the affected agent kind and keeps healthy in-flight kinds', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const capsFor = (label: string, remainingMs: number) => ({
+    availableModels: [{ id: 'm', displayName: label, contextWindow: 1, efforts: [], defaultEffort: null }],
+    hasFastMode: false, effortLevels: [], permissionModes: [],
+    providerContinuity: { stale: false, remainingMs },
+  });
+  const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel !== 'maker:get-capabilities') throw new Error('unexpected channel ' + channel);
+    const kind = args[0];
+    if (kind === 'claude-code') return capsFor('claude', 1000);
+    await gate;
+    return capsFor(String(kind), 2000);
+  });
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const events = vi.fn();
+  const off = capabilities.subscribeDeviceCapabilities('host', 'codex', events);
+  try {
+    const all = capabilities.prefetchDeviceCapabilities('host');
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(capabilities.getCachedCapabilities('claude-code', 'host')).not.toBeNull();
+    expect(capabilities.getCachedCapabilities('codex', 'host')).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(capabilities.getCachedCapabilities('claude-code', 'host')).toBeNull();
+    expect(events.mock.calls.filter(([event]) => event.status === 'error')).toEqual([]);
+
+    release();
+    await all;
+    expect(capabilities.getCachedCapabilities('codex', 'host')).not.toBeNull();
+    expect(capabilities.getCachedCapabilities('pi', 'host')).not.toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(3);
+
+    const beforeExpiry = events.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(capabilities.getCachedCapabilities('pi', 'host')).toBeNull();
+    expect(events.mock.calls.slice(beforeExpiry).map(([event]) => event.status)).toEqual(['loading', 'ready']);
+    expect(capabilities.getCachedCapabilities('codex', 'host')).not.toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(4);
+  } finally {
+    off();
+    capabilities.evictAllRemoteCapabilities();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('clears a displayed fallback immediately on Main late denial, even while its fresh read is offline, without clearing a neighbour', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  let phase = 'fresh', deny!: (value: import('@cindy/device-link').InvokeResultPayload) => void;
+  const invoke = async (target: string, channel: string, args: unknown[]) => {
+    if (channel !== 'maker:provider:list') return { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+    const reply = await invokeProviderMetadataContinuity(target, channel, args, async () => {
+      if (target === 'N' || phase === 'fresh') return { ok: true, result: { ...result(target),
+        providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } };
+      if (phase === 'hold') return new Promise(resolve => { deny = resolve; });
+      throw Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' });
+    });
+    if (!reply.ok) throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+    return reply.result;
+  };
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const events = vi.fn(), unsubscribe = providerCache.subscribeDeviceProviders('M', events);
+  const off = onProviderMetadataDenied(target => { void refreshRemoteCatalogSnapshot(target,
+    { providerContinuity: { stale: true, remainingMs: 0 } }); });
+  try {
+    await Promise.all(['M', 'N'].map(id => providerCache.prefetchDeviceProviders(id)));
+    await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS);
+    phase = 'hold'; const refreshing = refreshRemoteCatalogSnapshot('M');
+    await vi.advanceTimersByTimeAsync(2000); await refreshing;
+    expect(providerCache.getCachedDeviceProviders('M')?.providers).toHaveLength(1);
+    events.mockClear(); phase = 'offline'; deny({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(providerCache.getCachedDeviceProviders('M')).toBeNull();
+    expect(providerCache.getCachedDeviceProviders('N')?.providers).toHaveLength(1);
+    expect(events).toHaveBeenCalledWith({ status: 'loading' });
+  } finally { off(); unsubscribe(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+});
+
+it('expires a retained host snapshot without renewing it on cache reads or at expiry', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const invoke = vi.fn().mockResolvedValueOnce({ ...result('host'), providerContinuity: { stale: true, remainingMs: 1000 } })
+    .mockRejectedValue(new Error('[DEVICE_LINK_NOT_CONNECTED] offline'));
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  try {
+    await providerCache.prefetchDeviceProviders('host');
+    await vi.advanceTimersByTimeAsync(500);
+    await providerCache.prefetchDeviceProviders('host');
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(providerCache.getCachedDeviceProviders('host')?.providers[0].id).toBe('host-xd');
+    await vi.advanceTimersByTimeAsync(501);
+    expect(providerCache.getCachedDeviceProviders('host')).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } finally { providerCache.evictAllDeviceProviders(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+});
+
+it('keeps the original host deadline while a retained refresh stays in flight', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  let hold = false;
+  const invoke = vi.fn(async (device: string, channel: string) => {
+    if (channel !== 'maker:provider:list') {
+      return { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+    }
+    if (hold) return new Promise<Providers>(() => undefined);
+    return { ...result(device), providerContinuity: { stale: true, remainingMs: 1000 } };
+  });
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  try {
+    await providerCache.prefetchDeviceProviders('host');
+    const events = vi.fn();
+    const unsubscribe = providerCache.subscribeDeviceProviders('host', events);
+    hold = true;
+    void refreshRemoteCatalogSnapshot('host');
+    await vi.advanceTimersByTimeAsync(0);
+    events.mockClear();
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(events).toHaveBeenCalledWith({ status: 'loading' });
+    unsubscribe();
+  } finally { providerCache.evictAllDeviceProviders(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+});
 it('reads through each task host and invalidates only that host without resurrecting late catalogs', async () => {
   let finish!: (value: Providers) => void;
   const invoke = vi.fn(async (device: string) => device === 'host-b'
@@ -59,9 +450,6 @@ it('expires only subscription share snapshots and preserves ordinary API discove
   expect(invoke.mock.calls.filter(([device]) => device === 'share:api')).toHaveLength(1);
 });
 
-// A failed policy refresh evicts the authoritative cache. Its subscription
-// identity must survive that soft eviction so the next membership poll retries;
-// account/disconnect eviction must still discard the hint and any late result.
 it('retains subscription freshness after a failed soft refresh and clears it at the owner boundary', async () => {
   const login = { ...provider('subscription'), subscriptionFastPolicy: { allowFast: true, groupAllowsFast: true } };
   const invoke = vi.fn().mockResolvedValueOnce({ providers: [login] }).mockRejectedValueOnce(Error('temporary disconnect'));
@@ -110,7 +498,6 @@ const providerWithModel = (id: string) => ({
   },
 });
 
-/** stub window.electronAPI.deviceLink.invoke,返回 spy。 */
 function stubDeviceLink() {
   const invoke = vi.fn(async (deviceId: string) => result(deviceId));
   vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
@@ -467,7 +854,6 @@ describe('useDeviceProviders deviceId-aware cache', () => {
       },
     ]);
     expect(invoke).toHaveBeenCalledTimes(2);
-    // dev-2 已缓存:再 prefetch 不重拉(隔离 + 命中)。
     await mod.prefetchDeviceProviders('dev-2');
     expect(invoke).toHaveBeenCalledTimes(2);
   });
@@ -479,8 +865,8 @@ describe('useDeviceProviders deviceId-aware cache', () => {
     await mod.prefetchDeviceProviders('dev-2');
     expect(invoke).toHaveBeenCalledTimes(2);
     mod.evictDeviceProviders('dev-1');
-    await mod.prefetchDeviceProviders('dev-1'); // 缓存已清 → 重拉(+1)
-    await mod.prefetchDeviceProviders('dev-2'); // 未清 → 命中(+0)
+    await mod.prefetchDeviceProviders('dev-1');
+    await mod.prefetchDeviceProviders('dev-2');
     expect(invoke).toHaveBeenCalledTimes(3);
   });
 
@@ -490,14 +876,13 @@ describe('useDeviceProviders deviceId-aware cache', () => {
     vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
     const mod = await import('@/hooks/useDeviceProviders');
 
-    const p = mod.prefetchDeviceProviders('dev-1'); // 在途(invoke 未 resolve)
-    mod.evictDeviceProviders('dev-1'); // 设备下线 → 驱逐(代际自增)
-    resolvers.forEach((r) => r(result('dev-1-stale'))); // 在途请求随后才回来
+    const p = mod.prefetchDeviceProviders('dev-1');
+    mod.evictDeviceProviders('dev-1');
+    resolvers.forEach((r) => r(result('dev-1-stale')));
     await p;
 
-    // 被驱逐的在途结果不得回写缓存 → 再 prefetch 必须重新发请求(总计 2 次)。
     const p2 = mod.prefetchDeviceProviders('dev-1');
-    resolvers.forEach((r) => r(result('dev-1-fresh'))); // resolve 第二轮(含已 resolve 的第一轮,no-op)
+    resolvers.forEach((r) => r(result('dev-1-fresh')));
     await p2;
     expect(invoke).toHaveBeenCalledTimes(2);
   });
@@ -512,8 +897,8 @@ describe('useDeviceProviders deviceId-aware cache', () => {
     });
     vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
     const mod = await import('@/hooks/useDeviceProviders');
-    await mod.prefetchDeviceProviders('dev-old'); // swallow
-    await mod.prefetchDeviceProviders('dev-old'); // 上次失败未缓存 → 再发
+    await mod.prefetchDeviceProviders('dev-old');
+    await mod.prefetchDeviceProviders('dev-old');
     expect(call).toBe(2);
   });
 

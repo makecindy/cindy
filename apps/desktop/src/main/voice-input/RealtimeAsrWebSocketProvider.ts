@@ -1,11 +1,23 @@
 import WebSocket from 'ws';
 import type { ClientRequest, IncomingMessage } from 'node:http';
-import type { AsrEvent, AsrProvider, AudioTrace } from '@cindy/voice-input-core';
+import {
+  asrRecognitionHintsFingerprint,
+  buildOpenAiTranscriptionPrompt,
+  buildQwenAsrCorpusText,
+  isUnsupportedOpenAiRealtimePromptError,
+  supportsOpenAiRealtimeTranscriptionPrompt,
+  type AsrEvent,
+  type AsrProvider,
+  type AsrRecognitionHints,
+  type AudioTrace,
+} from '@cindy/voice-input-core';
 import type { VoiceInputRealtimeProtocolProfile } from '../../shared/voiceInputAsrProfiles.js';
 import { createLogger } from '../logger.js';
-import { createOutboundHttpAgent } from '../maker-host/outbound-fetch.js';
+import { createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
+import type { CindyVoiceAsrConnection } from './CindyVoiceSessionClient.js';
 import { openAiLanguageCode } from './language.js';
 import { describeAsrHandshakeTraceId, describeAsrWebSocketTarget } from './voiceInputAsrConfig.js';
+import { isVoiceInputStartRateLimited } from './voiceInputStartError.js';
 import {
   VoiceInputSessionRecorder,
   isVoiceInputRecordingEnabled,
@@ -14,12 +26,13 @@ import {
 
 export type RealtimeAsrWebSocketProviderOptions = {
   accessTokenProvider: () => Promise<string | null>;
-  connectionProvider?: () => Promise<{ websocketUrl: string; authorizationToken: string }>;
+  connectionProvider?: () => Promise<CindyVoiceAsrConnection>;
+  proxyHintUrl?: string;
   sourceLanguage?: string;
+  recognitionHints?: AsrRecognitionHints;
   model?: string;
   realtimeUrl?: string;
   extraHeaders?: Record<string, string>;
-  /** Non-secret identity used to prevent warm-socket reuse across credentials. */
   credentialCacheKey?: string;
   pcmSampleRate?: number;
   protocolProfile?: VoiceInputRealtimeProtocolProfile;
@@ -27,12 +40,7 @@ export type RealtimeAsrWebSocketProviderOptions = {
   connectTimeoutMs?: number;
   missingCredentialMessage?: string;
   errorFallbackMessage?: string;
-  /** Replace upstream application error text with errorFallbackMessage. */
   redactUpstreamErrors?: boolean;
-  /**
-   * Called with the token from accessTokenProvider when the WebSocket handshake is
-   * rejected with HTTP 401. Only the Cindy AI key (gateway proxy) path passes it.
-   */
   onAuthorizationRejected?: (accessToken: string) => void;
 };
 
@@ -44,35 +52,12 @@ const FLUSH_TIMEOUT_MS = 4_000;
 const MIN_COMMIT_AUDIO_MS = 100;
 const QWEN_SERVER_VAD_THRESHOLD = 0.0;
 const QWEN_SERVER_VAD_SILENCE_DURATION_MS = 400;
-// Throttle how often we report appendAudio queueing to keep dev logs readable
-// when the transport is reconnecting and chunks arrive every ~40ms.
 const APPEND_QUEUE_LOG_THROTTLE_MS = 2_000;
-// Cap on the unacknowledged-audio replay buffer used during transport
-// recover(). 60s of 24 kHz mono PCM16 is ~2.88 MB — well within
-// main-process budget — and long enough to cover reconnect windows while
-// bounded enough to not pile up indefinitely if the upstream transport stays
-// unavailable.
 const MAX_REPLAY_BUFFER_MS = 60_000;
 const RECOVER_TIMEOUT_MS = 8_000;
-// Send a WebSocket ping every 25s. Many corporate NATs / Wi-Fi APs silently
-// reap idle TCP connections after 30-60s; a 25s ping keeps the upstream
-// firewall map fresh and gives us a way to detect a dead peer that is not
-// otherwise surfacing as a close event.
 const KEEPALIVE_PING_INTERVAL_MS = 25_000;
 const KEEPALIVE_PONG_TIMEOUT_MS = 8_000;
-// When a partial arrives, audio sent more than this many milliseconds ago is
-// almost certainly already processed on the server side and safe to drop from
-// the replay buffer. Audio newer than this might still be in the server's
-// pre-partial pipeline and would be LOST when the socket closes — keeping it
-// in the replay buffer means a transport recovery re-sends those last frames
-// into the fresh session instead of leaving a gap. The cost is a small amount
-// of duplicate text at the recovery seam (typically <1 character of overlap),
-// which is far less surprising to the user than silently swallowed syllables.
 const PARTIAL_CONFIRMATION_LATENCY_MS = 1_500;
-// Diagnostic summary cadence. We emit a single "transport_health" debug line
-// every N ms while a session is active so post-mortem log inspection can
-// answer "were we sending audio? was the server responding?" without having
-// to enable the full recorder. Cheap (one log line per interval).
 const TRANSPORT_HEALTH_LOG_INTERVAL_MS = 5_000;
 const log = createLogger('voice-input:realtime-asr-websocket');
 
@@ -82,16 +67,12 @@ type WarmRealtimeSession = {
   credentialCacheKey: string;
   model: string;
   languageCode: string | undefined;
+  hintsFingerprint: string;
   pcmSampleRate: number;
   protocolProfile: VoiceInputRealtimeProtocolProfile;
   createdAt: number;
   ready: boolean;
-  // Resolves when session.updated has been received (so the socket is
-  // actually usable for transcription), rejects on handshake error / close.
-  // Stored so a second prewarm call with matching config awaits the existing
-  // handshake instead of returning Promise.resolve() while the socket is
-  // still in CONNECTING — which used to mislead benchmark + production paths
-  // into thinking prewarm was complete when it wasn't.
+  promptFallbackActive: boolean;
   readyPromise: Promise<void>;
   detach: () => void;
   close: () => void;
@@ -100,21 +81,13 @@ type WarmRealtimeSession = {
 type TakenWarmRealtimeSession = {
   socket: WebSocket;
   needsSessionUpdate: boolean;
+  promptFallbackActive: boolean;
   ageMs: number;
 };
 
 let warmRealtimeSession: WarmRealtimeSession | null = null;
 let warmRealtimeSessionGeneration = 0;
-// Same-key in-flight dedup: a second prewarm for the SAME (model, language)
-// returned the same in-flight promise immediately. Kept for callers that
-// want fast same-config short-circuit before the chain serializer below.
 const inFlightWarmPrewarms = new Map<string, Promise<void>>();
-// Different-key serializer: all createWarmRealtimeSession calls are
-// queued through this chain so two concurrent prewarms with different
-// configs (e.g. user toggles language inside 200ms) cannot both open a
-// socket and race to assign warmRealtimeSession. Each link re-checks the
-// world after its turn — if a previously queued prewarm already settled a
-// matching warm session, the later link returns without creating another.
 let warmPrewarmChain: Promise<void> = Promise.resolve();
 
 export function invalidatePrewarmedRealtimeAsrWebSocketSession(): void {
@@ -172,10 +145,11 @@ function warmConfigKey(
   credentialCacheKey: string,
   model: string,
   languageCode: string | undefined,
+  hintsFingerprint: string,
   pcmSampleRate: number,
   protocolProfile: VoiceInputRealtimeProtocolProfile,
 ): string {
-  return `${connectionKey}::credential-${credentialCacheKey}::${model}::${languageCode ?? ''}::pcm-${pcmSampleRate}::${protocolProfile}`;
+  return `${connectionKey}::credential-${credentialCacheKey}::${model}::${languageCode ?? ''}::hints-${hintsFingerprint}::pcm-${pcmSampleRate}::${protocolProfile}`;
 }
 
 function isExistingWarmMatch(
@@ -184,6 +158,7 @@ function isExistingWarmMatch(
   credentialCacheKey: string,
   model: string,
   languageCode: string | undefined,
+  hintsFingerprint: string,
   pcmSampleRate: number,
   protocolProfile: VoiceInputRealtimeProtocolProfile,
 ): boolean {
@@ -192,6 +167,7 @@ function isExistingWarmMatch(
   if (existing.credentialCacheKey !== credentialCacheKey) return false;
   if (existing.model !== model) return false;
   if (existing.languageCode !== languageCode) return false;
+  if (existing.hintsFingerprint !== hintsFingerprint) return false;
   if (existing.pcmSampleRate !== pcmSampleRate) return false;
   if (existing.protocolProfile !== protocolProfile) return false;
   if (existing.socket.readyState === WebSocket.CLOSING) return false;
@@ -204,6 +180,7 @@ export function prewarmRealtimeAsrWebSocketSession(options: RealtimeAsrWebSocket
   const model = options.model ?? OPENAI_REALTIME_WHISPER_MODEL;
   const sourceLanguage = options.sourceLanguage ?? 'auto';
   const languageCode = openAiLanguageCode(sourceLanguage);
+  const hintsFingerprint = asrRecognitionHintsFingerprint(options.recognitionHints);
   const pcmSampleRate = options.pcmSampleRate ?? DEFAULT_REALTIME_PCM_SAMPLE_RATE;
   const protocolProfile = options.protocolProfile ?? 'openai-transcription-manual';
   const credentialCacheKey = options.credentialCacheKey ?? '';
@@ -213,50 +190,40 @@ export function prewarmRealtimeAsrWebSocketSession(options: RealtimeAsrWebSocket
     credentialCacheKey,
     model,
     languageCode,
+    hintsFingerprint,
     pcmSampleRate,
     protocolProfile,
   );
 
-  // Fast-path 1: an existing warm session already matches.
   if (isExistingWarmMatch(
     warmRealtimeSession,
     connection.connectionKey,
     credentialCacheKey,
     model,
     languageCode,
+    hintsFingerprint,
     pcmSampleRate,
     protocolProfile,
   )) {
-    // Return the existing readiness promise — if the socket is still mid-
-    // handshake, callers wait for session.updated before treating the warm
-    // session as usable. Treat readyPromise rejections as "not warmed" so
-    // the caller's broader prewarm flow can fall through gracefully.
     return warmRealtimeSession!.readyPromise.catch(() => undefined);
   }
-  // Fast-path 2: a same-key prewarm is already queued — share its promise.
   const inFlightSameKey = inFlightWarmPrewarms.get(configKey);
   if (inFlightSameKey) return inFlightSameKey;
 
-  // Queue on the global chain so any different-key prewarm finishes (and
-  // potentially supersedes our need) before we create another socket.
   const next = warmPrewarmChain.then(async () => {
     if (generation !== warmRealtimeSessionGeneration) return;
-    // Re-check after the wait — a prior queued prewarm may have created
-    // exactly the warm session we wanted, in which case we're done.
     if (isExistingWarmMatch(
       warmRealtimeSession,
       connection.connectionKey,
       credentialCacheKey,
       model,
       languageCode,
+      hintsFingerprint,
       pcmSampleRate,
       protocolProfile,
     )) {
       return;
     }
-    // Otherwise tear down whatever's there (different config) and create
-    // ours. createWarmRealtimeSession returns a promise that settles when
-    // session.updated arrives; awaiting here keeps the chain serialized.
     warmRealtimeSession?.close();
     await createWarmRealtimeSession(
       options,
@@ -266,6 +233,7 @@ export function prewarmRealtimeAsrWebSocketSession(options: RealtimeAsrWebSocket
       model,
       sourceLanguage,
       languageCode,
+      hintsFingerprint,
       pcmSampleRate,
       protocolProfile,
     );
@@ -285,6 +253,7 @@ function takeWarmRealtimeSession(
   credentialCacheKey: string,
   model: string,
   sourceLanguage: string,
+  hintsFingerprint: string,
   pcmSampleRate: number,
   protocolProfile: VoiceInputRealtimeProtocolProfile,
 ): TakenWarmRealtimeSession | null {
@@ -316,7 +285,10 @@ function takeWarmRealtimeSession(
   const languageCode = openAiLanguageCode(sourceLanguage);
   return {
     socket: warm.socket,
-    needsSessionUpdate: warm.languageCode !== languageCode,
+    needsSessionUpdate:
+      warm.languageCode !== languageCode
+      || (!warm.promptFallbackActive && warm.hintsFingerprint !== hintsFingerprint),
+    promptFallbackActive: warm.promptFallbackActive,
     ageMs: Date.now() - warm.createdAt,
   };
 }
@@ -329,23 +301,16 @@ function createWarmRealtimeSession(
   model: string,
   sourceLanguage: string,
   languageCode: string | undefined,
+  hintsFingerprint: string,
   pcmSampleRate: number,
   protocolProfile: VoiceInputRealtimeProtocolProfile,
 ): Promise<void> {
-  // Capture the readiness promise here so the warm session object can store
-  // a reference to it (see WarmRealtimeSession.readyPromise). A subsequent
-  // prewarm call with matching config can then await this exact handshake
-  // instead of returning Promise.resolve() while the socket is still in
-  // CONNECTING / pre-session.updated state.
   const readyPromise: Promise<void> = (async (): Promise<void> => {
     const accessToken = await options.accessTokenProvider();
     if (!accessToken) return;
     if (generation !== warmRealtimeSessionGeneration) return;
 
-    // `ws` 不吃系统代理;直连时 agent 为 undefined,行为与不传一致。
     const wsAgent = await createOutboundHttpAgent(connection.realtimeUrl);
-    // 代理解析是一次异步往返,期间预热世代可能已经翻篇(用户开录 / 换配置),
-    // 那就别再建这条预热连接 —— 它不会被任何人回收。
     if (generation !== warmRealtimeSessionGeneration) return;
 
     await new Promise<void>((resolve, reject) => {
@@ -404,10 +369,8 @@ function createWarmRealtimeSession(
         settled = true;
         if (warmRealtimeSession?.socket === socket) warmRealtimeSession = null;
         cleanup();
-        // A readiness failure can happen after the upgrade succeeds. Do not
-        // leave that unauthenticated/idle socket alive after its promise has
-        // rejected; it can otherwise linger until the upstream closes it.
         if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+          if (socket.readyState === WebSocket.CONNECTING) socket.on('error', () => undefined);
           socket.terminate();
         }
         reject(error);
@@ -416,9 +379,6 @@ function createWarmRealtimeSession(
         if (settled) return;
         settled = true;
         cleanup();
-        // Keep the socket and its keepalive alive for reuse, but remove the
-        // one-shot readiness listeners. `detach()` later clears keepalive when
-        // the provider takes ownership.
         socket.on('pong', onPong);
         socket.on('close', onClose);
         socket.on('error', onError);
@@ -444,8 +404,29 @@ function createWarmRealtimeSession(
           }
         }, KEEPALIVE_PING_INTERVAL_MS);
       };
+      let lastSessionUpdateIncludedPrompt = false;
+      let promptFallbackAttempted = false;
+      let promptFallbackActive = false;
+      const sendWarmSessionUpdate = (omitPrompt: boolean): boolean => {
+        if (socket.readyState !== WebSocket.OPEN) return false;
+        const hints = protocolProfile === 'openai-transcription-manual' && omitPrompt
+          ? undefined
+          : options.recognitionHints;
+        const message = buildSessionUpdateMessage(
+          model,
+          sourceLanguage,
+          pcmSampleRate,
+          protocolProfile,
+          hints,
+        );
+        lastSessionUpdateIncludedPrompt =
+          protocolProfile === 'openai-transcription-manual'
+          && sessionUpdateIncludesOpenAiPrompt(message);
+        socket.send(JSON.stringify(message));
+        return true;
+      };
       const onOpen = (): void => {
-        socket.send(JSON.stringify(buildSessionUpdateMessage(model, sourceLanguage, pcmSampleRate, protocolProfile)));
+        sendWarmSessionUpdate(false);
       };
       const onPong = (): void => {
         clearPongTimeout();
@@ -460,7 +441,10 @@ function createWarmRealtimeSession(
         if (!isRecord(event) || typeof event.type !== 'string') return;
         if (event.type === 'session.updated') {
           const warm = warmRealtimeSession;
-          if (warm?.socket === socket) warm.ready = true;
+          if (warm?.socket === socket) {
+            warm.ready = true;
+            warm.promptFallbackActive = promptFallbackActive;
+          }
           log.debug('prewarmed realtime session ready', {
             model,
             languageCode,
@@ -468,6 +452,26 @@ function createWarmRealtimeSession(
           });
           resolveOnce();
         } else if (event.type === 'error') {
+          const errorPayload = isRecord(event.error)
+            ? event.error
+            : (typeof event.message === 'string' ? event.message : undefined);
+          if (
+            !settled
+            && protocolProfile === 'openai-transcription-manual'
+            && lastSessionUpdateIncludedPrompt
+            && !promptFallbackAttempted
+            && isUnsupportedOpenAiRealtimePromptError(errorPayload)
+          ) {
+            promptFallbackAttempted = true;
+            promptFallbackActive = true;
+            lastSessionUpdateIncludedPrompt = false;
+            log.warn('prewarm realtime session rejected transcription prompt; retrying without prompt', {
+              model,
+            });
+            if (sendWarmSessionUpdate(true)) {
+              return;
+            }
+          }
           rejectOnce(new Error(realtimeErrorMessage(
             event,
             options.errorFallbackMessage ?? 'OpenAI realtime transcription failed.',
@@ -506,10 +510,12 @@ function createWarmRealtimeSession(
         credentialCacheKey,
         model,
         languageCode,
+        hintsFingerprint,
         pcmSampleRate,
         protocolProfile,
         createdAt: Date.now(),
         ready: false,
+        promptFallbackActive: false,
         readyPromise,
         detach,
         close,
@@ -538,16 +544,11 @@ export function buildSessionUpdateMessage(
   sourceLanguage: string,
   pcmSampleRate = DEFAULT_REALTIME_PCM_SAMPLE_RATE,
   protocolProfile: VoiceInputRealtimeProtocolProfile = 'openai-transcription-manual',
+  recognitionHints?: AsrRecognitionHints,
 ): Record<string, unknown> {
   const language = openAiLanguageCode(sourceLanguage);
   if (protocolProfile === 'qwen-asr-server-vad') {
-    // DashScope realtime ASR is not wire-compatible with OpenAI's nested
-    // transcription session schema. It also uses DashScope's audio format
-    // label (`pcm`) rather than OpenAI's `pcm16`; LiteLLM passes this value
-    // through and Qwen rejects `pcm16`. The service runs in server-VAD mode:
-    // it emits speech_started/speech_stopped and commits audio on its own, so
-    // this profile deliberately does not use client-side
-    // input_audio_buffer.commit on stop.
+    const corpusText = buildQwenAsrCorpusText(recognitionHints);
     return {
       event_id: buildRealtimeEventId('session_update'),
       type: 'session.update',
@@ -557,6 +558,7 @@ export function buildSessionUpdateMessage(
         sample_rate: pcmSampleRate,
         input_audio_transcription: {
           ...(language ? { language } : {}),
+          ...(corpusText ? { corpus: { text: corpusText } } : {}),
         },
         turn_detection: {
           type: 'server_vad',
@@ -566,6 +568,9 @@ export function buildSessionUpdateMessage(
       },
     };
   }
+  const prompt = supportsOpenAiRealtimeTranscriptionPrompt(model)
+    ? buildOpenAiTranscriptionPrompt(recognitionHints)
+    : undefined;
   return {
     type: 'session.update',
     session: {
@@ -576,6 +581,7 @@ export function buildSessionUpdateMessage(
           transcription: {
             model,
             ...(language ? { language } : {}),
+            ...(prompt ? { prompt } : {}),
           },
           turn_detection: null,
         },
@@ -602,23 +608,25 @@ function buildFinishSessionMessage(protocolProfile: VoiceInputRealtimeProtocolPr
   };
 }
 
+function realtimeUrlOrigin(value: string): string | null {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
 function buildRealtimeEventId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 }
 
-/**
- * Realtime transcription provider for OpenAI-compatible ASR sockets.
- *
- * The renderer still owns microphone capture. This main-process provider keeps
- * credentials private, converts 16 kHz PCM to the upstream-required sample
- * rate, and emits aggregate transcript drafts as realtime deltas arrive. The
- * protocol profile decides whether stop finalizes by client commit (OpenAI) or
- * by server-VAD session finish (Qwen/DashScope).
- */
 export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private readonly accessTokenProvider: () => Promise<string | null>;
-  private readonly connectionProvider?: () => Promise<{ websocketUrl: string; authorizationToken: string }>;
+  private readonly connectionProvider?: () => Promise<CindyVoiceAsrConnection>;
+  private readonly proxyHintUrl?: string;
   private readonly sourceLanguage: string;
+  private readonly recognitionHints?: AsrRecognitionHints;
+  private readonly hintsFingerprint: string;
   private readonly model: string;
   private readonly realtimeUrl: string;
   private activeRealtimeUrl: string;
@@ -637,6 +645,9 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private callback: (event: AsrEvent) => void = () => {};
   private connected = false;
   private sessionReady = false;
+  private promptFallbackActive = false;
+  private lastSessionUpdateIncludedPrompt = false;
+  private promptFallbackAttemptedForConnection = false;
   private bufferedMs = 0;
   private pendingCommitCount = 0;
   private flushResolvers: Array<() => void> = [];
@@ -646,35 +657,16 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private partialsByItem = new Map<string, string>();
   private finalsByItem = new Map<string, string>();
   private intentionalClose = false;
-  // Diagnostics: appendAudio is called every ~40ms. If the socket is not OPEN
-  // we still keep the chunk in the replay buffer, but it did not leave on the
-  // live WebSocket. Track that queued-not-sent-live amount so logs don't make
-  // replayable audio look like lost audio.
   private queuedAppendCount = 0;
   private queuedAppendMs = 0;
   private lastQueueLogAt = 0;
-  // Application-level keepalive. Even with TCP keepalive, intermediate NATs
-  // sometimes drop the connection without the kernel noticing. A periodic WS
-  // ping (and a pong deadline) lets us actively confirm the peer is reachable.
   private keepAliveTimer?: ReturnType<typeof setInterval>;
   private pongTimeoutTimer?: ReturnType<typeof setTimeout>;
-  // Audio that we have shipped to the server but the server has not yet
-  // acknowledged with a partial/completed transcription event. Used by
-  // recover() to replay into a fresh session after an explicit transport
-  // failure, without treating ordinary partial gaps as failures.
-  //
-  // Stored in the same encoding we send (provider-specific PCM mono format) to
-  // avoid re-resampling on replay.
   private unconfirmedAudio: Array<{ pcm: Buffer; durationMs: number; addedAt: number }> = [];
   private unconfirmedAudioMs = 0;
-  // Set during recover(); blocks resetTranscriptState from clearing the
-  // replay buffer when the helper start() inside recover runs.
   private inRecovery = false;
   private recoveryPromise?: Promise<void>;
   private stopRequested = false;
-  // Diagnostic counters reset on every fresh start() (live + recover). Used
-  // by the periodic transport_health summary so we can tell post-hoc whether
-  // we were sending audio and whether the upstream was responding.
   private sentChunkCount = 0;
   private sentAudioMs = 0;
   private inboundMsgCount = 0;
@@ -684,15 +676,16 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private serverVadFinishRequested = false;
   private healthLogTimer?: ReturnType<typeof setInterval>;
   private inboundTypesSeenThisSession = new Set<string>();
-  // Optional full-fidelity recording of audio + WS messages, gated by
-  // XDT_VOICE_INPUT_RECORD. One recorder per provider instance.
   private readonly recorder: VoiceInputSessionRecorder | null;
 
   constructor(options: RealtimeAsrWebSocketProviderOptions) {
     this.accessTokenProvider = options.accessTokenProvider;
     this.connectionProvider = options.connectionProvider;
+    this.proxyHintUrl = options.proxyHintUrl;
     this.onAuthorizationRejected = options.onAuthorizationRejected;
     this.sourceLanguage = options.sourceLanguage ?? 'auto';
+    this.recognitionHints = options.recognitionHints;
+    this.hintsFingerprint = asrRecognitionHintsFingerprint(options.recognitionHints);
     this.model = options.model ?? OPENAI_REALTIME_WHISPER_MODEL;
     this.pcmSampleRate = options.pcmSampleRate ?? DEFAULT_REALTIME_PCM_SAMPLE_RATE;
     this.protocolProfile = options.protocolProfile ?? 'openai-transcription-manual';
@@ -750,6 +743,10 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
 
   async start(options?: { recovering?: boolean }): Promise<void> {
     if (!options?.recovering) this.stopRequested = false;
+    const hintedOrigin = this.proxyHintUrl ? realtimeUrlOrigin(this.proxyHintUrl) : null;
+    const hintedAgentPromise = this.connectionProvider && this.proxyHintUrl
+      ? createOutboundHttpAgent(this.proxyHintUrl).catch(() => undefined)
+      : null;
     const dynamicConnection = this.connectionProvider
       ? await this.connectionProvider()
       : null;
@@ -765,12 +762,14 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       this.credentialCacheKey,
       this.model,
       this.sourceLanguage,
+      this.hintsFingerprint,
       this.pcmSampleRate,
       this.protocolProfile,
     );
     if (warm) {
       const socket = warm.socket;
       this.socket = socket;
+      this.promptFallbackActive = warm.promptFallbackActive;
       this.attachSocketHandlers(socket);
       this.connected = true;
       this.startKeepAlive();
@@ -788,13 +787,25 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       return;
     }
 
-    const wsAgent = await createOutboundHttpAgent(realtimeUrl);
-    // 代理解析期间可能已停录:复查后再建连,不留没人回收的 socket。
+    const canReuseHint = hintedAgentPromise !== null
+      && hintedOrigin !== null
+      && realtimeUrlOrigin(realtimeUrl) === hintedOrigin;
+    const wsAgent = canReuseHint
+      ? await hintedAgentPromise
+      : await createOutboundHttpAgent(realtimeUrl);
     if (this.stopRequested) throw new Error('Realtime ASR connection stopped.');
     const socket = new WebSocket(realtimeUrl, {
-      headers: realtimeHeaders(accessToken, this.extraHeaders),
+      headers: realtimeHeaders(accessToken, {
+        ...this.extraHeaders,
+        ...dynamicConnection?.headers,
+      }),
       agent: wsAgent,
     });
+    if (dynamicConnection?.onUpgradeResponse) {
+      socket.once('upgrade', (response) => {
+        dynamicConnection.onUpgradeResponse?.(response.headers);
+      });
+    }
     this.socket = socket;
     this.attachSocketHandlers(socket);
 
@@ -818,7 +829,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     });
     socket.on('pong', () => {
       if (this.socket !== socket) return;
-      // Pong cleared the in-flight timeout. The next ping arms a fresh one.
       this.clearPongTimeout();
     });
     socket.on('close', (code, reason) => {
@@ -834,10 +844,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
         queuedAppendMs: Math.round(this.queuedAppendMs),
       });
       if (isStale) {
-        // recover()/restart() already replaced this socket. The instance
-        // fields (intentionalClose, startReject, connected, sessionReady) now
-        // belong to the new session — touching them or emitting a disconnect
-        // would tear down the live session that just superseded us.
         return;
       }
       const wasIntentional = this.intentionalClose;
@@ -854,10 +860,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       const isStale = this.socket !== socket;
       log.warn('connection error', { error: error.message, isStale });
       if (isStale) return;
-      // Force the session into a disconnected shape so appendAudio stops
-      // pretending to send and the controller surfaces the failure. Without
-      // this, an errored-but-still-OPEN socket would keep accepting appendAudio
-      // calls that only pile up in the replay buffer until the user gives up.
       this.connected = false;
       this.sessionReady = false;
       this.stopKeepAlive();
@@ -898,10 +900,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
         }
         reject(error);
       };
-      // All OpenAI-compatible realtime ASR providers wait for the same
-      // start barrier: socket open + session.updated. Surface a precise start
-      // failure here instead of letting renderer watchdogs show the generic
-      // "did not finish starting" message.
       const connectTimer = setTimeout(() => {
         log.warn('realtime asr connection timed out before ready', {
           providerKind: this.providerKind,
@@ -922,9 +920,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
           return;
         }
         const statusMessage = response.statusMessage ? ` ${response.statusMessage}` : '';
-        // Include the dialed host/path + gateway trace id: a handshake 404
-        // against a gateway missing the ASR passthrough route is otherwise
-        // indistinguishable from an upstream failure (issue #220).
         const traceId = describeAsrHandshakeTraceId(response.headers);
         const target = describeAsrWebSocketTarget(this.activeRealtimeUrl);
         fail(new Error(
@@ -950,23 +945,13 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     const inputRate = trace?.sampleRate ?? 16_000;
     const durationMs = trace?.durationMs ?? estimatePcmDurationMs(chunk.byteLength, inputRate);
 
-    // Mirror the original input chunk to disk before any resampling so the
-    // recording captures exactly what the mic produced. Cheap when recorder
-    // is null; never throws upstream.
     if (this.recorder) {
       this.recorder.recordAudio(Buffer.from(chunk), inputRate);
     }
 
-    // Resample once. We need the provider-specific PCM form for both the live
-    // send and the replay buffer, so doing it here avoids a second resample on
-    // recover.
     const pcmForProvider = resamplePcm16(Buffer.from(chunk), inputRate, this.pcmSampleRate);
     if (pcmForProvider.length === 0) return;
 
-    // Always retain audio in the unconfirmed-replay buffer, even when the
-    // socket is currently down. Transport recovery will dial a fresh session
-    // and replay this buffer; chunks captured during the brief reconnect
-    // window would otherwise be lost.
     this.bufferUnconfirmedAudio(pcmForProvider, durationMs);
 
     if (!this.connected || !this.sessionReady || !this.socket || this.socket.readyState !== WebSocket.OPEN) {
@@ -994,9 +979,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.lastSendAt = Date.now();
   }
 
-  // Single send path so the recorder + per-message logging see EVERY outbound
-  // message (sessionUpdate, append, commit) without each call site having to
-  // remember to record. Returns true if the message left the socket.
   private sendWs(message: Record<string, unknown>): boolean {
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -1022,11 +1004,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.unconfirmedAudioMs = 0;
   }
 
-  // Drop chunks whose `addedAt` is older than `cutoffMs`. Used after a partial
-  // event: audio sent more than ~PARTIAL_CONFIRMATION_LATENCY_MS ago is almost
-  // certainly already inside the server's transcription pipeline. Newer audio
-  // might still be queued and would be lost on socket close, so we keep it in
-  // the replay buffer for recover().
   private trimUnconfirmedAudioOlderThan(cutoffMs: number): void {
     while (this.unconfirmedAudio.length > 0 && this.unconfirmedAudio[0].addedAt < cutoffMs) {
       const dropped = this.unconfirmedAudio.shift();
@@ -1101,10 +1078,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       ]);
       this.teardownRecoveredSocketAfterStop();
     }
-    // Recovery also tears down the socket between re-dials; keep the recorder
-    // open across that boundary so the WS log captures the full lifetime of
-    // the run including replay. Final flush + WAV happens when the controller
-    // is done with this provider, signalled by dispose().
   }
 
   private teardownRecoveredSocketAfterStop(): void {
@@ -1122,13 +1095,7 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     }
   }
 
-  // Called by the IPC handler when the run truly ends (after stop() and any
-  // pending refines). Ensures the recorder flushes its WAV/meta before the
-  // provider is GC'd.
   async dispose(): Promise<void> {
-    // Fallback candidates can be disposed directly when their start attempt
-    // times out or loses a hedge. Make dispose self-contained so a provider
-    // cannot leave a connecting websocket alive when the wrapper skips it.
     if (!this.stopRequested) await this.stop();
     this.stopHealthLog();
     if (this.recorder) {
@@ -1144,11 +1111,43 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
   }
 
   private sendSessionUpdate(): void {
-    this.sendWs(buildSessionUpdateMessage(
+    const hints = this.protocolProfile === 'openai-transcription-manual' && this.promptFallbackActive
+      ? undefined
+      : this.recognitionHints;
+    const message = buildSessionUpdateMessage(
       this.model,
       this.sourceLanguage,
       this.pcmSampleRate,
       this.protocolProfile,
+      hints,
+    );
+    this.lastSessionUpdateIncludedPrompt =
+      this.protocolProfile === 'openai-transcription-manual'
+      && sessionUpdateIncludesOpenAiPrompt(message);
+    this.sendWs(message);
+  }
+
+  private tryFallbackWithoutPrompt(event: Record<string, unknown>): boolean {
+    if (this.sessionReady) return false;
+    if (this.protocolProfile !== 'openai-transcription-manual') return false;
+    if (!this.lastSessionUpdateIncludedPrompt || this.promptFallbackAttemptedForConnection) return false;
+    const errorPayload = isRecord(event.error)
+      ? event.error
+      : (typeof event.message === 'string' ? event.message : undefined);
+    if (!isUnsupportedOpenAiRealtimePromptError(errorPayload)) return false;
+    this.promptFallbackActive = true;
+    this.promptFallbackAttemptedForConnection = true;
+    this.lastSessionUpdateIncludedPrompt = false;
+    log.warn('realtime asr rejected transcription prompt; retrying session.update without prompt', {
+      providerKind: this.providerKind,
+      model: this.model,
+    });
+    return this.sendWs(buildSessionUpdateMessage(
+      this.model,
+      this.sourceLanguage,
+      this.pcmSampleRate,
+      this.protocolProfile,
+      undefined,
     ));
   }
 
@@ -1189,11 +1188,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       return;
     }
     if (!isRecord(event) || typeof event.type !== 'string') return;
-    // Record EVERY inbound message before dispatching. The recorder strips
-    // bulky payloads (transcript text included for delta events because it's
-    // small enough to keep) so the JSONL stays inspectable. Diagnostic
-    // counters are updated in lockstep so the periodic health log can answer
-    // "is the server actually responding right now?".
     if (this.recorder) {
       this.recorder.recordWs('inbound', event);
     }
@@ -1202,9 +1196,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.lastInboundAt = Date.now();
     if (!this.inboundTypesSeenThisSession.has(event.type)) {
       this.inboundTypesSeenThisSession.add(event.type);
-      // First time seeing each type per session: log once at debug. delta
-      // events are noisy if logged every time but the FIRST one is the most
-      // valuable signal post-mortem ("did transcription start at all?").
       log.debug('inbound message type seen', {
         type: event.type,
         sinceConnectMs: this.lastInboundAt - (this.lastSendAt || this.lastInboundAt),
@@ -1265,6 +1256,9 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
             this.resolveFlushWaiters();
             break;
           }
+          if (this.tryFallbackWithoutPrompt(event)) {
+            break;
+          }
           const message = this.redactUpstreamErrors
             ? this.errorFallbackMessage
             : upstreamMessage;
@@ -1288,14 +1282,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     const next = `${this.partialsByItem.get(event.item_id) ?? ''}${event.delta}`;
     this.partialsByItem.set(event.item_id, next);
     this.segmentCallback?.({ id: event.item_id, order: this.itemOrder.indexOf(event.item_id), text: next, final: false });
-    // Trim — not clear — the replay buffer. The partial event reflects audio
-    // that the server's transcription pipeline has already consumed, but we
-    // don't know exactly which frames; the safe assumption is "anything older
-    // than the typical pipeline latency". Audio newer than that may still be
-    // queued inside the server and would be lost on a transport-recovery
-    // socket close. Keeping it in the buffer means recover() re-sends those
-    // last frames into the fresh session, at the cost of <1 character of
-    // duplicate text at the seam — which is fine, dropping syllables is not.
     this.trimUnconfirmedAudioOlderThan(Date.now() - PARTIAL_CONFIRMATION_LATENCY_MS);
     this.callback({ type: 'partial', text: this.aggregateTranscript(), at: Date.now() });
   }
@@ -1303,12 +1289,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private handleText(event: Record<string, unknown>): void {
     if (typeof event.item_id !== 'string' || typeof event.text !== 'string') return;
     this.registerItem(event.item_id);
-    // DashScope qwen3-asr-flash-realtime sends `.text` as the current full
-    // hypothesis and `.stash` as the unstable preview tail for the item, while
-    // OpenAI sends `.delta` as append-only chunks. Store text + stash as a
-    // replaceable partial so realtime display tracks upstream corrections
-    // without duplicating text on every event; completed.transcript remains the
-    // final source of truth.
     const preview = `${event.text}${typeof event.stash === 'string' ? event.stash : ''}`;
     this.partialsByItem.set(event.item_id, preview);
     this.segmentCallback?.({ id: event.item_id, order: this.itemOrder.indexOf(event.item_id), text: preview, final: false });
@@ -1320,12 +1300,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     if (this.protocolProfile !== 'qwen-asr-server-vad') return false;
     if (!this.serverVadFinishRequested) return false;
     if (!this.aggregateTranscript()) return false;
-    // Official DashScope/Qwen realtime ASR server-VAD mode disables manual
-    // input_audio_buffer.commit; stop is finalized with session.finish. Some
-    // LiteLLM/DashScope passthrough responses can still surface a late commit
-    // buffer error after finish even though transcription text has already
-    // arrived. Treat that specific stop-time error as non-fatal so the
-    // controller can keep waiting for refinement instead of pasting raw ASR.
     return /input_audio_buffer|commit/i.test(message);
   }
 
@@ -1347,10 +1321,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.itemEndpoints.delete(event.item_id);
     this.partialsByItem.delete(event.item_id);
     if (this.pendingCommitCount > 0) this.pendingCommitCount -= 1;
-    // A completed item means the server consumed that utterance, not
-    // necessarily audio already sent for the next utterance in server-VAD mode.
-    // Keep the same short latency tail as partial updates so recover() can
-    // replay newer audio if the transport drops right after completion.
     this.trimUnconfirmedAudioOlderThan(Date.now() - PARTIAL_CONFIRMATION_LATENCY_MS);
     const aggregateTranscript = this.aggregateTranscript();
     log.debug('transcription completed', {
@@ -1383,6 +1353,9 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private resetTranscriptState(): void {
     this.connected = false;
     this.sessionReady = false;
+    this.lastSessionUpdateIncludedPrompt = false;
+    this.promptFallbackAttemptedForConnection = false;
+    if (!this.inRecovery) this.promptFallbackActive = false;
     this.bufferedMs = 0;
     this.pendingCommitCount = 0;
     this.flushResolvers = [];
@@ -1404,10 +1377,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.inboundTypesSeenThisSession = new Set();
     this.stopKeepAlive();
     this.stopHealthLog();
-    // Brand-new external session: drop everything. Replay buffer AND already-
-    // delivered transcript text must survive recover()'s internal start() call,
-    // so the new session's items append to the same itemOrder and the user
-    // sees one continuous transcription instead of a hard reset.
     if (!this.inRecovery) {
       this.itemOrder = [];
       this.partialsByItem = new Map();
@@ -1425,17 +1394,219 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     return this.recoveryPromise;
   }
 
+  async rotateSession(): Promise<void> {
+    if (this.stopRequested) return;
+    if (this.recoveryPromise) return this.recoveryPromise;
+    this.recoveryPromise = this.performRotateSession().finally(() => {
+      this.recoveryPromise = undefined;
+    });
+    return this.recoveryPromise;
+  }
+
+  private async performRotateSession(): Promise<void> {
+    if (this.inRecovery) return;
+    if (!this.connectionProvider) {
+      await this.performRecover();
+      return;
+    }
+    const startedAt = Date.now();
+    let standbySocket: WebSocket;
+    let standbyUrl: string;
+    try {
+      const standby = await this.openStandbySocket();
+      standbySocket = standby.socket;
+      standbyUrl = standby.url;
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error ?? '');
+      if (isVoiceInputStartRateLimited(error) || /\b429\b|too many|rate.?limit|concurrency|concurrent/i.test(errorMessage)) {
+        log.info('rotateSession: standby hit concurrency rate limit, falling back to break-before-make');
+        await this.closeCurrentSocketAndWait(500);
+        await this.performRecover().catch((recoverError: unknown) => {
+          this.callback({ type: 'disconnected', at: Date.now() });
+          throw recoverError;
+        });
+        return;
+      }
+      throw error;
+    }
+
+    if (this.stopRequested) {
+      if (standbySocket.readyState === WebSocket.OPEN) standbySocket.close();
+      else if (standbySocket.readyState === WebSocket.CONNECTING) standbySocket.terminate();
+      return;
+    }
+
+    const oldSocket = this.socket;
+    for (const [itemId, partialText] of this.partialsByItem) {
+      if (partialText && !this.finalsByItem.has(itemId)) {
+        this.finalsByItem.set(itemId, partialText);
+      }
+    }
+    this.partialsByItem.clear();
+
+    const replay = [...this.unconfirmedAudio];
+    const replayMs = replay.reduce((sum, item) => sum + item.durationMs, 0);
+
+    this.activeRealtimeUrl = standbyUrl;
+    this.socket = standbySocket;
+    this.connected = true;
+    this.sessionReady = true;
+    this.bufferedMs = 0;
+    this.pendingCommitCount = 0;
+    this.intentionalClose = false;
+    this.audioClockAligned = false;
+    this.serverVadFinishRequested = false;
+    this.attachSocketHandlers(standbySocket);
+    this.startKeepAlive();
+    this.startHealthLog();
+
+    for (const chunk of replay) {
+      if (standbySocket.readyState !== WebSocket.OPEN) break;
+      this.sendWs(buildAppendAudioMessage(chunk.pcm.toString('base64'), this.protocolProfile));
+      this.bufferedMs += chunk.durationMs;
+      this.sentChunkCount += 1;
+      this.sentAudioMs += chunk.durationMs;
+    }
+
+    if (oldSocket && oldSocket !== standbySocket) {
+      if (oldSocket.readyState === WebSocket.OPEN) oldSocket.close();
+      else if (oldSocket.readyState === WebSocket.CONNECTING) oldSocket.terminate();
+    }
+
+    log.info('rotateSession: realtime ASR make-before-break cutover complete', {
+      preservedItems: this.itemOrder.length,
+      replayChunks: replay.length,
+      replayMs: Math.round(replayMs),
+      elapsedMs: Date.now() - startedAt,
+    });
+  }
+
+  private async openStandbySocket(): Promise<{ socket: WebSocket; url: string }> {
+    const hintedOrigin = this.proxyHintUrl ? realtimeUrlOrigin(this.proxyHintUrl) : null;
+    const hintedAgentPromise = this.connectionProvider && this.proxyHintUrl
+      ? createOutboundHttpAgent(this.proxyHintUrl).catch(() => undefined)
+      : null;
+    const dynamicConnection = await this.connectionProvider!();
+    if (this.stopRequested) throw new Error('Realtime ASR standby connection stopped.');
+    const canReuseHint = hintedAgentPromise !== null
+      && hintedOrigin !== null
+      && realtimeUrlOrigin(dynamicConnection.websocketUrl) === hintedOrigin;
+    const wsAgent = canReuseHint
+      ? await hintedAgentPromise
+      : await createOutboundHttpAgent(dynamicConnection.websocketUrl);
+    if (this.stopRequested) throw new Error('Realtime ASR standby connection stopped.');
+    const socket = new WebSocket(dynamicConnection.websocketUrl, {
+      headers: realtimeHeaders(dynamicConnection.authorizationToken, {
+        ...this.extraHeaders,
+        ...dynamicConnection.headers,
+      }),
+      agent: wsAgent,
+    });
+    if (dynamicConnection.onUpgradeResponse) {
+      socket.once('upgrade', (response) => {
+        dynamicConnection.onUpgradeResponse?.(response.headers);
+      });
+    }
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = (): void => {
+        clearTimeout(connectTimer);
+        socket.off('open', onOpen);
+        socket.off('message', onMessage);
+        socket.off('error', onError);
+        socket.off('close', onClose);
+        socket.off('unexpected-response', onUnexpectedResponse);
+      };
+      const fail = (error: Error, terminateSocket: boolean): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (terminateSocket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+          if (socket.readyState === WebSocket.CONNECTING) socket.on('error', () => undefined);
+          socket.terminate();
+        }
+        reject(error);
+      };
+      const connectTimer = setTimeout(() => {
+        fail(new Error(`Realtime ASR standby connection timed out after ${this.connectTimeoutMs}ms`), true);
+      }, this.connectTimeoutMs);
+      const onOpen = (): void => {
+        if (settled) return;
+        if (this.stopRequested) {
+          fail(new Error('Realtime ASR standby connection opened after stop.'), true);
+          return;
+        }
+        socket.send(JSON.stringify(buildSessionUpdateMessage(
+          this.model,
+          this.sourceLanguage,
+          this.pcmSampleRate,
+          this.protocolProfile,
+        )));
+      };
+      const onMessage = (raw: WebSocket.RawData): void => {
+        if (settled) return;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw.toString());
+        } catch {
+          return;
+        }
+        if (!isRecord(parsed) || typeof parsed.type !== 'string') return;
+        if (parsed.type === 'session.updated') {
+          settled = true;
+          cleanup();
+          resolve();
+        } else if (parsed.type === 'error') {
+          const message = realtimeErrorMessage(parsed, this.errorFallbackMessage, this.redactUpstreamErrors);
+          fail(new Error(message), true);
+        }
+      };
+      const onError = (error: Error): void => fail(error, false);
+      const onClose = (): void => fail(new Error('Realtime ASR standby connection closed before ready.'), false);
+      const onUnexpectedResponse = (_request: ClientRequest, response: IncomingMessage): void => {
+        response.resume();
+        const statusCode = response.statusCode ?? 'unknown';
+        fail(new Error(`Realtime ASR standby handshake failed: HTTP ${statusCode}`), true);
+      };
+      socket.once('open', onOpen);
+      socket.on('message', onMessage);
+      socket.once('error', onError);
+      socket.once('close', onClose);
+      socket.once('unexpected-response', onUnexpectedResponse);
+    });
+    return { socket, url: dynamicConnection.websocketUrl };
+  }
+
+  private async closeCurrentSocketAndWait(timeoutMs: number): Promise<void> {
+    const oldSocket = this.socket;
+    this.socket = undefined;
+    this.connected = false;
+    this.sessionReady = false;
+    this.stopKeepAlive();
+    if (!oldSocket || oldSocket.readyState === WebSocket.CLOSED) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        oldSocket.off('close', done);
+        resolve();
+      }, timeoutMs);
+      const done = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      oldSocket.once('close', done);
+      if (oldSocket.readyState === WebSocket.OPEN) oldSocket.close();
+      else {
+        oldSocket.on('error', () => undefined);
+        oldSocket.terminate();
+      }
+    });
+  }
+
   private async performRecover(): Promise<void> {
     if (this.inRecovery) return;
     this.inRecovery = true;
     const startedAt = Date.now();
     const replayMs = this.unconfirmedAudioMs;
-    // Freeze any in-progress item before tearing the session down. Its partial
-    // text was already delivered to the controller (and on to the renderer),
-    // so dropping it here would make the visible draft suddenly shrink. The
-    // audio that would have extended this item lives in the unconfirmed
-    // replay buffer; the new session will assign NEW item_ids to that audio,
-    // which simply append to itemOrder and produce a continuous transcript.
     let frozenPartialItems = 0;
     for (const [itemId, partialText] of this.partialsByItem) {
       if (partialText && !this.finalsByItem.has(itemId)) {
@@ -1453,9 +1624,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     try {
       await this.stopSocket({ forRecovery: true });
       if (this.stopRequested) return;
-      // Internal recovery intentionally closes the old socket. Its close
-      // handler checks socket identity before touching instance state, so the
-      // reconnect cannot emit a stale disconnect into the controller.
       const startPromise = this.start({ recovering: true });
       const startResult = await Promise.race<'ok' | 'timeout'>([
         startPromise.then(() => 'ok' as const),
@@ -1473,15 +1641,8 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       if (!socket || socket.readyState !== WebSocket.OPEN || !this.sessionReady) {
         throw new Error('recover: socket not ready after reconnect');
       }
-      // Replay every unacknowledged chunk into the new session, in order. We do
-      // not finalize here: OpenAI/manual sessions are committed by flush(), and
-      // Qwen/server-VAD sessions are finished by flush(). The next
-      // partial/completed event drains the replay buffer.
       let replayedMs = 0;
       for (const { pcm, durationMs } of this.unconfirmedAudio) {
-        // Don't double-count replay against sentChunkCount/sentAudioMs — the
-        // health summary tracks original mic flow, replay is a separate signal.
-        // Recorder still gets the message so the WS log captures the replay.
         socket.send(JSON.stringify(buildAppendAudioMessage(pcm.toString('base64'), this.protocolProfile)));
         if (this.recorder) {
           this.recorder.recordWs('outbound', { type: 'input_audio_buffer.append', audio_b64_len: Math.ceil(pcm.length * 4 / 3), replay: true });
@@ -1498,12 +1659,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     }
   }
 
-  // Periodic transport_health log: cheap, always-on debug line that gives
-  // post-mortem visibility into "did we send audio in the last 5s? did the
-  // server send anything?". The original symptom was a long no-delta window
-  // with ZERO log lines from the provider — making it impossible to tell
-  // whether the upstream stopped responding or our send path stopped firing.
-  // This closes that gap without requiring full XDT_VOICE_INPUT_RECORD recording.
   private startHealthLog(): void {
     this.stopHealthLog();
     let prevSent = this.sentChunkCount;
@@ -1575,9 +1730,6 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       log.warn('keepalive pong timeout, terminating socket', {
         timeoutMs: KEEPALIVE_PONG_TIMEOUT_MS,
       });
-      // terminate() bypasses the close handshake. We treat pong-timeout as a
-      // dead transport: graceful close would just stall waiting for a peer
-      // that already proved it cannot answer.
       socket.terminate();
     }, KEEPALIVE_PONG_TIMEOUT_MS);
   }
@@ -1632,6 +1784,14 @@ export function realtimeErrorMessage(
   const error = event.error;
   if (isRecord(error) && typeof error.message === 'string') return error.message;
   return fallbackMessage;
+}
+
+function sessionUpdateIncludesOpenAiPrompt(message: Record<string, unknown>): boolean {
+  const session = isRecord(message.session) ? message.session : undefined;
+  const audio = isRecord(session?.audio) ? session.audio : undefined;
+  const input = isRecord(audio?.input) ? audio.input : undefined;
+  const transcription = isRecord(input?.transcription) ? input.transcription : undefined;
+  return typeof transcription?.prompt === 'string' && transcription.prompt.length > 0;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

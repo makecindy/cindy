@@ -1,5 +1,6 @@
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { getDbClient } from './client/current.js';
+import { getSilentContinuationTiming } from './sessionActiveTurn.js';
 import { botProfiles, botSessionLinks, messages, sessions } from './schema.js';
 import { isTopLevelTitleAssistant } from './latestMessageText.logic.js';
 import { extractText } from '../sessionTaskSummary.logic.js';
@@ -9,7 +10,6 @@ import type { NotifySender } from '@cindy/device-link';
 
 export interface SessionNotificationPreview {
   teammateName?: string;
-  /** The canonical Session's Bot, so remote controllers can open it as that teammate. */
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
   reply?: { clientId: string; text: string };
@@ -17,9 +17,9 @@ export interface SessionNotificationPreview {
   suppress?: boolean;
 }
 
-/** Use the durable current turn, never the previous answer or an internal task receipt. */
 export async function readSessionNotificationPreview(sessionId: string, includeReply = true, includeAvatar = includeReply): Promise<SessionNotificationPreview> {
-  const db = getDbClient().drizzle;
+  const client = getDbClient();
+  const db = client.drizzle;
   const rows = await db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
   const current = rows[0];
   if (!current) return {};
@@ -31,20 +31,18 @@ export async function readSessionNotificationPreview(sessionId: string, includeR
     teammateName: profile.name, teammateBotId: profile.id,
     ...(avatar ? { teammateAvatar: avatar } : {}),
   } : {};
-  // A delayed idle event may arrive after the next input has already started.
-  // Do not notify that unfinished turn or reuse a pre-upgrade historical final.
-  const startedAt = current.activeTurnStartedAt ?? 0;
-  const endedAt = current.lastTurnEndedAt ?? 0;
+  const timing = getSilentContinuationTiming(sessionId, current.activeTurnStartedAt, client);
+  const startedAt = (timing ? timing.startedAt : current.activeTurnStartedAt) ?? 0;
+  const endedAt = (timing ? timing.endedAt : current.lastTurnEndedAt) ?? 0;
   if (startedAt > endedAt) return { ...teammate, suppress: true };
   if (startedAt <= 0) return teammate;
-  // Stable across preview readiness: a retry after a fallback must not notify twice.
   const eventId = `turn:${startedAt}:${endedAt}`;
   if (!includeReply) return { ...teammate, eventId };
   const recent = await db.select().from(messages).where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt)))
     .orderBy(desc(messages.createdAt), desc(sql`rowid`)).limit(100);
   const reply = selectNotificationReply(recent.map((row) => {
     let meta: Record<string, unknown> = {};
-    try { meta = row.agentMeta ? JSON.parse(row.agentMeta) : {}; } catch { /* fail closed */ }
+    try { meta = row.agentMeta ? JSON.parse(row.agentMeta) : {}; } catch { }
     return {
       clientId: row.clientId, role: row.role, createdAt: row.createdAt,
       text: extractText(row.content, row.role), agentMeta: meta,

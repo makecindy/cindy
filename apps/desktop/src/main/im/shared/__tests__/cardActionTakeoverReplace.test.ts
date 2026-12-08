@@ -1,10 +1,3 @@
-/**
- * cardActionHandler — control:session-pick 重复接管替换流程(thread 模型)。
- *
- * 语义: 目标 desktop session 已被另一个 thread 接管时, attach 原子替换
- * persisted owner；成功后才收口旧锚点并 prewire 新渠道。attach 失败时旧
- * binding / listener / 锚点都保持原状。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChannelIM, IMCardActionEvent } from '@cindy/im';
@@ -21,7 +14,6 @@ const mocks = vi.hoisted(() => ({
   closeSession: vi.fn(async () => {}),
   getDesktopCcPrefs: vi.fn<() => DesktopCcPrefs | null>(() => null),
   resolveLenientSessionRoute: vi.fn(),
-  // 桌面偏好缺省时 control:new 按新建任务口径解析默认模型;本 harness 不搭目录,固定返回。
   resolveNewTaskDefaultModelRoute: vi.fn(async () => ({ model: 'claude-sonnet-4-6', providerId: null })),
   applyRuntimeSetModelChange:
     vi.fn<(input: unknown) => Promise<{ status: 'applied' | 'deferred' }>>(),
@@ -46,9 +38,8 @@ const mocks = vi.hoisted(() => ({
   setSessionProvider: vi.fn(),
   isSessionInTurn: vi.fn(() => false),
   cancelPendingAgentSwitchForSession: vi.fn(),
+  listPluginEngineViews: vi.fn<() => Array<Record<string, unknown>>>(() => []),
   withSendToSessionLock: vi.fn(async (_sessionId: string, task: () => Promise<unknown>) => task()),
-  // 禁止回落 cwd:TEMP 是 Windows 独有变量,macOS 上回落 cwd 会让传递 import 的
-  // 写盘副作用落进仓库工作区(见 authAdaptersImportPurity.test.ts 记录的事故)。
   userDataDir: process.env.TMPDIR ?? process.env.TEMP ?? '/tmp',
 }));
 
@@ -117,8 +108,15 @@ vi.mock('../../../maker-ipc/register', () => ({
   getPendingCredentialSwitchTarget: mocks.getPendingCredentialSwitchTarget,
   withSendToSessionLock: mocks.withSendToSessionLock,
 }));
+vi.mock('../../../maker-ipc/sendToSessionLock', async original => ({
+  ...(await original<typeof import('../../../maker-ipc/sendToSessionLock')>()),
+  withSendToSessionLock: mocks.withSendToSessionLock,
+}));
 vi.mock('../../../maker-ipc/sessionRuntimeControl', () => ({
   cancelPendingSessionRuntimeMutation: mocks.cancelPendingSessionRuntimeMutation,
+}));
+vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({
+  listPluginEngineViews: mocks.listPluginEngineViews,
 }));
 vi.mock('../pendingInteractions', () => ({
   resolvePending: vi.fn(() => false),
@@ -127,6 +125,21 @@ vi.mock('../pendingInteractions', () => ({
 
 import { ui as slackUi } from './threadUiFixture';
 import { readSessionTitle } from '../controlProjects';
+import * as control from '../../../maker-ipc/register';
+import { getMaker } from '../../../maker-host';
+import { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../../maker-host/model-route-guard-live';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: getMaker,
+  getTaskDefaults: () => mocks.getDesktopCcPrefs() ?? undefined,
+  listPluginEngineViews: mocks.listPluginEngineViews as never,
+  sessionControl: control,
+  resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
+  resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
+  createSession: options => getMaker().createSession(options),
+});
+
 import { createCardActionHandler } from '../cardActionHandler';
 import { resolvePending } from '../pendingInteractions';
 import {
@@ -172,8 +185,12 @@ const cards = {
 
 const turnRunner = {
   getMakerSessionById: vi.fn(() => null),
+  getPermissionModes: vi.fn<ImTurnRunner['getPermissionModes']>(),
   prewireAttachedSession: vi.fn(async () => {}),
-} as unknown as ImTurnRunner & { prewireAttachedSession: ReturnType<typeof vi.fn> };
+} as unknown as ImTurnRunner & {
+  prewireAttachedSession: ReturnType<typeof vi.fn>;
+  getPermissionModes: ReturnType<typeof vi.fn<ImTurnRunner['getPermissionModes']>>;
+};
 
 const adapter = {
   channel: 'slack',
@@ -194,7 +211,6 @@ function slackThreadUi(): NonNullable<typeof slackUi.thread> {
   return slackUi.thread;
 }
 
-/** 触发 control:session-pick(锚点流程: payload 带 anchorMessageId + event 带 scopeKey)。 */
 async function pressSessionPick(
   im: ChannelIM,
   overrides?: Partial<IMCardActionEvent>,
@@ -245,8 +261,6 @@ beforeEach(() => {
     })),
   });
   mocks.getDesktopCcPrefs.mockReturnValue(null);
-  // 路由裁决默认「原样放行」：真实 model-route-guard-live 会读 provider 目录,
-  // 本 harness 不搭目录 fixture; 需要裁决语义的用例自己 mockResolvedValue 覆盖。
   mocks.resolveLenientSessionRoute.mockImplementation(
     async (_agent: string, model: string | undefined, providerId: string | null) => ({
       model,
@@ -349,14 +363,12 @@ describe('control:session-pick 重复接管替换', () => {
     await pressSessionPick(im);
 
     expect(mocks.executeDetach).not.toHaveBeenCalled();
-    // 旧锚点卡收口为 takeoverReplaced
     expect(im.updateInteractiveCard).toHaveBeenCalledWith(
       'anchor-old',
       expect.objectContaining({
         body: slackThreadUi().takeoverReplaced('My Session'),
       }),
     );
-    // 新 thread 正常 attach(identity 带新 scopeKey)
     expect(mocks.bindingAttachWithResult).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'U_NEW', scopeKey: 'anchor-new.ts' }),
       'sess-target',
@@ -370,7 +382,6 @@ describe('control:session-pick 重复接管替换', () => {
         oldAnchorPatchIndex
       ]!,
     );
-    // 新锚点卡 morph 成已接管(带 🚪 按钮)
     expect(im.updateInteractiveCard).toHaveBeenCalledWith(
       'anchor-new',
       expect.objectContaining({
@@ -388,14 +399,12 @@ describe('control:session-pick 重复接管替换', () => {
     expect(mocks.bindingAttachWithResult).toHaveBeenCalled();
     expect(mocks.executeDetach).not.toHaveBeenCalled();
     expect(turnRunner.prewireAttachedSession).not.toHaveBeenCalled();
-    // 新锚点显示写入失败
     expect(im.updateInteractiveCard).toHaveBeenCalledWith(
       'anchor-new',
       expect.objectContaining({
         body: slackUi.cards.control.attachFailed('db locked'),
       }),
     );
-    // 旧锚点不该被收口(接管还在)
     expect(im.updateInteractiveCard).not.toHaveBeenCalledWith('anchor-old', expect.anything());
   });
 
@@ -491,17 +500,14 @@ describe('control:start 按钮(免打字重新发起远程控制)', () => {
     const im = makeIm();
     await pressStart(im);
 
-    // 第一发: 顶层锚点卡(远程控制)
     expect(im.sendInteractiveCard).toHaveBeenNthCalledWith(
       1,
       'U_NEW',
       expect.objectContaining({ title: slackThreadUi().controlAnchorCard.title }),
     );
-    // 第二发: 工作区选择卡进锚点 thread(threadTs = 锚点 ts)
     expect(im.sendInteractiveCard).toHaveBeenNthCalledWith(2, 'U_NEW', expect.anything(), {
       threadTs: 'm-card',
     });
-    // 原卡(收口卡/欢迎卡)不收口 — 按钮常驻
     expect(im.updateInteractiveCard).not.toHaveBeenCalled();
   });
 
@@ -517,6 +523,7 @@ describe('/permission Full access 确认', () => {
   async function pressPermission(
     im: ChannelIM,
     buttonId: 'permmode:pick' | 'permmode:confirm-full-access' | 'permmode:cancel-full-access',
+    overrides: Record<string, string> = {},
   ): Promise<void> {
     const attach = createCardActionHandler(adapter, cards, turnRunner);
     let handler: ((e: IMCardActionEvent) => Promise<void>) | null = null;
@@ -534,9 +541,26 @@ describe('/permission Full access 确认', () => {
         mode: 'bypassPermissions',
         modeLabel: 'Full access',
         agentKind: 'codex',
+        ...overrides,
       },
     } as unknown as IMCardActionEvent);
   }
+
+  it('applies a mode offered by the cold plugin task’s execution computer', async () => {
+    const providerId = 'acp-plugin:test:engine';
+    const agentDeviceId = 'other-computer';
+    mocks.getMaker.mockReturnValue({
+      getSessionMeta: vi.fn(async () => ({ agentKind: 'acp', providerId, agentDeviceId })),
+    });
+    turnRunner.getPermissionModes.mockImplementationOnce(async (_kind, route) =>
+      route.agentDeviceId === agentDeviceId ? [{ id: 'plan', displayName: 'Plan' }] : [],
+    );
+
+    await pressPermission(makeIm(), 'permmode:pick', { agentKind: 'acp', mode: 'plan', modeLabel: 'Plan' });
+
+    expect(turnRunner.getPermissionModes).toHaveBeenCalledWith('acp', { sessionId: 'sess-target', providerId, agentDeviceId });
+    expect(mocks.updatePermissionMode).toHaveBeenCalledWith('sess-target', 'plan');
+  });
 
   it('first replaces the picker with a confirmation card without changing state', async () => {
     const im = makeIm();
@@ -910,8 +934,6 @@ describe('model:pick 持久化失败', () => {
   });
 
   it('选择落地后才写「脱离跟随」手动墓碑', async () => {
-    // 「单独改过」按选择行为判定、不看取值相等(同值重选也永久脱离),
-    // 但必须在选择真正落地后写(PR #5155 review P2)。
     const im = makeIm();
 
     await pressModelPick(im);
@@ -921,8 +943,6 @@ describe('model:pick 持久化失败', () => {
   });
 
   it('失败回滚的选择不写手动墓碑', async () => {
-    // 若在 updateModelEffort 里立碑, 失败回滚(同一函数)会让失败的选择永久脱离
-    // 默认跟随(PR #5155 review P2)。
     mocks.readModelRouteSnapshot.mockResolvedValueOnce({
       model: 'claude-sonnet-4-6',
       effort: 'medium',
@@ -955,8 +975,6 @@ describe('model:pick 持久化失败', () => {
       'medium',
       'openrouter',
     );
-    // 延迟凭证切换登记也要一并撤销, 否则 turn 收口仍会应用已报失败的选择
-    // (PR #5155 review P2)。
     expect(mocks.clearPendingCredentialSwitchForSession).toHaveBeenCalledWith('sess-target');
     expect(mocks.cancelPendingAgentSwitchForSession).not.toHaveBeenCalled();
     expect(im.updateInteractiveCard).toHaveBeenCalledWith(
@@ -1178,8 +1196,6 @@ describe('control:thread-exit 收口卡', () => {
 });
 
 describe('control:new 新建会话（非 threadScoped 分支 — feishu 实际路径）', () => {
-  // feishu 是非 threadScoped 渠道（见 shared/types.ts），群 /ctr 永远走
-  // 非 thread 分支 —— 权限档治理与 providerId 落地都必须在这一分支生效。
   const feishuAdapter = {
     channel: 'feishu',
     threadScoped: false,
@@ -1201,10 +1217,6 @@ describe('control:new 新建会话（非 threadScoped 分支 — feishu 实际�
     attach(im)();
     await registeredHandler(handler)({
       messageId: 'ctr-new',
-      // 群卡回调的 senderId 是**发卡那条话题 lane**(transport 侧
-      // outbound.resolveCardLane 归一) —— 接管只跟话题走。群 chatId + 私聊
-      // open_id 的组合是「卡片认不出自己在哪条话题」的失效态, 会被 fail-closed
-      // 拦掉(见 cardActionGroupLaneGuard.test.ts), 不是群 /ctr 的正常形态。
       senderId: 'g/oc_12345/omt_t1',
       chatId: 'oc_12345',
       buttonId: 'control:new',
@@ -1266,7 +1278,6 @@ describe('control:new 新建会话（非 threadScoped 分支 — feishu 实际�
       degraded: false,
     });
 
-    // 私聊卡: chatId 是对方 open_id, senderId 也是 open_id(私聊不登记 lane)。
     await pressControlNew(makeIm(), { chatId: 'ou_peer_openid', senderId: 'ou_user1' });
 
     expect(createSession).toHaveBeenCalledWith(
@@ -1298,5 +1309,108 @@ describe('control:new 新建会话（非 threadScoped 分支 — feishu 实际�
     const arg = createSession.mock.calls[0][0] as Record<string, unknown>;
     expect(arg.model).toBe('deepseek-v4-pro');
     expect(arg.providerId).toBeUndefined();
+  });
+});
+
+describe('ACP 插件引擎 IM 卡片模型准入与权限模式 (PR #12927 P2 回归)', () => {
+  const PLUGIN_PROVIDER = 'acp-plugin:_ns__local__agy-acp:agy';
+
+  it('rejects a disabled ACP model from a stale /model card without mutating DB or live session', async () => {
+    mocks.readModelRouteSnapshot.mockResolvedValue({
+      model: 'gemini-3-flash',
+      effort: 'medium',
+      providerId: PLUGIN_PROVIDER,
+    });
+    const live = { agentKind: 'acp', setModel: vi.fn(async () => {}), setEffort: vi.fn(async () => {}) };
+    (turnRunner.getMakerSessionById as ReturnType<typeof vi.fn>).mockReturnValue(live);
+    mocks.listPluginEngineViews.mockReturnValue([
+      {
+        key: '_ns__local__agy-acp:agy',
+        providerId: PLUGIN_PROVIDER,
+        name: 'Antigravity',
+        availability: { state: 'ready' },
+        models: [
+          { id: 'gemini-3-flash', displayName: 'Gemini 3 Flash', efforts: ['medium'], defaultEffort: 'medium' },
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'], defaultEffort: 'high' },
+        ],
+        disabledModels: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+        permissionModes: [{ id: 'default', displayName: 'Default', description: '' }],
+        defaultPermissionMode: 'default',
+      },
+    ]);
+
+    const im = makeIm();
+    const attach = createCardActionHandler(adapter, cards, turnRunner);
+    let handler: ((e: IMCardActionEvent) => Promise<void>) | null = null;
+    (im.onCardAction as ReturnType<typeof vi.fn>).mockImplementation((cb) => {
+      handler = cb;
+      return () => {};
+    });
+    attach(im)();
+    await registeredHandler(handler)({
+      messageId: 'model-card',
+      senderId: 'U_NEW',
+      buttonId: 'model:pick',
+      payload: {
+        sessionId: 'sess-acp',
+        modelId: 'gemini-4-neon',
+        modelLabel: 'Gemini 4 Neon',
+        providerId: PLUGIN_PROVIDER,
+      },
+    } as unknown as IMCardActionEvent);
+
+    expect(mocks.updateModelEffort).not.toHaveBeenCalled();
+    expect(live.setModel).not.toHaveBeenCalled();
+    expect(mocks.markManualOverride).not.toHaveBeenCalled();
+    expect(im.updateInteractiveCard).toHaveBeenCalledWith(
+      'model-card',
+      expect.objectContaining({ body: expect.stringContaining('关闭') }),
+    );
+  });
+
+  it('accepts engine-declared ACP permission modes such as acceptEdits via session-scoped getPermissionModes', async () => {
+    mocks.getMaker.mockReturnValue({
+      getSessionMeta: vi.fn(async () => ({
+        agentKind: 'acp',
+        providerId: PLUGIN_PROVIDER,
+        agentDeviceId: null,
+      })),
+    });
+    const live = { setPermissionMode: vi.fn(async () => {}) };
+    (turnRunner.getMakerSessionById as ReturnType<typeof vi.fn>).mockReturnValue(live);
+    const getPermissionModes = vi.fn(async () => [
+      { id: 'default' as const, displayName: 'Default', description: '' },
+      { id: 'acceptEdits' as const, displayName: 'Accept edits', description: '' },
+      { id: 'bypassPermissions' as const, displayName: 'Full access', description: '' },
+    ]);
+    const runnerWithModes = { ...turnRunner, getPermissionModes } as unknown as ImTurnRunner;
+
+    const im = makeIm();
+    const attach = createCardActionHandler(adapter, cards, runnerWithModes);
+    let handler: ((e: IMCardActionEvent) => Promise<void>) | null = null;
+    (im.onCardAction as ReturnType<typeof vi.fn>).mockImplementation((cb) => {
+      handler = cb;
+      return () => {};
+    });
+    attach(im)();
+    await registeredHandler(handler)({
+      messageId: 'perm-card-acp',
+      senderId: 'U_NEW',
+      buttonId: 'permmode:pick',
+      payload: {
+        sessionId: 'sess-acp',
+        mode: 'acceptEdits',
+        modeLabel: 'Accept edits',
+        agentKind: 'acp',
+      },
+    } as unknown as IMCardActionEvent);
+
+    expect(getPermissionModes).toHaveBeenCalledWith('acp', {
+      sessionId: 'sess-acp',
+      providerId: PLUGIN_PROVIDER,
+      agentDeviceId: null,
+    });
+    expect(live.setPermissionMode).toHaveBeenCalledWith('acceptEdits');
+    expect(mocks.updatePermissionMode).toHaveBeenCalledWith('sess-acp', 'acceptEdits');
   });
 });

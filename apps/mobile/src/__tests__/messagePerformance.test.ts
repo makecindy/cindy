@@ -1,7 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '@/session/messageRenderModel';
+import * as messageRenderModel from '@/session/messageRenderModel';
 import { reconcileMobileMessageRenderItems } from '@/session/messageRenderReconcile';
 import {
   buildMobileStreamingRenderWindow,
@@ -104,12 +105,7 @@ describe('message render performance', () => {
 
     expect(rawMessages).toHaveLength(1000);
     expect(durationMs).toBeLessThan(1500);
-    // 桌面共享实现把 transcript 中的 plan/todo 卡拆成顶层独立项,较旧的「折叠进 work_group」多出 1 项。
-    // 计划所有权边界后,20 个隔着 user turn 的未完成 TodoWrite 不再被串成一张卡
-    // (那是历史串号病),而是每个 turn 各自一张:601 + 19 = 620。
     expect(items).toHaveLength(620);
-    // turn 0 是 todo turn:所有权边界后它的清单卡锚在本 turn(不再被后续 turn
-    // 的更新拖到 transcript 尾部合并),紧跟在 work_group 之后。
     expect(items.slice(0, 6).map((item) => item.type)).toEqual([
       'message',
       'work_group',
@@ -182,7 +178,8 @@ describe('message render performance', () => {
       message({ id: 't1', role: 'tool_use', toolUseId: 't1', content: { toolName: 'Read', input: {} }, createdAt: timestamp(2) }),
       message({ id: 'p1', role: 'assistant', content: 'Checking more.', createdAt: timestamp(3) }),
       message({ id: 't2', role: 'tool_use', toolUseId: 't2', content: { toolName: 'Read', input: {} }, createdAt: timestamp(4) }),
-      message({ id: 'p2', role: 'assistant', content: 'Checking again.', createdAt: timestamp(5) }),
+      message({ id: 'p2', role: 'assistant', content: '## Checking again.', createdAt: timestamp(5) }),
+      message({ id: 't3', role: 'tool_use', toolUseId: 't3', content: { toolName: 'Read', input: {} }, createdAt: timestamp(6) }),
       message({ id: 'final', role: 'assistant', content: 'Done.', agentMeta: { isStreaming: true }, createdAt: timestamp(7) }),
     ];
     const prefixCache = { current: null as ReturnType<typeof buildMobileStreamingRenderWindow>['prefix'] };
@@ -397,7 +394,7 @@ describe('message render performance', () => {
     const stableAssistant = message({
       id: 'cache-key-boundary',
       role: 'assistant',
-      content: 'First phase complete',
+      content: '## First phase complete',
       createdAt: timestamp(2),
     });
     const activeThinking = message({
@@ -531,8 +528,6 @@ describe('message render performance', () => {
     });
     expect(interruptedWindow.prefix).not.toBe(committedWindow.prefix);
 
-    // Model a retry after React abandons the render above. The speculative prefix is reusable by
-    // the builder, but it has never been reconciled against the last committed rows.
     const retryWindow = buildMobileStreamingRenderWindow({
       cacheKey: 'en',
       messages: changedMessages,
@@ -558,8 +553,6 @@ describe('message render performance', () => {
     expect(correctedItems).toEqual(buildMobileMessageRenderItems(changedMessages, options));
     commitMobileStreamingPrefixItems(retryWindow.prefix!, correctedItems);
 
-    // Once that prefix commits, identical input should retain the complete list reference and not
-    // schedule duplicate row renders.
     const unchangedWindow = buildMobileStreamingRenderWindow({
       cacheKey: 'en',
       messages: changedMessages,
@@ -765,7 +758,7 @@ describe('message render performance', () => {
     const stableAssistant = message({
       id: 'stable-assistant',
       role: 'assistant',
-      content: 'The first check is complete.',
+      content: '## The first check is complete.',
       createdAt: timestamp(3),
     });
     const activeThinking = message({
@@ -819,7 +812,7 @@ describe('message render performance', () => {
     const history = Array.from({ length: 2_000 }, (_, index) => message({
       id: `retained-assistant-${index}`,
       role: 'assistant',
-      content: `Completed ${index}`,
+      content: index === 1_999 ? `## Completed ${index}` : `Completed ${index}`,
       createdAt: timestamp(index),
     }));
     const activeThinking = message({
@@ -885,7 +878,7 @@ describe('message render performance', () => {
     const stableAssistant = message({
       id: 'stable-assistant',
       role: 'assistant',
-      content: 'The first pass is complete.',
+      content: '## The first pass is complete.',
       createdAt: timestamp(102),
     });
     const activeThinking = message({
@@ -948,7 +941,7 @@ describe('message render performance', () => {
     const stableAssistant = message({
       id: 'stable-after-task',
       role: 'assistant',
-      content: 'The review has started.',
+      content: '## The review has started.',
       createdAt: timestamp(2),
     });
     const activeThinking = message({
@@ -1193,6 +1186,37 @@ describe('message render performance', () => {
     }
   });
 
+  it.each([false, true])('keeps narration in the running turn without a speculative full build (history=%s)', (hasHistory) => {
+    const options = { isSessionStreaming: true, sessionId: 's1' } as const;
+    const prefixCache: {
+      current: ReturnType<typeof buildMobileStreamingRenderWindow>['prefix'];
+    } = { current: null };
+    const history = hasHistory ? createLargeDesktopMessageFixture(1) : [];
+    const activeTurn = [
+      ...(hasHistory ? [message({ id: 'fold-user', role: 'user', content: 'Check the build.', createdAt: timestamp(5) })] : []),
+      message({ id: 'fold-t1', role: 'tool_use', toolUseId: 'fold-t1', content: { toolUseId: 'fold-t1', toolName: 'Read', input: {} }, createdAt: timestamp(6) }),
+      message({ id: 'fold-r1', role: 'tool_result', toolUseId: 'fold-t1', content: 'ok', createdAt: timestamp(7) }),
+      message({ id: 'fold-note', role: 'assistant', content: 'Found it, checking once more.', createdAt: timestamp(8) }),
+      message({ id: 'fold-live', role: 'assistant', content: 'Next', agentMeta: { isStreaming: true }, createdAt: timestamp(9) }),
+    ];
+    const base = [...history, ...activeTurn];
+    const build = vi.spyOn(messageRenderModel, 'buildMobileMessageRenderItems');
+    try {
+      const first = buildMobileStreamingRenderWindow({ cacheKey: 'en', messages: base, options, prefixCache });
+      expect(build.mock.calls.map(([buildMessages]) => buildMessages)).toEqual(hasHistory ? [history, activeTurn] : [activeTurn]);
+      expect(first.items).toEqual(buildMobileMessageRenderItems(base, options));
+    } finally {
+      build.mockRestore();
+    }
+    const withTool = [
+      ...base,
+      message({ id: 'fold-t2', role: 'tool_use', toolUseId: 'fold-t2', content: { toolUseId: 'fold-t2', toolName: 'Read', input: {} }, createdAt: timestamp(10) }),
+    ];
+    const next = buildMobileStreamingRenderWindow({ cacheKey: 'en', messages: withTool, options, prefixCache });
+    expect(next.items).toEqual(buildMobileMessageRenderItems(withTool, options));
+    expect(next.items.some((item) => item.type === 'work_group' && item.key.startsWith('work-summary-'))).toBe(true);
+  });
+
   it('invalidates a truncated-turn prefix when a late tool result settles it', () => {
     const toolUse = message({
       id: 'late-tool-use',
@@ -1208,7 +1232,7 @@ describe('message render performance', () => {
     const stableAssistant = message({
       id: 'stable-after-tool',
       role: 'assistant',
-      content: 'Waiting for the remaining work.',
+      content: '## Waiting for the remaining work.',
       createdAt: timestamp(2),
     });
     const activeThinking = message({
@@ -1403,4 +1427,28 @@ describe('message render performance', () => {
     expect(result.items).toEqual(buildMobileMessageRenderItems(messages, options));
     expect(result.items.some((item) => item.type === 'tool_media')).toBe(false);
   });
+});
+
+it('refreshes cached history when an unanswered question leaves the live queue', () => {
+  const messages = [
+    message({ id: 'u', role: 'user', content: 'start', createdAt: timestamp(1) }),
+    message({ id: 'ask', role: 'ask_user', content: { requestId: 'q', status: 'pending',
+      questions: [{ question: 'Still needed?' }] }, createdAt: timestamp(2) }),
+    message({ id: 'done', role: 'assistant', content: 'Done', agentMeta: { turnCompleted: true }, createdAt: timestamp(3) }),
+    message({ id: 'next', role: 'user', content: 'next', createdAt: timestamp(4) }),
+    message({ id: 'stream', role: 'assistant', content: 'Working', agentMeta: { isStreaming: true }, createdAt: timestamp(5) }),
+  ];
+  const prefixCache = { current: null as ReturnType<typeof buildMobileStreamingRenderWindow>['prefix'] };
+  const messageStructureToken = {};
+  const build = (pendingQuestionIds: Set<string>) => buildMobileStreamingRenderWindow({
+    cacheKey: 'en', messages, messageStructureToken, prefixCache,
+    options: { isSessionStreaming: true, sessionId: 's1', pendingQuestionIds },
+  });
+  const before = build(new Set(['q']));
+  expect(before.prefix).not.toBeNull();
+  const after = build(new Set());
+  expect(after.items).toEqual(buildMobileMessageRenderItems(messages, {
+    isSessionStreaming: true, sessionId: 's1', pendingQuestionIds: new Set(),
+  }));
+  expect(after.items).not.toEqual(before.items);
 });

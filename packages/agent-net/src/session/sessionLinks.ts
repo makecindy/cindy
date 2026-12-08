@@ -1,0 +1,1086 @@
+import {
+  DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, DeviceLinkError, HistoryViewDeltaCache, InboundInvokeTransferOptions, InvokeDeltaBases,
+  InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, acceptedPushDeflateDictionaries,
+  bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
+  encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
+  isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
+  type ListingUnderlyingControls, type DeviceLinkErrorCode, type DeviceLinkPeerLinkSnapshot, type DeviceLinkPeerRouteStateChanged, type DeviceLinkTransferCodec,
+  type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type OutboundSendGuard, type PresenceSnapshot,
+  type PushPayload, diagnosticChannel, invokeIntendedHoldMs, shortDeviceRef,
+} from '@cindy/device-link';
+import { SessionError, newSessionRequestId, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionResult } from './peer.js';
+import type { SessionLane } from './lanes.js';
+import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinkMergedMethod, type PeerLinkRoutedMethod, type PeerLinks } from './peerLinks.js';
+
+type PushOwnerStamp = NonNullable<PushPayload['ownerStamp']>;
+
+export function agentNetSessionLane(channel: string, background?: boolean): SessionLane {
+  const priority = resolveInvokePriority(channel, background);
+  return priority === 'interactive' ? 'control' : priority === 'background' ? 'background' : 'normal';
+}
+const REMOTE_DESKTOP_CONTROL_OPS = new Set([
+  'capabilities',
+  'screens',
+  'permissions',
+  'start',
+  'offer',
+  'ice',
+  'heartbeat',
+  'input',
+  'stop',
+]);
+export function agentNetRequestLane(channel: string, args: unknown[] | undefined): SessionLane | undefined {
+  const op = (args?.[0] as { op?: unknown } | undefined)?.op;
+  return (channel === REMOTE_DESKTOP_CHANNEL && typeof op === 'string' && REMOTE_DESKTOP_CONTROL_OPS.has(op))
+    || resolveInvokePriority(channel, undefined, args) === 'interactive' ? 'control' : undefined;
+}
+type FrameHandler = (env: Envelope) => unknown | Promise<unknown>;
+
+const QUEUE_DEPTH_UNIT_BYTES = 32 * 1024;
+const SEND_BACKLOG_LIMIT_BYTES = 32 * 1024 * 1024;
+const MAX_MESSAGE_BYTES = 15 * 1024 * 1024;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const SESSION_GRACE_MIN_MS = 250;
+const SESSION_GRACE_MAX_MS = 1500;
+const RELAY_SESSION_GRACE_MAX_MS = 4000;
+const MAX_TRACKED_REQUESTS = 4096;
+const MAX_TRACKED_OFFERS = 16;
+const SESSION_REPLACE_GRACE_MS = 5_000;
+const READ_REPLACE_WAIT_MS = 5_000;
+const SLOW_REQUEST_LOG_MS = 1_000;
+const SESSION_UNLINKED_PUSH_CHANNELS = new Set(['device-link:voice:dictionary:sync-state']);
+export function isSessionUnlinkedPushChannel(channel: string): boolean {
+  return isUnlinkedPushChannel(channel) || SESSION_UNLINKED_PUSH_CHANNELS.has(channel);
+}
+const CONNECT_WAIT_MS = 8000;
+const ATTESTED_SESSION_WAIT_MS = 3000;
+
+export interface AgentNetSessionLinksOptions {
+  session(deviceId: string): SessionHandle | null;
+  connectionEpoch(deviceId: string): number;
+  connect?(deviceId: string): Promise<boolean>;
+  agentNetPeer?(deviceId: string): 'online' | 'offline' | null;
+  selfDeviceId(): string | null;
+  transferCodec?: DeviceLinkTransferCodec;
+  requestTimeoutMs?: number;
+  path?(deviceId: string): 'direct' | 'relay' | null;
+  onRelayStall?(deviceId: string): void;
+  rttMs?(deviceId: string): number | null;
+  connectedAt?(deviceId: string): number | null;
+  onSessionClosed?(deviceId: string): void;
+  reopenLink?(deviceId: string): void;
+  invokeEpoch?(deviceId: string): string | null;
+  log: { debug(message: string, ...rest: unknown[]): void; info(message: string, ...rest: unknown[]): void; warn(message: string, ...rest: unknown[]): void;
+    error(message: string, ...rest: unknown[]): void };
+}
+
+interface PeerState {
+  generation: number;
+  outbound: 'idle' | 'opening' | 'open';
+  outboundLost: boolean;
+  outboundClosed: boolean;
+  inbound: boolean;
+  offers: Map<string, { capabilities: string[]; resumeOnly: boolean }>;
+  pushDictionary: number | undefined;
+  githubRead: boolean;
+  pendingInvokes: number;
+  requests: Set<string>;
+  sentAt: number | null;
+  receivedAt: number | null;
+  linkOnSession: boolean;
+  hostInvokeEpoch: string | null;
+  opening?: { session: SessionHandle; offer: string | undefined; timeout: number; result: Promise<LinkAcceptPayload> };
+  refuseOpen: ((error: DeviceLinkError) => void) | null;
+  pendingReplaceOffline: {
+    timer: ReturnType<typeof setTimeout>;
+    generation: number;
+    connectionEpoch: number;
+    startedAt: number;
+    hadOutbound: boolean;
+    hadInbound: boolean;
+  } | null;
+}
+
+const transportFailure: Record<string, DeviceLinkErrorCode> = {
+  NOT_SENT: 'LINK_NOT_OPEN', INVOKE_TIMEOUT: 'INVOKE_TIMEOUT', LINK_TIMEOUT: 'INVOKE_TIMEOUT', DEVICE_OFFLINE: 'DEVICE_OFFLINE',
+  SESSION_REPLACED: 'DEVICE_OFFLINE', PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE', UNAUTHORIZED: 'ACCESS_REVOKED',
+};
+
+function toDeviceLinkError(code: string, message: string): DeviceLinkError {
+  return new DeviceLinkError(transportFailure[code] ?? (code as DeviceLinkErrorCode), message);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function mergeCapabilities(current: unknown, additions: readonly string[]): string[] {
+  const result = Array.isArray(current) ? current.filter((value): value is string => typeof value === 'string') : [];
+  for (const addition of additions) if (!result.includes(addition)) result.push(addition);
+  return result;
+}
+
+function roughBytes(value: unknown, budget = { nodes: 20_000 }): number {
+  if (typeof value === 'string') return value.length + 2;
+  if (value === null || typeof value !== 'object') return 8;
+  if (--budget.nodes < 0) return 0;
+  let total = 2;
+  if (Array.isArray(value)) { for (const item of value) total += roughBytes(item, budget) + 1; return total; }
+  for (const key in value as Record<string, unknown>) total += key.length + 3 + roughBytes((value as Record<string, unknown>)[key], budget);
+  return total;
+}
+
+type Attempt = { result: InvokeResultPayload; retry?: 'remaining-budget' } | { retry: 'full-timeout'; error: unknown };
+
+export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMethod | PeerLinkMergedMethod> {
+  private readonly peers = new Map<string, PeerState>();
+  private readonly frameHandlers = new Set<FrameHandler>();
+  private readonly routeHandlers = new Set<(change: DeviceLinkPeerRouteStateChanged) => void>();
+  private readonly acceptedHandlers = new Set<(peer: string, streamId: string) => void>();
+  private readonly releasedHandlers = new Set<(peer: string) => void>();
+  private readonly progressHandlers = new Set<(peer: string) => void>();
+  private readonly remoteControlDisabled = new Set<string>();
+  private readonly pushDeflateRejected = new Set<string>();
+  private readonly scheduler: InvokeScheduler;
+  private readonly listingReadCoalescer = new RemoteListingReadCoalescer(() => performance.now());
+  private readonly retiredReadInvokes = new RetiredInvokeTracker();
+  private readonly invokeResultCache: InvokeResultCache;
+  private readonly inboundTransfer = new InboundInvokeTransferOptions();
+  private readonly deltaBases = new InvokeDeltaBases();
+  private readonly messageReuse = new SessionMessageReuse();
+  private readonly historyViewDelta = new HistoryViewDeltaCache();
+  private readonly sessionWaits = new Map<string, { promise: Promise<void>; dialing?: boolean; release(): void; until(ms: number): void }>();
+  private readonly sessionCapablePeers = new Set<string>();
+  private readonly reopenWaiters = new Map<string, Set<() => void>>();
+  private readonly streamIds = new WeakMap<SessionHandle, string>();
+  private streamCounter = 0;
+  private stopped = false;
+
+  constructor(private readonly options: AgentNetSessionLinksOptions) {
+    this.scheduler = new InvokeScheduler((peer) => (this.live(peer)?.bufferedAmount ?? 0) > SEND_BACKLOG_LIMIT_BYTES / 4);
+    this.invokeResultCache = new InvokeResultCache(options.transferCodec);
+  }
+
+  available(deviceId: string): boolean { return !this.stopped && !!this.live(deviceId); }
+  sessionStreamId(deviceId: string): string | null {
+    const session = this.stopped ? null : this.live(deviceId);
+    return session && this.streamIdFor(session);
+  }
+  ownsOutbound(deviceId: string): boolean { return this.peers.get(deviceId)?.outbound !== undefined && this.peers.get(deviceId)!.outbound !== 'idle'; }
+  ownsInbound(deviceId: string): boolean { const peer = this.peers.get(deviceId); return !!peer && (peer.inbound || peer.offers.size > 0); }
+  ownsLinkOpen(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.offers.has(requestId) === true; }
+  ownsRequest(deviceId: string, requestId: string): boolean { return this.peers.get(deviceId)?.requests.has(requestId) === true; }
+  knows(deviceId: string): boolean { return this.ownsOutbound(deviceId) || this.ownsInbound(deviceId) || this.peers.get(deviceId)?.outboundLost === true; }
+  involves(deviceId: string): boolean { return this.knows(deviceId) || this.options.agentNetPeer?.(deviceId) != null; }
+  knowsOutbound(deviceId: string): boolean {
+    const peer = this.peers.get(deviceId);
+    return this.ownsOutbound(deviceId) || peer?.outboundLost === true || peer?.outboundClosed === true;
+  }
+  ownsGeneration(deviceId: string): boolean {
+    return this.ownsOutbound(deviceId) || this.ownsInbound(deviceId) || this.peers.get(deviceId)?.linkOnSession === true;
+  }
+  noteDeviceLinkLink(deviceId: string, direction: 'outbound' | 'inbound'): void {
+    const peer = this.peers.get(deviceId);
+    if (!peer) return;
+    this.clearReplaceGrace(peer);
+    peer.linkOnSession = false;
+    if (direction === 'outbound') { peer.outboundLost = false; peer.outboundClosed = false; this.notifyReopen(deviceId); }
+  }
+
+  sessionPendingMs(deviceId: string): number {
+    if (this.stopped || this.available(deviceId)) return 0;
+    const connectedAt = this.options.connectedAt?.(deviceId);
+    if (connectedAt == null) return 0;
+    const relayed = this.options.path?.(deviceId) === 'relay';
+    const rtt = this.options.rttMs?.(deviceId);
+    const grace = relayed
+      ? RELAY_SESSION_GRACE_MAX_MS
+      : rtt == null ? SESSION_GRACE_MAX_MS : Math.min(SESSION_GRACE_MAX_MS, SESSION_GRACE_MIN_MS + 4 * rtt);
+    return Math.max(0, grace - (performance.now() - connectedAt));
+  }
+
+  sessionWait(deviceId: string): Promise<void> | null {
+    if (this.stopped || this.available(deviceId)) return null;
+    if (isScopedPeer(deviceId)) return this.options.agentNetPeer?.(deviceId) ? this.prepareSession(deviceId) : null;
+    const pendingMs = this.sessionPendingMs(deviceId);
+    if (pendingMs > 0) return this.awaitSession(deviceId, pendingMs);
+    if (this.options.connectedAt?.(deviceId) != null) return null;
+    return this.options.agentNetPeer?.(deviceId) === 'online' && this.options.connect ? this.connectFirst(deviceId) : null;
+  }
+
+  async openAttested(
+    dst: string,
+    payload: unknown,
+    timeoutMs: number | undefined,
+    primary: () => Promise<LinkAcceptPayload>,
+    options?: { preSend?: () => void },
+  ): Promise<LinkAcceptPayload> {
+    options?.preSend?.();
+    if (this.stopped) return primary();
+    if (isScopedPeer(dst)) {
+      const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
+      const deadline = performance.now() + waitMs;
+      while (!this.stopped && !this.available(dst) && performance.now() < deadline) {
+        if (this.options.agentNetPeer?.(dst) !== 'online') break;
+        if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        if (this.options.connect && this.options.connectedAt?.(dst) == null) {
+          await this.prepareSession(dst, Math.min(CONNECT_WAIT_MS, remaining), remaining);
+          options?.preSend?.();
+          if (this.available(dst) || this.stopped) break;
+          if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+          const afterConnect = deadline - performance.now();
+          if (afterConnect > 0) {
+            await this.awaitSession(dst, Math.min(150, afterConnect));
+            options?.preSend?.();
+          }
+        } else {
+          await this.awaitSession(dst, Math.min(100, remaining));
+          options?.preSend?.();
+        }
+      }
+      options?.preSend?.();
+      if (!this.available(dst)) return primary();
+      this.options.log.debug(`agent-net session took the attested re-open peer=${shortDeviceRef(dst)}`);
+      return this.openLink(dst, payload, timeoutMs, options);
+    }
+    const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
+    const deadline = performance.now() + waitMs;
+    let connectTriggered = false;
+    while (!this.stopped && !this.available(dst) && performance.now() < deadline) {
+      if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
+      if (!connectTriggered && this.options.connect && this.options.connectedAt?.(dst) == null) {
+        connectTriggered = true;
+        try { void this.options.connect(dst).catch(() => false); } catch { }
+      }
+      await this.awaitSession(dst, Math.min(100, deadline - performance.now()));
+      options?.preSend?.();
+    }
+    options?.preSend?.();
+    if (!this.available(dst)) return primary();
+    this.options.log.debug(`agent-net session took the attested re-open peer=${shortDeviceRef(dst)}`);
+    return this.openLink(dst, payload, timeoutMs, options);
+  }
+
+  private connectFirst(deviceId: string): Promise<void> {
+    const initialGraceMs = this.sessionCapablePeers.has(deviceId) ? RELAY_SESSION_GRACE_MAX_MS : SESSION_GRACE_MAX_MS;
+    const wait = this.awaitSession(deviceId, initialGraceMs);
+    const current = this.sessionWaits.get(deviceId)!;
+    if (current.dialing) return wait;
+    current.dialing = true;
+    void this.options.connect!(deviceId).then((connected) => {
+      const pending = connected ? this.sessionPendingMs(deviceId) : 0;
+      if (this.sessionWaits.get(deviceId) !== current) return;
+      if (pending > 0) current.until(pending); else current.release();
+    }, current.release);
+    return wait;
+  }
+
+  async prepareSession(deviceId: string, connectWaitMs = CONNECT_WAIT_MS, totalBudgetMs?: number): Promise<void> {
+    if (this.stopped || this.available(deviceId) || !this.options.connect) return;
+    const deadline = totalBudgetMs === undefined ? undefined : performance.now() + Math.max(0, totalBudgetMs);
+    const dialBudget = deadline === undefined ? connectWaitMs : Math.min(connectWaitMs, Math.max(0, deadline - performance.now()));
+    if (dialBudget <= 0) return;
+    let connected = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      connected = await Promise.race([this.options.connect(deviceId),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), Math.max(0, dialBudget));
+          (timer as { unref?: () => void }).unref?.();
+        })]);
+    } catch { return; } finally { clearTimeout(timer); }
+    if (!connected || this.stopped || this.available(deviceId)) return;
+    const pending = this.sessionPendingMs(deviceId);
+    const wait = deadline === undefined ? pending : Math.min(pending, Math.max(0, deadline - performance.now()));
+    if (wait > 0) await this.awaitSession(deviceId, wait);
+  }
+
+  awaitSession(deviceId: string, timeoutMs: number): Promise<void> {
+    const existing = this.sessionWaits.get(deviceId);
+    if (existing) return existing.promise;
+    let resolve!: () => void;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    const wait = {
+      promise,
+      release: () => { clearTimeout(timer); if (this.sessionWaits.get(deviceId) === wait) this.sessionWaits.delete(deviceId); resolve(); },
+      until: (ms: number) => { clearTimeout(timer); timer = setTimeout(wait.release, Math.ceil(Math.max(0, ms))); },
+    };
+    wait.until(timeoutMs);
+    this.sessionWaits.set(deviceId, wait);
+    return promise;
+  }
+
+  handlers(deviceId: string): SessionHandlers {
+    this.sessionCapablePeers.add(deviceId);
+    this.options.log.info(`agent-net session ready peer=${shortDeviceRef(deviceId)}`);
+    const waiting = this.sessionWaits.get(deviceId);
+    if (waiting) queueMicrotask(waiting.release);
+    const lost = this.peers.get(deviceId);
+    if (lost?.outboundLost && lost.outbound === 'idle' && this.options.reopenLink) {
+      queueMicrotask(() => {
+        const peer = this.peers.get(deviceId);
+        if (this.stopped || !peer?.outboundLost || peer.outbound !== 'idle' || !this.live(deviceId)) return;
+        try { this.options.reopenLink?.(deviceId); } catch (error) { this.options.log.error('session link reopen threw', error); }
+      });
+    }
+    queueMicrotask(() => {
+      if (!this.stopped && this.live(deviceId)) this.emitPeerSendProgress(deviceId);
+    });
+    return {
+      onOpen: (id, payload) => this.receiveOpen(deviceId, id, payload),
+      onRequest: (request) => this.receiveRequest(deviceId, request),
+      onPush: (channel, payload) => this.receivePush(deviceId, channel, payload),
+      onClose: (reason) => this.receiveClose(deviceId, reason),
+      onDrain: () => this.emitPeerSendProgress(deviceId),
+      onBroken: (code) => this.broken(deviceId, code),
+    };
+  }
+
+  async openLink(
+    dst: string,
+    payload: unknown,
+    timeoutMs?: number,
+    options?: { preSend?: () => void },
+  ): Promise<LinkAcceptPayload> {
+    options?.preSend?.();
+    if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
+    this.requireSession(dst);
+    const peer = this.peer(dst);
+    const offer = this.withLocalCapabilities(dst, payload);
+    const key = JSON.stringify(offer);
+    const timeout = timeoutMs ?? this.requestTimeout();
+    const deadline = performance.now() + timeout;
+    for (;;) {
+      options?.preSend?.();
+      const remaining = Math.round(deadline - performance.now());
+      if (remaining <= 0) throw new DeviceLinkError('INVOKE_TIMEOUT', 'no answer to session open');
+      const session = this.requireSession(dst);
+      const current = peer.opening;
+      if (peer.outbound === 'opening' && current?.session === session && current.offer === key) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const accepted = await Promise.race([
+            current.result,
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => reject(new DeviceLinkError('INVOKE_TIMEOUT', 'no answer to session open')), remaining);
+              (timer as { unref?: () => void }).unref?.();
+            }),
+          ]);
+          options?.preSend?.();
+          return accepted;
+        } catch (error) {
+          if (error instanceof DeviceLinkError && error.code === 'INVOKE_TIMEOUT'
+            && peer.opening !== current && performance.now() < deadline && this.live(dst) === session) {
+            continue;
+          }
+          throw error;
+        } finally { clearTimeout(timer); }
+      }
+      options?.preSend?.();
+      peer.refuseOpen?.(new DeviceLinkError('LINK_NOT_OPEN', 'control handshake superseded'));
+      const result = this.openOnSession(dst, peer, session, offer, remaining);
+      void result.catch(() => undefined);
+      peer.opening = { session, offer: key, timeout: remaining, result };
+      try { return await result; }
+      finally { if (peer.opening?.result === result) delete peer.opening; }
+    }
+  }
+
+  private async openOnSession(dst: string, peer: PeerState, session: SessionHandle, offer: unknown, timeout: number): Promise<LinkAcceptPayload> {
+    peer.outboundClosed = false;
+    peer.outbound = 'opening';
+    const openStartedAt = performance.now();
+    let refuse: (error: DeviceLinkError) => void = () => undefined;
+    const refused = new Promise<never>((_resolve, reject) => { refuse = reject; });
+    peer.refuseOpen = refuse;
+    try {
+      const accepted = await Promise.race([session.open(offer, timeout), refused]);
+      if (this.live(dst) !== session || peer.outbound !== 'opening' || peer.refuseOpen !== refuse) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'session closed while opening the control link');
+      }
+      const accept = (isRecord(accepted) ? accepted : {}) as unknown as LinkAcceptPayload;
+      peer.outbound = 'open';
+      peer.outboundLost = false;
+      peer.generation += 1;
+      peer.linkOnSession = true;
+      this.clearReplaceGrace(peer);
+      peer.githubRead = Array.isArray(accept.capabilities) && accept.capabilities.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1);
+      const resume = accepted as { agentNetInvokeEpoch?: unknown; agentNetResumeOnly?: unknown } | null;
+      const epoch = resume?.agentNetInvokeEpoch;
+      peer.hostInvokeEpoch = resume?.agentNetResumeOnly === true && typeof epoch === 'string' && epoch.length <= 128 ? epoch : null;
+      this.options.log.info(`agent-net session control link open peer=${shortDeviceRef(dst)} generation=${peer.generation}`);
+      this.notifyReopen(dst);
+      peer.receivedAt = performance.now();
+      const streamId = this.streamIdFor(session);
+      for (const cb of this.acceptedHandlers) {
+        try { cb(dst, streamId); } catch (error) { this.options.log.error('peer stream accepted handler threw', error); }
+      }
+      return accept;
+    } catch (error) {
+      if (peer.refuseOpen === refuse && peer.outbound === 'opening') peer.outbound = 'idle';
+      const failure = error instanceof DeviceLinkError ? error
+        : error instanceof SessionError ? toDeviceLinkError(error.code, error.message) : null;
+      this.options.log.debug(`agent-net session link open failed dst=${shortDeviceRef(dst)} code=${failure?.code ?? 'UNKNOWN'}`
+        + ` elapsed=${Math.round(performance.now() - openStartedAt)}ms`);
+      throw failure ?? error;
+    } finally {
+      if (peer.refuseOpen === refuse) peer.refuseOpen = null;
+    }
+  }
+
+  closeLink(dst: string, reason: LinkCloseReason, direction: 'outbound' | 'inbound' = 'outbound'): void {
+    const peer = this.peers.get(dst);
+    if (!peer) return;
+    this.dischargeReplaceGrace(peer, direction);
+    if (direction === 'inbound') {
+      peer.inbound = false;
+      peer.offers.clear();
+      peer.requests.clear();
+      if (reason !== 'transport-timeout') this.releaseInboundPeer(dst);
+    } else {
+      peer.outbound = 'idle';
+      peer.outboundLost = false;
+      peer.outboundClosed = true;
+      const closeError = new DeviceLinkError('LINK_NOT_OPEN', `control link closed locally (${reason})`);
+      this.listingReadCoalescer.cancelPeer(dst, closeError);
+      this.retiredReadInvokes.clear(dst);
+      this.scheduler.cancel(dst, closeError);
+      this.notifyReopen(dst);
+    }
+    try { this.live(dst)?.close(reason); }
+    catch (error) { this.options.log.debug('agent-net session link-close notification failed', error); }
+  }
+
+  async invoke(dst: string, payload: InvokePayload, timeoutMs?: number,
+    options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
+      onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
+    if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
+    if (!this.live(dst)) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
+    const queuedAt = performance.now();
+    const priority = resolveInvokePriority(payload.channel, options?.background, payload.args);
+    const effectiveTimeoutMs = timeoutMs ?? this.requestTimeout();
+    const slotBudgetMs = Math.min(effectiveTimeoutMs, 30_000);
+    const executeWire = async (
+      wirePayload: InvokePayload,
+      wireTimeoutMs: number | undefined,
+      checkBeforeSend: () => void,
+      checkBeforeRetry: () => void,
+      setUnderlyingControls?: (controls: ListingUnderlyingControls) => void,
+    ): Promise<InvokeResultPayload> => {
+      if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
+      checkBeforeSend();
+      const peer = this.peer(dst);
+      if (wirePayload.channel === 'git-context:github-read' && !peer.githubRead) {
+        return { ok: false, error: { code: 'IPC_ERROR', message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } };
+      }
+      const effectiveSlotBudgetMs = Math.min(wireTimeoutMs ?? this.requestTimeout(), 30_000);
+      const sentAt = performance.now();
+      let requestWritten = false;
+      const noteRequestWritten = () => {
+        if (requestWritten) return;
+        requestWritten = true;
+        try { options?.onRequestWritten?.(); } catch (error) { this.options.log.debug('agent-net session onRequestWritten callback failed', error); }
+      };
+      const scoped = isScopedPeer(dst);
+      const attempt = async (fullHistory: boolean, timeout: number | undefined): Promise<Attempt> => {
+        const reuse = this.messageReuse.prepare(dst, wirePayload);
+        const delta = scoped ? null : this.historyViewDelta.prepare(dst, reuse.payload, fullHistory);
+        const tagged = requestSessionTagCatalog(delta?.payload ?? reuse.payload);
+        const fileBlock = isFilePeerStreamRead(tagged)
+          || (isFilePeerStreamTransfer(tagged) && (tagged.args?.[0] as { body?: unknown } | undefined)?.body !== undefined);
+        const transfer = scoped || fileBlock ? null : this.invokeResultCache.prepare(dst, tagged, options?.noResultCache);
+        const retired = scoped || fileBlock ? undefined : this.retiredReadInvokes.peek(dst);
+        let outboundPayload = transfer?.payload ?? tagged;
+        if (retired && retired.length > 0) {
+          outboundPayload = {
+            ...outboundPayload,
+            transfer: { ...outboundPayload.transfer, retired },
+          };
+        }
+        const backgroundLane = fileBlock || isRemoteAgentUploadChunk(tagged);
+        const raw = await this.request(
+          dst,
+          outboundPayload,
+          timeout,
+          priority === 'background' || backgroundLane,
+          retired && retired.length > 0 ? () => this.retiredReadInvokes.acknowledge(dst, retired) : undefined,
+          setUnderlyingControls,
+          noteRequestWritten,
+        );
+        const result = transfer ? await transfer.decode(raw) : raw;
+        if (transfer?.retryWithoutBase()) return { result, retry: 'remaining-budget' };
+        if (!result.ok) return { result };
+        const restored = reuse.decode(decodeModelSpeedPayload(wirePayload.channel, decodeSessionTagCatalog(wirePayload.channel, result.result)));
+        try {
+          return { result: { ...result, result: delta ? delta.decode(restored) : restored } };
+        } catch (error) {
+          if (!isHistoryViewDeltaMiss(error)) throw error;
+          this.options.log.debug(`agent-net session history delta miss dst=${dst.slice(0, 8)}: ${error.message}`);
+          return { retry: 'full-timeout', error };
+        }
+      };
+      let outcome = await attempt(false, wireTimeoutMs);
+      if (outcome.retry) {
+        const remainingMs = effectiveSlotBudgetMs - Math.round(performance.now() - sentAt);
+        if (outcome.retry === 'full-timeout' || remainingMs >= 100) {
+          checkBeforeRetry();
+          outcome = await attempt(outcome.retry === 'full-timeout', outcome.retry === 'full-timeout' ? wireTimeoutMs : remainingMs);
+        }
+      }
+      if (!('result' in outcome)) throw outcome.error;
+      return outcome.result;
+    };
+    if (!bypassInvokeScheduling(payload)) {
+      const scopeKey = this.sessionStreamId(dst) ?? 'session';
+      const coalesced = this.listingReadCoalescer.run(
+        scopeKey,
+        dst,
+        payload,
+        priority,
+        effectiveTimeoutMs,
+        options,
+        (flightPriority, flightSlotBudgetMs, exec) => this.scheduler.run(
+          dst,
+          flightPriority,
+          flightSlotBudgetMs,
+          exec,
+          { channel: payload.channel, request: `session-${Math.round(queuedAt)}`, source: options?.diagnosticSource ?? 'client' },
+        ),
+        (ctx) => executeWire(ctx.payload, ctx.timeoutMs, () => {}, ctx.recheckBeforeRetry, ctx.setUnderlyingControls),
+      );
+      if (coalesced) return coalesced;
+    }
+    const directGuards = () => {
+      options?.preSend?.();
+      options?.beforeDispatch?.();
+    };
+    const send = () => executeWire(payload, timeoutMs, directGuards, directGuards);
+    return (bypassInvokeScheduling(payload) ? send() : this.scheduler.run(dst, priority, slotBudgetMs, send,
+      { channel: payload.channel, request: `session-${Math.round(queuedAt)}`, source: options?.diagnosticSource ?? 'client' }));
+  }
+
+  isLinkReady(dst: string): boolean { return this.peers.get(dst)?.outbound === 'open' && !!this.live(dst); }
+  needsLinkRecovery(dst: string): boolean { const peer = this.peers.get(dst); return !!peer && peer.outboundLost && peer.outbound !== 'open'; }
+  hasPendingRequestsTo(dst: string): boolean { return (this.peers.get(dst)?.pendingInvokes ?? 0) > 0; }
+  isOutboundExplicitlyClosed(dst: string): boolean { return this.peers.get(dst)?.outboundClosed === true; }
+  getPeerLinkGeneration(dst: string): number { return this.peers.get(dst)?.generation ?? 0; }
+  getReliableSendQueueDepth(dst: string): number { return Math.ceil((this.live(dst)?.bufferedAmount ?? 0) / QUEUE_DEPTH_UNIT_BYTES); }
+  hasReliableSendProgress(_dst: string): boolean { return false; }
+  canSendPush(dst: string): boolean { return !!this.live(dst); }
+
+  sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
+    const session = this.requireSession(dst);
+    const peer = this.peer(dst);
+    const offer = peer.offers.get(requestId) ?? null;
+    peer.offers.delete(requestId);
+    const epoch = this.options.invokeEpoch?.(dst) ?? null;
+    session.accept(requestId, epoch && offer?.resumeOnly ? { ...payload, agentNetInvokeEpoch: epoch, agentNetResumeOnly: true } : payload);
+    peer.generation += 1;
+    peer.linkOnSession = true;
+    peer.inbound = true;
+    this.clearReplaceGrace(peer);
+    const accepted = offer && !isScopedPeer(dst) && !this.pushDeflateRejected.has(dst) ? acceptedPushDeflateDictionaries(offer.capabilities) : [];
+    peer.pushDictionary = accepted.length > 0 ? Math.max(...accepted) : undefined;
+    peer.sentAt = performance.now();
+    return false;
+  }
+
+  sendInvokeResult(
+    dst: string,
+    requestId: string,
+    payload: InvokeResultPayload,
+    sendGuard?: OutboundSendGuard,
+  ): void {
+    if (sendGuard && !sendGuard.isAuthorized()) {
+      if (!sendGuard.revokedPayload) return;
+      payload = sendGuard.revokedPayload;
+    }
+    const session = this.requireSession(dst);
+    const transfer = this.options.transferCodec ? this.inboundTransfer.get(dst, requestId) : undefined;
+    if (transfer) payload = encodeInvokeResultTransfer(transfer, payload, this.options.transferCodec!, { src: dst, bases: this.deltaBases });
+    if (roughBytes(payload) > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'invoke result too large for an Agent-Net session message');
+    if (session.bufferedAmount > SEND_BACKLOG_LIMIT_BYTES) throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
+    session.respond(requestId, { ok: true, result: payload });
+    const peer = this.peers.get(dst);
+    peer?.requests.delete(requestId);
+    if (peer) peer.sentAt = performance.now();
+  }
+
+  sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp?: PushOwnerStamp,
+    sendGuard?: OutboundSendGuard,
+  ): void {
+    if (channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL) return;
+    if (sendGuard && !sendGuard.isAuthorized()) return;
+    const session = this.live(dst);
+    if (!session) return;
+    let push: PushPayload = { channel, payload: encodeModelSpeedPayload(channel, payload), ...(ownerStamp ? { ownerStamp } : {}) };
+    const peer = this.peers.get(dst);
+    const codec = this.options.transferCodec;
+    if (codec?.deflateRawBase64 && peer?.pushDictionary !== undefined) push = encodePushTransfer(push, codec, peer.pushDictionary);
+    if (roughBytes(push) > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'push too large for an Agent-Net session message');
+    if (session.bufferedAmount > SEND_BACKLOG_LIMIT_BYTES) throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
+    session.push(channel, push);
+    if (peer) peer.sentAt = performance.now();
+  }
+
+  onFrame(cb: FrameHandler): () => void { this.frameHandlers.add(cb); return () => this.frameHandlers.delete(cb); }
+  onPeerRouteStateChanged(cb: (change: DeviceLinkPeerRouteStateChanged) => void): () => void { this.routeHandlers.add(cb); return () => this.routeHandlers.delete(cb); }
+  onPeerStreamAccepted(cb: (peer: string, streamId: string) => void): () => void { this.acceptedHandlers.add(cb); return () => this.acceptedHandlers.delete(cb); }
+  onInboundPeerReleased(cb: (peer: string) => void): () => void { this.releasedHandlers.add(cb); return () => this.releasedHandlers.delete(cb); }
+  onPeerSendProgress(cb: (peer: string) => void): () => void { this.progressHandlers.add(cb); return () => this.progressHandlers.delete(cb); }
+
+  private emitPeerSendProgress(deviceId: string): void {
+    for (const cb of this.progressHandlers) {
+      try { cb(deviceId); } catch (error) { this.options.log.error('peer send progress handler threw', error); }
+    }
+  }
+
+  notePresence(snapshot: PresenceSnapshot): void {
+    if (snapshot.online !== true) return;
+    if (snapshot.remoteControlEnabled === false) this.remoteControlDisabled.add(snapshot.deviceId);
+    else this.remoteControlDisabled.delete(snapshot.deviceId);
+  }
+  noteRemoteControlDisabled(deviceId: string): void { this.remoteControlDisabled.add(deviceId); }
+  noteRemoteControlEnabled(deviceId: string): void { this.remoteControlDisabled.delete(deviceId); }
+
+  getPeerLinkSnapshots(): DeviceLinkPeerLinkSnapshot[] {
+    const now = performance.now();
+    const ago = (at: number | null) => (at === null ? null : Math.max(0, Math.round(now - at)));
+    const out: DeviceLinkPeerLinkSnapshot[] = [];
+    for (const [deviceId, peer] of this.peers) {
+      if (peer.outbound === 'idle' && !peer.inbound) continue;
+      const path = this.options.path?.(deviceId);
+      out.push({ deviceId, path: path === 'direct' ? 'direct' : 'relay', rttMs: this.options.rttMs?.(deviceId) ?? null,
+        open: this.isLinkReady(deviceId) || peer.inbound, sentAgoMs: ago(peer.sentAt), receivedAgoMs: ago(peer.receivedAt) });
+    }
+    return out;
+  }
+
+  start(): void { this.stopped = false; }
+
+  stop(options?: { retainResultCache?: boolean }): void {
+    this.stopped = true;
+    for (const wait of [...this.sessionWaits.values()]) wait.release();
+    const stoppedError = new DeviceLinkError('NOT_CONNECTED', 'Agent-Net sessions stopped');
+    this.listingReadCoalescer.clear(stoppedError);
+    this.retiredReadInvokes.clear();
+    this.scheduler.clear(stoppedError);
+    if (options?.retainResultCache) {
+      this.invokeResultCache.fence();
+      this.messageReuse.fence();
+      this.historyViewDelta.fence();
+    } else {
+      this.invokeResultCache.clear();
+      this.messageReuse.clear();
+      this.historyViewDelta.clear();
+    }
+    this.inboundTransfer.clear();
+    this.deltaBases.clear();
+    for (const peer of this.peers.values()) this.clearReplaceGrace(peer);
+    this.peers.clear();
+    this.sessionCapablePeers.clear();
+    for (const dst of [...this.reopenWaiters.keys()]) this.notifyReopen(dst);
+  }
+
+  private receiveOpen(src: string, id: string, payload: unknown): void | Promise<void> {
+    const peer = this.peer(src);
+    const capabilities = isRecord(payload) && Array.isArray(payload.capabilities)
+      ? payload.capabilities.filter((value): value is string => typeof value === 'string') : [];
+    peer.offers.set(id, { capabilities, resumeOnly: isRecord(payload) && payload.agentNetResumeOnly === true });
+    if (peer.offers.size > MAX_TRACKED_OFFERS) peer.offers.delete(peer.offers.keys().next().value!);
+    peer.receivedAt = performance.now();
+    return this.emit({ v: PROTOCOL_VERSION, kind: 'link-open', id, src, dst: this.options.selfDeviceId() ?? undefined, payload } as Envelope);
+  }
+
+  private receiveRequest(src: string, request: SessionRequest): void | Promise<void> {
+    if (request.channel === DL_REMOTE_TERMINAL_CHANNEL) {
+      const session = this.live(src);
+      try {
+        session?.respond(request.id, {
+          ok: true,
+          result: {
+            ok: false,
+            error: {
+              code: 'CHANNEL_NOT_ALLOWED',
+              message: 'remote terminal requires Device Link transport',
+            },
+          },
+        });
+      } catch { }
+      return;
+    }
+    const peer = this.peer(src);
+    peer.requests.add(request.id);
+    if (peer.requests.size > MAX_TRACKED_REQUESTS) peer.requests.delete(peer.requests.values().next().value!);
+    peer.receivedAt = performance.now();
+    const { agentNetResumeOnly: resumeOnly, ...extra } = request.extra ?? {};
+    const payload: PeerInvokePayload = { ...extra, channel: request.channel, args: request.args };
+    if (resumeOnly === true) payload[SESSION_INVOKE_REPLAY] = true;
+    if (!isScopedPeer(src)) this.inboundTransfer.record(src, request.id, payload);
+    return this.emit({ v: PROTOCOL_VERSION, kind: 'invoke', id: request.id, src, dst: this.options.selfDeviceId() ?? undefined, payload } as Envelope);
+  }
+
+  private receivePush(src: string, channel: string, raw: unknown): void | Promise<void> {
+    if (channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL) return;
+    let push: PushPayload = isRecord(raw) && typeof raw.channel === 'string' ? raw as unknown as PushPayload : { channel, payload: raw };
+    if (push.channel !== channel) return;
+    const owner = this.peers.get(src)?.outbound;
+    if (owner !== 'open' && owner !== 'opening' && !isSessionUnlinkedPushChannel(push.channel)) {
+      this.options.log.debug(`agent-net session dropped a push without a control link src=${shortDeviceRef(src)}`);
+      return;
+    }
+    if (isEncodedPushPayload(push)) {
+      const decoded = decodePushTransfer(push, this.options.transferCodec);
+      if (!decoded.ok) {
+        this.pushDeflateRejected.add(src);
+        this.options.log.warn(`agent-net session undecodable push src=${src.slice(0, 8)} reason=${decoded.reason}; push-deflate disabled for this peer`);
+        return;
+      }
+      push = decoded.push;
+    }
+    const decoded = decodeModelSpeedPayload(push.channel, push.payload);
+    if (decoded !== push.payload) push = { ...push, payload: decoded };
+    this.messageReuse.receive(src, push.channel, decoded);
+    this.historyViewDelta.receive(src, push.channel, decoded);
+    this.listingReadCoalescer.onSourcePush(src, push.channel);
+    const peer = this.peers.get(src);
+    if (peer) peer.receivedAt = performance.now();
+    return this.emit({ v: PROTOCOL_VERSION, kind: 'push', src, dst: this.options.selfDeviceId() ?? undefined, payload: push } as Envelope);
+  }
+
+  private receiveClose(src: string, reason: string): void | Promise<void> {
+    const peer = this.peers.get(src);
+    if (peer) {
+      this.clearReplaceGrace(peer);
+      peer.offers.clear();
+      if (reason !== 'transport-timeout') {
+        peer.refuseOpen?.(reason === 'revoked'
+          ? new DeviceLinkError('ACCESS_REVOKED', 'access revoked by target device')
+          : new DeviceLinkError('LINK_NOT_OPEN', 'control link closed by peer'));
+        peer.refuseOpen = null;
+        peer.outbound = 'idle';
+        peer.outboundLost = false;
+        peer.inbound = false;
+        peer.requests.clear();
+        this.notifyReopen(src);
+      } else if (peer.outbound === 'open') {
+        peer.outbound = 'idle';
+        peer.outboundLost = true;
+      }
+    }
+    return this.emit({ v: PROTOCOL_VERSION, kind: 'link-close', src, dst: this.options.selfDeviceId() ?? undefined, payload: { reason } } as Envelope);
+  }
+
+  private broken(src: string, code: string): void {
+    try { this.options.onSessionClosed?.(src); }
+    catch (error) { this.options.log.error('session closed handler threw', error); }
+    const peer = this.peers.get(src);
+    if (!peer) return;
+    const pendingOffline = peer.pendingReplaceOffline;
+    this.clearReplaceGrace(peer);
+    const hadCurrentLink = peer.outbound !== 'idle' || peer.inbound;
+    const hadOutbound = peer.outbound !== 'idle' || !!pendingOffline?.hadOutbound;
+    const hadInbound = peer.inbound || !!pendingOffline?.hadInbound;
+    const hadLink = hadOutbound || hadInbound;
+    const effectiveGeneration = hadCurrentLink ? peer.generation : (pendingOffline?.generation ?? peer.generation);
+    const effectiveEpoch = hadCurrentLink ? this.options.connectionEpoch(src) : (pendingOffline?.connectionEpoch ?? this.options.connectionEpoch(src));
+    this.options.log.info(`agent-net session closed peer=${shortDeviceRef(src)} code=${code} hadLink=${hadLink}`);
+    if (peer.outbound !== 'idle') peer.outboundLost = !peer.outboundClosed;
+    peer.outbound = 'idle';
+    peer.inbound = false;
+    peer.offers.clear();
+    peer.requests.clear();
+    if (isScopedPeer(src) && peer.outboundLost && peer.pendingInvokes > 0 && this.options.reopenLink && !this.stopped) {
+      queueMicrotask(() => {
+        if (this.stopped || !this.peers.get(src)?.outboundLost || this.peers.get(src)?.outbound !== 'idle') return;
+        try { this.options.reopenLink?.(src); } catch (error) { this.options.log.error('session link reopen threw', error); }
+      });
+    }
+    const emitOffline = (generation: number, connectionEpoch: number) => {
+      const offlineError = new DeviceLinkError('DEVICE_OFFLINE', `Agent-Net session ${code}`);
+      this.listingReadCoalescer.cancelPeer(src, offlineError);
+      this.scheduler.cancel(src, offlineError);
+      if (!hadLink || this.stopped) return;
+      const change: DeviceLinkPeerRouteStateChanged = { deviceId: src, state: 'offline', connectionEpoch, linkGeneration: generation };
+      for (const cb of this.routeHandlers) {
+        try { cb(change); } catch (error) { this.options.log.error('peer route state handler threw', error); }
+      }
+    };
+    if (code === 'SESSION_REPLACED' && !this.stopped) {
+      if (hadLink) {
+        const startedAt = pendingOffline?.startedAt ?? performance.now();
+        const remainingGraceMs = Math.max(1, Math.round(SESSION_REPLACE_GRACE_MS - (performance.now() - startedAt)));
+        const timer = setTimeout(() => {
+          const current = peer.pendingReplaceOffline;
+          if (!current || current.timer !== timer) return;
+          peer.pendingReplaceOffline = null;
+          if (this.stopped || this.peers.get(src) !== peer) return;
+          emitOffline(current.generation, current.connectionEpoch);
+        }, remainingGraceMs);
+        (timer as { unref?: () => void }).unref?.();
+        peer.pendingReplaceOffline = {
+          timer,
+          generation: effectiveGeneration,
+          connectionEpoch: effectiveEpoch,
+          startedAt,
+          hadOutbound,
+          hadInbound,
+        };
+      }
+      return;
+    }
+    emitOffline(effectiveGeneration, effectiveEpoch);
+  }
+
+  private async request(
+    dst: string,
+    payload: InvokePayload,
+    timeoutMs: number | undefined,
+    background?: boolean,
+    onDispatched?: () => void,
+    setUnderlyingControls?: (controls: ListingUnderlyingControls) => void,
+    onWritten?: () => void,
+  ): Promise<InvokeResultPayload> {
+    let session = this.live(dst);
+    if (!session) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
+    const peer = this.peer(dst);
+    const { channel, args, ...extra } = payload;
+    const deadline = performance.now() + (timeoutMs ?? this.requestTimeout());
+    const hostEpoch = peer.hostInvokeEpoch;
+    const voiceOp = channel === DL_VOICE_CALL_CHANNEL ? (args?.[0] as { op?: unknown } | undefined)?.op : undefined;
+    const isEphemeralVoiceFrame = voiceOp === 'audio' || voiceOp === 'ping';
+    const idempotentRead = isPeerResetRetryableInvoke(channel, args);
+    const continuable = hostEpoch !== null
+      && !idempotentRead
+      && !isFilePeerStreamTransfer({ channel, args })
+      && !isEphemeralVoiceFrame;
+    let id = newSessionRequestId();
+    const lane = agentNetRequestLane(channel, args);
+    peer.pendingInvokes += 1;
+    peer.sentAt = performance.now();
+    const startedAt = peer.sentAt;
+    let attempts = 0;
+    let cancelledByCaller = false;
+    let outcome: SessionResult = { ok: false, error: { code: 'NOT_SENT', message: 'not sent' } };
+    try {
+      for (let attempt = 0; ; attempt++) {
+        attempts = attempt + 1;
+        const generation = peer.generation;
+        if (attempt === 0) onDispatched?.();
+        const activeSession: SessionHandle = session;
+        const resumeOnlyReplay = attempt > 0 && continuable;
+        const pending = activeSession.request(channel, args ?? [], { id, timeoutMs: Math.max(1, Math.round(deadline - performance.now())), background,
+          unordered: idempotentRead,
+          ...(lane ? { lane } : {}), ...(resumeOnlyReplay ? { extra: { ...extra, agentNetResumeOnly: true } }
+            : Object.keys(extra).length ? { extra } : {}) });
+        setUnderlyingControls?.({
+          cancel: () => {
+            cancelledByCaller = true;
+            activeSession.cancelRequest(id);
+          },
+          isInFlight: () => true,
+          sharesProgressTimeout: true,
+        });
+        try { outcome = await pending; } catch (error) { onWritten?.(); throw error; }
+        if (outcome.ok || outcome.error.code !== 'NOT_SENT') onWritten?.();
+        if (resumeOnlyReplay && outcome.ok) {
+          const result = outcome.result as InvokeResultPayload;
+          if (result?.ok === false && result.error?.code === 'INVOKE_TIMEOUT') {
+            outcome = { ok: false, error: { code: 'INVOKE_TIMEOUT', message: result.error.message } };
+          }
+        }
+        if (outcome.ok || cancelledByCaller) break;
+        const lost = outcome.error.code === 'DEVICE_OFFLINE' || outcome.error.code === 'SESSION_REPLACED';
+        if (lost && continuable) {
+          const next = await this.awaitReopened(dst, generation, deadline);
+          if (!next || cancelledByCaller) break;
+          if (peer.hostInvokeEpoch !== hostEpoch) {
+            this.options.log.info(`agent-net session request not sent again: the peer no longer remembers it peer=${shortDeviceRef(dst)}`);
+            break;
+          }
+          session = next;
+          this.options.log.info(`agent-net session request sent again on the re-opened link peer=${shortDeviceRef(dst)} attempt=${attempt + 2}`);
+          continue;
+        }
+        if (outcome.error.code === 'SESSION_REPLACED' && idempotentRead && attempt === 0) {
+          if (!isScopedPeer(dst) && isPeerResetRetryableReadChannel(channel)) {
+            this.retiredReadInvokes.note(dst, id);
+          }
+          const readDeadline = Math.min(deadline, performance.now() + READ_REPLACE_WAIT_MS);
+          let next: SessionHandle | null = null;
+          if (peer.outboundLost && this.options.reopenLink) {
+            next = await this.awaitReopened(dst, generation, readDeadline);
+          } else {
+            const currentLive = this.live(dst);
+            if (currentLive && currentLive !== activeSession) {
+              next = currentLive;
+            } else {
+              const remaining = readDeadline - performance.now();
+              if (remaining > 0) await this.awaitSession(dst, remaining);
+              const candidate = this.live(dst);
+              if (candidate && candidate !== activeSession && !this.stopped && !peer.outboundClosed) next = candidate;
+            }
+          }
+          if (!next || cancelledByCaller || this.stopped || peer.outboundClosed || performance.now() >= deadline) break;
+          id = newSessionRequestId();
+          session = next;
+          this.options.log.debug(`agent-net session idempotent read retried after session replacement peer=${shortDeviceRef(dst)} channel=${diagnosticChannel(channel)}`);
+          continue;
+        }
+        break;
+      }
+    } finally {
+      peer.pendingInvokes = Math.max(0, peer.pendingInvokes - 1);
+      this.logRequest(dst, channel, args, lane, startedAt, outcome, attempts, id);
+    }
+    if (!outcome.ok) {
+      const code = outcome.error.code;
+      const lost = code === 'DEVICE_OFFLINE' || code === 'SESSION_REPLACED';
+      if (code !== 'NOT_SENT' && (code === 'INVOKE_TIMEOUT' || lost)
+        && !isScopedPeer(dst) && isPeerResetRetryableReadChannel(channel)) {
+        this.retiredReadInvokes.note(dst, id);
+      }
+      const error = lost && idempotentRead
+        ? new DeviceLinkError('PEER_RESET', `Agent-Net session lost: ${outcome.error.message}`)
+        : toDeviceLinkError(code, outcome.error.message);
+      if (code !== 'NOT_SENT') error.inFlight = true;
+      throw error;
+    }
+    peer.receivedAt = performance.now();
+    return outcome.result as InvokeResultPayload;
+  }
+
+  private logRequest(dst: string, channel: string, args: unknown[] | undefined, lane: SessionLane | undefined, startedAt: number,
+    outcome: SessionResult, attempts: number, requestId: string): void {
+    const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
+    const description = `channel=${diagnosticChannel(channel)} dst=${shortDeviceRef(dst)} lane=${lane ?? 'auto'} attempts=${attempts} request=${requestId}`;
+    if (!outcome.ok) {
+      const code = outcome.error.code;
+      if (code === 'INVOKE_TIMEOUT') {
+        this.options.log.warn(`agent-net session request timeout ${description} elapsed=${elapsedMs}ms`);
+        if (this.options.path?.(dst) === 'relay') this.options.onRelayStall?.(dst);
+        return;
+      }
+      if (code !== 'NOT_SENT' || elapsedMs >= SLOW_REQUEST_LOG_MS) {
+        this.options.log.debug(`agent-net session request failed ${description} code=${code} elapsed=${elapsedMs}ms`);
+      }
+      return;
+    }
+    if (elapsedMs >= SLOW_REQUEST_LOG_MS + invokeIntendedHoldMs(channel, args)) {
+      this.options.log.debug(`agent-net session request slow ${description} elapsed=${elapsedMs}ms`);
+    }
+  }
+
+  private awaitReopened(dst: string, generation: number, deadline: number): Promise<SessionHandle | null> {
+    return new Promise((resolve) => {
+      const waiters = this.reopenWaiters.get(dst) ?? new Set<() => void>();
+      this.reopenWaiters.set(dst, waiters);
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (value: SessionHandle | null) => {
+        waiters.delete(check);
+        if (waiters.size === 0 && this.reopenWaiters.get(dst) === waiters) this.reopenWaiters.delete(dst);
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      };
+      const check = () => {
+        const peer = this.peers.get(dst), live = this.live(dst);
+        if (this.stopped || !peer || peer.outboundClosed) { finish(null); return; }
+        if (peer.outbound === 'open' && peer.generation > generation && live) { finish(live); return; }
+        if (peer.outbound === 'idle' && !peer.outboundLost) finish(null);
+      };
+      waiters.add(check);
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) { finish(null); return; }
+      timer = setTimeout(() => finish(null), remaining);
+      check();
+    });
+  }
+
+  private notifyReopen(dst: string): void {
+    for (const check of [...(this.reopenWaiters.get(dst) ?? [])]) check();
+  }
+
+  private emit(env: Envelope): void | Promise<void> {
+    let chain: Promise<void> | null = null;
+    for (const cb of this.frameHandlers) {
+      const run = (): void | Promise<void> => {
+        try {
+          const result = cb(env);
+          if (result && typeof (result as Promise<unknown>).then === 'function') {
+            return Promise.resolve(result).then(() => undefined, (error) => { this.options.log.error('frame handler threw', error); });
+          }
+        } catch (error) { this.options.log.error('frame handler threw', error); }
+      };
+      if (chain) chain = chain.then(run);
+      else { const value = run(); if (value) chain = value; }
+    }
+    return chain ?? undefined;
+  }
+
+  private withLocalCapabilities(dst: string, payload: unknown): unknown {
+    if (!isRecord(payload) || (!('controllerName' in payload) && !('protocolVersion' in payload))) return payload;
+    const deflate = this.options.transferCodec?.inflateRawBase64 && !isScopedPeer(dst) && !this.pushDeflateRejected.has(dst) ? pushDeflateCapabilities() : [];
+    return { ...payload, agentNetResumeOnly: true, capabilities: mergeCapabilities(payload.capabilities, deflate) };
+  }
+
+  private releaseInboundPeer(dst: string): void {
+    this.deltaBases.forgetPeer(dst);
+    for (const cb of this.releasedHandlers) {
+      try { cb(dst); } catch (error) { this.options.log.error('inbound peer release handler threw', error); }
+    }
+  }
+
+  private requireSession(dst: string): SessionHandle {
+    const session = this.stopped ? null : this.live(dst);
+    if (!session) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
+    return session;
+  }
+
+  private streamIdFor(session: SessionHandle): string {
+    let id = this.streamIds.get(session);
+    if (!id) { id = `agent-net-session-${++this.streamCounter}`; this.streamIds.set(session, id); }
+    return id;
+  }
+
+  private live(deviceId: string): SessionHandle | null {
+    const session = this.options.session(deviceId);
+    return session && session.closedReason === null ? session : null;
+  }
+
+  private requestTimeout(): number { return this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS; }
+
+  private clearReplaceGrace(peer: PeerState): void {
+    if (peer.pendingReplaceOffline) {
+      clearTimeout(peer.pendingReplaceOffline.timer);
+      peer.pendingReplaceOffline = null;
+    }
+  }
+
+  private dischargeReplaceGrace(peer: PeerState, direction: 'outbound' | 'inbound'): void {
+    const pending = peer.pendingReplaceOffline;
+    if (!pending) return;
+    if (direction === 'outbound') pending.hadOutbound = false;
+    else pending.hadInbound = false;
+    if (!pending.hadOutbound && !pending.hadInbound) {
+      clearTimeout(pending.timer);
+      peer.pendingReplaceOffline = null;
+    }
+  }
+
+  private peer(deviceId: string): PeerState {
+    let peer = this.peers.get(deviceId);
+    if (!peer) {
+      peer = { generation: 0, outbound: 'idle', outboundLost: false, outboundClosed: false, inbound: false, offers: new Map(),
+        pushDictionary: undefined, githubRead: false, pendingInvokes: 0, requests: new Set(), sentAt: null, receivedAt: null, linkOnSession: false, refuseOpen: null, hostInvokeEpoch: null, pendingReplaceOffline: null };
+      this.peers.set(deviceId, peer);
+    }
+    return peer;
+  }
+}

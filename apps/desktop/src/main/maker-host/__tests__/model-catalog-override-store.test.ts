@@ -1,9 +1,3 @@
-/**
- * model-catalog-override-store.test.ts —— 本地目录 override 存储:
- * owner 切换换文件不泄漏、坏条目隔离整文件不失效、手改文件 mtime 生效、
- * malformed/超限文件保留供用户修复。
- * userData 经 mock 的 ownerScopedUserDataPath 指向测试专属临时目录,读写走真文件。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,13 +12,20 @@ vi.mock('electron', () => ({ app: { getPath: () => '/tmp/never-used-here' } }));
 vi.mock('../logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: () => {}, warn: () => {}, error: () => {} }) },
 }));
-vi.mock('../../appSessionState.js', () => ({
-  getActiveAppSession: () => ({ generation: owner.generation }),
-  ownerScopedUserDataPath: (name: string) => path.join(tmpDir, owner.current, name),
+vi.mock('../../ownerContext.js', () => ({
+  configureOwnerContext: () => {},
+  ownerScopedPath: (name: string) => path.join(tmpDir, owner.current, name),
+  ownerGeneration: () => owner.generation,
+  hasCommittedOwner: () => true,
 }));
 
-const { MAX_MODEL_CATALOG_OVERRIDE_FILE_BYTES, readModelCatalogOverrides, readModelImageInputOverride, writeModelImageInputOverride } =
-  await import('../model-catalog-override-store.js');
+const {
+  MAX_MODEL_CATALOG_OVERRIDE_FILE_BYTES,
+  modelCatalogOverridePortableSettings,
+  readModelCatalogOverrides,
+  readModelImageInputOverride,
+  writeModelImageInputOverride,
+} = await import('../model-catalog-override-store.js');
 
 const patchEntry = { base: { name: 'Renamed' } };
 
@@ -36,6 +37,21 @@ function writeOwnerFile(value: unknown): string {
 }
 
 describe('model-catalog-override-store', () => {
+  it('retains an explicit Pi store capability when another setting is saved', async () => {
+    owner.current = 'owner-pi-store';
+    const key = 'custom-connection:gemini-4-hydrogen';
+    const file = writeOwnerFile({ version: 1, patches: {
+      [key]: { perAgent: { pi: { supportsStore: false, maxToolCallIdLength: 64 } } },
+    } });
+    expect(readModelCatalogOverrides().patches[key]?.perAgent?.pi?.supportsStore).toBe(false);
+    await writeModelImageInputOverride([{ providerId: 'custom-connection', modelId: 'gemini-4-hydrogen', agent: 'pi' }], true, async () => {});
+    owner.current = 'owner-pi-store-other';
+    expect(readModelCatalogOverrides().patches).toEqual({});
+    owner.current = 'owner-pi-store';
+    expect(readModelCatalogOverrides().patches[key]?.perAgent?.pi).toEqual({ supportsStore: false, maxToolCallIdLength: 64, supportsImageInput: true });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).patches[key].perAgent.pi.supportsStore).toBe(false);
+  });
+
   it('读取显式 v1 文件', () => {
     owner.current = 'owner-valid';
     writeOwnerFile({ version: 1, patches: { 'openai:gpt-6': patchEntry } });
@@ -109,8 +125,6 @@ describe('model-catalog-override-store', () => {
   });
 });
 
-// Unit: the new public writer must preserve sparse user data and false, unlike the former read-only store.
-// Minimal inputs: one model, a malformed sibling, a refresh failure, and a changed account.
 describe('image input edits', () => {
   const target = { providerId: 'relay', agent: 'pi' as const, modelId: 'model' };
   const refresh = async () => {};
@@ -153,5 +167,29 @@ describe('image input edits', () => {
     const file = writeOwnerFile(original);
     await expect(writeModelImageInputOverride([target], true, refresh)).rejects.toThrow();
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
+  it('preserves the original refresh error when a profile hold forbids rollback', async () => {
+    owner.current = 'image-held';
+    const refreshError = new Error('refresh failed');
+    let held = false;
+    const refreshWhileAcquiringHold = vi.fn(async () => {
+      held = true;
+      throw refreshError;
+    });
+    await expect(writeModelImageInputOverride([target], true, refreshWhileAcquiringHold, {
+      assertWritable: () => { if (held) throw new Error('profile held'); },
+    })).rejects.toBe(refreshError);
+    expect(readModelImageInputOverride(target)).toBe(true);
+    expect(refreshWhileAcquiringHold).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('new-computer setup', () => {
+  it('writes a section this computer has not changed and keeps the ones it has', async () => {
+    owner.current = 'setup-migration';
+    const file = writeOwnerFile({ version: 1, patches: { 'openai:gpt-6': patchEntry } });
+    const additions = { 'xai:xai/local-b': { agents: ['codex'], base: { name: 'B', contextWindow: 1_000, efforts: [], defaultEffort: null } } };
+    await expect(modelCatalogOverridePortableSettings.applyPatch(() => ({ additions }))).resolves.toBe(true);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ additions, patches: { 'openai:gpt-6': patchEntry } });
   });
 });

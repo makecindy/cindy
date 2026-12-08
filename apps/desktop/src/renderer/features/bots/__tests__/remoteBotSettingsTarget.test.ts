@@ -1,19 +1,9 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:`createRemoteBotSettingsTarget`——远程伙伴设置页调用的 profile/memory/capabilities/lifecycle 接口,
- *   以及它们经 `management:settings` 发给伙伴所在电脑的请求与页面看到的结果/错误。
- * - Bug／规则依据:cindy-bots-runtime.md「远程设置」:本机页与远程页同一套组件,自动保存的乐观写入/回滚语义一致;记忆 revision
- *   冲突必须以本机同样的错误形状到达页面;旧主机缺的操作不得出现对应页面。
- * - 现有覆盖缺口:remoteBotSettings.test.tsx 测通用表单页;没有覆盖这条与本机页同形的目标实现。
- * - 最小失败输入:主机拒绝写入;写入在途时的旧读取;超长文本补丁;memory 冲突;只有 profile 操作的旧主机。
- * - tier:unit(假的 deviceLink.invoke,无 DOM)。
- */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BOT_MEMORY_CHANGED } from '../../../../shared/botMemory';
 import type { BotSettingsOp } from '../../../../shared/botRemoteSettings';
 import { extractIpcError } from '../../../utils/ipcError';
 
-const host = vi.hoisted(() => ({ invoke: vi.fn() }));
+const host = vi.hoisted(() => ({ invoke: vi.fn(), deleteWallpaper: vi.fn() }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/hooks/useAvailableAgents', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/hooks/useAvailableAgents')>()), useAvailableAgents: () => ({ availableVendors: new Set(), loaded: false }) }));
 
@@ -27,11 +17,9 @@ const profile = (patch: Record<string, unknown> = {}) => ({
 });
 const ok = (value: unknown) => ({ result: { ok: true, value }, effects: [] });
 const refused = (code: string, message: string) => ({ result: { ok: false, code, message }, effects: [] });
-/** The request a page produced, as the host receives it. */
 const sent = (call = 0) => host.invoke.mock.calls[call][2][0] as { input: { op: BotSettingsOp; args?: Record<string, unknown> }; resourceRef?: { id: string } };
 const ALL_OPS = ['caps', 'profile.get', 'profile.update', 'profile.chooseAvatar', 'profile.retryInvitation', 'lifecycle.run', 'models.default',
-  'memory.list', 'memory.read', 'memory.update', 'memory.delete', 'capabilities.catalog', 'autonomy.get', 'autonomy.set', 'autonomy.reset', 'history.search',
-  'routines.list', 'routines.sources', 'routines.history', 'routines.save', 'routines.runNow', 'routines.remove',
+  'memory.list', 'memory.read', 'memory.update', 'memory.delete', 'capabilities.catalog', 'history.search',
   'voice.models', 'voice.voices', 'voice.preference', 'voice.setPreference',
   'channels.im.list', 'channels.im.remove', 'channels.wechat.get', 'channels.x.get'] as BotSettingsOp[];
 
@@ -41,9 +29,23 @@ function create(ops: BotSettingsOp[] = ALL_OPS) {
 
 beforeEach(() => {
   host.invoke.mockReset();
-  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke: host.invoke } } });
+  host.deleteWallpaper.mockReset().mockResolvedValue({});
+  vi.stubGlobal('window', { electronAPI: {
+    deviceLink: { invoke: host.invoke },
+    companionWallpapers: { deleteEntry: host.deleteWallpaper },
+  } });
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('offers repository recovery only on supporting hosts and sends explicit retry', async () => {
+  expect(create().target.projectRepository).toBeUndefined();
+  const { target } = create([...ALL_OPS, 'project.repository', 'project.retryRepository']);
+  expect(target.pages.has('advanced')).toBe(true);
+  host.invoke.mockResolvedValue(ok('ready'));
+  expect(await target.projectRepository!('bot-1', true)).toBe('ready');
+  expect(sent()).toMatchObject({ input: { op: 'project.retryRepository' }, resourceRef: { id: 'bot-1' } });
+  expect(host.invoke.mock.calls[0][0]).toBe('mac');
+});
 
 it('applies the host profile after an autosave and sends only what changed', async () => {
   const { target, profiles } = create();
@@ -99,9 +101,6 @@ it('keeps actual model changes usable on older hosts but refuses unsupported sam
   expect(sent(1).input.args?.patch).not.toHaveProperty('acceptModelSelection');
 });
 
-// Unit regression: hosts can declare model selection without accepting its newer
-// top-level location mirror. Exercise the production transport against that old
-// field boundary, keeping the chain's execution locations in the saved readback.
 it.each([false, true])('saves model locations and restores defaults on old hosts (accept selection: %s)', async (acceptsSelection) => {
   const { target, profiles } = create(acceptsSelection ? [...ALL_OPS, 'profile.acceptModelSelection'] : ALL_OPS);
   const local = { harness: 'pi' as const, model: 'm', providerId: null, effort: '', fastMode: false };
@@ -116,10 +115,10 @@ it.each([false, true])('saves model locations and restores defaults on old hosts
     return ok({ profile: saved });
   });
   await profiles.load();
-  for (const [chain, override, location] of [
-    [[local], null, null],
-    [[remote], [remote], 'share:one'],
-    [[local, remote], [local, remote], null],
+  for (const [chain, override, location, expectedChain, expectedOverride] of [
+    [[local], null, null, [local], null],
+    [[remote], [remote], 'share:one', [remote], [remote]],
+    [[local, remote], [local, remote], null, [local], [local]],
   ] as const) {
     await target.profile.update('bot-1', { acceptModelSelection: true, capabilities: {
       ...local, agentDeviceId: location, modelChain: [...chain],
@@ -130,8 +129,8 @@ it.each([false, true])('saves model locations and restores defaults on old hosts
     expect(request.args?.patch).toMatchObject({ capabilities: { modelChain: chain, modelChainOverride: override } });
     expect((request.args?.patch as { capabilities: object }).capabilities).not.toHaveProperty('agentDeviceId');
     await profiles.refresh();
-    expect(profiles.get()?.capabilities.modelChain).toEqual(chain);
-    expect(profiles.get()?.capabilities.modelChainOverride).toEqual(override);
+    expect(profiles.get()?.capabilities.modelChain).toEqual(expectedChain);
+    expect(profiles.get()?.capabilities.modelChainOverride).toEqual(expectedOverride);
   }
 });
 
@@ -165,7 +164,7 @@ it('sends long personality and user text as separate requests so none exceeds th
   host.invoke.mockResolvedValueOnce(ok({ profile: profile() }));
   await profiles.load();
   host.invoke.mockResolvedValue(ok({ profile: profile() }));
-  const long = '字'.repeat(12_000); // 36 KB in UTF-8
+  const long = '字'.repeat(12_000);
   await target.profile.update('bot-1', { identitySource: long, userContextSource: long, avatarColor: 'blue' });
   const patches = host.invoke.mock.calls.slice(1).map((call) => Object.keys((call[2][0] as { input: { args: { patch: object } } }).input.args.patch));
   expect(patches).toEqual([['avatarColor'], ['identitySource'], ['userContextSource']]);
@@ -199,41 +198,19 @@ it('builds the capability lists from the host catalog without the fixed baseline
   expect(catalog.toolset?.map((item) => item.id)).toEqual(['browser']);
 });
 
-it('does not re-read a deleted teammate after the lifecycle action', async () => {
+it('cleans up the viewing computer’s remote wallpaper key without re-reading the deleted teammate', async () => {
   const { target } = create();
   host.invoke.mockResolvedValueOnce(ok({ botId: 'bot-1', action: 'delete', status: 'deleted', affected: {} }));
   await target.lifecycle.run({ botId: 'bot-1', action: 'delete', confirmName: 'Sora' });
   expect(host.invoke).toHaveBeenCalledTimes(1);
+  expect(host.deleteWallpaper).toHaveBeenCalledWith('remote:mac:bot-1');
 });
 
-it('offers routine session modes only to hosts that keep them', async () => {
-  // A host that predates session modes accepts saveWithModel but drops sessionMode.
-  const older = create([...ALL_OPS, 'routines.saveWithModel']);
-  expect(older.target.routineSessionModes).toBe(false);
-  host.invoke.mockResolvedValue(ok([]));
-  await older.target.routines.save('bot-1', { name: 'Digest' } as never, 'r1');
-  expect(sent()).toMatchObject({ input: { op: 'routines.saveWithModel' } });
-  const current = create([...ALL_OPS, 'routines.saveWithModel', 'routines.saveWithSessionMode']);
-  expect(current.target.routineSessionModes).toBe(true);
-  await current.target.routines.save('bot-1', { name: 'Digest', sessionMode: 'fresh' } as never, 'r1');
-  expect(sent(1)).toMatchObject({ input: { op: 'routines.saveWithSessionMode', args: { input: { sessionMode: 'fresh' } } } });
-});
-
-it('runs routines on the teammate computer and tells the page when they change there', async () => {
-  const { target, changed } = create();
-  host.invoke.mockResolvedValue(ok([]));
-  await target.routines.save('bot-1', { name: 'Digest' } as never, 'r1');
-  expect(sent()).toMatchObject({ resourceRef: { id: 'bot-1' }, input: { op: 'routines.save', args: { id: 'r1', input: { name: 'Digest' } } } });
-  await target.routines.sources();
-  expect(sent(1)).toMatchObject({ input: { op: 'routines.sources' } });
-  expect(sent(1).resourceRef).toBeUndefined();
-  const listener = vi.fn();
-  const off = target.routines.onChanged(listener);
-  changed('routines');
-  expect(listener).toHaveBeenCalledTimes(1);
-  off();
-  changed('routines');
-  expect(listener).toHaveBeenCalledTimes(1);
+it('preserves the local wallpaper when the remote host refuses to delete the teammate', async () => {
+  const { target } = create();
+  host.invoke.mockResolvedValueOnce(refused('PRECONDITION_FAILED', 'Name changed'));
+  await expect(target.lifecycle.run({ botId: 'bot-1', action: 'delete', confirmName: 'Sora' })).rejects.toThrow();
+  expect(host.deleteWallpaper).not.toHaveBeenCalled();
 });
 
 it('never takes credentials and leaves browser sign-in and folder choosing to the teammate computer', async () => {
@@ -250,9 +227,8 @@ it('never takes credentials and leaves browser sign-in and folder choosing to th
 });
 
 it('offers only the pages whose operations the host implements', () => {
-  expect([...remoteBotSettingsPages(new Set(ALL_OPS))].sort()).toEqual(['capabilities', 'channels', 'history', 'memory', 'model', 'personality', 'profile', 'routines', 'voice']);
-  expect([...remoteBotSettingsPages(new Set<BotSettingsOp>(['caps', 'profile.get', 'profile.update']))].sort()).toEqual(['personality', 'profile']);
-  // The Home folder is a path on the teammate's computer: no remote host ever offers it.
+  expect([...remoteBotSettingsPages(new Set(ALL_OPS))].sort()).toEqual(['capabilities', 'channels', 'history', 'memory', 'model', 'personality', 'profile', 'voice', 'wallpaper']);
+  expect([...remoteBotSettingsPages(new Set<BotSettingsOp>(['caps', 'profile.get', 'profile.update']))].sort()).toEqual(['personality', 'profile', 'wallpaper']);
   expect(remoteBotSettingsPages(new Set(ALL_OPS)).has('advanced')).toBe(false);
 });
 
@@ -265,7 +241,6 @@ it('starts again from the host profile, not from the old one, when a later part 
     .mockResolvedValueOnce(ok({ profile: profile({ avatarColor: 'blue' }) }))
     .mockResolvedValueOnce(ok({ profile: profile({ avatarColor: 'blue', identitySource: long }) }))
     .mockResolvedValueOnce(refused('INTERNAL', 'Computer went away'))
-    // The re-read after the failure: the first two parts are on the computer.
     .mockResolvedValueOnce(ok({ profile: profile({ avatarColor: 'blue', identitySource: long }) }));
   await expect(target.profile.update('bot-1', { identitySource: long, userContextSource: long, avatarColor: 'blue' }))
     .rejects.toSatisfy((error) => extractIpcError(error)?.code === 'INTERNAL');
@@ -273,15 +248,3 @@ it('starts again from the host profile, not from the old one, when a later part 
   expect(profiles.get()).toMatchObject({ avatarColor: 'blue', identitySource: long, userContextSource: '' });
 });
 
-it('negotiates final delivery and discovers recipients on the teammate computer', async () => {
-  const older = create();
-  expect(older.target.routineDelivery).toBe(false);
-  expect(await older.target.routines.deliveryTargets?.('bot-1')).toEqual([]);
-  const current = create([...ALL_OPS, 'routines.saveWithDelivery', 'routines.deliveryTargets']);
-  host.invoke.mockResolvedValue(ok([]));
-  const delivery = { kind: 'im', targetId: 'host-destination' };
-  await current.target.routines.save('bot-1', { name: 'Digest', delivery } as never, 'r1');
-  expect(sent()).toMatchObject({ resourceRef: { id: 'bot-1' }, input: { op: 'routines.saveWithDelivery', args: { input: { delivery } } } });
-  await current.target.routines.deliveryTargets?.('bot-1');
-  expect(sent(1)).toMatchObject({ resourceRef: { id: 'bot-1' }, input: { op: 'routines.deliveryTargets' } });
-});

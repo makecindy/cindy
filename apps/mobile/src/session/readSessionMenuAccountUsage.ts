@@ -1,3 +1,4 @@
+import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { selectCodexUsageForModel } from "@cindy/maker-shared/codex-usage-buckets";
 import { isCodexGatewayWireModel } from "@cindy/model-providers/classification";
 import { formatRemoteError } from "@cindy/maker-shared/device-link-contract";
@@ -19,16 +20,23 @@ import {
   shouldFallbackToLegacyCodexUsage,
 } from "./sessionControls";
 
-type Reader = Pick<
+import {
+  effectivePluginWindowMinutes,
+  parsePluginQuotaWindowLabel,
+  selectPluginWindowsForModel,
+} from '@cindy/maker-shared/plugin-engine-quota';
+import { isPluginEngineProviderId, isPluginEngineSessionKind, PLUGIN_ENGINE_PROVIDER_PREFIX } from './pluginEngines';
+import { isMobileSourceRouteProviderId } from './sourceRouteProviders';
+
+type Reader = Partial<Pick<MobileMakerTransport, "getPluginEngineUsage">> & Pick<
   MobileMakerTransport,
   | "getCodexRateLimits"
   | "getAccountUsage"
   | "getSubscriptionUsage"
   | "getClaudeSessionRoute"
 >;
-/** Mobile presentation only; this shape is never sent through device-link. */
 export interface SessionMenuAccountUsage {
-  source: "chatgpt" | "claude" | "xai" | "gateway" | "api" | "unavailable";
+  source: "plugin" | "chatgpt" | "claude" | "xai" | "gateway" | "api" | "unavailable";
   plan: string | null;
   updatedAt: number | null;
   windows: Array<{
@@ -41,18 +49,15 @@ export interface SessionMenuAccountUsage {
   amounts: Array<{
     id: "balance" | "cycle" | "today";
     amount: number;
-    currency: "CNY" | "USD";
+    currency: string;
     limit?: number;
   }>;
-  /** The account read cannot prove this task's frozen auth route. */
   accountOnly?: boolean;
-  /** ChatGPT's own credits (not money): the reported balance and/or the account's credit state. */
   credits?: {
     balance: number | null;
     status: "unlimited" | "depleted" | "available" | null;
   };
 }
-/** Display source of each subscription family; keyed so a new family cannot be skipped. */
 export const SUBSCRIPTION_USAGE_SOURCES = {
   codex: "chatgpt",
   claude: "claude",
@@ -75,7 +80,6 @@ const empty = (
   windows: [],
   amounts: [],
 });
-/** An account this device cannot read (e.g. a provider shared by another account). */
 export function unavailableSessionMenuAccountUsage(): SessionMenuAccountUsage {
   return empty("unavailable");
 }
@@ -89,26 +93,24 @@ const clampPercent = (value: number) => Math.max(0, Math.min(100, value));
 
 type ClaudeSessionRoute = "gateway" | "subscription" | null;
 
-/** The subscription family behind a provider selection, or null for Gateway / API routes. */
 function accountFamily(
   providerId: string | null,
   accountProvider?: OpenAiAccountProvider,
 ): NativeSubscriptionAuth | null {
-  if (!providerId) return null;
+  if (!providerId || isMobileSourceRouteProviderId(providerId)) return null;
   for (const [family, id] of Object.entries(
     NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS,
   ))
     if (id === providerId) return family as NativeSubscriptionAuth;
-  if (accountProvider?.id !== providerId || accountProvider.auth?.method !== "oauth")
+  if (
+    accountProvider?.id !== providerId ||
+    accountProvider.auth?.method !== "oauth" ||
+    accountProvider.subscriptionPool
+  )
     return null;
   return accountProvider.auth.native ?? null;
 }
 
-/**
- * The subscription this task consumes, mirroring the desktop device-link chip.
- * Model bridge prefixes decide the consumed account; an unselected Claude Code route
- * is only attributed when the host has observed it (claudeRoute), never from login state.
- */
 export function sessionSubscriptionFamily(
   session: Pick<
     RemoteSession,
@@ -122,15 +124,12 @@ export function sessionSubscriptionFamily(
   const provider = session.providerId?.trim() || null;
   const family = accountFamily(provider, accountProvider);
   const model = session.model.trim();
-  // The host routes these prefixes to the subscription bridge on their own; with no
-  // selected provider they consume the family's default account.
   if (model.startsWith("chatgpt/"))
     return session.agentKind !== "codex" && (family === "codex" || provider === null)
       ? "codex"
       : null;
   if (model.startsWith("xai/"))
     return family === "xai" || provider === null ? "xai" : null;
-  // Pi catalog ids lack the xai/ prefix, so the selected account decides.
   if (family === "xai" || family === "claude") return family;
   return provider === null &&
     session.agentKind === "cc" &&
@@ -143,7 +142,6 @@ type FamilyReader = (
   session: RemoteSession,
   reader: Reader,
 ) => Promise<SessionMenuAccountUsage>;
-/** One reader per subscription family. Adding a family without a reader fails type checking. */
 const SUBSCRIPTION_READERS: Record<NativeSubscriptionAuth, FamilyReader> = {
   codex: (session, reader) =>
     session.agentKind === "codex"
@@ -157,7 +155,6 @@ function isChannelNotAllowedError(error: unknown): boolean {
   return formatRemoteError(error).includes("CHANNEL_NOT_ALLOWED");
 }
 
-/** The host's observed billing route for a default-route Claude Code task. */
 async function readDefaultClaudeRoute(
   session: RemoteSession,
   reader: Reader,
@@ -170,8 +167,6 @@ async function readDefaultClaudeRoute(
     model.startsWith("xai/")
   )
     return null;
-  // Only an older host without the channel means "route unknown". Transient failures
-  // must reject so the menu keeps the previous quota and marks it stale.
   const route = await reader.getClaudeSessionRoute(session.id).catch((error) => {
     if (isChannelNotAllowedError(error)) return null;
     throw error;
@@ -179,16 +174,55 @@ async function readDefaultClaudeRoute(
   return route === "gateway" || route === "subscription" ? route : null;
 }
 
-/** Read the account quota behind this task's route; never another route's account. */
 export async function readSessionMenuAccountUsage(
   session: RemoteSession,
   reader: Reader,
   accountProvider?: OpenAiAccountProvider,
+  modelLabel?: string | null,
 ): Promise<SessionMenuAccountUsage> {
   if (session.remoteHostId?.trim()) return empty("unavailable");
-  // The host projects runtime-effective selection onto providerId. Missing
-  // selection alone proves neither a Gateway nor a subscription route.
   const provider = session.providerId?.trim() || null;
+  if (isPluginEngineSessionKind(session.agentKind)) {
+    const result = empty("plugin");
+    if (!isPluginEngineProviderId(provider)) return result;
+    const key = provider.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+    const usage = session.agentDeviceId?.trim()
+      ? await reader.getPluginEngineUsage?.(key)
+      : await reader.getPluginEngineUsage?.(key, session.id);
+    if (!usage) return result;
+    result.updatedAt = usage.updatedAt;
+    const selected = selectPluginWindowsForModel(
+      usage.windows,
+      { id: session.model, displayName: modelLabel },
+      Date.now(),
+      { strictModelMatch: false, includeExpired: true },
+    );
+    result.windows = selected.windows.map((row, index) => {
+      const minutes = effectivePluginWindowMinutes(row);
+      const resetsAt =
+        typeof row.resetsAt === "number" && Number.isFinite(row.resetsAt) && row.resetsAt > 0
+          ? row.resetsAt / 1000
+          : null;
+      const parsed = parsePluginQuotaWindowLabel(row.label);
+      const hasPeriod = resetsAt !== null || minutes !== null;
+      const windowModelLabel = !hasPeriod
+        ? (parsed.groupName ?? row.label)
+        : !selected.matchedModel && !selected.singleGroup && parsed.groupName
+          ? parsed.groupName
+          : undefined;
+      return {
+        id: String(index),
+        minutes,
+        ...(windowModelLabel ? { modelLabel: windowModelLabel } : {}),
+        remainingPercent: row.remainingPercent,
+        resetsAt,
+      };
+    });
+    result.amounts = (usage.balances ?? []).map(row => ({
+      id: "balance", currency: row.currency, amount: Number(row.amount),
+    }));
+    return result;
+  }
   const model = session.model.trim();
   const claudeRoute = await readDefaultClaudeRoute(session, reader);
   const family = sessionSubscriptionFamily(session, accountProvider, claudeRoute);
@@ -203,7 +237,6 @@ export async function readSessionMenuAccountUsage(
     const result = empty("gateway");
     result.updatedAt = finite(payload.fetchedAt) ? payload.fetchedAt : null;
     const currency = payload.currency;
-    // Preserve the host's currency; an old/malformed payload is not evidence of USD.
     if (currency !== "CNY" && currency !== "USD") return result;
     if (
       finite(payload.spend) &&
@@ -228,11 +261,15 @@ export async function readSessionMenuAccountUsage(
     return result;
   }
   return empty(
-    provider && !accountFamily(provider, accountProvider) ? "api" : "unavailable",
+    provider &&
+      !isMobileSourceRouteProviderId(provider) &&
+      !(accountProvider?.id === provider && accountProvider.subscriptionPool) &&
+      !accountFamily(provider, accountProvider)
+      ? "api"
+      : "unavailable",
   );
 }
 
-/** Independent accounts are read by their own id; the family default reads without one. */
 function accountScope(session: RemoteSession): string | undefined {
   return session.providerId?.trim() || undefined;
 }
@@ -242,7 +279,6 @@ async function readChatgptBridgeAccount(
   reader: Reader,
 ): Promise<SessionMenuAccountUsage> {
   const payload = record(await (session.providerId && session.providerId !== 'openai' ? reader.getAccountUsage("codex", session.providerId) : reader.getAccountUsage("codex")));
-  // The ChatGPT bridge uses the web slot, not the CLI's app-server bucket.
   const web =
     payload.webSnapshot ?? (payload.source === "openai-web" ? payload : null);
   return projectCodexAccount(
@@ -263,11 +299,7 @@ async function readClaudeAccount(
     await reader.getSubscriptionUsage("claude", accountScope(session)),
   );
   const result = empty("claude");
-  result.plan =
-    typeof snapshot.subscriptionType === "string" &&
-    snapshot.subscriptionType.trim()
-      ? snapshot.subscriptionType.trim()
-      : null;
+  result.plan = formatClaudeSubscriptionPlanLabel(snapshot.subscriptionType, snapshot.planTier, snapshot.planDisplayName);
   result.updatedAt = finite(snapshot.updatedAt) ? snapshot.updatedAt : null;
   const now = Date.now();
   const add = (
@@ -288,7 +320,6 @@ async function readClaudeAccount(
       resetsAt,
     });
   };
-  // Overall and model-specific limits both constrain the task; show each that applies.
   add("five-hour", 300, snapshot.fiveHour);
   add("seven-day", 10080, snapshot.sevenDay);
   const scoped = (Array.isArray(snapshot.scoped) ? snapshot.scoped : []).filter(
@@ -326,8 +357,6 @@ async function readXaiAccount(
       resetsAt: finite(snapshot.resetsAt) ? snapshot.resetsAt : null,
     });
   }
-  // A zero balance is not a free allowance; only show purchased credits, and only
-  // while the snapshot is current (the desktop card hides both together).
   if (current && finite(snapshot.prepaidBalance) && snapshot.prepaidBalance > 0)
     result.amounts.push({
       id: "balance",
@@ -356,9 +385,6 @@ async function readCodexAccount(
     byLimitId = result.rateLimitsByLimitId;
     plan = result.account.planType;
     observedAt = Date.now();
-    // The control read omits credits; the desktop card reads them from the account
-    // snapshot this read just recorded. Every host has that channel, so a failure is
-    // transient and fails the read: the menu keeps the previous values marked stale.
     const usage = record(await readAccountUsage());
     creditSources = [usage, ...Object.values(record(usage.appServerBuckets))];
   } catch (error) {
@@ -393,8 +419,6 @@ function projectCodexAccount(
     appServerBuckets: payload.appServerBuckets,
     nowMs: now,
   };
-  // Generic and model-specific limits both apply. Reuse the shared selector's
-  // source precedence, generic aliases and stale-bucket rules for both reads.
   const generic = selectCodexUsageForModel(input);
   const selected = selectCodexUsageForModel({ ...input, modelId });
   const selectedPlan = record(selected).planType;
@@ -442,7 +466,7 @@ function projectCodexAccount(
   return {
     source: "chatgpt",
     accountOnly,
-    plan: typeof selectedPlan === "string" ? selectedPlan : plan,
+    plan: formatCodexPlanLabel(typeof selectedPlan === "string" ? selectedPlan : plan),
     updatedAt: timestamps.length > 0 ? Math.min(...timestamps) : observedAt,
     windows,
     amounts: [],
@@ -450,7 +474,6 @@ function projectCodexAccount(
   };
 }
 
-/** Credits are account-wide; same facts and precedence as the desktop ChatGPT card. */
 function projectCodexCredits(
   snapshots: Array<Record<string, unknown>>,
 ): SessionMenuAccountUsage["credits"] | null {
@@ -467,7 +490,6 @@ function projectCodexCredits(
       ? credits.balance.trim().replace(/,/g, "")
       : "";
   const balance = raw && Number.isFinite(Number(raw)) ? Number(raw) : null;
-  // A reported balance and an exhausted state are both facts; keep both.
   const status =
     credits.unlimited === true
       ? "unlimited"

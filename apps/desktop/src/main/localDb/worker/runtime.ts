@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import type Database from 'better-sqlite3';
+import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
+import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import type {
   LogEvent,
   VecStatusEvent,
@@ -44,13 +46,11 @@ export function createWorkerDatabase(
   const dbOpts = opts.nativeBinding ? { nativeBinding: opts.nativeBinding } : {};
   const db = new DatabaseCtor(dbPath, dbOpts);
   try {
-    // 顺序硬约束（#3841）：`applyPragmas` 里的 `temp_store = MEMORY` 一旦执行，
-    // SQLite 会立即删除连接上所有已存在的 TEMP 对象。任何 TEMP 触发器/表的创建
-    // 都必须排在 pragma 之后，否则会被原地清空且无报错。
     applyPragmas(db);
     registerCjkSeg(db);
     assertCjkSegRegistered(db);
     ensureCjkFtsTempTriggersInstalled(db);
+    installHistorySessionWriteCounters(db);
 
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVecAtPath(db, opts.sqliteVecExtPath);
@@ -59,6 +59,7 @@ export function createWorkerDatabase(
         scope: 'db-worker',
         payload: { event: 'dbWorker.sqliteVec', dbPath, ...vec },
       });
+      if (vec.loaded) installDeletedTaskVectorCleanup(db);
       events.postVecStatus(vec);
       assertNoPendingMigrations(db, dbPath, opts.drizzleDir, events);
       reportSchemaDrift(db, dbPath, opts.drizzleDir, events);
@@ -74,7 +75,6 @@ export function createWorkerDatabase(
     try {
       db.close();
     } catch {
-      // 初始化失败后关闭连接是 best-effort，原始错误更重要。
     }
     throw err;
   }

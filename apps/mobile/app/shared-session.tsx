@@ -12,6 +12,7 @@ import { goBackGuarded } from '@/utils/backGuard';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useSharedTaskApi } from '@/device-link/useSharedTaskApi';
+import { parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
 import { getActiveSelfHostedRelay, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import { notifySharedTaskMembershipChanged } from '@/device-link/sharedTaskMembershipSignal';
 import { filterVisibleSharedTasks } from '@/device-link/sharedTaskVisibility';
@@ -30,7 +31,6 @@ import type { RemoteSession } from '@/session/types';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** Plan B management only; conversation/input continue through the ordinary remote task. */
 export default function SharedSessionScreen() {
   const { sessionId, deviceId, sharedTaskId, expectedOwnedSharedTaskId, mode } = useLocalSearchParams<{ sessionId?: string; deviceId?: string; sharedTaskId?: string; expectedOwnedSharedTaskId?: string; mode?: string }>();
   const management = mode === 'manage' && !sessionId && !deviceId && !sharedTaskId;
@@ -100,7 +100,6 @@ export default function SharedSessionScreen() {
         if (detail) counts[task.sharedTaskId] = detail.memberLabels.length;
       }
       if (current()) setGuestCounts(counts);
-      // Device names are account-owned display data; a failed name lookup does not hide tasks.
       const devices = await link.readDeviceList().catch(() => null);
       if (current() && devices) setDeviceNames(Object.fromEntries(devices.devices.map((device) => [device.deviceId, device.name])));
     } else if (guestId || hostContext) {
@@ -108,7 +107,6 @@ export default function SharedSessionScreen() {
         const value = guestId ? { available: true, detail: await api.get(guestId) }
           : await host({ action: 'state', sessionId: sessionId! }) as SharedTaskHostState;
         if (!current()) return;
-        // A management list entry identifies one sharing lifetime, not its replacement.
         if (hostContext && expectedOwnedSharedTaskId && (!value.detail
             || value.detail.sharedTaskId !== expectedOwnedSharedTaskId
             || value.detail.sessionId !== sessionId || value.detail.status !== 'active')) {
@@ -174,7 +172,6 @@ export default function SharedSessionScreen() {
     if (pending.current) return;
     pending.current = true; setBusy(true); setNotice('');
     const owner = getMobileAuthOwner();
-    // A read already in flight must not restore state from before this action.
     const captured = ++epoch.current;
     const page = pageGeneration.current;
     const current = () => mounted.current && captured === epoch.current && page === pageGeneration.current && isMobileAuthOwnerCurrent(owner);
@@ -230,7 +227,8 @@ export default function SharedSessionScreen() {
     router.replace({ pathname: '/sessions/[sessionId]', params: { sessionId: detail.sessionId, deviceId: target, deviceName: targetName } });
   };
   const joinInvitation = (input: string, enter = false) => void run(async (current) => {
-    const parsed = parseSharedTaskInvitation(input, getOfficialDeviceLinkApiBaseUrl());
+    const v2 = parseAgentNetSharingInvitation(input, 'shared-task');
+    const parsed = v2 ? { ok: true as const, invitation: input } : parseSharedTaskInvitation(input, getOfficialDeviceLinkApiBaseUrl());
     if (!parsed.ok) { setNotice(t(parsed.reason === 'different-server' ? 'sharedTask.invitationDifferentServer' : 'sharedTask.invalid')); return; }
     const joined = await api.join(parsed.invitation, sharedTaskAccountName(user?.name));
     notifySharedTaskMembershipChanged();
@@ -246,8 +244,7 @@ export default function SharedSessionScreen() {
   }, false, 'join');
   useEffect(() => {
     if (!incomingInvitation || !isAuthenticated || sessionId || deviceId || sharedTaskId) return;
-    const input = buildSharedTaskInvitationLink(incomingInvitation.invitation, incomingInvitation.server);
-    // Claim before waiting for relay capability. Leaving this screen discards the invitation.
+    const input = incomingInvitation.link ?? buildSharedTaskInvitationLink(incomingInvitation.invitation, incomingInvitation.server);
     epoch.current++; pending.current = false; setBusy(false);
     setJoinedId(undefined); setState(null); setEnded(false); setTab('current');
     setIncomingLink({ link: input, owner: getMobileAuthOwner(), expiresAt: incomingInvitation.expiresAt });
@@ -256,8 +253,6 @@ export default function SharedSessionScreen() {
   }, [incomingInvitation, isAuthenticated, sessionId, deviceId, sharedTaskId]);
   useEffect(() => {
     if (!incomingLink) return;
-    // Claiming the intent transfers its original deadline; waiting for capability
-    // must not extend the invitation's in-memory lifetime.
     const timer = setTimeout(() => {
       setIncomingLink(null); setInvitation(''); setNotice(t('sharedTask.invitationUnavailable'));
     }, Math.max(0, incomingLink.expiresAt - Date.now()));
@@ -265,7 +260,6 @@ export default function SharedSessionScreen() {
   }, [incomingLink, t]);
   useEffect(() => {
     if (!incomingLink) return;
-    // Timers can be suspended in the background; check before any automatic join.
     if (Date.now() >= incomingLink.expiresAt) {
       setIncomingLink(null); setInvitation(''); setNotice(t('sharedTask.invitationUnavailable'));
       return;
@@ -276,32 +270,42 @@ export default function SharedSessionScreen() {
   });
   const detail = state?.detail?.status === 'active' ? state.detail : null;
   const ownDetail = !!detail && detail.ownerAccountId === getMobileAuthOwner().accountId;
-  const task = remoteSessionStore.getSessions().find((task) => task.id === sessionId && task.deviceLinkDeviceId === deviceId);
+  const task = remoteSessionStore.getSessions().find((task) => task.id === sessionId
+    && (task.deviceLinkDeviceId === deviceId || (task.source !== 'plugin-page' && task.canonicalDeviceId === deviceId)));
   const title = detail?.title ?? task?.title ?? t('sharedTask.title');
   const deviceName = (id: string) => deviceNames[id] ?? remoteSessionStore.getSessions().find((task) => task.deviceLinkDeviceId === id)?.deviceLinkDeviceName ?? t('sharedTask.hostDevice');
-  const closeTasks = (items: SharedTaskListItem[]) => confirm(
-    t('sharedTask.closeAllTitle'),
-    t('sharedTask.closeAllBody'),
-    t('sharedTask.closeAllKeep'), t('sharedTask.closeAllAction', { count: items.length }), async (current) => {
-      const closed = new Set<string>();
-      const failed: SharedTaskListItem[] = [];
-      for (const item of items) {
-        if (!current()) return;
-        try {
-          await api.close(item.sharedTaskId);
+  const closeTasks = (items: SharedTaskListItem[]) => {
+    const privateTasks = new Set(items.filter(item => api.isPrivateOwner(item.sharedTaskId)).map(item => item.sharedTaskId));
+    confirm(
+      t('sharedTask.closeAllTitle'),
+      t('sharedTask.closeAllBody'),
+      t('sharedTask.closeAllKeep'), t('sharedTask.closeAllAction', { count: items.length }), async (current) => {
+        const closed = new Set<string>();
+        const failed: SharedTaskListItem[] = [];
+        for (const item of items) {
           if (!current()) return;
-          closed.add(item.sharedTaskId);
-        } catch {
-          if (!current()) return;
-          failed.push(item);
+          try {
+            if (privateTasks.has(item.sharedTaskId)) {
+              await link.openLink(item.hostDeviceId);
+              if (!current()) return;
+              const result = await link.invoke<{ ok: boolean }>(item.hostDeviceId, SHARED_TASK_HOST_CHANNEL,
+                [{ action: 'close', sharedTaskId: item.sharedTaskId }]);
+              if (result?.ok !== true) throw new Error('Shared task close was not confirmed');
+            } else await api.close(item.sharedTaskId);
+            if (!current()) return;
+            closed.add(item.sharedTaskId);
+          } catch {
+            if (!current()) return;
+            failed.push(item);
+          }
         }
-      }
-      if (closed.size) notifySharedTaskMembershipChanged();
-      if (!current()) return;
-      setOwned((value) => value.filter((item) => !closed.has(item.sharedTaskId)));
-      const failedCount = failed.length;
-      setNotice(t(failedCount ? 'sharedTask.closeFailedToast' : 'sharedTask.closedToast', { count: failedCount || closed.size }));
-    }, true, { items: items.map((item) => item.title + ' · ' + deviceName(item.hostDeviceId)), note: t('sharedTask.closeAllScopeNote') });
+        if (closed.size) notifySharedTaskMembershipChanged();
+        if (!current()) return;
+        setOwned((value) => value.filter((item) => !closed.has(item.sharedTaskId)));
+        const failedCount = failed.length;
+        setNotice(t(failedCount ? 'sharedTask.closeFailedToast' : 'sharedTask.closedToast', { count: failedCount || closed.size }));
+      }, true, { items: items.map((item) => item.title + ' · ' + deviceName(item.hostDeviceId)), note: t('sharedTask.closeAllScopeNote') });
+  };
   const leave = () => confirm(t('sharedTask.leaveTitle'), t('sharedTask.leaveBody'), t('sharedTask.leaveKeep'), t('sharedTask.leave'), async (current) => {
     await api.leave(guestId!);
     notifySharedTaskMembershipChanged();

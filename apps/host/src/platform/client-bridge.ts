@@ -1,0 +1,136 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { isSameUserDataDir } from '../../../desktop/src/main/concurrentInstanceScan.js';
+import { isLaterProcessThan, readDesktopProcessIdentity } from '../../../desktop/src/main/desktopProcessIdentity.js';
+import type { SshWindowConfirmation, SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
+import { WebSocket } from 'ws';
+import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { createPlatformClientHandoff } from './client-handoff.mjs';
+
+type PlatformIdentity = { id: string; pid: number; protocol: number; frozen?: boolean; sshWindowRegistrationId?: string };
+
+export function createPlatformClientBridge(options: {
+  assertCurrent(): void;
+  ownerId: string;
+  profileDir?: string;
+  uploadRoots?(id: string): Promise<string[]>;
+}) {
+  let current: (PlatformIdentity & { socket: WebSocket }) | null = null;
+
+  async function readSshRegistration(pid: number, registrationId: string | undefined) {
+    const profileDir = options.profileDir;
+    if (!profileDir || typeof registrationId !== 'string' || !/^[a-zA-Z0-9-]{1,128}$/.test(registrationId)) return null;
+    try {
+      const file = path.join(profileDir, '.dev-instances', `${pid}.json`);
+      const stat = await fs.lstat(file);
+      if (!stat.isFile() || stat.size > 32 * 1024) return null;
+      const record = JSON.parse(await fs.readFile(file, 'utf8'));
+      if (record?.schemaVersion !== 1 || record.pid !== pid || record.instanceId !== registrationId
+        || record.runtime !== 'client' || record.state === 'failed'
+        || typeof record.userDataDir !== 'string' || !isSameUserDataDir(record.userDataDir, profileDir, process.platform)
+        || !Number.isFinite(record.startedAtMs) || record.startedAtMs <= 0) return null;
+      return record as { startedAtMs: number; processIdentity?: unknown };
+    } catch {
+      return null;
+    }
+  }
+
+  let attaching = false;
+  const gate = createPlatformClientHandoff({ assertCurrent: options.assertCurrent,
+    isRetired: async ({ pid }: { pid: number }) => {
+      try { process.kill(pid, 0); return false; }
+      catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+    },
+  });
+  return {
+    call: gate.call,
+    async requestSshWindow(request: SshWindowRequest, signal: AbortSignal) {
+      const selected = current;
+      if (!selected) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      const assertCurrent = () => {
+        options.assertCurrent();
+        signal.throwIfAborted();
+        const status = gate.status();
+        if (current !== selected || selected.socket.readyState !== WebSocket.OPEN
+          || !status.attached || status.paused) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      };
+      assertCurrent();
+      const { pid, sshWindowRegistrationId: registrationId } = selected;
+      const record = await readSshRegistration(pid, registrationId);
+      if (!record || !registrationId) throw Error('PLATFORM_SSH_WINDOW_NOT_REGISTERED');
+      const processIdentity = await readDesktopProcessIdentity(pid);
+      if (!processIdentity || isLaterProcessThan(record, processIdentity)) throw Error('PLATFORM_SSH_WINDOW_NOT_REGISTERED');
+      assertCurrent();
+      const operation: SshWindowConfirmation = {
+        method: 'ssh.window-confirmation', nonce: randomUUID(), ownerId: options.ownerId, registrationId, request,
+      };
+      const result = await gate.call(operation, { signal }) as {
+        nonce?: unknown; ownerId?: unknown; answer?: unknown;
+      } | null;
+      if (result?.nonce !== operation.nonce || result.ownerId !== operation.ownerId) {
+        throw Error('PLATFORM_SSH_WINDOW_SCOPE_INVALID');
+      }
+      if (!await readSshRegistration(pid, registrationId)) throw Error('PLATFORM_SSH_WINDOW_NOT_REGISTERED');
+      assertCurrent();
+      return { answer: result.answer, assertCurrent };
+    },
+    cleanupSession: gate.cleanupSession,
+    status: gate.status,
+    async accept(socket: WebSocket) {
+      options.assertCurrent();
+      if (attaching) throw Error('PLATFORM_CLIENT_ATTACHING');
+      attaching = true;
+      let rpc: ReturnType<typeof createHostPlatformRpc> | undefined;
+      const deadline = setTimeout(() => socket.terminate(), 5000);
+      deadline.unref();
+      try {
+        if (current) {
+          if (current.socket.readyState !== WebSocket.CLOSED) throw Error('PLATFORM_CLIENT_ALREADY_ATTACHED');
+        }
+        rpc = createHostPlatformRpc(socket, { assertCurrent: options.assertCurrent,
+          execute: async (operation: any) => {
+            options.assertCurrent();
+            if (operation?.method !== 'browser.uploadRoots' || typeof operation.sessionId !== 'string') throw Error('PLATFORM_OPERATION_INVALID');
+            const roots = await options.uploadRoots?.(operation.sessionId) ?? [];
+            options.assertCurrent(); return roots;
+          },
+        });
+        const identity = await rpc.call({ method: 'identity', ownerId: options.ownerId }) as PlatformIdentity;
+        options.assertCurrent();
+        if (identity?.protocol !== 1 || !/^[a-zA-Z0-9-]{1,128}$/.test(identity.id)
+          || !Number.isSafeInteger(identity.pid) || identity.pid <= 0 || socket.readyState !== WebSocket.OPEN)
+          throw Error('PLATFORM_CLIENT_INVALID');
+        const sshWindowRegistrationId = await readSshRegistration(identity.pid, identity.sshWindowRegistrationId)
+          ? identity.sshWindowRegistrationId : undefined;
+        options.assertCurrent();
+        if (socket.readyState !== WebSocket.OPEN) throw Error('PLATFORM_CLIENT_INVALID');
+        const selected = { ...identity, sshWindowRegistrationId, socket };
+        process.kill(identity.pid, 0);
+        const executor = { ...identity, call: rpc.call,
+          canDetach: () => rpc!.call({ method: 'freeze' }),
+          resume: () => rpc!.call({ method: 'resume' }),
+        };
+        if (current?.id === identity.id && current.pid === identity.pid) {
+          gate.reconnect(executor, identity.frozen === true);
+        } else {
+          if (current) { await gate.retireLost(current); current = null; }
+          gate.attach(executor);
+        }
+        current = selected;
+        socket.once('close', () => {
+          try { if (current === selected) gate.lost(selected); } catch { }
+        });
+      } catch (error) { rpc?.close(); socket.terminate(); throw error; }
+      finally { clearTimeout(deadline); attaching = false; }
+    },
+    async control(action: string, identity: { id: string; pid: number }) {
+      options.assertCurrent();
+      if (action === 'status') return { ...gate.status(), client: current && { id: current.id, pid: current.pid } };
+      if (action === 'prepare') return gate.prepare(identity);
+      if (action === 'cancel') { await gate.cancel(identity); return { resumed: true }; }
+      throw Error('PLATFORM_CONTROL_INVALID');
+    },
+    close() { gate.close(); current?.socket.terminate(); current = null; },
+  };
+}

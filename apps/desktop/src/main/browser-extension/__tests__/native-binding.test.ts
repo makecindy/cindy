@@ -1,16 +1,3 @@
-/**
- * native-binding.test — Native Messaging 注册(从插件时期迁入宿主)的文件系统契约。
- *
- * 测试价值
- * - 生产入口与可观察结果:createNativeBinding().install/close;浏览器 profile 里的 host
- *   manifest 内容、私有连接文件的权限、关闭时只删自己的令牌。
- * - 规则依据:docs/dev-rules/credentials-and-local-storage.md(私有授权不进扩展、不进清单、
- *   0600);协议兼容规则「注册文件布局与插件时期相同」。
- * - 现有覆盖缺口:新模块。
- * - 最小失败输入:注册目录是符号链接;二进制缺失;同端口被另一实例接管后关闭。
- * - tier:unit(临时目录);实测耗时 < 1 秒。
- */
-
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import net from 'node:net';
 
 import { createNativeBinding } from '../native-binding';
+import * as registrationLocks from '../../device-link/crossProcessLock';
 
 const EXT = 'a'.repeat(32);
 const dirs: string[] = [];
@@ -48,8 +36,20 @@ async function fixture() {
 }
 
 describe('native-binding', () => {
-  // Contract: distinct installed instances cannot overwrite the same system host
-  // registration until the owner confirms. Existing cases covered only one shared instance.
+  it('reports a busy registration as unavailable and installs after the lock is released', async () => {
+    const { binaryDir, profile, root } = await fixture();
+    const binding = createNativeBinding({ hostName: 'com.example.browser', binaryDir, root,
+      profiles: [profile], platform: 'darwin', arch: 'arm64' });
+    const lock = vi.spyOn(registrationLocks, 'withSecurityBoundaryLock')
+      .mockImplementationOnce(async (_path, _options, work) => work({ held: false, reason: 'busy' }));
+    try {
+      expect(await binding.install(18819, [EXT])).toMatchObject({ ok: false, reason: 'REGISTRATION_BUSY' });
+      expect(binding.status()).toBe('unavailable');
+      expect(await binding.install(18819, [EXT])).toEqual({ ok: true });
+      expect(binding.status()).toBe('ready');
+    } finally { lock.mockRestore(); await binding.close(); }
+  });
+
   it('requires explicit takeover and leaves the new registration intact when the old binding closes', async () => {
     const { binaryDir, profile, root } = await fixture();
     const options = { hostName: 'com.example.browser', binaryDir, root, profiles: [profile],
@@ -70,10 +70,6 @@ describe('native-binding', () => {
     await local.close();
   });
 
-  // Regression: install() must check every registration it will overwrite (plugin security §1.2).
-  // Existing tests covered only a single browser and Cindy's own cached manifest.
-  // Minimal inputs: a matching cache/first browser plus a conflicting later browser or HKCU entry.
-  // Unit tier: temporary files and an injected registry runner; no real browser or registry changes.
   it.each(['darwin', 'linux'] as const)('checks all %s browser registrations before overwriting any', async (platform) => {
     const { dir, binaryDir, profile, root } = await fixture();
     if (platform === 'linux') {
@@ -122,8 +118,21 @@ describe('native-binding', () => {
       await fs.writeFile(registration, JSON.stringify({ path: path.join(root, 'cindy-browser-native.exe') }));
     }
     let registered = [foreignManifest];
+    const keys = [
+      'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.example.browser',
+      'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.example.browser',
+      'HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\com.example.browser',
+    ];
+    const values = new Map<string, string | null>();
     const run = vi.fn(async (_file: string, args: string[]) => {
-      if (args[0] === 'ADD') registered = [registration];
+      if (args[0] === 'ADD') {
+        registered = [registration];
+        values.set(args[1] ?? '', registration);
+        return {};
+      }
+      const encoded = args[args.indexOf('-EncodedCommand') + 1];
+      if (encoded && Buffer.from(encoded, 'base64').toString('utf16le').includes('pscustomobject'))
+        return { stdout: JSON.stringify(keys.map(key => ({ value: values.get(key) ?? null }))) };
       return { stdout: JSON.stringify(registered) };
     });
     const confirmTakeover = vi.fn(async () => false);
@@ -139,13 +148,15 @@ describe('native-binding', () => {
     expect(run.mock.calls.filter(([, args]) => args[0] === 'ADD')).toHaveLength(3);
     expect(await fs.readFile(foreignManifest, 'utf8')).toBe(foreignContent);
     expect(await n.install(18819, [EXT])).toEqual({ ok: true });
+    expect(run.mock.calls.filter(([, args]) => args[0] === 'ADD')).toHaveLength(3);
     expect(confirmTakeover).toHaveBeenCalledTimes(2);
     await n.close();
   });
 
   it.each([
     { input: 'access-denied', reason: 'EACCES' },
-    { input: 'malformed', reason: 'INSTALL_FAILED' },
+    { input: 'timeout', reason: 'REGISTRY_READ_TIMEOUT' },
+    { input: 'malformed', reason: 'REGISTRY_READ_FAILED' },
     { input: 'missing-manifest', reason: 'ENOENT' },
   ])('does not overwrite Windows registrations when the query is $input', async ({ input, reason }) => {
     const { dir, binaryDir, root } = await fixture();
@@ -153,6 +164,7 @@ describe('native-binding', () => {
     await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'fixture');
     const run = vi.fn(async () => {
       if (input === 'access-denied') throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      if (input === 'timeout') throw Object.assign(new Error('deadline'), { killed: true });
       return { stdout: input === 'malformed' ? 'invalid JSON' : JSON.stringify([path.join(dir, 'absent.json')]) };
     });
     const n = createNativeBinding({ hostName: 'com.example.browser', binaryDir, root,
@@ -160,6 +172,31 @@ describe('native-binding', () => {
     expect(await n.install(18819, [EXT])).toMatchObject({ ok: false, reason });
     await expect(fs.access(path.join(root, 'com.example.browser.json'))).rejects.toThrow();
     await expect(fs.access(path.join(root, 'cindy-browser-native.exe'))).rejects.toThrow();
+  });
+
+  it.each([
+    ['conflict', 'NATIVE_HOST_IN_USE'],
+    ['invalid', 'NATIVE_PATH_UNSAFE'],
+    ['unreadable', 'REGISTRY_READ_FAILED'],
+  ])('leaves Windows registrations untouched when the native reader reports %s', async (input, reason) => {
+    const { dir, binaryDir, root } = await fixture();
+    const foreign = path.join(dir, 'foreign.json');
+    const content = JSON.stringify({ path: path.join(dir, 'foreign.exe') });
+    await fs.writeFile(foreign, content);
+    const run = vi.fn(async () => ({ stdout: '[]' }));
+    const binding = createNativeBinding({
+      hostName: 'com.example.browser', binaryDir, root, platform: 'win32', arch: 'x64', run,
+      loadWindowsManifestReader: async () => key => {
+        if (!key.includes('BraveSoftware')) return null;
+        if (input === 'conflict') return foreign;
+        throw new Error(input === 'invalid' ? 'NATIVE_PATH_UNSAFE' : 'read failed');
+      },
+    });
+    expect(await binding.install(18819, [EXT])).toMatchObject({ ok: false, reason });
+    expect(run).not.toHaveBeenCalled();
+    for (const file of ['com.example.browser.json', path.join('connections', '18819.json')])
+      await expect(fs.access(path.join(root, file))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(foreign, 'utf8')).toBe(content);
   });
 
   it('registers only allowed origins; the private authority never enters the browser manifest', async () => {
@@ -186,7 +223,6 @@ describe('native-binding', () => {
       path: path.join(root, 'cindy-browser-native'),
     });
     expect(JSON.stringify(manifest)).not.toContain(n.token);
-    // Windows reports its own permission bits (0o666); owner-only modes are a POSIX property.
     if (process.platform !== 'win32') {
       expect((await fs.stat(path.join(root, 'connections', '18819.json'))).mode & 0o777).toBe(
         0o600,
@@ -211,7 +247,6 @@ describe('native-binding', () => {
       platform: 'darwin' as const,
       arch: 'arm64',
     };
-    // The instance that kept the port is running, so something listens on it.
     const server = net.createServer();
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     servers.push(server);
@@ -227,7 +262,6 @@ describe('native-binding', () => {
     await b.close();
   });
 
-  // Review 2026-10-30 (Codex P2): the shared manifest keeps the sources of every running Cindy.
   it('keeps the extension ids of other running Cindys in the shared manifest', async () => {
     const { binaryDir, profile, root } = await fixture();
     const opts = {
@@ -262,8 +296,6 @@ describe('native-binding', () => {
     await second.close();
   });
 
-  // Review 2026-10-29: registrations were never withdrawn. Every Cindy on the account shares one,
-  // so it may only go once no running Cindy still serves a connection.
   it('withdraws the browser registration only after the last running Cindy closes', async () => {
     const { binaryDir, profile, root } = await fixture();
     const opts = {
@@ -275,7 +307,6 @@ describe('native-binding', () => {
       arch: 'arm64',
     };
     const registration = path.join(profile, 'NativeMessagingHosts', 'com.example.browser.json');
-    // A running Cindy listens on the port its connection file names.
     const listen = async () => {
       const server = net.createServer();
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -294,8 +325,6 @@ describe('native-binding', () => {
     await expect(fs.access(registration)).rejects.toThrow();
   });
 
-  // Review 2026-10-29 (Greptile P2): a crashed Cindy leaves its connection file, which then kept the
-  // registration alive for good once another port was in use.
   it('ignores and clears the connection file a crashed Cindy left behind', async () => {
     const { binaryDir, profile, root } = await fixture();
     const opts = {
@@ -311,7 +340,6 @@ describe('native-binding', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     servers.push(server);
     const port = (server.address() as net.AddressInfo).port;
-    // A port that was just listened on and released: nothing listens on it any more.
     const closed = net.createServer();
     await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
     const deadPort = (closed.address() as net.AddressInfo).port;
@@ -331,7 +359,9 @@ describe('native-binding', () => {
     const { dir, binaryDir } = await fixture();
     await fs.mkdir(path.join(binaryDir, 'win32-x64'), { recursive: true });
     await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'fixture');
-    const run = vi.fn(async (_file: string, _args: string[]) => ({ stdout: '[]' }));
+    const run = vi.fn(async (file: string, _args: string[]) => {
+      if (file.endsWith('powershell.exe')) throw Object.assign(new Error('deadline'), { killed: true });
+    });
     const n = createNativeBinding({
       hostName: 'com.example.browser',
       binaryDir,
@@ -339,6 +369,13 @@ describe('native-binding', () => {
       platform: 'win32',
       arch: 'x64',
       env: { SystemRoot: 'C:\\Windows' },
+      loadWindowsManifestReader: async () => {
+        const lockPath = path.join(dir, 'native', 'com.example.browser.lock');
+        await registrationLocks.withSecurityBoundaryLock(lockPath, { label: 'competing installer', waitMs: 0 }, async lock => {
+          expect(lock.held).toBe(true);
+        });
+        return () => null;
+      },
       run,
     });
     expect((await n.install(18819, [EXT])).ok).toBe(true);
@@ -358,7 +395,7 @@ describe('native-binding', () => {
   it('fails closed when the executable is absent or the registration directory is a symlink', async () => {
     const { dir, binaryDir, profile } = await fixture();
     const link = path.join(dir, 'link');
-    await fs.symlink(profile, link);
+    await fs.symlink(profile, link, process.platform === 'win32' ? 'junction' : 'dir');
     const linked = createNativeBinding({
       hostName: 'com.example.browser',
       binaryDir,
@@ -380,6 +417,660 @@ describe('native-binding', () => {
       platform: 'darwin',
       arch: 'arm64',
     });
-    expect(await missing.install(18819, [EXT])).toMatchObject({ ok: false, reason: 'ENOENT' });
+    expect(await missing.install(18819, [EXT])).toMatchObject({ ok: false, reason: 'NATIVE_BINARY_MISSING' });
+    expect(missing.status()).toBe('unavailable');
+    await expect(fs.access(path.join(dir, 'native2', 'connections', '18819.json'))).rejects.toThrow();
+  });
+});
+
+describe('native-binding · 准入复核', () => {
+  it('stops before any write and removes its own temporary file when admission is withdrawn', async () => {
+    const { binaryDir, profile, root } = await fixture();
+    const options = { hostName: 'com.example.browser', binaryDir, root, profiles: [profile],
+      platform: 'darwin' as const, arch: 'arm64' };
+    let allow = false;
+    const held = createNativeBinding({ ...options, admit: () => { if (!allow) throw new Error('profile held'); } });
+    expect(await held.install(18830, [EXT])).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    expect(await fs.stat(root).catch(() => null)).toBeNull();
+    expect(await fs.stat(path.join(profile, 'NativeMessagingHosts')).catch(() => null)).toBeNull();
+
+    allow = true;
+    const writeFile = fs.writeFile;
+    const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementation(async (file, data, options) => {
+      await writeFile(file, data, options);
+      if (String(file).includes('18831.json.') && String(file).endsWith('.tmp')) allow = false;
+    });
+    const partial = createNativeBinding(options);
+    try {
+      expect(await partial.install(18831, [EXT], { admit: () => {
+        if (!allow) throw new Error('activation cancelled');
+      } })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      writeSpy.mockRestore();
+    }
+    expect(allow).toBe(false);
+    expect(partial.status()).toBe('unavailable');
+    const pending = await fs.readdir(path.join(root, 'connections')).catch(() => [] as string[]);
+    expect(pending.filter((name) => name.includes('.tmp'))).toEqual([]);
+    expect(await fs.stat(path.join(root, 'connections', '18831.json')).catch(() => null)).toBeNull();
+    expect(await fs.stat(path.join(profile, 'NativeMessagingHosts', 'com.example.browser.json')).catch(() => null)).toBeNull();
+    expect(await fs.stat(path.join(root, 'com.example.browser.json')).catch(() => null)).toBeNull();
+  });
+
+  it('stops before chmod on lstat revocation and before publishing the formal lock on candidate open revocation', async () => {
+    const { binaryDir, profile, root } = await fixture();
+    const options = { hostName: 'com.example.browser', binaryDir, root, profiles: [profile],
+      platform: 'darwin' as const, arch: 'arm64' };
+
+    let allow = true;
+    let chmodAfterRevoke = 0;
+    const realLstat = fs.lstat;
+    const realChmod = fs.chmod;
+    const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(async (target, opts) => {
+      const result = await realLstat(target, opts as Parameters<typeof fs.lstat>[1]);
+      if (allow && String(target) === root) allow = false;
+      return result;
+    });
+    const chmodSpy = vi.spyOn(fs, 'chmod').mockImplementation(async (target, mode) => {
+      if (!allow) chmodAfterRevoke += 1;
+      return realChmod(target, mode);
+    });
+    const binding1 = createNativeBinding(options);
+    try {
+      expect(await binding1.install(18832, [EXT], {
+        admit: () => { if (!allow) throw new Error('held during lstat'); },
+      })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      lstatSpy.mockRestore();
+      chmodSpy.mockRestore();
+    }
+    expect(allow).toBe(false);
+    expect(chmodAfterRevoke).toBe(0);
+
+    allow = true;
+    let linkAfterRevoke = 0;
+    const realOpen = fs.open;
+    const realLink = fs.link;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      const fh = await realOpen(target, flags, mode);
+      if (allow && String(target).includes('com.example.browser.lock.candidate-')) allow = false;
+      return fh;
+    });
+    const linkSpy = vi.spyOn(fs, 'link').mockImplementation(async (existingPath, newPath) => {
+      if (!allow) linkAfterRevoke += 1;
+      return realLink(existingPath, newPath);
+    });
+    const binding2 = createNativeBinding(options);
+    try {
+      expect(await binding2.install(18833, [EXT], {
+        admit: () => { if (!allow) throw new Error('held during lock candidate open'); },
+      })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      openSpy.mockRestore();
+      linkSpy.mockRestore();
+    }
+    expect(allow).toBe(false);
+    expect(linkAfterRevoke).toBe(0);
+    expect(await fs.stat(path.join(root, 'com.example.browser.lock')).catch(() => null)).toBeNull();
+    const leftovers = await fs.readdir(root).catch(() => [] as string[]);
+    expect(leftovers.filter((name) => name.includes('.candidate-'))).toEqual([]);
+  });
+
+  it('keeps the external manifest and its backing registration when a first install is refused after the rename', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const secondProfile = path.join(dir, 'profile-2');
+    await fs.mkdir(secondProfile);
+    const firstManifest = path.join(profile, 'NativeMessagingHosts', 'com.example.browser.json');
+    const secondManifest = path.join(secondProfile, 'NativeMessagingHosts', 'com.example.browser.json');
+    const binary = path.join(root, 'cindy-browser-native');
+
+    let allow = true;
+    const realRename = fs.rename;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      await realRename(oldPath, newPath);
+      if (allow && String(newPath) === firstManifest) allow = false;
+    });
+    const binding = createNativeBinding({
+      hostName: 'com.example.browser', binaryDir, root,
+      profiles: [profile, secondProfile], platform: 'darwin', arch: 'arm64',
+    });
+    try {
+      expect(await binding.install(18834, [EXT], {
+        admit: () => { if (!allow) throw new Error('revoked right after first manifest rename'); },
+      })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      renameSpy.mockRestore();
+    }
+    expect(allow).toBe(false);
+    expect(binding.status()).toBe('unavailable');
+    expect(await fs.stat(path.join(root, 'connections', '18834.json')).catch(() => null)).toBeNull();
+    expect(JSON.parse(await fs.readFile(firstManifest, 'utf8')).path).toBe(binary);
+    expect(await fs.stat(secondManifest).catch(() => null)).toBeNull();
+    expect(JSON.parse(await fs.readFile(path.join(root, 'com.example.browser.json'), 'utf8')).path)
+      .toBe(binary);
+    expect((await fs.stat(binary)).isFile()).toBe(true);
+  });
+
+  it('preserves another live binding registration when a second install is revoked mid-way', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const secondProfile = path.join(dir, 'profile-2');
+    await fs.mkdir(secondProfile);
+    const firstManifest = path.join(profile, 'NativeMessagingHosts', 'com.example.browser.json');
+
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const livePort = (server.address() as net.AddressInfo).port;
+    const live = createNativeBinding({
+      hostName: 'com.example.browser', binaryDir, root,
+      profiles: [profile], platform: 'darwin', arch: 'arm64',
+    });
+    expect(await live.install(livePort, [EXT])).toEqual({ ok: true });
+
+    let allow = true;
+    const realRename = fs.rename;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      await realRename(oldPath, newPath);
+      if (allow && String(newPath) === firstManifest) allow = false;
+    });
+    const contender = createNativeBinding({
+      hostName: 'com.example.browser', binaryDir, root,
+      profiles: [profile, secondProfile], platform: 'darwin', arch: 'arm64',
+    });
+    try {
+      expect(await contender.install(18835, ['b'.repeat(32)], {
+        admit: () => { if (!allow) throw new Error('revoked after updating shared manifest'); },
+      })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      renameSpy.mockRestore();
+    }
+    expect(await fs.stat(path.join(root, 'connections', '18835.json')).catch(() => null)).toBeNull();
+    expect(JSON.parse(await fs.readFile(path.join(root, 'connections', `${livePort}.json`), 'utf8')).token).toBe(live.token);
+    expect(JSON.parse(await fs.readFile(firstManifest, 'utf8')).path).toBe(path.join(root, 'cindy-browser-native'));
+    expect(JSON.parse(await fs.readFile(path.join(root, 'com.example.browser.json'), 'utf8')).path).toBe(
+      path.join(root, 'cindy-browser-native'),
+    );
+    await live.close();
+  });
+});
+
+describe('native-binding · 回滚所有权', () => {
+  const HOST = 'com.example.browser';
+  const registryKeys = [
+    'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\' + HOST,
+    'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\' + HOST,
+    'HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\' + HOST,
+  ];
+
+  function windowsRegistryFixture(initial: (string | null)[]) {
+    const registry = new Map<string, string | null>(
+      registryKeys.map((key, index) => [key, initial[index] ?? null]),
+    );
+    const calls: string[][] = [];
+    const run = vi.fn(async (_file: string, args: string[]) => {
+      calls.push(args);
+      if (args[0] === 'ADD') {
+        const valueIndex = args.indexOf('/d');
+        registry.set(args[1] ?? '', valueIndex >= 0 ? args[valueIndex + 1] ?? null : null);
+        return {};
+      }
+      if (args[0] === 'DELETE') {
+        if (args[2] === '/ve') registry.set(args[1] ?? '', null);
+        else registry.delete(args[1] ?? '');
+        return {};
+      }
+      return { stdout: JSON.stringify(registryKeys.map(key => ({ value: registry.get(key) ?? null }))) };
+    });
+    return { registry, calls, run };
+  }
+
+  it('keeps a still-valid connection file and manifests when the same binding is refused mid-retry', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const secondProfile = path.join(dir, 'profile-2');
+    await fs.mkdir(secondProfile);
+    const profiles = [profile, secondProfile];
+    const manifests = profiles.map(p => path.join(p, 'NativeMessagingHosts', HOST + '.json'));
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root,
+      profiles, platform: 'darwin', arch: 'arm64' });
+    expect(await binding.install(18840, [EXT])).toEqual({ ok: true });
+    const connection = path.join(root, 'connections', '18840.json');
+    const before = await fs.readFile(connection, 'utf8');
+    const beforeIdentity = await fs.lstat(connection, { bigint: true });
+    const binary = path.join(root, 'cindy-browser-native');
+
+    let allow = true;
+    const realReadFile = fs.readFile;
+    const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (target: unknown, options?: unknown) => {
+      const result = await (realReadFile as unknown as
+        (file: string, opts?: unknown) => Promise<unknown>)(String(target), options);
+      if (allow && String(target) === binary) allow = false;
+      return result;
+    }) as never);
+    try {
+      expect(await binding.install(18840, [EXT], {
+        admit: () => { if (!allow) throw new Error('held after the connection step'); },
+      })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      readSpy.mockRestore();
+    }
+    expect(allow).toBe(false);
+    const afterIdentity = await fs.lstat(connection, { bigint: true });
+    expect({ dev: afterIdentity.dev, ino: afterIdentity.ino })
+      .toEqual({ dev: beforeIdentity.dev, ino: beforeIdentity.ino });
+    expect(await fs.readFile(connection, 'utf8')).toBe(before);
+    for (const manifest of manifests)
+      expect(JSON.parse(await fs.readFile(manifest, 'utf8')).path).toBe(binary);
+    expect(JSON.parse(await fs.readFile(path.join(root, HOST + '.json'), 'utf8')).path).toBe(binary);
+    expect(binding.status()).toBe('ready');
+    await binding.close();
+    await expect(fs.access(connection)).rejects.toThrow();
+  });
+
+  it('keeps an external successor manifest written during a refused takeover and never restores over it', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const secondProfile = path.join(dir, 'profile-2');
+    await fs.mkdir(secondProfile);
+    const profiles = [profile, secondProfile];
+    const manifests = profiles.map(p => path.join(p, 'NativeMessagingHosts', HOST + '.json'));
+    const options = { hostName: HOST, binaryDir, root, profiles, platform: 'darwin' as const, arch: 'arm64' };
+    const original = createNativeBinding(options);
+    expect(await original.install(18841, [EXT])).toEqual({ ok: true });
+    const originalBinary = path.join(root, 'cindy-browser-native');
+    const originalConnection = path.join(root, 'connections', '18841.json');
+    const originalToken = JSON.parse(await fs.readFile(originalConnection, 'utf8')).token;
+
+    const takeoverKey = 'b'.repeat(64);
+    const contender = createNativeBinding({ ...options, registrationKey: takeoverKey,
+      confirmTakeover: async () => true });
+    const contenderBinary = path.join(root, takeoverKey, 'cindy-browser-native');
+    const contenderConnection = path.join(root, takeoverKey, 'connections', '18842.json');
+    const successor = JSON.stringify({ path: path.join(dir, 'external-writer-binary') });
+
+    let allow = true;
+    const realRename = fs.rename;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      await realRename(oldPath, newPath);
+      if (allow && String(newPath) === manifests[0]) {
+        allow = false;
+        await fs.writeFile(manifests[0], successor);
+      }
+    });
+    try {
+      expect(await contender.install(18842, [EXT], {
+        takeover: true,
+        admit: () => { if (!allow) throw new Error('revoked after the first profile rename'); },
+      })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      renameSpy.mockRestore();
+    }
+    expect(allow).toBe(false);
+    expect(await fs.readFile(manifests[0], 'utf8')).toBe(successor);
+    expect(JSON.parse(await fs.readFile(manifests[1], 'utf8')).path).toBe(originalBinary);
+    expect(JSON.parse(await fs.readFile(path.join(root, HOST + '.json'), 'utf8')).path)
+      .toBe(originalBinary);
+    expect(await fs.stat(contenderConnection).catch(() => null)).toBeNull();
+    expect(await fs.stat(contenderBinary).catch(() => null)).toBeNull();
+    expect(contender.status()).toBe('unavailable');
+    expect(JSON.parse(await fs.readFile(originalConnection, 'utf8')).token).toBe(originalToken);
+    await original.close();
+  });
+
+  it('keeps the shared registration and binary when an external manifest still names the refused takeover', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const secondProfile = path.join(dir, 'profile-2');
+    await fs.mkdir(secondProfile);
+    const profiles = [profile, secondProfile];
+    const manifests = profiles.map(p => path.join(p, 'NativeMessagingHosts', HOST + '.json'));
+    const options = { hostName: HOST, binaryDir, root, profiles, platform: 'darwin' as const, arch: 'arm64' };
+    const original = createNativeBinding(options);
+    expect(await original.install(18842, [EXT])).toEqual({ ok: true });
+    const originalBinary = path.join(root, 'cindy-browser-native');
+
+    const takeoverKey = 'b'.repeat(64);
+    const contender = createNativeBinding({ ...options, registrationKey: takeoverKey,
+      confirmTakeover: async () => true });
+    const contenderBinary = path.join(root, takeoverKey, 'cindy-browser-native');
+    const contenderConnection = path.join(root, takeoverKey, 'connections', '18843.json');
+
+    let allow = true;
+    const realRename = fs.rename;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      await realRename(oldPath, newPath);
+      if (allow && String(newPath) === manifests[0]) allow = false;
+    });
+    try {
+      expect(await contender.install(18843, [EXT], {
+        takeover: true,
+        admit: () => { if (!allow) throw new Error('revoked after the first profile rename'); },
+      })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      renameSpy.mockRestore();
+    }
+    expect(allow).toBe(false);
+    expect(JSON.parse(await fs.readFile(manifests[0], 'utf8')).path).toBe(contenderBinary);
+    expect(JSON.parse(await fs.readFile(manifests[1], 'utf8')).path).toBe(originalBinary);
+    expect(JSON.parse(await fs.readFile(path.join(root, HOST + '.json'), 'utf8')).path)
+      .toBe(contenderBinary);
+    expect((await fs.stat(contenderBinary)).isFile()).toBe(true);
+    expect(await fs.stat(contenderConnection).catch(() => null)).toBeNull();
+    expect(contender.status()).toBe('unavailable');
+    await original.close();
+  });
+
+  it('leaves a registry default value written by a later writer untouched during rollback', async () => {
+    const { dir, binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'));
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'fixture');
+    const foreignManifest = path.join(dir, 'foreign.json');
+    await fs.writeFile(foreignManifest, JSON.stringify({ path: path.join(dir, 'foreign.exe') }));
+    const registration = path.join(root, HOST + '.json');
+    const successor = path.join(dir, 'successor', 'manifest.json');
+    const { registry, calls, run } = windowsRegistryFixture([foreignManifest, null, null]);
+    const key0 = registryKeys[0];
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root, platform: 'win32', arch: 'x64',
+      run, confirmTakeover: async () => true,
+      loadWindowsManifestReader: async () => key => registry.get(key) ?? null });
+
+    let rewritten = false;
+    const result = await binding.install(18843, [EXT], {
+      takeover: true,
+      admit: () => {
+        if (rewritten || registry.get(key0) !== registration) return;
+        rewritten = true;
+        registry.set(key0, successor);
+        throw new Error('successor wrote the key');
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    expect(rewritten).toBe(true);
+    expect(registry.get(key0)).toBe(successor);
+    expect(calls.some(args => args[0] === 'DELETE' && args[1] === key0)).toBe(false);
+    expect(calls.some(args => args[0] === 'ADD' && args[1] === key0 &&
+      args[args.indexOf('/d') + 1] === successor)).toBe(false);
+  });
+
+  it('restores the previous registry default value and only withdraws the default when there was none', async () => {
+    const { dir, binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'));
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'fixture');
+    const foreignManifest = path.join(dir, 'foreign.json');
+    await fs.writeFile(foreignManifest, JSON.stringify({ path: path.join(dir, 'foreign.exe') }));
+    const registration = path.join(root, HOST + '.json');
+    const { registry, calls, run } = windowsRegistryFixture([foreignManifest, null, null]);
+    const key0 = registryKeys[0];
+    const key1 = registryKeys[1];
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root, platform: 'win32', arch: 'x64',
+      run, confirmTakeover: async () => true,
+      loadWindowsManifestReader: async () => key => registry.get(key) ?? null });
+
+    const result = await binding.install(18844, [EXT], {
+      takeover: true,
+      admit: () => { if (registry.get(key1) === registration) throw new Error('held after two ADDs'); },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    expect(registry.get(key0)).toBe(foreignManifest);
+    expect(registry.get(key1)).toBeNull();
+    expect(calls.some(args => args[0] === 'ADD' && args[1] === key0 &&
+      args[args.indexOf('/d') + 1] === foreignManifest)).toBe(true);
+    expect(calls.some(args => args[0] === 'DELETE' && args[1] === key1 && args[2] === '/ve')).toBe(true);
+    expect(calls.some(args => args[0] === 'DELETE' && args[1] === key0)).toBe(false);
+  });
+
+  it('re-reads each registry key so a successor that rewrites the next key mid-rollback survives', async () => {
+    const { binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'));
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'fixture');
+    const registration = path.join(root, HOST + '.json');
+    const successor = path.join(root, 'successor.json');
+    const { registry, calls, run } = windowsRegistryFixture([null, null, null]);
+    const key0 = registryKeys[0];
+    const key1 = registryKeys[1];
+    const key2 = registryKeys[2];
+    let rewritten = false;
+    const runWithSuccessor = vi.fn(async (file: string, args: string[]) => {
+      if (!rewritten && args[0] === 'DELETE' && args[1] === key2) {
+        rewritten = true;
+        registry.set(key1, successor);
+      }
+      return run(file, args);
+    });
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root, platform: 'win32', arch: 'x64',
+      run: runWithSuccessor, loadWindowsManifestReader: async () => key => registry.get(key) ?? null });
+
+    const result = await binding.install(18845, [EXT], {
+      admit: () => {
+        if (registry.get(key0) === registration && registry.get(key1) === registration
+            && registry.get(key2) === registration) throw new Error('held after all three ADDs');
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    expect(rewritten).toBe(true);
+    expect(registry.get(key1)).toBe(successor);
+    expect(calls.some(args => args[0] === 'DELETE' && args[1] === key1)).toBe(false);
+    expect(registry.get(key2)).toBeNull();
+    expect(registry.get(key0)).toBeNull();
+    expect(calls.some(args => args[0] === 'DELETE' && args[1] === key0 && args[2] === '/ve')).toBe(true);
+  });
+
+  it('fails closed before the first ADD when the previous registry values cannot be read', async () => {
+    const { binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'));
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'fixture');
+    const { registry, calls, run } = windowsRegistryFixture([null, null, null]);
+    let reads = 0;
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root, platform: 'win32', arch: 'x64',
+      run, loadWindowsManifestReader: async () => key => {
+        reads += 1;
+        if (reads > registryKeys.length) throw new Error('read failed');
+        return null;
+      } });
+
+    expect(await binding.install(18846, [EXT])).toMatchObject({ ok: false, reason: 'REGISTRY_READ_FAILED' });
+    expect(calls.some(args => args[0] === 'ADD')).toBe(false);
+    expect([...registry.values()].every(value => value === null)).toBe(true);
+    await expect(fs.access(path.join(root, HOST + '.json'))).rejects.toThrow();
+  });
+
+  it('does not overwrite the shared registration if it changed between the rollback check and the rename', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const secondProfile = path.join(dir, 'profile-2');
+    await fs.mkdir(secondProfile);
+    const profiles = [profile, secondProfile];
+    const manifests = profiles.map(p => path.join(p, 'NativeMessagingHosts', HOST + '.json'));
+    const options = { hostName: HOST, binaryDir, root, profiles, platform: 'darwin' as const, arch: 'arm64' };
+    const original = createNativeBinding(options);
+    expect(await original.install(18847, [EXT])).toEqual({ ok: true });
+    const originalBinary = path.join(root, 'cindy-browser-native');
+    const registration = path.join(root, HOST + '.json');
+    const successor = JSON.stringify({ path: path.join(dir, 'successor-binary') });
+
+    const contender = createNativeBinding({ ...options, registrationKey: 'c'.repeat(64),
+      confirmTakeover: async () => true });
+    let allow = true;
+    const realRename = fs.rename;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      await realRename(oldPath, newPath);
+      if (allow && String(newPath) === registration) allow = false;
+    });
+    let interfered = false;
+    const realWriteFile = fs.writeFile;
+    const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementation((async (
+      file: unknown, data: unknown, opts?: unknown,
+    ) => {
+      await (realWriteFile as unknown as (f: string, d: unknown, o?: unknown) => Promise<void>)(
+        String(file), data, opts);
+      if (!allow && !interfered && String(file).startsWith(registration + '.')
+          && String(file).endsWith('.tmp')) {
+        interfered = true;
+        await fs.writeFile(registration, successor);
+      }
+    }) as never);
+    try {
+      expect(await contender.install(18848, [EXT], {
+        takeover: true,
+        admit: () => { if (!allow) throw new Error('revoked after the shared write'); },
+      })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      renameSpy.mockRestore();
+      writeSpy.mockRestore();
+    }
+    expect(allow).toBe(false);
+    expect(interfered).toBe(true);
+    expect(await fs.readFile(registration, 'utf8')).toBe(successor);
+    expect(JSON.parse(await fs.readFile(manifests[0], 'utf8')).path).toBe(originalBinary);
+    expect(JSON.parse(await fs.readFile(manifests[1], 'utf8')).path).toBe(originalBinary);
+    await original.close();
+  });
+
+  it('never deletes an external manifest replaced concurrently after a refused first install', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const secondProfile = path.join(dir, 'profile-2');
+    await fs.mkdir(secondProfile);
+    const profiles = [profile, secondProfile];
+    const manifests = profiles.map(p => path.join(p, 'NativeMessagingHosts', HOST + '.json'));
+    const binary = path.join(root, 'cindy-browser-native');
+    const successor = JSON.stringify({ path: path.join(dir, 'external-writer-binary') });
+    const server = net.createServer();
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    const port = (server.address() as net.AddressInfo).port;
+
+    let allow = true;
+    const realRename = fs.rename;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      await realRename(oldPath, newPath);
+      if (allow && String(newPath) === manifests[0]) {
+        allow = false;
+        const replacement = manifests[0] + '.external.tmp';
+        await fs.writeFile(replacement, successor);
+        await realRename(replacement, manifests[0]);
+      }
+    });
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root, profiles,
+      platform: 'darwin', arch: 'arm64' });
+    try {
+      expect(await binding.install(port, [EXT], {
+        admit: () => { if (!allow) throw new Error('revoked after the first manifest rename'); },
+      })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      renameSpy.mockRestore();
+    }
+    expect(allow).toBe(false);
+    expect(await fs.readFile(manifests[0], 'utf8')).toBe(successor);
+    await expect(fs.access(path.join(root, HOST + '.json'))).rejects.toThrow();
+    await expect(fs.access(binary)).rejects.toThrow();
+    await expect(fs.access(path.join(root, 'connections', port + '.json'))).rejects.toThrow();
+    expect(binding.status()).toBe('unavailable');
+  });
+
+  it('keeps the shared registration and binary when an external manifest cannot be parsed', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const secondProfile = path.join(dir, 'profile-2');
+    await fs.mkdir(secondProfile);
+    const profiles = [profile, secondProfile];
+    const manifests = profiles.map(p => path.join(p, 'NativeMessagingHosts', HOST + '.json'));
+    const binary = path.join(root, 'cindy-browser-native');
+
+    let allow = true;
+    const realRename = fs.rename;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      await realRename(oldPath, newPath);
+      if (allow && String(newPath) === manifests[0]) {
+        allow = false;
+        await fs.writeFile(manifests[0], JSON.stringify({ path: path.join(dir, 'external-binary') }));
+        await fs.mkdir(path.dirname(manifests[1]), { recursive: true });
+        await fs.writeFile(manifests[1], '{not json');
+      }
+    });
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root, profiles,
+      platform: 'darwin', arch: 'arm64' });
+    try {
+      expect(await binding.install(18853, [EXT], {
+        admit: () => { if (!allow) throw new Error('revoked after the first manifest rename'); },
+      })).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    } finally {
+      renameSpy.mockRestore();
+    }
+    expect(allow).toBe(false);
+    expect(JSON.parse(await fs.readFile(path.join(root, HOST + '.json'), 'utf8')).path).toBe(binary);
+    expect((await fs.stat(binary)).isFile()).toBe(true);
+    expect(await fs.stat(path.join(root, 'connections', '18853.json')).catch(() => null)).toBeNull();
+    expect(binding.status()).toBe('unavailable');
+  });
+
+  it('settles a registry key whose ADD landed but timed out because it is recorded first', async () => {
+    const { binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'));
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'fixture');
+    const registration = path.join(root, HOST + '.json');
+    const { registry, calls, run } = windowsRegistryFixture([null, null, null]);
+    const key0 = registryKeys[0];
+    const key1 = registryKeys[1];
+    let timedOut = false;
+    const runWithTimeout = vi.fn(async (file: string, args: string[]) => {
+      if (!timedOut && args[0] === 'ADD' && args[1] === key1) {
+        timedOut = true;
+        registry.set(key1, registration);
+        throw Object.assign(new Error('deadline'), { killed: true });
+      }
+      return run(file, args);
+    });
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root, platform: 'win32', arch: 'x64',
+      run: runWithTimeout, loadWindowsManifestReader: async () => key => registry.get(key) ?? null });
+
+    expect((await binding.install(18849, [EXT])).ok).toBe(false);
+    expect(timedOut).toBe(true);
+    expect(registry.get(key1)).toBeNull();
+    expect(registry.get(key0)).toBeNull();
+    expect(calls.some(args => args[0] === 'DELETE' && args[1] === key1 && args[2] === '/ve')).toBe(true);
+  });
+
+  it('keeps the shared registration and binary when the rollback cannot re-read the registry', async () => {
+    const { binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'));
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'fixture');
+    const registration = path.join(root, HOST + '.json');
+    const binary = path.join(root, 'cindy-browser-native.exe');
+    const { registry, calls, run } = windowsRegistryFixture([null, null, null]);
+    let reads = 0;
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root, platform: 'win32', arch: 'x64',
+      run, loadWindowsManifestReader: async () => key => {
+        reads += 1;
+        if (reads > registryKeys.length * 2) throw new Error('registry unavailable');
+        return registry.get(key) ?? null;
+      } });
+
+    const result = await binding.install(18850, [EXT], {
+      admit: () => {
+        if (registryKeys.every(name => registry.get(name) === registration))
+          throw new Error('held after all three ADDs');
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'ADMISSION_REFUSED' });
+    expect(calls.some(args => args[0] === 'DELETE')).toBe(false);
+    expect(JSON.parse(await fs.readFile(registration, 'utf8')).path).toBe(binary);
+    expect((await fs.stat(binary)).isFile()).toBe(true);
+  });
+
+  it.each([
+    ['an empty object', [{}, {}, {}]],
+    ['a non-string value', [{ value: 123 }, { value: null }, { value: null }]],
+  ])('fails closed when the registry reader answers %s', async (_label, payload) => {
+    const { binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'));
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'fixture');
+    const calls: string[][] = [];
+    const run = vi.fn(async (_file: string, args: string[]) => {
+      calls.push(args);
+      const encoded = args[args.indexOf('-EncodedCommand') + 1];
+      const script = encoded ? Buffer.from(encoded, 'base64').toString('utf16le') : '';
+      if (script.includes('pscustomobject')) return { stdout: JSON.stringify(payload) };
+      return { stdout: JSON.stringify([]) };
+    });
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root, platform: 'win32', arch: 'x64', run });
+
+    expect(await binding.install(18851, [EXT])).toMatchObject({ ok: false, reason: 'REGISTRY_READ_FAILED' });
+    expect(calls.filter(args => args[0] === 'ADD')).toHaveLength(0);
+    await expect(fs.access(path.join(root, HOST + '.json'))).rejects.toThrow();
   });
 });

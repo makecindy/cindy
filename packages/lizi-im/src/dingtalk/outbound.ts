@@ -1,3 +1,5 @@
+import { tt } from "../transportText.js";
+
 export interface RemoteMarkdownImage {
   alt: string;
   url: string;
@@ -15,7 +17,6 @@ function isSafePublicImageUrl(value: string): boolean {
   }
 }
 
-/** Collect unique HTTPS image references without fetching them. */
 export function collectRemoteMarkdownImages(
   text: string,
   limit: number,
@@ -30,15 +31,13 @@ export function collectRemoteMarkdownImages(
   return Array.from(images.values());
 }
 
-/**
- * Replace only images that were successfully uploaded. Failed downloads retain
- * the original Markdown URL as a usable fallback.
- */
 export function replaceUploadedRemoteImages(
   text: string,
   uploadedUrls: ReadonlySet<string>,
 ): string {
   return text.replace(REMOTE_MARKDOWN_IMAGE, (raw, alt: string, url: string) =>
-    uploadedUrls.has(url) ? alt.trim() || "图片" : raw,
+    uploadedUrls.has(url)
+      ? alt.trim() || tt("imBot.text.transport.dingtalk.uploadedImageAlt", "图片")
+      : raw,
   );
 }

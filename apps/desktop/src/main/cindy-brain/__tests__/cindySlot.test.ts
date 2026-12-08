@@ -1,11 +1,3 @@
-/**
- * cindySlot.test.ts — cindy 槽代办单测(纯 DI,无 Electron)。
- * 覆盖:载荷校验、卡槽资格审(未声明 cindy 槽即拒)、happy path 记账链路、
- * 生成失败折叠为结构化拒绝、每意识在途单数闸门、模型白名单、
- * 改图(归属校验/指纹形状/张数上限)、寄存(#784:能力详单、魔数验型、
- * 单次上限、频控令牌桶、配额硬顶、撤回幂等、不进产物账)。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -17,7 +9,10 @@ import { getActiveCatalog, setActiveCatalog, setOpenAiImagesApiKeyConfigured } f
 import { deriveCindyMediaConfig } from '../cindyMediaCatalog.js';
 
 import { GhostCindySlot, type CindySlotDeps } from '../cindySlot';
+import { GhostPipeDispatcher } from '../pipeDispatcher';
 import { sniffMediaMime } from '../../cindy-media/sniffMediaMime';
+import { probeImageSize } from '../imageProbe.js';
+import type { LegacyMediaResult } from '../../cindy-media/legacyMediaInvocation.js';
 import {
   GHOST_CINDY_DEPOSIT_BURST,
   GHOST_CINDY_DEPOSIT_MAX_BYTES,
@@ -36,6 +31,7 @@ function fakeGhost(
       media?: string[];
       text?: string[];
       embed?: string[];
+      models?: string[];
       search?: string[];
       oneshotModel?: string;
     } | null;
@@ -50,7 +46,6 @@ function fakeGhost(
       kind: 'chip',
       entry: 'main.js',
       tools: [{ name: 'gen_image', description: '生成图片' }],
-      // null = 模拟老包缺详单;undefined = 默认全能力(image + video + media)。
       ...(overrides.cindy === false || overrides.model === null
         ? {}
         : {
@@ -63,11 +58,28 @@ function fakeGhost(
           }),
     },
     dir: '/fake/brain/art',
+    approval: { state: 'approved', revision: 'test-revision' },
     enabled: overrides.enabled ?? true,
   } as InstalledGhost;
 }
 
-function makeSlot(overrides: Partial<CindySlotDeps> = {}): {
+type MediaFixture = {
+  buffer: Uint8Array; mimeType: string;
+  videoParams?: LegacyMediaResult['videoParams'];
+};
+type FixtureParams = {
+  prompt: string; model: string; providerId?: string; imagePaths?: string[];
+  aspectRatio?: string; refMode?: string; duration?: number;
+  resolution?: string; ratio?: string; fps?: number; audio?: boolean;
+};
+type FixtureDeps = Partial<CindySlotDeps> & {
+  generateImage?: (params: FixtureParams) => Promise<MediaFixture>;
+  editImage?: (params: FixtureParams) => Promise<MediaFixture>;
+  generateVideo?: (params: FixtureParams) => Promise<MediaFixture>;
+  editVideo?: (params: FixtureParams) => Promise<MediaFixture>;
+};
+
+function makeSlot(overrides: FixtureDeps = {}): {
   slot: GhostCindySlot;
   generateImage: ReturnType<typeof vi.fn>;
   editImage: ReturnType<typeof vi.fn>;
@@ -104,7 +116,6 @@ function makeSlot(overrides: Partial<CindySlotDeps> = {}): {
     mimeType: 'video/mp4',
     videoParams: { durationSeconds: 4, resolution: '720p', ratio: '16:9', fps: 24 },
   }));
-  // 按型号能力校验的数据源:仿 seedance 的支持集(时长 4/6/8/10,无 5 秒)。
   const videoCapabilities = vi.fn((model: string) =>
     model.startsWith('seedance')
       ? {
@@ -118,7 +129,9 @@ function makeSlot(overrides: Partial<CindySlotDeps> = {}): {
       : null,
   );
   const imageCapabilities = vi.fn(() => null);
-  const resolveOwnedMedia = vi.fn(async (_ghostId: string, hash: string) => `/disk/${hash}.png`);
+  const resolveOwnedMedia = vi.fn(async (_ghostId: string, hash: string) => ({
+    absPath: `/disk/${hash}.png`, url: `cindy-media://blobs/${hash}.png`,
+  }));
   const getImageConfig = vi.fn(() => ({
     models: [
     { id: 'gpt-image-2', label: 'GPT Image 2' },
@@ -139,8 +152,6 @@ function makeSlot(overrides: Partial<CindySlotDeps> = {}): {
     hash: 'a'.repeat(64),
     ext: '.png',
   }));
-  // 寄存三件套的缺省替身:真实魔数识别(不放水,类型判定的真行为要被测到),
-  // 落仓/配额/撤回用可控假件。
   const sniffDepositMime = vi.fn((buffer: Uint8Array) => sniffMediaMime(buffer));
   const depositMedia = vi.fn(
     async (params: { buffer: Uint8Array; mimeType: string }) => ({
@@ -170,10 +181,32 @@ function makeSlot(overrides: Partial<CindySlotDeps> = {}): {
     getGhost: () => fakeGhost(),
     getOwnerScopeKey: () => 'cloud:test-owner:1',
     isOwnerBoundaryPending: () => false,
-    generateImage,
-    editImage,
-    generateVideo,
-    editVideo,
+    invokeMedia: async (request) => {
+      const params: FixtureParams = {
+        prompt: request.prompt, model: request.model,
+        ...(request.providerId ? { providerId: request.providerId } : {}),
+        ...(request.aspectRatio !== undefined ? { aspectRatio: request.aspectRatio } : {}),
+        ...(request.kind.startsWith('edit_') ? { imagePaths: request.imagePaths } : {}),
+        ...(request.refMode ? { refMode: request.refMode } : {}),
+      };
+      for (const key of ['duration', 'resolution', 'ratio', 'fps', 'audio'] as const) {
+        if (request[key] !== undefined) Object.assign(params, { [key]: request[key] });
+      }
+      const generators = {
+        gen_image: overrides.generateImage ?? generateImage,
+        edit_image: overrides.editImage ?? editImage,
+        gen_video: overrides.generateVideo ?? generateVideo,
+        edit_video: overrides.editVideo ?? editVideo,
+      };
+      const generated = await generators[request.kind](params);
+      const dims = request.kind.endsWith('image') ? probeImageSize(generated.buffer) : null;
+      return {
+        url: 'cindy-media://blobs/abc.png', hash: 'a'.repeat(64), ext: '.png',
+        mimeType: generated.mimeType, bytes: generated.buffer.byteLength,
+        ...(dims ?? {}),
+        ...('videoParams' in generated ? { videoParams: generated.videoParams } : {}),
+      };
+    },
     resolveOwnedMedia,
     getImageConfig,
     getVideoConfig,
@@ -213,6 +246,44 @@ function makeSlot(overrides: Partial<CindySlotDeps> = {}): {
 const REQ = { type: 'cindy-request', kind: 'gen_image', prompt: '一只猫' };
 const HASH_S = '5'.repeat(64);
 const EDIT_REQ = { type: 'cindy-request', kind: 'edit_image', prompt: '加顶帽子', hashes: [HASH_S] };
+
+describe('Core 媒体兼容入口', () => {
+  it('改图把归属校验得到的受管引用交给 Core，保留视频适配器所需的路径', async () => {
+    const url = `cindy-media://blobs/${HASH_S}.png`;
+    const output = { url, hash: HASH_S, ext: '.png', mimeType: 'image/png', bytes: 1 };
+    const invokeMedia = vi.fn(async () => output);
+    const { slot } = makeSlot({
+      invokeMedia,
+      resolveOwnedMedia: vi.fn(async () => ({ absPath: '/disk/source.png', url })),
+    });
+    expect(await slot.handleModelRequest('art', {
+      kind: 'edit_image', prompt: '换成蓝色', hashes: [HASH_S],
+    })).toMatchObject({ ok: true });
+    expect(invokeMedia).toHaveBeenCalledWith(expect.objectContaining({
+      imagePaths: ['/disk/source.png'], imageRefs: [url],
+    }));
+  });
+
+  it('保留 Core 已入仓的结果，不要求再次生成图片字节', async () => {
+    const media = {
+      url: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+      hash: 'a'.repeat(64), ext: '.png', mimeType: 'image/png',
+      bytes: 1024, width: 512, height: 512,
+    };
+    const invokeMedia = vi.fn(async () => media);
+    const saveGhostMedia = vi.fn(async () => media);
+    const { slot, generateImage } = makeSlot({
+      invokeMedia, saveGhostMedia,
+    } as unknown as Partial<CindySlotDeps>);
+
+    expect(await slot.handleModelRequest('art', REQ)).toMatchObject({
+      ok: true, url: media.url, hash: media.hash, width: 512, height: 512,
+    });
+    expect(invokeMedia).toHaveBeenCalledOnce();
+    expect(generateImage).not.toHaveBeenCalled();
+    expect(saveGhostMedia).toHaveBeenCalledWith(expect.objectContaining({ media }));
+  });
+});
 
 describe('载荷校验', () => {
   it('未知 kind / 空 prompt / 超长 prompt → 结构化拒绝', async () => {
@@ -297,7 +368,6 @@ describe('载荷校验', () => {
     await slot.handleModelRequest('art', { ...REQ, tier: 'best' });
     expect(generateImage).toHaveBeenLastCalledWith({ prompt: '一只猫', model: 'gpt-image-2' });
 
-    // 用户显式点名压过意识的档位意图。
     await slot.handleModelRequest('art', { ...REQ, tier: 'draft', model: 'gpt-image-2' });
     expect(generateImage).toHaveBeenLastCalledWith({ prompt: '一只猫', model: 'gpt-image-2' });
 
@@ -316,7 +386,6 @@ describe('载荷校验', () => {
       aspectRatio: '3:2',
     });
 
-    // 不传 = 与老协议同形(连键都没有),后端走缺省 auto。
     await slot.handleModelRequest('art', REQ);
     expect(generateImage).toHaveBeenLastCalledWith({ prompt: '一只猫', model: 'gpt-image-2' });
 
@@ -337,7 +406,6 @@ describe('载荷校验', () => {
       aspectRatio: '1:1',
     });
 
-    // 不传 = 与老协议同形(连键都没有),后端 auto = 跟随源图画幅。
     await slot.handleModelRequest('art', EDIT_REQ);
     expect(editImage).toHaveBeenLastCalledWith({
       prompt: '加顶帽子',
@@ -498,6 +566,55 @@ describe('Cindy Web Search', () => {
     expect(switching.settlePipeCallClaim).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [false, true, 'UPSTREAM_UNAVAILABLE'],
+    [false, false, 'NOT_CONFIGURED'],
+    [true, true, 'NOT_CONFIGURED'],
+  ] as const)('搜索未就绪 NOT_CONFIGURED、模型服务就绪=%s、凭证暂时不可用=%s → %s', async (ready, transient, errorCode) => {
+    const { slot, settlePipeCallClaim } = makeSlot({
+      getGhost: searchGhost,
+      searchWeb: vi.fn(async () => ({
+        ok: false as const,
+        errorCode: 'NOT_CONFIGURED' as const,
+        message: '搜索尚未就绪',
+        requestStarted: false,
+      })),
+      isModelAccessReady: () => ready,
+      isModelAccessTransientlyUnavailable: () => transient,
+    });
+    expect(await slot.handleModelRequest('art', SEARCH_REQ)).toMatchObject({ ok: false, errorCode });
+    expect(settlePipeCallClaim).toHaveBeenLastCalledWith(
+      'art',
+      'call-search-1',
+      'research',
+      'cindy.search.web',
+      expect.stringMatching(/^[a-f0-9]{64}$/),
+      true,
+    );
+  });
+
+  it('搜索出网前凭证暂时不可用、返回前凭证已写入 → 仍按临时状态回 UPSTREAM_UNAVAILABLE', async () => {
+    let provisioning = true;
+    const { slot } = makeSlot({
+      getGhost: searchGhost,
+      searchWeb: vi.fn(async () => {
+        provisioning = false;
+        return {
+          ok: false as const,
+          errorCode: 'NOT_CONFIGURED' as const,
+          message: '搜索尚未就绪',
+          requestStarted: false,
+        };
+      }),
+      isModelAccessReady: () => !provisioning,
+      isModelAccessTransientlyUnavailable: () => provisioning,
+    });
+    expect(await slot.handleModelRequest('art', SEARCH_REQ)).toMatchObject({
+      ok: false,
+      errorCode: 'UPSTREAM_UNAVAILABLE',
+    });
+  });
+
   it('仅明确未出网的失败允许重试；已出网错误保留错误码并消费 binding', async () => {
     const notStartedSearch = vi.fn(async () => ({
       ok: false as const,
@@ -576,10 +693,8 @@ describe('视频画面参数', () => {
       fps: 24,
     });
 
-    // 一项都不传 = 老协议逐字节同形(连键都没有),后端走型号出厂默认。
     const bare = await slot.handleModelRequest('art', VIDEO_REQ);
     expect(generateVideo).toHaveBeenLastCalledWith({ prompt: '一只猫奔跑', model: 'seedance-fast' });
-    // 回执照样带回来(注入实现给了就透传),意识据此判断参数是否兑现。
     expect(bare).toMatchObject({
       ok: true,
       videoParams: { durationSeconds: 4, resolution: '720p', ratio: '16:9', fps: 24 },
@@ -589,8 +704,6 @@ describe('视频画面参数', () => {
   it('音频开关三态:不传时载荷里连键都没有,true/false 各自原样透传', async () => {
     const { slot, generateVideo } = makeSlot();
 
-    // 不传 = 存量行为:载荷里没有 audio 键,链上一路不向上游提音频。
-    // 这条是本字段的兼容底线——挂了就意味着存量插件的产出被改了。
     await slot.handleModelRequest('art', VIDEO_REQ);
     expect(generateVideo).toHaveBeenLastCalledWith({ prompt: '一只猫奔跑', model: 'seedance-fast' });
 
@@ -629,7 +742,6 @@ describe('视频画面参数', () => {
   });
 
   it('型号没有音频开关:显式传即明拒;不传照旧放行', async () => {
-    // happyhorse 的真实形态:接入的三个变体都没有音频旋钮。
     const videoCapabilities = vi.fn(() => ({
       durations: [5],
       resolutions: ['720p', '1080p'],
@@ -642,11 +754,9 @@ describe('视频画面参数', () => {
 
     const denied = await slot.handleModelRequest('art', { ...VIDEO_REQ, audio: true });
     expect(denied).toMatchObject({ ok: false });
-    // 拒绝话术要给出路(不传即按型号默认),不是光说一句不支持。
     expect((denied as { message: string }).message).toContain('不传');
     expect(generateVideo).not.toHaveBeenCalled();
 
-    // 不传的单子不受影响:没有音频能力的型号照样能出片。
     const ok = await slot.handleModelRequest('art', VIDEO_REQ);
     expect(ok).toMatchObject({ ok: true });
     expect(generateVideo).toHaveBeenLastCalledWith({ prompt: '一只猫奔跑', model: 'seedance-fast' });
@@ -688,7 +798,6 @@ describe('视频画面参数', () => {
       prompt: '让它动起来',
       model: 'seedance-fast',
       imagePaths: [`/disk/${HASH_S}.png`],
-      // refMode 有缺省值(不是"传了才出现"的可选键),始终随载荷下发
       refMode: 'first_and_last_frame',
       resolution: '480p',
     });
@@ -715,7 +824,6 @@ describe('视频画面参数', () => {
 
   it('按型号二次校验:型号不支持的时长明拒,话术带该型号可用值', async () => {
     const { slot, generateVideo } = makeSlot();
-    // 5 秒在协议层粗筛内,但仿 seedance 的支持集是 4/6/8/10。
     const bad = await slot.handleModelRequest('art', { ...VIDEO_REQ, duration: 5 });
     expect(bad).toMatchObject({ ok: false });
     expect((bad as { message: string }).message).toContain('4 / 6 / 8 / 10');
@@ -764,7 +872,6 @@ describe('目录空清单 = 能力暂不可用', () => {
     expect((bad as { message: string }).message).toContain('视频');
     expect(generateVideo).not.toHaveBeenCalled();
 
-    // 图像清单还在 → 照常干活(降级只影响空的那个类目)。
     expect(await slot.handleModelRequest('art', REQ)).toMatchObject({ ok: true });
     expect(generateImage).toHaveBeenCalledTimes(1);
   });
@@ -785,6 +892,28 @@ describe('目录空清单 = 能力暂不可用', () => {
     expect(editImage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [false, false, false, 'NO_CANDIDATE', 'Cindy 模型服务未登录'],
+    [true, false, false, undefined, '模型目录暂时取不到'],
+    [false, true, false, undefined, '模型目录暂时取不到'],
+    [false, false, true, undefined, '模型目录暂时取不到'],
+  ] as const)('图像清单空、模型服务就绪=%s、账号切换中=%s、凭证暂时不可用=%s → 对因的拒单', async (ready, switching, provisioning, errorCode, text) => {
+    const { slot, generateImage } = makeSlot({
+      getImageConfig: vi.fn(() => EMPTY_CONFIG) as unknown as CindySlotDeps['getImageConfig'],
+      isModelAccessReady: () => ready,
+      isModelAccessTransientlyUnavailable: () => provisioning,
+      isOwnerBoundaryPending: () => switching,
+    });
+    const result = (await slot.handleModelRequest('art', REQ)) as {
+      ok: boolean;
+      message: string;
+      errorCode?: string;
+    };
+    expect(result).toMatchObject({ ok: false });
+    expect(result.errorCode).toBe(errorCode);
+    expect(result.message).toContain(text);
+    expect(generateImage).not.toHaveBeenCalled();
+  });
 });
 
 describe('媒体选型没有逐插件覆盖(2026-10 起只走系统默认)', () => {
@@ -812,7 +941,9 @@ describe('视频代办(gen_video / edit_video)', () => {
     expect(r).toMatchObject({ ok: true, model: 'seedance-fast', modelLabel: 'Seedance 快速' });
     expect(getVideoConfig).toHaveBeenCalledWith('generate');
     expect(generateVideo).toHaveBeenCalledWith({ prompt: '一只猫奔跑', model: 'seedance-fast' });
-    expect(saveGhostMedia).toHaveBeenCalledWith(expect.objectContaining({ mimeType: 'video/mp4' }));
+    expect(saveGhostMedia).toHaveBeenCalledWith(expect.objectContaining({
+      media: expect.objectContaining({ mimeType: 'video/mp4' }),
+    }));
   });
 
   it('tier 档位查视频翻译表(best → seedance-pro);失效点名回落默认', async () => {
@@ -842,7 +973,6 @@ describe('视频代办(gen_video / edit_video)', () => {
       prompt: '让它动起来',
       model: 'seedance-fast',
       imagePaths: [`/disk/${HASH_S}.png`],
-      // 不传 refMode 的老调用方落首尾帧
       refMode: 'first_and_last_frame',
     });
     const over = await slot.handleModelRequest('art', {
@@ -894,7 +1024,6 @@ describe('视频代办(gen_video / edit_video)', () => {
         resolutions: ['720p'],
         ratios: ['16:9'],
         fps: [24],
-        // 只有首尾帧用法
         maxImagesByRefMode: { first_and_last_frame: 1 },
       })) as unknown as CindySlotDeps['videoCapabilities'],
     });
@@ -920,7 +1049,6 @@ describe('视频代办(gen_video / edit_video)', () => {
         maxImagesByRefMode: { first_and_last_frame: 1, reference_image: 9 },
       })) as unknown as CindySlotDeps['videoCapabilities'],
     });
-    // 协议层首尾帧上限是 2,这个型号只吃 1 张(happyhorse i2v 的情形)
     const r = await slot.handleModelRequest('art', {
       type: 'cindy-request',
       kind: 'edit_video',
@@ -1008,7 +1136,6 @@ describe('代办链路', () => {
       url: 'cindy-media://blobs/abc.png',
       hash: 'a'.repeat(64),
       ext: '.png',
-      // 实际选型随结果回传(主机权威信息,意识 note/用户可见)。
       model: 'gpt-image-2',
       modelLabel: 'GPT Image 2',
     });
@@ -1016,7 +1143,7 @@ describe('代办链路', () => {
     expect(saveGhostMedia).toHaveBeenCalledWith(
       expect.objectContaining({
         ghostId: 'art',
-        mimeType: 'image/png',
+        media: expect.objectContaining({ mimeType: 'image/png' }),
         ownerScopeKey: 'cloud:test-owner:1',
       }),
     );
@@ -1042,9 +1169,6 @@ describe('代办链路', () => {
   });
 
   it('生成期间 Ghost durable owner 变为 mismatch 时不保存产物', async () => {
-    // 模拟另一实例改写全局 durable Ghost projection owner:进程内 boundaryDepth
-    // 与 owner scope key 都不变,但 Ghost 专属边界(isOwnerBoundaryPending 已含
-    // durable owner 检查)在任务执行中变 pending,在途任务必须收口。
     let boundaryPending = false;
     const saveGhostMedia = vi.fn();
     const { slot } = makeSlot({
@@ -1087,7 +1211,6 @@ describe('代办链路', () => {
   });
 
   it('图片代办附带像素宽高(字节头可解析时);探测不出则缺省', async () => {
-    // 最小 PNG 头(1024×1536):签名 + IHDR。
     const png = new Uint8Array(24);
     png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
     png.set([0x00, 0x00, 0x00, 0x0d], 8);
@@ -1100,7 +1223,6 @@ describe('代办链路', () => {
     const r = await withDims.slot.handleModelRequest('art', REQ);
     expect(r).toMatchObject({ ok: true, width: 1024, height: 1536 });
 
-    // 默认 mock buffer 不是合法图片头 → 缺省(happy path 用例的 toEqual 同时守住这点)。
     const { slot } = makeSlot();
     const r2 = await slot.handleModelRequest('art', REQ);
     expect(r2).not.toHaveProperty('width');
@@ -1120,12 +1242,11 @@ describe('代办链路', () => {
     const { slot } = makeSlot({
       generateImage: vi.fn(
         () => new Promise<{ buffer: Uint8Array; mimeType: string }>((res) => pending.push(res)),
-      ) as unknown as CindySlotDeps['generateImage'],
+      ) as unknown as NonNullable<FixtureDeps['generateImage']>,
     });
 
     const first = slot.handleModelRequest('art', REQ);
     const second = slot.handleModelRequest('art', REQ);
-    // 两单都进了生成阶段(没有谁被闸门拒掉)。
     expect(pending).toHaveLength(2);
     for (const release of pending) release({ buffer: new Uint8Array([1]), mimeType: 'image/png' });
     await expect(first).resolves.toMatchObject({ ok: true });
@@ -1136,7 +1257,7 @@ describe('代办链路', () => {
     let release: (v: { buffer: Uint8Array; mimeType: string }) => void = () => {};
     const gate = new Promise<{ buffer: Uint8Array; mimeType: string }>((res) => (release = res));
     const { slot } = makeSlot({
-      generateImage: vi.fn(() => gate) as unknown as CindySlotDeps['generateImage'],
+      generateImage: vi.fn(() => gate) as unknown as NonNullable<FixtureDeps['generateImage']>,
       getInflightLimit: vi.fn(() => 1) as unknown as CindySlotDeps['getInflightLimit'],
     });
 
@@ -1148,7 +1269,6 @@ describe('代办链路', () => {
     release({ buffer: new Uint8Array([1]), mimeType: 'image/png' });
     await expect(first).resolves.toMatchObject({ ok: true });
 
-    // 闸门复位后可再下单。
     const third = await slot.handleModelRequest('art', REQ);
     expect(third).toMatchObject({ ok: true });
   });
@@ -1158,7 +1278,7 @@ describe('代办链路', () => {
     const { slot } = makeSlot({
       generateImage: vi.fn(
         () => new Promise<{ buffer: Uint8Array; mimeType: string }>((res) => pending.push(res)),
-      ) as unknown as CindySlotDeps['generateImage'],
+      ) as unknown as NonNullable<FixtureDeps['generateImage']>,
       getInflightLimit: vi.fn(() => 2) as unknown as CindySlotDeps['getInflightLimit'],
     });
 
@@ -1225,7 +1345,6 @@ describe('改图代办(edit_image)', () => {
       imagePaths: [`/disk/${HASH_S}.png`],
     });
     expect(saveGhostMedia).toHaveBeenCalledWith(expect.objectContaining({ ghostId: 'art' }));
-    // 返回体里只有产物字符串,没有任何磁盘路径。
     expect(JSON.stringify(r)).not.toContain('/disk/');
   });
 
@@ -1277,7 +1396,7 @@ describe('改图代办(edit_image)', () => {
   it('任一源图不在本意识名下 → 整单拒(统一话术)', async () => {
     const { slot, editImage } = makeSlot({
       resolveOwnedMedia: vi.fn(async (_g: string, hash: string) =>
-        hash === HASH_S ? `/disk/${hash}.png` : null,
+        hash === HASH_S ? { absPath: `/disk/${hash}.png`, url: `cindy-media://blobs/${hash}.png` } : null,
       ) as unknown as CindySlotDeps['resolveOwnedMedia'],
     });
     const r = await slot.handleModelRequest('art', {
@@ -1295,7 +1414,7 @@ describe('改图代办(edit_image)', () => {
       async (_ghostId: string, hash: string, taskOwnerScopeKey: string) => {
         expect(taskOwnerScopeKey).toBe('cloud:owner-a:1');
         ownerScopeKey = 'cloud:owner-b:2';
-        return `/disk/${hash}.png`;
+        return { absPath: `/disk/${hash}.png`, url: `cindy-media://blobs/${hash}.png` };
       },
     );
     const editImage = vi.fn();
@@ -1317,7 +1436,7 @@ describe('改图代办(edit_image)', () => {
     const HASH = 'a'.repeat(64);
     const blob = `assets/${HASH.slice(0, 2)}/${HASH}/blob.png`;
     const resolveOwnedMedia = vi.fn(async (_g: string, key: string) =>
-      key === blob ? `/library/${blob}` : null,
+      key === blob ? { absPath: `/library/${blob}`, url: `cindy-media://blobs/${HASH}.png` } : null,
     );
     const { slot, editImage } = makeSlot({
       resolveOwnedMedia,
@@ -1391,15 +1510,15 @@ describe('管子续命挂钩(同步视频代办 hold/release)', () => {
       callId: 'call-f',
     });
     expect(failed).toMatchObject({ ok: false });
-    expect(holdPipeCall).toHaveBeenCalledWith('art', 'call-f', 120 * 3 * 1000); // 未注入 expected → 缺省 120s
+    expect(holdPipeCall).toHaveBeenCalledWith('art', 'call-f', 120 * 3 * 1000);
     expect(releasePipeCall).toHaveBeenCalledWith('art', 'call-f');
 
     holdPipeCall.mockClear();
     await slot.handleModelRequest('art', { type: 'cindy-request', kind: 'gen_video', prompt: 'x' });
-    expect(holdPipeCall).not.toHaveBeenCalled(); // 未署名单不 hold
+    expect(holdPipeCall).not.toHaveBeenCalled();
 
     await slot.handleModelRequest('art', { type: 'cindy-request', kind: 'gen_image', prompt: 'x', callId: 'c' });
-    expect(holdPipeCall).not.toHaveBeenCalled(); // 图片代办不 hold
+    expect(holdPipeCall).not.toHaveBeenCalled();
   });
 });
 
@@ -1443,7 +1562,6 @@ describe('异步任务(mode:submit / query_job)', () => {
       expect(q).toMatchObject({ ok: true, status: 'done', url: 'cindy-media://blobs/abc.png' });
     });
     expect(saveGhostMedia).toHaveBeenCalledWith(expect.objectContaining({ ghostId: 'art', callId: 'call-a' }));
-    // 完成结果 TTL 内可反复查(幂等)。
     const again = await slot.handleModelRequest('art', { type: 'cindy-request', kind: 'query_job', jobId });
     expect(again).toMatchObject({ ok: true, status: 'done' });
   });
@@ -1531,17 +1649,14 @@ describe('异步任务(mode:submit / query_job)', () => {
       const r = await slot.handleModelRequest('art', SUBMIT_REQ);
       expect(r).toMatchObject({ ok: true, status: 'running' });
       jobIds.push((r as { jobId: string }).jobId);
-      // 让后台链落定(失败出 running 态),下一单才不会被在途闸拦。
       await vi.waitFor(async () => {
         const q = await slot.handleModelRequest('art', { type: 'cindy-request', kind: 'query_job', jobId: jobIds[i] });
         expect(q).toMatchObject({ ok: false });
       });
     }
 
-    // 最早的记录已被限额淘汰(话术与过期一致:查无此任务)。
     const oldest = await slot.handleModelRequest('art', { type: 'cindy-request', kind: 'query_job', jobId: jobIds[0] });
     expect((oldest as { message: string }).message).toContain('查无此任务');
-    // 最近完成的仍在保留窗内可查(失败原因原样返回)。
     const latest = await slot.handleModelRequest('art', { type: 'cindy-request', kind: 'query_job', jobId: jobIds[19] });
     expect((latest as { message: string }).message).toContain('立即失败');
   });
@@ -1555,7 +1670,7 @@ describe('异步任务(mode:submit / query_job)', () => {
       const jobId = (r as { jobId: string }).jobId;
 
       d.resolve({ buffer: new Uint8Array([1]), mimeType: 'video/mp4' });
-      await vi.advanceTimersByTimeAsync(0); // flush 后台链 microtasks
+      await vi.advanceTimersByTimeAsync(0);
       const done = await slot.handleModelRequest('art', { type: 'cindy-request', kind: 'query_job', jobId });
       expect(done).toMatchObject({ ok: true, status: 'done' });
 
@@ -1569,13 +1684,7 @@ describe('异步任务(mode:submit / query_job)', () => {
   });
 });
 
-/**
- * 寄存通道(deposit_media / release_media,#784)。
- * 重点是三道硬闸(类型 / 单次上限 / 配额)与两条"刻意的不"(不认自报类型、
- * 不进产物账),以及撤回的归属收敛与幂等。
- */
 describe('寄存(deposit_media / release_media)', () => {
-  /** 最小合法 PNG 头(魔数识别只看前 8 字节)。 */
   const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
   const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
   const depositReq = (data: unknown, extra: Record<string, unknown> = {}) => ({
@@ -1586,10 +1695,6 @@ describe('寄存(deposit_media / release_media)', () => {
   });
   const releaseReq = (hash: unknown) => ({ type: 'cindy-request', kind: 'release_media', hash });
 
-  // #7924 / 4423005283, unit: real pick importer + cindy-request entry.
-  // Existing single-entry quota tests miss a legacy deposit started by pick progress.
-  // Only one PNG fits; both used to pass the same balance. A failed import must also
-  // release the quota operation so the following legacy deposit can succeed.
   it.each([false, true])('shares quota with a picked import (import fails: %s)', async failImport => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-shared-deposit-'));
     try {
@@ -1645,10 +1750,9 @@ describe('寄存(deposit_media / release_media)', () => {
 
   it('寄存的指纹随即可当 edit_image 源图', async () => {
     const HASH_D = 'd'.repeat(64);
-    // 归属账本认寄存物(生产由 ledger.ghostCanRead 的 ghost-deposit 分支保证)。
     const { slot, editImage } = makeSlot({
       resolveOwnedMedia: vi.fn(async (_g: string, hash: string) =>
-        hash === HASH_D ? `/disk/${hash}.png` : null,
+        hash === HASH_D ? { absPath: `/disk/${hash}.png`, url: `cindy-media://blobs/${hash}.png` } : null,
       ),
     } as Partial<CindySlotDeps>);
     const dep = await slot.handleModelRequest('art', depositReq(b64(PNG)));
@@ -1702,7 +1806,6 @@ describe('寄存(deposit_media / release_media)', () => {
     for (const bad of [undefined, '', 123, {}]) {
       expect(await slot.handleModelRequest('art', depositReq(bad))).toMatchObject({ ok: false });
     }
-    // 冒号不在允许字符集内:明确拒绝,而不是让 Buffer.from 静默丢字符。
     const withPrefix = await slot.handleModelRequest(
       'art',
       depositReq(`data:image/png;base64,${b64(PNG)}`),
@@ -1713,9 +1816,6 @@ describe('寄存(deposit_media / release_media)', () => {
 
   it('单次上限:超限在解码前就拒(不为超长串分配解码缓冲)', async () => {
     const { slot, sniffDepositMime, depositMedia } = makeSlot();
-    // 只造字符数、不造真字节:上限判定必须早于 base64 校验与解码。
-    // 刚好越过字符闸(4/3 膨胀率 + padding)即可,不用造两倍——上限已是
-    // 50MB 量级,乘 2 会让每次跑测试白分配上百 MB。
     const huge = 'A'.repeat(Math.ceil((GHOST_CINDY_DEPOSIT_MAX_BYTES * 4) / 3) + 1024);
     const r = await slot.handleModelRequest('art', depositReq(huge));
     expect(r).toMatchObject({ ok: false });
@@ -1742,8 +1842,6 @@ describe('寄存(deposit_media / release_media)', () => {
     const throttled = await slot.handleModelRequest('art', depositReq(b64(PNG)));
     expect(throttled).toMatchObject({ ok: false });
     expect((throttled as { message: string }).message).toContain('过于频繁');
-    // 每单成功读两次配额(落仓前的硬顶预判 + 落仓后回读真实占用);被频控
-    // 拦下的那单一次都不读,也不落仓 —— 频控闸在配额之前正是为了这个。
     expect(depositUsageBytes).toHaveBeenCalledTimes(GHOST_CINDY_DEPOSIT_BURST * 2);
     expect(depositMedia).toHaveBeenCalledTimes(GHOST_CINDY_DEPOSIT_BURST);
   });
@@ -1799,7 +1897,6 @@ describe('寄存(deposit_media / release_media)', () => {
       ok: true,
       released: true,
     });
-    // 删除条件由主机拼(refKind + 本意识 id),沙箱递不进 refKind / 别人的 id。
     expect(releaseDeposit).toHaveBeenCalledWith({ ghostId: 'art', hash: HASH });
 
     const { slot: slot2 } = makeSlot({
@@ -1832,6 +1929,50 @@ describe('快问快答(oneshot_text)', () => {
       ...deps,
     });
 
+  it('propagates tool cancellation to oneshot text and releases the inflight budget', async () => {
+    const controller = new AbortController();
+    const model = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
+      expect(signal).toBe(controller.signal);
+      await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }));
+      return { ok: true as const, text: 'Late' };
+    });
+    const { slot } = withText({ oneshotText: model, getInflightLimit: () => 1,
+      getPendingCallSignal: (_ghost, callId) => callId === 'active-call' ? controller.signal : null });
+    const pending = slot.handleModelRequest('art', { ...ONESHOT, callId: 'active-call' });
+    await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
+    controller.abort();
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    model.mockImplementation(async () => ({ ok: true, text: 'Next' }));
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: true, text: 'Next' });
+    expect(await slot.handleModelRequest('art', { ...ONESHOT, callId: 'active-call' }))
+      .toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(model).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels the model through the real pipe lifetime and rejects a late request', async () => {
+    const controller = new AbortController();
+    const ghost = fakeGhost({ model: { text: ['oneshot'] } });
+    const dispatcher = new GhostPipeDispatcher({ getGhost: () => ghost, runtimeStateOf: () => 'running',
+      spawn: async () => ({ ok: true }), sendToGhost: () => true });
+    const model = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
+      await new Promise<void>((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }));
+      return { ok: true as const, text: 'never' };
+    });
+    const { slot } = withText({ oneshotText: model,
+      getPendingCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId) });
+    const tool = dispatcher.callGhostTool({ ghostId: 'art', tool: 'gen_image', args: {}, callId: 'text-call', signal: controller.signal });
+    const request = { ...ONESHOT, callId: 'text-call' };
+    const result = slot.handleModelRequest('art', request);
+    await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
+    controller.abort();
+    expect(await tool).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(await result).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(dispatcher.pendingCount()).toBe(0);
+    expect(slot.hasInflightWorkFor('art')).toBe(false);
+    expect(await slot.handleModelRequest('art', request)).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(model).toHaveBeenCalledOnce();
+  });
+
   it('未声明 text.oneshot → PERMISSION_DENIED,不触发链路', async () => {
     const oneshotText = vi.fn();
     const { slot } = makeSlot({ oneshotText });
@@ -1851,7 +1992,6 @@ describe('快问快答(oneshot_text)', () => {
     expect(
       await slot.handleModelRequest('art', { ...ONESHOT, maxTokens: 0 }),
     ).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
-    // 宿主不设输出上限:任意正整数 maxTokens 合法(仅基本校验,挡负数/小数)。
     expect(
       await slot.handleModelRequest('art', { ...ONESHOT, maxTokens: 81920 }),
     ).toMatchObject({ ok: true });
@@ -1889,13 +2029,11 @@ describe('快问快答(oneshot_text)', () => {
     });
   });
 
-  // 选型优先级 = 用户在插件详情选的模型 > 身份卡声明(oneshotModel)> 系统辅助模型链。
   it('选型优先级:用户选的模型 > 身份卡声明 > 系统辅助模型链', async () => {
     const oneshotText = vi.fn(async (_params: { route?: unknown }) => ({ ok: true as const, text: 'ok' }));
     const declared = { model: { text: ['oneshot'], oneshotModel: 'codex/gpt-5.5' } };
     const resolveOneshotModel = vi.fn(() => ({ providerId: 'xd', agentKind: 'codex' as const, model: 'codex/gpt-5.5' }));
 
-    // ① 用户选了完整组合:钉死该 供应商×agent×模型,声明不生效(resolve 不调用)。
     const getOneshotModelSelection = vi.fn(() => ({
       providerId: 'openai', agentKind: 'codex' as const, model: 'gpt-5.5',
     }));
@@ -1914,7 +2052,6 @@ describe('快问快答(oneshot_text)', () => {
     );
     expect(resolveOneshotModel).not.toHaveBeenCalled();
 
-    // ② 用户选的组合缺供应商(手改文件):照样钉死,交执行侧推断,不回落默认链。
     const noProvider = makeSlot({
       getGhost: () => fakeGhost(declared),
       getOneshotModelSelection: () => ({ agentKind: 'claude-code' as const, model: 'claude-sonnet' }),
@@ -1927,7 +2064,6 @@ describe('快问快答(oneshot_text)', () => {
       }),
     );
 
-    // ③ 未选模型 + 声明可解析:走声明路由。
     const declaredOnly = makeSlot({
       getGhost: () => fakeGhost(declared),
       getOneshotModelSelection: () => null,
@@ -1942,7 +2078,6 @@ describe('快问快答(oneshot_text)', () => {
       }),
     );
 
-    // ④ 未选模型 + 声明解析不到(目录没有/已停用):按未声明,跟随系统辅助模型链。
     const unresolved = makeSlot({
       getGhost: () => fakeGhost(declared),
       getOneshotModelSelection: () => null,
@@ -1952,7 +2087,6 @@ describe('快问快答(oneshot_text)', () => {
     await unresolved.slot.handleModelRequest('art', ONESHOT);
     expect(oneshotText.mock.lastCall?.[0]?.route).toBeUndefined();
 
-    // ⑤ 未选模型无声明:route 缺省,跟随系统辅助模型链。
     const plain = makeSlot({
       getGhost: () => fakeGhost({ model: { text: ['oneshot'] } }),
       getOneshotModelSelection: () => null,
@@ -1962,7 +2096,7 @@ describe('快问快答(oneshot_text)', () => {
     expect(oneshotText.mock.lastCall?.[0]?.route).toBeUndefined();
   });
 
-  it('每单现读用户选择:改回跟随默认后下一单即走系统辅助模型链', async () => {
+  it('无官方网关仍使用用户选择:改回跟随默认后下一单即走系统辅助模型链', async () => {
     const oneshotText = vi.fn(async (_params: { route?: unknown }) => ({ ok: true as const, text: 'ok' }));
     let selection: { providerId: string; agentKind: 'codex'; model: string } | null = {
       providerId: 'openai', agentKind: 'codex', model: 'gpt-5.5',
@@ -1971,9 +2105,13 @@ describe('快问快答(oneshot_text)', () => {
       getGhost: () => fakeGhost({ model: { text: ['oneshot'] } }),
       getOneshotModelSelection: () => selection,
       oneshotText,
+      isModelAccessReady: () => false,
+      isModelAccessTransientlyUnavailable: () => false,
     });
-    await slot.handleModelRequest('art', ONESHOT);
-    expect(oneshotText.mock.lastCall?.[0]?.route).toMatchObject({ model: 'gpt-5.5' });
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: true, text: 'ok' });
+    expect(oneshotText.mock.lastCall?.[0]?.route).toMatchObject({
+      providerId: 'openai', model: 'gpt-5.5',
+    });
     selection = null;
     await slot.handleModelRequest('art', ONESHOT);
     expect(oneshotText.mock.lastCall?.[0]?.route).toBeUndefined();
@@ -1994,6 +2132,65 @@ describe('快问快答(oneshot_text)', () => {
         message: '不行',
       });
     }
+  });
+
+  it.each([
+    [false, false, 'NO_CANDIDATE'],
+    [false, true, 'INTERNAL'],
+    [true, true, 'NO_CANDIDATE'],
+  ] as const)('链上无候选、模型服务就绪=%s、凭证暂时不可用=%s → %s', async (ready, transient, errorCode) => {
+    const { slot } = withText({
+      oneshotText: vi.fn(async () => ({ ok: false as const, reason: 'no_candidate' as const, message: '不行' })),
+      isModelAccessReady: () => ready,
+      isModelAccessTransientlyUnavailable: () => transient,
+    });
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: false, errorCode });
+  });
+
+  it('链上无候选时凭证在 await 期间写入 → 仍回 INTERNAL', async () => {
+    let provisioning = true;
+    const { slot } = withText({
+      oneshotText: vi.fn(async () => {
+        provisioning = false;
+        return { ok: false as const, reason: 'no_candidate' as const, message: '不行' };
+      }),
+      isModelAccessReady: () => !provisioning,
+      isModelAccessTransientlyUnavailable: () => provisioning,
+    });
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+  });
+
+  it.each([
+    ['byo', 'NO_CANDIDATE'],
+    ['xd', 'INTERNAL'],
+  ] as const)('凭证暂时不可用时钉在 %s 上链上无候选 → %s', async (providerId, errorCode) => {
+    const { slot } = withText({
+      oneshotText: vi.fn(async () => ({ ok: false as const, reason: 'no_candidate' as const, message: '不行' })),
+      getOneshotModelSelection: () => ({ providerId, agentKind: 'codex' as const, model: 'm' }),
+      isModelAccessReady: () => false,
+      isModelAccessTransientlyUnavailable: () => true,
+    });
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: false, errorCode });
+  });
+
+  it.each([
+    ['byo', 'NO_CANDIDATE'],
+    ['xd', 'INTERNAL'],
+    [undefined, 'NO_CANDIDATE'],
+  ] as const)('缺供应商的固定路线实际解析为 %s 时无候选 → %s', async (providerId, errorCode) => {
+    const oneshotText = vi.fn(async () => ({
+      ok: false as const, reason: 'no_candidate' as const, message: '不行', providerId,
+    }));
+    const { slot } = withText({
+      oneshotText,
+      getOneshotModelSelection: () => ({ agentKind: 'codex' as const, model: 'm' }),
+      isModelAccessReady: () => false,
+      isModelAccessTransientlyUnavailable: () => true,
+    });
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: false, errorCode });
+    expect(oneshotText).toHaveBeenCalledWith(expect.objectContaining({
+      route: { kind: 'catalog', agentKind: 'codex', model: 'm' },
+    }));
   });
 
   it('expectJson:剥围栏后可解析 → 返回清洗后的 JSON 文本;不可解析 → BAD_MODEL_OUTPUT', async () => {
@@ -2056,11 +2253,6 @@ describe('快问快答(oneshot_text)', () => {
   });
 });
 
-/**
- * 更新重启前的阻断探针要问「Cindy slot 现在有没有在干活」。两半状态各自独立记账
- * (异步 jobs / 同步 inflight),只查一半就会漏一半 —— 而漏掉的后果是 forceQuit()
- * 连 Ghost Node runtime 一起销毁,正在生成的付费结果直接丢掉。
- */
 describe('anyInflightWork（更新重启阻断探针）', () => {
   it('空闲时为 false', () => {
     const { slot } = makeSlot();
@@ -2072,7 +2264,6 @@ describe('anyInflightWork（更新重启阻断探针）', () => {
     const gate = new Promise<void>((r) => { release = r; });
     const { slot } = makeSlot({
       generateImage: vi.fn(async () => {
-        // 请求已计入 inflight、但还没结算的那一刻。
         expect(slot.anyInflightWork()).toBe(true);
         expect(slot.hasInflightWorkFor('art')).toBe(true);
         expect(slot.hasInflightWorkFor('other')).toBe(false);
@@ -2087,8 +2278,6 @@ describe('anyInflightWork（更新重启阻断探针）', () => {
     expect(slot.anyInflightWork()).toBe(false);
   });
 
-  // 寄存 / 撤回寄存在进入代办链之前就 return 了，走不到 inflight 记账；被打断会卡在
-  // blob 落盘与账本挂引用之间，所以单独记 mediaOps。
   it('寄存在途期间为 true，结算后回到 false', async () => {
     const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
     let release!: () => void;
@@ -2127,11 +2316,9 @@ describe('anyInflightWork（更新重启阻断探针）', () => {
       data: Buffer.from(PNG_BYTES).toString('base64'),
     });
     expect(r).toMatchObject({ ok: false });
-    // 计数泄漏会让重启入口从此永久卡在「有任务在跑」。
     expect(slot.anyInflightWork()).toBe(false);
   });
 
-  // 异步提交只对视频类开放（图像代办秒级完成，走同步等待）。
   it('异步视频代办（mode:submit）受理后为 true', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
@@ -2153,7 +2340,6 @@ describe('anyInflightWork（更新重启阻断探针）', () => {
       mode: 'submit',
     });
     expect(res).toMatchObject({ ok: true, status: 'running' });
-    // 受理即返回，job 仍在途 —— 此时没有任何 turn 级信号还亮着。
     expect(slot.anyInflightWork()).toBe(true);
     expect(slot.hasInflightWorkFor('art')).toBe(true);
     expect(slot.hasInflightWorkFor('other')).toBe(false);
@@ -2163,7 +2349,6 @@ describe('anyInflightWork（更新重启阻断探针）', () => {
 
 describe('文本转向量(embed_text)', () => {
   const EMBED = { type: 'cindy-request', kind: 'embed_text', texts: ['一段内容'] };
-  /** 4 维假向量:维度只需要"可辨认",不必真跑模型。 */
   const fakeVec = (seed: number): number[] => [seed, seed + 0.1, seed + 0.2, seed + 0.3];
   const withEmbed = (deps: Partial<CindySlotDeps> = {}) =>
     makeSlot({
@@ -2207,16 +2392,9 @@ describe('文本转向量(embed_text)', () => {
       modelLabel: 'Voyage 4',
       dim: 4,
     });
-    // dim 与 model 是调方判断"存量向量还能不能用"的唯一依据,必须逐次交付。
     expect((r as { embeddings: number[][] }).embeddings).toHaveLength(2);
   });
 
-  /**
-   * 手册要求把回执里的 model 存下、检索时原样回传,而 model 参数要过主机白名单。
-   * 上游解析出带版本号的实际型号(不在目录里)时,若把它当 model 回给插件,
-   * "入库成功 → 按回执检索"这条主路径就确定性地撞 INVALID_PARAMS
-   * (PR #1707 review 第十一轮)。别名负责可回放,upstreamModel 负责可观测。
-   */
   it('上游回带版本号的型号 → model 仍是白名单别名,实际型号进 upstreamModel', async () => {
     const embedText = vi.fn(async () => ({
       embeddings: [fakeVec(1)],
@@ -2230,7 +2408,6 @@ describe('文本转向量(embed_text)', () => {
       model: 'voyage/voyage-4',
       upstreamModel: 'voyage/voyage-4-20250101',
     });
-    // 回执里的 model 必须能原样再走一遍白名单(不然手册那条检索示例是死的)
     const replay = await slot.handleModelRequest('art', {
       ...EMBED,
       model: (r as { model: string }).model,
@@ -2256,7 +2433,6 @@ describe('文本转向量(embed_text)', () => {
     expect(
       await slot.handleModelRequest('art', { ...EMBED, texts: ['x'.repeat(8193)] }),
     ).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
-    // 32 条 × 4096 = 131072 字符:每条都合法,合计超出单批预算。
     expect(
       await slot.handleModelRequest('art', {
         ...EMBED,
@@ -2315,6 +2491,44 @@ describe('文本转向量(embed_text)', () => {
     expect(embedText).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['目录为空', { getEmbedConfig: vi.fn(() => ({ models: [], defaults: null })) }],
+    [
+      '执行层 AUTH_FAILED',
+      {
+        embedText: vi.fn(async () => {
+          throw Object.assign(new Error('no key'), { code: 'AUTH_FAILED' });
+        }),
+      },
+    ],
+  ] as const)('%s + 凭证暂时不可用 → INTERNAL', async (_label, deps) => {
+    const { slot } = withEmbed({
+      ...deps,
+      isModelAccessReady: () => false,
+      isModelAccessTransientlyUnavailable: () => true,
+    } as unknown as Partial<CindySlotDeps>);
+    expect(await slot.handleModelRequest('art', EMBED)).toMatchObject({
+      ok: false,
+      errorCode: 'INTERNAL',
+    });
+  });
+
+  it('执行层 AUTH_FAILED 时凭证在 await 期间写入 → 仍回 INTERNAL', async () => {
+    let provisioning = true;
+    const { slot } = withEmbed({
+      embedText: vi.fn(async () => {
+        provisioning = false;
+        throw Object.assign(new Error('no key'), { code: 'AUTH_FAILED' });
+      }),
+      isModelAccessReady: () => !provisioning,
+      isModelAccessTransientlyUnavailable: () => provisioning,
+    } as unknown as Partial<CindySlotDeps>);
+    expect(await slot.handleModelRequest('art', EMBED)).toMatchObject({
+      ok: false,
+      errorCode: 'INTERNAL',
+    });
+  });
+
   it('能力未接线(deps 缺 embedText / getEmbedConfig)→ 结构化拒绝,fail closed', async () => {
     const { slot } = makeSlot({
       getGhost: () => fakeGhost({ model: { embed: ['text'] } }),
@@ -2328,7 +2542,6 @@ describe('文本转向量(embed_text)', () => {
   });
 
   it('通道返回条数与请求不符 → 丢弃结果而不是错位交付', async () => {
-    // 错位比缺失危险得多:调方按 index 对齐,配错的向量不报错,只让检索结果莫名其妙。
     const { slot } = withEmbed({
       embedText: vi.fn(async () => ({ embeddings: [fakeVec(1)], modelUsed: 'voyage/voyage-4' })),
     } as unknown as Partial<CindySlotDeps>);
@@ -2360,7 +2573,6 @@ describe('文本转向量 · 上下文化(documents)', () => {
     documents: DOCS,
     inputType: 'document',
   };
-  /** 按请求分组同形地造假结果(默认 happy path)。 */
   const echoShape = vi.fn(async ({ documents }: { documents: string[][] }) => ({
     embeddings: documents.map((doc, d) => doc.map((_c, i) => fakeVec(d * 10 + i))),
     modelUsed: CTX_MODEL,
@@ -2425,8 +2637,6 @@ describe('文本转向量 · 上下文化(documents)', () => {
   });
 
   it('不支持上下文化的型号收到 documents → 出网前明拒', async () => {
-    // 关键:不能让它降级成逐块独立嵌 —— 那样调方以为拿到了 chunk 上下文,
-    // 实际没有,质量损失完全不可见。
     const embedDocuments = vi.fn();
     const { slot } = withCtx({ embedDocuments } as unknown as Partial<CindySlotDeps>);
     const r = await slot.handleModelRequest('art', { ...REQ, model: 'voyage/voyage-4' });
@@ -2458,7 +2668,7 @@ describe('文本转向量 · 上下文化(documents)', () => {
   it('返回分组与请求不同形 → 丢弃结果(chunk 归错文档不报错,只让检索莫名其妙)', async () => {
     const { slot } = withCtx({
       embedDocuments: vi.fn(async () => ({
-        embeddings: [[fakeVec(1), fakeVec(2)], [fakeVec(3)]], // 首篇少一个 chunk
+        embeddings: [[fakeVec(1), fakeVec(2)], [fakeVec(3)]],
         modelUsed: CTX_MODEL,
       })),
     } as unknown as Partial<CindySlotDeps>);
@@ -2482,15 +2692,6 @@ describe('文本转向量 · 上下文化(documents)', () => {
   });
 });
 
-/**
- * embed_text 的失败面与时间预算(PR #1707 review)。
- *
- * 两条都不是"崩没崩"的问题,而是"插件能不能判断下一步该干什么":
- *   - 执行层的结构化 code 被一律压成 INTERNAL,则"改参数"与"退避重试"在协议上
- *     长得一样,插件只能瞎猜;
- *   - 不给时间预算,网关连上却不返数据时 await 永不落地,该意识的在途额度被永久
- *     占掉一格,配了并发上限的插件从此单单被拒。
- */
 describe('文本转向量(embed_text)· 失败码与时间预算', () => {
   const EMBED = { type: 'cindy-request', kind: 'embed_text', texts: ['一段内容'] };
   const embedCfg = () => ({
@@ -2501,7 +2702,6 @@ describe('文本转向量(embed_text)· 失败码与时间预算', () => {
       best: 'voyage/voyage-4',
     },
   });
-  /** 让注入的执行实现抛某个 EmbeddingError 形状(鸭子判型只看 .code)。 */
   const throwingSlot = (code: string | undefined) =>
     makeSlot({
       getGhost: () => fakeGhost({ model: { embed: ['text'] } }),
@@ -2518,8 +2718,6 @@ describe('文本转向量(embed_text)· 失败码与时间预算', () => {
     ['RATE_LIMITED', 'RATE_LIMITED'],
     ['TIMEOUT', 'TIMEOUT'],
     ['AUTH_FAILED', 'NO_CANDIDATE'],
-    // 用户在设置里停用了供应商/型号 —— 主机没得选,与"目录里没有可用型号"同一
-    // 语义面。FORGE_GUIDE 明确承诺这种情况报 NO_CANDIDATE。
     ['DISABLED', 'NO_CANDIDATE'],
     ['NETWORK_ERROR', 'INTERNAL'],
     ['SERVER_ERROR', 'INTERNAL'],
@@ -2593,7 +2791,6 @@ describe('文本转向量(embed_text)· 失败码与时间预算', () => {
         .mockResolvedValueOnce({ embeddings: [[1, 2, 3]], modelUsed: 'voyage/voyage-4' }),
     } as unknown as Partial<CindySlotDeps>);
     expect(await slot.handleModelRequest('art', EMBED)).toMatchObject({ ok: false });
-    // 额度没归还的实现在这里会回 RATE_LIMITED 而不是成功。
     expect(await slot.handleModelRequest('art', EMBED)).toMatchObject({ ok: true });
   });
 
@@ -2635,5 +2832,50 @@ describe('文本转向量(embed_text)· 失败码与时间预算', () => {
     expect(embedDocuments.mock.calls[0][0]).toMatchObject({
       timeoutMs: GHOST_CINDY_EMBED_TIMEOUT_MS,
     });
+  });
+});
+
+it('requires declared model API and shares the existing inflight limit', async () => {
+  const evaluate = vi.fn(async () => ({ ok: true, models: [{ id: 'example', provider_id: 'xd', name: 'Example' }] }));
+  const denied = makeSlot({ evaluate, readEvaluationImage: async () => Buffer.alloc(0) });
+  expect(await denied.slot.handleModelRequest('art', { kind: 'list_models', api: 'rerank' })).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(evaluate).not.toHaveBeenCalled();
+  const legacy = makeSlot({ evaluate, readEvaluationImage: async () => Buffer.alloc(0), getGhost: () => fakeGhost({ model: { image: ['generate'], models: ['rerank'] } }) });
+  for (const request of [{ kind: 'list_models', api: 'rerank' }, { kind: 'rerank', query: 'q', documents: ['d'] }]) {
+    expect(await legacy.slot.handleModelRequest('art', request)).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+  }
+  expect(evaluate).not.toHaveBeenCalled();
+  const allowed = makeSlot({ evaluate, readEvaluationImage: async () => Buffer.alloc(0), getGhost: () => ({ ...fakeGhost({ model: { models: ['rerank'] } }), approvedCindyModelActions: ['rerank'] }) });
+  expect(await allowed.slot.handleModelRequest('art', { kind: 'list_models', api: 'rerank' })).toEqual({ ok: true, models: [{ model: 'example', providerId: 'xd', name: 'Example' }] });
+  const busy = makeSlot({ evaluate, readEvaluationImage: async () => Buffer.alloc(0), getGhost: () => ({ ...fakeGhost({ model: { models: ['rerank'] } }), approvedCindyModelActions: ['rerank'] }), getInflightLimit: () => 0 });
+  expect(await busy.slot.handleModelRequest('art', { kind: 'rerank', query: 'q', documents: ['d'] })).toMatchObject({ ok: false, errorCode: 'BUSY' });
+  expect(evaluate).toHaveBeenCalledTimes(1);
+});
+
+describe('plugin direct media request', () => {
+  const request = {
+    kind: 'media_request',
+    operation: 'image.generate',
+    model: 'test-image',
+    body: { prompt: 'a square' },
+  };
+
+  it('requires the recorded media-request permission before dispatch', async () => {
+    const ghost = fakeGhost({ model: { models: ['media_request'] } });
+    const dispatchMediaRequest = vi.fn(async () => ({
+      ok: true as const, status: 200, contentType: 'application/json', body: '{}', encoding: 'utf8' as const,
+    }));
+    const { slot } = makeSlot({ getGhost: () => ghost, dispatchMediaRequest });
+    expect(await slot.handleModelRequest('art', request)).toMatchObject({
+      ok: false, errorCode: 'PERMISSION_DENIED',
+    });
+    expect(dispatchMediaRequest).not.toHaveBeenCalled();
+
+    ghost.approvedCindyModelActions = ['media_request'];
+    expect(await slot.handleModelRequest('art', request, 'media-source-session')).toMatchObject({ ok: true, status: 200 });
+    expect(dispatchMediaRequest).toHaveBeenCalledTimes(1);
+    expect(dispatchMediaRequest).toHaveBeenCalledWith(request, expect.objectContaining({
+      instance: 'art', sessionId: 'media-source-session',
+    }));
   });
 });

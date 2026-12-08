@@ -7,12 +7,13 @@ const mocks = vi.hoisted(() => ({
   owner: vi.fn(() => ({ dataOwnerId: 'member-1', ownerGeneration: 1 })),
   create: vi.fn(), start: vi.fn(() => ({ transferId: 'transfer-1', uploadId: null })),
   abort: vi.fn(), getToken: vi.fn(async () => 'connection-token'), invalidate: vi.fn(),
-  inspect: vi.fn(), listAll: vi.fn(),
+  inspect: vi.fn(), catalog: vi.fn(),
+  readInstallation: vi.fn(), prepareInstalled: vi.fn(), getPrepared: vi.fn(), releasePrepared: vi.fn(async () => undefined),
 }));
 
 vi.mock('electron', () => ({ app: { getVersion: () => '1.0.0' } }));
 vi.mock('../../plugin-market/api.js', () => ({
-  PluginMarketApi: class { listAll = mocks.listAll; },
+  PluginMarketApi: class { catalog = mocks.catalog; },
 }));
 vi.mock('../../appSessionState.js', () => ({ getActiveDataOwnerPushStamp: mocks.owner }));
 vi.mock('../../authManager.js', () => ({
@@ -32,6 +33,12 @@ vi.mock('../api.js', () => ({
     constructor(public deps: PluginPublisherApiDeps) {}
   },
 }));
+vi.mock('../../plugin-contributions/prepared.js', () => ({
+  readContributionInstallation: mocks.readInstallation,
+  prepareInstalledContribution: mocks.prepareInstalled,
+  getPreparedContribution: mocks.getPrepared,
+  releasePreparedContribution: mocks.releasePrepared,
+}));
 vi.mock('../orchestrator.js', () => ({
   PluginPublisherOrchestrator: class {},
   createPluginPublisherOrchestrator: mocks.create,
@@ -50,7 +57,7 @@ beforeEach(() => {
   mocks.auth.mockReturnValue(member());
   mocks.owner.mockReturnValue({ dataOwnerId: 'member-1', ownerGeneration: 1 });
   mocks.refresh.mockResolvedValue(false);
-  mocks.listAll.mockResolvedValue({ plugins: [], removals: [], currentOrganization: null });
+  mocks.catalog.mockResolvedValue({ plugins: [], removals: [], currentOrganization: null });
   mocks.create.mockReturnValue({ start: mocks.start, abortAll: mocks.abort });
 });
 
@@ -64,7 +71,7 @@ function dependencies(): PluginPublisherOrchestratorDeps {
 
 describe('publisher old-token organization compatibility', () => {
   it('uses the validated S1 market namespace for the exact Auth organization when refresh keeps the claim absent', async () => {
-    mocks.listAll.mockResolvedValue({
+    mocks.catalog.mockResolvedValue({
       plugins: [], removals: [],
       currentOrganization: { organizationId: 'org-1', orgSlug: 'actual-org', pluginPrefix: 'legacy' },
     });
@@ -79,7 +86,7 @@ describe('publisher old-token organization compatibility', () => {
     expect(mocks.getToken).toHaveBeenCalledWith({
       membershipId: 'member-1', audience: 'actual-org:cindy-publisher',
     });
-    expect(mocks.listAll).toHaveBeenCalledTimes(1);
+    expect(mocks.catalog).toHaveBeenCalledExactlyOnceWith({ scope: 'public', limit: 1, counts: false });
     expect(mocks.refresh).toHaveBeenCalledTimes(1);
   });
 
@@ -90,7 +97,7 @@ describe('publisher old-token organization compatibility', () => {
   });
 
   it('rejects a valid market namespace for a foreign organization even with the same legal prefix', async () => {
-    mocks.listAll.mockResolvedValue({
+    mocks.catalog.mockResolvedValue({
       plugins: [], removals: [],
       currentOrganization: { organizationId: 'org-foreign', orgSlug: 'foreign', pluginPrefix: 'legacy' },
     });
@@ -118,7 +125,7 @@ describe('publisher old-token organization compatibility', () => {
       if (phase === 'refresh') changeContext();
       return true;
     });
-    mocks.listAll.mockImplementation(async () => {
+    mocks.catalog.mockImplementation(async () => {
       changeContext();
       return {
         plugins: [], removals: [],
@@ -129,11 +136,11 @@ describe('publisher old-token organization compatibility', () => {
     expect(await dependencies().identity()).toBeNull();
     expect(mocks.getToken).not.toHaveBeenCalled();
     expect(mocks.abort).toHaveBeenCalledTimes(1);
-    expect(mocks.listAll).toHaveBeenCalledTimes(phase === 'market' ? 1 : 0);
+    expect(mocks.catalog).toHaveBeenCalledTimes(phase === 'market' ? 1 : 0);
   });
 
   it('does not use a prefix as a namespace when the market row has no orgSlug', async () => {
-    mocks.listAll.mockResolvedValue({
+    mocks.catalog.mockResolvedValue({
       plugins: [], removals: [], currentOrganization: { organizationId: 'org-1', pluginPrefix: 'xd' },
     });
     const publisher = await host();
@@ -143,7 +150,7 @@ describe('publisher old-token organization compatibility', () => {
   });
 
   it('does not reuse the market identity cache after Auth organization changes without changing membership', async () => {
-    mocks.listAll.mockResolvedValue({
+    mocks.catalog.mockResolvedValue({
       plugins: [], removals: [],
       currentOrganization: { organizationId: 'org-1', orgSlug: 'actual-org', pluginPrefix: null },
     });
@@ -155,11 +162,11 @@ describe('publisher old-token organization compatibility', () => {
     mocks.auth.mockReturnValue(next);
     expect(publisher.currentPublisherIdentity()).toMatchObject({ orgSlug: null });
     expect(await dependencies().identity()).toMatchObject({ orgSlug: null });
-    expect(mocks.listAll).toHaveBeenCalledTimes(2);
+    expect(mocks.catalog).toHaveBeenCalledTimes(2);
   });
 
   it('reports unavailable namespace rather than adopting identity on a failed market lookup', async () => {
-    mocks.listAll.mockRejectedValue(new Error('invalid market response'));
+    mocks.catalog.mockRejectedValue(new Error('invalid market response'));
     const publisher = await host();
     publisher.startPluginPublish('/tmp/legacy-helper.cindy');
     expect(await dependencies().identity()).toMatchObject({ orgSlug: null });
@@ -224,10 +231,69 @@ describe('publisher old-token organization compatibility', () => {
   });
 });
 
-// Unit: publish is a new upload; keep strict inspection but expose the resource
-// rejection so authors can repair the HTML instead of retrying a generic failure.
 it('reports the invalid page when inspecting a new upload', async () => {
   (await host()).getPluginPublisherOrchestrator();
   mocks.inspect.mockResolvedValueOnce({ rejection: { code: 'file-invalid', reason: 'mcpApps.ui.resources 文件 ui/page.html 必须是包内普通文件且不超过 4194304 字节' } });
   await expect(dependencies().inspectPackage('/tmp/helper.cindy')).rejects.toThrow('mcpApps.ui.resources 文件 ui/page.html');
+});
+
+describe('publish targets reported to the Agent', () => {
+  it.each([
+    ['signed out', { isAuthenticated: false, user: null }, null],
+    ['personal', { isAuthenticated: true, user: { id: 'p-1', membershipKind: 'personal' } }, ['public']],
+    ['organization', member('acme'), ['organization', 'public']],
+    ['organization without a claimed namespace yet', member(null), ['organization', 'public']],
+    ['organization with an invalid namespace', member('Bad Slug!'), null],
+    ['unknown membership kind', { isAuthenticated: true, user: { id: 'x-1', membershipKind: 'guest' } }, null],
+  ])('%s', async (_name, state, expected) => {
+    mocks.auth.mockReturnValue(state);
+    expect((await host()).currentPublishTargets()).toEqual(expected);
+  });
+});
+
+describe('publishing an installed plugin to the organization from the UI', () => {
+  const requester = { id: 7, isDestroyed: () => false, send: vi.fn() } as unknown as import('electron').WebContents;
+  const entry = { filePath: '/tmp/prepared/demo.cindy', pinned: false };
+  beforeEach(() => {
+    entry.pinned = false;
+    mocks.readInstallation.mockReturnValue({ source: { kind: 'local' } });
+    mocks.prepareInstalled.mockResolvedValue({ preparedId: 'prepared-1', ghostId: 'demo', sha256: 'a'.repeat(64) });
+    mocks.getPrepared.mockReturnValue(entry);
+  });
+
+  it('refuses a market installation without preparing or starting anything', async () => {
+    mocks.readInstallation.mockReturnValue({ source: { kind: 'public' } });
+    await expect((await host()).startInstalledPluginPublish('instance-1', undefined, requester))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(mocks.prepareInstalled).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it('refuses without an organization identity', async () => {
+    mocks.auth.mockReturnValue({ isAuthenticated: true, user: { id: 'p-1', membershipKind: 'personal' } });
+    await expect((await host()).startInstalledPluginPublish('instance-1', undefined, requester))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(mocks.readInstallation).not.toHaveBeenCalled();
+    expect(mocks.prepareInstalled).not.toHaveBeenCalled();
+  });
+
+  it('pins the prepared local package for the transfer and releases it when the transfer ends', async () => {
+    const result = await (await host()).startInstalledPluginPublish('instance-1', undefined, requester);
+    expect(result).toEqual({ transferId: 'transfer-1', uploadId: null });
+    expect(entry.pinned).toBe(true);
+    const [filePath, extras] = mocks.start.mock.calls[0] as unknown as [string, { sourceBinding: {
+      manifestId: string; packageSha256: string; onTerminal: () => Promise<void> } }];
+    expect(filePath).toBe('/tmp/prepared/demo.cindy');
+    expect(extras.sourceBinding).toMatchObject({ manifestId: 'demo', packageSha256: 'a'.repeat(64) });
+    expect(mocks.releasePrepared).not.toHaveBeenCalled();
+    await extras.sourceBinding.onTerminal();
+    expect(mocks.releasePrepared).toHaveBeenCalledWith('prepared-1');
+  });
+
+  it('releases the prepared package when the transfer cannot start', async () => {
+    mocks.start.mockImplementationOnce(() => { throw new Error('publisher unavailable'); });
+    await expect((await host()).startInstalledPluginPublish('instance-1', undefined, requester))
+      .rejects.toThrow('publisher unavailable');
+    expect(mocks.releasePrepared).toHaveBeenCalledWith('prepared-1');
+  });
 });

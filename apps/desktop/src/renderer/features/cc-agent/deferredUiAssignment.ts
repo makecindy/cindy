@@ -5,9 +5,7 @@ type EnableOrcaOptions = Parameters<typeof window.electronAPI.maker.enableOrca>[
 export interface DeferredUiAssignment {
   workerSessionId: string;
   initialTask: string;
-  /** Worker 创建完成、Lead 首条输入开始之前的本地时间。 */
   snapshotBeforeMs: number;
-  /** 非空时经 device-link 派给被控端 Worker；缺省走本机 maker。 */
   deviceId?: string;
 }
 
@@ -46,8 +44,6 @@ function readTable(): Record<string, StoredAssignment> {
         && typeof value.createdAt === 'number'
         && now - value.createdAt <= STORAGE_TTL_MS),
     ) as Record<string, StoredAssignment>;
-    // Initial tasks are user-authored text. Enforce the declared TTL on read as well as write so
-    // an owner with no later assignments does not retain expired/corrupt content indefinitely.
     if (Object.keys(table).length !== Object.keys(parsed).length) writeTable(table);
     return table;
   } catch {
@@ -61,7 +57,6 @@ function writeTable(table: Record<string, StoredAssignment>): void {
     if (Object.keys(table).length === 0) window.localStorage.removeItem(storageKey());
     else window.localStorage.setItem(storageKey(), JSON.stringify(table));
   } catch {
-    // Best-effort recovery only; storage failure must not block the Lead send.
   }
 }
 
@@ -69,7 +64,6 @@ export function setDeferredUiAssignmentOwner(ownerId: string | null): void {
   activeDataOwnerId = ownerId;
 }
 
-/** Persist before the Lead delivery boundary so a failed send or renderer restart cannot orphan it. */
 export function rememberDeferredUiAssignment(
   leadSessionId: string,
   assignment: DeferredUiAssignment | undefined,
@@ -81,11 +75,6 @@ export function rememberDeferredUiAssignment(
   writeTable(table);
 }
 
-/**
- * enableOrca 已建好 Worker、但本次明确要求延后派单时，保存最小交接凭据。
- * raw initialTask 保留到 accepted 点再由 main 包装 UI handoff，避免 renderer
- * 复制 prompt 规则。
- */
 export function createDeferredUiAssignment(params: {
   options: EnableOrcaOptions;
   workerSessionId: string;
@@ -110,7 +99,6 @@ export function getRecoverableDeferredUiAssignment(params: {
     createdAt?: string;
     isPendingPersist?: boolean;
   }>;
-  /** Current device route after sticky-origin recovery; undefined means local/unresolved. */
   deviceId?: string;
   remoteRouteUnavailable: boolean;
 }): DeferredUiAssignment | undefined {
@@ -136,7 +124,6 @@ export function getRecoverableDeferredUiAssignment(params: {
   return hasDurableUserAfterSnapshot ? stored.assignment : undefined;
 }
 
-/** Lead 首条输入 accepted 后才调用；此时 history 查询已能看到该输入。 */
 export function dispatchDeferredUiAssignment(
   leadSessionId: string,
   assignment: DeferredUiAssignment | undefined,
@@ -148,8 +135,6 @@ export function dispatchDeferredUiAssignment(
   const operation = (async () => {
     const table = readTable();
     const stored = table[leadSessionId];
-    // The persisted state is authoritative even when a caller still holds the original in-memory
-    // receipt. Once an earlier invoke is uncertain, a stale explicit receipt must not retry it.
     if (stored?.state === 'uncertain') return;
     if (
       !stored
@@ -158,16 +143,12 @@ export function dispatchDeferredUiAssignment(
     ) return;
     const target = stored?.state === 'pending' ? stored.assignment : assignment;
     if (!target) return;
-    // Persist the ambiguity boundary before the invoke. A crash or lost response after this point
-    // must never cause an automatic retry of a task that may already be running.
     table[leadSessionId] = {
       assignment: target,
       state: 'uncertain',
       createdAt: stored?.createdAt ?? Date.now(),
     };
     writeTable(table);
-    // Memory is the final at-most-once fence when localStorage is unavailable/full. Claim before
-    // the invoke because a rejection may mean “response lost after host acceptance”, not failure.
     consumedAssignments.add(assignmentKey(leadSessionId, target.workerSessionId));
     const maker = target.deviceId
       ? makerApiForDevice(target.deviceId)

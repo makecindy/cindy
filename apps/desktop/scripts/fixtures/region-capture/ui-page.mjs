@@ -15,6 +15,8 @@ export default {
     inactive: { about: 'Only the display under the pointer shows capture controls' },
     drag: { about: 'Move the top toolbar horizontally without selecting pixels or leaving screen bounds' },
     video: { about: 'Record, annotate, pause/resume, save and decode a WebM' },
+    'audio-options': { about: 'Speaker and microphone default off and toggle independently by mouse and keyboard, in every UI language' },
+    'silent-video': { about: 'Start with default options and verify no audio is sampled or included in playback' },
     gif: { about: 'Record, annotate, pause/resume, save and decode an animated GIF' },
   },
   async ready(page) { await page.locator('canvas').first().waitFor(); },
@@ -49,8 +51,6 @@ export default {
         await page.mouse.move(100, 100); await page.mouse.down();
         await page.mouse.move(580, 340, { steps: 5 }); await page.mouse.up();
       }
-      // Review regression: closing Cindy must let the current text annotation
-      // continue receiving actual keystrokes in both capture and editor.
       await page.getByRole('button', { name: `${await ui.t('regionScreenshot.tools.text')} (T)`, exact: true }).click();
       const canvasBounds = await page.locator('canvas').first().boundingBox();
       await page.mouse.click(ui.case === 'translation' ? 200 : canvasBounds.x + 30,
@@ -131,8 +131,6 @@ export default {
     const isScroll = ['default', 'idle', 'preview-motion'].includes(ui.case);
     const button = async (key) => page.getByRole('button', { name: await ui.t(key), exact: true });
     let pausedAt = 0, resumedAt = 0;
-    // e2e: exercise the real pointer capture path. Dragging the handle must move
-    // only the toolbar, retain its top position, and keep both ends reachable.
     if (ui.case === 'drag') {
       const handle = await button('regionScreenshot.moveToolbar');
       const bar = handle.locator('..');
@@ -143,10 +141,6 @@ export default {
         await page.mouse.down(); await page.mouse.move(x, y, { steps: 10 }); await page.mouse.up();
       };
       const grip = await handle.boundingBox();
-      // Longer translations have less free space. Exercise an unconstrained
-      // move first; the following drags independently verify both screen edges.
-      // Native Electron pages have no Playwright viewport override until a
-      // scenario installs one. Use the verified harness size, not another case's cache.
       const distance = Math.min(100, (ui.viewport.width - initial.width) / 4);
       assert.ok(distance > 0);
       await move(grip.x + grip.width / 2 + distance, grip.y + 150);
@@ -158,12 +152,10 @@ export default {
       assert.ok(bounds.x + bounds.width <= 893);
       await move(1, 400);
       const leftBounds = await bar.boundingBox();
-      // CSS centering can round a fractional width by half a layout subpixel.
       assert.ok(Math.abs(leftBounds.x - 8) < 0.02, JSON.stringify(leftBounds));
       await (await button('regionScreenshot.live.scroll')).click();
       assert.equal(await (await button('regionScreenshot.live.startScroll')).count(), 0, 'dragging the toolbar does not create a capture selection');
       assert.equal(await page.evaluate(() => window.captureQa.frames), 0);
-      // The live capture mode bar retains all modes at the left edge.
       await (await button('regionScreenshot.live.image')).click();
       await page.mouse.move(100, 100); await page.mouse.down();
       await page.mouse.move(580, 340, { steps: 5 }); await page.mouse.up();
@@ -175,9 +167,6 @@ export default {
       await ui.capture('dragged');
       return;
     }
-    // e2e regression: previously every monitor showed its own mode bar. A begin
-    // payload with no local cursor models the second screen; entry/exit must
-    // transfer visible controls without relying on emulated document focus.
     if (ui.case === 'inactive') {
       const mode = await button('regionScreenshot.live.scroll');
       assert.equal(await mode.count(), 0);
@@ -194,18 +183,46 @@ export default {
       await page.mouse.move(100, 80); await page.mouse.down();
       await page.mouse.move(580, 320, { steps: 8 }); await page.mouse.up();
       if (ui.case === 'gif') await page.getByRole('button', { name: 'GIF', exact: true }).click();
+      else {
+        assert.equal(await (await button('regionScreenshot.live.systemAudio')).getAttribute('aria-pressed'), 'false');
+        assert.equal(await (await button('regionScreenshot.live.microphone')).getAttribute('aria-pressed'), 'false');
+        if (ui.case === 'video') {
+          await (await button('regionScreenshot.live.systemAudio')).click();
+          await (await button('regionScreenshot.live.microphone')).click();
+        }
+      }
       assert.equal(await page.getByRole('checkbox').count(), 0, 'recording needs no pointer or keystroke settings');
       assert.equal(await page.evaluate(() => window.captureQa.frames), 0);
       await ui.capture('prepare');
+      if (ui.case === 'audio-options') {
+        const speaker = await button('regionScreenshot.live.systemAudio');
+        const microphone = await button('regionScreenshot.live.microphone');
+        assert.equal(await speaker.isEnabled(), true);
+        const mutedColor = await speaker.evaluate(el => getComputedStyle(el).color);
+        await speaker.click();
+        assert.equal(await speaker.getAttribute('aria-pressed'), 'true');
+        assert.equal(await microphone.getAttribute('aria-pressed'), 'false');
+        assert.notEqual(await speaker.evaluate(el => getComputedStyle(el).color), mutedColor, 'enabling speaker visibly changes its state');
+        await ui.capture('speaker-on');
+        await speaker.click();
+        await microphone.focus(); await page.keyboard.press('Space');
+        assert.equal(await speaker.getAttribute('aria-pressed'), 'false');
+        assert.equal(await microphone.getAttribute('aria-pressed'), 'true');
+        assert.equal(await page.evaluate(() => window.captureAudioQa.options), null, 'selecting sources never starts recording');
+        await ui.capture('microphone-on');
+        await page.keyboard.press('Space');
+        assert.equal(await microphone.getAttribute('aria-pressed'), 'false');
+        return;
+      }
       await (await button('regionScreenshot.live.start')).click();
       await ui.capture('countdown');
       assert.equal(await page.evaluate(() => window.captureQa.frames), 0, 'countdown is not recorded');
       await page.waitForFunction(() => window.captureQa.frames >= 3);
+      assert.deepEqual(await page.evaluate(() => window.captureAudioQa.options), ui.case === 'gif' ? null : { system: ui.case === 'video', microphone: ui.case === 'video' });
+      if (ui.case === 'silent-video') assert.equal(await page.evaluate(() => window.captureAudioQa.reads), 0, 'default recording never reads audio');
       assert.equal(await page.evaluate(() => window.captureQa.keysRequested), false, 'recording does not request keyboard input');
       assert.equal(await page.locator('canvas').count(), 0, 'recording has no permanent thumbnail');
       await ui.capture('compact-controls');
-      // User regression: dragging the format/time area did nothing. Exercise real
-      // pointer capture, including release and continued recording after the move.
       const bar = page.getByRole('region', { name: await ui.t('regionScreenshot.live.video'), exact: true });
       const initial = await bar.boundingBox();
       const label = await bar.getByText(ui.case === 'gif' ? 'GIF' : 'WebM', { exact: true }).boundingBox();
@@ -241,9 +258,6 @@ export default {
       assert.equal(previewStyle.background, 'rgba(0, 0, 0, 0)', 'image has no opaque backing');
     }
     if (ui.case === 'preview-motion') {
-      // e2e regression: at each real paint, follow a row already in the image.
-      // A prepended strip must grow upward without moving that old row down first.
-      // The existing long-preview test only checks final geometry, missing this jump.
       const motion = await page.evaluate(async () => {
         const panel = document.querySelector('aside');
         const view = panel.querySelector('[tabindex="0"]');
@@ -304,8 +318,6 @@ export default {
       return;
     }
     if (ui.case === 'idle') {
-      // e2e regression: the old panel displayed a lost-overlap warning after
-      // 1.5 seconds even though the source had only repainted without scrolling.
       await page.waitForFunction(() => window.captureQa.frames >= 10);
       assert.equal(await page.getByRole('status').innerText(), await ui.t('regionScreenshot.live.scrollHint'));
       await ui.capture('waiting-for-scroll');
@@ -320,8 +332,6 @@ export default {
       await page.waitForFunction(() => !window.captureQa.automatic);
       await ui.capture('scrolling');
       if (ui.case === 'default') {
-        // Regression: a growing screenshot previously shrank to fit the panel.
-        // Real canvas output must retain its width, scroll to new content and allow review.
         const thumbnail = page.getByRole('complementary').locator('canvas');
         const width = await thumbnail.evaluate(el => el.width);
         await page.evaluate(() => { window.captureQa.scrollLimit = 600; });
@@ -339,9 +349,11 @@ export default {
     pausedAt = await page.evaluate(() => performance.now());
     await (await button('regionScreenshot.live.pause')).click();
     const frames = await page.evaluate(() => window.captureQa.frames);
-    // e2e: cross a real capture tick to prove that the user-visible pause stops sampling.
+    if (ui.case === 'video') await page.waitForFunction(() => window.captureAudioQa.stopped);
+    const audioReads = await page.evaluate(() => window.captureAudioQa.reads);
     await page.waitForTimeout(ui.case === 'video' ? 1600 : 400);
     assert.equal(await page.evaluate(() => window.captureQa.frames), frames);
+    assert.equal(await page.evaluate(() => window.captureAudioQa.reads), audioReads, 'pause stops PCM polling as well as video sampling');
     await ui.capture('paused');
     if (!isScroll) {
       await (await button('regionScreenshot.live.annotate')).click();
@@ -355,6 +367,10 @@ export default {
     await (await button('regionScreenshot.live.resume')).click();
     resumedAt = await page.evaluate(() => performance.now());
     await page.waitForFunction((previous) => window.captureQa.frames >= previous + 3, frames);
+    if (ui.case === 'video') {
+      assert.equal(await page.evaluate(() => window.captureAudioQa.starts), 2, 'resume reacquires the selected audio sources once');
+      assert.ok(await page.evaluate(previous => !window.captureAudioQa.stopped && window.captureAudioQa.reads > previous, audioReads), 'audio resumes with video');
+    }
     await ui.capture('capturing');
     }
     const sampledDuration = await page.evaluate(() => performance.now() - window.captureQa.firstFrameAt) - (resumedAt - pausedAt);
@@ -371,8 +387,6 @@ export default {
       const dimensions = await page.locator('canvas').first().evaluate(el => [el.width, el.height]);
       await (await button('remoteDesktop.fit')).click();
       await (await button('remoteDesktop.actualSize')).click();
-      // The idle case produces a short image. Give it a smaller editing window
-      // so a wheel gesture has real overflow to scroll, just as with a long capture.
       try {
         if (ui.case === 'idle') await page.setViewportSize({ width: 900, height: 400 });
         const review = page.locator('[tabindex="0"]');
@@ -382,11 +396,8 @@ export default {
         await page.waitForFunction(() => document.querySelector('[tabindex="0"]').scrollTop > 0);
         assert.deepEqual(await page.locator('canvas').first().evaluate(el => [el.width, el.height]), dimensions, 'zoom and scrolling do not resample the source');
       } finally {
-        // Restore the editor size for this scenario's remaining checks/captures.
-        // The runner also isolates subsequent scenarios in fresh windows.
         if (ui.case === 'idle') await page.setViewportSize({ width: 900, height: 700 });
       }
-      // The shortcut hint follows the host platform: "(Ctrl+S)" on Windows, "(⌘S)" on macOS.
       const save = (await ui.t('regionScreenshot.save')).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       await page.getByRole('button', { name: new RegExp(`^${save} \\((Ctrl\\+|⌘)S\\)$`) }).click();
       await page.waitForFunction(() => window.captureQa.exportedHeight > 240);
@@ -401,7 +412,7 @@ export default {
       await (await button('regionScreenshot.copy')).click();
       await page.waitForFunction(() => window.captureQa.copied);
       await page.getByRole('status').filter({ hasText: await ui.t('regionScreenshot.live.copied') }).waitFor();
-      if (ui.case === 'video') {
+      if (ui.case === 'video' || ui.case === 'silent-video') {
         await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2);
         assert.ok(await page.locator('video').evaluate(video => Number.isFinite(video.duration) && video.duration > 0), 'finished WebM has a usable timeline');
         const initial = await page.locator('video').evaluate(video => ({ time: video.currentTime, duration: video.duration, paused: video.paused }));
@@ -410,12 +421,19 @@ export default {
         assert.ok(Math.abs(initial.duration * 1000 - sampledDuration) < 750, 'duration excludes countdown and paused time');
         await page.locator('video').evaluate(video => video.play());
         await page.waitForFunction(() => document.querySelector('video').currentTime > 0);
+        if (ui.case === 'silent-video') {
+          const tracks = await page.locator('video').evaluate(video => {
+            const stream = video.captureStream();
+            const count = stream.getAudioTracks().length;
+            stream.getTracks().forEach(track => track.stop());
+            return count;
+          });
+          assert.equal(tracks, 0, 'default recording contains no audio track');
+        }
         await page.locator('video').evaluate(video => { video.pause(); video.currentTime = video.duration / 2; });
         await page.waitForFunction(() => { const video = document.querySelector('video'); return !video.seeking && Math.abs(video.currentTime - video.duration / 2) < 0.05; });
         await page.locator('video').evaluate(video => { video.currentTime = 0; });
         await page.waitForFunction(() => { const video = document.querySelector('video'); return !video.seeking && video.currentTime === 0; });
-        // User feedback: fullscreen did nothing, and Esc must not discard the clip.
-        // Browser coverage checks exit behavior; native window entry is verified in Electron.
         await page.locator('video').evaluate(video => video.requestFullscreen());
         await page.waitForFunction(() => document.fullscreenElement === document.querySelector('video'));
         await ui.capture('fullscreen-playback');
@@ -430,9 +448,25 @@ export default {
       await (await button('regionScreenshot.save')).click();
       await page.waitForFunction(() => window.captureQa.saved?.length > 0);
       const clip = await page.evaluate(() => ({ saved: Array.from(window.captureQa.saved), format: window.captureQa.format }));
-      // Decode the saved bytes with a fresh image/video element and Blob URL,
-      // independently of the preview's URL, element and decoded state. Electron
-      // contexts cannot create browser tabs through Target.createTarget.
+      if (ui.case === 'video') {
+        const sound = await page.evaluate(async saved => {
+          const context = new AudioContext();
+          try {
+            const decoded = await context.decodeAudioData(new Uint8Array(saved).buffer);
+            const samples = decoded.getChannelData(0);
+            let energy = 0;
+            for (const sample of samples) energy += sample * sample;
+            const tail = samples.subarray(Math.max(0, samples.length - Math.round(decoded.sampleRate * 0.2)));
+            let tailEnergy = 0;
+            for (const sample of tail) tailEnergy += sample * sample;
+            return { rms: Math.sqrt(energy / samples.length), tailRms: Math.sqrt(tailEnergy / tail.length), duration: decoded.duration, stopped: window.captureAudioQa.stopped };
+          } finally { await context.close(); }
+        }, clip.saved);
+        assert.ok(sound.rms > 0.02, 'saved video contains audible PCM');
+        assert.ok(sound.tailRms > 0.02, 'audio captured after resume reaches the saved video');
+        assert.ok(Math.abs(sound.duration * 1000 - sampledDuration) < 750, 'audio excludes countdown and paused time');
+        assert.equal(sound.stopped, true, 'playback releases audio capture');
+      }
       const decoded = await page.evaluate(async ({ saved, format }) => {
         saved = new Uint8Array(saved);
         const url = URL.createObjectURL(new Blob([saved], { type: format === 'gif' ? 'image/gif' : 'video/webm' }));

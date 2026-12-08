@@ -1,10 +1,13 @@
 import { and, desc, eq, isNull, ne, or } from 'drizzle-orm';
 import path from 'node:path';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { listRecentWorkdirs } from '../localDb/ipc/recentWorkdirs.js';
+import { listProjectAliases } from '../localDb/ipc/projectAliases.js';
+import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import { resolveBotCanonicalSession } from './botCanonicalSessionRegistry.js';
-import type { PluginTargetCandidate, PluginTargetKind } from '../../shared/pluginTargets.js';
+import type { PluginTargetCandidate, PluginTargetKind, PluginTargetRef } from '../../shared/pluginTargets.js';
 
 export async function listPluginTargetCandidates(
   kind: PluginTargetKind,
@@ -14,13 +17,27 @@ export async function listPluginTargetCandidates(
   const db = snapshot.client.drizzle;
   let result: PluginTargetCandidate[];
   if (kind === 'project') {
-    result = (await listRecentWorkdirs(snapshot.client))
-      .filter((row) => row.exists)
-      .map((row) => ({
-        id: row.path,
-        label: path.basename(row.path) || row.path,
-        detail: row.path,
-      }));
+    const [workdirs, aliasRows] = await Promise.all([
+      listRecentWorkdirs(snapshot.client),
+      listProjectAliases(snapshot.client).catch(() => []),
+    ]);
+    const aliases = new Map<string | null, string>();
+    for (const row of aliasRows) {
+      const key = projectKeyComparisonKey(row.projectKey, process.platform);
+      if (key && !aliases.has(key)) aliases.set(key, row.alias);
+    }
+    result = workdirs
+      .filter((row) => row.exists && !isTeammateProjectPath(row.path))
+      .map((row) => {
+        const key = projectKeyComparisonKey(`local:${row.path}`, process.platform);
+        const alias = aliases.get(key);
+        return {
+          id: row.path,
+          label: alias || path.basename(row.path) || row.path,
+          detail: row.path,
+          ...(alias ? { alias } : {}),
+        };
+      });
   } else if (kind === 'bot') {
     const rows = await db
       .select({
@@ -44,7 +61,6 @@ export async function listPluginTargetCandidates(
           isNull(botProfiles.hiddenAt),
           eq(sessions.status, 'active'),
           isNull(sessions.remoteHostId),
-          isNull(sessions.agentDeviceId),
         ),
       )
       .orderBy(desc(sessions.userSendAt), desc(sessions.updatedAt));
@@ -60,7 +76,6 @@ export async function listPluginTargetCandidates(
         and(
           eq(sessions.status, 'active'),
           isNull(sessions.remoteHostId),
-          isNull(sessions.agentDeviceId),
           isNull(sessions.hiddenAt),
           isNull(botSessionLinks.id),
           ne(sessions.source, 'bot'),
@@ -84,4 +99,24 @@ export async function resolvePluginTargetSession(
   const canonical = await resolveBotCanonicalSession(id);
   if (canonical.status !== 'resolved') throw new Error('TARGET_UNAVAILABLE');
   return canonical.sessionId;
+}
+
+export async function resolvePluginSessionTarget(sessionId: string): Promise<PluginTargetRef> {
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot) throw new Error('HOST_NOT_READY');
+  const links = await snapshot.client.drizzle
+    .select({ botId: botSessionLinks.botId, role: botSessionLinks.role, archivedAt: botSessionLinks.archivedAt })
+    .from(botSessionLinks)
+    .where(eq(botSessionLinks.sessionId, sessionId))
+    .limit(2);
+  if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
+  if (links.length === 0) return { kind: 'task', id: sessionId };
+  const link = links[0]!;
+  if (links.length !== 1 || link.role !== 'canonical' || link.archivedAt !== null)
+    throw new Error('TARGET_UNAVAILABLE');
+  const canonical = await resolveBotCanonicalSession(link.botId);
+  if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
+  if (canonical.status !== 'resolved' || canonical.sessionId !== sessionId)
+    throw new Error('TARGET_UNAVAILABLE');
+  return { kind: 'bot', id: link.botId };
 }

@@ -14,12 +14,9 @@ export function FeishuBotNotificationSection() {
   } = useFeishuBot();
   const { enabled: sessionNotifyEnabled, setEnabled: setSessionNotifyEnabled } =
     useFeishuNotificationSettings();
-  const { t } = useTranslation();
 
   const feishuReady = Boolean(ownerOpenId);
 
-  // 兜底复位:覆盖"localStorage 残留 true 但 owner 未绑"的边缘态(旧版升级 /
-  // 异常退出 / 其他 window 改的)。
   useEffect(() => {
     if (!feishuReady && sessionNotifyEnabled) {
       setSessionNotifyEnabled(false);
@@ -29,12 +26,43 @@ export function FeishuBotNotificationSection() {
   if (!hasSavedCreds) return null;
 
   return (
+    <FeishuBotNotificationSectionView
+      ownerBound={feishuReady}
+      lifecycleAnnouncement={lifecycleAnnouncement}
+      setLifecycleAnnouncement={setLifecycleAnnouncement}
+      sessionNotifyEnabled={sessionNotifyEnabled}
+      setSessionNotifyEnabled={setSessionNotifyEnabled}
+    />
+  );
+}
+
+export function FeishuBotNotificationSectionView({
+  ownerBound,
+  lifecycleAnnouncement,
+  setLifecycleAnnouncement,
+  sessionNotifyEnabled,
+  setSessionNotifyEnabled,
+  disabled = false,
+  sessionDisabled = false,
+}: {
+  ownerBound: boolean;
+  lifecycleAnnouncement: boolean;
+  setLifecycleAnnouncement(enabled: boolean): void;
+  sessionNotifyEnabled: boolean;
+  setSessionNotifyEnabled(enabled: boolean): void;
+  disabled?: boolean;
+  sessionDisabled?: boolean;
+}) {
+  const { t } = useTranslation();
+
+  return (
     <>
       <ImLifecycleAnnouncementSection
         label={t('settings.feishuBot.lifecycleAnnouncement.label')}
         cellLabel={t('settings.feishuBot.lifecycleAnnouncement.cellLabel')}
         hint={t('settings.feishuBot.lifecycleAnnouncement.hint')}
         checked={lifecycleAnnouncement}
+        disabled={disabled}
         onCheckedChange={setLifecycleAnnouncement}
       />
       <div className="h-px w-full bg-[var(--border-default)]" />
@@ -42,14 +70,14 @@ export function FeishuBotNotificationSection() {
         label={t('settings.feishuBot.sessionNotification.label')}
         cellLabel={t('settings.feishuBot.sessionNotification.cellLabel')}
         hint={
-          feishuReady
+          ownerBound
             ? t('settings.feishuBot.sessionNotification.hint')
             : t('settings.feishuBot.sessionNotification.disabledHint')
         }
-        checked={sessionNotifyEnabled && feishuReady}
-        disabled={!feishuReady}
+        checked={sessionNotifyEnabled && ownerBound}
+        disabled={disabled || sessionDisabled || !ownerBound}
         onCheckedChange={(next) => {
-          if (feishuReady) setSessionNotifyEnabled(next);
+          if (ownerBound) setSessionNotifyEnabled(next);
         }}
       />
     </>

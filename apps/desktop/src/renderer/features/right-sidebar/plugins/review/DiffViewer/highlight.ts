@@ -1,9 +1,8 @@
 import type { DiffRenderRow } from './diffRows';
+import { detectRenderable } from '../../../../../lib/textPreview';
 
 export const HIGHLIGHT_MAX_LINE_LENGTH = 1000;
 export const HIGHLIGHT_MAX_DIFF_CHARS = 200_000;
-// The highlighter sends one worker request per line. Virtualized medium diffs
-// stay responsive by rendering plain text instead of queueing hundreds at once.
 export const HIGHLIGHT_MAX_DIFF_LINES = 400;
 
 type HighlightRequest = { id: string; code: string; lang: string };
@@ -50,6 +49,7 @@ export function languageFromPath(path: string): string {
   const map: Record<string, string> = {
     cjs: 'javascript',
     css: 'css',
+    cshtml: 'xml',
     go: 'go',
     h: 'cpp',
     hpp: 'cpp',
@@ -67,6 +67,7 @@ export function languageFromPath(path: string): string {
     mjs: 'javascript',
     mm: 'objectivec',
     py: 'python',
+    razor: 'xml',
     rb: 'ruby',
     rs: 'rust',
     scss: 'scss',
@@ -80,7 +81,8 @@ export function languageFromPath(path: string): string {
     yaml: 'yaml',
     yml: 'yaml',
   };
-  return map[ext] ?? ext;
+  const renderable = detectRenderable(path);
+  return map[ext] ?? (renderable.kind === 'code' ? renderable.lang : ext);
 }
 
 export function shouldSkipHighlightLine(content: string): boolean {

@@ -11,13 +11,12 @@ import {
 import { exposeScreenshotPageElectronApi, onPayload } from './screenshotPageBridge';
 import { REGION_CAPTURE_CHANNEL as LIVE, type RegionCaptureMode } from '../shared/regionCapture';
 
-/**
- * 框选浮层专用 preload: 只暴露 shared/regionScreenshot 的固定通道。每个调用都带
- * 会话 token, main 按 sender 与 token 双重核对, 迟到的调用对新会话无效。
- */
 exposeScreenshotPageElectronApi();
 
 contextBridge.exposeInMainWorld('regionScreenshot', {
+  startAudio: (token: string, options: import('../shared/recordingAudio').RecordingAudioOptions) => ipcRenderer.invoke(LIVE.AUDIO_START, token, options),
+  readAudio: (token: string) => ipcRenderer.invoke(LIVE.AUDIO_READ, token),
+  stopAudio: (token: string) => ipcRenderer.invoke(LIVE.AUDIO_STOP, token),
   setTranslationLanguage: (token: string, value: import('../shared/screenshotTranslation').ScreenshotTranslationPreference): Promise<boolean> => ipcRenderer.invoke(C.SET_TRANSLATION_LANGUAGE, token, value),
   recordingControls: (token: string, expanded: boolean, point?: { x: number; y: number }, dragging = false) => ipcRenderer.invoke(LIVE.CONTROLS, token, expanded, point, dragging),
   previewRecording: (token: string, bytes: Uint8Array, format: 'webm' | 'gif') => ipcRenderer.invoke(LIVE.PREVIEW, token, bytes, format),

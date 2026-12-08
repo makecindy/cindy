@@ -2,13 +2,10 @@ import path from 'node:path';
 
 import { BrowserWindow, dialog, type IpcMainInvokeEvent } from 'electron';
 
-import { t } from '../i18n.js';
+import { t } from '../i18n.desktop.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import type { LoadedReviewEvidence } from './reviewEvidence.js';
 
-/** A non-Git source directory also needs recovery, but a failed Git read or a
- * remote task must not be turned into a local directory-selection fallback.
- */
 export function shouldSelectReviewWorkspace(
   evidence: Pick<LoadedReviewEvidence, 'workspace' | 'branch' | 'artifacts' | 'focusPath'>,
   deviceLinkInvoke: boolean,
@@ -20,10 +17,6 @@ export function shouldSelectReviewWorkspace(
     evidence.artifacts.length === 0 && !evidence.focusPath;
 }
 
-/** No changes were found in the task's directory. Let the user choose the
- * actual checkout, or explicitly review the current code without a diff.
- * Selection grants only this Review read access; it never moves the source task.
- */
 export async function selectReviewWorkspace(
   event: IpcMainInvokeEvent,
   workingDir: string,

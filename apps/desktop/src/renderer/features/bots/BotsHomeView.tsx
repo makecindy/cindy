@@ -1,26 +1,32 @@
+import { BotRosterLoadError } from './BotRosterLoadError';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/input';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { BotProfileSourceField } from './BotProfileSourceField';
+import { BOT_PROFILE_SOURCE_MAX_LENGTH } from '../../../shared/botProfileSources';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ConnectProviderCard } from '@/components/onboarding/ConnectProviderCard';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { BotPortraitPicker } from './BotPortraitPicker';
 import { botSettingsIcons } from './botSettingsIcons';
 import {
   ArrowLeft,
   Bot,
   Camera,
-  Check,
   ChevronRight,
   FolderOpen,
 } from 'lucide-react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useBotTranslation } from './botPronounContext';
 
 import { Spinner } from '@/components/ui/spinner';
 import { useProviders } from '@/hooks/useProviders';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
+import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import { usePluginEngines } from '@/hooks/usePluginEngines';
+import { isPluginEngineSelectable } from '@/lib/pluginEngineSelection';
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import type { ConversationSearchJump } from '../../../shared/conversationSearchJump';
@@ -31,19 +37,21 @@ import {
   setCanonicalBotSession,
   updateBotProfile,
   useBotProfiles,
+  useBotProfilesLoadState,
   getEffectiveBotModelChain,
   subscribeBotGlobalModel,
   type BotCapabilities,
   type BotProfile,
 } from './botStore';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
+import { capabilitiesWithModelChain, createBuddyModelSaveQueue, displayedModelChain, followsDefaultModel } from './botModelChainPatch';
 import { BotRosterView } from './BotRosterView';
 import { BotAvatar } from './BotAvatar';
 import { BotBasicProfileFields } from './BotBasicProfileFields';
 import { normalizeBotName } from '../../../shared/botCreation';
-import { withBotSystemSkill } from '../../../shared/botSystemSkills';
 import {
   botEntryTarget,
+  botOpenRoute,
   createBotCanonicalSessionWithRetry,
   shouldDeferCanonicalBotSessionNavigation,
   withBotCanonicalSessionReadTimeout,
@@ -55,13 +63,9 @@ import { CindyMergeSetting } from './CindyMergeSetting';
 import { BotLifecycleSettings } from './BotLifecycleSettings';
 import { BotInvitationWelcome } from './BotInvitationWelcome';
 import { BotModelChainEditor } from './BotModelChainEditor';
-import { BotTaskModelEditor } from './BotTaskModelEditor';
+import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { BotCapabilitySettings } from './BotCapabilitySettings';
-import { BotRoutines } from './BotRoutines';
-import { BotAutonomySettings } from './BotAutonomySettings';
 import { BotMemorySettings } from './BotMemorySettings';
-import { CompanionVoiceSettings } from './voice/CompanionVoiceSettings';
-import { BotChannelsPage } from './BotChannelsPage';
 import {
   botSettingsChanges,
   normalizeBotSettingsPayload,
@@ -69,17 +73,81 @@ import {
   type BotSettingsPayload,
 } from './botSettingsAutosave';
 import { useBotSettingsAutosave } from './useBotSettingsAutosave';
-import { BotProjectsSettings } from './BotProjectsSettings';
+import { BotSettingsSaveStatus } from './BotSettingsSaveStatus';
+import { BotProjectRepositorySettings } from './BotProjectRepositorySettings';
+import { SettingsBlock, SettingsCard } from '@/components/ui/settings-rows';
+import { BotWorkspaceLocationSettings } from './BotWorkspaceLocationSettings';
+import { companionWallpaperKey } from './companionWallpaperKey';
+import { useCompanionWallpaperSummary } from '@/hooks/useWallpaperSettings';
+import {
+  createCachedModuleLoader,
+  loadBotWallpaperSettings,
+  preloadBotWallpaperSettings,
+} from './botRoutePreload';
+
+const botChannelsPageLoader = createCachedModuleLoader(() =>
+  import('./BotChannelsPage').then(({ BotChannelsPage }) => ({ default: BotChannelsPage })),
+);
+const companionVoiceSettingsLoader = createCachedModuleLoader(() =>
+  import('./voice/CompanionVoiceSettings').then(({ CompanionVoiceSettings }) => ({
+    default: CompanionVoiceSettings,
+  })),
+);
+const botProjectsSettingsLoader = createCachedModuleLoader(() =>
+  import('./BotProjectsSettings').then(({ BotProjectsSettings }) => ({
+    default: BotProjectsSettings,
+  })),
+);
+const botAutomationsSettingsLoader = createCachedModuleLoader(() =>
+  import('./BotAutomationsSettings').then(({ BotAutomationsSettings }) => ({
+    default: BotAutomationsSettings,
+  })),
+);
+
+const LazyBotChannelsPage = lazy(botChannelsPageLoader.load);
+const LazyCompanionVoiceSettings = lazy(companionVoiceSettingsLoader.load);
+const LazyBotWallpaperSettings = lazy(loadBotWallpaperSettings);
+const LazyBotProjectsSettings = lazy(botProjectsSettingsLoader.load);
+const LazyBotAutomationsSettings = lazy(botAutomationsSettingsLoader.load);
+
+function preloadBotSettingsSubpage(page: string) {
+  switch (page) {
+    case 'channels':
+      botChannelsPageLoader.preload();
+      break;
+    case 'voice':
+      companionVoiceSettingsLoader.preload();
+      break;
+    case 'wallpaper':
+      preloadBotWallpaperSettings();
+      break;
+    case 'projects':
+      botProjectsSettingsLoader.preload();
+      break;
+    case 'automations':
+      botAutomationsSettingsLoader.preload();
+      break;
+    default:
+      break;
+  }
+}
+
+function BotSettingsSubpageFallback() {
+  const { t } = useBotTranslation();
+  return (
+    <div className="flex items-center justify-center py-8">
+      <Spinner
+        size={18}
+        className="text-[var(--text-tertiary)]"
+        role="status"
+        aria-label={t('ccAgent.common.loading')}
+      />
+    </div>
+  );
+}
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
-/**
- * 「今天加入 / 3 天前加入」。
- *
- * 口语相对时长，不是「加入 N 天」——这一行是给「TA 跟了我多久」一个人类回答，不是
- * 一个计数。这里只保留对长期伙伴有意义的天／月／年档位：一个伙伴是几分钟前加入
- * 没有意义。拿不到 createdAt 就不显示，不编。
- */
 export function botJoinedRelativeKey(
   createdAt: number,
   now: number,
@@ -94,30 +162,30 @@ export function botJoinedRelativeKey(
   return { key: 'bots.joined.years', n: Math.floor(days / 365) };
 }
 
-/** Exported for unit tests covering the unified settings page and autosave behavior. */
 export function BotSettings({
   bot,
   onBack,
   onOpenSession,
   beforeCloseRef,
+  onWallpaperPageChange,
   initialPage = 'home',
 }: {
-  initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels' | 'routines';
+  initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels' | 'wallpaper';
   bot: BotProfile;
   beforeCloseRef?: { current: (() => Promise<boolean>) | null };
+  onWallpaperPageChange?: (active: boolean) => void;
   onBack: () => void;
   onOpenSession: (sessionId: string, searchJump?: ConversationSearchJump) => void;
 }) {
   const { t } = useBotTranslation();
+  const { confirm } = useConfirmDialog();
   const navigate = useNavigate();
-  // The computer these pages read from and write to: this one, or the teammate's own computer.
   const target = useBotSettingsTarget();
   const isRemote = target.kind === 'remote';
   const cloud = useCompanionCloud();
   const [name, setName] = useState(bot.name);
   const [description, setDescription] = useState(bot.description);
   const profiles = target.useRoster();
-  // Same identity rule as creation and the host: NFKC, trimmed, case-insensitive.
   const nameTaken = !!name.trim() && profiles.some((other) => other.id !== bot.id && other.status !== 'archived'
     && normalizeBotName(other.name) === normalizeBotName(name));
   const [portraitRetryFailed, setPortraitRetryFailed] = useState(false);
@@ -127,67 +195,65 @@ export function BotSettings({
   const [avatarColor, setAvatarColor] = useState(bot.avatarColor);
   const [selectedSkills, setSelectedSkills] = useState<string[]>(bot.skills);
   const [capabilities, setCapabilities] = useState<BotCapabilities>(bot.capabilities);
-  // Live defaults are display state, not form edits: refreshing them must not
-  // dirty autosave or overwrite a model override / pending text edits.
   const hiddenVendors = target.useHiddenVendors();
   const defaultModelChain = target.useDefaultModelChain();
-  const displayedModelChain =
-    capabilities.modelChainOverride === null
-      ? defaultModelChain
-      : capabilities.modelChain;
+  const shownModelChain = displayedModelChain(capabilities, defaultModelChain);
   const [page, setPage] = useState<
     | 'home'
     | 'profile'
     | 'personality'
+    | 'wallpaper'
     | 'model'
     | 'voice'
     | 'capabilities'
     | 'channels'
     | 'history'
     | 'advanced'
-    | 'routines'
     | 'memory'
     | 'projects'
+    | 'automations'
   >(initialPage);
+  const wallpaperKey = companionWallpaperKey(bot.id, target.deviceId, cloud);
+  const wallpaperSummary = useCompanionWallpaperSummary(wallpaperKey);
+  useEffect(() => {
+    onWallpaperPageChange?.(page === 'wallpaper');
+    return () => {
+      onWallpaperPageChange?.(false);
+    };
+  }, [page, onWallpaperPageChange]);
   const voiceLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
-  const routineLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
-  const routineBackRef = useRef<(() => Promise<boolean>) | null>(null);
   const memoryLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const memoryBackRef = useRef<(() => Promise<boolean>) | null>(null);
   const capabilityBackRef = useRef<(() => Promise<boolean>) | null>(null);
   const capabilityLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const pageTitle =
-    page === 'projects' ? t('bots.projects.title') : page === 'voice'
+    page === 'projects' ? t('bots.projects.title') : page === 'automations' ? t('bots.automations.title') : page === 'voice'
       ? t('bots.voiceMode.settingsTitle')
+      : page === 'wallpaper'
+        ? t('bots.wallpaper.title')
       : page === 'channels'
         ? t('bots.channels.title')
         : page === 'memory'
           ? t('bots.memory.title')
           : page === 'model'
             ? t('bots.settingsTabs.model')
-            : page === 'routines'
-              ? t('routines.title')
-              : page === 'history'
-                ? t('bots.historySearch.title')
-                : page === 'advanced'
-                  ? t('bots.homeFolder.title')
-                  : page === 'capabilities'
-                    ? t('bots.capabilities.title')
-                    : page === 'personality'
-                      ? t('bots.profile.personality')
-                      : t('bots.profile.title');
+            : page === 'history'
+              ? t('bots.historySearch.title')
+              : page === 'advanced'
+                ? t('bots.homeFolder.title')
+                : page === 'capabilities'
+                  ? t('bots.capabilities.title')
+                  : page === 'personality'
+                    ? t('bots.profile.personality')
+                    : t('bots.profile.title');
   const [folderError, setFolderError] = useState<string | null>(null);
   const avatarInFlight = useRef(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
-  // 只在切到另一个 Bot 时重灌表单。自动保存下 `bot` 每次落库(以及失败回滚)都会
-  // 换一个新对象,若仍按对象身份重灌,用户在提交在途期间敲的字会被服务端快照盖掉,
-  // 失败回滚时更会把刚改的内容整批还原 —— 那是比「忘记点保存」更严重的丢字。
-  // 页面挂载期间本地 state 才是编辑权威;`bot.channels` / `bot.sessions` 等非表单
-  // 字段仍直接读 prop,保持实时。
   const botIdentityRef = useRef(bot.id);
   const reconciledBotRef = useRef(bot);
   const savingProfileRef = useRef(false);
+  const saveOwner = useRef(getDataOwnerGeneration()).current;
   const savedSettingsRef = useRef(
     normalizeBotSettingsPayload(
       {
@@ -205,18 +271,21 @@ export function BotSettings({
   );
   const commitProfile = useCallback(
     async (payload: BotSettingsPayload, modelSelection = false) => {
+      if (!isDataOwnerIdCurrent(saveOwner)) throw new Error('Settings owner changed');
+      const operationOwner = getDataOwnerGeneration();
       savingProfileRef.current = true;
       try {
         await target.profile.update(bot.id, {
           ...botSettingsChanges(savedSettingsRef.current, payload, true, modelSelection),
           ...(modelSelection ? { acceptModelSelection: true } : {}),
         });
+        if (!isDataOwnerGenerationCurrent(operationOwner)) throw new Error('Settings owner changed');
         savedSettingsRef.current = payload;
       } finally {
         savingProfileRef.current = false;
       }
     },
-    [bot.id, target],
+    [bot.id, target, saveOwner],
   );
 
   const autosave = useBotSettingsAutosave({
@@ -230,23 +299,43 @@ export function BotSettings({
       capabilities,
       skills: selectedSkills,
     },
-    // The last confirmed save, which a cleared field keeps (the prop can lag behind it).
     fallbackName: savedSettingsRef.current.name,
-    // 归档 bot 的设置页是只读的(不渲染任何表单字段),自动保存不得为它引入写入。
     enabled: bot.status !== 'archived',
     baseline: savedSettingsRef,
     commit: commitProfile,
   });
 
+  const sourceTooLong = (identitySource.trim().length > BOT_PROFILE_SOURCE_MAX_LENGTH
+      && identitySource.trim() !== savedSettingsRef.current.identitySource)
+    || (userContextSource.trim().length > BOT_PROFILE_SOURCE_MAX_LENGTH
+      && userContextSource.trim() !== savedSettingsRef.current.userContextSource);
   const canLeave = useCallback(async () => {
     if (avatarInFlight.current) return false;
     await autosave.flush();
-    if (autosave.isDirty()) return false;
+    if (autosave.isDirty()) {
+      if (!sourceTooLong) return false;
+      const discard = await confirm({
+        title: t('bots.memory.unsavedTitle'),
+        description: t('bots.remoteSettings.leaveDescription'),
+        confirmText: t('bots.memory.discard'),
+        cancelText: t('bots.memory.continueEditing'),
+      });
+      if (!discard) return false;
+      const saved = savedSettingsRef.current;
+      autosave.discard();
+      setName(saved.name);
+      setDescription(saved.description);
+      setIdentitySource(saved.identitySource);
+      setUserContextSource(saved.userContextSource);
+      setAvatar(saved.avatar);
+      setAvatarColor(saved.avatarColor);
+      setSelectedSkills(saved.skills);
+      setCapabilities(saved.capabilities);
+    }
     if (!((await voiceLeaveRef.current?.()) ?? true)) return false;
     if (!((await memoryLeaveRef.current?.()) ?? true)) return false;
-    if (!((await capabilityLeaveRef.current?.()) ?? true)) return false;
-    return (await routineLeaveRef.current?.()) ?? true;
-  }, [autosave.flush, autosave.isDirty]);
+    return (await capabilityLeaveRef.current?.()) ?? true;
+  }, [autosave.flush, autosave.isDirty, autosave.discard, sourceTooLong, confirm, t]);
   useEffect(() => {
     if (!beforeCloseRef) return;
     beforeCloseRef.current = canLeave;
@@ -254,8 +343,6 @@ export function BotSettings({
       beforeCloseRef.current = null;
     };
   }, [beforeCloseRef, canLeave]);
-  // Opening a page unmounts the row that had focus; move it to the page's back
-  // button, and back to the originating row on return.
   const pageBackButtonRef = useRef<HTMLButtonElement>(null);
   const settingsRowRefs = useRef(new Map<string, HTMLButtonElement>());
   const returnFocusRowRef = useRef<string | null>(null);
@@ -273,7 +360,7 @@ export function BotSettings({
       settingsRowRefs.current.get(returnFocusRowRef.current)?.focus();
   }, [page]);
   const go = (next: typeof page) => {
-    if (!autosave.isDirty() && !routineLeaveRef.current && !memoryLeaveRef.current && !voiceLeaveRef.current && !capabilityLeaveRef.current) {
+    if (!autosave.isDirty() && !memoryLeaveRef.current && !voiceLeaveRef.current && !capabilityLeaveRef.current) {
       showPage(next);
       return;
     }
@@ -282,8 +369,6 @@ export function BotSettings({
     });
   };
   useEffect(() => {
-    // Store props include optimistic writes and rollback. Reconcile only after
-    // our save settles, retaining edits typed while that request was in flight.
     if (savingProfileRef.current || reconciledBotRef.current === bot) return;
     const incoming = normalizeBotSettingsPayload(
       {
@@ -339,8 +424,6 @@ export function BotSettings({
       if (allowed) onBack();
     });
   };
-  // A cleared name is never saved (the previous one stays), so show that one
-  // everywhere and restore it to the field once editing ends.
   const displayName = name.trim() || savedSettingsRef.current.name;
   const handleNameBlur = () => {
     if (name !== displayName) setName(displayName);
@@ -382,7 +465,6 @@ export function BotSettings({
     try {
       await autosave.flush();
       if (autosave.isDirty()) return;
-      // The picker chooses and crops on this computer; the teammate's own computer saves the image.
       const next = await target.profile.chooseAvatar(bot.id, portrait.split(',')[1]);
       if (!next) return;
       setAvatar(next.avatar);
@@ -421,17 +503,21 @@ export function BotSettings({
   const settingsRows = ([
     ['profile', botSettingsIcons.profile, t('bots.profile.title')],
     ['personality', botSettingsIcons.personality, t('bots.profile.personality')],
+    ['wallpaper', botSettingsIcons.wallpaper, t('bots.wallpaper.title')],
     ['memory', botSettingsIcons.memory, t('bots.memory.title')],
     ['projects', botSettingsIcons.projects, t('bots.projects.title')],
+    ['automations', botSettingsIcons.routines, t('bots.automations.title')],
     ['model', botSettingsIcons.model, t('bots.settingsTabs.model')],
     ['voice', botSettingsIcons.voice, t('bots.voiceMode.settingsTitle')],
     ['capabilities', botSettingsIcons.capabilities, t('bots.capabilities.title')],
     ['channels', botSettingsIcons.channels, t('bots.channels.title')],
-    ['routines', botSettingsIcons.routines, t('routines.title')],
     ['history', botSettingsIcons.history, t('bots.historySearch.title')],
-    // The Home folder is a path on the teammate's own computer.
     ['advanced', botSettingsIcons.advanced, t('bots.homeFolder.title')],
-  ] as const).filter(([id]) => target.pages.has(id));
+  ] as const).filter(
+    ([id]) =>
+      (id === 'wallpaper' ? wallpaperKey !== null : target.pages.has(id)) &&
+      (id !== 'automations' || capabilities.projectMode === true),
+  );
   return (
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-8">
       <div className="mx-auto w-full max-w-xl">
@@ -439,7 +525,6 @@ export function BotSettings({
           <BotInvitationWelcome bot={bot}
             onConfigureModel={page === 'model' ? undefined : () => go('model')}
             onRetry={async () => {
-              // A retry must use the confirmed selection, never race an autosave.
               if (!await canLeave()) throw new Error('Bot settings have not been saved');
               await target.profile.retryInvitation(bot.id);
             }} />
@@ -454,7 +539,6 @@ export function BotSettings({
                   void (async () => {
                     if (page === 'memory' && (await memoryBackRef.current?.())) return;
                     if (page === 'capabilities' && (await capabilityBackRef.current?.())) return;
-                    if (page === 'routines' && (await routineBackRef.current?.())) return;
                     go('home');
                   })()
                 }
@@ -469,50 +553,26 @@ export function BotSettings({
             <span />
           )}
           {nameTaken ? (
-            // The host rejects the rename; say why instead of a generic save failure and a futile retry.
             <p className="text-11 text-[var(--text-danger)]" role="alert">
               {t('bots.guided.duplicateName')}
             </p>
-          ) : autosave.status === 'saving' ? (
-            <span
-              role="status"
-              className="inline-flex items-center gap-1 text-11 text-[var(--text-tertiary)]"
-            >
-              <Spinner size={12} /> {t('bots.autosave.saving')}
-            </span>
-          ) : autosave.status === 'saved' ? (
-            <span
-              role="status"
-              className="inline-flex animate-fade-in items-center gap-1 text-11 text-[var(--text-tertiary)]"
-            >
-              <Check size={12} /> {t('bots.autosave.saved')}
-            </span>
-          ) : autosave.status === 'error' ? (
-            <p className="flex items-center gap-2 text-11 text-[var(--text-danger)]" role="alert">
-              {t(autosave.errorKey ?? 'bots.profileSaveFailed')}
-              <button
-                type="button"
-                onClick={() => void autosave.retry()}
-                className="font-medium text-[var(--text-primary)]"
-              >
-                {t('bots.autosave.retry')}
-              </button>
-            </p>
-          ) : null}
+          ) : <BotSettingsSaveStatus autosave={autosave} modelPage={page === 'model'} sourceTooLong={sourceTooLong} />}
         </div>
         {page === 'home' ? (
           <>
-            <div className="flex flex-col items-center pb-6 pt-2 text-center">
-              {avatarPicker}
-              <h1 className="mt-2 max-w-full break-words text-18 font-medium text-[var(--text-primary)]">
-                {displayName}
-              </h1>
-              {avatarError ? (
-                <p className="mt-2 text-12 text-[var(--text-danger)]" role="alert">
-                  {t('bots.profile.avatarFailed')}
-                </p>
-              ) : null}
-            </div>
+            {!invitationPending ? (
+              <div className="flex flex-col items-center pb-6 pt-2 text-center">
+                {avatarPicker}
+                <h1 className="mt-2 max-w-full break-words text-18 font-medium text-[var(--text-primary)]">
+                  {displayName}
+                </h1>
+                {avatarError ? (
+                  <p className="mt-2 text-12 text-[var(--text-danger)]" role="alert">
+                    {t('bots.profile.avatarFailed')}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
             <div className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
               {settingsRows.map(([next, Icon, title]) => (
                 <button
@@ -522,11 +582,18 @@ export function BotSettings({
                     else settingsRowRefs.current.delete(next);
                   }}
                   type="button"
+                  onMouseEnter={() => preloadBotSettingsSubpage(next)}
+                  onFocus={() => preloadBotSettingsSubpage(next)}
                   onClick={() => void go(next)}
                   className="flex min-h-12 w-full items-center gap-3 border-b border-[var(--border-default)] px-4 py-3 text-left text-14 text-[var(--text-primary)] outline-none last:border-b-0 hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
                 >
                   <Icon size={18} className="shrink-0 text-[var(--text-secondary)]" />
                   <span className="min-w-0 flex-1">{title}</span>
+                  {next === 'wallpaper' && wallpaperSummary.customized && wallpaperSummary.wallpaperId ? (
+                    <span className="max-w-[45%] shrink-0 truncate text-12 text-[var(--text-tertiary)]">
+                      {t(`settings.appearance.wallpaper.options.${wallpaperSummary.wallpaperId}`)}
+                    </span>
+                  ) : null}
                   <ChevronRight size={14} className="shrink-0 text-[var(--text-tertiary)]" />
                 </button>
               ))}
@@ -537,7 +604,6 @@ export function BotSettings({
                 <CindyMergeSetting bot={bot} />
               </>
             ) : cloudCompanionAt(cloud, target.deviceId!, bot.id) ? (
-              // The main computer can be changed from any computer (it is asked to hand the companion over).
               <>
                 <BotHomeComputerSetting bot={{ id: bot.id, name: bot.name }} />
                 <CindyMergeSetting bot={{ id: bot.id, name: bot.name }} />
@@ -599,7 +665,8 @@ export function BotSettings({
           ) : null}
         </div>
         <div hidden={page !== 'personality'} className="pt-3">
-          <Textarea
+          <BotProfileSourceField
+            label={t('bots.profile.personality')}
             aria-label={t('bots.profile.personality')}
             readOnly={!!invitationPending}
             value={identitySource}
@@ -610,7 +677,7 @@ export function BotSettings({
             onBlur={() => void autosave.flush()}
             {...autosave.composition}
             rows={6}
-            className="min-h-40 resize-none p-3 leading-6 [field-sizing:content]"
+            className="min-h-40 max-h-96 resize-none overflow-y-auto p-3 leading-6 [field-sizing:content]"
           />
         </div>
         <section
@@ -618,61 +685,48 @@ export function BotSettings({
           className="pt-3"
           aria-label={t('bots.settingsTabs.model')}
         >
-          <div data-testid="bot-model-controls" className="min-w-0">
-            <div data-testid="bot-primary-model-controls">
+          <div data-testid="bot-model-controls" className="flex min-w-0 flex-col gap-3">
+            <div data-testid="bot-primary-model-controls" className="flex min-w-0 flex-col gap-1.5">
+              <span className="text-12 leading-[1.5] text-[var(--text-tertiary)]">
+                {t('bots.model.primary')}
+                <span aria-hidden="true"> · </span>
+                <span>{followsDefaultModel(capabilities) ? t('bots.model.followsDefault') : t('bots.model.ownModel')}</span>
+              </span>
               <BotModelChainEditor
-                label={t('bots.model.primary')}
                 hiddenVendors={hiddenVendors}
                 deviceId={target.deviceId}
-                onRestoreDefault={() => {
-                  const modelChain = defaultModelChain;
-                  const primary = modelChain[0];
-                  setCapabilities((current) => ({
-                    ...current,
-                    ...(primary ?? { model: '', providerId: null, effort: '', fastMode: false }),
-                    ...((current.agentDeviceId != null || primary?.agentDeviceId != null)
-                      ? { agentDeviceId: primary?.agentDeviceId ?? null } : {}),
-                    modelOverride: null,
-                    modelChain,
-                    modelChainOverride: null,
-                  }));
-                  autosave.onEdit('model');
-                }}
-                value={displayedModelChain}
-                onChange={(modelChain) => {
-                  const primary = modelChain[0];
-                  if (!primary) return;
-                  setCapabilities((current) => ({
-                    ...current,
-                    ...primary,
-                    ...((current.agentDeviceId != null || primary.agentDeviceId != null)
-                      ? { agentDeviceId: primary.agentDeviceId ?? null } : {}),
-                    modelChain,
-                    modelChainOverride: modelChain,
-                    modelOverride: {
-                      model: primary.model,
-                      providerId: primary.providerId,
-                      effort: primary.effort,
-                      fastMode: primary.fastMode,
-                    },
-                  }));
-                  autosave.onEdit('model');
-                }}
+                value={shownModelChain}
+                disabled
+                onChange={() => undefined}
               />
             </div>
-            <BotTaskModelEditor value={capabilities.taskModelOverride ?? null}
-              inheritedRoute={displayedModelChain[0]} hiddenVendors={hiddenVendors} deviceId={target.deviceId}
-              onChange={taskModelOverride => {
-                setCapabilities(current => ({ ...current, taskModelOverride }));
-                autosave.onEdit('instant');
-              }} />
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              <span className="min-w-0 flex-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('bots.model.managedInSettings')}</span>
+              <Button variant="secondary" size="md" compact type="button" className="shrink-0"
+                onClick={() => navigate('/settings?tab=model-groups&section=buddies')}>
+                {t('bots.model.openSettings')}
+              </Button>
+            </div>
           </div>
         </section>
-        {page === 'projects' && <BotProjectsSettings key={bot.id} botId={bot.id} />}
+        {page === 'wallpaper' && wallpaperKey ? (
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotWallpaperSettings companionKey={wallpaperKey} />
+          </Suspense>
+        ) : null}
+        {page === 'projects' && (
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotProjectsSettings key={bot.id} botId={bot.id} />
+          </Suspense>
+        )}
+        {page === 'automations' && (
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotAutomationsSettings key={bot.id} bot={bot} beforeLeave={canLeave} />
+          </Suspense>
+        )}
         {page === 'capabilities' && (
           <div>
             <BotCapabilitySettings
-              // These open the settings of the computer this window runs on, not the teammate's.
               onConfigure={isRemote ? undefined : (kind, id) => {
                 void canLeave().then(ok => {
                   if (!ok) return;
@@ -685,13 +739,9 @@ export function BotSettings({
                 });
               }}
               expanded={page === 'capabilities'}
+              showCompanionPayloadPlugins={!isRemote}
               backRef={capabilityBackRef}
               leaveRef={capabilityLeaveRef}
-              // An older teammate computer rejects the unknown field; its switches stay read-only.
-              onSystemSkillChange={target.kind === 'local' || target.skills ? (id, on) => {
-                setCapabilities((current) => ({ ...current, systemSkillsOff: withBotSystemSkill(current.systemSkillsOff, id, on) }));
-                autosave.onEdit('instant');
-              } : undefined}
               onInputHandoffChange={(allowed) => updateCapability('inputHandoff', allowed)}
               bot={bot}
               capabilities={capabilities}
@@ -711,7 +761,11 @@ export function BotSettings({
             />
           </div>
         )}
-        {page === 'channels' ? <BotChannelsPage bot={bot} /> : null}
+        {page === 'channels' ? (
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotChannelsPage bot={bot} />
+          </Suspense>
+        ) : null}
         {page === 'history' ? (
           <BotLifecycleSettings
             bot={bot}
@@ -724,45 +778,66 @@ export function BotSettings({
           />
         ) : null}
         {page === 'advanced' ? (
-          <div className="mt-4 flex flex-col gap-5 px-3">
-            <div className="flex items-center gap-3">
-              <FolderOpen size={16} className="shrink-0 text-[var(--text-tertiary)]" />
-              <div className="min-w-0 flex-1">
-                <Button
-                  variant="secondary"
-                  size="lg"
-                  compact
-                  type="button"
-                  disabled={!bot.homeDir}
-                  onClick={() => {
-                    if (!bot.homeDir) return;
-                    setFolderError(null);
-                    void window.electronAPI.openPath(bot.homeDir).then((result) => {
-                      if (shouldShowOpenPathError(result))
-                        setFolderError(result.error ?? t('bots.homeFolder.openFailed'));
-                    });
-                  }}
-                >
-                  {t('bots.homeFolder.open')}
-                </Button>
-                {folderError ? (
-                  <p className="mt-2 text-11 text-[var(--text-danger)]" role="alert">
+          <div className="mt-4 flex flex-col gap-5 px-4 pb-6">
+            {!isRemote ? <BotWorkspaceLocationSettings key={bot.id} botId={bot.id} /> : null}
+            <SettingsCard>
+              <SettingsBlock className="px-5 py-4">
+                <BotProjectRepositorySettings key={bot.id} botId={bot.id} />
+              </SettingsBlock>
+              {!isRemote ? (
+                <SettingsBlock className="flex items-center justify-between gap-3 px-5 py-3.5">
+                  <span
+                    className="min-w-0 flex-1 truncate font-mono text-12 text-[var(--text-secondary)]"
+                    title={bot.homeDir ?? undefined}
+                  >
+                    {bot.homeDir ?? ''}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    compact
+                    type="button"
+                    className="shrink-0 gap-1.5"
+                    disabled={!bot.homeDir}
+                    onClick={() => {
+                      if (!bot.homeDir) return;
+                      setFolderError(null);
+                      void window.electronAPI.openPath(bot.homeDir).then((result) => {
+                        if (shouldShowOpenPathError(result))
+                          setFolderError(result.error ?? t('bots.homeFolder.openFailed'));
+                      });
+                    }}
+                  >
+                    <FolderOpen size={13} aria-hidden />
+                    {t('bots.homeFolder.open')}
+                  </Button>
+                </SettingsBlock>
+              ) : null}
+              {!isRemote && folderError ? (
+                <SettingsBlock className="px-5 py-3">
+                  <p className="text-12 text-[var(--text-danger)]" role="alert">
                     {folderError}
                   </p>
-                ) : null}
-              </div>
-            </div>
+                </SettingsBlock>
+              ) : null}
+            </SettingsCard>
           </div>
         ) : null}
         {page === 'voice' ? (
-          <CompanionVoiceSettings botId={bot.id} sessionId={canonicalBotSessionId(bot) ?? undefined}
-            beforeLeaveRef={voiceLeaveRef}
-            // Providers are connected in the settings of the computer the teammate runs on.
-            onOpenProviders={isRemote ? undefined : () => {
-              void canLeave().then((allowed) => {
-                if (allowed) navigate('/settings?tab=providers');
-              });
-            }} />
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyCompanionVoiceSettings botId={bot.id} sessionId={canonicalBotSessionId(bot) ?? undefined}
+              beforeLeaveRef={voiceLeaveRef}
+              onOpenGlobalVoiceSettings={isRemote ? undefined : () => {
+                void canLeave().then((allowed) => {
+                  if (allowed) navigate('/settings?tab=voice-input');
+                });
+              }}
+              onOpenProviders={isRemote ? undefined : () => {
+                void canLeave().then((allowed) => {
+                  if (allowed) navigate('/settings?tab=providers');
+                });
+              }} />
+          </Suspense>
         ) : null}
         {page === 'memory' ? (
           <BotMemorySettings
@@ -784,25 +859,6 @@ export function BotSettings({
             leaveRef={memoryLeaveRef}
           />
         ) : null}
-        {page === 'routines' ? (
-          <BotRoutines
-            embedded
-            botId={bot.id}
-            inheritedRoute={displayedModelChain[0]}
-            beforeLeaveRef={routineLeaveRef}
-            backRef={routineBackRef}
-            systemSkillsOff={capabilities.systemSkillsOff ?? []}
-            header={
-              <BotAutonomySettings
-                botId={bot.id}
-                botName={displayName}
-                allowSchedulerFollow={capabilities.allowSchedulerFollow === true}
-                onAllowSchedulerFollowChange={(value) => updateCapability('allowSchedulerFollow', value)}
-                followOff={capabilities.systemSkillsOff?.includes('follow') === true}
-              />
-            }
-          />
-        ) : null}
       </div>
       <button type="button" onClick={handleBack} className="sr-only">
         {t('bots.backToChat')}
@@ -813,12 +869,22 @@ export function BotSettings({
 
 export function BotsHomeView() {
   const { t } = useBotTranslation();
+  const location = useLocation();
+  const locationStateRef = useRef(location.state);
+  locationStateRef.current = location.state;
   const navigate = useNavigate();
   const { botId, sessionId } = useParams();
   const [searchParams] = useSearchParams();
   const bots = useBotProfiles();
+  const profileLoadState = useBotProfilesLoadState();
   const providerOnboarding = useProviderOnboarding({ dismissible: false });
   useProviders();
+  const localPluginEngines = usePluginEngines(true);
+  const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices();
+  const { devices: selectableDevices } = useSelectableDevices();
+  const canChoosePluginEngine = localPluginEngines.some(isPluginEngineSelectable)
+    || sharedPluginEngineDevices.length > 0
+    || selectableDevices.some((device) => device.online);
   const { availableVendors, loaded: availableAgentsLoaded } = useAvailableAgents();
   const hiddenVendors = useMemo<MakerVendor[]>(() => {
     if (!availableAgentsLoaded) return [];
@@ -836,11 +902,7 @@ export function BotsHomeView() {
   const selectedBot = useMemo(() => bots.find((bot) => bot.id === botId && bot.status !== 'deleting') ?? null, [botId, bots]);
   const profilesLoaded = hasLoadedBotProfiles();
   const cloud = useCompanionCloud();
-  // Demoted copies (home moved to another computer) are never the entry choice.
   const entryTarget = botEntryTarget(withoutShadowedBots(bots, cloud), history?.current.lastBotId);
-  // An empty profile projection can predate the newly connected source/runtime.
-  // Only followers may resume from live defaults; Main resolves the actual route
-  // when opening the canonical task without writing a per-Bot override.
   const modelUnavailable =
     selectedBot?.capabilities.modelChain.length === 0 &&
     !(selectedBot.capabilities.modelChainOverride === null && hasDefaultModel);
@@ -848,9 +910,9 @@ export function BotsHomeView() {
   const needsCanonicalCreation =
     !currentCanonicalId || unavailableCanonicalId === currentCanonicalId;
   const needsModelSelection = needsCanonicalCreation && modelUnavailable;
-  const needsProviderConnection = needsCanonicalCreation && providerOnboarding.visible;
-  // `?add=1` 是阵容还在弹模态那阵子的入口。阵容页面化之后它只剩兼容职责:
-  // 老书签、老深链通过 /bots/roster 复用同一个创建弹窗。
+  const requiresProvider = providerOnboarding.visible && !canChoosePluginEngine
+    && selectedBot?.capabilities.modelChain[0]?.harness !== 'acp';
+  const needsProviderConnection = needsCanonicalCreation && requiresProvider;
   const addRequested = searchParams.get('add') === '1';
   const settingsOpen = searchParams.get('settings') === '1';
 
@@ -894,7 +956,6 @@ export function BotsHomeView() {
         const session = await createCanonicalSession(bot);
         navigate(`/bots/${bot.id}/session/${session.id}`, { replace: true });
       } catch {
-        // createCanonicalSession stores the actual IPC error for the error state.
       } finally {
         creatingBotRef.current = null;
         setIsCreatingSession(false);
@@ -910,8 +971,6 @@ export function BotsHomeView() {
 
   useEffect(() => {
     if (addRequested || !profilesLoaded || selectedBot) return;
-    // Wait for the authoritative roster before deciding a remembered/deep-linked
-    // profile is gone. Missing Cindy is not an empty roster.
     const target = entryTarget;
     if (target) {
       const query = searchParams.toString();
@@ -919,14 +978,17 @@ export function BotsHomeView() {
         target.status !== 'active'
           ? new URLSearchParams({ ...Object.fromEntries(searchParams), settings: '1' }).toString()
           : query;
-      navigate(`/bots/${target.id}${nextQuery ? `?${nextQuery}` : ''}`, { replace: true });
+      if (!nextQuery && target.status === 'active') {
+        const direct = botOpenRoute(target);
+        navigate(direct.to, direct.state ? { replace: true, state: direct.state } : { replace: true });
+      } else {
+        navigate(`/bots/${target.id}${nextQuery ? `?${nextQuery}` : ''}`, { replace: true });
+      }
     } else if (botId) {
       navigate('/bots', { replace: true });
     }
   }, [addRequested, botId, entryTarget, profilesLoaded, navigate, searchParams, selectedBot]);
 
-  // 顶栏注入区:伙伴页保留「头像 + 名字」入口;设置页升级成
-  // 「头像 + 名字 > 设置」面包屑,让当前页归属一眼可见。
   const headerContent = useMemo(
     () =>
       selectedBot ? (
@@ -950,9 +1012,38 @@ export function BotsHomeView() {
   );
   useRegisterContentHeader(headerContent);
 
+  const selectedBotRef = useRef(selectedBot);
   useEffect(() => {
+    selectedBotRef.current = selectedBot;
+  });
+  const selectedBotId = selectedBot?.id;
+  const recoveryModelSaves = useRef<ReturnType<typeof createBuddyModelSaveQueue> | null>(null);
+  useEffect(() => {
+    if (!selectedBotId) return;
+    const queue = createBuddyModelSaveQueue({
+      async save(id, chain) {
+        const bot = selectedBotRef.current;
+        if (bot?.id !== id || !chain) return;
+        const capabilities = capabilitiesWithModelChain(bot.capabilities, chain);
+        if (capabilities) await updateBotProfile(id, { capabilities });
+      },
+      onError: () => setCreateSessionError(true),
+    });
+    recoveryModelSaves.current = queue;
+    return () => {
+      queue.dispose();
+      recoveryModelSaves.current = null;
+    };
+  }, [selectedBotId]);
+  const selectedBotStatus = selectedBot?.status;
+  const selectedBotVersion = selectedBot?.currentVersion;
+  const selectedInvitationPending =
+    !!selectedBot?.invitation && selectedBot.invitation.stage !== 'ready' && !selectedBot.canonicalSessionId;
+
+  useEffect(() => {
+    const selectedBot = selectedBotRef.current;
     if (needsProviderConnection || needsModelSelection) return;
-    if (selectedBot?.invitation && selectedBot.invitation.stage !== 'ready' && !selectedBot.canonicalSessionId) return;
+    if (selectedInvitationPending) return;
     if (!selectedBot || shouldDeferCanonicalBotSessionNavigation({ settingsOpen, addRequested }))
       return;
     if (selectedBot.status !== 'active') {
@@ -961,10 +1052,10 @@ export function BotsHomeView() {
     }
 
     const canonicalSessionId = canonicalBotSessionId(selectedBot);
+    const latestBot = () => (selectedBotRef.current?.id === selectedBot.id ? selectedBotRef.current : selectedBot);
     let cancelled = false;
-    // Read existing history even without a route; only reconstruction needs one.
     const deferReconstruction = () => {
-      if (!providerOnboarding.visible && !modelUnavailable) return false;
+      if (!requiresProvider && !modelUnavailable) return false;
       setUnavailableCanonicalId(canonicalSessionId ?? null);
       return true;
     };
@@ -976,7 +1067,7 @@ export function BotsHomeView() {
           if (session.status !== 'active') {
             if (deferReconstruction()) return;
             setIsCreatingSession(true);
-            const next = await createCanonicalSession(selectedBot);
+            const next = await createCanonicalSession(latestBot());
             if (!cancelled) {
               setIsCreatingSession(false);
               if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
@@ -985,11 +1076,8 @@ export function BotsHomeView() {
           }
           if (session.source !== 'bot') {
             if (deferReconstruction()) return;
-            // A renderer-held canonicalSessionId is not authority to reclassify an
-            // arbitrary existing Session. Preserve the existing task and create a
-            // fresh Bot-owned Session instead.
             setIsCreatingSession(true);
-            const next = await createCanonicalSession(selectedBot);
+            const next = await createCanonicalSession(latestBot());
             if (!cancelled) {
               setIsCreatingSession(false);
               if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
@@ -1002,17 +1090,16 @@ export function BotsHomeView() {
             updatedAt: Date.parse(session.updatedAt) || Date.now(),
           });
           if (!cancelled && sessionId !== session.id) {
-            navigate(`/bots/${selectedBot.id}/session/${session.id}`, { replace: true });
+            navigate(`/bots/${selectedBot.id}/session/${session.id}`, {
+              replace: true,
+              ...(locationStateRef.current ? { state: locationStateRef.current } : {}),
+            });
           }
         })
         .catch(async () => {
           if (cancelled || deferReconstruction()) return;
           setIsCreatingSession(true);
-          // The profile pointer is still the CAS authority even when its Session
-          // row disappeared. Passing null can never repair that state because
-          // main correctly sees a non-null canonical pointer. Preserve the
-          // observed id so a concurrent recovery still loses the CAS safely.
-          const next = await createCanonicalSession(selectedBot, canonicalSessionId, true).catch(
+          const next = await createCanonicalSession(latestBot(), canonicalSessionId, true).catch(
             () => null,
           );
           if (!cancelled) {
@@ -1030,7 +1117,7 @@ export function BotsHomeView() {
     const attemptToken = Symbol('bot-canonical-create');
     creatingBotRef.current = { botId: selectedBot.id, token: attemptToken };
     setIsCreatingSession(true);
-    void createCanonicalSession(selectedBot)
+    void createCanonicalSession(latestBot())
       .then((session) => {
         if (cancelled) return;
         navigate(`/bots/${selectedBot.id}/session/${session.id}`, { replace: true });
@@ -1054,15 +1141,23 @@ export function BotsHomeView() {
   }, [
     addRequested,
     createCanonicalSession,
-    selectedBot,
+    selectedBotId,
+    selectedBotStatus,
+    selectedBotVersion,
+    currentCanonicalId,
+    selectedInvitationPending,
     sessionId,
     settingsOpen,
     navigate,
-    providerOnboarding.visible,
+    requiresProvider,
     needsModelSelection,
     needsProviderConnection,
     modelUnavailable,
   ]);
+
+  if (!profilesLoaded && !selectedBot && !entryTarget && profileLoadState === 'error') {
+    return <main className="flex h-full items-center justify-center px-6" role="main"><BotRosterLoadError /></main>;
+  }
 
   if (needsProviderConnection && !settingsOpen) {
     return (
@@ -1086,14 +1181,7 @@ export function BotsHomeView() {
           onChange={(modelChain) => {
             if (!modelChain[0]?.model) return;
             setCreateSessionError(null);
-            void updateBotProfile(selectedBot.id, {
-              capabilities: {
-                ...selectedBot.capabilities,
-                ...modelChain[0],
-                modelChain,
-                modelChainOverride: modelChain,
-              },
-            }).catch(setCreateSessionError);
+            recoveryModelSaves.current?.enqueue(selectedBot.id, modelChain);
           }}
         />
         {createSessionError ? (
@@ -1111,7 +1199,7 @@ export function BotsHomeView() {
     return (
       <main className="flex h-full items-center justify-center px-6" role="main">
         <BotInvitationWelcome bot={selectedBot}
-          onConfigureModel={() => navigate(`/bots/${selectedBot.id}?settings=1&settingsPage=model`)} />
+          onConfigureModel={() => navigate('/settings?tab=model-groups&section=buddies')} />
       </main>
     );
 
@@ -1122,8 +1210,6 @@ export function BotsHomeView() {
           <p className="text-13 text-[var(--text-secondary)]">
             {t('ccAgent.draft.createSessionFailed')}
           </p>
-          {/* 文案写着「请重试」,却没有任何能按的东西 —— 只能切走再切回来才会重建
-              (2026-08-21 实测撞上一次瞬时失败)。这里补上真正的重试入口。 */}
           {selectedBot ? (
             <Button
               variant="secondary"
@@ -1137,8 +1223,6 @@ export function BotsHomeView() {
           ) : null}
         </div>
       ) : (
-        // Opening a Bot is a hand-off to its canonical chat, not a page of its
-        // own: show a quiet spinner instead of full-screen "loading" text.
         <Spinner
           size={20}
           className="text-[var(--text-tertiary)]"

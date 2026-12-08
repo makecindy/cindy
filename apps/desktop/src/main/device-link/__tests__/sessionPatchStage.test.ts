@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 import { DeviceLinkError } from '@cindy/device-link';
 import { SessionPatchStage, type SessionPatch } from '../sessionPatchStage';
 
@@ -67,5 +68,59 @@ describe('session patch backpressure', () => {
     release();
     await vi.advanceTimersByTimeAsync(1000);
     expect(sent).toEqual([]);
+  });
+
+  it('does not let a task updated during its own send starve another task', async () => {
+    const sentIds: string[] = [];
+    let stage!: SessionPatchStage;
+    let n = 0;
+    const send = vi.fn(async (item: SessionPatch) => {
+      sentIds.push(item.sessionId);
+      if (item.sessionId === 'busy') stage.enqueue({ sessionId: 'busy', patch: { title: String(n++) } });
+    });
+    ({ stage } = make(() => true, send));
+    stage.enqueue({ sessionId: 'busy', patch: { title: 'start' } });
+    stage.enqueue({ sessionId: 'b', patch: { status: 'deleted' } });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sentIds.slice(0, 2)).toEqual(['busy', 'b']);
+  });
+
+  it('serves every task within one round under arbitrary concurrent updates', async () => {
+    const keys = ['a', 'b', 'c', 'd'];
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(fc.array(fc.record({ key: fc.constantFrom(...keys), value: fc.nat(99) }), { maxLength: 3 }), { minLength: 1, maxLength: 30 }),
+        async (bursts) => {
+          let step = 0;
+          const latest = new Map<string, Record<string, unknown>>();
+          const delivered = new Map<string, Record<string, unknown>>();
+          const waited = new Map<string, number>();
+          const starved: string[] = [];
+          let stage!: SessionPatchStage;
+          const put = (key: string, value: number) => {
+            latest.set(key, { ...latest.get(key), [`f${value % 3}`]: value });
+            if (!waited.has(key)) waited.set(key, 0);
+            stage.enqueue({ sessionId: key, patch: { [`f${value % 3}`]: value } });
+          };
+          const send = async (item: SessionPatch, isCurrent: () => boolean) => {
+            for (const [key, count] of waited) {
+              if (key === item.sessionId) continue;
+              if (count + 1 > keys.length - 1) starved.push(`${key} after ${count + 1} other sends`);
+              waited.set(key, count + 1);
+            }
+            waited.delete(item.sessionId);
+            for (const { key, value } of bursts[step++] ?? []) put(key, value);
+            if (isCurrent()) delivered.set(item.sessionId, { ...delivered.get(item.sessionId), ...item.patch });
+          };
+          ({ stage } = make(() => true, vi.fn(send)));
+          for (const { key, value } of bursts[step++] ?? []) put(key, value);
+          await vi.advanceTimersByTimeAsync(250 * (bursts.length + 4));
+          expect(starved).toEqual([]);
+          for (const [key, fields] of latest) expect(delivered.get(key)).toMatchObject(fields);
+          stage.dispose();
+        },
+      ),
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c50), numRuns: Number(process.env.INVARIANT_RUNS ?? 100) },
+    );
   });
 });

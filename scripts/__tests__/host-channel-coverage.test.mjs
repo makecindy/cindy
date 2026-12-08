@@ -1,0 +1,638 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+import {
+  HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, SYNC_LOCAL_DOMAINS,
+  checkCoverageInvariants, clientModeRegistrars, collectContractChannels, createConstResolver, createWindowApiScanner, classify, clientBehavior, embeddedOnlyRegistrars, isHostWork, isWindowClass,
+  moduleGroup, owningFile, rankUsage, renderMarkdown, renderSummary, requireResolvedContract, scanIpcRegistrations, summarize,
+} from '../host-channel-coverage.mjs';
+
+const main = (file) => `apps/desktop/src/main/${file}`;
+
+test('renders code cells without splitting tables or changing literal characters', () => {
+  const require = createRequire(new URL('../../apps/desktop/package.json', import.meta.url));
+  const { marked } = require('marked');
+  for (const [channel, expected] of [
+    ['plain:channel', 'plain:channel'],
+    ['pipe|alone', 'pipe&#124;alone'],
+    [String.raw`slash\|pipe`, 'slash&#92;&#124;pipe'],
+    [String.raw`two\\|pipe`, 'two&#92;&#92;&#124;pipe'],
+    [String.raw`path\file`, 'path&#92;file'],
+    ['tick`<&|', 'tick&#96;&lt;&amp;&#124;'],
+    ['</code>\r\n|next', '&lt;/code&gt;&#13;&#10;&#124;next'],
+  ]) {
+    const summary = summarize({ registrations: [
+      { channel, kind: 'invoke', file: main('test.ts'), line: 1, gui: [] },
+    ], unresolved: [], contract: new Set() });
+    const document = renderMarkdown(summary);
+    const html = marked.parse(document.slice(document.indexOf('## 全部通道')));
+    assert.ok(html.includes(`<td><code>${expected}</code></td>`), html);
+    assert.equal((html.match(/<td(?:\s[^>]*)?>/g) ?? []).length, 6, 'one row with exactly six cells');
+  }
+});
+
+test('one channel changing between two generations changes exactly its own doc line', () => {
+  const at = (channel, file, gui = []) => ({ channel, kind: 'invoke', file: main(file), line: 1, gui });
+  const base = [
+    at('maker:schedule:list', 'maker-ipc/register.ts'),
+    at('zeta:read', 'zeta.ts'),
+    at('clipboard:copy-text', 'bootstrap-electron.ts'),
+    at('alpha:read', 'other/alpha.ts'),
+    at('maker:schedule:export', 'maker-ipc/register.ts'),
+  ];
+  const render = (registrations, contract = new Set()) => renderMarkdown(summarize({ registrations, unresolved: [], contract }, null)).split('\n');
+  const before = render(base);
+  assert.ok(!before.some((line) => /源码提交|通道数|（巡检调用 \d/.test(line)), 'no totals or commit in the doc');
+  const rows = before.filter((line) => line.startsWith('| `'));
+  assert.deepEqual(rows.map((line) => line.split('`')[1]),
+    ['alpha:read', 'clipboard:copy-text', 'maker:schedule:export', 'maker:schedule:list', 'zeta:read']);
+
+  const changed = (after) => after.map((line, index) => [index, line]).filter(([index, line]) => line !== before[index]);
+  for (const after of [
+    render(base.map((r) => (r.channel === 'maker:schedule:export' ? { ...r, gui: ['dialog'] } : r))),
+    render(base, new Set(['invoke:zeta:read'])),
+  ]) {
+    assert.equal(after.length, before.length);
+    const diff = changed(after);
+    assert.equal(diff.length, 1, JSON.stringify(diff));
+    assert.ok(rows.some((line) => line.split('`')[1] === diff[0][1].split('`')[1]));
+  }
+  const added = render([...base, at('maker:schedule:pause', 'maker-ipc/register.ts')]);
+  const index = added.findIndex((line) => line.includes('`maker:schedule:pause`'));
+  assert.deepEqual([...added.slice(0, index), ...added.slice(index + 1)], before);
+});
+const contract = new Set(['invoke:local-db:sessions:list']);
+const owner = (registration, within = contract) => {
+  const { category, sub } = classify(registration, within);
+  return sub ? `${category}:${sub}` : category;
+};
+
+test('classifies contract and client-mode channels before ownership', () => {
+  assert.equal(owner({ channel: 'local-db:sessions:list', file: main('localDb/ipc/sessions.ts') }), 'contract');
+  assert.equal(owner({ channel: 'host-client:retry', file: main('bootstrap-electron.ts'), enclosing: 'installHostClientMode' }), 'client');
+});
+
+test('distinguishes same-name invoke, one-way event, and synchronous mirror registrations', () => {
+  const workdir = { channel: 'ghosts:workdir-prefs', file: main('cindy-brain/index.ts') };
+  const focused = { channel: 'ghosts:session-focused', file: main('cindy-brain/sessionFocusIpc.ts') };
+  const list = { channel: 'ghosts:list', file: main('cindy-brain/index.ts') };
+  const proxied = new Set(['invoke:ghosts:workdir-prefs', 'event:ghosts:session-focused', 'sync:ghosts:list']);
+  assert.equal(owner({ ...workdir, kind: 'invoke' }, proxied), 'contract');
+  assert.equal(owner({ ...workdir, kind: 'event', sync: true }, proxied), 'S:mirror');
+  assert.equal(owner({ ...focused, kind: 'event' }, proxied), 'contract');
+  assert.notEqual(owner({ ...focused, kind: 'invoke' }, proxied), 'contract');
+  assert.equal(owner({ ...list, kind: 'event', sync: true }, proxied), 'contract');
+  assert.notEqual(owner({ ...list, kind: 'event' }, proxied), 'contract');
+});
+
+test('B rules are final; A rules turn into two-phase C when the handler uses a window API', () => {
+  assert.equal(owner({ channel: 'clipboard:copy-text', file: main('bootstrap-electron.ts'), gui: ['clipboard'] }), 'B');
+  assert.equal(owner({ channel: 'anything', file: main('voice-input/index.ts') }), 'B');
+  assert.equal(owner({ channel: 'ghost-page:pick-model', file: main('cindy-brain/x.ts'), perWebContents: true }), 'B');
+  const plain = classify({ channel: 'maker:schedule:list', file: main('maker-ipc/register.ts'), gui: [] }, contract);
+  assert.deepEqual([plain.category, plain.basis, plain.reason], ['A', 'rule', '自动化']);
+  const both = classify({ channel: 'maker:schedule:export', file: main('maker-ipc/register.ts'), gui: ['dialog'] }, contract);
+  assert.deepEqual([both.category, both.sub, both.basis], ['C', 'two-phase', 'dependency']);
+  assert.match(both.reason, /自动化.*dialog/);
+  assert.equal(owner({ channel: 'billing:get-balance', file: main('billing/index.ts'), gui: [] }), 'A');
+  assert.equal(owner({ channel: 'odd:thing', file: main('odd.ts'), gui: ['shell'] }), 'C:two-phase');
+});
+
+test('Computer Use settings stay in the window; the agent browser belongs to the Host', () => {
+  assert.equal(owner({ channel: 'maker:computer:status', file: main('maker-ipc/register.ts'), gui: [] }), 'B');
+  const browser = classify({ channel: 'maker:browser:status', file: main('maker-ipc/register.ts'), gui: [] }, contract);
+  assert.deepEqual([browser.category, browser.basis], ['A', 'rule']);
+  assert.match(browser.reason, /Agent 浏览器/);
+  assert.ok(isHostWork(browser));
+});
+
+test('C buckets: backend, window-local, two-phase and special design', () => {
+  assert.equal(owner({ channel: 'terminal:create', file: main('maker-ipc/register.ts') }), 'C:backend');
+  assert.equal(owner({ channel: 'maker:file-browser:read-file', file: main('file-browser/ipc.ts') }), 'C:backend');
+  assert.equal(owner({ channel: 'read-file-for-attachment', file: main('bootstrap-electron.ts') }), 'C:window');
+  assert.equal(owner({ channel: 'process-monitor:subscribe', file: main('process-monitor/ipc.ts'), gui: ['BrowserWindow.fromWebContents'] }), 'C:window');
+  assert.equal(owner({ channel: 'projects-root:choose', file: main('bootstrap-electron.ts') }), 'C:two-phase');
+  assert.equal(owner({ channel: 'worktree:reveal', file: main('worktree/index.ts') }), 'C:two-phase');
+  assert.equal(owner({ channel: 'input-handoff:submit', file: main('maker-ipc/x.ts') }), 'C:special');
+});
+
+test('Desktop owns device-link channels during the transition and records the invoke boundary', () => {
+  const file = main('device-link/ipc.ts');
+  assert.equal(owner({ channel: 'device-link:list-devices', file }), 'B');
+  assert.equal(owner({ channel: 'device-link:pick-plugin-package', file, gui: ['dialog'] }), 'B');
+  assert.equal(owner({ channel: 'device-link-other:status', file }), 'A');
+  const invoke = classify({ channel: 'device-link:invoke', file }, contract);
+  assert.equal(invoke.category, 'B');
+  assert.match(invoke.reason, /远控派发的安全边界待专项设计/);
+});
+
+test('cloud computer requests remain Host work pending owner authorization forwarding', () => {
+  for (const action of ['entry', 'list', 'power', 'reconnect']) {
+    const row = classify({ channel: `device-link:cloud-computer-${action}`, file: main('device-link/ipc.ts') }, contract);
+    assert.equal(row.category, 'A', action);
+    assert.ok(isHostWork(row), action);
+    assert.match(row.reason, /401.*待 Host 代发/, action);
+  }
+});
+
+test('local window and device settings keep their real owner', () => {
+  for (const channel of ['analytics:settings-get', 'app-shortcuts:set-override', 'app-shortcuts:clear-override',
+    'app-shortcuts:reset-all', 'maker:secondary-window:presentation-ready', 'maker:secondary-window:renderer-ready',
+    'maker:secondary-window:claim-right-sidebar', 'maker:secondary-window:handoff-right-sidebar', 'get-device-id']) {
+    assert.equal(owner({ channel, file: main('bootstrap-electron.ts') }), 'B', channel);
+  }
+  assert.equal(owner({ channel: 'process-monitor:unsubscribe', file: main('process-monitor/ipc.ts') }), 'C:window');
+  assert.equal(owner({ channel: 'maker:settings:navigate', file: main('settingsNavigationIpc.ts') }), 'C:two-phase');
+  assert.equal(owner({ channel: 'local-agent:connections', file: main('bootstrap-electron.ts') }), 'A');
+  assert.equal(owner({ channel: 'check-environment', file: main('bootstrap-electron.ts') }), 'A');
+});
+
+test('analytics settings with account reporting effects remain Host work', () => {
+  for (const action of ['settings-set-enabled', 'settings-reset-enabled', 'consent-accept', 'legal-terms-accept']) {
+    const channel = `analytics:${action}`;
+    assert.equal(owner({ channel, file: main('analyticsSettingsService.ts') }), 'A', channel);
+  }
+});
+
+test('sync channels form their own class: local settings or Host data behind a window mirror', () => {
+  const sync = (channel, file) => owner({ channel, kind: 'event', file: main(file), sync: true, gui: [] });
+  assert.equal(sync('layout:get', 'layout/ipc.ts'), 'S:local');
+  assert.equal(sync('sidebar-settings:load-snapshot-sync', 'sidebarSettingsStore.ts'), 'S:local');
+  assert.equal(sync('client-endpoints:get-sync', 'clientEndpointsService.ts'), 'S:local');
+  assert.equal(sync('ghosts:unread', 'cindy-brain/index.ts'), 'S:mirror');
+  assert.equal(sync('auth:has-persisted-session-hint-sync', 'bootstrap-electron.ts'), 'S:local');
+  assert.equal(sync('voice-input:history:get', 'voice-input/index.ts'), 'B');
+  assert.equal(owner({ channel: 'sidebar-settings:get-project-order', file: main('projectOrderStore.ts') }), 'W');
+});
+
+test('sync-local domains match A-rule reasons exactly, so renaming a domain cannot silently reclassify', () => {
+  const domains = new Set(OWNERSHIP_RULES.filter((rule) => rule.owner === 'A').map((rule) => rule.reason));
+  for (const domain of SYNC_LOCAL_DOMAINS) {
+    assert.ok(domains.has(domain), `SYNC_LOCAL_DOMAINS has "${domain}", which no A rule uses as its reason`);
+  }
+  const sync = (channel, file) => classify({ channel, kind: 'event', file: main(file), sync: true, gui: [] }, contract);
+  const settings = sync('layout:get', 'layout/ipc.ts');
+  assert.deepEqual([settings.category, settings.sub], ['S', 'local']);
+  assert.match(settings.reason, /界面设置/);
+  const account = sync('auth:has-persisted-session-hint-sync', 'bootstrap-electron.ts');
+  assert.deepEqual([account.category, account.sub], ['S', 'local']);
+  assert.match(account.reason, /账号提示/);
+});
+
+test('receipt channels and the relaunch checks are labelled, not mixed into window work', () => {
+  assert.equal(owner({ channel: 'model-favorites:host-reply', kind: 'event', file: main('maker-ipc/x.ts') }), 'R');
+  assert.equal(owner({ channel: 'app-preferences:reply', kind: 'event', file: main('app-settings.ts') }), 'R');
+  const relaunch = classify({ channel: 'update-relaunch:blocking-summary', file: main('relaunchBusyActivityIpc.ts'), gui: [] }, contract);
+  assert.equal(relaunch.category, 'A');
+  assert.match(relaunch.reason, /升级与交接/);
+  assert.equal(owner({ channel: 'update-relaunch', file: main('updateService.ts') }), 'B');
+});
+
+test('attributes package-defined channels to the desktop adapter that registers them', () => {
+  const registration = { channel: 'feishuBot:status', file: 'packages/lizi-im/src/feishu/ipc.ts', registeredAt: `${main('im/host.ts')}:172` };
+  assert.equal(owningFile(registration), main('im/host.ts'));
+  assert.equal(moduleGroup(owningFile(registration)), 'im');
+  assert.equal(owner(registration), 'A');
+});
+
+test('Host work is A plus backend and two-phase C, ranked by real calls', () => {
+  const inventory = {
+    registrations: [
+      { channel: 'local-db:sessions:list', kind: 'invoke', file: main('localDb/a.ts'), line: 1, gui: [] },
+      { channel: 'maker:schedule:list', kind: 'invoke', file: main('maker-ipc/register.ts'), line: 2, gui: [] },
+      { channel: 'terminal:write', kind: 'invoke', file: main('maker-ipc/register.ts'), line: 3, gui: [] },
+      { channel: 'read-file-bytes', kind: 'invoke', file: main('bootstrap-electron.ts'), line: 4, gui: [] },
+      { channel: 'layout:get', kind: 'event', file: main('layout/ipc.ts'), line: 5, gui: [], sync: true },
+    ],
+    unresolved: [],
+    contract,
+  };
+  const entry = (count, missing = 0, unsupported = 0) => ({ kind: 'invoke', count, handled: count - missing - unsupported, missing, unsupported });
+  const channels = {
+    'local-db:sessions:list': entry(9), 'read-file-bytes': entry(8), 'layout:get': { ...entry(6), kind: 'event' },
+    'maker:schedule:list': entry(2, 0, 2), 'terminal:write': entry(5),
+  };
+  const embedded = summarize(inventory, { mode: 'embedded', channels });
+  assert.deepEqual(embedded.ranking.map((row) => [row.channel, row.count]), [['terminal:write', 5], ['maker:schedule:list', 2]]);
+  assert.deepEqual(
+    { total: embedded.hostWork.total, A: embedded.hostWork.A, used: embedded.hostWork.used, calls: embedded.hostWork.calls },
+    { total: 2, A: 1, used: 2, calls: 7 },
+  );
+  assert.equal(embedded.totals.S, 1);
+  assert.ok(embedded.rows.filter(isWindowClass).some((row) => row.channel === 'read-file-bytes'));
+  assert.ok(!embedded.rows.filter(isHostWork).some((row) => row.channel === 'layout:get'));
+
+  const client = rankUsage(embedded.rows, { mode: 'client', channels });
+  assert.deepEqual(client.map((row) => [row.channel, row.count]), [['maker:schedule:list', 2]]);
+});
+
+test('Host work is ranked by domain: two-phase C joins its A domain, unlisted prefixes form one family', () => {
+  const at = (channel, file, extra = {}) => ({ channel, kind: 'invoke', file: main(file), line: 1, gui: [], ...extra });
+  const inventory = { registrations: [
+    at('maker:schedule:list', 'maker-ipc/register.ts'),
+    at('maker:schedule:export', 'maker-ipc/register.ts', { gui: ['dialog'] }),
+    at('odd:read', 'odd.ts'),
+    at('odd:open', 'other/odd.ts', { gui: ['shell'] }),
+    at('terminal:write', 'maker-ipc/register.ts'),
+    at('clipboard:copy-text', 'bootstrap-electron.ts'),
+  ], unresolved: [], contract: new Set() };
+  const entry = (count) => ({ kind: 'invoke', count, handled: count, missing: 0, unsupported: 0 });
+  const summary = summarize(inventory, { mode: 'embedded', channels: { 'maker:schedule:export': entry(3), 'odd:read': entry(4), 'terminal:write': entry(1) } });
+  assert.deepEqual(summary.families.map((f) => [f.domain, f.total, f.used, f.calls, f.groups]), [
+    ['未登记前缀', 2, 1, 4, [['odd', 1], ['other', 1]]],
+    ['自动化', 2, 1, 3, [['maker-ipc', 2]]],
+    [summary.rows.find((row) => row.channel === 'terminal:write').reason, 1, 1, 1, [['maker-ipc', 1]]],
+  ]);
+  assert.equal(summary.families.reduce((sum, f) => sum + f.total, 0), summary.hostWork.total);
+  const unsampled = summarize(inventory, null);
+  assert.deepEqual(unsampled.families.map((f) => [f.domain, f.total, f.used, f.calls]).slice(0, 2), [['未登记前缀', 2, null, null], ['自动化', 2, null, null]]);
+  assert.match(renderSummary(summary), /### 要 Host 做的：按领域排行[\s\S]*\| 1 \| 未登记前缀 \| 2 \| 1 \| 4 \| odd 1、other 1 \|/);
+});
+
+test('reports what a window-class channel does in client mode from the two handler snapshots', () => {
+  const snapshot = (invoke, event = []) => ({ registered: { invoke, event } });
+  const embedded = snapshot(['maker:computer:status', 'update-relaunch:blocking-summary', 'clipboard:copy-text'], ['maker:computer:drag']);
+  const client = snapshot(['clipboard:copy-text']);
+  const row = (channel, kind = 'invoke', extra = {}) => ({ channel, kind, ...extra });
+  assert.equal(clientBehavior(row('clipboard:copy-text'), client, embedded), 'local');
+  assert.equal(clientBehavior(row('maker:computer:status'), client, embedded), 'unsupported');
+  assert.equal(clientBehavior(row('update-relaunch:blocking-summary'), client, embedded), 'no-handler');
+  assert.equal(clientBehavior(row('maker:computer:drag', 'event'), client, embedded), 'dropped');
+  assert.equal(clientBehavior(row('lazy:thing'), client, embedded), 'not-registered-either');
+  assert.equal(clientBehavior(row('ghost-page:pick-model', 'invoke', { perWebContents: true }), client, embedded), 'per-webcontents');
+  assert.equal(clientBehavior(row('clipboard:copy-text'), null, embedded), 'unknown');
+  const registrars = new Set(['registerComputerUseIpc']);
+  const computer = row('maker:computer:status', 'invoke', { enclosing: 'registerComputerUseIpc' });
+  assert.equal(clientBehavior(computer, client, embedded), 'unsupported');
+  assert.equal(clientBehavior(computer, client, embedded, registrars), 'local-source');
+  assert.equal(clientBehavior(row('maker:computer:drag', 'event', { enclosing: 'registerComputerUseIpc' }), null, embedded, registrars), 'local-source');
+  assert.equal(clientBehavior(row('update-relaunch:blocking-summary', 'invoke', { enclosing: 'registerMakerIpc' }), client, embedded, registrars), 'no-handler');
+  assert.equal(clientBehavior(row('clipboard:copy-text', 'invoke', { enclosing: 'registerComputerUseIpc' }), client, embedded, registrars), 'local');
+  const summary = summarize({
+    registrations: [
+      row('clipboard:copy-text', 'invoke', { file: main('clipboard.ts'), line: 1 }),
+      row('clipboard:paste-text', 'invoke', { file: main('clipboard.ts'), line: 2, enclosing: 'registerClipboardIpc' }),
+    ],
+    unresolved: [], contract: new Set(), clientRegistrars: ['registerClipboardIpc'],
+  }, embedded, client);
+  assert.deepEqual(renderSummary(summary).split('\n').filter((line) => line.startsWith('- 窗口本地照常处理')), [
+    '- 窗口本地照常处理：1',
+    '- 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测）：1',
+  ]);
+});
+
+test('reads the registrars the client-mode branch calls from the real bootstrap', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, 'apps/desktop/src/main/bootstrap-electron.ts');
+  const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.ESNext, true);
+  assert.ok(clientModeRegistrars(sf).has('registerComputerUseIpc'));
+  const moved = ts.createSourceFile('x.ts', [
+    'const registerMakerIpcsAfterSplash = async () => {',
+    '  if (makerIpcsRegistered) return;',
+    '  registerComputerUseIpc();',
+    '};',
+  ].join('\n'), ts.ScriptTarget.ESNext, true);
+  assert.throws(() => clientModeRegistrars(moved), /client-mode branch/);
+});
+
+test('every Host IPC registry entry resolves to a literal channel the contract can count', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const dir = path.join(root, HOST_IPC_ENTRIES_PREFIX);
+  const files = fs.readdirSync(dir).filter((name) => name.endsWith('.ts')).map((name) => path.join(dir, name));
+  const program = ts.createProgram(files, { noResolve: true, noLib: true, types: [], target: ts.ScriptTarget.ESNext });
+  const { constValues } = createConstResolver(program.getTypeChecker());
+  const values = [];
+  for (const file of files) {
+    const result = collectContractChannels(program.getSourceFile(file), 'channel', constValues);
+    assert.deepEqual(result.unresolved, [], file);
+    values.push(...result.values);
+  }
+  for (const channel of ['maker:session-background-tasks:list', 'maker:side-chat:list:v1']) {
+    assert.ok(values.includes(`invoke:${channel}`), `missing ${channel}`);
+    assert.equal(owner({ channel, file: main('maker-ipc/register.ts') }, new Set(values)), 'contract');
+  }
+  assert.ok(values.includes('invoke:ghosts:workdir-prefs'));
+  assert.ok(values.includes('event:ghosts:session-focused'));
+  assert.ok(!values.includes('invoke:ghosts:session-focused'));
+});
+
+test('keeps same-name invoke and event calls separate in totals and ranking', () => {
+  const channel = 'ghosts:workdir-prefs';
+  const inventory = { registrations: [
+    { channel, kind: 'invoke', file: main('cindy-brain/index.ts'), line: 1, gui: [] },
+    { channel, kind: 'event', sync: true, file: main('cindy-brain/index.ts'), line: 2, gui: [] },
+  ], unresolved: [], contract: new Set() };
+  const entry = (kind, count) => ({ kind, count, handled: count, missing: 0, unsupported: 0 });
+  const usage = { version: 2, mode: 'embedded', channels: {
+    [`invoke:${channel}`]: entry('invoke', 2), [`event:${channel}`]: entry('event', 7),
+  } };
+  const summary = summarize(inventory, usage);
+  assert.deepEqual(summary.rows.map(r => [r.kind, r.used]), [['event', 7], ['invoke', 2]]);
+  assert.deepEqual(summary.ranking.map(r => [r.kind, r.channel, r.count]), [['invoke', channel, 2]]);
+  assert.equal(summary.usedTotals.A, 1);
+  assert.equal(summary.usedTotals.S, 1);
+  assert.equal(summary.usedTotals.calls, 9);
+  assert.match(renderSummary(summary), /^### 要 Host 做的：实际调用排行（1 个通道，2 次）$/m);
+  const client = summarize(inventory, { ...usage, mode: 'client', channels: {
+    [`invoke:${channel}`]: { ...entry('invoke', 5), handled: 3, unsupported: 2 },
+    [`event:${channel}`]: { ...entry('event', 7), handled: 0, missing: 7 },
+  } });
+  assert.deepEqual(client.ranking.map(r => [r.kind, r.count]), [['invoke', 2]]);
+  assert.equal(client.usedTotals.calls, 9);
+  const legacy = summarize(inventory, { mode: 'embedded', channels: { [channel]: entry('event', 7) } });
+  assert.equal(legacy.hostWork.used, 0);
+  assert.equal(legacy.rows.find(r => r.kind === 'event').used, 7);
+});
+
+test('real git-review open-file chain detects shell in openReviewFile default argument', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const desktop = path.join(root, 'apps/desktop');
+  const require = createRequire(path.join(desktop, 'package.json'));
+  const ts = require('typescript');
+  const file = path.join(desktop, 'src/main/git-review/ipc.ts');
+  const program = ts.createProgram([file, require.resolve('electron/electron.d.ts')], {
+    noResolve: true, noLib: true, types: [], target: ts.ScriptTarget.ESNext,
+  });
+  const sf = program.getSourceFile(file);
+  let handler;
+  const visit = node => {
+    if (ts.isCallExpression(node) && node.arguments[0]?.getText(sf) === 'GIT_REVIEW_INVOKE.OPEN_FILE') handler = node.arguments[1];
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  assert.ok(handler, 'real IPC registration must be found');
+  const check = () => {
+    const scanner = createWindowApiScanner(program.getTypeChecker());
+    const gui = [...scanner.guiOf(handler, 0)];
+    assert.ok(gui.includes('shell'), `expected shell, got ${gui}`);
+    assert.equal(classify({ channel: 'git-review:open-file', file: main('git-review/ipc.ts'), gui }, contract).sub, 'two-phase');
+  };
+  check();
+  const names = program.getSourceFiles().map(source => [source, source.fileName]);
+  try {
+    for (const [source, name] of names) source.fileName = name.replace(/\//g, '\\');
+    check();
+  } finally {
+    for (const [source, name] of names) source.fileName = name;
+  }
+});
+
+function virtualProgram(ts, files) {
+  const slash = name => name.replaceAll('\\', '/');
+  const virtual = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
+  const options = { noResolve: true, noLib: true, types: [], target: ts.ScriptTarget.ESNext };
+  const host = ts.createCompilerHost(options);
+  const read = host.getSourceFile.bind(host);
+  host.getSourceFile = (name, version) => (virtual.has(slash(name))
+    ? ts.createSourceFile(slash(name), virtual.get(slash(name)), version, true)
+    : read(name, version));
+  host.fileExists = name => virtual.has(slash(name));
+  host.readFile = name => virtual.get(slash(name));
+  return ts.createProgram([...virtual.keys()], options, host);
+}
+
+test('real host channel contract resolves every desktopChannel, including Object.entries templates', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const require = createRequire(path.join(root, 'apps/desktop/package.json'));
+  const ts = require('typescript');
+  const file = path.join(root, 'packages/maker-shared/src/hostChannelContract.ts');
+  const program = ts.createProgram([file], { noResolve: true, lib: ['lib.es2022.d.ts'], types: [], target: ts.ScriptTarget.ESNext });
+  const { constValues } = createConstResolver(program.getTypeChecker());
+  const { values, unresolved } = collectContractChannels(program.getSourceFile(file), 'desktopChannel', constValues);
+  assert.deepEqual(unresolved, []);
+  for (const action of ['get-state', 'set-kind', 'set-use-real-profile', 'reset', 'get-health', 'recover',
+    'probe-source-read', 'open-extension-store']) {
+    assert.ok(values.includes(`invoke:browser-backend:${action}`), `missing browser-backend:${action}`);
+  }
+  assert.ok(values.includes('invoke:local-db:right-sidebar-tabs:ensure-singleton'));
+  assert.ok(values.includes('invoke:local-db:subagent-runs:transcript'));
+});
+
+test('an unresolvable contract channel fails generation instead of being dropped', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const name = path.join(root, 'virtual-contract.ts');
+  const program = virtualProgram(ts, { [name]: [
+    "declare function pick(): string;",
+    "const KEYS = { a: 1, b: 2 } as const;",
+    "export const CHANNELS = [",
+    "  { desktopChannel: 'fixed:one' },",
+    "  ...Object.keys(KEYS).map(key => ({ desktopChannel: `keyed:${key}` })),",
+    "  ...Object.entries(KEYS).map(([key]) => ({ desktopChannel: `entry:${key}` })),",
+    "  { desktopChannel: pick() },",
+    "];",
+  ].join('\n') });
+  const { constValues } = createConstResolver(program.getTypeChecker());
+  const { values, unresolved } = collectContractChannels(program.getSourceFile(name), 'desktopChannel', constValues);
+  assert.deepEqual(values.sort(), ['entry:a', 'entry:b', 'fixed:one', 'keyed:a', 'keyed:b'].map((channel) => `invoke:${channel}`));
+  assert.deepEqual(unresolved.map(entry => [entry.line, entry.expression]), [[7, 'pick()']]);
+  assert.throws(() => requireResolvedContract(unresolved), /1 channel name\(s\) the scanner cannot resolve[\s\S]*virtual-contract\.ts:7 pick\(\)/);
+  assert.doesNotThrow(() => requireResolvedContract([]));
+});
+
+test('delegation table re-reading contract entries is a pass-through, not an unresolved name', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const name = path.join(root, 'virtual-delegation.ts');
+  const program = virtualProgram(ts, { [name]: [
+    "declare const HOST_CONTRACT_CHANNELS: readonly { desktopChannel: string }[];",
+    "declare const OTHER: readonly { desktopChannel: string }[];",
+    "export const PROXIED = [",
+    "  ...HOST_CONTRACT_CHANNELS.map((def) => ({ channel: def.desktopChannel })),",
+    "  ...OTHER.map((def) => ({ channel: def.desktopChannel })),",
+    "  { channel: 'maker:send' },",
+    "];",
+  ].join('\n') });
+  const { constValues } = createConstResolver(program.getTypeChecker());
+  const { values, unresolved } = collectContractChannels(program.getSourceFile(name), 'channel', constValues);
+  assert.deepEqual(values, ['invoke:maker:send']);
+  assert.deepEqual(unresolved.map(entry => entry.expression), ['def.desktopChannel']);
+});
+
+test('checkCoverageInvariants passes when unresolved and rejected window channels are zero, and fails otherwise', () => {
+  const embedded = { registered: { invoke: ['clipboard:copy-text', 'get-window-maximized-state'], event: [] } };
+  const clientAll = { registered: { invoke: ['clipboard:copy-text', 'get-window-maximized-state'], event: [] } };
+  const clientMissing = { registered: { invoke: ['clipboard:copy-text'], event: [] } };
+  const baseRegs = [
+    { channel: 'clipboard:copy-text', kind: 'invoke', file: main('bootstrap-electron.ts'), line: 1, gui: ['clipboard'] },
+    { channel: 'get-window-maximized-state', kind: 'invoke', file: main('windowMaximizedStateIpc.ts'), line: 2, gui: [] },
+    { channel: 'agent-net-rtc:host:traffic', kind: 'invoke', file: main('device-link/linkTraffic.desktop.ts'), line: 3, gui: [] },
+  ];
+  const healthy = summarize({ registrations: baseRegs, unresolved: [], contract: new Set() }, embedded, clientAll);
+  assert.equal(healthy.rows.find(r => r.channel === 'get-window-maximized-state')?.category, 'B');
+  assert.equal(healthy.rows.find(r => r.channel === 'agent-net-rtc:host:traffic')?.reason, '设备互联与远程执行');
+  assert.deepEqual(checkCoverageInvariants(healthy), []);
+
+  const withUnresolved = summarize({
+    registrations: baseRegs,
+    unresolved: [{ file: main('foo.ts'), line: 10, expression: 'dynChannel' }],
+    contract: new Set(),
+  }, embedded, clientAll);
+  const unresolvedIssues = checkCoverageInvariants(withUnresolved);
+  assert.equal(unresolvedIssues.length, 1);
+  assert.match(unresolvedIssues[0], /unresolved IPC channel registrations \(1\)[\s\S]*foo\.ts:10 dynChannel/);
+
+  const withRejectedWindow = summarize({ registrations: baseRegs, unresolved: [], contract: new Set() }, embedded, clientMissing);
+  const windowIssues = checkCoverageInvariants(withRejectedWindow);
+  assert.equal(windowIssues.length, 1);
+  assert.match(windowIssues[0], /window-class IPC channels rejected in client mode \(1\): invoke:get-window-maximized-state/);
+
+  const sourceDrift = summarize({
+    registrations: [
+      { channel: 'clipboard:copy-text', kind: 'invoke', file: main('bootstrap-electron.ts'), line: 1, gui: ['clipboard'], enclosing: 'registerEmbeddedOnly' },
+      { channel: 'clipboard:brand-new', kind: 'invoke', file: main('bootstrap-electron.ts'), line: 2, gui: ['clipboard'], enclosing: 'registerEmbeddedOnly' },
+    ],
+    unresolved: [],
+    contract: new Set(),
+    clientRegistrars: [],
+    embeddedRegistrars: ['registerEmbeddedOnly'],
+  }, embedded, clientAll);
+  const driftIssues = checkCoverageInvariants(sourceDrift);
+  assert.equal(driftIssues.length, 1);
+  assert.match(driftIssues[0], /skipped on client-mode source path \(2\)/);
+  assert.match(driftIssues[0], /invoke:clipboard:copy-text/);
+  assert.match(driftIssues[0], /invoke:clipboard:brand-new/);
+});
+
+test('embeddedOnlyRegistrars detects embedded-only calls in real bootstrap-electron.ts', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const bootstrapPath = path.join(root, 'apps/desktop/src/main/bootstrap-electron.ts');
+  const sf = ts.createSourceFile(bootstrapPath, fs.readFileSync(bootstrapPath, 'utf8'), ts.ScriptTarget.ESNext, true);
+  const clientRegs = clientModeRegistrars(sf);
+  const embeddedOnly = embeddedOnlyRegistrars(sf, clientRegs);
+  assert.ok(embeddedOnly.has('registerMakerCoreIpc'));
+  assert.ok(embeddedOnly.has('registerModelGroupsIpc'));
+  assert.ok(!embeddedOnly.has('registerComputerUseIpc'));
+});
+
+function virtualService(ts, root, files) {
+  const slash = name => name.replaceAll('\\', '/');
+  const map = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
+  const fileNames = [...map.keys()];
+  const options = { noResolve: true, noLib: true, types: [], target: ts.ScriptTarget.ESNext, strict: true };
+  const host = {
+    getScriptFileNames: () => fileNames,
+    getScriptVersion: () => '1',
+    getScriptSnapshot: name => (map.has(slash(name)) ? ts.ScriptSnapshot.fromString(map.get(slash(name))) : undefined),
+    getCurrentDirectory: () => slash(root),
+    getCompilationSettings: () => options,
+    getDefaultLibFileName: () => '',
+    fileExists: name => map.has(slash(name)),
+    readFile: name => map.get(slash(name)),
+  };
+  const service = ts.createLanguageService(host);
+  return { service, program: service.getProgram(), sources: fileNames };
+}
+
+test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed on dynamic or open types', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, 'apps/desktop/src/main/virtual-scan.ts');
+  const source = [
+    'interface IpcMain { handle(channel: string, listener: (...args: any[]) => any): void; }',
+    'declare const ipcMain: IpcMain;',
+    'declare function pickDyn(): string;',
+    'declare const OPEN_MAP: Record<string, string>;',
+    'declare const OPEN_HANDLERS: Record<string, () => void>;',
+    'declare const ANY_OBJ: any;',
+    '',
+    '// 1. Positive: Record<string, ...> object literal and factory in Object.entries()',
+    'const STATIC_MAP: Record<string, () => void> = { "im:one": () => {}, "im:two": () => {} };',
+    'for (const [ch, h] of Object.entries(STATIC_MAP)) ipcMain.handle(ch, h);',
+    'function buildHandlers(): Record<string, () => void> {',
+    '  const EXTRA = { "factory:spread": () => {} } as const;',
+    '  return { ...EXTRA, "factory:direct": () => {} };',
+    '}',
+    'const FACTORY_MAP = buildHandlers();',
+    'for (const [ch, h] of Object.entries(FACTORY_MAP)) ipcMain.handle(ch, h);',
+    'declare const UNION_EXTRA: { "union:shared": () => void; "union:left": () => void } | { "union:shared": () => void; "union:right": () => void };',
+    'function buildUnionHandlers(): Record<string, () => void> {',
+    '  return { ...UNION_EXTRA, "union:fixed": () => {} };',
+    '}',
+    'const UNION_MAP = buildUnionHandlers();',
+    'for (const [ch, h] of Object.entries(UNION_MAP)) ipcMain.handle(ch, h);',
+    '',
+    '// 2. Positive: default-fallback wrappers (single ?? and nested ?? / ||)',
+    'function setupFallback(deps: { handleIpc?: (ch: string, h: () => void) => void }) {',
+    '  const handleIpc = deps.handleIpc ?? ((channel: string, handler: () => void) => ipcMain.handle(channel, handler));',
+    '  handleIpc("fallback:one", () => {});',
+    '  const nested = deps.handleIpc ?? (deps.handleIpc || ((channel: string, handler: () => void) => ipcMain.handle(channel, handler)));',
+    '  nested("fallback:nested", () => {});',
+    '}',
+    '',
+    '// 3. Positive: wrapper with object param including optional property omitted at one call site',
+    'interface TrafficChannels { req: string; opt?: string; }',
+    'function registerTraffic(channels: TrafficChannels) {',
+    '  ipcMain.handle(channels.req, () => {});',
+    '  if (channels.opt) ipcMain.handle(channels.opt, () => {});',
+    '}',
+    'const BASE_REQ = { req: "rtc:base" } as const;',
+    'registerTraffic({ ...BASE_REQ, opt: "rtc:opt" });',
+    'registerTraffic({ req: "rtc:only-req" });',
+    '',
+    '// 4. Negative: open types, computed dynamic keys, missing required prop, mixed factory, open spread MUST each independently remain unresolved',
+    'function registerReqOpen(channels: { req: string }) { ipcMain.handle(channels.req, () => {}); }',
+    'registerReqOpen(OPEN_MAP as unknown as { req: string });',
+    'function registerReqAny(channels: { req: string }) { ipcMain.handle(channels.req, () => {}); }',
+    'registerReqAny(ANY_OBJ);',
+    'function registerReqComputed(channels: { req: string }) { ipcMain.handle(channels.req, () => {}); }',
+    'registerReqComputed({ [pickDyn()]: "x" } as unknown as { req: string });',
+    'function registerReqMissing(channels: { req: string }) { ipcMain.handle(channels.req, () => {}); }',
+    'registerReqMissing({} as { req: string });',
+    '',
+    'function registerWithOpt(channels: { opt?: string }) { if (channels.opt) ipcMain.handle(channels.opt, () => {}); }',
+    'registerWithOpt(OPEN_MAP);',
+    '',
+    'function mixedFactory(flag: boolean): Record<string, () => void> {',
+    '  if (flag) return OPEN_HANDLERS;',
+    '  return { "mixed:only-one-branch": () => {} };',
+    '}',
+    'const MIXED = mixedFactory(true);',
+    'for (const [ch, h] of Object.entries(MIXED)) ipcMain.handle(ch, h);',
+    '',
+    'const OPEN_SPREAD: Record<string, () => void> = { ...OPEN_HANDLERS, "open-spread:static": () => {} };',
+    'for (const [ch, h] of Object.entries(OPEN_SPREAD)) ipcMain.handle(ch, h);',
+    'declare const OPEN_UNION: { "ou:a": () => void } | Record<string, () => void>;',
+    'const OPEN_UNION_SPREAD: Record<string, () => void> = { ...OPEN_UNION, "ou:fixed": () => {} };',
+    'for (const [ch, h] of Object.entries(OPEN_UNION_SPREAD)) ipcMain.handle(ch, h);',
+  ].join('\n');
+
+  const { service, program, sources } = virtualService(ts, root, { [file]: source });
+  const { registrations, unresolved } = scanIpcRegistrations(program, service, sources);
+  const channels = registrations.map(r => r.channel).sort();
+
+  assert.deepEqual(channels, [
+    'factory:direct',
+    'factory:spread',
+    'fallback:nested',
+    'fallback:one',
+    'im:one',
+    'im:two',
+    'rtc:base',
+    'rtc:only-req',
+    'rtc:opt',
+    'union:fixed',
+    'union:left',
+    'union:right',
+    'union:shared',
+  ]);
+
+  const unresolvedExprs = unresolved.map(u => u.expression).sort();
+  assert.deepEqual(unresolvedExprs, [
+    'ch',
+    'ch',
+    'ch',
+    'channels.opt',
+    'channels.req',
+    'channels.req',
+    'channels.req',
+    'channels.req',
+  ]);
+});

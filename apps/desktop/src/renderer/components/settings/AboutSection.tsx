@@ -1,23 +1,20 @@
-/**
- * AboutSection — Settings → About tab content.
- *
- * 版本号:
- *   - 应用版本号:仅国内版显示,值由 window.electronAPI.appDisplayVersion 同步注入
- *   - Claude Code / Codex 版本号: spawn 当前应用使用的 binary `--version`,再比较当前通道的
- *     线上版本;菜单样式与 Pi 共用 HarnessVersionMenuRow,更新仍是重启后由启动流程安装
- *   - Pi 版本号与内核更新由 PiKernelVersionRow 管理
- *
- * 卡片样式与 NotificationSection / FeishuBotSection 同级 (rounded-xl / Board border)。
- */
+import { aboutSettings } from './AboutSection.settings-search';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ExternalLink } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Switch } from '@/components/ui/switch';
+import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import {
+  buildAutoUpdateWindowOptions,
+  deserializeAutoUpdateWindow,
+  serializeAutoUpdateWindow,
+} from '@/features/device-link/autoUpdateWindowOptions';
+import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { useExperimentalFlag } from '@/hooks/useExperimentalFeatures';
@@ -26,12 +23,21 @@ import { useAnalyticsSettings } from '@/hooks/useAnalyticsSettings';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
 import { OpenLogsRow, UploadLogsRow } from '@/components/log-support/LogSupportActions';
 import { PiKernelVersionRow } from './PiKernelVersionRow';
-import { HARNESS_MENU_ITEM_CLASS, HarnessMenuFootnote, HarnessVersionMenuItem, HarnessVersionMenuRow } from './HarnessVersionMenuRow';
-import { DefaultOverrideControls } from './DefaultOverrideControls';
+import {
+  HARNESS_MENU_ITEM_CLASS,
+  HarnessMenuFootnote,
+  HarnessVersionMenuItem,
+  HarnessVersionMenuRow,
+} from './HarnessVersionMenuRow';
+import {
+  DefaultOverrideControls,
+  withDefaultOverride,
+  type DefaultOverrideReset,
+} from './DefaultOverrideControls';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
 
-type UpdatableAgentKind = 'claude-code' | 'codex';
+type AgentKind = 'claude-code' | 'codex' | 'pi';
 
 interface AgentVersionState {
   loading: boolean;
@@ -40,7 +46,6 @@ interface AgentVersionState {
   updateAvailable: boolean;
   checking: boolean;
   checkFailed: boolean;
-  /** Last successful online comparison (renderer clock); a failed check keeps the previous one. */
   checkedAt: number | null;
   error?: string;
 }
@@ -76,7 +81,10 @@ const DESKTOP_SOCIAL_LINKS = [
   },
 ] as const;
 
-function useAgentBinaryVersion(kind: UpdatableAgentKind): { state: AgentVersionState; check: () => void } {
+function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
+  state: AgentVersionState;
+  check: () => void;
+} {
   const [state, setState] = useState<AgentVersionState>(INITIAL);
   const mounted = useRef(false);
   const checkPending = useRef(false);
@@ -96,11 +104,6 @@ function useAgentBinaryVersion(kind: UpdatableAgentKind): { state: AgentVersionS
             loading: false,
             version: latest.version,
             error: latest.error,
-            // Keep the last known channel version and check time so the menu
-            // still shows what we last saw. Do not keep Update enabled: a
-            // harness relaunch re-checks the manifest, so a stale
-            // updateAvailable can confirm a version that is not installable
-            // while offline.
             latestVersion: failed ? prev.latestVersion : latest.latestVersion,
             updateAvailable: failed ? false : latest.updateAvailable,
             checkFailed: failed,
@@ -110,7 +113,12 @@ function useAgentBinaryVersion(kind: UpdatableAgentKind): { state: AgentVersionS
         },
         () => {
           if (mounted.current) {
-            setState((prev) => ({ ...prev, checking: false, checkFailed: true, updateAvailable: false }));
+            setState((prev) => ({
+              ...prev,
+              checking: false,
+              checkFailed: true,
+              updateAvailable: false,
+            }));
           }
         },
       )
@@ -122,8 +130,6 @@ function useAgentBinaryVersion(kind: UpdatableAgentKind): { state: AgentVersionS
   useEffect(() => {
     mounted.current = true;
     let cancelled = false;
-    // Local first so the version shows immediately even offline; the online
-    // comparison follows and only ever adds the update action.
     void window.electronAPI.maker.agent
       .getBinaryVersion(kind)
       .then(
@@ -138,13 +144,13 @@ function useAgentBinaryVersion(kind: UpdatableAgentKind): { state: AgentVersionS
         },
       )
       .then(() => {
-        if (!cancelled) check();
+        if (!cancelled && checkOnMount) check();
       });
     return () => {
       cancelled = true;
       mounted.current = false;
     };
-  }, [kind, check]);
+  }, [kind, check, checkOnMount]);
 
   return { state, check };
 }
@@ -164,30 +170,41 @@ function renderVersion(state: AgentVersionState, t: (key: string) => string): st
 
 export function AgentVersionsRows() {
   const { t } = useTranslation();
-  const claudeCode = useAgentBinaryVersion('claude-code');
-  const codex = useAgentBinaryVersion('codex');
-
+  const hostClient = window.electronAPI.hostClientMode === true;
+  const hostLabel = (name: string) => t(aboutSettings.hostVersionLabel.titleKey, { name });
   return (
     <>
-      <AgentVersionRow
-        kind="claude-code"
-        name="Claude Code"
-        label={t('settings.about.claudeCodeVersionLabel')}
-        state={claudeCode.state}
-        onCheck={claudeCode.check}
-      />
-      <Divider />
-      <AgentVersionRow
-        kind="codex"
-        name="Codex"
-        label={t('settings.about.codexVersionLabel')}
-        state={codex.state}
-        onCheck={codex.check}
-      />
-      <Divider />
-      <PiKernelVersionRow />
-      <Divider />
+      {hostClient && (
+        <InfoRow
+          id={aboutSettings.desktopClientVersionLabel.targetId}
+          label={t(aboutSettings.desktopClientVersionLabel.titleKey)}
+          value={window.electronAPI.appDisplayVersion}
+          title={window.electronAPI.appDisplayVersionDetail}
+        />
+      )}
+      <HarnessVersionBlock kind="claude-code" name="Claude Code"
+        id={aboutSettings.hostVersionLabel.targetId}
+        label={hostClient ? hostLabel('Claude Code') : t('settings.about.claudeCodeVersionLabel')} hostClient={hostClient} />
+      <HarnessVersionBlock kind="codex" name="Codex"
+        label={hostClient ? hostLabel('Codex') : t('settings.about.codexVersionLabel')} hostClient={hostClient} />
+      {hostClient ? (
+        <HarnessVersionBlock kind="pi" name="Pi" label={hostLabel('Pi')} hostClient />
+      ) : (
+        <SettingsBlock className="p-0"><PiKernelVersionRow /></SettingsBlock>
+      )}
     </>
+  );
+}
+
+function HarnessVersionBlock({ kind, name, id, label, hostClient }: {
+  kind: AgentKind; name: string; id?: string; label: string; hostClient: boolean;
+}) {
+  const { state, check } = useAgentBinaryVersion(kind, !hostClient);
+  return (
+    <SettingsBlock id={id} className="p-0">
+      <AgentVersionRow kind={kind} name={name} label={label}
+        state={state} onCheck={check} hostClient={hostClient} />
+    </SettingsBlock>
   );
 }
 
@@ -197,13 +214,14 @@ function AgentVersionRow({
   label,
   state,
   onCheck,
+  hostClient,
 }: {
-  kind: UpdatableAgentKind;
-  /** Product name for actions and dialogs; `label` is the row label ("<name> version"). */
+  kind: AgentKind;
   name: string;
   label: string;
   state: AgentVersionState;
   onCheck: () => void;
+  hostClient: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -218,10 +236,7 @@ function AgentVersionRow({
   stateRef.current = state;
   const currentVersion = state.version ? extractSemver(state.version) : null;
   const latestVersion = state.latestVersion ? extractSemver(state.latestVersion) : null;
-  // Main decides with the installer's semver ordering: a newer local build never offers a no-op relaunch.
   const updateAvailable = Boolean(state.updateAvailable && currentVersion && latestVersion);
-  // A later check keeps the last channel version in the menu, but Update must not
-  // confirm a stale result while that check is still in flight.
   const canUpdate = () => {
     const next = stateRef.current;
     return Boolean(
@@ -244,6 +259,7 @@ function AgentVersionRow({
         : '';
 
   const handleUpdate = async () => {
+    if (hostClient || kind === 'pi') return;
     if (preparingRef.current || !canUpdate() || !currentVersion || !latestVersion) return;
     const targetVersion = stateRef.current.latestVersion;
     if (!targetVersion) return;
@@ -273,10 +289,6 @@ function AgentVersionRow({
     if (!confirmed) return;
     if (!canUpdate()) return;
 
-    // Same gate as the app-update banner and the beta-channel restart: a logical
-    // turn, Claude background activity, or Ghost card action must not be killed
-    // by a generic confirmation. A failed probe means we cannot tell, so fail
-    // closed into the interruption warning instead of relaunching.
     let hasInFlight = true;
     try {
       hasInFlight = await window.electronAPI.anyActivityBlockingRelaunch();
@@ -312,16 +324,19 @@ function AgentVersionRow({
       <HarnessVersionMenuItem
         label={t('settings.about.harnessUpdateButton', { name })}
         version={latestVersion}
-        disabled={!updateAvailable || state.checking || preparing}
+        disabled={hostClient || !updateAvailable || state.checking || preparing}
         onSelect={() => void handleUpdate()}
       />
+      {hostClient && <HarnessMenuFootnote>{t('settings.about.hostHarnessUpdateUnavailable')}</HarnessMenuFootnote>}
       <DropdownMenuSeparator />
       <DropdownMenuItem className={HARNESS_MENU_ITEM_CLASS} disabled={state.checking || preparing} onSelect={onCheck}>
         {state.checking ? t('settings.about.harnessChecking') : t('settings.about.harnessCheck')}
       </DropdownMenuItem>
       {state.checkedAt && (
         <HarnessMenuFootnote>
-          {t('settings.about.harnessCheckedAt', { time: new Date(state.checkedAt).toLocaleString(i18n.language) })}
+          {t('settings.about.harnessCheckedAt', {
+            time: new Date(state.checkedAt).toLocaleString(i18n.language),
+          })}
         </HarnessMenuFootnote>
       )}
     </HarnessVersionMenuRow>
@@ -332,57 +347,53 @@ export function AboutSection() {
   const { t } = useTranslation();
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-          {t('settings.about.title')}
-        </h2>
-        <p className="text-13 leading-[1.5] text-[var(--settings-section-desc)]">
-          {t('settings.about.description')}
-        </p>
-      </div>
-
-      {/* Info Card */}
-      <div id="settings-search-settings-about-appVersionLabel"
-        className={cn(
-          'flex flex-col rounded-xl',
-          'bg-[var(--settings-theme-card-bg)]',
-          'border border-[var(--settings-theme-card-border)]',
-        )}
-      >
-        {CURRENT_CINDY_REGION === 'cn' && (
-          <>
-            <InfoRow
-              label={t('settings.about.appVersionLabel')}
-              value={window.electronAPI.appDisplayVersion}
-              title={window.electronAPI.appDisplayVersionDetail}
-            />
-            <Divider />
-          </>
+    <AboutSectionView
+      card={
+        <>
+        {CURRENT_CINDY_REGION === 'cn' && !window.electronAPI.hostClientMode && (
+          <InfoRow
+            label={t(aboutSettings.appVersionLabel.titleKey)}
+            value={window.electronAPI.appDisplayVersion}
+            title={window.electronAPI.appDisplayVersionDetail}
+          />
         )}
         <AutoUpdateToggleRow />
-        <Divider />
         <AnalyticsToggleRow />
-        <Divider />
         <AgentVersionsRows />
         <DebugLogToggleRow />
-        <Divider />
-        <div id="settings-search-settings-about-logsDirLabel">
+        <SettingsBlock id={aboutSettings.logsDirLabel.targetId} className="p-0">
           <OpenLogsRow />
-        </div>
-        <Divider />
+        </SettingsBlock>
         <CrashAutoUploadToggleRow />
-        <Divider />
-        <div id="settings-search-settings-about-logUpload-uploadLabel">
+        <SettingsBlock id={aboutSettings.logUploadUploadLabel.targetId} className="p-0">
           <UploadLogsRow />
-        </div>
-        <Divider />
+        </SettingsBlock>
         <LegalLinksRows />
-      </div>
-
-      {/* 存储空间(媒体总仓占用 / 清理 / 体检) */}
+        </>
+      }
+    >
       <SocialLinksPanel />
-    </div>
+    </AboutSectionView>
+  );
+}
+
+export function AboutSectionView({
+  card,
+  children,
+  headingStatus,
+}: {
+  card: ReactNode;
+  children?: ReactNode;
+  headingStatus?: ReactNode;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <SettingsSection variant="page" title={t('settings.about.title')} description={t('settings.about.description')} action={headingStatus}>
+      <SettingsCard id={aboutSettings.appVersionLabel.targetId}>{card}</SettingsCard>
+
+      {children}
+    </SettingsSection>
   );
 }
 
@@ -395,7 +406,6 @@ export function LegalLinksRows() {
         label={t('settings.about.legal.termsOfServiceLabel')}
         url={LEGAL_LINKS.termsOfService}
       />
-      <Divider />
       <LegalLinkRow
         label={t('settings.about.legal.privacyPolicyLabel')}
         url={LEGAL_LINKS.privacyPolicy}
@@ -419,21 +429,23 @@ function LegalLinkRow({ label, url }: { label: string; url: string }) {
   };
 
   return (
-    <div className="flex items-center justify-between gap-3 px-[18px] py-4">
-      <span className="select-none text-13 text-[var(--settings-section-sublabel)]">{label}</span>
-      <Button
-        variant="secondary"
-        size="lg"
-        aria-label={t('settings.about.legal.viewDocument', { document: label })}
-        className="-mr-1 select-none"
-        onClick={() => void handleOpen()}
-        title={url}
-        type="button"
-      >
-        {t('settings.about.legal.viewDocument', { document: label })}
-        <ExternalLink aria-hidden size={13} strokeWidth={1.7} />
-      </Button>
-    </div>
+    <SettingsRow
+      title={<span className="select-none">{label}</span>}
+      trailing={
+        <Button data-settings-search-action="Open the selected help link or legal document"
+          variant="secondary"
+          size="lg"
+          aria-label={t('settings.about.legal.viewDocument', { document: label })}
+          className="-mr-1 select-none"
+          onClick={() => void handleOpen()}
+          title={url}
+          type="button"
+        >
+          {t('settings.about.legal.viewDocument', { document: label })}
+          <ExternalLink aria-hidden size={13} strokeWidth={1.7} />
+        </Button>
+      }
+    />
   );
 }
 
@@ -452,14 +464,14 @@ function SocialLinksPanel() {
   };
 
   return (
-    <div className="mt-5 flex flex-col gap-2.5">
+    <div className="flex flex-col gap-2.5">
       <h3 className="text-13 font-medium text-[var(--settings-section-title)]">
         {t('settings.about.social.title')}
       </h3>
 
       <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-2.5">
         {DESKTOP_SOCIAL_LINKS.map((link) => (
-          <button
+          <button data-settings-search-action="Open the selected help link or legal document"
             className={cn(
               'group flex min-h-[68px] min-w-0 select-none items-center gap-3 rounded-full px-6 py-2.5 text-left',
               'border border-[var(--settings-theme-card-border)]',
@@ -534,21 +546,15 @@ function SocialPlatformIcon({ id }: { id: (typeof DESKTOP_SOCIAL_LINKS)[number][
 export function AutoUpdateToggleRow() {
   const { t } = useTranslation();
   const isLinux = window.electronAPI?.platform === 'linux';
-  const { state, setAutoRelaunchOnIdle, reset } = useAutoUpdateSettings();
+  const { state, setAutoRelaunchOnIdle, setAutoUpdateWindow, reset } = useAutoUpdateSettings();
   const [saving, setSaving] = useState(false);
 
-  if (isLinux) {
+  if (isLinux && state.unattendedInstallSupported !== true) {
     return (
-      <div className="flex flex-col gap-1.5 px-[18px] py-4">
-        <div className="flex min-w-0 flex-col gap-1">
-          <span id="settings-search-settings-about-autoUpdateLabel" className="text-13 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.autoUpdateLabel')}
-          </span>
-          <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
-            {t('settings.about.linuxUpdateDescription')}
-          </p>
-        </div>
-      </div>
+      <SettingsRow
+        title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
+        hint={state.unattendedInstallSupported === false ? t('settings.about.linuxUpdateDescription') : undefined}
+      />
     );
   }
 
@@ -561,6 +567,19 @@ export function AutoUpdateToggleRow() {
           ? t('settings.about.autoUpdateEnabledToast')
           : t('settings.about.autoUpdateDisabledToast'),
       );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('settings.about.autoUpdateSaveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleWindowChange = async (value: string) => {
+    setSaving(true);
+    try {
+      const nextWindow = deserializeAutoUpdateWindow(value);
+      await setAutoUpdateWindow(nextWindow);
+      toast.success(t('settings.about.autoUpdateWindowSavedToast'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('settings.about.autoUpdateSaveFailed'));
     } finally {
@@ -581,47 +600,59 @@ export function AutoUpdateToggleRow() {
   };
 
   const disabled = state.loading || saving;
+  const windowOptions = buildAutoUpdateWindowOptions(t, state.autoUpdateWindow);
 
   return (
-    <div className="flex flex-col gap-1.5 px-[18px] py-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <span id="settings-search-settings-about-autoUpdateLabel" className="text-13 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.autoUpdateLabel')}
-          </span>
-          <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
-            {t('settings.about.autoUpdateDescription')}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <DefaultOverrideControls
-            isCustomized={state.isCustomized}
-            disabled={disabled}
-            onReset={handleReset}
-          />
-          <Switch
-            checked={state.autoRelaunchOnIdle}
-            disabled={disabled}
-            onCheckedChange={handleToggle}
-            aria-label={t('settings.about.autoUpdateLabel')}
-          />
-        </div>
-      </div>
-    </div>
+    <>
+      <SettingsRow
+        title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
+        hint={t(aboutSettings.autoUpdateLabel.descriptionKey)}
+        trailing={
+          <div className="flex shrink-0 items-center gap-2">
+            <DefaultOverrideControls
+              isCustomized={state.isCustomized}
+              disabled={disabled}
+              onReset={handleReset}
+            />
+            <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
+              checked={state.autoRelaunchOnIdle}
+              disabled={disabled}
+              onCheckedChange={handleToggle}
+              aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
+            />
+          </div>
+        }
+      />
+      {state.autoRelaunchOnIdle && (
+        <SettingsRow
+          title={
+            <span id={aboutSettings.autoUpdateWindowLabel.targetId}>
+              {t(aboutSettings.autoUpdateWindowLabel.titleKey)}
+            </span>
+          }
+          hint={
+            state.timeZone
+              ? t('settings.about.autoUpdateWindowDescriptionWithTimezone', { timeZone: state.timeZone })
+              : t(aboutSettings.autoUpdateWindowLabel.descriptionKey)
+          }
+          trailing={
+            <Select
+              data-setting-id={aboutSettings.autoUpdateWindowLabel.id}
+              label={t(aboutSettings.autoUpdateWindowLabel.titleKey)}
+              value={serializeAutoUpdateWindow(state.autoUpdateWindow)}
+              options={windowOptions}
+              onValueChange={handleWindowChange}
+              disabled={disabled}
+              size="compact"
+              width="sm"
+            />
+          }
+        />
+      )}
+    </>
   );
 }
 
-/**
- * 使用统计(TapDB)开关。
- *
- * 语义是 opt-out:用户在登录页同意《隐私政策》后默认开启,这里可以随时关掉。
- * 关掉即时生效(main 广播 → tapdbClient 走 SDK optOutTracking,连 autoTrack 的
- * 自动事件也会停),不需要重启。
- *
- * 「恢复默认」只删掉开关这条 override,让它重新跟随版本默认值;同意状态是事实记录、
- * 不是配置项,不会被它清掉(configuration-and-overrides §4)。没有这个入口的话,
- * 用户把开关拨回当前默认值写入的是一个显式 true,此后再也跟不上默认值的变化。
- */
 function AnalyticsToggleRow() {
   const { t } = useTranslation();
   const { state, setAnalyticsEnabled, resetAnalyticsEnabled } = useAnalyticsSettings();
@@ -637,9 +668,6 @@ function AnalyticsToggleRow() {
           : t('settings.about.analyticsDisabledToast'),
       );
     } catch {
-      // 不透传 err.message:main 侧的 IPC 错误串是英文技术串(`[INTERNAL] ...`),
-      // 直接 toast 出去会让非中文用户看到不可读的内部信息。错误码只用于分支,
-      // 展示一律走本地化文案。
       toast.error(t('settings.about.analyticsSaveFailed'));
     } finally {
       setSaving(false);
@@ -659,47 +687,54 @@ function AnalyticsToggleRow() {
   };
 
   return (
-    <div className="flex flex-col gap-1.5 px-[18px] py-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <span id="settings-search-settings-about-analyticsLabel" className="text-13 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.analyticsLabel')}
-          </span>
-          <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
-            {t('settings.about.analyticsDescription')}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <DefaultOverrideControls
-            isCustomized={state.analyticsEnabledCustomized}
-            disabled={state.loading || saving}
-            onReset={handleReset}
-          />
-          <Switch
-            checked={state.analyticsEnabled}
-            disabled={state.loading || saving}
-            onCheckedChange={handleToggle}
-            aria-label={t('settings.about.analyticsLabel')}
-          />
-        </div>
-      </div>
-    </div>
+    <AnalyticsToggleView
+      customized={state.analyticsEnabledCustomized}
+      enabled={state.analyticsEnabled}
+      disabled={state.loading || saving}
+      handleReset={handleReset}
+      handleToggle={handleToggle}
+    />
   );
 }
 
-/**
- * Debug 日志开关。
- *
- * 之前挂在 admin-only 的 ExperimentalSection 下，普通用户看不见也用不上;
- * 排查问题时只能让对方手改 localStorage。搬到 About (所有人可见) 后:
- *   - localStorage key 仍是 'experimental.debug-network',已开启的用户无感迁移
- *   - dev 模式下 main 侧硬开 (bootstrap-electron.ts), UI 同步锁死 on+disabled,
- *     避免开发者点了 toggle 看似关掉但日志还在写的诡异体验
- *   - main-side 副作用 (process.env.XDT_CC_DEBUG_NET) 通过 ccSetDebugNet IPC
- *     在 mount 时同步一次,toggle 变化时立即同步
- */
-function DebugLogToggleRow() {
+export function AnalyticsToggleView({
+  customized,
+  enabled,
+  disabled,
+  handleReset,
+  handleToggle,
+}: {
+  customized: boolean;
+  enabled: boolean;
+  disabled: boolean;
+  handleReset: () => Promise<void>;
+  handleToggle: (next: boolean) => Promise<void>;
+}) {
   const { t } = useTranslation();
+  return (
+    <SettingsRow
+      title={<span id={aboutSettings.analyticsLabel.targetId}>{t(aboutSettings.analyticsLabel.titleKey)}</span>}
+      hint={t(aboutSettings.analyticsLabel.descriptionKey)}
+      trailing={
+        <div className="flex shrink-0 items-center gap-2">
+          <DefaultOverrideControls
+            isCustomized={customized}
+            disabled={disabled}
+            onReset={handleReset}
+          />
+          <Switch data-setting-id={aboutSettings.analyticsLabel.id}
+            checked={enabled}
+            disabled={disabled}
+            onCheckedChange={handleToggle}
+            aria-label={t(aboutSettings.analyticsLabel.titleKey)}
+          />
+        </div>
+      }
+    />
+  );
+}
+
+function DebugLogToggleRow() {
   const { enabled, setEnabled } = useExperimentalFlag('debug-network');
   const lockedOn = import.meta.env.DEV;
   const effectiveEnabled = lockedOn ? true : enabled;
@@ -708,35 +743,38 @@ function DebugLogToggleRow() {
     void window.electronAPI?.ccSetDebugNet?.(effectiveEnabled);
   }, [effectiveEnabled]);
 
+  return <DebugLogToggleView enabled={effectiveEnabled} disabled={lockedOn} onChange={setEnabled} />;
+}
+
+export function DebugLogToggleView({
+  enabled,
+  disabled,
+  onChange,
+  reset,
+}: {
+  enabled: boolean;
+  disabled: boolean;
+  onChange: (next: boolean) => void;
+  reset?: DefaultOverrideReset;
+}) {
+  const { t } = useTranslation();
   return (
-    <div className="flex flex-col gap-1.5 px-[18px] py-4">
-      <div className="flex items-center justify-between gap-3">
-        <span id="settings-search-settings-about-debugLogLabel" className="text-13 text-[var(--settings-section-sublabel)]">
-          {t('settings.about.debugLogLabel')}
-        </span>
-        <Switch
-          checked={effectiveEnabled}
-          disabled={lockedOn}
-          onCheckedChange={setEnabled}
-          aria-label={t('settings.about.debugLogLabel')}
-        />
-      </div>
-      <p className="text-12 leading-[1.4] text-[var(--text-secondary)] pr-12">
-        {t('settings.about.debugLogDescription')}
-      </p>
-    </div>
+    <SettingsRow
+      title={<span id={aboutSettings.debugLogLabel.targetId}>{t(aboutSettings.debugLogLabel.titleKey)}</span>}
+      hint={t(aboutSettings.debugLogLabel.descriptionKey)}
+      trailing={withDefaultOverride(
+        <Switch data-setting-id={aboutSettings.debugLogLabel.id}
+          checked={enabled}
+          disabled={disabled}
+          onCheckedChange={onChange}
+          aria-label={t(aboutSettings.debugLogLabel.titleKey)}
+        />,
+        reset,
+      )}
+    />
   );
 }
 
-/**
- * 「崩溃时自动上传日志」开关。**默认关闭**。
- *
- * 语义是 opt-in:必须已同意《隐私政策》**且**用户显式打开,崩溃现场才会被自动送达。
- * 关掉开关会立刻清掉已有的待补传标记(main 侧做),不会在下次启动偷偷补传。
- *
- * 「恢复默认」删掉这条 override 重新跟随版本默认值;因为默认值就是关闭,用户「打开又关掉」
- * 会留痕(main 侧 preserveDefaults),这也是合规问询时能自证的依据。
- */
 function CrashAutoUploadToggleRow() {
   const { t } = useTranslation();
   const { state, setCrashAutoUpload, resetCrashAutoUpload } = useLogUploadSettings();
@@ -752,8 +790,6 @@ function CrashAutoUploadToggleRow() {
           : t('settings.about.logUpload.crashAutoDisabledToast'),
       );
     } catch {
-      // 不透传 err.message:main 侧的 IPC 错误串是英文技术串,直接 toast 会让非中文用户
-      // 看到不可读的内部信息。
       toast.error(t('settings.about.logUpload.saveFailed'));
     } finally {
       setSaving(false);
@@ -772,74 +808,90 @@ function CrashAutoUploadToggleRow() {
     }
   };
 
-  // 未配置上报目标 / 未同意隐私政策时开关不可用 —— 打开它也不会有任何效果,
-  // 让它可拨只会造成「我开了却没传」的误解。
   const blocked = !state.targetConfigured || !state.privacyConsentAccepted;
   const disabled = state.loading || saving || blocked;
 
   return (
-    <div className="flex flex-col gap-1.5 px-[18px] py-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <span id="settings-search-settings-about-logUpload-crashAutoLabel" className="text-13 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.logUpload.crashAutoLabel')}
-          </span>
-          <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
-            {t('settings.about.logUpload.crashAutoDescription')}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <DefaultOverrideControls
-            isCustomized={state.crashAutoUploadCustomized}
-            disabled={state.loading || saving}
-            onReset={handleReset}
-          />
-          <Switch
-            checked={state.crashAutoUploadEnabled}
-            disabled={disabled}
-            onCheckedChange={handleToggle}
-            aria-label={t('settings.about.logUpload.crashAutoLabel')}
-          />
-        </div>
-      </div>
-    </div>
+    <CrashAutoUploadToggleView
+      customized={state.crashAutoUploadCustomized}
+      enabled={state.crashAutoUploadEnabled}
+      disabled={disabled}
+      resetting={state.loading || saving}
+      handleReset={handleReset}
+      handleToggle={handleToggle}
+    />
   );
 }
 
-function InfoRow({
+export function CrashAutoUploadToggleView({
+  customized,
+  enabled,
+  disabled,
+  resetting,
+  handleReset,
+  handleToggle,
+}: {
+  customized: boolean;
+  enabled: boolean;
+  disabled: boolean;
+  resetting: boolean;
+  handleReset: () => Promise<void>;
+  handleToggle: (next: boolean) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsRow
+      title={<span id={aboutSettings.logUploadCrashAutoLabel.targetId}>{t(aboutSettings.logUploadCrashAutoLabel.titleKey)}</span>}
+      hint={t('settings.about.logUpload.crashAutoDescription')}
+      trailing={
+        <div className="flex shrink-0 items-center gap-2">
+          <DefaultOverrideControls
+            isCustomized={customized}
+            disabled={resetting}
+            onReset={handleReset}
+          />
+          <Switch data-setting-id={aboutSettings.logUploadCrashAutoLabel.id}
+            checked={enabled}
+            disabled={disabled}
+            onCheckedChange={handleToggle}
+            aria-label={t(aboutSettings.logUploadCrashAutoLabel.titleKey)}
+          />
+        </div>
+      }
+    />
+  );
+}
+
+export function InfoRow({
+  id,
   label,
   value,
   title = value,
   dim = false,
 }: {
+  id?: string;
   label: string;
   value: string;
   title?: string;
   dim?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 px-[18px] py-4" title={title}>
-      <span className="text-13 text-[var(--settings-section-sublabel)]">{label}</span>
-      <span
-        className={cn(
-          'truncate text-13 font-medium',
-          dim
-            ? 'text-[var(--text-secondary)]'
-            : 'text-[var(--settings-section-title)]',
-        )}
-      >
-        {value}
-      </span>
-    </div>
-  );
-}
-
-function Divider() {
-  return (
-    <div
-      aria-hidden
-      className="h-px w-full"
-      style={{ background: 'var(--settings-theme-card-border)' }}
+    <SettingsRow
+      id={id}
+      title={<span title={title}>{label}</span>}
+      trailing={
+        <span
+          title={title}
+          className={cn(
+            'truncate text-13 font-medium',
+            dim
+              ? 'text-[var(--text-secondary)]'
+              : 'text-[var(--settings-section-title)]',
+          )}
+        >
+          {value}
+        </span>
+      }
     />
   );
 }

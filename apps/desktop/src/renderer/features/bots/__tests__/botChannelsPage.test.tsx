@@ -15,10 +15,10 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
 }));
 
-vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError } }));
+vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError, success: vi.fn() } }));
+vi.mock('qrcode', () => ({ toDataURL: vi.fn(async () => 'data:image/png;base64,qr') }));
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
 
 vi.mock('react-i18next', () => ({
@@ -67,6 +67,9 @@ function connection(overrides: Partial<BotImConnectionView> = {}): BotImConnecti
 }
 
 function installApi(payload: BotImConnectionListPayload) {
+  const registrationListeners = new Set<
+    (status: { status: string; runId?: number; error?: string }) => void
+  >();
   const api = {
     list: vi.fn(async () => payload),
     add: vi.fn(async () => ({
@@ -74,21 +77,36 @@ function installApi(payload: BotImConnectionListPayload) {
       connection: connection({ id: 'ffffffffffff', botContextId: '222' }),
     })),
     remove: vi.fn(async () => ({ connections: [], archivedSessionIds: ['lane-1'] })),
+    feishuRegistrationBegin: vi.fn(async () => ({
+      ok: true,
+      userCode: 'CODE',
+      verificationUrl: 'https://example.test/authorize',
+      expiresIn: 60,
+      runId: 7,
+    })),
+    feishuRegistrationCancel: vi.fn(async () => ({ ok: true })),
+    onFeishuRegistrationStatus: vi.fn(
+      (listener: (status: { status: string; runId?: number; error?: string }) => void) => {
+        registrationListeners.add(listener);
+        return () => registrationListeners.delete(listener);
+      },
+    ),
     onChanged: vi.fn(() => () => undefined),
     ...groupsApi,
     ...lanesApi,
+    emitRegistration(status: { status: string; runId?: number; error?: string }) {
+      for (const listener of registrationListeners) listener(status);
+    },
   };
   Object.assign(window, { electronAPI: { botImConnection: api } });
   return api;
 }
 
-/** 群聊小节的 IPC(可选: 旧 preload 没有时整节不显示)。 */
 let groupsApi: {
   listGroups?: ReturnType<typeof vi.fn>;
   setGroupActivation?: ReturnType<typeof vi.fn>;
 } = {};
 
-/** 隐藏任务小节的 IPC(可选: 旧 preload 没有时整节不显示)。 */
 let lanesApi: {
   listLanes?: ReturnType<typeof vi.fn>;
   resetLane?: ReturnType<typeof vi.fn>;
@@ -110,8 +128,6 @@ async function expandTaskList() {
 }
 
 describe('BotChannelsPage', () => {
-  // 用户确认的飞书任务折叠合同；既有测试只覆盖打开与重启。
-  // 最小输入：一条连接和一条专线。unit：真实组件点击后列表隐藏，展开保留原记录，无业务写入。
   it('starts collapsed, expands and restores only this connection task list without changing sessions', async () => {
     lanesApi = {
       listLanes: vi.fn(async () => ({ connectionId: 'a1b2c3d4e5f6', lanes: [
@@ -135,8 +151,6 @@ describe('BotChannelsPage', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // 测试价值: 真实列表点击应打开普通任务页, 旧覆盖只有重启; 最小输入为一条渠道记录。
-  // unit: 校验路由与副作用, 不需真实飞书连接。
   it('opens each IM record in the ordinary task page without restarting it', async () => {
     const lanes = ['owner-dm', 'group', 'topic', 'guest-dm'].map((kind) => ({
       sessionId: `s/${kind}`, kind, chatId: '-1001', threadId: 'thread-1', name: kind,
@@ -192,8 +206,6 @@ describe('BotChannelsPage', () => {
     );
   });
 
-  // 已确认的归档功能：真实列表按钮应调用本连接的归档 IPC，行内二次确认后移出、失败恢复，不打开确认窗。
-  // 现有测试只有 reset；最小输入一条专线。unit：可观察列表结果和错误提示。
   it.each(['done', 'failed'] as const)('archives a channel task with %s outcome', async (outcome) => {
     const lanes = [{ sessionId: 's-topic', kind: 'topic', chatId: 'group', threadId: 'topic', name: 'Release room', state: 'idle', lastActivityAt: null, contextMessageCount: 0 }];
     mocks.confirm.mockResolvedValue(false);
@@ -229,7 +241,6 @@ describe('BotChannelsPage', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // SessionItem 的行内确认合同：误触不写入，4s 超时 / 点击外部撤销，允许列表归档失败后恢复。
   it.each(['outside', 'timeout'] as const)('dismisses inline archive confirmation on %s without changing the task', async (reason) => {
     const lanes = [{ sessionId: 's-topic', kind: 'topic', chatId: 'group', threadId: 'topic', name: 'Release room', state: 'idle', lastActivityAt: null, contextMessageCount: 0 }];
     lanesApi = {
@@ -255,7 +266,6 @@ describe('BotChannelsPage', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // 归档与既有 20 秒轮询竞态；最小输入为归档期间迟到的旧列表，旧测试没有在途读取。
   it('does not restore an archived task when an older list request arrives late', async () => {
     const lanes = [{ sessionId: 's-topic', kind: 'topic', chatId: 'group', threadId: 'topic', name: 'Release room', state: 'idle', lastActivityAt: null, contextMessageCount: 0 }];
     let finishOldRead!: (value: { connectionId: string; lanes: typeof lanes }) => void;
@@ -449,7 +459,6 @@ describe('BotChannelsPage', () => {
     expect(existing.textContent).toContain('@mia_bot');
     expect(within(dialog).queryByLabelText('bots.channels.add.telegram.tokenLabel')).toBeNull();
 
-    // Entering new credentials stays one click away.
     fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.add.source.manual' }));
     expect(within(dialog).getByLabelText('bots.channels.add.telegram.tokenLabel')).toBeTruthy();
     fireEvent.click(existing);
@@ -459,97 +468,91 @@ describe('BotChannelsPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  it('switches to the Feishu form and explains a connect failure in place', async () => {
+  it('switches Feishu to QR authorization and explains a connection failure in place', async () => {
     const api = installApi({ connections: [] });
-    api.add.mockRejectedValueOnce(
-      new Error(
-        "Error invoking remote method 'botImConnection:add': Error: [PRECONDITION_FAILED] CONNECT_FAILED: invalid app secret",
-      ),
-    );
     render(<BotChannelsPage bot={mia} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('radio', { name: /bots\.channels\.platform\.feishu/ }));
-    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.feishu.appIdLabel'), {
-      target: { value: 'cli_abc' },
-    });
-    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.feishu.appSecretLabel'), {
-      target: { value: 'secret' },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: /^bots\.channels\.add\.feishu\.confirm:/ }));
-
+    expect(within(dialog).queryByLabelText('bots.channels.add.feishu.appIdLabel')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' }));
     await waitFor(() =>
-      expect(api.add).toHaveBeenCalledWith({
-        botId: 'bot-1',
-        channel: 'feishu',
-        appId: 'cli_abc',
-        appSecret: 'secret',
-        service: 'feishu',
-      }),
+      expect(api.feishuRegistrationBegin).toHaveBeenCalledWith({ botId: 'bot-1', service: 'feishu' }),
     );
+
+    act(() => api.emitRegistration({ status: 'error', runId: 7, error: 'CONNECT_FAILED: invalid app secret' }));
     expect(await within(dialog).findByRole('alert')).toHaveProperty(
       'textContent',
-      'bots.channels.add.errors.connectFailed:{"reason":"invalid app secret"}',
+      'CONNECT_FAILED: invalid app secret',
     );
-    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBe(dialog);
   });
 
-  // Feature: users can create an application before entering credentials. Exercise
-  // the real form, external-link bridge and service payload; no live Feishu account.
-  it('opens the matching creation platform, toggles setup help and connects Lark with the entered credentials', async () => {
+  it('keeps a timed-out Telegram bot in the form and connects on the next try without re-entering it', async () => {
     const api = installApi({ connections: [] });
-    const openExternal = vi.fn();
-    Object.assign(window.electronAPI, { openExternal });
+    api.add.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'botImConnection:add': Error: [PRECONDITION_FAILED] CONNECT_FAILED: timeout"),
+    );
+    render(<BotChannelsPage bot={mia} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    const dialog = await screen.findByRole('dialog');
+    const tokenInput = within(dialog).getByLabelText('bots.channels.add.telegram.tokenLabel') as HTMLInputElement;
+    const ownerInput = within(dialog).getByLabelText('bots.channels.add.telegram.ownerLabel') as HTMLInputElement;
+    fireEvent.change(tokenInput, { target: { value: '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ' } });
+    fireEvent.change(ownerInput, { target: { value: '4242' } });
+    const submit = within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' });
+    fireEvent.click(submit);
+
+    expect(await within(dialog).findByRole('alert')).toHaveProperty(
+      'textContent',
+      'bots.channels.add.errors.connectTimedOut',
+    );
+    expect(tokenInput.value).toBe('123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    expect(ownerInput.value).toBe('4242');
+
+    fireEvent.click(submit);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const input = { botId: 'bot-1', channel: 'telegram', token: '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' };
+    expect(api.add.mock.calls).toEqual([[input], [input]]);
+    expect(within(await screen.findByRole('list')).getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  it('authorizes a new Lark bot by QR and closes after the connection is created', async () => {
+    const api = installApi({ connections: [] });
     render(<BotChannelsPage bot={mia} />);
     fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.feishu' }));
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'settings.feishuBot.services.lark' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' }));
+    await waitFor(() =>
+      expect(api.feishuRegistrationBegin).toHaveBeenCalledWith({ botId: 'bot-1', service: 'lark' }),
+    );
 
-    const create = () => within(dialog).getByRole('link', { name: /^bots\.channels\.add\.feishu\.createLink:/ });
-    const steps = within(dialog).getByRole('button', { name: 'bots.channels.add.feishu.stepsLabel' });
-    expect(steps.getAttribute('aria-expanded')).toBe('false');
-    expect(within(dialog).queryByText('bots.channels.add.feishu.stepCreate')).toBeNull();
-    fireEvent.click(steps);
-    expect(steps.getAttribute('aria-expanded')).toBe('true');
-    expect(await within(dialog).findByText('bots.channels.add.feishu.stepCreate')).toBeTruthy();
-    fireEvent.click(steps);
-    expect(steps.getAttribute('aria-expanded')).toBe('false');
-
-    fireEvent.click(create());
-    expect(openExternal).toHaveBeenLastCalledWith('https://open.feishu.cn/page/launcher?from=backend_oneclick');
-    expect(api.add).not.toHaveBeenCalled();
-    expect(screen.getByRole('dialog')).toBe(dialog);
-    const submit = () => within(dialog).getByRole('button', { name: /^bots\.channels\.add\.feishu\.confirm:/ });
-    expect((submit() as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.feishu.appIdLabel'), { target: { value: ' cli_lark ' } });
-    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.feishu.appSecretLabel'), { target: { value: ' secret ' } });
-    fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.lark' }));
-    expect(create().textContent).toContain('"service":"bots.channels.platform.lark"');
-    expect(submit().textContent).toContain('"service":"bots.channels.platform.lark"');
-    expect(within(dialog).getByText(/^bots\.channels\.add\.feishu\.description:/).textContent).toContain('"service":"bots.channels.platform.lark"');
-    fireEvent.click(create());
-    expect(openExternal).toHaveBeenLastCalledWith('https://open.larksuite.com/page/launcher?from=backend_oneclick');
-    fireEvent.click(submit());
-    await waitFor(() => expect(api.add).toHaveBeenCalledWith({ botId: 'bot-1', channel: 'feishu', service: 'lark', appId: 'cli_lark', appSecret: 'secret' }));
+    act(() => api.emitRegistration({ status: 'success', runId: 7 }));
+    await waitFor(() => expect(api.list.mock.calls.length).toBeGreaterThan(1));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  it('shows creation guidance only for manual Feishu setup and preserves existing-bot adoption', async () => {
+  it('shows QR authorization only for a new Feishu bot and preserves existing-bot adoption', async () => {
     const api = Object.assign(installApi({ connections: [] }), {
       listAdoptable: vi.fn(async () => ({ bots: [{ channel: 'feishu', identity: 'cli_existing' }] })),
-      adopt: vi.fn(async () => ({ connections: [connection({ channel: 'feishu' })] })),
+      adopt: vi.fn(async () => ({ connections: [connection({ channel: 'feishu' })], connection: connection({ channel: 'feishu' }) })),
     });
     render(<BotChannelsPage bot={mia} />);
     fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.feishu' }));
     const existing = await within(dialog).findByRole('radio', { name: /bots\.channels\.add\.source\.existing/ });
-    expect(within(dialog).queryByRole('button', { name: 'bots.channels.add.feishu.stepsLabel' })).toBeNull();
-    fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.add.source.manual' }));
-    expect(within(dialog).getByRole('button', { name: 'bots.channels.add.feishu.stepsLabel' })).toBeTruthy();
-    fireEvent.click(existing);
+    expect(within(dialog).queryByRole('button', { name: 'settings.feishuBot.qr.begin' })).toBeNull();
+    fireEvent.click(
+      within(dialog).getByRole('radio', { name: 'bots.channels.add.source.manualFeishu' }),
+    );
+    expect(within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' })).toBeTruthy();
     expect(within(dialog).queryByLabelText('bots.channels.add.feishu.appSecretLabel')).toBeNull();
+    fireEvent.click(existing);
     fireEvent.click(within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' }));
     await waitFor(() => expect(api.adopt).toHaveBeenCalledWith({ botId: 'bot-1', channel: 'feishu' }));
     expect(api.add).not.toHaveBeenCalled();
@@ -584,7 +587,6 @@ describe('BotChannelsPage with a window API that is not identity-stable', () => 
   it('reads the connection list once, however often it renders', async () => {
     const list = vi.fn(async () => ({ connections: [connection()] }));
     Object.assign(window, { electronAPI: {
-      // A harness or proxying bridge hands out a fresh object per access.
       get botImConnection() { return { list, onChanged: () => () => undefined }; },
     } });
     render(<BotChannelsPage bot={mia} />);
@@ -595,7 +597,6 @@ describe('BotChannelsPage with a window API that is not identity-stable', () => 
 });
 
 describe('BotChannelsPage for a teammate on another computer', () => {
-  /** The page talks to the other computer's API only; this window's own API must stay untouched. */
   function renderRemote(api: Record<string, unknown>, channels: Partial<BotSettingsTarget['channels']> = {}) {
     const own = installApi({ connections: [] });
     const target = {
@@ -632,8 +633,6 @@ describe('BotChannelsPage for a teammate on another computer', () => {
     expect(own.remove).not.toHaveBeenCalled();
   });
 
-  // The merge combines archive with target-specific APIs. A remote target must
-  // never borrow this computer's archive capability or write to its connections.
   it.each([false, true])('uses only the target archive capability (supported=%s)', async (supported) => {
     const lane = { sessionId: 'remote-lane', kind: 'group', chatId: 'remote-group', name: 'Remote room',
       state: 'idle', lastActivityAt: null, contextMessageCount: 0 };
@@ -673,7 +672,7 @@ describe('BotChannelsPage for a teammate on another computer', () => {
     expect((within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.feishu' }));
     expect(within(dialog).queryByLabelText('bots.channels.add.feishu.appIdLabel')).toBeNull();
-    expect(within(dialog).queryByRole('button', { name: 'bots.channels.add.feishu.stepsLabel' })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: 'settings.feishuBot.qr.begin' })).toBeNull();
     expect((within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' }) as HTMLButtonElement).disabled).toBe(true);
     expect(api.add).not.toHaveBeenCalled();
   });
@@ -713,4 +712,66 @@ describe('BotChannelsPage for a teammate on another computer', () => {
     expect(await screen.findByText(/bots\.remoteSettings\.finishOnHost:.*Studio/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'bots.channels.officialX.bind' })).toBeNull();
   });
+
+  it.each([
+    [null, 'settings.remoteControl.hook.x.guide.riskWorkdirBody'],
+    ['bot-1', 'bots.channels.officialX.riskBody'],
+  ])('explains how X questions work and that replies are public, naming the computer that runs them (assigned to %s)', async (companionBotId, riskKey) => {
+    const x = {
+      get: vi.fn(async () => ({ available: true, enabled: true, connected: true, companionBotId })),
+      setCompanion: vi.fn(),
+    };
+    renderRemote(remoteApi(), { x });
+    const card = await screen.findByRole('region', { name: 'settings.tina.prefs.providerX' });
+    expect(within(card).getByText('settings.remoteControl.hook.x.guide.riskPublicBody')).toBeTruthy();
+    expect(within(card).getByText(riskKey)).toBeTruthy();
+    expect(within(card).getByText('settings.remoteControl.hook.x.guide.withdrawBody')).toBeTruthy();
+    expect(within(card).getByText(/settings\.remoteControl\.hook\.x\.guide\.usageBodyOnDevice:.*Studio/)).toBeTruthy();
+    expect(within(card).queryByText('settings.remoteControl.hook.x.guide.usageBody')).toBeNull();
+  });
+
+  it('keeps the other computer’s X assignment when the confirmation is cancelled', async () => {
+    const x = {
+      get: vi.fn(async () => ({ available: true, enabled: true, connected: true, companionBotId: null as string | null })),
+      setCompanion: vi.fn(),
+    };
+    mocks.confirm.mockResolvedValueOnce(false);
+    renderRemote(remoteApi(), { x });
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.officialX.bind' }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
+    expect(x.setCompanion).not.toHaveBeenCalled();
+    expect((screen.getByRole('button', { name: 'bots.channels.officialX.bind' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+it.each([false, true])('edits iMessage settings with a blank password and refreshes groups (existing group: %s)', async existingGroup => {
+  const payload = { connections: [connection({ channel: 'imessage' })] };
+  let saved = false;
+  const groupPayload = () => ({ connectionId: payload.connections[0].id, groups: saved
+    ? [{ chatId: 'any;+;new-group', chatName: 'New group', activation: 'mention' }]
+    : existingGroup ? [{ chatId: 'any;+;old-group', chatName: 'Old group', activation: 'mention' }] : [] });
+  groupsApi = { listGroups: vi.fn(async () => groupPayload()), setGroupActivation: vi.fn(async () => groupPayload()) };
+  const api = installApi(payload);
+  const getIMessageConfig = vi.fn(async () => ({ serverUrl: 'http://127.0.0.1:1234', ownerAddress: 'owner@example.test',
+    chatGuids: ['any;-;owner@example.test'], listenHost: '127.0.0.1', listenPort: 18747 }));
+  const updateIMessageConfig = vi.fn(async () => { saved = true; return payload; });
+  Object.assign(api, { getIMessageConfig, updateIMessageConfig });
+  render(<BotChannelsPage bot={mia} />);
+  await waitFor(() => expect(groupsApi.listGroups).toHaveBeenCalled());
+  if (existingGroup) expect(await screen.findByText('Old group')).toBeTruthy();
+  else expect(screen.queryByText('bots.channels.groups.title')).toBeNull();
+  fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.edit.button' }));
+  const dialog = await screen.findByRole('dialog');
+  expect((within(dialog).getByLabelText('bots.channels.add.imessage.passwordLabel') as HTMLInputElement).value).toBe('');
+  fireEvent.change(within(dialog).getByLabelText('bots.channels.add.imessage.listenPortLabel'), { target: { value: '18748' } });
+  fireEvent.change(within(dialog).getByLabelText('bots.channels.add.imessage.chatGuidsLabel'), { target: { value: 'any;-;owner@example.test, any;+;new-group' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'bots.channels.edit.save' }));
+  await waitFor(() => expect(updateIMessageConfig).toHaveBeenCalledWith({ id: payload.connections[0].id,
+    config: expect.objectContaining({ listenPort: 18748, password: '', serverUrl: 'http://127.0.0.1:1234' }) }));
+  expect(api.add).not.toHaveBeenCalled();
+  expect(api.remove).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(await screen.findByText('New group')).toBeTruthy();
+  expect(screen.queryByText('Old group')).toBeNull();
+  expect(screen.getByRole('radio', { name: 'bots.channels.groups.mode.always' })).toBeTruthy();
 });

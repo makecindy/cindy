@@ -38,7 +38,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    // 带 id 插值的 key(copyUserId.display)拼上实际值,便于断言 ID 真的渲染了出来。
     t: (key: string, params?: Record<string, unknown>) =>
       params && 'id' in params ? `${key}:${String(params.id)}` : key,
   }),
@@ -63,6 +62,10 @@ vi.mock('@/lib/toast', () => ({
 vi.mock('@/components/settings/ProfileEditDialog', () => ({
   ProfileEditDialog: ({ open }: { open: boolean }) =>
     open ? <div data-testid="profile-edit-dialog" /> : null,
+}));
+
+vi.mock('@/components/settings/ContactChangeAction', () => ({
+  ContactChangeAction: () => <span data-testid="contact-change-action" />,
 }));
 
 import { UserProfileCard } from '@/components/settings/UserProfileCard';
@@ -122,12 +125,11 @@ describe('UserProfileCard copy user ID', () => {
     });
     expect(email.parentElement).toBe(idButton.parentElement);
     expect(email.nextElementSibling).toBe(idButton);
+    expect(idButton.nextElementSibling).toBe(screen.getByTestId('contact-change-action'));
     expect(email.className).not.toContain('flex-1');
     expect(idButton.className).toContain('cursor-pointer');
     expect(idButton.className).toContain('hover:bg-[var(--settings-profile-avatar-bg)]');
-    // 交互件圆角走 pill 档(DESIGN.md Border Radius Scale,无 6px 档)。
     expect(idButton.className).toContain('rounded-full');
-    // 可见 ID 经 aria-describedby 暴露给辅助技术(aria-label 只承载动作名)。
     const describedById = idButton.getAttribute('aria-describedby');
     expect(describedById).toBeTruthy();
     expect(document.getElementById(describedById!)?.textContent).toBe(
@@ -171,7 +173,6 @@ describe('UserProfileCard copy user ID', () => {
 
     expect(screen.queryByTestId('profile-edit-dialog')).toBeNull();
 
-    // 头像与铅笔共用 edit.open 标签;取第一个(头像)点击。
     const [avatarButton] = screen.getAllByRole('button', {
       name: 'settings.userProfile.edit.open',
     });

@@ -37,6 +37,10 @@ import {
   selectGgufShards,
 } from './llamaCppDownloads.js';
 import { windowsTarBin } from './ollamaInstall.js';
+import {
+  createDownloadProgressReporter,
+  type DownloadProgressReporter,
+} from '../downloader/index.js';
 import { readModelContextLimits } from '../maker-host/model-context-limit-store.js';
 import { assertManagedLlamaCppProvider } from './managedLlamaCppProvider.js';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
@@ -88,6 +92,7 @@ export function createLlamaCppService(
   let ready = false;
   let starting: Promise<void> | undefined;
   let transfer: AbortController | undefined;
+  let progress: DownloadProgressReporter | undefined;
   let wakeDownload: (() => void) | undefined;
   let settled: Promise<void> | undefined;
   let ownerProof: ReviewOwnerLivenessHandle | undefined;
@@ -131,8 +136,6 @@ export function createLlamaCppService(
         )
           result.push(record);
       } catch (error) {
-        // Missing/corrupt records are not models; I/O failures are not evidence
-        // of removal and must never publish a partial authoritative inventory.
         if (!isMissingOrCorruptRecord(error)) throw error;
       }
     }
@@ -152,7 +155,6 @@ export function createLlamaCppService(
         await health.body?.cancel();
         externalHealthy = health.ok;
       } catch {
-        // A live owner still blocks mutation when its model server is unavailable.
       }
     }
     return {
@@ -187,8 +189,6 @@ export function createLlamaCppService(
         if (!lock.held) throw new Error('BUSY');
         if (await hasExternalOwner()) throw new Error('RUNTIME_OWNED_ELSEWHERE');
         signal.throwIfAborted();
-        // Deletion shares this lock. A stale window must not install/download
-        // or change context after the managed connection has been removed.
         await validateConnection();
         signal.throwIfAborted();
         return fn();
@@ -204,6 +204,16 @@ export function createLlamaCppService(
     const current = new AbortController();
     controller = current;
     operation = { kind, completed: 0, total: 0 };
+    const owned = operation;
+    progress =
+      kind === 'start'
+        ? undefined
+        : createDownloadProgressReporter({
+            throttleMs: 0,
+            emit: (next) => {
+              owned.download = next;
+            },
+          });
     let resolveSettled!: () => void;
     settled = new Promise<void>((resolve) => {
       resolveSettled = resolve;
@@ -214,6 +224,7 @@ export function createLlamaCppService(
     } finally {
       controller = undefined;
       operation = undefined;
+      progress = undefined;
       resolveSettled();
       settled = undefined;
     }
@@ -226,11 +237,13 @@ export function createLlamaCppService(
     if (operation?.kind !== 'download') return;
     operation.paused = true;
     operation.bytesPerSecond = 0;
+    progress?.setPhase('paused');
     transfer?.abort('DOWNLOAD_PAUSED');
   }
   function resume() {
     if (operation?.kind !== 'download') return;
     operation.paused = false;
+    progress?.setPhase('queued');
     wakeDownload?.();
   }
   function closeOwnerProof() {
@@ -248,7 +261,6 @@ export function createLlamaCppService(
       let exited = false;
       let treeSettled = !windows;
       const timeout = setTimeout(() => {
-        // The caller stops waiting, but late exit/tree completion still owns cleanup.
         clearTimeout(force);
         reject(new Error('STOP_TIMEOUT'));
       }, 4_000);
@@ -260,7 +272,6 @@ export function createLlamaCppService(
       const done = () => {
         if (!exited || !treeSettled) return;
         cleanup();
-        // Removal may immediately probe the proof; finish closing it before returning.
         void Promise.resolve(ownerProof === proof ? closeOwnerProof() : undefined).then(resolve);
       };
       const onExit = () => {
@@ -274,8 +285,6 @@ export function createLlamaCppService(
       };
       previous.once('exit', onExit);
       if (windows) {
-        // Do not kill the router first: taskkill needs its live parent identity
-        // to enumerate workers. Router exit alone does not settle tree cleanup.
         killProcessTree(previous.pid, previous, (treeTerminated) => {
           if (!treeTerminated) return;
           treeSettled = true;
@@ -294,9 +303,22 @@ export function createLlamaCppService(
       try {
         const archive = path.join(staging, asset.name);
         operation!.total = asset.size;
-        await downloadLlamaCppAsset(asset, archive, 'github', signal, (n) => {
-          operation!.completed = n;
-        });
+        const reporter = progress!;
+        reporter.reset('downloading', asset.size);
+        await downloadLlamaCppAsset(
+          asset,
+          archive,
+          'github',
+          signal,
+          (n, event) => {
+            operation!.completed = n;
+            operation!.bytesPerSecond = event?.speedBps ?? 0;
+            reporter.setBytes(n, asset.size, event?.speedBps);
+          },
+          false,
+          { onRetry: reporter.callbacks.onRetry, onVerifying: reporter.callbacks.onVerifying },
+        );
+        reporter.setPhase('installing');
         const unpacked = path.join(staging, 'unpacked');
         await mkdir(unpacked);
         const tar = process.platform === 'win32' ? windowsTarBin() : '/usr/bin/tar';
@@ -317,10 +339,6 @@ export function createLlamaCppService(
             binary: path.relative(root, path.join(destination, relative)),
           }),
         );
-        // installed() already rejected this manifest under the configuration
-        // lock. Discard only that unusable pointer before publishing, so Windows
-        // never has to rename over an existing file. A failed repair stays
-        // uninstalled; there is no healthy installation to back up or restore.
         await rm(manifest, { force: true });
         await rename(path.join(staging, 'current.json'), manifest);
         unpublished = undefined;
@@ -348,6 +366,8 @@ export function createLlamaCppService(
         const disk = await statfs(root);
         if (disk.bavail * disk.bsize < total + 512 * 1024 * 1024) throw new Error('DISK_SPACE');
         operation!.total = total;
+        const reporter = progress!;
+        reporter.reset('downloading', total);
         let completed = 0;
         for (const shard of shards) {
           for (;;) {
@@ -359,8 +379,6 @@ export function createLlamaCppService(
             signal.throwIfAborted();
             const attempt = new AbortController();
             transfer = attempt;
-            const beganAt = Date.now();
-            const initialBytes = operation!.completed;
             try {
               await downloadLlamaCppAsset(
                 {
@@ -371,18 +389,20 @@ export function createLlamaCppService(
                 path.join(staging, path.basename(shard.name)),
                 'hf',
                 AbortSignal.any([signal, attempt.signal]),
-                (n) => {
+                (n, event) => {
+                  if (operation!.paused) return;
                   operation!.completed = completed + n;
-                  operation!.bytesPerSecond =
-                    Math.max(0, operation!.completed - initialBytes) /
-                    Math.max((Date.now() - beganAt) / 1000, 1);
+                  operation!.bytesPerSecond = event?.speedBps ?? 0;
+                  reporter.setBytes(completed + n, total, event?.speedBps);
                 },
                 true,
+                {
+                  onRetry: reporter.callbacks.onRetry,
+                  onVerifying: reporter.callbacks.onVerifying,
+                },
               );
               break;
             } catch (error) {
-              // Reuse the paused operation so neither this loop nor its outer cleanup
-              // discards an unreadable prefix. Only an explicit resume retries it.
               if (!signal.aborted && error instanceof LlamaCppResumeReadError) pause();
               if (signal.aborted || attempt.signal.reason !== 'DOWNLOAD_PAUSED') throw error;
             } finally {
@@ -397,8 +417,6 @@ export function createLlamaCppService(
         try {
           await rename(staging, path.join(modelsRoot, id));
         } catch (error) {
-          // Another instance may have atomically published this model first.
-          // Never remove its directory; only our private staging is disposable.
           if (
             !['EEXIST', 'ENOTEMPTY', 'EPERM'].includes(
               (error as NodeJS.ErrnoException).code ?? '',
@@ -426,7 +444,6 @@ export function createLlamaCppService(
   }
   async function reuseRuntime(reload: boolean, signal: AbortSignal): Promise<boolean> {
     signal.throwIfAborted();
-    // Running services keep their configuration until an explicit restart.
     if (child) return ready && !reload;
     let owner;
     try {
@@ -458,8 +475,6 @@ export function createLlamaCppService(
   }
   async function start(reload = false): Promise<void> {
     if (disposing || stopping) throw new Error('BUSY');
-    // A download owns mutation, not inference. This branch may only reuse the
-    // existing child; its operation signal prevents a late read surviving stop.
     if (operation?.kind === 'download' && child && controller) {
       const signal = controller.signal;
       const running = child;
@@ -471,9 +486,6 @@ export function createLlamaCppService(
       return start(reload);
     }
     starting = exclusive('start', async (signal) => {
-      // Borrowing a running service is read-only, even while its owner holds
-      // the configuration lock for a large download. All reads remain canceled
-      // by the existing start operation; mutations still recheck under the lock.
       if (await reuseRuntime(reload, signal)) return;
       signal.throwIfAborted();
       await mkdir(root, { recursive: true });
@@ -482,11 +494,7 @@ export function createLlamaCppService(
         { label: 'llamacpp startup', waitMs: 35_000 },
         async (lock) => {
           if (!lock.held) throw new Error('BUSY');
-          // Own the entire startup, including its first filesystem read. Stop
-          // cancels this same operation; late scans cannot resurrect a runtime.
           signal.throwIfAborted();
-          // A different instance may have deleted the connection while this
-          // start waited. Read the provider again under the same lock as delete.
           await validateConnection();
           signal.throwIfAborted();
           if (await reuseRuntime(reload, signal)) return;
@@ -497,7 +505,6 @@ export function createLlamaCppService(
           await mkdir(modelsRoot, { recursive: true });
           const presets = path.join(root, 'models.ini');
           await writeFile(presets, preset);
-          // Never claim or stop another application's server on the managed port.
           await new Promise<void>((resolve, reject) => {
             const probe = createServer();
             probe.once('error', () => reject(new Error('PORT_CONFLICT')));
@@ -541,8 +548,6 @@ export function createLlamaCppService(
             failed = true;
             if (child === running) {
               child = undefined;
-              // Once stop begins, its exit + tree barrier owns proof cleanup,
-              // including completion after STOP_TIMEOUT.
               if (ready) closeOwnerProof();
               ready = false;
             }
@@ -551,8 +556,6 @@ export function createLlamaCppService(
             failed = true;
             if (child === running) {
               child = undefined;
-              // Once stop begins, its exit + tree barrier owns proof cleanup,
-              // including completion after STOP_TIMEOUT.
               if (ready) closeOwnerProof();
               ready = false;
             }
@@ -570,13 +573,10 @@ export function createLlamaCppService(
                 await res.body?.cancel();
                 healthy = res.ok;
               } catch {
-                /* wait for owned child to bind */
               }
               signal.throwIfAborted();
               if (failed || child !== running) throw new Error('START_FAILED');
               if (healthy) {
-                // Only health polling retries. Publication owns a local proof
-                // until it succeeds; every failed/late completion closes it.
                 const proof = await startReviewOwnerLiveness();
                 try {
                   signal.throwIfAborted();
@@ -594,8 +594,6 @@ export function createLlamaCppService(
                     );
                     signal.throwIfAborted();
                     if (failed || child !== running) throw new Error('START_FAILED');
-                    // Never truncate the last probeable identity. A failed
-                    // replacement leaves it intact; there is no delete fallback.
                     await rename(temporary, ownerFile);
                   } finally {
                     await rm(temporary, { force: true });
@@ -696,7 +694,6 @@ export function getManagedLlamaCppService(userDataDir: string): LlamaCppService 
     assertManagedLlamaCppProvider,
   ));
 }
-/** Deletion must not create a runtime merely to stop it. */
 export async function stopManagedLlamaCppService(
   deleteConnection: () => Promise<void>,
 ): Promise<void> {

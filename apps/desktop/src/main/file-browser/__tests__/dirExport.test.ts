@@ -1,8 +1,3 @@
-/**
- * dirExport.test.ts — 被控端文件夹导出任务(打包 → 分段推送 → 终态)。
- * 锁:超过分段上限时按段推送、进度单调、终态带回分段引用;失败时清掉已传的 OSS
- * 对象;临时目录在任何终态都被删除。
- */
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
 vi.mock('../../device-link/index.js', () => ({ remoteInvoke: vi.fn() }));
 vi.mock('../../device-link/filePeer.js', () => ({ tryUploadPeerAttachment: vi.fn() }));
-vi.mock('../../device-link/mediaTransfer.js', () => ({
+vi.mock('../../device-link/mediaTransfer.desktop.js', () => ({
   MAX_MEDIA_BYTES: 2 ** 31,
   removeRemote: vi.fn(),
   uploadLocalFile: vi.fn(),
@@ -21,7 +16,12 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-import { getDirExportStatus, startDirExport, type DirExportDeps } from '../dir-export';
+import {
+  __dirExportTesting,
+  getDirExportStatus,
+  startDirExport,
+  type DirExportDeps,
+} from '../dir-export';
 
 let tmp: string;
 beforeEach(async () => {
@@ -32,12 +32,12 @@ afterEach(async () => {
 });
 
 async function waitTerminal(id: string) {
-  for (let i = 0; i < 200; i++) {
-    const status = getDirExportStatus(id);
-    if (status?.state === 'done' || status?.state === 'error') return status;
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  throw new Error('timeout');
+  const job = __dirExportTesting.jobs.get(id);
+  if (!job?.settled) throw new Error(`missing export completion: ${id}`);
+  await job.settled;
+  const status = getDirExportStatus(id);
+  if (!status) throw new Error(`missing export status: ${id}`);
+  return status;
 }
 
 function makeDeps(overrides: Partial<DirExportDeps> = {}): DirExportDeps & { temps: string } {
@@ -78,7 +78,6 @@ describe('startDirExport', () => {
       expect.any(Function),
       expect.any(AbortSignal),
     );
-    // 成功时 OSS 对象留给控制端取件后删除。
     expect(deps.removeRemote).not.toHaveBeenCalled();
     expect(await fsp.readdir(deps.temps)).toEqual([]);
   });
@@ -100,7 +99,6 @@ describe('startDirExport', () => {
     const status = await waitTerminal(startDirExport(dir, 'ctrl-1', deps));
 
     expect(status).toMatchObject({ state: 'error', message: 'relay down' });
-    // 已推出的分段随失败终态告诉控制端,由它清理收件箱。
     expect(status.parts).toHaveLength(1);
     expect(deps.removeRemote).toHaveBeenCalledWith('first-key');
     expect(await fsp.readdir(deps.temps)).toEqual([]);

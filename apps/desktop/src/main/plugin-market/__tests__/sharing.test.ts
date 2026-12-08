@@ -1,8 +1,3 @@
-// Test value: preparePluginShare exposes only validated public material and keeps
-// anonymous reads separate from account-bound attribution (scope contract).
-// Existing install/deep-link suites do not exercise this IPC business entry.
-// Minimal failures include malformed material, an expired token and an owner
-// switch during refresh; unit fakes avoid Electron, external HTTP and accounts.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   endpoint: vi.fn(),
@@ -27,7 +22,7 @@ vi.mock('../../../shared/brandRegion.js', () => ({
     return mocks.region;
   },
 }));
-vi.mock('../../serverApiClient.js', () => ({
+vi.mock('../../serverApiClient.desktop.js', () => ({
   serverApiFetch: mocks.fetch,
   ServerApiError: class extends Error {
     constructor(public readonly code: string, public readonly statusCode: number, message: string) {
@@ -43,7 +38,7 @@ vi.mock('../../utils/ipcValidate.js', () => ({
 import { preparePluginShare } from '../sharing';
 import { isIpcErrorCode } from '../../../shared/ipc-errors';
 import { extractIpcError } from '../../../shared/ipcError';
-import { ServerApiError } from '../../serverApiClient';
+import { ServerApiError } from '../../serverApiClient.desktop';
 const pluginId = 'c123456789012345678901234';
 const shareId = 's'.repeat(32);
 const expiredError = new ServerApiError('TOKEN_EXPIRED', 401, 'Fixture token expired');

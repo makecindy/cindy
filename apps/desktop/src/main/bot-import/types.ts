@@ -5,6 +5,52 @@ import type {
 } from '@cindy/maker-shared/companion-import';
 import type { RoutineInput } from '@cindy/maker-scheduler';
 
+export interface GrokBotReviewMemory {
+  entryId: string;
+  content: string;
+  role: 'reference' | 'user';
+  topic?: string;
+  dependsOnGrokBot?: boolean;
+}
+
+export interface GrokBotReviewRoutine {
+  entryId: string;
+  name: string;
+  instruction: string;
+  trigger: string;
+  scheduleSummary?: string;
+  timezone?: string;
+  active?: boolean;
+  contextNotes?: string;
+  dependencies?: string[];
+  delivery?: string;
+}
+
+export interface GrokBotReviewApp {
+  name: string;
+  entryId?: string;
+  url?: string;
+  reviewAddress?: string;
+  notes?: string;
+}
+
+export interface GrokBotReviewDraft {
+  botName: string;
+  exportedAt?: string;
+  memories: GrokBotReviewMemory[];
+  routines: GrokBotReviewRoutine[];
+  apps: GrokBotReviewApp[];
+  workspaceFiles: string[];
+}
+
+export interface GrokBotSourceRef {
+  origin: 'file' | 'text';
+  filePath?: string;
+  inlineText?: string;
+  botIndex: number;
+  botKey: string;
+}
+
 export interface ImportSource {
   kind: CompanionImportSourceKind | 'cindy';
   agentId: string;
@@ -12,23 +58,23 @@ export interface ImportSource {
   root: string;
   workspace: string;
   configFile: string;
+  grokBot?: GrokBotSourceRef;
 }
 
 export interface ImportFile {
-  /** Relative path within the selected item, never a client-supplied destination. */
   name: string;
   bytes: Buffer;
   executable: boolean;
-  /** Host-validated native Python interpreter; retain its runtime/library location. */
   interpreterLink?: string;
 }
+
+export interface ImportResourceRef { key: string; id: string; digest: string }
 
 export interface ImportedMcpServer {
   name: string;
   enabled?: boolean;
   command?: string;
   args?: string[];
-  /** Host-only source working directory; references resolve after selection. */
   cwd?: string;
   url?: string;
   transport?: 'stdio' | 'sse' | 'http';
@@ -38,37 +84,31 @@ export interface ImportedMcpServer {
 
 export interface ImportedDelivery { connectionId: string; chatId: string; threadId?: number }
 
-/** Private, host-only content. Do not serialize this into IPC, logs or model messages. */
 export interface ImportItem {
   view: CompanionImportEntry;
-  /** Stable index in the originating preview, retained in selected-only checkpoints. */
   sourceIndex?: number;
   files?: ImportFile[];
+  skillArchive?: ImportResourceRef;
+  archiveRedactions?: Record<string, string>;
+  resourceReferences?: string;
   sourceDirectory?: string;
   sourceAlias?: string;
-  /** Failed document or subtree read; retained for an explicit retry. */
   sourceFile?: { root: string; file: string; kind?: 'file' | 'directory' | 'unknown'; logicalPrefix?: string; sharedDocumentRoots?: string[] };
-  /** Recovered subtree documents stay under the original selected entry/receipt. */
   documents?: Array<{ id: string; name: string; text: string; role?: 'user' }>;
-  /** Selected skill resources have been captured for copying, verification and restart. */
   filesComplete?: boolean;
-  /** Item-level capture failure retained for a later retry, without discarding healthy siblings. */
   captureIssue?: string;
   text?: string;
   role?: 'identity' | 'user' | 'instructions';
   env?: Record<string, string>;
-  /** Variable requirements are separate from mandatory entries: profiles are alternatives. */
   envDependencies?: { names: string[]; entries: string[] };
   mcp?: ImportedMcpServer;
   credential?: { format: string; value: unknown };
-  /** `bots` entries: where the source enables this bot, so the import can stop and restore it. */
   bot?: { platform: CompanionImportBotPlatform; account: string; enabledPath: string[] };
   asset?: { name: string; bytes: Buffer; executable?: boolean };
   automation?: {
     sourceId: string;
     input?: RoutineInput;
     original: Record<string, unknown>;
-    /** Native schedule state fingerprint used before source handover. */
     fingerprint: string;
     deliveries?: ImportedDelivery[];
   };
@@ -77,11 +117,11 @@ export interface ImportItem {
 export interface ImportSnapshot {
   nativePackage?: import('../../shared/botMarket.js').BotPackageIdentity & { description: string; locale?: string;
     opening?: import('../../shared/botMarket.js').BotPackageOpening };
+  grokBotReview?: GrokBotReviewDraft;
   source: ImportSource;
   items: ImportItem[];
   avatarImageBase64?: string;
   fingerprint: string;
-  /** Private restart masks for values already embedded in selected source content. */
   publicationRedactions?: Record<string, string>;
 }
 

@@ -11,33 +11,32 @@ import {
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { openRemotePeerMediaStream, type PeerStreamFileResult } from './peerMediaStream';
 import { tryPeerFile, copyReceivedFile } from './filePeer';
 import { activeOwnerScopeKey } from '../appSessionState';
 import { captureFilePeerScope } from './filePeerScope';
-import { downloadToFile, removeRemote } from './mediaTransfer';
+import { downloadToFile, removeRemote } from './mediaTransfer.desktop';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from './broadcast-tap';
 import { captureRemoteMediaCacheValidity } from './remoteMediaPersistentCache';
 
 type Invoke = Parameters<typeof tryPeerFile>[2];
 type LocalFileResult = DeviceFileResult & { path: string; dispose(): Promise<void> };
-// Metadata only: bytes remain in the existing managed disk caches.
 const latestFiles = new Map<string, { url: string; metadata: DeviceFileResult }>();
+const playbackStreams = new Map<string, PeerStreamFileResult>();
 let latestOwner = '';
-/** Platform adapter; authorization stays in the controlled host's shared resolver. */
 export function readRemoteDeviceFile(
   device: string,
   url: string,
   rawInvoke: Invoke,
   options: {
     signal?: AbortSignal;
-    /** Bytes actually written by the direct receiver, shared by every file entry point. */
     onProgress?: (received: number, total: number) => void;
     skipCache?: boolean;
-    /** Version-keyed outer caches must wait for host validation before filling. */
     cacheFirst?: boolean;
     maxPeerBytes?: number;
     maxBytes?: number;
     stream?: boolean;
+    playback?: boolean;
     workdir?: string;
     relPath?: string;
     fallback?: () => Promise<DeviceFileResult>;
@@ -48,7 +47,7 @@ export function readRemoteDeviceFile(
   const assertCacheCurrent = options.assertCacheCurrent ?? captureRemoteMediaCacheValidity();
   const isCurrent = captureFilePeerScope(device);
   const scope = activeOwnerScopeKey();
-  if (latestOwner !== scope) { latestFiles.clear(); latestOwner = scope; }
+  if (latestOwner !== scope) { latestFiles.clear(); playbackStreams.clear(); latestOwner = scope; }
   const cacheKey = JSON.stringify([scope, device, url, options.workdir, options.relPath]);
   let returnedCached = false;
   const remember = (result: DeviceFileResult) => {
@@ -57,8 +56,6 @@ export function readRemoteDeviceFile(
     return result;
   };
   const invoke: Invoke = async (target, channel, args) => {
-    // A connection can outlive this read, including an offer answered after cancellation.
-    // Teardown may cross the read's cancellation boundary, never the account boundary.
     const closing = channel === FILE_PEER_CHANNEL &&
       (args[0] as { action?: unknown } | undefined)?.action === 'close';
     if (closing
@@ -69,7 +66,6 @@ export function readRemoteDeviceFile(
   };
   const fetch = async (prepareOnly: boolean, metadataOnly = false): Promise<DeviceFileResult> => {
     const response = await invoke(device, DL_MEDIA_FETCH_CHANNEL, [
-      // Older shared hosts reject unknown fields; retain their authorized inline/OSS path.
       { url, prepareOnly, ...(metadataOnly && !isSharedTaskPeer(device) ? { metadataOnly: true } : {}), ...(options.skipCache ? { skipCache: true } : {}) },
     ]);
     if (!response.ok) {
@@ -78,11 +74,9 @@ export function readRemoteDeviceFile(
     }
     return response.result as DeviceFileResult;
   };
-  // Workdir callers supply same-account export jobs. Guests must retain the
-  // media endpoint's task authorization and shared-task OSS scope instead.
   const fallback = !isSharedTaskPeer(device) && options.fallback
     ? options.fallback : () => fetch(false);
-  return readDeviceFile<LocalFileResult>({
+  return readDeviceFile<LocalFileResult | PeerStreamFileResult>({
     cacheFirst: options.skipCache || options.cacheFirst === false || isSharedTaskPeer(device) ? undefined : {
       read: async () => {
         const previous = latestFiles.get(cacheKey);
@@ -142,6 +136,22 @@ export function readRemoteDeviceFile(
       },
     },
     stream: options.stream,
+    peerStream: options.playback && !isSharedTaskPeer(device) ? async metadata => {
+      const previous = playbackStreams.get(cacheKey);
+      if (!options.signal && !options.skipCache && previous?.isAvailable() &&
+        previous.version === metadata.version && previous.size === metadata.size && previous.mimeType === metadata.mimeType) {
+        playbackStreams.delete(cacheKey); playbackStreams.set(cacheKey, previous);
+        return previous;
+      }
+      playbackStreams.delete(cacheKey);
+      const stream = await openRemotePeerMediaStream(device, url, invoke, metadata, isCurrent, options.signal);
+      if (stream && !options.signal && stream.isAvailable()) {
+        for (const [key, value] of playbackStreams) if (!value.isAvailable()) playbackStreams.delete(key);
+        playbackStreams.set(cacheKey, stream);
+        if (playbackStreams.size > 8) playbackStreams.delete(playbackStreams.keys().next().value!);
+      }
+      return stream;
+    } : undefined,
     signal: options.signal,
     isCurrent,
     discard: async (result) => {
@@ -165,8 +175,6 @@ export function readRemoteDeviceFile(
         if (!reference.ok || !file?.ok || !file.url)
           throw new Error(file?.message ?? 'FILE_READ_FAILED');
         url = file.url;
-        // The snapshot's limit may be smaller than the host's newer stat.
-        // Retain it when replacing the caller path with the authorized reference.
         if (options.maxBytes !== undefined) {
           const bounded = new URL(url);
           bounded.searchParams.set('maxBytes', String(options.maxBytes));
@@ -183,13 +191,10 @@ export function readRemoteDeviceFile(
         return null;
       const result = await tryPeerFile(device, url, invoke, options.signal, options.onProgress,
         { ...metadata, ...(options.skipCache ? { skipCache: true } : {}), assertCacheCurrent });
-      // A failed direct attempt is discarded before OSS starts; do not leave its partial
-      // percentage/speed on screen during the fallback preparation.
       if (!result && !options.signal?.aborted && isCurrent()) {
         try {
           options.onProgress?.(0, metadata.size);
         } catch {
-          /* observer only */
         }
       }
       return result ? { ...result, ossKey: '' } : null;

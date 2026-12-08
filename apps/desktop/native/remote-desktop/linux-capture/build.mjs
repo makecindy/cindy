@@ -12,6 +12,13 @@ function run(command, args) {
     throw new Error(`Linux capture build failed: ${command}: ${result.stderr || result.error}`);
   return result.stdout.trim();
 }
+function optional(...packages) {
+  const result = spawnSync('pkg-config', ['--cflags', '--libs', ...packages], {
+    encoding: 'utf8',
+    timeout: 60000,
+  });
+  return result.status === 0 ? result.stdout.trim().split(/\s+/).filter(Boolean) : null;
+}
 const protocols = [
   'wlr-screencopy-unstable-v1',
   'ext-image-copy-capture-v1',
@@ -30,13 +37,10 @@ for (const name of protocols) {
     path.join(output, name + '.c'),
   ]);
 }
-const flags = run('pkg-config', [
-  '--cflags',
-  '--libs',
-  'wayland-client',
-  'libturbojpeg',
-  'libpng',
-]).split(/\s+/);
+const flags = run('pkg-config', ['--cflags', '--libs', 'wayland-client', 'libpng']).split(/\s+/);
+const x11 = optional('x11', 'xfixes');
+const shm = x11 && optional('xext');
+const composite = x11 && optional('xcomposite');
 const binary = path.join(output, 'cindy-linux-desktop-capture');
 run('cc', [
   '-std=c11',
@@ -44,13 +48,46 @@ run('cc', [
   '-Wextra',
   '-Werror',
   '-O2',
+  ...(x11 ? ['-DCINDY_X11'] : []),
+  ...(shm ? ['-DCINDY_XSHM'] : []),
+  ...(composite ? ['-DCINDY_XCOMPOSITE'] : []),
   path.join(source, 'main.c'),
   ...protocols.map((name) => path.join(output, name + '.c')),
   '-I',
   output,
   ...flags,
+  ...(x11 ?? []),
+  ...(shm ?? []),
+  ...(composite ?? []),
   '-lm',
+  '-ldl',
   '-o',
   binary + '.tmp',
 ]);
 fs.renameSync(binary + '.tmp', binary);
+
+const gnome = path.join(output, 'cindy-linux-gnome-capture');
+fs.rmSync(gnome, { force: true });
+const gnomeFlags = optional('gio-2.0', 'libpipewire-0.3', 'xcursor', 'libpng');
+if (gnomeFlags) {
+  run('cc', [
+    '-std=gnu11',
+    '-Wall',
+    '-Wextra',
+    '-Werror',
+    '-Wno-missing-field-initializers',
+    '-Wno-unused-parameter',
+    '-O2',
+    path.join(source, 'gnome.c'),
+    ...gnomeFlags,
+    '-lm',
+    '-ldl',
+    '-o',
+    gnome + '.tmp',
+  ]);
+  fs.renameSync(gnome + '.tmp', gnome);
+} else {
+  console.warn(
+    'Linux capture: GNOME capture skipped (gio-2.0, libpipewire-0.3 or xcursor missing)',
+  );
+}

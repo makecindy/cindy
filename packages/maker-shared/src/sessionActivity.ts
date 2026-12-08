@@ -8,19 +8,19 @@ export function getSessionListActivityAt<Value>(session: {
   return session.lastActivityAt ?? session.userSendAt ?? session.updatedAt;
 }
 
-/**
- * Canonical session control-plane status projection.
- *
- * The inputs remain owned by their existing lifecycle authorities (Agent Island,
- * persisted session rows, queue/control state). This module only defines the one
- * read model consumed by UI, MCP probes, and future subscribers.
- */
+export function getSessionArchivedActivityAt<Value>(session: {
+  archivedAt?: Value | null;
+  lastActivityAt?: Value | null;
+  userSendAt?: Value | null;
+  updatedAt: Value;
+}): Value {
+  return session.archivedAt ?? getSessionListActivityAt(session);
+}
 
 type OpenValue<Known extends string> = Known | (string & Record<never, never>);
 
 export type SessionRightStatus = 'error' | 'awaiting' | 'running' | 'done' | 'time';
 
-/** Shared by local desktop and every remote controller. */
 export function resolveSessionRightStatus(
   activity: Pick<SessionActivitySnapshot, 'phase' | 'attention'>,
 ): SessionRightStatus {
@@ -46,9 +46,7 @@ export type SessionActivitySource = OpenValue<'live' | 'persisted' | 'fallback'>
 export type SessionWorkflowWaitTarget = OpenValue<'user' | 'automation' | 'review' | 'merge'>;
 
 export interface SessionWorkflowState {
-  /** Stable machine key. Unknown title states retain an open `title:*` key. */
   key: string;
-  /** Original user-visible suffix, without rewriting the session title. */
   label: string;
   source: 'title';
   waitingOn?: SessionWorkflowWaitTarget;
@@ -57,15 +55,7 @@ export interface SessionWorkflowState {
 export interface SessionActivitySnapshot {
   sessionId: string;
   phase: SessionActivityPhase;
-  /**
-   * Whether the current turn is still actively running. This stays orthogonal
-   * to `phase`: a durable/stale error may keep the right-side error status at
-   * higher priority while a newer turn continues running.
-   *
-   * Optional on the wire so older device-link snapshots remain readable.
-   */
   currentTurnActive?: boolean;
-  /** Public generation category; never assistant prose, tool arguments or reasoning. */
   workingPhase?: WorkingPhase;
   recordStatus?: SessionRecordStatus;
   startedAtMs: number | null;
@@ -79,10 +69,6 @@ export interface SessionActivitySnapshot {
   source: SessionActivitySource;
 }
 
-/**
- * Observable edge emitted when a canonical session activity snapshot changes.
- * A null side marks entry to or exit from the live projection.
- */
 export interface SessionActivityTransition {
   sessionId: string;
   previous: SessionActivitySnapshot | null;
@@ -109,7 +95,6 @@ export interface SessionActivityProjectionInput {
   gracefulStopState?: SessionGracefulStopState;
 }
 
-/** Optional host evidence; old hosts omit it. Read receipts do not dismiss alerts. */
 export interface SessionInterruptionState {
   interruptedTurnStartedAt?: number | null;
   activeTurnStartedAt?: number | null;
@@ -162,7 +147,6 @@ function openWorkflowKey(label: string): string {
   return `title:${normalized || 'unknown'}`;
 }
 
-/** Lift the workflow suffix already carried by the title into a structured facet. */
 export function sessionWorkflowFromTitle(title: string | null | undefined): SessionWorkflowState | null {
   if (!title) return null;
   const label = workflowSuffix(title);
@@ -187,7 +171,6 @@ function resolvePhase(input: SessionActivityProjectionInput): SessionActivityPha
   return 'idle';
 }
 
-/** Build the canonical read model without persisting another status copy. */
 export function projectSessionActivity(
   input: SessionActivityProjectionInput,
 ): SessionActivitySnapshot {

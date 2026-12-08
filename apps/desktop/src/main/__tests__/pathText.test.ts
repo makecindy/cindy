@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { stripTrailingPathSeparators } from '../../shared/pathText';
+import {
+  posixDrivePathToWin32,
+  stripTrailingPathSeparators,
+  stripWindowsDriveUriSlash,
+} from '../../shared/pathText';
 
-// Frozen [input, expected] table mirroring what the old `replace(/[\\/]+$/, '')` produced.
-// Literals (not a regex oracle) so this regression test never reintroduces the
-// js/polynomial-redos pattern it exists to eliminate.
 const CASES: ReadonlyArray<readonly [input: string, expected: string]> = [
   ['', ''],
   ['/', ''],
@@ -38,5 +39,42 @@ describe('stripTrailingPathSeparators', () => {
   it('returns the same reference when there is nothing to strip', () => {
     const s = '/no/trailing/sep';
     expect(stripTrailingPathSeparators(s)).toBe(s);
+  });
+});
+
+describe('stripWindowsDriveUriSlash', () => {
+  const CASES: ReadonlyArray<readonly [input: string, expected: string]> = [
+    ['/D:/Java', 'D:/Java'],
+    ['/d:/x', 'd:/x'],
+    ['/D:\\Java', 'D:\\Java'],
+    ['/D:/', 'D:/'],
+    ['/D:', 'D:/'],
+    ['/Users/me', '/Users/me'],
+    ['D:/Java', 'D:/Java'],
+    ['//D:/x', '//D:/x'],
+    ['file:///D:/x', 'file:///D:/x'],
+    ['', ''],
+  ];
+
+  it.each(CASES)('%s → %s', (input, expected) => {
+    expect(stripWindowsDriveUriSlash(input)).toBe(expected);
+  });
+});
+
+describe('posixDrivePathToWin32', () => {
+  const CASES: ReadonlyArray<readonly [input: string, expected: string]> = [
+    ['/e/AIWork/x', 'E:\\AIWork\\x'],
+    ['/D:/Java', 'D:\\Java'],
+    ['/d:/x', 'D:\\x'],
+    ['/D:\\Java', 'D:\\Java'],
+    ['/d/', 'D:\\'],
+    ['/D:', 'D:\\'],
+    ['/Users/me', '/Users/me'],
+    ['D:/Java', 'D:/Java'],
+    ['', ''],
+  ];
+
+  it.each(CASES)('%s → %s', (input, expected) => {
+    expect(posixDrivePathToWin32(input)).toBe(expected);
   });
 });

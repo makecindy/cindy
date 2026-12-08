@@ -1,5 +1,12 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
+import { native as carPlay } from '@/carplay/native';
+
+function carPlayConnectionKey(key: string): boolean {
+  return key === 'xdt.mobile.deviceId'
+    || /^cindy\.agent-net\.official\.v2\.[a-f0-9]{64}$/.test(key)
+    || /^cindy\.selfHostedRelay\.credential\.v2\.[a-f0-9]{32}$/.test(key);
+}
 
 const memoryStorage = new Map<string, string>();
 
@@ -11,13 +18,20 @@ export async function getSecureItem(key: string): Promise<string | null> {
 export async function setSecureItem(
   key: string,
   value: string,
-  /** thisDeviceOnly:只在解锁时可读、不随备份迁移到别的设备(iOS WHEN_UNLOCKED_THIS_DEVICE_ONLY)。 */
-  options?: { thisDeviceOnly?: boolean },
+  options?: { thisDeviceOnly?: boolean; whileLocked?: boolean },
 ): Promise<void> {
   if (Platform.OS !== 'web') {
-    if (options?.thisDeviceOnly) {
+    if (Platform.OS === 'ios' && carPlay?.enabled && carPlayConnectionKey(key)) {
+      await SecureStore.setItemAsync(key, value, {
+        keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+      });
+    } else if (options?.thisDeviceOnly) {
       await SecureStore.setItemAsync(key, value, {
         keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+      });
+    } else if (options?.whileLocked) {
+      await SecureStore.setItemAsync(key, value, {
+        keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
       });
     } else {
       await SecureStore.setItemAsync(key, value);

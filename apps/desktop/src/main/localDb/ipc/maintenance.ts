@@ -72,7 +72,6 @@ export interface LocalDbMaintenanceIpcDeps {
   relaunch(requestId: string): void;
 }
 
-/** Main-owned grants keep Renderer-supplied ids from becoming path or time authorization. */
 export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcDeps) {
   const scanGrants = new Map<string, ScanGrant>();
   const directoryGrants = new Map<string, DirectoryGrant>();
@@ -356,7 +355,6 @@ function validateArchiveAge(value: unknown): DbSlimmingArchiveAge {
 }
 
 function validateIncludeActiveTasks(value: unknown): boolean {
-  // Missing means the legacy, safest scope for older callers.
   if (value === undefined) return false;
   if (typeof value !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'invalid active-task database maintenance option');
@@ -364,7 +362,6 @@ function validateIncludeActiveTasks(value: unknown): boolean {
   return value;
 }
 
-/** Uses an exact seven-day duration or calendar months with month-end clamping. */
 export function archiveCutoffForAge(
   scannedAt: number,
   archiveAge: DbSlimmingArchiveAge,

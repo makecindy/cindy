@@ -1,26 +1,18 @@
-/**
- * Task-scoped sharedTask authorization contract. This does not enable cross-account
- * routing: the relay and host must authenticate the source before consuming it.
- * Same-account device control continues to use its existing authorization path.
- */
 import { isSharedTaskPeer, sharedTaskDeviceId } from './protocol.js';
 import { parseAttachmentOssRef } from './attachmentOssRef.js';
 
-/** Only objects issued for this shared task may be materialized on its host. */
 export function isSharedTaskAttachment(value: string, sharedTaskId: string): boolean {
   const ref = parseAttachmentOssRef(value);
   const parts = ref?.ossKey.split('/');
   return !!parts && parts.length === 6 && parts[0] === 'cindy' && parts[1] === 'device-link' &&
     parts[2] === 'shared-task' && parts[3] === sharedTaskId &&
-    parts.slice(3).every((part) => /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(part));
+    parts.slice(3, 5).every((part) => /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(part)) &&
+    (/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(parts[5]) || /^an3-(?:[0-9a-f]{2}){1,1536}$/.test(parts[5]));
 }
 
 export const SHARED_TASK_CAPABILITY = 'shared-task-v2';
 export const SHARED_TASK_MAX_GUESTS = 2;
-/** Read existing development snapshots without revoking already joined guests.
- * Admission limits are enforced by the server, not by rejecting stored history. */
 export const SHARED_TASK_MAX_SNAPSHOT_GUESTS = 3;
-/** Ordinary task screens also request the device-wide list; shared peers never do. */
 export function sharedTaskTopics<T extends string>(peer: string, topics: readonly T[]): T[] {
   return topics.filter((topic) => !isSharedTaskPeer(peer) || topic !== 'sessions');
 }
@@ -32,20 +24,16 @@ export interface SharedTaskIdentity {
   readonly hostDeviceId: string;
 }
 
-/** An approved account. Presence is a separate, non-authorizing projection. */
 export interface SharedTaskGrant {
   readonly memberId: string;
   readonly accountId: string;
-  /** Changes when this member's authorization changes, not on presence changes. */
   readonly version: number;
   readonly deviceIds: readonly string[];
 }
 
-/** A complete authority snapshot, never an arbitrary Renderer-supplied patch. */
 export interface SharedTaskSnapshot extends SharedTaskIdentity {
   readonly revision: number;
   readonly status: 'active' | 'closed';
-  /** Active guests only; owner identity is carried separately. */
   readonly guests: readonly SharedTaskGrant[];
 }
 
@@ -57,13 +45,11 @@ export type SharedTaskOperation =
   | 'session.archive' | 'session.export' | 'session.fork'
   | 'background.create' | 'schedule.create' | 'sharedTask.manage';
 
-/** Derived from authenticated account/device claims, never from request args. */
 export interface SharedTaskCaller {
   readonly accountId: string;
   readonly deviceId: string;
 }
 
-/** Resolve this from the host queue, not from a caller-supplied message payload. */
 export interface SharedTaskQueueItem {
   readonly sessionId: string;
   readonly authorAccountId: string;
@@ -81,7 +67,6 @@ export type SharedTaskDecision =
 
 const sharedOperations: ReadonlySet<string> = new Set<SharedTaskOperation>([
   'history.read', 'events.subscribe', 'attachment.read', 'attachment.upload',
-  // Task workdir files follow the owner's read/write access (2026-10-10 product decision).
   'file.read', 'file.write', 'input.send', 'agent.stop', 'approval.resolve',
 ]);
 const ownerOperations: ReadonlySet<string> = new Set<SharedTaskOperation>([
@@ -90,10 +75,6 @@ const ownerOperations: ReadonlySet<string> = new Set<SharedTaskOperation>([
   'background.create', 'schedule.create', 'sharedTask.manage',
 ]);
 
-/**
- * Only task-level authorization. File ancestry, attachment ownership, tool risk,
- * and queue transaction identity must ALSO be checked by the executing handler.
- */
 export function authorizeSharedTaskOperation(
   snapshot: SharedTaskSnapshot | null,
   caller: SharedTaskCaller,
@@ -144,7 +125,6 @@ function version(value: unknown): number {
   return value;
 }
 
-/** Validate/project a decoded response; parsing alone does NOT authenticate it. */
 export function parseSharedTaskSnapshot(value: unknown): SharedTaskSnapshot {
   const row = record(value);
   const ownerAccountId = identifier(row.ownerAccountId);
@@ -162,8 +142,6 @@ export function parseSharedTaskSnapshot(value: unknown): SharedTaskSnapshot {
     if (accounts.has(accountId) || members.has(memberId)) throw new Error('Duplicate sharedTask member');
     accounts.add(accountId);
     members.add(memberId);
-    // Device claims are account-scoped. Two accounts can legitimately report
-    // the same deviceId; only the authenticated account+device pair is identity.
     const devices = new Set<string>();
     if (!Array.isArray(guest.deviceIds) || guest.deviceIds.length > 64) throw new Error('Invalid member devices');
     const deviceIds = guest.deviceIds.map((value): string => {

@@ -34,10 +34,12 @@ vi.mock('@/features/device-link/mirrorCacheClient', () => ({
   clearCachedDevice: vi.fn(),
 }));
 vi.mock('@/hooks/useAgentCapabilities', () => ({
+  getInterestedDeviceCapabilityTargets: () => [],
   prefetchDeviceCapabilities: vi.fn(),
   evictDeviceCapabilities: vi.fn(),
 }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
+  getInterestedDeviceProviderTargets: () => [],
   prefetchDeviceProviders: vi.fn(),
   evictDeviceProviders: vi.fn(),
 }));
@@ -70,10 +72,6 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'electronAPI');
 });
 
-// #7437 / unit: real startup hook + redirect + mirror. Earlier tests seeded
-// bootstrap before mount, missing local-B arriving before cache/device discovery.
-// Deferred IPC replies verify the visible route without network or real waits.
-// Standalone on Windows: 5.01s wall / 3.38s Vitest / 62ms tests (21 cases, one worker).
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: Error) => void;
@@ -95,7 +93,7 @@ function setupStartup() {
   }> }>();
   state.readCache.mockReturnValue(cache.promise);
   const listen = () => () => {};
-  let onStatus = (_event: { status: string }) => {};
+  let onStatus: (event: { status: string; directDataDeviceIds?: string[]; dataPathChangedDeviceId?: string }) => void = () => {};
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { deviceLink: {
     getState: () => link.promise,
     listDevices: () => directory.promise,
@@ -107,12 +105,67 @@ function setupStartup() {
     onControlTargetChanged: listen, onRemotePush: listen, onResponsivenessChanged: listen,
   } } });
   saveLastChatView({ kind: 'session', sessionId: 'remote-A' });
-  return { cache, link, directory, status: (status: string) => onStatus({ status }), stop: () => onStatus({ status: 'stopped' }) };
+  return { cache, link, directory, status: (status: string) => onStatus({ status }), stop: () => onStatus({ status: 'stopped' }),
+    dataStatus: (status: string, directDataDeviceIds: string[], dataPathChangedDeviceId?: string) => onStatus({ status, directDataDeviceIds, dataPathChangedDeviceId }) };
 }
 
-// PR #8182: the primary synchronizer owns same-account mirrors. A healthy
-// shared task has its own poller/connection and must retain its writable row
-// and lifecycle when only the selected primary relay is unavailable.
+it('preserves only the authenticated direct mirror across relay loss and disconnects it when that data path ends', async () => {
+  const f = setupStartup();
+  renderHook(() => useDeviceLinkRemoteProjects());
+  const row = (id: string) => ({ id, status: 'active', source: 'desktop' }) as import('@/lib/ccAgent.types').Session;
+  await act(async () => { f.cache.resolve([]); f.link.resolve({ linkStatus: 'online' }); f.directory.resolve({ devices: [] }); });
+  await act(async () => {
+    remoteProjectsStore.setDeviceSessions('M', 'M', [row('m-task')]);
+    remoteProjectsStore.setDeviceSessions('other', 'Other', [row('other-task')]);
+  });
+  const epoch = remoteProjectsStore.getDeviceLifecycleEpoch('M');
+  await act(async () => { f.dataStatus('connecting', ['M']); await vi.advanceTimersByTimeAsync(60_000); });
+  expect(remoteProjectsStore.getDeviceSessions('M')[0].deviceLinkConnectionStatus).toBe('connected');
+  expect(remoteProjectsStore.getDeviceLifecycleEpoch('M')).toBe(epoch);
+  expect(remoteProjectsStore.getDeviceSessions('other')[0].deviceLinkConnectionStatus).toBe('disconnected');
+  await act(async () => { f.dataStatus('connecting', [], 'M'); });
+  expect(remoteProjectsStore.getDeviceSessions('M')[0].deviceLinkConnectionStatus).toBe('disconnected');
+});
+
+it('keeps a cached shard when a stale directory omits its device', async () => {
+  vi.useFakeTimers();
+  const cache = deferred<Awaited<ReturnType<typeof state.readCache>>>();
+  const link = deferred<{ linkStatus: string }>();
+  state.readCache.mockReturnValue(cache.promise);
+  const listen = () => () => {};
+  let onStatus: (event: { status: string; directDataDeviceIds?: string[] }) => void = () => {};
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { deviceLink: {
+    getState: () => link.promise,
+    listDevices: vi.fn()
+      .mockResolvedValueOnce({ devices: [{ deviceId: 'M', name: 'Mini', online: true,
+        remoteControlEnabled: true, isSelf: false, platform: 'darwin', appVersion: '1.0.0',
+        busy: false, controlEnabled: true, lastSeenAt: null }] })
+      .mockResolvedValueOnce({ devices: [], stale: true }),
+    subscribe: async () => {}, unsubscribe: async () => {},
+    onPresenceChanged: listen,
+    onStatusChanged: (callback: typeof onStatus) => { onStatus = callback; return () => {}; },
+    onAccessRevoked: listen, onControlTargetChanged: listen, onRemotePush: listen, onResponsivenessChanged: listen,
+  } } });
+  renderHook(() => useDeviceLinkRemoteProjects());
+  await act(async () => { cache.resolve([]); link.resolve({ linkStatus: 'online' }); await Promise.resolve(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => {
+    remoteProjectsStore.setDeviceSessions('M', 'Mini', [
+      { id: 'm-task', status: 'active', source: 'desktop' } as import('@/lib/ccAgent.types').Session,
+    ]);
+    remoteProjectsStore.setDeviceSessions('other', 'Other', [
+      { id: 'other-task', status: 'active', source: 'desktop' } as import('@/lib/ccAgent.types').Session,
+    ]);
+    onStatus({ status: 'connecting' });
+    onStatus({ status: 'online' });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(remoteProjectsStore.getAllDeviceIds()).toContain('M');
+  expect(remoteProjectsStore.getAllDeviceIds()).toContain('other');
+  expect(vi.mocked(clearCachedDevice)).not.toHaveBeenCalledWith('M');
+  expect(vi.mocked(clearCachedDevice)).not.toHaveBeenCalledWith('other');
+});
+
 it.each(['initial', 'connecting', 'stopped'] as const)('preserves shared-task mirrors when the primary relay is %s', async (transition) => {
   const { cache, link, directory, status } = setupStartup();
   renderHook(() => useDeviceLinkRemoteProjects());
@@ -183,10 +236,8 @@ it.each(['empty', 'failed'] as const)('ends the initial wait when discovery is %
   expect(state.navigate).not.toHaveBeenCalled();
   await act(async () => {
     if (outcome === 'failed') {
-      // The real cache client resolves [] on failure (best-effort contract).
       cache.resolve([]);
       link.reject(new Error('state unavailable'));
-      // listDevices is invoked after getState settles; reject once subscribed.
       await Promise.resolve();
       await Promise.resolve();
       directory.reject(new Error('directory unavailable'));
@@ -213,9 +264,6 @@ it('releases the initial wait when Device Link stops, ignoring late completion',
   expect(state.navigate).toHaveBeenCalledTimes(1);
 });
 
-// PR #7453 / unit: the real directory IPC has no default network timeout.
-// Earlier failure cases rejected; an unresolved read must also release routing
-// without clearing other peers or navigating again when the late cache arrives.
 it.each(['cache', 'state', 'directory'] as const)('bounds initial discovery when %s never settles', async (pending) => {
   const { cache, link, directory } = setupStartup();
   await act(async () => {
@@ -284,9 +332,6 @@ it('restores a known local task while remote initialization is still pending', a
   expect(state.navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/local-B', { replace: true });
 });
 
-// PR #7453: clear() leaves discovery settled after unmount/logout. With no local
-// rows, the child used to navigate synchronously before the parent's effect reset
-// discovery; local-B in earlier cases accidentally added an await to the fallback.
 it('waits for remote discovery after remount when the local task list is empty', async () => {
   const previous = setupStartup();
   state.localSessions = [];
@@ -356,6 +401,41 @@ it.each(['deleted', 'refused'] as const)('handles confirmed deletion before the 
   unmount();
 });
 
+it('retries the directory after a reconnect when the first read fails transiently', async () => {
+  vi.useFakeTimers();
+  let onStatus!: (payload: { status: string }) => void;
+  let onInvalidated!: () => void;
+  const listen = () => () => {};
+  const listDevices = vi.fn().mockRejectedValue(new Error('directory unavailable'));
+  const api = {
+    getState: async () => ({ linkStatus: 'online' }),
+    listDevices,
+    deleteDevice: vi.fn(async () => ({ deviceId: 'peer' })),
+    subscribe: vi.fn(async () => {}),
+    unsubscribe: vi.fn(async () => {}),
+    onPresenceChanged: listen,
+    onStatusChanged: (callback: typeof onStatus) => { onStatus = callback; return () => {}; },
+    onAccessRevoked: listen,
+    onControlTargetChanged: listen,
+    onRemotePush: listen,
+    onResponsivenessChanged: listen,
+    onDeviceDirectoryInvalidated: (callback: () => void) => { onInvalidated = callback; return () => {}; },
+  };
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { deviceLink: api } });
+  const { unmount } = renderHook(() => {
+    useDeviceLinkRemoteProjects();
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { onInvalidated(); });
+  await act(async () => { onStatus({ status: 'connecting' }); });
+  await act(async () => { onStatus({ status: 'online' }); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const afterReconnect = listDevices.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(listDevices.mock.calls.length).toBeGreaterThan(afterReconnect);
+  unmount();
+});
+
 it('ignores a directory snapshot started before confirmed deletion', async () => {
   vi.useFakeTimers();
   let finishDirectory!: (value: { devices: unknown[] }) => void;
@@ -392,13 +472,10 @@ it('ignores a directory snapshot started before confirmed deletion', async () =>
   unmount();
 });
 
-// Test value: real synchronizer hook must publish rename snapshots across bootstrap/push/recovery.
-// Existing bootstrap cases only covered task rows. One peer plus a renamed host snapshot reproduces
-// the missing-project-name synchronization; revoked peers must disappear. Unit/jsdom, fake timers.
 it('refreshes project names on bootstrap, invalidation and reconnect and clears revoked mirrors', async () => {
   setDataOwnerGeneration('owner', 1);
   vi.useFakeTimers();
-  const listeners: Record<string, (...args: any[]) => void> = {};
+  const listeners: Record<string, (...args: unknown[]) => void> = {};
   let alias = 'Initial name';
   const invoke = vi.fn(async () => ({
     aliases: [{ projectKey: 'local:/repo', alias }],
@@ -416,7 +493,7 @@ it('refreshes project names on bootstrap, invalidation and reconnect and clears 
     ...Object.fromEntries([
       'ResponsivenessChanged', 'PresenceChanged', 'StatusChanged', 'AccessRevoked',
       'ControlTargetChanged', 'RemotePush', 'PeerLinkReset',
-    ].map((name) => [`on${name}`, (callback: (...args: any[]) => void) => {
+    ].map((name) => [`on${name}`, (callback: (...args: unknown[]) => void) => {
       listeners[name] = callback;
       return () => {};
     }])),
@@ -456,7 +533,7 @@ it('refreshes project names on bootstrap, invalidation and reconnect and clears 
 
 it.each(['connecting', 'unknown', 'late-subscribe', 'late-snapshot', 'circuit-subscribe', 'circuit-snapshot'])('handles initial %s state without redundant bootstrap', async (initialStatus) => {
   vi.useFakeTimers();
-  const listeners: Record<string, (...args: any[]) => void> = {};
+  const listeners: Record<string, (...args: unknown[]) => void> = {};
   let release!: () => void;
   const subscribe = vi.fn(
     () =>
@@ -482,7 +559,7 @@ it.each(['connecting', 'unknown', 'late-subscribe', 'late-snapshot', 'circuit-su
     ...Object.fromEntries(
       ['Responsiveness', 'Presence', 'Status', 'AccessRevoked', 'ControlTarget'].map((name) => [
         `on${name}Changed`,
-        (callback: (...args: any[]) => void) => {
+        (callback: (...args: unknown[]) => void) => {
           listeners[name] = callback;
           return () => {};
         },

@@ -1,0 +1,364 @@
+import { useEffect, useMemo, useState } from 'react';
+
+import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
+import type { TFunction } from 'i18next';
+
+import { pluginEngineUsageAccount } from '@/components/status/pluginEngineUsageAccount';
+import { buildSubscriptionAccountUsageCard, quotaWindowLabel, type UsageCardAccount } from '@/components/status/usageCardModel';
+import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@/lib/subscriptionPlanLabel';
+import { createLogger } from '@/lib/logger';
+import { tightestRemainingPercent } from '@/lib/quotaHeadline';
+import {
+  accountRemainingPercent,
+  accountResetSoon as sharedAccountResetSoon,
+  labelHasModelScope,
+  scopedLabelAppliesToModel,
+  windowsRemainingPercent,
+  type AccountResetSoon as SharedAccountResetSoon,
+} from '@cindy/maker-shared/mixed-balance';
+import type { PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
+
+import type { ProviderShareQuotaAccount } from '../../../shared/providerShareInsights';
+import {
+  SUBSCRIPTION_ACCOUNTS_CHANGED,
+  SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  type SubscriptionAccountView,
+  type SubscriptionPoolView,
+} from '../../../shared/subscriptionAccounts';
+
+const log = createLogger('providerAccountPools');
+
+export function accountUsageCard(
+  account: Pick<SubscriptionAccountView, 'usage' | 'identity' | 'plan' | 'planType' | 'planTier' | 'planDisplayName' | 'paused' | 'status' | 'apiKey'>,
+  options: {
+    providerName: string;
+    label: string;
+    t: TFunction;
+    nowMs: number;
+    locale?: string;
+  },
+): UsageCardAccount | null {
+  const { providerName, label, t, nowMs, locale } = options;
+  if (account.apiKey) return null;
+  const identity = account.identity || label;
+  const base: UsageCardAccount | null = account.usage?.plugin
+    ? pluginEngineUsageAccount(account.usage.plugin, {
+        title: providerName,
+        now: nowMs,
+        language: locale ?? 'en',
+        t,
+        identity,
+        planLabel: account.plan ?? null,
+      })
+    : buildSubscriptionAccountUsageCard(account.usage, t, nowMs, locale);
+
+  const fallbackPlan =
+    account.usage?.claude || account.planTier || account.planDisplayName
+      ? formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName)
+      : formatCodexPlanLabel(account.planType ?? account.plan) ?? account.plan ?? null;
+
+  const notices: Array<{ text: string; tone: 'warn' | 'crit' }> = [...(base?.notices ?? [])];
+  if (account.paused) {
+    notices.push({ text: t('providerGroup.member.status.paused'), tone: 'warn' });
+  } else if (account.status && account.status !== 'ready') {
+    const key = `subscriptionAccounts.${account.status === 'signed-out' ? 'signedOut' : account.status}`;
+    notices.push({ text: t(key), tone: account.status === 'limited' ? 'crit' : 'warn' });
+  }
+
+  if (base) {
+    return {
+      ...base,
+      title: base.title || providerName,
+      identity: base.identity ?? identity,
+      planLabel: base.planLabel ?? fallbackPlan,
+      ...(notices.length > 0 ? { notices } : {}),
+    };
+  }
+  return {
+    title: providerName,
+    identity,
+    ...(fallbackPlan ? { planLabel: fallbackPlan } : {}),
+    windows: [],
+    emptyText: t('quotaCard.noWindows'),
+    ...(notices.length > 0 ? { notices } : {}),
+  };
+}
+
+export function accountLeftPercent(
+  account: Pick<SubscriptionAccountView, 'usage'>, _t: TFunction, nowMs: number, model?: PluginQuotaModelRef | null,
+): number | null {
+  return accountRemainingPercent(account.usage, nowMs, model);
+}
+
+export type AccountResetSoon = SharedAccountResetSoon;
+
+export function accountResetSoon(
+  account: Pick<SubscriptionAccountView, 'usage'>, nowMs: number, model?: PluginQuotaModelRef | null,
+): AccountResetSoon | null {
+  return sharedAccountResetSoon(account.usage, nowMs, model);
+}
+
+export function useProviderAccountPools(providerIds: readonly string[], refreshKey: unknown = null): ReadonlyMap<string, SubscriptionPoolView> {
+  const key = [...new Set(providerIds)].sort().join('\n');
+  const ids = useMemo(() => (key ? key.split('\n') : []), [key]);
+  const [pools, setPools] = useState<ReadonlyMap<string, SubscriptionPoolView>>(() => new Map());
+  useEffect(() => {
+    const api = window.electronAPI?.subscriptionAccounts;
+    if (!api || ids.length === 0) {
+      setPools(new Map());
+      return;
+    }
+    let cancelled = false;
+    const reading = new Map<string, { again: boolean }>();
+    const read = async (providerId: string) => {
+      const current = reading.get(providerId);
+      if (current) {
+        current.again = true;
+        return;
+      }
+      const state = { again: false };
+      reading.set(providerId, state);
+      try {
+        do {
+          state.again = false;
+          let next: SubscriptionPoolView | null = null;
+          try {
+            next = await api.command({ action: 'read', providerId });
+          } catch (error) {
+            log.warn('provider accounts unavailable for the routing map', error);
+          }
+          if (cancelled) return;
+          setPools((previous) => {
+            const merged = new Map(previous);
+            if (next && Array.isArray(next.accounts)) merged.set(providerId, next);
+            else merged.delete(providerId);
+            return merged;
+          });
+        } while (state.again && !cancelled);
+      } finally {
+        reading.delete(providerId);
+      }
+    };
+    setPools((previous) => new Map([...previous].filter(([id]) => ids.includes(id))));
+    for (const providerId of ids) void read(providerId);
+    const off = api.onChanged((event) => { if (ids.includes(event.providerId)) void read(event.providerId); });
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, [ids, refreshKey]);
+  return pools;
+}
+
+export interface RemoteAccountPoolTarget { deviceId: string; providerId: string }
+export const remoteAccountPoolKey = (target: RemoteAccountPoolTarget): string => `${target.deviceId}\u0000${target.providerId}`;
+const REMOTE_POOL_MIN_GAP_MS = 15_000;
+const REMOTE_POOL_TARGET_LIMIT = 12;
+interface SharedRead<T> { at: number; flight: Promise<T | null>; dirty: boolean }
+const sharedRemotePoolReads = new Map<string, SharedRead<SubscriptionPoolView>>();
+const sharedShareQuotaReads = new Map<string, SharedRead<ShareQuotaView>>();
+const SHARE_QUOTA_MIN_GAP_MS = 30_000;
+function rememberSharedRead<T>(reads: Map<string, SharedRead<T>>, key: string, read: SharedRead<T>): void {
+  for (const [known, value] of reads) if (read.at - value.at > 10 * 60_000) reads.delete(known);
+  reads.set(key, read);
+}
+export function resetSharedQuotaReadsForTest(): void {
+  sharedRemotePoolReads.clear();
+  sharedShareQuotaReads.clear();
+}
+
+export function useRemoteProviderAccountPools(targets: readonly RemoteAccountPoolTarget[]): ReadonlyMap<string, SubscriptionPoolView> {
+  const key = [...new Set(targets.map(remoteAccountPoolKey))].sort().slice(0, REMOTE_POOL_TARGET_LIMIT).join('\n');
+  const list = useMemo((): RemoteAccountPoolTarget[] => (key ? key.split('\n').map((item) => {
+    const [deviceId, providerId] = item.split('\u0000');
+    return { deviceId: deviceId!, providerId: providerId! };
+  }) : []), [key]);
+  const foreground = useLiveQuotaForeground(list.length > 0);
+  const [pools, setPools] = useState<ReadonlyMap<string, SubscriptionPoolView>>(() => new Map());
+  useEffect(() => {
+    const wanted = new Set(list.map(remoteAccountPoolKey));
+    setPools((previous) => ([...previous.keys()].every((id) => wanted.has(id)) ? previous : new Map([...previous].filter(([id]) => wanted.has(id)))));
+  }, [list]);
+  useEffect(() => {
+    const link = window.electronAPI?.deviceLink;
+    if (!link?.invoke || list.length === 0 || !foreground) return undefined;
+    const owner = getDataOwnerGeneration();
+    let cancelled = false;
+    const state = new Map(list.map((target) => [remoteAccountPoolKey(target), { target, reading: false, again: false, timer: 0, online: null as boolean | null }]));
+    const offline = new Set<string>();
+    const sharedKey = (target: RemoteAccountPoolTarget) => JSON.stringify([owner, target.deviceId, target.providerId]);
+    const read = async (entry: NonNullable<ReturnType<typeof state.get>>, changed = false) => {
+      if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+      const key = sharedKey(entry.target);
+      if (offline.has(key)) return;
+      let shared = sharedRemotePoolReads.get(key);
+      if (shared && changed) shared.dirty = true;
+      if (entry.reading) { entry.again = true; return; }
+      const wait = (shared?.at ?? 0) + REMOTE_POOL_MIN_GAP_MS - Date.now();
+      if (shared && wait > 0 && shared.dirty) {
+        if (!entry.timer) entry.timer = window.setTimeout(() => { entry.timer = 0; void read(entry); }, wait);
+        return;
+      }
+      if (!shared || wait <= 0) {
+        const { deviceId, providerId } = entry.target;
+        shared = {
+          at: Date.now(),
+          dirty: false,
+          flight: (link.invoke(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId }], { background: true }) as Promise<SubscriptionPoolView | null>)
+            .then((result) => (result?.providerId === providerId && Array.isArray(result.accounts) ? result : null)),
+        };
+        rememberSharedRead(sharedRemotePoolReads, key, shared);
+      }
+      entry.reading = true;
+      let next: SubscriptionPoolView | null = null;
+      try {
+        next = await shared.flight;
+        if (!shared.dirty) entry.online = true;
+      } catch (error) {
+        entry.online = false;
+        log.warn('accounts on another computer unavailable for the routing map', error);
+      } finally {
+        entry.reading = false;
+      }
+      if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+      if (offline.has(key)) return;
+      const id = remoteAccountPoolKey(entry.target);
+      if (!shared.dirty) setPools((previous) => {
+        const merged = new Map(previous);
+        if (next) merged.set(id, next);
+        else merged.delete(id);
+        return merged;
+      });
+      if (entry.again) { entry.again = false; void read(entry); }
+    };
+    for (const entry of state.values()) void read(entry);
+    const offPush = link.onRemotePush?.((push, stamp) => {
+      if (push.channel !== SUBSCRIPTION_ACCOUNTS_CHANGED) return;
+      const providerId = (push.payload as { providerId?: unknown } | null)?.providerId;
+      const entry = typeof providerId === 'string' ? state.get(remoteAccountPoolKey({ deviceId: push.deviceId, providerId })) : undefined;
+      if (entry && isDeviceLinkRemotePushCurrent(push, stamp)) {
+        const shared = sharedRemotePoolReads.get(sharedKey(entry.target));
+        if (shared) shared.dirty = true;
+        if (!entry.timer) entry.timer = window.setTimeout(() => { entry.timer = 0; void read(entry); }, 0);
+      }
+    });
+    const offPresence = link.onPresenceChanged?.((snapshot) => {
+      for (const entry of state.values()) {
+        if (entry.target.deviceId !== snapshot.deviceId) continue;
+        const was = entry.online;
+        const key = sharedKey(entry.target);
+        if (!snapshot.online) {
+          entry.online = false;
+          offline.add(key);
+          const shared = sharedRemotePoolReads.get(key);
+          if (shared) shared.dirty = true;
+          const id = remoteAccountPoolKey(entry.target);
+          setPools((previous) => {
+            if (!previous.has(id)) return previous;
+            const next = new Map(previous);
+            next.delete(id);
+            return next;
+          });
+        } else if (was === false || offline.has(key)) {
+          offline.delete(key);
+          const shared = sharedRemotePoolReads.get(sharedKey(entry.target));
+          if (shared) shared.dirty = true;
+          if (!entry.timer) entry.timer = window.setTimeout(() => { entry.timer = 0; void read(entry); }, 0);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+      for (const entry of state.values()) if (entry.timer) window.clearTimeout(entry.timer);
+      offPush?.();
+      offPresence?.();
+    };
+  }, [list, foreground]);
+  return pools;
+}
+
+export interface ShareQuotaView { group: boolean; accounts: ProviderShareQuotaAccount[] }
+const SHARE_QUOTA_LIMIT = 12;
+
+export function useShareQuotaAccounts(shareIds: readonly string[]): ReadonlyMap<string, ShareQuotaView> {
+  const key = [...new Set(shareIds)].sort().slice(0, SHARE_QUOTA_LIMIT).join('\n');
+  const ids = useMemo(() => (key ? key.split('\n') : []), [key]);
+  const foreground = useLiveQuotaForeground(ids.length > 0);
+  const [quota, setQuota] = useState<ReadonlyMap<string, ShareQuotaView>>(() => new Map());
+  useEffect(() => {
+    setQuota((previous) => ([...previous.keys()].every((id) => ids.includes(id)) ? previous : new Map([...previous].filter(([id]) => ids.includes(id)))));
+  }, [ids]);
+  useEffect(() => {
+    const api = window.electronAPI?.providerShare;
+    if (!api?.command || ids.length === 0 || !foreground) return undefined;
+    const owner = getDataOwnerGeneration();
+    let cancelled = false;
+    for (const shareId of ids) {
+      const key = JSON.stringify([owner, shareId]);
+      let shared = sharedShareQuotaReads.get(key);
+      if (!shared || Date.now() - shared.at >= SHARE_QUOTA_MIN_GAP_MS) {
+        shared = {
+          at: Date.now(),
+          dirty: false,
+          flight: api.command({ action: 'insights', shareId, includeUsage: false })
+            .then((view): ShareQuotaView | null => (view?.status?.quota === 'ready' && view.quota && Array.isArray(view.quota.accounts)
+              ? { group: view.quota.group === true, accounts: view.quota.accounts } : null)),
+        };
+        rememberSharedRead(sharedShareQuotaReads, key, shared);
+      }
+      void shared.flight
+        .catch((error: unknown) => {
+          log.warn('share quota unavailable for the routing map', error);
+          return null;
+        })
+        .then((next) => {
+          if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+          setQuota((previous) => {
+            const merged = new Map(previous);
+            if (next) merged.set(shareId, next);
+            else merged.delete(shareId);
+            return merged;
+          });
+        });
+    }
+    return () => { cancelled = true; };
+  }, [ids, foreground]);
+  return quota;
+}
+
+export function shareAccountQuotaWindows(
+  account: ProviderShareQuotaAccount, nowMs: number, models: readonly PluginQuotaModelRef[] = [],
+): ProviderShareQuotaAccount['windows'] {
+  if (account.state !== 'ready') return [];
+  return account.windows.filter((window) => Number.isFinite(window.remainingPercent)
+    && (window.resetsAt === null || window.resetsAt > nowMs)
+    && !(Array.isArray(window.models) && window.models.length === 0)
+    && (models.length === 0
+      || (Array.isArray(window.models)
+        ? models.some((model) => Boolean(model.id && window.models!.includes(model.id)))
+        : (window.kind !== 'scoped' && !labelHasModelScope(window.label))
+          || models.some((model) => scopedLabelAppliesToModel(window.label, model)))));
+}
+
+export function shareAccountLeftPercent(
+  account: ProviderShareQuotaAccount, nowMs: number, model?: PluginQuotaModelRef | null,
+): number | null {
+  return windowsRemainingPercent(shareAccountQuotaWindows(account, nowMs, model ? [model] : []));
+}
+
+export function shareAccountUsageCard(account: ProviderShareQuotaAccount, options: { title: string; t: TFunction }): UsageCardAccount {
+  const { title, t } = options;
+  const windows = account.state === 'ready' ? account.windows : [];
+  return {
+    title,
+    windows: windows.map((window, index) => ({
+      key: String(index),
+      title: window.label || (window.windowMinutes ? quotaWindowLabel(window.windowMinutes, t) : t(`providerShare.insights.${window.kind}`)),
+      showRemaining: true,
+      window: { utilization: 100 - window.remainingPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    })),
+    ...(windows.length === 0 ? { emptyText: t(`providerShare.insights.${account.state === 'ready' ? 'unavailable' : account.state}`) } : {}),
+  };
+}

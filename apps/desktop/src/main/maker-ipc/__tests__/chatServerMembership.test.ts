@@ -5,12 +5,23 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'ht
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: fixture.download }) }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
-// These transport/lifecycle fixtures isolate native disk IO; actual snapshot and
-// journal persistence is exercised through chatPersistence.test.ts and chatServer.test.ts.
+vi.mock('../chatInviteShares.js', () => ({ chatInviteShareBase: () => 'https://share.example',
+  createChatInviteShare: async () => 'https://share.example/chat-invite/test', notifyChatInviteRevoked: vi.fn(), resolveChatInviteShare: vi.fn() }));
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
-vi.mock('node:fs', () => ({ existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}',
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
   select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }] }) }) }),
@@ -95,7 +106,7 @@ describe('Chat Server membership notices', () => {
     });
     const before = await service.getGroup(roomId);
     expect(before.ok && before.group.serverUnread).toEqual({ count: 1, mentioned: false });
-    expect(before.ok && before.group.lastMessage?.preview).toBe('Hello team');
+    expect(before.ok && before.group.lastMessage).toMatchObject({ messageId: messages[0]!.id, threadRootId: null, preview: 'Hello team' });
     expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: messages[0]!.id } })).toEqual({ ok: true });
     expect(fixture.handle).toHaveBeenCalledWith(`/conversations/${roomId}/read`, 'POST', { operationId: `read-main:${roomId}:${seq}`, readSeq: seq });
     const after = await service.getGroup(roomId);
@@ -104,7 +115,6 @@ describe('Chat Server membership notices', () => {
 
   it('keys a main read by group as well as position, so the same position in two groups does not collide', async () => {
     const other = '10000000-0000-4000-8000-000000000002';
-    // Server positions are numbered per group: both groups' newest message is 5.
     const post = (id: string) => ({ ...joined(), id: `40000000-0000-4000-8000-00000000000${id.slice(-1)}`, origin: 'human', seq: '5' });
     const bodies: Record<string, ReturnType<typeof post>> = { [roomId]: post(roomId), [other]: post(other) };
     const original = fixture.handle.getMockImplementation()!;
@@ -146,13 +156,24 @@ describe('Chat Server membership notices', () => {
     expect(result.ok && result.group.lastReplyAt).toBe(Date.parse(replyAt));
   });
 
-  it('uses the latest visible topic activity for the sidebar, not snapshot array order or a deleted message', async () => {
+  it('quotes the newest main-chat message for the sidebar, never a newer topic reply or a deleted message, in any array order', async () => {
     const topic = { ...joined(), id: '40000000-0000-4000-8000-000000000002', seq: '9007199254740993',
       origin: 'user', threadRootId: joined().id, createdAt: '2026-10-09T00:00:00Z',
       content: [{ type: 'text', text: 'Latest topic reply' }] } as unknown as ReturnType<typeof joined>;
     messages = [joined(), { ...joined(), seq: '9007199254740994', deleted: true }, topic];
     const result = await service.getGroup(roomId);
-    expect(result.ok && result.group.lastMessage).toMatchObject({ preview: 'Latest topic reply', createdAt: Date.parse(topic.createdAt) });
+    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: joined().id, threadRootId: null, noticeCode: 'member-joined' });
+  });
+
+  it('quotes the main-chat page when a busy topic has filled the snapshot window', async () => {
+    const reply = { ...joined(), id: '40000000-0000-4000-8000-000000000002', seq: '9007199254740993', origin: 'user',
+      threadRootId: joined().id, createdAt: '2026-10-09T00:00:00Z', content: [{ type: 'text', text: 'Busy topic reply' }] } as unknown as ReturnType<typeof joined>;
+    messages = [reply];
+    const original = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, ...args) => route.includes('/messages?') && !route.includes('threadRootId')
+      ? { body: [joined()] } : original(route, ...args));
+    const result = await service.getGroup(roomId);
+    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: joined().id, threadRootId: null, noticeCode: 'member-joined' });
   });
 
   it('keeps separate admissions for the same member after leaving and rejoining', async () => {
@@ -190,7 +211,6 @@ describe('Chat Server membership notices', () => {
       const result = await service.getGroup(roomId);
       expect(result.ok && result.group.messages.map(m => m.id)).toEqual([joined().id]);
     }
-    // Duplicate notices coalesce into one push at the end of the 150ms window.
     await vi.advanceTimersByTimeAsync(150);
     expect(changed).toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
@@ -250,6 +270,21 @@ describe('Chat Server membership notices', () => {
       archived: false, dissolvedAt, supportsGroupLeave: true, supportsDissolve: true, supportsListRemoval: true,
       canInvite: false, reactionRevision: expect.any(Number), reactionRevisions: {},
     } });
+  });
+  it.each([false, true])('uses the current member invitation setting (%s) for the entry and link request', async enabled => {
+    lifecycle({ role: 'member' });
+    const previous = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, ...args) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupMemberInvites: 1 } } };
+      if (route.endsWith('/invite-links')) return { body: { token: 'a'.repeat(43), expiresAt: null, reusable: true } };
+      const response = previous(route, ...args);
+      if (route.endsWith('/snapshot')) response.body.room.allow_member_invites = enabled;
+      return response;
+    });
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { canInvite: enabled, supportsMemberInvites: true, allowMemberInvites: enabled } });
+    expect(await service.chatServer!.createInvite({ groupId: roomId, clientId: 'member-invite-test' })).toMatchObject(enabled
+      ? { ok: true, link: 'https://share.example/chat-invite/test' } : { ok: false, errorCode: 'ROLE_REQUIRED' });
+    expect(fixture.handle.mock.calls.some(([route, method]) => route.endsWith('/invite-links') && method === 'POST')).toBe(enabled);
   });
   it('never substitutes archive or delete on an old server', async () => {
     lifecycle({ supported: false });

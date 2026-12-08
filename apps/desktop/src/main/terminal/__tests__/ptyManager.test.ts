@@ -1,25 +1,15 @@
-/**
- * PtyManager 单测 —— 用 fake PtySpawnFn + fake WebContents 完全替代 node-pty / Electron。
- *
- * 覆盖：
- *   1. create 生命周期：spawn 调用 + emitData 转发 + emitExit 转发 + 保留 exitState
- *   2. write 微任务批处理：连续多次 write → 一次 pty.write
- *   3. resize：合法值转发 + 非法值忽略 + cols/rows 同值短路
- *   4. dispose：未 exit 时 kill + 解订阅 + 移出 Map；已 exit 时只清理状态
- *   5. restart：必须先 exit；新 PTY 接管同 id
- *   6. owner destroyed：自动 dispose 该 owner 全部 session
- *   7. exit 后再 write 静默忽略
- *
- * 也覆盖 shellResolver 的真集成（不 mock）：要求 process.env.SHELL 兜底链能跑通。
- */
-
+import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IPty } from 'node-pty';
 import type { WebContents } from 'electron';
 
 import { PtyManager, type DataPayload, type ExitPayload } from '../ptyManager';
-
-// ---------- Fake IPty ----------
+import { HostTerminalService, type HostTerminalScope } from '../hostTerminalService';
+import { getDesktopHostTerminalService } from '../terminalService.desktop';
+import * as appSessionState from '../../appSessionState';
+import { createTerminalToolExecutor } from '../terminalToolAccess';
+import type { InstalledGhost } from '../../../shared/ghost';
 
 interface FakePty extends IPty {
   __triggerData: (chunk: string) => void;
@@ -30,6 +20,8 @@ interface FakePty extends IPty {
   __dataListenersDisposed: boolean;
   __exitListenersDisposed: boolean;
   __spawnEnv: Record<string, string | undefined>;
+  __command: string;
+  __args: string[];
 }
 
 function makeFakePty(spawnArgs: { command: string; args: string[]; cols?: number; rows?: number; env?: Record<string, string | undefined> }): FakePty {
@@ -85,11 +77,11 @@ function makeFakePty(spawnArgs: { command: string; args: string[]; cols?: number
     __dataListenersDisposed: false,
     __exitListenersDisposed: false,
     __spawnEnv: spawnArgs.env ?? {},
+    __command: spawnArgs.command,
+    __args: spawnArgs.args,
   };
   return fake;
 }
-
-// ---------- Fake WebContents ----------
 
 interface FakeWC {
   isDestroyed: () => boolean;
@@ -113,8 +105,6 @@ function makeFakeWebContents(): FakeWC {
   };
   return wc;
 }
-
-// ---------- Test setup ----------
 
 let lastSpawn: FakePty | null = null;
 let allSpawns: FakePty[] = [];
@@ -156,12 +146,12 @@ beforeEach(() => {
   allSpawns = [];
   dataPayloads = [];
   exitPayloads = [];
-  // 确保 shell auto-detect 在 *nix 上能拿到 zsh / bash / sh 之一（CI 环境）
   if (!process.env.SHELL) process.env.SHELL = '/bin/sh';
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('PtyManager.create', () => {
@@ -200,7 +190,7 @@ describe('PtyManager.create', () => {
 
     expect(exitPayloads).toHaveLength(1);
     expect(exitPayloads[0].payload).toEqual({ id: 't1', exit: { code: 42, signal: null } });
-    expect(mgr.has('t1')).toBe(true); // 仍在 Map 里，等 dispose
+    expect(mgr.has('t1')).toBe(true);
   });
 
   it('同 id 第二次 create(运行中)是幂等的,返回现有 metadata 不重 spawn', () => {
@@ -209,9 +199,8 @@ describe('PtyManager.create', () => {
     const first = mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner });
     expect(allSpawns).toHaveLength(1);
 
-    // 模拟 session 切换后重新 mount:同 id 再 create,**不应** spawn 第二次
     const second = mgr.create({ id: 't1', cwd: '/elsewhere', cols: 120, rows: 40, owner });
-    expect(allSpawns).toHaveLength(1); // 没有新 spawn
+    expect(allSpawns).toHaveLength(1);
     expect(second.pid).toBe(first.pid);
     expect(second.shellId).toBe(first.shellId);
   });
@@ -223,7 +212,6 @@ describe('PtyManager.create', () => {
     mgr.create({ id: 't1', cwd: '/tmp', owner: ownerOld });
     mgr.create({ id: 't1', cwd: '/tmp', owner: ownerNew });
 
-    // 触发 onData → emit 应推到 ownerNew 而不是 ownerOld
     lastSpawn!.__triggerData('hello');
     expect(dataPayloads).toHaveLength(1);
     expect(dataPayloads[0].target).toBe(ownerNew);
@@ -238,6 +226,279 @@ describe('PtyManager.create', () => {
   });
 });
 
+describe('PtyManager host process lifecycle', () => {
+  it('does not create a Desktop terminal service just to clean an unused plugin', () => {
+    const subscribe = vi.spyOn(appSessionState, 'onAppSessionInvalidated');
+    expect(getDesktopHostTerminalService(false)).toBeUndefined();
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it('does not retain or measure UI output when no managed reader was requested', () => {
+    const mgr = makeManager();
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 'ui', cwd: '/tmp', owner });
+    const byteLength = vi.spyOn(Buffer, 'byteLength');
+    const chunk = 'x'.repeat(32 * 1024);
+    lastSpawn!.__triggerData(chunk);
+    expect(dataPayloads).toEqual([{ target: owner, payload: { id: 'ui', chunk } }]);
+    expect(mgr.read('ui').chunks).toEqual([]);
+    expect(byteLength).not.toHaveBeenCalled();
+  });
+
+  it('starts a program with an exact environment and keeps it across restart', () => {
+    vi.stubEnv('CINDY_PRIVATE_TEST_TOKEN', 'host-only');
+    const mgr = makeManager();
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    const program = { command: '/usr/bin/example', args: ['--version'] };
+    const env = { PATH: '/usr/bin', EXPLICIT: 'allowed' };
+    mgr.create({ id: 'p', cwd: '/tmp', owner, program, inheritEnv: false, env });
+    expect(lastSpawn!.__command).toBe('/usr/bin/example');
+    expect(lastSpawn!.__args).toEqual(['--version']);
+    expect(lastSpawn!.__spawnEnv).toMatchObject({ PATH: '/usr/bin', EXPLICIT: 'allowed' });
+    expect(lastSpawn!.__spawnEnv.CINDY_PRIVATE_TEST_TOKEN).toBeUndefined();
+    program.args.push('--changed'); env.EXPLICIT = 'changed';
+    lastSpawn!.__triggerExit({ exitCode: 0 });
+    mgr.restart('p', owner);
+    expect(lastSpawn!.__args).toEqual(['--version']);
+    expect(lastSpawn!.__spawnEnv.EXPLICIT).toBe('allowed');
+    expect(lastSpawn!.__spawnEnv.CINDY_PRIVATE_TEST_TOKEN).toBeUndefined();
+  });
+
+  it('retains non-consuming output and exit state across reattachment, with owner-scoped lists', () => {
+    const mgr = makeManager();
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    const other = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 'p', cwd: '/tmp', owner, retainOutput: true });
+    lastSpawn!.__triggerData('hello'); lastSpawn!.__triggerData('中文');
+    const first = mgr.read('p');
+    expect(first.chunks.map(chunk => chunk.data)).toEqual(['hello', '中文']);
+    expect(mgr.read('p')).toEqual(first);
+    expect(mgr.read('p', first.cursor, first.generation).chunks).toEqual([]);
+    mgr.create({ id: 'p', cwd: '/ignored', owner: other });
+    expect(mgr.list(owner)).toEqual([]);
+    expect(mgr.list(other)).toMatchObject([{ id: 'p', cwd: '/tmp', status: 'running' }]);
+    lastSpawn!.__triggerExit({ exitCode: 3 });
+    expect(mgr.read('p', first.cursor, first.generation)).toMatchObject({ exit: { code: 3 }, chunks: [] });
+    expect(mgr.list(other)).toMatchObject([{ id: 'p', status: 'exited' }]);
+  });
+
+  it('reports gaps for bounded output and resets a cursor from a previous process generation', () => {
+    const mgr = makeManager();
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 'p', cwd: '/tmp', owner, retainOutput: true });
+    const initial = mgr.read('p');
+    for (let i = 0; i < 300; i++) lastSpawn!.__triggerData('界'.repeat(10000));
+    const retained = mgr.read('p', 0, initial.generation);
+    expect(retained.resetRequired).toBe(true);
+    expect(retained.hasMore).toBe(true);
+    expect(Buffer.byteLength(retained.chunks.map(chunk => chunk.data).join(''))).toBeLessThanOrEqual(65536);
+    expect(mgr.read('p', retained.cursor, retained.generation).chunks[0]?.sequence).toBeGreaterThan(retained.cursor);
+    lastSpawn!.__triggerExit({ exitCode: 0 });
+    mgr.restart('p', owner); lastSpawn!.__triggerData('new');
+    expect(mgr.read('p', retained.cursor, retained.generation)).toMatchObject({ resetRequired: true, chunks: [{ data: 'new' }] });
+    expect(() => mgr.read('p', -1)).toThrow();
+  });
+
+  it('stops POSIX input while retaining output, then disposes all resources for its owner', async () => {
+    const mgr = makeManager({ platform: 'linux' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 'p', cwd: '/tmp', owner, retainOutput: true });
+    lastSpawn!.__triggerData('retained');
+    mgr.write('p', 'queued'); mgr.stop('p'); await Promise.resolve();
+    expect(lastSpawn!.__killed).toBe(true);
+    expect(lastSpawn!.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(lastSpawn!.__writes).toEqual([]);
+    expect(mgr.list(owner)).toMatchObject([{ id: 'p', status: 'stopping' }]);
+    expect(mgr.read('p').chunks).toMatchObject([{ data: 'retained' }]);
+    mgr.disposeOwner(owner);
+    expect(mgr.list(owner)).toEqual([]);
+    expect(lastSpawn!.__dataListenersDisposed).toBe(true);
+  });
+  it('stops Windows PTYs without passing an unsupported POSIX signal', () => {
+    const mgr = makeManager({ platform: 'win32' });
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 'p', cwd: '/tmp', owner });
+    mgr.stop('p');
+    expect(lastSpawn!.kill).toHaveBeenCalledExactlyOnceWith();
+  });
+});
+
+describe('HostTerminalService caller ownership', () => {
+  const terminalCwd = realpathSync(tmpdir());
+  function scope(key: string, current: () => boolean = () => true): HostTerminalScope {
+    return { key, revision: 'r1', pluginId: key, defaultCwd: terminalCwd, environment: { PATH: '/usr/bin' },
+      assertCurrent: () => { if (!current()) throw new Error('TERMINAL_SCOPE_CHANGED'); } };
+  }
+  function service() {
+    return new HostTerminalService({ spawn: (command, args, options) => {
+      const fake = makeFakePty({ command, args, cols: options.cols, rows: options.rows, env: options.env });
+      lastSpawn = fake; allSpawns.push(fake); return fake;
+    } });
+  }
+  it('rejects the eleventh concurrent start with capacity details and releases a slot only on exit', async () => {
+    const host = service(), a = scope('quota');
+    const results = await Promise.allSettled(Array.from({ length: 11 }, () => host.start(a, {})));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(10);
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({
+      reason: { message: 'TERMINAL_JOB_LIMIT', current: 10, limit: 10 },
+    });
+    expect(allSpawns).toHaveLength(10);
+    expect(allSpawns.every(pty => !pty.__killed)).toBe(true);
+    const first = host.list(a)[0];
+    host.stop(a, first.id);
+    await expect(host.start(a, {})).rejects.toMatchObject({ message: 'TERMINAL_JOB_LIMIT', current: 10, limit: 10 });
+    allSpawns[0].__triggerExit({ exitCode: 0 });
+    await expect(host.start(a, {})).resolves.toMatchObject({ status: 'running' });
+    await expect(host.start(scope('other'), {})).resolves.toMatchObject({ status: 'running' });
+    host.disposeScoped();
+  });
+  it('bounds live output at 256KiB and settled output at 16KiB without splitting Unicode', async () => {
+    const host = service(), a = scope('output');
+    const job = await host.start(a, {});
+    lastSpawn!.__triggerData('界😀'.repeat(100000));
+    const retained = () => {
+      let cursor = 0, text = '', more = true;
+      while (more) {
+        const page = host.read(a, job.id, cursor, job.generation);
+        text += page.chunks.map(chunk => chunk.data).join('');
+        cursor = page.cursor; more = page.hasMore;
+      }
+      return text;
+    };
+    expect(Buffer.byteLength(retained())).toBeLessThanOrEqual(256 * 1024);
+    lastSpawn!.__triggerExit({ exitCode: 0 });
+    const tail = retained();
+    expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(16 * 1024);
+    expect(tail.length).toBeGreaterThan(0);
+    expect(tail).not.toContain('\uFFFD');
+    host.disposeScoped();
+  });
+  it('evicts the oldest settlement at 101 records while retaining a live job and the most recent 100', async () => {
+    const host = service(), a = scope('history');
+    const live = await host.start(a, {}), livePty = lastSpawn!;
+    const earlierStart = await host.start(a, {}), earlierPty = lastSpawn!;
+    const firstFinished = await host.start(a, {});
+    lastSpawn!.__triggerExit({ exitCode: 0 });
+    earlierPty.__triggerExit({ exitCode: 0 });
+    for (let i = 0; i < 99; i++) {
+      await host.start(a, {});
+      lastSpawn!.__triggerExit({ exitCode: 0 });
+    }
+    const jobs = host.list(a);
+    expect(jobs).toHaveLength(101);
+    expect(jobs.filter(job => job.status === 'exited')).toHaveLength(100);
+    expect(jobs.map(job => job.id)).toContain(earlierStart.id);
+    expect(jobs.map(job => job.id)).toContain(live.id);
+    expect(() => host.read(a, firstFinished.id)).toThrow('TERMINAL_NOT_FOUND');
+    expect(livePty.__killed).toBe(false);
+    host.disposePlugin('history');
+    expect(host.list(a)).toEqual([]);
+    expect(livePty.__killed).toBe(true);
+    expect(allSpawns.every(pty => pty.__dataListenersDisposed && pty.__exitListenersDisposed)).toBe(true);
+    await expect(host.start(a, {})).resolves.toMatchObject({ status: 'running' });
+    host.disposeScoped();
+  });
+  it('cancels pending starts on plugin disposal without spawning or keeping their capacity', async () => {
+    const host = service(), a = scope('pending');
+    const pending = host.start(a, {});
+    host.disposePlugin('pending');
+    await expect(pending).rejects.toThrow('TERMINAL_SCOPE_CHANGED');
+    expect(allSpawns).toHaveLength(0);
+    await expect(host.start(a, {})).resolves.toMatchObject({ status: 'running' });
+    host.disposeScoped();
+  });
+  it('keeps one process across readers and rejects another caller before revealing output or writing', async () => {
+    const host = service(), a = scope('a'), b = scope('b');
+    const started = await host.start(a, { program: { command: '/usr/bin/example', args: [] } });
+    lastSpawn!.__triggerData('private output');
+    expect(host.list(a)).toMatchObject([{ id: started.id }]);
+    expect(host.list(b)).toEqual([]);
+    expect(() => host.read(b, started.id)).toThrow('TERMINAL_NOT_FOUND');
+    expect(() => host.write(b, started.id, 'input')).toThrow('TERMINAL_NOT_FOUND');
+    const output = host.read(a, started.id);
+    expect(host.read({ ...a }, started.id)).toEqual(output);
+    expect(allSpawns).toHaveLength(1);
+    host.disposeScoped(); expect(lastSpawn!.__killed).toBe(true);
+  });
+  it('cleans only the invalidated plugin and rejects stale authority before starting', async () => {
+    const host = service();
+    let current = true;
+    const a = scope('a', () => current), b = scope('b');
+    const started = await host.start(a, {}), first = lastSpawn!;
+    await host.start(b, {}); const second = lastSpawn!;
+    current = false;
+    expect(() => host.read(a, started.id)).toThrow('TERMINAL_SCOPE_CHANGED');
+    host.disposePlugin('a');
+    expect(first.__killed).toBe(true); expect(second.__killed).toBe(false);
+    await expect(host.start(a, {})).rejects.toThrow('TERMINAL_SCOPE_CHANGED');
+    expect(allSpawns).toHaveLength(2);
+    host.disposeScoped();
+  });
+  it('retains stopped output and refuses to forget a running job', async () => {
+    const host = service(), a = scope('a');
+    const started = await host.start(a, {});
+    expect(() => host.forget(a, started.id)).toThrow('TERMINAL_STILL_RUNNING');
+    host.stop(a, started.id); lastSpawn!.__triggerExit({ exitCode: 1 });
+    expect(host.list(a)).toMatchObject([{ id: started.id, status: 'exited' }]);
+    host.forget(a, started.id); expect(host.list(a)).toEqual([]);
+    host.disposeScoped();
+  });
+  it('does not let a stale installation scope dispose jobs from its replacement', async () => {
+    const host = service();
+    let version = 1;
+    const old = scope('same', () => version === 1);
+    await host.start(old, {}); const previous = lastSpawn!;
+    version = 2;
+    const fresh = { ...scope('same', () => version === 2), revision: 'r2' };
+    const started = await host.start(fresh, {}); const replacement = lastSpawn!;
+    expect(previous.__killed).toBe(true);
+    expect(() => host.read(old, started.id)).toThrow('TERMINAL_SCOPE_CHANGED');
+    expect(replacement.__killed).toBe(false);
+    expect(host.list(fresh)).toMatchObject([{ id: started.id }]);
+    host.disposeScoped();
+  });
+  it('requires gateway-attested plugin identity and keeps reconnected clients on the same installation jobs', async () => {
+    const host = service();
+    const caller = { kind: 'plugin' as const, pluginId: 'p', dataOwnerId: 'owner', ownerGeneration: 1 };
+    const ghost: InstalledGhost = { enabled: true, dir: '/fixture/p', approval: { state: 'approved', revision: 'r1' },
+      manifest: { schemaVersion: 3, id: 'p', name: 'Plugin P', version: '1.0.0', kind: 'chip', entry: 'main.js',
+        agent: { hostTools: ['terminal'] } } };
+    let attested = false;
+    const call = createTerminalToolExecutor({ service: host, owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), pending: () => false,
+      getGhost: () => ghost, getSession: () => undefined, pluginDirectory: () => terminalCwd,
+      pluginCall: () => attested ? { caller, server: 'cindy_helper', tool: 'terminal_start', argsJson: '{}', assertCurrent() {} } : undefined });
+    const context = { agentKind: 'codex', workingDir: '', hostCaller: caller };
+    await expect(call.call(context, 'terminal_start', {})).rejects.toThrow('PERMISSION_DENIED');
+    expect(allSpawns).toHaveLength(0);
+    attested = true;
+    const result = await call.call(context, 'terminal_start', { cwd: terminalCwd });
+    expect(result).toMatchObject({ scope: 'local', job: { id: expect.any(String) } });
+    const resumed = await call.call({ ...context }, 'terminal_list', {});
+    expect(resumed.jobs).toMatchObject([{ id: (result.job as { id: string }).id }]);
+    ghost.manifest.agent!.hostTools = [];
+    await expect(call.call(context, 'terminal_list', {})).rejects.toThrow('TERMINAL_SCOPE_CHANGED');
+    host.disposeScoped();
+  });
+  it('binds ordinary tasks to the live Session instance and refuses local execution for SSH contexts', async () => {
+    const host = service();
+    const listeners = new Set<(status: string) => void>();
+    const session = { instanceId: 'live', workDir: terminalCwd,
+      onStatusChange: (listener: (status: string) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
+    const call = createTerminalToolExecutor({ service: host, owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), pending: () => false,
+      getGhost: () => null, getSession: () => session, pluginDirectory: () => terminalCwd, pluginCall: () => undefined });
+    await expect(call.call({ agentKind: 'codex', workingDir: terminalCwd, sessionId: 's', sessionInstanceId: 'old' }, 'terminal_start', {})).rejects.toThrow('SESSION_REQUIRED');
+    await expect(call.call({ agentKind: 'pi', workingDir: '/remote', sessionId: 's', remoteHostId: 'ssh' }, 'terminal_start', {})).rejects.toThrow('REMOTE_TERMINAL_UNSUPPORTED');
+    expect(allSpawns).toHaveLength(0);
+    expect(await call.call({ agentKind: 'codex', workingDir: '/ignored', sessionId: 's' }, 'terminal_start', {})).toMatchObject({ job: { cwd: terminalCwd } });
+    for (const listener of listeners) listener('active');
+    expect(lastSpawn!.__killed).toBe(false);
+    for (const listener of listeners) listener('closed');
+    expect(lastSpawn!.__killed).toBe(true);
+    expect(listeners.size).toBe(0);
+    host.disposeScoped();
+  });
+});
+
 describe('PtyManager.write batching', () => {
   it('连续多次 write → 一次 pty.write（同 microtask 合并）', async () => {
     const mgr = makeManager();
@@ -247,9 +508,7 @@ describe('PtyManager.write batching', () => {
     mgr.write('t1', 'a');
     mgr.write('t1', 'b');
     mgr.write('t1', 'c');
-    // microtask 还没 flush
     expect(lastSpawn!.__writes).toEqual([]);
-    // 让 microtask 跑
     await Promise.resolve();
     expect(lastSpawn!.__writes).toEqual(['abc']);
   });
@@ -270,7 +529,6 @@ describe('PtyManager.write batching', () => {
     const mgr = makeManager();
     mgr.write('nope', 'data');
     await Promise.resolve();
-    // 没有任何 spawn 被调用
     expect(allSpawns).toHaveLength(0);
   });
 
@@ -362,7 +620,7 @@ describe('PtyManager.restart', () => {
 
     expect(allSpawns).toHaveLength(2);
     expect(lastSpawn).not.toBe(oldPty);
-    expect(lastSpawn!.cols).toBe(100); // 沿用旧 cols/rows
+    expect(lastSpawn!.cols).toBe(100);
     expect(lastSpawn!.rows).toBe(30);
     expect(result.pid).toBe(12345);
     expect(mgr.has('t1')).toBe(true);
@@ -384,8 +642,6 @@ describe('PtyManager.restart', () => {
 });
 
 describe('PtyManager.spawn env scrubbing', () => {
-  // 跟 ENV_KEYS_TO_STRIP 名单同步,任何一项被遗漏都意味着 shell startup script 可能
-  // 误以为是 iTerm / VSCode terminal 走错代码路径,导致 OSC 序列乱码渲染。
   const STRIPPED_KEYS = [
     'TERMINFO',
     'TERMINFO_DIRS',
@@ -410,7 +666,6 @@ describe('PtyManager.spawn env scrubbing', () => {
   ];
 
   it('父进程的 terminal app / shell integration 标记必须被剥掉', () => {
-    // 模拟从 iTerm/Code dev 启动 Electron 时继承的脏 env
     for (const k of STRIPPED_KEYS) process.env[k] = `mock-${k}`;
     process.env.PATH = '/usr/bin:/bin';
 
@@ -424,7 +679,7 @@ describe('PtyManager.spawn env scrubbing', () => {
   });
 
   it('TERM 一定被设为 xterm-256color(覆盖父进程旧值)', () => {
-    process.env.TERM = 'screen-256color'; // 模拟父 terminal 是 screen
+    process.env.TERM = 'screen-256color';
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({ id: 't1', cwd: '/tmp', owner });
@@ -444,18 +699,15 @@ describe('PtyManager.spawn env scrubbing', () => {
   });
 
   it('opts.env 可以塞回某个被剥的变量(显式覆盖)', () => {
-    process.env.TERM_PROGRAM = 'Apple_Terminal'; // 父进程注入
+    process.env.TERM_PROGRAM = 'Apple_Terminal';
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;
     mgr.create({
       id: 't1',
       cwd: '/tmp',
       owner,
-      env: { TERM_PROGRAM: 'xdt-maker' }, // 调用方显式塞回
+      env: { TERM_PROGRAM: 'xdt-maker' },
     });
-    // ENV_KEYS_TO_STRIP 在 opts.env 之后执行 —— 所以即使 opts.env 显式塞回,
-    // 仍会被剥。这是有意设计:不让调用方意外引入 host 标记。
-    // 这条 case 验证"剥永远生效",不是"opts.env 能塞回"。
     expect(lastSpawn!.__spawnEnv.TERM_PROGRAM).toBeUndefined();
   });
 
@@ -599,7 +851,7 @@ describe('PtyManager.disposeOwner (webContents destroyed)', () => {
     const owner = makeFakeWebContents();
     mgr.create({ id: 't1', cwd: '/tmp', owner: owner as unknown as WebContents });
     const captured = lastSpawn!;
-    owner.__destroyed = true; // 模拟已经销毁但还没触发 'destroyed'
+    owner.__destroyed = true;
     captured.__triggerData('late data');
     expect(dataPayloads).toHaveLength(0);
   });
@@ -695,7 +947,7 @@ describe('PtyManager fallback owner transfer (RSB 子窗口销毁不杀 PTY)', (
     sidebar.__triggerDestroyed();
     expect(pty.__killed).toBe(false);
 
-    fallback = null; // app 退出:主窗销毁时已无接管者
+    fallback = null;
     mainWin.__triggerDestroyed();
     expect(pty.__killed).toBe(true);
     expect(mgr.has('t1')).toBe(false);

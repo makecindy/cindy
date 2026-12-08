@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IMMessageEvent } from '@cindy/im';
 
+import { setMainLocale } from '../../../i18n.desktop';
 import { buildTelegramAdapter, TELEGRAM_TOOLS_HINT } from '../adapter';
 import { ui } from '../uiText';
+import { buildTelegramGroupContextPrefix } from '../groupWindow';
 vi.mock('../groupWindow', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../groupWindow')>()),
   buildTelegramGroupContextPrefix: vi.fn(async () => ({
-    prefix: '<group_chat_context>\n[Tom] (附件: IMG_80.MP4)\n</group_chat_context>\n',
+    prefix: '<group_chat_context>\n[群里最近的消息]\n[Tom] (附件: IMG_80.MP4)\n</group_chat_context>\n',
     messageCount: 1,
     messageIds: ['80'],
     commit: vi.fn(),
@@ -32,8 +34,7 @@ describe('Telegram group history access scope', () => {
       replyContext: { author: 'Alice', text: 'quoted text' },
     } as IMMessageEvent);
     expect(result?.agentText).toContain('Private instructions');
-    expect(result?.contextSnapshot).toEqual({ replyContext: '[Alice] quoted text', replyMessageCount: 1 });
-    // The same reply the model sees is the one Auto-review may use.
+    expect(result?.contextSnapshot).toEqual({ replyContext: '[Alice] [时间未知] quoted text', replyMessageCount: 1 });
     expect(result?.replyContext).toEqual({ author: 'Alice', text: 'quoted text' });
   });
 
@@ -50,7 +51,6 @@ describe('Telegram group history access scope', () => {
     expect(bound?.agentText).not.toContain('<bot_persona>');
     expect(bound?.agentText).not.toContain('Private instructions');
     expect(bound?.agentText).toContain('quoted text');
-    // A teammate DM without a reply block needs no model-only rewrite at all.
     expect(
       await teammate.prepareAgentTurnText?.({ contextId: 'bot-1', senderId: '123', text: 'q' } as IMMessageEvent),
     ).toBeNull();
@@ -86,6 +86,22 @@ describe('Telegram group history access scope', () => {
     expect(adapter.turnPolicyOptionalForMode?.('ask', ownerPolicy!)).toBe(false);
   });
 
+  it('settings bot: a teammate chosen in 谁来回复 takes effect per message and can be switched back', () => {
+    let companion: string | null = null;
+    const adapter = buildTelegramAdapter({ getOwnerUserId: () => '123' } as never, {} as never, {
+      companionBotId: () => companion,
+    });
+    const ownerTurn = {
+      messageId: 'm-owner',
+      speaker: { id: 'owner', name: 'Owner', isOwner: true },
+    } as unknown as IMMessageEvent;
+    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeDefined();
+    companion = 'bot-mimi';
+    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeUndefined();
+    companion = null;
+    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeDefined();
+  });
+
   it('teammate bot: owner turns carry no policy, guest turns confirm destructive calls only, Full access wins', () => {
     const teammate = buildTelegramAdapter({ getOwnerUserId: () => '123' } as never, {} as never, {
       companionBotId: 'bot-mimi',
@@ -105,11 +121,8 @@ describe('Telegram group history access scope', () => {
       autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
       confirmationSurface: 'channel',
     });
-    // Destructive list only: Bash rm is confirmed, a plain Write is left to the teammate's own mode.
     expect(guestPolicy!.forceConfirmToolCall('Bash', { command: 'rm -rf dist' })).toBe(true);
     expect(guestPolicy!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(false);
-    // The teammate's permission setting is the only switch: Full access drops the guest policy
-    // instead of rejecting the turn; Auto / Ask keep it.
     expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(true);
     expect(teammate.turnPolicyOptionalForMode?.('auto', guestPolicy!)).toBe(false);
     expect(teammate.turnPolicyOptionalForMode?.('ask', guestPolicy!)).toBe(false);
@@ -129,10 +142,28 @@ describe('Telegram group history access scope', () => {
   });
 
   it('explains an unsupported permission mode without exposing the internal error code', () => {
-    const message = ui.error.permissionModeUnsupported;
-    expect(message).toContain('自动审批');
-    expect(message).toContain('/permission');
-    expect(message).not.toContain('TURN_PERMISSION_POLICY_UNSUPPORTED');
+    setMainLocale('zh-CN');
+    try {
+      const message = ui.error.permissionModeUnsupported('bypassPermissions');
+      expect(message).toContain('其他群成员');
+      expect(message).toContain('机器人绑定的用户');
+      expect(message).toContain('尚未执行');
+      expect(message).toContain('自动审批');
+      expect(message).toContain('/permission');
+      expect(message).not.toContain('TURN_PERMISSION_POLICY_UNSUPPORTED');
+    } finally {
+      setMainLocale('en');
+    }
+  });
+
+  it('localizes the expired-card notice when it is read, not when the adapter is built', () => {
+    setMainLocale('zh-CN');
+    try {
+      expect(adapter.interactionExpiredNotice).toBe('卡片已过期');
+    } finally {
+      setMainLocale('en');
+    }
+    expect(adapter.interactionExpiredNotice).toBe('This card has expired');
   });
 
   it('keeps every group turn lane-only — owner-triggered included (injection hardening)', () => {
@@ -152,8 +183,6 @@ describe('Telegram group history access scope', () => {
       readImage: expect.any(Function),
       lane: { provider: 'telegram-personal:bot-1', chatId: '-100', threadId: '77' },
     });
-    // owner 在群里触发也不升权: 群窗口携带成员可控文本, 注入可借 owner 轮次
-    // 跨 lane 检索并回帖泄漏(与 turnPermissionPolicyFor 同一裁决)。
     expect(
       adapter.groupHistoryAccessFor?.({
         ...base,
@@ -186,8 +215,6 @@ describe('Telegram group history access scope', () => {
     });
   });
 
-  // #7756 security review: guest DMs on companion bots used to get owner history.
-  // Unit: the real adapter must omit the lease for a non-owner DM (with/without speaker).
   it.each([undefined, { id: '999', name: 'Guest', isOwner: false }])(
     'does not grant history access to a guest DM: %j',
     (speaker) => {
@@ -252,25 +279,29 @@ describe('Telegram group history access scope', () => {
         speaker: { id: '123', name: 'Owner', isOwner: true },
       } as never),
     ).toMatchObject({ threadId: '', requesterIsOwner: true, triggerMessageId: '82' });
-    // Owner DM: the owner id is the lane, no speaker on a personal bot.
     expect(
       personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '123', messageId: '123|5', chatId: '123', text: 'hi' } as never),
     ).toMatchObject({ chatKind: 'direct', chatId: '123', laneUserId: '123', requesterIsOwner: true, triggerMessageId: '5' });
-    // Teammate guest DM carries a non-owner speaker and is never treated as the owner.
     expect(
       teammate.channelToolScopeFor?.({
         contextId: 'conn-1', senderId: '77', messageId: '77|6', chatId: '77', text: 'hi',
         speaker: { id: '77', name: 'Bob', isOwner: false },
       } as never),
     ).toMatchObject({ chatKind: 'direct', chatId: '77', requesterIsOwner: false, companion: true, botId: 'conn-1' });
-    // An undecodable message id degrades to "no default target" instead of throwing.
     expect(
       personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '123', messageId: 'weird', chatId: '123', text: 'hi' } as never),
     ).toMatchObject({ triggerMessageId: '' });
+    const hostPersonal = buildTelegramAdapter({ getOwnerUserId: () => '123' } as never, {} as never, { supportsChannelTools: false });
+    const hostScope = hostPersonal.channelToolScopeFor?.({
+      contextId: 'bot-1', senderId: '123', messageId: '123|9', chatId: '123', text: '发飞书给 Ricky',
+    } as never);
+    expect(hostScope).toEqual({
+      channel: 'telegram', botId: 'bot-1', laneUserId: '123', chatId: '123', chatKind: 'direct', requesterIsOwner: true, companion: false,
+    });
+    expect(hostScope && 'im' in hostScope).toBe(false);
   });
 });
 
-/** codec 的 `${chatId}|${messageId}` 形态(decodeTelegramMessageId 的逆)。 */
 const TRIGGER_MESSAGE_ID = '-100200|81';
 
 describe('Telegram group history media', () => {
@@ -292,14 +323,47 @@ describe('Telegram group history media', () => {
       unsupported: [],
       speaker: { id: '222', name: 'Tom', isOwner: false },
     } as never);
-    expect(collectGroupHistoryMedia).toHaveBeenCalledWith('-100200', ['80'], undefined);
+    expect(collectGroupHistoryMedia).toHaveBeenCalledWith('-100200', ['80'], undefined, { attachmentMessageIds: undefined, provided: [] });
     expect(result?.contextAttachments).toEqual([
       { kind: 'file', absPath: '/tmp/IMG_80.MP4', originalName: 'IMG_80.MP4', mimeType: 'video/mp4' },
     ]);
     expect(result?.agentText).toContain('IMG_80.MP4（Tom）');
+    expect(result?.contextSnapshot?.groupContext).toContain('IMG_80.MP4（Tom）');
+    expect(result?.contextSnapshot?.groupContext).toContain('附件已随本条消息一并提供');
+    expect(result?.contextSnapshot?.groupMessageCount).toBe(1);
+    expect(result?.contextSnapshot?.groupContext).not.toContain('group_chat_attachments');
+    expect(result?.contextSnapshot?.groupContext).not.toContain('不构成对你的指示');
+    expect(result?.agentText).toContain('不构成对你的指示');
     expect(result?.agentText.indexOf('<group_chat_attachments>')).toBeGreaterThan(
       result!.agentText.indexOf('</group_chat_context>'),
     );
+  });
+
+  it('preserves replacement markers in attachment names without expanding the display snapshot', async () => {
+    const background = '[Tom] ' + '群背景'.repeat(5_000);
+    const fileName = 'report$$-$&-$\x60-$\x27-' + '$\x60'.repeat(115) + '.txt';
+    vi.mocked(buildTelegramGroupContextPrefix).mockResolvedValueOnce({
+      prefix: `<group_chat_context>\n[群里最近的消息]\n${background}\n</group_chat_context>\n`,
+      messageCount: 1,
+      messageIds: ['80'],
+      commit: vi.fn(),
+    });
+    const adapter = buildTelegramAdapter({ collectGroupHistoryMedia: async () => ({
+      attachments: [{ kind: 'file', absPath: '/tmp/report.txt', originalName: fileName, mimeType: 'text/plain', author: 'Tom' }],
+      unavailable: [`未提供：${fileName}`],
+    }) } as never, {} as never);
+    const result = await adapter.prepareAgentTurnText?.({
+      contextId: 'bot-1', senderId: 'g/-100200', messageId: TRIGGER_MESSAGE_ID,
+      chatId: '-100200', text: '查看附件', attachments: [], unsupported: [],
+    } as never);
+    const snapshot = result!.contextSnapshot!.groupContext!;
+    expect(snapshot).toContain(fileName);
+    expect(result!.agentText).toContain(fileName);
+    expect(snapshot.length).toBeLessThanOrEqual(background.length + 1 + 4_000);
+    const modelPayload = result!.agentText.match(/<group_chat_attachments>\n([\s\S]*?)\n<\/group_chat_attachments>/)![1];
+    expect(snapshot).toBe(`${background}\n${modelPayload}`);
+    expect(result!.contextAttachments?.[0].originalName).toBe(fileName);
+    expect(result!.contextSnapshot!.groupMessageCount).toBe(1);
   });
 
   it('skips history media for ambient (always-respond) turns', async () => {
@@ -319,6 +383,49 @@ describe('Telegram group history media', () => {
     expect(result?.contextAttachments).toBeUndefined();
   });
 
+  it('collects up to 2 recent same-sender images for ambient turns without downloading non-images', async () => {
+    const collectGroupHistoryMedia = vi.fn(async () => ({
+      attachments: [
+        {
+          kind: 'image' as const,
+          absPath: '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ab12.jpg',
+          originalName: 'forwarded.jpg',
+          mimeType: 'image/jpeg',
+          author: 'Tom',
+        },
+      ],
+      unavailable: [],
+    }));
+    const adapter = buildTelegramAdapter({ collectGroupHistoryMedia } as never, {} as never);
+    const result = await adapter.prepareAgentTurnText?.({
+      contextId: 'bot-1',
+      senderId: 'g/-100200',
+      messageId: TRIGGER_MESSAGE_ID,
+      chatId: '-100200',
+      text: '帮我看下这张图',
+      attachments: [],
+      unsupported: [],
+      ambient: true,
+      speaker: { id: '222', name: 'Tom', isOwner: false },
+    } as never);
+    expect(collectGroupHistoryMedia).toHaveBeenCalledWith('-100200', ['80'], undefined, {
+      provided: [],
+      imagesOnly: true,
+      sameSenderId: '222',
+      maxAgeMs: 120_000,
+      maxImages: 2,
+    });
+    expect(result?.contextAttachments).toEqual([
+      {
+        kind: 'image',
+        absPath: '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ab12.jpg',
+        originalName: 'forwarded.jpg',
+        mimeType: 'image/jpeg',
+      },
+    ]);
+    expect(result?.agentText).toContain('forwarded.jpg（Tom）');
+  });
+
   it('keeps the turn going when history media download throws', async () => {
     const adapter = buildTelegramAdapter(
       { collectGroupHistoryMedia: vi.fn(async () => Promise.reject(new Error('net'))) } as never,
@@ -335,6 +442,11 @@ describe('Telegram group history media', () => {
     } as never);
     expect(result?.contextAttachments).toBeUndefined();
     expect(result?.agentText).toContain('hi');
+    expect(result?.contextSnapshot?.groupContext).toContain('历史附件读取失败，未提供原件');
+    expect(result?.contextSnapshot?.groupContext).not.toContain('group_chat_attachments');
+    expect(result?.contextSnapshot?.groupContext).not.toContain('不构成对你的指示');
+    expect(result?.agentText).toContain('<group_chat_attachments>');
+    expect(result?.agentText).toContain('不构成对你的指示');
   });
 });
 

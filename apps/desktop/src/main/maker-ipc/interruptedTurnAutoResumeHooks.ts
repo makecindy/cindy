@@ -1,0 +1,450 @@
+import {
+  isOverloadErrorMessage,
+  UPSTREAM_OVERLOAD_REASON,
+} from '@cindy/maker-core';
+import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
+import type { AgentInputQueuedMessage, ReconnectHandoff } from '../../shared/agentInputQueue.js';
+import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
+import { canRecoverUndeliveredOrcaReport } from '../../shared/sharedTaskRecovery.js';
+import type { AutoResumeBookkeeping, SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
+import {
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  autoResumeReasonForSignals,
+  isContinuationOnlyAutoResumeReason,
+  isInterruptedTurnError,
+  isUnexpectedWorkerStreamEnd,
+  type InterruptedTurnAutoResumeGuard,
+  type InterruptedTurnErrorSignals,
+} from './interruptedTurnAutoResume.js';
+import {
+  MODEL_GROUP_SAME_SOURCE_RETRIES, canResumeAfterRuntimeFallback, isBotCandidateUnavailable,
+  isRemoteLocationUnavailableError, isStartupTakeoverReason,
+  modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
+} from './botCandidateRecovery.js';
+import { isProviderSafetyRefusalError, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
+import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
+import { sanitizeRouteChangeReason } from './sessionRuntimeControl.js';
+
+type Hook<K extends keyof AgentInputCoordinatorDeps> = NonNullable<AgentInputCoordinatorDeps[K]>;
+
+export const ACCOUNT_SWITCH_RESUME_DELAY_MS = 500;
+
+export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends object> {
+  inputCoordinator: {
+    isExecutionPaused(sessionId: string): boolean;
+    isAutoResumeAttemptCurrent(sessionId: string, attemptToken: number): boolean;
+    autoRetryLastError(sessionId: string, attemptToken: number, resumeExtra?: { agentSwitch?: { from: string; to: string; cause: ModelGroupSwitchCause } }): Promise<'resumed' | 'superseded' | 'no-progress'>;
+  };
+  interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'onInterruptedTurn' | 'noteResumeSendFailed' | 'noteSourceSwitched'>;
+  settlePausedResumeIntoHistory?: boolean;
+  autoResumeBookkeeping: Pick<
+    AutoResumeBookkeeping,
+    | 'takeDeferredError' | 'surfaceSuppressedError' | 'flushSuppressedError' | 'beginAttempt' | 'schedule'
+    | 'finalizeSuppressedError' | 'abandonUnconfirmedPersistedResume' | 'surfaceSuppressedErrorForRetry'
+  > & {
+    rescheduleWaitingDelay?: AutoResumeBookkeeping['rescheduleWaitingDelay'];
+  };
+  resumeQuotaWait?(sessionId: string, item: AgentInputQueuedMessage, signals: InterruptedTurnErrorSignals): void;
+  resumeNetworkWait?(sessionId: string, item: AgentInputQueuedMessage, signals: InterruptedTurnErrorSignals): void;
+  botFallbackInputs: { has(createOpts: object): boolean };
+  modelGroupInputs?: {
+    get(createOpts: object): 'enabled' | 'disabled' | undefined;
+    isInterruptedTurnAutoResumeEnabled(): boolean;
+  };
+  workerInputs?: { has(createOpts: object): boolean };
+  scheduledQuotaInputs?: { has(createOpts: object): boolean };
+  canSwitchAccountNow?(sessionId: string): Promise<boolean>;
+  saveTurnStartedAtForDeferred(sessionId: string): void;
+  beginSchedulerAutoResume(sessionId: string, runId: string, attemptToken: number, error?: string): void;
+  getStableSessionForTurnBoundary(sessionId: string): RuntimeSession | null | undefined;
+  pendingContinuationOnlyAutoResumeRebuilds: { set(session: RuntimeSession, attemptToken: number): unknown };
+  pendingRuntimeRebuildAutoResumes?: { set(session: RuntimeSession, attemptToken: number): unknown };
+  closeSessionForRebuild?: (sessionId: string) => Promise<void>;
+  maybeApplySessionRuntimeFallback(
+    sessionId: string,
+    episodeAttempt: number,
+    attemptToken: number,
+    requireRouteChange: boolean,
+    isCurrent: () => boolean,
+    groupRecovery?: ModelGroupRecovery,
+    fallbackReason?: string,
+  ): Promise<RuntimeFallbackResult<RuntimeSession>>;
+  pendingSessionRuntimeFallbackRebuilds: {
+    set?(session: RuntimeSession, attemptToken: number): unknown;
+    delete(session: RuntimeSession): unknown;
+  };
+  providerGroupHeldErrors: { stash(sessionId: string, holdId: number, detail: unknown): void };
+  providerGroupHeldTerminals: { stash(sessionId: string, holdId: number, terminal: unknown): void };
+  pendingSchedulerAutoResumeRunBySession: {
+    get(sessionId: string): {
+      runId: string;
+      attemptToken: number;
+      usageLimitToken?: number;
+      networkRecoveryToken?: number;
+      retryClientId?: string;
+    } | undefined;
+  };
+  notifySchedulerAutoResumeFailed(sessionId: string, runId: string, attemptToken?: number): void;
+  autoResumeAttemptToken(item: AgentInputQueuedMessage): number | null;
+  log: {
+    debug(message: string, meta?: Record<string, unknown>): void;
+    info(message: string, meta?: Record<string, unknown>): void;
+    warn(message: string, meta?: Record<string, unknown>): void;
+  };
+}
+
+export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
+  inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
+  canSwitchAccountNow,
+  settlePausedResumeIntoHistory,
+  saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
+  pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
+  maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
+  providerGroupHeldErrors, providerGroupHeldTerminals, pendingSchedulerAutoResumeRunBySession,
+  notifySchedulerAutoResumeFailed, autoResumeAttemptToken, log,
+}: InterruptedTurnAutoResumeHookPorts<RuntimeSession>) {
+  const enrichTurnErrorSignals = (
+    signals: InterruptedTurnErrorSignals,
+    item?: AgentInputQueuedMessage | null,
+  ): InterruptedTurnErrorSignals => {
+    const providerId = signals.providerId ?? item?.createOpts.providerId;
+    const hasRecoverableSessionContext =
+      signals.hasRecoverableSessionContext === true ||
+      (typeof item?.createOpts.resumeSessionId === 'string' && item.createOpts.resumeSessionId.length > 0)
+        ? true
+        : signals.hasRecoverableSessionContext;
+    if (
+      providerId === signals.providerId &&
+      hasRecoverableSessionContext === signals.hasRecoverableSessionContext
+    ) {
+      return signals;
+    }
+    return {
+      ...signals,
+      ...(providerId !== undefined ? { providerId } : {}),
+      ...(hasRecoverableSessionContext !== undefined ? { hasRecoverableSessionContext } : {}),
+    };
+  };
+  const canRecoverTurn = (rawSignals: InterruptedTurnErrorSignals, item?: AgentInputQueuedMessage | null) => {
+    const signals = enrichTurnErrorSignals(rawSignals, item);
+    return item && scheduledQuotaInputs?.has(item.createOpts) && isAccountUsageLimitError(signals)
+      ? false
+      : signals.reason === 'scheduler-snapshot-preparation'
+      ? item?.origin?.kind === 'scheduler' && !!item.origin.runId
+      : signals.reason === 'orca-report-preparation'
+      ? !!item?.orcaReportDelivery && item.origin?.kind === 'orca' && canRecoverUndeliveredOrcaReport(signals.message)
+      : signals.reason === 'session_event_loop_crashed'
+      ? !!item && workerInputs?.has(item.createOpts) === true && isUnexpectedWorkerStreamEnd(signals)
+      : item && modelGroupInputs?.get(item.createOpts) === 'enabled'
+      ? modelGroupFailureScope(signals) !== null
+      : isInterruptedTurnError(signals) ||
+        (!!item &&
+          modelGroupInputs?.get(item.createOpts) !== 'disabled' &&
+          botFallbackInputs.has(item.createOpts) &&
+          isBotCandidateUnavailable(signals));
+  };
+  const modelGroupEpisodeLimit = MODEL_GROUP_LIMITS.candidates * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);
+  const hooks: {
+    onResumableTurnErrorDiscarded: Hook<'onResumableTurnErrorDiscarded'>;
+    onResumableTurnError: Hook<'onResumableTurnError'>;
+    onUnconfirmedAutoResumeTurn: Hook<'onUnconfirmedAutoResumeTurn'>;
+  } = {
+    onResumableTurnErrorDiscarded: (
+      sessionId: string,
+      options: { surfaceError: boolean; owner: SuppressedTurnErrorOwner; reconnectHandoff?: ReconnectHandoff; providerGroupSwitchHoldId?: number },
+    ) => {
+      if (options.providerGroupSwitchHoldId !== undefined) {
+        const deferred = autoResumeBookkeeping.takeDeferredError(sessionId, options.owner);
+        if (deferred) {
+          providerGroupHeldErrors.stash(sessionId, options.providerGroupSwitchHoldId, deferred.detail);
+          if (deferred.orcaTerminal || deferred.groupTerminal) {
+            providerGroupHeldTerminals.stash(sessionId, options.providerGroupSwitchHoldId, deferred);
+          }
+        }
+        return;
+      }
+      if (options.surfaceError) {
+        autoResumeBookkeeping.surfaceSuppressedError(sessionId, { deferredOwner: options.owner, ...(options.reconnectHandoff ? { reconnectHandoff: options.reconnectHandoff } : {}) });
+      } else {
+        autoResumeBookkeeping.flushSuppressedError(sessionId, { deferredOwner: options.owner });
+      }
+    },
+    onResumableTurnError: (
+      sessionId: string,
+      rawSignals: InterruptedTurnErrorSignals,
+      item: AgentInputQueuedMessage,
+    ) => {
+      const signals = enrichTurnErrorSignals(rawSignals, item);
+      if (!canRecoverTurn(signals, item) || inputCoordinator.isExecutionPaused(sessionId)) return null;
+      const modelGroupPolicy = modelGroupInputs?.get(item.createOpts);
+      const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals) : null;
+      const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection';
+      const reportPreparation = signals.reason === 'orca-report-preparation';
+      const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
+      const startupAdmission = isStartupTakeoverReason(signals.reason);
+      const resumeReason = autoResumeReasonForSignals(signals);
+      const acpTransientEntityNotFound = resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
+      const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals)
+        || groupScope === 'transient' || groupScope === 'overload';
+      const erroredAt = Date.now();
+      const ordinaryReconnect = groupScope === null && signals.reason === 'codex_reconnect_stalled';
+      const repeatReconnect = ordinaryReconnect && item.autoResume === true &&
+        item.autoResumeInfo?.reason === signals.reason;
+      const maxConsecutiveAttempts = repeatReconnect
+        ? 1
+        : groupScope === null && acpTransientEntityNotFound
+          ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
+          : undefined;
+      const decision = interruptedTurnAutoResumeGuard.onInterruptedTurn(sessionId, erroredAt, {
+        ...(groupScope !== null ? { enabled: true, maxEpisodeAttempts: modelGroupEpisodeLimit }
+          : modelGroupPolicy !== undefined ? { enabled: modelGroupInputs?.isInterruptedTurnAutoResumeEnabled() } : {}),
+        ...(maxConsecutiveAttempts !== undefined ? { maxConsecutiveAttempts } : {}),
+      });
+      if (decision.action !== 'resume') {
+        log.debug('interrupted-turn auto-resume not granted', {
+          sessionId,
+          action: decision.action,
+        });
+        if (signals.reason === 'codex_reconnect_stalled') {
+          if (decision.action === 'exhausted') signals.recordReconnectHandoff?.('exhausted');
+          else if (decision.why === 'disabled') signals.recordReconnectHandoff?.('disabled');
+        }
+        return null;
+      }
+      saveTurnStartedAtForDeferred(sessionId);
+      const groupSwitch = groupSwitchesNow
+        || ((groupScope === 'transient' || groupScope === 'overload') && decision.attempt > MODEL_GROUP_SAME_SOURCE_RETRIES);
+      const requireRouteChange = modelGroupPolicy !== undefined
+        ? groupSwitch
+        : botFallbackInputs.has(item.createOpts) && isBotCandidateUnavailable(signals);
+      const scheduledDelayMs = groupSwitch ? 0 : decision.delayMs;
+      log.info('interrupted-turn auto-resume scheduled', {
+        sessionId,
+        attempt: decision.attempt,
+        maxAttempts: decision.maxAttempts,
+        episodeAttempt: decision.episodeAttempt,
+        maxEpisodeAttempts: decision.maxEpisodeAttempts,
+        sessionTotal: decision.sessionTotal,
+        attemptToken: decision.attemptToken,
+        delayMs: scheduledDelayMs,
+      });
+      autoResumeBookkeeping.beginAttempt(sessionId, decision.attemptToken);
+      const schedulerRunId =
+        item.origin?.kind === 'scheduler' && typeof item.origin.runId === 'string'
+          ? item.origin.runId
+          : null;
+      if (schedulerRunId) {
+        beginSchedulerAutoResume(sessionId, schedulerRunId, decision.attemptToken, signals.message);
+      }
+      const runtimeSession = getStableSessionForTurnBoundary(sessionId);
+      if (runtimeSession) {
+        pendingRuntimeRebuildAutoResumes?.set(runtimeSession, decision.attemptToken);
+        if (isContinuationOnlyAutoResumeReason(resumeReason)) {
+          pendingContinuationOnlyAutoResumeRebuilds.set(runtimeSession, decision.attemptToken);
+        }
+      }
+      autoResumeBookkeeping.schedule(
+        sessionId,
+        decision.attemptToken,
+        scheduledDelayMs,
+        (attempt) => {
+          return (async () => {
+            let fallbackRebuildSession: RuntimeSession | null = null;
+            let forcedRebuildSession: RuntimeSession | null = null;
+            let fallbackSwitched = false;
+            const isCurrent = () => attempt.isCurrent() && !inputCoordinator.isExecutionPaused(sessionId)
+              && (!startupAdmission || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true);
+            const ownsAttempt = () => attempt.isCurrent()
+              && (!startupAdmission || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true);
+            const mayContinue = settlePausedResumeIntoHistory ? () => {
+              if (!ownsAttempt()) return false;
+              if (!inputCoordinator.isExecutionPaused(sessionId)) return true;
+              interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
+              autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, { surfaceBanner: false });
+              return false;
+            } : isCurrent;
+            try {
+              if (!mayContinue()) return;
+              const fallbackReason = isProviderSafetyRefusalError(signals.message ?? '', signals.reason)
+                ? PROVIDER_SAFETY_REFUSAL_REASON
+                : groupScope !== null
+                  ? modelGroupSwitchCause(signals, groupScope)
+                  : sanitizeRouteChangeReason(signals.reason) ?? undefined;
+              const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation
+                ? { session: null, outcome: 'unchanged' }
+                : await maybeApplySessionRuntimeFallback(
+                  sessionId,
+                  decision.episodeAttempt,
+                  decision.attemptToken,
+                  requireRouteChange,
+                  settlePausedResumeIntoHistory
+                    ? () => ownsAttempt() && !inputCoordinator.isExecutionPaused(sessionId)
+                    : isCurrent,
+                  modelGroupPolicy !== undefined ? {
+                    retrySameSource: !groupSwitch,
+                    accountUnavailable: groupScope === 'connection',
+                    ...(signals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
+                    ...(isRemoteLocationUnavailableError(signals) ? { locationUnavailable: true as const } : {}),
+                    hasImages: item.files?.some(file => file.category === 'image') === true
+                      || (Array.isArray((item as { images?: unknown[] }).images) && (item as { images?: unknown[] }).images!.length > 0),
+                  } : undefined,
+                  fallbackReason,
+                );
+              fallbackRebuildSession = fallback.session;
+              fallbackSwitched = fallback.outcome === 'switched';
+              if (!mayContinue()) return;
+              if (!canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch)) {
+                interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
+                const released = autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
+                  surfaceBanner: true,
+                });
+                if (released && groupSwitch && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
+                  resumeQuotaWait?.(sessionId, item, signals);
+                } else if (released && (fallback.outcome === 'exhausted' || fallback.outcome === 'failed')) {
+                  resumeNetworkWait?.(sessionId, item, signals);
+                }
+                return;
+              }
+              if (groupSwitch && fallback.outcome === 'switched') {
+                interruptedTurnAutoResumeGuard.noteSourceSwitched(sessionId, decision.attemptToken);
+              }
+              if (reportPreparation || startupAdmission) interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
+              const sourceSwitch = fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
+              if (
+                acpTransientEntityNotFound &&
+                !fallbackSwitched &&
+                runtimeSession &&
+                closeSessionForRebuild &&
+                getStableSessionForTurnBoundary(sessionId) === runtimeSession
+              ) {
+                pendingSessionRuntimeFallbackRebuilds.set?.(runtimeSession, decision.attemptToken);
+                forcedRebuildSession = runtimeSession;
+                await closeSessionForRebuild(sessionId);
+                if (!mayContinue()) return;
+              }
+              const outcome = await inputCoordinator.autoRetryLastError(
+                sessionId,
+                decision.attemptToken,
+                ...(sourceSwitch ? [{ agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope ?? modelGroupFailureScope(signals)) } }] as const : []),
+              );
+              if (!attempt.isCurrent()) {
+                log.debug('interrupted-turn auto-resume completion superseded', {
+                  sessionId,
+                  outcome,
+                });
+                return;
+              }
+              if (outcome !== 'resumed') {
+                interruptedTurnAutoResumeGuard.noteResumeSendFailed(
+                  sessionId,
+                  decision.attemptToken,
+                );
+                autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
+                  surfaceBanner: outcome === 'no-progress',
+                  ...(outcome === 'no-progress' && fallbackSwitched ? { restoredRecovery: true } : {}),
+                });
+                log.debug('interrupted-turn auto-resume not dispatched', { sessionId, outcome });
+                return;
+              }
+              log.info('interrupted-turn auto-resume queued', { sessionId });
+            } catch (err) {
+              if (!attempt.isCurrent()) {
+                log.debug('interrupted-turn auto-resume rejection superseded', { sessionId });
+                return;
+              }
+              interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
+              autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
+                surfaceBanner: true,
+                ...(fallbackSwitched || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true
+                  ? { restoredRecovery: true }
+                  : {}),
+              });
+              log.warn('interrupted-turn auto-resume failed', {
+                sessionId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            } finally {
+              if (fallbackRebuildSession) {
+                pendingSessionRuntimeFallbackRebuilds.delete(fallbackRebuildSession);
+              }
+              if (forcedRebuildSession) {
+                pendingSessionRuntimeFallbackRebuilds.delete(forcedRebuildSession);
+              }
+            }
+          })();
+        },
+      );
+      const overloadError =
+        signals.reason === UPSTREAM_OVERLOAD_REASON ||
+        signals.reason === 'acp-overloaded' ||
+        isOverloadErrorMessage(
+          typeof signals.message === 'string' ? signals.message : '',
+          signals.errorStatus ?? undefined,
+          signals.codexErrorInfo,
+        );
+      if (
+        !groupSwitch &&
+        overloadError &&
+        canSwitchAccountNow &&
+        decision.delayMs > ACCOUNT_SWITCH_RESUME_DELAY_MS
+      ) {
+        void Promise.resolve(canSwitchAccountNow(sessionId))
+          .then((switchable) => {
+            if (!switchable) return;
+            if (
+              autoResumeBookkeeping.rescheduleWaitingDelay?.(
+                sessionId,
+                decision.attemptToken,
+                ACCOUNT_SWITCH_RESUME_DELAY_MS,
+              )
+            ) {
+              log.info('interrupted-turn auto-resume expedited for account switch', {
+                sessionId,
+                attemptToken: decision.attemptToken,
+                delayMs: ACCOUNT_SWITCH_RESUME_DELAY_MS,
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
+      const switching = groupSwitch || (requireRouteChange && !sameRouteRetryable);
+      const recoveryAction = reportPreparation || localPreparation || ordinaryReconnect ? undefined
+        : switching ? 'switch-source'
+        : groupScope !== null ? 'retry-source' : 'retry';
+      return {
+        ...(signals.message !== undefined ? { error: signals.message } : {}),
+        ...(resumeReason !== undefined ? { reason: resumeReason } : {}),
+        ...(recoveryAction ? { recoveryAction } : {}),
+        attempt: ordinaryReconnect ? 1 : decision.attempt,
+        maxAttempts: ordinaryReconnect ? 1 : recoveryAction === 'retry-source'
+          ? Math.min(decision.maxAttempts, MODEL_GROUP_SAME_SOURCE_RETRIES) : decision.maxAttempts,
+        sessionTotal: decision.sessionTotal,
+      };
+    },
+    onUnconfirmedAutoResumeTurn: (sessionId, item) => {
+      const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
+      if (
+        (pending?.usageLimitToken !== undefined || pending?.networkRecoveryToken !== undefined) &&
+        pending.retryClientId === item.clientId
+      ) {
+        notifySchedulerAutoResumeFailed(sessionId, pending.runId, pending.attemptToken);
+      }
+      const attemptToken = autoResumeAttemptToken(item);
+      if (attemptToken === null) return;
+      autoResumeBookkeeping.abandonUnconfirmedPersistedResume(
+        sessionId,
+        attemptToken,
+        item.clientId,
+      );
+    },
+  };
+  return {
+    canRecoverTurn,
+    ...hooks,
+    onRejectedUserTurn: (sessionId: string, item: AgentInputQueuedMessage) => {
+      if (item.autoResume) return;
+      autoResumeBookkeeping.surfaceSuppressedErrorForRetry(sessionId, item.clientId);
+    },
+  };
+}

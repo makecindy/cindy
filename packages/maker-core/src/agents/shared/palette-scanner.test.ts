@@ -38,6 +38,7 @@ describe('scanClaudeSlashCommands', () => {
 
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
     try {
       await mkdir(commandsDir, { recursive: true });
       await mkdir(skillDir, { recursive: true });
@@ -65,6 +66,7 @@ describe('scanClaudeSlashCommands', () => {
       ]));
     } finally {
       vi.unstubAllEnvs();
+      homedir.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -78,6 +80,7 @@ describe('scanClaudeSlashCommands', () => {
 
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
     try {
       for (const skillDir of [nested, tooDeep]) {
         await mkdir(skillDir, { recursive: true });
@@ -94,6 +97,7 @@ describe('scanClaudeSlashCommands', () => {
       expect(commands.map((command) => command.name)).not.toContain('too-deep');
     } finally {
       vi.unstubAllEnvs();
+      homedir.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -107,6 +111,7 @@ describe('scanClaudeSlashCommands', () => {
 
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
     try {
       await mkdir(targetSkill, { recursive: true });
       await mkdir(path.dirname(linkedSkill), { recursive: true });
@@ -128,6 +133,7 @@ describe('scanClaudeSlashCommands', () => {
       }));
     } finally {
       vi.unstubAllEnvs();
+      homedir.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -140,6 +146,7 @@ describe('scanClaudeSlashCommands', () => {
 
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
     try {
       await mkdir(workingDir, { recursive: true });
       await mkdir(path.join(skillsDir, 'folded'), { recursive: true });
@@ -167,6 +174,42 @@ describe('scanClaudeSlashCommands', () => {
       }));
     } finally {
       vi.unstubAllEnvs();
+      homedir.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reflects SKILL.md edits, additions, and deletions immediately across repeated Claude scans', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-palette-'));
+    const home = path.join(root, 'home');
+    const workingDir = path.join(root, 'work');
+    const skillsDir = path.join(workingDir, '.claude', 'skills');
+
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
+    try {
+      await mkdir(path.join(skillsDir, 'alpha'), { recursive: true });
+      const alphaMd = path.join(skillsDir, 'alpha', 'SKILL.md');
+      await writeFile(alphaMd, '---\ndescription: v1 description\n---\n\nbody\n', 'utf8');
+
+      const first = await scanClaudeSlashCommands(workingDir);
+      expect(first).toContainEqual(expect.objectContaining({ name: 'alpha', description: 'v1 description' }));
+
+      await writeFile(alphaMd, '---\ndescription: v2 updated description\n---\n\nbody\n', 'utf8');
+      await mkdir(path.join(skillsDir, 'beta'), { recursive: true });
+      await writeFile(path.join(skillsDir, 'beta', 'SKILL.md'), '---\ndescription: beta desc\n---\n\nbody\n', 'utf8');
+
+      const second = await scanClaudeSlashCommands(workingDir);
+      expect(second).toContainEqual(expect.objectContaining({ name: 'alpha', description: 'v2 updated description' }));
+      expect(second).toContainEqual(expect.objectContaining({ name: 'beta', description: 'beta desc' }));
+
+      await rm(path.join(skillsDir, 'alpha'), { recursive: true, force: true });
+      const third = await scanClaudeSlashCommands(workingDir);
+      expect(third.map((item) => item.name)).toEqual(['beta']);
+    } finally {
+      vi.unstubAllEnvs();
+      homedir.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });

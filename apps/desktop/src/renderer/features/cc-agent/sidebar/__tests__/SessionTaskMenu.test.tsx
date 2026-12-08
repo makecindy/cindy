@@ -1,19 +1,24 @@
 // @vitest-environment jsdom
-import { useRef, useState } from 'react';
+import { Profiler, useRef, useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import type { HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
 import type { Session } from '@/lib/ccAgent.types';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { SessionTaskMenu } from '../SessionTaskMenu';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
+import { __resetInstalledGhostsStoreForTest, readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
+import type { InstalledGhost } from '../../../../../shared/ghost';
 
 const state = vi.hoisted(() => ({
   host: vi.fn(),
   rowClick: vi.fn(),
   rename: vi.fn(),
+  pin: vi.fn(),
+  unarchive: vi.fn(),
   account: vi.fn(),
   closeLink: vi.fn(),
   openLink: vi.fn(),
@@ -21,16 +26,42 @@ const state = vi.hoisted(() => ({
   removeDevice: vi.fn(),
   writeClipboard: vi.fn(),
   setMuted: vi.fn(),
+  markRead: vi.fn(async () => {}),
+  installed: [] as InstalledGhost[],
+  listGhosts: vi.fn(),
+  ghostsChanged: vi.fn(),
+  publishGhosts: null as null | ((value: { ghosts: InstalledGhost[] }) => void),
+  runtimePlugins: vi.fn(),
+  candidates: vi.fn(),
+}));
+const projectInfo = vi.hoisted(() => ({
+  local: undefined as HostProjectAliasesSnapshot | undefined,
+  remote: new Map<string, HostProjectAliasesSnapshot>(),
+}));
+vi.mock('../../hooks/useProjectInfo', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../hooks/useProjectInfo')>()),
+  useAllProjectInfo: () => projectInfo,
+}));
+vi.mock('../SessionProjectMenuButton', () => ({
+  SessionProjectSettingsDialog: ({ session: target, onClose }: { session: Session; onClose(): void }) => (
+    <div role="dialog" aria-label={`project settings ${target.id}`}>
+      <button onClick={onClose}>Close project settings</button>
+    </div>
+  ),
 }));
 vi.mock('../sessionNotificationMute', () => ({ setSessionNotificationsMuted: state.setMuted }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, values?: { title: string; link: string }) => key === 'sharedTask.invitationMessage' ? `Join ${values?.title}\n${values?.link}\nOpen Cindy on mobile.` : key.startsWith('taskMigration.') ? key : key.split('.').at(-1) }),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, values?: { title: string; link: string }) => key === 'sharedTask.invitationMessage' ? `Join ${values?.title}\n${values?.link}\nOpen Cindy on mobile.` : key === 'runtimePlugins.title' ? 'taskPlugins' : key === 'projectSettings.title' ? 'projectSettings' : key.startsWith('taskMigration.') ? key : key.split('.').at(-1) }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: { removeDevice: state.removeDevice, getDeviceName: () => undefined },
   isRemoteDeviceMarkedDisconnected: () => false,
+  getSessionDeviceId: () => undefined,
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'owner', isAuthenticated: true }) }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map(), subscribeAll: () => () => {}, stopSession: vi.fn() },
+}));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
   JoinSharedTaskDialog: ({ onOpenChange }: { onOpenChange: (open: boolean) => void }) => (
@@ -41,7 +72,19 @@ vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
 }));
 
 const session = { id: 'task', title: 'Task', status: 'active' } as Session;
-function Harness({ target = session, blocked = false }: { target?: Session; blocked?: boolean }) {
+function Harness({
+  target = session,
+  blocked = false,
+  snooze = false,
+  allowSnoozeWhenWriteBlocked = false,
+  allowUnarchiveWhenWriteBlocked = false,
+}: {
+  target?: Session;
+  blocked?: boolean;
+  snooze?: boolean;
+  allowSnoozeWhenWriteBlocked?: boolean;
+  allowUnarchiveWhenWriteBlocked?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const slot = (text: string) => <DropdownMenuItem>{text}</DropdownMenuItem>;
@@ -53,11 +96,14 @@ function Harness({ target = session, blocked = false }: { target?: Session; bloc
           session={target}
           open={open}
           writeBlocked={blocked}
+          snoozeAction={snooze ? { snooze: async () => {}, saving: false } : undefined}
+          allowSnoozeWhenWriteBlocked={allowSnoozeWhenWriteBlocked}
+          allowUnarchiveWhenWriteBlocked={allowUnarchiveWhenWriteBlocked}
           returnFocus={() => trigger.current?.focus()}
           onRename={state.rename}
-          onPin={vi.fn()}
+          onPin={state.pin}
           onArchive={vi.fn()}
-          onUnarchive={vi.fn()}
+          onUnarchive={state.unarchive}
           onDelete={vi.fn()}
           onOpenInNewWindow={vi.fn()}
           move={target.status === 'active' ? slot('move') : null}
@@ -81,7 +127,18 @@ async function openSharingSubmenu() {
   await screen.findByRole('menuitem', { name: 'manageMembers' });
 }
 beforeEach(() => {
+  __resetInstalledGhostsStoreForTest();
   vi.clearAllMocks();
+  projectInfo.local = undefined;
+  projectInfo.remote.clear();
+  state.installed = [{ manifest: { id: 'runtime', subscribe: { hooks: ['will-start-turn'] } } } as InstalledGhost];
+  state.listGhosts.mockImplementation(() => ({ ghosts: state.installed }));
+  state.ghostsChanged.mockImplementation(listener => {
+    state.publishGhosts = listener;
+    return () => { state.publishGhosts = null; };
+  });
+  state.runtimePlugins.mockResolvedValue({});
+  state.candidates.mockResolvedValue([]);
   setDataOwnerGeneration('owner');
   state.host.mockResolvedValue({ available: false, detail: null });
   state.account.mockImplementation(async ({ action, sharedTaskId }) => action === 'close' ? { closed: [sharedTaskId], failed: [] } : []);
@@ -91,10 +148,77 @@ beforeEach(() => {
   state.setMuted.mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: state.writeClipboard } });
   Object.assign(window, {
-    electronAPI: { sharedTask: { host: state.host, account: state.account }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke } },
+    electronAPI: { notificationClearSessionAttention: state.markRead, sharedTask: { host: state.host, account: state.account }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke },
+      ghosts: { listSync: state.listGhosts, onChanged: state.ghostsChanged,
+        runtimePlugins: state.runtimePlugins, listControlPointCandidates: state.candidates } },
   });
 });
 afterEach(cleanup);
+
+it('marks an archived plugin task read through the native Session receipt', async () => {
+  render(<Harness target={{ ...session, source: 'plugin-page', status: 'archived' }} />);
+  await act(async () => openMenu());
+  expect(labels()).toContain('openInNewWindow');
+  expect(labels()).not.toContain('export');
+  expect(state.markRead).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'markRead' }));
+  expect(state.markRead).toHaveBeenCalledExactlyOnceWith('task', 'explicit');
+});
+
+it('hides runtime plugins when no installed plugin declares a runtime control', () => {
+  state.installed = [];
+  render(<Harness />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'taskPlugins' })).toBeNull();
+  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'copy', 'title',
+    'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
+});
+
+it('shows runtime plugins for a declared static fragment without runtime hooks', () => {
+  state.installed = [{ manifest: { id: 'prompt', systemPrompt: [
+    { id: 'style', text: 'Task instructions', scope: 'selected-task', order: 1 },
+  ] } } as InstalledGhost];
+  render(<Harness />);
+  openMenu();
+  expect(screen.getByRole('menuitem', { name: 'taskPlugins' })).toBeTruthy();
+});
+
+it('keeps an uninstalled runtime plugin selection visible and clearable', async () => {
+  state.installed = [];
+  state.runtimePlugins.mockResolvedValue({ 'will-compose-context': [{ pluginId: 'removed', onFailure: 'block' }] });
+  render(<Harness target={{ ...session, runtimePluginsSelected: true } as Session} />);
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'taskPlugins' }));
+  const selected = await screen.findByRole('checkbox', { name: 'unavailable' });
+  expect((selected as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(selected);
+  fireEvent.click(screen.getByRole('button', { name: 'save' }));
+  await waitFor(() => expect(state.runtimePlugins).toHaveBeenLastCalledWith('task', { 'will-compose-context': [] }));
+});
+
+it('does not subscribe or rerender closed menus when the installed list changes', () => {
+  state.installed = [];
+  const committed = vi.fn();
+  const props = { session, open: false, writeBlocked: false, returnFocus: () => {}, onRename: () => {},
+    onPin: () => {}, onArchive: () => {}, onUnarchive: () => {}, onDelete: () => {},
+    onOpenInNewWindow: () => {}, move: null, tags: null, copy: null, exportShare: null };
+  render(<Profiler id="rows" onRender={committed}>{Array.from({ length: 100 }, (_, index) =>
+    <SessionTaskMenu key={index} {...props} />)}</Profiler>);
+  expect(state.listGhosts).not.toHaveBeenCalled();
+  expect(state.ghostsChanged).not.toHaveBeenCalled();
+  expect(committed).toHaveBeenCalledTimes(1);
+  readInstalledGhostsSnapshot();
+  expect(state.listGhosts).toHaveBeenCalledTimes(1);
+  expect(state.ghostsChanged).toHaveBeenCalledTimes(1);
+  act(() => state.publishGhosts?.({ ghosts: [] }));
+  expect(committed).toHaveBeenCalledTimes(1);
+  render(<Harness />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'taskPlugins' })).toBeNull();
+  expect(committed).toHaveBeenCalledTimes(1);
+  expect(state.listGhosts).toHaveBeenCalledTimes(1);
+  expect(state.ghostsChanged).toHaveBeenCalledTimes(1);
+});
 
 it('loads only on open and groups task organization, sharing, viewing and removal in order', () => {
   render(<Harness />);
@@ -105,6 +229,7 @@ it('loads only on open and groups task organization, sharing, viewing and remova
     'rename',
     'muteNotifications',
     'tags',
+    'taskPlugins',
     'copy',
     'title',
     'moveToProject',
@@ -168,6 +293,7 @@ it('shows unpin without a branch entry even for a forked Pi task', () => {
     'rename',
     'muteNotifications',
     'tags',
+    'taskPlugins',
     'copy',
     'title',
     'moveToProject',
@@ -181,15 +307,25 @@ it('shows unpin without a branch entry even for a forked Pi task', () => {
 it('keeps restore and delete last for archived tasks and does not expose sharing', () => {
   render(<Harness target={{ ...session, status: 'archived' }} />);
   openMenu();
-  expect(labels()).toEqual(['rename', 'tags', 'copy', 'export', 'unarchive', 'delete']);
+  expect(labels()).toEqual(['rename', 'tags', 'taskPlugins', 'copy', 'export', 'unarchive', 'delete']);
 });
 
-it('shows only leave sharing for guests without disabled actions or separators', () => {
+it.each([false, true])('respects writeBlocked=%s when unpinning an archived task', (blocked) => {
+  render(<Harness target={{ ...session, status: 'archived', pinnedAt: '2026-09-23' }} blocked={blocked} />);
+  openMenu();
+  const unpin = screen.getByRole('menuitem', { name: 'unpin' });
+  expect(unpin.getAttribute('aria-disabled') === 'true').toBe(blocked);
+  fireEvent.click(unpin);
+  expect(state.pin).toHaveBeenCalledTimes(blocked ? 0 : 1);
+  expect(state.unarchive).not.toHaveBeenCalled();
+});
+
+it('offers guests the task link and leave action without owner controls or separators', () => {
   render(
     <Harness target={{ ...session, deviceLinkDeviceId: sharedTaskHostPeer('share', 'device') }} />,
   );
   openMenu();
-  expect(labels()).toEqual(['leaveShort']);
+  expect(labels()).toEqual(['copy', 'leaveShort']);
   expect(screen.queryByRole('separator')).toBeNull();
   expect(screen.getByRole('menuitem', { name: 'leaveShort' }).getAttribute('aria-disabled')).not.toBe('true');
 });
@@ -242,7 +378,7 @@ it('shows stop sharing for an active host and closes only after confirmation', a
   state.host.mockResolvedValue({ available: true, detail: { sharedTaskId: 'share', status: 'active' } });
   render(<Harness />); openMenu();
   await screen.findByRole('menuitem', { name: 'manageSharing' });
-  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'copy', 'manageSharing', 'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
+  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'taskPlugins', 'copy', 'manageSharing', 'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
   expect(screen.queryByRole('menuitem', { name: 'cancelSharing' })).toBeNull();
   await openSharingSubmenu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
@@ -402,4 +538,137 @@ it('does not submit a confirmation from an old account', async () => {
   setDataOwnerGeneration('other-account');
   fireEvent.click(screen.getByRole('button', { name: 'leaveShort' }));
   expect(state.account).not.toHaveBeenCalled();
+});
+
+
+it('does not reopen custom snooze after remote write access recovers', async () => {
+  const target = { ...session, deviceLinkDeviceId: 'device-b' } as Session;
+  const view = render(<Harness target={target} snooze />);
+  openMenu();
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'snooze' }), { key: 'ArrowRight' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'custom' }));
+  await screen.findByRole('alertdialog');
+  view.rerender(<Harness target={target} snooze blocked />);
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  view.rerender(<Harness target={target} snooze />);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+it('allows snooze when writeBlocked with offline inbox opt-in, while keeping other owner actions disabled', async () => {
+  const target = { ...session, deviceLinkDeviceId: 'device-offline', deviceLinkConnectionStatus: 'disconnected' } as Session;
+  render(<Harness target={target} blocked snooze allowSnoozeWhenWriteBlocked />);
+  openMenu();
+  const snoozeTrigger = await screen.findByRole('menuitem', { name: 'snooze' });
+  expect(snoozeTrigger.getAttribute('aria-disabled')).not.toBe('true');
+  for (const name of ['pin', 'rename', 'archived', 'delete', 'openInNewWindow']) {
+    expect(screen.getByRole('menuitem', { name }).getAttribute('aria-disabled')).toBe('true');
+  }
+  fireEvent.keyDown(snoozeTrigger, { key: 'ArrowRight' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'custom' }));
+  expect(await screen.findByRole('alertdialog')).toBeTruthy();
+});
+
+it('keeps snooze hidden for shared-task guests even when offline snooze opt-in is passed', () => {
+  const target = { ...session, deviceLinkDeviceId: sharedTaskHostPeer('share', 'device-offline') } as Session;
+  render(<Harness target={target} blocked snooze allowSnoozeWhenWriteBlocked />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'snooze' })).toBeNull();
+});
+
+it('enables unarchive when writeBlocked for an offline-completed task while keeping delete disabled', () => {
+  const target = {
+    ...session,
+    status: 'archived',
+    deviceLinkDeviceId: 'device-offline',
+    deviceLinkConnectionStatus: 'disconnected',
+  } as Session;
+  render(<Harness target={target} blocked allowUnarchiveWhenWriteBlocked />);
+  openMenu();
+  const unarchiveItem = screen.getByRole('menuitem', { name: 'unarchive' });
+  expect(unarchiveItem.getAttribute('aria-disabled')).not.toBe('true');
+  expect(screen.getByRole('menuitem', { name: 'delete' }).getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(unarchiveItem);
+  expect(state.unarchive).toHaveBeenCalledTimes(1);
+});
+
+it('prevents horizontal scrollbar bleed in the scroll region and shows active-task shortcuts', () => {
+  const { rerender } = render(<Harness />);
+  openMenu();
+  const scroller = document.querySelector('[data-task-menu-scroll]') as HTMLElement;
+  expect(scroller).toBeTruthy();
+  expect(scroller.className).toContain('overflow-x-hidden');
+  expect(scroller.className).toContain('-mx-1');
+  expect(scroller.className).toContain('px-1');
+
+  const tagsSlot = vi.fn((shortcut: string | undefined) => (
+    <DropdownMenuItem>{shortcut ? `tags:${shortcut}` : 'tags'}</DropdownMenuItem>
+  ));
+  rerender(
+    <MemoryRouter>
+      <DropdownMenu open>
+        <DropdownMenuTrigger>More</DropdownMenuTrigger>
+        <SessionTaskMenu
+          session={session}
+          open
+          writeBlocked={false}
+          showActiveTaskShortcuts
+          archiveShortcutEnabled
+          returnFocus={() => {}}
+          onRename={state.rename}
+          onPin={state.pin}
+          onArchive={vi.fn()}
+          onUnarchive={state.unarchive}
+          onDelete={vi.fn()}
+          onOpenInNewWindow={vi.fn()}
+          move={null}
+          tags={tagsSlot}
+          copy={<DropdownMenuItem>copy</DropdownMenuItem>}
+          exportShare={null}
+        />
+      </DropdownMenu>
+    </MemoryRouter>,
+  );
+  expect(tagsSlot).toHaveBeenCalledWith(expect.stringMatching(/T$/));
+  expect(screen.getByRole('menuitem', { name: 'archived' }).textContent).toMatch(/E$/);
+  expect(screen.getByRole('menuitem', { name: 'delete' }).textContent).toMatch(/⌫|Backspace/);
+});
+
+const projectSnapshot = (settingsVersion: number): HostProjectAliasesSnapshot => ({
+  aliases: [], platform: 'darwin', settingsVersion,
+});
+const projectTask = { ...session, workspaceKind: 'project', workingDir: '/repo' } as Session;
+
+it('opens project settings from its own group above archive and delete', async () => {
+  projectInfo.local = projectSnapshot(6);
+  render(<Harness target={projectTask} />);
+  openMenu();
+  expect(labels().slice(-4)).toEqual(['openInNewWindow', 'projectSettings', 'archived', 'delete']);
+  const more = screen.getByRole('button', { name: 'More' });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'projectSettings' }));
+  const dialog = await screen.findByRole('dialog', { name: 'project settings task' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Close project settings' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(more));
+  expect(state.rowClick).not.toHaveBeenCalled();
+});
+
+it('offers project settings only where the composer entry is available', () => {
+  const visible = (target: Session) => {
+    render(<Harness target={target} />);
+    openMenu();
+    const shown = labels().includes('projectSettings');
+    cleanup();
+    return shown;
+  };
+  projectInfo.local = projectSnapshot(5);
+  expect(visible(projectTask)).toBe(false);
+  projectInfo.local = projectSnapshot(6);
+  expect(visible({ ...projectTask, workspaceKind: 'dialogue' } as Session)).toBe(false);
+  const remoteTask = { ...projectTask, deviceLinkDeviceId: 'own-computer' };
+  expect(visible(remoteTask)).toBe(false);
+  projectInfo.remote.set('own-computer', projectSnapshot(10));
+  expect(visible(remoteTask)).toBe(true);
+  const guestPeer = sharedTaskGuestPeer('share', 'member', 'device');
+  projectInfo.remote.set(guestPeer, projectSnapshot(10));
+  expect(visible({ ...projectTask, deviceLinkDeviceId: guestPeer })).toBe(false);
 });

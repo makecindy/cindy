@@ -1,27 +1,21 @@
 import { useState } from 'react';
+import JSZip from 'jszip';
 import { mountPage, subscription } from '../../ui-page/harness';
+import { FileLightbox } from '../../../src/renderer/components/chat/FileLightbox';
 import { TextLightbox } from '../../../src/renderer/components/chat/TextLightbox';
 import { ImageLightbox } from '../../../src/renderer/components/chat/ImageLightbox';
-import JSZip from 'jszip';
-import * as XLSX from 'xlsx';
+import { FileChangedBadge } from '../../../src/renderer/components/chat/FilePreviewLightboxHost';
+import { ChatSessionFileProvider } from '../../../src/renderer/components/chat/ChatSessionFileContext';
+import { LOCAL_FILE_ORIGIN } from '../../../src/renderer/lib/sessionFileOrigin';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 
-const ZIP = '/fixture/2026-11-03-八张信用卡发票与核对清单.zip';
+const ARCHIVE = '/fixture/2026-11-03-发票归档.zip';
+const ARCHIVE_CACHE = '/fixture/cache-473d6dd49fb70e80510e-internal-name.zip';
 const MARKDOWN = '/fixture/2026-11-03-发票核对说明.md';
+const CACHED_ARCHIVE = '/fixture/cached/2026-11-03-发票归档.zip';
 const WORD = '/fixture/示例文档.docx';
-const EXCEL = '/fixture/示例库存.xlsx';
 
-/** Synthetic Office bytes exercise the real browser parsers, not mocked HTML. */
-async function officeBytes(filePath: string): Promise<Uint8Array> {
-  if (filePath.endsWith('.xlsx')) {
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
-      ['名称', '数量', '备注'], ['示例扳手', 3, '纯虚构数据'], ['示例螺钉', 120, '仅供界面验证'],
-    ]), '汇总');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
-      ['项目', '说明'], ['第二工作表', '可切换阅读，不修改原件'],
-    ]), '明细');
-    return new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }));
-  }
+async function docxBytes(): Promise<Uint8Array> {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
   zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
@@ -56,7 +50,6 @@ function sampleImage() {
   return canvas.toDataURL('image/png');
 }
 
-/** 被预览窗盖住的对话,只用来看清遮罩后面还露出原界面。 */
 function Conversation() {
   const bubble = 'rounded-2xl bg-[var(--surface-chip)] px-4 py-3 text-14 leading-relaxed';
   return (
@@ -67,7 +60,7 @@ function Conversation() {
         已整理完成：八张发票按卡片分组，金额不一致的两条单独标出，核对清单和原始发票一起打包。
       </div>
       <div className="w-fit rounded-xl border border-[var(--border-default)] px-4 py-3 text-13">
-        2026-11-03-八张信用卡发票与核对清单.zip · 269.4 KB
+        2026-11-03-发票归档.zip · 59.7 KB
       </div>
       <div className="max-w-[640px] text-14 leading-relaxed text-[var(--text-secondary)]">
         需要的话，我可以再按月份拆分成单独的表格。
@@ -76,48 +69,86 @@ function Conversation() {
   );
 }
 
-function Fixture({ kind }: { kind: 'zip' | 'markdown' | 'image' | 'word' | 'excel' }) {
+function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 'stale' | 'word' }) {
   const [open, setOpen] = useState(true);
   const [image] = useState(sampleImage);
+  const remote = kind === 'stale';
   return (
-    <>
+    <ChatSessionFileProvider
+      value={{
+        sessionId: 'fixture-session',
+        workingDir: '/fixture',
+        origin: remote ? { kind: 'device', deviceId: 'device-1' } : LOCAL_FILE_ORIGIN,
+      }}
+    >
       <Conversation />
-      {open && (kind === 'word' || kind === 'excel') && <TextLightbox filePath={kind === 'word' ? WORD : EXCEL} onClose={() => setOpen(false)} />}
-      {open && kind === 'zip' && <TextLightbox filePath={ZIP} onClose={() => setOpen(false)} />}
+      <ToastContainer />
+      {open && kind === 'word' && <TextLightbox filePath={WORD} onClose={() => setOpen(false)} />}
+      {open && kind === 'sheet' && <FileLightbox filePath={ARCHIVE_CACHE} fileName={ARCHIVE.split('/').pop()} onClose={() => setOpen(false)} />}
       {open && kind === 'markdown' && (
         <TextLightbox filePath={MARKDOWN} onClose={() => setOpen(false)} />
+      )}
+      {open && kind === 'changed' && (
+        <TextLightbox
+          filePath={MARKDOWN}
+          onClose={() => setOpen(false)}
+          changedBadge={<FileChangedBadge onClick={() => {}} />}
+        />
+      )}
+      {open && kind === 'stale' && (
+        <FileLightbox filePath={ARCHIVE} fileName={ARCHIVE.split('/').pop()} onClose={() => setOpen(false)} />
       )}
       {open && kind === 'image' && (
         <ImageLightbox src={image} filename="示例图片.png" onClose={() => setOpen(false)} />
       )}
-    </>
+    </ChatSessionFileProvider>
   );
 }
 
 mountPage({
   route: '/',
   host: () => ({
+    platform: 'win32',
+    openSystemPreview: async () => true,
     fileBrowser: {
+      chatFetch: async () => ({
+        ok: true,
+        cachePath: CACHED_ARCHIVE,
+        size: 61_133,
+        stale: true,
+      }),
       readFile: async () => ({ ok: false, code: 'BINARY_FILE', message: 'binary' }),
       stat: async ({ relPath }: { relPath: string }) => ({
         relPath,
-        size: 275_866,
+        size: 61_133,
         mtimeMs: new Date('2026-11-03T18:33:00+08:00').getTime(),
         isDirectory: false,
       }),
       onEvent: subscription('file-browser'),
     },
     readTextFilePreview: async () => ({ success: true, data: markdown, size: markdown.length }),
-    readFileBytes: async ({ filePath }: { filePath: string }) => {
-      const bytes = await officeBytes(filePath);
+    readFileBytes: async () => {
+      const bytes = await docxBytes();
       return { bytes, size: bytes.byteLength };
     },
-    showItemInFolder: async () => ({ success: true }),
+    showItemInFolder: async () => ({ success: false }),
     openPath: async () => '',
   }),
   render: (ctx) => (
     <Fixture
-      kind={ctx.case === 'word' ? 'word' : ctx.case === 'excel' ? 'excel' : ctx.case === 'markdown' ? 'markdown' : ctx.case === 'image' ? 'image' : 'zip'}
+      kind={
+        ctx.case === 'markdown'
+          ? 'markdown'
+          : ctx.case === 'image'
+            ? 'image'
+            : ctx.case === 'changed'
+              ? 'changed'
+              : ctx.case === 'stale'
+                ? 'stale'
+              : ctx.case === 'word'
+                ? 'word'
+                : 'sheet'
+      }
     />
   ),
 });

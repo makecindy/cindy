@@ -58,8 +58,6 @@ it('sent is terminal and cannot restore editing or a second send', async () => {
   expect(f.rows.get('old')!.html).toContain('mail:continue:');
   expect((await f.publish('old')).ok).toBe(false);
 });
-// URL readers previously had no editor binding. Reuse only the latest owned row;
-// equal subjects or provider-supplied call IDs cannot authorize a foreign card.
 it('resolves draft links within the exact task, provider and mailbox without replacing edits', async () => {
   const f = fixture(); f.register('edited'); f.register('open');
   const draft = snapshot({ state: 'syncing' }); draft.fields[4].value = 'Typing';
@@ -78,8 +76,6 @@ it('resolves draft links within the exact task, provider and mailbox without rep
   await f.publish('edited', snapshot({ state: 'sent' }));
   expect(await resolve()).toBeUndefined();
 });
-// Restore must retain the last synchronized baseline and unsaved view without
-// granting another plugin/task access. Existing tests only covered publication.
 it('restores both versions only for the active owning call and keeps old cards readable', async () => {
   const f = fixture(); f.register('card'); f.register('source');
   const draft = snapshot();
@@ -137,9 +133,17 @@ it('persists larger HTML drafts as inert metadata without rendering source in th
 });
 it('publishes undo/send-now only while waiting and removes the deadline after cancellation', async () => {
   const f = fixture(); f.register('card'); await f.publish('card');
+  expect((await f.service.handle('gmail', { callId: 'card', statusOnly: { state: 'sending', status: 'Syncing before sending…', cancelLabel: 'Undo' } }, () => true)).ok).toBe(true);
+  const preparingHtml = f.rows.get('card')!.html;
+  expect(readMailCard(preparingHtml)?.cancelLabel).toBe('Undo');
+  expect(preparingHtml).toContain('mail:cancel:');
+  expect(preparingHtml).not.toContain('mail:now:');
+  expect(preparingHtml).not.toContain('mail:send:');
+  expect(preparingHtml).not.toContain('data-ghost-change');
   const pendingSend = { deadline: Date.now() + 10000, label: '{seconds}s', cancelLabel: 'Undo', sendNowLabel: 'Send now' };
   expect((await f.service.handle('gmail', { callId: 'card', statusOnly: { state: 'sending', status: 'Waiting', pendingSend } }, () => true)).ok).toBe(true);
   const html = f.rows.get('card')!.html;
+  expect(readMailCard(html)?.cancelLabel).toBeUndefined();
   expect(readMailCard(html)?.pendingSend).toEqual(pendingSend);
   expect(html).toContain('mail:cancel:');
   expect(html).toContain('mail:now:');

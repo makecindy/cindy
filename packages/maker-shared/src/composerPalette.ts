@@ -12,12 +12,12 @@ export type ComposerSlashCommand =
       name: string;
       description?: string;
       source: 'user' | 'skill';
+      runtimeCommandName?: string;
+      runtimeStatus?: string;
       path?: string;
       scope?: string;
       enabled?: boolean;
     }
-  // desktop 自有命令(main 进程 DesktopCommandRegistry,如 /learn):由控制端/宿主
-  // 执行,绝不转发给 agent。移动端只放行自己能执行的子集(见 mobile 侧过滤)。
   | { kind: 'desktop'; name: string; description: string };
 
 export interface ComposerAtResourceItem {
@@ -40,7 +40,6 @@ export function mergeSlashCommands(
 ): ComposerSlashCommand[] {
   const out: ComposerSlashCommand[] = [];
   const seen = new Set<string>();
-  // 重名优先级对齐桌面 slashCommands.ts 的 mergeCommands:agent-skill > desktop > agent-builtin。
   const tiers = [
     [...agentSkills].sort(commandNameCompare),
     [...desktopCommands].sort(commandNameCompare),
@@ -57,6 +56,13 @@ export function mergeSlashCommands(
   return out;
 }
 
+export function composerSlashInvocationName(command: ComposerSlashCommand): string {
+  if (command.kind !== 'agent-skill' || !command.runtimeCommandName) return command.name;
+  if (command.runtimeStatus === 'unknown' || command.runtimeStatus === 'failed'
+    || (command.scope === 'repo' && command.runtimeStatus === 'discovered')) return command.name;
+  return command.runtimeCommandName;
+}
+
 export function filterSlashCommands(
   commands: readonly ComposerSlashCommand[],
   query: string,
@@ -64,7 +70,8 @@ export function filterSlashCommands(
 ): ComposerSlashCommand[] {
   const q = query.trim().toLowerCase();
   const filtered = q
-    ? commands.filter((command) => command.name.toLowerCase().startsWith(q))
+    ? commands.filter((command) => command.name.toLowerCase().startsWith(q)
+      || composerSlashInvocationName(command).toLowerCase().startsWith(q))
     : [...commands];
   return filtered.slice(0, Math.max(0, limit));
 }
@@ -97,21 +104,22 @@ export function insertSlashCommand(
   return `${text.slice(0, trigger.from)}/${command.name} `;
 }
 
-/** Pi runtime invocation is `/skill:name`. Display layer always shows `/name`. */
-const PI_SKILL_RUNTIME_TOKEN_RE = /^\/skill:(\S+)$/i;
-const PI_SKILL_RUNTIME_PREFIX = 'skill:';
+const SKILL_RUNTIME_PREFIX_RE = /^(?:skill|cindy|cindy-plugin-[^\s:/]+):(?=\S+$)/i;
 
-/** Project a stored slash token (`/skill:git` or `/git`) to the human label. */
-export function slashCommandDisplayLabel(commandText: string): string {
-  const match = commandText.match(PI_SKILL_RUNTIME_TOKEN_RE);
-  return match ? `/${match[1]}` : commandText;
+function skillRuntimePrefixLength(name: string): number {
+  return SKILL_RUNTIME_PREFIX_RE.exec(name)?.[0].length ?? 0;
 }
 
-/**
- * Project confirmed slash runs in a message body to the human label.
- * Without ranges, leave the text untouched — ordinary `/skill:foo` prose
- * must not be rewritten.
- */
+export function slashCommandDisplayLabel(commandText: string): string {
+  if (!commandText.startsWith('/')) return commandText;
+  const prefixLength = skillRuntimePrefixLength(commandText.slice(1));
+  return prefixLength > 0 ? `/${commandText.slice(1 + prefixLength)}` : commandText;
+}
+
+export function isSlashCommandRuntimeAlias(commandText: string): boolean {
+  return commandText.startsWith('/') && skillRuntimePrefixLength(commandText.slice(1)) > 0;
+}
+
 export function projectSlashCommandsInText(
   text: string,
   ranges?: readonly { start: number; end: number }[],
@@ -129,10 +137,6 @@ export function projectSlashCommandsInText(
   return result;
 }
 
-/**
- * Put a displayed `/git ...` back to the stored `/skill:git ...` when the
- * user is resending an edited Pi skill message. Leave other commands alone.
- */
 export function findSlashCommandToken(
   text: string,
 ): { start: number; end: number; name: string } | undefined {
@@ -142,7 +146,6 @@ export function findSlashCommandToken(
   return { start, end: start + match[1].length, name: match[1].slice(1) };
 }
 
-/** True when a confirmed slash range covers this token. */
 export function slashCommandRangeCoversToken(
   ranges: readonly { start: number; end: number }[] | undefined,
   token: { start: number; end: number } | undefined,
@@ -160,13 +163,13 @@ export function restoreSlashCommandRuntimeAlias(
   const edited = findSlashCommandToken(editedText);
   if (!original || !edited) return editedText;
   if (!slashCommandRangeCoversToken(confirmedRanges, original)) return editedText;
-  if (!original.name.toLowerCase().startsWith(PI_SKILL_RUNTIME_PREFIX)) return editedText;
-  const humanName = original.name.slice(PI_SKILL_RUNTIME_PREFIX.length);
+  const prefixLength = skillRuntimePrefixLength(original.name);
+  if (prefixLength === 0) return editedText;
+  const humanName = original.name.slice(prefixLength);
   if (!humanName || edited.name.toLowerCase() !== humanName.toLowerCase()) return editedText;
   return `${editedText.slice(0, edited.start)}/${original.name}${editedText.slice(edited.end)}`;
 }
 
-/** Range of the first `/command` token in already-restored submit text. */
 export function leadingSlashCommandRange(
   text: string,
 ): { start: number; end: number } | undefined {
@@ -174,11 +177,6 @@ export function leadingSlashCommandRange(
   return token ? { start: token.start, end: token.end } : undefined;
 }
 
-/**
- * First `/token` after leading whitespace. Same recognition window as Pi
- * (`text.trimStart().startsWith('/skill:')`): leading spaces/newlines count,
- * a quote block or other prose before the slash does not.
- */
 export function leadingSlashInvocation(
   text: string,
 ): { start: number; end: number; name: string } | undefined {
@@ -189,19 +187,15 @@ export function leadingSlashInvocation(
   return { start, end: start + token.length, name: token.slice(1) };
 }
 
-/**
- * Length of the hidden `skill:` run after `/` when the visible token is a Pi
- * runtime alias. Zero when the document already uses the human name.
- */
 export function slashCommandRuntimePrefixLength(
   commandText: string,
   command: { name?: string; runtimeCommandName?: string },
 ): number {
   const runtime = command.runtimeCommandName?.trim();
-  if (!runtime || !runtime.toLowerCase().startsWith(PI_SKILL_RUNTIME_PREFIX)) return 0;
+  if (!runtime || runtime.toLowerCase() === command.name?.trim().toLowerCase()) return 0;
   const body = commandText.startsWith('/') ? commandText.slice(1) : commandText;
   if (body.toLowerCase() !== runtime.toLowerCase()) return 0;
-  return PI_SKILL_RUNTIME_PREFIX.length;
+  return skillRuntimePrefixLength(runtime);
 }
 
 export function insertAtResource(

@@ -9,20 +9,20 @@ vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: (...args: any
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn() {} }) }));
 vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: class {
   constructor(failed: () => void) { fake.failed = failed; }
-  contents = { isDestroyed: () => false, send: (_name: string, c: DirectRuntimeCommand) => {
+  contents = { isDestroyed: () => false, send: (name: string, c: DirectRuntimeCommand) => {
     fake.commands.push(c);
-    if (c.action === 'offer' || c.action === 'answer' || c.action === 'accept')
-      fake.handlers.get('direct-link:host:event')!({ trusted: true }, { type: 'reply', id: c.id, ok: true, value: 'fixture-sdp' });
+    if (c.action === 'offer' || c.action === 'answer' || c.action === 'accept') {
+      const eventChannel = name === 'agent-net-rtc:host:command' ? 'agent-net-rtc:host:event' : 'direct-link:host:event';
+      fake.handlers.get(eventChannel)!({ trusted: true }, { type: 'reply', id: c.id, ok: true, value: 'fixture-sdp' });
+    }
   } };
   async start() { fake.starts++; await fake.ready; }
   dispose() { fake.closes++; }
   registered(event: { trusted: boolean }) { this.assertSender(event); }
   assertSender(event: { trusted: boolean }) { if (!event.trusted) throw new Error('PERMISSION_DENIED'); }
 } }));
-import { desktopDirectRuntime } from '../directLink';
+import { desktopAgentNetRtcRuntime, desktopDirectRuntime } from '../directLink';
 
-// Native startup and sender/lifetime boundary cannot be exercised by the browser-only
-// transport tests. No real windows, sockets, credentials or module resets in unit tier.
 afterEach(() => { desktopDirectRuntime.suspend?.(); fake.commands = []; fake.ready = undefined; vi.useRealTimers(); });
 const events = (): DirectRuntimeEvents => ({ open: vi.fn(), closed: vi.fn(), message: vi.fn(), drained: vi.fn() });
 
@@ -56,9 +56,6 @@ it('does not create a late session after the authenticated owner was suspended d
   expect(fake.commands).toHaveLength(0);
 });
 
-// Capacity regression, unit tier: the lazy Desktop adapter must expose one shared
-// pool and claim a released slot synchronously when an admission callback runs.
-// The shared-package bridge tests cannot catch a wrapper dropping those hooks.
 it('uses the desktop budget and synchronously claims a released native slot', async () => {
   const before = fake.starts, sessions = [];
   let replacement: ReturnType<typeof desktopDirectRuntime.create> | undefined;
@@ -82,12 +79,72 @@ it('uses the desktop budget and synchronously claims a released native slot', as
   } finally { cancel?.(); replacement?.close(); sessions.forEach(session => session.close()); }
 });
 
-it('releases active paths after a renderer crash and bounds automatic process restarts', async () => {
-  vi.useFakeTimers();
+it('bounds crash-loop restarts but lets authorized demand recover after a cooldown', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
   const observer = events(), session = desktopDirectRuntime.create('one', observer);
   await session.offer();
   fake.failed!(); expect(observer.closed).toHaveBeenCalledOnce();
   const second = desktopDirectRuntime.create('two', events()); await second.offer();
   fake.failed!();
+  const before = fake.starts;
+  const stale = desktopDirectRuntime.create('stale', events());
+  const cancelled = desktopDirectRuntime.create('cancelled', events());
+  cancelled.close();
+  desktopDirectRuntime.suspend?.();
   await expect(desktopDirectRuntime.create('three', events()).offer()).rejects.toThrow('UNAVAILABLE');
+  vi.setSystemTime(Date.now() - 60 * 60_000);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expect(stale.offer()).rejects.toThrow('CLOSED');
+  await expect(cancelled.offer()).rejects.toThrow('CLOSED');
+  expect(fake.starts).toBe(before);
+  await Promise.all([
+    desktopDirectRuntime.create('recovered-a', events()).offer(),
+    desktopDirectRuntime.create('recovered-b', events()).offer(),
+  ]);
+  expect(fake.starts).toBe(before + 1);
+
+  fake.failed!();
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expect(desktopDirectRuntime.create('still-cooling', events()).offer()).rejects.toThrow('UNAVAILABLE');
+  expect(fake.starts).toBe(before + 1);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await desktopDirectRuntime.create('stable', events()).offer();
+  expect(fake.starts).toBe(before + 2);
+
+  for (const cooldownMs of [240_000, 300_000, 300_000]) {
+    fake.failed!();
+    const attempts = fake.starts;
+    await vi.advanceTimersByTimeAsync(cooldownMs - 1);
+    await expect(desktopDirectRuntime.create('before-deadline', events()).offer()).rejects.toThrow('UNAVAILABLE');
+    expect(fake.starts).toBe(attempts);
+    await vi.advanceTimersByTimeAsync(1);
+    await desktopDirectRuntime.create(`after-${cooldownMs}`, events()).offer();
+    expect(fake.starts).toBe(attempts + 1);
+  }
+
+  const stableStarts = fake.starts;
+  await vi.advanceTimersByTimeAsync(60_000);
+  fake.failed!();
+  await desktopDirectRuntime.create('fresh-retry', events()).offer();
+  expect(fake.starts).toBe(stableStarts + 1);
+});
+
+it('routes Agent-Net WebRTC datagrams on the shared isolated capture process and rejects untrusted senders', async () => {
+  const open = vi.fn();
+  const datagram = vi.fn();
+  const closed = vi.fn();
+  const session = desktopAgentNetRtcRuntime.create('rtc-1', { open, datagram, closed });
+  const answer = await session.accept('v=0\r\n', [{ urls: ['stun:stun.cloudflare.com:3478'] }]);
+  expect(answer).toBe('fixture-sdp');
+
+  const receive = fake.handlers.get('agent-net-rtc:host:event')!;
+  expect(() => receive({ trusted: false }, { type: 'open', connection: 'rtc-1' })).toThrow('PERMISSION_DENIED');
+  expect(open).not.toHaveBeenCalled();
+
+  receive({ trusted: true }, { type: 'open', connection: 'rtc-1' });
+  expect(open).toHaveBeenCalledOnce();
+  receive({ trusted: true }, { type: 'datagram', connection: 'rtc-1', frame: Uint8Array.of(0, 7, 8) });
+  expect(datagram).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(0, 7, 8));
+  expect(session.send(Uint8Array.of(0, 9, 10))).toBe(true);
+  expect(fake.commands.at(-1)).toMatchObject({ action: 'send', connection: 'rtc-1' });
 });

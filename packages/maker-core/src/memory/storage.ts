@@ -1,25 +1,4 @@
-/**
- * MemoryStorage — Maker Memory 的文件系统层 (CRUD + frontmatter + MEMORY.md 派生)。
- *
- * 责任边界:
- *  - 文件 IO + frontmatter 解析 + 路径 sanitize + size 校验
- *  - **MEMORY.md 索引由本层自动重建** (write/delete 时同步触发), LLM 永远不直接改 MEMORY.md
- *    → 跟 Claude Code auto-memory "让 LLM 手写索引" 的反 pattern 区分; 解决 "分片改了
- *    但索引没同步" 的常见 bug。
- *  - 不管 SQLite/FTS5 (那是 fts.ts 的事), 不管 BaseAgent / MCP (那是上层的事)。
- *  - 不管 sanitizeWorkdir → directory name 的映射, 调用方传已经准备好的目录绝对路径。
- *
- * 写入路径:
- *  write() → schema 校验 → 撞名/size 检查 → 写 .md 文件 → rebuildIndex() → 返 WriteResult
- *  失败抛 MemoryError (硬错误: schema/撞名/路径非法), 软警告通过 WriteResult.warning 字段
- *  返给调用方 (size 接近上限, 提示 LLM consolidate)。
- *
- * 时序:
- *  同一宿主进程内按目录串行写入与删除，界面版本检查和伙伴工具写入共享互斥。
- *  不宣称保护外部编辑器或其它进程直接修改文件。
- */
-
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import matter from 'gray-matter';
@@ -29,6 +8,7 @@ import {
   DEFAULT_MEMORY_CONFIG,
   isMemoryType,
   MemoryError,
+  PROJECT_MEMORY_HARD_BYTES,
   type MemoryConfig,
   type MemoryFrontmatter,
   type MemoryRecord,
@@ -42,62 +22,73 @@ const INDEX_FILENAME = 'MEMORY.md';
 const META_FILENAME = 'meta.json';
 const SHARD_EXT = '.md';
 const SLUG_REGEX = /^[a-z0-9_-]+$/;
+const EXCLUDED_FREEFORM_FILES = new Set(['README.md', 'USER.md']);
+const LEGACY_EMPTY_INDEX_MARKER = '_(empty — no memories saved yet for this workdir)_';
 
-// Multiple store instances for the same directory must share the mutation queue.
+export function isSafeMemoryMarkdownFilename(filename: string, opts: { allowIndex?: boolean } = {}): boolean {
+  if (!filename || filename.length > 128) return false;
+  if (
+    filename.startsWith('.')
+    || filename.includes('..')
+    || filename.includes('/')
+    || filename.includes('\\')
+    || /[\x00-\x1f\x7f]/.test(filename)
+  ) {
+    return false;
+  }
+  if (!filename.endsWith(SHARD_EXT)) return false;
+  if (EXCLUDED_FREEFORM_FILES.has(filename)) return false;
+  if (filename === INDEX_FILENAME) return opts.allowIndex === true;
+  return filename.slice(0, -SHARD_EXT.length).trim().length > 0;
+}
+
 const mutationQueues = new Map<string, Promise<unknown>>();
 
-/**
- * 把 workdir 绝对路径转成 sanitize 后的目录名 (Claude Code 风格)。
- *  E:\AIWork\xdt-maker  → 'E--AIWork-xdt-maker'
- *  /Users/sam/proj     → 'Users-sam-proj'
- *
- * 用法是 host 算好后传给 MakerMemoryStore: <userData>/maker-memory/<sanitized>/。
- * 不在 storage 里直接拼路径, 保持 storage 的 dir 是 "已就绪的目录" 这一职责单一。
- */
+const BRIEF_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const BRIEF_LOCK_BACKOFF_MS = [10, 20, 40, 80, 160];
+
+async function renameRetryingBriefLocks(from: string, to: string, beforeReplace?: () => void): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    beforeReplace?.();
+    try {
+      await fs.rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const delay = BRIEF_LOCK_BACKOFF_MS[attempt];
+      if (delay === undefined || !code || !BRIEF_LOCK_CODES.has(code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
+async function writeFileNoFollow(target: string, content: string, beforeReplace?: () => void): Promise<void> {
+  const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  await fs.writeFile(tmp, content, { encoding: 'utf8', flag: 'wx' });
+  try {
+    await renameRetryingBriefLocks(tmp, target, beforeReplace);
+  } catch (error) {
+    await fs.unlink(tmp).catch(() => {});
+    throw error;
+  }
+}
+
 export function sanitizeWorkdir(absPath: string): string {
-  // 替换路径分隔符 + 冒号 (Windows 盘符) 为 '-'; 去除前导 '-' 但保留 'E--' 这种
-  // 双 dash (盘符自带 ':' → '-' + '\' → '-')。
   return absPath
     .replace(/[\\/]/g, '-')
     .replace(/:/g, '-')
-    .replace(/^-+/, ''); // 去除最前面的 leading '-' (Unix 路径 / 开头转完是 '-Users-...')
+    .replace(/^-+/, '');
 }
 
-/**
- * Maker Memory 的 store 定位键(scope key)。本地会话直接用 workdir 绝对路径
- * (保持既有存储目录不迁移);SSH remote 会话用 `ssh:<host 段>:<workdir>` 复合键 —
- * 远端路径是远端机器上的字符串,直接当 key 会跟本地同名路径共用一个 store
- * (两台机器各有 /home/me/proj 时记忆互串)。host 段经 encodeURIComponent 编码:
- * 编码后不含 `:`,前缀后的首个 `:` 即边界,(hostId, workdir) → key 是单射 —
- * 裸拼接时 ('/x:/repo','prod') 与 ('/repo','prod:/x') 会撞成同一个 key
- * (review R5 P2);常规 alias 编码前后相同,键仍可读。数据仍存控制端本机,
- * 目录名经 memoryScopeDirName 派生。所有 getStore 调用方 (agent 启动注入 /
- * MCP withStore) 必须统一取键,不得各自拼接——**统一入口是 async 的
- * resolveMemoryScopeKey (scope-resolver.ts)**: 它在本地会话上额外做 git
- * linked-worktree 归一化 (#2379), 本函数保持同步原契约不变。
- */
 export function buildMemoryScopeKey(workingDir: string, remoteHostId?: string | null): string {
   return remoteHostId ? `ssh:${encodeURIComponent(remoteHostId)}:${workingDir}` : workingDir;
 }
 
-/**
- * Cindy Bot 的长期记忆作用域。
- *
- * Bot 可以在多个项目、route 和远端 Host 上工作；用 workingDir 分区会让同一个 Bot
- * 的记忆被切碎，也会让两个 Bot 在同一项目里互相污染。Profile runtime 因此把
- * Bot id 映射成独立且稳定的 scope key，所有 harness prompt 与 cindy_memory MCP
- * 都使用同一个 key。
- */
 export function buildBotMemoryScopeKey(botId: string): string {
   if (!botId.trim()) throw new Error('buildBotMemoryScopeKey: botId required');
   return `bot:${encodeURIComponent(botId.trim())}`;
 }
 
-/**
- * Reverse a Bot memory scope without teaching the generic memory manager about
- * Desktop's Bot Home layout. Invalid/non-Bot keys return null and therefore
- * remain ordinary Maker Memory scopes.
- */
 export function parseBotMemoryScopeKey(scopeKey: string): string | null {
   if (!scopeKey.startsWith('bot:')) return null;
   const encoded = scopeKey.slice('bot:'.length);
@@ -110,19 +101,9 @@ export function parseBotMemoryScopeKey(scopeKey: string): string | null {
   }
 }
 
-/** buildMemoryScopeKey 的远端键前缀。本地键恒为绝对路径, 不会以它开头。 */
 export const SSH_SCOPE_KEY_PREFIX = 'ssh:';
 const BOT_SCOPE_KEY_PREFIX = 'bot:';
 
-/**
- * scope key → 落盘目录名。本地键沿用 sanitizeWorkdir(既有目录不迁移);远端
- * 键不能走有损的 sanitizeWorkdir — `ssh:prod:/repo` 与本地路径 `/ssh/prod:/repo`
- * 会 sanitize 成同一个目录名, 隔离承诺被撞破 (review R4 P2)。远端目录名 =
- * `ssh-<host 可读片段>-<sha256(完整 key) 前 16 hex>`:key 是 (hostId, 路径)
- * 对的单射 (见 buildMemoryScopeKey), hash 因此保证目录唯一性, 且对特殊字符/
- * 超长路径免疫 (定长, Windows MAX_PATH 安全);host 片段 (编码形态, 不含 `:`)
- * 只为肉眼可辨识。
- */
 export function memoryScopeDirName(scopeKey: string): string {
   if (scopeKey.startsWith(BOT_SCOPE_KEY_PREFIX)) {
     const botSegment = scopeKey.slice(BOT_SCOPE_KEY_PREFIX.length);
@@ -135,44 +116,37 @@ export function memoryScopeDirName(scopeKey: string): string {
   return `ssh-${sanitizeWorkdir(hostSegment).slice(0, 24)}-${digest}`;
 }
 
-/** filename = `<type>_<slug>.md`; slug 误带 `<type>_` 前缀会被拒绝 (见 validateNoTypePrefix) */
+function normalizeShardName(raw: string): string {
+  return raw.trim().replace(/\.md$/i, '');
+}
+
+function addressKey(type: MemoryType, raw: string): string {
+  return normalizeShardName(raw).replace(new RegExp(`^(?:${type}[_-])+`), '');
+}
+
 export function buildFilename(type: MemoryType, slug: string): string {
   validateNoTypePrefix(type, slug);
   return `${type}_${slug}${SHARD_EXT}`;
 }
 
-/**
- * 拒绝 slug 上误带的 `<type>_` 前缀 — memory_write 的调用方 (LLM) 常把 type
- * 写进 name, 造成 `feedback_feedback_foo.md` 双前缀分片 (#1652 附带 bug, #205 审计亦命中)。
- * **只报错不剥离**: 剥离会让存量双前缀分片在 update/append/consolidate 时定位错位 —
- * parseFilename 把 `feedback_feedback_foo.md` 的 slug 解析为 `feedback_foo`, 剥离后
- * 定位到 `feedback_foo.md`, 造成 not-found 或静默修改错误分片。报错让调用方传纯 slug,
- * 存量双前缀分片由一次性改名/去重迁移清理 (另行处理)。
- */
 function validateNoTypePrefix(type: MemoryType, slug: string): void {
+  const example = `brief-${type}`;
   if (slug === type) {
     throw new MemoryError(
       'invalid-slug',
-      `slug 不能等于 type 名 "${type}", 请传纯 slug (如 "${type}-brief")`,
+      `slug 不能等于 type 名 "${type}", 请传纯 slug (如 "${example}")`,
     );
   }
-  if (slug.startsWith(`${type}_`)) {
+  if (slug.startsWith(`${type}_`) || slug.startsWith(`${type}-`)) {
+    const stripped = addressKey(type, slug);
+    const suggestion = SLUG_REGEX.test(stripped) && stripped !== type ? stripped : example;
     throw new MemoryError(
       'invalid-slug',
-      `slug "${slug}" 已带 type 前缀 "${type}_", 请传纯 slug (如 "${stripAllTypePrefixes(type, slug) || type + '-brief'}")`,
+      `slug "${slug}" 已带 type 前缀 "${type}${slug[type.length]}", 请传纯 slug (如 "${suggestion}")`,
     );
   }
 }
 
-/** 剥掉 slug 上所有重复的 `<type>_` 前缀 — 错误信息示例必须本身可通过校验 */
-function stripAllTypePrefixes(type: MemoryType, slug: string): string {
-  let out = slug;
-  while (out.startsWith(`${type}_`)) {
-    out = out.slice(type.length + 1);
-  }
-  return out;
-}
-/** 解析 filename 反推 type + slug, 不匹配返 null */
 export function parseFilename(filename: string): { type: MemoryType; slug: string } | null {
   if (!filename.endsWith(SHARD_EXT)) return null;
   if (filename === INDEX_FILENAME) return null;
@@ -196,61 +170,71 @@ export function validateSlug(slug: string, maxLen: number): void {
 }
 
 export interface MemoryStorageMeta {
-  /** workdir 绝对路径 (调用方记录, storage 不解析) */
   absPath: string;
-  /** 首次创建时间 (ISO) */
   createdAt: string;
-  /** 最近一次写/读时间 (ISO) — manager 决定是否更新 */
   lastUsedAt: string;
 }
 
 export class MemoryStorage {
   private indexCache: string | null = null;
-  /**
-   * 派生索引 (MEMORY.md) 失效标记 (review #2388 Codex 23rd P1/P2): shard
-   * write/delete 已落盘但其后的 rebuildIndex 被 owner 边界中止时置位 —
-   * 文件与索引不一致; 下次安全打开 (init) 时 repairIndexIfDirty 惰性修复,
-   * 防止同 owner 后续 session 把 stale 索引读进 system prompt。
-   */
   private derivedIndexDirty = false;
 
   constructor(
-    /** 已就绪的目录绝对路径, e.g. <userData>/maker-memory/<sanitized-workdir>/ */
     public readonly dir: string,
     public readonly config: MemoryConfig = DEFAULT_MEMORY_CONFIG,
-    /**
-     * 文件系统写入前守卫 (review #2388 Codex 8th P1): write 内部在真正写盘前
-     * 有 await (tryReadRaw 读现有文件判 mode), 边界可在此窗口发生 — 必须在该
-     * await 之后、fs.writeFile 之前复核 owner scope, 否则直接调用方 (如 Pi
-     * compaction 经 manager.write, withStore 后置检查之外) 会把写入落到旧
-     * owner 根后报成功。由 store 透传 manager 注入的 scopeCheck。
-     */
     private readonly beforeFileWrite?: () => void,
+    private readonly nativeFileEdits = false,
   ) {}
 
-  /** mkdir -p + 写 meta.json (如缺失). 幂等。 */
   async init(absWorkdir: string): Promise<void> {
-    await fs.mkdir(this.dir, { recursive: true });
-    const metaPath = path.join(this.dir, META_FILENAME);
-    try {
-      await fs.access(metaPath);
-    } catch {
-      // 首次打开副作用也 fail-closed (review #2388 Codex 16th P1): 异步初始化
-      // 期间边界发生, 不得在旧 owner 下创建 meta.json。
-      this.beforeFileWrite?.();
-      const meta: MemoryStorageMeta = {
-        absPath: absWorkdir,
-        createdAt: new Date().toISOString(),
-        lastUsedAt: new Date().toISOString(),
-      };
-      await fs.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
-    }
+    return this.mutate(() => this.initLocked(absWorkdir));
   }
 
-  /**
-   * 列出所有 memory 分片 (含 frontmatter + body)。MEMORY.md / meta.json 自动跳过。
-   * 损坏文件 (frontmatter 缺失 / type 非法) 跳过 + 不抛错 — 不让单个坏文件拖垮全量列表。
-   */
+  private async initLocked(absWorkdir: string): Promise<void> {
+    await fs.mkdir(this.dir, { recursive: true });
+    const metaPath = path.join(this.dir, META_FILENAME);
+    if (await fs.access(metaPath).then(() => true, () => false)) return;
+    this.beforeFileWrite?.();
+    const meta: MemoryStorageMeta = {
+      absPath: absWorkdir,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: new Date().toISOString(),
+    };
+    await writeFileNoFollow(metaPath, JSON.stringify(meta, null, 2), this.beforeFileWrite);
+  }
+
+  async serializeInitialization(run: (initializeStorage: (absWorkdir: string) => Promise<void>) => Promise<void>): Promise<void> {
+    return this.mutate(() => run(async (absWorkdir) => {
+      await this.initLocked(absWorkdir);
+      if (!this.nativeFileEdits) {
+        await this.rebuildIndexLocked();
+      }
+    }));
+  }
+
+  async statEntries(): Promise<Map<string, { mtimeMs: number; size: number }>> {
+    const stats = new Map<string, { mtimeMs: number; size: number }>();
+    let entries: string[];
+    try {
+      entries = await fs.readdir(this.dir);
+    } catch (e) {
+      if (isENOENT(e)) return stats;
+      throw new MemoryError('io-error', `readdir failed: ${(e as Error).message}`);
+    }
+    for (const entry of entries) {
+      if (entry === INDEX_FILENAME || entry === META_FILENAME) continue;
+      if (!entry.endsWith(SHARD_EXT)) continue;
+      if (this.nativeFileEdits ? !isSafeMemoryMarkdownFilename(entry) : !parseFilename(entry)) continue;
+      try {
+        const st = await fs.lstat(path.join(this.dir, entry));
+        if (!st.isFile() || st.isSymbolicLink()) continue;
+        stats.set(entry, { mtimeMs: st.mtimeMs, size: st.size });
+      } catch {
+      }
+    }
+    return stats;
+  }
+
   async list(): Promise<MemoryRecord[]> {
     let entries: string[];
     try {
@@ -263,16 +247,13 @@ export class MemoryStorage {
     for (const entry of entries) {
       if (entry === INDEX_FILENAME || entry === META_FILENAME) continue;
       if (!entry.endsWith(SHARD_EXT)) continue;
-      const parsed = parseFilename(entry);
-      if (!parsed) continue;
+      if (this.nativeFileEdits ? !isSafeMemoryMarkdownFilename(entry) : !parseFilename(entry)) continue;
       try {
         const rec = await this.readRecord(entry);
         if (rec) records.push(rec);
       } catch {
-        // 单个坏文件跳过, 由 review 工具后续清理
       }
     }
-    // 按 type 分组, 同 type 内按 slug 升序 → MEMORY.md 索引可读性
     records.sort((a, b) => {
       if (a.frontmatter.type !== b.frontmatter.type) {
         return a.frontmatter.type.localeCompare(b.frontmatter.type);
@@ -282,7 +263,6 @@ export class MemoryStorage {
     return records;
   }
 
-  /** 读单条; 不存在抛 not-found; 损坏抛 invalid-frontmatter */
   async read(filename: string): Promise<MemoryRecord> {
     this.assertSafeFilename(filename);
     const rec = await this.readRecord(filename);
@@ -290,24 +270,48 @@ export class MemoryStorage {
     return rec;
   }
 
-  /**
-   * 写入. mode 语义:
-   *  - 'create' (默认): 撞名抛 already-exists
-   *  - 'update'       : 覆盖, 不存在抛 not-found
-   *  - 'append'       : 追加 body 到现有末尾, 不存在抛 not-found
-   *
-   * 写完自动重建 MEMORY.md。返 WriteResult.warning:
-   *  - 'shard-size-exceeded' : 写完后 body 超 maxShardBytes (软上限)
-   *  - 'index-size-exceeded' : 重建后 MEMORY.md 超 maxIndexBytes (软上限)
-   * 软警告 = 写入仍成功; warningDetail 附当前字节/软上限/硬上限,
-   * 调用方据此判断超了多少再决定不动 / 微剪 / consolidate。
-   */
   async write(opts: WriteOptions): Promise<WriteResult> {
-    this.validateOpts(opts);
-    return this.mutate(() => this.writeFile(opts, buildFilename(opts.type, opts.name)));
+    const normalized: WriteOptions = { ...opts, name: normalizeShardName(opts.name) };
+    this.validateOpts(normalized);
+    return this.mutate(async () => {
+      const filename = await this.resolveFilename(normalized.type, opts.name);
+      return this.writeFile(normalized, filename);
+    });
   }
 
-  /** Edit a known file in place, including legacy names rejected for new shards. */
+  async resolveFilename(type: MemoryType, rawName: string): Promise<string> {
+    if (!isMemoryType(type)) {
+      throw new MemoryError('invalid-type', `type 必须是 user/feedback/project/reference, 收到 "${type}"`);
+    }
+    const supplied = rawName.trim().replace(/\.md$/i, '.md');
+    const explicit = supplied.endsWith('.md') ? parseFilename(supplied) : null;
+    if (explicit && explicit.type !== type) {
+      throw new MemoryError(
+        'invalid-type',
+        `文件名 "${supplied}" 属于 type "${explicit.type}", 与传入的 type "${type}" 不符`,
+      );
+    }
+    const name = supplied.replace(/\.md$/, '');
+    if (!SLUG_REGEX.test(name)) {
+      throw new MemoryError('invalid-slug', `slug 只允许 [a-z0-9_-], 收到 "${name}"`);
+    }
+    const key = addressKey(type, name);
+    validateSlug(key, this.config.maxSlugLen);
+    const matches = (await fs.readdir(this.dir))
+      .filter((filename) => parseFilename(filename)?.type === type)
+      .filter((filename) => addressKey(type, filename) === key);
+    if (explicit) return supplied;
+    if (matches.length > 1) {
+      throw new MemoryError(
+        'ambiguous-address',
+        `多个分片都指向 "${key}": ${matches.join(', ')}; ` +
+          '请传完整文件名（含 .md），或先重命名其中一个',
+      );
+    }
+    if (matches.length === 1) return matches[0];
+    return buildFilename(type, name);
+  }
+
   async update(
     filename: string,
     expectedUpdatedAt: string,
@@ -315,11 +319,72 @@ export class MemoryStorage {
   ): Promise<MemoryRecord> {
     return this.mutate(async () => {
       const current = await this.checkVersion(filename, expectedUpdatedAt);
+      if (this.nativeFileEdits && (filename === INDEX_FILENAME || !current.hasFrontmatter || current.freeform)) {
+        const maxBytes = Math.max(this.config.hardShardBytes, PROJECT_MEMORY_HARD_BYTES);
+        if (Buffer.byteLength(changes.body, 'utf8') > maxBytes) {
+          throw new MemoryError('shard-too-large', `body ${Buffer.byteLength(changes.body, 'utf8')} bytes > 上限 ${maxBytes}`);
+        }
+        const fullPath = path.join(this.dir, filename);
+        let fileText: string;
+        if (filename === INDEX_FILENAME) {
+          fileText = `${changes.body.trimEnd()}\n`;
+        } else if (!current.hasFrontmatter) {
+          const trimmedBody = changes.body.trim();
+          const cleanTitle = changes.title.replace(/\r?\n/g, ' ').trim();
+          const hasH1 = /^#\s+[^\r\n]*/.test(trimmedBody);
+          fileText = hasH1
+            ? `${trimmedBody.replace(/^#\s+[^\r\n]*/, () => `# ${cleanTitle}`)}\n`
+            : `# ${cleanTitle}\n\n${trimmedBody}\n`;
+        } else {
+          let existingData: Record<string, unknown> = {};
+          try {
+            const rawExisting = await fs.readFile(fullPath, 'utf8');
+            const parsedExisting = matter(rawExisting);
+            if (parsedExisting.data && typeof parsedExisting.data === 'object') {
+              existingData = { ...(parsedExisting.data as Record<string, unknown>) };
+            }
+          } catch {
+          }
+          const nextUpdatedAt = new Date(Math.max(Date.now(), (Date.parse(current.frontmatter.updatedAt) || 0) + 1)).toISOString();
+          const nextFrontmatter: Record<string, unknown> = {
+            ...existingData,
+            title: changes.title,
+            description: changes.description,
+            ...(existingData.type !== undefined || !current.freeform ? { type: existingData.type ?? current.frontmatter.type } : {}),
+            updatedAt: nextUpdatedAt,
+            ...(existingData.bodyLength !== undefined ? { bodyLength: changes.body.length } : {}),
+          };
+          fileText = matter.stringify({ content: changes.body }, nextFrontmatter);
+        }
+        this.beforeFileWrite?.();
+        await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
+        this.beforeFileWrite?.();
+        return this.read(filename);
+      }
       await this.writeFile({
         ...changes, type: current.frontmatter.type, name: current.slug, mode: 'update',
       }, filename);
-      // Return the revision this edit wrote, never a subsequent tool write.
       return this.read(filename);
+    });
+  }
+
+  async writeRaw(filename: string, raw: string): Promise<void> {
+    this.assertSafeFilename(filename);
+    const maxBytes = Math.max(this.config.hardShardBytes, PROJECT_MEMORY_HARD_BYTES);
+    if (Buffer.byteLength(raw, 'utf8') > maxBytes) {
+      throw new MemoryError('shard-too-large', `raw ${Buffer.byteLength(raw, 'utf8')} bytes > 上限 ${maxBytes}`);
+    }
+    return this.mutate(async () => {
+      await fs.mkdir(this.dir, { recursive: true });
+      this.beforeFileWrite?.();
+      await writeFileNoFollow(path.join(this.dir, filename), raw, this.beforeFileWrite);
+      if (filename === INDEX_FILENAME) {
+        this.indexCache = raw;
+      } else if (!this.nativeFileEdits) {
+        this.guardAfterMutation();
+        await this.rebuildIndexLocked();
+      }
+      this.beforeFileWrite?.();
     });
   }
 
@@ -371,8 +436,6 @@ export class MemoryStorage {
         throw new MemoryError('not-found', `${filename} 不存在; 用 mode:'create' 新建`);
       }
       const parsed = parseRawShard(existing, filename);
-      // Editing an imported shard must not silently downgrade its exact-body
-      // format; import retries still need to detect whitespace-only edits.
       preserveBody ||= parsed.frontmatter.bodyLength !== undefined;
       if (mode === 'append') {
         nextBody = `${parsed.body.trimEnd()}\n\n${opts.body}`;
@@ -381,31 +444,28 @@ export class MemoryStorage {
         title: opts.title || parsed.frontmatter.title,
         description: opts.description || parsed.frontmatter.description,
         type: opts.type,
-        // A second write in the same millisecond must still invalidate old editors.
         updatedAt: new Date(Math.max(Date.now(), (Date.parse(parsed.frontmatter.updatedAt) || 0) + 1)).toISOString(),
       };
     }
 
-    // size 硬上限校验 (写之前)
-    if (Buffer.byteLength(nextBody, 'utf8') > this.config.hardShardBytes) {
+    const hardLimit = this.nativeFileEdits
+      ? Math.max(this.config.hardShardBytes, PROJECT_MEMORY_HARD_BYTES)
+      : this.config.hardShardBytes;
+    if (Buffer.byteLength(nextBody, 'utf8') > hardLimit) {
       throw new MemoryError(
         'shard-too-large',
-        `body ${Buffer.byteLength(nextBody, 'utf8')} bytes > 硬上限 ${this.config.hardShardBytes}`,
+        `body ${Buffer.byteLength(nextBody, 'utf8')} bytes > 硬上限 ${hardLimit}`,
       );
     }
 
     if (preserveBody) nextFrontmatter.bodyLength = nextBody.length;
     const fileText = matter.stringify({ content: nextBody }, nextFrontmatter);
-    // tryReadRaw 的 await 窗口后、真正写盘前复核 owner scope (review #2388
-    // Codex 8th P1): 边界不得把 shard 写入旧 owner 根。
     this.beforeFileWrite?.();
-    await fs.writeFile(fullPath, fileText, 'utf8');
-    // shard write 后、索引重建前复核 (review #2388 Codex 12th P1): writeFile
-    // await 期间边界可能发生, 不得继续在旧 owner 下 rebuildIndex / 返回成功。
-    // not-ready 时文件已落盘但 MEMORY.md 未更新 → 标记派生索引 dirty (Codex 23rd)。
-    this.guardAfterMutation();
-    await this.rebuildIndex();
-    // rebuildIndex 自身多次 await 后、返回前复核 (review #2388 Codex 13th P1)。
+    await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
+    if (!this.nativeFileEdits) {
+      this.guardAfterMutation();
+      await this.rebuildIndexLocked();
+    }
     this.beforeFileWrite?.();
 
     const result: WriteResult = { ok: true, filename };
@@ -427,8 +487,6 @@ export class MemoryStorage {
   private async deleteFile(filename: string): Promise<void> {
     this.assertSafeFilename(filename);
     const fullPath = path.join(this.dir, filename);
-    // 删除前复核 (review #2388 Codex 14th P1): 单次预检只保护 delete 开始瞬间,
-    // 边界在 fs.unlink / rebuildIndex 之间发生仍会删旧 owner 文件并重建索引。
     this.beforeFileWrite?.();
     try {
       await fs.unlink(fullPath);
@@ -436,20 +494,15 @@ export class MemoryStorage {
       if (isENOENT(e)) throw new MemoryError('not-found', `${filename} 不存在`);
       throw new MemoryError('io-error', `unlink failed: ${(e as Error).message}`);
     }
-    // unlink 后复核 — await 窗口后边界可能发生, 不得继续在旧 owner 下重建索引。
-    // not-ready 时文件已删但 MEMORY.md 仍列出 → 标记派生索引 dirty (Codex 23rd)。
-    this.guardAfterMutation();
-    await this.rebuildIndex();
-    // rebuildIndex 内部多次 await 后、返回前复核。
+    if (!this.nativeFileEdits) {
+      this.guardAfterMutation();
+      await this.rebuildIndexLocked();
+    } else if (filename === INDEX_FILENAME) {
+      this.indexCache = '';
+    }
     this.beforeFileWrite?.();
   }
 
-  /**
-   * 变更后复核辅助 (review #2388 Codex 23rd P1/P2): shard 已落盘但其后
-   * rebuildIndex 被 owner 边界中止 → 文件与 MEMORY.md 不一致, 标记派生索引
-   * dirty; 下次安全打开 (init) 时 repairIndexIfDirty 惰性重建, 防止同 owner
-   * 后续 session 把 stale 索引读进 system prompt。
-   */
   private guardAfterMutation(): void {
     try {
       this.beforeFileWrite?.();
@@ -467,20 +520,23 @@ export class MemoryStorage {
     this.indexCache = null;
   }
 
-  /** 派生索引 (MEMORY.md) 是否因中止的写/删而失效 */
   isIndexDirty(): boolean {
     return this.derivedIndexDirty;
   }
 
-  /** 惰性修复: 上次变更被边界中止 → 重建 MEMORY.md 恢复一致 (幂等) */
   async repairIndexIfDirty(): Promise<void> {
     if (!this.derivedIndexDirty) return;
     await this.rebuildIndex();
     this.derivedIndexDirty = false;
   }
 
-  /** 当前 MEMORY.md 内容 (索引文本, 给 system prompt 拼). 不存在返空串 */
   async getIndex(): Promise<string> {
+    if (this.nativeFileEdits) {
+      const raw = await this.tryReadRaw(path.join(this.dir, INDEX_FILENAME));
+      if (!raw) return '';
+      const trimmed = raw.trim();
+      return !trimmed || trimmed.includes(LEGACY_EMPTY_INDEX_MARKER) ? '' : raw;
+    }
     if (this.indexCache !== null) return this.indexCache;
     try {
       this.indexCache = await fs.readFile(path.join(this.dir, INDEX_FILENAME), 'utf8');
@@ -494,23 +550,14 @@ export class MemoryStorage {
     }
   }
 
-  /**
-   * 重建 MEMORY.md (从所有分片 frontmatter 派生). 调用方一般不直接用 — write/delete 自动触发。
-   * 索引格式:
-   *   # Memory Index
-   *
-   *   ## user
-   *   - [user_xxx.md] 用户偏好 — 一行 hook description
-   *   ...
-   *
-   *   ## feedback
-   *   ...
-   */
   async rebuildIndex(): Promise<void> {
+    return this.mutate(() => this.rebuildIndexLocked());
+  }
+
+  private async rebuildIndexLocked(): Promise<void> {
     try {
       await this.rebuildIndexInner();
     } catch (e) {
-      // 重建被 owner 边界中止 → 索引未更新, 标记 dirty (review #2388 Codex 23rd)
       if (e instanceof MemoryError && e.code === 'not-ready') {
         this.markIndexDirty();
       }
@@ -530,10 +577,6 @@ export class MemoryStorage {
     if (records.length === 0) {
       lines.push('_(empty — no memories saved yet for this workdir)_', '');
     } else {
-      // 固定顺序 user → feedback → project → reference。**只列 curated 类型** ——
-      // `digest`(系统内部,如 pi 压缩摘要)故意排除:进 FTS 可 memory_search,但不进
-      // MEMORY.md、不进 system prompt(见 types.ts MEMORY_TYPES 注释)。新增 curated
-      // 类型时改 CURATED_MEMORY_TYPES;不要把 digest 加进来。
       for (const type of CURATED_MEMORY_TYPES) {
         const items = grouped.get(type);
         if (!items || items.length === 0) continue;
@@ -545,26 +588,21 @@ export class MemoryStorage {
       }
     }
     const content = lines.join('\n');
-    // 索引写盘前复核 (review #2388 Codex 13th P1): rebuildIndex 自身有多次
-    // awaited shard reads, 边界不得在旧 owner 下重写 MEMORY.md。
     this.beforeFileWrite?.();
-    await fs.writeFile(path.join(this.dir, INDEX_FILENAME), content, 'utf8');
+    await writeFileNoFollow(path.join(this.dir, INDEX_FILENAME), content, this.beforeFileWrite);
     this.indexCache = content;
   }
 
-  /** 当前索引字节数 (UI / warning 用) */
   async getIndexSize(): Promise<number> {
     const content = await this.getIndex();
     return Buffer.byteLength(content, 'utf8');
   }
 
-  // ── 内部 helper ────────────────────────────────────────────────────────────
-
   private validateOpts(opts: WriteOptions): void {
     if (!isMemoryType(opts.type)) {
       throw new MemoryError('invalid-type', `type 必须是 user/feedback/project/reference, 收到 "${opts.type}"`);
     }
-    validateSlug(opts.name, this.config.maxSlugLen);
+    validateSlug(addressKey(opts.type, opts.name), this.config.maxSlugLen);
     if (!opts.title || opts.title.length === 0) {
       throw new MemoryError('invalid-frontmatter', 'title 必填');
     }
@@ -589,8 +627,14 @@ export class MemoryStorage {
   }
 
   private assertSafeFilename(filename: string): void {
-    if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
+    if (filename.includes('..') || filename.includes('/') || filename.includes('\\') || filename.includes('\0')) {
       throw new MemoryError('path-traversal', `非法文件名: "${filename}"`);
+    }
+    if (this.nativeFileEdits) {
+      if (!isSafeMemoryMarkdownFilename(filename, { allowIndex: true })) {
+        throw new MemoryError('invalid-filename', `非法记忆文件名: "${filename}"`);
+      }
+      return;
     }
     const parsed = parseFilename(filename);
     if (!parsed) {
@@ -600,39 +644,59 @@ export class MemoryStorage {
 
   private async readRecord(filename: string): Promise<MemoryRecord | null> {
     const parsed = parseFilename(filename);
-    if (!parsed) return null;
+    const allowFreeform = this.nativeFileEdits && isSafeMemoryMarkdownFilename(filename, { allowIndex: true });
+    if (!parsed && !allowFreeform) return null;
     const fullPath = path.join(this.dir, filename);
-    const raw = await this.tryReadRaw(fullPath);
-    if (!raw) return null;
-    const shard = parseRawShard(raw, filename);
-    if (!shard) return null;
+    const loaded = await this.tryReadRawWithStat(fullPath);
+    if (!loaded) return null;
+    const { raw, mtimeMs } = loaded;
+    if (parsed) {
+      try {
+        const shard = parseRawShard(raw, filename);
+        return {
+          filename,
+          slug: parsed.slug,
+          frontmatter: shard.frontmatter,
+          body: shard.body,
+          sizeBytes: Buffer.byteLength(raw, 'utf8'),
+          freeform: false,
+          hasFrontmatter: true,
+        };
+      } catch (error) {
+        if (!allowFreeform) throw error;
+      }
+    }
+    const fallback = parseFreeformShard(raw, filename, mtimeMs, this.config);
     return {
       filename,
-      slug: parsed.slug,
-      frontmatter: shard.frontmatter,
-      body: shard.body,
+      slug: parsed ? parsed.slug : filename.slice(0, -SHARD_EXT.length),
+      frontmatter: fallback.frontmatter,
+      body: fallback.body,
       sizeBytes: Buffer.byteLength(raw, 'utf8'),
+      freeform: true,
+      hasFrontmatter: fallback.hasFrontmatter,
     };
   }
 
   private async tryReadRaw(fullPath: string): Promise<string | null> {
+    return (await this.tryReadRawWithStat(fullPath))?.raw ?? null;
+  }
+
+  private async tryReadRawWithStat(fullPath: string): Promise<{ raw: string; mtimeMs: number } | null> {
     try {
-      return await fs.readFile(fullPath, 'utf8');
+      const st = await fs.lstat(fullPath);
+      if (st.isSymbolicLink() || !st.isFile()) return null;
+      const raw = await fs.readFile(fullPath, 'utf8');
+      return { raw, mtimeMs: st.mtimeMs };
     } catch (e) {
       if (isENOENT(e)) return null;
       throw new MemoryError('io-error', `read failed: ${(e as Error).message}`);
     }
   }
 
-  /**
-   * 重算某分片的软警告 (含索引侧)。分片侧读盘; 索引侧走 indexCache —
-   * 本实例的 write/delete 都会刷新缓存, 因此反映的是**本实例视角**的最新状态;
-   * 若 MEMORY.md 被其他实例/进程改写, 索引侧评估可能滞后。
-   * consolidate 删源后索引已变小, 写入时点的警告可能失真 — 收尾用本方法重算。
-   */
   async assessWarning(filename: string): Promise<WriteWarningDetail | undefined> {
     const rec = await this.read(filename);
-    await this.getIndex(); // 确保 indexCache 就绪 (新实例上也能评估索引侧)
+    await this.getIndex();
     return this.computeWarning(rec.body);
   }
 
@@ -646,7 +710,6 @@ export class MemoryStorage {
         hardLimitBytes: this.config.hardShardBytes,
       };
     }
-    // 索引刚被 rebuildIndex 写过, 直接读 cache
     const indexBytes =
       this.indexCache !== null ? Buffer.byteLength(this.indexCache, 'utf8') : 0;
     if (indexBytes > this.config.maxIndexBytes) {
@@ -659,8 +722,6 @@ export class MemoryStorage {
     return undefined;
   }
 }
-
-// ── 模块级工具 ─────────────────────────────────────────────────────────────
 
 interface ParsedShard {
   frontmatter: MemoryFrontmatter;
@@ -684,12 +745,76 @@ function parseRawShard(raw: string, filenameForErr: string): ParsedShard {
       updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
       ...(Number.isSafeInteger(data.bodyLength) && data.bodyLength! >= 0 ? { bodyLength: data.bodyLength } : {}),
     },
-    // gray-matter appends one newline. Remove only that exact serialization
-    // suffix; an external edit must never be truncated to a stale length.
     body: Number.isSafeInteger(data.bodyLength) && data.bodyLength! >= 0
       ? (parsed.content.length === data.bodyLength! + 1 && parsed.content.endsWith('\n')
         ? parsed.content.slice(0, -1) : parsed.content)
       : parsed.content.trim(),
+  };
+}
+
+function inferFreeformType(filename: string, rawType: unknown): MemoryType {
+  if (isMemoryType(rawType)) return rawType;
+  const stem = filename.replace(/\.md$/i, '').toLowerCase();
+  const prefix = /^(user|feedback|project|reference)(?:[_-]|$)/.exec(stem)?.[1];
+  if (prefix && isMemoryType(prefix)) return prefix;
+  return 'project';
+}
+
+function parseFreeformShard(
+  raw: string,
+  filename: string,
+  mtimeMs: number,
+  config: MemoryConfig,
+): ParsedShard & { hasFrontmatter: boolean } {
+  let data: Partial<MemoryFrontmatter> = {};
+  let content = raw;
+  let hasFrontmatter = false;
+  if (/^---\r?\n/.test(raw)) {
+    try {
+      const parsed = matter(raw);
+      if (parsed.data && typeof parsed.data === 'object' && Object.keys(parsed.data).length > 0) {
+        hasFrontmatter = true;
+        data = parsed.data as Partial<MemoryFrontmatter>;
+        content = parsed.content;
+      }
+    } catch {
+      hasFrontmatter = false;
+      content = raw;
+    }
+  }
+  const trimmedBody = content.trim();
+  const headingMatch = /^#\s+(.+?)\s*$/m.exec(trimmedBody);
+  const stemTitle = filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
+  const rawTitle = typeof data.title === 'string' && data.title.trim()
+    ? data.title.trim()
+    : headingMatch?.[1]?.trim() || stemTitle;
+  const title = rawTitle.replace(/\s+/g, ' ').slice(0, config.maxTitleLen).trim() || stemTitle;
+  const firstLine = trimmedBody
+    .replace(/^#+\s+/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean) ?? title;
+  const rawDescription = typeof data.description === 'string' && data.description.trim()
+    ? data.description.replace(/[\r\n]+/g, ' ').trim()
+    : firstLine.replace(/[\r\n]+/g, ' ').trim();
+  const description = rawDescription.slice(0, config.maxDescriptionLen).trim() || title;
+  const updatedAt = typeof data.updatedAt === 'string' && data.updatedAt.trim()
+    ? data.updatedAt.trim()
+    : new Date(Number.isFinite(mtimeMs) ? mtimeMs : Date.now()).toISOString();
+  return {
+    hasFrontmatter,
+    frontmatter: {
+      title,
+      description,
+      type: inferFreeformType(filename, data.type),
+      updatedAt,
+      ...(Number.isSafeInteger(data.bodyLength) && data.bodyLength! >= 0 ? { bodyLength: data.bodyLength } : {}),
+    },
+    body: Number.isSafeInteger(data.bodyLength) && data.bodyLength! >= 0
+      ? (content.length === data.bodyLength! + 1 && content.endsWith('\n')
+        ? content.slice(0, -1) : content)
+      : trimmedBody,
   };
 }
 

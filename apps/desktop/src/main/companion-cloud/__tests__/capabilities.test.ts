@@ -20,16 +20,16 @@ describe('portable companion capabilities', () => {
     const config = { mcpServers: ['mcp-1', 'mcp-2', 'mcp-3'], mcpServerNames: { 'mcp-2': 'Old name', 'mcp-3': 'From before', stray: 'x' } };
     const value = portableCompanionCapabilities(config, null, { 'mcp-1': 'Docs', 'mcp-2': 'New name', other: 'y' });
     expect(value.mcpServerNames).toEqual({ 'mcp-1': 'Docs', 'mcp-2': 'New name', 'mcp-3': 'From before' });
-    // Read back from the cloud defensively, and handed to the profile for display.
     expect(parseCompanionCapabilities({ mcpServers: ['a'], mcpServerNames: { a: ' Wiki ', b: 'unreferenced', c: 3 } })?.mcpServerNames).toEqual({ a: 'Wiki' });
     expect(parseCompanionCapabilities({ mcpServers: ['a'] })).toEqual({ mcpServers: ['a'] });
-    expect(companionCapabilitiesPatch({ mcpServers: ['a'], mcpServerNames: { a: 'Wiki' } }, { chain: [], task: null })).toMatchObject({ mcpServers: ['a'], mcpServerNames: { a: 'Wiki' } });
+    expect(companionCapabilitiesPatch({ mcpServers: ['a'], mcpServerNames: { a: 'Wiki' } })).toMatchObject({ mcpServers: ['a'], mcpServerNames: { a: 'Wiki' } });
   });
 
   it('carries only the model chain the owner chose, without routes that run on another computer', () => {
     const chosen = [route('m1'), route('m2', { agentDeviceId: 'phone-1' })];
     expect(portableCompanionCapabilities({}, chosen).modelChain).toEqual([route('m1')]);
-    // Following the default is not a choice to carry: the new computer follows its own default.
+    expect(portableCompanionCapabilities({}, [route('m1', { modelGroup: 'night' })]).modelChain).toEqual([route('m1')]);
+    expect(parseCompanionCapabilities({ modelChain: [route('m1', { modelGroup: 'night' })] })?.modelChain).toEqual([route('m1')]);
     expect(portableCompanionCapabilities({}, null)).toEqual({});
     expect(portableCompanionCapabilities({ taskModelOverride: route('t1') }, null).taskModel).toEqual(route('t1'));
     expect(portableCompanionCapabilities({ taskModelOverride: route('t1', { agentDeviceId: 'x' }) }, null).taskModel).toBeUndefined();
@@ -46,26 +46,20 @@ describe('portable companion capabilities', () => {
 });
 
 describe('companionCapabilitiesPatch', () => {
-  it('keeps references this computer lacks, and carries the usable model chain as the explicit choice', () => {
+  it('keeps references this computer lacks, and follows this computer\'s default model', () => {
     const patch = companionCapabilitiesPatch({ skills: ['missing-here'], mcpServers: ['mcp-1'], mcpMode: 'allowlist', memory: false,
-      modelChain: [route('m1'), route('m2')] }, { chain: [route('m2')], task: null });
+      modelChain: [route('m1'), route('m2')] });
     expect(patch).toMatchObject({ skills: ['missing-here'], mcpServers: ['mcp-1'], mcpMode: 'allowlist', memory: false,
-      model: 'm2', modelChain: [route('m2')], modelChainOverride: [route('m2')] });
+      modelOverride: null, modelChainOverride: null });
+    expect(patch).not.toHaveProperty('modelChain');
     expect(patch).not.toHaveProperty('permissions');
-  });
-
-  it('follows this computer\'s default model when none of the saved routes is usable', () => {
-    expect(companionCapabilitiesPatch({ modelChain: [route('m1')] }, { chain: [], task: null }))
-      .toEqual({ modelOverride: null, modelChainOverride: null, taskModelOverride: null });
-    expect(companionCapabilitiesPatch({ taskModel: route('t1') }, { chain: [], task: null })).toMatchObject({ taskModelOverride: null });
-    expect(companionCapabilitiesPatch({ taskModel: route('t1') }, { chain: [], task: route('t1') })).toMatchObject({ taskModelOverride: route('t1') });
+    expect(companionCapabilitiesPatch({ taskModel: route('t1') })).toMatchObject({ taskModelOverride: route('t1') });
   });
 
   it('clears the model and task-model choices a copy kept from an earlier stay when the cloud value names none', () => {
-    // The main computer follows its default (or cleared its task model): a stale local override must not survive.
-    expect(companionCapabilitiesPatch({ memory: true }, { chain: [], task: null }))
+    expect(companionCapabilitiesPatch({ memory: true }))
       .toEqual({ memory: true, modelOverride: null, modelChainOverride: null, taskModelOverride: null });
-    expect(companionCapabilitiesPatch({ modelChain: [route('m1')] }, { chain: [route('m1')], task: null }))
-      .toMatchObject({ modelChainOverride: [route('m1')], taskModelOverride: null });
+    expect(companionCapabilitiesPatch({ modelChain: [route('m1')] }))
+      .toMatchObject({ modelChainOverride: null, taskModelOverride: null });
   });
 });

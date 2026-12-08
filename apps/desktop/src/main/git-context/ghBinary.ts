@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { installedTool } from '../managed-tools/installer.js';
+import { installedTool } from '../managed-tools/installed.js';
 import { ghArtifact } from './ghArtifact.js';
 
 let managedRoot: string | undefined;
@@ -29,6 +29,34 @@ export function systemGhBinary(
     ],
   };
   return candidates[platform]?.find(exists) ?? (platform === 'win32' ? 'gh.exe' : 'gh');
+}
+
+export function exposeManagedGhOnPath(
+  root: string,
+  executable: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const key =
+    Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ??
+    (platform === 'win32' ? 'Path' : 'PATH');
+  const directory = paths.dirname(executable);
+  const previousGenerations = paths.join(root, 'tools', 'gh-');
+  const raw = env[key] ?? '';
+  const entries = (raw === '' ? [] : raw.split(paths.delimiter)).filter(
+    (entry) => entry === directory || !entry.startsWith(previousGenerations),
+  );
+  if (!entries.includes(directory)) entries.push(directory);
+  env[key] = entries.join(paths.delimiter);
+}
+
+export async function exposeInstalledManagedGh(): Promise<void> {
+  const root = managedRoot;
+  const artifact = ghArtifact(process.platform, process.arch);
+  if (!root || !artifact) return;
+  const installed = await installedTool(root, artifact);
+  if (installed && managedRoot === root) exposeManagedGhOnPath(root, installed);
 }
 
 export async function resolveGhBinary(): Promise<string> {

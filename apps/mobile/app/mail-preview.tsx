@@ -1,3 +1,4 @@
+import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
@@ -36,9 +37,8 @@ export default function MailPreviewScreen() {
   const url = typeof params.url === 'string' ? params.url : '';
   const { t, i18n } = useTranslation(), styles = useThemedStyles(makeStyles), router = useRouter();
   const { mode, colors } = useTheme(), insets = useSafeAreaInsets();
-  const scroll = useRef<ScrollView>(null), offset = useRef(0), userScrolled = useRef(false);
+  const scroll = useRef<ScrollViewInstance>(null), offset = useRef(0), userScrolled = useRef(false);
   const keyboard = useMobileKeyboardState();
-  // Standalone drafts edit inside this page: keep the caret above the keyboard like the chat list does.
   const revealRect = useCallback((rect: { top: number; bottom: number }) => {
     const view = scroll.current;
     if (!view) return;
@@ -72,7 +72,6 @@ export default function MailPreviewScreen() {
   }, [binding, invoke, status]);
   const current = result?.binding === binding ? result : undefined, mail = current?.message;
   const resolvedProvider = current?.providerId;
-  // Other messages in the thread use the reader that opened this one, like Desktop.
   const read = useCallback<ReadMail>(async (messageUrl, opened) => {
     const resource = await getRemoteResource(invoke, { deviceId, deviceName: deviceId },
       { collectionId: 'mail-messages', kind: 'message', id: JSON.stringify([sessionId, messageUrl, true]) }, undefined, ['mail-message'],
@@ -148,8 +147,6 @@ function ReplyButton({ label, Icon, onPress }: { label: string; Icon: typeof Rep
   </Pressable>;
 }
 
-/** Chronological, like Desktop: the opened message is shown in full; others are one
- * tap away and read only when the user asks, so hidden bodies are never fetched. */
 function MailThread({ mail, deviceId, read, language, onSelectedLayout }: { mail: MailMessage; deviceId: string; read: ReadMail; language: string; onSelectedLayout?: (y: number) => void }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles);
   const [revealed, setRevealed] = useState<Set<string>>(() => new Set());
@@ -174,10 +171,9 @@ function MailThread({ mail, deviceId, read, language, onSelectedLayout }: { mail
     const summary = messages[i++];
     const selected = summary.messageId === mail.messageId;
     rows.push(<View key={summary.messageId} onLayout={selected && selectedIndex > 0 ? (event: LayoutChangeEvent) => {
-      // Open on the message the user came for, once; later manual scrolling is never overridden.
       if (reported.current) return;
       const y = event.nativeEvent.layout.y;
-      reported.current = true; setTimeout(() => onSelectedLayout?.(threadY.current + y), 0); // parent layout is reported after its children
+      reported.current = true; setTimeout(() => onSelectedLayout?.(threadY.current + y), 0);
     } : undefined}>
       <ThreadMessage summary={summary} initial={selected ? mail : undefined}
         accountId={mail.accountId} deviceId={deviceId} read={read} language={language} />
@@ -198,7 +194,6 @@ function ThreadMessage({ summary, initial, accountId, deviceId, read, language }
     if (!expanded || message) return;
     let active = true;
     setFailed(false);
-    // Expanding is an explicit open, which may mark it read like Desktop.
     void read(summary.url, true).then(next => {
       if (!active) return;
       if (next && next.accountId === accountId && next.messageId === summary.messageId) setMessage(next);
@@ -242,7 +237,6 @@ function Sender({ from, date, photos, language, snippet }: {
   </View>;
 }
 
-/** Header, recipients, body and attachments in one flow; the page scrolls them together. */
 function MessageContent({ mail, deviceId, language, hideSender }: { mail: MailMessage; deviceId: string; language: string; hideSender?: boolean }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles);
   const fields = mailMessageFields(mail, key => t(`plugins.mailReader.${key}`));
@@ -276,7 +270,6 @@ function MessageContent({ mail, deviceId, language, hideSender }: { mail: MailMe
   </View>;
 }
 
-/** Reuse the chat card's controls, subscriptions and send confirmation. */
 function DraftEditor({ deviceId, sessionId, callId }: { deviceId: string; sessionId: string; callId: string }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles);
   const { blocks, error, retry, hidden, callId: resolvedCallId } = usePluginResultCard(deviceId, sessionId, callId, true);
@@ -301,7 +294,6 @@ function makeStyles(colors: ThemeColors) { return StyleSheet.create({
   address: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textSecondary },
   recipients: { gap: spacing.xs },
   recipientLabel: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular, color: colors.textTertiary },
-  // The document keeps a 4px margin; let it reach close to the screen edge like a mail app.
   htmlBody: { marginHorizontal: -(spacing.lg - spacing.sm) },
   body: { fontSize: typeScale.bodyLarge, lineHeight: lineHeight.bodyLarge, fontWeight: fontWeight.regular, color: colors.textPrimary },
   secondary: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular, color: colors.textSecondary },

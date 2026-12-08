@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT,
   createWorkLouderCodexDefaultSettings,
   type WorkLouderCodexSettings,
 } from '../../../shared/workLouderCodex.js';
@@ -57,7 +58,6 @@ describe('WorkLouderCodexLightingController', () => {
     controller.applySettings(settings({ agentSource: 'priority' }));
     await controller.resumeTaskSlots();
 
-    // Agent Island keeps an Orca Lead running while its Workers still owe reports.
     controller.updateSessionActivity([
       {
         sessionId: 'lead-outside',
@@ -187,7 +187,7 @@ describe('WorkLouderCodexLightingController', () => {
     expect(sink.rebindCreatorKeymap).toHaveBeenCalled();
   });
 
-  it('routes Codex HID by factory key names, not Creator remapped codes', async () => {
+  it('routes Codex HID by the AG codes Cindy writes, like Creator', async () => {
     const hidRef: { current: ((event: { key: string; act: number }) => void) | null } = {
       current: null,
     };
@@ -230,14 +230,16 @@ describe('WorkLouderCodexLightingController', () => {
       inputMonitoringPermission: 'granted',
     });
 
-    hidRef.current?.({ key: 'ACT06', act: 1 });
+    const keymap = sink.rebindCreatorKeymap.mock.calls.at(-1)?.[0] as string[][];
+    expect(keymap[2]?.[0]).toBe('KV_OAI_AG00');
+    hidRef.current?.({ key: 'AG00', act: 1 });
     expect(activateSession).toHaveBeenCalledWith('newer', true);
     activateSession.mockClear();
-    hidRef.current?.({ key: 'AG00', act: 1 });
+    hidRef.current?.({ key: 'ACT06', act: 1 });
     expect(activateSession).not.toHaveBeenCalled();
   });
 
-  it('switches a seventh Creator task key from ACT HID, not AG06', async () => {
+  it('switches a seventh Creator task key from AG06', async () => {
     const hidRef: { current: ((event: { key: string; act: number }) => void) | null } = {
       current: null,
     };
@@ -271,10 +273,7 @@ describe('WorkLouderCodexLightingController', () => {
     await controller.resumeTaskSlots();
 
     const keymap = sink.rebindCreatorKeymap.mock.calls.at(-1)?.[0] as string[][];
-    expect(keymap[2]?.[0]).toBe('KV_OAI_ACT06');
-    hidRef.current?.({ key: 'ACT06', act: 1 });
-    expect(activateSession).toHaveBeenCalledWith('task-6', true);
-    activateSession.mockClear();
+    expect(keymap[2]?.[0]).toBe('KV_OAI_AG06');
     hidRef.current?.({ key: 'AG06', act: 1 });
     expect(activateSession).toHaveBeenCalledWith('task-6', true);
   });
@@ -321,14 +320,14 @@ describe('WorkLouderCodexLightingController', () => {
     controller.applySettings(creator);
     await controller.resumeTaskSlots();
 
-    hidRef.current?.({ key: 'ACT06', act: 1 });
+    hidRef.current?.({ key: 'AG06', act: 1 });
     expect(activateSession).toHaveBeenCalledWith('task-6', true);
     activateSession.mockClear();
-    hidRef.current?.({ key: 'ACT07', act: 1 });
+    hidRef.current?.({ key: 'AG07', act: 1 });
     expect(activateSession).toHaveBeenCalledWith('task-7', true);
   });
 
-  it('keeps Creator status LEDs on the first six task keys and does not wash extra keys green', async () => {
+  it('lights a seventh Creator task key on its own thread and clears unused ones', async () => {
     const sink = {
       update: vi.fn(),
       setAgentKeyPressHandler: vi.fn(),
@@ -365,20 +364,21 @@ describe('WorkLouderCodexLightingController', () => {
     sink.update.mockClear();
     controller.updateSessionActivity([
       {
-        sessionId: 'task-0',
+        sessionId: 'task-6',
         phase: 'completed',
         compactDetail: '',
         attention: true,
       },
     ]);
     const frame = sink.update.mock.lastCall?.[0];
-    expect(frame?.threads).toHaveLength(6);
-    expect(frame?.threads[0]?.brightness).toBeGreaterThan(0);
-    expect(frame?.threads[1]?.brightness).toBe(0);
+    expect(frame?.threads).toHaveLength(WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT);
+    expect(frame?.threads[6]?.brightness).toBeGreaterThan(0);
+    expect(frame?.threads[0]?.brightness).toBe(0);
+    expect(frame?.threads[12]?.brightness).toBe(0);
     expect(frame?.keys.brightness).toBe(0);
   });
 
-  it('moves Codex thread 0 with the remapped first task key and does not wash a demoted AG key', async () => {
+  it('lights the first Codex task key on thread 0 after AG00 is demoted, without the key wash', async () => {
     const sink = {
       update: vi.fn(),
       setAgentKeyPressHandler: vi.fn(),
@@ -424,8 +424,126 @@ describe('WorkLouderCodexLightingController', () => {
     ]);
     const frame = sink.update.mock.lastCall?.[0];
     expect(frame?.keys.brightness).toBe(0);
-    expect(frame?.threads[0]?.brightness).toBe(0);
+    expect(frame?.threads[0]?.brightness).toBeGreaterThan(0);
+    expect(frame?.threads[1]?.brightness).toBe(0);
+  });
+
+  it('lights and switches a seventh Codex task key from its own AG code', async () => {
+    const hidRef: { current: ((event: { key: string; act: number }) => void) | null } = {
+      current: null,
+    };
+    const sink = {
+      update: vi.fn(),
+      setAgentKeyPressHandler: vi.fn(),
+      setDeviceActivityHandler: vi.fn(),
+      setConnectionStatusHandler: vi.fn(),
+      setDeviceStateHandler: vi.fn(),
+      setHidInputHandler: vi.fn((handler: typeof hidRef.current) => {
+        hidRef.current = handler;
+      }),
+      rebindCreatorKeymap: vi.fn(),
+      dispose: vi.fn(async () => undefined),
+    };
+    const activateSession = vi.fn();
+    const settings = createWorkLouderCodexDefaultSettings('codex-micro');
+    settings.agentSource = 'sidebar';
+    settings.deviceEnabled = true;
+    settings.layout.taskKeys = [...settings.layout.taskKeys!, 'ACT07'];
+    const options = Array.from({ length: 7 }, (_, index) => ({
+      id: `task-${index}`,
+      title: `Task ${index}`,
+      pinned: false,
+    }));
+    const controller = new WorkLouderCodexLightingController(sink, activateSession, async () => ({
+      sidebar: options,
+      lastSent: options,
+      options,
+    }));
+    controller.applySettings(settings);
+    await controller.resumeTaskSlots();
+    sink.setDeviceStateHandler.mock.calls.at(-1)?.[0]?.({
+      deviceType: 'codex-micro',
+      isUsbConnection: true,
+      firmwareVersion: null,
+      batteryPercentage: null,
+      isCharging: false,
+      inputMonitoringPermission: 'granted',
+    });
+    sink.update.mockClear();
+    controller.updateSessionActivity([
+      {
+        sessionId: 'task-6',
+        phase: 'completed',
+        compactDetail: '',
+        attention: true,
+      },
+    ]);
+
+    const keymap = sink.rebindCreatorKeymap.mock.calls.at(-1)?.[0] as string[][];
+    expect(keymap[2]?.[1]).toBe('KV_OAI_AG06');
+    const frame = sink.update.mock.lastCall?.[0];
+    expect(frame?.threads).toHaveLength(WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT);
+    expect(frame?.threads[6]?.brightness).toBeGreaterThan(0);
+    hidRef.current?.({ key: 'AG06', act: 1 });
+    expect(activateSession).toHaveBeenCalledWith('task-6', true);
+  });
+
+  it('keeps factory routing and six lights when the host could not rewrite the keymap', async () => {
+    const hidRef: { current: ((event: { key: string; act: number }) => void) | null } = {
+      current: null,
+    };
+    const sink = {
+      update: vi.fn(),
+      setAgentKeyPressHandler: vi.fn(),
+      setDeviceActivityHandler: vi.fn(),
+      setConnectionStatusHandler: vi.fn(),
+      setDeviceStateHandler: vi.fn(),
+      setHidInputHandler: vi.fn((handler: typeof hidRef.current) => {
+        hidRef.current = handler;
+      }),
+      rebindCreatorKeymap: vi.fn(),
+      dispose: vi.fn(async () => undefined),
+    };
+    const activateSession = vi.fn();
+    const settings = createWorkLouderCodexDefaultSettings('codex-micro');
+    settings.agentSource = 'sidebar';
+    settings.deviceEnabled = true;
+    settings.layout.taskKeys = ['AG01', 'AG02', 'AG03', 'AG04', 'AG05', 'ACT07'];
+    const options = Array.from({ length: 6 }, (_, index) => ({
+      id: `task-${index}`,
+      title: `Task ${index}`,
+      pinned: false,
+    }));
+    const controller = new WorkLouderCodexLightingController(sink, activateSession, async () => ({
+      sidebar: options,
+      lastSent: options,
+      options,
+    }));
+    controller.applySettings(settings);
+    await controller.resumeTaskSlots();
+    sink.setDeviceStateHandler.mock.calls.at(-1)?.[0]?.({
+      deviceType: 'codex-micro',
+      isUsbConnection: true,
+      firmwareVersion: null,
+      batteryPercentage: null,
+      isCharging: false,
+      inputMonitoringPermission: 'granted',
+      factoryKeymap: true,
+    });
+    sink.update.mockClear();
+    controller.updateSessionActivity([
+      { sessionId: 'task-0', phase: 'completed', compactDetail: '', attention: true },
+    ]);
+
+    const frame = sink.update.mock.lastCall?.[0];
+    expect(frame?.threads).toHaveLength(6);
     expect(frame?.threads[1]?.brightness).toBeGreaterThan(0);
+    expect(frame?.threads[0]?.brightness).toBe(0);
+    hidRef.current?.({ key: 'AG01', act: 1 });
+    expect(activateSession).toHaveBeenCalledWith('task-0', true);
+    activateSession.mockClear();
+    hidRef.current?.({ key: 'AG00', act: 1 });
+    expect(activateSession).not.toHaveBeenCalled();
   });
 
   it('uses the published assignment for the current press and refreshes only later presses', async () => {
@@ -645,9 +763,6 @@ describe('WorkLouderCodexLightingController', () => {
     controller.start();
     await controller.resumeTaskSlots();
 
-    // The knob follows the sidebar list: turning right walks down it, turning
-    // left walks up. ENC_CW is the clockwise/right direction, the same one
-    // `custom` mode maps to `right`.
     hidRef.current?.({ key: 'ENC_CW', act: 2 });
     expect(dispatch).toHaveBeenLastCalledWith({
       type: 'command',
@@ -773,7 +888,6 @@ describe('WorkLouderCodexLightingController', () => {
       return stick;
     }
 
-    // Angles come from joystickDirection(): up is 0.625–0.875.
     const up = (distance: number) => ({ angle: 0.75, distance });
     const centre = { angle: 0.75, distance: 0 };
 
@@ -783,12 +897,9 @@ describe('WorkLouderCodexLightingController', () => {
       stickRef.current?.(up(0.75));
       stickRef.current?.(up(1));
 
-      // Both events scroll — the old code only fired as the stick crossed into
-      // a direction, so holding it did nothing after the first report.
       const scrolls = dispatch.mock.calls.filter((call) => call[0].type === 'scroll');
       expect(scrolls).toHaveLength(2);
       expect(scrolls[0][0].direction).toBe('up');
-      // Pushed further reads as more pressure.
       expect(scrolls[1][0].intensity).toBeGreaterThan(scrolls[0][0].intensity);
     });
 
@@ -797,9 +908,6 @@ describe('WorkLouderCodexLightingController', () => {
       try {
         const { stickRef, dispatch } = await makeReadyStick();
 
-        // A real push, taken from device logs: it ramps in, sits silent while
-        // held, eases off, then lands on zero when let go. The 0.24 lead-in is
-        // below the activation point, so it correctly does not scroll.
         stickRef.current?.(up(0.24));
         stickRef.current?.(up(1));
         vi.advanceTimersByTime(2_190);
@@ -807,7 +915,6 @@ describe('WorkLouderCodexLightingController', () => {
         stickRef.current?.({ angle: 0, distance: 0 });
 
         const kinds = dispatch.mock.calls.map((call) => call[0].type);
-        // Nothing during the silence, and no early stop before the release.
         expect(kinds).toEqual(['scroll', 'scroll', 'scroll-stop']);
       } finally {
         vi.useRealTimers();
@@ -831,9 +938,6 @@ describe('WorkLouderCodexLightingController', () => {
 
         stickRef.current?.(up(1));
         dispatch.mockClear();
-        // Measured against the hardware: holding the stick still reports
-        // nothing for seconds at a time. Treating that silence as a release is
-        // exactly what made held-to-scroll stop after a moment.
         vi.advanceTimersByTime(3_000);
 
         expect(dispatch).not.toHaveBeenCalled();
@@ -849,9 +953,6 @@ describe('WorkLouderCodexLightingController', () => {
 
         stickRef.current?.(up(1));
         dispatch.mockClear();
-        // Release has its own signal, so this only covers the device going
-        // away while pushed — unplugged, asleep, or a dropped packet. Without
-        // it the page would scroll forever.
         vi.advanceTimersByTime(30_000);
 
         expect(dispatch).toHaveBeenCalledWith({ type: 'scroll-stop' });
@@ -863,7 +964,6 @@ describe('WorkLouderCodexLightingController', () => {
     it('leaves the sideways directions as one-shot actions', async () => {
       const { stickRef, dispatch } = await makeReadyStick();
 
-      // Left is 0.375–0.625; it toggles a sidebar, which must not repeat.
       stickRef.current?.({ angle: 0.5, distance: 1 });
       stickRef.current?.({ angle: 0.5, distance: 1 });
 
@@ -931,7 +1031,6 @@ describe('WorkLouderCodexLightingController', () => {
       controller.playWindowReveal();
       expect(sink.update.mock.lastCall?.[0]?.ambient.effect).toBe(WorkLouderLightingEffect.Snake);
 
-      // Status lighting must not punch through the greeting mid-sweep.
       controller.updateSessionActivity([
         {
           sessionId: 'running-session',
@@ -1224,8 +1323,6 @@ describe('WorkLouderCodexLightingController', () => {
     controller.applySettings(settings(createWorkLouderCodexDefaultSettings('creator-micro-2')));
     await controller.resumeTaskSlots();
 
-    // ACT10 is one of Creator's blank caps with a bound voice action — no
-    // printed MIC keycap is involved, unlike Codex's merged microphone key.
     expect(controller.getState().settings.layout.slots.ACT10).toEqual({
       keycapId: 'EMPT1',
       action: { type: 'voice' },
@@ -1235,7 +1332,6 @@ describe('WorkLouderCodexLightingController', () => {
     hidRef.current?.({ key: 'ACT10', act: 0 });
     expect(dispatch).toHaveBeenCalledWith({ type: 'voice', phase: 'release' });
 
-    // The neighbouring blank key stays inert: EMPT has no built-in action.
     dispatch.mockClear();
     hidRef.current?.({ key: 'ACT11', act: 1 });
     expect(dispatch).not.toHaveBeenCalled();

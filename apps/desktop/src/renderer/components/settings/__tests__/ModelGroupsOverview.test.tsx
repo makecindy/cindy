@@ -1,0 +1,633 @@
+// @vitest-environment jsdom
+
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRef } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { ProviderView } from '@cindy/model-providers';
+import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import { __testing as localGroups } from '@/features/provider-group/useLocalProviderGroups';
+import type { LocalProviderKeyChecks } from '../../../../shared/providerGroup';
+import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
+import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
+
+const i18nValue = {
+  t: (key: string, values?: { count?: number }) => key === 'modelGroups.sourceCount' ? `${key}:${values?.count}` : key,
+  i18n: { language: 'en' },
+};
+vi.mock('react-i18next', () => ({ useTranslation: () => i18nValue }));
+vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+const pickerSelections = new Map<string, Parameters<NonNullable<ModelSelectorProps['onUnifiedSelect']>>[0]>();
+vi.mock('@/components/new-chat/ModelSelector', () => ({
+  ProviderMark: () => null,
+  ModelSelector: ({ onUnifiedSelect, modelId, vendorKey, remoteAgent }: ModelSelectorProps) => (
+    <button type="button" data-current-harness={vendorKey} data-current-device={remoteAgent?.selectedDeviceId}
+      onClick={() => {
+        const selection = pickerSelections.get(modelId);
+        if (selection) void onUnifiedSelect?.(selection);
+      }}>
+      {modelId || 'add candidate'}
+    </button>
+  ),
+}));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn() }) }));
+vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({}) }));
+const namesOf = (candidate: { agentKind?: string; model: string; providerId: string; agentDeviceId?: string }) => ({
+  provider: candidate.agentKind !== 'acp' && candidate.agentDeviceId ? { subscriptionAccountPool: candidate.providerId } : undefined,
+  pluginEngine: candidate.agentKind === 'acp'
+    ? {
+        providerId: candidate.providerId,
+        name: candidate.providerId,
+        ...(candidate.providerId.includes('antigravity') ? { accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] } } : {}),
+      }
+    : undefined,
+  modelName: candidate.model, sourceName: candidate.providerId,
+  sourceLabel: candidate.providerId, known: true, connected: true,
+  ...(candidate.agentDeviceId ? { location: candidate.agentDeviceId } : {}),
+});
+const saveSpy = vi.fn<(change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => Promise<void>>();
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('@/features/model-groups/modelGroupsClient', () => ({
+  modelGroupWhyText: () => '',
+  saveModelGroups: (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => saveSpy(change),
+  useModelGroupCandidateNames: () => namesOf,
+  useModelGroups: () => ({ config, loaded: true }),
+}));
+
+import { ModelGroupsOverview } from '../ModelGroupsOverview';
+import { ModelGroupsSection } from '../ModelGroupsSection';
+import { SettingsEscapeHarness } from './SettingsEscapeHarness';
+
+const SOL = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
+const TERRA = { agentKind: 'codex', providerId: 'openai', model: 'terra' } as const;
+let config: ModelGroupsConfig = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [SOL, TERRA] }] } as ModelGroupsConfig;
+const quota = (usedPercent: number) => ({ usedPercent, resetAtMs: Date.now() + 3_600_000, windowMs: 7 * 86_400_000 });
+
+describe('ModelGroupsOverview source quota', () => {
+  it('shows the current quota on every source, including ones never picked before', async () => {
+    const preview: ModelGroupResolveResult = {
+      outcome: 'routed', groupName: 'Dev', modelName: 'sol', sourceName: 'openai', route: SOL, why: 'order', quota: quota(3),
+      trace: [
+        { ...SOL, modelName: 'sol', sourceName: 'openai', state: 'picked', why: 'order', quota: quota(3) },
+        { ...TERRA, modelName: 'terra', sourceName: 'openai', state: 'standby', why: 'order', quota: quota(3) },
+      ],
+    } as ModelGroupResolveResult;
+    const resolve = vi.fn().mockResolvedValue(preview);
+    Object.assign(window, { electronAPI: { modelGroups: { resolve, decisions: vi.fn().mockResolvedValue([]) } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+
+    render(<ModelGroupsOverview config={config} onOpenRoute={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getAllByText('97%')).toHaveLength(3));
+    expect(resolve).toHaveBeenCalledWith({ selection: { type: 'route', id: 'r1' }, dryRun: true });
+  });
+
+  it('shows the readings on hand at once and replaces them when the usual read arrives', async () => {
+    const trace = (used: number) => ({
+      outcome: 'routed', groupName: 'Dev', modelName: 'sol', sourceName: 'openai', route: SOL, why: 'order', quota: quota(used),
+      trace: [{ ...SOL, modelName: 'sol', sourceName: 'openai', state: 'picked', why: 'order', quota: quota(used) }],
+    }) as ModelGroupResolveResult;
+    let finishUsual: (value: ModelGroupResolveResult) => void = () => {};
+    const resolve = vi.fn((request: { cachedQuota?: boolean }) => (request.cachedQuota
+      ? Promise.resolve(trace(40))
+      : new Promise<ModelGroupResolveResult>((done) => { finishUsual = done; })));
+    Object.assign(window, { electronAPI: { modelGroups: { resolve, decisions: vi.fn().mockResolvedValue([]) } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+
+    render(<ModelGroupsOverview config={config} onOpenRoute={vi.fn()} />);
+
+    expect(await screen.findAllByText('60%')).toHaveLength(2);
+    expect(resolve).toHaveBeenCalledWith({ selection: { type: 'route', id: 'r1' }, dryRun: true, cachedQuota: true });
+    finishUsual(trace(10));
+    expect(await screen.findAllByText('90%')).toHaveLength(2);
+    expect(screen.queryByText('60%')).toBeNull();
+  });
+
+  it('drops a remote reading missing from the refreshed route', async () => {
+    const remote = { ...SOL, agentDeviceId: 'my-laptop' };
+    const route = { ...config.routes[0]!, candidates: [SOL, remote] };
+    const entry = (candidate: typeof SOL, used: number) => ({
+      ...candidate, modelName: 'sol', sourceName: 'OpenAI', state: 'picked', why: 'order', quota: quota(used),
+    });
+    let finish!: (result: unknown) => void;
+    const resolve = vi.fn(({ cachedQuota }: { cachedQuota?: boolean }) => cachedQuota
+      ? Promise.resolve({ trace: [entry(remote, 80)] })
+      : new Promise((done) => { finish = done; }));
+    Object.assign(window, { electronAPI: { modelGroups: { resolve, decisions: vi.fn().mockResolvedValue([]) } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(<ModelGroupsOverview config={{ ...config, routes: [route] }} onOpenRoute={vi.fn()} />);
+    await waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('20%')).toBeNull();
+    finish({ trace: [entry(SOL, 20)] });
+    await waitFor(() => expect(screen.getAllByText('80%')).toHaveLength(2));
+    expect(screen.queryByText('20%')).toBeNull();
+  });
+
+  it('removes a previously live remote trace when its computer goes offline', async () => {
+    const remote = { ...SOL, agentDeviceId: 'laptop' };
+    const route = { ...config.routes[0]!, candidates: [SOL, remote] };
+    const trace = [SOL, remote].map((candidate, index) => ({
+      ...candidate, state: 'standby', why: 'order', quota: quota(index ? 80 : 20),
+    }));
+    let presence!: (event: { deviceId: string; online: boolean }) => void;
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue({ trace }), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { onPresenceChanged: (fn: typeof presence) => { presence = fn; return () => {}; } },
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(<ModelGroupsOverview config={{ ...config, routes: [route] }} onOpenRoute={vi.fn()} />);
+    expect(await screen.findByText('50%')).toBeTruthy();
+    act(() => presence({ deviceId: 'laptop', online: false }));
+    expect(screen.getAllByText('80%')).toHaveLength(2);
+    expect(screen.queryByText('20%')).toBeNull();
+    act(() => presence({ deviceId: 'laptop', online: true }));
+    expect(await screen.findByText('50%')).toBeTruthy();
+  });
+});
+
+it.each(['button', 'Escape'])('opens a route at the top and restores the model group list position on %s', async (action) => {
+  Object.assign(window, { electronAPI: { modelGroups: {
+    decisions: vi.fn().mockResolvedValue([]), resolve: vi.fn().mockResolvedValue({ trace: [] }),
+  } } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const scrollRef = createRef<HTMLDivElement>();
+  render(<SettingsEscapeHarness><div ref={scrollRef}><ModelGroupsSection scrollRef={scrollRef} /></div></SettingsEscapeHarness>);
+  const container = scrollRef.current!;
+  container.scrollTop = 560;
+  fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+  expect(await screen.findByTestId('model-group-route-detail')).toBeTruthy();
+  expect(container.scrollTop).toBe(0);
+
+  container.scrollTop = 120;
+  if (action === 'Escape') fireEvent.keyDown(document.body, { key: 'Escape' });
+  else fireEvent.click(screen.getByRole('button', { name: 'modelGroups.settings.back' }));
+  expect(await screen.findByTestId('model-groups-settings')).toBeTruthy();
+  expect(container.scrollTop).toBe(560);
+});
+
+describe('ModelGroupsOverview providers split by account', () => {
+  const account = (accountId: string) => ({ agentKind: 'cc', providerId: 'anthropic', model: 'opus', accountId }) as const;
+  const mapConfig = (workAccounts: string[], workOff: string[] = []) => ({
+    sourceRoutes: [
+      { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: ['a', 'b'].map((accountId) => ({ providerId: 'anthropic', accountId })) },
+      { id: 'work', name: 'Work', strategy: 'order', sources: workAccounts.map((accountId) => ({ providerId: 'anthropic', accountId, ...(workOff.includes(accountId) ? { off: true } : {}) })) },
+    ],
+    routes: [
+      { id: 'src:all', name: 'Opus', strategy: 'expiring', parent: { id: 'auto:anthropic', name: 'Anthropic' }, candidates: ['a', 'b'].map(account) },
+      { id: 'src:work', name: 'Opus', strategy: 'order', parent: { id: 'work', name: 'Work' }, candidates: workAccounts.map((accountId) => ({ ...account(accountId), ...(workOff.includes(accountId) ? { off: true } : {}) })) },
+    ],
+  }) as unknown as ModelGroupsConfig;
+  const providerCells = () => [...document.querySelectorAll('[data-model-group-node^="source:provider"]')];
+
+  it('draws one provider cell per route when the routes name different accounts, and one shared cell when they name the same', async () => {
+    Object.assign(window, { electronAPI: { modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const view = render(<ModelGroupsOverview config={mapConfig(['a'])} onOpenRoute={vi.fn()} />);
+    await waitFor(() => expect(providerCells()).toHaveLength(2));
+    const merged = document.querySelector('[data-model-group-node="route:auto:anthropic"]')!.textContent ?? '';
+    expect(merged).toContain('modelGroups.sourceCount');
+    expect(merged).not.toContain('modelGroups.sources.models');
+    view.rerender(<ModelGroupsOverview config={mapConfig(['b', 'a'])} onOpenRoute={vi.fn()} />);
+    await waitFor(() => expect(providerCells()).toHaveLength(1));
+    view.unmount();
+  });
+
+  it('draws only expanded members of a combined provider in Settings', async () => {
+    const previous = config;
+    const merged = mapConfig(['a']);
+    const [route] = merged.sourceRoutes!;
+    config = { ...merged, sourceRoutes: [{ ...route!, sources: [...route!.sources, { providerId: 'offline-key', off: true }] }] };
+    Object.assign(window, { electronAPI: { modelGroups: { resolve: async () => null, decisions: async () => [] } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    try {
+      render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+      await waitFor(() => expect(providerCells().length).toBeGreaterThan(0));
+      expect(providerCells().some(cell => cell.getAttribute('data-model-group-node')?.includes('offline-key'))).toBe(false);
+    } finally {
+      config = previous;
+    }
+  });
+
+  it('separates provider cells when the same accounts have different route switches', async () => {
+    Object.assign(window, { electronAPI: { modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(<ModelGroupsOverview config={mapConfig(['a', 'b'], ['a'])} onOpenRoute={vi.fn()} />);
+    await waitFor(() => expect(providerCells()).toHaveLength(2));
+  });
+});
+
+describe('ModelGroupsOverview accounts on another computer of the user', () => {
+  it('draws the accounts read from own computers, shares one cell for the same login on two of them, and never asks a share', async ({ onTestFinished }) => {
+    const SHARE = 'share:11111111-1111-4111-8111-111111111111';
+    const claude = (agentDeviceId?: string) => ({ agentKind: 'cc', providerId: 'anthropic', model: 'opus', ...(agentDeviceId ? { agentDeviceId } : {}) }) as const;
+    const routed = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [claude('mini'), claude('studio'), claude(SHARE)] }] } as unknown as ModelGroupsConfig;
+    const usage = (used: number) => ({ claude: { fiveHour: { utilization: used, resetsAt: Math.floor(Date.now() / 1000) + 3_600 } } });
+    const account = (id: string, identity: string, accountKey: string, used: number) => ({
+      id, identity, accountKey, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0, usage: usage(used),
+    });
+    const there: Record<string, unknown[]> = {
+      mini: [account('default', 'same@example.com', 'login-same', 30), account('second', 'ops@example.com', 'login-ops', 60)],
+      studio: [account('main', 'same@example.com', 'login-same', 30)],
+    };
+    const invoke = vi.fn(async (deviceId: string) => (there[deviceId]
+      ? { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: there[deviceId] }
+      : Promise.reject(new Error('not an own computer'))));
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+
+    const rows = new Map<string, number>();
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const id = this.dataset.modelGroupNode;
+      if (id && !rows.has(id)) rows.set(id, rows.size + 1);
+      return new DOMRect(0, id ? rows.get(id)! : 0, 0, 0);
+    });
+    onTestFinished(() => bounds.mockRestore());
+    const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+    const lineTo = (from: Element, to: Element) => {
+      const start = from.getBoundingClientRect().top;
+      const end = to.getBoundingClientRect().top;
+      return view.container.querySelector(`svg path[d^="M0 ${start} C"][d$=", 0 ${end}"]`);
+    };
+
+    const accountCells = () => [...document.querySelectorAll('[data-model-group-node^="account:"]')].map((cell) => cell.getAttribute('data-model-group-node'));
+    await waitFor(() => expect(accountCells()).toEqual(['account:mini\u0000anthropic\u0000default', 'account:mini\u0000anthropic\u0000second']));
+    const onlyThere = [...document.querySelectorAll('[data-model-group-node^="account:"]')]
+      .find((cell) => cell.getAttribute('data-model-group-node') === 'account:mini\u0000anthropic\u0000second');
+    expect(onlyThere?.textContent).toMatch(/ops@example\.com.*40%.*mini/);
+    expect(invoke.mock.calls.map((call) => call[0]).sort()).toEqual(['mini', 'studio']);
+    const closed = { ...routed.routes[0]!, candidates: [{ ...claude('mini'), off: true }, claude('studio'), claude(SHARE)] };
+    view.rerender(<ModelGroupsOverview config={{ ...routed, routes: [closed] }} onOpenRoute={vi.fn()} />);
+    const sourceCells = document.querySelectorAll('[data-model-group-node^="source:"]');
+    const mini = [...sourceCells].find((cell) => cell.querySelector('[data-model-group-node-detail]')?.textContent === 'mini')!;
+    const studio = [...sourceCells].find((cell) => cell.querySelector('[data-model-group-node-detail]')?.textContent === 'studio')!;
+    const sharedAccount = screen.getByText('same@example.com').closest('button')!;
+    expect(mini.getAttribute('aria-label')).toContain('modelGroups.why.off');
+    expect(onlyThere?.getAttribute('aria-label')).toContain('modelGroups.why.off');
+    expect(sharedAccount.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
+    expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBe('3 3');
+    expect(lineTo(mini, sharedAccount)?.getAttribute('stroke-dasharray')).toBe('3 3');
+    expect(lineTo(studio, sharedAccount)?.getAttribute('stroke-dasharray')).toBeNull();
+    view.rerender(<ModelGroupsOverview config={{ ...routed, routes: [closed, { ...closed, id: 'r2', candidates: [claude('mini')] }] }} onOpenRoute={vi.fn()} />);
+    expect(mini.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
+    expect(onlyThere?.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
+    expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBeNull();
+  });
+
+  it('reads and draws accounts for own remote plugin engines that declare accounts, deduplicates by accountKey, and skips engines without accounts or shares', async () => {
+    const SHARE = 'share:22222222-2222-4222-8222-222222222222';
+    const AGY = 'acp-plugin:antigravity:agy';
+    const GROK = 'acp-plugin:grok:harness';
+    const agy = (agentDeviceId?: string) => ({ agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon', ...(agentDeviceId ? { agentDeviceId } : {}) }) as const;
+    const grok = (agentDeviceId: string) => ({ agentKind: 'acp', providerId: GROK, model: 'grok-4', agentDeviceId }) as const;
+    const routed = {
+      routes: [{
+        id: 'r-acp',
+        name: 'Plugin',
+        strategy: 'order',
+        candidates: [agy('cindy-mini'), agy('studio'), agy(SHARE), grok('cindy-mini')],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const pluginUsage = (remaining: number) => ({
+      plugin: {
+        windows: [{ label: 'Gemini', remainingPercent: remaining, resetsAt: Date.now() + 3_600_000, models: ['gemini-4-neon'] }],
+      },
+    });
+    const pluginAccount = (id: string, identity: string, accountKey: string, remaining: number) => ({
+      id, identity, accountKey, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0, usage: pluginUsage(remaining),
+    });
+    const remotePools: Record<string, unknown[]> = {
+      'cindy-mini': [
+        pluginAccount('acc-1', 'shared-agy@huang.co', 'plugin:antigravity:agy:fp-shared', 99),
+        pluginAccount('acc-2', 'mini-only@huang.co', 'plugin:antigravity:agy:fp-mini', 84),
+      ],
+      studio: [
+        pluginAccount('acc-studio', 'shared-agy@huang.co', 'plugin:antigravity:agy:fp-shared', 99),
+      ],
+    };
+    const invoke = vi.fn(async (deviceId: string, _channel: string, args: unknown[]) => {
+      const cmd = args[0] as { providerId?: string };
+      return remotePools[deviceId] && cmd?.providerId === AGY
+        ? { providerId: AGY, configured: true, strategy: 'expiring', accounts: remotePools[deviceId] }
+        : Promise.reject(new Error('not readable'));
+    });
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+
+    render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+
+    const accountCells = () => [...document.querySelectorAll('[data-model-group-node^="account:"]')].map((cell) => cell.getAttribute('data-model-group-node'));
+    await waitFor(() => expect(accountCells()).toEqual([
+      `account:cindy-mini\u0000${AGY}\u0000acc-1`,
+      `account:cindy-mini\u0000${AGY}\u0000acc-2`,
+    ]));
+    const miniOnly = [...document.querySelectorAll('[data-model-group-node^="account:"]')]
+      .find((cell) => cell.getAttribute('data-model-group-node') === `account:cindy-mini\u0000${AGY}\u0000acc-2`);
+    expect(miniOnly?.textContent).toMatch(/mini-only@huang\.co.*84%.*cindy-mini/);
+    expect(invoke.mock.calls.map(([deviceId, , args]) => [deviceId, (args as [{ providerId: string }])[0].providerId]).sort())
+      .toEqual([['cindy-mini', AGY], ['studio', AGY]]);
+  });
+});
+
+it('updates a standalone key in the map and route editor from all of its credential scopes', async () => {
+  const previous = config;
+  const candidate = { ...SOL, providerId: 'standalone' };
+  config = { routes: [{ ...config.routes[0]!, candidates: [candidate] }] };
+  localGroups.reset();
+  const token = beginProvidersRefresh();
+  commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providerOrder: [],
+    providers: [{ id: candidate.providerId, name: 'Fixture key', connected: true, models: {} } as ProviderView] });
+  const codex = { agent: 'codex', hold: 'QUOTA_EXCEEDED' } as const;
+  const pi = { agent: 'pi', hold: 'QUOTA_EXCEEDED' } as const;
+  let keyChecks: LocalProviderKeyChecks[] = [{ providerId: candidate.providerId, checks: [codex, pi] }];
+  let notify!: () => void;
+  const poolRead = vi.fn();
+  Object.assign(window, { electronAPI: {
+    providerGroup: { command: async () => ({ groups: {}, keyChecks }), onChanged: (fn: () => void) => { notify = fn; return () => {}; } },
+    subscriptionAccounts: { command: poolRead },
+    modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [{ ...candidate, why: 'unavailable', state: 'skipped' }] }) },
+  } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+  try {
+    await screen.findByRole('button', { name: /billingRecovery/ });
+    expect(screen.getByTestId('model-groups-map').querySelector('path[stroke-dasharray]')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const row = detail.querySelector('[data-model-group-candidate="0"]')!;
+    expect(row.textContent).toContain('modelGroups.settings.billingRecovery');
+    expect(row.className).toContain('opacity-60');
+    for (const checks of [[codex, { agent: 'pi' } as const], []]) {
+      keyChecks = checks.length ? [{ providerId: candidate.providerId, checks }] : [];
+      await act(async () => notify());
+      expect(row.textContent).not.toContain('modelGroups.settings.billingRecovery');
+      expect(row.className).not.toContain('opacity-60');
+    }
+    expect(poolRead).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    localGroups.reset();
+    config = previous;
+    act(() => invalidateProvidersSnapshot());
+  }
+});
+
+it('keeps throttled keys and cooldown-only rows normal across the graph and details without repeating probes', async () => {
+  const previous = config;
+  const cooled = { ...TERRA, providerId: 'subscription' };
+  const spent = { ...cooled, model: 'spent' };
+  const tight = { ...cooled, model: 'tight' };
+  const resetAtMs = Date.now() + 3_600_000;
+  config = { routes: [{ ...previous.routes[0]!, candidates: [SOL, cooled, spent, tight] }] };
+  const token = beginProvidersRefresh();
+  const providers = [
+    { id: 'openai', name: 'OpenAI', connected: true, subscriptionAccountPool: 'openai', models: {} },
+    { id: 'subscription', name: 'Subscription', connected: true, models: {} },
+  ] as ProviderView[];
+  commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers, providerOrder: [] });
+  const resolve = vi.fn().mockResolvedValue({ trace: [
+    { ...SOL, why: 'unavailable', state: 'skipped' },
+    { ...cooled, why: 'soonest', state: 'picked', limitedUntilMs: resetAtMs },
+    { ...tight, why: 'tight', state: 'skipped' },
+    { ...spent, why: 'limited', state: 'skipped', limitedUntilMs: resetAtMs + 300_000,
+      quota: { usedPercent: 100, resetAtMs, windowMs: 3_600_000 } },
+  ] });
+  const command = vi.fn().mockResolvedValue({ providerId: 'openai', configured: true, accounts: [
+    { id: 'key', status: 'unavailable', apiKey: { connectionId: 'demo-key', checks: [
+      { agent: 'codex', blocked: true, result: { ok: false, code: 'RATE_LIMITED' } },
+    ] } },
+  ] });
+  Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve }, subscriptionAccounts: { command, onChanged: () => () => {} } } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  try {
+    const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+    await screen.findByRole('button', { name: /spent.*quotaResetTime/ });
+    expect(command).toHaveBeenCalledWith({ action: 'read', providerId: 'openai' });
+    const graph = screen.getByTestId('model-groups-map');
+    expect(graph.querySelectorAll('svg path[stroke-dasharray]')).toHaveLength(1);
+    for (const model of ['sol', 'terra', 'tight']) {
+      const cell = graph.querySelector(`[data-model-group-node*="${model}"]`)!;
+      expect(cell.getAttribute('aria-label')).not.toMatch(/unavailable|quotaResetTime|rateLimited/i);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    for (const i of [0, 1, 3]) {
+      const row = detail.querySelector(`[data-model-group-candidate="${i}"]`)!;
+      expect(row.className).not.toContain('opacity-60');
+      expect(row.textContent).not.toMatch(/unavailable|quotaResetTime|rateLimited/i);
+      expect(row.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+    }
+    expect(detail.querySelector('[data-model-group-candidate="2"]')?.textContent).toContain('modelGroups.settings.quotaResetTime');
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.back' }));
+    await screen.findByRole('button', { name: 'modelGroups.overview.openRoute' });
+    expect(resolve).toHaveBeenCalledTimes(2);
+    view.unmount();
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(resolve).toHaveBeenCalledTimes(2);
+  } finally {
+    config = previous;
+    act(() => invalidateProvidersSnapshot());
+  }
+});
+
+it('updates the source reason on switch changes without a new probe', async () => {
+  const original = config;
+  config = { routes: [{ ...config.routes[0]!, strategy: 'rotate', candidates: [{ ...SOL, off: true }, TERRA] }] };
+  const setConnection = (connected: boolean) => {
+    const token = beginProvidersRefresh();
+    const provider = { id: 'openai', name: 'OpenAI', connected, models: {} } as ProviderView;
+    commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers: [provider], providerOrder: [] });
+  };
+  setConnection(true);
+  const resolve = vi.fn().mockResolvedValue({ trace: [{ ...SOL, why: 'off' }, { ...TERRA, why: 'order' }] });
+  Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve } } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  saveSpy.mockReset().mockImplementation(async change => { config = change(config); });
+  const page = () => <SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>;
+  try {
+    const view = render(page());
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const row = detail.querySelector('[data-model-group-candidate="0"]')!;
+    const toggle = async () => {
+      resolve.mockClear();
+      await act(async () => { fireEvent.click(within(row as HTMLElement).getByRole('switch')); });
+      view.rerender(page());
+      expect(resolve).not.toHaveBeenCalled();
+    };
+    act(() => setConnection(false));
+    await toggle();
+    const reason = within(row as HTMLElement).getByText('modelGroups.settings.notConnected');
+    expect(reason.parentElement?.textContent).toBe('openai · Codex · modelGroups.settings.notConnected');
+    await toggle();
+    expect(row.textContent).not.toContain('modelGroups.settings.notConnected');
+  } finally {
+    act(() => invalidateProvidersSnapshot());
+    config = original;
+    saveSpy.mockReset();
+  }
+});
+
+describe('ModelGroupsSection route edits', () => {
+  const openDetail = async () => {
+    Object.assign(window, { electronAPI: { modelGroups: {
+      decisions: vi.fn().mockResolvedValue([]), resolve: vi.fn().mockResolvedValue({ trace: [] }),
+    } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const scrollRef = createRef<HTMLDivElement>();
+    render(<SettingsEscapeHarness><div ref={scrollRef}><ModelGroupsSection scrollRef={scrollRef} /></div></SettingsEscapeHarness>);
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    return screen.findByTestId('model-group-route-detail');
+  };
+
+  it.each(['missing owner', 'missing model', 'empty model'] as const)(
+    'dims the merged reference and breaks its graph path when the configuration has a %s, without adding detail text', async (state) => {
+      const previous = config;
+      const merged = { id: 'auto:openai', model: 'src:sol' };
+      const child = {
+        id: merged.model, name: 'Sol', strategy: 'order' as const,
+        candidates: state === 'empty model' ? [] : [SOL], parent: { id: merged.id, name: 'OpenAI' },
+      };
+      const sibling = { ...child, id: 'src:terra', name: 'Terra', candidates: [TERRA] };
+      const token = beginProvidersRefresh();
+      const provider = { id: 'openai', name: 'OpenAI', connected: state !== 'missing owner', models: {} } as ProviderView;
+      commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers: [provider], providerOrder: [] });
+      config = {
+        routes: [{ ...previous.routes[0]!, candidates: [{ ...SOL, merged }] }, state === 'missing model' ? sibling : child],
+        sourceRoutes: state === 'missing owner' ? [] : [{ id: merged.id, name: 'OpenAI', strategy: 'order', sources: [SOL] }],
+      };
+      const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return new DOMRect(this.dataset.modelGroupNode === 'route:r1' ? 10 : 0, 0, 0, 0);
+      });
+      try {
+        Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [] }) } } });
+        render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+        const map = screen.getByTestId('model-groups-map');
+        const source = map.querySelector('[data-model-group-kind="model"] [data-model-group-column="sources"] [data-model-group-node]')!;
+        expect(source.getAttribute('aria-label')).toContain('modelGroups.settings.mergedUnavailable');
+        expect(map.querySelector('svg path[d^="M10 0 C"]')?.getAttribute('stroke-dasharray')).toBe('3 3');
+        fireEvent.click(document.querySelector('[data-model-group-route="r1"]')!);
+        const detail = await screen.findByTestId('model-group-route-detail');
+        const row = detail.querySelector<HTMLElement>('[data-model-group-candidate="0"]')!;
+        expect(row.className).toContain('opacity-60');
+        expect(within(row).getByRole('switch').getAttribute('aria-checked')).toBe('true');
+        expect(within(row).queryAllByText('modelGroups.settings.mergedUnavailable')).toHaveLength(state === 'empty model' ? 0 : 1);
+        expect(row.textContent).not.toContain('modelGroups.settings.notConnected');
+        if (state === 'empty model') expect(row.textContent).toContain('modelGroups.sourceCount');
+      } finally {
+        bounds.mockRestore();
+        config = previous;
+        act(() => invalidateProvidersSnapshot());
+      }
+    },
+  );
+
+  it('restores the merged row and its path when one member reopens with unknown availability', async () => {
+    const previous = config;
+    const merged = { id: 'merged', model: 'sol' };
+    const reference = { ...SOL, merged };
+    const route = { ...previous.routes[0]!, candidates: [reference] };
+    const other = { ...route, id: 'other', candidates: [{ ...reference, off: true }] };
+    const member = { ...SOL, agentDeviceId: 'unobserved-device' };
+    const closed = { ...member, agentDeviceId: 'other-device', off: true };
+    const withMemberOff = (off: boolean): ModelGroupsConfig => ({
+      routes: [route, other, { ...route, id: 'child', parent: { ...merged, name: 'Merged' }, candidates: [closed, { ...member, off }] }],
+      sourceRoutes: [{ id: merged.id, name: 'Merged', strategy: 'order', sources: [closed, { ...member, off }] }],
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const id = this.dataset.modelGroupNode;
+      return new DOMRect(id === 'route:r1' ? 10 : id === 'route:other' ? 20 : 0, 0, 0, 0);
+    });
+    try {
+      config = withMemberOff(true);
+      Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [] }) } } });
+      const page = () => <SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>;
+      const view = render(page());
+      const edge = (x: number) => screen.getByTestId('model-groups-map').querySelector(`svg path[d^="M${x} 0 C"]`)!;
+      expect(edge(10).getAttribute('stroke-dasharray')).toBe('3 3');
+      fireEvent.click(document.querySelector('[data-model-group-route="r1"]')!);
+      const detail = await screen.findByTestId('model-group-route-detail');
+      const row = detail.querySelector<HTMLElement>('[data-model-group-candidate="0"]')!;
+      expect(row.className).toContain('opacity-60');
+      expect(row.textContent).toContain('modelGroups.sourceCount:0');
+      expect(row.textContent).not.toContain('modelGroups.settings.mergedUnavailable');
+      expect(within(row).getByRole('switch').getAttribute('aria-checked')).toBe('true');
+
+      config = withMemberOff(false);
+      view.rerender(page());
+      expect(row.className).not.toContain('opacity-60');
+      expect(row.textContent).toContain('modelGroups.sourceCount:1');
+      await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.back' })); });
+      expect(edge(10).getAttribute('stroke-dasharray')).toBeNull();
+      expect(edge(20).getAttribute('stroke-dasharray')).toBe('3 3');
+    } finally {
+      config = previous;
+      bounds.mockRestore();
+    }
+  });
+
+  it('moves the clicked source even when the list has not caught up with the last move', async () => {
+    let latest = config;
+    saveSpy.mockReset().mockImplementation(async (change) => { latest = change(latest); });
+    const detail = await openDetail();
+    const handle = within(detail).getAllByRole('button', { name: 'settings.providers.order.handle' })[0]!;
+    fireEvent.keyDown(handle, { key: 'ArrowDown' });
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(handle, { key: 'ArrowDown' });
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(2));
+    expect(latest.routes[0]!.candidates.map((item) => item.model)).toEqual(['terra', 'sol']);
+  });
+
+  it('adds and edits distinct Harness candidates without losing saved route options', async () => {
+    let latest: ModelGroupsConfig = { ...config, routes: [{ ...config.routes[0]!,
+      candidates: [{ ...SOL, off: true, weight: 3 }, TERRA],
+    }] };
+    saveSpy.mockReset().mockImplementation(async (change) => { latest = change(latest); });
+    pickerSelections.set('', { engine: 'pi', modelId: SOL.model, providerId: SOL.providerId, fast: false, favoriteUid: null });
+    pickerSelections.set(SOL.model, { engine: 'cc', modelId: SOL.model, providerId: SOL.providerId,
+      fast: false, favoriteUid: null, agentDevice: { deviceId: 'remote', name: 'Office' } });
+    const detail = await openDetail();
+    try {
+      fireEvent.click(within(detail).getByRole('button', { name: 'add candidate' }));
+      await waitFor(() => expect(latest.routes[0]?.candidates).toHaveLength(3));
+      const editor = within(detail).getAllByRole('button', { name: 'sol' })[0]!;
+      expect(editor.getAttribute('data-current-harness')).toBe('codex');
+      fireEvent.click(editor);
+      await waitFor(() => expect(latest.routes[0]?.candidates).toEqual([
+        { ...SOL, agentKind: 'cc', agentDeviceId: 'remote', off: true, weight: 3 },
+        TERRA,
+        { ...SOL, agentKind: 'pi' },
+      ]));
+      fireEvent.click(within(detail).getByRole('button', { name: 'add candidate' }));
+      await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(3));
+      expect(latest.routes[0]?.candidates).toHaveLength(3);
+    } finally {
+      pickerSelections.clear();
+    }
+  });
+
+  it('supports inline header rename, cancels on Escape without leaving detail, and retries after a failed save', async () => {
+    saveSpy.mockReset().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+    const detail = await openDetail();
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.name' }));
+    const firstInput = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
+    fireEvent.change(firstInput, { target: { value: 'Temp' } });
+    fireEvent.keyDown(firstInput, { key: 'Escape' });
+    expect(screen.getByTestId('model-group-route-detail')).toBeTruthy();
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.name' }));
+    const name = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
+    fireEvent.change(name, { target: { value: 'Daily' } });
+    fireEvent.keyDown(name, { key: 'Enter' });
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    fireEvent.keyDown(name, { key: 'Enter' });
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(2));
+  });
+});

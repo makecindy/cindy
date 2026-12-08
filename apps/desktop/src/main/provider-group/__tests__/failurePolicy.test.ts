@@ -1,14 +1,14 @@
-/**
- * 供应商组「这次失败怎么办」的唯一判定(provider-groups.md §6.1「怎么判断换不换」)：默认换，只有换到哪台都一样、
- * 或不是那台电脑的问题时不换。下面按「故障 × 阶段」列出验收表，所有路径(新任务启动、运行中、换过去、分享的人
- * 中转)都问这一个判定。
- */
 import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { describe, expect, it } from 'vitest';
+import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue';
+import { createConsoleLogger } from '../../../../../../packages/maker-core/src/interfaces/logger';
+import type { AgentEvent } from '../../../../../../packages/maker-core/src/types/events';
 
 import {
   decideProviderGroupFailure,
   describeProviderGroupFailure,
+  mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
   providerGroupFailureSignals,
@@ -27,14 +27,57 @@ const stay = (why: string) => ({ action: 'stay', why });
 
 const PHASES: ProviderGroupFailurePhase[] = ['start', 'run', 'target'];
 
+const gatewayBody = JSON.stringify({ message: JSON.stringify({ error: {
+  message: "This request carries 102 images in all; model takes at most 100 per request, earlier turns' images included.",
+  type: 'invalid_request_error', code: 'bad_request', param: 'messages',
+} }) });
+
+it.each([
+  [`400: ${gatewayBody}`, stay('invalid-request')],
+  ['400: {"message":"Too many images","type":"invalid_request_error"}', stay('invalid-request')],
+  [`HTTP 401: ${gatewayBody}`, switchTo('auth')],
+  [`HTTP 429: ${gatewayBody}`, switchTo('usage-limit')],
+  ['400: upstream connection reset', switchTo('failed')],
+  [`Connection reset after 400: ${gatewayBody}`, switchTo('failed')],
+] as const)('settles one Pi failure and routes it by cause (%s)', async (errorMessage, expected) => {
+  const ctx = createPiTranslateContext(createConsoleLogger());
+  const queue = createAsyncQueue<AgentEvent>();
+  try {
+    translatePiEvent({ type: 'agent_start' }, queue, ctx);
+    translatePiEvent({ type: 'message_end', message: {
+      role: 'assistant', content: [], stopReason: 'error', errorMessage,
+    } }, queue, ctx);
+    translatePiEvent({ type: 'agent_end' }, queue, ctx);
+    translatePiEvent({ type: 'agent_settled' }, queue, ctx);
+    queue.end();
+    const decisions = [];
+    for await (const event of queue) {
+      if (event.type === 'error') {
+        expect(event.data).toMatchObject({ isTerminal: true });
+        decisions.push(decideProviderGroupFailure(providerGroupFailureSignals(event.data), 'run'));
+      }
+    }
+    expect(decisions).toEqual([expected]);
+  } finally {
+    disposePiTranslateContext(ctx);
+  }
+});
+
 describe('decideProviderGroupFailure — the account on that computer', () => {
   it.each<[string, InterruptedTurnErrorSignals, ReturnType<typeof switchTo>]>([
     ['usage limit (Claude tag)', { sdkError: 'rate_limit' }, switchTo('usage-limit')],
     ['usage limit (Codex tag)', { codexErrorInfo: 'usageLimitExceeded' }, switchTo('usage-limit')],
+    ['rate limit (Codex 0.156 tag)', { codexErrorInfo: 'rateLimitExceeded' }, switchTo('usage-limit')],
     ['billing depleted', { sdkError: 'billing_error' }, switchTo('usage-limit')],
+    ['xAI billing rejection', { errorStatus: 403, message: 'You have run out of credits or need a Grok subscription.' }, switchTo('usage-limit')],
     ['HTTP 429', { errorStatus: 429, message: 'rate limited' }, switchTo('usage-limit')],
     ['signed out (tag)', { sdkError: 'authentication_failed' }, switchTo('auth')],
     ['signed out (401)', { errorStatus: 401 }, switchTo('auth')],
+    ['upstream account denied', { reason: 'account_access_denied', message: 'Access denied' }, switchTo('auth')],
+    ['Claude account on hold', {
+      sdkError: 'account_on_hold',
+      message: "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted",
+    }, switchTo('auth')],
     ['signed out (Codex)', { codexErrorInfo: 'unauthorized' }, switchTo('auth')],
     ['invalid API key text', { message: 'Invalid API key provided' }, switchTo('auth')],
     ['agent not authenticated at start', { message: 'Claude Code is not authenticated' }, switchTo('auth')],
@@ -45,13 +88,53 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
   });
 });
 
+describe('decideProviderGroupFailure — the task’s bound subscription account', () => {
+  it.each<[string, InterruptedTurnErrorSignals, ReturnType<typeof switchTo>]>([
+    ['usage window exhausted', {
+      message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset',
+    }, switchTo('usage-limit')],
+    ['usage window exhausted, with its reset time', {
+      message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000',
+    }, switchTo('usage-limit')],
+    ['login required', {
+      message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login',
+    }, switchTo('auth')],
+    ['host send wrapper', {
+      message: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset',
+    }, switchTo('usage-limit')],
+    ['account state unreadable', {
+      message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable',
+    }, switchTo('failed')],
+    ['unrelated login wording is not the known executor rejection', {
+      message: 'Another service requires login',
+    }, switchTo('failed')],
+    ['account cannot serve this request', {
+      message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
+    }, switchTo('failed')],
+    ['signing in there', {
+      message: '[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in',
+    }, switchTo('failed')],
+    ['every account at its concurrency limit', {
+      message: '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit',
+    }, switchTo('failed')],
+  ])('%s', (_name, signals, expected) => {
+    for (const phase of PHASES) expect(decideProviderGroupFailure(signals, phase)).toEqual(expected);
+  });
+});
+
+it.each([
+  'The selected OpenAI subscription account requires login',
+  'OpenAI/ChatGPT upstream request failed: The selected OpenAI subscription account requires login',
+])('keeps an ambiguous old Pi rejection out of auth cooling: %s', message => {
+  for (const phase of PHASES)
+    expect(decideProviderGroupFailure({ message, sdkError: message }, phase)).toEqual(switchTo('failed'));
+});
+
 describe('decideProviderGroupFailure — that computer cannot be reached or cannot take the task', () => {
   it.each<[string, InterruptedTurnErrorSignals, ReturnType<typeof switchTo>]>([
-    // 只是连接断了：先等它恢复，现读第一次就连得上算恢复。
     ['device unreachable', { message: '[REMOTE_AGENT_DEVICE_UNREACHABLE] unreachable' }, switchTo('unavailable', 'lost')],
     ['Cindy restarted there (expired)', { message: '[REMOTE_AGENT_EXPIRED] session expired' }, switchTo('unavailable', 'lost')],
     ['Cindy restarted there (not found)', { message: '[REMOTE_AGENT_NOT_FOUND] no such session' }, switchTo('unavailable', 'lost')],
-    // 可能连不上：现读一次，确实连不上才等。
     ['reader gave up (2 minutes)', {
       message: '[REMOTE_AGENT_UNAVAILABLE] The computer running this agent is unreachable.',
       reason: 'remote_agent_closed',
@@ -59,7 +142,6 @@ describe('decideProviderGroupFailure — that computer cannot be reached or cann
     ['agent there stopped unexpectedly', { reason: 'remote_agent_closed', message: 'stream broke' }, switchTo('unavailable', 'check')],
     ['shared computer unreachable', { message: '[REMOTE_AGENT_SHARE_UNAVAILABLE] not available' }, switchTo('unavailable', 'check')],
     ['too busy', { message: '[REMOTE_AGENT_BUSY] too many tasks' }, switchTo('unavailable', 'check')],
-    // 那台本身现在不能接：不等，直接换。
     ['remote invocation turned off', { message: '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] not allowed' }, switchTo('unavailable')],
     ['model not offered there', { message: '[REMOTE_AGENT_MODEL_UNAVAILABLE] no such model' }, switchTo('unavailable')],
     ['share paused', { message: '[REMOTE_AGENT_SHARE_PAUSED] paused' }, switchTo('unavailable')],
@@ -108,6 +190,12 @@ describe('decideProviderGroupFailure — any computer would fail the same way (s
     ['HTTP 413', { errorStatus: 413, message: 'too large' }, 'invalid-request'],
     ['Codex bad request', { codexErrorInfo: 'badRequest', message: 'x' }, 'invalid-request'],
     ['content policy', { codexErrorInfo: 'cyberPolicy', message: 'x' }, 'policy'],
+    ['Codex misalignment policy', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403, message: 'Policy violation' }, 'policy'],
+    ['translator safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Blocked' }, 'policy'],
+    ['Anthropic content filtering policy text', { errorStatus: 403, message: 'Output blocked by content filtering policy' }, 'policy'],
+    ['OpenAI safety_violation JSON', { message: '{"error":{"code":"safety_violation","message":"Blocked"}}' }, 'policy'],
+    ['shared provider scope', { message: 'unexpected status 403 Forbidden: [SHARED_PROVIDER_SCOPE_DENIED] This request is outside the provider shared with you.' }, 'policy'],
+    ['shared scope with SDK auth wrapper', { errorStatus: 403, sdkError: 'authentication_failed', message: '[SHARED_PROVIDER_SCOPE_DENIED] This request is outside the provider shared with you.' }, 'policy'],
     ['tool loop', { reason: 'tool_use_loop_detected', message: 'loop' }, 'tool-loop'],
     ['permission denied by user', { message: 'Permission denied by user' }, 'user'],
     ['tool execution failed', { reason: 'turn-failed', message: 'Tool execution failed' }, 'local'],
@@ -119,6 +207,15 @@ describe('decideProviderGroupFailure — any computer would fail the same way (s
   it('does not count usage limits wrapped as invalid_request as a request problem', () => {
     expect(decideProviderGroupFailure({ sdkError: 'invalid_request', errorStatus: 429, message: 'rate limited' }, 'run'))
       .toEqual(switchTo('usage-limit'));
+  });
+
+  it('keeps ambiguous upstream 403s eligible for the existing group recovery', () => {
+    for (const phase of PHASES) {
+      expect(decideProviderGroupFailure({ errorStatus: 403, message: 'Forbidden' }, phase)).toEqual(switchTo('failed'));
+      expect(decideProviderGroupFailure({ errorStatus: 403, message: 'This request is outside the provider shared with you.' }, phase))
+        .toEqual(switchTo('failed'));
+      expect(decideProviderGroupFailure({ errorStatus: 403, sdkError: 'authentication_failed' }, phase)).toEqual(switchTo('auth'));
+    }
   });
 });
 
@@ -174,5 +271,24 @@ describe('describeProviderGroupFailure', () => {
       code: 'REMOTE_AGENT_BUSY', reason: 'remote_agent_closed', errorStatus: 503,
     });
     expect(JSON.stringify(described)).not.toContain('secret');
+  });
+});
+
+describe('mixedPoolRecoveryDisposition', () => {
+  it.each([
+    ['upstream-overload', { reason: 'upstream-overload', message: 'Selected model is at capacity.' }],
+    ['serverOverloaded', { codexErrorInfo: 'serverOverloaded', message: 'capacity' }],
+    ['HTTP 529', { errorStatus: 529, message: 'Overloaded' }],
+  ] as const)('allows immediate mixed-pool failover for %s', (_label, signals) => {
+    expect(mixedPoolRecoveryDisposition(signals, false, false)).toBe('retry');
+    expect(mixedPoolRecoveryDisposition(signals, false, true)).toBe('retry');
+    expect(mixedPoolRecoveryDisposition(signals, true, true)).toBe('continue');
+    expect(mixedPoolRecoveryDisposition(signals, true, false)).toBeNull();
+    expect(mixedPoolRecoveryDisposition(signals, undefined, true)).toBeNull();
+  });
+
+  it('keeps non-overload, non-rejection failures out of mixed-pool immediate retry', () => {
+    expect(mixedPoolRecoveryDisposition({ errorStatus: 503, message: 'Service Unavailable' }, false, false)).toBeNull();
+    expect(mixedPoolRecoveryDisposition({ errorStatus: 400, sdkError: 'invalid_request', message: 'bad' }, false, true)).toBeNull();
   });
 });

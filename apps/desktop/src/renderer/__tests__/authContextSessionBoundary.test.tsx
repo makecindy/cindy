@@ -79,6 +79,7 @@ vi.mock('@/lib/localCatalogSnapshot', () => ({
 vi.mock('@/lib/memorySettingsStore', () => ({
   setMemorySettingsOwner: mocks.setMemorySettingsOwner,
   bootstrapMemorySettingsFromMain: mocks.bootstrapMemorySettingsFromMain,
+  observeMemorySettingsChanges: () => () => {},
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),
@@ -97,8 +98,10 @@ import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import {
   __testing as dataOwnerGenerationTesting,
   getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import {
   __resetForTest as resetEnginePrefs,
   getModelEngineOverride,
@@ -285,10 +288,6 @@ describe('AuthContext session cache boundaries', () => {
   });
 
   it('preserves a generation-zero pending rollback from a startup-local boundary', async () => {
-    // A renderer opened while a process that started in local mode is leaving
-    // that owner receives the transient signed-out projection at generation 0.
-    // The explicit pending marker disambiguates it from a stable signed-out
-    // startup snapshot.
     mocks.service.initialize.mockResolvedValue({
       ...authState(null),
       ownerGeneration: 0,
@@ -374,7 +373,7 @@ describe('AuthContext session cache boundaries', () => {
       const recoveryEpochBeforeFailure = view.result.current.dataOwnerRecoveryEpoch;
 
       await act(async () => {
-        await expect(view.result.current[action]()).rejects.toThrow(`${action} failed`);
+        await expect(view.result.current[action]!()).rejects.toThrow(`${action} failed`);
       });
 
       expect(view.result.current.dataOwnerId).toBe(expectedOwner);
@@ -531,8 +530,6 @@ describe('AuthContext session cache boundaries', () => {
       mocks.emitAuth({ ...authState(null), ownerGeneration: 1, ownerBoundaryPending: true }),
     );
     act(() => mocks.emitAuth({ ...authState('account-b'), ownerGeneration: 2 }));
-    // A second window starts another boundary after the first commit but
-    // before the first window receives its own IPC promise settlement.
     act(() =>
       mocks.emitAuth({ ...authState(null), ownerGeneration: 2, ownerBoundaryPending: true }),
     );
@@ -681,7 +678,7 @@ describe('AuthContext session cache boundaries', () => {
     await waitFor(() => expect(view.result.current.dataOwnerId).toBeNull());
 
     await act(async () => {
-      await view.result.current.enterLocalMode();
+      await view.result.current.enterLocalMode!();
     });
     expect(view.result.current.dataOwnerId).toBe('local-v1');
 
@@ -735,7 +732,6 @@ describe('AuthContext session cache boundaries', () => {
     const epochBefore = result.current.dataOwnerRecoveryEpoch;
     mocks.reset.mockClear();
 
-    // Same-owner projection repair: generation advances, owner and epoch do not.
     act(() => {
       mocks.emitAuth({ ...authState('a'), ownerGeneration: 2 });
     });
@@ -865,11 +861,6 @@ describe('AuthContext session cache boundaries', () => {
     ).toBeNull();
   });
 
-  /**
-   * 本地模式也是一次 dataOwnerId 切换。enterLocalMode / exitLocalMode 必须走完整
-   * applyIncomingState,不能自己拼半套 setter —— 漏接任一 owner 分区都会让本地模式
-   * 读写上一个身份的数据:跨身份可见,还会把改动写进别人的账号。
-   */
   it('repartitions unified-picker favorites, recents and engine overrides across local mode', async () => {
     resetFavorites();
     resetEnginePrefs();
@@ -882,9 +873,8 @@ describe('AuthContext session cache boundaries', () => {
     expect(cloudUid).not.toBe('');
 
     await act(async () => {
-      await view.result.current.enterLocalMode();
+      await view.result.current.enterLocalMode!();
     });
-    // 本地模式是另一个分区:云端身份存的东西一条都不该露出来。
     expect(listModelFavorites()).toHaveLength(0);
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBeUndefined();
     expect(listRecentModels()).toHaveLength(0);
@@ -901,7 +891,6 @@ describe('AuthContext session cache boundaries', () => {
     await act(async () => {
       await view.result.current.exitLocalMode();
     });
-    // 退出本地模式:云端那一份原样回来,本地模式里写的东西留在本地分区。
     expect(listModelFavorites().map((item) => item.uid)).toEqual([cloudUid]);
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBe('cc');
     expect(getModelEngineOverride('anthropic', 'claude-opus-5')).toBeUndefined();
@@ -927,5 +916,79 @@ describe('AuthContext session cache boundaries', () => {
       expect(mocks.service.consumeAccountDeletionRestoredNotice).toHaveBeenCalledTimes(1);
     });
     expect(view.result.current.accountDeletionRestored).toBe(false);
+  });
+
+  it('cleans up A state and discards stale A responses on a direct Host-pushed A to B auth_changed event (§8.6)', async () => {
+    resetFavorites();
+    resetEnginePrefs();
+    resetRecentModels();
+    const view = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(view.result.current.user?.id).toBe('account-a'));
+
+    addModelFavorite({ providerId: 'xd', modelId: 'model-a', agent: 'cc' });
+    setModelEngineOverride('xd', 'model-a', 'cc');
+    recordRecentModel({ providerId: 'xd', modelId: 'model-a', agent: 'cc' }, 1000);
+    const generationUnderA = getDataOwnerGeneration();
+    expect(generationUnderA.dataOwnerId).toBe('account-a');
+
+    let resolveWorkdirsA!: (entries: Array<{ path: string; lastUsedAt: string; exists: boolean }>) => void;
+    const prevElectronApi = window.electronAPI;
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      ...(prevElectronApi ?? {}),
+      localDb: {
+        recentWorkdirs: {
+          list: () =>
+            new Promise((resolve) => {
+              resolveWorkdirsA = resolve;
+            }),
+        },
+      },
+    };
+    try {
+      const inflightA = recentWorkdirsStore.ensure();
+
+      mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary.mockClear();
+      mocks.reset.mockClear();
+      mocks.clearWorkersCache.mockClear();
+      mocks.invalidateProvidersSnapshot.mockClear();
+      mocks.setModelVisibilityOwner.mockClear();
+      mocks.setMemorySettingsOwner.mockClear();
+
+      act(() => {
+        mocks.emitAuth({
+          ...authState('account-b'),
+          ownerGeneration: generationUnderA.generation + 1,
+        });
+      });
+
+      await waitFor(() => expect(view.result.current.user?.id).toBe('account-b'));
+      expect(mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary).toHaveBeenCalledWith({
+        finalizeSessions: true,
+      });
+      expect(mocks.reset).toHaveBeenCalledOnce();
+      expect(mocks.clearWorkersCache).toHaveBeenCalledOnce();
+      expect(mocks.invalidateProvidersSnapshot).toHaveBeenCalledOnce();
+      expect(mocks.setModelVisibilityOwner).toHaveBeenCalledWith(
+        'account-b',
+        generationUnderA.generation + 1,
+        'cloud',
+      );
+      expect(mocks.setMemorySettingsOwner).toHaveBeenCalledWith('account-b');
+
+      expect(listModelFavorites()).toHaveLength(0);
+      expect(getModelEngineOverride('xd', 'model-a')).toBeUndefined();
+      expect(listRecentModels()).toHaveLength(0);
+      expect(isDataOwnerGenerationCurrent(generationUnderA)).toBe(false);
+
+      resolveWorkdirsA([{ path: '/private/account-a-project', lastUsedAt: '2026-12-05T00:00:00Z', exists: true }]);
+      await inflightA;
+      expect(recentWorkdirsStore.get()).toBeNull();
+    } finally {
+      (window as unknown as { electronAPI: unknown }).electronAPI = prevElectronApi;
+      resetFavorites();
+      resetEnginePrefs();
+      resetRecentModels();
+      window.localStorage.clear();
+    }
   });
 });

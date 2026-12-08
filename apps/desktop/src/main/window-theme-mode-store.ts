@@ -1,4 +1,5 @@
 import { app, nativeTheme } from 'electron';
+import { APPEARANCE_LIMITS } from '../shared/appearanceSettings';
 import path from 'node:path';
 
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
@@ -7,15 +8,13 @@ import { isAppThemeMode, type AppThemeMode } from './resolved-app-theme.js';
 
 const log = desktopMakerLogger.child('window-theme-mode-store');
 
-// Renderer localStorage remains the source of truth. This small main-side snapshot exists only so
-// Windows can choose the matching Acrylic backing before the first BrowserWindow is created.
-
 export interface WindowThemeSnapshot {
   mode: AppThemeMode;
   resolvedIsDark?: boolean;
   systemIsDark?: boolean;
   familyId?: string;
   systemModeFollowsSystem?: boolean;
+  needsTransparentWindow?: boolean;
 }
 
 export interface WindowThemeVibrancyPayload {
@@ -24,6 +23,7 @@ export interface WindowThemeVibrancyPayload {
   mode?: AppThemeMode;
   systemModeFollowsSystem?: boolean;
   wallpaperCovered?: boolean;
+  desktopBlur?: number | null;
 }
 
 const DEFAULTS: WindowThemeSnapshot = { mode: 'system' };
@@ -37,6 +37,10 @@ export function parseWindowThemeVibrancyPayload(raw: unknown): WindowThemeVibran
     value.familyId.trim().length === 0 ||
     value.familyId.length > MAX_FAMILY_ID_LENGTH ||
     typeof value.isDark !== 'boolean' ||
+    (value.desktopBlur != null && (typeof value.desktopBlur !== 'number' ||
+      !Number.isInteger(value.desktopBlur) ||
+      value.desktopBlur < APPEARANCE_LIMITS.wallpaperBlur.min ||
+      value.desktopBlur > APPEARANCE_LIMITS.wallpaperBlur.max)) ||
     (value.wallpaperCovered !== undefined && typeof value.wallpaperCovered !== 'boolean') ||
     (value.mode !== undefined && !isAppThemeMode(value.mode)) ||
     (value.systemModeFollowsSystem !== undefined &&
@@ -44,6 +48,7 @@ export function parseWindowThemeVibrancyPayload(raw: unknown): WindowThemeVibran
   )
     return null;
   return {
+    ...(value.desktopBlur !== undefined ? { desktopBlur: value.desktopBlur as number | null } : {}),
     familyId: value.familyId,
     isDark: value.isDark,
     ...(typeof value.wallpaperCovered === 'boolean'
@@ -77,6 +82,9 @@ function normalize(raw: unknown): WindowThemeSnapshot {
   }
   if (typeof value.systemModeFollowsSystem === 'boolean') {
     normalized.systemModeFollowsSystem = value.systemModeFollowsSystem;
+  }
+  if (typeof value.needsTransparentWindow === 'boolean') {
+    normalized.needsTransparentWindow = value.needsTransparentWindow;
   }
   return normalized;
 }
@@ -144,8 +152,18 @@ export function writeWindowThemeSnapshot(
       systemModeFollowsSystem,
     });
   } catch (error) {
-    // Theme rendering must remain available even if the best-effort restart mirror cannot persist.
     log.warn('window theme mode write failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export function writeWindowTransparencyHint(needsTransparentWindow: boolean): void {
+  try {
+    if ((store.read().needsTransparentWindow ?? false) === needsTransparentWindow) return;
+    store.writePatch({ needsTransparentWindow });
+  } catch (error) {
+    log.warn('window transparency hint write failed', {
       error: error instanceof Error ? error.message : String(error),
     });
   }

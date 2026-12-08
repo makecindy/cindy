@@ -1,4 +1,3 @@
-/** Public GitHub identities never depend on the caller's current task or directory. */
 export type GithubPrSelector =
   { url: string } | { repo: string; number: number };
 export type GithubDetailKind =
@@ -13,6 +12,7 @@ export interface GithubReadArgs {
   kind?: GithubDetailKind;
   item?: string;
   device?: string;
+  view?: 'panel';
 }
 
 export function parseGithubPr(value: unknown): {
@@ -24,6 +24,11 @@ export function parseGithubPr(value: unknown): {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("INVALID_PR");
   const v = value as Record<string, unknown>;
+  if (
+    (v.provider !== undefined && v.provider !== 'github') ||
+    (v.host !== undefined && v.host !== 'github.com')
+  )
+    throw new Error('UNSUPPORTED_PROVIDER');
   let owner: string, repo: string, number: unknown;
   if (
     typeof v.url === "string" &&
@@ -76,7 +81,6 @@ export function parseGithubPr(value: unknown): {
   };
 }
 
-/** Shared by UI, MCP, remote IPC and script broker; transport schemas add discovery descriptions. */
 export function parseGithubReadArgs(value: unknown): GithubReadArgs {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("INVALID_ARGS");
@@ -107,6 +111,8 @@ export function parseGithubReadArgs(value: unknown): GithubReadArgs {
     !["cached_or_refresh", "refresh"].includes(String(v.freshness))
   )
     throw new Error("INVALID_FRESHNESS");
+  if (v.view !== undefined && (v.view !== 'panel' || (v.kind !== 'checks' && v.kind !== 'reviews')))
+    throw new Error('INVALID_VIEW');
   return {
     pr: { url: pr.url },
     freshness: v.freshness as GithubReadArgs["freshness"],
@@ -115,5 +121,6 @@ export function parseGithubReadArgs(value: unknown): GithubReadArgs {
     kind: v.kind as GithubDetailKind | undefined,
     item: v.item as string | undefined,
     device: v.device as string | undefined,
+    ...(v.view === 'panel' ? { view: v.view } : {}),
   };
 }

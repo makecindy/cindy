@@ -15,6 +15,7 @@ vi.mock('../activationPreferences', () => ({
   isCindyLearnSkillEnabled,
   isCindyLearnSkillEnabledForListing: isCindyLearnSkillEnabled,
   setCindySkillEnabled,
+  readDisabledSkillPathsForListing: () => [],
 }));
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -22,11 +23,11 @@ const comparePublishedSkill = vi.fn();
 vi.mock('../publishedComparison', () => ({ comparePublishedSkill }));
 const showOpenDialog = vi.fn();
 const showMessageBox = vi.fn();
-vi.mock('../../i18n.js', () => ({ t: (key: string) => key }));
+vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 const assertTrustedAppRendererEvent = vi.fn();
 const isTrustedAppRendererWindow = vi.fn();
 const publishServiceOptions = vi.hoisted(() => ({ onProgress: null as null | ((event: unknown) => void) }));
-vi.mock('../publishService', () => ({
+vi.mock('../publishService.desktop', () => ({
   SkillPublishService: class {
     constructor(options: { onProgress: (event: unknown) => void }) {
       publishServiceOptions.onProgress = options.onProgress;
@@ -65,6 +66,32 @@ vi.mock('electron', () => ({
   },
 }));
 
+const registeredRemoteProviders = vi.hoisted(
+  () => [] as Array<{ list?: (context: { controllerDeviceId: string }) => Promise<unknown> }>,
+);
+vi.mock('../../device-link/remoteResourceRegistry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/remoteResourceRegistry')>()),
+  remoteResourceRegistry: {
+    register: (provider: (typeof registeredRemoteProviders)[number]) => {
+      registeredRemoteProviders.push(provider);
+      return () => undefined;
+    },
+  },
+}));
+vi.mock('../../device-link/settings-store.desktop', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/settings-store.desktop')>()),
+  readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
+}));
+vi.mock('../../device-link/broadcast-tap', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/broadcast-tap')>()),
+  captureDataOwnerBroadcastScope: () => ({}),
+  isDataOwnerBroadcastScopeCurrent: () => true,
+}));
+vi.mock('../../plugin-oauth/runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../plugin-oauth/runtime')>()),
+  capturePluginOauthPeer: () => () => undefined,
+}));
+
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
@@ -91,7 +118,8 @@ const getCurrentDbClientSnapshot = vi.fn(() => ({
   userId: 'local-v1',
   clientEpoch: 1,
 }));
-vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot }));
+const getDbClient = vi.fn();
+vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot, getDbClient }));
 
 const readSkillRawFile = vi.fn();
 const readSkillContent = vi.fn();
@@ -118,8 +146,9 @@ vi.mock('../scanner', () => ({
 const inspectSkillListGrants = vi.fn();
 vi.mock('../customizationScanHost', async () => {
   const { prepareSkillScanGrants } = await import('../skillScanGrants');
+  const { buildSkillList } = await import('../skillListProjection');
   inspectSkillListGrants.mockImplementation(async (input) => prepareSkillScanGrants(input, resolveExistingSkillPathForGrant));
-  return { inspectSkillListGrants };
+  return { inspectSkillListGrants, projectSkillList: async (input: Parameters<typeof buildSkillList>[0]) => buildSkillList(input) };
 });
 
 vi.mock('../folderHash', () => ({
@@ -140,8 +169,8 @@ vi.mock('../usageIndexer', () => ({
   requestLocalSkillUsageAnalyticsRefresh,
 }));
 
-vi.mock('../installService', () => installServiceMocks);
-vi.mock('../importLocalSkill', () => importLocalSkillMocks);
+vi.mock('../installService.desktop', () => installServiceMocks);
+vi.mock('../importLocalSkill.desktop', () => importLocalSkillMocks);
 
 const publish = vi.fn();
 const cancel = vi.fn();
@@ -150,6 +179,8 @@ const getAllowedProjectRoots = vi.fn();
 const marketService = {
   deletePublished: vi.fn(),
   getPublishedFiles: vi.fn(),
+  getPublishedVisibility: vi.fn(),
+  readPublishedFile: vi.fn(),
   info: vi.fn(),
   listMarket: vi.fn(),
   listPublishedVersions: vi.fn(),
@@ -224,7 +255,7 @@ describe('registerSkillhubIpc usage handlers', () => {
         if (transition === 'revoked') getAllowedProjectRoots.mockResolvedValueOnce([]);
         if (transition === 'failure') throw new Error('unreadable local directory');
         if (['429', '503', 'network', '404'].includes(transition)) {
-          const { ServerApiError } = await import('../../serverApiClient');
+          const { ServerApiError } = await import('../../serverApiClient.desktop');
           throw new ServerApiError('TEST_ERROR', transition === 'network' ? 0 : Number(transition), 'remote failure');
         }
         return { status: 'different', version: '1.0.0', pending: false, changes: [{ oldContent: 'private content' }] };
@@ -280,7 +311,6 @@ describe('registerSkillhubIpc usage handlers', () => {
       expect(win.webContents.send).not.toHaveBeenCalled();
     }
 
-    // A window can navigate away between successive progress frames.
     vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([trusted] as never);
     isTrustedAppRendererWindow.mockReturnValue(false);
     publishServiceOptions.onProgress!(feedback);
@@ -299,8 +329,6 @@ describe('registerSkillhubIpc usage handlers', () => {
     const builtInFile = path.join(builtInRoot, 'SKILL.md');
     fs.mkdirSync(builtInRoot, { recursive: true });
     fs.writeFileSync(builtInFile, '# Built in\n');
-    // Built-in protection compares the Main-owned physical root directly; it
-    // must not depend on generic discovery-root grant heuristics.
     isExistingSkillPathGranted.mockReturnValue(false);
     const { registerSkillhubIpc } = await import('../registerIpc');
     registerSkillhubIpc({
@@ -337,6 +365,72 @@ describe('registerSkillhubIpc usage handlers', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['joins preparation before reading built-in Skills', false],
+    ['still lists when preparation fails', true],
+  ] as const)('skillhub:scan %s', async (_name, fails) => {
+    let prepared = false;
+    const descriptor = {
+      name: 'cindy-skill-creator',
+      absolutePath: path.join(fixtureRoot, 'prepared', 'cindy-skill-creator'),
+      nativeClaudePath: path.join(fixtureRoot, 'prepared-native', 'cindy-skill-creator'),
+    };
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => (prepared ? [descriptor] : []),
+      prepareSharedSkills: async () => {
+        await Promise.resolve();
+        if (fails) throw new Error('owner is not stable');
+        prepared = true;
+      },
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+    scanAllSkills.mockResolvedValueOnce({ skills: [], sources: [] });
+
+    const result = await handlers.get('skillhub:scan')!({ sender: { id: 31, on: vi.fn(), once: vi.fn() } }, { projects: [] });
+
+    expect(result).toMatchObject({ success: true });
+    expect(scanAllSkills).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), expect.anything(), fails ? [] : [descriptor], expect.any(Function),
+    );
+  });
+
+  it('remote Skills list joins shared preparation before reading built-in Skills', async () => {
+    const order: string[] = [];
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      remoteIsRelayOnline: () => true,
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => {
+        order.push('read-built-ins');
+        return [];
+      },
+      prepareSharedSkills: async () => {
+        order.push('prepare');
+      },
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+    scanAllSkills.mockImplementationOnce(async () => {
+      order.push('scan');
+      return { skills: [], sources: [] };
+    });
+
+    try {
+      await expect(registeredRemoteProviders.at(-1)!.list!({ controllerDeviceId: 'phone' }))
+        .resolves.toMatchObject({ collectionId: 'skills' });
+      expect(order).toEqual(['prepare', 'read-built-ins', 'scan']);
+    } finally {
+      scanAllSkills.mockReset();
+    }
+  });
+
   it('rejects publishing a path absent from the sender latest scan', async () => {
     const event = { sender: { id: 13, on: vi.fn(), once: vi.fn() } };
 
@@ -351,6 +445,18 @@ describe('registerSkillhubIpc usage handlers', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['info', 'info', ['demo', undefined]],
+    ['get-published-files', 'getPublishedFiles', [{ name: 'demo' }]],
+    ['read-published-file', 'readPublishedFile', [{ name: 'demo', path: 'SKILL.md' }]],
+    ['get-published-visibility', 'getPublishedVisibility', ['demo']],
+  ] as const)('uses the default catalog for an unknown scope in %s', async (channel, method, args) => {
+    const base = { name: 'demo', ...(channel === 'read-published-file' ? { path: 'SKILL.md' } : {}) };
+    const browse = marketService[method].mockResolvedValueOnce({ success: true });
+    await expect(handlers.get('skillhub:' + channel)!({}, { ...base, catalogScope: { future: true } })).resolves.toEqual({ success: true });
+    expect(browse).toHaveBeenLastCalledWith(...args);
+  });
+
   describe.each([
     { channel: 'skillhub:get-scan-status', field: 'slug', method: 'getScanStatus' },
     { channel: 'skillhub:list-published-versions', field: 'name', method: 'listPublishedVersions' },
@@ -362,7 +468,7 @@ describe('registerSkillhubIpc usage handlers', () => {
     });
 
     it.each([null, [], {}, { value: 3 }, { value: '' }, { value: 'a'.repeat(129) },
-      { value: 'valid', version: 3 }, { value: 'valid', version: 'v'.repeat(129) },
+      { value: 'valid', version: 3 }, { value: 'valid', version: '   ' }, { value: 'valid', version: 'v\n1' }, { value: 'valid', version: 'v'.repeat(129) },
       { value: 'valid', catalogScope: 'invalid' }, { value: 'bad\0name' },
     ])('rejects malformed parameters %j without a service request', async (input) => {
       const params = input && !Array.isArray(input) ? { ...input, [field]: input.value } : input;
@@ -798,6 +904,7 @@ describe('registerSkillhubIpc usage handlers', () => {
     const scan = handlers.get('skillhub:scan');
 
     const olderRequest = scan?.({ sender }, { projects: [{ projectRoot: '/old', hash: 'old' }] });
+    await vi.waitFor(() => expect(scanAllSkills).toHaveBeenCalledTimes(1));
     const newerRequest = scan?.({ sender }, { projects: [{ projectRoot: '/new', hash: 'new' }] });
     resolveNewer({
       skills: [{ absolutePath: '/physical/new-skill', discoveredPath: '/new/.pi/skills/new-skill' }],
@@ -850,20 +957,88 @@ describe('registerSkillhubIpc usage handlers', () => {
     )).resolves.toMatchObject({ success: false });
   });
 
-  it('rejects renderer-provided project roots outside Main-owned active projects', async () => {
+  it.each([false, true])('reports denied roots without withholding available skills (mixed=%s)', async (mixed) => {
     const sender = { id: 44, on: vi.fn(), once: vi.fn() };
-
+    const allowed = path.join(fixtureRoot, 'allowed');
+    const denied = path.join(fixtureRoot, 'denied');
+    getAllowedProjectRoots.mockResolvedValue([allowed]);
+    const skills = [{ name: 'global', absolutePath: allowed, discoveredPath: allowed },
+      ...(mixed ? [{ name: 'project', absolutePath: allowed, discoveredPath: allowed }] : [])];
+    scanAllSkills.mockResolvedValueOnce({ skills, sources: [] });
     const result = await handlers.get('skillhub:scan')?.(
       { sender },
-      { projects: [{ projectRoot: '/arbitrary', hash: 'bad' }] },
+      { projects: [...(mixed ? [{ projectRoot: allowed, hash: 'owned' }] : []), { projectRoot: denied, hash: 'bad' }] },
     );
-
     expect(result).toMatchObject({
-      success: false,
-      error: expect.stringContaining('not owned'),
+      success: true,
+      skills,
+      sources: [{ kind: 'skill', scope: 'project', projectRoot: denied, path: denied,
+        status: { state: 'error', message: expect.stringContaining('not owned') } }],
     });
-    expect(scanAllSkills).not.toHaveBeenCalled();
+    expect(scanAllSkills.mock.calls.at(-1)?.[0]).toEqual({
+      projects: mixed ? [{ projectRoot: allowed, hash: 'owned' }] : [],
+    });
   });
+
+  it('passes only owned roots through the real scanner and list projection', async () => {
+    const { scanAllSkills: realScan } = await vi.importActual<typeof import('../scanner')>('../scanner');
+    const { registryService } = await import('../registry');
+    const registry = vi.spyOn(registryService, 'listAllInstalls').mockResolvedValue([]);
+    const root = fs.mkdtempSync(path.join(fixtureRoot, 'partial-'));
+    const owned = path.join(root, 'owned');
+    const denied = path.join(root, 'denied');
+    const items = ['global', 'project'].map((scope) => {
+      const source = path.join(scope === 'global' ? root : owned, '.agents', 'skills', scope);
+      fs.mkdirSync(source, { recursive: true });
+      fs.writeFileSync(path.join(source, 'SKILL.md'), `---\nname: ${scope}\n---\nfixture`);
+      return { name: scope, scope, engine: 'claude-code', kind: 'skill', absolutePath: source,
+        mdPath: path.join(source, 'SKILL.md'), files: [], ...(scope === 'project' ? { workingDir: owned } : {}) };
+    });
+    const listCustomizations = vi.fn(async () => ({ items, errors: [] }));
+    getAllowedProjectRoots.mockResolvedValue([owned]);
+    scanAllSkills.mockImplementationOnce((params) => realScan(params, { listCustomizations } as never));
+    try {
+      const result = await handlers.get('skillhub:scan')!({ sender: { id: 145, on: vi.fn(), once: vi.fn() } }, {
+        projects: [{ projectRoot: owned, hash: 'owned' }, { projectRoot: denied, hash: 'denied' }],
+      });
+      expect(result).toMatchObject({ success: true, skills: [
+        expect.objectContaining({ name: 'global', scope: 'global' }),
+        expect.objectContaining({ name: 'project', scope: 'project', projectHash: 'owned' }),
+      ], sources: expect.arrayContaining([expect.objectContaining({ projectRoot: denied, status: {
+        state: 'error', message: expect.stringContaining('not owned'),
+      } })]) });
+      expect(listCustomizations).toHaveBeenCalledExactlyOnceWith({ workingDirs: [owned], forceReload: false });
+    } finally { registry.mockRestore(); }
+  });
+
+  it.each(['untrusted', 'unknown-owner', 'catalog-failure', 'generation-before-scan', 'generation-after-scan'] as const)(
+    'keeps global scan authorization failures closed: %s', async (failure) => {
+      const event = { sender: { id: 146, on: vi.fn(), once: vi.fn() } };
+      const owned = path.join(fixtureRoot, 'owned');
+      if (failure === 'untrusted') {
+        assertTrustedAppRendererEvent.mockImplementationOnce(() => { throw new Error('untrusted renderer'); });
+        await expect(handlers.get('skillhub:scan')!(event, {})).rejects.toThrow('untrusted renderer');
+        expect(scanAllSkills).not.toHaveBeenCalled();
+        return;
+      }
+      if (failure === 'unknown-owner') getCurrentDataOwnerId.mockReturnValue(null);
+      if (failure !== 'unknown-owner') getAllowedProjectRoots.mockImplementationOnce(async () => {
+        if (failure === 'catalog-failure') throw new Error('catalog unavailable');
+        if (failure === 'generation-before-scan') ownerState.generation++;
+        return [owned];
+      });
+      if (failure === 'generation-after-scan') scanAllSkills.mockImplementationOnce(async () => {
+        ownerState.generation++;
+        return { skills: [], sources: [] };
+      });
+      const result = await handlers.get('skillhub:scan')!(event, { projects: [{ projectRoot: owned, hash: 'owned' }] });
+      expect(result).toMatchObject({ success: false });
+      expect(result).not.toHaveProperty('skills');
+      if (failure !== 'generation-after-scan') expect(scanAllSkills).not.toHaveBeenCalled();
+      expect(await handlers.get('skillhub:read-skill')!(event, { mdPath: path.join(owned, 'SKILL.md') }))
+        .toMatchObject({ success: false });
+    },
+  );
 
   it('issues a sender-bound grant for the file selected and inspected in main', async () => {
     showMessageBox.mockReset();
@@ -1207,6 +1382,33 @@ describe('registerSkillhubIpc usage handlers', () => {
     });
   });
 
+  it.runIf(process.platform === 'win32')('scans a registered junction through its active cwd and rejects an unrelated directory', async () => {
+    const root = fs.mkdtempSync(path.join(fixtureRoot, 'registered-'));
+    const cwd = path.join(root, 'active');
+    const registered = path.join(root, 'junction');
+    const other = path.join(root, 'other');
+    fs.mkdirSync(cwd);
+    fs.mkdirSync(other);
+    fs.symlinkSync(cwd, registered, 'junction');
+    const rows = [{ projectDir: registered, workingDir: cwd }, { projectDir: other, workingDir: cwd }];
+    getDbClient.mockReturnValue({ drizzle: { select: () => ({ from: () => ({ where: async () => rows }) }) } });
+    const { listAllowedSkillhubProjectRoots } = await import('../allowedProjectRoots');
+    getAllowedProjectRoots.mockImplementation(listAllowedSkillhubProjectRoots);
+    scanAllSkills.mockResolvedValue({ skills: [], sources: [] });
+    const event = { sender: { id: 71, on: vi.fn(), once: vi.fn() } };
+    const scan = (roots: string[]) => handlers.get('skillhub:scan')!(event, {
+      projects: roots.map((projectRoot) => ({ projectRoot, hash: 'project' })),
+    });
+    await expect(scan([registered, cwd])).resolves.toMatchObject({ success: true });
+    expect(scanAllSkills.mock.calls.at(-1)?.[0]).toEqual({ projects: [{ projectRoot: cwd, hash: 'project' }] });
+    await expect(scan([registered])).resolves.toMatchObject({ success: true });
+    expect(scanAllSkills.mock.calls.at(-1)?.[0]).toEqual({ projects: [{ projectRoot: cwd, hash: 'project' }] });
+    await expect(scan([other])).resolves.toMatchObject({ success: true, sources: [
+      { projectRoot: other, status: { state: 'error' } },
+    ] });
+    expect(scanAllSkills.mock.calls.at(-1)?.[0]).toEqual({ projects: [] });
+  });
+
   async function scanLocalFixture() {
     const project = fs.mkdtempSync(path.join(fixtureRoot, 'project-'));
     const source = path.join(project, '.agents', 'skills', 'local');
@@ -1310,6 +1512,35 @@ describe('registerSkillhubIpc usage handlers', () => {
     approve({ response: 0 });
     await rejected;
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+  });
+
+  it.each(['uninstall', 'set-enabled'] as const)('rejects colliding file IDs at the %s mutation boundary', async (operation) => {
+    const original = fs.statSync;
+    let inode = 9007199259163327n;
+    const replacementInode = 9007199259163328n;
+    expect(Number(inode)).toBe(Number(replacementInode));
+    const stat = vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof original>) => {
+      const result = Reflect.apply(original, fs, args) as fs.Stats | fs.BigIntStats | undefined;
+      if (!result || typeof args[0] !== 'string' || !args[0].endsWith(path.join('.agents', 'skills', 'local'))) return result;
+      return Object.assign(result, { ino: typeof result.ino === 'bigint' ? inode : Number(inode) });
+    }) as typeof original);
+    try {
+      const { event, absolutePath } = await scanLocalFixture();
+      if (operation === 'uninstall') {
+        showMessageBox.mockImplementationOnce(async () => {
+          inode = replacementInode;
+          return { response: 0 };
+        });
+      } else {
+        inode = replacementInode;
+      }
+      await expect(handlers.get(`skillhub:${operation}`)!(event, { absolutePath, enabled: false }))
+        .rejects.toThrow('PRECONDITION_FAILED');
+      expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+      expect(setCindySkillEnabled).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+    }
   });
 
   it('does not queue repeated native uninstall dialogs from one renderer', async () => {

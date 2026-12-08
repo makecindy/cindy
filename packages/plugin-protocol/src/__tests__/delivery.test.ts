@@ -1,5 +1,6 @@
 import { pluginHasToolUi } from '../toolUi.js';
 import { describe, expect, it } from 'vitest';
+import { parsePluginResolveResponse, parsePluginRecommendations, parsePluginCatalogPage } from '../catalog.js';
 import {
   PLUGIN_API_SCHEMA_VERSION,
   parseGetPluginResponse,
@@ -47,6 +48,103 @@ const oidcManifest = {
 } as const;
 
 describe('plugin delivery contract', () => {
+  const candidate = { id: pluginId, ghostId: validManifest.id, name: validManifest.name,
+    description: null, author: 'Cindy', publisherKind: 'official', scope: 'public', namespace: null,
+    organizationId: null, defaultInstall: false,
+    currentRelease: { id: 'release-1', version: '1.0.0', sha256: 'a'.repeat(64), sizeBytes: 42,
+      publishedAt: '2026-07-19T00:00:00.000Z', icon: null } };
+  it('validates the optional official model filter acknowledgement', () => {
+    const page = { schemaVersion: 2, plugins: [candidate], nextCursor: null, counts: null };
+    expect(parsePluginCatalogPage(page)).not.toHaveProperty('filterApplied');
+    expect(parsePluginCatalogPage({ ...page, filterApplied: 'official-model-engines' }).filterApplied).toBe('official-model-engines');
+    expect(() => parsePluginCatalogPage({ ...page, filterApplied: 'unknown' })).toThrow();
+    expect(() => parsePluginCatalogPage({ ...page, filterApplied: 'official-model-engines',
+      plugins: [{ ...candidate, publisherKind: 'personal' }] })).toThrow();
+  });
+  it('keeps full catalog counts independent of the page size and rejects legacy removals on read pages', () => {
+    const page = { schemaVersion: 2, plugins: [candidate], nextCursor: 'next',
+      counts: { all: 200, public: 200, organization: 0, personal: 0 } };
+    expect(parsePluginCatalogPage(page).counts).toEqual(page.counts);
+    const counts = { ...page.counts, official: 145, community: 0 };
+    expect(parsePluginCatalogPage({ ...page, counts }).counts).toEqual(counts);
+    for (const change of [{ official: -1 }, { community: '0' }, { community: 56 }])
+      expect(() => parsePluginCatalogPage({ ...page, counts: { ...counts, ...change } })).toThrow();
+    expect(() => parsePluginCatalogPage({ ...page, removals: [] })).toThrow();
+    expect(() => parsePluginCatalogPage({ ...page, counts: { ...page.counts, all: 1 } })).toThrow();
+  });
+  it('reads all eligible public recommendations only with public publisher opt-in', () => {
+    const response = { schemaVersion: 2, windowStart: '2026-11-08T08:35:00.000Z', windowEnd: '2026-11-09T08:35:00.000Z', plugins: [candidate] };
+    const community = { ...candidate, id: `c${'q'.repeat(24)}`, ghostId: 'community-helper', publisherKind: 'personal' };
+    const unattributed = { ...candidate, id: `c${'u'.repeat(24)}`, ghostId: 'unattributed-helper', publisherKind: null };
+    const omitted = { ...candidate, id: `c${'o'.repeat(24)}`, ghostId: 'legacy-helper', publisherKind: undefined };
+    const mixed = { ...response, plugins: [candidate, community, unattributed, omitted] };
+    expect(parsePluginRecommendations(response).plugins.map(item => item.id)).toEqual([candidate.id]);
+    expect(() => parsePluginRecommendations(mixed)).toThrow();
+    const parsed = parsePluginRecommendations(mixed, { publishers: 'public' }).plugins;
+    expect(parsed.map(item => item.id)).toEqual([candidate.id, community.id, unattributed.id, omitted.id]);
+    expect(parsed[2]?.publisherKind).toBeNull();
+    expect(parsed[3]).not.toHaveProperty('publisherKind');
+  });
+  it('rejects invalid recommendations even when public publishers are enabled', () => {
+    const response = { schemaVersion: 2, windowStart: '2026-11-08T08:35:00.000Z', windowEnd: '2026-11-09T08:35:00.000Z', plugins: [candidate] };
+    const pool = Array.from({ length: 13 }, (_, i) => ({ ...candidate, id: `c${String(i).padStart(24, '0')}` }));
+    expect(parsePluginRecommendations({ ...response, plugins: pool.slice(0, 12) }, { publishers: 'public' }).plugins).toHaveLength(12);
+    for (const change of [
+      { plugins: [candidate, candidate] },
+      { plugins: pool },
+      { plugins: [{ ...candidate, publisherKind: 'unknown' }] },
+      { plugins: [{ ...candidate, publisherKind: '' }] },
+      { plugins: [{ ...candidate, scope: 'personal', publisherKind: null }] },
+      { plugins: [{ ...candidate, scope: 'organization', organizationId: 'org-1', publisherKind: null }] },
+      { plugins: [{ ...candidate, scope: 'custom' }] },
+      { windowStart: '2026-11-02T08:35:00.000Z' },
+      { windowEnd: '2026-11-09' },
+      { nextCursor: null },
+      { schemaVersion: 1 },
+    ]) expect(() => parsePluginRecommendations({ ...response, ...change }, { publishers: 'public' })).toThrow();
+  });
+  it('rejects a logical target response for another namespace or plugin', () => {
+    const targets = [{ key: 'wanted', ghostId: candidate.ghostId, namespace: null }];
+    const response = { schemaVersion: 2, results: [{ key: 'wanted', status: 'available', plugin: { ...candidate, ghostId: 'another-plugin' }, matchesQuery: true }], removals: [] };
+    expect(() => parsePluginResolveResponse(response, targets)).toThrow();
+  });
+  it('rejects removal notices outside the requested installation targets', () => {
+    const response = { schemaVersion: 2, results: [{ key: 'wanted', status: 'unavailable' }], removals: [{
+      pluginId: `c${'x'.repeat(24)}`, ghostId: 'another-plugin', namespace: 'acme', scope: 'organization',
+      organizationId: 'org-1', action: 'purge', removedAt: '2026-11-09T08:35:00.000Z',
+    }] };
+    expect(() => parsePluginResolveResponse(response, [{ key: 'wanted', pluginId }])).toThrow();
+  });
+
+  it('reads historical parameter sizes without accepting invalid release manifests', () => {
+    const schema = (description: string) => ({ type: 'object', description });
+    const overhead = JSON.stringify(schema('')).length;
+    const parameters = schema('汉'.repeat(6_000));
+    expect(JSON.stringify(parameters).length).toBeLessThan(16_384);
+    expect(new TextEncoder().encode(JSON.stringify(parameters)).length).toBeGreaterThan(16_384);
+    const read = (manifest: unknown) => parseGetPluginResponse({
+      schemaVersion: 2,
+      plugin: {
+        id: pluginId, ghostId: validManifest.id, name: validManifest.name,
+        description: null, author: null, scope: 'public', organizationId: null,
+        defaultInstall: false,
+        currentRelease: {
+          id: 'release-1', version: validManifest.version, sha256: 'a'.repeat(64),
+          sizeBytes: 60_000, publishedAt: '2026-07-19T00:00:00.000Z', icon: null, manifest,
+        },
+      },
+    }).plugin.currentRelease.manifest;
+    const withParameters = (value: unknown) => ({
+      ...validManifest, tools: [{ name: 'help', description: 'Help', parameters: value }],
+    });
+    for (const accepted of [parameters, schema('汉'.repeat(16_384 - overhead))]) {
+      expect(read(withParameters(accepted)).tools?.[0]?.parameters).toEqual(accepted);
+    }
+    expect(() => read(withParameters(schema('a'.repeat(16_385 - overhead))))).toThrow('16KB');
+    expect(() => read(withParameters([]))).toThrow('JSON Schema');
+    expect(() => read({ ...withParameters(parameters), entry: '../main.js' })).toThrow();
+  });
+
   it('preserves optional cumulative download statistics in list and detail without conflating installs', () => {
     const plugin = {
       id: pluginId, ghostId: validManifest.id, name: validManifest.name,
@@ -77,6 +175,7 @@ describe('plugin delivery contract', () => {
   });
 
   it('parses a paginated visible Plugin summary without requiring a manifest', () => {
+    const listingIcon = { ...validIcon, thumbnailUrl: 'https://plugins.example.test/icon.png?x-oss-process=resize' };
     const response = parseListPluginsResponse({
       schemaVersion: PLUGIN_API_SCHEMA_VERSION,
       plugins: [
@@ -95,7 +194,7 @@ describe('plugin delivery contract', () => {
             sha256: 'a'.repeat(64),
             sizeBytes: 1024,
             publishedAt: '2026-07-19T00:00:00.000Z',
-            icon: validIcon,
+            icon: listingIcon,
           },
         },
       ],
@@ -103,7 +202,7 @@ describe('plugin delivery contract', () => {
     });
     expect(response.plugins[0]?.name).toBe(validManifest.name);
     expect(response.plugins[0]?.currentRelease.version).toBe(validManifest.version);
-    expect(response.plugins[0]?.currentRelease.icon).toEqual(validIcon);
+    expect(response.plugins[0]?.currentRelease.icon).toEqual(listingIcon);
     expect(response.nextCursor).toBe(pluginId);
   });
 
@@ -565,9 +664,7 @@ describe('plugin delivery contract', () => {
     expect(withRemovals([{ ...removal, organizationId: null }])).toThrow(PluginProtocolError);
     expect(withRemovals([{ ...removal, scope: 'public' }])).toThrow(PluginProtocolError);
     expect(withRemovals([{ ...removal, action: 42 }])).toThrow(PluginProtocolError);
-    // action 的结构形状是 1–64 字符:超长按坏帧拒绝,不落入"未知取值跳过"分支。
     expect(withRemovals([{ ...removal, action: 'x'.repeat(65) }])).toThrow(PluginProtocolError);
-    // 动作未知但其余字段不合法的通告仍然整体拒绝:跳过只发生在结构校验通过之后。
     expect(withRemovals([{ ...removal, action: 'disable', removedAt: 'soon' }])).toThrow(
       PluginProtocolError,
     );
@@ -837,8 +934,6 @@ describe('plugin delivery contract', () => {
   });
 });
 
-// Unit: an immutable historical Release may carry formerly unknown mcpApps.
-// Real delivery parsing must preserve its tools/data; unrelated errors still fail.
 it.each([null, 'legacy', [], { ui: { resources: [{ uri: 'ui://help', file: '../page.html' }], tools: { help: {} } } }])(
   'reads historical release mcpApps without granting UI: %j', mcpApps => {
     const plugin = { id: pluginId, ghostId: validManifest.id, name: validManifest.name, description: null, author: null,
@@ -853,3 +948,43 @@ it.each([null, 'legacy', [], { ui: { resources: [{ uri: 'ui://help', file: '../p
       currentRelease: { ...plugin.currentRelease, manifest: { ...plugin.currentRelease.manifest, entry: '../main.js' } } } })).toThrow();
   },
 );
+
+describe('Plugin detail readme', () => {
+  const manifest = { ...validManifest, readme: { en: 'README.md' } };
+  const detail = (readme: unknown) =>
+    parseGetPluginResponse({
+      schemaVersion: PLUGIN_API_SCHEMA_VERSION,
+      plugin: {
+        id: pluginId,
+        ghostId: manifest.id,
+        name: manifest.name,
+        description: null,
+        author: null,
+        scope: 'public',
+        organizationId: null,
+        defaultInstall: false,
+        currentRelease: {
+          id: 'release-1',
+          version: manifest.version,
+          sha256: 'a'.repeat(64),
+          sizeBytes: 1024,
+          publishedAt: '2026-07-19T00:00:00.000Z',
+          manifest,
+        },
+        readme,
+      },
+    }).plugin;
+
+  it('parses a declared readme and drops a malformed one without failing the detail', () => {
+    const image = { ...validIcon, path: 'assets/shot.png' };
+    expect(detail({ path: 'README.md', markdown: '# Hi', images: [image] }).readme).toEqual({
+      path: 'README.md',
+      markdown: '# Hi',
+      images: [image],
+    });
+    const undeclared = detail({ path: 'OTHER.md', markdown: '# Hi', images: [] });
+    expect(undeclared.currentRelease.manifest.id).toBe(manifest.id);
+    expect(undeclared).not.toHaveProperty('readme');
+    expect(detail(undefined)).not.toHaveProperty('readme');
+  });
+});

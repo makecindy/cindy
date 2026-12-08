@@ -1,9 +1,3 @@
-/**
- * Unit regression for provider suspension notifications: persisted disable and
- * reset must fence/resume account services. Existing provider-handler tests use
- * injected store functions and do not exercise these public store operations.
- * An in-memory storage adapter keeps the fixture separate from handler tests.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +13,7 @@ vi.mock('../override-settings-file.js', () => ({
     read: () => mocks.value,
     writePatch: mocks.write,
   }),
+  portableOverrideSettings: () => ({ readCustomized: () => ({}), applyPatch: async () => false }),
 }));
 vi.mock('../../appSessionState.js', () => ({ ownerScopedUserDataPath: () => 'unused' }));
 vi.mock('../logger-adapter.js', () => ({

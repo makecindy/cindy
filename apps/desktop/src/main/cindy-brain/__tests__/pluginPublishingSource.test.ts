@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PluginInstanceRecord, PluginInstanceReceiptFact } from '../pluginInstanceRegistry';
 import type { PluginMarketInstallationRecord } from '../../plugin-market/ledger';
-import { projectPluginPublishingSource } from '../pluginPublishingSource';
+import { projectPluginPublishingSource, projectPluginDefaultSidebarPlacement } from '../pluginPublishingSource';
 
 const record: PluginInstanceRecord = { instanceKey: '_root__example', contentRelId: '_ns/_root/example',
   ghostId: 'example', namespace: null, namespaceState: 'confirmed', source: 'manual', pluginId: null,
@@ -37,4 +37,39 @@ it('projects local authoring identity without treating it as an enterprise or a 
   expect(projectPluginPublishingSource(local, { ...receipt, namespace: 'local' }, { kind: 'absent' }))
     .toEqual({ kind: 'local', source: 'manual' });
   expect(projectPluginPublishingSource(local, receipt, { kind: 'absent' }).kind).toBe('unavailable');
+});
+
+it('projects display source from the current receipt and exact installation ledger', async () => {
+  const { projectPluginInstallationSource: project } = await import('../pluginPublishingSource');
+  const installed = { ...record, source: 'market' as const, pluginId: market.pluginId };
+  expect(project(installed, receipt, { kind: 'found', record: market })).toEqual({ kind: 'market' });
+  expect(project(record, receipt, { kind: 'found', record: market })).toEqual({ kind: 'local' });
+  expect(project(installed, { ...receipt, revision: 'old' }, { kind: 'found', record: market })).toEqual({ kind: 'unknown' });
+  expect(project(installed, receipt, { kind: 'invalid' })).toEqual({ kind: 'unknown' });
+  for (const source of ['git-market', 'local-market'] as const) {
+    expect(project(installed, receipt, { kind: 'found', record: { ...market, source, sourceKey: 'local:fixture' } })).toEqual({ kind: 'third-party' });
+  }
+  const org = { ...installed, namespace: 'acme' };
+  const orgReceipt = { ...receipt, namespace: 'acme' };
+  const orgMarket = { ...market, namespace: 'acme', scope: 'organization' as const, organizationId: 'acme-id' };
+  expect(project(org, orgReceipt, { kind: 'found', record: orgMarket })).toEqual({ kind: 'organization', namespace: 'acme' });
+  expect(project(org, { ...orgReceipt, installOrigin: 'manual' }, { kind: 'found', record: orgMarket })).toEqual({ kind: 'local' });
+  expect(project({ ...record, source: 'legacy' }, receipt, { kind: 'absent' })).toEqual({ kind: 'unknown' });
+});
+
+it('defaults only verified, subscribed organization installations to the top level', () => {
+  const org = { ...record, source: 'market' as const, namespace: 'acme', pluginId: market.pluginId };
+  const fact = { ...receipt, namespace: 'acme' };
+  const row = { ...market, namespace: 'acme', scope: 'organization' as const, organizationId: 'org', defaultInstall: true };
+  const project = (r: PluginInstanceRecord = org, f: PluginInstanceReceiptFact = fact, m: PluginMarketInstallationRecord = row, suppressed = false) =>
+    projectPluginDefaultSidebarPlacement(r, f, { kind: 'found', record: m }, () => suppressed);
+  expect(project()).toBe('top');
+  expect(project(org, fact, row, true)).toBeUndefined();
+  expect(project(org, fact, { ...row, defaultInstall: false })).toBeUndefined();
+  expect(project({ ...org, active: false })).toBeUndefined();
+  expect(project({ ...org, source: 'manual' })).toBeUndefined();
+  expect(project(org, { ...fact, packageSha256: 'other' })).toBeUndefined();
+  expect(project(org, fact, { ...row, source: 'local-market' })).toBeUndefined();
+  expect(projectPluginDefaultSidebarPlacement({ ...org, namespace: null }, receipt,
+    { kind: 'found', record: { ...market, defaultInstall: true } }, () => false)).toBeUndefined();
 });

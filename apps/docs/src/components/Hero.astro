@@ -1,0 +1,575 @@
+---
+import { getCollection } from 'astro:content';
+import { resolveMarket } from '../lib/market.mjs';
+
+const { entry, lang } = Astro.locals.starlightRoute;
+const isZh = lang.toLowerCase().startsWith('zh');
+const localeSlug = isZh ? 'zh-cn' : 'en';
+const { title = entry.data.title, tagline, actions = [] } = entry.data.hero || {};
+const market = resolveMarket(process.env.CINDY_DOCS_MARKET);
+
+const allDocs = await getCollection('docs');
+const localeCount = allDocs.filter((doc) => doc.id.startsWith(`${localeSlug}/`)).length;
+
+const quickQueries = isZh
+  ? ['用手机连接电脑', '接入模型', 'SSH_AGENT_UNAVAILABLE', '远程桌面']
+  : ['Connect phone', 'API Key', 'SSH_AGENT_UNAVAILABLE', 'Remote desktop'];
+
+const quickRoutes = isZh
+  ? [
+      {
+        num: '01',
+        title: '安装与更新 Cindy',
+        meta: 'macOS · Windows · Linux',
+        href: '/docs/zh-cn/start/install/',
+      },
+      {
+        num: '02',
+        title: '接入模型供应商',
+        meta: 'Cindy AI · 订阅 · API Key · 本地',
+        href: '/docs/zh-cn/models/overview/',
+      },
+      {
+        num: '03',
+        title: '用手机连接电脑',
+        meta: '扫码配对 · 续跑任务 · 远程桌面',
+        href: '/docs/zh-cn/devices/mobile/',
+      },
+      {
+        num: '04',
+        title: '按错误代码速查',
+        meta: '自动同步桌面版真实报错文案',
+        href: '/docs/zh-cn/reference/errors/',
+      },
+    ]
+  : [
+      {
+        num: '01',
+        title: 'Install & update Cindy',
+        meta: 'macOS · Windows · Linux',
+        href: '/docs/en/start/install/',
+      },
+      {
+        num: '02',
+        title: 'Connect a model provider',
+        meta: 'Cindy AI · Subscriptions · API Keys · Local',
+        href: '/docs/en/models/overview/',
+      },
+      {
+        num: '03',
+        title: 'Connect phone to computer',
+        meta: 'QR pairing · Continue tasks · Remote desktop',
+        href: '/docs/en/devices/mobile/',
+      },
+      {
+        num: '04',
+        title: 'Error code reference',
+        meta: 'Synced from desktop release strings',
+        href: '/docs/en/reference/errors/',
+      },
+    ];
+---
+
+<section class="cindy-hero">
+  <div class="cindy-hero-grid" aria-hidden="true"></div>
+  <div class="cindy-hero-glow" aria-hidden="true"></div>
+  <div class="cindy-hero-watermark" aria-hidden="true">DOCS</div>
+
+  <div class="cindy-hero-inner">
+    <div class="cindy-hero-copy">
+      <div class="cindy-hero-kicker" aria-hidden="true">
+        <span class="cindy-hero-dash"></span>
+        <span>{isZh ? '// CINDY 官方用户文档' : '// CINDY OFFICIAL DOCUMENTATION'}</span>
+      </div>
+
+      <h1 id="_top" class="cindy-hero-title">{title}</h1>
+
+      {tagline && <p class="cindy-hero-tagline">{tagline}</p>}
+
+      <div class="cindy-hero-search-block">
+        <button type="button" class="cindy-hero-search" data-cindy-open-search="">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6.5" />
+            <path d="m15.5 15.5 5 5" />
+          </svg>
+          <span class="cindy-hero-search-text">
+            {isZh ? '搜索安装步骤、模型接入、手机连接或粘贴报错代码…' : 'Search setup guides, model config, phone pairing, or error codes…'}
+          </span>
+          <kbd class="cindy-hero-kbd" aria-hidden="true">⌘K</kbd>
+        </button>
+
+        <div class="cindy-hero-chips" aria-label={isZh ? '热门检索' : 'Popular searches'}>
+          <span class="cindy-chips-label" aria-hidden="true">{isZh ? '试试搜' : 'TRY'}</span>
+          {quickQueries.map((term) => (
+            <button type="button" class="cindy-query-chip" data-cindy-open-search={term}>
+              {term}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {actions.length > 0 && (
+        <div class="cindy-hero-actions">
+          {actions.map((action, index) => (
+            <a
+              href={action.link}
+              class:list={['cindy-btn', index === 0 ? 'cindy-btn-primary' : 'cindy-btn-outline']}
+            >
+              <span>{action.text}</span>
+              <span aria-hidden="true">{index === 0 ? '→' : '↗'}</span>
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
+
+    <aside class="cindy-hero-panel" aria-label={isZh ? '高频指南直达' : 'Quick routes'}>
+      <div class="cindy-panel-head">
+        <span class="cindy-panel-kicker">// QUICK ROUTES</span>
+        <span class="cindy-panel-count">{localeCount} {isZh ? '篇指南' : 'GUIDES'}</span>
+      </div>
+
+      <ul class="cindy-panel-list">
+        {quickRoutes.map((route) => (
+          <li>
+            <a href={route.href} class="cindy-panel-item">
+              <span class="cindy-panel-num" aria-hidden="true">{route.num}</span>
+              <span class="cindy-panel-body">
+                <strong>{route.title}</strong>
+                <span>{route.meta}</span>
+              </span>
+              <span class="cindy-panel-arrow" aria-hidden="true">→</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+
+      <div class="cindy-panel-foot">
+        <span class="cindy-panel-status">
+          <i aria-hidden="true"></i>
+          {isZh ? '随仓库自动更新核对' : 'Auto-synced with main repo'}
+        </span>
+        <a href={`${market.site}/docs/llms.txt`} class="cindy-panel-llms">llms.txt ↗</a>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<script>
+  const isMac = /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform);
+  document.querySelectorAll<HTMLElement>('.cindy-hero-kbd').forEach((el) => {
+    el.textContent = isMac ? '⌘K' : 'Ctrl K';
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-cindy-open-search]').forEach((btn) => {
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const query = btn.getAttribute('data-cindy-open-search') || '';
+      window.dispatchEvent(new CustomEvent('cindy:open-search', { detail: { query } }));
+    });
+  });
+</script>
+
+<style>
+  .cindy-hero {
+    position: relative;
+    overflow: hidden;
+    border-bottom: 1px solid var(--cindy-line);
+    padding: clamp(2.25rem, 4.2vw, 3.4rem) 0 clamp(2.4rem, 4.5vw, 3.6rem);
+    background: var(--cindy-bg);
+  }
+
+  .cindy-hero-grid {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(var(--cindy-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--cindy-line) 1px, transparent 1px);
+    background-size: 56px 56px;
+    opacity: 0.55;
+    mask-image: radial-gradient(ellipse 80% 78% at 50% 35%, black 18%, transparent 78%);
+    -webkit-mask-image: radial-gradient(ellipse 80% 78% at 50% 35%, black 18%, transparent 78%);
+  }
+
+  .cindy-hero-glow {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse 52% 68% at 76% 24%, rgba(244, 61, 63, 0.13) 0%, transparent 70%);
+  }
+
+  :global(:root[data-theme='light']) .cindy-hero-glow {
+    background: radial-gradient(ellipse 52% 68% at 76% 24%, rgba(214, 40, 43, 0.08) 0%, transparent 70%);
+  }
+
+  .cindy-hero-watermark {
+    position: absolute;
+    right: -1.5vw;
+    top: 50%;
+    transform: translateY(-50%);
+    font-family: var(--cindy-font-display);
+    font-size: clamp(10rem, 24vw, 22rem);
+    line-height: 0.9;
+    letter-spacing: 0.02em;
+    color: transparent;
+    -webkit-text-stroke: 1.5px rgba(244, 61, 63, 0.14);
+    pointer-events: none;
+    user-select: none;
+    white-space: nowrap;
+  }
+
+  :global(:root[data-theme='light']) .cindy-hero-watermark {
+    -webkit-text-stroke: 1.5px rgba(214, 40, 43, 0.11);
+  }
+
+  .cindy-hero-inner {
+    position: relative;
+    z-index: 1;
+    max-width: 78rem;
+    margin: 0 auto;
+    padding-inline: clamp(1.25rem, 3.2vw, 2.5rem);
+    display: grid;
+    grid-template-columns: minmax(0, 1.24fr) minmax(0, 0.86fr);
+    gap: clamp(2rem, 4.5vw, 4.25rem);
+    align-items: center;
+  }
+
+  .cindy-hero-copy {
+    min-width: 0;
+  }
+
+  .cindy-hero-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.7rem;
+    font-family: var(--cindy-font-mono);
+    font-size: 0.725rem;
+    font-weight: 600;
+    letter-spacing: 0.18em;
+    color: var(--cindy-red-text);
+    margin-bottom: 1.1rem;
+  }
+
+  .cindy-hero-dash {
+    width: 1.75rem;
+    height: 2px;
+    background: var(--cindy-red);
+    flex-shrink: 0;
+  }
+
+  .cindy-hero-title {
+    margin: 0;
+    font-family: var(--cindy-font-sans);
+    font-size: clamp(2.5rem, 4.7vw, 3.85rem);
+    font-weight: 800;
+    letter-spacing: -0.032em;
+    line-height: 1.08;
+    color: var(--cindy-fg-strong);
+    text-wrap: balance;
+  }
+
+  :global(html[lang^='zh']) .cindy-hero-title {
+    letter-spacing: -0.02em;
+    line-height: 1.14;
+  }
+
+  .cindy-hero-title::after {
+    content: '.';
+    color: var(--cindy-red);
+    margin-inline-start: 0.01em;
+  }
+
+  .cindy-hero-tagline {
+    margin: 1.1rem 0 0;
+    max-width: 46ch;
+    font-size: clamp(0.985rem, 1.25vw, 1.09rem);
+    line-height: 1.76;
+    color: var(--cindy-fg-muted);
+    text-wrap: pretty;
+  }
+
+  .cindy-hero-search-block {
+    margin-top: 1.75rem;
+    max-width: 36rem;
+  }
+
+  .cindy-hero-search {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--cindy-line-strong);
+    border-radius: 2px;
+    background: var(--cindy-surface);
+    color: var(--cindy-fg-muted);
+    font-family: var(--cindy-font-sans);
+    font-size: 0.9rem;
+    text-align: start;
+    cursor: pointer;
+    position: relative;
+    transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .cindy-hero-search::before {
+    content: '';
+    position: absolute;
+    inset-block: -1px;
+    inset-inline-start: -1px;
+    width: 3px;
+    background: var(--cindy-red);
+    opacity: 0;
+    transition: opacity 0.16s ease;
+  }
+
+  .cindy-hero-search:hover {
+    border-color: var(--cindy-red);
+    background: var(--cindy-surface-2);
+    color: var(--cindy-fg-strong);
+    box-shadow: 0 0 0 3px var(--cindy-red-soft);
+  }
+
+  .cindy-hero-search:hover::before {
+    opacity: 1;
+  }
+
+  .cindy-hero-search svg {
+    flex-shrink: 0;
+    color: var(--cindy-red);
+  }
+
+  .cindy-hero-search-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cindy-hero-kbd {
+    flex-shrink: 0;
+    padding: 0.18rem 0.45rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: var(--cindy-bg);
+    font-family: var(--cindy-font-mono);
+    font-size: 0.7rem;
+    color: var(--cindy-fg-subtle);
+  }
+
+  .cindy-hero-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    margin-top: 0.75rem;
+  }
+
+  .cindy-chips-label {
+    font-family: var(--cindy-font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.1em;
+    color: var(--cindy-fg-subtle);
+    margin-inline-end: 0.15rem;
+  }
+
+  .cindy-query-chip {
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: transparent;
+    color: var(--cindy-fg-muted);
+    padding: 0.22rem 0.58rem;
+    font-family: var(--cindy-font-mono);
+    font-size: 0.725rem;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .cindy-query-chip:hover {
+    border-color: var(--cindy-red);
+    color: var(--cindy-red-text);
+    background: var(--cindy-red-soft);
+  }
+
+  .cindy-hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.85rem;
+    margin-top: 1.75rem;
+  }
+
+  /* Right Quick-Routes Architectural Spec Panel */
+  .cindy-hero-panel {
+    position: relative;
+    min-width: 0;
+    border: 1px solid var(--cindy-line-strong);
+    background: color-mix(in srgb, var(--cindy-surface) 92%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 18px), calc(100% - 18px) 100%, 0 100%);
+  }
+
+  .cindy-hero-panel::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    inset-inline-start: 0;
+    width: 4.5rem;
+    height: 3px;
+    background: var(--cindy-red);
+  }
+
+  .cindy-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.95rem 1.25rem;
+    border-bottom: 1px solid var(--cindy-line);
+    font-family: var(--cindy-font-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.14em;
+  }
+
+  .cindy-panel-kicker {
+    color: var(--cindy-red-text);
+    font-weight: 600;
+  }
+
+  .cindy-panel-count {
+    color: var(--cindy-fg-subtle);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cindy-panel-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .cindy-panel-list li + li {
+    border-top: 1px solid var(--cindy-line);
+  }
+
+  .cindy-panel-item {
+    display: grid;
+    grid-template-columns: 2.1rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.95rem 1.25rem;
+    text-decoration: none;
+    border-inline-start: 2px solid transparent;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .cindy-panel-item:hover {
+    background: var(--cindy-surface-hover);
+    border-inline-start-color: var(--cindy-red);
+  }
+
+  .cindy-panel-num {
+    font-family: var(--cindy-font-display);
+    font-size: 1.35rem;
+    line-height: 1;
+    color: var(--cindy-red);
+    opacity: 0.85;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cindy-panel-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.16rem;
+    min-width: 0;
+  }
+
+  .cindy-panel-body strong {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--cindy-fg-strong);
+    line-height: 1.35;
+  }
+
+  .cindy-panel-body span {
+    font-family: var(--cindy-font-mono);
+    font-size: 0.71rem;
+    color: var(--cindy-fg-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cindy-panel-arrow {
+    color: var(--cindy-fg-subtle);
+    font-family: var(--cindy-font-mono);
+    font-size: 0.85rem;
+    transition: transform 0.16s ease, color 0.16s ease;
+  }
+
+  .cindy-panel-item:hover .cindy-panel-arrow {
+    color: var(--cindy-red);
+    transform: translateX(3px);
+  }
+
+  .cindy-panel-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.8rem 1.25rem;
+    border-top: 1px solid var(--cindy-line);
+    background: var(--cindy-surface-2);
+    font-family: var(--cindy-font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.04em;
+    color: var(--cindy-fg-subtle);
+  }
+
+  .cindy-panel-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .cindy-panel-status i {
+    width: 6px;
+    height: 6px;
+    background: var(--cindy-red);
+    transform: rotate(45deg);
+    display: inline-block;
+  }
+
+  .cindy-panel-llms {
+    color: var(--cindy-fg-muted);
+    text-decoration: none;
+    transition: color 0.15s ease;
+  }
+
+  .cindy-panel-llms:hover {
+    color: var(--cindy-red-text);
+  }
+
+  @media (max-width: 60rem) {
+    .cindy-hero-inner {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .cindy-hero-watermark {
+      display: none;
+    }
+  }
+
+  @media (max-width: 40rem) {
+    .cindy-hero-kbd {
+      display: none;
+    }
+    .cindy-hero-search-block {
+      max-width: 100%;
+    }
+    .cindy-query-chip {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+</style>

@@ -44,10 +44,17 @@ function inspectionEntry(queuedMessageId: string): SessionQueueInspectionEntry {
     enqueuedAtMs: null,
     content: queuedMessageId,
     consuming: false,
+    held: false,
   };
 }
 
 describe('projectSessionQueueForInspection', () => {
+  it('reports plugin provenance before the original lifecycle origin', () => {
+    expect(projectSessionQueueForInspection([queuedItem('edited', {
+      sourcePlugin: { pluginId: 'editor' },
+      origin: { kind: 'session', senderSessionId: 'old', displayText: 'new body' },
+    })], [])).toMatchObject([{ source: 'plugin', sourceLabel: 'editor', content: 'new body', consuming: false }]);
+  });
   it('projects user, Orca, scheduler and session entries without leaking unrelated queue fields', () => {
     const result = projectSessionQueueForInspection(
       [
@@ -85,6 +92,7 @@ describe('projectSessionQueueForInspection', () => {
         enqueuedAtMs: Date.parse('2026-08-16T01:02:04.000Z'),
         content: 'raw worker update',
         consuming: false,
+        held: false,
       },
       {
         queuedMessageId: 'q-user',
@@ -94,6 +102,7 @@ describe('projectSessionQueueForInspection', () => {
         enqueuedAtMs: Date.parse('2026-08-16T01:02:03.000Z'),
         content: 'text-q-user',
         consuming: true,
+        held: false,
       },
       {
         queuedMessageId: 'q-scheduler',
@@ -103,6 +112,7 @@ describe('projectSessionQueueForInspection', () => {
         enqueuedAtMs: null,
         content: 'text-q-scheduler',
         consuming: false,
+        held: false,
       },
       {
         queuedMessageId: 'q-session',
@@ -112,6 +122,7 @@ describe('projectSessionQueueForInspection', () => {
         enqueuedAtMs: Date.parse('2026-08-16T01:02:03.000Z'),
         content: 'safe session summary',
         consuming: false,
+        held: false,
       },
     ]);
   });

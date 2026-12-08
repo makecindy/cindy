@@ -1,3 +1,4 @@
+import { isCanonicalBase64 } from '@cindy/maker-shared';
 import { validateCspDomains } from '@cindy/plugin-protocol';
 import { Buffer } from 'node:buffer';
 import type { ReadResourceResult, Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -8,12 +9,9 @@ import type { McpAppRecord } from '../../shared/mcpApps.js';
 
 export const MCP_APPS_EXTENSION = 'io.modelcontextprotocol/ui';
 export const MCP_APPS_MAX_BYTES = 4 * 1024 * 1024;
-// Bound serialized remote results, reserving space for invoke and routing metadata.
 export const MCP_APPS_MAX_REMOTE_BYTES = MCP_APPS_MAX_BYTES - 64 * 1024;
-// Leave room for JSON-escaped history rows, initialization and input/result envelopes.
 export const MCP_APPS_MAX_CARD_BYTES = MCP_APPS_MAX_BYTES / 4;
 
-/** Bound the complete persisted card; never change the result returned to the model. */
 export function boundedAppRecord(record: McpAppRecord): McpAppRecord {
   const fits = (value: McpAppRecord) =>
     Buffer.byteLength(JSON.stringify({ mcpApp: value })) <= MCP_APPS_MAX_CARD_BYTES;
@@ -26,7 +24,6 @@ export function boundedAppRecord(record: McpAppRecord): McpAppRecord {
       content: [{ type: 'text', text: 'MCP_APP_RESULT_TOO_LARGE' }],
     },
   };
-  // Input or tool metadata can exceed the budget even after removing the result.
   if (!fits(bounded)) throw new Error('MCP_APP_CARD_TOO_LARGE');
   return bounded;
 }
@@ -85,7 +82,7 @@ export function readAppResource(
   result: ReadResourceResult,
   uri: string,
   fallbackMeta?: unknown,
-): { html: string; meta: McpUiResourceMeta } {
+): { html: string; meta: McpUiResourceMeta; hostFullscreenButton: boolean } {
   const item = result.contents.find(
     (content) => content.uri === uri && content.mimeType === RESOURCE_MIME_TYPE,
   );
@@ -93,15 +90,14 @@ export function readAppResource(
   if (
     'blob' in item &&
     (item.blob.length > Math.ceil(MCP_APPS_MAX_BYTES / 3) * 4 ||
-      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.blob))
+      !isCanonicalBase64(item.blob))
   )
     throw new Error('MCP_APP_INVALID_RESOURCE');
   const html = 'text' in item ? item.text : Buffer.from(item.blob, 'base64').toString('utf8');
   if (Buffer.byteLength(html) > MCP_APPS_MAX_BYTES) throw new Error('MCP_APP_RESOURCE_TOO_LARGE');
   const meta = McpUiResourceMetaSchema.parse(item._meta?.ui ?? fallbackMeta ?? {});
-  // Validate before any document is supplied to a renderer.
   appCsp(meta);
-  return { html, meta };
+  return { html, meta, hostFullscreenButton: item._meta?.['cindy/host-fullscreen-button'] !== false };
 }
 
 export function safeAppLink(value: string): string {

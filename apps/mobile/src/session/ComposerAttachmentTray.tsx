@@ -1,48 +1,25 @@
 import { FileTypeIcon } from '@/components/FileTypeIcon';
-/**
- * Composer 附件托盘(会话页 / 新建会话页共用)。
- *
- * 图片附件且有本地预览 uri → 缩略图卡(对照 Cursor):可点开全屏查看、右上角 X 移除;
- * 其余附件(文档 / 远程路径 / 无本地预览的图片)→ 沿用「文件名 · 大小 + X」文本 chip。
- * 预览 uri 由页面在上传成功时记录(attachmentId → file://),真相仍是 attachments 列表。
- *
- * pendingUploads:乐观上传中的本机附件(拍照 / 相册 / 文件)。图片=缩略图立即可见
- * 盖转圈遮罩;文件=「文件名 · 大小」chip 带转圈。X 走 onRemovePending(取消上传),
- * 上传成功后由页面转为正式 attachment。
- */
-import { Pen, RefreshCw, X } from 'lucide-react-native';
+import { Pen, RefreshCw, Info, X } from 'lucide-react-native';
 import { Image } from 'expo-image';
 import { useTranslation } from 'react-i18next';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, PixelRatio, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import type { PendingLocalAttachmentUpload } from '@/session/mobileLocalAttachmentUpload';
 import { attachmentDisplayLabel, pendingUploadDisplayLabel } from '@/session/attachments';
-import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, textStyles, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
-/** 输入卡内的缩略图为正方形(产品决策,不用横长方)。 */
 const THUMB_SIZE = 72;
 
 export interface ComposerAttachmentTrayProps {
   attachments: readonly RemoteSerializedAttachment[];
-  /** attachmentId → 本地预览 uri(仅本机图片附件有)。 */
   previews: Readonly<Record<string, string>>;
   onRemove: (attachmentId: string) => void;
-  /** 点缩略图查看全图(页面负责挂 ImageLightbox)。 */
   onPreview: (attachmentId: string) => void;
-  /** 乐观上传中的本机附件(图片=缩略卡,文件=chip,均带转圈;失败态带重试)。 */
   pendingUploads?: readonly PendingLocalAttachmentUpload[];
-  /** Screen owns the viewer so keyboard blur cannot unmount it with this tray. */
   onPreviewPending: (localId: string) => void;
-  /** X 一个上传中的附件(取消上传)。 */
   onRemovePending?: (localId: string) => void;
-  /** 重试一个失败态的上传卡。 */
   onRetryPending?: (localId: string) => void;
-  /**
-   * 粘贴占位卡数量:原生层已检测到图片粘贴、数据还在后台读取的窗口(跨设备
-   * 剪贴板走网络 / 大图重编码)。渲染 N 张无图转圈卡,onPasteImages 兑现后
-   * 被真正的 pending 缩略卡原位接替。
-   */
   pastePlaceholderCount?: number;
   removeDisabled?: boolean;
   removeDisabledReason?: string;
@@ -67,8 +44,17 @@ export function ComposerAttachmentTray({
   const styles = useThemedStyles(makeTrayStyles);
   const { colors } = useTheme();
   if (attachments.length === 0 && pendingUploads.length === 0 && pastePlaceholderCount === 0) return null;
+  const uploading = pendingUploads.some((pending) => !pending.failed);
   return (
     <View style={styles.tray} testID={`${testIDPrefix}.attachmentTray`}>
+      {uploading ? (
+        <View style={styles.uploadHint} testID={`${testIDPrefix}.attachmentUploadHint`}>
+          <View style={styles.uploadHintIcon}>
+            <Info color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+          </View>
+          <Text style={styles.uploadHintText}>{t('composer.attachments.uploadInProgressHint')}</Text>
+        </View>
+      ) : null}
       {attachments.map((attachment) => {
         const preview = attachment.category === 'image' ? previews[attachment.id] : undefined;
         if (preview) {
@@ -83,10 +69,6 @@ export function ComposerAttachmentTray({
               >
                 <Image contentFit="cover" source={{ uri: preview }} style={styles.thumbImage} transition={0} />
                 {attachment.annotated ? (
-                  // 圈点标注角标:提示这张是带手绘标注的烧录图,点开可继续编辑/撤销。
-                  // 微徽标几何(designTokenDiscipline 登记)。输入框 chrome 不在 Lightbox 标注
-                  // 豁免内:底色走徽标红 statusError,画笔走恒白前景 swipeActionText
-                  // (ctaText 在深色模式反相为近黑,不适合恒红底)。
                   <View style={styles.thumbAnnotatedBadge} testID={`${testIDPrefix}.attachmentAnnotatedBadge`}>
                     <Pen color={colors.swipeActionText} size={10} strokeWidth={2.5} />
                   </View>
@@ -113,18 +95,12 @@ export function ComposerAttachmentTray({
               accessibilityRole="button"
               accessibilityLabel={attachmentDisplayLabel(attachment)}
               onPress={() => onPreview(attachment.id)}
-              style={{
-                flex: 1,
-                flexDirection: "row",
-                alignItems: "center",
-                minHeight: 48,
-                gap: 8,
-              }}
+              style={styles.chipPreview}
             >
               <FileTypeIcon name={attachment.name} mimeType={attachment.mimeType} />
-            <Text numberOfLines={1} style={styles.chipText}>
-              {attachmentDisplayLabel(attachment)}
-            </Text>
+              <Text numberOfLines={1} style={styles.chipText}>
+                {attachmentDisplayLabel(attachment)}
+              </Text>
             </Pressable>
             <Pressable
               accessibilityHint={removeDisabledReason}
@@ -149,7 +125,6 @@ export function ComposerAttachmentTray({
               <Image contentFit="cover" source={{ uri: pending.previewUri }} style={styles.thumbImage} transition={0} />
             ) : null}
             {pending.failed ? (
-              // 失败态:遮罩变为可点的「重试」——弱网下让用户原地重试,不用重新找图。
               <Pressable
                 accessibilityLabel={t('composer.attachments.retryUpload', { name: pending.name })}
                 accessibilityRole="button"
@@ -221,9 +196,6 @@ export function ComposerAttachmentTray({
         </View>
         ))}
       {Array.from({ length: pastePlaceholderCount }, (_, index) => (
-        // 粘贴占位卡:还拿不到图片数据(原生后台读取中),灰底 + 转圈占住席位,
-        // 让「粘贴」到「缩略图可见」之间没有任何空窗。无 X:此阶段没有可取消的
-        // 上传任务,失败 / 超时由 hook 统一撤卡。
         <View
           key={`paste-placeholder-${index}`}
           style={styles.thumbCard}
@@ -241,21 +213,14 @@ export function ComposerAttachmentTray({
 export interface ComposerAttachmentCollapsedBadgeProps {
   attachments: readonly RemoteSerializedAttachment[];
   previews: Readonly<Record<string, string>>;
-  /** 乐观上传中的本机附件(计数并入,首图缺预览时用 pending 图片的本地 uri 兜底)。 */
   pendingUploads?: readonly PendingLocalAttachmentUpload[];
-  /** 粘贴占位卡数量(计数并入;没有可用预览图)。 */
   pastePlaceholderCount?: number;
-  /** 点击展开 composer(页面通常聚焦输入框,card 态出现后显示完整托盘)。 */
   onPress: () => void;
   testID?: string;
 }
 
 const COLLAPSED_BADGE_SIZE = 30;
 
-/**
- * composer 收起态的附件徽标(对照 Cursor):首张图片附件的迷你缩略图,
- * 多附件时叠「+N」;没有图片预览时退化为计数圆片。挂在输入行 leading 插槽。
- */
 export function ComposerAttachmentCollapsedBadge({
   attachments,
   previews,
@@ -306,10 +271,27 @@ export function ComposerAttachmentCollapsedBadge({
 function makeTrayStyles(colors: ThemeColors) {
   return {
     tray: {
+      alignItems: 'flex-start' as const,
       flexDirection: 'row' as const,
       flexWrap: 'wrap' as const,
       gap: spacing.sm,
       paddingBottom: spacing.sm,
+    },
+    uploadHint: {
+      alignItems: 'flex-start' as const,
+      flexDirection: 'row' as const,
+      gap: spacing.xs,
+      width: '100%' as const,
+    },
+    uploadHintIcon: {
+      height: lineHeight.caption,
+      justifyContent: 'center' as const,
+    },
+    uploadHintText: {
+      ...textStyles.footnote,
+      color: colors.textSecondary,
+      flexShrink: 1,
+      fontWeight: fontWeight.regular,
     },
     thumbCard: {
       height: THUMB_SIZE,
@@ -327,15 +309,11 @@ function makeTrayStyles(colors: ThemeColors) {
       height: '100%' as const,
       width: '100%' as const,
     },
-    // 粘贴占位卡体:图片数据未到,用 chip 底色居中转圈(不用深 scrim——没有
-    // 底图可压,深底会显得像故障)。
     pastePlaceholderBody: {
       alignItems: 'center' as const,
       backgroundColor: colors.surfaceChip,
       justifyContent: 'center' as const,
     },
-    // 上传中遮罩:深色 scrim 让缩略图「在但未就绪」。scrim 两种模式都是深色,转圈用恒白
-    // swipeActionText;ctaText 在深色模式反相为近黑,压在深 scrim 上看不见。
     thumbBusyOverlay: {
       alignItems: 'center' as const,
       backgroundColor: colors.overlay,
@@ -347,14 +325,12 @@ function makeTrayStyles(colors: ThemeColors) {
       right: 0,
       top: 0,
     },
-    // 失败态遮罩上的「重试」文字(与转圈同用恒白 swipeActionText)。
     thumbFailedText: {
       color: colors.swipeActionText,
       fontSize: typeScale.micro,
       lineHeight: lineHeight.micro,
       fontWeight: fontWeight.semibold,
     },
-    // 标注角标:左下角红底画笔(状态指示徽标红,跨主题恒定)。
     thumbAnnotatedBadge: {
       alignItems: 'center' as const,
       backgroundColor: colors.statusError,
@@ -385,18 +361,29 @@ function makeTrayStyles(colors: ThemeColors) {
       borderRadius: radius.pill,
       flexDirection: 'row' as const,
       gap: spacing.sm,
+      maxWidth: '100%' as const,
       paddingLeft: spacing.lg,
       paddingRight: spacing.md,
-      paddingVertical: 8,
+      minHeight: PixelRatio.roundToNearestPixel(44),
+    },
+    chipPreview: {
+      alignItems: 'center' as const,
+      alignSelf: 'stretch' as const,
+      flexDirection: 'row' as const,
+      flexShrink: 1,
+      gap: spacing.sm,
+      minWidth: 0,
     },
     chipText: {
       color: colors.textPrimary,
+      flexShrink: 1,
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
       maxWidth: 220,
     },
     chipRemove: {
       alignItems: 'center' as const,
+      flexShrink: 0,
       justifyContent: 'center' as const,
     },
     pressed: {
@@ -438,7 +425,6 @@ function makeTrayStyles(colors: ThemeColors) {
       right: 0,
       top: 0,
     },
-    // 与 thumbBusyOverlay 同精神:深色 scrim 上用恒白 swipeActionText。
     collapsedBadgeOverlayText: {
       color: colors.swipeActionText,
       fontSize: typeScale.micro,

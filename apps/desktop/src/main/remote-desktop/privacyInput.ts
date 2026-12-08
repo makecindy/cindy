@@ -1,5 +1,67 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { app } from 'electron';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { constants } from 'node:fs';
+import { access } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { resolveDesktopInputBinary } from './inputHost';
+import { isX11Desktop } from './linuxInput';
+
+const exec = promisify(execFile);
+const LINUX_X11_PRIVACY_SCRIPT = 'linux-x11-privacy-input.py';
+const LINUX_X11_MAX_MASK_WINDOWS = 16;
+let x11PrivacyInputReady: Promise<boolean> | null = null;
+
+export function formatLinuxX11MaskWindowArgs(maskWindowIds: readonly number[]): string[] {
+  const unique: number[] = [];
+  const seen = new Set<number>();
+  for (const id of maskWindowIds) {
+    if (!Number.isInteger(id) || id <= 0 || id > 0xffff_ffff || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+    if (unique.length >= LINUX_X11_MAX_MASK_WINDOWS) break;
+  }
+  return unique.length > 0 ? ['--mask-windows', unique.join(',')] : [];
+}
+
+export function resolveLinuxX11PrivacyInputScript(options?: {
+  isPackaged?: boolean;
+  resourcesPath?: string;
+  appPath?: string;
+}): string {
+  const packaged = options?.isPackaged ?? app.isPackaged;
+  return packaged
+    ? path.join(options?.resourcesPath ?? process.resourcesPath, 'tools', 'remote-desktop', LINUX_X11_PRIVACY_SCRIPT)
+    : path.join(options?.appPath ?? app.getAppPath(), 'native', 'remote-desktop', LINUX_X11_PRIVACY_SCRIPT);
+}
+
+export function readLinuxX11PrivacyInputSupport(
+  probe?: (script: string) => Promise<string>,
+): Promise<boolean> {
+  if (!isX11Desktop()) return Promise.resolve(false);
+  const runProbe = async (): Promise<boolean> => {
+    try {
+      const script = resolveLinuxX11PrivacyInputScript();
+      if (probe) return (await probe(script)).trim() === 'ready';
+      await access('/usr/bin/python3', constants.X_OK);
+      await access(script, constants.R_OK);
+      const { stdout } = await exec('/usr/bin/python3', ['-I', '-u', script, '--check'], {
+        timeout: 3000,
+        maxBuffer: 1024,
+        env: process.env,
+      });
+      return stdout.trim() === 'ready';
+    } catch {
+      return false;
+    }
+  };
+  if (probe) return runProbe();
+  x11PrivacyInputReady ??= runProbe().then((ready) => {
+    if (!ready) x11PrivacyInputReady = null;
+    return ready;
+  });
+  return x11PrivacyInputReady;
+}
 
 export interface PrivacyInputMonitor {
   confirm(): Promise<void>;
@@ -7,22 +69,39 @@ export interface PrivacyInputMonitor {
   stop(): Promise<void>;
 }
 
-/** The existing signed helper runs in a separate, mask-owned observation mode.
- * Only fixed status words cross stdout; no key, text or pointer data leaves it.
- * Native hooks consume the initiating physical input, then fence injected input
- * before the local dialog opens. EOF/watchdog always unhooks.
- */
 export async function watchPrivacyInput(
   localInput: () => void,
   failed: () => void,
-  runtime = {
-    resolveBinary: resolveDesktopInputBinary,
-    spawn: (binary: string): ChildProcessWithoutNullStreams =>
-      spawn(binary, ['--privacy-input'], { stdio: 'pipe', windowsHide: true }),
+  runtime?: {
+    resolveBinary: () => Promise<string>;
+    spawn: (binary: string) => ChildProcessWithoutNullStreams;
   },
+  pointer: () => void = () => {},
+  maskWindowIds: readonly number[] = [],
 ): Promise<PrivacyInputMonitor> {
-  const child = runtime.spawn(await runtime.resolveBinary());
-  // Process close proves the OS has removed its hooks, unlike merely sending EOF.
+  const effectiveRuntime = runtime ?? {
+    resolveBinary: async () => {
+      if (process.platform === 'linux' && isX11Desktop()) {
+        const script = resolveLinuxX11PrivacyInputScript();
+        await access('/usr/bin/python3', constants.X_OK);
+        await access(script, constants.R_OK);
+        return script;
+      }
+      return resolveDesktopInputBinary();
+    },
+    spawn: (binary: string): ChildProcessWithoutNullStreams =>
+      process.platform === 'linux' && isX11Desktop()
+        ? spawn(
+            '/usr/bin/python3',
+            ['-I', '-u', binary, '--privacy-input', ...formatLinuxX11MaskWindowArgs(maskWindowIds)],
+            {
+              stdio: 'pipe',
+              env: process.env,
+            },
+          )
+        : spawn(binary, ['--privacy-input'], { stdio: 'pipe', windowsHide: true }),
+  };
+  const child = effectiveRuntime.spawn(await effectiveRuntime.resolveBinary());
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
   let stopped = false;
   let buffer = '';
@@ -73,6 +152,7 @@ export async function watchPrivacyInput(
       buffer = buffer.slice(end + 1);
       if (line === pending?.expected) pending.done();
       else if (line === 'local-input') localInput();
+      else if (line === 'pointer') pointer();
       else return fail();
     }
   });
@@ -91,4 +171,134 @@ export async function watchPrivacyInput(
     stop();
     throw error;
   }
+}
+
+export interface AwayGuardInputMonitor extends PrivacyInputMonitor {
+  lock(): Promise<boolean>;
+  lockOnExit(): void;
+}
+
+export async function watchAwayGuardInput(
+  ended: (locked: boolean, failure?: string) => void,
+  lockingBecause: (reason: string) => void = () => {},
+  runtime = {
+    resolveBinary: resolveDesktopInputBinary,
+    spawn: (binary: string): ChildProcessWithoutNullStreams =>
+      spawn(binary, ['--away-guard'], { stdio: 'pipe', windowsHide: true }),
+  },
+  pointer: () => void = () => {},
+): Promise<AwayGuardInputMonitor> {
+  const child = runtime.spawn(await runtime.resolveBinary());
+  let finished = false;
+  const closed = new Promise<void>((resolve) => child.once('close', () => {
+    finished = true;
+    resolve();
+  }));
+  let locked = false;
+  let failure: string | undefined;
+  let lockRequested = false;
+  let watching = false;
+  let reported = false;
+  let lockedNow: (() => void) | undefined;
+  const lockConfirmed = new Promise<void>((resolve) => {
+    lockedNow = resolve;
+  });
+  const report = () => {
+    if (reported || !watching) return;
+    reported = true;
+    clearInterval(heartbeat);
+    if (!locked && (failure || lockRequested)) ended(false, failure ?? 'unconfirmed');
+    else ended(locked);
+  };
+  let buffer = '';
+  let settleReady: ((error?: Error) => void) | undefined;
+  const readyPromise = new Promise<void>((resolve, reject) => {
+    settleReady = (error) => {
+      settleReady = undefined;
+      if (error) reject(error);
+      else resolve();
+    };
+  });
+  const readyTimer = setTimeout(
+    () => settleReady?.(new Error('DESKTOP_PRIVACY_UNAVAILABLE')),
+    5000,
+  );
+  const write = (command: string) => {
+    if (child.stdin.writable) child.stdin.write(`${command}\n`);
+  };
+  const heartbeat = setInterval(() => write('ping'), 1000);
+  child.stderr.resume();
+  child.stdin.on('error', () => {});
+  child.on('error', () => settleReady?.(new Error('DESKTOP_PRIVACY_UNAVAILABLE')));
+  child.stdout.on('data', (data: Buffer) => {
+    buffer += data.toString();
+    if (buffer.length > 1024) buffer = '';
+    let end: number;
+    while ((end = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (line === (process.platform === 'win32' ? 'away-ready' : 'ready')) {
+        settleReady?.();
+      } else if (/^reason [a-z-]{1,16}$/.test(line)) {
+        lockingBecause(line.slice('reason '.length));
+      } else if (line === 'pointer') {
+        if (!locked) pointer();
+      } else if (/^lock-failed( [a-z-]{1,16})?$/.test(line)) {
+        failure = line.slice('lock-failed '.length) || 'unknown';
+        if (process.platform !== 'win32') finished = true;
+      } else if (line === 'locked') {
+        finished = true;
+        locked = true;
+        lockedNow?.();
+        report();
+      } else if (line === 'permission') {
+        finished = true;
+        settleReady?.(new Error('DESKTOP_ACCESSIBILITY_REQUIRED'));
+      } else if (line === 'error' || line === 'released') {
+        finished = true;
+      }
+    }
+  });
+  void closed.then(() => {
+    clearTimeout(readyTimer);
+    clearInterval(heartbeat);
+    settleReady?.(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+    report();
+  });
+  const finish = (command: 'lock' | 'release', timeoutMs: number): Promise<void> => {
+    if (locked) return Promise.resolve();
+    if (command === 'lock') lockRequested = true;
+    write(command);
+    let timer: ReturnType<typeof setTimeout>;
+    const timedOut = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        if (process.platform === 'win32' && command === 'lock') resolve();
+        else child.kill();
+      }, timeoutMs);
+      timer.unref();
+    });
+    return Promise.race([closed, lockConfirmed, timedOut]).finally(() => clearTimeout(timer));
+  };
+  try {
+    await readyPromise;
+    if (finished) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+  } catch (error) {
+    child.kill();
+    await closed;
+    throw error;
+  }
+  watching = true;
+  return {
+    confirm: () => Promise.reject(new Error('DESKTOP_PRIVACY_UNAVAILABLE')),
+    resume: () => Promise.reject(new Error('DESKTOP_PRIVACY_UNAVAILABLE')),
+    stop: () => finish('release', 2000),
+    lock: async () => {
+      await finish('lock', 8000);
+      return locked;
+    },
+    lockOnExit: () => {
+      lockRequested = true;
+      write('lock');
+    },
+  };
 }

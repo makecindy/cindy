@@ -1,0 +1,90 @@
+export interface MemoryLogMetric {
+  type: string;
+  memory: { workingSetSize: number };
+}
+
+export interface MainMemoryUsage {
+  rss: number;
+  heapTotal: number;
+  heapUsed: number;
+  external: number;
+  arrayBuffers: number;
+}
+
+const MB = 1024 * 1024;
+
+const toMb = (bytes: number): number => Math.round(bytes / MB);
+
+export type MemoryLogCounters = Readonly<Record<string, number>>;
+
+export function formatMemorySample(
+  main: MainMemoryUsage,
+  metrics: readonly MemoryLogMetric[],
+  counters: MemoryLogCounters = {},
+): string {
+  const byType = new Map<string, number[]>();
+  let totalKb = 0;
+  for (const m of metrics) {
+    const kb = m.memory.workingSetSize;
+    totalKb += kb;
+    const list = byType.get(m.type) ?? [];
+    list.push(Math.round(kb / 1024));
+    byType.set(m.type, list);
+  }
+  const groups = [...byType]
+    .map(([type, sizes]) => `${type}=${sizes.sort((a, b) => b - a).join(',')}`)
+    .join(' ');
+  return (
+    `sample main{rss=${toMb(main.rss)} heapUsed=${toMb(main.heapUsed)} heapTotal=${toMb(main.heapTotal)} ` +
+    `external=${toMb(main.external)} arrayBuffers=${toMb(main.arrayBuffers)}} ` +
+    `processes=${metrics.length} total=${Math.round(totalKb / 1024)} ` +
+    Object.entries(counters).map(([key, value]) => `${key}=${Math.round(value)} `).join('') +
+    `${groups} (MB)`
+  );
+}
+
+export interface EventLoopDelayHistogram {
+  percentile(percentile: number): number;
+  readonly max: number;
+  reset(): void;
+  disable(): boolean;
+}
+
+const NS_PER_MS = 1_000_000;
+
+export function createEventLoopDelayCounters(histogram: EventLoopDelayHistogram): {
+  counters(): MemoryLogCounters;
+  stop(): void;
+} {
+  return {
+    counters() {
+      const p99 = histogram.percentile(99) / NS_PER_MS;
+      const max = histogram.max / NS_PER_MS;
+      histogram.reset();
+      return { eventLoopDelayP99Ms: Math.round(p99), eventLoopDelayMaxMs: Math.round(max) };
+    },
+    stop() {
+      histogram.disable();
+    },
+  };
+}
+
+export interface MemoryLogDeps {
+  getMetrics(): readonly MemoryLogMetric[];
+  memoryUsage(): MainMemoryUsage;
+  counters?(): MemoryLogCounters;
+  log: { info(message: string): void; warn(message: string, meta?: Record<string, unknown>): void };
+  intervalMs: number;
+}
+
+export function startMemoryLog(deps: MemoryLogDeps): () => void {
+  const timer = setInterval(() => {
+    try {
+      deps.log.info(formatMemorySample(deps.memoryUsage(), deps.getMetrics(), deps.counters?.()));
+    } catch (err) {
+      deps.log.warn('memory sample failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  }, deps.intervalMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}

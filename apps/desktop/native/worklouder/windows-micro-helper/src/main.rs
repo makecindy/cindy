@@ -1,17 +1,22 @@
+mod keymap;
 mod wire;
 use hidapi::{HidApi, HidDevice};
 use serde_json::{json, Value};
 use std::{
     ffi::CString,
+    fs,
     io::{self, BufRead, Write},
+    path::{Path, PathBuf},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
+const FS_TIMEOUT: Duration = Duration::from_secs(5);
+const RESTORE_TIMEOUT: Duration = Duration::from_millis(450);
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// Preserve remote rejection details for narrow optional-method compatibility decisions.
 #[derive(Debug)]
 struct RpcFailure(Value);
 impl std::fmt::Display for RpcFailure {
@@ -84,9 +89,16 @@ fn optional_status(outcome: Result<Value>) -> Result<Value> {
         {
             Ok(json!({}))
         }
-        // Timeouts, HID errors and other remote rejections still recycle the handle.
         other => other,
     }
+}
+
+fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -100,7 +112,7 @@ mod status_tests {
             json!({"code":"ERR_NOT_IMPLEMENTED","message":"status unavailable"}),
         ] {
             let response = json!({"id":1,"error":error});
-            assert!(rpc_response(&response).is_err()); // Non-status RPCs remain fatal.
+            assert!(rpc_response(&response).is_err());
             assert_eq!(optional_status(rpc_response(&response)).unwrap(), json!({}));
         }
     }
@@ -130,23 +142,29 @@ fn emit(message: Value) -> Result<()> {
     Ok(())
 }
 
-/// Only owns the primary Micro TLC; enumeration never opens the input stream.
 struct Micro {
     api: HidApi,
     device: Option<HidDevice>,
     decoder: wire::Decoder,
     sequence: u64,
     rpc_timeout: Duration,
+    serial: Option<String>,
+    backup_dir: Option<PathBuf>,
+    keymap: Option<Value>,
+    keymap_bound: bool,
+    keymap_written: bool,
+    keymap_ready_at: Option<Instant>,
+    factory_keymap: bool,
 }
 
 impl Micro {
-    fn find(&mut self) -> Result<Option<CString>> {
+    fn find(&mut self) -> Result<Option<(CString, Option<String>)>> {
         self.api.refresh_devices()?;
         Ok(self
             .api
             .device_list()
             .find(|d| wire::matches(d.vendor_id(), d.product_id(), d.usage_page(), d.usage()))
-            .map(|d| d.path().to_owned()))
+            .map(|d| (d.path().to_owned(), d.serial_number().map(str::to_owned))))
     }
     fn discover(&mut self) -> Result<()> {
         emit(
@@ -157,12 +175,13 @@ impl Micro {
         if self.device.is_some() {
             return Ok(true);
         }
-        let Some(path) = self.find()? else {
+        let Some((path, serial)) = self.find()? else {
             emit(json!({"kind":"presence","present":false}))?;
             emit(json!({"kind":"state","status":"not-detected"}))?;
             return Ok(false);
         };
         self.device = Some(self.api.open_path(&path)?);
+        self.serial = serial;
         self.decoder = wire::Decoder::default();
         self.status()?;
         Ok(true)
@@ -176,7 +195,6 @@ impl Micro {
         if len == 0 {
             return Ok(Vec::new());
         }
-        // Malformed device data is discarded, never forwarded to main as commands.
         let messages = self.decoder.feed(&report[..len]).unwrap_or_default();
         for message in &messages {
             if let Some(input) = wire::input(message) {
@@ -186,7 +204,10 @@ impl Micro {
         }
         Ok(messages)
     }
-    fn rpc(&mut self, mut message: Value) -> Result<Value> {
+    fn rpc(&mut self, message: Value) -> Result<Value> {
+        self.rpc_within(message, self.rpc_timeout)
+    }
+    fn rpc_within(&mut self, mut message: Value, timeout: Duration) -> Result<Value> {
         self.sequence += 1;
         let id = self.sequence;
         message["id"] = json!(id);
@@ -196,7 +217,7 @@ impl Micro {
                 return Err("short Micro write".into());
             }
         }
-        let deadline = Instant::now() + self.rpc_timeout;
+        let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             for reply in self.read(20)? {
                 if reply["id"].as_u64() == Some(id) {
@@ -213,9 +234,112 @@ impl Micro {
             "firmwareVersion":status.get("version").and_then(Value::as_str),
             "batteryPercentage":status.get("battery").and_then(Value::as_f64).map(|n| n.clamp(0.0,100.0)),
             "isCharging":status.get("is_charging").and_then(Value::as_bool),
-            "inputMonitoringPermission":"not-required"
+            "inputMonitoringPermission":"not-required",
+            "factoryKeymap":self.factory_keymap
         }}))?;
         emit(json!({"kind":"state","status":"connected"}))
+    }
+    fn bind_keymap(&mut self) -> Result<bool> {
+        if self.keymap_bound || self.device.is_none() {
+            return Ok(false);
+        }
+        let Some(desired) = self.keymap.clone() else {
+            return Ok(false);
+        };
+        let read = json!({"method":"fs.read","params":{"file":keymap::FILE}});
+        let read = match self.rpc_within(read, FS_TIMEOUT) {
+            Err(error)
+                if error
+                    .downcast_ref::<RpcFailure>()
+                    .is_some_and(RpcFailure::unsupported_method) =>
+            {
+                self.keymap_bound = true;
+                self.factory_keymap = true;
+                emit(json!({"kind":"log","level":"warn",
+                    "message":"Codex Micro firmware cannot rewrite its keymap"}))?;
+                self.status()?;
+                return Ok(false);
+            }
+            other => other?,
+        };
+        let live = keymap::text(&read).ok_or("fs.read keymap.json returned an empty payload")?;
+        let document =
+            keymap::parse(&live).ok_or("keymap.json is not a Work Louder keymap document")?;
+        let status = optional_status(self.rpc(json!({"method":"device.status"})))?;
+        let (profile, layer) = keymap::active_layer(&document, &status);
+        let next = match keymap::bind(&document, profile, layer, &desired) {
+            keymap::Bind::AlreadyBound => {
+                self.keymap_bound = true;
+                self.keymap_written = self.session_path().is_some_and(|path| path.exists());
+                return Ok(false);
+            }
+            keymap::Bind::Unchanged => {
+                self.keymap_bound = true;
+                return Ok(false);
+            }
+            keymap::Bind::Write(next) => next,
+        };
+        self.backup_keymap(&live, profile, layer)?;
+        let write = json!({"method":"fs.write","params":{"file":keymap::FILE,"data":next}});
+        self.rpc_within(write, FS_TIMEOUT)?;
+        self.keymap_bound = true;
+        self.keymap_written = true;
+        self.keymap_ready_at = Some(Instant::now() + Duration::from_millis(keymap::RELOAD_MS));
+        Ok(true)
+    }
+    fn backup_keymap(&self, live: &str, profile: usize, layer: usize) -> Result<()> {
+        let dir = self
+            .backup_dir
+            .as_ref()
+            .ok_or("Work Louder keymap backup directory is missing")?;
+        fs::create_dir_all(dir)?;
+        let (factory, session) = keymap::backup_files(self.serial.as_deref());
+        let factory = dir.join(factory);
+        if !factory.exists() {
+            write_atomic(&factory, live)?;
+        }
+        let session = dir.join(session);
+        if keymap::should_save_session(
+            keymap::is_cindy_keymap(live, profile, layer),
+            session.exists(),
+        ) {
+            write_atomic(&session, live)?;
+        }
+        Ok(())
+    }
+    fn session_path(&self) -> Option<PathBuf> {
+        let dir = self.backup_dir.as_ref()?;
+        Some(dir.join(keymap::backup_files(self.serial.as_deref()).1))
+    }
+    fn restore_keymap(&mut self) -> Result<()> {
+        if !self.keymap_written || self.device.is_none() {
+            return Ok(());
+        }
+        let Some(dir) = self.backup_dir.clone() else {
+            return Ok(());
+        };
+        let (factory, session) = keymap::backup_files(self.serial.as_deref());
+        let Ok(saved) = fs::read_to_string(dir.join(&session))
+            .or_else(|_| fs::read_to_string(dir.join(factory)))
+        else {
+            return Ok(());
+        };
+        let write = json!({"method":"fs.write","params":{"file":keymap::FILE,"data":saved}});
+        self.rpc_within(write, RESTORE_TIMEOUT)?;
+        self.keymap_bound = false;
+        self.keymap_written = false;
+        let _ = fs::remove_file(dir.join(session));
+        Ok(())
+    }
+    fn keymap_ready(&mut self) -> bool {
+        if self
+            .keymap_ready_at
+            .is_some_and(|ready_at| Instant::now() < ready_at)
+        {
+            return false;
+        }
+        self.keymap_ready_at = None;
+        true
     }
     fn apply(&mut self, frame: &Value) -> Result<()> {
         for request in wire::lighting(frame) {
@@ -226,15 +350,18 @@ impl Micro {
     fn failed(&mut self) -> Result<()> {
         self.device = None;
         self.decoder = wire::Decoder::default();
-        // Do not pretend a transport failure proves physical absence.
+        self.keymap_bound = false;
+        self.keymap_written = false;
+        self.keymap_ready_at = None;
+        self.factory_keymap = false;
         emit(json!({"kind":"state","status":"error","reason":"connection-failed"}))
     }
     fn stop(&mut self, had_lighting: bool) {
         if had_lighting && self.device.is_some() {
-            // Leave time inside the main client's 1s teardown budget to close the handle.
             self.rpc_timeout = Duration::from_millis(150);
             let _ = self.apply(&wire::off_frame());
         }
+        let _ = self.restore_keymap();
         self.device = None;
     }
 }
@@ -263,9 +390,17 @@ fn run() -> Result<()> {
         decoder: wire::Decoder::default(),
         sequence: 0,
         rpc_timeout: Duration::from_millis(800),
+        serial: None,
+        backup_dir: None,
+        keymap: None,
+        keymap_bound: false,
+        keymap_written: false,
+        keymap_ready_at: None,
+        factory_keymap: false,
     };
     let mut wanted = false;
     let mut latest_frame = None;
+    let mut apply = false;
     let mut retry_at = Instant::now();
     loop {
         let mut requests = Vec::new();
@@ -278,7 +413,6 @@ fn run() -> Result<()> {
         requests.extend(rx.try_iter().take(31));
         let mut discover = false;
         let mut probe = false;
-        let mut apply = false;
         for request in requests {
             match request["kind"].as_str() {
                 Some("stop") => {
@@ -294,7 +428,22 @@ fn run() -> Result<()> {
                     latest_frame = Some(request["frame"].clone());
                     apply = true;
                 }
-                _ => (), // init and Creator keymap changes do not mutate this Micro device.
+                Some("init") => {
+                    micro.backup_dir = request["keymapBackupDir"]
+                        .as_str()
+                        .filter(|dir| !dir.is_empty())
+                        .map(PathBuf::from);
+                    if let Some(layer) = keymap::requested(&request["creatorKeymap"]) {
+                        micro.keymap = Some(layer);
+                    }
+                }
+                Some("rebind-creator-keymap") => {
+                    if let Some(layer) = keymap::requested(&request["keymap"]) {
+                        micro.keymap = Some(layer);
+                        micro.keymap_bound = false;
+                    }
+                }
+                _ => (),
             }
         }
         if discover && micro.discover().is_err() {
@@ -312,10 +461,12 @@ fn run() -> Result<()> {
                 if probe {
                     micro.status()?;
                 }
-                if apply {
+                apply |= micro.bind_keymap()?;
+                if apply && micro.keymap_ready() {
                     if let Some(frame) = &latest_frame {
                         micro.apply(frame)?;
                     }
+                    apply = false;
                 }
                 micro.read(10)?;
                 Ok(())

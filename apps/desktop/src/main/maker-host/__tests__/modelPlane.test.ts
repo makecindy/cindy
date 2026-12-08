@@ -1,18 +1,11 @@
-/**
- * modelPlane.test.ts —— 模型平面收敛(2026-08-02)的 invariant 矩阵:
- * registry 对账号返回型号的 overlay(2026-09-27 起成员只来自供应商清单,registry 不补
- * 账号没返回的型号;xAI 尚无账号快照的静态兼容路径除外)/ 生命周期(retired tombstone +
- * keepSelected 豁免)/
- * 表驱动投影(bridge membership 门控、Pi 独立目录)/ 本地 override(local 永远
- * 最高、addition 复活 retired、perAgent 单点修、dormant patch)/ XD 不可伪造。
- * 全部走真实 active-catalog computeMerged 管线,不 mock 合并逻辑。
- */
 import { afterEach, describe, expect, it } from 'vitest';
+import { modelImageInputDefault } from '../../../shared/modelImageInputOverride.js';
 
 import {
   BUNDLED_CATALOG,
   buildRegistry,
   deriveModelList,
+  parseModelRegistry,
   resolveModelNativeApi,
   type Catalog,
   type CatalogModel,
@@ -107,20 +100,14 @@ function overridesOf(raw: unknown): ModelCatalogOverrides {
   return sanitizeModelCatalogOverrides(raw).overrides;
 }
 
-/** 账号发现只证明成员存在;资料字段取最小值,由 Registry overlay 决定展示资料。 */
 function accountModel(id: string, overrides: Partial<CatalogModel> = {}): CatalogModel {
   return { id, name: id, contextWindow: 1, efforts: [], defaultEffort: null, ...overrides };
 }
 
-/** 模拟本机 Codex 账号清单只返回这些型号。 */
 function seedCodexAccount(...ids: string[]): void {
   setDiscoveredCodexModels(ids.map((id) => accountModel(id)));
 }
 
-/**
- * 随包 v4 Registry 按 discoveredMetadata 区分账号实报字段；这里只报成员(与 app-server
- * model/list 未给出档位/窗口时同形),资料全部由 Registry 决定。
- */
 function seedBundledCodexAccount(...ids: string[]): void {
   setDiscoveredCodexModels(ids.map((id) => accountModel(id, { discoveredMetadata: {} })));
 }
@@ -161,7 +148,6 @@ describe('registry overlay 只作用于账号返回的型号(xAI 无账号快照
   it('an explicit empty Pi declaration clears Pi while legacy root arrays remain Registry projections', () => {
     const expected = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'xai');
     if (!expected) throw new Error('bundled catalog missing xai');
-    // Root models consume Registry; Pi retains its independent native baseline.
     const generatedCatalog = baseCatalog([grokEntry()]);
     const generatedXai = generatedCatalog.providers.find((provider) => provider.id === 'xai');
     if (!generatedXai) throw new Error('generated fixture missing xai');
@@ -179,7 +165,6 @@ describe('registry overlay 只作用于账号返回的型号(xAI 无账号快照
 
   it('远端 Registry 宣告 GPT-6 不会自行加入任何 Harness；账号返回后 Codex/Claude 取 Registry 资料', () => {
     setActiveCatalog(baseCatalog([gpt6Entry()]));
-    // 账号没返回:Registry 声明不造成员,Codex/Claude/Pi 都没有。
     expect(models('openai', 'codex').map((m) => m.id)).not.toContain('gpt-6');
     expect(models('openai', 'claude-code').map((m) => m.id)).not.toContain('chatgpt/gpt-6');
     expect(models('openai', 'pi').map((m) => m.id)).not.toContain('chatgpt/gpt-6');
@@ -205,7 +190,6 @@ describe('registry overlay 只作用于账号返回的型号(xAI 无账号快照
 
     const codex = models('openai', 'codex').find((m) => m.id === 'gpt-6');
     const claude = models('openai', 'claude-code').find((m) => m.id === 'chatgpt/gpt-6');
-    // Pi 成员来自账号发现(不是 Registry),同样不能带上公共 newSessionDefault。
     const pi = models('openai', 'pi').find((m) => m.id === 'chatgpt/gpt-6');
     expect(codex).toBeDefined();
     expect(claude).toBeDefined();
@@ -245,7 +229,6 @@ describe('registry overlay 只作用于账号返回的型号(xAI 无账号快照
       efforts: ['low', 'medium'],
       defaultEffort: 'medium',
     });
-    // Pi 的成员来自账号发现，Codex/Claude 的 perAgent 能力不投影到 Pi。
     const accountPi = { contextWindow: 1, efforts: [], defaultEffort: null };
     expect(models('openai', 'pi').find((m) => m.id === 'chatgpt/gpt-6')).toMatchObject(accountPi);
 
@@ -376,7 +359,6 @@ describe('registry overlay 只作用于账号返回的型号(xAI 无账号快照
         contextWindow: 272_000,
       },
     ]);
-    // 长上下文变体只属于 Claude；Pi 只有账号发现带来的 chatgpt/gpt-6 本体。
     expect(models('openai', 'pi').some((m) => m.id === 'chatgpt/gpt-6[1m]')).toBe(false);
     expect(models('openai', 'pi').find((m) => m.id === 'chatgpt/gpt-6')).toMatchObject({
       name: 'gpt-6',
@@ -472,8 +454,6 @@ describe('registry overlay 只作用于账号返回的型号(xAI 无账号快照
       accountModel('gpt-6', { efforts: ['low', 'high'], defaultEffort: 'high' }),
       accountModel('gpt-6-mini'),
     ]);
-    // 账号返回的 gpt-6 仍在，但非法 entry 整条隔离:不带任何 Registry 资料，
-    // 档位保持账号返回值，不被过滤成固定档。
     expect(models('openai', 'codex').map((m) => m.id)).toEqual(['gpt-6', 'gpt-6-mini']);
     expect(models('openai', 'codex').find((m) => m.id === 'gpt-6')).toMatchObject({
       name: 'gpt-6',
@@ -539,7 +519,6 @@ describe('registry overlay 只作用于账号返回的型号(xAI 无账号快照
     seedCodexAccount('gpt-6');
     expect(models('openai', 'codex').map((m) => m.id)).toContain('gpt-6');
     expect(models('openai', 'claude-code').map((m) => m.id)).not.toContain('chatgpt/gpt-6');
-    // Registry 的 bridge 门控不裁剪 Pi:Pi 仍有账号发现带来的成员。
     expect(models('openai', 'pi').map((m) => m.id)).toContain('chatgpt/gpt-6');
   });
 
@@ -716,7 +695,6 @@ describe('retired tombstone 与 discovery 回补', () => {
     expect(isRegistryTombstoneForConsumer(registry, 'openai', 'chatgpt/gpt-dead', 'pi')).toBe(
       false,
     );
-    // route.agents 未授权 Claude bridge，不能把 root tombstone 扩成不存在的消费端。
     expect(
       isRegistryTombstoneForConsumer(registry, 'openai', 'chatgpt/gpt-dead', 'claude-code'),
     ).toBe(false);
@@ -768,12 +746,10 @@ describe('retired tombstone 与 discovery 回补', () => {
   it('完整 local addition 显式复活远端 retired;patch 改 status 压不掉 tombstone', () => {
     setActiveCatalog(retiredRegistry());
     setDiscoveredCodexModels([discoveredDead]);
-    // patch 尝试洗白 → 无效:retired 复标在 patch 之后。
     setLocalCatalogOverrides(
       overridesOf({ patches: { 'openai:gpt-dead': { base: { status: 'active' } } } }),
     );
     expect(models('openai', 'codex').find((m) => m.id === 'gpt-dead')?.status).toBe('retired');
-    // 完整 addition → 复活(整条 local 胜)。
     setLocalCatalogOverrides(
       overridesOf({
         additions: {
@@ -820,7 +796,6 @@ describe('本地 override(local 永远最高)', () => {
       { id: 'gpt-a', name: 'A', contextWindow: 1, efforts: [], defaultEffort: null },
       { id: 'gpt-b', name: 'B', contextWindow: 1, efforts: [], defaultEffort: null },
     ]);
-    // Registry 说 b(10) 在 a(20) 前，但账号返回 a、b:以账号为准。
     expect(models('openai', 'codex').map((model) => model.id)).toEqual(['gpt-a', 'gpt-b']);
 
     const xaiOrder = models('xai', 'codex').map((model) => model.id);
@@ -844,7 +819,6 @@ describe('本地 override(local 永远最高)', () => {
     const catalog = baseCatalog([grokEntry()]);
     const xai = catalog.providers.find((provider) => provider.id === 'xai');
     if (!xai) throw new Error('bundled catalog missing xai');
-    // Loaded catalogs keep CC/Codex fallback membership; official Pi extras must not leak.
     xai.models.pi = [
       ...(xai.models.pi ?? []),
       {
@@ -930,7 +904,6 @@ describe('本地 override(local 永远最高)', () => {
     );
     const entry = models('openai', 'codex').find((m) => m.id === 'gpt-6');
     expect(entry).toMatchObject({ name: 'GPT-6 Local', contextWindow: 123_456, efforts: ['high'] });
-    // remote 的 maxOutput/group 不残留(整条替换)。
     expect(entry?.maxOutput).toBeUndefined();
     expect(entry?.group).toBeUndefined();
   });
@@ -1117,25 +1090,19 @@ describe('本地 override(local 永远最高)', () => {
 describe('cross-harness defaults', () => {
   it('keeps discovered native/Pi models enabled and makes the Claude Code bridge opt-in', () => {
     setActiveCatalog(baseCatalog([gpt6Entry({ defaultEnabled: true })]));
+    const baselinePi = models('openai', 'pi');
     seedCodexAccount('gpt-6');
     expect(models('openai', 'codex').find((m) => m.id === 'gpt-6')?.defaultEnabled).toBe(true);
     expect(
       models('openai', 'claude-code').find((m) => m.id === 'chatgpt/gpt-6')?.defaultEnabled,
     ).toBe(false);
-    // Pi 的账号发现成员保持启用并排在账号位置;其余 Pi 名单仍是随包原生名单
-    // (sortOrder 按账号顺序整体重排,不参与比较)。
     const withoutOrder = (list: readonly CatalogModel[] = []) =>
       list.map(({ sortOrder: _sortOrder, ...model }) => model);
     const pi = models('openai', 'pi');
     expect(pi[0]).toMatchObject({ id: 'chatgpt/gpt-6' });
     expect(pi[0]?.defaultEnabled).not.toBe(false);
     expect(withoutOrder(pi.slice(1))).toEqual(
-      withoutOrder(
-        withNativeMetadata(
-          'openai',
-          BUNDLED_CATALOG.providers.find((p) => p.id === 'openai')?.models.pi,
-        ),
-      ),
+      withoutOrder(baselinePi),
     );
     setActiveCatalog(
       baseCatalog([
@@ -1289,14 +1256,11 @@ describe('订阅模型顺序以账号为准', () => {
         }),
       ]),
     );
-    // 账号顺序:priority 小的在前；gpt-new 在 Registry 里没有条目。
     setDiscoveredCodexModels([discovered('gpt-6', 2), discovered('gpt-new', 1)]);
-    // gpt-catalog-only 只在 Registry 里:账号没返回就不出现。
     expect(models('openai', 'codex').map((model) => [model.id, model.sortOrder])).toEqual([
       ['gpt-new', 0],
       ['gpt-6', 1],
     ]);
-    // Claude Code bridge 与 Codex root 同序。
     expect(models('openai', 'claude-code').map((model) => model.id)).toEqual([
       'chatgpt/gpt-new',
       'chatgpt/gpt-6',
@@ -1361,4 +1325,186 @@ describe('OpenAI 订阅 Pi 与 Codex 同序同显示', () => {
     expect(pi.find((model) => model.id === 'chatgpt/gpt-5.6-luna')?.defaultEnabled).toBe(false);
     expect(pi.find((model) => model.id === 'chatgpt/gpt-6-sol')?.defaultEnabled).not.toBe(false);
   });
+});
+
+describe('image-input default projection', () => {
+  it.each([true, false])('keeps an undeclared default distinct from an explicit %s override', (supported) => {
+    setActiveCatalog(baseCatalog());
+    setDiscoveredCodexModels([accountModel('private-undeclared-model', { supportsImageInput: undefined, modalities: undefined })]);
+    setLocalCatalogOverrides(overridesOf({ patches: {
+      'openai:private-undeclared-model': { perAgent: { codex: { supportsImageInput: supported } } },
+    } }));
+    expect(models('openai', 'codex').find(model => model.id === 'private-undeclared-model'))
+      .toMatchObject({ supportsImageInput: supported, imageInputDefault: { supportsImageInput: undefined, modalities: undefined } });
+  });
+
+  it.each([true, false])('retains catalog default %s through user overrides and refresh', (supported) => {
+    setActiveCatalog(baseCatalog());
+    setDiscoveredCodexModels([accountModel('gpt-6', { supportsImageInput: supported })]);
+    setLocalCatalogOverrides(overridesOf({ patches: {
+      'openai:gpt-6': { perAgent: { codex: { supportsImageInput: !supported } } },
+    } }));
+    const read = () => models('openai', 'codex').find(model => model.id === 'gpt-6')!;
+    expect(read()).toMatchObject({ supportsImageInput: !supported, imageInputDefault: { supportsImageInput: supported } });
+    setDiscoveredCodexModels([accountModel('gpt-6', { supportsImageInput: !supported })]);
+    expect(read()).toMatchObject({ supportsImageInput: !supported, imageInputDefault: { supportsImageInput: !supported } });
+    setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+    expect(read().supportsImageInput).toBe(!supported);
+    expect(read()).not.toHaveProperty('imageInputDefault');
+  });
+});
+
+it('retains each bridge engine image default after a root override', () => {
+  const catalog = baseCatalog();
+  catalog.modelRegistry = {
+    schemaVersion: 4, updatedAt: '2026-11-04T00:00:00.000Z',
+    baseModels: [{ id: 'vendor/image-test', aliases: [], defaults: { supportsImageInput: true } }],
+    models: [
+      { id: 'openai/image-test-codex', modelRef: 'vendor/image-test', name: 'Image test',
+        supportsImageInput: true,
+        routes: [{ providerId: 'openai', modelId: 'image-test', agents: ['codex'] }] },
+      { id: 'openai/image-test-claude', modelRef: 'vendor/image-test', name: 'Image test',
+        supportsImageInput: false,
+        routes: [{ providerId: 'openai', modelId: 'image-test', agents: ['claude-code'] }] },
+    ],
+  };
+  expect(parseModelRegistry(catalog.modelRegistry).ok).toBe(true);
+  setActiveCatalog(catalog);
+  setDiscoveredCodexModels([accountModel('image-test')]);
+  expect(models('openai', 'codex')[0].supportsImageInput).toBe(true);
+  expect(models('openai', 'claude-code')[0].supportsImageInput).toBe(false);
+  setLocalCatalogOverrides(overridesOf({ patches: {
+    'openai:image-test': { perAgent: { codex: { supportsImageInput: false }, 'claude-code': { supportsImageInput: true } } },
+  } }));
+  expect(models('openai', 'codex')[0]).toMatchObject({ supportsImageInput: false, imageInputDefault: { supportsImageInput: true } });
+  expect(models('openai', 'claude-code')[0]).toMatchObject({ supportsImageInput: true, imageInputDefault: { supportsImageInput: false } });
+});
+
+it('keeps modalities-only bridge defaults distinct after local image overrides', () => {
+  const catalog = baseCatalog();
+  catalog.modelRegistry = {
+    schemaVersion: 4, updatedAt: '2026-11-04T00:00:00.000Z',
+    baseModels: [{ id: 'vendor/image-test', aliases: [], defaults: {
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    } }],
+    models: [
+      { id: 'openai/image-test-codex', modelRef: 'vendor/image-test', name: 'Image test',
+        routes: [{ providerId: 'openai', modelId: 'image-test', agents: ['codex'] }] },
+      { id: 'openai/image-test-claude', modelRef: 'vendor/image-test', name: 'Image test',
+        modalities: { input: ['text'], output: ['text'] },
+        routes: [{ providerId: 'openai', modelId: 'image-test', agents: ['claude-code'] }] },
+    ],
+  };
+  expect(parseModelRegistry(catalog.modelRegistry).ok).toBe(true);
+  setActiveCatalog(catalog);
+  setDiscoveredCodexModels([accountModel('image-test')]);
+  const defaults = () => ['codex', 'claude-code'].map(agent =>
+    modelImageInputDefault(models('openai', agent as 'codex' | 'claude-code')[0]!));
+  expect(defaults()).toEqual([true, false]);
+  setLocalCatalogOverrides(overridesOf({ patches: {
+    'openai:image-test': { perAgent: { codex: { supportsImageInput: false }, 'claude-code': { supportsImageInput: true } } },
+  } }));
+  expect(defaults()).toEqual([true, false]);
+  expect(models('openai', 'codex')[0]!.supportsImageInput).toBe(false);
+  expect(models('openai', 'claude-code')[0]!.supportsImageInput).toBe(true);
+  setLocalCatalogOverrides(overridesOf({ patches: {
+    'openai:image-test': { perAgent: { codex: { supportsImageInput: true }, 'claude-code': { supportsImageInput: true } } },
+  } }));
+  expect(defaults()).toEqual([true, false]);
+  expect(models('openai', 'claude-code')[0]!.supportsImageInput).toBe(true);
+  setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+  expect(defaults()).toEqual([true, false]);
+  expect(models('openai', 'claude-code')[0]!.modalities!.input).toEqual(['text']);
+});
+
+it.each([true, false])('keeps retained local modalities as image default %s after clearing the switch', (supported) => {
+  setActiveCatalog(baseCatalog());
+  setDiscoveredCodexModels([accountModel('private-image', {
+    supportsImageInput: undefined,
+    modalities: { input: supported ? ['text'] : ['text', 'image'], output: ['text'] },
+  })]);
+  const retained = { modalities: { input: supported ? ['text', 'image'] : ['text'], output: ['text'] } };
+  const parsed = sanitizeModelCatalogOverrides({ patches: {
+    'openai:private-image': { base: retained, perAgent: {
+      codex: { supportsImageInput: !supported }, 'claude-code': { supportsImageInput: !supported },
+    } },
+  } });
+  expect(parsed.invalid).toEqual([]);
+  setLocalCatalogOverrides(parsed.overrides);
+  for (const agent of ['codex', 'claude-code'] as const) {
+    expect(models('openai', agent)[0]!.supportsImageInput).toBe(!supported);
+    expect(modelImageInputDefault(models('openai', agent)[0]!)).toBe(supported);
+  }
+  const cleared = sanitizeModelCatalogOverrides({ patches: { 'openai:private-image': { base: retained } } });
+  expect(cleared.invalid).toEqual([]);
+  setLocalCatalogOverrides(cleared.overrides);
+  for (const agent of ['codex', 'claude-code'] as const) {
+    expect(modelImageInputDefault(models('openai', agent)[0]!)).toBe(supported);
+    expect(models('openai', agent)[0]!.modalities!.input.includes('image')).toBe(supported);
+  }
+});
+
+it.each([true, false])('uses retained local addition capability %s as the consumer default', (supported) => {
+  setActiveCatalog(baseCatalog());
+  setDiscoveredCodexModels([accountModel('private-added')]);
+  const additions = { 'openai:private-added': {
+    base: { name: 'Added', contextWindow: 32768, efforts: [], defaultEffort: null, supportsImageInput: !supported },
+    perAgent: { 'claude-code': { supportsImageInput: supported } },
+  } };
+  const read = () => models('openai', 'claude-code').find(model => model.id === 'chatgpt/private-added')!;
+  const parsed = sanitizeModelCatalogOverrides({ additions });
+  expect(parsed.invalid).toEqual([]);
+  setLocalCatalogOverrides(parsed.overrides);
+  expect(read().supportsImageInput).toBe(supported);
+  expect(modelImageInputDefault(read())).toBe(supported);
+  const patched = sanitizeModelCatalogOverrides({ additions, patches: {
+    'openai:private-added': { perAgent: {
+      codex: { supportsImageInput: supported }, 'claude-code': { supportsImageInput: !supported },
+    } },
+  } });
+  expect(patched.invalid).toEqual([]);
+  setLocalCatalogOverrides(patched.overrides);
+  expect(read().supportsImageInput).toBe(!supported);
+  expect(modelImageInputDefault(read())).toBe(supported);
+  setLocalCatalogOverrides(parsed.overrides);
+  expect(read().supportsImageInput).toBe(supported);
+  expect(modelImageInputDefault(read())).toBe(supported);
+});
+
+it.each([
+  { kind: 'flag', supported: false }, { kind: 'flag', supported: true },
+  { kind: 'modalities', supported: false }, { kind: 'modalities', supported: true },
+])('keeps public $kind default $supported through root and bridge image patches', ({ kind, supported }) => {
+  const capability = (value: boolean) => kind === 'flag'
+    ? { supportsImageInput: value }
+    : { modalities: { input: value ? ['text', 'image'] : ['text'], output: ['text'] } };
+  const catalog = baseCatalog();
+  catalog.modelRegistry = {
+    schemaVersion: 4, updatedAt: '2026-11-04T00:00:00.000Z',
+    baseModels: [{ id: 'vendor/private-image', aliases: [], defaults: capability(!supported) }],
+    models: [{ id: 'openai/private-image', modelRef: 'vendor/private-image', name: 'Private',
+      routes: [{ providerId: 'openai', modelId: 'private-image', agents: ['codex', 'claude-code'] }] }],
+  };
+  expect(parseModelRegistry(catalog.modelRegistry).ok).toBe(true);
+  setActiveCatalog(catalog);
+  setDiscoveredCodexModels([accountModel('private-image')]);
+  const baseModels = { 'vendor/private-image': capability(supported) };
+  for (const selected of [false, true]) {
+    const parsed = sanitizeModelCatalogOverrides({ baseModels, patches: {
+      'openai:private-image': { perAgent: {
+        codex: { supportsImageInput: selected }, 'claude-code': { supportsImageInput: selected },
+      } },
+    } });
+    expect(parsed.invalid).toEqual([]);
+    setLocalCatalogOverrides(parsed.overrides);
+    for (const agent of ['codex', 'claude-code'] as const) {
+      expect(modelImageInputDefault(models('openai', agent)[0]!)).toBe(supported);
+    }
+    const cleared = sanitizeModelCatalogOverrides({ baseModels });
+    expect(cleared.invalid).toEqual([]);
+    setLocalCatalogOverrides(cleared.overrides);
+    for (const agent of ['codex', 'claude-code'] as const) {
+      expect(modelImageInputDefault(models('openai', agent)[0]!)).toBe(supported);
+    }
+  }
 });

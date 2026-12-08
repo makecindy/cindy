@@ -41,6 +41,14 @@ function session(partial: Partial<RemoteSession> & Pick<RemoteSession, 'id' | 't
   };
 }
 
+it('honors exact phrases and all keywords in cached titles', () => {
+  const sessions = [session({ id: 'exact', title: 'login error cache' }), session({ id: 'gap', title: 'login other error' })];
+  const origin = { deviceId: 'dev-a', deviceName: 'Studio', reachable: false };
+  for (const query of ['"login error"', 'login + cache']) {
+    expect(searchCachedDeviceSessions(origin, { query }, sessions).results.map((item) => item.session.id)).toEqual(['exact']);
+  }
+});
+
 function indexedPage(ids: string[]): ConversationSearchResponse {
   return {
     query: 'needle',
@@ -70,8 +78,6 @@ function indexedPage(ids: string[]): ConversationSearchResponse {
   };
 }
 
-// #6916 / #7026: exercise fan-out with an uncached host alias hit plus cached
-// fallback, and keep two same-path devices/project filters isolated (unit).
 it('finds a renamed project without mixing devices and honors project filters', async () => {
   const sessions = [session({ id: 'a', title: 'Task A' }),
     session({ id: 'b', title: 'Task B', deviceLinkDeviceId: 'dev-b' })];
@@ -97,6 +103,18 @@ it('finds a renamed project without mixing devices and honors project filters', 
   expect(listConversationSearchProjects(sessions, undefined, aliases).map((p) => p.title)).toEqual(['Customer Portal', 'repo']);
 });
 
+it('keeps old group tasks in the Buddy project during cached search', () => {
+  const task = session({ id: 'group', title: 'Group needle', source: 'bot',
+    workingDir: '/group-repo', projectDir: '/group-repo', workspaceKind: 'dialogue',
+    companion: { id: 'buddy', role: 'group', taskProjectDir: '/home/bots/buddy/workspace' } });
+  const origin = { deviceId: 'dev-a', deviceName: 'Studio', reachable: false };
+  const page = searchCachedDeviceSessions(origin, { query: 'needle', filters: { workingDirs: ['/home/bots/buddy/workspace'] } }, [task]);
+  expect(page.results.map(item => item.session.id)).toEqual(['group']);
+  expect(page.results[0]?.session.workingDir).toBe('/group-repo');
+  expect(listConversationSearchProjects([task])[0]?.workingDir).toBe('/home/bots/buddy/workspace');
+  expect(searchCachedDeviceSessions(origin, { query: 'needle', filters: { workingDirs: ['/group-repo'] } }, [task]).results).toEqual([]);
+});
+
 const studio: ConversationSearchDeviceOrigin = {
   deviceId: 'dev-a',
   deviceName: 'Studio',
@@ -104,11 +122,6 @@ const studio: ConversationSearchDeviceOrigin = {
 };
 
 describe('searchConversationsAcrossDevices', () => {
-  // Test value (unit): the production fan-out must publish completed devices while
-  // another device is pending. Existing tests await only the final page and miss
-  // the all-devices barrier. Two deferred hosts, overlapping IDs, a result limit,
-  // and both reply orders expose premature completion or arrival-dependent merging.
-  // Standalone Vitest runtime: 1.49s (2026-11-04).
   it.each(['dev-a', 'dev-b'])('publishes %s first and merges late results with stable deduplication', async (firstDevice) => {
     const replies = new Map<string, (page: ConversationSearchResponse) => void>();
     const progress: ConversationSearchResponse[] = [];
@@ -137,8 +150,6 @@ describe('searchConversationsAcrossDevices', () => {
     expect(progress.at(-1)).toEqual(final);
   });
 
-  // A failed slow host must add its filtered cache without retracting an earlier
-  // offline result. The old final-only tests do not observe this intermediate page.
   it('publishes offline cache immediately and merges filtered error fallback later', async () => {
     let rejectSlow!: (error: Error) => void;
     let firstProgress!: (page: ConversationSearchResponse) => void;
@@ -162,10 +173,6 @@ describe('searchConversationsAcrossDevices', () => {
     expect((await pending).results.map((item) => item.session.id)).toEqual(['offline', 'failed']);
   });
 
-  // #7026: the alias fallback could outrank an indexed body hit and erase its
-  // message client id. Existing alias coverage had no overlapping body result.
-  // Unit: one host body hit below 1,000,000 plus a cached alias hit is sufficient;
-  // exercise search and list projection so opening still targets that message.
   it('preserves indexed message locations when supplementing cached alias hits', async () => {
     const indexed = indexedPage(['top', 'overlap']);
     const bodyHit = {
@@ -590,10 +597,23 @@ describe('helpers', () => {
   });
 });
 
-// Search projection + routing: old coverage had only ordinary tasks. Unit tier.
 it('preserves companion identity and the selected archived transcript', () => {
   const hit = searchCachedDeviceSessions(studio, { query: 'planning' }, [session({ id: 'old', title: 'Remote planning' })]).results[0];
   hit.session.companion = { id: 'bot', name: 'Melody', role: 'history', readOnly: true };
   const item = toSearchListItem(hit, Date.now());
   expect(item.title).toBe('Melody · Remote planning');
+});
+
+it('preserves task tags through indexed and cached search projections', () => {
+  const tags = [{ id: 'red', name: 'Important', color: 'red' as const, favoriteOrder: null, revision: 1 }];
+  const item = indexedPage(['a']).results[0]!;
+  item.session.tags = tags;
+  expect(toSearchListItem(item, Date.now()).session.tags).toEqual(tags);
+  const cached = session({ id: 'a', title: 'needle', tags });
+  item.session.tags = [];
+  expect(toSearchListItem(item, Date.now(), undefined, cached).session.tags).toEqual([]);
+  delete item.session.tags;
+  expect(toSearchListItem(item, Date.now(), undefined, cached).session.tags).toEqual(tags);
+  const page = searchCachedDeviceSessions(studio, { query: 'needle' }, [cached]);
+  expect(page.results[0]?.session.tags).toEqual(tags);
 });

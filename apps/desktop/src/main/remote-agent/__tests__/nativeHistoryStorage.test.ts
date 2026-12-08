@@ -6,13 +6,15 @@ import { nativeHistoryStorage } from '../nativeHistoryStorage';
 import { nativeHistoryDigest, type NativeHistoryManifest } from '../nativeHistoryTransfer';
 
 const mocks = vi.hoisted(() => ({ root: '', find: vi.fn(), dump: vi.fn(), importThread: vi.fn(), removeThread: vi.fn() }));
+const boundDir = vi.hoisted(() => vi.fn<(_nativeId: string) => string | undefined>());
+vi.mock('../../subscription-accounts/store.js', () => ({ readBoundClaudeConfigDir: boundDir }));
 vi.mock('@cindy/maker-core', () => ({ findClaudeSessionJsonl: mocks.find, sanitizeClaudeProjectKey: () => '-target-project' }));
 vi.mock('../../maker-orchestration/claudeTranscriptAnchors', () => ({ defaultClaudeConfigDirCandidates: () => [mocks.root] }));
 vi.mock('../controller/projectFiles', () => ({ claudeConfigDir: () => mocks.root }));
 vi.mock('../../maker-host/codex-thread-storage', () => ({ readCodexThreadStorageReadOnly: async () => undefined }));
 vi.mock('../../maker-host/codex-local-sessions', () => ({ dumpCodexThreadStateRows: mocks.dump, importSharedCodexThread: mocks.importThread, removeSharedCodexThread: mocks.removeThread }));
 const nativeId = '11111111-1111-4111-8111-111111111111';
-beforeEach(async () => { vi.clearAllMocks(); mocks.root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-native-storage-test-')); });
+beforeEach(async () => { vi.clearAllMocks(); boundDir.mockReset(); mocks.root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-native-storage-test-')); });
 afterEach(async () => { await fs.rm(mocks.root, { recursive: true, force: true }); });
 async function fixture(kind: NativeHistoryManifest['kind'], content: string): Promise<{ file: string; manifest: NativeHistoryManifest }> {
   const file = path.join(mocks.root, 'source.jsonl');
@@ -20,7 +22,7 @@ async function fixture(kind: NativeHistoryManifest['kind'], content: string): Pr
   return { file, manifest: { kind, nativeId, bytes: Buffer.byteLength(content), sha256: await nativeHistoryDigest(file) } };
 }
 
-it('restores Claude messages, compaction and tool output under a new native identity without changing the source', async () => {
+it.each([false, true])('restores Claude messages, compaction and tool output under a new native identity without changing the source (secondary=%s)', async (secondary) => {
   const rows = [
     { type: 'user', sessionId: nativeId, uuid: 'user-message', message: { content: 'Keep the exact original requirements' } },
     { type: 'system', sessionId: nativeId, subtype: 'compact_boundary', compactMetadata: { trigger: 'auto' } },
@@ -28,7 +30,9 @@ it('restores Claude messages, compaction and tool output under a new native iden
   ];
   const content = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
   const { file, manifest } = await fixture('claude-code', content);
-  mocks.find.mockResolvedValue(file);
+  const configDir = secondary ? path.join(mocks.root, 'second-profile') : mocks.root;
+  if (secondary) boundDir.mockReturnValue(configDir);
+  mocks.find.mockImplementation(async (_id, _cwd, root) => root === path.join(configDir, 'projects') ? file : null);
   const storage = nativeHistoryStorage(mocks.root);
   expect(await storage.locate('claude-code', nativeId)).toEqual({ file });
   const restored = await storage.restore(file, manifest, '/target/project', () => {});
@@ -49,7 +53,6 @@ it('restores all Codex rollout records and rewrites the native state identity to
   const restored = await nativeHistoryStorage(mocks.root).restore(file, manifest, '/target/project', () => {});
   expect(restored).not.toBe(nativeId);
   expect(await fs.readFile(target, 'utf8')).toBe(content.replace(nativeId, restored));
-  // Real app-server thread/resume rejects noncanonical names even when the state row exists.
   const filename = mocks.importThread.mock.calls[0][0].rolloutFilename;
   expect(filename).toMatch(/^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[a-f0-9-]{36}\.jsonl$/);
   expect(filename.endsWith(`-${restored}.jsonl`)).toBe(true);
@@ -67,6 +70,10 @@ it('relocates the Pi header while preserving history and refusing source paths o
   await expect(storage.locate('pi', file)).rejects.toThrow('NATIVE_HISTORY_INVALID_ID');
   const restored = await storage.restore(file, manifest, '/target/project', () => {});
   expect(await storage.locate('pi', restored)).toEqual({ file: await fs.realpath(restored) });
+  const outsideSessions = path.join(mocks.root, 'pi-agent-home', 'config-fixture.jsonl');
+  await fs.writeFile(outsideSessions, '{"synthetic":true}\n');
+  await expect(storage.locate('pi', outsideSessions, true)).rejects.toThrow('NATIVE_HISTORY_INVALID_ID');
+  expect(await storage.locate('pi', restored, true)).toEqual({ file: await fs.realpath(restored) });
   const written = await fs.readFile(restored, 'utf8');
   const header = JSON.parse(written.split('\n')[0]);
   expect(header).toEqual({ type: 'session', id: expect.any(String), cwd: '/target/project' });

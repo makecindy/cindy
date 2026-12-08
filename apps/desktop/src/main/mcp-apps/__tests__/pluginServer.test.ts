@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import path from 'node:path';
+import { McpAppsHost } from '../host.js';
+import type { AppConnection, AppServerConfig } from '../connection.js';
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { pluginAppResult } from '../pluginCards.js';
 import { PluginAppFiles } from '../pluginFiles.js';
@@ -10,9 +13,6 @@ import {
   type PluginPageCall,
 } from '../pluginPageCall.js';
 
-// Production SDK + virtual server, not a mock transport. Existing HTTP host tests cannot
-// protect the new main.js dispatch authority. Minimal failure: an app call without a
-// one-use Host ticket, a model-only tool, or a revoked version. Tier: unit, no I/O.
 const clients: Client[] = [];
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
@@ -39,7 +39,8 @@ async function fixture() {
   const started = new Promise<void>((resolve) => {
     called = resolve;
   });
-  const events: string[] = [];
+  const events: Array<string | null> = [];
+  const grants: PluginPageCall[] = [];
   const assertCurrent = () => {
     if (!current) throw new Error('MCP_APP_SERVER_CHANGED');
   };
@@ -59,6 +60,7 @@ async function fixture() {
       readHtml: (html) => `<html>${html}</html>`,
       call: async (grant, args) => {
         events.push(grant.sessionId);
+        grants.push(grant);
         called?.();
         if (args.wait)
           await new Promise<void>((resolve) => {
@@ -80,6 +82,7 @@ async function fixture() {
     client,
     grant,
     events,
+    grants,
     started,
     revoke: () => {
       current = false;
@@ -88,6 +91,56 @@ async function fixture() {
   };
 }
 describe('plugin virtual App server', () => {
+  it.each([null, 'task', 'plugin-task'])('opens and calls a named plugin page outside legacy page approval (%s)', async sessionId => {
+    const pageSession = sessionId === 'plugin-task';
+    const caller = pageSession ? 'device:browser-provider' : 'renderer:1';
+    const { client, grant, events, grants } = await fixture();
+    const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
+      plugin: { instance: grant.instance, revision: grant.revision, domains: ['https://api.example.com'],
+        assertCurrent() {} } as AppServerConfig['plugin'] };
+    const authorizeTool = vi.fn(async () => { throw new Error('Agent approval must not run'); });
+    const host = new McpAppsHost({ owner: () => owner, config: () => undefined,
+      readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn(), authorizeTool,
+      connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client,
+        resource: async (uri: string) => ({ result: await client.readResource({ uri }), meta: {} }),
+        listen: () => () => {}, close: async () => {} }) as unknown as AppConnection });
+    const owner = {};
+    try {
+      const document = await host.openResource(caller, sessionId, { config, id: 'named', title: 'Named',
+        serverId: config.id, serverRevision: host.serverRevision(config), resourceUri: 'ui://planner', assertCurrent: grant.assertCurrent,
+        readyWhen: 'document-load', ...(pageSession ? { pluginSession: true } : {}) }, {});
+      expect(document.readyWhen).toBe(pageSession ? 'document-load' : undefined);
+      await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+        params: { protocolVersion: '2026-01-26', appInfo: { name: 'Named', version: '1' }, appCapabilities: {} } });
+      const initial = await host.poll(caller, sessionId, document.viewId, 0);
+      await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+      await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', id: 2, method: 'tools/call',
+        params: { name: 'save', arguments: { value: 'saved' } } });
+      await vi.waitFor(() => expect(events).toEqual([sessionId]));
+      const result = await host.poll(caller, sessionId, document.viewId, initial.at(-1)!.seq);
+      expect(result).toContainEqual(expect.objectContaining({ message: expect.objectContaining({ id: 2,
+        result: { content: [{ type: 'text', text: '{"value":"saved"}' }] } }) }));
+      expect(grants[0]?.pluginSession).toBe(pageSession ? true : undefined);
+      expect(authorizeTool).not.toHaveBeenCalled();
+    } finally { await host.reset(); }
+  });
+  it.each([null, 'task'])('runs a native action without Agent approval and preserves its source ticket (%s)', async sessionId => {
+    const { client, grants } = await fixture();
+    const owner = {};
+    const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
+      plugin: { instance: 'demo', revision: 'v1' } as AppServerConfig['plugin'] };
+    const authorizeTool = vi.fn(async () => { throw new Error('Agent approval must not run'); });
+    const host = new McpAppsHost({ owner: () => owner, config: () => undefined,
+      connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client }) as AppConnection,
+      authorizeTool, readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn() });
+    const args = { attachment: { name: 'input.pdf', size: 5, mimeType: 'application/pdf' } };
+    const result = await host.callPluginAction('renderer:1', sessionId, { config, id: 'parse', title: 'Parse',
+      attachmentBytes: new Uint8Array(5), assertCurrent() {} }, 'save', args, new AbortController().signal);
+    expect(JSON.parse((result.content[0] as { text: string }).text)).toEqual(args);
+    expect(grants[0]).toMatchObject({ sessionId, attachmentBytes: new Uint8Array(5) });
+    expect(authorizeTool).not.toHaveBeenCalled();
+    await host.reset();
+  });
   it('projects shared pages and visibility into standard MCP tools and resource metadata', async () => {
     const { client } = await fixture();
     expect((await client.listTools()).tools.map((tool) => tool._meta?.ui)).toEqual([
@@ -158,8 +211,6 @@ describe('plugin virtual App server', () => {
   });
 });
 
-// A1: fast progress updates must not flood the View or survive a finished call.
-// Unit tier; virtual clock exercises the production relay's 200ms boundary.
 it('coalesces progress and drops queued updates after call completion', async () => {
   vi.useFakeTimers();
   try {
@@ -175,9 +226,6 @@ it('coalesces progress and drops queued updates after call completion', async ()
   } finally { vi.useRealTimers(); }
 });
 
-// A2: production file projection must issue capabilities only for card-supplied
-// references, bind them to one View and revoke both new reads and active streams.
-// Existing virtual MCP tests contain no file authority. Unit tier, in-memory IO.
 it('issues opaque per-View file URLs and rejects other plugin references and stale reads', async () => {
   let current = true, exists = true;
   const uri = 'library:images/photo.png';
@@ -214,9 +262,6 @@ it('issues opaque per-View file URLs and rejects other plugin references and sta
   another.close();
 });
 
-// Chat file handoff: card attachments sign only this instance's live copies; a
-// deleted or foreign copy stays as name/size so the View still opens. Rule:
-// plugin-security-and-authoring.md §4. Unit tier, real store + file access.
 it('signs live handoff copies and keeps unavailable attachments unsigned', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -241,10 +286,7 @@ it('signs live handoff copies and keeps unavailable attachments unsigned', async
     expect(other).toEqual(link(foreign));
     const url = signed!._meta!['cindy/file'].url;
     expect(await (await files.read(url.split('/').pop()!, new Request(url))).text()).toBe('a,b');
-    // Handoff links expire by design, so a result echoing one never blocks the card;
-    // other unavailable links (Library, media) keep the strict rejection.
     expect(await files.project({ content: [link(deleted)] })).toEqual({ content: [link(deleted)] });
-    // An echoed link that carried an earlier URL loses it once the copy is gone.
     expect(await files.project([{ ...link(deleted), _meta: { 'cindy/file': { url: 'stale' }, note: 1 } }]))
       .toEqual([{ ...link(deleted), _meta: { note: 1 } }]);
     await expect(files.project([{ type: 'resource_link', name: 'x', uri: 'library:missing.csv' }])).rejects.toThrow('MCP_APP_FILE_NOT_AUTHORIZED');
@@ -254,9 +296,6 @@ it('signs live handoff copies and keeps unavailable attachments unsigned', async
   }
 });
 
-// Sliding expiry (product decision): a copy in use stays; only 7 days without a
-// link issued or a page read deletes it. Settings listing is not use. Unit tier,
-// real store with an injected clock + the real page file path.
 it('renews handoff copies on page use and drops the link after 7 unused days', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -296,9 +335,6 @@ it('renews handoff copies on page use and drops the link after 7 unused days', a
   }
 });
 
-// PR #7924 legacy compatibility: business content arrays are not MCP blocks.
-// Unit through the production adapter + real SDK transport; earlier fixtures
-// only returned standard text blocks, so malformed wire results went unnoticed.
 const legacyBusinessResult = { content: [{ id: 1 }], count: 1 };
 const standardPageResult = { content: [{ type: 'text', text: 'public' }], _meta: { page: 'private' } };
 it.each([

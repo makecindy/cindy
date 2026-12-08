@@ -4,10 +4,15 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-i18next', async (importOriginal) => ({
-  ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock('react-i18next', async (importOriginal) => {
+  const { default: locale } = await import('@/i18n/locales/en/common.json');
+  return {
+    ...await importOriginal<typeof import('react-i18next')>(),
+    useTranslation: () => ({ t: (key: string) => key === 'settings.devices.apps.cindy'
+      ? locale.settings.devices.apps.cindy : key === 'settings.devices.apps.cindyFriend'
+        ? locale.settings.devices.apps.cindyFriend : key }),
+  };
+});
 
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { MyDevicesPanel } from '@/components/settings/MyDevicesPanel';
@@ -15,8 +20,12 @@ import { MyDevicesPanel } from '@/components/settings/MyDevicesPanel';
 describe('MyDevicesPanel rename guards', () => {
   afterEach(cleanup);
 
-  it('does not write a manual name when rename is confirmed without changes', () => {
+  it.each([
+    device('self', 'Studio Mac', true),
+    { ...device('self', 'self', true), selfName: 'Studio Mac' },
+  ])('does not write a manual name when confirming the displayed name for $name', (self) => {
     const s = settings();
+    s.devices = [self];
     render(createElement(MyDevicesPanel, { s, variant: 'self' }));
     fireEvent.click(screen.getByRole('button', { name: 'settings.devices.rename' }));
     fireEvent.click(screen.getByRole('button', { name: 'settings.devices.renameConfirm' }));
@@ -26,6 +35,23 @@ describe('MyDevicesPanel rename guards', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Renamed Mac' } });
     fireEvent.click(screen.getByRole('button', { name: 'settings.devices.renameConfirm' }));
     expect(s.rename).toHaveBeenCalledExactlyOnceWith('self', 'Renamed Mac');
+  });
+});
+
+describe('MyDevicesPanel removed device', () => {
+  afterEach(cleanup);
+
+  it('offers Rejoin only for a rejoinable removal and disables it while rejoining', () => {
+    const s = { ...settings(), linkStatus: 'stopped', connectionIssue: { kind: 'device-removed', at: 1, rejoinable: true } } as DeviceLinkSettings;
+    const { rerender } = render(createElement(MyDevicesPanel, { s, variant: 'self' }));
+    expect(screen.getByText('settings.devices.rejoin.hint')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.devices.rejoin.action' }));
+    expect(s.rejoin).toHaveBeenCalledOnce();
+    rerender(createElement(MyDevicesPanel, { s: { ...s, rejoining: true }, variant: 'self' }));
+    expect((screen.getByRole('button', { name: 'settings.devices.rejoin.action' }) as HTMLButtonElement).disabled).toBe(true);
+    rerender(createElement(MyDevicesPanel, { s: { ...s, connectionIssue: { kind: 'device-removed', at: 1 } }, variant: 'self' }));
+    expect(screen.getByText('settings.devices.connectionIssue.device-removed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'settings.devices.rejoin.action' })).toBeNull();
   });
 });
 
@@ -54,6 +80,8 @@ describe('MyDevicesPanel device identity', () => {
       { ...device('release-device', 'Mac Studio'), appVersion: '0.1.75' },
       { ...device('dev-dev-0123456789abcdef0123456789abcdef', 'Mac Studio'), appVersion: '0.1.76-beta.2' },
       { ...device('legacy', 'iPhone'), appVersion: null },
+      { ...device('foreign-0001', 'Friend Mac'), platform: 'darwin', app: 'cindy-friend' },
+      { ...device('foreign-0002', 'Other Mac'), platform: 'darwin', app: 'future-app' },
     ];
     render(createElement(MyDevicesPanel, { s }));
 
@@ -61,12 +89,60 @@ describe('MyDevicesPanel device identity', () => {
       const row = document.querySelector(`[data-device-id="${d.deviceId}"]`);
       expect(row?.textContent).not.toContain(d.deviceId);
       if (!d.isSelf && d.name === 'Mac Studio') expect(row?.textContent).toMatch(/Mac Studio \(\d\)/);
-      if (d.appVersion) expect(row?.textContent).toContain(`Cindy ${d.appVersion}`);
+      const appName = d.app === 'cindy-friend' ? 'Cindy Friend' : d.app ?? 'Cindy';
+      if (d.appVersion) expect(row?.textContent).toContain(`${appName} ${d.appVersion}`);
       else {
         expect(row?.textContent).not.toContain('Cindy null');
         expect(row?.textContent).not.toContain('Cindy undefined');
       }
+      if (d.app) expect(row?.textContent).not.toContain('settings.remoteControl.myDevices.iCan');
     }
+    expect(document.querySelector('[data-device-id="foreign-0001"]')?.textContent).toContain('Cindy Friend · Friend Mac');
+    expect(document.querySelector('[data-device-id="foreign-0002"]')?.textContent).toContain('future-app · Other Mac');
+  });
+});
+
+describe('MyDevicesPanel access pills', () => {
+  afterEach(cleanup);
+
+  const pill = (name: string) => screen.getByRole('button', { name });
+
+  it('keeps both directions wired to the original device-link actions and gates', () => {
+    const s = settings();
+    s.devices = [
+      device('self', 'Studio Mac', true),
+      { ...device('mac', 'MBP'), platform: 'darwin', remoteControlEnabled: false },
+      device('phone-1', 'iPhone'),
+    ];
+    s.revokedControllers = ['phone-1'];
+    s.setDeviceControlEnabled = vi.fn(async () => undefined);
+    s.revoke = vi.fn(async () => undefined);
+    s.restore = vi.fn(async () => undefined);
+    const { rerender } = render(createElement(MyDevicesPanel, { s, variant: 'others' }));
+
+    const macRow = within(document.querySelector<HTMLElement>('[data-device-id="mac"]')!);
+    expect(macRow.getByText('settings.remoteControl.myDevices.peerControlOff')).toBeTruthy();
+    fireEvent.click(pill('settings.remoteControl.deviceControlToggleAria'));
+    expect(s.setDeviceControlEnabled).toHaveBeenCalledExactlyOnceWith('mac', false);
+
+    const inbound = 'settings.remoteControl.myDevices.allowInboundAria';
+    const phoneRow = within(document.querySelector<HTMLElement>('[data-device-id="phone-1"]')!);
+    const macInbound = macRow.getByRole('button', { name: inbound });
+    const phoneInbound = phoneRow.getByRole('button', { name: inbound });
+    expect(macInbound.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(macInbound);
+    expect(s.revoke).toHaveBeenCalledExactlyOnceWith('mac');
+    expect(phoneInbound.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(phoneInbound);
+    expect(s.restore).toHaveBeenCalledExactlyOnceWith('phone-1');
+
+    expect(phoneRow.queryByText('settings.remoteControl.myDevices.iCan')).toBeNull();
+
+    rerender(createElement(MyDevicesPanel, { s: { ...s, enabled: false }, variant: 'others' }));
+    for (const b of screen.getAllByRole('button', { name: 'settings.remoteControl.myDevices.allowInboundAria' })) {
+      expect((b as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(screen.getAllByText('settings.remoteControl.myDevices.masterOffHint')).toHaveLength(2);
   });
 });
 
@@ -91,6 +167,8 @@ function settings(): DeviceLinkSettings {
     revoke: noop,
     restore: noop,
     setDeviceControlEnabled: noop,
+    rejoining: false,
+    rejoin: vi.fn(async () => undefined),
   } as unknown as DeviceLinkSettings;
 }
 
@@ -113,14 +191,13 @@ describe('MyDevicesPanel device focus deep link', () => {
 
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-device-id="${id}"]`);
   const flushFrames = async () => {
-    // 两帧:排在设置页 section 深链滚动之后。
     await act(async () => {
       vi.advanceTimersToNextFrame();
       vi.advanceTimersToNextFrame();
     });
   };
 
-  it('scrolls the focused device into view and briefly highlights it', async () => {
+  it('scrolls the focused device into view', async () => {
     render(
       createElement(MyDevicesPanel, {
         s: settings(),
@@ -133,13 +210,6 @@ describe('MyDevicesPanel device focus deep link', () => {
 
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     expect(scrollIntoView.mock.contexts[0]).toBe(row('phone-1'));
-    expect(row('phone-1')?.classList.contains('settings-search-target-highlight')).toBe(true);
-    expect(row('pad-1')?.classList.contains('settings-search-target-highlight')).toBe(false);
-
-    await act(async () => {
-      vi.advanceTimersByTime(1600);
-    });
-    expect(row('phone-1')?.classList.contains('settings-search-target-highlight')).toBe(false);
   });
 
   it('focuses each request once and again for a new request key', async () => {

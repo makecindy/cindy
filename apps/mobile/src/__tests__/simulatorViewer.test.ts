@@ -20,13 +20,12 @@ const opener = join(
   "build/src/start/platforms/ios/ensureSimulatorAppRunning.js",
 );
 
-// Execute the installed pnpm patch, with no macOS interaction in tests. An
-// unpatched install attempts @expo/osascript and fails the regression test.
 function loadCli(file: string, mocks: Record<string, unknown>) {
   const exports = {} as any;
   runInNewContext(readFileSync(file, "utf8"), {
     exports,
     require: (name: string) => {
+      if (name === '../events' || name === '../../doctor/events') return { debugEvent() {} };
       if (name in mocks) return mocks[name];
       throw new Error(`Unexpected dependency: ${name}`);
     },

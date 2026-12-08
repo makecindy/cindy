@@ -4,7 +4,9 @@ import { installedGhostStoragePart } from './pluginIdentity';
 
 export const GHOST_COMPOSER_LIST_CHANNEL = 'ghosts:composer-list';
 
-/** Only public command metadata crosses devices; never installation paths or credentials. */
+export const COMPOSER_ICON_REF_RE = /^[0-9a-f]{32}$/;
+export const MAX_COMPOSER_KNOWN_ICONS = 512;
+
 const ghostComposerEntrySchema = z.object({
   manifest: z.object({
     id: z.string().min(1),
@@ -21,21 +23,22 @@ const ghostComposerEntrySchema = z.object({
       .optional(),
   }),
   enabled: z.boolean(),
-  /** Absent on old peers. null is an explicit root instance. */
   namespace: z.string().min(1).nullable().optional(),
-  /**
-   * Physical instance key. Absent on old peers; never a filesystem path.
-   * In-place migrated installs keep their original key, which can differ from manifest.id.
-   */
   instanceKey: z.string().min(1).max(167).optional(),
   hasSkill: z.boolean().optional(),
   iconDataUrl: z.string().optional(),
+  iconRef: z.string().regex(COMPOSER_ICON_REF_RE).optional(),
 });
+
+export interface GhostComposerListOptions {
+  iconRefs: 1;
+  knownIcons?: string[];
+  omitIcons?: boolean;
+}
 
 export const ghostComposerListSchema = z.array(ghostComposerEntrySchema);
 export type GhostComposerEntry = z.infer<typeof ghostComposerEntrySchema>;
 
-/** Shared structural input for command placement, decoration and send-time expansion. */
 export type GhostCommandSource = Pick<GhostComposerEntry, 'manifest' | 'enabled' | 'iconDataUrl' | 'namespace' | 'instanceKey'>;
 
 export function projectGhostComposerEntries(
@@ -52,7 +55,6 @@ export function projectGhostComposerEntries(
     )
     .map((ghost) => {
       const { manifest, enabled, iconDataUrl, namespace } = ghost;
-      // Directory disablement is stored by storage part, not the bare manifest id.
       const instanceKey = installedGhostStoragePart(ghost);
       return {
         manifest: {

@@ -23,8 +23,6 @@ interface Contact extends Point {
   radiusY: number;
   force: number;
 }
-// One native sample stays one DOM event. Chromium's touch injection otherwise
-// splits the initial pair into 1/2 contacts and delays moves until input ACK.
 const deliverContacts = `function(frame, anchor) {
   if (frame.phase !== 'cancel') {
     if (!this.isConnected || this.getAttribute('data-cindy-trackpad') !== 'contacts') return false;
@@ -52,8 +50,6 @@ function load(): NativeInput | null {
 const inside = (r: Rect, p: Point) =>
   p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height;
 
-/** Opt-in native input. CDP hit testing crosses iframe origins without opening
- * a JS/IPC bridge in the ghost sandbox. Only focused/key-window input is sent. */
 export function installNativeTrackpad(
   host: WebContents,
   guest: WebContents,
@@ -76,6 +72,22 @@ export function installNativeTrackpad(
   let pointer: Point = { x: 0, y: 0 };
   const frames = new Map<string, string>();
   let surface: { objectId: string; session?: string; offset: Point } | null = null;
+  let targetTeardown = false;
+  const sendCommand = (
+    ...args: Parameters<WebContents['debugger']['sendCommand']>
+  ): ReturnType<WebContents['debugger']['sendCommand']> => {
+    if (targetTeardown)
+      return new Promise<void>((resolve) => setImmediate(resolve)).then(() => sendCommand(...args));
+    const session = args[2];
+    if (
+      !attached ||
+      guest.isDestroyed() ||
+      host.isDestroyed() ||
+      (session && ![...frames.values()].includes(session))
+    )
+      return Promise.reject(new Error('Native trackpad target is no longer attached'));
+    return guest.debugger.sendCommand(...args);
+  };
   let pointerRead = 0;
   let gesture: {
     centre: Point;
@@ -97,9 +109,9 @@ export function installNativeTrackpad(
       gesture && attached && !guest.isDestroyed()
         ? surface
           ? dispatchContacts('cancel', [])
-          : guest.debugger
-              .sendCommand('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
-              .catch(() => {})
+          : sendCommand('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }).catch(
+              () => {},
+            )
         : Promise.resolve();
     gesture = null;
     return pending;
@@ -116,11 +128,7 @@ export function installNativeTrackpad(
     if (previous && attached && !guest.isDestroyed())
       return cancelled
         .then(() =>
-          guest.debugger.sendCommand(
-            'Runtime.releaseObject',
-            { objectId: previous.objectId },
-            previous.session,
-          ),
+          sendCommand('Runtime.releaseObject', { objectId: previous.objectId }, previous.session),
         )
         .then(() => {})
         .catch(() => {});
@@ -128,41 +136,36 @@ export function installNativeTrackpad(
   };
   const dispatchContacts = (phase: string, points: Contact[]) => {
     const target = surface!;
-    return guest.debugger
-      .sendCommand(
-        'Runtime.callFunctionOn',
-        {
-          objectId: target.objectId,
-          functionDeclaration: deliverContacts,
-          returnByValue: true,
-          arguments: [
-            {
-              value: {
-                phase,
-                touches: points.map((p) => ({
-                  id: p.id,
-                  x: p.x - target.offset.x,
-                  y: p.y - target.offset.y,
-                })),
-              },
+    return sendCommand(
+      'Runtime.callFunctionOn',
+      {
+        objectId: target.objectId,
+        functionDeclaration: deliverContacts,
+        returnByValue: true,
+        arguments: [
+          {
+            value: {
+              phase,
+              touches: points.map((p) => ({
+                id: p.id,
+                x: p.x - target.offset.x,
+                y: p.y - target.offset.y,
+              })),
             },
-            { value: { x: pointer.x - target.offset.x, y: pointer.y - target.offset.y } },
-          ],
-        },
-        target.session,
-      )
+          },
+          { value: { x: pointer.x - target.offset.x, y: pointer.y - target.offset.y } },
+        ],
+      },
+      target.session,
+    )
       .then((reply) => {
         if (reply.exceptionDetails) throw new Error('Native trackpad target execution failed');
         if (reply.result?.value !== true && surface === target) {
-          // Same-document replacement, removed opt-in or an overlay can leave
-          // the cached object alive but unable to receive this sequence.
-          // Cancel even on a disconnected node, then reuse normal hit testing.
           void stop();
           void locate();
         }
       })
       .catch(() => {
-        // Clear the gesture before teardown so a failed cancel cannot recurse.
         if (surface === target) {
           gesture = null;
           detach();
@@ -172,8 +175,8 @@ export function installNativeTrackpad(
   const detach = () => {
     const cancelled = stop(),
       stamp = epoch;
-    // Deliver the release before closing CDP. A new capture supersedes teardown.
-    void cancelled.then(() => {
+    void cancelled.then(async () => {
+      if (targetTeardown) await new Promise<void>((resolve) => setImmediate(resolve));
       if (stamp !== epoch) return;
       frames.clear();
       if (attached && !guest.isDestroyed()) {
@@ -199,9 +202,6 @@ export function installNativeTrackpad(
         centre: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
         anchor: { ...pointer },
         ratio: packet.height! / packet.width!,
-        // Use the long edge for both axes: portrait viewers otherwise shrink
-        // all motion to their narrow width. One uniform scale preserves each
-        // finger, pinch ratios and angles; do not accelerate only the centroid.
         distance: Math.max(rect.width, rect.height),
         points: [],
         raw: [],
@@ -214,8 +214,6 @@ export function installNativeTrackpad(
     const touchPoints = packet.touches.map((p) => {
       const previous = g.points.find((t) => t.id === p.id);
       const raw = g.raw.find((t) => t.id === p.id);
-      // Consume movement at the boundary instead of accumulating an invisible
-      // overshoot. Even a tiny reversal then moves the contact immediately.
       const origin = previous && raw ? previous : g.anchor;
       const from = previous && raw ? raw : g.centre;
       return {
@@ -228,9 +226,6 @@ export function installNativeTrackpad(
       };
     });
     g.raw = packet.touches;
-    // Current Chromium's WebTouch path names released IDs for partial lifts;
-    // an active-point touchMove does not release the missing finger there.
-    // A complete end uses the protocol's empty list (as does cancellation).
     const released = g.points.filter((p) => !touchPoints.some((t) => t.id === p.id));
     const type =
       packet.phase === 'begin'
@@ -244,14 +239,12 @@ export function installNativeTrackpad(
       void dispatchContacts(packet.phase, touchPoints);
       return;
     }
-    void guest.debugger
-      .sendCommand('Input.dispatchTouchEvent', {
-        type,
-        touchPoints: type === 'touchEnd' && touchPoints.length ? released : touchPoints,
-      })
-      .catch(() => {
-        if (stamp === epoch) detach();
-      });
+    void sendCommand('Input.dispatchTouchEvent', {
+      type,
+      touchPoints: type === 'touchEnd' && touchPoints.length ? released : touchPoints,
+    }).catch(() => {
+      if (stamp === epoch) detach();
+    });
   };
   const locate = async () => {
     if (!enabled || locating || !current()) return;
@@ -262,7 +255,6 @@ export function installNativeTrackpad(
     bridge = deps.load();
     if (!bridge) return;
     if (!attached) {
-      // Never borrow or detach another feature's debugger session.
       if (guest.debugger.isAttached()) return;
       try {
         guest.debugger.attach('1.3');
@@ -276,7 +268,7 @@ export function installNativeTrackpad(
       point = { ...pointer };
     const objects: { objectId: string; session?: string }[] = [];
     try {
-      await guest.debugger.sendCommand('Target.setAutoAttach', {
+      await sendCommand('Target.setAutoAttach', {
         autoAttach: true,
         waitForDebuggerOnStart: false,
         flatten: true,
@@ -284,10 +276,8 @@ export function installNativeTrackpad(
       let session: string | undefined,
         offset = { x: 0, y: 0 },
         surfaceId: string | undefined;
-      // An out-of-process iframe is a separate CDP target. Hit-test down the
-      // visible frame chain, retaining offsets in the guest's viewport space.
       for (let depth = 0; depth < 8; depth++) {
-        const hit = await guest.debugger.sendCommand(
+        const hit = await sendCommand(
           'DOM.getNodeForLocation',
           {
             x: Math.round(point.x - offset.x),
@@ -296,7 +286,7 @@ export function installNativeTrackpad(
           },
           session,
         );
-        const resolved = await guest.debugger.sendCommand(
+        const resolved = await sendCommand(
           'DOM.resolveNode',
           { backendNodeId: hit.backendNodeId },
           session,
@@ -304,7 +294,7 @@ export function installNativeTrackpad(
         const objectId = resolved.object?.objectId;
         if (!objectId) return;
         objects.push({ objectId, session });
-        const surface = await guest.debugger.sendCommand(
+        const surface = await sendCommand(
           'Runtime.callFunctionOn',
           {
             objectId,
@@ -318,34 +308,26 @@ export function installNativeTrackpad(
           objects.push({ objectId: surfaceId, session });
           break;
         }
-        const { node } = await guest.debugger.sendCommand(
+        const { node } = await sendCommand(
           'DOM.describeNode',
           { backendNodeId: hit.backendNodeId },
           session,
         );
         if (node?.nodeName !== 'IFRAME' || !node.frameId) return;
-        const { model } = await guest.debugger.sendCommand(
-          'DOM.getBoxModel',
-          { objectId },
-          session,
-        );
+        const { model } = await sendCommand('DOM.getBoxModel', { objectId }, session);
         if (!model?.content) return;
         offset = { x: offset.x + model.content[0], y: offset.y + model.content[1] };
         const child = frames.get(node.frameId);
         if (!child) return;
         session = child;
-        await guest.debugger.sendCommand(
+        await sendCommand(
           'Target.setAutoAttach',
           { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
           session,
         );
       }
       if (!surfaceId) return;
-      const { model } = await guest.debugger.sendCommand(
-        'DOM.getBoxModel',
-        { objectId: surfaceId },
-        session,
-      );
+      const { model } = await sendCommand('DOM.getBoxModel', { objectId: surfaceId }, session);
       const q = model?.content;
       if (!Array.isArray(q) || q.length !== 8 || q.some((v) => !Number.isFinite(v))) return;
       const xs = [q[0], q[2], q[4], q[6]],
@@ -365,7 +347,7 @@ export function installNativeTrackpad(
       )
         return;
       rect = candidate;
-      const mode = await guest.debugger.sendCommand(
+      const mode = await sendCommand(
         'Runtime.callFunctionOn',
         {
           objectId: surfaceId,
@@ -376,9 +358,7 @@ export function installNativeTrackpad(
       );
       if (stamp !== epoch || !current()) return;
       if (mode.result?.value === 'contacts') {
-        // DOM event coordinates are relative to the element's own frame, not
-        // its OOPIF target (which can itself contain same-origin frames).
-        const bounds = await guest.debugger.sendCommand(
+        const bounds = await sendCommand(
           'Runtime.callFunctionOn',
           {
             objectId: surfaceId,
@@ -418,18 +398,13 @@ export function installNativeTrackpad(
     } finally {
       for (const { objectId, session } of objects)
         if (objectId !== surface?.objectId && attached && !guest.isDestroyed())
-          void guest.debugger
-            .sendCommand('Runtime.releaseObject', { objectId }, session)
-            .catch(() => {});
+          void sendCommand('Runtime.releaseObject', { objectId }, session).catch(() => {});
       locating = false;
     }
   };
   guest.on('dom-ready', () => {
     enabled = false;
     detach();
-    // Opt-in belongs to the document, not the current focus/capture session.
-    // Blur or history.replaceState while this read is pending must not leave
-    // the same document permanently disabled.
     const stamp = ++documentEpoch;
     void guest
       .executeJavaScript(
@@ -463,9 +438,6 @@ export function installNativeTrackpad(
     const scale = guest.getZoomFactor();
     let origin = { x: 0, y: 0 };
     if (native?.position && host !== guest) {
-      // AppKit reports window-content points. A sidebar webview has its own
-      // viewport: subtract the exact embedding element before CDP hit testing.
-      // Read only the trusted host; the plugin receives no new IPC capability.
       const read = ++pointerRead;
       try {
         const bounds = await host.executeJavaScript(`(() => {
@@ -499,12 +471,17 @@ export function installNativeTrackpad(
     if (!attached) return;
     if (method === 'Target.attachedToTarget' && params.targetInfo?.type === 'iframe')
       frames.set(params.targetInfo.targetId, params.sessionId);
-    if (method === 'Target.detachedFromTarget')
+    if (method === 'Target.detachedFromTarget') {
+      targetTeardown = true;
+      setImmediate(() => {
+        targetTeardown = false;
+      });
       for (const [id, session] of frames)
         if (session === params.sessionId) {
           frames.delete(id);
           stop();
         }
+    }
   });
   guest.debugger.on('detach', () => {
     attached = false;
@@ -515,8 +492,6 @@ export function installNativeTrackpad(
   guest.on('zoom-changed', detach);
   guest.on('did-start-navigation', (_e, _url, inPlace, main) => {
     if (main) {
-      // A controller's history.replaceState does not get another dom-ready.
-      // Drop the old binding, but keep the same document's explicit opt-in.
       if (inPlace) {
         void stop();
         return;

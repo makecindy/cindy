@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryStorage } from './storage.js';
 import { MakerMemoryStore } from './store.js';
+import { MemoryError } from './types.js';
 import Database from 'better-sqlite3';
 import type { Logger } from '../interfaces/logger.js';
 
@@ -22,7 +23,6 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-// Pause real file I/O so a competing operation enters the exact read/write window.
 function pauseNextRead() {
   let entered!: () => void;
   let release!: () => void;
@@ -114,5 +114,84 @@ describe('conditional memory mutations', () => {
     await expect(storage.update(filename, 'stale', seed)).rejects.toMatchObject({ code: 'version-conflict' });
     await storage.write({ ...seed, mode: 'update', body: 'Recovered' });
     expect((await storage.read(filename)).body).toBe('Recovered');
+  });
+});
+
+describe('replacing memory files under Windows rename semantics', () => {
+  function windowsRename(lockedOnce: Set<string> = new Set()) {
+    const rename = fs.rename.bind(fs);
+    const inFlight = new Set<string>();
+    return vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      const target = path.resolve(String(to));
+      const locked = lockedOnce.delete(target);
+      if (locked || inFlight.has(target)) {
+        throw Object.assign(new Error(`EPERM: operation not permitted, rename '${String(from)}'`), { code: 'EPERM' });
+      }
+      inFlight.add(target);
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        await rename(from, to);
+      } finally {
+        inFlight.delete(target);
+      }
+    });
+  }
+
+  it('opens two stores on the same folder at once without overlapping replacements', async () => {
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const dbs = [new Database(':memory:'), new Database(':memory:')];
+    const rename = windowsRename();
+    try {
+      const stores = dbs.map((db) => new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger }));
+      await Promise.all(stores.map((store) => store.init()));
+      for (const store of stores) expect(await store.getIndex()).toContain(`[${filename}] Original`);
+      expect(rename.mock.settledResults.filter((r) => r.type === 'rejected')).toEqual([]);
+    } finally {
+      for (const db of dbs) db.close();
+    }
+  });
+
+  it('saves a memory when its file is briefly locked by another program', async () => {
+    windowsRename(new Set([path.resolve(dir, filename)]));
+    await storage.write({ ...seed, mode: 'update', body: 'Saved through a lock' });
+    expect((await storage.read(filename)).body).toBe('Saved through a lock');
+  });
+
+  it('does not replace the old account memory when the account switches while waiting out a lock', async () => {
+    let switched = false;
+    const guarded = new MemoryStorage(dir, undefined, () => {
+      if (switched) throw new MemoryError('not-ready', 'owner scope changed');
+    });
+    windowsRename().mockImplementationOnce(async () => {
+      switched = true;
+      throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    });
+    await expect(guarded.write({ ...seed, mode: 'update', body: 'Written for the old account' }))
+      .rejects.toMatchObject({ code: 'not-ready' });
+    expect((await storage.read(filename)).body).toBe('Original');
+    expect((await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+  });
+});
+
+// symlink-platform-skip: Windows creates file symbolic links only with Developer Mode or administrator rights.
+describe.skipIf(process.platform === 'win32')('links in the memory folder', () => {
+  it('never writes through a link and never reads one as a memory', async () => {
+    const outside = path.join(dir, '..', `${path.basename(dir)}-outside.txt`);
+    await fs.writeFile(outside, 'not a memory', 'utf8');
+    try {
+      await fs.rm(path.join(dir, filename));
+      await fs.symlink(outside, path.join(dir, filename));
+      await fs.rm(path.join(dir, 'MEMORY.md'));
+      await fs.symlink(outside, path.join(dir, 'MEMORY.md'));
+      expect(await storage.list()).toEqual([]);
+
+      await storage.write({ ...seed, body: 'Rewritten' });
+      expect(await fs.readFile(outside, 'utf8')).toBe('not a memory');
+      expect((await fs.lstat(path.join(dir, filename))).isSymbolicLink()).toBe(false);
+      expect((await fs.lstat(path.join(dir, 'MEMORY.md'))).isSymbolicLink()).toBe(false);
+      expect((await storage.read(filename)).body).toBe('Rewritten');
+    } finally {
+      await fs.rm(outside, { force: true });
+    }
   });
 });

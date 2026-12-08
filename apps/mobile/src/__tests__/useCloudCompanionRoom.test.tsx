@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -34,7 +34,8 @@ const ROOM = '00000000-0000-4000-8000-0000000000aa';
 const MEDIA = '00000000-0000-4000-8000-0000000000bb';
 let root: Root;
 let result: ReturnType<typeof useCloudCompanionRoom>;
-function Probe() { result = useCloudCompanionRoom('actor', 'Writer', true); return null; }
+const messageChanges = vi.fn();
+function Probe() { result = useCloudCompanionRoom('actor', 'Writer', true); useEffect(() => { messageChanges(); }, [result.messages]); return null; }
 const render = () => act(async () => root.render(createElement(Probe)));
 beforeEach(async () => {
   setMobileAuthOwner(null); peekCloudConversation('actor'); await clearHistoryDisk(); setMobileAuthOwner('owner');
@@ -44,8 +45,29 @@ beforeEach(async () => {
 });
 afterEach(() => act(() => root.unmount()));
 
-// Tier: behavior. An attachment address is signed per room, so it must be asked of the room this
-// hook resolved, and an answer that arrives after the account changed must not be shown.
+it('reuses unchanged cloud messages and still applies edited content and history resets', async () => {
+  let text = 'original';
+  let revision = 'A';
+  h.history.mockImplementation(async () => ({ messages: [{ id: '1', seq: '1', content: [{ type: 'text', text }] }], before: null, historyRevision: revision }));
+  await render();
+  const first = result.messages;
+  messageChanges.mockClear();
+  for (let i = 0; i < 10; i++) await act(async () => { await result.reload(); });
+  expect(h.history).toHaveBeenCalledTimes(11);
+  expect(messageChanges).not.toHaveBeenCalled();
+  expect(result.messages).toBe(first);
+  text = 'edited';
+  await act(async () => { await result.reload(); });
+  expect(result.messages[0]?.content[0]?.text).toBe('edited');
+  revision = 'B';
+  await act(async () => { await result.reload(); });
+  expect(result.historyRevision).toBe('B');
+  h.history.mockRejectedValue({ status: 403 });
+  await act(async () => { await result.reload(); });
+  expect(result.status).toBe('error');
+  expect(result.messages).toEqual([]);
+});
+
 it('fetches an attachment address from the 1:1 room and drops it when the account changed meanwhile', async () => {
   const file = { id: MEDIA, name: 'report.docx', mimeType: 'application/msword', size: 3, category: 'file', url: 'https://files.example/r', path: null };
   h.media.mockResolvedValue(file);
@@ -67,7 +89,6 @@ it('has no address to fetch before the room is known', async () => {
   expect(h.media).not.toHaveBeenCalled();
 });
 
-// Unit tier: older 1:1 pages must consume server corrections and disappear after a history reset.
 it('updates old messages outside the latest private-chat page and drops them on a history reset', async () => {
   const message = (id: string, deleted = false) => ({ id, seq: id, deleted, content: [{ type: 'text', text: id }] });
   h.history.mockResolvedValueOnce({ messages: [message('2')], before: '2', historyRevision: 'A' });
@@ -85,8 +106,6 @@ it('updates old messages outside the latest private-chat page and drops them on 
   expect(result.messages.map(value => value.id)).toEqual(['3']);
 });
 
-// PR #7242, unit: the existing refresh test had already loaded an older page.
-// A full first page shifts without changing length when one new message arrives.
 it('keeps the displaced oldest message when a full private-chat page refreshes', async () => {
   const message = (seq: number) => ({ id: String(seq), seq: String(seq), content: [{ type: 'text', text: String(seq) }] });
   h.history.mockResolvedValueOnce({ messages: Array.from({ length: 100 }, (_, i) => message(100 - i)), before: '1', historyRevision: 'A' });
@@ -114,8 +133,6 @@ it('ignores a delayed older private-chat page after the displayed history was re
   expect(result.messages.map(value => value.id)).toEqual(['allowed']);
 });
 
-// Unit tier: a foreground refresh invalidates pagination responses, but a failed refresh must
-// still let the user retry pagination when that stale request settles (success or failure).
 it.each(['success', 'failure'] as const)('releases stale pagination after a failed foreground refresh and older-page %s', async outcome => {
   h.history.mockResolvedValueOnce({ messages: [{ id: 'new' }], before: '2', historyRevision: 'A' });
   await render();
@@ -142,8 +159,6 @@ it.each(['success', 'failure'] as const)('releases stale pagination after a fail
   expect(result.before).toBeNull();
 });
 
-// Integration: the cloud-only route must hydrate before resolving the companion room.
-// Existing coverage tested signed attachment access but never reopened this route offline.
 it('restores a saved cloud transcript across remount and process-cache loss, then purges revoked access', async () => {
   const message = { id: 'message', seq: '1', authorId: 'actor', author: { name: 'Writer', kind: 'bot' }, content: [{ type: 'text', text: 'Saved reply' }] };
   h.history.mockResolvedValue({ messages: [message], before: null });

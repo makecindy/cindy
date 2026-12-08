@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { usePluginModels } from '@/features/cc-agent/pluginModelRoute';
 import { PluginModelsSection } from '../PluginModelsSection';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string) => key }) }));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner-a' }) }));
 
 const auto = { pluginId: 'gate', pluginName: 'Decision Gate', id: 'auto', name: 'Auto', description: 'Picks by your rules' };
 const cheap = { ...auto, id: 'cheap', name: 'Cheap', description: undefined };
@@ -13,10 +14,10 @@ const other = { pluginId: 'other', pluginName: 'Other', id: 'x', name: 'X' };
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.unstubAllGlobals();
 });
 
-// Rule: the picker shows only what plugins published and must keep working when plugins misbehave.
 describe('PluginModelsSection', () => {
   it('lists what plugins published, marks the active one, and selects a model', () => {
     const onSelect = vi.fn();
@@ -39,6 +40,57 @@ describe('PluginModelsSection', () => {
     expect(screen.queryByRole('option', { name: /^X/ })).toBeNull();
     rerender(<PluginModelsSection picker={picker} query="nothing" onPicked={vi.fn()} />);
     expect(container.firstChild).toBeNull();
+  });
+
+  it('stars and unstars plugin models without selecting them, and lists only starred ones in favorites view', () => {
+    const onSelect = vi.fn();
+    const picker = { models: [auto, cheap, other], active: null, onSelect };
+    const all = render(<PluginModelsSection picker={picker} query="" onPicked={vi.fn()} />);
+    const starBtn = all.container.querySelector('[data-plugin-model-favorite="gate:auto"]')!;
+    expect(starBtn.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(starBtn);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(starBtn.getAttribute('aria-pressed')).toBe('true');
+    all.unmount();
+
+    const favView = render(<PluginModelsSection picker={picker} query="" onPicked={vi.fn()} variant="favorites" />);
+    expect(screen.getByRole('option', { name: /Auto/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /Cheap/ })).toBeNull();
+    fireEvent.click(screen.getByRole('option', { name: /Auto/ }));
+    expect(onSelect).toHaveBeenCalledWith(auto);
+    favView.unmount();
+
+    const official = render(<PluginModelsSection picker={picker} query="" onPicked={vi.fn()} allowFavorites={false} />);
+    expect(official.container.querySelector('[data-plugin-model-favorite]')).toBeNull();
+    official.unmount();
+  });
+
+  it('preserves sequential in-memory favorite toggles when localStorage writes fail and recovers once writable', () => {
+    const picker = { models: [auto, cheap, other], active: null, onSelect: vi.fn() };
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+
+    const first = render(<PluginModelsSection picker={picker} query="" onPicked={vi.fn()} />);
+    fireEvent.click(first.container.querySelector('[data-plugin-model-favorite="gate:auto"]')!);
+    fireEvent.click(first.container.querySelector('[data-plugin-model-favorite="gate:cheap"]')!);
+    expect(first.container.querySelector('[data-plugin-model-favorite="gate:auto"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(first.container.querySelector('[data-plugin-model-favorite="gate:cheap"]')?.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(first.container.querySelector('[data-plugin-model-favorite="gate:auto"]')!);
+    expect(first.container.querySelector('[data-plugin-model-favorite="gate:auto"]')?.getAttribute('aria-pressed')).toBe('false');
+    expect(first.container.querySelector('[data-plugin-model-favorite="gate:cheap"]')?.getAttribute('aria-pressed')).toBe('true');
+    first.unmount();
+
+    const reopened = render(<PluginModelsSection picker={picker} query="" onPicked={vi.fn()} variant="favorites" />);
+    expect(screen.getByRole('option', { name: /Cheap/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /Auto/ })).toBeNull();
+
+    setItemSpy.mockRestore();
+    fireEvent.click(reopened.container.querySelector('[data-plugin-model-favorite="gate:cheap"]')!);
+    expect(screen.queryByRole('option', { name: /Cheap/ })).toBeNull();
+    expect(localStorage.getItem('cindy:pluginModelFavorites:v1:owner-a')).toBe('[]');
+    reopened.unmount();
   });
 });
 

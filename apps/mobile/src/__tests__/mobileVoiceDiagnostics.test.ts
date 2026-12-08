@@ -13,7 +13,10 @@ import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
 import { ApiError } from '@/api/client';
-import { classifyMobileVoiceFailure } from '@/session/mobileVoiceDiagnostics';
+import {
+  classifyMobileVoiceFailure,
+  createMobileVoiceTimelineRecorder,
+} from '@/session/mobileVoiceDiagnostics';
 
 const SPOKEN = '周五下午三点和财务对预算';
 const REFINED = '周五下午 3 点和财务核对预算。';
@@ -204,7 +207,6 @@ describe('mobile voice diagnostics', () => {
 
   it('tells runs apart, logs ASR readiness, and treats no_change as a normal outcome', async () => {
     const originalCrypto = globalThis.crypto;
-    // React Native has no crypto.randomUUID; ids then share a fixed prefix.
     Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true });
     try {
       const runIds: unknown[] = [];
@@ -254,7 +256,6 @@ describe('mobile voice diagnostics', () => {
       asr: new SpeakingAsr(),
       refiner: {
         async refine(): Promise<RefinementResult> {
-          // A malformed model response surfaces as an error quoting its output.
           throw new Error(`Refiner returned invalid JSON: ${REFINED}`);
         },
       },
@@ -284,7 +285,37 @@ describe('mobile voice diagnostics', () => {
         new Error('Volcengine SAUC ASR connection timed out after 5000ms'),
       ),
     ).toBe('timeout');
+    expect(classifyMobileVoiceFailure('Realtime audio route configuration changed.')).toBe('engine_configuration_changed');
+    expect(classifyMobileVoiceFailure('Realtime microphone delivery fell behind.')).toBe('capture_overflow');
+    expect(classifyMobileVoiceFailure('Realtime voice input was interrupted by the system.')).toBe('system_interruption');
     expect(classifyMobileVoiceFailure(new Error(SPOKEN))).toBe('other');
+  });
+
+  it('logs a speculative refinement held back for the final text', () => {
+    const record = createMobileVoiceTimelineRecorder({ provider: 'litellm-volcengine-sauc-asr' });
+    record({ type: 'start_clicked', runId: 'run-12345678', at: 1 });
+    record({
+      type: 'speculative_refine_skipped',
+      runId: 'run-12345678',
+      at: 2,
+      stage: 'pause',
+      reason: 'final_request_reserved',
+      requestLimit: 2,
+      requestsStarted: 1,
+    });
+    expect(messages().at(-1)).toMatchObject({
+      scope: 'voice',
+      args: [
+        'speculative refinement skipped',
+        {
+          runId: '12345678',
+          stage: 'pause',
+          reason: 'final_request_reserved',
+          requestLimit: 2,
+          requestsStarted: 1,
+        },
+      ],
+    });
   });
 
   it('logs a silent recording ending without ASR finalization', async () => {

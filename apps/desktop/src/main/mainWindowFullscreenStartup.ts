@@ -19,7 +19,6 @@ export function readWindowFullscreenState(
   return Boolean(window && (window.isFullScreen() || window.isSimpleFullScreen()));
 }
 
-/** Keeps each renderer synchronized with the native state of its own window. */
 export function installWindowFullscreenStateBroadcast(
   window: FullscreenStateWindow,
   options: {

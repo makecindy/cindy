@@ -4,16 +4,19 @@
   "openInstallFailedTitle": "Não foi possível abrir o link de instalação",
   "openInstallFailedBody": "Copie o endereço de instalação manualmente e abra-o no Safari.",
   "bundleAvailableBody": "Uma nova versão está disponível. Baixe e instale o pacote completo do aplicativo para atualizar.",
+  "testFlightAvailableBody": "Uma nova compilação do TestFlight ({{version}}) está disponível. Abra o TestFlight para atualizar.",
   "releaseNotes": "\nNovidades:\n{{notes}}",
   "forcedTitle": "Atualização necessária",
   "goUpdate": "Atualizar",
+  "openTestFlight": "Abrir TestFlight",
+  "openAppStore": "Abrir App Store",
   "newVersionTitle": "Nova versão disponível",
   "later": "Mais tarde",
   "upToDateTitle": "Você está com a versão mais recente",
   "upToDateBody": "Você já tem o pacote mais recente do aplicativo.",
   "checkFailedTitle": "Falha na verificação",
   "checkFailedBody": "Não foi possível acessar o servidor de atualização. Tente novamente mais tarde.",
-  "latestRequestFailed": "a última solicitação falhou: HTTP {{status}}",
+  "latestRequestFailed": "falha na solicitação da versão mais recente: HTTP {{status}}",
   "android": {
     "versionChange": "{{current}} → {{version}}",
     "version": "Versão {{version}}",
@@ -36,5 +39,17 @@
     "cancel": "Cancelar atualização",
     "browser": "Baixar pelo navegador",
     "browserFailed": "Não foi possível abrir o link de download. Tente novamente mais tarde."
+  },
+  "notice": {
+    "updatedTitle": "Atualizado para a nova versão",
+    "changelogTitle": "Notas da versão",
+    "gotIt": "Entendi",
+    "expand": "Expandir",
+    "collapse": "Recolher",
+    "loading": "Carregando notas da versão…",
+    "empty": "Ainda não há notas da versão",
+    "loadFailedTitle": "Não foi possível carregar as notas da versão",
+    "loadFailedBody": "Verifique sua conexão e tente novamente.",
+    "retry": "Tentar novamente"
   }
 }

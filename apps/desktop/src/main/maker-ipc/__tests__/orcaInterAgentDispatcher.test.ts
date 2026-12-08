@@ -1,19 +1,43 @@
-import type { SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/maker-core';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, appendAutoReviewUserIntent, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AgentSessionHandle, SendOptions, SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/maker-core';
+import type { AgentEvent, Logger, Maker } from '@cindy/maker-core';
+import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
+import { Session, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, appendAutoReviewUserIntent, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 
-import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import * as schema from '../../localDb/schema.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { writeMessageRow } from '../../localDb/messageWrite.js';
+import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
+import { createOrcaLifecycleService, type OrcaLifecycleDeps } from '../orcaLifecycleService.js';
+import { initialTaskState } from '../../../../../../packages/lizi-mcps/src/xdt-helper/create_worker.js';
+
+import type { AgentInputQueuedMessage, AgentInputMakerMessage } from '../../../shared/agentInputQueue.js';
 import {
   createOrcaInterAgentDispatcher,
   type OrcaInterAgentDispatcherDeps,
+  type OrcaInterAgentDispatcher,
 } from '../orcaInterAgentDispatcher.js';
+import { AgentInputCoordinator, type AgentInputSendOpts } from '../agent-input-coordinator.js';
+import { finalizeAppliedSessionModelChoice } from '../../localDb/sessionModelChoice.js';
+import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
+import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../../model-groups/applyTurnRouting.js';
+import * as sessionBindings from '../../model-groups/sessionBindings.js';
+import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { QUEUED_TURN_BATCH, queuedSendClientIds, QUEUE_BATCH_MAX_CHARS as AUTO_BRIDGE_BATCH_MAX_CHARS, QUEUE_BATCH_MAX_ITEMS as AUTO_BRIDGE_BATCH_MAX_ITEMS } from '../queuedTurnBatch.js';
 
 const mocks = vi.hoisted(() => ({
   logger: {
+    debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
+    error: vi.fn(),
   },
 }));
 
@@ -22,7 +46,7 @@ vi.mock('../../logger.js', () => ({
 }));
 
 interface TestSessionMeta {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   workDir: string;
   model: string;
 }
@@ -120,19 +144,476 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+describe('batch first task delivery', () => {
+  function createFirstTask(h: ReturnType<typeof createHarness>, images?: string[]) {
+    const lifecycle: Partial<OrcaLifecycleDeps> = {
+      getActiveTeamByLead: async () => ({ id: 'team', leadSessionId: 'lead', workerPermissionMode: 'auto' }),
+      getWorkerPermissionMode: () => 'auto',
+      createWorkerInTeam: async () => ({ ok: true, teamId: 'team', workerId: 'worker', workerSessionId: 'target-session',
+        workingDir: '/fixture', resolved: { agent: 'codex', model: 'fixture', effort: null, fastMode: false,
+          providerId: null, role: 'developer', label: 'worker' } }),
+      broadcastSessionCreated: () => {}, broadcastOrcaWorkerChanged: () => {},
+      dispatchWorkerTask: async ({ targetSessionId, message, initialTaskClientId, imagePaths, dispatchMeta }) => {
+        const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+          targetSessionId, rawContent: message, source: 'lead', senderLabel: 'Lead', initialTaskClientId, imagePaths, meta: dispatchMeta,
+        });
+        if (!result.ok) return { dispatched: false, dispatchOutcome: result.dispatchOutcome };
+        return { dispatched: true, dispatchOutcome: result.dispatchOutcome, agentKind: 'codex', wakeKind: 'resumed',
+          targetTitle: null, targetLastUserSendAt: null };
+      },
+    };
+    return createOrcaLifecycleService(lifecycle as OrcaLifecycleDeps).createWorker({
+      leadSessionId: 'lead', label: 'worker', agent: 'codex', role: 'developer',
+      initialTask: 'Review changes', initialTaskImages: images, retryRejectedInitialTask: true,
+    });
+  }
+
+  it('keeps one durable input for engine replay after a persisted first send is rejected and retried', async () => {
+    const sqlite = new Database(':memory:');
+    for (const table of [schema.sessions, schema.messages]) {
+      const config = getTableConfig(table);
+      sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
+        `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
+    }
+    const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+    setCurrentDbClient(client, 'fixture');
+    try {
+      const writes: boolean[] = [];
+      const h = createHarness({
+        createId: () => crypto.randomUUID(),
+        createDbMessage: async (id, body) => { writes.push((await writeMessageRow(client, id, body)).created); },
+      });
+      h.liveSession.send.mockImplementationOnce(async (_message, opts) => {
+        await opts?.onAccepted?.();
+        expect(writes).toEqual([true]);
+        return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+      });
+      expect(await createFirstTask(h)).toMatchObject({ ok: true, dispatched: true });
+      expect(writes).toEqual([true, false]);
+      expect(h.liveSession.send).toHaveBeenCalledTimes(2);
+      const replay = await listMessagesForAgentHandoff('target-session', null, undefined, 'replay');
+      expect(replay).toMatchObject([{ role: 'user', content: { orcaSource: 'lead', content: 'Review changes' } }]);
+    } finally {
+      clearCurrentDbClient(client);
+      await client.dispose();
+      sqlite.close();
+    }
+  });
+
+  it.each(['unreadable', 'SSH', 'lost receipt'])('preserves the first-task receipt for %s', async mode => {
+    const h = createHarness({
+      validateImageAttachments: async () => ({ ok: false, message: 'image not found or unreadable' }),
+      getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null, remoteHostId: mode === 'SSH' ? 'remote' : null }),
+    });
+    h.liveSession.send.mockRejectedValue(new Error('adapter reply lost'));
+    const result = await createFirstTask(h, mode === 'lost receipt' ? undefined : ['/fixture.png']);
+    if (!result.ok) throw new Error(result.message);
+    expect(initialTaskState(true, result)).toBe(mode === 'lost receipt' ? 'unknown' : 'not_delivered');
+    expect(h.liveSession.send).toHaveBeenCalledTimes(mode === 'lost receipt' ? 1 : 0);
+    if (mode !== 'lost receipt') {
+      expect(result.dispatchOutcome).toMatchObject({ code: 'SEND_FAILED',
+        message: expect.stringContaining(mode === 'SSH' ? 'SSH remote targets' : 'image not found or unreadable') });
+      expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+      expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe('sender-chosen steering into an active turn', () => {
   const report = {
     targetSessionId: 'target-session', rawContent: 'Completed work', source: 'worker' as const,
     senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'report-test' },
   };
+  it('does not silently queue a BYOK relay startup revocation', async () => {
+    const h = createHarness({
+      useHostSendTransaction: true,
+      sendToSessionInternal: vi.fn(async () => ({
+        ok: false, errorCode: 'AGENT_NOT_READY', message: 'Enterprise BYOK model authorization has expired.',
+      } as const)),
+    });
+    expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(report)).toMatchObject({
+      ok: false, dispatchOutcome: { kind: 'host-send', accepted: false, code: 'SEND_FAILED' },
+    });
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+    expect(h.deps.sendToSessionInternal).toHaveBeenCalledOnce();
+  });
+
   const steerReport = { ...report, delivery: 'steer' as const };
-  function setup(outcome: 'steered' | 'queued' | 'not-attempted' | 'rejected' = 'steered') {
+  async function savedRouteHarness() {
+    const sessionId = report.targetSessionId;
+    const store = testModelChoiceStore(() => 'owner');
+    const selection = { type: 'route', id: 'route-b' } as const;
+    await store.write(sessionId, { kind: 'route', selection, options: {} });
+    const target = { agentKind: 'pi', providerId: 'b', model: 'B' } as const;
+    const upstream = vi.fn();
+    const resolve = vi.fn<NonNullable<RunModelGroupBeforeSendPorts['resolveDeferredSelection']>>(
+      async () => ({ outcome: 'routed', groupName: 'Route B', route: target,
+        modelName: 'B', sourceName: 'b', why: 'only', quota: null, trace: [] }),
+    );
+    let model = 'A';
+    const binding = vi.spyOn(sessionBindings, 'readModelGroupBindingForDispatch').mockResolvedValue(null);
+    onTestFinished(() => { binding.mockRestore(); });
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: async (id, _message, _createOpts, opts) => {
+        await runModelGroupBeforeSend({
+          readSession: async () => ({ source: 'desktop', agentKind: 'pi', providerId: 'a', model }),
+          readDeferredChoice: store.read, clearDeferredChoice: store.clear, resolveDeferredSelection: resolve,
+          applySameEngineRoute: async args => {
+            if (args.modelChoiceCommit) store.land(id, args.modelChoiceCommit);
+            model = args.model;
+            return {};
+          },
+          settleAppliedChoice: id => finalizeAppliedSessionModelChoice(store, id, () => {}),
+          performCrossSwitch: vi.fn(), evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+        }, id);
+        upstream(model, opts.persistUserMessage?.clientId);
+        await opts.persistUserMessage?.onPersisted?.();
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'pi',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      createUserMessage: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
+    });
+    const h = createHarness({
+      hasSavedModelChoice: async id => !!await store.read(id),
+      shouldQueueNewTurn: (id, report) => coordinator.shouldQueueNewTurn(id, report),
+      enqueueQueuedMessage: (id, item) => { coordinator.enqueue(id, item); },
+    });
+    const typeMessage = () => coordinator.enqueue(sessionId, {
+      clientId: 'typed', text: 'ping', persistedContent: 'ping', model: 'A', effort: 'medium',
+      permissionMode: 'default', workingDir: '/fixture',
+      chatMessage: { clientId: 'typed', role: 'user', content: 'ping', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'pi', model: 'A', workingDir: '/fixture' },
+    }, { manualUiSend: true });
+    return { ...h, coordinator, resolve, store, upstream, sessionId, typeMessage };
+  }
+
+  it.each(['lead', 'worker'] as const)('dispatches the original %s input once on the saved route', async source => {
+    const h = await savedRouteHarness();
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      ...report, source, senderLabel: source === 'lead' ? 'Lead' : 'Worker',
+      ...(source === 'worker' ? { autoBridge: true, reportClientId: 'report-id' } : {}),
+    });
+    expect(result).toMatchObject({ ok: true, mode: 'queued' });
+    await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledExactlyOnceWith('B', source === 'lead' ? 'client-1' : 'report-id'));
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(await h.store.read(h.sessionId)).toBeNull();
+  });
+
+  it('dispatches a typed input once on the saved route', async () => {
+    const h = await savedRouteHarness();
+    h.typeMessage();
+    await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledExactlyOnceWith('B', 'typed'));
+    expect(await h.store.read(h.sessionId)).toBeNull();
+  });
+
+  it('continues the same queued Orca input after replacing an unavailable expanded route', async () => {
+    const h = await savedRouteHarness();
+    const previous = await h.store.write(h.sessionId, {
+      kind: 'route', selection: { type: 'route', id: 'src:disconnected' }, options: {},
+    });
+    h.resolve.mockResolvedValueOnce({ outcome: 'missing', groupName: '', trace: [] });
+    const queued = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, source: 'lead', senderLabel: 'Lead' });
+    expect(queued).toMatchObject({ ok: true, mode: 'queued' });
+    await vi.waitFor(() => expect(h.coordinator.getProjection(h.sessionId).recovery)
+      .toMatchObject({ kind: 'queue-head', clientId: 'client-1' }));
+    expect(h.upstream).not.toHaveBeenCalled();
+    expect((await h.store.read(h.sessionId))?.raw).toBe(previous);
+
+    const selection = { type: 'route', id: 'route-b' } as const;
+    await h.store.write(h.sessionId, { kind: 'route', selection, options: {} }, previous);
+    await h.coordinator.retryLastError(h.sessionId, 'client-1');
+    await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledExactlyOnceWith('B', 'client-1'));
+    expect(h.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ selection }));
+    expect(h.coordinator.getProjection(h.sessionId).pendingQueue).toHaveLength(0);
+    expect(await h.store.read(h.sessionId)).toBeNull();
+  });
+
+  it('retries a blocked typed input and drains the next Orca message after route deletion', async () => {
+    const h = await savedRouteHarness();
+    h.resolve.mockResolvedValueOnce({ outcome: 'unavailable', groupName: 'Route B', trace: [] });
+    h.typeMessage();
+    await vi.waitFor(() => expect(h.coordinator.getProjection(h.sessionId).recovery).toMatchObject({ kind: 'queue-head' }));
+    const queued = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, source: 'lead', senderLabel: 'Lead' });
+    expect(queued).toMatchObject({ ok: true, mode: 'queued' });
+    expect(h.coordinator.getProjection(h.sessionId).pendingQueue.map(item => item.clientId)).toEqual(['typed', 'client-1']);
+    expect(h.upstream).not.toHaveBeenCalled();
+
+    h.resolve.mockResolvedValue({ outcome: 'missing', groupName: '', trace: [] });
+    await h.coordinator.retryLastError(h.sessionId, 'typed');
+    await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledWith('A', 'typed'));
+    h.coordinator.onTurnEvent(h.sessionId, 'done');
+    await vi.waitFor(() => expect(h.upstream.mock.calls).toEqual([['A', 'typed'], ['A', 'client-1']]));
+    expect(h.coordinator.getProjection(h.sessionId).pendingQueue).toHaveLength(0);
+    expect(await h.store.read(h.sessionId)).toBeNull();
+  });
+  it.each(['initial', 'preparation', 'history', 'handoff'])('queues a Worker report behind an empty Stop (%s)', async timing => {
+    let stopped = timing === 'initial';
+    const h = createHarness({ shouldQueueNewTurn: (_sid, orcaReport) => stopped && orcaReport === true,
+      prepareUnhealthySession: async () => { if (timing === 'preparation') stopped = true; },
+      readAutoReviewHistory: async () => { if (timing === 'history') stopped = true; return []; },
+      peekPendingHandoff: async () => { if (timing === 'handoff') stopped = true; return null; } });
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(report);
+    expect(result).toMatchObject({ ok: true, mode: 'queued' });
+    expect(h.queuedItems).toHaveLength(1);
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    const lead = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, source: 'lead' });
+    expect(lead).toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(h.liveSession.send).toHaveBeenCalledOnce();
+  });
+  it.each(['health', 'history', 'handoff', 'queue-preparation', 'row-read', 'image-validation'] as const)(
+    'proves an untouched report can retry after %s recovers', async stage => {
+      let failing = true;
+      const prepare = async () => { if (failing) throw new Error('preparation unavailable'); };
+      const h = createHarness({
+        ...(stage === 'health' ? { prepareUnhealthySession: prepare } : {}),
+        ...(stage === 'history' ? { readAutoReviewHistory: async () => { await prepare(); return []; } } : {}),
+        ...(stage === 'handoff' ? { peekPendingHandoff: async () => { await prepare(); return null; } } : {}),
+        ...(stage === 'queue-preparation' ? { shouldQueueNewTurn: () => true } : {}),
+        ...(stage === 'image-validation' ? { validateImageAttachments: async () => {
+          await prepare(); return { ok: true as const, images: [] };
+        } } : {}),
+      });
+      if (stage === 'queue-preparation') {
+        const build = h.deps.buildCreateOptsForQueuedSession;
+        h.deps.buildCreateOptsForQueuedSession = async (...args) => { await prepare(); return build(...args); };
+      }
+      if (stage === 'row-read') {
+        const read = h.deps.getSessionRowSnapshot;
+        h.deps.getSessionRowSnapshot = async id => { await prepare(); return read(id); };
+      }
+      const input = { ...report, reportClientId: 'durable-report',
+        ...(stage === 'image-validation' ? { imagePaths: ['/report.png'] } : {}) };
+      await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(input))
+        .resolves.toMatchObject({ ok: false, reportRejected: true });
+      expect(h.liveSession.send).not.toHaveBeenCalled();
+      expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+      failing = false;
+      await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(input)).resolves.toMatchObject({ ok: true });
+      expect(h.liveSession.send.mock.calls.length + vi.mocked(h.deps.enqueueQueuedMessage).mock.calls.length).toBe(1);
+    },
+  );
+  it.each([true, undefined])('retains a report before a pending or uninspectable route can bootstrap (%s)', async pending => {
+    const apply = vi.fn(async () => { throw new Error('[SHARED_TASK_STAGE_allocation] [SHARED_TASK_RECOVERY_timeout]'); });
+    const h = createHarness({ applyPendingAgentSwitch: apply,
+      ...(pending === undefined ? {} : { hasPendingAgentSwitch: () => pending }),
+    });
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, reportClientId: 'durable-report' }))
+      .resolves.toMatchObject({ ok: true, mode: 'queued', clientId: 'durable-report' });
+    expect(apply).not.toHaveBeenCalled();
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(firstQueuedItem(h.queuedItems)).toMatchObject({ clientId: 'durable-report', durableDelivery: true,
+      orcaReportDelivery: { workerId: 'worker-1' } });
+  });
+  it('keeps a healthy report direct without entering the route bootstrap path', async () => {
+    const apply = vi.fn(async () => { throw new Error('must not bootstrap'); });
+    const h = createHarness({ applyPendingAgentSwitch: apply, hasPendingAgentSwitch: () => false });
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, reportClientId: 'durable-report' }))
+      .resolves.toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(apply).not.toHaveBeenCalled();
+    expect(h.liveSession.send).toHaveBeenCalledOnce();
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+  });
+  it('keeps an uncertain queue write unconfirmed even if it throws before returning a receipt', async () => {
+    const h = createHarness({ getLiveSession: () => null, enqueueQueuedMessage: async () => { throw new Error('queue receipt lost'); } });
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, reportClientId: 'durable-report' }))
+      .rejects.toThrow('queue receipt lost');
+  });
+  it('does not requeue a report when send throws SESSION_RUNNING without a rejection receipt', async () => {
+    const session = createLiveSession(async () => { throw Object.assign(new Error('unknown send'), { code: 'SESSION_RUNNING' }); });
+    const h = createHarness({ getLiveSession: () => session });
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, reportClientId: 'durable-report' });
+    expect(result).toMatchObject({ ok: false });
+    expect(result).not.toHaveProperty('reportRejected');
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+  });
+  it.each(['cancelled', 'throw', 'accepted-then-error'] as const)('only stamps proven report rejection: %s', async mode => {
+    const session = createLiveSession(async () => {
+      if (mode === 'throw') throw new Error('send result unknown');
+      return mode === 'cancelled' ? { accepted: false, reason: 'cancelled-before-dispatch' } : { accepted: true };
+    });
+    const h = createHarness({ getLiveSession: () => session,
+      onDirectInputDispatched: async () => { throw new Error('activity write failed after acceptance'); },
+    });
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, reportClientId: 'durable-report' });
+    expect(result.ok).toBe(false);
+    expect('reportRejected' in result ? result.reportRejected : undefined).toBe(mode === 'cancelled' ? true : undefined);
+  });
+  it.each(['edited', 'merged'] as const)('keeps reply capture after a retained %s admission fails', async mode => {
+    const sid = 'target-session', workerSessionId = 'worker-session';
+    let live = false, delayFailure = false;
+    let releaseFailure!: () => void, admissionReady!: () => void, sent!: () => void;
+    const failure = new Promise<void>(resolve => { releaseFailure = resolve; });
+    const admission = new Promise<void>(resolve => { admissionReady = resolve; });
+    const delivered = new Promise<void>(resolve => { sent = resolve; });
+    const listeners = new Set<(event: AgentEvent) => void>();
+    const lead = { id: sid, getStatus: () => 'idle', isTurnRunning: () => false,
+      onEvent: (fn: (event: AgentEvent) => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+    } as unknown as Session;
+    let dispatcher!: OrcaInterAgentDispatcher;
+    const snapshots: AgentInputQueuedMessage[][] = [];
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: async (_sid, _message, _opts, sendOpts) => {
+        await sendOpts.persistUserMessage?.onPersisted?.();
+        for (const fn of listeners) fn({ type: 'text', data: { text: 'Lead reply after retained admission', isFinal: true } } as AgentEvent);
+        for (const fn of listeners) fn({ type: 'done', data: {} } as AgentEvent);
+        const result = { kind: 'session-dispatch', source: 'test', dispatched: true } as const;
+        await dispatcher.settleQueuedOrcaInterAgentAcceptedCallback(sid, sendOpts, result);
+        sent();
+        return result;
+      },
+      steerToAgent: async () => {}, abortSession: async () => {}, isTurnRunning: () => false,
+      hasPendingInteraction: () => false, getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
+      emitProjection: () => {}, persistQueueSnapshot: (_sid, items) => { snapshots.push(JSON.parse(JSON.stringify(items))); },
+      awaitQueuePersistence: async () => {
+        if (delayFailure) { admissionReady(); await failure; throw new Error('old admission receipt failed'); }
+      },
+      onAcceptedQueuedMessage: (sessionId, item, restored) => dispatcher.runQueuedOrcaInterAgentAcceptedCallback(sessionId, item, restored),
+      onDiscardedQueuedMessage: (_sid, item) => dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId),
+      loadQueueSnapshot: async () => [], loadClearBoundary: async () => null,
+      touchUserSend: async () => {}, createUserMessage: vi.fn(),
+    });
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('    enqueueQueuedMessage: async');
+    const end = source.indexOf('    reserveNextQueuedMessage:', start);
+    if (start < 0 || end < start) throw new Error('Main enqueue adapter unavailable');
+    const enqueue = new Function('inputCoordinator', 'activeOwnerScopeKey', 'isAppSessionBoundaryPending',
+      ts.transpileModule('return ({' + source.slice(start, end) + '}).enqueueQueuedMessage;',
+        { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
+    )(coordinator, () => 'owner', () => false);
+    dispatcher = createHarness({
+      getLiveSession: () => null, shouldQueueNewTurn: () => true,
+      enqueueQueuedMessage: (sessionId, item, onQueueOwned) => enqueue(sessionId, item, onQueueOwned),
+      resolveWorkerSessionLink: async () => ({ leadSessionId: sid, workerSessionId }),
+    }).dispatcher;
+    const log = { ...mocks.logger, debug: vi.fn(), child: () => log } as unknown as Logger;
+    const provider = createOrcaWorkerBridgeMcpProvider({
+      getMaker: () => ({ getSession: () => live ? lead : undefined }) as unknown as Maker,
+      logger: log, persistUserMessage: vi.fn(), wireSession: vi.fn(),
+      dispatchInterAgentMessage: params => dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(params),
+      orcaTeamStore: { updateWorkerStatus: vi.fn(), getWorkerLink: async () => ({
+        workerId: 'worker-1', workerSessionId, workflowId: 'team-1', leadSessionId: sid,
+        leadSession: { sessionId: sid, agentKind: 'codex', workingDir: '/repo', model: 'model' },
+      }) },
+    });
+    const ctx = { sessionId: workerSessionId, agentKind: 'codex' as const, workingDir: '/repo',
+      mcpCallerAttested: true, mcpCallerKind: 'root' as const,
+      vendorOptions: { orcaRole: 'worker', orcaWorkerId: 'worker-1' } };
+    const pending = () => coordinator.getQueueControlSnapshot(sid).pendingQueue;
+    const reports = createOrcaWorkerReportQueue({
+      getSessionQueueSnapshot: async () => ({ pendingQueue: pending(), consumingClientIds: [],
+        isWorking: false, willQueue: true, queuePaused: true }),
+      ensureQueueRestored: async () => true,
+      replaceQueuedMessage: (id, cid, item) => coordinator.replaceQueuedMessage(id, cid, item),
+      removeQueuedMessage: (id, cid) => { coordinator.remove(id, cid); return true; },
+      mergeQueuedMessages: (id, ids, build) => coordinator.mergeQueuedMessagesAtomically(id, ids, build).merged,
+      resolveWorkerRole: async () => 'reviewer', reportWithdrawalStanding: () => 'other-assignment',
+      adoptQueuedReport: () => {}, log: mocks.logger,
+    });
+    const identity = { workerId: 'worker-1', workerSessionId, leadSessionId: sid };
+    try {
+      await coordinator.ensureQueueRestored(sid);
+      coordinator.setExecutionPaused(sid, true);
+      if (mode === 'merged') {
+        const first = await provider.invokeTool(ctx, 'send_to_lead', { worker_id: 'worker-1', message: 'Report A' },
+          { manageWorkerStatus: false, reportClientId: 'capture-a' });
+        expect(first.isError).not.toBe(true);
+      }
+      delayFailure = true;
+      const sending = provider.invokeTool(ctx, 'send_to_lead', { worker_id: 'worker-1', message: 'Report B' },
+        { manageWorkerStatus: false, reportClientId: 'capture-b' });
+      await admission;
+      if (mode === 'merged') {
+        coordinator.move(sid, 'capture-b', 0);
+        expect(await reports.merge({ ...identity, queuedMessageIds: ['capture-b', 'capture-a'], message: 'Edited combined report' }))
+          .toMatchObject({ ok: true });
+      } else expect(await reports.update({ ...identity, queuedMessageId: 'capture-b', message: 'Edited report' }))
+        .toMatchObject({ ok: true });
+      expect(pending()).toHaveLength(1);
+      expect(pending()[0].orcaReportDelivery).toBeUndefined();
+      expect(snapshots.at(-1)?.[0].clientId).toBe('capture-b');
+      delayFailure = false;
+      releaseFailure();
+      expect((await sending).isError).toBe(true);
+      expect(listeners.size).toBe(0);
+      live = true;
+      coordinator.setExecutionPaused(sid, false);
+      coordinator.resume(sid);
+      await delivered;
+      const result = await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' });
+      expect(result.isError).toBe(false);
+      expect(JSON.parse(result.content[0]!.text)).toMatchObject({ status: 'done', result: 'Lead reply after retained admission' });
+    } finally {
+      delayFailure = false;
+      releaseFailure();
+      coordinator.clearSession(sid);
+    }
+  });
+
+  it.each(['unowned', 'newer', 'existing'] as const)('cleans only its callback registration after an %s queue failure', async mode => {
+    const own = vi.fn(), other = vi.fn();
+    let dispatcher!: OrcaInterAgentDispatcher, item!: AgentInputQueuedMessage;
+    dispatcher = createHarness({ getLiveSession: () => null,
+      enqueueQueuedMessage: (_sid, queued) => {
+        item = queued;
+        if (mode === 'newer') dispatcher.registerQueuedOrcaInterAgentAcceptedCallback('callback-id', other);
+        throw new Error('queue unavailable before ownership');
+      },
+    }).dispatcher;
+    if (mode === 'existing') dispatcher.registerQueuedOrcaInterAgentAcceptedCallback('callback-id', other);
+    await expect(dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, reportClientId: 'callback-id', onAccepted: own }))
+      .rejects.toThrow('queue unavailable before ownership');
+    await dispatcher.runQueuedOrcaInterAgentAcceptedCallback('target-session', item);
+    expect(own).not.toHaveBeenCalled();
+    expect(other).toHaveBeenCalledTimes(mode === 'unowned' ? 0 : 1);
+    dispatcher.discardQueuedOrcaInterAgentAcceptedCallback('callback-id');
+  });
+
+  it.each(['complete', 'cancelled'] as const)('rebinds a restored report capture at acceptance: %s', async mode => {
+    const cold = createHarness({ getLiveSession: () => null });
+    await cold.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, reportClientId: 'durable-report' });
+    const item = JSON.parse(JSON.stringify(firstQueuedItem(cold.queuedItems))) as AgentInputQueuedMessage;
+    expect(item.clientId).toBe('durable-report');
+    const listeners = new Set<(event: AgentEvent) => void>();
+    const lead = { id: 'target-session', getStatus: () => 'idle', isTurnRunning: () => false,
+      onEvent: (handler: (event: AgentEvent) => void) => { listeners.add(handler); return () => { listeners.delete(handler); }; },
+    } as unknown as Session;
+    const log = { ...mocks.logger, debug: vi.fn(), child: () => log } as unknown as Logger;
+    const provider = createOrcaWorkerBridgeMcpProvider({
+      getMaker: () => ({ getSession: () => lead }) as unknown as Maker,
+      logger: log, persistUserMessage: vi.fn(), wireSession: vi.fn(),
+      orcaTeamStore: { updateWorkerStatus: vi.fn(), getWorkerLink: async () => ({
+        workerId: 'worker-1', workerSessionId: 'worker-session', workflowId: 'team-1',
+        leadSessionId: 'target-session', leadSession: { sessionId: 'target-session', agentKind: 'codex', workingDir: '/repo', model: 'model' },
+      }) },
+    });
+    const restored = createHarness({ prepareRestoredReportAcceptance: provider.prepareLeadReportAcceptance });
+    expect(listeners.size).toBe(0);
+    await restored.dispatcher.runQueuedOrcaInterAgentAcceptedCallback('target-session', item, true);
+    if (mode === 'complete') {
+      for (const fn of listeners) fn({ type: 'text', data: { text: 'Lead reply after restart', isFinal: true } } as AgentEvent);
+      for (const fn of listeners) fn({ type: 'done', data: {} } as AgentEvent);
+    }
+    await restored.dispatcher.settleQueuedOrcaInterAgentAcceptedCallback('target-session', {
+      persistUserMessage: { clientId: item.clientId, content: 'Review complete', delivery: 'turn' },
+    }, mode === 'complete' ? { kind: 'session-dispatch', source: 'maker-ipc', dispatched: true }
+      : { kind: 'session-dispatch', source: 'maker-ipc', dispatched: false,
+        reason: 'cancelled-before-dispatch', context: 'restored-report', message: 'Cancelled before dispatch' });
+    const result = await provider.invokeTool({ sessionId: 'worker-session', agentKind: 'codex', workingDir: '/repo',
+      mcpCallerAttested: true, mcpCallerKind: 'root', vendorOptions: { orcaRole: 'worker', orcaWorkerId: 'worker-1' },
+    }, 'read_lead', { worker_id: 'worker-1' });
+    expect(result.isError).toBe(false);
+    expect(JSON.parse(result.content[0]!.text)).toMatchObject(mode === 'complete'
+      ? { status: 'done', result: 'Lead reply after restart' } : { status: 'idle', result: '' });
+  });
+  function setup(outcome: 'steered' | 'queued' | 'not-attempted' | 'rejected' = 'steered',
+    needsRefresh?: () => boolean) {
     const live = { ...createLiveSession(async () => ({ accepted: true })),
       isTurnRunning: vi.fn(() => true), getTurnGeneration: vi.fn(() => 7),
       capabilities: { sameTurnSteer: { supported: true } }, remoteHostId: null as string | null };
     const steer = vi.fn<NonNullable<OrcaInterAgentDispatcherDeps<TestSessionMeta>['steerControlInput']>>(async () => outcome);
     const lock = vi.fn(async (_id: string, task: () => Promise<unknown>) => task());
-    const h = createHarness({ getLiveSession: () => live, steerControlInput: steer,
+    const h = createHarness({ getLiveSession: () => live, steerControlInput: steer, needsOrcaRuntimeRefresh: needsRefresh,
       withSendToSessionLock: lock as OrcaInterAgentDispatcherDeps<TestSessionMeta>['withSendToSessionLock'],
       shouldQueueNewTurn: () => true,
       resolveWorkerSenderLabel: async () => 'reviewer',
@@ -140,6 +621,146 @@ describe('sender-chosen steering into an active turn', () => {
     });
     return { ...h, live, steer, lock };
   }
+
+  it.each(['user', 'worker', 'lead', 'session', 'queued-worker', 'auto-bridge'] as const)(
+    'adds context only to the real same-turn wire for %s',
+    async (source) => {
+      const sid = report.targetSessionId;
+      let running = false;
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => { finish = resolve; });
+      let close!: () => void;
+      const closed = new Promise<void>((resolve) => { close = resolve; });
+      const nativeSend = vi.fn(async (_message: UserMessage) => { running = true; });
+      const nativeSteer = vi.fn(async (_message: UserMessage, _options?: SendOptions) => {});
+      const handle = {
+        id: 'native-thread', agentKind: 'codex', model: 'gpt-5.4',
+        send: nativeSend, steer: nativeSteer, isTurnRunning: () => running,
+        async *events() {
+          await finished;
+          yield { type: 'done', source: 'codex', data: {} };
+          await closed;
+        },
+        async abort() { running = false; },
+        async close() { running = false; finish(); close(); },
+        setInteractionResolver() {},
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+      } as unknown as AgentSessionHandle;
+      const session = new Session({
+        id: sid, agentKind: 'codex', workDir: '/fixture', handle,
+        capabilities: { sameTurnSteer: { supported: true } } as never,
+        logger: { ...mocks.logger, trace() {}, fatal() {}, child: () => mocks.logger } as unknown as Logger,
+        turnStallMs: 0,
+      });
+      const createUserMessage = vi.fn();
+      const coordinator = new AgentInputCoordinator({
+        sendToAgent: async (_id, message, _createOpts, opts) => {
+          await session.send(message as UserMessage | string);
+          await opts.persistUserMessage?.onPersisted?.();
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        },
+        steerToAgent: (_id, message, opts) => session.steer(message as UserMessage | string, opts),
+        isTurnRunning: () => session.isTurnRunning(),
+        getTurnGeneration: () => session.getTurnGeneration(),
+        getTurnSessionIdentity: () => session,
+        hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+        getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: vi.fn(async () => {}),
+        createUserMessage, abortSession: vi.fn(), awaitQueuePersistence: async () => {},
+      });
+      const h = createHarness({
+        getLiveSession: () => session,
+        shouldQueueNewTurn: (id, orcaReport) => coordinator.shouldQueueNewTurn(id, orcaReport),
+        enqueueQueuedMessage: (id, item) => { coordinator.enqueue(id, item); },
+        steerControlInput: (id, item, turn) => coordinator.steerControlInput(id, { item }, turn),
+        resolveWorkerSessionLink: async () => ({ leadSessionId: sid, workerSessionId: 'worker-session' }),
+      });
+      const raw = 'Independent input';
+      const item: AgentInputQueuedMessage = {
+        clientId: 'direct-input', text: raw, persistedContent: raw, model: 'gpt-5.4', effort: 'medium',
+        permissionMode: 'default', workingDir: '/fixture',
+        chatMessage: { clientId: 'direct-input', role: 'user', content: raw, createdAt: new Date(0).toISOString() },
+        createOpts: { agentKind: 'codex', model: 'gpt-5.4', workingDir: '/fixture' },
+        autoReviewUserText: raw,
+      };
+      const done = new Promise<void>((resolve) => session.onEvent((event) => {
+        if (event.type === 'done') resolve();
+      }));
+      onTestFinished(async () => { coordinator.clearSession(sid); await session.close(); });
+      await session.send('Original request');
+      await coordinator.ensureQueueRestored(sid);
+      if (source === 'user') {
+        expect(await coordinator.steer(sid, item, { touchUserSend: true })).toBe(true);
+      } else if (source === 'session') {
+        coordinator.enqueue(sid, { ...item,
+          origin: { kind: 'session', senderSessionId: 'source-task', displayText: raw } });
+        expect(await coordinator.steerControlInput(sid, { queuedClientId: item.clientId },
+          { session, turnGeneration: session.getTurnGeneration() })).toBe('steered');
+      } else {
+        const queued = source === 'queued-worker' || source === 'auto-bridge';
+        const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+          ...report, rawContent: raw, source: source === 'lead' ? 'lead' : 'worker',
+          senderLabel: source === 'lead' ? 'Lead' : 'Worker',
+          ...(queued ? {} : { delivery: 'steer' as const }),
+          ...(source === 'auto-bridge' ? { autoBridge: true as const } : {}),
+        });
+        expect(result).toMatchObject({ ok: true, mode: queued ? 'queued' : 'steered' });
+        if (queued) {
+          expect(nativeSteer).not.toHaveBeenCalled();
+          expect(JSON.stringify(coordinator.getProjection(sid).pendingQueue)).not.toContain('(Steer note:');
+          running = false; finish(); await done;
+          coordinator.onTurnEvent(sid, 'done');
+          coordinator.wakeSession(sid, 'test-turn-ended');
+          await vi.waitFor(() => expect(nativeSend).toHaveBeenCalledTimes(2));
+          expect(JSON.stringify(nativeSend.mock.calls[1]?.[0])).toContain(raw);
+          expect(JSON.stringify(nativeSend.mock.calls[1]?.[0])).not.toContain('(Steer note:');
+          return;
+        }
+      }
+      expect(nativeSteer).toHaveBeenCalledOnce();
+      const [wire, options] = nativeSteer.mock.calls[0]!;
+      expect(JSON.stringify(wire.content)).toContain(raw);
+      expect(JSON.stringify(wire.content)).toContain('(Steer note: This message arrived during the current turn.');
+      expect(JSON.stringify(options ?? {})).not.toContain('(Steer note:');
+      expect(JSON.stringify(options?.[AUTO_REVIEW_SOURCE_CONTENT] ?? '')).not.toContain('(Steer note:');
+      expect(JSON.stringify(options?.[AUTO_REVIEW_USER_INTENT] ?? '')).not.toContain('(Steer note:');
+      expect(createUserMessage).toHaveBeenCalledOnce();
+      expect(JSON.stringify(createUserMessage.mock.calls)).toContain(raw);
+      expect(JSON.stringify(createUserMessage.mock.calls)).not.toContain('(Steer note:');
+      expect(nativeSend).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['already promoted', 'promoted during preparation'])(
+    'durably queues a report without steering when the Lead is %s', async (when) => {
+      let first = when === 'promoted during preparation';
+      const h = setup('steered', () => { if (first) { first = false; return false; } return true; });
+      await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(steerReport))
+        .resolves.toMatchObject({ ok: true, mode: 'queued', clientId: 'client-1' });
+      expect(h.steer).not.toHaveBeenCalled();
+      expect(h.deps.enqueueQueuedMessage).toHaveBeenCalledExactlyOnceWith('target-session', expect.objectContaining({
+        clientId: 'client-1', durableDelivery: true, orcaReportDelivery: { workerId: 'worker-1' },
+      }), expect.any(Function));
+    },
+  );
+  it('retains a cold Lead report and waits for its queue receipt before acknowledging', async () => {
+    let release!: () => void;
+    const persisted = new Promise<void>(resolve => { release = resolve; });
+    const h = createHarness({ getLiveSession: () => null,
+      enqueueQueuedMessage: vi.fn(async () => persisted),
+    });
+    let accepted = false;
+    const pending = h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session', rawContent: 'Review complete', source: 'worker',
+      senderLabel: 'reviewer', workerId: 'worker-1', meta: { source: 'mcp-tool', context: 'report' },
+    }).then(result => { accepted = true; return result; });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+    expect(h.deps.enqueueQueuedMessage).toHaveBeenCalledOnce();
+    expect(accepted).toBe(false);
+    release();
+    await expect(pending).resolves.toMatchObject({ ok: true, mode: 'queued', clientId: 'client-1' });
+  });
+
   it('uses same-turn delivery with Orca identity and never runs turn-start callbacks', async () => {
     const h = setup();
     const order: string[] = [];
@@ -154,7 +775,6 @@ describe('sender-chosen steering into an active turn', () => {
       autoReviewUserText: { kind: 'delegated-continuation' },
       origin: { kind: 'orca', senderLabel: 'reviewer', senderSessionId: 'worker-session', displayText: 'Completed work' },
     }), { session: h.live, turnGeneration: 7 });
-    // The message joined the running turn; accepted/commit would claim a new turn's identity.
     expect(order).toEqual([]);
     const item = h.steer.mock.calls[0]?.[1];
     if (!item) throw new Error('expected steered item');
@@ -177,10 +797,19 @@ describe('sender-chosen steering into an active turn', () => {
   });
   it('steers Lead messages into a worker turn when chosen', async () => {
     const h = setup();
+    h.deps.hasSavedModelChoice = vi.fn(async () => true);
     expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
       ...steerReport, source: 'lead', senderLabel: 'Lead',
     })).toMatchObject({ ok: true, mode: 'steered' });
+    expect(h.deps.hasSavedModelChoice).not.toHaveBeenCalled();
     expect(h.steer).toHaveBeenCalledOnce();
+  });
+  it('queues a silent report as its own turn instead of muting the active Lead turn', async () => {
+    const h = setup();
+    expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...steerReport, silent: true }))
+      .toMatchObject({ ok: true, mode: 'queued', steerFallbackReason: 'STEER_UNSUPPORTED' });
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(vi.mocked(h.deps.enqueueQueuedMessage).mock.calls[0]?.[1]).toMatchObject({ silent: true });
   });
   it('dispatches directly to an idle target without a fallback reason', async () => {
     const h = setup();
@@ -271,6 +900,7 @@ describe('Orca lead/worker dispatcher', () => {
   it('runs direct accepted side effects after DB persistence and before vendor turn release', async () => {
     const h = createHarness();
     const commit = vi.fn();
+    let acceptedAt = 0;
 
     const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
       targetSessionId: 'target-session',
@@ -280,6 +910,7 @@ describe('Orca lead/worker dispatcher', () => {
       workerId: 'worker-1',
       meta: { source: 'orca', context: 'direct-test' },
       onAccepted: async () => {
+        acceptedAt = Date.now();
         h.order.push('accepted');
       },
       onAcceptedCommit: commit,
@@ -294,7 +925,9 @@ describe('Orca lead/worker dispatcher', () => {
       targetLastUserSendAt: '2026-06-12T01:02:03.000Z',
     });
     expect(h.order).toEqual(['send-called', 'db', 'change-set', 'accepted', 'vendor-released']);
-    expect(h.deps.onDirectInputDispatched).toHaveBeenCalledExactlyOnceWith('target-session');
+    expect(h.deps.onDirectInputDispatched).toHaveBeenCalledExactlyOnceWith('target-session', expect.any(Number));
+    const [[, interruptedAckAt]] = vi.mocked(h.deps.onDirectInputDispatched!).mock.calls;
+    expect(interruptedAckAt).toBeLessThan(acceptedAt);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(h.deps.beginDirectTurnChangeSet).toHaveBeenCalledWith('target-session', 'client-1');
     expect(h.deps.abortDirectTurnChangeSet).not.toHaveBeenCalled();
@@ -316,6 +949,48 @@ describe('Orca lead/worker dispatcher', () => {
       },
       expect.objectContaining({ throwOnStartFailure: true, [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }),
     );
+  });
+
+  it.each(['live', 'cold', 'superseded'] as const)('admits a %s Worker continuation only through the startup queue, with its plan mode', async (route) => {
+    const startupItems: AgentInputQueuedMessage[] = [];
+    const buildCreateOptsForQueuedSession = vi.fn(async (_sessionId, _meta, inheritTargetPlanMode) => ({
+      agentKind: 'codex' as const, model: 'gpt-5.4', workingDir: 'C:\repo',
+      planMode: inheritTargetPlanMode === true,
+    }));
+    const h = createHarness({
+      buildCreateOptsForQueuedSession,
+      ...(route === 'cold' ? { getLiveSession: () => null } : {}),
+    });
+
+    const result = h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      source: 'lead',
+      senderLabel: 'Lead',
+      workerId: 'worker-1',
+      hostContinuation: (item) => {
+        if (route === 'superseded') return false;
+        startupItems.push(item);
+        return true;
+      },
+      meta: { source: 'maker-ipc/startup-auto-continue', context: 'host-continuation' },
+    });
+
+    if (route === 'superseded') {
+      await expect(result).rejects.toThrow('superseded');
+      expect(startupItems).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({ ok: true, mode: 'queued' });
+      expect(firstQueuedItem(startupItems)).toMatchObject({
+        text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        chatMessage: { content: CONTINUE_AFTER_APP_EXIT_PROMPT },
+        createOpts: { planMode: true },
+      });
+    }
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
   });
 
   it('attaches validated images as blocks on live send and files on queued entries', async () => {
@@ -460,6 +1135,27 @@ describe('Orca lead/worker dispatcher', () => {
     expect(liveSession.send).not.toHaveBeenCalled();
   });
 
+  it('recycles a drifted runtime before live dispatch and rebuilds via the queued path', async () => {
+    const recycleProjectResourceRuntime = vi.fn(async () => true);
+    const h = createHarness({ recycleProjectResourceRuntime });
+
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Run with the refreshed skill set',
+      source: 'lead',
+      senderLabel: 'Lead',
+      meta: { source: 'orca', context: 'drift-recycle-test' },
+    });
+
+    expect(recycleProjectResourceRuntime).toHaveBeenCalledWith('target-session');
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(h.deps.sendToSessionInternal).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'target-session',
+      clientId: 'client-1',
+    }));
+  });
+
   it('still sends through the live handle after prepare leaves it open', async () => {
     const prepareUnhealthySession = vi.fn(async () => false);
     const h = createHarness({ prepareUnhealthySession });
@@ -476,6 +1172,74 @@ describe('Orca lead/worker dispatcher', () => {
     expect(prepareUnhealthySession).toHaveBeenCalledWith('target-session');
     expect(h.liveSession.send).toHaveBeenCalled();
     expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds a live target that lacks Orca hydration and delivers to the rebuilt runtime', async () => {
+    const accept = async (_message: UserMessage, opts?: SessionSendOptions): Promise<SessionSendResult> => {
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    };
+    const staleSession = createLiveSession(accept);
+    const hydratedSession = createLiveSession(accept);
+    let current = staleSession;
+    const hydrateOrcaSessionIfNeeded = vi.fn(async () => {
+      current = hydratedSession;
+    });
+    const h = createHarness({
+      getLiveSession: vi.fn(() => current),
+      hydrateOrcaSessionIfNeeded,
+    });
+
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Review finished',
+      source: 'worker',
+      senderLabel: 'Worker',
+      workerId: 'worker-1',
+      meta: { source: 'orca', context: 'hydrate-test' },
+    });
+
+    expect(result).toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(hydrateOrcaSessionIfNeeded).toHaveBeenCalledWith(
+      'target-session',
+      expect.objectContaining({ agentKind: 'codex' }),
+    );
+    expect(staleSession.send).not.toHaveBeenCalled();
+    expect(hydratedSession.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('still delivers the message when the hydration rebuild fails', async () => {
+    const h = createHarness({
+      hydrateOrcaSessionIfNeeded: vi.fn(async () => {
+        throw new Error('bootstrap failed');
+      }),
+    });
+
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Review finished',
+      source: 'worker',
+      senderLabel: 'Worker',
+      workerId: 'worker-1',
+      meta: { source: 'orca', context: 'hydrate-failure-test' },
+    });
+
+    expect(result).toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(h.liveSession.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not deliver a Worker report to a stale ACP runtime after hydration fails', async () => {
+    const stale = createLiveSession(async () => ({ accepted: true }), 'acp');
+    const h = createHarness({
+      getLiveSession: () => stale,
+      hydrateOrcaSessionIfNeeded: async () => { throw new Error('Cindy collaboration tools unavailable'); },
+    });
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: stale.id, rawContent: 'Review finished', source: 'worker',
+      senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'hydrate-failure-test' },
+    });
+    expect(result).toMatchObject({ ok: false, dispatchOutcome: { code: 'SEND_FAILED', message: 'Cindy collaboration tools unavailable' } });
+    expect(stale.send).not.toHaveBeenCalled();
   });
 
   it('serializes concurrent live prepare/send on the per-session lock', async () => {
@@ -789,6 +1553,63 @@ describe('Orca lead/worker dispatcher', () => {
     expect(commit).toHaveBeenCalledTimes(1);
   });
 
+  it('tags direct Worker createOpts before registering recovery receipt and skips aborted turns', async () => {
+    const order: string[] = [];
+    const taggedOpts = new WeakSet<object>();
+    const controller = new AbortController();
+    const rememberDirectWorkerInput = vi.fn(
+      (_runtime: object, _generation: number, _item: AgentInputQueuedMessage, _signal: AbortSignal) => {
+        order.push('remember');
+        return () => {};
+      },
+    );
+    const tagDirectWorkerCreateOpts = vi.fn(
+      async (_sid: string, opts: AgentInputQueuedMessage['createOpts']) => {
+        order.push('tag');
+        taggedOpts.add(opts);
+      },
+    );
+    const liveSession = createLiveSession(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    Object.assign(liveSession, { getTurnGeneration: () => 1 });
+    const h = createHarness({
+      getLiveSession: vi.fn(() => liveSession),
+      directWorkerRecovery: {
+        getInputAbortSignal: () => controller.signal,
+        tagDirectWorkerCreateOpts,
+        rememberDirectWorkerInput,
+      },
+    });
+
+    const dispatched = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Run with smart routing',
+      source: 'lead',
+      senderLabel: 'Lead',
+      meta: { source: 'orca', context: 'direct-tag-test' },
+    });
+    expect(dispatched).toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(order).toEqual(['tag', 'remember']);
+    expect(tagDirectWorkerCreateOpts).toHaveBeenCalledTimes(1);
+    expect(rememberDirectWorkerInput).toHaveBeenCalledTimes(1);
+    expect(taggedOpts.has(rememberDirectWorkerInput.mock.calls[0]![2].createOpts)).toBe(true);
+
+    rememberDirectWorkerInput.mockClear();
+    tagDirectWorkerCreateOpts.mockImplementationOnce(async () => {
+      controller.abort();
+    });
+    await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'Aborted during tag',
+      source: 'lead',
+      senderLabel: 'Lead',
+      meta: { source: 'orca', context: 'direct-tag-abort-test' },
+    });
+    expect(rememberDirectWorkerInput).not.toHaveBeenCalled();
+  });
+
   it('rolls back a resumed accepted race before queueing and accepts it again on drain', async () => {
     const accepted = vi.fn();
     const rollback = vi.fn();
@@ -949,14 +1770,13 @@ describe('Orca lead/worker dispatcher', () => {
         }),
       }),
     );
-    // 文本与来源标签共用一次 role 反查。
     expect(resolveWorkerSenderLabel).toHaveBeenCalledTimes(1);
     expect(resolveWorkerSenderLabel).toHaveBeenCalledWith('worker-7', '');
 
     const internal = createHarness({ resolveWorkerSenderLabel, getLiveSession: vi.fn(() => null) });
     await internal.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(params);
-    expect(internal.deps.sendToSessionInternal).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expectedText }),
+    expect(internal.deps.enqueueQueuedMessage).toHaveBeenCalledWith(
+      params.targetSessionId, expect.objectContaining({ text: expectedText }), expect.any(Function),
     );
 
     const reserved = createHarness({ resolveWorkerSenderLabel });
@@ -1252,4 +2072,663 @@ it.each(['rejected', 'throw', 'running'] as const)('keeps history for retry afte
     expect(firstQueuedItem(h.queuedItems).text).not.toContain('Pending history');
     expect(firstQueuedItem(h.queuedItems).persistedContent).not.toContain('Pending history');
   }
+});
+
+describe('Orca reports in general next-turn batching', () => {
+  const sid = 'lead-auto-bridge';
+
+  function report(clientId: string, workerId: string, body: string, status: 'done' | 'error' = 'done'): AgentInputQueuedMessage {
+    const raw = `[Auto-bridged: worker ${status === 'done' ? '已完成，系统自动回传结果' : '异常终止'}]\n\n${body}`;
+    const text = `[From Orca Worker ${workerId} (worker_id: ${workerId})]\n${raw}`;
+    const persistedContent = JSON.stringify({ orcaSource: 'worker', content: raw });
+    return {
+      clientId,
+      text,
+      persistedContent,
+      model: 'gpt-5.4',
+      effort: 'medium',
+      permissionMode: 'bypassPermissions',
+      workingDir: 'C:\\repo',
+      chatMessage: { clientId, role: 'user', content: persistedContent, createdAt: '2026-11-10T00:00:00.000Z' },
+      createOpts: { agentKind: 'codex', workingDir: 'C:\\repo', model: 'gpt-5.4', permissionMode: 'bypassPermissions' },
+      origin: {
+        kind: 'orca', senderLabel: workerId, senderSessionId: `${workerId}-session`,
+        displayText: raw, autoBridge: true,
+      },
+    };
+  }
+
+  function createQueueHarness(opts: { restored?: AgentInputQueuedMessage[]; failFirstDispatch?: 'session-running'; canRestoreReport?: (item: AgentInputQueuedMessage) => boolean; awaitPersistence?: () => Promise<void> } = {}) {
+    let nextId = 0;
+    let dispatchCalls = 0;
+    const sent: Array<{ message: AgentInputMakerMessage; opts: AgentInputSendOpts }> = [];
+    const snapshots: AgentInputQueuedMessage[][] = [];
+    let running = true;
+    const discarded = vi.fn();
+    const steered = vi.fn(async () => {});
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: async (_sessionId, message, _createOpts, sendOpts) => {
+        dispatchCalls += 1;
+        if (opts.failFirstDispatch === 'session-running' && dispatchCalls === 1) {
+          throw Object.assign(new Error('[SESSION_RUNNING] busy'), { code: 'SESSION_RUNNING' });
+        }
+        sent.push({ message, opts: sendOpts });
+        for (const row of [sendOpts.persistUserMessage, ...(sendOpts[QUEUED_TURN_BATCH] ?? [])]) {
+          await row?.onPersisted?.();
+        }
+        running = true;
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+      steerToAgent: steered,
+      abortSession: async () => {},
+      isTurnRunning: () => running,
+      hasPendingInteraction: () => false,
+      getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined,
+      emitProjection: () => {},
+      persistQueueSnapshot: (_sessionId, items) => { snapshots.push(JSON.parse(JSON.stringify(items))); },
+      awaitQueuePersistence: opts.awaitPersistence ?? (async () => {}),
+      canRestoreOrcaReport: async (_sessionId, item) => opts.canRestoreReport?.(item) ?? true,
+      onDiscardedQueuedMessage: discarded,
+      loadQueueSnapshot: async () => opts.restored ?? [],
+      loadClearBoundary: async () => null,
+      touchUserSend: async () => {},
+      createUserMessage: vi.fn(),
+    });
+    const h = createHarness({
+      createId: () => `q-${++nextId}`,
+      getLiveSession: () => undefined,
+      shouldQueueNewTurn: () => running,
+      enqueueQueuedMessage: (sessionId, item) => { coordinator.enqueue(sessionId, item); },
+      resolveWorkerSessionLink: async (workerId) => ({ leadSessionId: sid, workerSessionId: `${workerId}-session` }),
+    });
+    return { coordinator, sent, steered, snapshots, discarded, dispatcher: h.dispatcher, setRunning: (value: boolean) => { running = value; } };
+  }
+
+  function sentText(message: AgentInputMakerMessage): string {
+    return typeof message === 'string' ? message : String(message.content);
+  }
+
+  it('retains individual durable report identities across restore and dispatch', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const workerId of ['backend', 'frontend']) {
+      await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+        targetSessionId: sid, source: 'worker', senderLabel: workerId, workerId,
+        rawContent: `${workerId} complete`, autoBridge: true,
+        meta: { source: 'maker-ipc/auto-bridge', context: 'durable-batch' },
+      });
+    }
+    const snapshot = h.snapshots.at(-1)!;
+    expect(snapshot.map(item => [item.clientId, item.orcaReportDelivery?.workerId])).toEqual([
+      ['q-1', 'backend'], ['q-2', 'frontend'],
+    ]);
+    expect(snapshot.every(item => !item.mergedDeliveryClientIds && !item.orcaReportDelivery?.recoveryBlocked)).toBe(true);
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toEqual(['q-1', 'q-2']);
+    const restarted = createQueueHarness({ restored: snapshot });
+    restarted.setRunning(false);
+    await restarted.coordinator.ensureQueueRestored(sid);
+    await vi.waitFor(() => expect(restarted.sent).toHaveLength(1));
+    expect(sentText(restarted.sent[0]!.message)).toContain('backend complete');
+    expect(sentText(restarted.sent[0]!.message)).toContain('frontend complete');
+    expect(queuedSendClientIds(restarted.sent[0]!.opts)).toEqual(['q-1', 'q-2']);
+  });
+
+  it.each(['healthy', 'drain-write-failed', 'steer-write-failed'] as const)('retains durable identities through a public merge and a later edit: %s', async mode => {
+    let failed = false;
+    const persisted = vi.fn(async () => { if (failed) throw new Error('snapshot unavailable'); });
+    const h = createQueueHarness({ awaitPersistence: persisted });
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const clientId of ['r1', 'r2']) h.coordinator.enqueue(sid, {
+      ...report(clientId, 'backend', clientId), durableDelivery: true,
+      orcaReportDelivery: { workerId: 'backend' },
+    });
+    expect(h.coordinator.mergeQueuedMessagesAtomically(sid, ['r1', 'r2'], rows => ({
+      ...rows[0]!, text: 'merged reports', persistedContent: 'merged reports',
+      chatMessage: { ...rows[0]!.chatMessage, content: 'merged reports' },
+    })).merged).toBe(true);
+    expect(h.snapshots.at(-1)?.[0]).toMatchObject({ clientId: 'r1', mergedDeliveryClientIds: ['r2'], durableDelivery: true });
+    expect(h.snapshots.at(-1)?.[0].orcaReportDelivery).toBeUndefined();
+    expect(h.discarded).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'r2' }), { mergedInto: 'r1' });
+    h.coordinator.updateText(sid, 'r1', 'owner edit');
+    expect(h.snapshots.at(-1)?.[0]).toMatchObject({ text: 'owner edit', mergedDeliveryClientIds: ['r2'] });
+    expect(h.coordinator.getProjection(sid).pendingQueue[0]).not.toHaveProperty('mergedDeliveryClientIds');
+    if (mode !== 'healthy') {
+      failed = true;
+      if (mode === 'steer-write-failed') {
+        await h.coordinator.steer(sid, h.snapshots.at(-1)![0]!, { removeFromQueue: true });
+      } else {
+        h.setRunning(false);
+        h.coordinator.wakeSession(sid, 'idle');
+        await vi.waitFor(() => expect(persisted).toHaveBeenCalled());
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      expect(h.sent).toHaveLength(0);
+      expect(h.steered).not.toHaveBeenCalled();
+      expect(h.snapshots.at(-1)?.[0]?.mergedDeliveryClientIds).toEqual(['r2']);
+    }
+  });
+
+  it('merges only the contiguous auto-bridge prefix when the Lead becomes idle', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const first = report('r1', 'backend', 'API ready');
+    const second = report('r2', 'frontend', 'UI ready', 'error');
+    const tail = { ...report('r3', 'tester', 'tests passed'), origin: { kind: 'orca' as const, senderLabel: 'Lead', displayText: 'next task' } };
+    h.coordinator.enqueue(sid, first);
+    h.coordinator.enqueue(sid, second);
+    h.coordinator.enqueue(sid, tail);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r1', 'r2', 'r3']);
+    expect(h.sent).toHaveLength(0);
+
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+
+    const dispatched = h.sent[0]!;
+    const text = sentText(dispatched.message);
+    expect(text.startsWith('[Auto-bridged batch: 2 worker reports]\n\n')).toBe(true);
+    expect(text).toContain(first.text);
+    expect(text).toContain(second.text);
+    expect(dispatched.opts.persistUserMessage?.clientId).toBe('r1');
+    expect(dispatched.opts.persistUserMessage?.origin).toMatchObject(first.origin!);
+    expect(dispatched.opts[QUEUED_TURN_BATCH]?.[0]?.origin).toMatchObject(second.origin!);
+    expect(queuedSendClientIds(dispatched.opts)).toEqual(['r1', 'r2']);
+    expect(h.coordinator.getAcceptedInputProvenance(sid)).toMatchObject({ originKind: 'orca', orcaSenderSessionId: 'backend-session' });
+    const persisted = JSON.parse(dispatched.opts.persistUserMessage?.content ?? '{}');
+    expect(persisted.orcaSource).toBe('worker');
+    expect(persisted.content).toBe(JSON.parse(first.persistedContent).content);
+    const tailPersisted = JSON.parse(dispatched.opts[QUEUED_TURN_BATCH]![0]!.content);
+    expect(tailPersisted.content).toBe(JSON.parse(second.persistedContent).content);
+    expect(persisted.content + tailPersisted.content).not.toContain('(worker_id:');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r3']);
+    expect(h.snapshots.some(items => items.map(item => item.clientId).join(',') === 'r1,r2,r3')).toBe(true);
+    expect(h.discarded).not.toHaveBeenCalled();
+  });
+
+  it('stamps only host auto-bridge reports on queued and direct paths', async () => {
+    const params = { targetSessionId: 'target-session', rawContent: 'done', source: 'worker' as const, senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'auto-bridge-mark' } };
+    const queued = createHarness({ shouldQueueNewTurn: () => true });
+    await queued.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...params, autoBridge: true });
+    expect(firstQueuedItem(queued.queuedItems).origin).toMatchObject({ kind: 'orca', autoBridge: true });
+    const manual = createHarness({ shouldQueueNewTurn: () => true });
+    await manual.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(params);
+    const manualOrigin = firstQueuedItem(manual.queuedItems).origin;
+    expect(manualOrigin?.kind === 'orca' ? manualOrigin.autoBridge : undefined).toBeUndefined();
+    const direct = createHarness();
+    await direct.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...params, autoBridge: true });
+    expect(direct.deps.createDbMessage).toHaveBeenCalledWith('target-session', expect.objectContaining({
+      agentMeta: expect.objectContaining({ origin: expect.objectContaining({ kind: 'orca', autoBridge: true }) }),
+    }));
+  });
+
+  it('keeps worker_id in agent text for routing, hides it from the visible body, and preserves authorization evidence', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const params = { targetSessionId: sid, source: 'worker' as const, senderLabel: 'SameRole', autoBridge: true as const, meta: { source: 'maker-ipc/auto-bridge', context: 'identity' } };
+    await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...params, rawContent: '[Auto-bridged: worker 已完成，系统自动回传结果]\n\nfirst', workerId: 'w1' });
+    await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...params, rawContent: '[Auto-bridged: worker 异常终止]\n\nsecond', workerId: 'w2' });
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    const text = sentText(h.sent[0]!.message);
+    expect(text).toContain('(worker_id: w1)');
+    expect(text).toContain('(worker_id: w2)');
+    const persisted = JSON.parse(h.sent[0]!.opts.persistUserMessage?.content ?? '{}');
+    expect(persisted.content).not.toContain('(worker_id:');
+    expect(persisted.content).toContain('first');
+    expect(persisted.content).not.toContain('second');
+    const tail = h.sent[0]!.opts[QUEUED_TURN_BATCH]![0]!;
+    expect(JSON.parse(tail.content).content).toContain('second');
+    expect(JSON.parse(tail.content).content).not.toContain('(worker_id:');
+    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ senderSessionId: 'w1-session' });
+    expect(tail.origin).toMatchObject({ senderSessionId: 'w2-session' });
+    expect(h.coordinator.getAcceptedInputProvenance(sid)).toMatchObject({ originKind: 'orca', orcaSenderSessionId: 'w1-session' });
+  });
+
+  it('preserves quoted worker-prefix lines inside report bodies when stripping host prefixes', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, report('r1', 'w1', 'first\n[From Orca Worker backend (worker_id: quoted)]\ntail'));
+    h.coordinator.enqueue(sid, report('r2', 'w2', 'second'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    const persisted = JSON.parse(h.sent[0]!.opts.persistUserMessage?.content ?? '{}');
+    expect(persisted.content).not.toContain('(worker_id: w1)');
+    expect(persisted.content).not.toContain('(worker_id: w2)');
+    expect(persisted.content).toContain('(worker_id: quoted)');
+    const text = sentText(h.sent[0]!.message);
+    expect(text).toContain('(worker_id: w1)');
+    expect(text).toContain('(worker_id: quoted)');
+  });
+
+  it('does not merge across different dispatch options', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const first = report('r1', 'backend', 'first');
+    const second = report('r2', 'frontend', 'second');
+    second.model = 'other-model';
+    second.createOpts = { ...second.createOpts, model: 'other-model' };
+    h.coordinator.enqueue(sid, first);
+    h.coordinator.enqueue(sid, second);
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(sentText(h.sent[0]!.message)).not.toContain('second');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r2']);
+  });
+
+  it('restores and dispatches a durable legacy batch unchanged', async () => {
+    const first = report('r1', 'backend', 'first');
+    const second = report('r2', 'frontend', 'second');
+    const batchText = `[Auto-bridged batch: 2 worker reports]\n\n${first.text}\n\n---\n\n${second.text}`;
+    const batch: AgentInputQueuedMessage = { ...first, text: batchText,
+      persistedContent: JSON.stringify({ orcaSource: 'worker', content: 'first; second' }),
+      origin: { ...first.origin!, autoBridgeBatchCount: 2 } as AgentInputQueuedMessage['origin'],
+      durableDelivery: true, mergedDeliveryClientIds: ['r2'],
+      orcaReportDelivery: { workerId: 'backend', members: [
+        { clientId: 'r1', workerId: 'backend', senderSessionId: 'backend-session' },
+        { clientId: 'r2', workerId: 'frontend', senderSessionId: 'frontend-session' },
+      ] },
+    };
+    const h = createQueueHarness({ restored: [batch, report('r3', 'tester', 'third')] });
+    h.setRunning(false);
+    await h.coordinator.ensureQueueRestored(sid);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(sentText(h.sent[0]!.message)).toBe(batchText);
+    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ autoBridgeBatchCount: 2 });
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toEqual(['r1']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r3']);
+    expect(h.snapshots.some(rows => rows.some(row => row.clientId === 'r1'
+      && row.orcaReportDelivery?.members?.length === 2 && row.mergedDeliveryClientIds?.[0] === 'r2'))).toBe(true);
+  });
+
+  it('batches two assignments from the same Lead, not the next different sender', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const [id, sender] of [['a', 'lead'], ['b', 'lead'], ['c', 'other']]) {
+      const base = report(id!, sender!, id!);
+      const persistedContent = JSON.stringify({ orcaSource: 'lead', content: id });
+      h.coordinator.enqueue(sid, { ...base, text: `[From Orca Lead]\n${id}`, persistedContent,
+        chatMessage: { ...base.chatMessage, content: persistedContent },
+        origin: { kind: 'orca', senderLabel: 'Lead', senderSessionId: sender },
+        autoReviewUserText: { kind: 'delegated-continuation' } });
+    }
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toEqual(['a', 'b']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['c']);
+  });
+
+  it('coalesces restored auto reports before a later user input', async () => {
+    const restored = [report('r1', 'backend', 'first'), report('r2', 'frontend', 'second')];
+    const h = createQueueHarness({ restored });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(false);
+    h.coordinator.enqueue(sid, { ...report('user', 'owner', 'go'), text: 'go', persistedContent: 'go', origin: undefined });
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    const text = sentText(h.sent[0]!.message);
+    expect(text).toContain(restored[0]!.text);
+    expect(text).toContain(restored[1]!.text);
+    expect(h.sent[0]!.opts.persistUserMessage?.clientId).toBe('r1');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['user']);
+  });
+
+  it('leaves an ineligible restored tail paused while delivering the eligible head', async () => {
+    const restored = [report('r1', 'backend', 'allowed'), report('r2', 'frontend', 'revoked')]
+      .map(item => ({ ...item, durableDelivery: true as const,
+        orcaReportDelivery: { workerId: item.clientId === 'r1' ? 'backend' : 'frontend' } }));
+    const h = createQueueHarness({ restored, canRestoreReport: item => item.clientId === 'r1' });
+    h.setRunning(false);
+    await h.coordinator.ensureQueueRestored(sid);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(sentText(h.sent[0]!.message)).toContain('allowed');
+    expect(sentText(h.sent[0]!.message)).not.toContain('revoked');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r2']);
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await Promise.resolve();
+    expect(h.sent).toHaveLength(1);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
+  it('never merges across a user message', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, report('r1', 'backend', 'first'));
+    h.coordinator.enqueue(sid, { ...report('user', 'owner', 'user input'), origin: undefined });
+    h.coordinator.enqueue(sid, report('r2', 'frontend', 'second'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(sentText(h.sent[0]!.message)).toContain('first');
+    expect(sentText(h.sent[0]!.message)).not.toContain('second');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['user', 'r2']);
+  });
+
+  it('does not merge ordinary Orca messages without the host auto-bridge mark', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const first = report('r1', 'backend', 'manual report');
+    const second = report('r2', 'frontend', 'another manual report');
+    h.coordinator.enqueue(sid, { ...first, origin: { kind: 'orca', senderLabel: 'backend', displayText: 'manual report' } });
+    h.coordinator.enqueue(sid, { ...second, origin: { kind: 'orca', senderLabel: 'frontend', displayText: 'another manual report' } });
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(sentText(h.sent[0]!.message)).not.toContain('another manual report');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r2']);
+  });
+
+  it('keeps original rows when a persisted payload cannot be batched', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const malformed = { ...report('r1', 'backend', 'first'), persistedContent: '{not json' };
+    h.coordinator.enqueue(sid, malformed);
+    h.coordinator.enqueue(sid, report('r2', 'frontend', 'second'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(h.sent[0]!.opts.persistUserMessage?.clientId).toBe('r1');
+    expect(h.sent[0]!.opts.persistUserMessage?.content).toBe('{not json');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r2']);
+  });
+
+  it('does not coalesce or drain a paused queue', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, report('r1', 'backend', 'first'));
+    h.coordinator.enqueue(sid, report('r2', 'frontend', 'second'));
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await Promise.resolve();
+    expect(h.sent).toHaveLength(0);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r1', 'r2']);
+  });
+
+  it('does not merge when a non-head target is edit-locked', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, report('r1', 'backend', 'first'));
+    h.coordinator.enqueue(sid, report('r2', 'frontend', 'second'));
+    h.coordinator.setEditLock(sid, 'r2', true);
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(sentText(h.sent[0]!.message)).toContain('first');
+    expect(sentText(h.sent[0]!.message)).not.toContain('second');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r2']);
+  });
+
+  const unbatchableHeadCases: Array<{ name: string; mutate: (r: AgentInputQueuedMessage) => void }> = [
+    { name: 'zero batch count', mutate: r => { if (r.origin?.kind === 'orca') r.origin.autoBridgeBatchCount = 0; } },
+    { name: 'negative batch count', mutate: r => { if (r.origin?.kind === 'orca') r.origin.autoBridgeBatchCount = -1; } },
+    { name: 'fractional batch count', mutate: r => { if (r.origin?.kind === 'orca') r.origin.autoBridgeBatchCount = 1.5; } },
+    { name: 'an attachment', mutate: r => { r.files = [{ id: 'f1', name: 'a.png', path: '/a.png', ext: '.png', size: 1, category: 'image', mimeType: 'image/png' }]; } },
+    { name: 'a mention', mutate: r => { r.mentions = [{ type: 'file', name: 'a', path: '/a' }]; } },
+    { name: 'a session reference', mutate: r => { r.sessionRefs = [{ sessionId: 'other' }]; } },
+    { name: 'an agent reference', mutate: r => { r.agentReferences = [{ kind: 'session', start: 0, end: 1, href: 'cindy://session/other', sessionId: 'other', title: 'Other' }]; } },
+  ];
+  it.each(unbatchableHeadCases)('does not merge a head report carrying $name', async ({ mutate }) => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const first = report('r1', 'backend', 'first');
+    mutate(first);
+    h.coordinator.enqueue(sid, first);
+    h.coordinator.enqueue(sid, report('r2', 'frontend', 'second'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(h.sent[0]!.opts.persistUserMessage?.clientId).toBe('r1');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r2']);
+  });
+
+  it('does not merge when a non-head report carries an attachment', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const second = report('r2', 'frontend', 'second');
+    second.files = [{ id: 'f1', name: 'a.png', path: '/a.png', ext: '.png', size: 1, category: 'image', mimeType: 'image/png' }];
+    h.coordinator.enqueue(sid, report('r1', 'backend', 'first'));
+    h.coordinator.enqueue(sid, second);
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(h.sent[0]!.opts.persistUserMessage?.clientId).toBe('r1');
+    expect(sentText(h.sent[0]!.message)).not.toContain('second');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r2']);
+  });
+
+  const configMismatchCases: Array<{ name: string; mutate: (r: AgentInputQueuedMessage) => void }> = [
+    { name: 'effort', mutate: r => { r.effort = 'high'; } },
+    { name: 'permissionMode', mutate: r => { r.permissionMode = 'auto'; } },
+    { name: 'workingDir', mutate: r => { r.workingDir = 'D:\\other'; } },
+    { name: 'createOpts', mutate: r => { r.createOpts = { ...r.createOpts, model: 'other-model' }; } },
+    { name: 'vendorOptions', mutate: r => { r.vendorOptions = { foo: 'bar' }; } },
+  ];
+  it.each(configMismatchCases)('does not merge across a differing $name', async ({ mutate }) => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const second = report('r2', 'frontend', 'second');
+    mutate(second);
+    h.coordinator.enqueue(sid, report('r1', 'backend', 'first'));
+    h.coordinator.enqueue(sid, second);
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(sentText(h.sent[0]!.message)).not.toContain('second');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r2']);
+  });
+
+  it('requeues every original row in a failed batch and includes a later report on retry', async () => {
+    const h = createQueueHarness({ failFirstDispatch: 'session-running' });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, report('r1', 'backend', 'first'));
+    h.coordinator.enqueue(sid, report('r2', 'frontend', 'second'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => {
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r1', 'r2']);
+    });
+    expect(h.sent).toHaveLength(0);
+    h.coordinator.enqueue(sid, report('r3', 'tester', 'third'));
+    h.coordinator.wakeSession(sid, 'retry');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    const text = sentText(h.sent[0]!.message);
+    expect(text.startsWith('[Auto-bridged batch: 3 worker reports]\n\n')).toBe(true);
+    expect(text).not.toContain('[Auto-bridged batch: 2 worker reports]');
+    expect(text).toContain('first');
+    expect(text).toContain('second');
+    expect(text).toContain('third');
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toHaveLength(3);
+  });
+
+  it('keeps every worker_id out of the visible body when a requeued batch is re-merged', async () => {
+    const h = createQueueHarness({ failFirstDispatch: 'session-running' });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, report('r1', 'w1', 'first'));
+    h.coordinator.enqueue(sid, report('r2', 'w2', 'second'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => {
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r1', 'r2']);
+    });
+    h.coordinator.enqueue(sid, report('r3', 'w3', 'third'));
+    h.coordinator.wakeSession(sid, 'retry');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    const persisted = [h.sent[0]!.opts.persistUserMessage!, ...h.sent[0]!.opts[QUEUED_TURN_BATCH]!]
+      .map(row => JSON.parse(row.content).content).join('\n');
+    expect(persisted).not.toContain('(worker_id:');
+    expect(persisted).toContain('first');
+    expect(persisted).toContain('second');
+    expect(persisted).toContain('third');
+    const text = sentText(h.sent[0]!.message);
+    expect(text).toContain('(worker_id: w1)');
+    expect(text).toContain('(worker_id: w2)');
+    expect(text).toContain('(worker_id: w3)');
+  });
+
+  it('does not merge a retry recovery copy with a fresh report', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, { ...report('a', 'w1', 'A'), retrySourceClientId: 'orig-a' });
+    h.coordinator.enqueue(sid, report('b', 'w2', 'B'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(sentText(h.sent[0]!.message)).not.toContain('[Auto-bridged batch:');
+    expect(sentText(h.sent[0]!.message)).toContain('A');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map((i) => i.clientId)).toEqual(['b']);
+  });
+
+  it('preserves report order in the batch', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, report('r1', 'backend', 'alpha'));
+    h.coordinator.enqueue(sid, report('r2', 'frontend', 'beta'));
+    h.coordinator.enqueue(sid, report('r3', 'tester', 'gamma'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    const text = sentText(h.sent[0]!.message);
+    expect(text.indexOf('alpha')).toBeLessThan(text.indexOf('beta'));
+    expect(text.indexOf('beta')).toBeLessThan(text.indexOf('gamma'));
+    expect(text.indexOf('(worker_id: backend)')).toBeLessThan(text.indexOf('(worker_id: frontend)'));
+    expect(text.indexOf('(worker_id: frontend)')).toBeLessThan(text.indexOf('(worker_id: tester)'));
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toHaveLength(3);
+  });
+
+  it('caps a batch at the item limit and leaves the rest for the next turn', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    for (let i = 1; i <= AUTO_BRIDGE_BATCH_MAX_ITEMS + 1; i++) h.coordinator.enqueue(sid, report(`r${i}`, `w${i}`, `body ${i}`));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toHaveLength(AUTO_BRIDGE_BATCH_MAX_ITEMS);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual([`r${AUTO_BRIDGE_BATCH_MAX_ITEMS + 1}`]);
+  });
+
+  it('does not let a requeued full batch absorb more reports on retry', async () => {
+    const h = createQueueHarness({ failFirstDispatch: 'session-running' });
+    await h.coordinator.ensureQueueRestored(sid);
+    for (let i = 1; i <= AUTO_BRIDGE_BATCH_MAX_ITEMS; i++) h.coordinator.enqueue(sid, report(`r${i}`, `w${i}`, `body ${i}`));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => {
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(
+        Array.from({ length: AUTO_BRIDGE_BATCH_MAX_ITEMS }, (_, i) => `r${i + 1}`));
+    });
+    expect(h.sent).toHaveLength(0);
+    h.coordinator.enqueue(sid, report('r9', 'w9', 'body 9'));
+    h.coordinator.wakeSession(sid, 'retry');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toHaveLength(AUTO_BRIDGE_BATCH_MAX_ITEMS);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual(['r9']);
+  });
+
+  it('does not merge two reports whose combined body plus packaging exceeds the char budget', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const body = 'x'.repeat(16_000);
+    h.coordinator.enqueue(sid, report('r1', 'backend', body));
+    h.coordinator.enqueue(sid, report('r2', 'frontend', body));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(sentText(h.sent[0]!.message)).not.toContain('[Auto-bridged batch');
+    expect(h.sent[0]!.opts.persistUserMessage?.clientId).toBe('r1');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual(['r2']);
+  });
+
+  it('keeps the merged batch body within the char budget including packaging', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    for (let i = 1; i <= 5; i++) h.coordinator.enqueue(sid, report(`r${i}`, `w${i}`, 'y'.repeat(6_000)));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    const text = sentText(h.sent[0]!.message);
+    expect(text).toContain('[Auto-bridged batch:');
+    expect(text.length).toBeLessThanOrEqual(AUTO_BRIDGE_BATCH_MAX_CHARS);
+  });
+
+  it('does not let a restored full batch absorb more reports', async () => {
+    const parts = Array.from({ length: AUTO_BRIDGE_BATCH_MAX_ITEMS }, (_, i) => report(`r${i + 1}`, `w${i + 1}`, `body ${i + 1}`));
+    const batchText = `[Auto-bridged batch: ${AUTO_BRIDGE_BATCH_MAX_ITEMS} worker reports]\n\n${parts.map(p => p.text).join('\n\n---\n\n')}`;
+    const batchPersisted = JSON.stringify({ orcaSource: 'worker', content: batchText });
+    const base = parts[0]!;
+    const batch = {
+      ...base,
+      text: batchText,
+      persistedContent: batchPersisted,
+      chatMessage: { ...base.chatMessage, content: batchPersisted },
+      origin: { kind: 'orca' as const, senderLabel: '', senderSessionId: 'w1-session', displayText: batchText, autoBridge: true as const, autoBridgeBatchCount: AUTO_BRIDGE_BATCH_MAX_ITEMS },
+    };
+    const h = createQueueHarness({ restored: [batch, report('r9', 'w9', 'body 9')] });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(false);
+    h.coordinator.enqueue(sid, { ...report('user', 'owner', 'go'), text: 'go', persistedContent: 'go', origin: undefined });
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ autoBridgeBatchCount: AUTO_BRIDGE_BATCH_MAX_ITEMS });
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual(['r9', 'user']);
+  });
+
+  it('caps a batch at the char budget and dispatches the remainder next turn', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const bodySize = 10_000;
+    const expected = Math.floor(AUTO_BRIDGE_BATCH_MAX_CHARS / (bodySize + 100));
+    for (let i = 1; i <= expected + 1; i++) h.coordinator.enqueue(sid, report(`r${i}`, `w${i}`, 'x'.repeat(bodySize)));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toHaveLength(expected);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual([`r${expected + 1}`]);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(2));
+    expect(h.sent[1]!.opts.persistUserMessage?.clientId).toBe(`r${expected + 1}`);
+  });
+
+  it('dispatches an over-budget head alone without blocking or truncating', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, report('r1', 'backend', 'x'.repeat(AUTO_BRIDGE_BATCH_MAX_CHARS + 1000) + 'TAIL_SENTINEL'));
+    h.coordinator.enqueue(sid, report('r2', 'frontend', 'small'));
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(h.sent[0]!.opts.persistUserMessage?.clientId).toBe('r1');
+    expect(sentText(h.sent[0]!.message)).not.toContain('[Auto-bridged batch');
+    expect(sentText(h.sent[0]!.message)).toContain('TAIL_SENTINEL');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual(['r2']);
+  });
+
+  it('queues silent Orca worker reports with silent=true and skips direct activity bump', async () => {
+    const onDirectInputDispatched = vi.fn();
+    const h = createHarness({
+      onDirectInputDispatched,
+      shouldQueueNewTurn: vi.fn(() => false),
+    });
+    const res = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'routine status ok',
+      source: 'worker',
+      senderLabel: 'Worker',
+      workerId: 'worker-1',
+      silent: true,
+      meta: { source: 'orca', context: 'silent-report-test' },
+    });
+    expect(res).toMatchObject({ ok: true, mode: 'queued' });
+    expect(h.queuedItems).toHaveLength(1);
+    expect(h.queuedItems[0]).toMatchObject({ silent: true });
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(onDirectInputDispatched).not.toHaveBeenCalled();
+  });
 });

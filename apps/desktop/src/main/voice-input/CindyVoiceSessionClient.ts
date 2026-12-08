@@ -1,9 +1,14 @@
 import { app } from 'electron';
+import {
+  LEGACY_MANAGED_REFINE_REQUEST_LIMIT,
+  resolveManagedRefineRequestLimit,
+  type RefineRequestBudget,
+} from '@cindy/voice-input-core';
 
 import * as authManager from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
-import { outboundFetch } from '../maker-host/outbound-fetch.js';
-import { ServerApiError, serverApiFetch } from '../serverApiClient.js';
+import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
+import { ServerApiError, serverApiFetch } from '../serverApiClient.desktop.js';
 import { getAppCapabilities, requireAppCapability } from '../appCapabilities.js';
 import { createLogger } from '../logger.js';
 
@@ -11,19 +16,26 @@ const log = createLogger('voice-input:cindy-voice-session');
 
 const VOICE_SESSION_REQUEST_TIMEOUT_MS = 10_000;
 const VOICE_REFINE_WARMUP_TIMEOUT_MS = 10_000;
+export const DEFAULT_CINDY_VOICE_MAX_SESSION_MS = 180_000;
 
-/**
- * Delegates refiner model choice and failover to voice-server: the session is
- * created with this marker and refine targets carry it as the provider, so
- * the server runs its own configured model chain (see cindy-server
- * docs/voice-server.md).
- */
 export const CINDY_MANAGED_REFINER_PROVIDER = 'auto';
+
+export type CindyVoiceAsrHandshakeMode = 'ticket' | 'direct-upgrade';
+
+export type CindyVoiceAsrConnection = {
+  websocketUrl: string;
+  authorizationToken: string;
+  headers?: Record<string, string>;
+  maxSessionMs?: number;
+  handshakeMode?: CindyVoiceAsrHandshakeMode;
+  onUpgradeResponse?: (headers: Record<string, string | string[] | undefined>) => void;
+};
 
 export type CindyVoiceAsrSession = {
   sessionId: string;
   ticket: string;
   expiresAt: string;
+  maxSessionMs?: number;
   asr: {
     provider: string;
     websocketUrl: string;
@@ -35,34 +47,63 @@ export type CindyVoiceAsrSession = {
     model?: string;
     resourceId?: string;
   };
-  refiner: { enabled: boolean; provider?: string };
+  refiner: {
+    enabled: boolean;
+    provider?: string;
+    maxRefineRequests?: number;
+    supportedContextFields?: string[];
+  };
 };
 
-/** Session-scoped bridge from Cindy identity to one-shot voice data-plane tickets. */
+export function getVoiceApiWebSocketOriginHint(): string | undefined {
+  const baseUrl = getClientEndpoint('voiceApiBaseUrl');
+  if (!baseUrl) return undefined;
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
+    else if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+    else if (parsed.protocol !== 'wss:' && parsed.protocol !== 'ws:') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function parsePositiveHeaderInteger(
+  headers: Record<string, string | string[] | undefined>,
+  name: string,
+): number | undefined {
+  const raw = headers[name] ?? headers[name.toLowerCase()];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== 'string') return undefined;
+  const parsed = Number.parseInt(value.trim(), 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function readHeaderString(
+  headers: Record<string, string | string[] | undefined>,
+  name: string,
+): string | undefined {
+  const raw = headers[name] ?? headers[name.toLowerCase()];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed || undefined;
+}
+
 export class CindyVoiceRunContext {
   private latestSessionId: string | null = null;
-  // A client-side ASR candidate can time out while its session allocation is
-  // still in flight. Do not let that late response overwrite the session used
-  // by a newer fallback candidate (which would attach refinement to the wrong
-  // upstream run).
   private connectionGeneration = 0;
-  /**
-   * Set when session allocation had to drop the 'auto' refiner marker for a
-   * voice-server that predates the delegated-refinement contract. Dictation
-   * must keep working on such servers; only refinement degrades (raw ASR text
-   * stays), so refine/warmup calls fail fast instead of hitting the server.
-   */
   private refinerUnavailableOnServer = false;
+  private latestRefineRequestLimit = LEGACY_MANAGED_REFINE_REQUEST_LIMIT;
+  private supportedRefinerContextFields = new Set<string>();
+  private latestMaxSessionMs = DEFAULT_CINDY_VOICE_MAX_SESSION_MS;
 
   constructor(
     private readonly sourceLanguage: string | undefined,
     private readonly refinerProvider: string | undefined,
   ) {}
 
-  async createAsrConnection(asrProvider: string): Promise<{
-    websocketUrl: string;
-    authorizationToken: string;
-  }> {
+  async createAsrConnection(asrProvider: string): Promise<CindyVoiceAsrConnection> {
     const requestGeneration = ++this.connectionGeneration;
     const allocationStartedAt = performance.now();
     let session: CindyVoiceAsrSession;
@@ -74,18 +115,11 @@ export class CindyVoiceRunContext {
         sourceLanguage: this.sourceLanguage,
       });
     } catch (error) {
-      // A voice-server that has not deployed the 'auto' contract rejects the
-      // whole session with 400 — which would kill dictation, not just
-      // refinement. Retry once without managed refinement so ASR still works.
       const legacyServerRejection = this.refinerProvider === CINDY_MANAGED_REFINER_PROVIDER
         && !this.refinerUnavailableOnServer
         && error instanceof ServerApiError
         && error.statusCode === 400;
       if (!legacyServerRejection) throw error;
-      // The flag is only set after the no-refiner retry SUCCEEDS: a 400 that
-      // was actually about this ASR candidate (not the 'auto' marker) fails
-      // the retry too, and the next ASR candidate on this same run context
-      // must still attempt managed refinement.
       session = await createCindyVoiceSession({
         asrProvider,
         refinerProvider: undefined,
@@ -98,15 +132,49 @@ export class CindyVoiceRunContext {
     }
     if (usedLegacyRefinerFallback) this.refinerUnavailableOnServer = true;
     this.latestSessionId = session.sessionId;
-    // Session allocation is the HTTP half of managed ASR startup; the socket
-    // handshake that follows is timed separately by the provider. Splitting the
-    // two is what makes a slow start attributable.
+    this.latestRefineRequestLimit = resolveManagedRefineRequestLimit(session.refiner?.maxRefineRequests);
+    this.supportedRefinerContextFields = new Set(
+      Array.isArray(session.refiner?.supportedContextFields)
+        ? session.refiner.supportedContextFields.filter((field): field is string => typeof field === 'string')
+        : [],
+    );
+    if (typeof session.maxSessionMs === 'number' && Number.isFinite(session.maxSessionMs) && session.maxSessionMs > 0) {
+      this.latestMaxSessionMs = Math.round(session.maxSessionMs);
+    }
     log.debug('asr session allocated', {
       asrProvider,
       elapsedMs: Math.round(performance.now() - allocationStartedAt),
       legacyRefinerFallback: usedLegacyRefinerFallback,
     });
-    return { websocketUrl: session.asr.websocketUrl, authorizationToken: session.ticket };
+    return {
+      websocketUrl: session.asr.websocketUrl,
+      authorizationToken: session.ticket,
+      maxSessionMs: this.latestMaxSessionMs,
+      handshakeMode: 'ticket',
+      onUpgradeResponse: (headers) => {
+        if (requestGeneration !== this.connectionGeneration) return;
+        const headerSessionId = readHeaderString(headers, 'x-voice-session-id');
+        if (headerSessionId) this.latestSessionId = headerSessionId;
+        const headerMaxSessionMs = parsePositiveHeaderInteger(headers, 'x-voice-max-session-ms');
+        if (headerMaxSessionMs) this.latestMaxSessionMs = headerMaxSessionMs;
+        const headerMaxRefineRequests = parsePositiveHeaderInteger(headers, 'x-voice-max-refine-requests');
+        if (headerMaxRefineRequests) {
+          this.latestRefineRequestLimit = resolveManagedRefineRequestLimit(headerMaxRefineRequests);
+        }
+      },
+    };
+  }
+
+  maxSessionMs(): number {
+    return this.latestMaxSessionMs;
+  }
+
+  refineRequestBudget(): RefineRequestBudget {
+    return { sessionKey: this.latestSessionId ?? '', limit: this.latestRefineRequestLimit };
+  }
+
+  supportsRefinementContextField(field: string): boolean {
+    return this.supportedRefinerContextFields.has(field);
   }
 
   async createRefinerTarget(
@@ -135,13 +203,6 @@ export class CindyVoiceRunContext {
     };
   }
 
-  /**
-   * Fire-and-forget prompt-cache warmup. Called right after the ASR session
-   * exists with a request that shares the real refinement's prompt prefix
-   * (empty dictationText), so the upstream cache is hot before the user stops
-   * speaking. Failures are swallowed by the caller: warmup must never affect
-   * the dictation flow, and the refine allowance is not consumed server-side.
-   */
   async warmRefiner(input: {
     system: string;
     user: unknown;
@@ -219,9 +280,6 @@ async function createCindyVoiceSession(input: {
   try {
     session = await serverApiFetch<CindyVoiceAsrSession>('/api/voice/sessions', request);
   } catch (error) {
-    // serverApiFetch already handles TOKEN_EXPIRED. A plain 401 can still
-    // indicate a revoked cached access token, so refresh once and retry the
-    // allocation before surfacing the auth failure.
     if (!(error instanceof ServerApiError) || error.statusCode !== 401 || error.code !== 'UNAUTHORIZED') {
       throw error;
     }

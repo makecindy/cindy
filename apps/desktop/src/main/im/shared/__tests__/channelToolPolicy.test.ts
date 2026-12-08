@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { channelForceConfirmToolCall, checkChannelDestructiveToolCall } from '../channelToolPolicy';
+import {
+  channelForceConfirmToolCall,
+  checkChannelDestructiveToolCall,
+  isReadOnlyChannelToolName,
+} from '../channelToolPolicy';
+
+it('requires the command input for an ACP command approval', () => {
+  const metadata = { acpToolKind: 'execute', acpPolicyToolName: 'Bash' };
+  expect(checkChannelDestructiveToolCall('Run command', { command: 'pwd' }, metadata)).toEqual({
+    destructive: false,
+  });
+  expect(checkChannelDestructiveToolCall('Run command', {}, metadata)).toEqual({
+    destructive: true, reason: 'ACP command missing',
+  });
+});
 
 describe('production channel policy for Pi management', () => {
   it.each(['cindy_pi_command', 'cindy_pi_extension', 'mcp__cindy__cindy_pi_command'])('requires confirmation for %s mutations', name => {
@@ -51,11 +65,38 @@ describe('channel policy for scheduler command execution', () => {
   });
 });
 
+describe('channel policy for stringified dispatcher args', () => {
+  it('judges a stringified inner call like the object form', () => {
+    const inner = { name: 'delete_file', args: { path: 'notes.md' } };
+    expect(checkChannelDestructiveToolCall('ghost_call', { tool: 'call_tool', args: inner }).destructive).toBe(true);
+    expect(checkChannelDestructiveToolCall('ghost_call', { tool: 'call_tool', args: JSON.stringify(inner) }).destructive).toBe(true);
+  });
+
+  it('keeps a stringified opaque write visible for forced confirmation', () => {
+    expect(channelForceConfirmToolCall('ghost_call', { tool: 'call_tool', args: JSON.stringify({ name: 'file_change' }) })).toBe(true);
+  });
+
+  it('does not invent an inner call from a malformed string', () => {
+    expect(checkChannelDestructiveToolCall('ghost_call', { tool: 'call_tool', args: '{"name":' }).destructive).toBe(false);
+    expect(checkChannelDestructiveToolCall('ghost_call', { tool: 'call_tool', args: '"delete_file"' }).destructive).toBe(false);
+    expect(channelForceConfirmToolCall('ghost_call', { tool: 'call_tool', args: '{"name":' })).toBe(false);
+  });
+});
+
 describe('channel policy for Host app update cards', () => {
   it.each([
     ['cindy.app.update', { from: '0.1.86', to: '0.1.90' }],
     ['cindy.app.auto_update', { enabled: true }],
   ])('lets the owner answer the %s card instead of hard-denying it', (toolName, input) => {
     expect(checkChannelDestructiveToolCall(toolName, input)).toEqual({ destructive: false });
+  });
+});
+
+describe('isReadOnlyChannelToolName', () => {
+  it('matches namespaced readonly tool leaves without catastrophic backtracking', () => {
+    expect(isReadOnlyChannelToolName('mcp__cindy_helper__list_tools')).toBe(true);
+    expect(isReadOnlyChannelToolName('plugin::fs::Read')).toBe(true);
+    expect(isReadOnlyChannelToolName('mcp__cindy_helper__run_tool')).toBe(false);
+    expect(isReadOnlyChannelToolName(`a${'-__'.repeat(50)}!`)).toBe(false);
   });
 });

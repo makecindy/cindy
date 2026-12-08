@@ -1,22 +1,21 @@
-/**
- * 把 AgentInputCoordinator 的 renderer projection 压成 MCP 可见的只读队列快照。
- * 这里刻意不返回模型、权限、附件与持久化 payload，避免诊断接口扩大数据面。
- */
-
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+
+export function isUnrestorableLegacyBotQueueClientId(clientId: string): boolean {
+  return clientId.startsWith('bot-dm:') || /^bot-delegation-(?:start|resume|unpause|interject):/.test(clientId);
+}
 
 export interface SessionQueueInspectionEntry {
   queuedMessageId: string;
   position: number;
-  source: 'user' | 'orca' | 'scheduler' | 'session';
+  source: 'user' | 'orca' | 'scheduler' | 'session' | 'plugin';
   sourceLabel: string | null;
   enqueuedAtMs: number | null;
   content: string;
   consuming: boolean;
+  held: boolean;
 }
 
 export interface SessionQueueCountDeps {
-  /** null = cold/read SQLite; undefined = live but not safely inspectable yet. */
   getLiveQueue: (sessionId: string) => SessionQueueInspectionEntry[] | null | undefined;
   loadPersistedCounts: (sessionIds: readonly string[]) => Promise<Record<string, number>>;
 }
@@ -32,9 +31,6 @@ export async function resolveSessionQueueCounts(
     try {
       return deps.getLiveQueue(sessionId);
     } catch {
-      // A single live coordinator can be between construction and queue restore,
-      // or otherwise fail its process-local projection. Keep list_sessions useful
-      // for every other session while reporting this one conservatively as zero.
       return undefined;
     }
   };
@@ -42,7 +38,6 @@ export async function resolveSessionQueueCounts(
   const persistedCounts = await deps.loadPersistedCounts(unrestoredIds);
   return Object.fromEntries(
     uniqueIds.map((sessionId) => {
-      // Recheck after the async DB read: a live restore/enqueue that won the race is newer.
       const live = readLiveQueue(sessionId);
       if (live !== null) return [sessionId, live?.length ?? 0];
       return [sessionId, persistedCounts[sessionId] ?? 0];
@@ -73,6 +68,7 @@ export function projectSessionQueueForInspection(
           ? (item.origin.displayText ?? item.text)
           : item.text,
       consuming,
+      held: item.held === true,
     });
   };
 
@@ -90,10 +86,12 @@ function acceptedAtMs(item: AgentInputQueuedMessage): number | null {
 }
 
 function queueSource(item: AgentInputQueuedMessage): SessionQueueInspectionEntry['source'] {
+  if (item.sourcePlugin) return 'plugin';
   return item.origin?.kind ?? 'user';
 }
 
 function queueSourceLabel(item: AgentInputQueuedMessage): string | null {
+  if (item.sourcePlugin) return item.sourcePlugin.pluginId;
   if (item.origin?.kind === 'orca') return item.origin.senderLabel;
   if (item.origin?.kind === 'scheduler') return item.origin.scheduleName;
   if (item.origin?.kind === 'session') return item.origin.senderSessionId;
