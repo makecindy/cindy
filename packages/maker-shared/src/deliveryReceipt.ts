@@ -294,9 +294,9 @@ function commandOutcomeOf(content: unknown): string | undefined {
   const compacted = parseToolResultCompactionMarker(content);
   if (compacted) {
     const diagnostics = compacted.diagnostics;
+    if (diagnostics?.isError === true || diagnostics?.ok === false) return 'failed';
     const outcome = judgeCommandOutcome({ isError: diagnostics?.isError });
     if (outcome) return outcome;
-    if (diagnostics?.ok === false) return 'failed';
     if (diagnostics?.ok === true) return 'ok';
     return 'compacted';
   }

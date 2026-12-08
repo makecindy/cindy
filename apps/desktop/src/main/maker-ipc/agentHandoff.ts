@@ -525,9 +525,9 @@ export function extractCommandOutcome(content: Record<string, unknown>): string 
     if (typeof diag?.exitCode === 'number' && Number.isFinite(diag.exitCode)) {
       return `exit ${diag.exitCode}`;
     }
+    if (diag?.isError === true || content.isError === true || diag?.ok === false) return 'failed';
     const outcome = judgeCommandOutcome({ isError: diag?.isError ?? content.isError });
     if (outcome) return outcome;
-    if (diag?.ok === false) return 'failed';
     if (diag?.ok === true) return 'ok';
     return 'compacted';
   }

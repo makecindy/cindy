@@ -14,6 +14,7 @@ import {
   describeHandoffUserSource,
   estimateHandoffTokens,
   extractAgentIslandPromptText,
+  extractCommandOutcome,
   extractPlainText,
   handoffPreviewText,
   isPureControlSlashCommand,
@@ -1837,5 +1838,12 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(reviewWire).toEqual({ wire: '/review auth.ts\n\nHANDOFF', attached: true });
     const compactWire = attachHandoffToUserMessage('/compact', 'HANDOFF', 'claude-code');
     expect(compactWire).toEqual({ wire: '/compact', attached: false });
+  });
+
+  it('keeps a compacted result failed when ok is false', () => {
+    expect(extractCommandOutcome({
+      type: 'tool_result_compacted',
+      diagnostics: { isError: false, ok: false },
+    })).toBe('failed');
   });
 });
