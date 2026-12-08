@@ -1434,7 +1434,7 @@ describe('server group feature parity', () => {
     expect(initial.ok).toBe(true);
     await vi.advanceTimersByTimeAsync(2_000);
     const socket = fixture.sockets.at(-1)!;
-    socket.readyState = 1;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
     socket.emit('open');
     await vi.advanceTimersByTimeAsync(0);
 
