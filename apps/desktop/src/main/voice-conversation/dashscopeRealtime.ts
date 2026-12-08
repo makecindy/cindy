@@ -170,6 +170,7 @@ export class DashScopeRealtimeBridge {
   private vadCreatesResponse = true;
   private readonly syntheticPredecessors = new Map<string, string | null>();
   private lastSyntheticEventId: string | null = null;
+  private lastSyntheticStart: ResponseStart | null = null;
   private pendingSessionUpdates: Array<string | null> = [];
   private lastErrorAttribution: 'response' | 'trigger' | 'other' | 'unknown' | null = null;
 
@@ -246,20 +247,20 @@ export class DashScopeRealtimeBridge {
     this.turnInputs = this.turnInputs.filter((known) => known.itemId !== itemId);
   }
 
-  private startClientResponse(eventId: unknown): boolean {
+  private startClientResponse(eventId: unknown): { hasFreshInput: boolean; start: ResponseStart } {
     const previous = this.responseStarts.length
       ? this.responseStarts[this.responseStarts.length - 1].through
       : 0;
-    const snapshot: ResponseStart = {
+    const start: ResponseStart = {
       eventId: typeof eventId === 'string' ? eventId : null,
       through: this.turnSequence,
     };
     if (this.responseStarts.length >= TRACKED_ITEM_LIMIT) {
-      this.responseStarts = [...this.responseStarts.slice(-(TRACKED_ITEM_LIMIT - 1)), snapshot];
+      this.responseStarts = [...this.responseStarts.slice(-(TRACKED_ITEM_LIMIT - 1)), start];
     } else {
-      this.responseStarts = [...this.responseStarts, snapshot];
+      this.responseStarts = [...this.responseStarts, start];
     }
-    return this.turnInputs.some((known) => known.sequence > previous);
+    return { hasFreshInput: this.turnInputs.some((known) => known.sequence > previous), start };
   }
 
   private acceptResponseStart(): boolean {
@@ -287,11 +288,12 @@ export class DashScopeRealtimeBridge {
     this.syntheticPredecessors.set(itemId, previousItemId);
   }
 
-  private createSyntheticTrigger(text: string): WireEvent {
+  private createSyntheticTrigger(text: string, start: ResponseStart | null): WireEvent {
     const triggerId = `${SYNTHETIC_ITEM_PREFIX}${randomHex(24)}`;
     const triggerEventId = `event_${randomHex(32)}`;
     this.rememberSynthetic(triggerId, null);
     this.lastSyntheticEventId = triggerEventId;
+    this.lastSyntheticStart = start;
     return {
       type: 'conversation.item.create',
       event_id: triggerEventId,
@@ -328,9 +330,8 @@ export class DashScopeRealtimeBridge {
       return awaiting.find((known) => known.kind === 'commit');
     }
     if (family === null && this.pendingSessionUpdates.length === 0) {
-      return awaiting.find(
-        (known) => known.kind === 'commit' || this.responseStarts.length === 0,
-      );
+      if (this.responseStarts.length > 0) return undefined;
+      return awaiting.find((known) => known.kind === 'commit') ?? awaiting[0];
     }
     return undefined;
   }
@@ -344,6 +345,12 @@ export class DashScopeRealtimeBridge {
     const family = typeof param === 'string' ? param.split('.', 1)[0] : null;
     if (typeof reference === 'string' && reference === this.lastSyntheticEventId) {
       this.lastSyntheticEventId = null;
+      const start = this.lastSyntheticStart;
+      this.lastSyntheticStart = null;
+      if (!start || !this.responseStarts.includes(start)) {
+        return { hideEventId: true, attribution: 'other' };
+      }
+      this.responseStarts = this.responseStarts.filter((known) => known !== start);
       return { hideEventId: true, attribution: 'trigger' };
     }
     if (typeof reference === 'string') {
@@ -429,13 +436,14 @@ export class DashScopeRealtimeBridge {
     if (kind === 'response.create') {
       const narration = this.pendingNarration;
       this.pendingNarration = null;
-      if (this.startClientResponse(event.event_id)) {
+      const { hasFreshInput, start } = this.startClientResponse(event.event_id);
+      if (hasFreshInput) {
         return [event];
       }
       const triggerText = narration
         ? formatDashScopeNarrationHint(narration.narration, this.narrationLanguage)
         : PROACTIVE_TRIGGER;
-      return [this.createSyntheticTrigger(triggerText), event];
+      return [this.createSyntheticTrigger(triggerText, start), event];
     }
     return [event];
   }

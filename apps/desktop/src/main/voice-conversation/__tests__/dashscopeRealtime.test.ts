@@ -310,6 +310,30 @@ describe('DashScopeRealtimeBridge', () => {
       },
     });
     expect(triggerBridge.consumeLastErrorRejectedResponse()).toBe('trigger');
+    triggerBridge.handleIncoming({
+      type: 'error',
+      error: { type: 'invalid_request_error', param: 'response', message: 'later response' },
+    });
+    expect(triggerBridge.consumeLastErrorRejectedResponse()).toBe('unknown');
+  });
+
+  it('attributes an unaddressed error to the pending response before an unacknowledged commit', () => {
+    const bridge = new DashScopeRealtimeBridge();
+    bridge.prepareOutgoing({ type: 'input_audio_buffer.commit', event_id: 'commit-pending' });
+    bridge.prepareOutgoing({ type: 'response.create' });
+    bridge.handleIncoming({
+      type: 'error',
+      error: { type: 'invalid_request_error', message: 'reply rejected' },
+    });
+    expect(bridge.consumeLastErrorRejectedResponse()).toBe('response');
+
+    const commitOnly = new DashScopeRealtimeBridge();
+    commitOnly.prepareOutgoing({ type: 'input_audio_buffer.commit', event_id: 'commit-only' });
+    commitOnly.handleIncoming({
+      type: 'error',
+      error: { type: 'invalid_request_error', message: 'commit rejected' },
+    });
+    expect(commitOnly.consumeLastErrorRejectedResponse()).toBe('other');
   });
 
   it('reconciles rejected commit and response errors to keep trigger tracking in sync', () => {
