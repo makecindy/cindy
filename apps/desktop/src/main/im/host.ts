@@ -16,6 +16,7 @@ import {
   createDiscordIM,
   createDingTalkIM,
   createFeishuIM,
+  createTelegramApiClient,
   createTelegramIM,
   createWecomIM,
   type DingTalkIM,
@@ -45,7 +46,7 @@ import { discordUiText } from './discord/uiText';
 import { discordChannelAccessStore } from './discord/channelAccessStore';
 import { discordFinalTextStorage } from './discord/finalTextStorage';
 import { openDiscordWebSocket } from './discord/gatewaySocket';
-import { createOutboundHttpAgent, guardedOutboundFetch, resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
+import { createOutboundHttpAgent, guardedOutboundFetch, outboundFetch, resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
 import { telegramUiText } from './telegram/uiText';
 import {
   patchTelegramBehavior,
@@ -226,6 +227,7 @@ export const telegramIm = createPersonalTelegramTransport(host, {
   expiredCardNotice: () => telegramUiText.expiredCardNotice,
   behavior: readTelegramBehavior,
   translate: key => t(key),
+  fetch: outboundFetch,
 });
 export function createBotTelegramIM(
   secretKeyPrefix: string,
@@ -237,6 +239,7 @@ export function createBotTelegramIM(
     ownerNoticeText: (phase) => t(`settings.telegramBot.ownerNotice.${phase}`),
     behavior: options.behavior,
     commandMenu: buildPersonalBotCommandMenu((key) => t(key), { surface: 'companion' }),
+    apiFactory: token => createTelegramApiClient(token, outboundFetch),
     secretKeyPrefix,
     ipc: false,
   });

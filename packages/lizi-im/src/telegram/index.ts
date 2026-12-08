@@ -1253,6 +1253,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       assertCommit?.();
       const timedOut = deadline.signal.aborted;
       if (timedOut) this.log.warn(`getMe timed out after ${CONNECT_HANDSHAKE_TIMEOUT_MS}ms`);
+      if (!timedOut && !(err instanceof TelegramApiError)) {
+        this.log.warn(`telegram getMe failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
       const webhookConfigured = err instanceof TelegramApiError && err.method === 'getWebhookInfo' && err.errorCode === 409;
       const status: IMStatus = webhookConfigured
         ? { kind: 'error', reason: 'webhook configured; remove it before enabling polling', code: 'provider-api' }
