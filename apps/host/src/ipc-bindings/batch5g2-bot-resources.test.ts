@@ -265,9 +265,12 @@ test('Host uses one verified physical workspace for relocated project skills and
   await fsp.mkdir(path.join(physical, '.cindy', 'memory'), { recursive: true });
   const physicalSeed = new MakerMemoryManager({ basePath: h.root, sqliteFactory: createBetterSqliteDatabase,
     agents: {}, logger: LOGGER.child('relocated-workspace-memory-fixture'), resolveStorageDir: () => path.join(physical, '.cindy', 'memory') });
-  t.after(() => physicalSeed.dispose());
-  const projectStore = await physicalSeed.getStore(await resolveMemoryScopeKey(logical), { skipDisabledCheck: true });
-  const { filename } = await projectStore.write({ ...seedMemory, name: 'relocated-note', title: 'Seeded note', body: 'Initial physical workspace content' });
+  const { filename } = await (async () => {
+    try {
+      const projectStore = await physicalSeed.getStore(await resolveMemoryScopeKey(logical), { skipDisabledCheck: true });
+      return await projectStore.write({ ...seedMemory, name: 'relocated-note', title: 'Seeded note', body: 'Initial physical workspace content' });
+    } finally { physicalSeed.dispose(); }
+  })();
   await writeShelfSkill(path.join(h.root, 'bot-skills', projectBot), 'legacy-relocated', 'Imported skill');
   await h.reopen();
   await h.migrate();
@@ -832,15 +835,15 @@ test('an aged claim publication stays pending independently of the completed sco
     assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, 'local')).body.trim(), 'local-body');
     assert.ok(fs.existsSync(path.join(home, '.cindy-bot-skill-scoped-v1.json')));
     const readdir = fsp.readdir;
-    const lstat = fsp.lstat;
+    const open = fsp.open;
     let claimReads = 0;
     const scan = testContext.mock.method(fsp, 'readdir', (...args: Parameters<typeof readdir>) => {
       assert.ok(!files.some(file => file.startsWith(String(args[0]) + path.sep)), 'settled and unverified skill shelves are not scanned');
       return readdir(...args);
     });
-    const verify = testContext.mock.method(fsp, 'lstat', (...args: Parameters<typeof lstat>) => {
+    const verify = testContext.mock.method(fsp, 'open', (...args: Parameters<typeof open>) => {
       if (args[0] === claim) claimReads++;
-      return lstat(...args);
+      return open(...args);
     });
     try {
       for (let round = 0; round < 3; round++) {
