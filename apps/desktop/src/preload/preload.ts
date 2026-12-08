@@ -5014,6 +5014,47 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('create-project-from-task:create', input),
   },
 
+  composerDraft: {
+    get: (sessionKey: string): Promise<import('@cindy/device-link').ComposerDraftGetResult> =>
+      ipcRenderer.invoke('maker:composer-draft:get', sessionKey),
+    list: (): Promise<import('@cindy/device-link').ComposerDraftListResult> =>
+      ipcRenderer.invoke('maker:composer-draft:list'),
+    mutate: (
+      mutation: import('@cindy/device-link').ComposerDraftMutation,
+    ): Promise<import('@cindy/device-link').ComposerDraftMutateResult> =>
+      ipcRenderer.invoke('maker:composer-draft:mutate', mutation),
+    onChanged: (
+      callback: (
+        event: import('@cindy/device-link').ComposerDraftChangedEvent,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ): (() => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: import('@cindy/device-link').ComposerDraftChangedEvent,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => callback(payload, ownerStamp);
+      ipcRenderer.on('maker:composer-draft:changed', handler);
+      return () => ipcRenderer.removeListener('maker:composer-draft:changed', handler);
+    },
+  },
+
+  remoteOutbox: {
+    list: (): Promise<import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord[]> =>
+      ipcRenderer.invoke('desktop:remote-outbox:list'),
+    upsert: (
+      record: import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord,
+    ): Promise<import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord> =>
+      ipcRenderer.invoke('desktop:remote-outbox:upsert', record),
+    remove: (params: {
+      sessionId: string;
+      clientId: string;
+      kind?: 'message' | 'creation';
+    }): Promise<boolean> => ipcRenderer.invoke('desktop:remote-outbox:remove', params),
+    removeSession: (sessionId: string): Promise<number> =>
+      ipcRenderer.invoke('desktop:remote-outbox:remove-session', sessionId),
+  },
+
   cindyMediaStorage: {
     reportDraftUrls: (urls: string[]): void => {
       ipcRenderer.send('cindy-media:report-draft-urls', urls);
