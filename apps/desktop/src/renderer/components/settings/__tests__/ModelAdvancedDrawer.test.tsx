@@ -154,6 +154,7 @@ describe('model advanced editor', () => {
         id: 'private-image', name: 'Image', discoveredMetadata: value === 'default'
           ? { mode: 'image_generation', modalities: { input: ['text'], output: ['image'] } }
           : { contextWindow: 32768 },
+        ...(value === 'edit' ? { supportsImageInput: false } : {}),
         ...(value === 'default' ? { mode: 'image_generation' as const, modalities: { input: ['text', 'image'] as ('text' | 'image')[], output: ['image'] as 'image'[] } } : {}),
       }] },
     } }), connected: true } as ProviderView;
@@ -174,6 +175,9 @@ describe('model advanced editor', () => {
       } else {
         expect(saved.mode).toBe('image_generation');
         expect(saved.modalities).toEqual({ input: value === 'edit' ? ['text', 'image'] : ['text'], output: ['image'] });
+      }
+      if (value === 'edit') {
+        expect(saved.supportsImageInput).toBe(true);
       }
       const active = buildUserProvider(config);
       expect(active.imageModels?.[0]?.sourceAgent).toBe('codex');
@@ -871,10 +875,10 @@ it('saves the image-input declaration to every engine holding the model', async 
       byAgent: { pi: source.models.pi![0], codex: source.models.codex![0] } }} open
       onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
     // 当前值：库中显式声明的 false → 「不支持」。
-    const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
     expect(trigger.textContent).toContain('settings.providers.models.advanced.unsupported');
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.supported' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.supported' }));
     await waitFor(() => expect(update).toHaveBeenCalledOnce());
     const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
     expect(config.runtimes.pi!.models[0]!.supportsImageInput).toBe(true);
@@ -905,13 +909,13 @@ it('drops the image-input declaration when set back to undeclared', async () => 
     render(<ModelAdvancedDrawer provider={source} row={{ id: 'glm-5.3', name: 'GLM-5.3', avail: ['pi'],
       byAgent: { pi: source.models.pi![0] } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
       onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
-    const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
     expect(trigger.textContent).toContain('settings.providers.models.advanced.unsupported');
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.supported' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.supported' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.undeclared' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.undeclared' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     const config = update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0];
     expect(config.runtimes.pi!.models[0]!).not.toHaveProperty('supportsImageInput');
@@ -944,9 +948,9 @@ it('provides an image override target for media-only custom models', async () =>
     expect(mocks.imageTarget).toHaveBeenCalledWith(expect.objectContaining({
       providerId: 'relay', agent: 'pi', modelId: 'img-1',
     }));
-    const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.supported' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.supported' }));
     await waitFor(() => expect(update).toHaveBeenCalledOnce());
   } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
 });
@@ -985,9 +989,9 @@ it('compensates the config write when provider reread fails before saving the im
       byAgent: { pi: source.models.pi![0] } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
       onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
 
-    const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.supported' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.supported' }));
 
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     const attempted = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
@@ -1017,9 +1021,9 @@ it('compensates when provider reread succeeds without the saved provider', async
       byAgent: { pi: source.models.pi![0] } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
       onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
 
-    const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.supported' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.supported' }));
 
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     const attempted = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
@@ -1070,9 +1074,9 @@ it('accumulates consecutive drawer saves instead of overwriting the earlier one'
     expect(first.runtimes.pi!.models[0]!.mode).toBe('image_generation');
 
     // 第二次：快照未刷新就改「支持图片输入」→ 不支持。必须带着第一次的 mode 一起落盘。
-    const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.unsupported' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.unsupported' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     const second = update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0];
     expect(second.runtimes.pi!.models[0]!.supportsImageInput).toBe(false);
@@ -1115,9 +1119,9 @@ it('keeps successful baseline isolated across success, failed save, and later su
       .toBe('image_generation');
 
     // A later independent image-input save fails; it must not mutate that successful baseline.
-    const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.unsupported' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.unsupported' }));
     await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
     expect((update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0]).runtimes.pi!.models[0]!.supportsImageInput)
       .toBe(false);
