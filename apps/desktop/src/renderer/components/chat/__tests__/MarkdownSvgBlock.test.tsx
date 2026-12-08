@@ -15,6 +15,7 @@ import { MarkdownSvgBlock, isOpenTrailingSvgFence } from '../MarkdownSvgBlock';
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  document.documentElement.classList.remove('dark');
 });
 
 const FLOWCHART = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60">
@@ -27,7 +28,12 @@ const FLOWCHART = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60">
 const HOSTILE = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" onload="alert(1)"><script>alert(2)</script><rect width="5" height="5"/></svg>`;
 const LOSSY = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5" filter="url(#f)"/></svg>`;
 
+const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 3 L21 21"/></svg>`;
+const SCHEMED = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>rect { fill: #111111 } @media (prefers-color-scheme: dark) { rect { fill: #eeeeee } }</style><rect width="5" height="5"/></svg>`;
+const LEGEND = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 20"><text x="0" y="12"><tspan fill="#3F51B5">North</tspan> <tspan fill="#9C27B0">South</tspan></text></svg>`;
+
 const drawing = (container: HTMLElement) => container.querySelector('svg[data-chat-rich-svg]');
+const frameOf = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-chat-svg-drawing]')!;
 
 describe('isOpenTrailingSvgFence', () => {
   it('is true only for the trailing svg fence that has not closed', () => {
@@ -54,8 +60,46 @@ describe('MarkdownSvgBlock', () => {
     expect(svg.getAttribute('aria-label')).toBe('Two steps');
     expect(svg.querySelectorAll('rect')).toHaveLength(2);
     expect(svg.querySelector('text')?.textContent).toBe('A');
-    expect(svg.querySelector('rect')!.getAttribute('style')).toContain('var(--text-primary)');
-    expect(container.innerHTML).not.toMatch(/#1976D2|#E3F2FD/i);
+    expect(svg.querySelector('rect')!.style.fill).toBe('rgb(227, 242, 253)');
+    expect(svg.querySelector('rect')!.style.stroke).toBe('rgb(25, 118, 210)');
+    expect(svg.querySelector('text')!.style.fill).toBe('rgb(0, 0, 0)');
+  });
+
+  it('keeps original colors in both modes and puts a light canvas under them in dark mode', () => {
+    const light = render(<MarkdownSvgBlock raw={FLOWCHART} />);
+    expect(frameOf(light.container).hasAttribute('data-svg-canvas')).toBe(false);
+    expect(frameOf(light.container).style.backgroundColor).toBe('');
+    const lightRect = drawing(light.container)!.querySelector('rect')!.getAttribute('style');
+    light.unmount();
+    document.documentElement.classList.add('dark');
+    const dark = render(<MarkdownSvgBlock raw={FLOWCHART} />);
+    expect(frameOf(dark.container).getAttribute('data-svg-canvas')).toBe('light');
+    expect(frameOf(dark.container).style.backgroundColor).toBe('rgb(253, 253, 248)');
+    expect(drawing(dark.container)!.querySelector('rect')!.getAttribute('style')).toBe(lightRect);
+  });
+
+  it('lets an svg that supports day and night follow the theme without a canvas', () => {
+    document.documentElement.classList.add('dark');
+    const icon = render(<MarkdownSvgBlock raw={ICON} />);
+    expect(frameOf(icon.container).hasAttribute('data-svg-canvas')).toBe(false);
+    expect(drawing(icon.container)!.querySelector('path')!.getAttribute('style')).toContain('var(--text-primary)');
+    icon.unmount();
+    const schemed = render(<MarkdownSvgBlock raw={SCHEMED} />);
+    expect(frameOf(schemed.container).hasAttribute('data-svg-canvas')).toBe(false);
+    expect(drawing(schemed.container)!.querySelector('rect')!.style.fill).toBe('rgb(238, 238, 238)');
+    schemed.unmount();
+    document.documentElement.classList.remove('dark');
+    const lightSchemed = render(<MarkdownSvgBlock raw={SCHEMED} />);
+    expect(drawing(lightSchemed.container)!.querySelector('rect')!.style.fill).toBe('rgb(17, 17, 17)');
+  });
+
+  it('keeps the color of each tspan in a line', () => {
+    const { container } = render(<MarkdownSvgBlock raw={LEGEND} />);
+    const spans = [...drawing(container)!.querySelectorAll('text tspan')] as SVGElement[];
+    expect(spans.map((span) => [span.textContent, span.style.fill])).toEqual([
+      ['North ', 'rgb(63, 81, 181)'],
+      ['South', 'rgb(156, 39, 176)'],
+    ]);
   });
 
   it('never puts the reply markup into the page', () => {

@@ -135,3 +135,73 @@ export const malicious = {
 } as const;
 
 export const FORBIDDEN_OUTPUT = /script|javascript|alert|onload|onerror|onclick|evil\.example|url\(|<|>|foreignObject|iframe|cookie|steal/i;
+
+export const paletteEdges = {
+  whiteCanvasBlackText: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170">
+  <rect width="320" height="170" fill="#ffffff"/>
+  <text x="16" y="28" font-size="15" font-weight="bold" fill="#000">月度用户 (#000)</text>
+  <text x="16" y="48" font-size="11" fill="#666">单位：万人 (#666)</text>
+  <line x1="16" y1="140" x2="304" y2="140" stroke="#ccc"/>
+  <line x1="16" y1="100" x2="304" y2="100" stroke="#eee"/>
+  <rect x="40" y="90" width="50" height="50" fill="#333"/>
+  <rect x="130" y="70" width="50" height="70" fill="#999"/>
+  <rect x="220" y="60" width="60" height="44" rx="6" fill="#f5f5f5" stroke="#ddd"/>
+  <text x="250" y="86" font-size="11" text-anchor="middle" fill="#333">备注框</text>
+  <text x="65" y="158" font-size="10" text-anchor="middle" fill="#999">#333 柱</text>
+  <text x="155" y="158" font-size="10" text-anchor="middle" fill="#999">#999 柱</text>
+</svg>`,
+  whiteTextOnColor: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 110">
+  <rect x="10" y="30" width="90" height="40" rx="8" fill="#2563EB"/>
+  <text x="55" y="55" font-size="14" text-anchor="middle" fill="#fff">确定</text>
+  <rect x="115" y="30" width="90" height="40" rx="8" fill="#DC2626"/>
+  <text x="160" y="55" font-size="14" text-anchor="middle" fill="#ffffff">删除</text>
+  <rect x="220" y="30" width="90" height="40" rx="8" fill="#F3F4F6" stroke="#D1D5DB"/>
+  <text x="265" y="55" font-size="14" text-anchor="middle" fill="#111827">取消</text>
+</svg>`,
+  grayAndDeepText: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170">
+  <text x="12" y="24" font-size="13" fill="#0F172A">slate-900 #0F172A 标题</text>
+  <text x="12" y="46" font-size="13" fill="#334155">slate-700 #334155 正文</text>
+  <text x="12" y="68" font-size="13" fill="#64748B">slate-500 #64748B 说明</text>
+  <text x="12" y="90" font-size="13" fill="#94A3B8">slate-400 #94A3B8 弱化</text>
+  <text x="12" y="116" font-size="13" fill="#1E3A8A">深海军蓝 #1E3A8A</text>
+  <text x="12" y="138" font-size="13" fill="#14532D">深绿 #14532D</text>
+  <text x="12" y="160" font-size="13" fill="#FACC15">亮黄 #FACC15</text>
+  <line x1="220" y1="20" x2="300" y2="20" stroke="#1E3A8A" stroke-width="3"/>
+  <line x1="220" y1="40" x2="300" y2="40" stroke="#FDE68A" stroke-width="3"/>
+</svg>`,
+  paleFlowBoxes: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 330 100">
+  <rect x="10" y="25" width="90" height="50" rx="8" fill="#DBEAFE" stroke="#93C5FD"/>
+  <text x="55" y="55" font-size="13" text-anchor="middle" fill="#1E293B">提交</text>
+  <path d="M100 50 H 120" stroke="#94A3B8" stroke-width="2"/>
+  <rect x="120" y="25" width="90" height="50" rx="8" fill="#DCFCE7" stroke="#86EFAC"/>
+  <text x="165" y="55" font-size="13" text-anchor="middle" fill="#1E293B">审核</text>
+  <path d="M210 50 H 230" stroke="#94A3B8" stroke-width="2"/>
+  <rect x="230" y="25" width="90" height="50" rx="8" fill="#FEF3C7" stroke="#FCD34D"/>
+  <text x="275" y="55" font-size="13" text-anchor="middle" fill="#1E293B">发布</text>
+</svg>`,
+  ownDarkBackground: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120">
+  <rect width="200" height="120" rx="12" fill="#111111"/>
+  <circle cx="60" cy="60" r="28" fill="#ffffff"/>
+  <circle cx="60" cy="60" r="12" fill="#22D3EE"/>
+  <text x="105" y="56" font-size="14" fill="#ffffff">夜间模式</text>
+  <text x="105" y="76" font-size="11" fill="#9CA3AF">自带深色背景</text>
+</svg>`,
+} as const;
+
+export const themedByCurrentColorOverride = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" color="#336699">
+  <path d="M2 2 H22 V22 H2 Z" fill="currentColor"/>
+</svg>`;
+
+export const prefersColorScheme = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">
+  <style>
+    .box { fill: #F5F5F5; stroke: #333333; }
+    .label { fill: #111111; font-size: 12px; }
+    @media (prefers-color-scheme: dark) {
+      .box { fill: #222222; stroke: #DDDDDD; }
+      .label { fill: #EEEEEE; }
+    }
+    @media print { .box { fill: #FF0000; } }
+  </style>
+  <rect class="box" x="2" y="2" width="116" height="36" rx="6"/>
+  <text class="label" x="60" y="24" text-anchor="middle">Hello</text>
+</svg>`;

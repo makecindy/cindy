@@ -24,9 +24,9 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
   interactive?: boolean;
 }) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
   const palette = useMemo(() => richPalette(colors), [colors]);
-  const result = useMemo(() => svgToRichVector(text), [text]);
+  const result = useMemo(() => svgToRichVector(text, { colorScheme: mode }), [text, mode]);
   const info = useMemo(() => svgSourceInfo(text), [text]);
   const [showSource, setShowSource] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -39,6 +39,7 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
     [result],
   );
   const drawn = node != null && !showSource;
+  const canvas = result.ok && !result.themed && mode === 'dark' ? lightColors.surfaceElevated : undefined;
   const intrinsicWidth = info.width ?? (result.ok ? Number(result.viewBox.split(' ')[2]) : 0);
 
   const copy = async () => {
@@ -72,12 +73,13 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
           accessibilityLabel={result.ok ? result.alt ?? t('message.svg.viewOriginal') : undefined}
           disabled={!interactive}
           onPress={() => setViewerOpen(true)}
-          style={[styles.frame, { borderColor: colors.border }]}
+          style={[styles.frame, { borderColor: colors.border }, canvas ? { backgroundColor: canvas } : null]}
           testID="message.svgDrawing"
         >
           <AnswerVector
             node={node}
             palette={palette}
+            rawColors
             style={{
               width: '100%',
               maxWidth: intrinsicWidth > 0 ? Math.max(intrinsicWidth, 64) : undefined,

@@ -1,5 +1,4 @@
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import type { RichColorRole } from './richAnswerVisual';
 
 type Element = DefaultTreeAdapterTypes.Element;
 type Node = DefaultTreeAdapterTypes.ChildNode | DefaultTreeAdapterTypes.Node;
@@ -12,7 +11,13 @@ export const SVG_TO_RICH_VECTOR_LIMITS = {
 } as const;
 
 export type SvgVectorShapeType = 'path' | 'rect' | 'circle' | 'ellipse' | 'line' | 'polyline' | 'polygon' | 'text';
-export type SvgVectorShape = { type: SvgVectorShapeType; text?: string } & Record<string, string | number | undefined>;
+export type SvgTextRun = { text: string; fill?: string };
+export type SvgVectorShape = { type: SvgVectorShapeType; text?: string; runs?: SvgTextRun[] } & Record<
+  string,
+  string | number | SvgTextRun[] | undefined
+>;
+export type SvgColorScheme = 'light' | 'dark';
+export type SvgToRichVectorOptions = { colorScheme?: SvgColorScheme };
 export type SvgToRichVectorFailure =
   | 'empty'
   | 'too-large'
@@ -27,6 +32,7 @@ export type SvgToRichVectorResult =
       viewBox: string;
       shapes: SvgVectorShape[];
       alt?: string;
+      themed: boolean;
       lossy: boolean;
       dropped: string[];
     }
@@ -194,47 +200,14 @@ function parseColor(raw: string): Rgb | 'current' | 'transparent' | undefined {
   return { r: clamp(rgb[0]), g: clamp(rgb[1]), b: clamp(rgb[2]), a: Math.max(0, Math.min(1, a)) };
 }
 
-function hsl({ r, g, b }: Rgb): { h: number; s: number; l: number } {
-  const rn = r / 255,
-    gn = g / 255,
-    bn = b / 255;
-  const max = Math.max(rn, gn, bn),
-    min = Math.min(rn, gn, bn);
-  const l = (max + min) / 2;
-  const d = max - min;
-  if (d === 0) return { h: 0, s: 0, l };
-  const s = d / (1 - Math.abs(2 * l - 1));
-  let h: number;
-  if (max === rn) h = ((gn - bn) / d) % 6;
-  else if (max === gn) h = (bn - rn) / d + 2;
-  else h = (rn - gn) / d + 4;
-  return { h: (h * 60 + 360) % 360, s, l };
+const THEME_COLOR = 'primary';
+
+function hex({ r, g, b }: Rgb): string {
+  return '#' + [r, g, b].map((c) => Math.round(Math.max(0, Math.min(255, c))).toString(16).padStart(2, '0')).join('');
 }
 
-type Role = RichColorRole | 'none';
-type MappedPaint = { role: Role; alpha: number; tint: boolean; family?: string };
-
-function mapColor(color: Rgb, usage: 'fill' | 'stroke' | 'text'): MappedPaint {
-  if (color.a <= 0.01) return { role: 'none', alpha: 0, tint: false };
-  const { h, s, l } = hsl(color);
-  const chroma = (Math.max(color.r, color.g, color.b) - Math.min(color.r, color.g, color.b)) / 255;
-  if (chroma < 0.12 || s < 0.12) {
-    if (l > 0.97) {
-      if (usage === 'text') return { role: 'primary', alpha: color.a, tint: false, family: 'gray' };
-      return { role: 'none', alpha: 0, tint: false };
-    }
-    if (l > 0.85) {
-      if (usage === 'text') return { role: 'primary', alpha: color.a, tint: false, family: 'gray' };
-      if (usage === 'stroke') return { role: 'tertiary', alpha: color.a, tint: false, family: 'gray' };
-      return { role: 'tertiary', alpha: color.a, tint: true, family: 'gray' };
-    }
-    const role: Role = l < 0.35 ? 'primary' : l < 0.6 ? 'secondary' : 'tertiary';
-    return { role, alpha: color.a, tint: false, family: 'gray' };
-  }
-  const family = h < 15 || h >= 330 ? 'red' : h < 65 ? 'amber' : h < 180 ? 'green' : h < 260 ? 'blue' : 'violet';
-  const role: Role = family === 'red' ? 'danger' : family === 'amber' ? 'warning' : family === 'green' ? 'success' : 'primary';
-  return { role, alpha: color.a, tint: usage === 'fill' && l >= 0.8, family };
-}
+type ResolvedPaint = { color: string; alpha: number };
+const NO_PAINT: ResolvedPaint = { color: 'none', alpha: 0 };
 
 type Declarations = Map<string, string>;
 
@@ -262,32 +235,56 @@ function parseDeclarations(text: string, drop: Dropper): Declarations {
 
 type CssRule = { kind: 'tag' | 'class' | 'id' | 'tag-class'; tag?: string; name: string; order: number; decls: Declarations };
 
-function parseStyleSheet(text: string, drop: Dropper, order: { next: number }): CssRule[] {
-  const rules: CssRule[] = [];
-  let css = text.replace(/\/\*[\s\S]*?\*\//g, '');
-  css = css.replace(/@[\w-]+[^;{]*;/g, () => {
-    drop('css:at-rule', false);
-    return '';
-  });
-  let at = /@[\w-]+[^{]*\{/.exec(css);
-  while (at) {
-    let depth = 0,
-      end = at.index;
-    for (let index = at.index; index < css.length; index++) {
-      if (css[index] === '{') depth++;
-      else if (css[index] === '}' && --depth === 0) {
-        end = index + 1;
-        break;
-      }
-      end = css.length;
-    }
-    drop(/^@(?:font-face|keyframes|-webkit-keyframes)/i.test(at[0]) ? 'css:at-rule' : 'css:at-rule', true);
-    css = css.slice(0, at.index) + css.slice(end);
-    at = /@[\w-]+[^{]*\{/.exec(css);
+type StyleSheet = { rules: CssRule[]; adaptive: boolean };
+
+const SCHEME_MEDIA = /^@media\s+(?:(?:only\s+)?(?:screen|all)\s+and\s+)?\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/i;
+
+function closingBrace(css: string, open: number): number {
+  let depth = 0;
+  for (let index = open; index < css.length; index++) {
+    if (css[index] === '{') depth++;
+    else if (css[index] === '}' && --depth === 0) return index + 1;
   }
-  for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const decls = parseDeclarations(match[2], drop);
-    for (const raw of match[1].split(',')) {
+  return css.length;
+}
+
+function parseStyleSheet(
+  text: string,
+  drop: Dropper,
+  order: { next: number },
+  scheme: SvgColorScheme,
+  out: StyleSheet = { rules: [], adaptive: false },
+): StyleSheet {
+  const css = text.replace(/\/\*[\s\S]*?\*\//g, '');
+  let index = 0;
+  while (index < css.length) {
+    if (/\s/.test(css[index])) {
+      index++;
+      continue;
+    }
+    if (css[index] === '@') {
+      const head = /^@[\w-]+[^;{]*/.exec(css.slice(index))![0];
+      const after = index + head.length;
+      if (css[after] !== '{') {
+        drop('css:at-rule', false);
+        index = after + 1;
+        continue;
+      }
+      const end = closingBrace(css, after);
+      const media = SCHEME_MEDIA.exec(head.trim());
+      if (media) {
+        out.adaptive = true;
+        if (media[1].toLowerCase() === scheme) parseStyleSheet(css.slice(after + 1, end - 1), drop, order, scheme, out);
+      } else drop('css:at-rule', true);
+      index = end;
+      continue;
+    }
+    const open = css.indexOf('{', index);
+    if (open < 0) break;
+    const close = css.indexOf('}', open);
+    if (close < 0) break;
+    const decls = parseDeclarations(css.slice(open + 1, close), drop);
+    for (const raw of css.slice(index, open).split(',')) {
       const selector = raw.trim();
       if (!selector) continue;
       let rule: CssRule | undefined;
@@ -298,11 +295,12 @@ function parseStyleSheet(text: string, drop: Dropper, order: { next: number }): 
         rule = { kind: 'tag', name: m[1].toLowerCase(), order: order.next++, decls };
       else if ((m = /^([a-zA-Z][\w-]*)\.([\w-]+)$/.exec(selector)))
         rule = { kind: 'tag-class', tag: m[1].toLowerCase(), name: m[2], order: order.next++, decls };
-      if (rule) rules.push(rule);
+      if (rule) out.rules.push(rule);
       else drop('css:selector', true);
     }
+    index = close + 1;
   }
-  return rules;
+  return out;
 }
 
 const TRANSFORM_FUNCTIONS: Record<string, string> = {
@@ -580,9 +578,6 @@ type Emitted = {
   shape: SvgVectorShape;
   bounds?: [number, number, number, number];
   transform: string;
-  area: boolean;
-  fillTint: boolean;
-  anchor?: Point;
 };
 
 const SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon']);
@@ -599,13 +594,13 @@ const PRESENTATION = new Set([
   'stop-color', 'stop-opacity',
 ]);
 
-export function svgToRichVector(source: string): SvgToRichVectorResult {
+export function svgToRichVector(source: string, options: SvgToRichVectorOptions = {}): SvgToRichVectorResult {
   if (!source.trim()) return { ok: false, reason: 'empty' };
   if (utf8ByteLength(source) > SVG_TO_RICH_VECTOR_LIMITS.sourceBytes) return { ok: false, reason: 'too-large' };
   const root = findSvgRoot(parse(source.replace(/^﻿/, '')));
   if (!root) return { ok: false, reason: 'no-svg' };
   try {
-    return new Converter(root).run();
+    return new Converter(root, options.colorScheme ?? 'light').run();
   } catch (error) {
     if (error instanceof ConversionStop) return { ok: false, reason: error.reason };
     throw error;
@@ -629,13 +624,17 @@ class Converter {
   private readonly dropped = new Set<string>();
   private visibleDrop = false;
   private uses = 0;
-  private readonly families = new Map<Role, Set<string>>();
+  private usesCurrentColor = false;
+  private adaptiveStyles = false;
   private readonly drop: Dropper = (item, visible) => {
     this.dropped.add(item);
     if (visible) this.visibleDrop = true;
   };
 
-  constructor(private readonly root: Element) {}
+  constructor(
+    private readonly root: Element,
+    private readonly scheme: SvgColorScheme,
+  ) {}
 
   run(): SvgToRichVectorResult {
     this.index();
@@ -643,15 +642,14 @@ class Converter {
     this.render(this.root, ROOT_STATE, 0, [], true);
     if (!this.emitted.length) return { ok: false, reason: 'no-shapes' };
     const viewBox = this.viewBox(rootAttrs);
-    this.tintLabeledAreas(viewBox);
-    const lossy = this.visibleDrop || [...this.families.values()].some((set) => set.size > 1);
     const alt = this.alt(rootAttrs);
     return {
       ok: true,
       viewBox,
       shapes: this.emitted.map((e) => e.shape),
       ...(alt ? { alt } : {}),
-      lossy,
+      themed: this.usesCurrentColor || this.adaptiveStyles,
+      lossy: this.visibleDrop,
       dropped: [...this.dropped].sort(),
     };
   }
@@ -664,7 +662,11 @@ class Converter {
       if (depth > SVG_TO_RICH_VECTOR_LIMITS.depth) throw new ConversionStop('too-deep');
       const id = node.attrs.find((a) => a.name === 'id')?.value;
       if (id && !this.ids.has(id)) this.ids.set(id, node);
-      if (node.tagName === 'style') this.rules.push(...parseStyleSheet(textContent(node), this.drop, order));
+      if (node.tagName === 'style') {
+        const sheet = parseStyleSheet(textContent(node), this.drop, order, this.scheme);
+        this.rules.push(...sheet.rules);
+        if (sheet.adaptive) this.adaptiveStyles = true;
+      }
       for (let i = node.childNodes.length - 1; i >= 0; i--) {
         const child = node.childNodes[i];
         if (isElement(child)) stack.push({ node: child, depth: depth + 1 });
@@ -957,54 +959,53 @@ class Converter {
     this.render(target, { ...state, transform }, depth + 1, stack);
   }
 
-  private resolvePaint(paint: Paint, usage: 'fill' | 'stroke' | 'text', context?: State): MappedPaint {
+  private resolvePaint(paint: Paint, context?: State): ResolvedPaint {
     switch (paint.t) {
       case 'none':
-        return { role: 'none', alpha: 0, tint: false };
+        return NO_PAINT;
       case 'current':
-        return this.track({ role: 'primary', alpha: 1, tint: false, family: 'gray' });
+        this.usesCurrentColor = true;
+        return { color: THEME_COLOR, alpha: 1 };
       case 'rgb':
-        return this.track(mapColor(paint.c, usage));
+        return paint.c.a <= 0.01 ? NO_PAINT : { color: hex(paint.c), alpha: paint.c.a };
       case 'context-stroke':
       case 'context-fill':
-        return context ? this.resolvePaint(paint.t === 'context-stroke' ? context.stroke : context.fill, usage) : { role: 'none', alpha: 0, tint: false };
+        return context ? this.resolvePaint(paint.t === 'context-stroke' ? context.stroke : context.fill) : NO_PAINT;
       case 'ref': {
         const target = this.ids.get(paint.id);
-        const stop = target && this.firstStop(target, 0);
-        if (stop) {
+        const average = target && this.gradientColor(target, 0);
+        if (average) {
           this.drop('paint:gradient', true);
-          return this.track(mapColor(stop, usage));
+          return this.resolvePaint({ t: 'rgb', c: average });
         }
         this.drop(target ? `paint:${target.tagName.toLowerCase()}` : 'paint:missing', true);
-        return paint.fallback ? this.resolvePaint(paint.fallback, usage, context) : { role: 'none', alpha: 0, tint: false };
+        return paint.fallback ? this.resolvePaint(paint.fallback, context) : NO_PAINT;
       }
     }
   }
 
-  private firstStop(target: Element, hops: number): Rgb | undefined {
+  private gradientColor(target: Element, hops: number): Rgb | undefined {
     if (!/^(?:linear|radial)gradient$/i.test(target.tagName) || hops > 8) return undefined;
-    const stop = target.childNodes.find((c): c is Element => isElement(c) && c.tagName === 'stop');
-    if (stop) {
+    const stops = target.childNodes.filter((c): c is Element => isElement(c) && c.tagName === 'stop');
+    if (!stops.length) {
+      const href = attrMap(target).get('href');
+      const next = href?.startsWith('#') ? this.ids.get(href.slice(1)) : undefined;
+      return next && next !== target ? this.gradientColor(next, hops + 1) : undefined;
+    }
+    const colors = stops.map((stop) => {
       const decls = this.declarations(stop, attrMap(stop));
       const color = parseColor(decls.get('stop-color') ?? 'black');
       const opacity = Number(decls.get('stop-opacity') ?? 1);
-      if (color && color !== 'current' && color !== 'transparent')
-        return { ...color, a: color.a * (Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1) };
+      const alpha = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1;
       if (color === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
-      return { r: 0, g: 0, b: 0, a: 1 };
-    }
-    const href = attrMap(target).get('href');
-    const next = href?.startsWith('#') ? this.ids.get(href.slice(1)) : undefined;
-    return next && next !== target ? this.firstStop(next, hops + 1) : undefined;
-  }
-
-  private track(mapped: MappedPaint): MappedPaint {
-    if (mapped.role !== 'none' && mapped.family) {
-      const set = this.families.get(mapped.role) ?? new Set<string>();
-      set.add(mapped.family);
-      this.families.set(mapped.role, set);
-    }
-    return mapped;
+      const rgb = color && color !== 'current' ? color : { r: 0, g: 0, b: 0, a: 1 };
+      return { ...rgb, a: rgb.a * alpha };
+    });
+    const total = colors.reduce((sum, c) => sum + c.a, 0);
+    const a = total / colors.length;
+    if (total <= 0) return { r: 0, g: 0, b: 0, a: 0 };
+    const mix = (key: 'r' | 'g' | 'b') => colors.reduce((sum, c) => sum + c[key] * c.a, 0) / total;
+    return { r: mix('r'), g: mix('g'), b: mix('b'), a };
   }
 
   private push(entry: Emitted): void {
@@ -1012,24 +1013,22 @@ class Converter {
     this.emitted.push(entry);
   }
 
-  private paintProps(state: State, usage: 'shape' | 'line' | 'text'): { props: Record<string, string | number>; tint: boolean } | undefined {
+  private paintProps(state: State, usage: 'shape' | 'line' | 'text'): Record<string, string | number> | undefined {
     const props: Record<string, string | number> = {};
-    let tint = false;
     let visible = false;
     if (usage !== 'line') {
-      const fill = this.resolvePaint(state.fill, usage === 'text' ? 'text' : 'fill');
-      props.fill = fill.role;
-      if (fill.role !== 'none') {
+      const fill = this.resolvePaint(state.fill);
+      props.fill = fill.color;
+      if (fill.color !== 'none') {
         visible = true;
         const fillOpacity = state.fillOpacity * fill.alpha;
         if (fillOpacity < 1) props.fillOpacity = round(fillOpacity);
-        tint = fill.tint;
       }
     }
-    const stroke = this.resolvePaint(state.stroke, 'stroke');
-    if (stroke.role !== 'none') {
+    const stroke = this.resolvePaint(state.stroke);
+    if (stroke.color !== 'none') {
       visible = true;
-      props.stroke = stroke.role;
+      props.stroke = stroke.color;
       if (state.strokeWidth !== undefined) props.strokeWidth = round(state.strokeWidth);
       const strokeOpacity = state.strokeOpacity * stroke.alpha;
       if (strokeOpacity < 1) props.strokeOpacity = round(strokeOpacity);
@@ -1044,7 +1043,7 @@ class Converter {
     if (!visible || state.opacity <= 0) return undefined;
     if (state.opacity < 1) props.opacity = round(state.opacity);
     if (state.transform) props.transform = state.transform;
-    return { props, tint };
+    return props;
   }
 
   private renderShape(type: SvgVectorShapeType, attrs: Map<string, string>, state: State): void {
@@ -1129,15 +1128,7 @@ class Converter {
       }
     }
     const painted = this.paintProps(state, type === 'line' ? 'line' : 'shape');
-    if (painted) {
-      this.push({
-        shape: { type, ...geometry, ...painted.props },
-        bounds,
-        transform: state.transform,
-        area: type !== 'line' && type !== 'polyline' && painted.props.fill !== 'none',
-        fillTint: painted.tint,
-      });
-    }
+    if (painted) this.push({ shape: { type, ...geometry, ...painted }, bounds, transform: state.transform });
     if (type === 'line' || type === 'polyline' || type === 'path') {
       if (state.markerStart && ends.start) this.renderMarker(state.markerStart, ends.start, true, state);
       if (state.markerEnd && ends.end) this.renderMarker(state.markerEnd, ends.end, false, state);
@@ -1211,14 +1202,17 @@ class Converter {
     const own = this.state(shape, shapeAttrs, markerState);
     const fillDeclared = declared.has('fill') || this.declarations(marker, attrs).has('fill');
     const fill: Paint = fillDeclared ? own.fill : line.stroke;
-    const mapped = this.resolvePaint(fill, 'stroke', line);
-    const strokePaint = own.stroke.t === 'none' ? undefined : this.resolvePaint(own.stroke, 'stroke', line);
+    const mapped = this.resolvePaint(fill, line);
+    const strokePaint = own.stroke.t === 'none' ? undefined : this.resolvePaint(own.stroke, line);
     const props: Record<string, string | number> = {};
-    if (closed && mapped.role !== 'none') props.fill = mapped.role;
-    else props.fill = 'none';
-    const outline = !closed ? (strokePaint?.role !== 'none' && strokePaint ? strokePaint : mapped) : strokePaint;
-    if (outline && outline.role !== 'none') {
-      props.stroke = outline.role;
+    if (closed && mapped.color !== 'none') {
+      props.fill = mapped.color;
+      if (mapped.alpha < 1) props.fillOpacity = round(mapped.alpha);
+    } else props.fill = 'none';
+    const outline = !closed ? (strokePaint && strokePaint.color !== 'none' ? strokePaint : mapped) : strokePaint;
+    if (outline && outline.color !== 'none') {
+      props.stroke = outline.color;
+      if (outline.alpha < 1) props.strokeOpacity = round(outline.alpha);
       props.strokeWidth = round((own.strokeWidth ?? 1) * scale);
       if (own.linejoin) props.strokeLinejoin = own.linejoin;
       if (own.linecap) props.strokeLinecap = own.linecap;
@@ -1234,8 +1228,6 @@ class Converter {
       },
       bounds: boundsOf(points.flatMap((p) => [p.x, p.y])),
       transform: line.transform,
-      area: false,
-      fillTint: false,
     });
   }
 
@@ -1250,19 +1242,19 @@ class Converter {
       }
       return value;
     };
-    type Line = { x: number; y: number; text: string; state: State };
+    type Line = { x: number; y: number; state: State; parts: Array<{ text: string; state: State }> };
     const lines: Line[] = [];
     let current: Line = {
       x: (first('x', attrs) ?? 0) + (first('dx', attrs) ?? 0),
       y: (first('y', attrs) ?? 0) + (first('dy', attrs) ?? 0),
-      text: '',
       state,
+      parts: [],
     };
     const visit = (node: Element, nodeState: State, depth: number) => {
       if (depth > SVG_TO_RICH_VECTOR_LIMITS.depth) throw new ConversionStop('too-deep');
       for (const child of node.childNodes) {
         if (child.nodeName === '#text') {
-          current.text += (child as DefaultTreeAdapterTypes.TextNode).value;
+          current.parts.push({ text: (child as DefaultTreeAdapterTypes.TextNode).value, state: nodeState });
           continue;
         }
         if (!isElement(child)) continue;
@@ -1278,7 +1270,7 @@ class Converter {
             dy = first('dy', childAttrs);
           if (tag === 'tspan' && (x !== undefined || y !== undefined || dy !== undefined)) {
             lines.push(current);
-            current = { x: (x ?? current.x) + (dx ?? 0), y: (y ?? current.y) + (dy ?? 0), text: '', state: childState };
+            current = { x: (x ?? current.x) + (dx ?? 0), y: (y ?? current.y) + (dy ?? 0), state: childState, parts: [] };
           }
           visit(child, childState, depth + 1);
         } else if (tag === 'title' || tag === 'desc') continue;
@@ -1288,46 +1280,66 @@ class Converter {
     visit(element, state, 0);
     lines.push(current);
     for (const line of lines) {
-      const text = line.text.replace(/\s+/g, ' ').trim().slice(0, 1000);
+      const segments = this.textSegments(line.parts);
+      const text = segments.map((segment) => segment.text).join('');
       if (!text) continue;
-      const painted = this.paintProps(line.state, 'text');
+      const lead = segments.find((segment) => segment.text.trim())?.state ?? line.state;
+      const painted = this.paintProps({ ...line.state, fill: lead.fill, fillOpacity: lead.fillOpacity }, 'text');
       if (!painted) continue;
       const s = line.state;
       let y = line.y;
       if (s.baseline && /^(?:middle|central)$/.test(s.baseline)) y += s.fontSize * 0.35;
       else if (s.baseline && /^(?:hanging|text-before-edge|text-top|before-edge)$/.test(s.baseline)) y += s.fontSize * 0.8;
-      const shape: SvgVectorShape = { type: 'text', text, x: round(line.x), y: round(y), fontSize: round(s.fontSize), ...painted.props };
+      const shape: SvgVectorShape = { type: 'text', text, x: round(line.x), y: round(y), fontSize: round(s.fontSize), ...painted };
+      const runs = this.textRuns(segments);
+      if (runs) shape.runs = runs;
       if (s.fontWeight) shape.fontWeight = s.fontWeight;
       if (s.textAnchor) shape.textAnchor = s.textAnchor;
       if (s.letterSpacing !== undefined) shape.letterSpacing = round(s.letterSpacing);
       const width = text.length * s.fontSize * 0.6;
       const left = s.textAnchor === 'middle' ? line.x - width / 2 : s.textAnchor === 'end' ? line.x - width : line.x;
-      this.push({
-        shape,
-        bounds: [left, y - s.fontSize, left + width, y + s.fontSize * 0.25],
-        transform: s.transform,
-        area: false,
-        fillTint: false,
-        anchor: { x: line.x, y: y - s.fontSize * 0.35 },
-      });
+      this.push({ shape, bounds: [left, y - s.fontSize, left + width, y + s.fontSize * 0.25], transform: s.transform });
     }
   }
 
-  private tintLabeledAreas(viewBox: string): void {
-    const labels = this.emitted.filter((e) => e.anchor);
-    const [vx, vy, vw, vh] = viewBox.split(' ').map(Number);
-    for (const entry of this.emitted) {
-      if (!entry.area || !entry.bounds) continue;
-      const [x0, y0, x1, y1] = entry.bounds;
-      const labeled = labels.some(
-        (label) => label.transform === entry.transform && label.anchor!.x >= x0 && label.anchor!.x <= x1 && label.anchor!.y >= y0 && label.anchor!.y <= y1,
-      );
-      const covered = Math.max(0, Math.min(x1, vx + vw) - Math.max(x0, vx)) * Math.max(0, Math.min(y1, vy + vh) - Math.max(y0, vy));
-      const backdrop = !entry.transform && covered >= vw * vh * 0.8;
-      if (!entry.fillTint && !labeled && !backdrop) continue;
-      const current = typeof entry.shape.fillOpacity === 'number' ? entry.shape.fillOpacity : 1;
-      entry.shape.fillOpacity = round(current * 0.14);
+  private textSegments(parts: Array<{ text: string; state: State }>): Array<{ text: string; state: State }> {
+    const out: Array<{ text: string; state: State }> = [];
+    let length = 0;
+    for (const part of parts) {
+      let text = part.text.replace(/\s+/g, ' ');
+      if (out.length === 0 || out[out.length - 1].text.endsWith(' ')) text = text.replace(/^ /, '');
+      if (!text) continue;
+      text = text.slice(0, 1000 - length);
+      length += text.length;
+      out.push({ text, state: part.state });
+      if (length >= 1000) break;
     }
+    while (out.length) {
+      const last = out[out.length - 1];
+      last.text = last.text.replace(/ $/, '');
+      if (last.text) break;
+      out.pop();
+    }
+    return out;
+  }
+
+  private textRuns(segments: Array<{ text: string; state: State }>): SvgTextRun[] | undefined {
+    const runs: SvgTextRun[] = [];
+    for (const segment of segments) {
+      const fill = this.resolvePaint(segment.state.fill).color;
+      const last = runs[runs.length - 1];
+      if (last && (last.fill === fill || !segment.text.trim())) last.text += segment.text;
+      else if (!last && !segment.text.trim()) runs.push({ text: segment.text });
+      else if (last && last.fill === undefined) {
+        last.text += segment.text;
+        last.fill = fill;
+      } else runs.push({ text: segment.text, fill });
+    }
+    if (runs.length > 64) {
+      this.drop('text:runs', true);
+      return undefined;
+    }
+    return runs.length > 1 ? runs : undefined;
   }
 
   private viewBox(attrs: Map<string, string>): string {

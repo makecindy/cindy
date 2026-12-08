@@ -7,11 +7,20 @@ import { svgOriginalHtml } from '@/session/svgOriginalHtml';
 
 const clipboard = vi.hoisted(() => ({ writeClipboardText: vi.fn(async (_text: string) => undefined) }));
 const webViews = vi.hoisted(() => [] as Array<Record<string, any>>);
+const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
+const vectors = vi.hoisted(() => [] as Array<Record<string, any>>);
 
 vi.mock('react-native', () => ({
   View: ({ children, testID }: any) => <div data-testid={testID}>{children}</div>,
-  Pressable: ({ children, onPress, disabled, testID }: any) => (
-    <button data-testid={testID} disabled={disabled} onClick={onPress}>{children}</button>
+  Pressable: ({ children, onPress, disabled, testID, style }: any) => (
+    <button
+      data-testid={testID}
+      data-background={[style].flat(2).find((part: any) => part?.backgroundColor)?.backgroundColor}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {children}
+    </button>
   ),
   Modal: ({ children }: any) => <div data-testid="modal">{children}</div>,
   Alert: { alert: vi.fn() },
@@ -29,8 +38,8 @@ vi.mock('lucide-react-native', () => Object.fromEntries(['Copy', 'Download', 'Gr
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => <span data-testid={testID}>{children}</span> }));
 vi.mock('@/theme', () => ({
-  useTheme: () => ({ colors: {} }),
-  lightColors: { surface: '#ffffff', border: '#e5e5e5' },
+  useTheme: () => ({ colors: {}, mode: theme.mode }),
+  lightColors: { surface: '#ffffff', surfaceElevated: '#fffffc', border: '#e5e5e5' },
   darkColors: { surface: '#111111' },
   radius: {}, spacing: {}, textStyles: {},
 }));
@@ -47,7 +56,10 @@ vi.mock('@/session/PreviewChrome', () => ({
 }));
 vi.mock('@/session/RichAnswer', () => ({
   richPalette: () => ({}),
-  AnswerVector: ({ node }: any) => <svg data-testid="vector" data-shapes={node.props.shapes.length} />,
+  AnswerVector: (props: any) => {
+    vectors.push(props);
+    return <svg data-testid="vector" data-shapes={props.node.props.shapes.length} />;
+  },
 }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -57,6 +69,8 @@ beforeEach(() => {
   container = document.createElement('div');
   root = createRoot(container);
   webViews.length = 0;
+  vectors.length = 0;
+  theme.mode = 'light';
   clipboard.writeClipboardText.mockClear();
 });
 afterEach(() => act(() => root.unmount()));
@@ -148,5 +162,31 @@ describe('svgOriginalHtml', () => {
     const img = page.slice(page.indexOf('<img '));
     expect(img.match(/"/g)).toHaveLength(4);
     expect(page).not.toMatch(/<script/i);
+  });
+
+  it('keeps original colors in both modes and puts a light canvas under them in dark mode', async () => {
+    await render(drawable);
+    expect(byId('message.svgDrawing')!.hasAttribute('data-background')).toBe(false);
+    const light = vectors.at(-1)!;
+    expect(light.rawColors).toBe(true);
+    expect(light.node.props.shapes[0]).toMatchObject({ fill: '#2563eb' });
+    theme.mode = 'dark';
+    await render(drawable);
+    expect(byId('message.svgDrawing')!.getAttribute('data-background')).toBe('#fffffc');
+    expect(vectors.at(-1)!.node.props.shapes).toEqual(light.node.props.shapes);
+  });
+
+  it('lets an svg that supports day and night follow the theme without a canvas', async () => {
+    theme.mode = 'dark';
+    await render('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 3 L21 21"/></svg>');
+    expect(byId('message.svgDrawing')!.hasAttribute('data-background')).toBe(false);
+    expect(vectors.at(-1)!.node.props.shapes[0]).toMatchObject({ stroke: 'primary' });
+    const schemed = '<svg viewBox="0 0 10 10"><style>rect { fill: #111111 } @media (prefers-color-scheme: dark) { rect { fill: #eeeeee } }</style><rect width="5" height="5"/></svg>';
+    await render(schemed);
+    expect(byId('message.svgDrawing')!.hasAttribute('data-background')).toBe(false);
+    expect(vectors.at(-1)!.node.props.shapes[0]).toMatchObject({ fill: '#eeeeee' });
+    theme.mode = 'light';
+    await render(schemed);
+    expect(vectors.at(-1)!.node.props.shapes[0]).toMatchObject({ fill: '#111111' });
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { richVector, type RichPalette } from '../richAnswerVisual';
+import type { RichNode } from '../richAnswer';
 import {
   SVG_TO_RICH_VECTOR_LIMITS,
   formatSvgBytes,
@@ -21,22 +22,29 @@ const palette: RichPalette = {
   border: 'B',
 };
 
-function converted(source: string) {
-  const result = svgToRichVector(source);
+function converted(source: string, colorScheme: 'light' | 'dark' = 'light') {
+  const result = svgToRichVector(source, { colorScheme });
   if (!result.ok) throw new Error(`conversion failed: ${result.reason}`);
   return result;
 }
 
 function expectSurvivesRichVector(result: Extract<SvgToRichVectorResult, { ok: true }>) {
-  const vector = richVector({ id: 'svg', kind: 'svg', props: { viewBox: result.viewBox, shapes: result.shapes }, children: [] }, palette);
+  const vector = richVector(
+    { id: 'svg', kind: 'svg', props: { viewBox: result.viewBox, shapes: result.shapes }, children: [] },
+    palette,
+    { rawColors: true },
+  );
   expect(vector.viewBox).toBe(result.viewBox);
   expect(vector.shapes).toHaveLength(result.shapes.length);
   result.shapes.forEach((shape, index) => {
     const kept = vector.shapes[index];
     expect(kept.type).toBe(shape.type);
-    const { type: _type, text, ...props } = shape;
+    const { type: _type, text, runs, ...props } = shape;
     expect(Object.keys(kept.props).sort()).toEqual(Object.keys(props).sort());
+    for (const key of ['fill', 'stroke'] as const)
+      if (props[key] !== undefined) expect(kept.props[key]).toBe(props[key] === 'primary' ? 'P' : props[key]);
     if (shape.type === 'text') expect(kept.text).toBe(text);
+    expect(kept.runs).toEqual(runs);
   });
 }
 
@@ -47,20 +55,25 @@ describe('svgToRichVector — samples models draw', () => {
     expect(result.viewBox).toBe('0 0 520 160');
     expect(result.alt).toBe('Order flow');
     const rects = result.shapes.filter((s) => s.type === 'rect');
-    expect(rects.map((r) => r.stroke)).toEqual(['primary', 'success', 'warning']);
-    for (const rect of rects) expect(rect.fillOpacity).toBeLessThan(0.2);
+    expect(rects.map((r) => [r.fill, r.stroke])).toEqual([
+      ['#e3f2fd', '#1976d2'],
+      ['#e8f5e9', '#388e3c'],
+      ['#fff3e0', '#f57c00'],
+    ]);
+    for (const rect of rects) expect(rect.fillOpacity).toBeUndefined();
     const texts = result.shapes.filter((s) => s.type === 'text');
     expect(texts.map((t) => t.text)).toEqual(['Start', 'Process', 'Done']);
-    expect(texts.every((t) => t.fill === 'primary' && t.textAnchor === 'middle')).toBe(true);
+    expect(texts.every((t) => t.fill === '#333333' && t.textAnchor === 'middle')).toBe(true);
     const path = result.shapes.find((s) => s.type === 'path')!;
     expect(path.d).toBe('M320 80 L386 80');
     const arrows = result.shapes.filter((s) => s.type === 'polygon');
     expect(arrows).toHaveLength(2);
     expect(arrows[0].points).toBe('176,73 196,80 176,87');
     expect(arrows[1].points).toBe('366,73 386,80 366,87');
-    expect(arrows.every((a) => a.fill === 'primary')).toBe(true);
+    expect(arrows.every((a) => a.fill === '#333333')).toBe(true);
     expect(result.dropped).toEqual([]);
-    expect(result.lossy).toBe(true);
+    expect(result.lossy).toBe(false);
+    expect(result.themed).toBe(false);
   });
 
   it('inlines classes, expands use/symbol and keeps transforms in parent → child order', () => {
@@ -69,7 +82,7 @@ describe('svgToRichVector — samples models draw', () => {
     expect(result.viewBox).toBe('0 0 400 220');
     const rects = result.shapes.filter((s) => s.type === 'rect');
     expect(rects).toHaveLength(2);
-    expect(rects[0]).toMatchObject({ fill: 'none', stroke: 'primary', strokeWidth: 1.5 });
+    expect(rects[0]).toMatchObject({ fill: '#ffffff', stroke: '#555555', strokeWidth: 1.5 });
     expect(rects[0].transform).toBe('translate(20 20) scale(2) translate(0 0)');
     expect(rects[1].transform).toBe('translate(20 20) translate(140 0) scale(2) translate(0 0)');
     const ellipse = result.shapes.find((s) => s.type === 'ellipse')!;
@@ -80,36 +93,36 @@ describe('svgToRichVector — samples models draw', () => {
       ['API', 12, 'bold', 'middle'],
     ]);
     const link = result.shapes.find((s) => s.type === 'path')!;
-    expect(link).toMatchObject({ stroke: 'tertiary', strokeDasharray: '4 2', fill: 'none' });
+    expect(link).toMatchObject({ stroke: '#999999', strokeDasharray: '4 2', fill: 'none' });
     expect(result.dropped).toContain('css:selector');
     expect(result.lossy).toBe(true);
   });
 
-  it('keeps ring segments, dashes and hue roles of a donut chart', () => {
+  it('keeps ring segments, dashes and original colors of a donut chart', () => {
     const result = converted(samples.donutChart);
     expectSurvivesRichVector(result);
     const rings = result.shapes.filter((s) => s.type === 'circle');
-    expect(rings.map((r) => r.stroke)).toEqual(['success', 'warning', 'danger']);
+    expect(rings.map((r) => r.stroke)).toEqual(['#4caf50', '#ff9800', '#f44336']);
     expect(rings.every((r) => r.transform === 'rotate(-90 100 100)' && r.strokeWidth === 30)).toBe(true);
     expect(rings.map((r) => r.strokeDasharray)).toEqual(['220 440', '0 220 120 220', '0 340 100 100']);
     expect(result.dropped).not.toContain('property:stroke-dashoffset');
     expect(result.lossy).toBe(false);
     const label = result.shapes.find((s) => s.type === 'text')!;
-    expect(label).toMatchObject({ text: '68%', fill: 'primary', fontWeight: '600', y: 107 });
+    expect(label).toMatchObject({ text: '68%', fill: '#000000', fontWeight: '600', y: 107 });
   });
 
-  it('draws a bar chart solid and sizes it from width/height', () => {
+  it('keeps blue bars blue and sizes the chart from width/height', () => {
     const result = converted(samples.barChart);
     expectSurvivesRichVector(result);
     expect(result.viewBox).toBe('0 0 300 200');
     const bars = result.shapes.filter((s) => s.type === 'rect');
-    expect(bars.every((b) => b.fill === 'primary' && b.fillOpacity === undefined)).toBe(true);
-    expect(result.shapes.find((s) => s.type === 'line')).toMatchObject({ stroke: 'tertiary' });
-    expect(result.shapes.filter((s) => s.type === 'text').every((t) => t.fill === 'secondary')).toBe(true);
+    expect(bars.every((b) => b.fill === '#2196f3' && b.fillOpacity === undefined)).toBe(true);
+    expect(result.shapes.find((s) => s.type === 'line')).toMatchObject({ stroke: '#cccccc' });
+    expect(result.shapes.filter((s) => s.type === 'text').every((t) => t.fill === '#666666')).toBe(true);
     expect(result.lossy).toBe(false);
   });
 
-  it('maps a currentColor icon to primary with inherited stroke settings', () => {
+  it('draws a currentColor icon in the theme text color and marks it as following the theme', () => {
     const result = converted(samples.monochromeIcon);
     expectSurvivesRichVector(result);
     expect(result.shapes).toHaveLength(2);
@@ -118,16 +131,64 @@ describe('svgToRichVector — samples models draw', () => {
     expect(result.shapes[0].d).toBe('M3 9 l9 -7 l9 7 v11 a2 2 0 0 1 -2 2 H5 a2 2 0 0 1 -2 -2 z');
     expect(result.lossy).toBe(false);
     expect(result.dropped).toEqual([]);
+    expect(result.themed).toBe(true);
   });
 
-  it('takes the first gradient stop and reports dropped gradients and filters', () => {
+  it('treats currentColor pinned by the svg color property as an ordinary color', () => {
+    const result = converted(samples.themedByCurrentColorOverride);
+    expect(result.shapes[0]).toMatchObject({ fill: '#336699' });
+    expect(result.themed).toBe(false);
+    const viaStyle = converted('<svg viewBox="0 0 10 10"><style>svg { color: red }</style><rect width="5" height="5" fill="currentColor"/></svg>');
+    expect(viaStyle.shapes[0]).toMatchObject({ fill: '#ff0000' });
+    expect(viaStyle.themed).toBe(false);
+  });
+
+  it('reads prefers-color-scheme rules for the current mode and ignores other media', () => {
+    const light = converted(samples.prefersColorScheme, 'light');
+    const dark = converted(samples.prefersColorScheme, 'dark');
+    expectSurvivesRichVector(light);
+    expectSurvivesRichVector(dark);
+    expect(light.themed).toBe(true);
+    expect(dark.themed).toBe(true);
+    expect(light.shapes[0]).toMatchObject({ type: 'rect', fill: '#f5f5f5', stroke: '#333333' });
+    expect(dark.shapes[0]).toMatchObject({ type: 'rect', fill: '#222222', stroke: '#dddddd' });
+    expect(light.shapes[1]).toMatchObject({ type: 'text', fill: '#111111' });
+    expect(dark.shapes[1]).toMatchObject({ type: 'text', fill: '#eeeeee' });
+    expect(light.dropped).toContain('css:at-rule');
+    const printOnly = converted('<svg viewBox="0 0 10 10"><style>@media print { rect { fill: #f00 } }</style><rect width="5" height="5" fill="#00f"/></svg>');
+    expect(printOnly.shapes[0]).toMatchObject({ fill: '#0000ff' });
+    expect(printOnly.themed).toBe(false);
+  });
+
+  it('keeps every color of an svg without day and night support the same in both modes', () => {
+    for (const source of Object.values(samples.paletteEdges)) {
+      const light = converted(source, 'light');
+      const dark = converted(source, 'dark');
+      expectSurvivesRichVector(light);
+      expect(light.themed).toBe(false);
+      expect(dark).toEqual(light);
+    }
+    const plain = converted(samples.paletteEdges.whiteCanvasBlackText);
+    expect(plain.shapes[0]).toMatchObject({ type: 'rect', width: 320, height: 170, fill: '#ffffff' });
+    expect(plain.shapes[0].fillOpacity).toBeUndefined();
+    expect(plain.shapes.find((s) => s.text === '月度用户 (#000)')).toMatchObject({ fill: '#000000' });
+    expect(plain.shapes.filter((s) => s.type === 'line').map((s) => s.stroke)).toEqual(['#cccccc', '#eeeeee']);
+    expect(plain.lossy).toBe(false);
+    const buttons = converted(samples.paletteEdges.whiteTextOnColor);
+    expect(buttons.shapes.filter((s) => s.type === 'text').map((s) => s.fill)).toEqual(['#ffffff', '#ffffff', '#111827']);
+    const dark = converted(samples.paletteEdges.ownDarkBackground);
+    expect(dark.shapes[0]).toMatchObject({ fill: '#111111' });
+  });
+
+  it('averages gradient stops and reports dropped gradients and filters', () => {
     const result = converted(samples.gradientIllustration);
     expectSurvivesRichVector(result);
     const [sky, sun, hill] = result.shapes;
-    expect(sky).toMatchObject({ type: 'rect', fill: 'primary', fillOpacity: 0.14 });
-    expect(sun).toMatchObject({ type: 'circle', fill: 'warning' });
+    expect(sky).toMatchObject({ type: 'rect', fill: '#c3e7f5' });
+    expect(sky.fillOpacity).toBeUndefined();
+    expect(sun).toMatchObject({ type: 'circle', fill: '#ffb228' });
     expect(sun.fillOpacity).toBeUndefined();
-    expect(hill).toMatchObject({ type: 'path', fill: 'success' });
+    expect(hill).toMatchObject({ type: 'path', fill: '#66bb6a' });
     expect(hill.fillOpacity).toBeUndefined();
     expect(result.dropped).toEqual(expect.arrayContaining(['paint:gradient', 'property:filter']));
     expect(result.lossy).toBe(true);
@@ -137,8 +198,9 @@ describe('svgToRichVector — samples models draw', () => {
     const source = (stop: string) =>
       `<svg viewBox="0 0 10 10"><defs><radialGradient id="g"><stop offset="0" ${stop}/></radialGradient></defs>` +
       '<circle cx="5" cy="5" r="4" fill="url(#g)"/></svg>';
-    expect(converted(source('stop-color="#FFD54F"')).shapes[0]).toMatchObject({ fill: 'warning' });
-    expect(converted(source('stop-color="#e53935"')).shapes[0]).toMatchObject({ fill: 'danger' });
+    expect(converted(source('stop-color="#FFD54F"')).shapes[0]).toMatchObject({ fill: '#ffd54f' });
+    expect(converted(source('stop-color="#e53935"')).shapes[0]).toMatchObject({ fill: '#e53935' });
+    expect(converted(source('stop-color="#e53935" stop-opacity="0.5"')).shapes[0]).toMatchObject({ fill: '#e53935', fillOpacity: 0.5 });
     expect(svgToRichVector(source('stop-color="#FFD54F" stop-opacity="0"'))).toEqual({ ok: false, reason: 'no-shapes' });
   });
 
@@ -153,7 +215,7 @@ describe('svgToRichVector — samples models draw', () => {
     expect(round.dropped).toContain('property:stroke-dashoffset');
   });
 
-  it('splits positioned tspans into lines and keeps inline tspans on one line', () => {
+  it('splits positioned tspans into lines and keeps the color of each inline tspan', () => {
     const result = converted(samples.multiColorChart);
     expectSurvivesRichVector(result);
     const texts = result.shapes.filter((s) => s.type === 'text');
@@ -162,9 +224,15 @@ describe('svgToRichVector — samples models draw', () => {
       ['Line one', 200, 110],
       ['Line two', 200, 122],
     ]);
+    expect(texts[0].runs).toEqual([
+      { text: 'North ', fill: '#3f51b5' },
+      { text: 'South', fill: '#9c27b0' },
+    ]);
+    expect(texts[0].fill).toBe('#3f51b5');
+    expect(texts[1].runs).toBeUndefined();
     const strokes = result.shapes.filter((s) => s.type === 'polyline').map((s) => s.stroke);
-    expect(strokes).toEqual(['primary', 'primary', 'success']);
-    expect(result.lossy).toBe(true);
+    expect(strokes).toEqual(['#3f51b5', '#9c27b0', '#009688']);
+    expect(result.lossy).toBe(false);
   });
 });
 
@@ -221,8 +289,8 @@ describe('svgToRichVector — hostile input', () => {
   });
 
   it('draws the harmless part of a hostile svg', () => {
-    expect(converted(samples.malicious.script).shapes).toEqual([{ type: 'rect', x: 0, y: 0, width: 5, height: 5, fill: 'primary' }]);
-    expect(converted(samples.malicious.styleUrl).shapes[0]).toMatchObject({ fill: 'primary', stroke: 'danger' });
+    expect(converted(samples.malicious.script).shapes).toEqual([{ type: 'rect', x: 0, y: 0, width: 5, height: 5, fill: '#000000' }]);
+    expect(converted(samples.malicious.styleUrl).shapes[0]).toMatchObject({ fill: '#000000', stroke: '#ff0000' });
     expect(converted(samples.malicious.useCycle).shapes).toHaveLength(1);
     expect(converted(samples.malicious.breakout).shapes).toHaveLength(1);
     expect(svgToRichVector(samples.malicious.deepNesting)).toEqual({ ok: false, reason: 'too-deep' });
@@ -260,5 +328,28 @@ describe('svg fence helpers', () => {
     expect(text).toContain('xmlns="http://www.w3.org/2000/svg"');
     expect(text).toContain('xmlns:xlink="http://www.w3.org/1999/xlink"');
     expect(decodeURIComponent(svgDataUrl(samples.flowchartWithArrows).split(',').slice(1).join(','))).toBe(samples.flowchartWithArrows);
+  });
+});
+
+describe('richVector color input', () => {
+  const node = (shape: Record<string, unknown>): RichNode => ({ id: 'v', kind: 'svg', props: { viewBox: '0 0 10 10', shapes: [shape] }, children: [] });
+  const text = { type: 'text', x: 0, y: 5, text: 'ab', fill: '#123456', runs: [{ text: 'a', fill: '#abcdef' }, { text: 'b' }] };
+
+  it('keeps cindy-ui answers on theme roles only', () => {
+    const [shape] = richVector(node({ type: 'rect', width: 5, height: 5, fill: '#ff0000', stroke: 'danger' }), palette).shapes;
+    expect(shape.props).toEqual({ width: 5, height: 5, stroke: 'D' });
+    const [label] = richVector(node(text), palette).shapes;
+    expect(label.props.fill).toBeUndefined();
+    expect(label.runs).toBeUndefined();
+  });
+
+  it('accepts exact hex colors and text runs only for svg code blocks', () => {
+    const [shape] = richVector(node({ type: 'rect', width: 5, height: 5, fill: '#FF0000', stroke: 'primary' }), palette, { rawColors: true }).shapes;
+    expect(shape.props).toEqual({ width: 5, height: 5, fill: '#ff0000', stroke: 'P' });
+    for (const bad of ['red', '#fff', 'url(#a)', 'rgb(0,0,0)', '#12345678', 'var(--x)'])
+      expect(richVector(node({ type: 'rect', width: 5, height: 5, fill: bad }), palette, { rawColors: true }).shapes[0].props.fill).toBeUndefined();
+    const [label] = richVector(node(text), palette, { rawColors: true }).shapes;
+    expect(label.props.fill).toBe('#123456');
+    expect(label.runs).toEqual([{ text: 'a', fill: '#abcdef' }, { text: 'b' }]);
   });
 });

@@ -29,9 +29,31 @@ const hostile = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" on
   <image href="https://example.invalid/track.png" width="10" height="10"/>
   <circle cx="90" cy="30" r="20" fill="#16a34a"/>
 </svg>`;
+const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="96" height="96" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+  <polyline points="9 22 9 12 15 12 15 22"/>
+</svg>`;
+const scheme = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80" width="240" height="80">
+  <style>
+    .box { fill: #F5F5F5; stroke: #333333; }
+    .label { fill: #111111; font-size: 16px; }
+    @media (prefers-color-scheme: dark) { .box { fill: #2A2A2A; stroke: #DDDDDD; } .label { fill: #EEEEEE; } }
+  </style>
+  <rect class="box" x="4" y="4" width="232" height="72" rx="10"/>
+  <text class="label" x="120" y="46" text-anchor="middle">Follows day and night</text>
+</svg>`;
+const legend = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 120" width="440" height="240">
+  <polyline points="10,100 60,60 110,80 160,30 210,50" fill="none" stroke="#3F51B5" stroke-width="2"/>
+  <polyline points="10,90 60,95 110,50 160,70 210,20" fill="none" stroke="#9C27B0" stroke-width="2"/>
+  <polyline points="10,70 60,40 110,90 160,60 210,80" fill="none" stroke="#009688" stroke-width="2"/>
+  <text x="10" y="15" font-size="10"><tspan fill="#3F51B5">North</tspan> <tspan fill="#9C27B0">South</tspan> <tspan fill="#009688">West</tspan></text>
+</svg>`;
 const broken = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><title>Nothing to draw</title></svg>';
 
 const drawing = (page) => page.locator('[data-chat-svg-block] svg[data-chat-rich-svg]');
+const frame = (page) => page.locator('[data-chat-svg-drawing]');
+const fillOf = (locator) => locator.evaluate((node) => getComputedStyle(node).fill);
+const strokeOf = (locator) => locator.evaluate((node) => getComputedStyle(node).stroke);
 const sourceCode = (page) => page.locator('[data-chat-svg-block] code.language-svg');
 const button = async (scope, ui, key) => scope.getByRole('button', { name: await ui.t(key), exact: true });
 const viewOriginal = async (page, ui) =>
@@ -97,6 +119,9 @@ export default {
     'too-large': { about: 'A fence over the size limit shows source instead of a truncated picture', data: { tooLarge: true } },
     lossy: { about: 'Gradients and filters draw approximately with a hint that opens the original', data: { source: gradient } },
     hostile: { about: 'Scripts, handlers, links and foreign content never run, inline or in the original', data: { source: hostile } },
+    'current-color': { about: 'A currentColor icon follows the theme text color with no canvas', data: { source: icon } },
+    'color-scheme': { about: 'prefers-color-scheme rules pick the light or dark colors with no canvas', data: { source: scheme } },
+    legend: { about: 'Original colors stay, including each colored tspan of a legend line', data: { source: legend } },
   },
   async check(page, ui) {
     await captureClipboard(page);
@@ -131,6 +156,32 @@ export default {
       return;
     }
     await drawing(page).waitFor();
+    if (ui.case === 'current-color' || ui.case === 'color-scheme') {
+      assert.equal(await frame(page).getAttribute('data-svg-canvas'), null, 'a day and night svg has no canvas');
+      if (ui.case === 'current-color') {
+        const text = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--text-primary').trim());
+        const path = drawing(page).locator('path');
+        assert.ok((await path.getAttribute('style')).includes('var(--text-primary)'), `icon stroke follows the theme (${text})`);
+      } else {
+        const dark = ui.theme === 'dark';
+        assert.equal(await fillOf(drawing(page).locator('rect')), dark ? 'rgb(42, 42, 42)' : 'rgb(245, 245, 245)');
+        assert.equal(await fillOf(drawing(page).locator('text')), dark ? 'rgb(238, 238, 238)' : 'rgb(17, 17, 17)');
+      }
+      await ui.capture('themed');
+      return;
+    }
+    if (ui.case === 'legend') {
+      const spans = drawing(page).locator('text tspan');
+      assert.equal(await spans.count(), 3);
+      assert.deepEqual(
+        await Promise.all([0, 1, 2].map((index) => fillOf(spans.nth(index)))),
+        ['rgb(63, 81, 181)', 'rgb(156, 39, 176)', 'rgb(0, 150, 136)'],
+      );
+      assert.equal(await strokeOf(drawing(page).locator('polyline').first()), 'rgb(63, 81, 181)');
+      assert.equal(await frame(page).getAttribute('data-svg-canvas'), ui.theme === 'dark' ? 'light' : null);
+      await ui.capture('legend');
+      return;
+    }
     if (ui.case === 'lossy') {
       const hint = page.getByText(await ui.t('chat.svg.lossyHint'), { exact: true });
       await hint.waitFor();
@@ -152,6 +203,10 @@ export default {
       return;
     }
     assert.equal(await drawing(page).getAttribute('aria-label'), 'Order flow');
+    assert.equal(await fillOf(drawing(page).locator('rect').first()), 'rgb(227, 242, 253)', 'original colors in every theme');
+    assert.equal(await frame(page).getAttribute('data-svg-canvas'), ui.theme === 'dark' ? 'light' : null);
+    if (ui.theme === 'dark')
+      assert.equal(await frame(page).evaluate((node) => getComputedStyle(node).backgroundColor), 'rgb(253, 253, 248)');
     assert.equal(await (await button(page, ui, 'chat.svg.viewImage')).count(), 0);
     await (await button(page, ui, 'chat.svg.viewSource')).click();
     await sourceCode(page).waitFor();
