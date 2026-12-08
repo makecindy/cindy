@@ -152,6 +152,7 @@ interface RewindContext {
   codexUserMessages?: CodexRewindUserMessage[];
   preserveMessageUuid?: string;
   savepointRewind?: true;
+  rebuildNativeContext?: true;
   detached?: true;
 }
 
@@ -337,14 +338,8 @@ async function loadRewindContext(
       ),
     )
     .limit(1);
-  if (boundaryAfterTarget) {
-    throw rewindError(
-      'REWIND_UNSUPPORTED_HISTORY',
-      '目标消息在引擎切换或会话重建边界之前,当前引擎的会话历史无法回滚到那里',
-    );
-  }
 
-  if (agentKind === 'acp') {
+  if (agentKind === 'acp' || boundaryAfterTarget) {
     const tailTurns = await loadTailUserTurns(sessionId, target);
     const targetStillVisible = tailTurns.some((row) => row.rowid === target.rowid);
     if (!targetStillVisible) {
@@ -352,7 +347,7 @@ async function loadRewindContext(
     }
     const codexUserMessages = tailTurns.map((row) => ({ clientId: row.clientId, createdAt: row.createdAt }));
     log.debug(
-      `[rewind] acp sessionId=${sessionId.slice(0, 8)} clientId=${clientId} target.createdAt=${target.createdAt} tailTurns=${tailTurns.length} detached=${detached}`,
+      `[rewind] native context rebuild agent=${agentKind} sessionId=${sessionId.slice(0, 8)} clientId=${clientId} target.createdAt=${target.createdAt} tailTurns=${tailTurns.length} crossesNativeBoundary=${Boolean(boundaryAfterTarget)} detached=${detached}`,
     );
     return {
       targetCreatedAt: target.createdAt,
@@ -360,7 +355,8 @@ async function loadRewindContext(
       targetMessageId: target.id,
       targetClientId: target.clientId,
       ...(queuedBatchMessages ? { queuedBatchMessages } : {}),
-      agentKind: 'acp',
+      agentKind,
+      rebuildNativeContext: true,
       codexUserMessages,
       workDir: makerSession?.workDir ?? detachedRow?.workingDir ?? undefined,
       remoteHostId: makerSession?.remoteHostId ?? detachedRow?.remoteHostId ?? null,
@@ -491,7 +487,7 @@ export async function previewRewindAtMessage(
 
 async function previewRewindContext(sessionId: string, clientId: string, ctx: RewindContext): Promise<RewindFilesResult> {
   const makerSession = getMaker().getSession(sessionId);
-  if (ctx.agentKind === 'acp') {
+  if (ctx.rebuildNativeContext) {
     const workDir = makerSession?.workDir ?? ctx.workDir;
     if (!workDir) {
       return { canRewind: true, conversationOnly: true, filesChanged: [], insertions: 0, deletions: 0 };
@@ -875,7 +871,7 @@ export async function commitRewindAtMessage(
   let nativeForkAnchorSessionMap: Array<[string, string]> | undefined;
   let nativeContextReset: RewindCommitArgs['nativeContextReset'];
   let expectedClearedAt: number | null = null;
-  if (ctx.agentKind === 'acp') {
+  if (ctx.rebuildNativeContext) {
     expectedClearedAt = await rereadSessionClearedAt(sessionId);
     await assertClearGenerationUnchanged(sessionId, expectedClearedAt, ctx.targetCreatedAt);
     nativeContextReset = await buildNativeContextReset(sessionId, ctx);
@@ -894,7 +890,7 @@ export async function commitRewindAtMessage(
       });
       await assertTaskActionCurrent();
       const onCompensationError = (compErr: unknown, execution: { rollbackCommit: string | null }) => {
-        log.error('[rewind commit] acp file rewind compensation failed', {
+        log.error(`[rewind commit] ${ctx.agentKind} native context rebuild file rewind compensation failed`, {
           sessionId,
           rollbackCommit: execution.rollbackCommit,
           error: compErr instanceof Error ? compErr.message : String(compErr),
