@@ -656,7 +656,11 @@ export function createBotGroupRemoteResourceProvider(
           }
           if (!current.chatServer || typeof input.messageId !== 'string')
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
-          const receipt = await current.chatServer.manage({ groupId, action: { type: 'read', messageId: input.messageId } });
+          const { failureReadAt } = input;
+          if (failureReadAt !== undefined && (typeof failureReadAt !== 'number' || !Number.isSafeInteger(failureReadAt) || failureReadAt < 0))
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const receipt = await current.chatServer.manage({ groupId, action: { type: 'read', messageId: input.messageId,
+            ...(failureReadAt !== undefined ? { failureReadAt } : {}) } });
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [] };
         }

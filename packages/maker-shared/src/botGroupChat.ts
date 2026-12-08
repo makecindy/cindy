@@ -1000,6 +1000,7 @@ export interface BotGroupDetail extends BotGroupSummary {
   messages: BotGroupMessageView[];
   supportsMessageReaders?: boolean;
   executionFailures?: BotGroupExecutionFailureView[];
+  latestFailureAt?: number;
   threadShareUpdates?: Record<string, BotGroupThreadShareView>;
   threadShareVersion?: number;
   hasMoreBefore: boolean;
@@ -1394,7 +1395,7 @@ export interface ChatInvitePreview {
   publicAddress?: string;
 }
 export type ChatGroupAction =
-  | { type: 'read'; messageId: string; conversationKind?: 'direct' }
+  | { type: 'read'; messageId: string; conversationKind?: 'direct'; failureReadAt?: number }
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
