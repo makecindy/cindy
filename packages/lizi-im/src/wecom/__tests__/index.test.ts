@@ -293,6 +293,25 @@ describe("WecomIM routing and ownership", () => {
     await im.dispose();
   });
 
+  it('delivers a background conclusion without taking the adjacent inbound reply frame', async () => {
+    const { host, secrets } = createHost();
+    secrets.set('wecom-owner-user-id', 'owner');
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    try {
+      await im.init();
+      const frame = message({ id: 'next', sender: 'owner', text: 'new question' });
+      client.emit('message.text', frame);
+      await flush();
+      const stream = await im.startStreamingText('owner', undefined, { activeOnly: true });
+      await stream.finalize('background conclusion');
+      expect(client.replyStream).not.toHaveBeenCalled();
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      await im.beginReply('owner');
+      expect(client.replyStream).toHaveBeenCalledWith(frame, expect.any(String), ' ', false);
+    } finally { await im.dispose(); }
+  });
+
   it("keeps later inbound frames available while terminal attachments use active send", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");

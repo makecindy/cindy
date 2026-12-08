@@ -702,7 +702,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   async startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; turn?: OutboundTurnToken },
+    opts?: { threadTs?: string; turn?: OutboundTurnToken; activeOnly?: boolean },
   ): Promise<StreamingTextHandle> {
     const client = this.requireConnectedClient();
     const generation = this.generation;
@@ -713,7 +713,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           (activeTurn) => activeTurn.userId === userId,
         );
     if (turn && claimFrame) turn.claimed = true;
-    const frame = claimFrame ? this.claimOldestFrame(userId) : null;
+    const frame = claimFrame && !opts?.activeOnly ? this.claimOldestFrame(userId) : null;
     const streamId = randomUUID();
     const initialText = initial?.trim()
       ? stripXdtForStreaming(initial.trim())
@@ -835,6 +835,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         this.clearStreamTimers(state);
         this.activeStreams.delete(streamId);
         await state.inFlight.catch(() => undefined);
+        if (opts?.activeOnly && !this.isCurrent(client, generation)) return;
         await this.deliverTerminalPayload(
           {
             userId,
