@@ -483,6 +483,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       && (route === this.legacy || this.legacyOptions?.probeForPeer?.(dst)
         || (this.legacyPrefersPrimary.get(dst) === 'capability-only' && !super.isLinkReady(dst) && this.legacyOptions?.useForPeer(dst)))) {
       return this.legacy.openLink(dst, payload, timeoutMs, options).then((accepted) => {
+        options?.preSend?.();
         if (this.legacyOptions?.prefersPrimary?.(accepted) ?? (this.legacyOptions?.primaryCapability && accepted.capabilities?.includes(this.legacyOptions.primaryCapability))) {
           this.legacyRoutes.delete(dst); this.notePrimaryPreference(dst, accepted);
           this.routePresence(dst);

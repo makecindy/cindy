@@ -3487,6 +3487,10 @@ export class DeviceLinkClient {
         if (p?.dst && env.src !== p.dst) return true;
         if (p && p.expectKind === env.kind) {
           if (env.kind === 'link-accept' && env.src) {
+            try { p.preSend?.(); } catch (error) {
+              this.rejectPendingPreSend(env.src, env.id!, p, error);
+              return true;
+            }
             const accepted = env.payload as LinkAcceptPayload | undefined;
             this.setPeerCapabilities(
               env.src,
