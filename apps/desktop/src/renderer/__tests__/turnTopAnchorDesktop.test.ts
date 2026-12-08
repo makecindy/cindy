@@ -124,10 +124,8 @@ describe('turnTopAnchorDesktop', () => {
 
     it('picks only the latest turn\'s first assistant answer in multi-turn history', () => {
       const items: RenderItem[] = [
-        // Turn 1
         createMessageItem('user-1', { role: 'user', content: 'Turn 1 prompt' }),
         createMessageItem('assistant-1', { role: 'assistant', content: 'Turn 1 answer' }),
-        // Turn 2
         createMessageItem('user-2', { role: 'user', content: 'Turn 2 prompt' }),
         createToolSegmentItem('tool-seg-2'),
         createMessageItem('assistant-2a', { role: 'assistant', content: 'Turn 2 answer first paragraph' }),
@@ -176,9 +174,6 @@ describe('turnTopAnchorDesktop', () => {
 
   describe('clamping math integration with computePinnedScrollTop', () => {
     it('short reply stays at bottom', () => {
-      // scrollHeight = 600, clientHeight = 500, maxScrollTop = 100.
-      // Reply top is near bottom at 450px: anchorScrollTop = 450 - 16 = 434px.
-      // Since maxScrollTop (100) < anchorScrollTop (434), clamped at bottom.
       const result = computePinnedScrollTop({
         scrollHeight: 600,
         clientHeight: 500,
@@ -191,9 +186,6 @@ describe('turnTopAnchorDesktop', () => {
     });
 
     it('short reply with tall footer/queue stays at bottom when replyHeightPx is measured', () => {
-      // scrollHeight = 2500, clientHeight = 600, maxScrollTop = 1900.
-      // Reply starts at 400px, but its measured height is only 50px (fits easily in 600 - 16 = 584px).
-      // A tall queued message / footer / MCP notification follows it.
       const result = computePinnedScrollTop({
         scrollHeight: 2500,
         clientHeight: 600,
@@ -207,10 +199,6 @@ describe('turnTopAnchorDesktop', () => {
     });
 
     it('long reply exceeding viewport clamps at line 1 with 16px top padding', () => {
-      // scrollHeight = 2500, clientHeight = 600, maxScrollTop = 1900.
-      // Reply starts at 400px and extends to 2500px (> viewport).
-      // anchorScrollTop = 400 - 16 = 384px.
-      // maxScrollTop (1900) > anchorScrollTop (384) -> pins to line 1 (384px).
       const result = computePinnedScrollTop({
         scrollHeight: 2500,
         clientHeight: 600,
@@ -226,7 +214,6 @@ describe('turnTopAnchorDesktop', () => {
       const replyKey = 'assistant-long-reply';
       let explicitBottomOverrideKey: string | null = null;
 
-      // Initially, no override: long reply is clamped to top.
       const initialPin = computePinnedScrollTop({
         scrollHeight: 2500,
         clientHeight: 600,
@@ -236,7 +223,6 @@ describe('turnTopAnchorDesktop', () => {
       expect(initialPin.anchoredAtTop).toBe(true);
       expect(initialPin.scrollTop).toBe(384);
 
-      // User clicks JumpToBottom or scrolls to bottom -> sets override
       explicitBottomOverrideKey = replyKey;
       const overridenPin = computePinnedScrollTop({
         scrollHeight: 2500,
@@ -245,14 +231,13 @@ describe('turnTopAnchorDesktop', () => {
         allowTopAnchor: explicitBottomOverrideKey !== replyKey,
       });
       expect(overridenPin.anchoredAtTop).toBe(false);
-      expect(overridenPin.scrollTop).toBe(1900); // 2500 - 600 = 1900
+      expect(overridenPin.scrollTop).toBe(1900);
     });
 
     it('new user send / turn transition resets override', () => {
       const prevReplyKey = 'assistant-turn-1';
       let explicitBottomOverrideKey: string | null = prevReplyKey;
 
-      // When next reply arrives for a new turn:
       const nextReplyKey = 'assistant-turn-2';
       if (shouldResetTurnTopOverride(prevReplyKey, nextReplyKey)) {
         explicitBottomOverrideKey = null;
@@ -260,7 +245,6 @@ describe('turnTopAnchorDesktop', () => {
 
       expect(explicitBottomOverrideKey).toBeNull();
 
-      // Now top anchoring is re-enabled for the new turn
       const nextPin = computePinnedScrollTop({
         scrollHeight: 3000,
         clientHeight: 600,

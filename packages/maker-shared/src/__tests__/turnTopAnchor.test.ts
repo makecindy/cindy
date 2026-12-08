@@ -47,7 +47,6 @@ describe('turnTopAnchor', () => {
     });
 
     it('skips progress assistant before work and picks final assistant', () => {
-      // user -> assistant(progress) -> work -> assistant(final)
       const items: TurnReplyCandidate[] = [
         { key: 'u1', kind: 'user' },
         { key: 'a-progress', kind: 'assistant' },
@@ -58,7 +57,6 @@ describe('turnTopAnchor', () => {
     });
 
     it('returns null when work is still running after progress assistant', () => {
-      // user -> assistant(progress) -> work (still running)
       const items: TurnReplyCandidate[] = [
         { key: 'u1', kind: 'user' },
         { key: 'a-progress', kind: 'assistant' },
@@ -68,7 +66,6 @@ describe('turnTopAnchor', () => {
     });
 
     it('picks first assistant after work and ignores trailing other metadata', () => {
-      // user -> work -> assistant(final1) -> assistant(final2) -> other(meta)
       const items: TurnReplyCandidate[] = [
         { key: 'u1', kind: 'user' },
         { key: 'w1', kind: 'work' },
@@ -144,7 +141,6 @@ describe('turnTopAnchor', () => {
         allowTopAnchor: true,
       });
 
-      // maxScrollTop = 1200; anchorScrollTop = 500 - 16 = 484
       expect(result).toEqual({
         scrollTop: 484,
         anchoredAtTop: true,
@@ -160,7 +156,6 @@ describe('turnTopAnchor', () => {
         allowTopAnchor: true,
       });
 
-      // anchorScrollTop = 500 - 32 = 468
       expect(result).toEqual({
         scrollTop: 468,
         anchoredAtTop: true,
@@ -175,8 +170,6 @@ describe('turnTopAnchor', () => {
         allowTopAnchor: true,
       });
 
-      // maxScrollTop = 50; anchorScrollTop = 700 - 16 = 684
-      // maxScrollTop (50) is not > anchorScrollTop (684)
       expect(result).toEqual({
         scrollTop: 50,
         anchoredAtTop: false,
@@ -239,9 +232,6 @@ describe('turnTopAnchor', () => {
     });
 
     it('falls back to maxScrollTop when replyHeightPx fits inside viewport (short reply with tall footer)', () => {
-      // scrollHeight = 2000, clientHeight = 700, anchorTopInContent = 1200
-      // maxScrollTop = 1300, anchorScrollTop = 1200 - 16 = 1184 (maxScrollTop > anchorScrollTop)
-      // but replyHeightPx = 60 <= 700 - 16 = 684 -> stays anchoredAtTop: false
       const shortResult = computePinnedScrollTop({
         scrollHeight: 2000,
         clientHeight: 700,
@@ -255,7 +245,6 @@ describe('turnTopAnchor', () => {
         anchoredAtTop: false,
       });
 
-      // tall reply (replyHeightPx: 900 > 684) -> anchoredAtTop: true
       const tallResult = computePinnedScrollTop({
         scrollHeight: 2000,
         clientHeight: 700,
@@ -279,7 +268,6 @@ describe('turnTopAnchor', () => {
         allowTopAnchor: true,
       });
 
-      // 10 - 20 = -10 -> clamped to 0
       expect(result).toEqual({
         scrollTop: 0,
         anchoredAtTop: true,
@@ -328,7 +316,6 @@ describe('turnTopAnchor', () => {
     };
 
     it('anchors to reply top when reply height exceeds viewport minus padding and content overflows', () => {
-      // replyHeight (800) > viewportHeight (600) - 16 = 584, contentHeight (2000) > 600
       const decision = evaluateMobileTurnTopAnchor(baseInput);
       expect(decision).toEqual({
         action: 'anchor-reply-top',

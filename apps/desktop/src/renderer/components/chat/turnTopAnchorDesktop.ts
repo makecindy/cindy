@@ -1,7 +1,3 @@
-/**
- * Desktop integration helper for turn-top-anchor reading mode.
- */
-
 import {
   findLatestTurnReplyKey,
   type TurnReplyCandidate,
@@ -12,10 +8,6 @@ import {
   isAssistantAnswerCandidate,
 } from './messageWorkGroups';
 
-/**
- * Maps desktop RenderItem list into TurnReplyCandidate list and delegates
- * to the shared findLatestTurnReplyKey state machine.
- */
 export function selectLatestTurnReplyKeyFromRenderItems(
   renderItems: readonly RenderItem[],
 ): string | null {

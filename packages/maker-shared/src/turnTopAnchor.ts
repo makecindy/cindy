@@ -1,8 +1,3 @@
-/**
- * Zero-dependency pure state machine and scroll anchor computations
- * for pinning the reading view to the top of the latest assistant turn reply.
- */
-
 export const DEFAULT_TURN_TOP_PADDING_PX = 16;
 
 export type TurnReplyItemKind = 'user' | 'assistant' | 'work' | 'other';
@@ -13,15 +8,6 @@ export interface TurnReplyCandidate {
   hasContent?: boolean;
 }
 
-/**
- * Finds the latest turn reply key to anchor to:
- * - Walks from the end to find the latest `kind === 'user'` item index.
- * - Finds the latest `kind === 'work'` item after the latest user item.
- * - Searches forward from after the latest work item (or user item if no work item)
- *   for the first item with `kind === 'assistant' && item.hasContent !== false`.
- * - Trailing 'other' metadata items after the assistant do not displace it.
- * - Returns its key, or `null` if none exists.
- */
 export function findLatestTurnReplyKey(items: readonly TurnReplyCandidate[]): string | null {
   let lastUserIndex = -1;
   for (let i = items.length - 1; i >= 0; i -= 1) {
@@ -54,13 +40,9 @@ export function findLatestTurnReplyKey(items: readonly TurnReplyCandidate[]): st
 export interface PinnedScrollTopInput {
   scrollHeight: number;
   clientHeight: number;
-  /** Top offset of the latest assistant reply element in scroll-content coordinates (px). Null if not measurable / not found. */
   anchorTopInContent: number | null;
-  /** Visual breathing room above the reply top (default DEFAULT_TURN_TOP_PADDING_PX = 16). */
   topPaddingPx?: number;
-  /** Measured or estimated height of the reply item itself (px). */
   replyHeightPx?: number | null;
-  /** True when clamping at reply top is allowed (false when user explicitly overrode to follow bottom for this reply). */
   allowTopAnchor?: boolean;
 }
 
@@ -69,13 +51,6 @@ export interface PinnedScrollTopResult {
   anchoredAtTop: boolean;
 }
 
-/**
- * Computes the desired scrollTop for turn-top anchoring.
- *
- * When clamping at the reply top is enabled and the reply top is above the maximum scroll boundary
- * (i.e. the reply extends past the viewport bottom), scroll is pinned near the reply top.
- * Otherwise, scroll defaults to the standard maxScrollTop (bottom).
- */
 export function computePinnedScrollTop(input: PinnedScrollTopInput): PinnedScrollTopResult {
   const safeScrollHeight = Number.isFinite(input.scrollHeight) ? input.scrollHeight : 0;
   const safeClientHeight = Number.isFinite(input.clientHeight) ? input.clientHeight : 0;
@@ -116,13 +91,9 @@ export interface MobileTurnTopAnchorInput {
   replyIndex: number;
   contentHeight: number;
   viewportHeight: number;
-  /** Estimated or measured height of the reply item itself, if known. */
   replyHeight?: number | null;
-  /** Key of the reply already anchored at top (prevents repeated scrollToIndex jumps). */
   anchoredReplyKey: string | null;
-  /** Key of the reply the user explicitly chose to follow at bottom (e.g. tapped JumpToBottom). */
   explicitBottomOverrideKey: string | null;
-  /** True if the reply is actively streaming/growing or has just overflowed the viewport. */
   isOverflowingViewport: boolean;
 }
 
@@ -132,9 +103,6 @@ export interface MobileTurnTopAnchorDecision {
   nextAnchoredReplyKey: string | null;
 }
 
-/**
- * Evaluates anchor state for virtualized / indexed lists (e.g. FlashList / FlatList on mobile).
- */
 export function evaluateMobileTurnTopAnchor(
   input: MobileTurnTopAnchorInput,
 ): MobileTurnTopAnchorDecision {
@@ -172,9 +140,6 @@ export function evaluateMobileTurnTopAnchor(
   return { action: 'follow-bottom', targetIndex: null, nextAnchoredReplyKey: null };
 }
 
-/**
- * Decides whether user bottom follow override should be cleared when transitioning turns.
- */
 export function shouldResetTurnTopOverride(
   previousReplyKey: string | null,
   nextReplyKey: string | null,

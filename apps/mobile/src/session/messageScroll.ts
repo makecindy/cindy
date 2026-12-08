@@ -449,20 +449,12 @@ export function findMobileLatestTurnReply(
   };
 }
 
-/**
- * Strips non-rendered Markdown link URLs, reference definitions, and image syntax
- * so height estimation for turn-top anchoring is based on actual visible rendered text.
- */
 export function visibleMarkdownTextForHeightEstimate(markdown: string): string {
   if (!markdown) return '';
   return markdown
-    // 1. Strip Markdown reference link definitions (e.g. `[1]: https://example.com "title"`)
     .replace(/^\s*\[[^\]\n]+\]:\s*\S+.*$/gm, '')
-    // 2. Replace image syntax `![alt](url)` with `alt` (or empty if no alt)
     .replace(/!\[([^\]\n]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
-    // 3. Replace inline link syntax `[label](url)` with `label`
     .replace(/\[([^\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
-    // 4. Collapse bare long URLs (https?://\S+) conservatively to visible display length
     .replace(/https?:\/\/\S+/g, (url) => (url.length > 60 ? url.slice(0, 60) : url));
 }
 

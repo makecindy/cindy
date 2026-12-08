@@ -276,7 +276,6 @@ describe('turnTopAnchorMobile', () => {
     });
 
     it('returns true when reply streaming growth delta exceeds threshold based on unobscured height', () => {
-      // Unobscured height with top & bottom chrome: 800 - 96 - 132 = 572px. Threshold: 572 - 16 = 556px.
       expect(doesMobileReplyOverflowViewport({
         textLength: 100,
         lineCount: 5,
@@ -297,7 +296,6 @@ describe('turnTopAnchorMobile', () => {
         bottomInsetPx: 132,
       })).toBe(false);
 
-      // Default (0) insets on raw 800px viewport: threshold = 800 - 16 = 784px
       expect(doesMobileReplyOverflowViewport({
         textLength: 100,
         lineCount: 5,
@@ -326,7 +324,6 @@ describe('turnTopAnchorMobile', () => {
     });
 
     it('handles small viewport heights respecting the 120px minimum threshold', () => {
-      // 130 - 16 = 114 < 120 -> threshold is 120
       expect(doesMobileReplyOverflowViewport({
         textLength: 20,
         lineCount: 1,
@@ -353,10 +350,9 @@ describe('turnTopAnchorMobile', () => {
 
       const reply = findMobileLatestTurnReply(items)!;
       expect(reply).not.toBeNull();
-      expect(reply.textLength).toBe(2); // 'ok'
+      expect(reply.textLength).toBe(2);
       expect(reply.lineCount).toBe(1);
 
-      // On 800px viewport with 96/132 insets (unobscured = 572, threshold = 556)
       const overflows = doesMobileReplyOverflowViewport({
         textLength: reply.textLength,
         lineCount: reply.lineCount,
@@ -370,7 +366,6 @@ describe('turnTopAnchorMobile', () => {
     });
 
     it('respects measuredReplyHeightPx overriding character estimate cleanly', () => {
-      // Short text (2 lines) but measured height is large (600px > 556 threshold)
       expect(doesMobileReplyOverflowViewport({
         textLength: 40,
         lineCount: 2,
@@ -381,7 +376,6 @@ describe('turnTopAnchorMobile', () => {
         bottomInsetPx: 132,
       })).toBe(true);
 
-      // Long text (80 lines) but measured height is small (100px <= 556 threshold)
       expect(doesMobileReplyOverflowViewport({
         textLength: 2000,
         lineCount: 80,
@@ -499,7 +493,6 @@ describe('turnTopAnchorMobile', () => {
     });
   });
 
-// Execute the production callbacks without mounting Markdown/media/native views.
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -736,26 +729,21 @@ function productionHarness(options: {
   describe('real production MessageRenderer callbacks', () => {
     it('anchors once below top chrome when reply grows past unobscured viewport and holds on further growth', () => {
       const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
-      // unobscuredHeight = 800 - 96 - 132 = 572px. Threshold = Math.max(120, 572 - 16) = 556px.
 
-      // 1. Initial user message:
       h.listDataRef.current = [
         makeMessageItem('u1', 'user', 'Please write a comprehensive guide.'),
       ];
       h.scrollMetricsRef.current.contentHeight = 900;
       h.scrollMetricsRef.current.offsetY = 100;
 
-      // 2. Assistant reply arrives:
       const longBody = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} with detailed explanation`).join('\n');
       h.listDataRef.current = [
         makeMessageItem('u1', 'user', 'Please write a comprehensive guide.'),
         makeMessageItem('a1', 'assistant', longBody),
       ];
 
-      // 3. Content size grows past unobscured height (growth delta = 1500 - 900 = 600 > 556, while < 720 raw viewport):
       h.callbacks.handleContentSize(400, 1500);
 
-      // Anchors once via scrollToIndex with viewPosition: 0 and viewOffset: 96 + 16 = 112 (below top chrome!)
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
         index: 1,
@@ -767,7 +755,6 @@ function productionHarness(options: {
       expect(h.setIsAwayFromBottom).toHaveBeenCalledWith(true);
       expect(h.mockTailFollower.contentChanged).not.toHaveBeenCalled();
 
-      // Subsequent handleContentSize updates hold the top anchor without calling scrollToIndex again
       h.callbacks.handleContentSize(400, 1700);
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
@@ -784,24 +771,20 @@ function productionHarness(options: {
       h.scrollMetricsRef.current.contentHeight = 900;
       h.scrollMetricsRef.current.offsetY = 100;
 
-      // Anchor first
       h.callbacks.handleContentSize(400, 1500);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.nearBottomRef.current).toBe(false);
 
-      // User manually scrolls to the bottom
       h.callbacks.clearProgrammaticScroll();
       h.callbacks.handleScroll(h.scrollEvent(700, 1500));
 
-      // Updates explicitBottomOverrideKeyRef using fresh listDataRef.current, clears anchoredTurnTopKeyRef
       expect(h.explicitBottomOverrideKeyRef.current).toBe('a1');
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
       expect(h.nearBottomRef.current).toBe(true);
 
-      // Subsequent handleContentSize flows through tailFollower.contentChanged() without snapping back to top
       h.callbacks.handleContentSize(400, 1800);
       expect(h.mockTailFollower.contentChanged).toHaveBeenCalledTimes(1);
-      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1); // Still 1 from initial anchor
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
     });
 
     it('clicking handleJumpToBottom overrides current reply and scrolls to end', () => {
@@ -814,11 +797,9 @@ function productionHarness(options: {
       h.scrollMetricsRef.current.contentHeight = 900;
       h.scrollMetricsRef.current.offsetY = 100;
 
-      // Anchor to top
       h.callbacks.handleContentSize(400, 1500);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
 
-      // Click jump to bottom
       h.callbacks.handleJumpToBottom();
 
       expect(h.explicitBottomOverrideKeyRef.current).toBe('a1');
@@ -830,7 +811,6 @@ function productionHarness(options: {
       const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
       const preambleBody = Array.from({ length: 30 }, (_, i) => `Preamble paragraph ${i + 1}`).join('\n');
 
-      // 1. User message + pre-tool preamble
       h.listDataRef.current = [
         makeMessageItem('u1', 'user', 'Analyze the repository'),
         makeMessageItem('a-preamble', 'assistant', preambleBody),
@@ -838,25 +818,21 @@ function productionHarness(options: {
       h.scrollMetricsRef.current.contentHeight = 900;
       h.scrollMetricsRef.current.offsetY = 100;
 
-      // Content grows -> preamble is auto-anchored at top
       h.callbacks.handleContentSize(400, 1500);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a-preamble');
       expect(h.nearBottomRef.current).toBe(false);
 
-      // 2. Tool / work rows arrive (making reply === null)
       h.listDataRef.current = [
         makeMessageItem('u1', 'user', 'Analyze the repository'),
         makeMessageItem('a-preamble', 'assistant', preambleBody),
         makeWorkGroupItem('wg1'),
       ];
 
-      // Content size updates: stale anchor is released, nearBottom restored, follows bottom
       h.callbacks.handleContentSize(400, 1600);
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
       expect(h.nearBottomRef.current).toBe(true);
       expect(h.setIsAwayFromBottom).toHaveBeenCalledWith(false);
 
-      // 3. Subsequent short final reply arrives
       h.listDataRef.current = [
         makeMessageItem('u1', 'user', 'Analyze the repository'),
         makeMessageItem('a-preamble', 'assistant', preambleBody),
@@ -864,7 +840,6 @@ function productionHarness(options: {
         makeMessageItem('a-final', 'assistant', 'Analysis complete. All 3 tests passed.'),
       ];
 
-      // Final reply is short -> naturally follows bottom cleanly without staying stuck on old anchor
       h.callbacks.handleContentSize(400, 1650);
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
       expect(h.nearBottomRef.current).toBe(true);
