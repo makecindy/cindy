@@ -1036,8 +1036,35 @@ describe('task runtime plugin control', () => {
     }
   });
 
-  it('lets local managed ACP defer explicit payload selection to the proxy', async () => {
-    const settings = { 'will-model-request': [{ pluginId: 'guard', onFailure: 'block' as const }] };
+  it.each(['allow', 'skip-optimization'] as const)('defers optional ACP request controls with policy %s to the direct hook', async onFailure => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure }] };
+    const f = fixture(settings);
+    const managedAcpRequestSupported = vi.fn(async () => false);
+    const service = createTaskRuntimePlugins({
+      control: f.control, readSettings: () => settings,
+      readRoute: async () => { throw new Error('Task runtime unavailable'); },
+      managedAcpRequestSupported,
+      routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    await expect(service.prepare('direct', 'hello')).resolves.toEqual({});
+    expect(f.screen).not.toHaveBeenCalled();
+    expect(managedAcpRequestSupported).not.toHaveBeenCalled();
+    const request = { model: 'm1', input: 'original' };
+    const rewritten = { ...request, input: 'folded' };
+    f.screen.mockResolvedValueOnce({ action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: rewritten });
+    const policy = createRuntimeModelRequestProxyPolicy({
+      control: () => f.control, readSettings: () => settings, readTaskSettings: () => settings,
+    });
+    await expect(policy.prepareManagedModelRequest({
+      sessionId: 'direct', harnessId: 'sample:engine', providerId: 'fixture', companionEligible: () => true,
+    }, request, new AbortController().signal)).resolves.toMatchObject({ kind: 'transformed', request: rewritten });
+    expect(f.screen).toHaveBeenCalledOnce();
+  });
+
+  it.each(['skip', 'block'] as const)('requires the managed ACP proxy for policy %s even with a default-on optimizer', async onFailure => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [
+      { pluginId: 'default-plugin', onFailure: 'skip-optimization' }, { pluginId: 'guard', onFailure },
+    ] };
     const f = fixture(settings);
     const managedAcpRequestSupported = vi.fn(async (id: string) => id === 'managed');
     const service = createTaskRuntimePlugins({
@@ -1047,7 +1074,9 @@ describe('task runtime plugin control', () => {
       routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
     });
     await expect(service.prepare('managed', 'hello')).resolves.toEqual({});
-    await expect(service.prepare('standalone', 'hello')).rejects.toThrow('Task runtime unavailable');
+    await expect(service.prepare('standalone', 'hello')).rejects.toMatchObject({
+      pluginId: 'guard', action: onFailure, failure: true, reason: 'unsupported-engine',
+    });
     expect(f.screen).not.toHaveBeenCalled();
   });
 
@@ -1075,24 +1104,26 @@ describe('task runtime plugin control', () => {
         });
       }
 
+      const requestSupported = vi.fn(async () => false);
       const implicitService = createTaskRuntimePlugins({
         control: f.control,
         readSettings: () => settings,
         readRoute: async () => ({ agentKind: 'cc', providerId: 'xd', model: 'claude-sonnet-4-6' }),
-        requestSupported: async () => false,
+        requestSupported,
         routeAvailable: async () => true,
         applyRoute: vi.fn(),
         changed: vi.fn(),
       });
       const implicitResult = implicitService.prepare('task-cc-implicit', 'hello');
+      requestSupported.mockRejectedValueOnce(new Error('Task runtime unavailable'));
+      const probeFailure = implicitService.prepare('task-cc-unavailable', 'hello');
       if (onFailure === 'allow' || onFailure === 'skip-optimization') {
         await expect(implicitResult).resolves.toEqual({});
+        await expect(probeFailure).resolves.toEqual({});
       } else {
-        await expect(implicitResult).rejects.toMatchObject({
-          action: onFailure,
-          failure: true,
-          reason: 'unsupported-engine',
-        });
+        const expected = { action: onFailure, failure: true, reason: 'unsupported-engine' };
+        await expect(implicitResult).rejects.toMatchObject(expected);
+        await expect(probeFailure).rejects.toMatchObject(expected);
       }
     },
   );
