@@ -260,6 +260,64 @@ test('Host keeps legacy project skills visible until the workspace exists', { ti
   assert.deepEqual((await host.invoke<BotSkillSummary[]>('skills:list', projectBot)).map(skill => skill.slug), ['legacy-project-skill']);
 });
 
+test('Host keeps claimed legacy Home project skills visible until verified import', { timeout: 60_000 }, async t => {
+  const host = await fixture(t);
+  await host.addBot(projectBot, true);
+  const legacyHome = botProfileDir(host.profile, projectBot);
+  const workspace = teammateWorkspaceDir(host.root, projectBot);
+  const receipt = path.join(botProfileDir(host.root, projectBot), '.cindy-bot-skill-home-v1.json');
+  const source = path.join(legacyHome, 'workspace', '.agents', 'skills', 'project_tools', 'SKILL.md');
+  const body = 'Use the older project skill';
+  const original = '---\nname: project_tools\ndescription: Legacy fixture\n---\n\n' + body + '\n';
+  await fsp.mkdir(path.dirname(source), { recursive: true });
+  await fsp.writeFile(source, original);
+  await host.migrate();
+  assert.equal(fs.existsSync(workspace), false);
+  assert.equal(fs.existsSync(receipt), false);
+  const beforeRead = host.fingerprint();
+  assert.deepEqual((await host.invoke<BotSkillSummary[]>('skills:list', projectBot)).map(skill => skill.slug), ['project_tools']);
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', projectBot, 'project_tools')).body, body);
+  assert.deepEqual(host.fingerprint(), beforeRead);
+
+  await fsp.mkdir(workspace, { recursive: true });
+  await host.reopen();
+  await host.migrate();
+  const target = path.join(workspace, '.agents', 'skills', 'project_tools', 'SKILL.md');
+  assert.equal(await fsp.readFile(target, 'utf8'), original);
+  assert.equal(await fsp.readFile(source, 'utf8'), original);
+  assert.deepEqual(JSON.parse(await fsp.readFile(receipt, 'utf8')), { schemaVersion: 1 });
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', projectBot, 'project_tools')).body, body);
+});
+
+test('Host reads and updates migrated skills by their original directory names', { timeout: 60_000 }, async t => {
+  const host = await fixture(t);
+  await host.addBot(bot);
+  const shelf = path.join(host.root, 'bot-skills', bot);
+  const slugs = ['MySkill', 'pdf_tools', '归档'];
+  for (const slug of slugs) await writeShelfSkill(shelf, slug, 'Old instructions');
+  await host.migrate();
+  const home = botProfileDir(host.root, bot);
+  assert.deepEqual((await host.invoke<BotSkillSummary[]>('skills:list', bot)).map(skill => skill.slug).sort(), slugs);
+  for (const slug of slugs) {
+    const old = await host.invoke<BotSkillDetail>('skills:read', bot, slug);
+    assert.equal(old.body, 'Old instructions');
+    await host.invoke('skills:save', bot, { ...seedSkill, slug, body: 'Updated instructions', expectedUpdatedAt: old.updatedAt });
+    await host.invoke('skills:set-enabled', bot, slug, false);
+    const updated = await host.invoke<BotSkillDetail>('skills:read', bot, slug);
+    assert.equal(updated.enabled, false);
+    assert.equal(updated.body, 'Updated instructions');
+    assert.match(await fsp.readFile(path.join(home, 'disabled-skills', slug, 'SKILL.md'), 'utf8'), /Updated instructions/);
+    await host.invoke('skills:set-enabled', bot, slug, true);
+    await host.invoke('skills:delete', bot, slug);
+    assert.equal(await host.invoke('skills:read', bot, slug), null);
+  }
+  const beforeRejected = host.fingerprint();
+  for (const slug of ['../elsewhere', '.hidden', 'Missing_Skill']) {
+    await assert.rejects(host.invoke('skills:save', bot, { ...seedSkill, slug }), { code: 'PRECONDITION_FAILED' });
+  }
+  assert.deepEqual(host.fingerprint(), beforeRejected);
+});
+
 for (const entry of ['startup', 'release hold', 'before IPC write'] as const) {
 test(`Host preserves same-owner venv links at ${entry}`, { timeout: 60_000 }, async context => {
   const host = await fixture(context);

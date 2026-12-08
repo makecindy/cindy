@@ -298,7 +298,9 @@ export function assertBotSkillDirectory(anchor: string, directory: string): void
 
 function settingsSkillDir(userDataDir: string, botId: string, slug: string, enabled: boolean, access?: BotSkillAccess) {
   if (!access) return resolveSkillDir(userDataDir, botId, slug, enabled);
-  if (!slug || normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
+  if (!slug || slug.startsWith('.') || /[/\\:\0]/.test(slug) || (process.platform === 'win32' && /[. ]$/.test(slug))) {
+    throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
+  }
   const result = path.join(settingsSkillRoot(userDataDir, botId, enabled, access), slug);
   assertBotSkillDirectory(settingsSkillAnchor(userDataDir, enabled, access), result);
   return result;
@@ -428,6 +430,9 @@ export async function saveBotSkillSettings(userDataDir: string, botId: string, i
     access.assertWritable();
     const current = await readBotSkill(userDataDir, botId, input.slug, access);
     access.assertWritable();
+    if (!current && normalizeBotSkillSlug(input.slug) !== input.slug) {
+      throw new BotSkillStoreError('INVALID_ARGS', 'Invalid new skill slug');
+    }
     if (input.expectedUpdatedAt !== undefined && current?.updatedAt !== input.expectedUpdatedAt) {
       throw new BotSkillStoreError('INVALID_ARGS', 'Skill changed during review');
     }
@@ -437,12 +442,12 @@ export async function saveBotSkillSettings(userDataDir: string, botId: string, i
       ? patch(await readCompatibleBotSkillSource(current.filePath, input.slug, false), updatedAt)
       : null;
     writeSettingsSkill(userDataDir, botId, skillDir,
-      patched ?? renderBotSkillFile({ ...normalizeBotSkillWriteInput(input), updatedAt }),
+      patched ?? renderBotSkillFile({ ...normalizeBotSkillWriteInput(input, current?.slug), updatedAt }),
       settingsSkillAnchor(userDataDir, current?.enabled !== false, access), access.assertWritable);
   });
 }
 
-function normalizeBotSkillWriteInput(input: BotSkillWriteInput): {
+function normalizeBotSkillWriteInput(input: BotSkillWriteInput, existingSlug?: string): {
   name: string;
   description: string;
   body: string;
@@ -473,7 +478,7 @@ function normalizeBotSkillWriteInput(input: BotSkillWriteInput): {
       `body is at most ${BOT_SKILL_MAX_BODY_BYTES} bytes`,
     );
   }
-  const slug = normalizeBotSkillSlug(input.slug?.trim() || name);
+  const slug = existingSlug ?? normalizeBotSkillSlug(input.slug?.trim() || name);
   if (!slug) {
     throw new BotSkillStoreError(
       'SKILL_NAME_UNUSABLE',
@@ -623,7 +628,7 @@ export async function applyBotSkillFiles(userDataDir: string, botId: string, slu
 }
 
 export async function setBotSkillEnabled(userDataDir: string, botId: string, slug: string, enabled: boolean, access?: BotSkillAccess): Promise<void> {
-  if (!normalizeBotSkillSlug(slug) || normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
+  if (!access && normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
   const key = botSkillRootDir(userDataDir, botId);
   await withBotSkillWrite(key, async () => {
     access?.assertWritable?.();
@@ -826,7 +831,10 @@ export async function deleteBotSkill(
     assertWritable();
     const slots = [true, false].map(enabled => settingsSkillDir(userDataDir, botId, slug, enabled, access));
     const existing = slots.find(dir => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
-    if (!existing && !access) return false;
+    if (!existing) {
+      if (!access) return false;
+      if (normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('NOT_FOUND', 'Skill does not exist');
+    }
     assertWritable();
     recordBotSkillTouch(path.dirname(existing ?? slots[0]), slug, existing);
     invalidateBotSkillCaches(root);
