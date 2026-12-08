@@ -306,6 +306,7 @@ import { ACCOUNT_PROVIDER_NOT_READY_CODE } from '../../shared/accountProviderRea
 import { listBotImConnectionsForBot } from '../im/shared/botImConnectionStore.js';
 import { listPersonalChannelsForCompanion } from '../im/shared/personalChannelStore.js';
 import {
+  hasCodexUpstreamServerError,
   getRejectedCodexDownshiftModel,
   getObservedCodexUpstreamCapacity,
   subscribeCodexUpstreamCapacity,
@@ -1706,6 +1707,7 @@ export function getMaker(): Maker {
         }),
       getCodexSubagentIdentity: ({ childThreadId }) =>
         getObservedCodexSubagentIdentity(childThreadId),
+      hasCodexUpstreamServerError,
       getRejectedCodexDownshiftModel,
       getObservedCodexUpstreamCapacity,
       subscribeCodexUpstreamCapacity,
