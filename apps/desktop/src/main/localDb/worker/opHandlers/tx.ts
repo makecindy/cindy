@@ -1311,15 +1311,29 @@ function botsDeleteProfile(
           .run(at, ...sessionIds, botId);
       }
       if (keepTaskHistory) {
+        const messageColumns = tableColumns(db, 'messages');
+        const canVerifyOpening = hasLinkRoles
+          && ['role', 'client_id', 'agent_kind', 'agent_meta', 'content'].every(column => messageColumns.has(column));
+        const meta = "CASE WHEN json_valid(messages.agent_meta) THEN messages.agent_meta ELSE '{}' END";
+        const openingOnly = canVerifyOpening ? ` AND NOT COALESCE(
+          messages.role = 'assistant' AND messages.agent_kind IS NULL
+          AND json_type(${meta}, '$.botOpening.invitationId') = 'text'
+          AND length(json_extract(${meta}, '$.botOpening.invitationId')) > 0
+          AND messages.client_id = 'bot-opening:' || json_extract(${meta}, '$.botOpening.invitationId')
+          AND messages.content = json_extract(${meta}, '$.botOpening.text')
+          AND EXISTS (SELECT 1 FROM bot_session_links opening_link
+            WHERE opening_link.session_id = sessions.id AND opening_link.bot_id = ?
+              AND opening_link.role = 'canonical'
+              AND opening_link.bot_id = json_extract(${meta}, '$.botOpening.botId')), 0)` : '';
         const hasInteraction = `(sessions.user_send_at IS NOT NULL OR EXISTS
-          (SELECT 1 FROM messages WHERE messages.session_id = sessions.id))`;
+          (SELECT 1 FROM messages WHERE messages.session_id = sessions.id${openingOnly}))`;
         db.prepare(`UPDATE sessions
           SET source = CASE WHEN ${hasInteraction} THEN 'desktop' ELSE sessions.source END,
               status = CASE WHEN ${hasInteraction} THEN 'archived' ELSE 'deleted' END,
               updated_at = ?
           WHERE source = 'bot' AND id IN (${placeholders})${hasLinkRoles ? ` AND id NOT IN
             (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('group', 'channel'))` : ''}`)
-          .run(at, ...sessionIds, ...(hasLinkRoles ? [botId] : []));
+          .run(...(canVerifyOpening ? [botId, botId] : []), at, ...sessionIds, ...(hasLinkRoles ? [botId] : []));
       } else {
         db.prepare(`UPDATE sessions SET source = 'desktop', status = ?, updated_at = ?
           WHERE source = 'bot' AND id IN (${placeholders})${hasLinkRoles ? ` AND id NOT IN
