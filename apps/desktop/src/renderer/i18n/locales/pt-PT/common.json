@@ -21420,6 +21420,9 @@
     "remotePiNotFoundHint": "A sessão do Pi no computador remoto selecionado comunicou este erro durante o turno. Verifique os registos do Pi e a ligação ao modelo nesse computador.",
     "billingWait": "A aguardar a reposição dos créditos ou da subscrição. Quando o acesso for reposto, envie uma mensagem através desta ligação para retomar as tarefas agendadas.",
     "prTrigger": {
+      "githubReviewHint": "A atividade de revisão não inclui comentários comuns na conversa do PR. Sem os eventos do GitHub App, novas respostas em discussões de revisão existentes também podem passar despercebidas.",
+      "githubHookTimedHint": "As verificações agendadas apenas consultam o estado do PR. O script de pré-verificação é executado quando ocorre a alteração selecionada. Escolha Atividade para o executar em todas as verificações agendadas.",
+      "githubHookEventHint": "O script de pré-verificação só é executado para a alteração selecionada. Escolha Atividade para que o script filtre eventos do PR e ative as verificações agendadas para o executar periodicamente.",
       "fallback": "As verificações agendadas continuam sem notificações da GitHub App.",
       "label": "PR / MR",
       "url": "URL de PR ou MR",

@@ -21420,6 +21420,9 @@
     "remotePiNotFoundHint": "La sesión de Pi en el equipo remoto seleccionado informó de este error durante el turno. Revisa los registros de Pi y la conexión del modelo en ese equipo.",
     "billingWait": "En espera de que se restablezca el saldo o la suscripción. Cuando recuperes el acceso, envía un mensaje con esta conexión para reanudar las tareas programadas.",
     "prTrigger": {
+      "githubReviewHint": "La actividad de revisión no incluye comentarios normales en la conversación de la PR. Sin eventos de GitHub App, también pueden pasar inadvertidas nuevas respuestas en hilos de revisión existentes.",
+      "githubHookTimedHint": "Las comprobaciones programadas solo consultan el estado de la PR. El script previo se ejecuta cuando ocurre el cambio seleccionado. Elige Actividad para ejecutarlo en cada comprobación programada.",
+      "githubHookEventHint": "El script previo solo se ejecuta para el cambio seleccionado. Elige Actividad para que el script filtre eventos de la PR y activa las comprobaciones programadas para ejecutarlo periódicamente.",
       "fallback": "Las comprobaciones programadas continúan sin notificaciones de GitHub App.",
       "label": "PR / MR",
       "url": "URL de PR o MR",

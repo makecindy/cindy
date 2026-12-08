@@ -15,7 +15,7 @@ const history = vi.hoisted(() => ({
   runsScheduleId: 'schedule-a',
 }));
 vi.mock('../../hooks/useRuns', () => ({
-  useRuns: () => ({ ...history, hasLoaded: true, loading: false, error: null }),
+  useRuns: () => ({ ...history, runsItemKey: `local:${history.runsScheduleId}`, hasLoaded: true, loading: false, error: null }),
 }));
 vi.mock('../../hooks/useSessionReferences', () => ({
   useSessionReferences: () => new Map(),
@@ -103,6 +103,21 @@ describe('RunHistoryPane diagnosis ownership', () => {
       expect(prompt).toContain(sessionId ?? 'no session');
     },
   );
+
+  it('displays status-only skip guidance in history without counting it as output', () => {
+    const resultText = 'Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.';
+    history.runsScheduleId = 'schedule-a';
+    history.runs = [{
+      id: 'pr-check', scheduleId: 'schedule-a', status: 'skipped',
+      firedAt: 1, finishedAt: 2, readAt: 2, resultText,
+    }];
+    render(pane(schedule('schedule-a', 'target-a')));
+    expect(screen.getByText(resultText)).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'scheduler.runs.filter.actionable' }));
+    expect(screen.queryByText(resultText)).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'scheduler.runs.filter.all' }));
+    expect(screen.getByText(resultText)).toBeTruthy();
+  });
 
   it('does not assign a later target to a run that never recorded a task', () => {
     history.runsScheduleId = 'schedule-a';

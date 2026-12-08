@@ -21045,6 +21045,9 @@
     "remotePiNotFoundHint": "本輪任務在所選遠端電腦上執行時，Pi 回報了此錯誤。請在該電腦上查看 Pi 記錄並檢查模型連線。",
     "billingWait": "正在等待點數或訂閱恢復。恢復後，使用此連線成功傳送一則訊息，即可繼續執行排程任務。",
     "prTrigger": {
+      "githubReviewHint": "審查動態不包含 PR 對話區的一般留言。未接通 GitHub App 事件時，也可能漏掉既有審查討論中的新回覆。",
+      "githubHookTimedHint": "定時輪次僅檢查 PR 狀態，不執行前置檢查指令碼。只有出現所選變化時才執行。若需每輪執行，請選擇「有新動態」。",
+      "githubHookEventHint": "只有出現所選變化時才執行前置檢查指令碼。選擇「有新動態」可由指令碼篩選 PR 事件；若需每輪檢查，還需開啟定時檢查。",
       "fallback": "尚未接通 GitHub App 通知，仍會依排程檢查。",
       "label": "PR / MR",
       "url": "PR 或 MR 連結",

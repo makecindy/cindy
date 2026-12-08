@@ -21045,6 +21045,9 @@
     "remotePiNotFoundHint": "本轮任务在所选远程电脑上运行时，Pi 报告了此错误。请在该电脑上查看 Pi 日志并检查模型连接。",
     "billingWait": "正在等待点数或订阅恢复。恢复后，用此连接成功发送一条消息，即可继续运行定时任务。",
     "prTrigger": {
+      "githubReviewHint": "评审动态不包含 PR 对话区的普通评论。未接通 GitHub App 事件时，也可能漏掉已有评审讨论中的新回复。",
+      "githubHookTimedHint": "定时轮次仅检查 PR 状态，不执行前置检查脚本。只有出现所选变化时才执行脚本。需要每轮执行脚本，请选择「有新动态」。",
+      "githubHookEventHint": "只有出现所选变化时才执行前置检查脚本。选择「有新动态」可由脚本筛选 PR 事件；如需每轮检查，还需开启定时检查。",
       "fallback": "未接通 GitHub App 通知，仍会按计划检查。",
       "label": "PR / MR",
       "url": "PR 或 MR 链接",

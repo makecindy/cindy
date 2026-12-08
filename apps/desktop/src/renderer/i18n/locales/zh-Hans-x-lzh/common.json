@@ -21045,6 +21045,9 @@
     "remotePiNotFoundHint": "所选远端之机，Pi 于此轮报错。请阅彼机 Pi 日志，并查模型连接。",
     "billingWait": "待筹或订阅恢复。恢复后，以此连接发讯成功，定时任务即复行。",
     "prTrigger": {
+      "githubReviewHint": "评审之变不含 PR 对话寻常之评。未通 GitHub App 事件，亦或漏既有讨论之新答。",
+      "githubHookTimedHint": "定期仅核 PR 之态，不行前置检查脚本。遇所选之变方行。欲每次行之，请选「有变」。",
+      "githubHookEventHint": "唯遇所选之变方行前置检查脚本。选「有变」，可由脚本择 PR 事件；欲每次核查，须启定时检查。",
       "fallback": "GitHub App 消息未通，仍依时查验。",
       "label": "PR / MR",
       "url": "PR 或 MR 之链",

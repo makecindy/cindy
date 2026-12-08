@@ -21420,6 +21420,9 @@
     "remotePiNotFoundHint": "La session Pi sur l’ordinateur distant sélectionné a signalé cette erreur pendant le tour. Vérifiez les journaux Pi et la connexion au modèle sur cet ordinateur.",
     "billingWait": "En attente du rétablissement du crédit ou de l’abonnement. Une fois l’accès rétabli, envoyez un message via cette connexion pour reprendre les tâches planifiées.",
     "prTrigger": {
+      "githubReviewHint": "L’activité de revue n’inclut pas les commentaires ordinaires de la conversation de la PR. Sans événements GitHub App, de nouvelles réponses à des fils de revue existants peuvent aussi passer inaperçues.",
+      "githubHookTimedHint": "Les vérifications planifiées lisent uniquement l’état de la PR. Le script préalable s’exécute lors du changement sélectionné. Choisissez Activité pour l’exécuter à chaque vérification planifiée.",
+      "githubHookEventHint": "Le script préalable s’exécute uniquement lors du changement sélectionné. Choisissez Activité pour que le script filtre les événements de PR et activez les vérifications planifiées pour une exécution régulière.",
       "fallback": "Les vérifications planifiées continuent sans les notifications GitHub App.",
       "label": "PR / MR",
       "url": "URL de la PR ou de la MR",
