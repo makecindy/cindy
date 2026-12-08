@@ -1233,6 +1233,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
           await rollbackReservation().catch(() => undefined);
           return failed(dispatched.errorCode, dispatched.message, true, groupAuthority?.refresh);
         }
+        if (dispatched.wakeKind !== 'queued') runtimeAuthorizedQueuedDeliveries.delete(deliveryId);
       }
 
       return {
