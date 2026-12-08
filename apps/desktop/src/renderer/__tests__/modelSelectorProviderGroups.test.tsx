@@ -1426,6 +1426,22 @@ describe('saved user routes', () => {
     expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBe(expected);
   });
 
+  it('omits the effort shortcut when a draft uses a Magpie group', () => {
+    const route: ModelGroupsConfig['routes'][number] = {
+      id: 'external', name: 'Magpie QA', magpie: true, strategy: 'order',
+      candidates: [{ agentKind: 'pi', providerId: 'magpie-local-3425', model: 'group/qa' }],
+    };
+    renderSelector({
+      unifiedPanel: true, quickConfig: {}, useMorphPopover: true, showEffortShortcut: true,
+      modelGroups: {
+        config: { routes: [route] }, active: { type: 'route', id: route.id },
+        onSelect: vi.fn(), taskEffort: { value: null, onChange: vi.fn() },
+      },
+    });
+    expect(screen.getByRole('button', { name: /Magpie QA/ })).toBeTruthy();
+    expect(document.querySelector('[data-composer-effort-trigger]')).toBeNull();
+  });
+
   it('lets a route draft set its own effort from the effort button and shows it on the button', async () => {
     const onChange = vi.fn();
     const routeDraft = (value: string | null, shortcut: boolean) => renderSelector({

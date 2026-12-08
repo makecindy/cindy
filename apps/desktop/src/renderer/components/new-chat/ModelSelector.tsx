@@ -4990,7 +4990,8 @@ export function ModelSelector({
         : modelGroups?.config
       )?.routes.find((item) => item.id === active.id);
       if (!route || route.parent) return null;
-      const routeDefault = modelGroupRouteEffort(route) as Effort;
+      const routeDefault = sanitizeModelGroupRouteEffort(modelGroupRouteEffort(route));
+      if (!routeDefault) return null;
       const hasSourceOverrides = modelGroupUniformEffort(route) !== routeDefault;
       const activeEffortValue = routeTaskEffort ?? routeDefault;
       return {
