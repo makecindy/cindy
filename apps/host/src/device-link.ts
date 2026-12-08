@@ -1052,6 +1052,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     discard: worktrees.discardPrecreatedWorktree,
     discardByRecoveryKey: worktrees.discardPrecreatedWorktreeByRecoveryKey,
     cancel: worktrees.cancelPrecreatedWorktree,
+    reclaimFailedCreate: worktrees.reclaimFailedCreate,
   });
   registerMakerSessionSendHandler(ipcRegistry, {
     sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {

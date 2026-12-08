@@ -31,6 +31,11 @@ export interface PrecreatedWorktreeDiscardHandlerDeps {
     locator: { path?: string; recoveryKey?: string },
     options: { canRemove: () => Promise<boolean>; reclaimOrphanedRuntimeLeases?: boolean },
   ) => Promise<DiscardPrecreatedWorktreeResult>;
+  reclaimFailedCreate?: (
+    sessionId: string,
+    locator: { path?: string; recoveryKey?: string },
+    options: { assertWriteAllowed: () => void; ownerId: string },
+  ) => Promise<DiscardPrecreatedWorktreeResult | null>;
 }
 
 async function readSessionClaimed(
@@ -82,10 +87,23 @@ export function registerPrecreatedWorktreeDiscardHandler(
       throwIpcError('INVALID_PARAMS', 'discard pre-created worktree request is too large');
     }
 
+    const reclaimFailedCreate = async () => {
+      if (!scope || !deps.reclaimFailedCreate) return null;
+      try {
+        return await deps.reclaimFailedCreate(sessionId,
+          expectedPath !== null ? { path: expectedPath } : { recoveryKey: recoveryKey! }, scope);
+      } catch (err) {
+        if (isIpcError(err) || isPrecreatedLockBusyError(err)) throw err;
+        throwIpcError('INTERNAL', '预创建 worktree 回收失败');
+      }
+    };
+
     try {
       return await deps.withSessionLock(sessionId, async () => {
         scope?.assertWriteAllowed();
         if (await readSessionClaimed(deps, sessionId, event)) {
+          const reclaimed = await reclaimFailedCreate();
+          if (reclaimed?.status === 'discarded') return { discarded: true, branchDeleted: reclaimed.branchDeleted };
           throwIpcError('PRECONDITION_FAILED', formatPrecreatedWorktreePreservedMessage('claimed'));
         }
 

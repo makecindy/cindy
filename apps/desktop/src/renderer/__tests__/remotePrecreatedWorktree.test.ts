@@ -96,6 +96,16 @@ describe('remote precreated worktree response parsers', () => {
       error: { kind: 'unknown', message: 'failed' },
     });
 
+    expect(parseRemoteWorktreeCreateResult({
+      ok: false,
+      error: { kind: 'unknown', message: 'failed' },
+      recoverable: true,
+    }, request)).toEqual({
+      ok: false,
+      error: { kind: 'unknown', message: 'failed' },
+      recoverable: true,
+    });
+
     for (const value of [
       null,
       {},
@@ -103,6 +113,8 @@ describe('remote precreated worktree response parsers', () => {
       { ok: false },
       { ok: true, meta, error: { kind: 'unknown', message: 'also failed' } },
       { ok: false, meta, error: { kind: 'unknown', message: 'failed' } },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: false },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: 'yes' },
     ]) {
       expect(parseRemoteWorktreeCreateResult(value, request)).toBeNull();
     }
@@ -206,6 +218,31 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
         ok: false, error: { kind: 'not-a-git-repo', message: 'not a repo' },
       });
       expect(ledgerRecords).toEqual([]);
+    });
+
+    it('keeps the obligation for a cancel by recovery key when the computer kept a recoverable receipt', async () => {
+      const failed = vi.fn(async () => ({
+        ok: false, error: { kind: 'unknown', message: 'checkout failed' }, recoverable: true,
+      }));
+      await expect(precreate(failed)).resolves.toEqual({
+        ok: false, error: { kind: 'unknown', message: 'checkout failed' },
+      });
+      expect(ledgerRecords).toEqual([expect.objectContaining({
+        sessionId: SESSION_ID, recoveryKey: RECOVERY_KEY, phase: 'reserved', lastFailureKind: 'preserved',
+      })]);
+
+      const retried = vi.fn(async (channel: string, [request]: unknown[]) => {
+        if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] Session 不存在');
+        if (channel === 'worktree:discard-precreated') return { discarded: true, branchDeleted: true };
+        if (channel === 'worktree:create') {
+          return { ok: true, meta: { ...(request as object), path: WORKTREE_PATH, branch: 'cindy/quiet-otter',
+            createdAt: '2026-11-25T00:00:00.000Z' } };
+        }
+        throw new Error(`unexpected ${channel}`);
+      });
+      await expect(precreate(retried)).resolves.toMatchObject({ ok: true, path: WORKTREE_PATH });
+      expect(retried).toHaveBeenCalledWith('worktree:discard-precreated', [{ sessionId: SESSION_ID, recoveryKey: RECOVERY_KEY }]);
+      expect(ledgerRecords).toEqual([expect.objectContaining({ path: WORKTREE_PATH, phase: 'precreated' })]);
     });
   });
 

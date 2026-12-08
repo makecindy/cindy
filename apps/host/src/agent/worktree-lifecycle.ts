@@ -11,6 +11,7 @@ import {
   getForSession,
   getRemovalPreview,
   listBranches,
+  reclaimFailedCreateResidue,
   reconcilePendingSafeDirectoryCleanups,
   suggestName,
 } from '../../../desktop/src/main/worktree/WorktreeManager.js';
@@ -167,6 +168,9 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       const run = () => cancelPrecreatedWorktree(sessionId, locator, options);
       return options.assertWriteAllowed ? withWorktreeGitAdmission(options.assertWriteAllowed, run) : run();
     },
+    reclaimFailedCreate: (...[sessionId, locator, options]: Parameters<typeof reclaimFailedCreateResidue>) =>
+      withWorktreeGitAdmission(options.assertWriteAllowed,
+        () => reclaimFailedCreateResidue(sessionId, locator, options)),
     async getRemovalPreview(sessionId: string) {
       const { canDiscardChanges: _discard, ...preview } = await getRemovalPreview(sessionId);
       return preview;

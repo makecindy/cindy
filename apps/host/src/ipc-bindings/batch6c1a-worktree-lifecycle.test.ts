@@ -51,11 +51,13 @@ async function fixture(context: TestContext) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const lockDir = path.join(root, 'tmp');
   fs.mkdirSync(lockDir);
-  const previousTmpdir = process.env.TMPDIR;
-  process.env.TMPDIR = lockDir;
+  const previousTemp = (['TMPDIR', 'TEMP', 'TMP'] as const).map(name => [name, process.env[name]] as const);
+  for (const [name] of previousTemp) process.env[name] = lockDir;
   t.after(() => {
-    if (previousTmpdir === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = previousTmpdir;
+    for (const [name, value] of previousTemp) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     fs.rmSync(lockDir, { recursive: true, force: true });
   });
   const profile = path.join(root, 'profile');
@@ -613,3 +615,152 @@ test('a replay that meets a hold after checking its checkout leaves the registry
   assert.deepEqual({ entered, status: reply.status, registry: fs.existsSync(registry), backup: fs.existsSync(`${registry}.bak`) },
     { entered: true, status: 409, registry: false, backup: true });
 });
+
+function breakableCheckout(f: Awaited<ReturnType<typeof fixture>>) {
+  const git = (...args: string[]) => execFileSync('git', args, {
+    cwd: f.repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  fs.writeFileSync(path.join(f.repo, '.gitattributes'), 'break.txt filter=fixture-break\n');
+  fs.writeFileSync(path.join(f.repo, 'break.txt'), 'fixture\n');
+  git('add', '.gitattributes', 'break.txt');
+  git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-m', 'filtered file');
+  git('config', 'filter.fixture-break.required', 'true');
+  git('config', 'filter.fixture-break.clean', 'cat');
+  const invoked = path.join(f.root, 'smudge-invoked');
+  const smudge = (script: string) => git('config', 'filter.fixture-break.smudge', script);
+  return {
+    invoked,
+    fail({ strayFile = false } = {}) {
+      smudge(`touch ${JSON.stringify(invoked.split(path.sep).join('/'))}${strayFile ? ' stray.txt' : ''}; exit 1`);
+    },
+    fix() { smudge('cat'); },
+    branches: (name: string) => git('branch', '--list', `*${name}*`).trim(),
+  };
+}
+
+function claimTask(f: Awaited<ReturnType<typeof fixture>>, sessionId: string) {
+  f.db.prepare("INSERT INTO sessions (id, status, workspace_kind, working_dir, project_dir) VALUES (?, 'active', 'project', ?, ?)")
+    .run(sessionId, f.repo, f.repo);
+}
+
+for (const claimed of [true, false]) {
+  test(`a ${claimed ? 'claimed task' : 'precreated checkout'} whose checkout failed clears its own receipt and branch, then retries`, { timeout: 30_000 }, async t => {
+    const f = await fixture(t);
+    const broken = breakableCheckout(f);
+    const { recoveryKey, ...base } = creation(f.repo, claimed ? 'claimed-retry' : 'precreated-retry');
+    const request = claimed ? base : { ...base, recoveryKey };
+    if (claimed) claimTask(f, request.sessionId);
+    const target = path.join(f.repo, '.cindy-worktrees', request.name);
+    broken.fail();
+    const failure = await f.read('create', request);
+    assert.equal(fs.existsSync(broken.invoked), true);
+    assert.equal(failure.ok, false, f.explain(failure));
+    assert.equal(failure.recoverable, undefined, f.explain(failure));
+    assert.equal(await f.read('get-for-session', request.sessionId), null);
+    assert.equal(fs.existsSync(target), false);
+    assert.equal(broken.branches(request.name), '');
+    broken.fix();
+    const retry = await f.read('create', request);
+    assert.equal(retry.ok, true, f.explain(retry));
+    assert.equal(retry.meta.path, target);
+    assert.equal(fs.readFileSync(path.join(target, 'break.txt'), 'utf8'), 'fixture\n');
+    assert.equal((await f.read('get-for-session', request.sessionId)).generation, retry.meta.generation);
+  });
+}
+
+for (const claimed of [true, false]) {
+  test(`a ${claimed ? 'claimed task' : 'precreated checkout'} whose rollback is unconfirmed keeps a recoverable receipt`, { timeout: 30_000 }, async t => {
+    const f = await fixture(t);
+    const broken = breakableCheckout(f);
+    const { recoveryKey, ...base } = creation(f.repo, claimed ? 'claimed-stray' : 'precreated-stray');
+    const request = claimed ? base : { ...base, recoveryKey };
+    if (claimed) claimTask(f, request.sessionId);
+    const target = path.join(f.repo, '.cindy-worktrees', request.name);
+    broken.fail({ strayFile: true });
+    const failure = await f.read('create', request);
+    assert.equal(failure.ok, false, f.explain(failure));
+    assert.equal(failure.recoverable, true, f.explain(failure));
+    const receipt = await f.read('get-for-session', request.sessionId);
+    assert.equal(receipt.backgroundCheckoutPending, true);
+    assert.equal(receipt.path, target);
+    assert.ok(fs.existsSync(path.join(target, 'stray.txt')));
+    broken.fix();
+    const retry = await f.read('create', request);
+    assert.equal(retry.ok, false, f.explain(retry));
+    assert.match(retry.error.message, /already has a receipt/);
+    if (claimed) {
+      const cancel = await f.invoke('worktree:cancel-precreated', [{ sessionId: request.sessionId, path: target }]);
+      assert.equal(cancel.status, 409, f.explain(cancel.body));
+      assert.match(cancel.body.error.message, /PRESERVED:claimed/);
+      assert.equal((await f.read('get-for-session', request.sessionId)).generation, receipt.generation);
+      return;
+    }
+    fs.rmSync(path.join(target, 'stray.txt'));
+    const cancel = await f.read('cancel-precreated', { sessionId: request.sessionId, recoveryKey });
+    assert.equal(cancel.discarded, true, f.explain(cancel));
+    assert.equal(await f.read('get-for-session', request.sessionId), null);
+    assert.equal(fs.existsSync(target), false);
+  });
+}
+
+for (const change of ['hold', 'owner'] as const) {
+  for (const claimed of [true, false]) {
+    test(`a ${change} change while clearing a failed ${claimed ? 'claimed task' : 'precreated checkout'} keeps the receipt for its owner`, { timeout: 30_000 }, async t => {
+      const f = await fixture(t);
+      const broken = breakableCheckout(f);
+      const { recoveryKey, ...base } = creation(f.repo, `${change}-${claimed ? 'claimed' : 'precreated'}`);
+      const request = claimed ? base : { ...base, recoveryKey };
+      if (claimed) claimTask(f, request.sessionId);
+      const target = path.join(f.repo, '.cindy-worktrees', request.name);
+      const lockPath = path.join(os.tmpdir(), `cindy-worktree-registry-${process.getuid?.() ?? 0}.lock`);
+      let armed = false;
+      const open = fsp.open;
+      t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+        if (!armed && args[0] === lockPath && fs.existsSync(broken.invoked) && !fs.existsSync(target)) {
+          armed = true;
+          if (change === 'hold') f.setHeld(true);
+          else f.switchOwner();
+        }
+        return open(...args);
+      });
+      broken.fail();
+      const refusal = await f.invoke('worktree:create', [request]);
+      assert.equal(armed, true, f.explain(refusal.body));
+      assert.equal(refusal.status, 409, f.explain(refusal.body));
+      assert.equal(fs.existsSync(target), false);
+      broken.fix();
+      if (change === 'owner') {
+        const foreign = await f.read('create', request);
+        assert.equal(foreign.ok, false, f.explain(foreign));
+        assert.match(foreign.error.message, /already has a receipt/);
+        const foreignCancel = await f.invoke('worktree:cancel-precreated', [claimed
+          ? { sessionId: request.sessionId, path: target } : { sessionId: request.sessionId, recoveryKey }]);
+        assert.deepEqual([foreignCancel.status, foreignCancel.body.error?.code],
+          claimed ? [409, 'PRECONDITION_FAILED'] : [403, 'PERMISSION_DENIED'], f.explain(foreignCancel.body));
+        f.switchOwner('synthetic-a');
+      } else {
+        f.setHeld(false);
+      }
+      const receipt = await f.read('get-for-session', request.sessionId);
+      assert.equal(receipt.backgroundCheckoutPending, true);
+      assert.deepEqual(receipt.ownerStamp, { dataOwnerId: 'synthetic-a' });
+      if (!claimed) {
+        const otherTask = await f.read('create', { ...request, recoveryKey: 'fixture-recovery-key-0002' });
+        assert.equal(otherTask.ok, false, f.explain(otherTask));
+        assert.equal((await f.read('get-for-session', request.sessionId)).generation, receipt.generation);
+      }
+      if (change === 'owner') {
+        const reclaimed = await f.read('cancel-precreated', claimed
+          ? { sessionId: request.sessionId, path: target } : { sessionId: request.sessionId, recoveryKey });
+        assert.equal(reclaimed.discarded, true, f.explain(reclaimed));
+        assert.equal(await f.read('get-for-session', request.sessionId), null);
+        if (!claimed) return;
+      }
+      const retry = await f.read('create', request);
+      assert.equal(retry.ok, true, f.explain(retry));
+      assert.notEqual(retry.meta.generation, receipt.generation);
+      assert.equal((await f.read('get-for-session', request.sessionId)).generation, retry.meta.generation);
+      assert.equal(fs.readFileSync(path.join(retry.meta.path, 'break.txt'), 'utf8'), 'fixture\n');
+    });
+  }
+}

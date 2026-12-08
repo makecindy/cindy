@@ -50,7 +50,7 @@ export type CreateWorktreeResp =
     meta: WorktreeMeta;
     temporaryLocation?: true;
   }
-  | { ok: false; error: WorktreeError };
+  | { ok: false; error: WorktreeError; recoverable?: true };
 
 export interface DetectCwdReq {
   cwd: string;

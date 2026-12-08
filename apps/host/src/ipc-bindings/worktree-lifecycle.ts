@@ -35,7 +35,8 @@ export const WORKTREE_LIFECYCLE_RESULT_FIELDS = {
     } satisfies ResultFields<WorktreeMeta>,
     'result|0.meta.pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
     'result|0.meta.ownerStamp': { dataOwnerId: 'required' },
-    'result|1': { ok: 'required', error: 'required' } satisfies ResultFields<Extract<CreateWorktreeResp, { ok: false }>>,
+    'result|1': { ok: 'required', error: 'required', recoverable: 'optional' } satisfies
+      ResultFields<Extract<CreateWorktreeResp, { ok: false }>>,
     'result|1.error': { kind: 'required', message: 'required', hint: 'optional' } satisfies
       ResultFields<Omit<WorktreeError, 'rawStderr'>>,
   },
@@ -75,6 +76,7 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
       cancel: lifecycle.cancelPrecreatedWorktree,
       discard: lifecycle.discardPrecreatedWorktree,
       discardByRecoveryKey: lifecycle.discardPrecreatedWorktreeByRecoveryKey,
+      reclaimFailedCreate: lifecycle.reclaimFailedCreate,
     });
     return handlers[channel](undefined, raw);
   });
@@ -115,7 +117,7 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         });
         if (!result.ok) {
           const { rawStderr: _raw, ...error } = result.error;
-          return { ok: false, error };
+          return { ok: false, error, ...(result.recoverable ? { recoverable: true } : {}) };
         }
         return await isInSystemTemporaryDirectory(repo.root) ? { ...result, temporaryLocation: true } : result;
       }, { allowRegisteredProjects: true });

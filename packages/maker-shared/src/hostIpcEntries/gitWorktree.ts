@@ -216,7 +216,7 @@ export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
       kind: choice('permission-denied', 'git-crypt-locked', 'dubious-ownership', 'lfs-error',
         'not-a-git-repo', 'git-not-installed', 'unknown'),
       message: text, hint: optional(text),
-    }) }),
+    }), recoverable: optional(yes) }),
   ] } },
   { ...write, channel: 'worktree:discard-precreated', params: [precreatedLocator], result: discardResult },
 ];

@@ -682,65 +682,137 @@ interface CreatedSnapshot {
   backgroundCheckoutAbort?: AbortController;
   checkoutIncomplete?: boolean;
   checkoutCleanupUnconfirmed?: boolean;
+  pendingReceipt?: { sessionId: string; generation: string; path: string; branch: CreatedBranchOrigin };
 }
 
-async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?: () => void): Promise<void> {
+async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?: () => void): Promise<boolean> {
   snap.backgroundCheckoutAbort?.abort();
   await snap.backgroundCheckout?.catch(() => undefined);
-  if (snap.worktreeAdded && !snap.checkoutCleanupUnconfirmed) {
-    const { path: wp, baseRepo, multibox } = snap.worktreeAdded;
-    try {
-      await withWorktreeResourceLock(wp, async () => {
-        if (hasKeepSentinel(wp) || hasLiveSessionReference({ path: wp }, await loadLiveSessionPathKeys())) return;
-        if (!multibox && (await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return;
-        if (!multibox && snap.checkoutIncomplete) {
-          if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return;
-          const quarantinePath = `${wp}.xdt-removing-${randomUUID()}`;
-          await gitExec(['worktree', 'move', wp, quarantinePath], baseRepo);
-          const restoreQuarantine = async (): Promise<void> => {
-            try {
-              await gitExec(['worktree', 'move', quarantinePath, wp], baseRepo);
-            } catch (restoreErr) {
-              log.warn(
-                `[worktree] failed to restore quarantined rollback worktree ${quarantinePath}:`,
-                restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
-              );
-            }
-          };
+  if (!snap.worktreeAdded) return true;
+  if (snap.checkoutCleanupUnconfirmed) return false;
+  const ownSessionId = snap.pendingReceipt?.sessionId;
+  const readLiveKeys = () => loadLiveSessionPathKeys(ownSessionId ? { excludeSessionId: ownSessionId } : {});
+  const { path: wp, baseRepo, multibox } = snap.worktreeAdded;
+  try {
+    return await withWorktreeResourceLock(wp, async () => {
+      if (hasKeepSentinel(wp) || hasLiveSessionReference({ path: wp }, await readLiveKeys())) return false;
+      if (!multibox && (await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
+      if (!multibox && snap.checkoutIncomplete) {
+        if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
+        const quarantinePath = `${wp}.xdt-removing-${randomUUID()}`;
+        await gitExec(['worktree', 'move', wp, quarantinePath], baseRepo);
+        const restoreQuarantine = async (): Promise<void> => {
           try {
-            const liveKeys = await loadLiveSessionPathKeys();
-            if (
-              hasKeepSentinel(quarantinePath)
-              || hasLiveSessionReference({ path: wp, quarantinePath }, liveKeys)
-              || (await listNonReproducibleIgnoredFiles(baseRepo, quarantinePath)).length > 0
-              || (await isIncompleteCheckoutWorktreeDirty(quarantinePath, assertWriteAllowed))
-            ) {
-              await restoreQuarantine();
-              return;
-            }
-            await gitExec(['worktree', 'remove', '--force', quarantinePath], baseRepo);
-          } catch (quarantineErr) {
+            await gitExec(['worktree', 'move', quarantinePath, wp], baseRepo);
+          } catch (restoreErr) {
             log.warn(
-              `[worktree] rollback quarantined remove failed for ${quarantinePath}:`,
-              quarantineErr instanceof Error ? quarantineErr.message : String(quarantineErr),
+              `[worktree] failed to restore quarantined rollback worktree ${quarantinePath}:`,
+              restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
             );
-            await restoreQuarantine();
           }
-          return;
+        };
+        try {
+          const liveKeys = await readLiveKeys();
+          if (
+            hasKeepSentinel(quarantinePath)
+            || hasLiveSessionReference({ path: wp, quarantinePath }, liveKeys)
+            || (await listNonReproducibleIgnoredFiles(baseRepo, quarantinePath)).length > 0
+            || (await isIncompleteCheckoutWorktreeDirty(quarantinePath, assertWriteAllowed))
+          ) {
+            await restoreQuarantine();
+            return false;
+          }
+          await gitExec(['worktree', 'remove', '--force', quarantinePath], baseRepo);
+          return true;
+        } catch (quarantineErr) {
+          log.warn(
+            `[worktree] rollback quarantined remove failed for ${quarantinePath}:`,
+            quarantineErr instanceof Error ? quarantineErr.message : String(quarantineErr),
+          );
+          await restoreQuarantine();
+          return false;
         }
-        if (multibox) {
-          await gitExec(buildMultiboxRemoveArgs(wp), baseRepo, { extraEnv: buildMultiboxGitEnv() });
-        } else {
-          await gitExec(['worktree', 'remove', wp], baseRepo);
-        }
-      }, undefined, assertWriteAllowed);
-    } catch (err) {
-      log.warn(
-        `[worktree] rollback git worktree remove failed for ${wp}:`,
-        err instanceof Error ? err.message : String(err),
-      );
-    }
+      }
+      if (multibox) {
+        await gitExec(buildMultiboxRemoveArgs(wp), baseRepo, { extraEnv: buildMultiboxGitEnv() });
+      } else {
+        await gitExec(['worktree', 'remove', wp], baseRepo);
+      }
+      return true;
+    }, undefined, assertWriteAllowed);
+  } catch (err) {
+    log.warn(
+      `[worktree] rollback git worktree remove failed for ${wp}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
   }
+}
+
+async function readLocalBranchTip(baseRepo: string, branch: string): Promise<string | null> {
+  try {
+    const { stdout } = await gitExec(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], baseRepo);
+    return stdout.trim() || null;
+  } catch (error) {
+    if (error instanceof GitExecError && error.exitCode === 1 && !error.stdout.trim()) return null;
+    throw error;
+  }
+}
+
+interface CreatedBranchOrigin {
+  baseRepo: string;
+  branch: string;
+  preexisted: boolean;
+  sourceCommit: string | null;
+}
+
+async function withdrawCreatedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  const tip = await readLocalBranchTip(origin.baseRepo, origin.branch);
+  if (!tip || origin.preexisted) return true;
+  if (tip !== origin.sourceCommit) return false;
+  await gitExec(['update-ref', '-d', `refs/heads/${origin.branch}`, tip], origin.baseRepo);
+  return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
+}
+
+async function settleFailedCreate(
+  snap: CreatedSnapshot,
+  failure: Extract<CreateWorktreeResp, { ok: false }>,
+  rolledBack: boolean,
+  assertWriteAllowed?: () => void,
+): Promise<CreateWorktreeResp> {
+  const receipt = snap.pendingReceipt;
+  if (!receipt) return failure;
+  const isPending = () => store.getForRead(receipt.sessionId)?.generation === receipt.generation;
+  if (!isPending()) return failure;
+  try {
+    const cleared = rolledBack && await withWorktreeResourceLock(receipt.path, async () => {
+      if (!(await isWorktreeDirectoryAbsentOnDisk(receipt.path)) || !(await withdrawCreatedBranch(receipt.branch))) {
+        return false;
+      }
+      await store.del(receipt.sessionId, receipt, assertWriteAllowed);
+      return !isPending();
+    }, undefined, assertWriteAllowed);
+    if (cleared) return failure;
+  } catch (error) {
+    log.warn(
+      `[worktree:create] kept the pending receipt for ${receipt.path}:`,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  return { ...failure, recoverable: true };
+}
+
+async function failedCreateResidueGeneration(
+  meta: WorktreeMeta,
+  ownerId: string,
+  recoveryKey: string | undefined,
+): Promise<string | null> {
+  if (!meta.generation || !meta.backgroundCheckoutPending || meta.ownerStamp?.dataOwnerId !== ownerId
+    || meta.recoveryKey !== recoveryKey || meta.quarantinePath || meta.pendingSessionTransfer
+    || activeBackgroundCheckouts.has(meta.sessionId)) {
+    return null;
+  }
+  return (await isWorktreeDirectoryAbsentOnDisk(meta.path)) ? meta.generation : null;
 }
 
 const CLAUDE_COPY_EXCLUDED_TOP_LEVEL_DIRS = new Set(['worktrees']);
@@ -1170,9 +1242,13 @@ async function createWorktreeInner(
       };
     }
     const baseRepo = cwdInfo.repoRoot ?? path.resolve(req.baseRepo);
+    let replacedResidue: string | null = null;
     if (scopedReceipt) {
       const previous = store.getForRead(req.sessionId);
-      if (previous && (previous.ownerStamp?.dataOwnerId !== owner.dataOwnerId || !recoveryKey
+      replacedResidue = previous && owner.dataOwnerId
+        ? await failedCreateResidueGeneration(previous, owner.dataOwnerId, recoveryKey ?? undefined)
+        : null;
+      if (previous && replacedResidue === null && (previous.ownerStamp?.dataOwnerId !== owner.dataOwnerId || !recoveryKey
         || previous.recoveryKey !== recoveryKey || previous.backgroundCheckoutPending)) {
         return { ok: false, error: { kind: 'unknown', message: 'Worktree creation already has a receipt for this task' } };
       }
@@ -1186,7 +1262,7 @@ async function createWorktreeInner(
 
     if (recoveryKey) {
       const existing = readAfterWait(req.sessionId, options ?? {});
-      if (existing) {
+      if (existing && (replacedResidue === null || existing.generation !== replacedResidue)) {
         const sameOwner = existing.ownerStamp?.dataOwnerId === owner.dataOwnerId;
         const sameKey = sameOwner && existing.recoveryKey === recoveryKey;
         const sameRepo = sameKey && (await sameNormalizedPath(existing.baseRepo, baseRepo));
@@ -1300,8 +1376,16 @@ async function createWorktreeInner(
         createdAt: nowIso(), generation, ...(recoveryKey ? { recoveryKey } : {}), ephemeral: req.ephemeral ?? false,
       };
       if (scopedReceipt) {
+        snap.pendingReceipt = {
+          sessionId: req.sessionId, generation, path: worktreePath,
+          branch: {
+            baseRepo, branch,
+            preexisted: (await readLocalBranchTip(baseRepo, branch)) !== null,
+            sourceCommit: await revParseCommit(baseRepo, sourceBranch),
+          },
+        };
         await store.set(req.sessionId, { ...receipt, backgroundCheckoutPending: true }, undefined, {
-          owner, assertWriteAllowed: assertPublish, syncDb: false, expectedGeneration: null,
+          owner, assertWriteAllowed: assertPublish, syncDb: false, expectedGeneration: replacedResidue,
         });
       }
       await ensureManagedWorktreeExcluded(baseRepo, worktreePath, assertWriteAllowed);
@@ -1549,6 +1633,9 @@ async function createWorktreeInner(
       log.info(`[worktree:create] total completed in ${Date.now() - totalStartedAt}ms`);
       return { ok: true, meta };
     }, signal, assertWriteAllowed);
+    if (!resp.ok && snap.pendingReceipt) {
+      return await settleFailedCreate(snap, resp, await rollbackPartialCreate(snap, assertWriteAllowed), assertWriteAllowed);
+    }
     if (resp.ok && resp.meta.generation) {
       publishedGeneration = resp.meta.generation;
       if (bgFinished && resp.meta.backgroundCheckoutPending) {
@@ -1562,7 +1649,10 @@ async function createWorktreeInner(
     if (options?.trackBackgroundCheckout) {
       await awaitBackgroundCheckout(req.sessionId);
     }
-    await rollbackPartialCreate(snap, assertWriteAllowed);
+    const failure = await settleFailedCreate(
+      snap, { ok: false, error: classifyError(classifyAny(err)) },
+      await rollbackPartialCreate(snap, assertWriteAllowed), assertWriteAllowed,
+    );
     if (!(assertWriteAllowed ? store.getForRead(req.sessionId) : store.get(req.sessionId))) {
       clearBackgroundCheckoutFailure(req.sessionId);
     }
@@ -1570,7 +1660,7 @@ async function createWorktreeInner(
       `[worktree:create] failed after ${Date.now() - totalStartedAt}ms:`,
       err instanceof Error ? err.message : String(err),
     );
-    return { ok: false, error: classifyError(classifyAny(err)) };
+    return failure;
   }
 }
 
@@ -2234,6 +2324,10 @@ export async function discardPrecreatedWorktree(
     };
   }
 
+  return { status: 'discarded', branchDeleted: await deleteUnusedManagedBranch(meta) };
+}
+
+async function deleteUnusedManagedBranch(meta: WorktreeMeta): Promise<boolean> {
   const isGeneratedBranch = isManagedWorktreeBranchForName(meta.branch, meta.name);
   let branchTipToDelete: string | null = null;
   if (isGeneratedBranch) {
@@ -2270,7 +2364,39 @@ export async function discardPrecreatedWorktree(
       );
     }
   }
-  return { status: 'discarded', branchDeleted };
+  return branchDeleted;
+}
+
+export async function reclaimFailedCreateResidue(
+  sessionId: string,
+  locator: { path?: string; recoveryKey?: string },
+  options: { assertWriteAllowed: () => void; ownerId: string },
+): Promise<DiscardPrecreatedWorktreeResult | null> {
+  options.assertWriteAllowed();
+  if (activePrecreatedCreates.has(sessionId)) return null;
+  const matchesLocator = (meta: WorktreeMeta) => (locator.recoveryKey !== undefined
+    ? meta.recoveryKey === locator.recoveryKey
+    : locator.path !== undefined && path.resolve(meta.path) === path.resolve(locator.path));
+  return withPrecreatedWorktreeOperationQueue(sessionId, async () => {
+    const meta = store.getForRead(sessionId);
+    if (!meta || !matchesLocator(meta)) return null;
+    const generation = await failedCreateResidueGeneration(meta, options.ownerId, meta.recoveryKey);
+    if (!generation) return null;
+    return withWorktreeResourceLock(meta.path, async (): Promise<DiscardPrecreatedWorktreeResult | null> => {
+      if (store.getForRead(sessionId)?.generation !== generation
+        || !(await isWorktreeDirectoryAbsentOnDisk(meta.path))) {
+        return null;
+      }
+      await store.del(sessionId, meta, options.assertWriteAllowed);
+      if (store.getForRead(sessionId)?.generation === generation) return null;
+      clearBackgroundCheckoutFailure(sessionId);
+      return { status: 'discarded', branchDeleted: await deleteUnusedManagedBranch(meta) };
+    }, undefined, options.assertWriteAllowed);
+  }, {
+    waitMs: PRECREATED_QUEUE_WAIT_MS,
+    onWaitTimeout: () => null,
+    assertWriteAllowed: options.assertWriteAllowed,
+  });
 }
 
 async function canRemoveWorktree(

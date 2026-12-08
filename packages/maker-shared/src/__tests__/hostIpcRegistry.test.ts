@@ -302,7 +302,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'worktree:branch-sync-status': '79d9ae541aff9460',
   'worktree:cancel-precreated': '052825221370cfda',
   'worktree:cleanup-candidates': 'bc4f06b973701cd1',
-  'worktree:create': 'd9793cee0b2af376',
+  'worktree:create': 'f27e88da97308ed1',
   'worktree:detect-cwd': '6ff1f227a7c47ac5',
   'worktree:discard-precreated': 'cfc7cc3b81d0d47a',
   'worktree:get-for-session': '8077e4ba7b0c00fc',

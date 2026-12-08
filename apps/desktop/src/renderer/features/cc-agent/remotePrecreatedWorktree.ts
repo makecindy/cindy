@@ -74,7 +74,7 @@ export interface RemoteWorktreeCreateRequest {
 
 export type ConfirmedRemoteWorktreeCreateResult =
   | { ok: true; meta: WorktreeMeta & { recoveryKey: string } }
-  | { ok: false; error: WorktreeError };
+  | { ok: false; error: WorktreeError; recoverable?: true };
 
 const STORAGE_KEY = 'xdt.desktop.remote-precreated-worktree-recovery.v1';
 const STORAGE_OWNER_KEY = `${STORAGE_KEY}.owner`;
@@ -433,7 +433,8 @@ export function parseRemoteWorktreeCreateResult(
 ): ConfirmedRemoteWorktreeCreateResult | null {
   if (!isRecord(value)) return null;
   if (value.ok === false) {
-    if (value.meta !== undefined || !isRecord(value.error)) return null;
+    if (value.meta !== undefined || !isRecord(value.error)
+      || (value.recoverable !== undefined && value.recoverable !== true)) return null;
     const error = value.error;
     if (
       typeof error.kind !== 'string'
@@ -453,6 +454,7 @@ export function parseRemoteWorktreeCreateResult(
           ? { rawStderr: error.rawStderr }
           : {}),
       },
+      ...(value.recoverable === true ? { recoverable: true } : {}),
     };
   }
   if (value.ok !== true || value.error !== undefined || !isRecord(value.meta)) return null;
@@ -913,7 +915,11 @@ export async function precreateRemoteDraftWorktree(
     }
     if (!resp.ok) {
       assertCurrent(isCurrent);
-      await forgetPendingRemotePrecreatedWorktree(reservation, isCurrent);
+      if (resp.recoverable) {
+        await recordFailureDiagnostic(reservation, { kind: 'preserved' }, isCurrent);
+      } else {
+        await forgetPendingRemotePrecreatedWorktree(reservation, isCurrent);
+      }
       assertCurrent(isCurrent);
       return { ok: false, error: resp.error };
     }
