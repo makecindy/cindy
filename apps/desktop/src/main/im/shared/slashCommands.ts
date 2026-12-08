@@ -167,6 +167,7 @@ export function createSlashHandlers(
       await safeSendText(ctx, ui.slash.localTaskAccessUnavailable?.(cmd) ?? ui.slash.unknownCommand(cmd));
       return true;
     }
+    if (LOCAL_TASK_ACCESS_COMMANDS.has(cmd) && ctx.scopeKey) ctx = { ...ctx, scopeKey: undefined };
 
     if (isCompanionManagedCommand(cmd) && turnRunner.companionBotIdFor?.(ctx.botContextId)) {
       await safeSendText(ctx, ui.slash.companionManagedCommand ?? companionManagedCommandFallback());

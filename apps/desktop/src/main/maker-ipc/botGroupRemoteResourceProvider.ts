@@ -43,6 +43,7 @@ export function registerBotGroupRemoteResourceProvider(service: () => BotGroupCh
     },
     remoteVisibility,
     readPosition,
+    markFailureRead: (key, at) => markBotReadPositions({ [key]: at }),
     markRead: (groupId, at) => markBotReadPositions({ [`group:${groupId}`]: at }),
   }));
 }

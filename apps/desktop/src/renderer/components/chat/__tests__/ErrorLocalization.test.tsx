@@ -84,6 +84,33 @@ it('offers model selection until the refused window is reselected', async () => 
   expect(retry).toHaveBeenCalledWith('original');
 });
 
+
+it.each([
+  [undefined, zhCN.chat.errorBanner.upstreamServerError],
+  ['openai', zhCN.chat.errorBanner.upstreamServerErrorWithProvider.replace('{{provider}}', 'OpenAI')],
+] as const)('localizes a confirmed upstream server error and allows retry on both surfaces (%s)', async (providerId, expected) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'The upstream model service returned a server error.';
+  const reason = 'upstream-server-error';
+  const retryBanner = vi.fn();
+  const retryCard = vi.fn();
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} errorReason={reason} agentKind="codex" providerId={providerId}
+      retryText="original" onRetry={retryBanner} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retryBanner).toHaveBeenCalledWith('original');
+
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={message} reason={reason} providerId={providerId} onRetry={retryCard} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.retry }));
+  expect(retryCard).toHaveBeenCalledOnce();
+});
+
 const upstream550 = zhCN.chat.errorBanner.upstreamStatusError.replace('{{status}}', '550');
 it.each([
   ['550 status code (no body)', upstream550],
@@ -104,6 +131,24 @@ it.each([
 });
 
 const cleanupFailure = 'Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL';
+it.each(['cc', 'codex', 'pi', 'acp'] as const)('uses dispatch state for an unsent %s input', async agentKind => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const retry = vi.fn();
+  const error = '[REHYDRATE_FAILED] Could not complete the project operation.';
+  const banner = (inputNotDispatched: boolean) => <I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind={agentKind} inputNotDispatched={inputNotDispatched}
+      retryText="original input" getRecoveryClientId={() => 'original-client'} onRetry={retry} />
+  </I18nextProvider>;
+  const { rerender } = render(banner(true));
+  expect(screen.getByText(zhCN.chat.errorBanner.messageNotSent)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.errorBanner.replyFailed)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledExactlyOnceWith('original input', 'original-client');
+  rerender(banner(false));
+  expect(screen.getByText(zhCN.chat.errorBanner.replyFailed)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.errorBanner.messageNotSent)).toBeNull();
+});
 const remoteFailure = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms';
 it.each([
   [remoteFailure, 'other-computer', true],

@@ -378,6 +378,7 @@ export interface PermissionReviewPresentation {
   code: string;
   description: string | null;
   riskSummary: string | null;
+  sharedProviderTrust?: SharedProviderCredentialTrustInfo;
   summary: InteractionDecisionSummary;
   title: string;
   toolName: string;
@@ -540,6 +541,7 @@ export function buildPermissionReviewPresentation(
   const input = permissionInput(request);
   const riskSummary = permissionRiskSummary(request, localizer);
   const canAlwaysAllow = sessionScopedPermissionSuggestions(request.suggestions).length > 0;
+  const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
   const sourceDescription = permissionSourceDescription(request);
   let description = permissionDescription(request);
   if (sourceDescription && description?.startsWith(sourceDescription)) {
@@ -559,6 +561,7 @@ export function buildPermissionReviewPresentation(
     code: formatPermissionInput(toolName, input),
     description,
     riskSummary,
+    ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
     summary: buildPermissionDecisionSummary({ toolName, riskSummary, canAlwaysAllow }, localizer),
     title: permissionTitle(request, localizer),
     toolName,
@@ -1265,6 +1268,65 @@ export function permissionRiskSummary(
   if (!command) return null;
   if (!isHighRiskShellCommand(command)) return null;
   return presentationText(localizer, 'interaction.presentation.permission.risk', '这个命令可能修改系统、仓库或外部服务状态。允许前请确认你信任当前任务和命令内容。');
+}
+
+export const PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL = {
+  type: 'providerShareCredentialSessionApproval',
+  destination: 'session',
+} as const;
+
+export const PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE = {
+  type: 'providerShareCredentialTrustShare',
+  destination: 'localSettings',
+} as const;
+
+export interface SharedProviderCredentialTrustInfo {
+  ownerName: string;
+  providerLabel?: string;
+}
+
+function isExactProviderShareCredentialUpdate(
+  value: unknown,
+  expected: { type: string; destination: string },
+): boolean {
+  return isRecord(value)
+    && Object.keys(value).length === 2
+    && value.type === expected.type
+    && value.destination === expected.destination;
+}
+
+export function isProviderShareCredentialSessionApproval(updates: unknown): boolean {
+  return Array.isArray(updates)
+    && updates.length === 1
+    && isExactProviderShareCredentialUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL);
+}
+
+export function isProviderShareCredentialTrustShare(updates: unknown): boolean {
+  return Array.isArray(updates)
+    && updates.length === 1
+    && isExactProviderShareCredentialUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE);
+}
+
+export function hasProviderShareCredentialSessionApproval(suggestions: unknown): boolean {
+  return Array.isArray(suggestions)
+    && suggestions.some((item) => isExactProviderShareCredentialUpdate(item, PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL));
+}
+
+export function hasProviderShareCredentialTrustShare(suggestions: unknown): boolean {
+  return Array.isArray(suggestions)
+    && suggestions.some((item) => isExactProviderShareCredentialUpdate(item, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE));
+}
+
+export function sharedProviderCredentialTrustInfo(
+  request: Record<string, unknown>,
+): SharedProviderCredentialTrustInfo | null {
+  const metadata = isRecord(request.metadata) ? request.metadata : null;
+  if (metadata?.hostOwnedConfirmation !== 'shared_provider_credential') return null;
+  if (!hasProviderShareCredentialTrustShare(request.suggestions)) return null;
+  const ownerName = readString(metadata.sharedProviderOwnerName);
+  if (!ownerName) return null;
+  const providerLabel = readString(metadata.sharedProviderLabel) ?? undefined;
+  return providerLabel ? { ownerName, providerLabel } : { ownerName };
 }
 
 export function sessionScopedPermissionSuggestions(suggestions: unknown): unknown[] {

@@ -3,6 +3,7 @@ import { codexAccountHome } from './codex-account-auth.desktop.js';
 import { getCodexHome } from './codex-home-path.js';
 import { locateChildRollout, readCodexThreadStorageForArchiveAsync, prepareCodexRolloutForResume, prepareExternalCodexSessionForResume } from './codex-local-sessions.js';
 import { CodexThreadLocations } from './codex-thread-locations.js';
+import { desktopCodexLocalSessions } from './codexLocalSessions.desktop.js';
 import { createCodexThreadStorage } from './codexThreadStorageCore.js';
 
 const storage = createCodexThreadStorage({
@@ -11,6 +12,7 @@ const storage = createCodexThreadStorage({
   codexAccountHome: (...args) => codexAccountHome(...args),
   getCodexHome: (...args) => getCodexHome(...args),
   CodexThreadLocations,
+  locateDamagedCodexIndex: desktopCodexLocalSessions.locateDamagedCodexIndex,
   readCodexThreadStorageForArchiveAsync: (...args) => readCodexThreadStorageForArchiveAsync(...args),
   prepareCodexRolloutForResume: (...args) => prepareCodexRolloutForResume(...args),
   prepareExternalCodexSessionForResume: (...args) => prepareExternalCodexSessionForResume(...args),

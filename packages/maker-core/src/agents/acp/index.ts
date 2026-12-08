@@ -82,6 +82,10 @@ export {
   type PluginEngineWireMessage,
 } from './briefing.js';
 export {
+  expandMessageContentSlashInvocation,
+  expandPluginEngineSkillInvocation,
+} from './skill-invocation.js';
+export {
   ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
   canonicalizeMcpToolInput,
   clipMcpToolResultText,
