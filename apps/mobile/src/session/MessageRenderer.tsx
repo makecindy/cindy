@@ -2095,6 +2095,7 @@ export function MessageRenderer({
       || (typeof historyTouchStartYRef !== 'undefined' && historyTouchStartYRef.current !== null)
       || (typeof focusedItemKeyRef !== 'undefined' && Boolean(focusedItemKeyRef.current))
       || (typeof userScrollForOlderRef !== 'undefined' && userScrollForOlderRef.current)
+      || (typeof inlineEditorCountRef !== 'undefined' && inlineEditorCountRef.current > 0)
     ) {
       if (typeof anchoredTurnTopKeyRef !== 'undefined') {
         anchoredTurnTopKeyRef.current = null;
@@ -2113,6 +2114,7 @@ export function MessageRenderer({
           (typeof focusedItemKeyRef === 'undefined' || !focusedItemKeyRef.current)
           && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current)
           && (typeof isDraggingRef === 'undefined' || !isDraggingRef.current)
+          && (typeof inlineEditorCountRef === 'undefined' || inlineEditorCountRef.current === 0)
         ) {
           nearBottomRef.current = true;
           setIsAwayFromBottom(false);
@@ -2127,6 +2129,7 @@ export function MessageRenderer({
         (typeof focusedItemKeyRef === 'undefined' || !focusedItemKeyRef.current)
         && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current)
         && (typeof isDraggingRef === 'undefined' || !isDraggingRef.current)
+        && (typeof inlineEditorCountRef === 'undefined' || inlineEditorCountRef.current === 0)
       ) {
         nearBottomRef.current = true;
       }
@@ -2207,6 +2210,18 @@ export function MessageRenderer({
     }
   }, [historyActive, listData, scrollToBottom]);
 
+  const handleFollowLatestRequest = useCallback((requestKey: unknown) => {
+    if (requestKey === null || requestKey === undefined) return;
+    const currentItems = typeof listDataRef !== 'undefined'
+      ? listDataRef.current
+      : (typeof listData !== 'undefined' ? listData : []);
+    const currentReply = findMobileLatestTurnReply(currentItems);
+    explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
+    anchoredTurnTopKeyRef.current = null;
+    replyBaselineContentHeightRef.current = null;
+    scrollToBottom();
+  }, [listData, scrollToBottom]);
+
   const followRequestWasActiveRef = useRef(historyActive);
   useEffect(() => {
     const wasActive = followRequestWasActiveRef.current;
@@ -2217,12 +2232,8 @@ export function MessageRenderer({
     }
     if (previousFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     previousFollowLatestRequestKeyRef.current = followLatestRequestKey;
-    if (followLatestRequestKey === null || followLatestRequestKey === undefined) return;
-    explicitBottomOverrideKeyRef.current = null;
-    anchoredTurnTopKeyRef.current = null;
-    replyBaselineContentHeightRef.current = null;
-    scrollToBottom();
-  }, [historyActive, followLatestRequestKey, scrollToBottom]);
+    handleFollowLatestRequest(followLatestRequestKey);
+  }, [historyActive, followLatestRequestKey, handleFollowLatestRequest]);
 
   const beginLoadEarlier = useCallback(() => {
     if (!historyActiveRef.current || !onLoadEarlier) return;

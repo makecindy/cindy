@@ -12,7 +12,7 @@ import {
   visibleMarkdownTextForHeightEstimate,
   type MobileTurnReplyLike,
 } from '@/session/messageScroll';
-import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
+import type { MobileMessageItem, MobileMessageRenderItem } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 
 function makeMessageItem(
@@ -20,7 +20,7 @@ function makeMessageItem(
   role: 'user' | 'assistant' | 'tool_use' | 'thinking',
   body: string,
   extraMessage: Partial<NormalizedRemoteMessage> = {},
-): MobileMessageRenderItem {
+): MobileMessageItem {
   return {
     type: 'message',
     key,
@@ -316,7 +316,7 @@ describe('turnTopAnchorMobile', () => {
           ...makeMessageItem('a-commentary', 'assistant', 'Thinking out loud...'),
           message: {
             ...makeMessageItem('a-commentary', 'assistant', 'Thinking out loud...').message!,
-            agentMeta: { assistantPhase: 'commentary' } as any,
+            source: { agentMeta: { assistantPhase: 'commentary' } } as any,
           },
         },
       ];
@@ -628,7 +628,7 @@ const callbackNames = [
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
   'repinAfterViewportExpand',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
-  'scrollToBottom', 'handleJumpToBottom', 'checkTurnTopAnchor', 'handleScroll',
+  'scrollToBottom', 'handleJumpToBottom', 'handleFollowLatestRequest', 'checkTurnTopAnchor', 'handleScroll',
   'handleContentSize', 'reconcileReopeningAnchor',
 ] as const;
 type CallbackName = typeof callbackNames[number];
@@ -844,6 +844,7 @@ function productionHarness(options: {
     focusedItemKeyRef,
     explicitBottomOverrideKeyRef,
     replyBaselineContentHeightRef,
+    inlineEditorCountRef,
     isDraggingRef,
     isMomentumScrollingRef,
     historyTouchStartYRef,
@@ -1057,6 +1058,103 @@ function productionHarness(options: {
       h.callbacks.handleContentSize(400, 1600);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a-final');
       expect(h.nearBottomRef.current).toBe(false);
+    });
+
+    it('preserves reply override on followLatestRequestKey and does not bounce back up to old answer top', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} with extensive detail`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Explain quantum computing in detail.'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 1600);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Explain quantum computing in detail.'),
+        makeMessageItem('a1', 'assistant', longBody),
+        {
+          ...makeMessageItem('cmd1', 'assistant', 'Context snapshot generated'),
+          message: {
+            ...makeMessageItem('cmd1', 'assistant', 'Context snapshot generated').message,
+            systemCardType: 'context',
+          },
+        },
+      ];
+
+      h.callbacks.handleFollowLatestRequest('follow-req-1');
+      expect(h.explicitBottomOverrideKeyRef.current).toBe('a1');
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+
+      h.callbacks.handleContentSize(400, 1800);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+
+      const nextLongBody = Array.from({ length: 40 }, (_, i) => `Next answer paragraph ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Explain quantum computing in detail.'),
+        makeMessageItem('a1', 'assistant', longBody),
+        {
+          ...makeMessageItem('cmd1', 'assistant', 'Context snapshot generated'),
+          message: {
+            ...makeMessageItem('cmd1', 'assistant', 'Context snapshot generated').message,
+            systemCardType: 'context',
+          },
+        },
+        makeMessageItem('u2', 'user', 'What about cryptography?'),
+        makeMessageItem('a2', 'assistant', nextLongBody),
+      ];
+
+      h.callbacks.handleContentSize(400, 2600);
+      expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a2');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(2);
+    });
+
+    it('suppresses following and top-anchoring while inline editor is active', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const preambleBody = Array.from({ length: 30 }, (_, i) => `Preamble paragraph ${i + 1}`).join('\n');
+
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Analyze the code repository'),
+        makeMessageItem('a-preamble', 'assistant', preambleBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 1500);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a-preamble');
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+
+      h.inlineEditorCountRef.current = 1;
+
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Analyze the code repository'),
+        makeMessageItem('a-preamble', 'assistant', preambleBody),
+        makeWorkGroupItem('wg1'),
+      ];
+
+      h.callbacks.handleContentSize(400, 1600);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(false);
+
+      const finalBody = Array.from({ length: 40 }, (_, i) => `Final answer paragraph ${i + 1}`).join('\n');
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Analyze the code repository'),
+        makeMessageItem('a-preamble', 'assistant', preambleBody),
+        makeWorkGroupItem('wg1'),
+        makeMessageItem('a-final', 'assistant', finalBody),
+      ];
+
+      h.callbacks.handleContentSize(400, 2200);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
     });
   });
 });
