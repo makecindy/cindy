@@ -32,6 +32,7 @@ function fixture(focused: string | null = null, saved?: object) {
     Animated: { timing: () => ({ start: vi.fn(), stop: vi.fn() }) },
     Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
+    anchoredTurnTopKeyRef: ref(null),
     readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
     listData: [{ key: 'older' }, { key: 'latest' }], nearBottomRef: ref(true),
     markProgrammaticScroll: vi.fn(), dragStartOffsetYRef: ref(null),

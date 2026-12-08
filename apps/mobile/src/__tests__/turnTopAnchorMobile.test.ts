@@ -286,6 +286,43 @@ describe('turnTopAnchorMobile', () => {
         lineCount: 1,
       });
     });
+
+    it('classifies commentary assistant message as work, skipping it in favor of final answer', () => {
+      const commentaryBody = Array.from({ length: 20 }, (_, i) => `Thinking commentary ${i}`).join('\n');
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'How does this work?'),
+        {
+          ...makeMessageItem('a-commentary', 'assistant', commentaryBody),
+          message: {
+            ...makeMessageItem('a-commentary', 'assistant', commentaryBody).message!,
+            source: { agentMeta: { assistantPhase: 'commentary' } } as any,
+          },
+        },
+        makeMessageItem('a-final', 'assistant', 'Here is the final explanation.'),
+      ];
+      const result = findMobileLatestTurnReply(items);
+      expect(result).toEqual({
+        key: 'a-final',
+        index: 2,
+        textLength: 'Here is the final explanation.'.length,
+        lineCount: 1,
+      });
+    });
+
+    it('returns null when turn only contains commentary assistant message', () => {
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'How does this work?'),
+        {
+          ...makeMessageItem('a-commentary', 'assistant', 'Thinking out loud...'),
+          message: {
+            ...makeMessageItem('a-commentary', 'assistant', 'Thinking out loud...').message!,
+            agentMeta: { assistantPhase: 'commentary' } as any,
+          },
+        },
+      ];
+      const result = findMobileLatestTurnReply(items);
+      expect(result).toBeNull();
+    });
   });
 
   describe('visibleMarkdownTextForHeightEstimate', () => {
@@ -635,6 +672,7 @@ function productionHarness(options: {
 
   const nearBottomRef = ref(true);
   const anchoredTurnTopKeyRef = ref<string | null>(null);
+  const focusedItemKeyRef = ref<string | null>(null);
   const explicitBottomOverrideKeyRef = ref<string | null>(null);
   const replyBaselineContentHeightRef = ref<{ key: string; height: number } | null>(null);
 
@@ -709,6 +747,7 @@ function productionHarness(options: {
     scrollMetricsRef,
     nearBottomRef,
     anchoredTurnTopKeyRef,
+    focusedItemKeyRef,
     explicitBottomOverrideKeyRef,
     replyBaselineContentHeightRef,
     isDraggingRef,
@@ -802,11 +841,13 @@ function productionHarness(options: {
     scrollMetricsRef,
     nearBottomRef,
     anchoredTurnTopKeyRef,
+    focusedItemKeyRef,
     explicitBottomOverrideKeyRef,
     replyBaselineContentHeightRef,
     isDraggingRef,
     isMomentumScrollingRef,
     historyTouchStartYRef,
+    userScrollForOlderRef,
     mockTailFollower,
     mockListRef,
     setIsAwayFromBottom,
@@ -958,6 +999,64 @@ function productionHarness(options: {
       expect(releasedAction).toBe('anchor-reply-top');
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalled();
+    });
+
+    it('does not re-enable following or scroll away when focusing an older row after anchoring', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}`).join('\n');
+
+      h.listDataRef.current = [
+        makeMessageItem('u0', 'user', 'Historical message'),
+        makeMessageItem('a0', 'assistant', 'Historical reply'),
+        makeMessageItem('u1', 'user', 'Analyze the code'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 1500);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.nearBottomRef.current).toBe(false);
+
+      h.focusedItemKeyRef.current = 'u0';
+      h.userScrollForOlderRef.current = true;
+
+      h.listDataRef.current = [
+        makeMessageItem('u0', 'user', 'Historical message'),
+        makeMessageItem('a0', 'assistant', 'Historical reply'),
+        makeMessageItem('u1', 'user', 'Analyze the code'),
+        makeMessageItem('a1', 'assistant', longBody),
+        makeWorkGroupItem('wg1'),
+      ];
+
+      h.callbacks.handleContentSize(400, 1600);
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.nearBottomRef.current).toBe(false);
+      expect(h.setIsAwayFromBottom).not.toHaveBeenCalledWith(false);
+    });
+
+    it('anchors final answer and skips commentary in real callback flow', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const commentaryBody = Array.from({ length: 30 }, (_, i) => `Commentary row ${i}`).join('\n');
+      const finalBody = Array.from({ length: 40 }, (_, i) => `Final answer paragraph ${i}`).join('\n');
+
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Please investigate the issue'),
+        {
+          ...makeMessageItem('a-commentary', 'assistant', commentaryBody),
+          message: {
+            ...makeMessageItem('a-commentary', 'assistant', commentaryBody).message!,
+            source: { agentMeta: { assistantPhase: 'commentary' } } as any,
+          },
+        },
+        makeMessageItem('a-final', 'assistant', finalBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.callbacks.handleContentSize(400, 1600);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a-final');
+      expect(h.nearBottomRef.current).toBe(false);
     });
   });
 });

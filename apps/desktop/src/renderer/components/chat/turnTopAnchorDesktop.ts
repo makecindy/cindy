@@ -11,7 +11,18 @@ import {
 function isTurnEndGhostCardItem(item: RenderItem): boolean {
   if (item.type !== 'ghost_card') return false;
   const anyItem = item as any;
-  if (anyItem.placement === 'turn-end' || anyItem.dataGhostPlacement === 'turn-end') return true;
+  if (
+    anyItem.placement === 'turn-end' ||
+    anyItem.dataGhostPlacement === 'turn-end' ||
+    anyItem.ghostCardPlacement === 'turn-end' ||
+    anyItem['data-ghost-placement'] === 'turn-end'
+  ) return true;
+  if (
+    anyItem.card?.placement === 'turn-end' ||
+    anyItem.card?.dataGhostPlacement === 'turn-end' ||
+    anyItem.card?.ghostCardPlacement === 'turn-end' ||
+    anyItem.card?.['data-ghost-placement'] === 'turn-end'
+  ) return true;
   if (typeof anyItem.html === 'string' && anyItem.html.includes('data-ghost-placement="turn-end"')) return true;
   if (typeof anyItem.toolCall?.content === 'string' && anyItem.toolCall.content.includes('data-ghost-placement="turn-end"')) return true;
   return false;
@@ -50,16 +61,18 @@ export function selectLatestTurnReplyKeyFromRenderItems(
       kind = 'work';
       hasSeenAssistantInTurn = false;
     } else if (item.type === 'ghost_card') {
-      if (hasSeenAssistantInTurn || isTurnEndGhostCardItem(item)) {
+      if (isTurnEndGhostCardItem(item)) {
         kind = 'other';
       } else {
         kind = 'work';
+        hasSeenAssistantInTurn = false;
       }
     } else if (item.type === 'tool_media') {
-      if (hasSeenAssistantInTurn || item.key.startsWith('turn-end-media-')) {
+      if (item.key.startsWith('turn-end-media-')) {
         kind = 'other';
       } else {
         kind = 'work';
+        hasSeenAssistantInTurn = false;
       }
     }
     return {

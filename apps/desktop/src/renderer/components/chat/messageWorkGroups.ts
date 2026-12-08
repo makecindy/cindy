@@ -116,6 +116,10 @@ export type RenderItem =
       settled: boolean;
       resultTsMs?: number;
       media?: ToolMediaItem[];
+      html?: string;
+      placement?: string;
+      dataGhostPlacement?: string;
+      ghostCardPlacement?: string;
     }
   | WorkGroupRenderItem;
 

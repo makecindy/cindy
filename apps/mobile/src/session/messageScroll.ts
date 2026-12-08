@@ -433,7 +433,7 @@ export function findMobileLatestTurnReply(
       hasSeenAssistantInTurn = false;
       previousAssistantWasCompleted = false;
     } else if (item.type === 'tool_media') {
-      if (hasSeenAssistantInTurn || item.key?.startsWith('turn-end-media-')) {
+      if (item.key?.startsWith('turn-end-media-')) {
         kind = 'other';
       } else {
         kind = 'work';
@@ -444,6 +444,10 @@ export function findMobileLatestTurnReply(
       const role = item.message?.role;
       const messageKind = item.message?.kind;
       const isSynthetic = isMessageSyntheticTrigger(item.message);
+      const assistantPhase = (item.message as any)?.assistantPhase
+        ?? (item.message as any)?.source?.agentMeta?.assistantPhase
+        ?? (item.message as any)?.agentMeta?.assistantPhase;
+      const isCommentary = assistantPhase === 'commentary';
       if (role === 'user' || messageKind === 'user' || isSynthetic) {
         kind = 'user';
         hasSeenAssistantInTurn = false;
@@ -454,6 +458,7 @@ export function findMobileLatestTurnReply(
         || role === 'thinking'
         || messageKind === 'tool'
         || messageKind === 'thinking'
+        || isCommentary
       ) {
         kind = 'work';
         hasSeenAssistantInTurn = false;
@@ -493,6 +498,10 @@ export function findMobileLatestTurnReply(
       if (cur.type !== 'message' || !cur.message) break;
       const role = cur.message.role ?? cur.message.kind;
       if (role !== 'assistant' || cur.message.systemCardType) break;
+      const curPhase = (cur.message as any)?.assistantPhase
+        ?? (cur.message as any)?.source?.agentMeta?.assistantPhase
+        ?? (cur.message as any)?.agentMeta?.assistantPhase;
+      if (curPhase === 'commentary') break;
       const prev = items[j - 1];
       if (
         prev.type === 'message'

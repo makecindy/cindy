@@ -213,6 +213,39 @@ describe('turnTopAnchorDesktop', () => {
       expect(key).toBe('assistant-final');
     });
 
+    it('picks final answer across intervening inline plugin card after assistant preamble', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'Search and summarize' }),
+        createMessageItem('assistant-preamble', {
+          role: 'assistant',
+          content: 'I will look that up for you.',
+        }),
+        {
+          type: 'ghost_card',
+          key: 'ghostcard-search',
+          callId: 'call-search',
+          ghostId: 'search-ghost',
+          tool: 'search',
+          toolCall: {
+            id: 'tc-search',
+            clientId: 'cid-tc-search',
+            role: 'assistant',
+            content: 'Searching docs...',
+            createdAt: '2026-03-30T00:00:00Z',
+          },
+          settled: true,
+          placement: 'inline',
+        },
+        createMessageItem('assistant-final', {
+          role: 'assistant',
+          content: 'Here is the summary of the search results.',
+        }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-final');
+    });
+
     it('excludes commentary assistant message from answer candidates and treats it as work', () => {
       const items: RenderItem[] = [
         createMessageItem('user-1', { role: 'user', content: 'What is this bug?' }),
@@ -268,6 +301,39 @@ describe('turnTopAnchorDesktop', () => {
         createToolSegmentItem('tool-1'),
       ];
       expect(selectLatestTurnReplySpanFromRenderItems(items)).toBeNull();
+    });
+
+    it('starts reply span at final answer when intervening inline plugin card follows preamble', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'Search and summarize' }),
+        createMessageItem('assistant-preamble', {
+          role: 'assistant',
+          content: 'I will look that up for you.',
+        }),
+        {
+          type: 'ghost_card',
+          key: 'ghostcard-search',
+          callId: 'call-search',
+          ghostId: 'search-ghost',
+          tool: 'search',
+          toolCall: {
+            id: 'tc-search',
+            clientId: 'cid-tc-search',
+            role: 'assistant',
+            content: 'Searching docs...',
+            createdAt: '2026-03-30T00:00:00Z',
+          },
+          settled: true,
+        },
+        createMessageItem('assistant-final', {
+          role: 'assistant',
+          content: 'Here is the summary of the search results.',
+        }),
+      ];
+      expect(selectLatestTurnReplySpanFromRenderItems(items)).toEqual({
+        startKey: 'assistant-final',
+        endKey: 'assistant-final',
+      });
     });
 
     it('returns span covering consecutive assistant items and stops before non-assistant items', () => {

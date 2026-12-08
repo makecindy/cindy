@@ -1946,6 +1946,7 @@ export function buildRenderItems(
           hideRowForCard = true;
           if (entry?.status === 'ready') {
             if (readGhostCardSupersededBy(entry.html)) return;
+            const isTurnEnd = isTurnEndGhostCardHtml(entry.html);
             const cardItem: Extract<RenderItem, { type: 'ghost_card' }> = {
               type: 'ghost_card',
               key: `ghostcard-${msg.clientId}`,
@@ -1954,6 +1955,10 @@ export function buildRenderItems(
               tool: toolFromInput,
               toolCall: msg,
               settled: true,
+              html: entry.html,
+              placement: isTurnEnd ? 'turn-end' : 'inline',
+              dataGhostPlacement: isTurnEnd ? 'turn-end' : undefined,
+              ghostCardPlacement: isTurnEnd ? 'turn-end' : 'inline',
               resultTsMs:
                 typeof msg.toolUseId === 'string'
                   ? resultTsByToolUseId.get(msg.toolUseId)
@@ -1992,6 +1997,7 @@ export function buildRenderItems(
         claimedLiveCallIds.add(live.callId);
         hideRowForCard = true;
         if (readGhostCardSupersededBy(liveEntry.html)) { suppressMediaForCard = true; return; }
+        const isTurnEnd = isTurnEndGhostCardHtml(liveEntry.html);
         const liveCardItem: Extract<RenderItem, { type: 'ghost_card' }> = {
           type: 'ghost_card',
           key: `ghostcard-${msg.clientId}`,
@@ -2000,6 +2006,10 @@ export function buildRenderItems(
           tool: toolFromInput,
           toolCall: msg,
           settled: false,
+          html: liveEntry.html,
+          placement: isTurnEnd ? 'turn-end' : 'inline',
+          dataGhostPlacement: isTurnEnd ? 'turn-end' : undefined,
+          ghostCardPlacement: isTurnEnd ? 'turn-end' : 'inline',
         };
         queueGhostCardItem(liveCardItem, liveEntry.html);
         ghostCardItemByCallId.set(live.callId, liveCardItem);

@@ -914,6 +914,9 @@ export function MessageRenderer({
     : 0;
   const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   const anchoredTurnTopKeyRef = useRef<string | null>(null);
+  if (focusedItemKey) {
+    anchoredTurnTopKeyRef.current = null;
+  }
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const replyBaselineContentHeightRef = useRef<{ key: string; height: number } | null>(null);
   const isDraggingRef = useRef(false);
@@ -969,6 +972,9 @@ export function MessageRenderer({
     tailFollowerRef.current?.reset();
     clearProgrammaticScroll();
     userScrollForOlderRef.current = true;
+    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+      anchoredTurnTopKeyRef.current = null;
+    }
     setIsAwayFromBottom(true);
   }, () => setProcessLeadingSpace(null));
   const initialAnchorDoneRef = useRef(false);
@@ -2087,26 +2093,43 @@ export function MessageRenderer({
       (typeof isDraggingRef !== 'undefined' && isDraggingRef.current)
       || (typeof isMomentumScrollingRef !== 'undefined' && isMomentumScrollingRef.current)
       || (typeof historyTouchStartYRef !== 'undefined' && historyTouchStartYRef.current !== null)
+      || (typeof focusedItemKeyRef !== 'undefined' && Boolean(focusedItemKeyRef.current))
+      || (typeof userScrollForOlderRef !== 'undefined' && userScrollForOlderRef.current)
     ) {
+      if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+        anchoredTurnTopKeyRef.current = null;
+      }
       return 'follow-bottom';
     }
-    if (!nearBottomRef.current && !anchoredTurnTopKeyRef.current) return 'follow-bottom';
+    if (!nearBottomRef.current && (typeof anchoredTurnTopKeyRef === 'undefined' || !anchoredTurnTopKeyRef.current)) return 'follow-bottom';
     const currentItems = typeof listDataRef !== 'undefined'
       ? listDataRef.current
       : (typeof listData !== 'undefined' ? listData : []);
     const reply = findMobileLatestTurnReply(currentItems);
     if (!reply) {
-      if (anchoredTurnTopKeyRef.current !== null) {
+      if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {
         anchoredTurnTopKeyRef.current = null;
-        nearBottomRef.current = true;
-        setIsAwayFromBottom(false);
+        if (
+          (typeof focusedItemKeyRef === 'undefined' || !focusedItemKeyRef.current)
+          && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current)
+          && (typeof isDraggingRef === 'undefined' || !isDraggingRef.current)
+        ) {
+          nearBottomRef.current = true;
+          setIsAwayFromBottom(false);
+        }
       }
       return 'follow-bottom';
     }
 
-    if (anchoredTurnTopKeyRef.current !== null && anchoredTurnTopKeyRef.current !== reply.key) {
+    if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null && anchoredTurnTopKeyRef.current !== reply.key) {
       anchoredTurnTopKeyRef.current = null;
-      nearBottomRef.current = true;
+      if (
+        (typeof focusedItemKeyRef === 'undefined' || !focusedItemKeyRef.current)
+        && (typeof userScrollForOlderRef === 'undefined' || !userScrollForOlderRef.current)
+        && (typeof isDraggingRef === 'undefined' || !isDraggingRef.current)
+      ) {
+        nearBottomRef.current = true;
+      }
     }
 
     if (shouldResetTurnTopOverride(explicitBottomOverrideKeyRef.current, reply.key)) {
@@ -2630,6 +2653,9 @@ export function MessageRenderer({
     ) return;
     historyTouchTriggeredRef.current = true;
     userScrollForOlderRef.current = true;
+    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+      anchoredTurnTopKeyRef.current = null;
+    }
     lastAutoLoadEarlierKeyRef.current = null;
     handoffHistoryPrependToUser();
     attemptAutoLoadEarlier(scrollMetricsRef.current);
@@ -2677,6 +2703,9 @@ export function MessageRenderer({
     dragStartOffsetYRef.current = event.nativeEvent.contentOffset.y;
     pendingViewportExpandPreviousHeightRef.current = 0;
     userScrollForOlderRef.current = true;
+    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+      anchoredTurnTopKeyRef.current = null;
+    }
     lastAutoLoadEarlierKeyRef.current = null;
     attemptAutoLoadEarlier(nativeMetrics);
     handoffHistoryPrependToUser();
@@ -3039,6 +3068,9 @@ export function MessageRenderer({
       lastAppliedFocusKeyRef.current = null;
       return;
     }
+    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+      anchoredTurnTopKeyRef.current = null;
+    }
     if (!historyPositioning) return;
     if (lastAppliedFocusKeyRef.current === focusRunKey) return;
     const index = listData.findIndex((item) => item.key === focusedItemKey);
@@ -3049,6 +3081,9 @@ export function MessageRenderer({
     lastAutoLoadEarlierKeyRef.current = null;
     nearBottomRef.current = false;
     setIsAwayFromBottom(true);
+    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+      anchoredTurnTopKeyRef.current = null;
+    }
     const generation = initialRevealGenerationRef.current;
     void Promise.resolve(scrollToIndexProgrammatically(index, 0.45, listRevealed && !initialRevealAnimationRef.current)).then(() => {
       if (initialRevealGenerationRef.current === generation && lastAppliedFocusKeyRef.current === focusRunKey) {
@@ -3104,6 +3139,9 @@ export function MessageRenderer({
 
   const handleLoadEarlierPress = useCallback(() => {
     userScrollForOlderRef.current = true;
+    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+      anchoredTurnTopKeyRef.current = null;
+    }
     lastAutoLoadEarlierKeyRef.current = null;
     requestLoadEarlier();
   }, [requestLoadEarlier]);
