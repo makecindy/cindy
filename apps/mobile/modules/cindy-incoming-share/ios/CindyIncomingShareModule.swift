@@ -2,6 +2,23 @@ import ExpoModulesCore
 import UIKit
 
 public final class CindyIncomingShareModule: Module {
+  private final class LockOperationLifetime: Sendable {
+    private let lock = NSLock()
+    private nonisolated(unsafe) var expired = false
+
+    func expire() {
+      lock.lock()
+      expired = true
+      lock.unlock()
+    }
+
+    func check() throws {
+      lock.lock()
+      defer { lock.unlock() }
+      if expired { throw POSIXError(.ECANCELED) }
+    }
+  }
+
   private var group: String {
     get throws {
       guard let value = Bundle.main.object(forInfoDictionaryKey: "ExpoShareIntoAppGroupId") as? String
@@ -10,65 +27,50 @@ public final class CindyIncomingShareModule: Module {
     }
   }
 
-  private func withBackgroundLockGuard<T>(_ operation: () throws -> T) throws -> T {
-    let lock = NSLock()
-    var taskId: UIBackgroundTaskIdentifier = .invalid
-    let endTask = {
-      lock.lock()
-      let current = taskId
-      taskId = .invalid
-      lock.unlock()
-      if current != .invalid {
-        UIApplication.shared.endBackgroundTask(current)
-      }
+  private func withBackgroundLockGuard<T>(
+    wait: Bool, retryTimeoutMs: Int = 0, _ operation: (IncomingShareSlot.Storage) throws -> T
+  ) throws -> T {
+    let group = try self.group
+    let lifetime = LockOperationLifetime()
+    let task = UIApplication.shared.beginBackgroundTask(withName: "CindyIncomingShareLock") {
+      lifetime.expire()
     }
-    let started = UIApplication.shared.beginBackgroundTask(withName: "CindyIncomingShareLock") {
-      endTask()
-    }
-    lock.lock()
-    taskId = started
-    lock.unlock()
-    defer { endTask() }
-    return try operation()
+    guard task != .invalid else { throw POSIXError(.ECANCELED) }
+    defer { UIApplication.shared.endBackgroundTask(task) }
+    return try IncomingShareSlot.withStorage(
+      group: group, wait: wait, retryTimeoutMs: retryTimeoutMs, checkCancellation: lifetime.check, operation
+    )
   }
 
   public func definition() -> ModuleDefinition {
     Name("CindyIncomingShare")
     let read = { (wait: Bool) throws -> String? in
-      try self.withBackgroundLockGuard {
-        try IncomingShareSlot.withStorage(group: self.group, wait: wait) { storage in
-          try IncomingShareSlot.read(storage.snapshot()) {
-            try storage.clear($0)
-          }.flatMap { String(data: $0, encoding: .utf8) }
-        }
+      try self.withBackgroundLockGuard(wait: wait) { storage in
+        IncomingShareSlot.read(try storage.snapshot()) {
+          try storage.clear($0)
+        }.flatMap { String(data: $0, encoding: .utf8) }
       }
     }
     let ioQueue = DispatchQueue(label: "cindy.incoming-share.read")
     let clear = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
-      try self.withBackgroundLockGuard {
-        try IncomingShareSlot.withStorage(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
-          try storage.clear(Data(expected.utf8))
-        }
+      try self.withBackgroundLockGuard(wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
+        try storage.clear(Data(expected.utf8))
       }
     }
     let discard = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
       let bytes = Data(expected.utf8)
-      return try self.withBackgroundLockGuard {
-        try IncomingShareSlot.discard(bytes) { expected in
-          try IncomingShareSlot.withStorage(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
-            try storage.clear(expected)
-          }
+      return try IncomingShareSlot.discard(bytes) { expected in
+        try self.withBackgroundLockGuard(wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
+          try storage.clear(expected)
         }
       }
     }
     let completeDiscard = { (expected: String) throws -> Bool in
       let bytes = Data(expected.utf8)
-      return try self.withBackgroundLockGuard {
-        try IncomingShareSlot.completeDiscard(bytes) { expected in
-          try IncomingShareSlot.withStorage(group: self.group, wait: true, retryTimeoutMs: 0) { storage in
-            guard IncomingShareSlot.isRejected(expected) else { return false }
-            return try storage.clear(expected)
-          }
+      return try IncomingShareSlot.completeDiscard(bytes) { expected in
+        try self.withBackgroundLockGuard(wait: true) { storage in
+          guard IncomingShareSlot.isRejected(expected) else { return false }
+          return try storage.clear(expected)
         }
       }
     }

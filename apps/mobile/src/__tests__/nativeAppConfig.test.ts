@@ -716,7 +716,6 @@ end
     const shortcutsPlugin = require(
       resolve(process.cwd(), 'plugins/with-shortcuts.js'),
     ) as {
-      patchSceneDelegate(source: string): string;
       mergeStringsContent(existing: string, incoming: string): string;
       buildAndroidShortcutsXml(androidPackage: string): string;
       attachAndroidShortcutsMetaData(manifest: unknown): {
@@ -775,19 +774,39 @@ class SceneDelegate: ExpoAppSceneDelegate {
   // Extension point for config plugins.
 }
 `;
-    const patchedDefault = shortcutsPlugin.patchSceneDelegate(baseScene);
-    expect(patchedDefault).toContain('internal import CindyShortcuts');
-    expect(patchedDefault).toContain('CindyShortcutsBootstrap.adoptIfNeeded');
-    expect(patchedDefault.match(/override func scene\(/g)).toHaveLength(1);
-    expect(shortcutsPlugin.patchSceneDelegate(patchedDefault)).toBe(patchedDefault);
-    expect(carplayPlugin.patchSceneDelegate(patchedDefault, false)).toBe(patchedDefault);
+    const legacyShortcutsScene = `internal import CindyShortcuts
+import Expo
+import UIKit
+
+class SceneDelegate: ExpoAppSceneDelegate {
+  // Cindy Shortcuts: adopt a headless React Native root booted by a background App Intent.
+  override func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+                      options connectionOptions: UIScene.ConnectionOptions) {
+    if let windowScene = scene as? UIWindowScene,
+       let adopted = CindyShortcutsBootstrap.adoptIfNeeded(into: windowScene) {
+      window = adopted
+      super.scene(scene, openURLContexts: connectionOptions.urlContexts)
+      for activity in connectionOptions.userActivities { super.scene(scene, continue: activity) }
+      if let shortcut = connectionOptions.shortcutItem {
+        super.windowScene(windowScene, performActionFor: shortcut) { _ in }
+      }
+      return
+    }
+    super.scene(scene, willConnectTo: session, options: connectionOptions)
+  }
+}
+`;
+    expect(carplayPlugin.patchSceneDelegate(legacyShortcutsScene, false)).toBe(legacyShortcutsScene);
 
     const patchedCarPlay = carplayPlugin.patchSceneDelegate(baseScene, true);
     expect(patchedCarPlay).toContain('internal import CindyCarPlay');
     expect(patchedCarPlay).toContain('internal import CindyShortcuts');
+    expect(patchedCarPlay.match(/^import UIKit$/gm)).toHaveLength(1);
     expect(patchedCarPlay).toContain('CindyShortcutsBootstrap.adoptIfNeeded');
     expect(patchedCarPlay.match(/override func scene\(/g)).toHaveLength(1);
-    expect(shortcutsPlugin.patchSceneDelegate(patchedCarPlay)).toBe(patchedCarPlay);
+    expect(carplayPlugin.patchSceneDelegate(legacyShortcutsScene, true)).toBe(patchedCarPlay);
+    expect(carplayPlugin.patchSceneDelegate(patchedCarPlay, true)).toBe(patchedCarPlay);
+    expect(carplayPlugin.patchSceneDelegate(patchedCarPlay, false)).toBe(baseScene);
 
     const merged = shortcutsPlugin.mergeStringsContent(
       '"Existing" = "Keep";\n"Computer" = "Custom";\n',

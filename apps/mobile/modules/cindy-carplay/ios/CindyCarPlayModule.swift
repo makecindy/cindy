@@ -19,6 +19,7 @@ private struct CarPlayTranscriptPayloadRecord: Record {
 public class CindyCarPlayModule: Module {
   private var ownedScope: String?
   private var protectedDataObserver: NSObjectProtocol?
+  private var sceneConnectedObserver: NSObjectProtocol?
 
   private static func isCarPlayEnabled() -> Bool {
     let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
@@ -31,12 +32,11 @@ public class CindyCarPlayModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("CindyCarPlay")
-    Constants {
-      return ["enabled": Self.isCarPlayEnabled()]
-    }
-    Events("command", "connection", "protectedData")
+    Property("enabled") { Self.isCarPlayEnabled() }
+    Events("command", "connection", "protectedData", "enabledChanged")
     OnDestroy { [weak self] in
       if let observer = self?.protectedDataObserver { NotificationCenter.default.removeObserver(observer) }
+      if let observer = self?.sceneConnectedObserver { NotificationCenter.default.removeObserver(observer) }
       let scope = self?.ownedScope
       Task { @MainActor in
         if #available(iOS 26.4, *), let scope, CarPlayVoiceController.shared.owner == scope {
@@ -48,6 +48,9 @@ public class CindyCarPlayModule: Module {
       }
     }
     OnCreate { [weak self] in
+      self?.sceneConnectedObserver = NotificationCenter.default.addObserver(
+        forName: CindyCarPlayBootstrap.sceneConnected, object: nil, queue: .main
+      ) { [weak self] _ in self?.sendEvent("enabledChanged", [:]) }
       self?.protectedDataObserver = NotificationCenter.default.addObserver(
         forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
       ) { [weak self] _ in self?.sendEvent("protectedData", [:]) }

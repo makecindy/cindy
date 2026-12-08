@@ -427,6 +427,20 @@ async function mountBoth() {
 }
 
 describe('CarPlay root companion bridge on shared mobile voice call', () => {
+  it('attaches when the first CarPlay scene connects after the phone app has mounted', async () => {
+    native.enabled = false;
+    await mountBoth();
+    expect(native.attach).not.toHaveBeenCalled();
+
+    await act(async () => {
+      native.enabled = true;
+      h.events.get('enabledChanged')?.(undefined);
+    });
+
+    expect(native.attach).toHaveBeenCalledTimes(1);
+    expect(native.getConnection).toHaveBeenCalledTimes(1);
+  });
+
   it('auto-connects directly to the previously saved buddy on CarPlay launch', async () => {
     h.saved = 'another';
     await mountBoth();

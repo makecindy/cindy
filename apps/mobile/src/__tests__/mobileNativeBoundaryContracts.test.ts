@@ -188,11 +188,13 @@ describe('mobile native boundary contracts', () => {
     expect(carPlayModule).toContain('AsyncFunction("setTranscript")');
     expect(carPlayModule).toContain('CarPlayTranscriptPayloadRecord');
     expect(carPlayModule).toContain('CindyCarPlayBootstrap.hasConnectedScene');
+    expect(carPlayModule).toContain('Property("enabled") { Self.isCarPlayEnabled() }');
     expect(carPlayBootstrap).toContain('connectingSceneSession.role == .carTemplateApplication');
     expect(carPlayBootstrap).toContain('CindyCarPlaySceneDelegate.self');
     expect(carPlayBootstrap).toContain('CindyCarPlayUnsupportedSceneDelegate.self');
     expect(carPlayDelegate).toContain('CindyCarPlayUnsupportedSceneDelegate');
-    expect(carPlayDelegate).toContain('CindyCarPlayBootstrap.markSceneConnected()');
+    expect(carPlayDelegate.match(/CindyCarPlayBootstrap\.markSceneConnected\(\)/g)).toHaveLength(2);
+    expect(carPlayDelegate).toContain('sections: [CPListSection(items: [item])]');
     expect(carPlayDelegate).toContain('Self.liveCallStates.contains(self.state)');
 
     const usageWidgets = readFileSync(

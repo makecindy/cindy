@@ -3,6 +3,7 @@ import UIKit
 
 @MainActor
 public enum CindyCarPlayBootstrap {
+  nonisolated static let sceneConnected = Notification.Name("CindyCarPlaySceneConnected")
   public static var start: ((UIWindow) -> Void)?
   public static var window: UIWindow?
   private static var ready = false
@@ -18,8 +19,12 @@ public enum CindyCarPlayBootstrap {
 
   public nonisolated static func markSceneConnected() {
     connectedSceneLock.lock()
+    let firstConnection = !connectedSceneFlag
     connectedSceneFlag = true
     connectedSceneLock.unlock()
+    if firstConnection {
+      NotificationCenter.default.post(name: sceneConnected, object: nil)
+    }
   }
 
   public static func sceneConfiguration(for connectingSceneSession: UISceneSession) -> UISceneConfiguration {
