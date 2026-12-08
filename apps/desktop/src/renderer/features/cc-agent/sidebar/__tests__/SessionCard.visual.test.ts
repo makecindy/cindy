@@ -481,6 +481,33 @@ describe('SessionCard visual cases', () => {
     expect(onTogglePin).not.toHaveBeenCalled();
   });
 
+  it.each(['list', 'text', 'card'] as const)('keeps the %s row tooltip out of the open task menu', async (variant) => {
+    vi.useFakeTimers();
+    try {
+      const view = renderCase('short-idle-cc', { variant });
+      const row = sessionRowEl();
+      fireEvent.pointerOver(row);
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByRole('tooltip')).toBeTruthy();
+
+      await act(async () => { fireEvent.contextMenu(row, { button: 2 }); });
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      expect(sessionRowEl()).toBe(row);
+
+      view.unmount();
+      renderCase('short-idle-cc', { variant });
+      const nextRow = sessionRowEl();
+      fireEvent.pointerOver(nextRow);
+      fireEvent.contextMenu(nextRow, { button: 2 });
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uses ordinary running and awaiting preview text in shared navigation rows', () => {
     const visualCase = sessionCardVisualCases.find(item => item.id === 'short-idle-cc')!;
     mocks.runningDetailBySession.set(visualCase.session.id, 'Reading shared files');

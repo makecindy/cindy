@@ -1269,6 +1269,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => cardRef.current?.focus()}
+            restoreFocusOnEscape
             onRename={handleRenameSelect} onPin={handlePinSelect}
             onArchive={handleArchiveSelect} onUnarchive={handleUnarchiveSelect} onDelete={handleDeleteSelect}
             onOpenInNewWindow={handleOpenInNewWindowSelect}
@@ -1305,6 +1306,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       hoverText={hoverText}
       meta={tooltipMeta}
       controlledOpen={rowTooltipOpen}
+      suppressContent={menuPos !== null}
       onOpenChange={setRowTooltipOpen}
     >
       {row}
