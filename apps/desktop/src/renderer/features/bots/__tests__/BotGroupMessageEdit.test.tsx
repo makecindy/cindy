@@ -451,4 +451,50 @@ describe('BotGroupMessageEdit', () => {
     await waitFor(() => expect(screen.queryByTestId('bot-group-edit-box')).toBeNull());
     expect(mocks.toastWarning).toHaveBeenCalledWith('bots.groupChat.server.edit.deleted');
   });
+
+  it('retries the original active edit attempt instead of skipping editMessage when matching WS update arrives before PATCH times out', async () => {
+    let resolveFirstSave!: (value: unknown) => void;
+    mocks.editMessage
+      .mockImplementationOnce(() => new Promise(resolve => { resolveFirstSave = resolve; }))
+      .mockResolvedValueOnce({ ok: true, revision: 2, unchanged: true, rerun: 'restarted' });
+
+    const { rerender } = render(
+      <Harness
+        messages={[makeMessage({ content: 'V1', revision: 1 })]}
+        speakers={[{ botId: 'bot-1', sessionId: 'sess-1', activity: 'running', sourceMessageId: MSG_ID }]}
+      />,
+    );
+    fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
+    const editInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    fireEvent.change(editInput, { target: { value: 'Retry active edit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledTimes(1));
+    const firstCall = mocks.editMessage.mock.calls[0]![0];
+    expect(firstCall).toMatchObject({
+      messageId: MSG_ID,
+      text: 'Retry active edit',
+      expectedRevision: 1,
+      rerunIfActive: true,
+    });
+
+    rerender(
+      <Harness
+        messages={[makeMessage({ content: 'Retry active edit', revision: 2, edited: true })]}
+        speakers={[]}
+      />,
+    );
+    resolveFirstSave({ ok: false, errorCode: 'REQUEST_TIMEOUT' });
+    await waitFor(() => expect(screen.getByTestId('bot-group-edit-conflict')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.overwrite' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledTimes(2));
+    expect(mocks.editMessage.mock.calls[1]![0]).toMatchObject({
+      messageId: MSG_ID,
+      text: 'Retry active edit',
+      expectedRevision: 1,
+      clientId: firstCall.clientId,
+      rerunIfActive: true,
+    });
+    await waitFor(() => expect(screen.queryByTestId('bot-group-edit-box')).toBeNull());
+  });
 });

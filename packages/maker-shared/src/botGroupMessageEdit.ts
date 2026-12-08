@@ -26,12 +26,25 @@ function isQuoteCardBlock(block: BotGroupRawContentBlock): boolean {
     && block.schemaRevision === BOT_GROUP_QUOTE_SCHEMA_REVISION;
 }
 
+function isLocalHistoryMetadataCardBlock(block: BotGroupRawContentBlock): boolean {
+  if (block.type !== 'card' || block.namespace !== 'cindy.local-history' || block.schemaRevision !== 1) return false;
+  const data = block.data;
+  if (!data || typeof data !== 'object') return false;
+  return data.kind === 'message'
+    && data.authorKind === 'user'
+    && data.activity !== true
+    && !data.plan
+    && !data.planId
+    && !data.runtimeFailureCode;
+}
+
 export function hasEditableBotGroupContentBlocks(blocks: readonly BotGroupRawContentBlock[]): boolean {
   if (blocks.length === 0) return false;
   return blocks.every(block =>
     block.type === 'text'
     || (block.type === 'media' && typeof block.mediaId === 'string' && block.mediaId.length > 0)
-    || isQuoteCardBlock(block),
+    || isQuoteCardBlock(block)
+    || isLocalHistoryMetadataCardBlock(block),
   );
 }
 
@@ -79,6 +92,7 @@ export function buildEditedBotGroupContent(
   }
   const quoteBlocks = originalBlocks.filter(isQuoteCardBlock);
   const mediaBlocks = originalBlocks.filter(block => block.type === 'media');
+  const localHistoryBlocks = originalBlocks.filter(isLocalHistoryMetadataCardBlock);
   if (trimmed.length === 0 && mediaBlocks.length === 0) {
     return { ok: false, errorCode: 'EMPTY_MESSAGE' };
   }
@@ -86,6 +100,7 @@ export function buildEditedBotGroupContent(
     ...quoteBlocks,
     ...(trimmed.length > 0 ? [{ type: 'text', text: trimmed }] : []),
     ...mediaBlocks,
+    ...localHistoryBlocks,
   ];
   if (nextBlocks.length === 0 || nextBlocks.length > 32) {
     return { ok: false, errorCode: 'MESSAGE_TOO_LONG' };

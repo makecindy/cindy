@@ -41,7 +41,7 @@ interface EditSession {
   baselineText: string;
   hasAttachments: boolean;
   saving: boolean;
-  attempt: { text: string; expectedRevision: number; clientId: string } | null;
+  attempt: { text: string; expectedRevision: number; clientId: string; rerunIfActive: boolean } | null;
   conflict: BotGroupEditConflict | null;
   error: string | null;
   loadNonce: number;
@@ -214,13 +214,23 @@ export function useBotGroupMessageEdit(options: {
     if (current.conflict && !overwrite) {
       return false;
     }
-    const targetRevision = overwrite && typeof current.conflict?.latestRevision === 'number'
-      ? current.conflict.latestRevision
-      : current.expectedRevision;
+    const retryPendingAttempt = Boolean(
+      overwrite
+      && current.attempt
+      && current.attempt.rerunIfActive
+      && current.attempt.text === trimmed
+      && typeof current.conflict?.latestRevision === 'number'
+      && current.conflict.latestRevision > current.attempt.expectedRevision,
+    );
+    const targetRevision = retryPendingAttempt
+      ? current.attempt!.expectedRevision
+      : overwrite && typeof current.conflict?.latestRevision === 'number'
+        ? current.conflict.latestRevision
+        : current.expectedRevision;
     const comparisonBaseline = overwrite && typeof current.conflict?.latestText === 'string'
       ? current.conflict.latestText
       : current.baselineText;
-    if (trimmed === comparisonBaseline.trim()) {
+    if (!retryPendingAttempt && trimmed === comparisonBaseline.trim()) {
       clearSession();
       return true;
     }
@@ -231,22 +241,25 @@ export function useBotGroupMessageEdit(options: {
         : prev);
       return false;
     }
-    const clientId = current.attempt
-      && current.attempt.text === trimmed
-      && current.attempt.expectedRevision === targetRevision
-      ? current.attempt.clientId
-      : crypto.randomUUID();
-    const attempt = { text: trimmed, expectedRevision: targetRevision, clientId };
+    const rerunIfActive = retryPendingAttempt
+      || classifyBotGroupMessageActiveWork(current.messageId, {
+        speakers,
+        assistantDeviceWaits,
+        hasOpenPlan,
+      }) === 'rerun';
+    const clientId = retryPendingAttempt
+      ? current.attempt!.clientId
+      : current.attempt
+        && current.attempt.text === trimmed
+        && current.attempt.expectedRevision === targetRevision
+        ? current.attempt.clientId
+        : crypto.randomUUID();
+    const attempt = { text: trimmed, expectedRevision: targetRevision, clientId, rerunIfActive };
     const owner = getDataOwnerGeneration();
     const token = current.token;
     setSession(prev => prev && prev.token === token
       ? { ...prev, saving: true, attempt, error: null }
       : prev);
-    const rerunIfActive = classifyBotGroupMessageActiveWork(current.messageId, {
-      speakers,
-      assistantDeviceWaits,
-      hasOpenPlan,
-    }) === 'rerun';
     try {
       const result = await editApi({
         groupId,

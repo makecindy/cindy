@@ -87,6 +87,28 @@ describe('botGroupMessageEdit', () => {
       errorCode: 'MESSAGE_NOT_EDITABLE',
     });
     expect(hasEditableBotGroupContentBlocks([{ type: 'code', text: 'const x = 1;' }])).toBe(false);
+
+    const localHistoryUserMeta = {
+      type: 'card',
+      namespace: 'cindy.local-history',
+      schemaRevision: 1,
+      fallback: '历史消息',
+      data: { kind: 'message', authorKind: 'user', authorName: 'Me', noticeCode: null, files: [], planId: null },
+    };
+    expect(hasEditableBotGroupContentBlocks([{ type: 'text', text: 'migrated' }, localHistoryUserMeta])).toBe(true);
+    expect(buildEditedBotGroupContent([{ type: 'text', text: 'migrated' }, localHistoryUserMeta], 'edited migrated')).toEqual({
+      ok: true,
+      unchanged: false,
+      content: [{ type: 'text', text: 'edited migrated' }, localHistoryUserMeta],
+    });
+    const localHistoryActivity = {
+      type: 'card',
+      namespace: 'cindy.local-history',
+      schemaRevision: 1,
+      fallback: '群活动',
+      data: { kind: 'message', authorKind: 'user', activity: true },
+    };
+    expect(hasEditableBotGroupContentBlocks([{ type: 'text', text: 'activity' }, localHistoryActivity])).toBe(false);
   });
 
   it('classifies active group work into rerun, stop_only, or none (excluding stopping speakers)', () => {
