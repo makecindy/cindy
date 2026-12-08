@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   SubscriptionAccountCommand,
@@ -447,6 +450,8 @@ import { createAccountCodexImageChannel, createCodexImageAuthAcquirer, setCodexI
 import { subscriptionPoolSources } from '../../menubar/collect.js';
 import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usage/subscriptionCapacityQuota.js';
 import { setAnthropicModelProbe, refreshAnthropicModelsFromProbe, syncAnthropicModelsWithClaudeLogin } from '../../maker-host/model-discovery/anthropic.js';
+import { createClaudeNativeCli } from '../../maker-host/claude-native-cli.js';
+import { CLAUDE_SETUP_TOKEN_337_SCREEN, CLAUDE_SETUP_TOKEN_FIXTURE_VALUE } from '../../maker-host/__tests__/claudeSetupToken337.fixture.js';
 const account = (id: string) => ({ id, paused: false, limit: 1, weight: 1 });
 let generation = 0;
 beforeEach(() => {
@@ -9962,6 +9967,60 @@ describe('Claude long-lived token', () => {
     second = stored;
     h.read.mockImplementation(async (_provider, directory) => directory === 'anthropic/default'
       ? { authenticated: true, identity: 'first@example.test' } : second);
+  });
+
+  it('saves and verifies a long-lived token after replaying the Claude 2.1.337 success frame', async () => {
+    const profile = mkdtempSync(path.join(tmpdir(), 'cindy-setup-token-337-'));
+    try {
+      const windows = process.platform === 'win32';
+      const source = windows ? 'settings' : 'descriptor';
+      const file = path.join(profile, windows ? 'settings.json' : 'cindy-long-lived-token');
+      const cliSteps: string[] = [];
+      const cli = createClaudeNativeCli({
+        binaryPath: () => '/test/claude',
+        resolveOutboundProxy: () => null,
+        spawnTerminal: (_binary, args) => {
+          cliSteps.push(args.join(' '));
+          let emit!: (chunk: string) => void;
+          return {
+            onData: (listener) => { emit = listener; },
+            onExit: (listener) => { queueMicrotask(() => {
+              emit(CLAUDE_SETUP_TOKEN_337_SCREEN);
+              listener({ exitCode: 0 });
+            }); },
+            kill: () => {},
+          };
+        },
+        readStatus: async ({ oauthTokenFile }) => {
+          const saved = existsSync(file);
+          cliSteps.push(saved ? 'auth status (after save)' : 'auth status (before save)');
+          if (saved) {
+            const contents = readFileSync(file, 'utf8');
+            expect(windows ? JSON.parse(contents).env.CLAUDE_CODE_OAUTH_TOKEN : contents.trim())
+              .toBe(CLAUDE_SETUP_TOKEN_FIXTURE_VALUE);
+            expect(oauthTokenFile).toBe(windows ? undefined : file);
+          }
+          return {
+            loggedIn: true, email: stored.identity, subscriptionType: stored.plan,
+            ...(saved ? { longLivedToken: source, storedLogin: true } : {}),
+          };
+        },
+      });
+      h.tokenCreate.mockImplementationOnce(async (_directory, signal) => {
+        const result = await cli.runClaudeCliLongLivedToken(signal, profile);
+        if (!result.ok) throw new Error(result.reason);
+        second = onToken(result.status.storedLogin === true, result.status.longLivedToken);
+      });
+      const view = await runSubscriptionAccountCommand({
+        action: 'token-login', providerId: 'anthropic', accountId: 'second', loginKey: 'mint-337',
+      });
+      expect(cliSteps).toEqual(['auth status (before save)', 'setup-token', 'auth status (after save)']);
+      expect(view.accounts[1]).toMatchObject({
+        identity: stored.identity, status: 'ready', longLivedToken: { storedLogin: true },
+      });
+    } finally {
+      rmSync(profile, { recursive: true, force: true });
+    }
   });
 
   it('moves a signed-in account onto a token and keeps who it is after the ordinary sign-in ends', async () => {

@@ -168,6 +168,9 @@ const REQUIRED_REPLY_CHANNELS = {
     'projects-root:choose',
     'projects-root:reset',
   ],
+  'profile': [
+    'profile:update',
+  ],
   'provider-custom': [
     'maker:provider:custom:create',
     'maker:provider:custom:delete',

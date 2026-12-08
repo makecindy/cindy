@@ -1389,7 +1389,7 @@
 | `process-monitor:unsubscribe` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 窗口本地照常处理 | 1 | `process-monitor/ipc.ts` |
 | `profile:choose-avatar` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `profile:get-state` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
-| `profile:update` | invoke | A（设置与偏好） | — | 0 | `bootstrap-electron.ts` |
+| `profile:update` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `projects-root:choose` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `projects-root:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `projects-root:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |

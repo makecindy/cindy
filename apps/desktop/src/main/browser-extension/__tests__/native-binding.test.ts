@@ -36,6 +36,129 @@ async function fixture() {
 }
 
 describe('native-binding', () => {
+  it('skips a linked macOS browser profile during registration and cleanup', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const linked = path.join(dir, 'linked');
+    const target = path.join(dir, 'target');
+    const host = 'com.example.browser';
+    const hosts = path.join(target, 'NativeMessagingHosts');
+    const file = path.join(hosts, host + '.json');
+    await fs.mkdir(hosts, { recursive: true });
+    await fs.symlink(target, linked, process.platform === 'win32' ? 'junction' : 'dir');
+    const foreign = JSON.stringify({ path: path.join(dir, 'other-binary') });
+    await fs.writeFile(file, foreign);
+    const options = { hostName: host, binaryDir, root, platform: 'darwin' as const, arch: 'arm64' };
+    const onlyLink = createNativeBinding({ ...options, profiles: [linked] });
+    expect(await onlyLink.install(18819, [EXT])).toMatchObject({ ok: false, reason: 'NATIVE_PATH_UNSAFE' });
+    expect(onlyLink.status()).toBe('unavailable');
+    const binding = createNativeBinding({ ...options, profiles: [linked, profile] });
+    try {
+      expect(await binding.install(18819, [EXT])).toEqual({ ok: true });
+      expect(await fs.readFile(file, 'utf8')).toBe(foreign);
+      const ordinary = path.join(profile, 'NativeMessagingHosts', host + '.json');
+      const manifest = await fs.readFile(ordinary, 'utf8');
+      await fs.writeFile(file, manifest);
+      await binding.close();
+      expect(await fs.readFile(file, 'utf8')).toBe(manifest);
+      await expect(fs.access(ordinary)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await binding.close(); await onlyLink.close(); }
+  });
+
+  it('registers Chrome without creating other macOS browser directories', async () => {
+    const { dir: home, binaryDir, root } = await fixture();
+    const support = path.join(home, 'Library', 'Application Support');
+    const chrome = path.join(support, 'Google', 'Chrome');
+    await fs.mkdir(chrome, { recursive: true });
+    const binding = createNativeBinding({ hostName: 'com.example.browser', binaryDir, root,
+      home, platform: 'darwin', arch: 'arm64' });
+    try {
+      expect(await binding.install(18819, [EXT])).toEqual({ ok: true });
+      expect(binding.status()).toBe('ready');
+      const file = path.join(chrome, 'NativeMessagingHosts', 'com.example.browser.json');
+      expect(JSON.parse(await fs.readFile(file, 'utf8'))).toMatchObject({
+        path: path.join(root, 'cindy-browser-native'), allowed_origins: [`chrome-extension://${EXT}/`],
+      });
+      expect(await fs.readdir(support)).toEqual(['Google']);
+      expect(await fs.readdir(path.dirname(chrome))).toEqual(['Chrome']);
+    } finally { await binding.close(); }
+  });
+
+  it('recovers when a macOS browser becomes writable and skips a denied target', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const next = path.join(dir, 'next');
+    const absent = path.join(dir, 'absent');
+    const host = 'com.example.browser';
+    const binding = createNativeBinding({ hostName: host, binaryDir, root,
+      profiles: [absent, profile, next], platform: 'darwin', arch: 'arm64' });
+    const chmod = fs.chmod;
+    const denied = vi.spyOn(fs, 'chmod').mockImplementation(async (target, mode) => {
+      if (target === path.join(profile, 'NativeMessagingHosts')) {
+        throw Object.assign(new Error('access denied'), { code: 'EPERM' });
+      }
+      await chmod(target, mode);
+    });
+    try {
+      expect(await binding.install(18819, [EXT])).toMatchObject({ ok: false, reason: 'EPERM' });
+      expect(binding.status()).toBe('unavailable');
+      await expect(fs.access(path.join(root, 'connections', '18819.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await fs.mkdir(next);
+      expect(await binding.install(18819, [EXT])).toEqual({ ok: true });
+      expect(binding.status()).toBe('ready');
+      await expect(fs.access(path.join(profile, 'NativeMessagingHosts', host + '.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(JSON.parse(await fs.readFile(path.join(next, 'NativeMessagingHosts', host + '.json'), 'utf8')).path)
+        .toBe(path.join(root, 'cindy-browser-native'));
+      await fs.rename(next, path.join(dir, 'removed'));
+      expect(await binding.install(18819, [EXT])).toMatchObject({ ok: false, reason: 'EPERM' });
+      expect(binding.status()).toBe('unavailable');
+    } finally { denied.mockRestore(); await binding.close(); }
+  });
+
+  it('leaves a macOS manifest alone if its ownership could not be read', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const host = 'com.example.browser';
+    const other = path.join(dir, 'other');
+    const file = path.join(other, 'NativeMessagingHosts', host + '.json');
+    const foreign = JSON.stringify({ path: path.join(dir, 'other-binary') });
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, foreign);
+    const open = fs.open;
+    const denied = vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      if (target === file) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return open(target, flags, mode);
+    });
+    const binding = createNativeBinding({ hostName: host, binaryDir, root,
+      profiles: [other, profile], platform: 'darwin', arch: 'arm64' });
+    try {
+      expect(await binding.install(18819, [EXT])).toEqual({ ok: true });
+      expect(await fs.readFile(file, 'utf8')).toBe(foreign);
+      expect(JSON.parse(await fs.readFile(path.join(profile, 'NativeMessagingHosts', host + '.json'), 'utf8')).path)
+        .toBe(path.join(root, 'cindy-browser-native'));
+    } finally { denied.mockRestore(); await binding.close(); }
+  });
+
+  it('cleans other writable macOS registrations when an owned manifest cannot be removed', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const host = 'com.example.browser';
+    const profiles = [profile, path.join(dir, 'second'), path.join(dir, 'third')];
+    for (const p of profiles.slice(1)) await fs.mkdir(p);
+    const [deniedFile, writableFile, foreignFile] = profiles.map(p => path.join(p, 'NativeMessagingHosts', host + '.json'));
+    const binding = createNativeBinding({ hostName: host, binaryDir, root, profiles, platform: 'darwin', arch: 'arm64' });
+    expect(await binding.install(18819, [EXT])).toEqual({ ok: true });
+    const foreign = JSON.stringify({ path: path.join(dir, 'new-owner') });
+    await fs.writeFile(foreignFile, foreign);
+    const remove = fs.rm;
+    const denied = vi.spyOn(fs, 'rm').mockImplementation(async (file, options) => {
+      if (file === deniedFile) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+      await remove(file, options);
+    });
+    try {
+      await binding.close();
+      await expect(fs.access(writableFile)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readFile(foreignFile, 'utf8')).toBe(foreign);
+      expect(await fs.readFile(deniedFile, 'utf8')).toBe(await fs.readFile(path.join(root, host + '.json'), 'utf8'));
+    } finally { denied.mockRestore(); }
+  });
+
   it('reports a busy registration as unavailable and installs after the lock is released', async () => {
     const { binaryDir, profile, root } = await fixture();
     const binding = createNativeBinding({ hostName: 'com.example.browser', binaryDir, root,

@@ -255,6 +255,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'plugin-market:author-usage': '3f86b60f29787b93',
   'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
   'profile:get-state': 'fd41b87b871e1277',
+  'profile:update': '085e3bbd9caf86c7',
   'projects-root:choose': '25810b5205db84f9',
   'projects-root:get': '5f883946962d2788',
   'projects-root:reset': '5a7bf7e40554723f',

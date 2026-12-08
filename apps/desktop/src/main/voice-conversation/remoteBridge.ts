@@ -532,7 +532,13 @@ export class RemoteVoiceCallBridge {
     const call = this.active;
     if (!call || call.sender !== sender || call.callId !== event.callId) return;
     const inner = event.event;
-    if (inner.type === 'dictation-suspended') return;
+    if (
+      inner.type === 'dictation-suspended' ||
+      inner.type === 'realtime-request-rejected' ||
+      inner.type === 'realtime-idle-ended'
+    ) {
+      return;
+    }
 
     if (call.mode === 'speech') {
       this.handleSpeechServiceEvent(call, event);
