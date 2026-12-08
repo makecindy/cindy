@@ -16,6 +16,7 @@ import {
 } from '../../mcp-integrations/custom-mcp-registry.desktop.js';
 import type { CustomMcpConfig } from '../../../shared/customMcp.js';
 import { MAKER_INVOKE } from '../channels.js';
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { createCustomMcpServerForSetup, createCustomMcpServerFromMain, registerMcpHandlers, type McpHandlerDeps } from '../mcpHandlers.js';
 import { refreshCodexMcpEnvironment } from '../codexMcpRefresh.js';
 import { DeferredCodexRestartService } from '../deferredCodexRestart.js';
@@ -216,6 +217,29 @@ describe('mcp:custom:* CRUD handlers', () => {
       agentKind: 'claude-code', botSessionId: 'other-task',
     })).rejects.toThrow(/NOT_FOUND/);
     expect(deps.listMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('reads the catalog of a partner without a model chain through the real route resolution', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => ({
+        chain: [],
+        current: { agentKind: 'acp', model: 'plugin-model', providerId: null, effort: null, fastMode: false },
+        hasRuntimeOverride: true,
+      }),
+      apply: async () => undefined,
+    });
+    const deps = makeDeps({ resolveBotContext: async (sessionId, chain) => {
+      const route = await reconcile.preview(sessionId, chain);
+      return route ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId } : null;
+    } });
+    registerMcpHandlers(harness, deps);
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, {
+      agentKind: 'acp', botSessionId: 'canonical',
+    })).toEqual({ agentKind: 'pi', engineKind: 'acp', servers: [] });
+    expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: 'pi' });
   });
 
   it.each(['claude-code', 'codex', 'pi'] as const)('evaluates the trusted SSH target for %s capability settings', async (agentKind) => {
