@@ -276,9 +276,9 @@
 | `chat-attachment:stage` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `check-environment` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `bootstrap-electron.ts` |
 | `cindy-files:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cindy-files/register.ts` |
-| `cindy-media:chat-attachments-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
+| `cindy-media:chat-attachments-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:chat-attachments-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
-| `cindy-media:legacy-images-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
+| `cindy-media:legacy-images-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:legacy-images-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:report-draft-urls` | event | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:storage-cleanup` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
@@ -898,7 +898,7 @@
 | `maker:get-new-maker-worktree-branch-pref` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/newMakerWorktreeBranchPreferenceHandler.ts` |
 | `maker:get-pending-interactions` | invoke | contract | — | 30 | `maker-ipc/register.ts` |
 | `maker:get-plugin-engine-usage` | invoke | contract | — | 0 | `maker-ipc/pluginEnginesIpc.ts` |
-| `maker:get-plugin-write-access-recovery` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `maker-ipc/register.ts` |
+| `maker:get-plugin-write-access-recovery` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:get-session-agent-switch-intent` | invoke | contract | — | 16 | `maker-ipc/sessionAgentSwitchHandler.ts` |
 | `maker:get-session-tree` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:get-workflow-progress` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -1132,7 +1132,7 @@
 | `maker:remote-ssh:read-pubkey` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:reload-config` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:remove` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:review-host-key` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设备互联与远程执行，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:review-host-key` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设备互联与远程执行，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:run-agent-one-shot` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:set-auto-connect` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:stat-remote-path` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
@@ -1140,7 +1140,7 @@
 | `maker:remote-ssh:uninstall-agent` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:update` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:resolve-interaction` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
-| `maker:retry-plugin-write-access` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `maker-ipc/register.ts` |
+| `maker:retry-plugin-write-access` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:review:start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/reviewStartHandler.ts` |
 | `maker:rewind:commit` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
 | `maker:rewind:preview` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
@@ -1791,6 +1791,8 @@
 | `window-behavior:windows-close-behavior-shown` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `window-close` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `window-close-self` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
+| `window-confirmation:answer` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `mainConfirmation.ts` |
+| `window-confirmation:ready` | event | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `mainConfirmation.ts` |
 | `window-drag-move-start` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `windowManualDragIpc.ts` |
 | `window-drag-move-stop` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `windowManualDragIpc.ts` |
 | `window-exit-fullscreen` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |

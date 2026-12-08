@@ -23,6 +23,7 @@ import { memoryFileContent } from './memoryFiles.js';
 import { importedStandardSkill } from '../maker-ipc/botProjectTemplate.js';
 import { importBotSkillDirectory, importBotSkillFiles, normalizeBotSkillSlug, validateBotSkillFiles } from '../maker-ipc/botSkillStore.js';
 import { withBotProfileLocks } from '../maker-ipc/botProfileLock.js';
+import { teammateWorkspaceDir } from '../maker-ipc/botProjectMemory.js';
 import { findRoutineAutomations, prepareTeammateRoutineProject, setRoutineAutomationsRunning, writeRoutineAutomations } from '../maker-ipc/botRoutineAutomations.js';
 import { previewImportRedactions, retainedImportRedactions, resolveImportReferences, selectedImportEnvironment, selectedImportRedactions } from './environmentSelection.js';
 import { createEnvironmentRedactor } from './process.js';
@@ -429,7 +430,7 @@ async function pauseImportedAutomations(root: string, botId: string, assertOwner
     if (receipt?.result.botId === botId) for (const record of Object.values(receipt.routines)) routineIds.add(record.id);
   }
   if (!routineIds.size) return;
-  const workingDir = await ensureBotWorkspaceDir(root, botId, app.getPath('userData')); assertOwner();
+  const workingDir = teammateWorkspaceDir(root, botId);
   for (const id of routineIds) { await setRoutineAutomationsRunning(workingDir, id, false); assertOwner(); }
 }
 

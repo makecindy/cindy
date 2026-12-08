@@ -195,6 +195,7 @@ import {
 import { prewarmMacComputerPermissionGuideHelper } from './computer-permission-guide/MacComputerPermissionGuideNativeHost.js';
 import { handleOpenChatGPTApp } from './chatgpt-app.js';
 import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
+import { notifyLocalProvidersChanged } from './provider-sync/localProviderChanges.js';
 import {
   setTurnChangeSetWindowBroadcast,
   waitForTurnChangeSetActions,
@@ -468,6 +469,7 @@ import {
 } from './cindy-make/versionRuntimeIdentity.js';
 import { createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
+import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
 import { clearLocalEntries } from './device-link/remoteMediaCacheStore';
 import {
@@ -1837,13 +1839,18 @@ function installHostClientMode(): boolean {
           trashItem: file => shell.trashItem(file),
           async confirm(name, file) {
             const title = t('skillhub.detail.uninstallDialog.title').replace('{{name}}', () => name);
-            const decision = await dialog.showMessageBox(parent!, {
-              type: 'warning', title, message: title,
-              detail: [t('skillhub.management.trashDescription'), t('skillhub.management.sharedImpact'), file].join(String.fromCharCode(10, 10)),
-              buttons: [t('skillhub.detail.uninstallDialog.confirm'), t('skillhub.detail.uninstallDialog.cancel')],
-              defaultId: 1, cancelId: 1, noLink: true,
-            });
-            return decision.response === 0;
+            return confirmInWindow(
+              parent,
+              {
+                title,
+                message: title,
+                detail: [t('skillhub.management.trashDescription'), t('skillhub.management.sharedImpact'), file].join(String.fromCharCode(10, 10)),
+                confirmText: t('skillhub.detail.uninstallDialog.confirm'),
+                cancelText: t('skillhub.detail.uninstallDialog.cancel'),
+                confirmVariant: 'destructive',
+              },
+              document.signal,
+            );
           },
         });
       };
@@ -6536,6 +6543,7 @@ const registerIpcHandlers = () => {
 
   registerSidebarWindowExpansionIpc();
   registerWindowMaximizedStateIpc();
+  registerMainConfirmationIpc();
   ipcMain.on('window-minimize', (event) => {
     const window = BrowserWindow.fromWebContents(event.sender) ?? mainWindowRef;
     if (window) minimizeWindow(window);
@@ -6811,6 +6819,7 @@ const registerIpcHandlers = () => {
         }
       }
     }
+    notifyLocalProvidersChanged();
   };
 
   ipcMain.handle(
@@ -9247,16 +9256,14 @@ const registerIpcHandlers = () => {
           'fixed directory cleanup requires a live owner window',
         );
       }
-      const result = await dialog.showMessageBox(ownerWindow, {
-        type: 'warning',
+      const confirmed = await confirmInWindow(ownerWindow, {
         title: labels.title,
         message: labels.message,
-        buttons: [labels.confirmButton, t('settings.about.storage.cancelButton')],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
+        confirmText: labels.confirmButton,
+        cancelText: t('settings.about.storage.cancelButton'),
+        confirmVariant: 'destructive',
       });
-      return result.response === 0 && !ownerWindow.isDestroyed() && !event.sender.isDestroyed();
+      return confirmed && !ownerWindow.isDestroyed() && !event.sender.isDestroyed();
     };
     const captureActiveChatAttachmentRoot = () => {
       const ownerScopeKey = activeOwnerScopeKey();
@@ -9572,46 +9579,30 @@ const registerIpcHandlers = () => {
           : `${activeTaskWarning}\n\n${t(
               'settings.about.storage.dbSlimmingConfirmDescriptionWithoutBackup',
             )}`;
-        const options: Electron.MessageBoxOptions = {
-          type: 'warning',
-          title: t('settings.about.storage.dbSlimmingIncludeActiveConfirmTitle'),
-          message: t('settings.about.storage.dbSlimmingIncludeActiveConfirmTitle'),
+        const title = t('settings.about.storage.dbSlimmingIncludeActiveConfirmTitle');
+        const focused = BrowserWindow.getFocusedWindow();
+        const ownerWindow = isMainConfirmationHostWindow(focused) ? focused : mainWindowRef;
+        return await confirmInWindow(ownerWindow, {
+          title,
+          message: title,
           detail,
-          buttons: [
-            t('settings.about.storage.dbSlimmingRestartButton'),
-            t('settings.about.storage.cancelButton'),
-          ],
-          defaultId: 1,
-          cancelId: 1,
-          noLink: true,
-        };
-        const ownerWindow = BrowserWindow.getFocusedWindow() ?? mainWindowRef;
-        const result =
-          ownerWindow && !ownerWindow.isDestroyed()
-            ? await dialog.showMessageBox(ownerWindow, options)
-            : await dialog.showMessageBox(options);
-        return result.response === 0;
+          confirmText: t('settings.about.storage.dbSlimmingRestartButton'),
+          cancelText: t('settings.about.storage.cancelButton'),
+          confirmVariant: 'destructive',
+        });
       },
       confirmWithoutBackup: async () => {
-        const options: Electron.MessageBoxOptions = {
-          type: 'warning',
-          title: t('settings.about.storage.dbSlimmingConfirmTitle'),
-          message: t('settings.about.storage.dbSlimmingConfirmTitle'),
+        const title = t('settings.about.storage.dbSlimmingConfirmTitle');
+        const focused = BrowserWindow.getFocusedWindow();
+        const ownerWindow = isMainConfirmationHostWindow(focused) ? focused : mainWindowRef;
+        return await confirmInWindow(ownerWindow, {
+          title,
+          message: title,
           detail: t('settings.about.storage.dbSlimmingConfirmDescriptionWithoutBackup'),
-          buttons: [
-            t('settings.about.storage.dbSlimmingRestartButton'),
-            t('settings.about.storage.cancelButton'),
-          ],
-          defaultId: 1,
-          cancelId: 1,
-          noLink: true,
-        };
-        const ownerWindow = BrowserWindow.getFocusedWindow() ?? mainWindowRef;
-        const result =
-          ownerWindow && !ownerWindow.isDestroyed()
-            ? await dialog.showMessageBox(ownerWindow, options)
-            : await dialog.showMessageBox(options);
-        return result.response === 0;
+          confirmText: t('settings.about.storage.dbSlimmingRestartButton'),
+          cancelText: t('settings.about.storage.cancelButton'),
+          confirmVariant: 'destructive',
+        });
       },
       revealFile: async (filePath) => {
         try {
