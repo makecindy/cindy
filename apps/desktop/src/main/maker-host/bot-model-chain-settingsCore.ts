@@ -68,7 +68,8 @@ export function readExplicitBotModelChain(config: Record<string, unknown>): BotM
   return null;
 }
 
-type BotModelGroupPreview = (groupId: string) => Promise<BotModelRoute | null>;
+export interface BotModelGroupPick { localOnly?: boolean }
+type BotModelGroupPreview = (groupId: string, pick?: BotModelGroupPick) => Promise<BotModelRoute | null>;
 type VisibilityCheck = NonNullable<Parameters<typeof defaultBotModelChain>[0]['isModelEnabled']>;
 export function createBotModelChainStore(ports: {
   legacyUserDataDir(): string;
@@ -240,10 +241,11 @@ export function createBotModelChainStore(ports: {
   async function readEffectiveBotPrimaryRoute(
     config: Record<string, unknown>,
     options?: Parameters<typeof readBotModelChainSettingsState>[0],
+    pick?: BotModelGroupPick,
   ): Promise<BotModelRoute | null> {
     const [primary] = await readEffectiveBotModelChain(config, options);
     if (!primary?.modelGroup || !previewModelGroup) return primary ?? null;
-    const picked = await previewModelGroup(primary.modelGroup).catch((error: unknown) => {
+    const picked = await previewModelGroup(primary.modelGroup, pick).catch((error: unknown) => {
       log.warn('Bot model group preview failed; using the saved model', {
         error: error instanceof Error ? error.message : String(error),
       });

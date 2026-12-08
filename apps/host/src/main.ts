@@ -2972,7 +2972,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     request: serverApi, token: () => currentSessionToken, membershipKind: () => accountUser?.membershipKind, now: () => Date.now(),
     baseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
     shareBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').shareBaseUrl,
-    readOwnerStamp: taskWriteAdmission.readOwnerStamp, isOwnerBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
+    ...taskWriteAdmission,
   },
   localDbAdmission: taskWriteAdmission,
   canPublishSkillhub,

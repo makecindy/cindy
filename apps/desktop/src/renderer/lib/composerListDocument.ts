@@ -385,6 +385,9 @@ function serializeInlineContent(nodes: readonly JSONContent[] | undefined): stri
       const attrs = node.attrs as { content?: unknown; text?: unknown } | undefined;
       if (typeof attrs?.content === 'string') out += attrs.content;
       else if (typeof attrs?.text === 'string') out += attrs.text;
+    } else if (node.type === 'composerQuote') {
+      const attrs = node.attrs as { text?: unknown } | undefined;
+      if (typeof attrs?.text === 'string') out += attrs.text;
     } else if (Array.isArray(node.content)) {
       out += serializeInlineContent(node.content);
     }

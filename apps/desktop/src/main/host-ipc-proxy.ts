@@ -334,7 +334,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   ): Promise<unknown> {
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
-    const { entries: offered, focusConfirmation } = await negotiated(instance);
+    const { entries: offered, focusConfirmation } = await negotiated(instance).catch(error => {
+      if (entry.channel.startsWith('billing:') && entry.access === 'write') {
+        document?.signal.throwIfAborted();
+        if (error instanceof ReattachNeeded) forgetFailedWrite(error);
+        throw unsupported(entry);
+      }
+      throw error;
+    });
     if (GROUP_SCHEDULE_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
