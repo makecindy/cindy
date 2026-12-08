@@ -2,21 +2,32 @@
 
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { transferableAbortController } from 'node:util';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CCAgentFeatureLayout } from '../CCAgentFeatureLayout';
-import { getSplitPanes, splitGroupStore } from '../splitGroupStore';
+import { getSplitPanes, splitGroupStore, type SplitPaneRouteSelection } from '../splitGroupStore';
 
-const mockLayout = vi.hoisted(() => ({ renderOutlet: true, registerSidebar: vi.fn() }));
+const mockLayout = vi.hoisted(() => ({
+  renderOutlet: true,
+  registerSidebar: vi.fn(),
+  navigation: null as RefObject<SplitPaneRouteSelection> | null,
+}));
 
 vi.mock('../SplitGroup', () => ({
-  SplitGroup: ({ activeSessionId, children }: { activeSessionId?: string; children: ReactNode }) => (
-    <div data-testid="split-group" data-active-session-id={activeSessionId}>
-      {mockLayout.renderOutlet ? children : null}
-    </div>
-  ),
+  SplitGroup: ({ activeSessionId, children, routeSelectionRef }: {
+    activeSessionId?: string;
+    children: ReactNode;
+    routeSelectionRef: RefObject<SplitPaneRouteSelection>;
+  }) => {
+    mockLayout.navigation = routeSelectionRef;
+    return (
+      <div data-testid="split-group" data-active-session-id={activeSessionId}>
+        {mockLayout.renderOutlet ? children : null}
+      </div>
+    );
+  },
 }));
 
 vi.mock('../useRegisterCCAgentSidebar', () => ({
@@ -70,18 +81,23 @@ function renderLayout(
   return router;
 }
 
+function paneKey(sessionId: string) {
+  const pane = getSplitPanes(splitGroupStore.getSnapshot().root).find(
+    (candidate) => candidate.sessionId === sessionId,
+  );
+  if (!pane) throw new Error(`Expected a split pane for ${sessionId}`);
+  return pane.key;
+}
+
 function addSecondPane() {
   splitGroupStore.addSession('task-second', 'task-first', 'right');
-  const pane = getSplitPanes(splitGroupStore.getSnapshot().root).find(
-    (candidate) => candidate.sessionId === 'task-second',
-  );
-  if (!pane) throw new Error('Expected a second split pane');
-  return pane.key;
+  return paneKey('task-second');
 }
 
 beforeEach(() => {
   mockLayout.renderOutlet = true;
   mockLayout.registerSidebar.mockClear();
+  mockLayout.navigation = null;
   const native = transferableAbortController();
   vi.stubGlobal('AbortController', native.constructor);
   vi.stubGlobal('AbortSignal', native.signal.constructor);
@@ -154,6 +170,50 @@ describe('task route annotation protection', () => {
     await act(() => router.navigate('/cc-agent/task-second'));
 
     expect(router.state.location.pathname).toBe('/cc-agent/task-second');
+    expect(screen.getByRole('button', { name: 'Image draft' })).toBe(draft);
+    expect(document.activeElement).not.toBe(draft);
+  });
+
+  it.each(['task-first', 'task-second'])(
+    'blocks a direct route before replacing dirty split pane %s and allows retry',
+    async (sessionId) => {
+      addSecondPane();
+      const router = renderLayout(paneKey(sessionId), `/cc-agent/${sessionId}`);
+      const draft = screen.getByRole('button', { name: 'Image draft' });
+      const previous = router.state.location;
+
+      await act(() => router.navigate('/cc-agent/task-third'));
+      expect(router.state.location).toBe(previous);
+      expect(document.activeElement).toBe(draft);
+
+      draft.removeAttribute('data-preview-annotation-unsaved');
+      await act(() => router.navigate('/cc-agent/task-third'));
+      expect(router.state.location.pathname).toBe('/cc-agent/task-third');
+    },
+  );
+
+  it('allows replacing a clean split pane while retaining another pane’s draft', async () => {
+    const router = renderLayout(addSecondPane());
+    const draft = screen.getByRole('button', { name: 'Image draft' });
+
+    await act(() => router.navigate('/cc-agent/task-third'));
+
+    expect(router.state.location.pathname).toBe('/cc-agent/task-third');
+    expect(screen.getByRole('button', { name: 'Image draft' })).toBe(draft);
+    expect(document.activeElement).not.toBe(draft);
+  });
+
+  it('uses the initiating pane for a pane-scoped route rather than replacing the active pane', async () => {
+    addSecondPane();
+    const router = renderLayout(paneKey('task-first'));
+    const draft = screen.getByRole('button', { name: 'Image draft' });
+    const selection = mockLayout.navigation?.current;
+    if (!selection) throw new Error('Expected split route selection');
+    selection.pending = { sourceSessionId: 'task-second', routeOwnerSessionId: 'task-third' };
+
+    await act(() => router.navigate('/cc-agent/task-third'));
+
+    expect(router.state.location.pathname).toBe('/cc-agent/task-third');
     expect(screen.getByRole('button', { name: 'Image draft' })).toBe(draft);
     expect(document.activeElement).not.toBe(draft);
   });

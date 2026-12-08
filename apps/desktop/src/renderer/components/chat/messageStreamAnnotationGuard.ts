@@ -1,6 +1,16 @@
 export const UNSAVED_ANNOTATION_PREVIEW_SELECTOR = '[data-preview-annotation-unsaved="true"]';
 export const BLOCKING_ANNOTATION_PREVIEW_SELECTOR = `${UNSAVED_ANNOTATION_PREVIEW_SELECTOR}[data-preview-annotation-trim-host]`;
 
+export class UnsavedAnnotationPreviewError extends Error {}
+
+export function focusUnsavedAnnotationPreview(): boolean {
+  if (typeof document === 'undefined') return false;
+  const preview = document.querySelector<HTMLElement>(UNSAVED_ANNOTATION_PREVIEW_SELECTOR);
+  if (!preview) return false;
+  preview.focus({ preventScroll: true });
+  return true;
+}
+
 export function focusBlockingAnnotationPreview(
   hasHistoricalWindow: boolean,
   streamId: string | null,

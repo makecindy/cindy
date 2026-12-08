@@ -15,6 +15,10 @@ import {
 
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
+import {
+  focusUnsavedAnnotationPreview,
+  UnsavedAnnotationPreviewError,
+} from '@/components/chat/messageStreamAnnotationGuard';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { useUpdateBannerDismiss } from '@/hooks/useUpdateBannerDismiss';
@@ -88,6 +92,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const [switchingAccountKey, setSwitchingAccountKey] = useState<string | null>(null);
   const [addingAccount, setAddingAccount] = useState(false);
   const mobileDownloadButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreAnnotationFocusRef = useRef(false);
   const accountsLoadGenerationRef = useRef(0);
   const { t } = useTranslation();
   const accountsOwnerKey = mode === 'cloud' ? dataOwnerId : null;
@@ -237,6 +242,10 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
         await switchAccount(account.accountKey, { interruptConfirmed: true });
       }
     } catch (error) {
+      if (error instanceof UnsavedAnnotationPreviewError) {
+        restoreAnnotationFocusRef.current = true;
+        return;
+      }
       const holdKey = hostProfileHoldI18nKey(error);
       toast.error(t(holdKey ?? 'sidebar.accountSwitcher.switchFailed'));
     } finally {
@@ -301,9 +310,23 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   };
 
   const renderMoreMenu = (trigger: ReactNode) => (
-    <DropdownMenu onOpenChange={(open) => open && void refreshSavedAccounts()}>
+    <DropdownMenu onOpenChange={(open) => {
+      if (!open) return;
+      restoreAnnotationFocusRef.current = false;
+      void refreshSavedAccounts();
+    }}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" sideOffset={8} className="min-w-[190px]">
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        className="min-w-[190px]"
+        onCloseAutoFocus={(event) => {
+          if (!restoreAnnotationFocusRef.current) return;
+          restoreAnnotationFocusRef.current = false;
+          if (focusUnsavedAnnotationPreview()) event.preventDefault();
+        }}
+      >
         {mode === 'cloud' && accountsReadyForOwner && !accountsMutationAllowed ? (
           <p role="status" className="max-w-[280px] px-2 py-2 text-12 text-[var(--text-secondary)]">
             {t('sidebar.accountSwitcher.sharedDataRestriction')}

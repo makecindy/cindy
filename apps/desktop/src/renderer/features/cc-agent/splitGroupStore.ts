@@ -13,6 +13,11 @@ export interface SplitPaneNode {
   sessionId: string;
 }
 
+export interface SplitPaneRouteSelection {
+  previousSessionId?: string;
+  pending: { sourceSessionId: string; routeOwnerSessionId: string } | null;
+}
+
 export interface SplitBranchNode {
   type: 'split';
   key: string;
@@ -72,6 +77,18 @@ export function getSplitPanes(root: SplitNode | null): SplitPaneNode[] {
   if (!root) return [];
   if (root.type === 'pane') return [root];
   return [...getSplitPanes(root.first), ...getSplitPanes(root.second)];
+}
+
+export function getSplitPaneReplacement(
+  panes: readonly SplitPaneNode[],
+  nextSessionId: string,
+  { previousSessionId, pending }: SplitPaneRouteSelection,
+): SplitPaneNode | undefined {
+  if (panes.some((pane) => pane.sessionId === nextSessionId)) return undefined;
+  if (pending?.routeOwnerSessionId === nextSessionId) {
+    return panes.find((pane) => pane.sessionId === pending.sourceSessionId);
+  }
+  return panes.find((pane) => pane.sessionId === previousSessionId) ?? panes[0];
 }
 
 export function getSplitSessionIds(root: SplitNode | null): string[] {

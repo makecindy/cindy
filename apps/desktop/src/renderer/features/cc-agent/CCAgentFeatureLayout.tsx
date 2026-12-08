@@ -1,4 +1,4 @@
-import { useContext, useEffect } from 'react';
+import { useContext, useEffect, useRef, type RefObject } from 'react';
 import { matchPath, Outlet, UNSAFE_DataRouterContext, useBlocker, useLocation, useOutletContext, type Location } from 'react-router-dom';
 
 import { focusAnnotationPreviewForHosts } from '@/components/chat/messageStreamAnnotationGuard';
@@ -6,7 +6,13 @@ import { resolveAgentIslandVisibleSessionIdFromPath } from '@/lib/agentIslandVis
 import { getSessionRouteOwnerId } from '@/lib/orcaSessionIdentity';
 import { companionChatTarget } from '../bots/companionChatTarget';
 import { SplitGroup } from './SplitGroup';
-import { getSplitPanes, useSplitGroup } from './splitGroupStore';
+import {
+  getSplitPaneReplacement,
+  getSplitPanes,
+  useSplitGroup,
+  type SplitPaneNode,
+  type SplitPaneRouteSelection,
+} from './splitGroupStore';
 import { useRegisterCCAgentSidebar } from './useRegisterCCAgentSidebar';
 import { saveLastChatView, saveLastDocView } from './lib/lastViewStore';
 import { focusOrcaWorkerPreviewBeforeSelection } from './lib/orcaWorkerAnnotationGuard';
@@ -18,23 +24,37 @@ function splitRouteOwner({ pathname, search }: Pick<Location, 'pathname' | 'sear
 
 function RouteAnnotationBlocker({
   hostIds,
-  split,
+  splitPanes,
+  routeSelectionRef,
 }: {
   hostIds: readonly string[];
-  split: boolean;
+  splitPanes: readonly SplitPaneNode[] | null;
+  routeSelectionRef: RefObject<SplitPaneRouteSelection>;
 }) {
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
     const nextOwner = splitRouteOwner(nextLocation);
-    const retainsLayout = split
-      ? nextOwner !== null
-      : currentLocation.pathname === nextLocation.pathname && splitRouteOwner(currentLocation) === nextOwner;
-    if (!retainsLayout && focusAnnotationPreviewForHosts(hostIds)) return true;
+    const selection = routeSelectionRef.current;
+    const block = () => {
+      if (selection.pending?.routeOwnerSessionId === nextOwner) selection.pending = null;
+      return true;
+    };
+    const sameSessionView =
+      currentLocation.pathname === nextLocation.pathname && splitRouteOwner(currentLocation) === nextOwner;
+    let leavingHostIds: readonly (string | null)[] = hostIds;
+    if (splitPanes && nextOwner) {
+      leavingHostIds = [getSplitPaneReplacement(splitPanes, nextOwner, selection)?.key ?? null];
+    } else if (!splitPanes && sameSessionView) {
+      leavingHostIds = [];
+    }
+    if (focusAnnotationPreviewForHosts(leavingHostIds)) return block();
 
     const leadSessionId = getSessionRouteOwnerId(nextLocation.pathname);
     if (!leadSessionId) return false;
     const workerIntent = resolveOrcaWorkerRouteIntent(leadSessionId, nextLocation.search, nextLocation.state);
-    return workerIntent !== null &&
-      focusOrcaWorkerPreviewBeforeSelection(leadSessionId, workerIntent.workerSessionId);
+    if (workerIntent && focusOrcaWorkerPreviewBeforeSelection(leadSessionId, workerIntent.workerSessionId)) {
+      return block();
+    }
+    return false;
   });
   useEffect(() => {
     if (blocker.state === 'blocked') blocker.reset();
@@ -46,6 +66,10 @@ export function CCAgentFeatureLayout() {
   const location = useLocation();
   const dataRouter = useContext(UNSAFE_DataRouterContext);
   const activeSessionId = splitRouteOwner(location);
+  const routeSelectionRef = useRef<SplitPaneRouteSelection>({
+    previousSessionId: activeSessionId ?? undefined,
+    pending: null,
+  });
   const panes = getSplitPanes(useSplitGroup().root);
   const split = activeSessionId !== null && panes.length > 1;
   const routeHostId = activeSessionId ??
@@ -71,8 +95,14 @@ export function CCAgentFeatureLayout() {
   } | null>();
   return (
     <>
-      {dataRouter && previewHostIds.length > 0 && <RouteAnnotationBlocker hostIds={previewHostIds} split={split} />}
-      <SplitGroup activeSessionId={activeSessionId ?? undefined}>
+      {dataRouter && previewHostIds.length > 0 && (
+        <RouteAnnotationBlocker
+          hostIds={previewHostIds}
+          splitPanes={split ? panes : null}
+          routeSelectionRef={routeSelectionRef}
+        />
+      )}
+      <SplitGroup activeSessionId={activeSessionId ?? undefined} routeSelectionRef={routeSelectionRef}>
         <Outlet context={shellContext} />
       </SplitGroup>
     </>

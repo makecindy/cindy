@@ -16,6 +16,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Columns2, Rows2, X } from 'lucide-react';
@@ -47,6 +48,7 @@ import {
   resolveSplitDropSide,
 } from './splitGroupDnd';
 import {
+  getSplitPaneReplacement,
   getSplitPanes,
   MAX_SPLIT_PANES,
   MIN_SPLIT_CHILD_FRACTION,
@@ -57,6 +59,7 @@ import {
   type SplitBranchNode,
   type SplitNode,
   type SplitPaneNode,
+  type SplitPaneRouteSelection,
 } from './splitGroupStore';
 
 const CompanionPane = lazy(() => import('../bots/CompanionSplitPane'));
@@ -95,25 +98,30 @@ function showSplitAddBlocked(
 interface SplitGroupProps {
   children: ReactNode;
   activeSessionId?: string;
+  routeSelectionRef?: RefObject<SplitPaneRouteSelection>;
 }
 
-export function SplitGroup({ children, activeSessionId }: SplitGroupProps) {
+export function SplitGroup({ children, activeSessionId, routeSelectionRef }: SplitGroupProps) {
   const { t } = useTranslation();
   const group = useSplitGroup();
   const navigate = useNavigate();
   const paneCount = getSplitPanes(group.root).length;
   const staleRecoveryActiveSessionIdRef = useRef(activeSessionId);
   const staleRecoverySequenceRef = useRef(0);
-  const lastActiveSessionIdRef = useRef(activeSessionId);
+  const localRouteSelectionRef = useRef<SplitPaneRouteSelection>({
+    previousSessionId: activeSessionId,
+    pending: null,
+  });
+  const selectionRef = routeSelectionRef ?? localRouteSelectionRef;
 
   useLayoutEffect(() => {
     if (
       activeSessionId &&
       getSplitPanes(group.root).some((pane) => pane.sessionId === activeSessionId)
     ) {
-      lastActiveSessionIdRef.current = activeSessionId;
+      selectionRef.current.previousSessionId = activeSessionId;
     }
-  }, [activeSessionId, group.root]);
+  }, [activeSessionId, group.root, selectionRef]);
 
   useLayoutEffect(() => {
     if (staleRecoveryActiveSessionIdRef.current !== activeSessionId) {
@@ -162,7 +170,7 @@ export function SplitGroup({ children, activeSessionId }: SplitGroupProps) {
     <SplitGroupActive
       activeSessionId={activeSessionId}
       root={group.root}
-      previousActiveSessionId={lastActiveSessionIdRef.current}
+      routeSelectionRef={selectionRef}
       staleRecoverySequenceRef={staleRecoverySequenceRef}
     />
   );
@@ -170,14 +178,14 @@ export function SplitGroup({ children, activeSessionId }: SplitGroupProps) {
 
 interface SplitGroupActiveProps {
   activeSessionId: string;
-  previousActiveSessionId?: string;
+  routeSelectionRef: RefObject<SplitPaneRouteSelection>;
   root: SplitNode;
   staleRecoverySequenceRef: { current: number };
 }
 
 function SplitGroupActive({
   activeSessionId,
-  previousActiveSessionId,
+  routeSelectionRef,
   root,
   staleRecoverySequenceRef,
 }: SplitGroupActiveProps) {
@@ -216,7 +224,6 @@ function SplitGroupActive({
     remoteBootstrapLoadingDeviceIds.size === 0 &&
     remoteBootstrapFailedDeviceIds.size === 0;
 
-  const previousActiveSessionIdRef = useRef(previousActiveSessionId ?? activeSessionId);
   const observedActiveSessionIdRef = useRef(activeSessionId);
   const pendingFocusSessionIdRef = useRef<string | null>(null);
   const focusRequestSequenceRef = useRef(0);
@@ -228,14 +235,13 @@ function SplitGroupActive({
     requestSequence: number;
     routeOwnerSessionId?: string;
   } | null>(null);
-  const pendingPaneNavigationRef = useRef<{
-    sourceSessionId: string;
-    targetSessionId: string;
-    routeOwnerSessionId: string;
-  } | null>(null);
   const routePane = panes.find((pane) => pane.sessionId === activeSessionId);
-  const previousPane = panes.find((pane) => pane.sessionId === previousActiveSessionIdRef.current);
+  const previousPane = panes.find((pane) => pane.sessionId === routeSelectionRef.current.previousSessionId);
   const ownerPaneKey = routePane?.key ?? previousPane?.key ?? panes[0]?.key;
+
+  useLayoutEffect(() => () => {
+    routeSelectionRef.current.pending = null;
+  }, [routeSelectionRef]);
 
   useEffect(() => {
     if (!sessionsCatalogReady) return;
@@ -409,59 +415,42 @@ function SplitGroupActive({
     }
 
     if (panes.some((pane) => pane.sessionId === activeSessionId)) {
-      previousActiveSessionIdRef.current = activeSessionId;
-      if (pendingPaneNavigationRef.current?.routeOwnerSessionId === activeSessionId) {
-        pendingPaneNavigationRef.current = null;
+      routeSelectionRef.current.previousSessionId = activeSessionId;
+      if (routeSelectionRef.current.pending?.routeOwnerSessionId === activeSessionId) {
+        routeSelectionRef.current.pending = null;
       }
       return;
     }
 
     if (confirmedStaleRouteOwnerRef.current === activeSessionId) return;
 
-    const pendingPaneNavigation = pendingPaneNavigationRef.current;
-    pendingPaneNavigationRef.current = null;
-    const pendingNavigationMatchesRoute =
-      pendingPaneNavigation?.routeOwnerSessionId === activeSessionId;
-    const pendingNavigationSourceExists = Boolean(
-      pendingPaneNavigation &&
-      panes.some((pane) => pane.sessionId === pendingPaneNavigation.sourceSessionId),
-    );
-    if (pendingNavigationMatchesRoute && !pendingNavigationSourceExists) {
-      return;
-    }
-    const pendingSource =
-      pendingNavigationMatchesRoute && pendingNavigationSourceExists
-        ? pendingPaneNavigation.sourceSessionId
-        : null;
-    const replaceTarget =
-      pendingSource ??
-      (panes.some((pane) => pane.sessionId === previousActiveSessionIdRef.current)
-        ? previousActiveSessionIdRef.current
-        : panes[0]?.sessionId);
+    const selection = routeSelectionRef.current;
+    const pendingNavigation = selection.pending;
+    const replaceTarget = getSplitPaneReplacement(panes, activeSessionId, selection);
+    selection.pending = null;
     if (replaceTarget) {
-      if (guardPaneTeardown([replaceTarget])) {
-        if (pendingNavigationMatchesRoute && pendingNavigationSourceExists) {
-          pendingPaneNavigationRef.current = pendingPaneNavigation;
+      if (guardPaneTeardown([replaceTarget.sessionId])) {
+        if (pendingNavigation?.routeOwnerSessionId === activeSessionId) {
+          selection.pending = pendingNavigation;
         }
         return;
       }
-      splitGroupStore.replaceSession(replaceTarget, activeSessionId);
-      previousActiveSessionIdRef.current = activeSessionId;
+      splitGroupStore.replaceSession(replaceTarget.sessionId, activeSessionId);
+      selection.previousSessionId = activeSessionId;
     }
-  }, [activeSessionId, guardPaneTeardown, panes]);
+  }, [activeSessionId, guardPaneTeardown, panes, routeSelectionRef]);
 
   const handlePaneSessionNavigate = useCallback(
     (sourceSessionId: string, targetSessionId: string, routeOwnerSessionId?: string) => {
       pendingFocusSessionIdRef.current = null;
       focusRequestSequenceRef.current += 1;
       pendingOwnerCloseRef.current = null;
-      pendingPaneNavigationRef.current = {
+      routeSelectionRef.current.pending = {
         sourceSessionId,
-        targetSessionId,
         routeOwnerSessionId: routeOwnerSessionId ?? targetSessionId,
       };
     },
-    [],
+    [routeSelectionRef],
   );
 
   const handleClosePane = useCallback(
