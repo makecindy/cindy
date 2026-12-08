@@ -22,10 +22,6 @@ import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
 export interface PluginTaskReceipt {
   id: string;
   pluginId: string;
-  /**
-   * imPermission: a user-confirmed looser permission for one plugin and IM project (targetId).
-   * followUp: a task (targetId) that run `requestKey`'s turn opened; see openFollowUp.
-   */
   operation: 'create' | 'createPage' | 'send' | 'target' | 'imPermission' | 'followUp';
   targetId: string;
   requestKey: string;
@@ -58,12 +54,9 @@ export interface PluginTaskStore {
     limit: number,
   ): Promise<PluginTaskReceipt[]>;
   forSession(taskId: string): Promise<PluginTaskReceipt[]>;
-  /** Host-only replay lookup, independent of current plugin ownership or the opening link's lifetime. */
   findRemoteFollowUp(targetId: string, deliveryKey: string): Promise<Pick<PluginTaskReceipt, 'id' | 'pluginId'> | undefined>;
-  /** `followUp` receipts of one opened task, oldest first. Without it no follow-up runs are made. */
   followUpLinks?(openedTaskId: string): Promise<PluginTaskReceipt[]>;
   insert(row: PluginTaskReceipt): Promise<void>;
-  /** Roll back only this new receipt, before any Session INSERT was attempted. */
   discardUncreated(row: PluginTaskReceipt): Promise<void>;
   save(row: PluginTaskReceipt): Promise<void>;
   revokePlugin(pluginId: string): Promise<void>;
@@ -72,7 +65,6 @@ export interface PluginTaskStore {
 export interface PluginPageBinding {
   viewId: string;
   name: string;
-  /** Stable origin of this installation. Reapproval and updates do not change it. */
   sourceKey: string;
 }
 
@@ -94,7 +86,6 @@ export class PluginTaskError extends Error {
     this.name = 'PluginTaskError';
   }
 }
-/** Bounds stored batch metadata before parsing; existing receipt fields remain intact. */
 export function readPluginTaskPlanReceipt(payload: string): { teamPlan?: PluginTeamPlan; route?: PluginTaskRoute; [key: string]: unknown } {
   if (typeof payload !== 'string' || payload.length > PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS)
     throw new PluginTaskError('INVALID_REQUEST', 'Task receipt exceeds the supported size');
@@ -104,11 +95,9 @@ export function readPluginTaskPlanReceipt(payload: string): { teamPlan?: PluginT
   return data;
 }
 
-/** Service failures must reject the public task API, without exposing internal diagnostics. */
 export function assertPluginTaskResult(result: { ok: boolean; errorCode?: string }, message: string): void {
   if (!result.ok) throw new PluginTaskError(result.errorCode || 'HOST_NOT_READY', message);
 }
-/** A live task cannot exercise more authority than the plugin's current setting. */
 export function isPluginTaskPermissionAllowed(taskMode: unknown, configuredMode: unknown, planModeEnabled = false): boolean {
   const rank = (mode: unknown) => mode === 'plan' ? 0 : (mode === 'ask' || mode === 'default') ? 1 : mode === 'acceptEdits' ? 2 : mode === 'auto' ? 3 : mode === 'bypassPermissions' ? 4 : -1;
   const task = rank(taskMode);
@@ -127,13 +116,11 @@ const publicRun = (run: StoredPluginTaskRun): PluginTaskRun => {
 };
 const ownsInput = (run: PluginTaskRun, value: string) =>
   value === run.inputMessageId || run.inputClientIds?.includes(value) === true;
-// Object insertion order is not part of the task API; array order still is.
 const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data, (_key, value) =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
     : value,
 )).digest('hex');
-/** Main-only context; never populated from tasks.create's wire request. */
 export interface PluginTaskCreateContext {
   taskId: string;
   workingDir?: string;
@@ -141,14 +128,12 @@ export interface PluginTaskCreateContext {
 }
 export interface PluginTaskProject {
   workingDir?: string;
-  /** Display name (sidebar project name, or the localized chat label); never an identity. */
   label?: string;
   route: PluginTaskRoute;
   permissionMode: GhostErrandPermissionMode;
   assertCurrent(): void;
   matches(task: PluginTaskView): boolean;
 }
-/** Match the most specific registered project, including its managed worktrees. */
 export function pluginTaskMatchesImProject(task: PluginTaskView, workingDir: string | undefined, directories: readonly string[]): boolean {
   if (!workingDir) return task.workspaceKind === 'dialogue';
   if (task.workspaceKind === 'dialogue') return false;
@@ -165,23 +150,18 @@ export function pluginTaskMatchesImProject(task: PluginTaskView, workingDir: str
 }
 export interface PluginTaskServiceDeps {
   store: PluginTaskStore;
-  /** Bound to the captured account/database epoch and plugin availability. */
   assertCurrent(): void;
   assertAuthorized(pluginId: string): void;
-  /** Undefined only when this plugin has opted out of its Host task card. */
   readPermissionMode(pluginId: string): unknown;
-  /** Raw preference fingerprint, including the explicit-local null marker; not an execution route. */
   readModelPreference(pluginId: string): Omit<Partial<PluginTaskRoute>, 'agentDeviceId'> & {
     agentDeviceId?: string | null;
     inheritedDefault?: string;
   };
   resolveRoute(pluginId: string, route?: PluginTaskRoute, callId?: string, purpose?: 'switch'): Promise<PluginTaskRoute>;
   readModelGroupId?(taskId: string): string | undefined;
-  /** Whether the given smart route allows automatic switching when its current source becomes unavailable (defaults to true). */
   isModelGroupAutoSwitchEnabled?(groupId: string): Promise<boolean> | boolean;
   resolveImProjectPermission?(pluginId: string, project: string): Promise<Omit<PluginTaskProject, 'route'>>;
   resolveImProject?(pluginId: string, project: string, selectedRoute?: PluginTaskRoute): Promise<PluginTaskProject>;
-  /** `granted` is a valid user-confirmed looser permission for this task's conversation, if any. */
   assertImProjectDispatch?(pluginId: string, project: string, task: PluginTaskView, granted?: GhostErrandPermissionMode): void;
   createSession(
     pluginId: string,
@@ -192,38 +172,16 @@ export interface PluginTaskServiceDeps {
     requestedRoute: PluginTaskRoute | undefined,
     onPersistenceStarted: () => void,
     callId?: string,
-    /** Background task: the Session row is inserted with hidden_at set (never flashes into lists). */
     hidden?: boolean,
     targetContext?: PluginTaskCreateContext,
     permissionMode?: GhostErrandPermissionMode,
   ): Promise<void>;
-  /**
-   * Re-checks `agent.hiddenTasks` (with tasks) for this plugin; throws PERMISSION_DENIED.
-   * The pipe checks first; the service re-checks behind its receipt queue.
-   */
   assertHiddenTasksAllowed?(pluginId: string): void;
-  /**
-   * Shared Host writer for `sessions.hidden_at` (plugin setHidden and the detail-page reveal).
-   * `assertAllowed` runs synchronously right before the write.
-   */
   setHidden?(taskId: string, hidden: boolean, assertAllowed: () => void): Promise<void>;
-  /** Uninstall fallback: reveal this plugin's background tasks before ownership is revoked. */
   revealPluginTasks?(pluginId: string): Promise<void>;
-  /** Host archive writer (same path as the sidebar); `assertAllowed` runs right before the write. */
   archive?(taskId: string, assertAllowed: () => void): Promise<void>;
-  /**
-   * Restore this plugin's own archived local task under the session route lock before IM
-   * continuation. `assertAllowed` rechecks ownership/project/permission inside the lock without
-   * entering `exclusive()`; `beforeWrite` runs synchronously right before the status write.
-   * Returns false when the archived task's directory is no longer usable (leaving it archived).
-   */
   restoreArchived?(taskId: string, assertAllowed: () => Promise<void>, beforeWrite: () => void): Promise<boolean>;
-  /** Live execution or queued input right now; read synchronously so it can run under the write lock. */
   isBusy?(taskId: string): boolean;
-  /**
-   * `route.modelGroup` binds the task to that smart route. `detachModelGroup`: the user chose a
-   * concrete model, so the task also leaves its smart route when the model itself is unchanged.
-   */
   setModel?(taskId: string, route: PluginTaskRoute, assertCurrent: () => Promise<void>, permissionMode?: GhostErrandPermissionMode,
     options?: { detachModelGroup?: boolean }): Promise<{ status: string }>;
   readSession(taskId: string): Promise<PluginTaskView | null>;
@@ -245,18 +203,12 @@ export interface PluginTaskServiceDeps {
     text: string,
     images?: PluginMessageItem[],
     context?: string,
-    /** Plugin-claimed IM relay; passed only when the request carried one. Host re-sanitizes it. */
     relay?: PluginTaskMessageRelay,
-    /** Model-only reference attachments; passed only when the request carried some. */
     contextItems?: PluginMessageItem[],
   ): Promise<{ ok: boolean; message?: string }>;
   inspect(
     taskId: string,
   ): Promise<{ execution: SessionExecutionIdentity | null; pending: readonly OwnedQueuedInput[] }>;
-  /**
-   * The live execution and its in-flight (unflushed) assistant text block, read together and
-   * synchronously so the text can be attributed to exactly one execution. Raw text, not yet cleaned.
-   */
   readLivePreview?(taskId: string): { execution: SessionExecutionIdentity | null; text: string | null };
   cancel(
     pluginId: string,
@@ -267,34 +219,23 @@ export interface PluginTaskServiceDeps {
   ): Promise<'cancelled' | 'stopping' | 'stale'>;
   now?: () => number;
   id?: () => string;
-  /** Host bookkeeping only; plugins cannot mint or increment usage identities. */
   prepareInvocation?(pluginId: string, id: string, parentId?: string, operation?: string, sessionId?: string): string;
   acceptInvocation?(pluginId: string, id: string): void;
   scheduleAutoTitle?(pluginId: string, taskId: string, text: string, placeholderText: string): void;
-  /**
-   * The IM relay the Host stamped on one of these stored inputs of the task (a plugin message's
-   * `sourcePlugin.relay`, or a follow-up's `origin.pluginReply.relay`); display context only.
-   */
   readInputRelay?(taskId: string, inputClientIds: readonly string[]): Promise<PluginTaskMessageRelay | undefined>;
 }
 
-/** What the Host delivers a follow-up input under (openFollowUp). */
 export interface PluginTaskFollowUp {
   runId: string;
-  /** This authenticated delivery already has a receipt. Its original queue admission may be unknown. */
   previousDelivery?: true;
-  /** The input's clientId; the coordinator's accept() ties the run to it. */
   clientId: string;
   pluginId: string;
-  /** Where the opening run's request came from, for the model's source note. */
   relay?: PluginTaskMessageRelay;
 }
 
-/** Uses native input/terminal facts. Never infers completion from idle or the latest assistant. */
 export function createPluginTaskService(deps: PluginTaskServiceDeps) {
   const now = deps.now ?? Date.now;
   const id = deps.id ?? randomUUID;
-  // One service is retained for a database epoch. Mutations serialize with lifecycle receipts.
   let tail: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
     const result = tail.then(fn);
@@ -305,16 +246,12 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     deps.assertCurrent();
     return fn();
   });
-  // Drain spans the entire dispatch/control operation, without holding the receipt
-  // mutex while native dispatch calls accept()/settle() back into this service.
   let operations: Promise<unknown> = Promise.resolve();
   const completeOperation = <T>(fn: () => Promise<T>): Promise<T> => {
     const result = fn();
     operations = Promise.all([operations, result.catch(() => undefined)]).then(() => undefined);
     return result;
   };
-  // Creation, model control and uninstall retain their installation order, but
-  // provider/native I/O must not hold every plugin's receipt queue.
   const lifecycles = new Map<string, Promise<unknown>>();
   const lifecycle = <T>(pluginId: string, fn: () => Promise<T>): Promise<T> => {
     const result = (lifecycles.get(pluginId) ?? Promise.resolve()).then(fn);
@@ -327,9 +264,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     if (!deps.assertHiddenTasksAllowed) fail('PERMISSION_DENIED', 'Background tasks are unavailable');
     deps.assertHiddenTasksAllowed!(pluginId);
   };
-  // The persisted/UI choice can be consumed while Pi is still executing Plan.
-  // Keep one live authority across awaits; queued acceptance must also match
-  // the runtime selected by the input coordinator, including for cold tasks.
   const capturePlanGuard = (taskId: string, execution?: SessionExecutionIdentity) => {
     const live = deps.readLiveSession(taskId);
     const plan = live?.stablePlanModeState;
@@ -444,10 +378,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     revision: 0,
     createdAt: now(),
   });
-  /**
-   * A looser permission the user confirmed in Cindy's own dialog, for this plugin and project.
-   * Uninstall revokes it; another plugin, project or a malformed receipt never counts.
-   */
   async function readImPermissionGrant(pluginId: string, project: string, grantId: unknown): Promise<GhostErrandPermissionMode | undefined> {
     if (typeof grantId !== 'string') return undefined;
     const row = await deps.store.find(pluginId, 'imPermission', project, grantId);
@@ -459,10 +389,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         ? data.permissionMode : undefined;
     } catch { return undefined; }
   }
-  /**
-   * One conversation's model and permission inside a shared IM project. The directory always
-   * follows the project. A permission looser than the project's needs a grant; stricter is free.
-   */
   const resolveImOverride = async (pluginId: string, imProject: string, project: PluginTaskProject, override?: PluginImProjectOverride) => {
     const route = project.route;
     const permissionMode: GhostErrandPermissionMode = override?.permissionMode ?? project.permissionMode;
@@ -482,25 +408,17 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     if (terminal(run)) return publicRun(run);
     const observed = await deps.inspect(run.taskId);
     return exclusive(async () => {
-      // Native settlement/acceptance may have committed while inspection waited.
-      // Re-read behind that same receipt queue, with uninstall ownership checked.
       const latest = await ownRun(row.pluginId, row.id);
       const current = JSON.parse(latest.payload) as StoredPluginTaskRun;
       if (terminal(current) || latest.revision !== row.revision) return publicRun(current);
       if (observed.pending.some((item) => queuedInputBelongsTo(item, (value) => ownsInput(current, value))))
         return publicRun(current);
       if (isSameSessionExecution(observed.execution, current.execution)) return publicRun(current);
-      // Lack of a terminal is not success. Never replay an ambiguously dispatched input.
       current.status = 'reconciling';
       current.error = 'No matching live execution or pending input; inspect the task before sending a new request.';
       return publicRun(current);
     });
   };
-  /**
-   * Under the receipt queue, as accept() dispatches a follow-up's input: the run follows that
-   * execution. The plugin's own dispatch checks do not apply (the word is another task's, already
-   * accepted for delivery); a plugin that no longer owns the task just loses the run. Never throws.
-   */
   const followUpAccepted = async (pending: PluginTaskReceipt, taskId: string, item: OwnedQueuedInput, execution: SessionExecutionIdentity) => {
     try {
       const row = await deps.store.get(pending.id);
@@ -508,7 +426,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       const run = JSON.parse(row.payload) as PluginTaskRun;
       if (terminal(run) || run.status === 'stopping') return;
       let view: PluginTaskView | undefined;
-      try { view = await ownTask(row.pluginId, taskId); } catch { /* Uninstalled, disabled or another account. */ }
+      try { view = await ownTask(row.pluginId, taskId); } catch { }
       if (!view) {
         run.status = 'failed';
         run.error = 'The plugin no longer owns this task.';
@@ -520,9 +438,8 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         run.status = 'running';
       }
       await save(row, run);
-    } catch { /* Bookkeeping only: the input itself is delivered either way. */ }
+    } catch { }
   };
-  // Read-only preparation. Keep insertion in openFollowUp, outside the lookup-error boundary.
   const prepareFollowUp = async (sender: string, target: string, deliveryKey?: string):
     Promise<{ followUp: PluginTaskFollowUp; receipt?: PluginTaskReceipt } | undefined> => {
     if (deliveryKey) {
@@ -570,10 +487,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       await deps.store.relocatePlugin(from, to);
       deps.assertCurrent();
     }))),
-    // Host-only native lifecycle work shares send/cancel's drain. Do not use
-    // exclusive here: native close callbacks may enqueue receipt writes.
     completeOperation,
-    /** Retain receipts and user content, but never reuse an uninstalled installation's ownership. */
     clearPageActivity: (pluginId: string, sourceKey: string) => completeOperation(() => lifecycle(pluginId, async () => {
       deps.assertCurrent();
       await deps.clearPageActivity?.(pluginId, sourceKey);
@@ -584,8 +498,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       await deps.clearArchivedPageActivity(archivePluginId);
     })),
     withUninstall: (pluginId: string, remove: () => Promise<void>, sourceKey?: string) => completeOperation(() => lifecycle(pluginId, () => exclusive(async () => {
-      // Background tasks must never outlive the detail page that discloses them.
-      // Reveal first: a failure aborts the uninstall like a failed revocation.
       await deps.revealPluginTasks?.(pluginId);
       deps.assertCurrent();
       await deps.store.revokePlugin(pluginId);
@@ -593,7 +505,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       await remove();
       if (sourceKey !== undefined) await deps.clearPageActivity?.(pluginId, sourceKey);
     }))),
-    /** Account teardown awaits already accepted writes before closing this DB. */
     drain: async () => {
       let pending: Promise<unknown>, active: Promise<unknown>;
       do {
@@ -632,19 +543,15 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         const title = request.autoTitle ? DEFAULT_DRAFT_SESSION_TITLE : request.title!;
         const hidden = request.hidden === true;
         if (hidden) assertHiddenTasksAllowed(pluginId);
-        // hidden:false is the default; only a background request changes the fingerprint,
-        // so existing visible receipts replay unchanged.
         const input: unknown[] = [request.title, request.route ?? null, ...(request.isolatedWorkspace ? [true] : []), ...(request.callId ? [{ callId: request.callId }] : []), ...(hidden ? [{ hidden: true }] : []), ...(targetContext ? [{ workingDir: targetContext.workingDir }] : []), ...(request.autoTitle ? [{ autoTitle: true }] : []), ...(request.permissionMode !== undefined ? [{ permissionMode: request.permissionMode }] : [])];
         if (request.imProject !== undefined) input.push({ imProject: request.imProject });
         const fingerprint = hash(input);
         const previous = await exclusive(async () => replay(
           await deps.store.find(pluginId, 'create', '', request.requestKey),
           fingerprint,
-          // Preserve exact retries of receipts written by earlier development builds.
           createHash('sha256').update(JSON.stringify(input)).digest('hex'),
         ));
         if (previous) {
-          // Do not recreate a deleted/ambiguous task on replay.
           return exclusive(() => ownTask(pluginId, previous.id));
         }
         if (request.imProject !== undefined) {
@@ -652,13 +559,10 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           const selectedRoute = request.imOverride?.route && await deps.resolveRoute(pluginId, request.imOverride.route);
           project = await deps.resolveImProject(pluginId, request.imProject, selectedRoute);
           targetContext = { taskId: id(), workingDir: project.workingDir, assertCurrent: project.assertCurrent };
-          // Omitted: exactly the shared project settings, as before conversation overrides existed.
           if (request.imOverride !== undefined) override = await resolveImOverride(pluginId, request.imProject, project, request.imOverride);
         }
         assertRequestedPermission();
         const rawRoute = override?.route ?? project?.route ?? await deps.resolveRoute(pluginId, request.route, request.callId);
-        // Keep the concrete 6-field route on receipts/session creation, and attach the smart route id
-        // whether it came from this conversation's override or from the shared IM project itself.
         const { modelGroup: resolvedGroup, ...route } = rawRoute;
         const requestedGroup = project ? (request.imOverride?.route?.modelGroup ?? resolvedGroup) : undefined;
         const projectRoute = requestedGroup ? { ...route, modelGroup: requestedGroup } : route;
@@ -689,7 +593,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         try {
           deps.assertCurrent();
           const onPersistenceStarted = () => { assertRequestedPermission(); persistenceStarted = true; };
-          // Omitted new fields keep the original creator call shape.
           if (project || request.permissionMode !== undefined) {
             targetContext?.assertCurrent();
             await deps.createSession(pluginId, taskId, title, route, targetContext ? undefined : request.isolatedWorkspace,
@@ -708,10 +611,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
               onPersistenceStarted, request.callId);
           }
         } catch (error) {
-          // Once INSERT starts, even an error is ambiguous. Never free that key
-          // or infer failure from a subsequently deleted/filtered Session.
-          // Cleanup is confined to this captured store and exact uncreated
-          // receipt, even if the account changed. No current-owner DB lookup.
           if (!persistenceStarted) await enqueue(() => deps.store.discardUncreated(receipt));
           throw error;
         }
@@ -772,11 +671,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     }),
     assertDispatch,
     followImProject: (pluginId: string, request: { taskId: string; expectedRevision: number; imProject: string; imOverride?: PluginImProjectOverride }) => completeOperation(() => lifecycle(pluginId, async () => {
-      // Same-task continuation only. Changing projects is an explicit new-task boundary.
-      // An archived task still belonging to the selected project is restored before continuing,
-      // matching Cindy's built-in and hook IM bots.
-      // The project's settings, or this conversation's own model/permission on top of them;
-      // filled once resolved, read by the guard at the runtime writer's boundaries.
       const effective: { route?: PluginTaskRoute; permissionMode?: GhostErrandPermissionMode } = {};
       const matchesRoute = (task: PluginTaskView) => !!effective.route && (['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'] as const)
         .every(key => task.resolvedConfig[key] === effective.route![key]);
@@ -802,8 +696,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         deps.readModelGroupId?.(task.taskId) === initialModelGroupId;
       const assertTask = async (allowArchived = false) => {
         const task = await readIdleTask(allowArchived);
-        // The shared runtime writer applies the route before the permission and invokes
-        // this guard at both boundaries. Admit only that exact intermediate configuration.
         if (task.revision !== expectedRevision && !(matchesRoute(task) &&
           task.workingDir === initial.workingDir && task.workspaceKind === initial.workspaceKind &&
           task.planModeEnabled === initial.planModeEnabled &&
@@ -813,10 +705,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       };
       if (!deps.resolveImProject) return fail('HOST_NOT_READY', 'Shared IM projects are unavailable');
       const requestedGroup = request.imOverride?.route?.modelGroup;
-      // Already running under this conversation's smart route: keep the source the route chose
-      // for the task (including a later switch after a failure) instead of picking per message.
-      // If that concrete source is now unavailable, `tasks.send` hands it off to pre-send smart
-      // routing (and if `setModel` needs to update permission below, we re-pick on ROUTE_UNAVAILABLE).
       const keptOverrideGroup = Boolean(requestedGroup && initialModelGroupId === requestedGroup);
       const selectedRoute = keptOverrideGroup
         ? { ...initial.resolvedConfig, modelGroup: requestedGroup }
@@ -855,14 +743,11 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         .every(key => task.resolvedConfig[key] === override.route[key]) && task.permissionMode === override.permissionMode
         && deps.readModelGroupId?.(task.taskId) === override.route.modelGroup;
       if (!same && !deps.setModel) return fail('HOST_NOT_READY', 'Task model service is unavailable');
-      // Dispatch waits for the runtime and project receipt to agree.
       updatingImProjects.add(task.taskId);
       let stagedProject = false;
       try {
         if (task.status === 'archived') {
           if (!deps.restoreArchived) return fail('TASK_BUSY', 'Wait for the current task to finish');
-          // Serialize restore with archive/delete/worktree-recycle under the session route lock.
-          // Never enter `exclusive()` inside the route lock (`archive` holds exclusive -> route lock).
           const restored = await deps.restoreArchived(task.taskId, async () => {
             const current = await ownTask(pluginId, task.taskId);
             if (deps.isBusy?.(task.taskId)) return fail('TASK_BUSY', 'Wait for the current task to finish');
@@ -901,8 +786,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           await assertUnchanged();
           const row = (await deps.store.get(task.taskId))!;
           const data = JSON.parse(row.payload);
-          // A legacy task still dispatches under its previous policy until its runtime mode changes.
-          // Keep enough data on disk to check the project even if Cindy exits mid-update.
           if (data.imProject === undefined && data.imProjectTransition === undefined) {
             await save(row, { ...data, imProjectTransition: { project: request.imProject, previousPermission: task.permissionMode } });
             stagedProject = true;
@@ -936,7 +819,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             result = await applyRoute(replacement);
           }
         }
-        // Keep the previous grant when the runtime rejects the update.
         await recordProject();
         return { ...result, task: await exclusive(() => ownTask(pluginId, task.taskId)) };
       } catch (error) {
@@ -946,13 +828,12 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           const row = (await deps.store.get(task.taskId))!;
           const { imProjectTransition, ...data } = JSON.parse(row.payload);
           if (imProjectTransition?.project === request.imProject) await save(row, data);
-        }).catch(() => { /* Preserve the transition if recovery cannot verify the runtime. */ });
+        }).catch(() => { });
         throw error;
       } finally {
         updatingImProjects.delete(task.taskId);
       }
     })),
-    /** What "follow IM" resolves to for this project right now; a read, never a task change. */
     imProjectConfig: async (pluginId: string, imProject: string) => {
       deps.assertCurrent();
       deps.assertAuthorized(pluginId);
@@ -961,7 +842,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       project.assertCurrent();
       return { imProject, label: project.label, route: project.route, permissionMode: project.permissionMode };
     },
-    /** Host-only permission snapshot for the native confirmation, independent of model availability. */
     imProjectPermission: async (pluginId: string, imProject: string) => {
       deps.assertCurrent();
       deps.assertAuthorized(pluginId);
@@ -970,7 +850,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       project.assertCurrent();
       return project;
     },
-    /** Store a looser permission the user just allowed in Cindy's own dialog; returns its opaque id. */
     recordImPermissionGrant: (pluginId: string, imProject: string, permissionMode: PluginTaskPermissionMode) => exclusive(async () => {
       deps.assertAuthorized(pluginId);
       const grantId = id();
@@ -987,8 +866,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         const task = await ownTask(pluginId, request.taskId);
         if (task.status !== 'active') return fail('TASK_BUSY', '任务已归档，请先恢复任务');
         if (task.revision !== request.expectedRevision) return fail('STALE_REVISION', '任务配置已变化，请刷新后重试');
-        // Plugin preferences and inherited defaults do not change the task
-        // revision. Recheck both after admission and at the mutation boundary.
         if (preference) {
           const current = deps.readModelPreference(pluginId);
           if (modelFields.some(key => preference[key] !== current[key])
@@ -999,9 +876,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         return task;
       };
       await exclusive(assertUnchanged);
-      // Opt-in: persistent plugin workflows can re-read the user's current
-      // plugin selection before each new input, using the same resolver as create.
-      // Ordinary tasks and explicit routes retain their existing semantics.
       const route = await deps.resolveRoute(pluginId, request.route === 'plugin-default' ? undefined : request.route, undefined, 'switch');
       const task = await exclusive(assertUnchanged);
       if (followDefault && modelFields.every(key => task.resolvedConfig[key] === route[key])
@@ -1011,7 +885,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       return { ...result, task: await exclusive(() => ownTask(pluginId, request.taskId)) };
     })),
     get: (pluginId: string, taskId: string) => exclusive(() => ownTask(pluginId, taskId)),
-    /** Visibility of this plugin's task on the plugin host, including remote Agent execution. */
     setHidden: (pluginId: string, request: { taskId: string; hidden: boolean }) => exclusive(async () => {
       assertHiddenTasksAllowed(pluginId);
       const task = await ownTask(pluginId, request.taskId);
@@ -1025,10 +898,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       }
       return ownTask(pluginId, request.taskId);
     }),
-    /**
-     * Archive this plugin's own idle local task. Reversible by the user (unarchive) and never a
-     * delete; a task with live execution or queued input stays active so nothing is cut off.
-     */
     archive: (pluginId: string, request: { taskId: string }) => exclusive(async () => {
       const task = await ownTask(pluginId, request.taskId);
       if (task.status === 'archived') return task;
@@ -1038,8 +907,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       await deps.archive(request.taskId, () => {
         deps.assertCurrent();
         deps.assertAuthorized(pluginId);
-        // The idle check above ran before this write waited for the session lock; input sent in
-        // between must still stop the archive.
         if (deps.isBusy?.(request.taskId)) throw new PluginTaskError('TASK_BUSY', 'The task is still working');
       });
       return ownTask(pluginId, request.taskId);
@@ -1050,7 +917,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         const rows = await deps.store.list(pluginId, 'create', null, after, limit);
         const items = [];
         for (const row of rows) {
-          // The store projects valid create payloads as empty to avoid loading plans.
           if (row.payload !== '' && !ownsTaskReceipt(row, pluginId)) continue;
           const view = await deps.readSession(row.id);
           if (view && view.status !== 'deleted') items.push({ ...view, hidden: view.hidden === true });
@@ -1067,11 +933,8 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           ? [request.text, request.expectedRevision, images.map(({ hash, name }) => [hash, name])]
           : [request.text, request.expectedRevision];
         if (request.context) contentIdentity.push({ context: request.context });
-        // Only a request that carries relay hashes it, so every relay-free receipt keeps its old digest.
         if (request.relay) contentIdentity.push({ relay: request.relay });
-        // Likewise for model-only references: without them the digest is the one older Hosts computed.
         if (contextItems.length) contentIdentity.push({ contextAttachments: contextItems.map(({ hash, name }) => [hash, name]) });
-        // And for the follow-up opt-in: a request without it keeps the digest older Hosts computed.
         if (request.followUps === true) contentIdentity.push({ followUps: true });
         const fingerprint = hash(request.invocationId === undefined ? contentIdentity : [...contentIdentity, request.invocationId]);
         const previous = replay(
@@ -1089,9 +952,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         return { view, fingerprint, assertPlanCurrent, dispatch: true as const };
       });
       if (!admission.dispatch) return admission.run;
-      // Remote directory I/O can wait for an offline source. Keep cancellation
-      // and native settlement available, then re-read all authority under the
-      // receipt lock before accepting this input or replaying a concurrent send.
       const boundModelGroupId = deps.readModelGroupId?.(admission.view.taskId);
       const isBoundAutoSwitchEnabled = async (groupId: string | undefined): Promise<boolean> => {
         if (!groupId) return false;
@@ -1110,9 +970,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           throw error;
         }
         if (!(await isBoundAutoSwitchEnabled(boundModelGroupId))) throw error;
-        // Task is bound to an auto-switching smart route: verify the route currently has a healthy
-        // candidate so dispatch can enter `sendToSessionInternal` -> pre-send smart routing switch
-        // instead of rejecting on the stale concrete source.
         await deps.resolveRoute(
           pluginId,
           { ...admission.view.resolvedConfig, modelGroup: boundModelGroupId },
@@ -1159,14 +1016,11 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       if (!prepared.dispatch) return prepared.run;
       let failure: 'failed' | 'reconciling' | undefined;
       let dispatchStarted = false;
-      // Never hold the receipt lock while entering Session dispatch/control. The
-      // coordinator awaits accept() before vendor dispatch under its own lock.
       try {
         await assertDispatch(pluginId, prepared.run.taskId, prepared.assertPlanCurrent);
         prepared.assertPlanCurrent();
         dispatchStarted = true;
         const { taskId, inputMessageId } = prepared.run;
-        // Optional trailing arguments are passed only when the request carried them.
         const outcome = await (contextItems.length
           ? deps.dispatch(pluginId, taskId, inputMessageId, request.text, images, request.context, request.relay, contextItems)
           : request.relay
@@ -1174,25 +1028,20 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             : deps.dispatch(pluginId, taskId, inputMessageId, request.text, images, request.context));
         if (!outcome.ok) failure = 'failed';
         else {
-          // Usage persistence must never turn an accepted input into a retry.
           if (prepared.run.invocationId) {
-            try { deps.acceptInvocation?.(pluginId, prepared.run.invocationId); } catch { /* Best effort, as tool recording. */ }
+            try { deps.acceptInvocation?.(pluginId, prepared.run.invocationId); } catch { }
           }
-          // An attachment-only message has no words to name the task from.
           if (prepared.autoTitle && request.text) {
-            // Reference material must not consume the title model's limited input budget.
             try { deps.scheduleAutoTitle?.(pluginId, prepared.run.taskId, request.text, request.text); }
-            catch { /* Naming failure never retries an accepted message. */ }
+            catch { }
           }
         }
       } catch {
-        // Before entering dispatch, this input is known not to have reached the host.
         failure = dispatchStarted ? 'reconciling' : 'failed';
       }
       return exclusive(async () => {
         const row = await ownRun(pluginId, prepared.run.runId);
         const run = JSON.parse(row.payload) as StoredPluginTaskRun;
-        // A synchronous native terminal wins over a delayed dispatch response.
         if (failure && !terminal(run) && run.status === 'queued') {
           run.status = failure;
           run.error =
@@ -1212,17 +1061,13 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     getRun: async (pluginId: string, runId: string): Promise<PluginTaskRun> => {
       const run = await reconcile(await exclusive(() => ownRun(pluginId, runId)));
       if (run.status !== 'running' || !run.execution || !deps.readLivePreview) return run;
-      // The preview read stays outside the receipt queue (like readMessages); it is synchronous,
-      // so account and approval are rechecked right before it, like listRuns' tail check.
       deps.assertCurrent();
       deps.assertAuthorized(pluginId);
       const live = deps.readLivePreview(run.taskId);
-      // Only this run's own execution: a later input's answer in the same task is not this run's.
       if (!live.text || !isSameSessionExecution(live.execution, run.execution)) return run;
       let text = stripInternalWebCitations(live.text);
       if (text.length > PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS) {
         const end = PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS;
-        // Do not cut a surrogate pair in half.
         text = text.slice(0, /[\uD800-\uDBFF]/.test(text[end - 1]!) ? end - 1 : end);
       }
       return text ? { ...run, preview: { text } } : run;
@@ -1243,7 +1088,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         const row = await ownRun(pluginId, runId);
         const run = JSON.parse(row.payload) as StoredPluginTaskRun;
         if (terminal(run)) return run;
-        // The input is another task's word: the plugin did not send it and cannot withdraw it.
         if (run.followUpOf) return fail('INVALID_REQUEST', 'A follow-up run cannot be cancelled by the plugin');
         deps.assertAuthorized(pluginId);
         run.status = 'stopping';
@@ -1273,12 +1117,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         return publicRun(run);
       });
     }),
-    /**
-     * Host-only, after `send_to_session` opened `openedTaskId` from `openerTaskId`. `inputClientIds`
-     * are the opener's inputs of the turn that called it, read before the hand-off awaited anything.
-     * A plugin run of that turn that asked for follow-ups remembers the opened task (bot-group task
-     * cards do the same for a group request): its word back becomes a follow-up run.
-     */
     noteOpenedTask: (openerTaskId: string, inputClientIds: readonly string[], openedTaskId: string) =>
       exclusive(async () => {
         if (!inputClientIds.length || openerTaskId === openedTaskId) return;
@@ -1295,12 +1133,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           await save(row, run);
         }
       }),
-    /**
-     * Host-only, before `send_to_session` delivers `senderTaskId`'s word into `targetTaskId`. When a
-     * plugin run of the target opened the sender (noteOpenedTask, within PLUGIN_TASK_FOLLOW_UP_MS), the
-     * word becomes a follow-up run of that plugin: the caller delivers it queued under `clientId`. Only
-     * that task's word counts; the owner's own turns and other tasks' messages never do.
-     */
     openFollowUp: (senderTaskId: string, targetTaskId: string, deliveryId?: string) =>
       enqueue(async (): Promise<PluginTaskFollowUp | undefined> => {
         const deliveryKey = deliveryId && `remote-follow-up:${hash([senderTaskId, deliveryId])}`;
@@ -1317,7 +1149,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         if (prepared?.receipt) await deps.store.insert(prepared.receipt);
         return prepared?.followUp;
       }),
-    /** Host-only: the follow-up's word was not delivered after all. */
     abandonFollowUp: (runId: string) =>
       exclusive(async () => {
         const row = await deps.store.get(runId);
@@ -1329,7 +1160,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         run.completedAt = now();
         await save(row, run);
       }),
-    /** Awaited before vendor dispatch. Aliases are native recovery provenance, never caller input. */
     accept: (taskId: string, item: OwnedQueuedInput, execution: SessionExecutionIdentity) =>
       completeOperation(async () => {
         const followUps: PluginTaskReceipt[] = [];
@@ -1338,7 +1168,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           for (const row of await deps.store.forSession(taskId)) {
             const run = JSON.parse(row.payload) as StoredPluginTaskRun;
             if (!queuedInputBelongsTo(item, (clientId) => ownsInput(run, clientId))) continue;
-            // Another task's word, which the plugin only follows: its checks never hold that word back.
             if (run.followUpOf) { followUps.push(row); continue; }
             if (terminal(run) || run.status === 'stopping') {
               if (
@@ -1397,7 +1226,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             run.status = 'running';
             await save(row, run);
             if (run.invocationId) {
-              try { deps.acceptInvocation?.(row.pluginId, run.invocationId); } catch { /* Never change input acceptance. */ }
+              try { deps.acceptInvocation?.(row.pluginId, run.invocationId); } catch { }
             }
             await assertDispatch(row.pluginId, taskId, assertPlanCurrent);
             assertPlanCurrent();
@@ -1428,9 +1257,6 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           const run = JSON.parse(row.payload) as PluginTaskRun;
           if (!queuedInputBelongsTo(item, (value) => ownsInput(run, value)))
             continue;
-          // A late queue cleanup for an older accepted input cannot settle a
-          // newer recovery attempt. Unknown aliases still represent rejection
-          // before acceptance and must be settled by the coordinator.
           const latestAccepted = run.inputClientIds?.at(-1);
           if (
             run.execution &&
@@ -1440,14 +1266,12 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           )
             continue;
           if (terminal(run)) {
-            // A previous host may have saved the failed receipt but retained its original input.
             if (run.status !== 'failed' || item.clientId !== run.inputMessageId) continue;
           } else {
             run.status = status;
             run.completedAt = now();
             await save(row, run);
           }
-          // Follow-ups only observe another task's message. Only the sender owns its queue row.
           if (status === 'failed' && !run.followUpOf && withdrawRejected) {
             deps.assertCurrent();
             await withdrawRejected();

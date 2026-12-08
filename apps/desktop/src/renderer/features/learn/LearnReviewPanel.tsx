@@ -1,14 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * LearnReviewPanel —— /learn 蒸馏提案的 diff 审查面板。
- *
- * 数据流:open 时 learn:get-proposal-diff 拉 FileChange[](全新 skill = 全 added;
- * 覆盖已装 skill = 与现有版本的差异)。底部动作:「应用到本地技能」(learn:apply,
- * 用户确认后才落盘 —— 提案永远不自动写)、「放弃」(learn:discard,丢弃 staging)。
- *
- * 复用:DiffPanelShell(滑入容器)+ FileChangeGroup(单文件折叠 diff,与
- * SkillhubDiffPanel 共用)。
- */
 
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -26,8 +16,6 @@ interface LearnReviewPanelProps {
   open: boolean;
   onClose: () => void;
   run: LearnRunPublic;
-  /** 所在会话视图的 sessionId —— 决定 diff/apply/discard 路由到哪台设备的 learn-host
-   *  (device-link 远程会话经隧道到被控端);本机会话可缺省。 */
   contextSessionId?: string | null;
 }
 
@@ -42,7 +30,6 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
   const [state, setState] = useState<LoadState>({ kind: 'idle' });
   const [acting, setActing] = useState<'apply' | 'discard' | null>(null);
 
-  // 打开时拉 diff;关闭清空(重开重新拉,保证最新)
   useEffect(() => {
     if (!open) {
       setState({ kind: 'idle' });
@@ -63,11 +50,6 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
     return () => {
       cancelled = true;
     };
-    // run.proposalFingerprint:面板开着时用户在蒸馏会话继续对话、提案被 watcher
-    // 刷新(learn:event 推动 run 更新)→ 重新拉 diff,不展示过期提案(Codex review)。
-    // 不能依赖 run.updatedAt:getProposalDiff 本身会登记 reviewed 指纹并 bump
-    // updatedAt + 广播,依赖它会"读→更新→再读"无限循环(Codex review #548 P1);
-    // 指纹只在提案内容真变时才变。contextSessionId:device-link 路由上下文变化时重拉。
   }, [open, run.runId, run.proposalFingerprint, contextSessionId]);
 
   const totals = useMemo(() => {
@@ -130,8 +112,6 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
     >
       <div className="flex h-full flex-col">
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {/* 提示条:敏感内容 warning(redaction 第二层防线)+ 覆盖已装版本提示。
-              蒸馏说明与迭代都在会话本身 —— 面板只做 diff 核对 + 落盘闸门。 */}
           {run.redactionWarnings && run.redactionWarnings.length > 0 && (
             <div className="mx-3 mt-3 flex items-start gap-2 rounded-lg bg-[var(--warning-bg-soft)] px-3 py-2">
               <ShieldAlert size={14} className="mt-0.5 shrink-0 text-muted-foreground" />
@@ -164,8 +144,6 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
           {state.kind === 'ready' && (
             <ul className="flex flex-col gap-2 p-3">
               {state.changes.map((c) => (
-                // 审查场景内容即主体:SKILL.md 一律展开;文件少(≤3)时全展开,
-                // 避免"全新 skill 单文件折叠 = 打开一片空白"的反体验。
                 <FileChangeGroup
                   key={c.path}
                   change={c}
@@ -176,8 +154,6 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
           )}
         </div>
 
-        {/* 底部动作条:apply 是唯一落盘入口(提案永不自动写)。想改?直接在
-            蒸馏会话里说 —— 对话即迭代,面板不承载对话。 */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-3 py-2.5">
           <span className="min-w-0 truncate text-xs text-muted-foreground">
             {t('learn.review.reviseHint')}

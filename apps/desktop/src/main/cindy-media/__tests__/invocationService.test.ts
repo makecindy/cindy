@@ -94,7 +94,6 @@ vi.mock('../mediaRequestLog.js', async (importOriginal) => {
   return {
     ...actual,
     mediaRequestParamsForLog: (value: unknown) => {
-      // 只在记录请求 body 时抛错，模拟组装/日志阶段（出站之前）的异常。
       if (mocks.failRequestLog && typeof value === 'object') {
         throw new RangeError('Maximum call stack size exceeded');
       }
@@ -228,8 +227,6 @@ import { callCindyMedia as invokeMedia } from '../invocationService.js';
 import { invokeLegacyMedia } from '../legacyMediaInvocation.js';
 import { ServerApiError } from '../../serverApiClient.desktop.js';
 
-// This harness supplies a real Host approval boundary. Individual cases replace
-// its decision; production never receives approval flags through tool arguments.
 const callCindyMedia: typeof invokeMedia = (request, context = {
   assertActive: () => undefined,
   confirm: mocks.confirm,
@@ -277,7 +274,6 @@ function resolvedGuide(op: Record<string, unknown>) {
   };
 }
 
-/** Representative Server responses; identifiers are deliberately unrelated to executors. */
 function providerServerGuide(modelId: string, protocol: string) {
   if (protocol === 'minimax-videos' || protocol === 'openai-videos') {
     const minimax = protocol === 'minimax-videos';
@@ -399,8 +395,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     });
     mocks.outboundFetch.mockReset();
     mocks.release.mockClear();
-    // Preserve the existing upstream/download response sequences while checking
-    // that every result request enters the guarded adapter and dispatch gate.
     mocks.guardedOutboundFetch
       .mockReset()
       .mockImplementation(
@@ -433,7 +427,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
 
   function setupCustomVideo(videoProtocol: 'xai-videos' | 'minimax-videos' | 'openai-videos' = 'xai-videos') {
     const model = { id: 'private-video', name: 'Video', providerId: 'relay', mode: 'video_generation', videoProtocol, modalities: { input: ['text', 'image'], output: ['video'] } };
-    // The MiniMax connection is rooted at the API origin; its paths carry their own /v2 version.
     const connection = { baseUrl: videoProtocol === 'minimax-videos' ? 'https://relay.example' : 'https://relay.example/v1', headers: { authorization: 'Bearer test-relay-key' }, revision: '1:original', assertCurrent: vi.fn() };
     mocks.models.mockResolvedValue([model, { ...model, providerId: 'xd' }]);
     mocks.providerModel.mockReturnValue(model);
@@ -453,7 +446,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     return { model, connection, value };
   }
 
-  // Exercise prepare, paid submission, source approval and receipt recovery together.
   it.each([
     ['image.generate', '/media/gen/example.png'],
     ['image.generate', 'media/gen/example.png'],
@@ -504,8 +496,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     return { ...operation(response), response, capability: 'video.generate' };
   }
 
-  // Real prepare/request boundary: URL normalization must not send the selected
-  // runtime's managed credentials outside its configured API path (unit).
   it.each(['/../../admin', '/%2e%2e/%2E%2E/admin', '/.%2e/%2e./admin', '/../v20/admin', '/render/../../../admin',
     '/%2e%2e%2f%2e%2e%2fadmin', '/%2e%2e%5c%2e%2e%5cadmin'])(
     'rejects a Guide submission escaping the connection prefix: %s', async path => {
@@ -566,8 +556,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     },
   );
 
-  // #10137: an empty media catalog must lead to connection/declaration repair,
-  // rather than asking the user to enable Cindy AI or abandon their own model.
   it('guides an empty local catalog back to the selected provider configuration', async () => {
     mocks.localMode = true;
     mocks.executableModels.mockResolvedValue({ models: [], unavailable: [], candidateCount: 0 });
@@ -579,8 +567,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.outboundFetch).not.toHaveBeenCalled();
   });
 
-  // #9371: the MiniMax V2 contract is a real POST -> task_id -> query -> CDN
-  // download. No legacy videoApi enum or Cindy AI channel is used here.
   it.each(['video.generate', 'video.image_to_video'] as const)('executes a declared MiniMax-H3 %s Guide through the selected relay', async capability => {
     mocks.localMode = true;
     const body = { content: [{ type: 'text', text: 'An ocean wave' }, ...(capability === 'video.image_to_video'
@@ -614,10 +600,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.guide).not.toHaveBeenCalled();
   });
 
-  // Unit integration: repair the Guide through a new prepare and resume the
-  // original paid receipt; neither recovery nor a repeated request may pay again.
-  // #4577782309: the old fake counted every pending row, masking the real SQL
-  // exemption for saved results. Exercise admission through prepare at capacity.
   it.each(['sync', 'async'] as const)('bounds repeated %s receipt copies without submitting again', async mode => {
     const capability = mode === 'sync' ? 'image.generate' : 'video.generate';
     const op = mode === 'sync'
@@ -770,8 +752,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
       .toMatchObject({ ok: false, errorCode: 'RECOVERY_TARGET_MISMATCH' });
   });
 
-  // prepare/request/poll entry, unit: #4577333353 requires a saved poll/result
-  // AND a repaired task ID. Existing cases repaired either the ID or the result fields.
   it.each([
     ['same', 'poll'], ['same', 'result'], ['changed', 'poll'], ['changed', 'result'],
   ] as const)('rebinds a %s task with a saved %s receipt without delivering another task', async (identity, saved) => {
@@ -852,8 +832,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.outboundFetch).toHaveBeenCalledTimes(1);
   });
 
-  // callCindyMedia + real download gate, unit: #4577352082. A local Guide's
-  // declared CDN must not grant itself source permission in either response mode.
   it.each([
     ['sync', 'custom', true], ['sync', 'custom', false], ['sync', 'official', true],
     ['async', 'custom', true], ['async', 'custom', false], ['async', 'official', true],
@@ -887,7 +865,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.outboundFetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
   });
 
-  // #15992: exercise prepare, paid submit, saved receipt, guarded GET and managed delivery.
   it.each(['image.generate', 'image.edit'] as const)('recovers a root-relative %s result from the bound HTTP connection', async capability => {
     const media = [{ path: ['data', '*', 'url'], encoding: 'url', kind: 'image', allowedUrlHosts: ['relay.example'] }];
     const { connection, model } = setupGuideDriven({ ...operation({ mode: 'sync', media }), capability });
@@ -927,9 +904,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     },
   );
 
-  // #12091 (unit): the built-in adapter test does not cover a user connection.
-  // A selected Google /v1beta runtime with a discovered image model must use
-  // its own key and Gemini Guide for both text and managed reference images.
   it.each([
     ['image.generate', 'gemini-3.1-flash-image', 'normal'],
     ['image.edit', 'gemini-nano-banana-2.1', 'normal'],
@@ -980,8 +954,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     const stat = vi.spyOn(fs, 'stat').mockResolvedValue({ size: PNG.length } as Awaited<ReturnType<typeof fs.stat>>);
     const read = vi.spyOn(fs, 'readFile').mockResolvedValue(PNG);
     mocks.resolveBlob.mockReturnValue({ absPath: file, mimeType: 'image/png' });
-    // Unit: simulate key rotation on each side of the transport's actual
-    // dispatch gate. A rejected dispatch must not issue a paid request.
     const sends = vi.fn();
     mocks.outboundFetch.mockImplementationOnce(async (_url, _init, beforeDispatch?: () => void) => {
       if (scenario === 'proxy-rotation') key = 'fake-rotated-key';
@@ -1022,8 +994,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(readApiKey.mock.calls.every(([agent]) => agent === 'pi')).toBe(true);
   });
 
-  // Native adapter dispatch must select a saved Guide too, while retaining its
-  // managed executor instead of turning an adapter-input Guide into raw HTTP (unit).
   it('uses a native image Guide override through the existing image adapter', async () => {
     const { model, value } = setupGuideDriven();
     const native = { ...model, providerId: 'gemini', guideDriven: false, imageProtocol: 'gemini' };
@@ -1067,8 +1037,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
       last_frame: { url: expect.stringMatching(/^data:image\/png;base64,/) } });
   });
 
-  // Unit at production dispatch: a new model must use its Guide's real path,
-  // preserve the selected connection and never enter a legacy image adapter.
   it('executes a custom HTTP Guide snapshot with URL-only model and no official URL', async () => {
     const op = operation({ mode: 'sync', media: [{ path: ['image'], encoding: 'base64', kind: 'image' }] }, '/models/{model}:render');
     delete (op.request as Partial<typeof op.request>).bodyModelPath;
@@ -1118,7 +1086,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
   });
   it('keeps an existing public image adapter Guide on its existing executor', async () => {
     const { model } = setupGuideDriven();
-    // A ready legacy image adapter is advertised with its actual protocol.
     mocks.providerModel.mockReturnValue({ ...model, imageProtocol: 'openai' });
     const published = providerServerGuide(model.id, 'openai');
     mocks.resolvedGuide.mockResolvedValueOnce({ source: 'official', protocol: 'openai', value: published.guide });
@@ -1143,8 +1110,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     mocks.resolvedGuide.mockResolvedValueOnce({ source: 'custom', value });
     expect(await callCindyMedia(request)).toMatchObject({ ok: true, source_agent: 'pi', guide_source: 'custom' });
   });
-  // Unit, #4577490768: explicit ownership must survive official-Guide selection,
-  // persisted decoding, paid submission and result polling, without a local Guide.
   it.each([
     ['xai-videos', 'pi'], ['xai-videos', 'codex'],
     ['minimax-videos', 'pi'], ['minimax-videos', 'codex'],
@@ -1205,8 +1170,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.rows.get(String(prepared.invocation_id))?.state).toBe('prepared');
   });
 
-  // Unit, #4577664316: all managed runtime headers are private regardless of
-  // name or token shape. Exercise submit/poll through the real tool boundary.
   it.each([
     ['submit', 'authorization'], ['poll', 'authorization'],
     ['submit', 'aPi-KeY'], ['poll', 'aPi-KeY'],
@@ -1290,8 +1253,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     } });
   });
 
-  // Unit: error interpretation belongs to the agent. Core returns execution
-  // facts and never classifies vendor business errors or silently tries another Guide.
   it.each([401, 402, 404, 422, 429])('returns HTTP %s for the agent without choosing a recovery action', async status => {
     const { model } = setupGuideDriven();
     const p = await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId: model.id, capability: 'image.generate' });
@@ -1500,8 +1461,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.providerInvoke).not.toHaveBeenCalled();
   });
 
-  // MiniMax V2 (MiniMax-H3): native content[] body, task and query under /v2 at the API root.
-  // Before this protocol, a relay's MiniMax video model could not be prepared at all.
   it('custom MiniMax image-to-video submits one native task under /v2 and ingests the result', async () => {
     setupCustomVideo('minimax-videos');
     mocks.readBlob.mockResolvedValue({ buffer: PNG, mimeType: 'image/png' });
@@ -1511,7 +1470,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.guide).toHaveBeenCalledWith('private-video', 'minimax-videos');
     expect(parsePreparedMediaInvocationGuide(JSON.parse(JSON.stringify(mocks.rows.get(invocationId)?.guide)))).toMatchObject({ ok: true });
     const ref = { type: 'image_url', image_url: { url: `cindy-media://blobs/${'a'.repeat(64)}.png` } };
-    // Reference-to-video is outside this protocol: rejected before any paid request.
     expect(await callCindyMedia({ action: 'request', invocationId, body: {
       content: [{ type: 'text', text: 'cat waves' }, { ...ref, role: 'reference_image' }], resolution: '768P', duration: 6,
     } })).toMatchObject({ errorCode: 'REQUEST_INVALID' });
@@ -1538,8 +1496,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.outboundFetch.mock.calls.filter(([, call]) => call.method === 'POST')).toHaveLength(1);
   });
 
-  // /v1/videos 回归：原用例只测试返回了媒体 URL 的任务；unit，经真实 Core 入口验证
-  // 标准图片引用展开与 completed + id 的成片入仓，且只提交一次付费请求。
   it.each([false, true])('relay image inputs reach the upstream and completed tasks use Guide contentPath (array=%s)', async array => {
     setupCustomVideo('openai-videos');
     mocks.readBlob.mockResolvedValue({ buffer: PNG, mimeType: 'image/png' });
@@ -1567,8 +1523,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.rows.get(invocationId)?.state).toBe('complete');
   });
 
-  // Relay /v1/videos (tu-zi style): the documented MiniMax-H3 body is sent as-is under /v1,
-  // and the result is read from video_url (public) or url (the relay's own private content endpoint).
   it.each([
     ['video_url', 'https://relay.example/files/result.mp4', false],
     ['url', 'https://relay.example/v1/videos/paid-task/content', true],
@@ -1871,7 +1825,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     });
     op.request.maxResponseBytes = 32 * 1024 * 1024;
     mocks.guide.mockResolvedValue(resolvedGuide(op));
-    // Only the decoder and MIME probe are under test; ingestion is mocked.
     const bytes = Buffer.alloc(6 * 1024 * 1024 - padding);
     PNG.copy(bytes);
     const encoded = bytes.toString('base64');
@@ -1993,7 +1946,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     });
     expect(mocks.guide).toHaveBeenCalledWith(providerModel.id, 'provider-images');
 
-    // The real DB parses the serialized snapshot again before dispatch.
     expect(parsePreparedMediaInvocationGuide(
       JSON.parse(JSON.stringify(mocks.rows.get(prepared.invocation_id as string)?.guide)),
     )).toMatchObject({ ok: true });
@@ -2051,7 +2003,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.providerInvoke).toHaveBeenCalledOnce();
   });
 
-  // #15992: old adapter receipts have neither the endpoint nor a connection revision.
   it('keeps an unbound legacy image receipt pending without guessing an origin', async () => {
     const model = { id: 'gpt-image-2', name: 'Image', providerId: 'custom-relay',
       mode: 'image_generation', imageProtocol: 'openai', modalities: { input: ['text'], output: ['image'] } };
@@ -2121,9 +2072,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.providerInvoke).toHaveBeenCalledWith(expect.objectContaining(expected));
   });
 
-  // #8673 / unit: prepare/request must preserve native options absent from the
-  // convenience schema. Existing coverage only exercises four named options;
-  // one extra field used to be rejected before dispatch.
   it.each([
     ['openai', { background: 'transparent', output_format: 'png', output_compression: 0 }],
     ['gemini', { generationConfig: { seed: 0, imageConfig: { imageSize: '2K' } } }],
@@ -2157,7 +2105,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
       expect(await callCindyMedia({ action: 'request', invocationId, body: { prompt: 'image', ...native } })).toMatchObject({ errorCode: 'REQUEST_INVALID' });
       expect(mocks.rows.get(invocationId)?.state).toBe('prepared');
     }
-    // Exercise the actual prepared request budget without allocating a huge body.
     const stored = mocks.rows.get(invocationId)!;
     (stored.guide as { request: { maxRequestBytes: number } }).request.maxRequestBytes = 32;
     expect(await callCindyMedia({ action: 'request', invocationId, body: { prompt: 'image', vendor_option: 'a'.repeat(33) } })).toMatchObject({ errorCode: 'REQUEST_TOO_LARGE' });
@@ -2197,7 +2144,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(JSON.parse(init.body as string)).toMatchObject({ size: '1320x2868', quality: 'max' });
   });
 
-  // #13118 / unit: a visible custom connection can exist outside the image catalog.
   it('guides a targeted prepare miss without inferring a missing declaration or submitting', async () => {
     mocks.activeCatalog.mockReturnValue({ providers: [{ id: 'relay', source: 'user',
       models: { pi: [{ id: 'image-model' }] } }] });
@@ -2354,7 +2300,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
         },
       }),
     );
-    // 8 字节 PNG 签名 + 3.2MiB 填充 → base64 约 4.47M 字符，覆盖 #5081 报告的阈值之上。
     const largePng = Buffer.concat([PNG.subarray(0, 8), Buffer.alloc(3.2 * 1024 * 1024, 7)]);
     mocks.readBlob.mockResolvedValue({ buffer: largePng, mimeType: 'image/png' });
     mocks.outboundFetch.mockResolvedValue(
@@ -2397,7 +2342,6 @@ describe('Cindy Core media invocation state and security boundary', () => {
       outcomeKnown: true,
     });
     expect(mocks.outboundFetch).not.toHaveBeenCalled();
-    // 请求从未出站：invocation 回到 prepared，同一 invocation_id 再次 request 可正常发出。
     expect(mocks.rows.get(invocationId)?.state).toBe('prepared');
     mocks.failRequestLog = false;
     mocks.outboundFetch.mockResolvedValue(

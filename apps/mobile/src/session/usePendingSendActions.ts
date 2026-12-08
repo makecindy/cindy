@@ -12,7 +12,6 @@ import { remoteSessionStore } from './remoteSessionStore';
 import type { PendingSendBubbleActions } from './PendingSendBubble';
 import type { QueuedRemoteMessage } from './types';
 
-/** Keep outbox callbacks stable without capturing records from an earlier task. */
 export function usePendingOutboxActions({
   deviceId, deviceName: _deviceName, sessionId, router: _router, outboxSessionAliveRef,
   setError, setQueueSelectedClientId, t, onDeletedUncreatedSession,
@@ -55,8 +54,6 @@ export function usePendingOutboxActions({
     void mobileDurableOutbox.update(record, {
       state: 'queued',
       error: undefined,
-      // A stored failure can predate the exact history check. The runner must
-      // prove absence on the original task before retrying the original ID.
       ...(isDurableOutboxUnsent(record) ? {} : { retryAfterConfirmedMiss: true }),
     }).catch((err) => setError(formatRemoteError(err)));
   }, [findDurableOutboxRecord, sessionId, setError, setQueueSelectedClientId]);
@@ -149,14 +146,6 @@ export function usePendingOutboxActions({
   return { findDurableOutboxRecord, retryOutboxItem, removeOutboxItem };
 }
 
-/**
- * Shared action object for message rows; look up queue entries when clicked.
- *
- * Every row receives this object, so its identity decides whether a visible row can skip
- * re-rendering. The page rebuilds the queue callbacks on most updates (a running turn changed
- * it about once a second), so the object only changes with what the bubbles display; calls
- * always reach the latest callbacks.
- */
 export function usePendingSendActions(options: {
   waitingComputerName?: string;
   reconnectComputer?: () => void;

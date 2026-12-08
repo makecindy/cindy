@@ -1,8 +1,3 @@
-/** #6412: unit coverage of the native delivery entry, real blob/ledger/journal and restart recovery.
- * Existing materializer tests do not cross transport ACK, durable publication or owner/clear fences.
- * Real main-process translations also cover the misplaced locale namespace reported on PR #6420.
- * The native generator and message writer are boundaries; retries never receive a generator API.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -162,8 +157,6 @@ function result() {
 }
 
 describe('native image delivery', () => {
-  // Legacy journals used share:<id> exclusively for O. A later clear/direct assignment
-  // must not reinterpret that historical source, including release-only cleanup receipts.
   it.each(['cleanup', 'recover', 'reconcile'] as const)(
     'keeps a legacy O alias on O after a later M assignment via %s',
     async (entry) => {
@@ -287,9 +280,6 @@ describe('native image delivery', () => {
     },
   );
 
-  // Direct sharing regression (unit): real delivery/journal/blob entry, with transport and
-  // task authorization at the boundary. Existing restart tests use one machine and cannot
-  // detect O's successful empty release ACK for an artifact that exists only on M.
   it.each([true, false])(
     'keeps the direct image source across an O outage and restart (inline=%s)',
     async (inline) => {
@@ -311,7 +301,6 @@ describe('native image delivery', () => {
       });
       const invoke = vi.fn(async (device: string, _channel: string, args: unknown[]) => {
         const request = args[0] as Parameters<typeof handleGeneratedImageArtifacts>[1];
-        // O legitimately acknowledges release of its empty journal; it must never be selected.
         if (device === 'share:shared')
           return {
             ok: true,
@@ -353,7 +342,6 @@ describe('native image delivery', () => {
       ).not.toBe('released');
       expect(invoke).not.toHaveBeenCalled();
       live = false;
-      // Advance only the authorization clock: filesystem locks use actual file mtimes.
       leaseClock += 31 * 60_000;
       await controller().recover('task', id);
       expect(
@@ -462,7 +450,6 @@ describe('native image delivery', () => {
 
   it('delivers bytes ahead of an unrelated remote path, persists one result and one attachment on duplicate completion', async () => {
     const host = controller();
-    // Live callers hand `published` to IM / hook listeners before the turn ends.
     const live = [
       host.start(
         'task',
@@ -494,7 +481,6 @@ describe('native image delivery', () => {
     expect(host.invoke).not.toHaveBeenCalled();
   });
 
-  // #6420: legacy controllers never send images/release, so they must not own durable source pins.
   it('delivers a source-only file to a legacy controller without retaining recovery ownership', async () => {
     const file = path.join(state.root, 'legacy-native.png');
     await fs.writeFile(file, png);
@@ -520,7 +506,6 @@ describe('native image delivery', () => {
     expect((transported.data as GeneratedImageEventData).url).toMatch(/^data:image\/png;base64,/);
     await fs.unlink(file);
     raw.exec("UPDATE sessions SET agent_device_id = 'source'");
-    // The event was ACKed but never reached the controller's durable writer.
     const restarted = controller();
     await restarted.recover('task');
     expect(result().ok).toBe(true);
@@ -540,11 +525,6 @@ describe('native image delivery', () => {
     ]);
   });
 
-  // Unit, real journal and blob store with the transport at the boundary. Rule: recovery of one
-  // task is single-flight: a concurrent call joins the run in flight, the drain waits for that run
-  // without starting another, and a later call runs again. Gap: the Host's history-read test waits
-  // through this join, which nothing asserted. Minimal input: a remote-sourced task with nothing to
-  // recover, recovered twice at once; each run asks the source for its capabilities exactly once.
   it('joins concurrent recoveries of one task into one run, which the drain waits for', async () => {
     raw.exec("UPDATE sessions SET agent_device_id = 'source'");
     const host = controller();
@@ -644,7 +624,6 @@ describe('native image delivery', () => {
       { remoteHostId: 'original-ssh', workingDir: '/original' },
     ]);
     expect(result().ok).toBe(true);
-    // #6420: maker:event alone leaves Mobile's persisted result unchanged. Reuse the row ID.
     const storedRow = state.broadcast.mock.lastCall?.[1];
     expect(storedRow).toBeDefined();
     expect(storedRow).toMatchObject({ id: failedRow.id, clientId: failedRow.clientId });
@@ -656,7 +635,6 @@ describe('native image delivery', () => {
     expect(state.broadcast.mock.lastCall?.[2]).toBeDefined();
   });
 
-  // PR #6420: upstream pins and unknown artifacts had no durable release path.
   it('retains a relay receipt while the member is offline, then releases only its upstream copy after restart', async () => {
     const source = await prepareTransport(
       'remote:member-task',
@@ -730,7 +708,7 @@ describe('native image delivery', () => {
         'remote:host-task',
         event({ ...newImage, data: png.toString('base64') }),
       );
-      if (boundary === 'delete') raw.exec('DELETE FROM sessions'); // The receipt outlives task-row purging.
+      if (boundary === 'delete') raw.exec('DELETE FROM sessions');
       const restarted = controller();
       await restarted.reconcile();
       expect(
@@ -827,7 +805,6 @@ describe('native image delivery', () => {
     },
   );
 
-  // #6420: clearing while pin/lookup/INSERT is awaiting must not retain a hidden attachment.
   it.each(['pin', 'lookup', 'insert', 'restart', 'borrowed'] as const)(
     'compensates a clear racing attachment %s while preserving unrelated references',
     async (boundary) => {

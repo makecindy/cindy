@@ -1,12 +1,5 @@
 import { HomeReadingRow } from './HomeReadingRow';
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
-/**
- * 首页伙伴段的一行（伙伴与群聊共用，对齐任务行的几何）：固定 78 高；44 头像距左 16，文字列从 72 开始，
- * 右内边距 16；分割线画在文字列底边，从 72 一直到屏幕右缘，最后一行不画。
- *
- * 第一行：名字（18/28 500）+ 同名时的「· 电脑名」+ 右侧时间位。时间位只放一样东西：时间。第二行：预览（15/26）+ 可选未读数量。
- * 伙伴与群聊的头像右下角共用实心状态点，待确认也通过预览前缀呈现。见 apps/mobile/docs/mobile-design-guide.md §3 的列表节奏例外。
- */
 import type { ReactElement, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { StyleSheet, View } from 'react-native';
@@ -19,7 +12,6 @@ import { SessionRightSpinner } from './SessionRightSpinner';
 
 export const COMPANION_ROW_HEIGHT = 78;
 export const COMPANION_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
-/** Shared 10pt status point; its 2pt isolation border is outside this size. */
 export const COMPANION_ROW_DOT_SIZE = TEAMMATE_AVATAR.dot;
 const LEFT_INSET = spacing.lg;
 
@@ -29,18 +21,13 @@ export function CompanionListRow({
   avatar, title, titleBadge, device, trailing, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
   unread = false, unreadCount, mentioned = false, unreadLabel, disabled = false, last = false, accessibilityLabel, onPress, testID,
 }: {
-  /** Content of the 44pt avatar box (the caller draws the shared status dot). */
   avatar: ReactNode;
   title: string;
-  /** Compact inline badge beside the title (e.g. External group mark for enterprise viewers). */
   titleBadge?: ReactNode;
-  /** Computer name, only when two rows share a name. */
   device?: string;
   trailing: CompanionRowTrailing;
-  /** Plain text, or a live element (the working copy) that renders outside the text node. */
   preview: string | ReactElement;
   previewTone?: 'secondary' | 'tertiary';
-  /** 「等你确认」「需要关注」「离线」 — what needs the user, before the preview. */
   previewPrefix?: string;
   previewPrefixTestID?: string;
   unread?: boolean;
@@ -100,8 +87,6 @@ function CompanionTime({ iso }: { iso: string }) {
   </Text>;
 }
 
-/** Presence dot on the avatar's bottom-right, ringed with the page surface (desktop BotConnectionStatus). */
-/** The shared status dot in a page-coloured ring, so it stays legible over the avatar. */
 export function CompanionPresenceDot({ connected, testID = 'teammate.connection' }: { connected: boolean | null; testID?: string }) {
   const styles = useThemedStyles(makeStyles);
   return <View testID={testID} style={styles.presence}>
@@ -116,11 +101,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   body: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center', paddingRight: spacing.lg },
   divider: { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: lineHeight.listTitle },
-  // Home list rhythm exception (mobile guide §3): 18/28 title, 15/26 preview, 13/22 metadata.
   title: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.subtitle, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.medium },
-  // Fill remaining width when no inline badge/device suffix follows, avoiding zero-slack intrinsic truncation on Android Fabric.
   titleFill: { flex: 1, minWidth: 0 },
-  // Aligned to the title line (alignment exception): the name keeps its width, the computer name truncates first.
   device: { flexShrink: 3, color: colors.textTertiary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.regular },
   deviceFill: { flexGrow: 1, minWidth: 0 },
   spacer: { flexGrow: 1, minWidth: spacing.sm },

@@ -1,16 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：projectSubscriptionPoolCatalog 返回的目录里 `openai` 的模型表。桌面的
- *   getDesktopSelectableCatalog 与 Node Host 的 model-context 都经它投影订阅账号池。
- * - 规则依据：只把「属于 OpenAI 账号池、未暂停、已登录」的导入 Codex 账号的模型并进 `openai`，
- *   不覆盖 `openai` 已有的同名模型；池断开或没有别名时保留相同目录内容。
- * - 最小失败输入：并入了暂停或未登录账号的模型；覆盖了 `openai` 自己的同名模型；池断开仍投影。
- * - 暂停账号后的续聊（subscription-account-pools.md「禁用账号后的续聊」，2026-11-24 事故）：旧连接
- *   自己的登录被暂停、同一供应商里另一个导入账号还能接任务时，供应商列表要保留它自己配置的模型，
- *   已有任务才不会被判成来源断开而禁止发送。相邻用例只覆盖并进 `openai` 的方向，没有覆盖旧连接
- *   作为目标且原登录暂停的分支；最小失败输入是「原登录暂停 + 另一个导入账号未暂停已登录」。
- * - tier：unit（纯函数，端口全部是假实现）。
- */
 import { describe, expect, it } from 'vitest';
 import type { Catalog } from '@cindy/model-providers';
 
@@ -51,8 +38,6 @@ const pool = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe('projectSubscriptionPoolCatalog', () => {
-  // Unit: local send, remote guest recovery and scheduling all consume provider views.
-  // Discovery must retain the native metadata those existing tasks used before the upgrade.
   it.each([{ discovered: null }, { discovered: [] }, { discovered: [model('claude-current')] }])('retains historical Claude routing metadata with discovery $discovered', async ({ discovered }) => {
     const base = BUNDLED_CATALOG.providers.find(provider => provider.id === 'anthropic')!;
     const historical = model('claude-historical', 123_456);
@@ -89,8 +74,6 @@ describe('projectSubscriptionPoolCatalog', () => {
     expect(isSelectedSourceDisconnected({ providers: await service.listProviders({ snapshotOnly: true }), agent: 'claude-code',
       modelId: historical.id, selectedProviderId: 'anthropic', providersLoading: false })).toBe(true);
   });
-  // Unit: real catalog metadata and shared projection, with renamed/same-name sources.
-  // New account discoveries stay with their provider; existing native metadata stays available.
   it.each(['anthropic', 'openai'] as const)('isolates %s membership by id even when display names are swapped', (kind) => {
     const base = BUNDLED_CATALOG.providers.find(provider => provider.id === kind)!;
     const agent = kind === 'anthropic' ? 'claude-code' : 'codex';
@@ -133,8 +116,6 @@ describe('projectSubscriptionPoolCatalog', () => {
     expect(projected.providers.find((provider) => provider.id === 'openai')!.models.codex!.map((entry) => entry.id)).toEqual(['shared']);
   });
 
-  // The remaining imported login keeps its merge-time list, so only this connection's own list
-  // names the model a running task uses. Without another login to take over, nothing is listed.
   it.each([
     { other: 'serving', listed: ['newer', 'shared'], blocked: false },
     { other: 'paused', listed: [], blocked: true },
@@ -149,7 +130,6 @@ describe('projectSubscriptionPoolCatalog', () => {
       readPool: () => ({ legacyCodexAccounts: { 'own-connection': 'own', 'merged-connection': 'merged' },
         accounts: [{ id: 'own', paused: true }, { id: 'merged', paused: other === 'paused' }] }) as never,
       codexAccountState: id => ({ authenticated: id !== 'merged-connection' || other !== 'signed-out' }),
-      // Imported logins are not part of live pool discovery: an authoritative empty list.
       readSubscriptionPoolCodexModels: () => [],
       getActiveCatalogWithCodexModels: () => ({ ...input, providers: [input.providers[0]!] }),
       accountProviderId: () => 'own-connection',
@@ -175,13 +155,6 @@ describe('projectSubscriptionPoolCatalog', () => {
     expect(projectSubscriptionPoolCatalog(input, { ...signedIn, readPool: () => null })).toEqual(input);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：publishSubscriptionPoolProviders 发布已创建的订阅供应商时，多账号池若仍留着
-  //   单账号时期自动生成的 "OpenAI · sub1@huang.co"，投影为干净品牌名 "OpenAI"；单账号与自定义名保持不变。
-  // - Bug／规则依据：docs/product-rules/subscription-account-pools.md（2026-12-05 命名规则）。
-  // - 现有覆盖缺口：此前只测模型投影，未测 publishSubscriptionPoolProviders 的多账号名称清洗。
-  // - 最小失败输入：created provider name="OpenAI · sub1@huang.co" 且 accountCount=2。
-  // - tier：unit（纯函数端口测试）。
   it('publishes multi-account created providers with clean brand names while keeping single-account and custom names', async () => {
     let published: readonly { id: string; kind: string; name: string }[] = [];
     publishSubscriptionPoolProviders({
@@ -208,7 +181,6 @@ describe('projectSubscriptionPoolCatalog', () => {
       { id: 'openai-sub-custom01', kind: 'openai', name: '工作池' },
     ]);
 
-    // Also verify createProviderService normalizes legacy multi-account pools AFTER projectProvider attaches keys.
     const baseOpenAi = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
     const legacyMulti = { ...baseOpenAi, id: 'openai-legacy-1', name: 'OpenAI · sub1@huang.co', source: 'user' as const };
     const service = createProviderService({

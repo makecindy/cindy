@@ -34,7 +34,6 @@ function deferred(): {
 }
 
 describe('provider model auto-refresh coordinator', () => {
-  // Unit: independent connections must trigger discovery even with the default signed out.
   it.each(['anthropic', 'openai'] as const)('refreshes the %s family from a renamed independent connection', async kind => {
     const refreshProvider = vi.fn(async () => undefined);
     const coordinator = createProviderModelRefreshCoordinator({
@@ -78,7 +77,6 @@ describe('provider model auto-refresh coordinator', () => {
       log: { debug: vi.fn(), warn: vi.fn() },
     });
 
-    // Splash 已取过公共 Catalog；startup 不重复请求，并给失败恢复留 5 分钟宽限。
     await coordinator.requestAutoRefresh('startup');
     expect(refreshCatalog).not.toHaveBeenCalled();
     await coordinator.requestAutoRefresh('providers-open');
@@ -103,7 +101,6 @@ describe('provider model auto-refresh coordinator', () => {
       log: { debug: vi.fn(), warn: vi.fn() },
     });
 
-    // Splash already loaded the public Catalog; startup still reads the connected account list.
     await coordinator.requestAutoRefresh('startup');
     expect(refreshCatalog).not.toHaveBeenCalled();
     expect(refreshProvider).toHaveBeenCalledOnce();
@@ -114,7 +111,6 @@ describe('provider model auto-refresh coordinator', () => {
     expect(refreshCatalog).toHaveBeenCalledOnce();
     expect(refreshProvider).toHaveBeenCalledOnce();
 
-    // Manual xAI refresh updates the public Catalog plus both account-scoped model sources.
     await coordinator.refreshManually('xai');
     expect(refreshCatalog).toHaveBeenCalledTimes(2);
     expect(refreshProvider).toHaveBeenCalledTimes(2);
@@ -156,9 +152,6 @@ describe('provider model auto-refresh coordinator', () => {
     ]);
   });
 
-  // 2026-11-20 user report: after a network outage, models took minutes to come back because a
-  // failed source waited out the 5-minute failure cooldown. Existing cases cover cooldowns only
-  // for UI triggers. Minimal input: one failed and one healthy source, then 'network-restored'.
   it('network recovery retries only failed sources at once and keeps healthy ones on cooldown', async () => {
     let now = 1_000;
     let offline = true;
@@ -189,7 +182,6 @@ describe('provider model auto-refresh coordinator', () => {
     expect(refreshProvider.mock.calls.map(([id]) => id)).toEqual(['xd', 'openai', 'openai']);
     expect(refreshCatalog).toHaveBeenCalledTimes(2);
 
-    // Once recovered, repeated reports are back on the normal cooldown.
     await coordinator.requestAutoRefresh('network-restored');
     expect(refreshProvider).toHaveBeenCalledTimes(3);
     expect(refreshCatalog).toHaveBeenCalledTimes(2);
@@ -236,12 +228,6 @@ describe('provider model auto-refresh coordinator', () => {
   });
 
   it('manual refresh queues behind an automatic flight instead of being represented by it', async () => {
-    // 行为变更（PR #1076 review，与 forced startup 同一个不变量）：手动刷新也是 forced
-    // 请求，撞上**非强制**在途时不再合并进去，而是排在它后面真跑一次。
-    //
-    // 理由与 startup 那条完全一致：用户点「获取模型列表」要的是这一刻的最新清单。合并到一次
-    // 早于点击发起的 auto refresh，用户可能拿到几秒前的结果；那次 auto 若因凭证未就绪失败，
-    // 他点了刷新却什么也没刷到。forced 请求不该被非 forced 的在途结果代表。
     const first = deferred();
     const refreshProvider = vi
       .fn<(providerId: 'xd' | 'anthropic' | 'openai' | 'xai') => Promise<void>>()
@@ -256,20 +242,16 @@ describe('provider model auto-refresh coordinator', () => {
 
     const automatic = coordinator.requestAutoRefresh('providers-open');
     await vi.waitFor(() => expect(refreshProvider).toHaveBeenCalledOnce());
-    // 排队期间不重复 spawn —— in-flight 合并的收益仍在。
     const manualQueued = coordinator.refreshManually('xd');
     expect(refreshProvider).toHaveBeenCalledOnce();
 
     first.resolve();
     await Promise.all([automatic, manualQueued]);
-    // auto settle 后手动那次真跑了。
     expect(refreshProvider).toHaveBeenCalledTimes(2);
 
-    // 冷却仍挡住普通自动触发。
     await coordinator.requestAutoRefresh('model-selector-open');
     expect(refreshProvider).toHaveBeenCalledTimes(2);
 
-    // 手动刷新照旧绕过冷却。
     await coordinator.refreshManually('xd');
     expect(refreshProvider).toHaveBeenCalledTimes(3);
   });
@@ -306,9 +288,6 @@ describe('provider model auto-refresh coordinator', () => {
   });
 
   it('lets the startup trigger bypass the cooldown so a first run is not stuck on a stale snapshot', async () => {
-    // 回归全新机器首启：splash 期那次自动刷新跑在「owner 绑定还没认领、网关凭证还没下发」
-    // 之前，什么都发现不到，却已经吃掉 30 分钟冷却。账号就绪后的 startup 触发必须强制放行，
-    // 否则清单要等用户去打开设置页 / 模型选择器才更新。
     const now = 1_000;
     const refreshProvider =
       vi.fn<(providerId: BuiltinRefreshableProviderId) => Promise<void>>();
@@ -323,7 +302,6 @@ describe('provider model auto-refresh coordinator', () => {
     await coordinator.requestAutoRefresh('foreground');
     expect(refreshProvider.mock.calls.map(([id]) => id)).toEqual(['xd', 'openai']);
 
-    // 冷却内的普通触发照旧被挡。
     await coordinator.requestAutoRefresh('model-selector-open');
     expect(refreshProvider).toHaveBeenCalledTimes(2);
 
@@ -337,8 +315,6 @@ describe('provider model auto-refresh coordinator', () => {
   });
 
   it('still merges concurrent startup work instead of spawning one refresh per trigger', async () => {
-    // 强制放行不等于放弃 in-flight 合并 —— openai 的刷新会起 codex app-server，
-    // 启动期几个触发同时到达时绝不能各起一个。
     const first = deferred();
     const refreshProvider = vi
       .fn<(providerId: BuiltinRefreshableProviderId) => Promise<void>>()
@@ -362,9 +338,6 @@ describe('provider model auto-refresh coordinator', () => {
   });
 
   it('forced startup 撞上非强制在途时排在它后面真跑一次,而不是合并进去', async () => {
-    // 回归 PR #1076 review:refresh() 在检查 force 之前就 return existing.promise。
-    // splash 期那次非强制刷新往往跑在 owner 绑定认领、网关凭证下发之前,什么都发现不到;
-    // 强制请求合并进去等于这次刷新从未发生,首启清单不全原样保留到下一个触发时机。
     const first = deferred();
     const refreshProvider = vi
       .fn<(providerId: BuiltinRefreshableProviderId) => Promise<void>>()
@@ -377,17 +350,14 @@ describe('provider model auto-refresh coordinator', () => {
       log: { debug: vi.fn(), warn: vi.fn() },
     });
 
-    // splash 期的非强制刷新(发现不到东西)。
     const early = coordinator.requestAutoRefresh('foreground');
     await vi.waitFor(() => expect(refreshProvider).toHaveBeenCalledOnce());
 
-    // 账号就绪后的强制刷新:此刻必须排队,不能合并。
     const forced = coordinator.requestAutoRefresh('startup');
     expect(refreshProvider).toHaveBeenCalledOnce();
 
     first.resolve();
     await Promise.all([early, forced]);
-    // 等前一次 settle 后真跑了第二次 —— 冷却在同一时刻本会挡住它,force 让它过。
     expect(refreshProvider).toHaveBeenCalledTimes(2);
   });
 

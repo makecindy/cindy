@@ -15,7 +15,6 @@ export interface PluginUsageReporting {
   operations?: Pick<ConstructorParameters<typeof PluginUsageOperations>[0], 'supports' | 'send'>;
 }
 
-/** The installed release's verified origin is frozen into each event, never inferred on retry. */
 export function createPluginUsageReporting(ownerId: string): PluginUsageReporting {
   const api = createDesktopPluginMarketApi();
   const root = () => {
@@ -105,8 +104,6 @@ export function createPluginUsageReporting(ownerId: string): PluginUsageReportin
       try {
         return await api.reportUsageBuckets(target.pluginId, buckets, request, format);
       } catch (error) {
-        // An old replica may reject v2 before storage. Recheck capabilities for
-        // future work, with this sealed batch retaining its format and IDs.
         if (format === PLUGIN_USAGE_BUCKET_FORMAT_V2 && (error as { statusCode?: unknown } | null)?.statusCode === 400)
           await api.usageCapabilities(request, true).catch(() => undefined);
         throw error;

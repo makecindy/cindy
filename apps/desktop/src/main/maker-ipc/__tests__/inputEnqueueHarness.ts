@@ -11,13 +11,12 @@ import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
+import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 
-// Execute the production IPC handler while injecting only its host services.
-// Shared by queue tests and the real scheduler-runner continuation regression.
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const enqueueChannel = source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
 const enqueueStart = source.lastIndexOf('  ipcMain.handle(', enqueueChannel);
@@ -27,7 +26,6 @@ const compiled = transpileModule(source.slice(enqueueStart, enqueueEnd + '\n  );
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
 
-// Run the production terminal-error wiring, not a copy of its scheduler branch.
 const quotaHandlerStart = source.indexOf('    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken');
 const quotaHandlerEnd = source.indexOf('    onResumableTurnErrorDiscarded:', quotaHandlerStart);
 if (quotaHandlerStart < 0 || quotaHandlerEnd < quotaHandlerStart) throw new Error('Quota terminal handler not found');
@@ -45,8 +43,6 @@ const compiledGroupFallback = transpileModule(
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
   const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
   const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
-  // These fixtures exercise the ordinary scheduler/group quota route, not the
-  // account-pool-specific replay fence. Leave the host port replaceable.
   const ports = {
     mixedProviderCanRetryTurn: () => true,
     workerInputs: new WeakSet<object>(),
@@ -67,8 +63,8 @@ const compiledStop = transpileModule(source.slice(stopStart, stopEnd), {
 }).outputText;
 
 const quotaStart = source.indexOf('async function restoreSavedUsageLimitWait(');
-const quotaEnd = source.indexOf('/** Run after account/DB readiness', quotaStart);
-if (quotaStart < 0 || quotaEnd < quotaStart) throw new Error('Quota restore entry not found');
+const quotaEnd = source.indexOf('export async function restoreUsageLimitWaits(', quotaStart);
+if (quotaStart < 0 || quotaEnd <= quotaStart) throw new Error('Quota restore entry not found');
 const compiledQuotaRestore = transpileModule(`${source.slice(quotaStart, quotaEnd)}\nreturn restoreSavedUsageLimitWait;`, {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
@@ -173,13 +169,51 @@ export function createInputStopHarness(harness: { coordinator: AgentInputCoordin
   return (sid: string, opts?: unknown) => stop({}, sid, opts);
 }
 
+const boundaryStart = source.indexOf('  const assertRemoteInputControlBoundary =');
+const boundaryEnd = source.indexOf('  ipcMain.handle(MAKER_INVOKE.INPUT_GET_PROJECTION,', boundaryStart);
+const compactStart = source.lastIndexOf('  ipcMain.handle(', source.indexOf('    MAKER_INVOKE.INPUT_COMPACT,'));
+const compactEnd = source.lastIndexOf('  ipcMain.handle(', source.indexOf('    MAKER_INVOKE.INPUT_STEER,'));
+if (boundaryStart < 0 || boundaryEnd < boundaryStart || compactStart < 0 || compactEnd < compactStart) {
+  throw new Error('INPUT_COMPACT handler or boundary not found');
+}
+const compiledCompact = transpileModule(source.slice(boundaryStart, boundaryEnd) + source.slice(compactStart, compactEnd), {
+  compilerOptions: { target: ScriptTarget.ES2022 },
+}).outputText;
+
+export function createRemoteCompactHarness(
+  inputCoordinator: Pick<AgentInputCoordinator, 'compact' | 'getGeneration' | 'isGenerationCurrent'
+    | 'observeClearBoundary' | 'getClearBoundaryMs' | 'getInputAbortSignal' | 'ensureQueueRestored'>,
+  providerId: string,
+) {
+  type Handler = (event: object, sid: string, opts: AgentInputCreateOpts) => Promise<AgentInputProjection>;
+  let handler!: Handler;
+  const row = { providerId, clearedAt: null };
+  const bindings = {
+    MAKER_INVOKE,
+    ipcMain: { handle: (_channel: string, fn: Handler) => { handler = fn; } },
+    requireSessionId: (sid: string) => sid,
+    isDeviceLinkInvoke: () => true,
+    assertReviewExternalInputAllowed: async () => {},
+    getInputSessionRow: async () => row,
+    retryPendingInputClearBoundary: async () => row,
+    assertRemoteInputClearNotInFlight: () => {},
+    readRemoteInputClearBoundaryPrecondition: () => ({ present: false }),
+    assertExpectedRemoteInputClearBoundary: () => {},
+    throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+    pluginEngineHostProviderIdFromProviderId,
+    inputCoordinator,
+  };
+  new Function(...Object.keys(bindings), compiledCompact)(...Object.values(bindings));
+  return (sid: string, opts: AgentInputCreateOpts) => handler({}, sid, opts);
+}
+
 export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, options: {
   remote?: boolean;
   mobile?: boolean;
   controllerDeviceId?: string;
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
-  getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string }>;
+  getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
 } = {}) {

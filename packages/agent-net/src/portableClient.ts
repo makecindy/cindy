@@ -8,20 +8,11 @@ import { fromBase64Url, toBase64Url, utf8 } from './portableBytes.js';
 import { SocketEvents } from './socketEvents.js';
 import type { SocketClient, SocketUplink } from './socketPorts.js';
 
-/**
- * Relay UDP credentials (packages/agent-net-relay/src/udpRelay.ts `UDP_RELAY_HEADER` / `UDP_RELAY_VERSION`, Node only): asked for
- * with this header and offered in the relay's hello. An older relay ignores the header and the session stays on the WebSocket.
- */
 const UDP_RELAY_HEADER = 'x-agent-net-udp';
 const UDP_RELAY_VERSION = '2';
-/**
- * As the Node client's `udpCredentialsAllowed`: the credentials are a reusable secret, so they are asked for only over TLS or on
- * this machine; owner-pinned private relays on plain http stay on the WebSocket.
- */
 function udpCredentialsAllowed(wsUrl: string): boolean {
   return /^wss:\/\//i.test(wsUrl) || /^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(wsUrl);
 }
-/** A malformed credential only disables UDP for this session; it never fails the handshake. */
 function udpCredentials(value: unknown): { session: Uint8Array; key: Uint8Array; probe?: boolean } | null {
   if (!value || typeof value !== 'object') return null;
   const { session, key, probe } = value as { session?: unknown; key?: unknown; probe?: unknown };
@@ -78,7 +69,6 @@ export interface PortableClientOptions {
   relayUdpEnabled?(): boolean;
   assertCurrent(): void;
   sha256(data: Uint8Array): string;
-  /** MD5 digest bytes. With it the client offers direct media transfer (Content-MD5 binds each stored chunk). */
   md5?(data: Uint8Array): Uint8Array;
   verifyCertificate(root: string, certificate: unknown, now?: number): certificate is DeviceCertificate;
   verifyDelegation?(root: string, delegation: unknown): delegation is Delegation;
@@ -88,21 +78,10 @@ export interface PortableClientOptions {
   delegation?: Delegation;
 }
 
-/** Device-key authentication for trusted mobile/native hosts. No account token
- * is accepted by this API; official enrollment is a separate first-party flow. */
-/** A storage request that never reached the storage (as opposed to one it answered). */
 const STORAGE_UNREACHABLE = Symbol('storage unreachable');
-/** How long a client whose network could not reach the attachment storage keeps using the relay for media. */
 const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
-/**
- * Matches Desktop's `DatagramSendQueue` (1 s) and `AGENT_NET_UPLINK_KEEPALIVE.timeoutMs` (45 s): React Native's WebSocket
- * exposes `bufferedAmount` without a control-frame `ping`. Once outbound bytes sit undrained past `RELAY_QUEUE_STALL_MS`,
- * new relayed datagrams are dropped instead of piling up; if the send buffer never drains and nothing arrives for
- * `RELAY_SEND_DEAD_MS`, the half-open WebSocket is closed so `AgentNetSocket` reconnects it.
- */
 const RELAY_QUEUE_STALL_MS = 1_000;
 const RELAY_SEND_DEAD_MS = 45_000;
-/** 高 RTT 弱网（如机载卫星 Wi-Fi ~1000-2000ms）下连续握手超时后适度放宽等待，与 DeviceLinkClient 对齐。 */
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const SLOW_HANDSHAKE_TIMEOUT_MS = 20_000;
 const SLOW_HANDSHAKE_AFTER_TIMEOUTS = 2;
@@ -111,13 +90,9 @@ export class PortableAgentNetClient implements SocketClient {
   readonly identity: AgentNetSigner['identity'];
   get delegation(): Delegation | undefined { return this.options.delegation; }
   private activeCertificate: DeviceCertificate;
-  /** Uploads the relay granted direct transfer for (until complete). */
   private readonly directUploads = new Set<string>();
-  /** Presigned storage reads, reused until shortly before they expire. */
   private readonly directReads = new Map<string, { request: DirectMediaRequest; until: number }>();
-  /** Until then this client's network could not reach the storage, so media goes through the relay. */
   private directUnreachableUntil = 0;
-  /** Consecutive WebSocket hello handshake timeouts; widens timeout after threshold on slow links. */
   private handshakeTimeoutStreak = 0;
   get certificate(): DeviceCertificate { return this.activeCertificate; }
   constructor(base: string, private signer: AgentNetSigner, certificate: DeviceCertificate,
@@ -139,8 +114,6 @@ export class PortableAgentNetClient implements SocketClient {
     }
     this.activeCertificate = Object.freeze({ ...certificate });
   }
-  /** Refresh only a certificate/signer for the very same principal. Existing
-   * media requests retain this API object and continue with fresh credentials. */
   replaceCredentials(signer: AgentNetSigner, certificate: DeviceCertificate): void {
     this.options.assertCurrent();
     if (!this.options.verifyCertificate(this.rootPublicKey, certificate)
@@ -178,8 +151,6 @@ export class PortableAgentNetClient implements SocketClient {
       try { return await read(); }
       catch (error) {
         this.options.assertCurrent();
-        // Only Fetch/body transport errors are transient. Caller cancellation,
-        // invalid JSON and authenticated server rejections keep their meaning.
         if (!options?.signal?.aborted) {
           if (response && !response.ok) throw requestError(response, undefined, 'AGENT_NET_REQUEST_FAILED');
           if (controller.signal.aborted) throw new PortableAgentNetClientError(0, 'AGENT_NET_REQUEST_TIMEOUT');
@@ -214,12 +185,6 @@ export class PortableAgentNetClient implements SocketClient {
       && requests.length <= 512 && (!this.delegation || requests.length === 0)
       && requests.every(request => delegationRequestPolicyValid(request, this.certificate));
   }
-  /**
-   * Read the encrypted directory. `signal` carries the caller's own deadline so a
-   * bounded read does not leave this request running past it: the next retry would
-   * otherwise start a second physical directory read while this one is still in
-   * flight (Codex review #9360).
-   */
   async directory(signal?: AbortSignal): Promise<DeviceView[]> {
     const result = await this.request<{ rootPublicKey: string; devices: DeviceView[] }>('GET', '/directory', undefined, signal ? { signal } : undefined);
     if (result.rootPublicKey !== this.rootPublicKey || !Array.isArray(result.devices) || !this.trustedDirectory(result.devices, [])) {
@@ -254,15 +219,9 @@ export class PortableAgentNetClient implements SocketClient {
       const result = await consume(response, onByteProgress); this.options.assertCurrent(); return result;
     } finally {
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
-      // Release an unread/failed response as well as the request. Keep the
-      // caller and deadline attached until the consumer has finished the body.
       controller.abort();
     }
   }
-  /**
-   * Starts an encrypted upload, offering direct transfer when an MD5 digest is available. A relay whose storage
-   * clients can reach grants it and the chunks go to the storage itself; any other relay ignores the offer.
-   */
   async createMedia(recipient: string, size: number, signal?: AbortSignal): Promise<{ id: string; chunkBytes: number }> {
     const created = await this.request<{ id: string; chunkBytes: number; transfer?: unknown }>('POST', '/media', {
       recipient, size, chunkFormat: 'binary-v1', ...(this.options.md5 && this.directReachable() ? { transfer: MEDIA_TRANSFER_DIRECT } : {}),
@@ -274,21 +233,16 @@ export class PortableAgentNetClient implements SocketClient {
     return { id: created.id, chunkBytes: created.chunkBytes };
   }
   private directReachable(): boolean { return Date.now() >= this.directUnreachableUntil; }
-  /** A network that reaches the relay but not the storage (a firewall that allows only the relay, say) keeps
-   * working through the relay, which reads and writes the same storage. */
   private directUnreachable(): void { this.directUnreachableUntil = Date.now() + DIRECT_STORAGE_RETRY_MS; this.directReads.clear(); }
-  /** A storage request from the relay; plain HTTP only when the relay itself is reached over plain HTTP. */
   private directRequest(value: unknown): DirectMediaRequest {
     if (!directMediaRequestValid(value)) throw new Error('INVALID_DIRECT_MEDIA_REQUEST');
     if (new URL(value.url).protocol !== 'https:' && new URL(this.base).protocol !== 'http:') throw new Error('INSECURE_DIRECT_MEDIA_REQUEST');
     return value;
   }
-  /** One storage request under the same deadline/cancellation rules as relay media requests. */
   private async storageRequest<T>(target: DirectMediaRequest, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, body?: Uint8Array, range?: string,
     signal?: AbortSignal): Promise<T | typeof STORAGE_UNREACHABLE> {
     this.options.assertCurrent();
     const controller = new AbortController();
-    // A range read can switch to the relay quickly. Uploads and a progressing response body keep the full idle budget.
     const reading = target.method === 'GET' && !body;
     let timer = setTimeout(() => controller.abort(), reading ? 6_000 : 60_000);
     const onByteProgress = (bytes: number) => {
@@ -324,7 +278,6 @@ export class PortableAgentNetClient implements SocketClient {
       throw error;
     }
     guard();
-    // A lost reply does not mean a lost write: the relay reads the stored length from the storage.
     let rejected: PortableAgentNetClientError | undefined, unreachable = false;
     try {
       const stored = await this.storageRequest(target, async response => {
@@ -337,7 +290,6 @@ export class PortableAgentNetClient implements SocketClient {
     const result = await this.request<ChunkReceipt>('POST', resource + '/commit', undefined, { signal, assertCurrent: guard });
     guard();
     if (unreachable && result.received === offset) {
-      // Nothing landed: the rest of this upload goes through the relay.
       this.directUploads.delete(id); this.directUnreachable();
       return STORAGE_UNREACHABLE;
     }
@@ -363,7 +315,6 @@ export class PortableAgentNetClient implements SocketClient {
         return await this.mediaRequest<ChunkReceipt>('PUT', '/media/' + encodeURIComponent(id) + '?offset=' + offset,
           response => response.json(), body, undefined, signal, {}, guard);
       } catch (error) {
-        // Storage/state failures and a lost replica response can follow append(). Only these admission errors precede it.
         if (error instanceof PortableAgentNetClientError &&
           ((error.status === 429 && (error.code === 'MEDIA_UPLOAD_BUSY' || error.code === 'TOO_MANY_REQUESTS'))
           || (error.status === 503 && error.code === 'SERVER_CLOSING'))) return error;
@@ -379,7 +330,6 @@ export class PortableAgentNetClient implements SocketClient {
     if (second instanceof PortableAgentNetClientError) throw second;
     return second;
   }
-  /** Consume the body within this scope so abort/timeout outlive the headers. */
   async withMediaResponse<T>(id: string, range: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const refused = Symbol('refused');
     const fromStorage = (target: DirectMediaRequest) => this.storageRequest(target, async (response, onByteProgress) => {
@@ -391,7 +341,6 @@ export class PortableAgentNetClient implements SocketClient {
     if (cached && cached.until > Date.now()) {
       const result = await fromStorage(cached.request);
       if (result !== refused && result !== STORAGE_UNREACHABLE) return result;
-      // Revoked or expired early: ask the relay again, which re-checks access.
       if (result === STORAGE_UNREACHABLE) this.directUnreachable(); else this.directReads.delete(id);
     }
     const direct = this.directReachable();
@@ -404,7 +353,6 @@ export class PortableAgentNetClient implements SocketClient {
     this.directReads.set(id, { request: granted.target, until: Math.min(granted.target.expiresAt - 30_000, Date.now() + 10 * 60_000) });
     const result = await fromStorage(granted.target);
     if (result === STORAGE_UNREACHABLE) {
-      // The relay serves this read (and the next ones for a while) itself.
       this.directUnreachable(); return this.withMediaResponse(id, range, consume, signal);
     }
     if (result === refused) throw new PortableAgentNetClientError(403, 'MEDIA_STORAGE_READ_FAILED');
@@ -441,7 +389,6 @@ function bufferedBytes(ws: BinarySocket): number {
 }
 
 const RELAY_PROBE_TIMEOUT_MS = 15_000;
-/** React Native WebSocket 不发控制帧 ping；中继声明 `relayProbe` 时空闲定期发应用层探测，识别半开假活。 */
 const RELAY_KEEPALIVE_INTERVAL_MS = 25_000;
 
 class PortableUplink extends SocketEvents implements SocketUplink {
@@ -462,7 +409,6 @@ class PortableUplink extends SocketEvents implements SocketUplink {
     this.lastProbeAt = now;
     this.probeTimer = setTimeout(() => {
       this.probeTimer = null;
-      // The app may have been suspended. A delayed JS timer is not a failed round trip.
       if (performance.now() - now > 2 * RELAY_PROBE_TIMEOUT_MS) return;
       this.close();
       this.emitClose(1006);
@@ -488,7 +434,6 @@ class PortableUplink extends SocketEvents implements SocketUplink {
     if (this.keepaliveTimer !== null) clearInterval(this.keepaliveTimer);
     this.keepaliveTimer = null;
   }
-  /** This session's relay UDP credentials when the relay offered them; null keeps every relayed datagram on the WebSocket. */
   udp: { session: Uint8Array; key: Uint8Array; probe?: boolean } | null = null;
   private receiver: ((deviceId: string, data: Uint8Array) => void) | null = null;
   private pending: [string, Uint8Array][] = [];
@@ -534,8 +479,6 @@ class PortableUplink extends SocketEvents implements SocketUplink {
         clearTimeout(timer);
         if (!established) reject(error);
         uplink.close();
-        // React Native WS on a dead TCP path can sit in CLOSING (readyState 2) without ever firing onclose.
-        // emitClose is idempotent, so a synchronous onclose still wins while a missing onclose never strands the socket.
         if (established) queueMicrotask(() => uplink.emitClose(1006));
       };
       let chain = Promise.resolve(), waiting = 0;
@@ -643,7 +586,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
                   this.stallSince = performance.now();
                   this.armDeadCheck();
                 }
-              } catch { /* Core retransmits dropped datagrams. */ }
+              } catch { }
             }
           }
           batch = []; size = 2 + id.length;

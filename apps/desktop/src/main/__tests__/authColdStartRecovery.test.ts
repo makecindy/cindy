@@ -1,3 +1,4 @@
+import { chooseAvatarFile } from '../profileEdit';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -41,11 +42,6 @@ import {
   AUTH_SESSION_KEY,
 } from '../authCredentialKeys';
 
-// Test value (unit): execute the production cold-start and login-action entrypoints with
-// in-memory credentials/network. On 2026-10-29 three DNS failures stranded a valid login;
-// the pure startup-gate tests did not exercise ongoing retries or the reset action.
-// Minimal input: a saved session, repeated status=0 responses, then recovery/manual action.
-// Compile once; never load Electron, a real credential store, or sleep in wall-clock time.
 const source = ts.createSourceFile(
   'authManager.ts',
   readFileSync(new URL('../authManager.ts', import.meta.url), 'utf8'),
@@ -69,6 +65,7 @@ const names = new Set([
   'commitDesktopRefreshCredentials',
   'initialize',
   'receiveHostAuthState',
+  'getCurrentUserId',
   'invalidateSession',
   'refresh',
   'scheduleRefresh',
@@ -81,16 +78,13 @@ const names = new Set([
   'stopColdStartRecovery',
   'runLoginAction',
   'getLoginState',
-  // Sign-in entries whose temporary hostNotStartedInClientMode block was lifted in §3.5.
   'dispatchLoginAction',
   'enterLocalMode',
-  // The step of switchSavedAccount that renews a saved account from its vault copy.
   'refreshSavedResourceSession',
   'bindResourcePairToSavedAccount',
   'replaceResourceSessionIfCurrent',
   'removeRejectedResourceSession',
   'mutateAuthAccountVault',
-  // The silent reconnect of a cloud desktop that signed in before.
   'startCloudGuestReconnect',
   'cloudGuestSignedOut',
   'cloudGuestStore',
@@ -160,7 +154,7 @@ return {
   clearRuntimeAuth: () => clearAuth({ preservePersistedRefreshToken: true }),
   renewPassport: (client) => productionRefreshPassportSessionSingleFlight(client, 'global', 'passport-original'),
   hostAuth: (reader) => { authRefreshOverride = reader; },
-  receiveHostAuthState,
+  getCurrentUserId, receiveHostAuthState,
   seedStalePerAccountState: () => {
     currentUser = { id: 'stale-a' };
     accessToken = 'stale-token-a';
@@ -237,7 +231,6 @@ function setup(random = 0) {
     exchangeAccountMembership: vi.fn(async () => ok.data),
   };
   const deps = {
-    // Exercise the Linux cold-start path on every test host, with no enrollment on disk.
     process: { platform: 'linux', env: {} },
     deviceId: 'test-device',
     desktopAuthFetch: vi.fn(),
@@ -259,12 +252,9 @@ function setup(random = 0) {
     getAccessToken: () => null,
     saved,
     vault,
-    // An ordinary Desktop has no managed-instance config, so the
-    // managed-instance branches of initialize/refresh must never run here.
     getInstanceConfig: () => null,
     instanceAuthReady: () => { throw new Error('managed instance path'); },
     authenticateManagedInstance: () => { throw new Error('managed instance path'); },
-    // Sign-in entries guard managed-instance accounts; an ordinary Desktop always passes.
     assertInstanceAuthMutationAllowed: () => {},
     onStartupFallback: vi.fn(),
     transactAuthAccountVault: transaction,
@@ -369,7 +359,6 @@ describe('saved login recovery after startup network failure', () => {
     vi.useRealTimers();
   });
 
-  // Standard tier: a pending enrollment used to hold the launch screen until the guest retry deadline.
   it('unlocks the startup screen while one guest enrollment continues and discards a superseded grant', async () => {
     const h = setup();
     h.saved.session = null;
@@ -385,7 +374,6 @@ describe('saved login recovery after startup network failure', () => {
       { persistent: true, stopped: expect.any(Function), onRetrying: expect.any(Function) },
     );
     expect(onColdStartPending).toHaveBeenCalledTimes(1);
-    // The guest keeps retrying past the first-boot window only while nothing has replaced this sign-in.
     const { stopped } = h.deps.cloudGuestAuthorization.mock.calls[0][5] as { stopped: () => boolean };
     expect(stopped()).toBe(false);
     h.cancelRecovery();
@@ -394,9 +382,6 @@ describe('saved login recovery after startup network failure', () => {
     await expect(onColdStartPending.mock.calls[0][0]).resolves.toMatchObject({ isAuthenticated: false });
   });
 
-  // Unit tier. Rule: a cloud desktop that signed in before and lost every sign-in asks, while signed out, whether
-  // its owner reopened enrollment, and sends nothing while signed in. Gap: only first-boot enrollment was covered.
-  // Minimal input: a guest with its signed-in marker and no saved session; the watcher's network loop is replaced.
   it('starts one silent reconnect for a cloud desktop that signed in before and signs it in only while signed out', async () => {
     const h = setup();
     h.saved.session = null;
@@ -413,13 +398,11 @@ describe('saved login recovery after startup network failure', () => {
     const logout = vi.fn(async () => {});
     Object.assign(h.authClient, { exchangeAuthorizationCode: exchange, logout });
 
-    // A grant that arrives after another sign-in started is dropped without being exchanged.
     const late = options.prepare();
     h.cancelRecovery();
     await late({ code: 'test-code', verifier: 'test-verifier' });
     expect(exchange).not.toHaveBeenCalled();
 
-    // A grant for another member is signed out again and not committed.
     exchange.mockResolvedValueOnce({ status: 'ok', accessToken: 'test-other', membership: { kind: 'org', id: 'other', orgId: 'org' } });
     await expect(options.prepare()({ code: 'test-code', verifier: 'test-verifier' })).rejects.toThrow('owner changed');
     expect(logout).toHaveBeenCalledExactlyOnceWith('test-other');
@@ -430,13 +413,10 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.deps.completeLogin).toHaveBeenCalledOnce();
     expect(h.deps.markCloudGuestSaved).toHaveBeenCalledExactlyOnceWith(guest, expect.any(Object));
 
-    // Signed in, or with a saved session still to restore, it does not ask at all.
     h.activateRuntime();
     expect(options.prepare()).toBeNull();
   });
 
-  // Unit tier: an actual rejected saved session must finish startup signed out and allow the signed-in guest marker
-  // to ask for reconnection. The earlier watcher test started with no saved session, so it missed the stale retry state.
   it('allows cloud guest reconnect after a saved cold-start session is revoked', async () => {
     const h = setup();
     h.deps.readCloudGuest.mockResolvedValue({ requestId: 'pilot-order', membershipId: 'original' });
@@ -471,7 +451,6 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.deps.notifyAuthListeners).toHaveBeenCalled();
   });
 
-  // Standard tier: a saved enterprise session in another realm must confirm against that realm after recovery.
   it('confirms registration only after restoring the stored enterprise realm', async () => {
     const h = setup();
     h.saved.session.realm = 'cn';
@@ -561,9 +540,6 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.deps.notifyAuthListeners).not.toHaveBeenCalled();
   });
 
-  // PR #7737: stopping publication must not lose a rotating request's result or
-  // its server deadline. Existing tests only stopped a timer or changed owner.
-  // Minimal sequences below execute initialize/reset with an in-flight reply (unit).
   it.each(['network', 'vault'])(
     'keeps the rotation when manual login stops publication during %s',
     async (phase) => {
@@ -682,9 +658,6 @@ describe('saved login recovery after startup network failure', () => {
     },
   );
 
-  // PR #7737 replacement-token regression (unit): existing deadline tests keep
-  // the same token. initialize must retain both Retry-After and failure history
-  // when A fails, another instance writes B, and the replacement request is limited.
   it.each([
     { status: 429, resume: false },
     { status: 503, resume: true },
@@ -719,8 +692,6 @@ describe('saved login recovery after startup network failure', () => {
       await reset;
       expect(h.loadProviders).not.toHaveBeenCalled();
     }
-    // The second failure adds 60s of jitter after the 240s server deadline.
-    // Resetting the failure count would retry 30s early; retaining A's key retries now.
     await vi.advanceTimersByTimeAsync(299_999 - (resume ? 20_000 : 0));
     expect(h.request).toHaveBeenCalledTimes(3);
     expect(h.saved.session.refreshToken).toBe('test-replacement');
@@ -761,8 +732,6 @@ describe('saved login recovery after startup network failure', () => {
     'keeps server cooldown and jitter across retry clicks ($status, $serverWait)',
     async ({ status, serverWait }) => {
       const h = setup(0.5);
-      // Exercise HTTP header parsing too: the old path dropped Retry-After on
-      // 503, so injecting retryAt directly would miss the premature retry bug.
       h.deps.net.fetch.mockResolvedValue(
         new Response('{}', {
           status,
@@ -812,11 +781,6 @@ describe('saved login recovery after startup network failure', () => {
   );
 });
 
-// Unit regression: runtime refresh + its real timer must recover within 3 seconds
-// after three transport failures and a trusted 401 (2026-11-04 outage). Existing
-// cold-start tests and admission-only backoff tests never ran this timer path.
-// Each quick attempt now needs evidence received after the previous launch;
-// without it the original long deadline must resume (2026-11-04 follow-up).
 describe('runtime token rejection after an offline backoff', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
@@ -836,8 +800,6 @@ describe('runtime token rejection after an offline backoff', () => {
     expect(h.request).toHaveBeenCalledTimes(4);
     expect(Date.now() + h.backoff.remaining(0)).toBe(longDeadline);
 
-    // No new evidence: the timer returns to the original long deadline, even
-    // though the quick tier's earliest retry time has already passed.
     await vi.advanceTimersByTimeAsync(65_000);
     expect(h.request).toHaveBeenCalledTimes(4);
     expect(Date.now() + h.backoff.runtimeRemaining(0)).toBe(longDeadline);
@@ -849,13 +811,10 @@ describe('runtime token rejection after an offline backoff', () => {
     let finish!: (result: unknown) => void;
     h.request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     await h.runtimeRefresh({ serverRejectedToken: true });
-    // Tier retained across the 65s outage: the next floor is 3s, not 1.5s.
     await vi.advanceTimersByTimeAsync(3_000);
     expect(h.request).toHaveBeenCalledTimes(5);
     await vi.advanceTimersByTimeAsync(1_500);
     expect(h.request).toHaveBeenCalledTimes(6);
-    // Evidence received after launch (even while in flight) may authorize the
-    // following attempt, but never a concurrent request or a second deadline.
     const concurrent = [h.runtimeRefresh(), h.runtimeRefresh({ serverRejectedToken: true })];
     finish({ ok: false, status: 0, data: null });
     await expect(Promise.all(concurrent)).resolves.toEqual([false, false]);
@@ -873,13 +832,12 @@ describe('runtime token rejection after an offline backoff', () => {
     h.activateRuntime();
     await h.runtimeRefresh();
     await h.runtimeRefresh({ serverRejectedToken: true });
-    await vi.advanceTimersByTimeAsync(1_500); // One quick transport failure.
+    await vi.advanceTimersByTimeAsync(1_500);
     const retryAt = Date.now() + 600_000;
     h.request.mockResolvedValue({ ok: false, status, retryAt, data: null });
     await h.runtimeRefresh({ serverRejectedToken: true });
     await vi.advanceTimersByTimeAsync(2_250);
     expect(h.request).toHaveBeenCalledTimes(3);
-    // The failed quick request consumes only the next long tier (2–4m).
     const deadline = retryAt + 60_000;
     expect(Date.now() + h.backoff.remaining(0)).toBe(deadline);
     for (let i = 0; i < 5; i++) await h.runtimeRefresh({ serverRejectedToken: true });
@@ -890,8 +848,6 @@ describe('runtime token rejection after an offline backoff', () => {
   });
 });
 
-// Regression: explicit Host login must establish the process-local data owner,
-// without writing a second account record or rotating credentials from Desktop.
 describe('delegated Host owner state', () => {
   it('incidental client 401 cannot sign out the Host or write its credentials', async () => {
     const h = setup();
@@ -900,7 +856,7 @@ describe('delegated Host owner state', () => {
     await h.start();
     const original = structuredClone(h.saved);
     await Promise.all([h.invalidateSession('resource-unauthorized-after-refresh'), h.invalidateSession('account-unavailable')]);
-    expect(reader).toHaveBeenCalledTimes(2); // startup plus one coalesced authority read
+    expect(reader).toHaveBeenCalledTimes(2);
     expect(h.deps.commitVolatileAppSession).toHaveBeenLastCalledWith('cloud', 'host-owner');
     expect(h.saved).toEqual(original);
     expect(h.clear).not.toHaveBeenCalled();
@@ -933,9 +889,6 @@ describe('delegated Host owner state', () => {
     expect(h.deps.commitVolatileAppSession).toHaveBeenCalledWith('cloud', 'host-owner');
   });
 
-  // §3.5 / S6: once Host owns sign-in, the temporary hostNotStartedInClientMode gate is removed,
-  // while S6 refuses local dispatchLoginAction and enterLocalMode with CLIENT_MODE_AUTH_DELEGATED
-  // whenever authRefreshOverride is installed.
   it('replaces hostNotStartedInClientMode with S6 CLIENT_MODE_AUTH_DELEGATED refusal in client mode', async () => {
     const h = setup();
     h.hostAuth(async () => ({ isAuthenticated: false, user: null }));
@@ -948,7 +901,6 @@ describe('delegated Host owner state', () => {
     expect(h.deps.withAccountFreeOwnerCommit).not.toHaveBeenCalled();
   });
 
-  // §8.6: direct A -> B (or A -> signed-out) auth_changed push clears per-account main state.
   it('clears per-account main-process state on direct A to B receiveHostAuthState push', () => {
     const h = setup();
     h.hostAuth(async () => ({ isAuthenticated: true, user: { id: 'owner-a' } }));
@@ -993,9 +945,6 @@ describe('delegated Host owner state', () => {
     expect(h.deps.commitVolatileAppSession).not.toHaveBeenCalled();
   });
 
-  // S6 second line of defense: when authRefreshOverride is installed, every local credential
-  // write, vault mutation, login completion, and durable owner commit in authManager.ts refuses
-  // with CLIENT_MODE_AUTH_DELEGATED before touching disk or locks.
   it('S6 second line of defense refuses every local auth write and owner commit in client mode', async () => {
     const guardNames = new Set([
       'assertNotClientModeLocalAuthWrite',
@@ -1132,22 +1081,7 @@ return {
   });
 });
 
-/*
- * C (reviewer, 2026-11-17): a login the Host renewed, then used by this desktop on the same data.
- * The Host renews with its production refreshHostSession (apps/host/src/auth/refresh.mjs) on the
- * records this harness keeps: the v1 session (`saved.session`) and the account vault (`vault`).
- * Reproduced on 2026-11-17 before the fix: the Host wrote only the v1 record, so the vault copy of
- * the account stayed at the token the server had already rotated out. Scenario 1: switching back to
- * that account loads it from the vault copy, which the server rejects, so the saved account is
- * removed and the switch asks for a new sign-in. Scenario 2: the desktop's cold start reads v1 and
- * recovered even then. Production entry for scenario 1: switchSavedAccount (authManager.ts) renews
- * the account with refreshSavedResourceSession, run here as switchSavedAccount calls it;
- * switchSavedAccount itself is not compiled into this harness (its completeLogin runs the owner
- * commit, teardown and renderer), so this is the closest production entry. Unit; a fake auth server,
- * no real account or store.
- */
 describe('a login the Host renewed, then used by the desktop', () => {
-  // A non-literal specifier keeps the Host sources out of the desktop typecheck.
   const hostRefreshModule = '../../../../host/src/auth/refresh.mjs';
   type RefreshHostSession = (deps: Record<string, unknown>) => Promise<unknown>;
   let refreshHostSession: RefreshHostSession;
@@ -1160,7 +1094,6 @@ describe('a login the Host renewed, then used by the desktop', () => {
   const membership = { id: 'original', kind: 'personal', role: 'owner', displayName: 'Fixture', email: null,
     orgId: null, orgName: null, passportId: 'passport-original' };
 
-  /** One account server: only the latest refresh token works; each refresh rotates it. */
   function fakeServer() {
     let current = 'test-refresh';
     let next = 0;
@@ -1186,7 +1119,6 @@ describe('a login the Host renewed, then used by the desktop', () => {
     };
   }
 
-  /** The Host's production renewal over the records the harness keeps. */
   async function hostRenews(h: ReturnType<typeof setup>, server: ReturnType<typeof fakeServer>, times: number) {
     const store = {
       read: (key: string) => {
@@ -1237,8 +1169,6 @@ describe('a login the Host renewed, then used by the desktop', () => {
     expect([h.saved.session.refreshToken, h.vault.resources[ORIGINAL_KEY].refreshToken]).toEqual(['rotated-4', 'rotated-4']);
   });
 
-  // An account signed in only on the Host (`cindy-host login` writes only v1): the vault has no
-  // account. The cold start's commit may claim an uninitialized vault (canClaimUninitializedVault).
   it('an account signed in only on the Host is taken over by the desktop cold start, which claims the empty vault', async () => {
     const server = fakeServer();
     const h = setup();
@@ -1254,18 +1184,6 @@ describe('a login the Host renewed, then used by the desktop', () => {
   });
 });
 
-/*
- * C (reviewer, 2026-11-17): the saved-account vault after a Host renewal. The vault holds every
- * saved account's credentials and the Host writes it with its own read and write (auth/refresh.mjs),
- * so this is the riskiest write of the line. The vault and the logout tombstones are made and read
- * back by the desktop's production functions (writePassportSessionToVault, writeAuthAccountVault,
- * readAuthAccountVault, listSavedAccounts, compiled from authManager.ts); only the encrypted record
- * store under them is an in-memory map, shared with the Host's store as the profile's
- * safe-storage files are. Rule: apart from the renewed account's refreshToken, metadata and
- * lastUsedAt, the vault stays byte for byte, and the tombstones are untouched. Gap: the Host tests
- * use hand-written vaults. Minimal failure: writing back the normalized view drops a field the Host
- * does not know. Unit; no real account or store.
- */
 describe('the saved-account vault after a Host renewal', () => {
   const hostRefreshModule = '../../../../host/src/auth/refresh.mjs';
   const vaultNames = new Set([
@@ -1314,7 +1232,6 @@ return { readAuthAccountVault, writeAuthAccountVault, emptyAuthAccountVault, wri
     const { refreshHostSession } = (await import(/* @vite-ignore */ hostRefreshModule)) as {
       refreshHostSession: (deps: Record<string, unknown>) => Promise<unknown> };
     records.clear();
-    // Three accounts on one passport: A current, B saved, C logged out on this device.
     const vault = desktop.emptyAuthAccountVault();
     vault.loggedOutAccountKeys = [keyOf('member-c')];
     writeResourceSessionToVault(vault, { accessToken: 'a', refreshToken: 'a-token', membership: member('member-a', 'A') },
@@ -1324,7 +1241,6 @@ return { readAuthAccountVault, writeAuthAccountVault, emptyAuthAccountVault, wri
     desktop.writePassportSessionToVault(vault, { realm: 'global', passportId: 'passport-1', accountRefreshToken: 'passport-token',
       memberships: [member('member-a', 'A'), member('member-b', 'B'), member('member-c', 'C')] });
     expect(desktop.writeAuthAccountVault(vault)).toBe(true);
-    // Fields a later desktop may add: one at the top level, one in a saved account.
     const written = JSON.parse(records.get(AUTH_ACCOUNT_VAULT_KEY)!);
     written.laterTopLevelField = { kept: true };
     written.resources[keyOf('member-b')].laterResourceField = 'kept';
@@ -1349,7 +1265,6 @@ return { readAuthAccountVault, writeAuthAccountVault, emptyAuthAccountVault, wri
     const renewed = after.resources[keyOf('member-a')];
     expect(renewed.refreshToken).toBe('a-rotated');
     expect(renewed.metadata.displayName).toBe('A renamed');
-    // Everything else, byte for byte: the vault before with only those three fields replaced.
     const expected = JSON.parse(vaultBefore);
     Object.assign(expected.resources[keyOf('member-a')],
       { refreshToken: renewed.refreshToken, metadata: renewed.metadata, lastUsedAt: renewed.lastUsedAt });
@@ -1359,7 +1274,6 @@ return { readAuthAccountVault, writeAuthAccountVault, emptyAuthAccountVault, wri
     expect(Object.values(after.passports)).toMatchObject([{ accountRefreshToken: 'passport-token' }]);
     expect(records.get(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY)).toBe(tombstonesBefore);
 
-    // Read back by the desktop: the same accounts, the current one with the new token.
     const readBack = desktop.readAuthAccountVault();
     expect(readBack.activeAccountKey).toBe(keyOf('member-a'));
     expect(readBack.resources[keyOf('member-a')].refreshToken).toBe('a-rotated');
@@ -1370,10 +1284,6 @@ return { readAuthAccountVault, writeAuthAccountVault, emptyAuthAccountVault, wri
   });
 });
 
-// #8694, unit: real refresh orchestration + commit with memory ports. Existing
-// startup/backoff tests never exercised INVALID after a lost rotation response.
-// Minimal failure: status=0, then INVALID with the same active Resource/Passport.
-// Reuse the file-level production-function harness; no extra eval or real waits.
 describe('active Passport recovery after an uncertain Resource rotation', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -1426,7 +1336,6 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
     });
     if (phase === 'runtime') await fresh.runtimeRefresh();
     else void fresh.start();
-    // Include the second runtime backoff after C's own transport failure.
     await vi.advanceTimersByTimeAsync(185_000);
     expect(fresh.request.mock.calls.map(([token]: unknown[]) => token)).toEqual(target === 'projection'
       ? ['test-refresh', 'test-other-candidate', 'test-other-candidate', 'test-refresh']
@@ -1549,7 +1458,6 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
       expect(h.deps.expireRuntimeAuth).not.toHaveBeenCalled();
       expect(h.vault.activeAccountKey).toBe(ORIGINAL_KEY);
       expect(h.vault.resources[ORIGINAL_KEY].refreshToken).toBe('test-refresh');
-      // A different projection still cannot authorize runtime Passport recovery.
       expect(h.authClient.exchangeAccountMembership).not.toHaveBeenCalled();
       h.saved.session.refreshToken = 'test-refresh';
       await vi.advanceTimersByTimeAsync(500_000);
@@ -1661,7 +1569,6 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
     }
     expect(fresh.deps.refreshPassportSessionSingleFlight).toHaveBeenCalledTimes(1);
     const resourceRequests = fresh.request.mock.calls.length;
-    // A redundant refresh would now hit a transport outage and postpone Passport.
     fresh.request.mockResolvedValue({ ok: false, status: 0, data: null });
     await vi.advanceTimersByTimeAsync(122_500);
     expect(fresh.deps.refreshPassportSessionSingleFlight).toHaveBeenCalledTimes(2);
@@ -1696,7 +1603,6 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
     fresh.saved.session.refreshToken = 'test-other';
     fresh.request.mockImplementation(async (token: unknown) => {
       if (token === 'test-other') {
-        // Exercise real CAS discard, not a mocked commit outcome.
         if (commit === 'discarded') fresh.vault.resources[otherKey].refreshToken = 'test-other-concurrent';
         return { ...fresh.ok, data: { ...fresh.ok.data, refreshToken: 'test-other-rotated',
           membership: { id: 'other', kind: 'personal', passportId: 'passport-other' } } };
@@ -1809,8 +1715,6 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
     },
   );
 
-  // The real Passport single-flight and CAS run here too; only disk I/O is an
-  // in-memory transaction port. No server replay grace exists for this token.
   it('persists a pending Passport rotation before refreshing it again, without reusing its stale access token', async () => {
     const { h } = recoverySetup();
     const passportKey = passportVaultKey('global', 'passport-original');
@@ -2048,7 +1952,6 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
   it.each(['passive', 'tombstone', 'missing-passport'])('does not recover an ineligible %s account', async condition => {
     const { h, exchange } = recoverySetup();
     if (condition === 'passive') h.deps.isPassiveSharedUserDataInstance.mockReturnValue(true);
-    // The captured port remains stable; configure its mock before runtime admission.
     if (condition === 'tombstone') h.vault.loggedOutAccountKeys = [ORIGINAL_KEY];
     if (condition === 'missing-passport') h.vault.passports = {};
     await rejectAfterLoss(h);
@@ -2071,20 +1974,11 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
   );
 });
 
-// Test value (unit): the production refresh() and initialize() entries rotate one saved
-// session at startup. 2026-11-28 cloud desktop incident (auto-update to 0.1.149): a startup
-// caller's runtime refresh and cold-start initialize() both sent the same refresh token; the
-// server's 12h grace replay rotated the first replacement away, cold start discarded its own
-// (live) rotation, retried the dead replacement and cleared the whole login. Existing cold-start
-// tests never ran a runtime refresh concurrently with initialize(). Minimal input: a runtime
-// refresh in flight when initialize() starts, against a server with grace-replay rotation.
 describe('startup refresh callers sharing one saved session', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
   function rotatingServer(h: ReturnType<typeof setup>) {
-    // Mirrors auth-server refresh(): the consumed generation may be replayed once within the
-    // grace window, which rotates again and deletes the replacement issued the first time.
     let live = 'test-refresh';
     let previous: string | null = null;
     let issued = 0;
@@ -2128,8 +2022,6 @@ describe('startup refresh callers sharing one saved session', () => {
   it.each([false, true])('adopts its own lost rotation once the competing saved token is rejected (first renewal 503: %s)', async (transientFirst) => {
     const h = setup();
     const server = rotatingServer(h);
-    // The renewal of the parked rotation may first fail transiently; the rejection of the
-    // saved competitor must still hold when the retry succeeds (PR #13802 review P1).
     const serverRequest = h.request.getMockImplementation()!;
     let failed = !transientFirst;
     h.request.mockImplementation((token: unknown) => {
@@ -2139,8 +2031,6 @@ describe('startup refresh callers sharing one saved session', () => {
       }
       return serverRequest(token);
     });
-    // A process outside this single-flight (shared-profile instance) rotates the same
-    // token first and saves its replacement while this cold start is still waiting.
     const peer = server.rotate('test-refresh')!;
     setTimeout(() => {
       h.saved.session = { version: 1, realm: 'global', refreshToken: peer };
@@ -2165,5 +2055,57 @@ describe('startup refresh callers sharing one saved session', () => {
     await expect(startup).resolves.toMatchObject({ isAuthenticated: true });
     expect(h.clear).not.toHaveBeenCalled();
     expect(h.saved.session.refreshToken).toBe('test-refresh');
+  });
+});
+
+describe('delegated profile avatar picker', () => {
+  async function signedInPicker() {
+    const h = setup();
+    const state = {
+      isAuthenticated: true, canEnterApp: true, dataOwnerId: 'avatar-owner', ownerGeneration: 1,
+      user: { id: 'avatar-owner' },
+    };
+    h.hostAuth(async () => state);
+    expect(await h.start()).toEqual(state);
+    expect(h.getCurrentUserId()).toBeNull();
+    const readFile = vi.fn(async () => Buffer.from([1, 2, 3]));
+    const toSdrAvatar = vi.fn(async (image: { buffer: Buffer; mimeType: string }) => image);
+    const owner = { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration };
+    const choose = (showAvatarOpenDialog: () => Promise<string | null>, requestedOwner = owner) =>
+      chooseAvatarFile({ getCurrentUserId: h.getCurrentUserId, showAvatarOpenDialog, readFile, toSdrAvatar }, {
+        requestedOwner,
+        readAuth: () => h.inspectPerAccountState().delegatedAuthState,
+        isBoundaryPending: () => false,
+        assertTrustedSender() {},
+      });
+    return { h, state, choose, readFile };
+  }
+
+  it('opens the native picker after a delegated cold start', async () => {
+    const f = await signedInPicker();
+    const dialog = vi.fn(async () => 'fixture.png');
+    await expect(f.choose(dialog)).resolves.toEqual({ canceled: false, previewDataUrl: 'data:image/png;base64,AQID' });
+    expect(dialog).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a delayed request from the previous generation before opening the dialog', async () => {
+    const f = await signedInPicker();
+    const dialog = vi.fn(async () => 'fixture.png');
+    f.h.receiveHostAuthState({ ...f.state, ownerGeneration: 2 });
+    await expect(f.choose(dialog)).rejects.toThrow('[OWNER_CHANGED]');
+    expect(dialog).not.toHaveBeenCalled();
+    expect(f.readFile).not.toHaveBeenCalled();
+  });
+
+  it('does not read the selected image after the window owner changes', async () => {
+    const f = await signedInPicker();
+    const selection = Promise.withResolvers<string>();
+    const dialog = vi.fn(() => selection.promise);
+    const pending = expect(f.choose(dialog)).rejects.toThrow('[OWNER_CHANGED]');
+    expect(dialog).toHaveBeenCalledOnce();
+    f.h.receiveHostAuthState({ ...f.state, dataOwnerId: 'other', ownerGeneration: 2, user: { id: 'other' } });
+    selection.resolve('fixture.png');
+    await pending;
+    expect(f.readFile).not.toHaveBeenCalled();
   });
 });

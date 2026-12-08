@@ -240,8 +240,6 @@ describe('relay reconnect while a backoff retry is pending', () => {
 
   afterEach(() => { cleanup(); vi.useRealTimers(); });
 
-  // 全局重连会清掉排好的唯一一次补读和退避；挂在 scoped/legacy 链路上的来源，其设备代次不随主
-  // 连接前进，读者不被叫醒就再也不会读，界面一直停在「读取中」（#14511 审查 P2）。
   it('wakes the affected readers when a reconnect reset clears their retry', async () => {
     const failing = vi.fn(async () => {
       throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });

@@ -3,8 +3,6 @@ import { BUNDLED_CATALOG, buildUserProvider, parseModelRegistry, type ProviderPr
 import { presetCandidateRoute, presetModelCandidate, presetSupplementalModels } from '../providerModelCandidates';
 import { presetConnectionRuntime } from '../presetConnectionRuntime';
 
-// Unit: exact supplemental-model evidence through production candidate selection
-// and saved runtime projection. The old wizard only tested per-protocol lists.
 const id = 'deepseek-v4-flash-vision-exp';
 function fixture() {
   const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'deepseek')!);
@@ -41,8 +39,6 @@ describe('supplemental preset candidates', () => {
     expect(presetSupplementalModels(preset, 'claude-code', registry).some(m => m.id === id)).toBe(false);
   });
 
-  // Interface compatibility is not engine membership. A shared inventory must
-  // not add a supplemental model to a non-Pi engine excluded by its exact route.
   it.each([
     ['claude-code', ['codex']], ['claude-code', []],
     ['codex', ['claude-code']], ['codex', []],
@@ -57,7 +53,6 @@ describe('supplemental preset candidates', () => {
     expect(presetModelCandidate(preset, agent, model, registry, route,
       { ...route, requestPath: '/tenant/infer' })).toBeUndefined();
     expect(presetSupplementalModels(preset, agent, registry).some(m => m.id === id)).toBe(false);
-    // Pi membership comes from its own inventory, not Registry's two-engine list.
     expect(presetModelCandidate(preset, 'pi', model, registry, presetCandidateRoute(preset, 'pi')))
       .toMatchObject({ id });
   });
@@ -123,8 +118,6 @@ describe('supplemental preset candidates', () => {
     expect(presetModelCandidate(preset, 'claude-code', model, undefined, route, route, true)).toBeUndefined();
   });
 
-  // Unit: a V6 registry without Mistral profiles is still legacy for that product.
-  // Filtering its mixed inventory by Chat hides legal Conversations candidates offline.
   it('keeps Pi mixed-API supplements when V6 has no profiles for the product', () => {
     const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'mistral')!);
     const model = preset.runtimes.pi!.models.find(model => model.api === 'mistral-conversations')!;
@@ -134,8 +127,6 @@ describe('supplemental preset candidates', () => {
       .toEqual(expect.arrayContaining([expect.objectContaining({ id: model.id, execution: { pi: { api: 'mistral-conversations' } } })]));
   });
 
-  // A generic profile preferred for another engine is not the direct source's
-  // default. Exercise the bundled proxy and final runtime projection, not mocks.
   it('keeps direct LiteLLM Pi discovery on Chat when only CC has a preferred profile', () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'litellm')!;
     const model = { id: 'private-new-model', name: 'Private' };

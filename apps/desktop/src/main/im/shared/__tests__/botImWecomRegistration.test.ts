@@ -1,7 +1,3 @@
-/**
- * Companion bot WeCom QR registration flow tests.
- * Verifies polling transitions (pending -> scanned -> success -> commit) and runId-scoped cancel isolation.
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -74,11 +70,9 @@ describe('botImWecomRegistration', () => {
     expect(begin.ok).toBe(true);
     const runId = begin.runId!;
 
-    // Stale runId cancel does nothing
     cancelWecomConnectionRegistration(runId + 999);
     expect(statuses).toEqual([]);
 
-    // Matching runId cancels cleanly
     cancelWecomConnectionRegistration(runId);
     expect(statuses).toEqual([{ status: 'cancelled', runId }]);
   });

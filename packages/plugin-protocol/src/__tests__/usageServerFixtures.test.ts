@@ -15,7 +15,6 @@ import {
   PLUGIN_API_SCHEMA_VERSION,
 } from "../delivery.js";
 
-// Copied byte-for-byte from the server's frozen S1 fixture, not reconstructed from client types.
 const fixture = JSON.parse(
   readFileSync(
     new URL("../../../../docs/fixtures/plugin-usage.json", import.meta.url),
@@ -53,9 +52,6 @@ it("does not treat a storage error envelope as a committed ACK", () => {
   expect(() => parsePluginUsageAck(fixture.retryableError, eventIds)).toThrow();
 });
 
-// Same bytes as cindy-server docs/fixtures/plugin-usage-v2.json at commit
-// 4295b7de86e7b7902e92a17bf6ff85adf7ffbca1 (SHA-256
-// 439a6e4db8d4458906f537502782ca219aa115e09085841ea571e0954e14777f).
 const v2 = JSON.parse(readFileSync(
   new URL("../../../../docs/fixtures/plugin-usage-v2.json", import.meta.url),
   "utf8",

@@ -12,8 +12,6 @@ import {
 import { registerLoadedBotProfilesReader } from '@/features/bots/botSessionOwners';
 import type { BotProfile } from '@/features/bots/botStore';
 
-// The loaded projection reaches the route helper through the registry botStore fills at
-// load; the store itself never loads here (no dynamic import on a click).
 const bots = { loaded: true, profiles: [] as unknown[] };
 registerLoadedBotProfilesReader(() => (bots.loaded ? (bots.profiles as BotProfile[]) : null));
 
@@ -81,8 +79,6 @@ describe('orcaSessionIdentity', () => {
     expect(getSessionRouteOwnerId('/cc-agent')).toBeNull();
   });
 
-  // A notification may reach the Worker before its Lead's device origin is
-  // cached. The redirect must carry the device into the Lead origin gate.
   it('retains the original device and query when a Worker entry redirects to its Lead', () => {
     const target = new URL(orcaWorkerSessionRoute('lead/1', 'worker/1', '?device=studio&worker=stale&source=notification'), 'https://cindy.invalid');
     expect(target.pathname).toBe('/cc-agent/lead%2F1');

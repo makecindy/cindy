@@ -1,4 +1,3 @@
-/** dispatch 已验证同账号身份；管理范围只含组设置和分享者操作，禁止继续转发。 */
 import type { ProviderManagementReply, ProviderManagementRequest } from '../../shared/providerManagement.js';
 import type { ProviderGroupManagementCommand, ProviderShareManagementCommand } from '../../shared/providerManagement.js';
 import { isProviderManagementRequest } from '../../shared/providerManagement.js';
@@ -9,7 +8,6 @@ import { captureProviderManagementScope } from './managementScope.js';
 import { publicProviderGroupConfig, type ProviderGroupView } from '../../shared/providerGroup.js';
 import { runReportedRemoteChange } from '../instance-runtime/maintenance.js';
 
-// 只读的管理操作。其余都会改状态，以后加进管理范围的操作没登记在这里也按改动处理。
 const GROUP_READS = new Set<ProviderGroupManagementCommand['action']>(['get', 'candidates']);
 const SHARE_READS = new Set<ProviderShareManagementCommand['action']>([
   'owned', 'shared-provider-ids', 'own-usage', 'usage-history', 'get-run-limits', 'get-visibility',
@@ -51,8 +49,6 @@ export async function handleProviderManagementRequest(
   const reads = request.action === 'manage-group'
     ? GROUP_READS.has(request.command.action)
     : SHARE_READS.has(request.command.action);
-  // 同账号电脑经 DeviceLink、云服务网页经中转都走到这里。云实例上，改动计入维护在途直到落定，
-  // 维护开始后可重试地拒绝；读取照常回答。普通电脑没有维护门，直接执行。
   const result = reads ? await execute() : await runReportedRemoteChange(execute);
   assertCurrent();
   if (request.action === 'manage-group' && request.command.action !== 'candidates') {

@@ -1,9 +1,3 @@
-/**
- * Route health of the auxiliary-model chain: rolling outcomes per route, isolation and retry, and
- * the per-conversation notices. Shared with the Node Host; auxiliary-model-health.ts builds the
- * single Desktop instance. Every port is read when called, never when the tracker is created.
- */
-
 import { trustedHttpError } from './auxiliaryUpstreamError.js';
 import type { EffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChainCore.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
@@ -17,14 +11,10 @@ import {
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
 export interface AuxiliaryModelRouteHealthPorts {
-  /** The signed-in owner; route health starts over when it changes. */
   ownerScopeKey(): string;
   ownerPushStamp(): DataOwnerPushStamp;
-  /** An account switch is under way: nothing is recorded or shown. */
   isSessionBoundaryPending(): boolean;
-  /** The effective chain, for the given saved models or the current settings. */
   getEffectiveChain(models?: readonly string[]): EffectiveAuxiliaryModelChain;
-  /** Called with the saved models on every settings read. */
   onSettingsRead(listener: (models: readonly string[]) => void): void;
 }
 
@@ -43,11 +33,7 @@ export type AuxiliaryModelHealthOptions = { bypassHealth?: boolean; sessionId?: 
 
 export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealthPorts) {
   const routes = new Map<string, Route>();
-  // Per-session views represent the completed chain. Route health also includes
-  // automatic calls and failed candidates from requests that ultimately succeeded.
   const conversations = new Map<string, { rows: AuxiliaryModelHealthSnapshot[] }>();
-  // Details are capped at 32 chats. Keep only the IDs of chats explicitly muted
-  // during this saved chain's current outage, independent of detail-cache evictions.
   const dismissedSessions = new Set<string>();
   let nextNoticeId = 0;
   let scope: string;
@@ -94,7 +80,6 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     return route;
   }
 
-  /** Only a real request can claim the next retry, including when no backup exists. */
   function isAuxiliaryModelTemporarilyUnavailable(providerId: string, model: string, ref?: string, onClaim?: (release: () => void) => void): boolean {
     const route = currentRoute(key(providerId, model, ref));
     if (route?.latest?.status !== 'isolated') return false;
@@ -166,7 +151,6 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     }
   }
 
-  /** A delayed click must not close a later incident, even for the same owner and session. */
   function dismissAuxiliaryModelNotice(sessionId: string, noticeId: number): void {
     const visible = getAuxiliaryModelHealthSnapshot(sessionId)[0];
     if (visible && visible.noticeId === noticeId) {
@@ -179,8 +163,6 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     const chain = ports.getEffectiveChain();
     if (chain.source !== 'custom' || !chain.refs.length) return;
     if (result.ok && result.auxiliaryRef && chain.refs.includes(result.auxiliaryRef)) {
-      // A usable result ends the whole-chain outage, even if the route's rolling
-      // failure rate is still high. Only the completing chat may announce recovery.
       dismissedSessions.clear();
       for (const [otherId, { rows }] of conversations) {
         if (otherId !== sessionId && rows.some(row => row.auxiliaryRef === result.auxiliaryRef && row.status !== 'recovered')) {
@@ -195,8 +177,6 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     if (result.ok) {
       if (!previous) return;
       clearConversation(sessionId);
-      // A successful backup should never interrupt the conversation, even when
-      // it clears an earlier outage. Announce recovery only on the preferred route.
       if (!hadOutage || result.auxiliaryRef !== chain.refs[0]) return;
       const primary = currentRoute(chain.refs[0])?.latest;
       if (primary) views = [{ ...primary, status: 'recovered', sessionId, switchedToBackup: false }];
@@ -237,7 +217,6 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
       (transientPreparationFailure(attempt) || ['not_authenticated', 'api_key_missing', 'endpoint_missing', 'model_unavailable', 'unsupported_transport'].includes(attempt.reason));
   }
 
-  /** Ignore a previous custom chain's conversation attribution even if the same pins are saved again. */
   function captureAuxiliaryHealthObserver(chain = ports.getEffectiveChain()): typeof recordAuxiliaryModelResult {
     retainAuxiliaryModelRoutes(chain);
     const generation = conversationGeneration;
@@ -279,7 +258,6 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     }
   }
 
-  /** Commit the successful probes only after the entire draft is effective. */
   function recoverTestedAuxiliaryRoutes(refs: readonly string[]): void {
     for (const ref of refs) {
       const latest = currentRoute(ref)?.latest;
@@ -289,19 +267,16 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     }
   }
 
-  /** Connect all Desktop reads (including settings opened without a dispatch) to the same lifecycle. */
   function observeAuxiliarySettingsReads(): void {
     ports.onSettingsRead(models => retainAuxiliaryModelRoutes(ports.getEffectiveChain(models)));
   }
 
-  /** Remove obsolete alerts as soon as the replacement chain becomes effective. */
   function retainAuxiliaryModelRoutes(chain: EffectiveAuxiliaryModelChain, saved = false): void {
     const state = scopedRoutes();
     const identity = JSON.stringify([chain.source, chain.refs]);
     const previous = effectiveChainKey;
     effectiveChainKey = identity;
     if (!saved && (previous === undefined || previous === identity)) return;
-    // Even A → B → A may finish while an old dispatch is still in flight.
     conversationGeneration++;
     dismissedSessions.clear();
     lastCompletedRequest.clear();

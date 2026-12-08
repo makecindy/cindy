@@ -6,7 +6,6 @@ import { extractIpcError } from '@/utils/ipcError';
 
 export type MarketActionFailure = { error?: string; errorCode?: string };
 
-/** IPC rejections arrive as wrapped Errors; normalize them into the shape the UI already renders. */
 export function marketActionFailure(err: unknown): MarketActionFailure {
   const ipcError = extractIpcError(err);
   if (ipcError) return { error: ipcError.message, errorCode: ipcError.code };

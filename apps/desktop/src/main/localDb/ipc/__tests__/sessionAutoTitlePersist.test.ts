@@ -1,10 +1,3 @@
-/**
- * persistSessionTitleIfStillDraft / isUntitledSessionAwaitingAutoTitle —— 自动
- * 起名的落库出口与资格判定,用内存 sqlite 验证真实条件写语义。
- *
- * 核心不变量:写入只在当前标题等于期望值时生效(user rename wins),且返回值必须
- * 如实反映"库里现在是不是目标标题"——不能凭期望值想当然报成功(PR #510 review)。
- */
 import Database from 'better-sqlite3';
 import os from 'node:os';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -18,7 +11,6 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  // 导入链会静态引到 WorktreeManager → workdir-probe-host,后者在模块顶层读 app.once。
   app: { getPath: () => os.tmpdir(), once: vi.fn() },
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { getAllWindows: () => [] },
@@ -177,9 +169,6 @@ function currentTitle(): string {
   }).title;
 }
 
-// normalizeAutoTitle 的用例随实现搬到 packages/maker-shared/src/__tests__/sessionTitle.test.ts
-// (main / renderer / mobile 共用同一份实现,单测跟着实现走)。
-
 describe('persistSessionTitleIfStillDraft — 条件写', () => {
   beforeEach(() => createDb('New Maker'));
 
@@ -214,7 +203,6 @@ describe('persistSessionTitleIfStillDraft — 条件写', () => {
   });
 
   it('目标值等于期望值但期望值已过期 → 如实报失败,不谎称已写入', async () => {
-    // 资格检查之后、写入之前用户手动改了名:期望值 '设计稿-v3.png' 已不是库里的值。
     h.sqlite!.prepare('UPDATE sessions SET title = ? WHERE id = ?').run('我自己起的名字', SESSION_ID);
 
     expect(
@@ -284,7 +272,6 @@ describe('isUntitledSessionAwaitingAutoTitle — 资格', () => {
 
 describe('getOverwritableAutoTitle — 覆写目标', () => {
   it('返回当前标题本身,而不是草稿默认值', async () => {
-    // fork 与合成占位都不等于草稿默认;猜期望值会让条件写直接落空。
     createDb('[Fork] 源会话标题');
     h.sqlite!.prepare('UPDATE sessions SET parent_session_id = ? WHERE id = ?').run('src', SESSION_ID);
     expect(await getOverwritableAutoTitle(SESSION_ID)).toMatchObject({

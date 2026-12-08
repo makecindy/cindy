@@ -1,8 +1,3 @@
-/*
- * Integration. Desktop proxy → real loopback HTTP → production SkillHub binding
- * and a loopback Hub/OSS fixture. A single renamed project Skill is enough to
- * reproduce a committed remote publication whose local profile becomes held.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';

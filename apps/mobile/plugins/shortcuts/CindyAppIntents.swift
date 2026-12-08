@@ -3,8 +3,6 @@ internal import CindyShortcuts
 import Foundation
 import UniformTypeIdentifiers
 
-// MARK: - Localized Runtime Errors
-
 @available(iOS 16.0, *)
 enum CindyShortcutIntentError: Error, CustomLocalizedStringResourceConvertible {
   case deviceLocked
@@ -27,9 +25,9 @@ enum CindyShortcutIntentError: Error, CustomLocalizedStringResourceConvertible {
     case .emptyInput:
       return "Enter text or attach a file to send."
     case .tooManyAttachments:
-      return "Attach up to (CindyShortcutsStore.maxAttachments) files."
+      return "Attach up to \(CindyShortcutsStore.maxAttachments) files."
     case .invalidAttachmentSize:
-      return "Each attachment must be nonempty and no larger than (CindyShortcutsStore.maxAttachmentBytes / (1024 * 1024)) MiB."
+      return "Each attachment must be nonempty and no larger than \(CindyShortcutsStore.maxAttachmentBytes / (1024 * 1024)) MiB."
     case .computerOffline(let name):
       return "\(name) is currently offline."
     case .noOnlineComputer:
@@ -125,8 +123,6 @@ private func stageIntentFiles(
   }
 }
 
-// MARK: - 1. Voice New Task (Foreground — Ideal for Action Button)
-
 @available(iOS 16.0, *)
 struct VoiceNewTaskIntent: AppIntent {
   static var title: LocalizedStringResource = "Voice New Task"
@@ -161,8 +157,6 @@ struct VoiceNewTaskIntent: AppIntent {
     return .result()
   }
 }
-
-// MARK: - 2. Voice Call with Buddy (Foreground — Ideal for Action Button & Siri)
 
 @available(iOS 16.0, *)
 struct StartVoiceCallIntent: AppIntent {
@@ -225,8 +219,6 @@ private func openSentSession<Intent: ForegroundContinuableIntent>(
     }
   }
 }
-
-// MARK: - 3. Send Task / Quick Capture (Background Composable — Accepts Text & Files)
 
 @available(iOS 16.0, *)
 struct SendTaskIntent: AppIntent {
@@ -329,8 +321,6 @@ struct SendTaskIntent: AppIntent {
     return .result(value: entity, dialog: IntentDialog(stringLiteral: summary))
   }
 }
-
-// MARK: - 4. Message Buddy (Background Composable — Accepts Text & Files)
 
 @available(iOS 16.0, *)
 struct MessageCompanionIntent: AppIntent {
@@ -445,8 +435,6 @@ extension SendTaskIntent: ForegroundContinuableIntent {}
 @available(iOS 16.4, *)
 extension MessageCompanionIntent: ForegroundContinuableIntent {}
 
-// MARK: - 5. Get Task Status (Background Query — Siri & Automations)
-
 @available(iOS 16.0, *)
 struct GetTaskStatusIntent: AppIntent {
   static var title: LocalizedStringResource = "Get Task Status"
@@ -557,8 +545,6 @@ struct GetTaskStatusIntent: AppIntent {
   }
 }
 
-// MARK: - 6. Get Subscription Quota & Usage (Background Query — Siri & Automations)
-
 @available(iOS 16.0, *)
 struct GetSubscriptionQuotaIntent: AppIntent {
   static var title: LocalizedStringResource = "Get Subscription Quota"
@@ -652,8 +638,6 @@ struct GetSubscriptionQuotaIntent: AppIntent {
     return lines.joined(separator: ". ")
   }
 }
-
-// MARK: - 7. Open Cindy Destination (Foreground Navigation)
 
 @available(iOS 16.0, *)
 struct OpenCindyIntent: AppIntent {

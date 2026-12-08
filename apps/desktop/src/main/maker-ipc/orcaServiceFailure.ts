@@ -1,7 +1,6 @@
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { formatRemoteError, isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
 
-/** A directory refusal belongs to the model computer, even when the Worker is created via another host. */
 export function revokedWorkerModelAccess(err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
   if (message !== 'access revoked by target device' && !isAccessRevokedRemoteError(formatRemoteError(err))) return null;
@@ -16,7 +15,6 @@ const MODEL_DISCOVERY_CONNECTION_ERRORS = new Set([
   'NOT_CONNECTED', 'PEER_RESET', 'BACKPRESSURE',
 ]);
 
-/** list_available_models 的宿主错误转换；位置发现失败仍需返回结构化原因。 */
 export function orcaModelDiscoveryFailure(err: unknown, executionDevice: boolean): {
   ok: false; errorCode: string; message: string;
 } {
@@ -31,7 +29,6 @@ export function orcaModelDiscoveryFailure(err: unknown, executionDevice: boolean
   return { ok: false, errorCode, message };
 }
 
-/** Orca service result 到 IPC 错误协议的统一翻译，避免不同 handler 的错误码漂移。 */
 export function throwOrcaServiceFailure(result: { ok: false; errorCode: string; message: string }): never {
   switch (result.errorCode) {
     case 'INVALID_PARAMS':
@@ -62,10 +59,13 @@ export function throwOrcaServiceFailure(result: { ok: false; errorCode: string; 
       return throwIpcError('DEVICE_LINK_ACCESS_REVOKED', result.message);
     case 'BUSY':
       return throwIpcError('SESSION_RUNNING', result.message);
-    // 协同远端 Worker：运行设备不可达 / 版本过旧。device-link 控制端按既有规则降级。
+    case 'REMOTE_WORKDIR_NOT_FOUND':
+    case 'REMOTE_WORKDIR_NOT_DIRECTORY':
+    case 'REMOTE_WORKDIR_INVALID':
+    case 'REMOTE_WORKDIR_UNAVAILABLE':
+      return throwIpcError(result.errorCode, result.message);
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
       return throwIpcError('REMOTE_AGENT_DEVICE_UNREACHABLE', result.message);
-    // Worker 用分享来的供应商：分享已暂停 / 已不可用 / 暂时不可用。
     case 'REMOTE_AGENT_SHARE_PAUSED':
       return throwIpcError('REMOTE_AGENT_SHARE_PAUSED', result.message);
     case 'REMOTE_AGENT_SHARE_REMOVED':

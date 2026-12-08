@@ -1,27 +1,3 @@
-/**
- * pickSlot.ts — 目录选择槽(pick,2026-07-23)。
- * ---------------------------------------------------------------------------
- * 插件经管子上行 `{type:'pick-request', mode:'directory', title?, deposit?}`,
- * 请主机弹**系统级**选文件夹窗口。安全模型(与浏览器文件选择同一哲学):
- *
- * - 资格审:已装、启用、声明 pick 槽;
- * - 授权动作 = 用户在系统对话框里**亲手选中**。取消即拒,插件拿不到任何
- *   路径信息;对话框标题/正文由主机拼装并带插件名(用户永远知道谁在要);
- *   title 只是净化后的用途说明片段,伪装不了主机文案;
- * - 骚扰钳制:同一插件两次请求最小间隔 GHOST_PICK_MIN_INTERVAL_MS(按尝试
- *   记账,spam 顺延窗口),全局同时只允许一个选择框在场(BUSY)——恶意
- *   循环刷不起系统弹窗;
- * - 结果分档:
- *   · dir_deposit 票据(deposit:true;同 ghost_call dir 通道,主机代办上传
- *     凭票取件,绝对路径与字节不进沙箱);
- *   · 绝对路径只给声明了 node 槽的插件——Node 侧本就有当前系统用户级本机
- *     权限,给路径不构成扩权,价值在于把"用户选了哪个目录"这一事实**可信**
- *     地交过去;未声明 node 槽的插件必须请求票据,否则拒单。
- *
- * 纯逻辑 + 依赖注入(规则 14):Electron dialog / 票据库在 cindy-brain/index.ts
- * 组装时注入,单测喂假 deps 直测。
- */
-
 import path from 'node:path';
 
 import {
@@ -42,25 +18,16 @@ export interface PickSlotDeps {
   getPendingCallSignal?(ghostId: string, callId: string): AbortSignal | null;
   holdCall?(ghostId: string, callId: string, budgetMs: number): void;
   releaseCall?(ghostId: string, callId: string): void;
-  /**
-   * 弹系统级选文件夹窗口;返回所选绝对路径,取消返回 null。
-   * 找不到可挂靠的 Cindy 窗口时应 reject(失败关闭,不弹无主对话框)。
-   */
   showDirectoryDialog(params: { ghostName: string; purpose: string | null; ghostId: string; mobilePageId?: string; fileAccess?: true }): Promise<string | null>;
   issueDirectory?(ghostId: string, dirAbs: string, assertCurrent: () => void): Promise<string>;
   showFileDialog?(params: { ghostName: string; purpose: string | null; accept: string[]; multiple: boolean }): Promise<string[] | null>;
   importFiles?(ghostId: string, paths: string[], input: {
     into: 'media' | 'library'; path?: string; callId?: string; assertCurrent(): void;
   }): Promise<GhostPipePickResult>;
-  /** 签发目录过户票据(dirDeposit.deposit,userGranted 语义 = 用户已亲手选中)。 */
   depositDir(
     ghostId: string,
     dirAbs: string,
   ): { ok: true; receipt: DirDepositReceiptShape } | { ok: false; message: string };
-  /**
-   * 亲选目录进台账(pickGrantsStore):errand 等能力据此对账"插件转述的
-   * 目录确实是用户亲手选过的"。只在成功交付(非取消)时调用。
-   */
   recordPickedDir?(ghostId: string, dirAbs: string): void;
   now?(): number;
   log?: {
@@ -76,11 +43,8 @@ function fail(
   return { ok: false, errorCode, message };
 }
 
-/** 目录选择槽:资格审 → 限速/单发 → 系统对话框 → 分档发结果。 */
 export class GhostPickSlot {
-  /** 意识 id → 上次尝试时刻(按尝试记账;体量 = 已装意识数,无需清理)。 */
   private readonly lastAttemptAt = new Map<string, number>();
-  /** 全局在场对话框标记(系统弹窗一次一个,不排队——排队就是骚扰队列)。 */
   private dialogInFlight = false;
 
   constructor(private readonly deps: PickSlotDeps) {}
@@ -104,8 +68,6 @@ export class GhostPickSlot {
     if (fileAccess && (!ghost.manifest.agent?.hostTools?.includes('files') || !this.deps.issueDirectory)) {
       return fail('PERMISSION_DENIED', '插件未声明或宿主未提供 files 能力');
     }
-    // A remote picker cannot silently turn the controller's folder into a root
-    // on the execution computer. Keep the existing deposit selection unchanged.
     if (fileAccess && request.mobilePageId !== undefined) return fail('UNSUPPORTED', '请在执行电脑上授权目录');
     if (request.mode !== 'directory' && !fileMode) {
       return fail('INVALID_REQUEST', 'mode 只支持 directory / file');
@@ -140,7 +102,6 @@ export class GhostPickSlot {
       );
     }
 
-    // 骚扰钳制:限速按尝试记账(spam 顺延窗口),再看全局在场标记。
     const now = this.deps.now?.() ?? Date.now();
     const last = this.lastAttemptAt.get(ghostId);
     this.lastAttemptAt.set(ghostId, now);
@@ -166,8 +127,6 @@ export class GhostPickSlot {
     const stillInstalled = () => remainsActive() && this.deps.getMutationTarget(ghostId) === target;
     if (fileAccess && !hasPluginHostToolGroupApproval(ghost, 'files')) return fail('PERMISSION_DENIED', '插件安装批准无效或未声明 files');
     if (callId) this.deps.holdCall?.(ghostId, callId, GHOST_PIPE_CALL_MAX_TOTAL_MS);
-    // A cancelled logical request does not close Electron's native panel. Keep
-    // BUSY owned by the dialog promise, not by the cancellation race below.
     const selectAndDeliver = async (): Promise<GhostPipePickResult> => {
       this.dialogInFlight = true;
       let picked: string | null;
@@ -226,8 +185,6 @@ export class GhostPickSlot {
           return result;
         } catch { return fail('CANCELLED', '文件导入已取消或插件状态已变化'); }
       }
-      // 用户已亲手选中:先记台账再分档发结果(票据签发失败也不该丢掉这次
-      // 授权事实——用户确实选了)。
       if (!fileAccess) this.deps.recordPickedDir?.(ghostId, picked);
 
       const result: Extract<GhostPipePickResult, { ok: true }> = {
@@ -246,7 +203,6 @@ export class GhostPickSlot {
       if (wantDeposit) {
         const deposited = this.deps.depositDir(ghostId, picked);
         if (!deposited.ok) {
-          // 用户已亲选但票据签不出(如超过收集上限):如实报错,不发半成品。
           return fail('INTERNAL', `目录过户票据签发失败:${deposited.message}`);
         }
         result.dir_deposit = deposited.receipt;

@@ -1,13 +1,3 @@
-/**
- * 查自己的公网地址：最小的 STUN Binding 请求（RFC 5389），从 agent-net 用的同一个 UDP 端口发出，
- * 这样拿到的就是 NAT 给这个端口的外部地址，打洞时告诉对端。回复用驱动的 `intercept` 截下，不交给核心。
- * 只认 XOR-MAPPED-ADDRESS（还有老服务器的 MAPPED-ADDRESS），不做认证、不重传以外的任何事。
- *
- * 透明代理的 Fake-IP 避让（2026-11-22 真机排查）：Surge / Clash / Mihomo / Sing-box 等透明代理把域名解析成
- * RFC 2544 保留段 `198.18.0.0/15`（并且劫持普通 UDP/53）。往 Fake-IP 发 STUN 或中转 UDP 会命中代理的域名分流
- * 路径，分配的外部端口与按真实 IP 探测对端时走 NAT 得到的端口不同，导致对端处于端口受限锥形 NAT 时双向互相丢包、
- * 永远无法直连。检测到 `198.18.0.0/15` 时，改经直连 IP 的 DoH 取回真实 IPv4，拿不到再回退原解析结果。
- */
 import { lookup } from 'node:dns/promises';
 import { randomBytes } from 'node:crypto';
 import type { ClientRequest } from 'node:http';
@@ -115,10 +105,6 @@ function resolveRealDeduplicated(host: string, resolveReal: (host: string) => Pr
   return pending;
 }
 
-/**
- * 解析 STUN 与中转 UDP 目标的 IPv4 地址：普通网络直接用系统 DNS；若系统 DNS 返回 Fake-IP（`198.18.0.0/15`），
- * 再经直连 IP 的 DoH 解析真实 IPv4 以避开透明代理的 Fake-IP 路径，解析不到时回退系统结果。
- */
 export async function resolveUdpHost(host: string, deps: ResolveUdpHostDeps = {}): Promise<string> {
   if (isIPv4(host)) return host;
   const address = deps.systemLookup ? await deps.systemLookup(host) : (await lookup(host, { family: 4 })).address;
@@ -141,13 +127,11 @@ export class StunClient {
     this.pending.clear();
   }
 
-  /** `send` 从 agent-net 的 UDP 端口发一个数据报（驱动的 `sendUdp`）。 */
   constructor(
     private readonly send: (to: Address, datagram: Uint8Array) => void,
     private readonly resolveHost: (host: string) => Promise<string> = resolveUdpHost,
   ) {}
 
-  /** 交给驱动的 `intercept`：是这里发出的请求的回复就收下并返回 `true`。 */
   readonly intercept = (datagram: Uint8Array): boolean => {
     const bytes = Buffer.from(datagram.buffer, datagram.byteOffset, datagram.byteLength);
     if (bytes.length < 20 || bytes.readUInt32BE(4) !== MAGIC_COOKIE) return false;
@@ -160,7 +144,6 @@ export class StunClient {
     return true;
   };
 
-  /** 向 `server`（`主机:端口`）查这个端口的外部地址，最多重发两次，查不到返回 `null`。 */
   async query(server: string, timeoutMs = 1_500): Promise<Address | null> {
     const [host, port] = splitHostPort(server);
     const address = await this.resolveHost(host);
@@ -209,7 +192,6 @@ function parseMapped(message: Buffer): Address | null {
       if (xor) return address;
       plain = address;
     }
-    // 属性按 4 字节对齐。
     offset += 4 + length + ((4 - (length % 4)) % 4);
   }
   return plain;

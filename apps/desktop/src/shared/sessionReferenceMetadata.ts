@@ -1,10 +1,3 @@
-/**
- * Persisted, display-safe summary of a resolved session reference.
- *
- * The referenced message bodies intentionally never enter this shape. Main
- * attaches only the range summary after resolving the reference, while the
- * renderer supplies localized copy at display time.
- */
 export interface PersistedSessionReferenceMetadata {
   sessionId: string;
   messageClientId?: string;
@@ -53,7 +46,6 @@ function coerceMetadata(value: unknown): PersistedSessionReferenceMetadata | nul
   };
 }
 
-/** Validate untrusted JSON loaded from message storage. */
 export function parsePersistedSessionReferenceMetadata(
   value: unknown,
 ): PersistedSessionReferenceMetadata[] {
@@ -67,11 +59,6 @@ export function parsePersistedSessionReferenceMetadata(
   return result;
 }
 
-/**
- * Add resolved range summaries to an existing persisted user-content JSON
- * envelope. Malformed legacy content is left untouched instead of being
- * silently rewritten into a different message shape.
- */
 export function attachSessionReferenceMetadata(
   persistedContent: string,
   contexts: readonly ResolvedSessionReferenceSummary[],

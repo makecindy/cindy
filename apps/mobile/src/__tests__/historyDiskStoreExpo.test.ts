@@ -34,14 +34,15 @@ vi.mock('expo-file-system', () => {
       if (state.failMove) throw new Error('move failed');
       state.files.set(destination.uri, state.files.get(this.uri)!);
       state.files.delete(this.uri);
-      // Expo mutates the source object after a move.
       this.uri = destination.uri;
     }
   }
   return { Directory, File, Paths: { cache: 'file:///cache', document: 'file:///documents' } };
 });
+const writeAsStringAsync = vi.hoisted(() => vi.fn());
 vi.mock('expo-file-system/legacy', () => ({
   writeAsStringAsync: async (uri: string, text: string) => {
+    writeAsStringAsync(uri, text);
     state.files.set(uri, text);
     if (state.failWrite) throw new Error('write failed');
   },
@@ -56,6 +57,7 @@ beforeEach(() => {
   state.failWrite = false;
   state.nativeExclude = vi.fn(async () => true);
   createDirectory.mockClear();
+  writeAsStringAsync.mockClear();
 });
 describe('Expo history disk IO', () => {
   it('enumerates missing and existing primary/legacy directories without creating anything', async () => {
@@ -135,7 +137,6 @@ describe('Expo history disk IO', () => {
     expect(state.files.size).toBe(0);
   });
   it('stays on Paths.cache when native backup exclusion is absent (old binary OTA) or fails, guaranteeing zero backup exposure', async () => {
-    // Old native binary without CindyHistoryStorage module: never writes into Documents/.
     state.nativeExclude = null;
     const oldBinaryIo = createHistoryDiskIO('history-views-v1', { storage: 'document' });
     await oldBinaryIo.write('view-old.json', 'cached-only');
@@ -143,7 +144,6 @@ describe('Expo history disk IO', () => {
     expect([...state.files.keys()].some(key => key.startsWith('file:///documents/'))).toBe(false);
     expect(await oldBinaryIo.read('view-old.json')).toBe('cached-only');
 
-    // Native exclusion returning false or throwing also falls back to Paths.cache safely.
     const refusingIo = createHistoryDiskIO('history-views-v1', {
       storage: 'document',
       excludeFromBackup: async () => false,
@@ -164,7 +164,6 @@ describe('Expo history disk IO', () => {
     const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
     setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
     try {
-      // Simulate a stale index.json left in Documents/ when exclusion later fails and writes fall back to cache.
       state.files.set('file:///documents/history-views-v1/index.json', '{"old":"stale"}');
       const excludeSpy = vi.fn(async () => false);
       const fallbackIo = createHistoryDiskIO('history-views-v1', {
@@ -173,7 +172,6 @@ describe('Expo history disk IO', () => {
       });
       await fallbackIo.write('index.json', '{"new":"fresh"}');
       await fallbackIo.write('view-1.json', 'payload');
-      // Deterministic refusal is memoized instead of re-probing native manifest rules on every write.
       expect(excludeSpy).toHaveBeenCalledTimes(1);
       expect(state.files.has('file:///documents/history-views-v1/index.json')).toBe(false);
       expect(state.files.get('file:///cache/history-views-v1/index.json')).toBe('{"new":"fresh"}');
@@ -193,7 +191,6 @@ describe('Expo history disk IO', () => {
   it('checks both document and legacy cache layers in exists() and supports HistoryDiskStore peek()/has() across both layers', async () => {
     const { HistoryDiskStore } = await import('../session/historyDiskStore');
     const io = createHistoryDiskIO('history-views-v1', { storage: 'document' });
-    // Legacy entry still sitting in Paths.cache and indexed in index.json.
     state.files.set('file:///cache/history-views-v1/view-legacy.json', 'legacy-body');
     state.files.set('file:///documents/history-views-v1/view-doc.json', 'doc-body');
     state.files.set('file:///documents/history-views-v1/index.json', JSON.stringify({
@@ -214,5 +211,24 @@ describe('Expo history disk IO', () => {
     expect(await store.has('docKey', () => true)).toBe(true);
     expect(await store.has('legacyKey', () => true)).toBe(true);
     expect(await store.has('missingKey', () => true)).toBe(false);
+  });
+  it('skips redundant disk writes when writing identical content while target still exists', async () => {
+    const io = createHistoryDiskIO('session-messages-v1', { storage: 'cache' });
+    await io.write('entry.json', '{"items":[1,2]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(1);
+
+    await io.write('entry.json', '{"items":[1,2]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(1);
+
+    await io.write('entry.json', '{"items":[1,2,3]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(2);
+
+    state.files.delete('file:///cache/session-messages-v1/entry.json');
+    await io.write('entry.json', '{"items":[1,2,3]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(3);
+
+    await io.remove('entry.json');
+    await io.write('entry.json', '{"items":[1,2,3]}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(4);
   });
 });

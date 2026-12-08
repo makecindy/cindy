@@ -30,15 +30,12 @@ function cursorPng(
   return png.length <= 49152 ? png.toString('base64') : null;
 }
 
-/** Accept a negotiated local PNG or convert a legacy helper’s bounded BGRA.
- * Invalid/unavailable cursor metadata drops only the overlay, never the desktop picture.
- */
 export function decodeWindowsCursorFrame(
   text: string,
   scaleFactor: number,
   encode: EncodeCursor,
 ): string | RemoteDesktopCursorFrame {
-  if (text.length <= 240000 && base64.test(text)) return text; // older installed helper
+  if (text.length <= 240000 && base64.test(text)) return text;
   if (text.length > 1_750_000) throw new Error('INVALID_CURSOR_FRAME');
   const frame: unknown = JSON.parse(text);
   if (
@@ -94,7 +91,6 @@ export function decodeWindowsCursorFrame(
     };
     if (isRemoteDesktopCursor(cursor)) result.cursor = cursor;
   } catch {
-    /* Cursor conversion must not tear down video or input. */
   }
   return result;
 }
