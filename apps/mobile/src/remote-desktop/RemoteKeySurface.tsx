@@ -276,10 +276,6 @@ const Keycap = memo(function Keycap({
   );
 });
 
-/**
- * The one remote keyboard: its layout, multi-finger input and function strip are
- * shared, while callers supply the size, compact layout and material around it.
- */
 export function RemoteKeySurface({
   platform,
   enabled,
@@ -311,28 +307,16 @@ export function RemoteKeySurface({
   undo(): void;
   redo(): void;
   keyLabel(code: string): string;
-  /** Adds the strip's key for the phone's own keyboard. */
   onInputMethod?: () => void;
   compact?: boolean;
-  /**
-   * classic: typing keys only, for hardware skins.
-   * bar: only the top row, as an accessory above the phone's own keyboard.
-   */
   mode?: "keyboard" | "classic" | "bar";
   strip?: KeyStrip;
-  /** Non-key controls that take even cells at the strip's end, after a group gap. */
   stripEnd?: ReactNode[];
-  /** Hardware skins keep their own colors in either app theme. */
   palette?: ThemeColors;
-  /** Fixed hardware materials or the shallow, theme-aware default folding keyboard. */
   keycap?: KeycapAppearance;
   keyGap?: number;
   renderOverlay?: (rects: KeyRect[]) => ReactNode;
   testID?: string;
-  /**
-   * Filled with a function that presses again whatever this surface still holds.
-   * The screen calls it after an action that released every host key.
-   */
   resyncRef?: MutableRefObject<(() => void) | null>;
 }) {
   const { t } = useTranslation();
@@ -393,7 +377,6 @@ export function RemoteKeySurface({
         : [
             ESCAPE_CELL,
             ...(compact ? [bareKey("Tab")] : []),
-            // A phone's bar has no room for these; the toolbar has them a tap away.
             ...(compact && strip
               ? []
               : systemKey
@@ -423,7 +406,6 @@ export function RemoteKeySurface({
         ? [typingStrip]
         : keyboardRows(platform, typingStrip, compact, symbols);
     return keyRects(rows, size.width, size.height, strip ?? {}, keyGap);
-    // stripKey stands for the strip's values, which callers rebuild each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     stripEndCount,
@@ -470,10 +452,8 @@ export function RemoteKeySurface({
     touches.current.delete(touch);
     emit(input.release(touch, cancelled));
     if (!rect.code && !cancelled && (rect.id === KEY_PAGE || allowInput())) {
-      // A shortcut must reach the host alone: a key still down would change it.
       if (rect.id !== KEY_PAGE) emit(input.suspend());
       actionsRef.current[rect.id]?.();
-      // Shortcuts bypass this input, so restore what it still holds.
       if (rect.id !== KEY_PAGE) emit(input.resync());
     }
     showPressed();
@@ -481,7 +461,6 @@ export function RemoteKeySurface({
   const touchId = (event: GestureResponderEvent) =>
     event.nativeEvent.identifier ?? "touch";
 
-  // Keys never outlive the surface: a skin change, unfold or disconnect lets go.
   useEffect(() => {
     if (enabled) return;
     input.reset();
@@ -538,7 +517,6 @@ export function RemoteKeySurface({
       (platform === "darwin" ? MAC_ICONS[rect.code] : undefined)
     );
   };
-  // Icons carry no words, so holding one names it before the finger lifts.
   const hint = rects.find(
     (rect) => rect.bare && !rect.code && pressed.has(rect.id),
   );
@@ -546,7 +524,6 @@ export function RemoteKeySurface({
   const uppercase = input.uppercase();
   const activateRef = useRef((_id: string) => {});
   activateRef.current = (id) => {
-    // A view-only deck still shows its keys; they must not offer actions.
     if (!enabled) return;
     const rect = rectsRef.current.find((item) => item.id === id);
     if (!rect) return;
@@ -556,8 +533,6 @@ export function RemoteKeySurface({
   const activate = useCallback((id: string) => activateRef.current(id), []);
 
   const keys = (
-    // box-only keeps every finger's target and location on this one surface:
-    // Android reports later fingers against the first finger's view.
     <View
       testID={testID}
       pointerEvents="box-only"
@@ -626,7 +601,6 @@ export function RemoteKeySurface({
     </View>
   );
   if (!stripEnd?.length) return keys;
-  // Beside the box-only surface, not in it, so these keep their own touches.
   return (
     <View pointerEvents="box-none" style={styles.surface}>
       {keys}

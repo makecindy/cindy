@@ -36,25 +36,11 @@ import { confirmLocalAgent, cancelLocalAgentConfirmations } from './confirmation
 
 const log = createLogger('local-agent');
 
-/**
- * 旧实例刚退出时锁心跳仍在新窗口里（锁必须静置 `LOCK_STALE_MS` 才允许接管），所以先在锁上
- * 等过一个 stale 窗口再判占用。自动更新重启是一次真实竞态：观测到 `reason=update-relaunch`
- * 的旧实例 `disposersCompleted=no`，`host.lock` 留在磁盘，新实例 8.8s 后抢锁时仍被判占用，
- * 而它此后的整个生命周期都不会再有本机 API。
- */
 const STARTUP_LOCK_WAIT_MS = 5_000;
 
-/**
- * 本机接入是整个进程的长驻能力，而安装入口只有 getMaker() 那一次调用：一次 HOST_IN_USE 或
- * owner 还没认领就失败，此前会让进程在剩下的生命周期里完全没有本机接入（外部本机应用，例如
- * TapTap PC 的「让 Cindy 帮我排查」，只会一直看到「Cindy 本机服务还没就绪」）。失败后按指数
- * 退避重试，直到成功或 host 被退役。
- */
 const STARTUP_RETRY_BASE_MS = 1_000;
 const STARTUP_RETRY_MAX_MS = 30_000;
-/** owner 认领通常只要几百毫秒，先快后慢更贴近实际。 */
 const OWNER_PENDING_RETRY_BASE_MS = 500;
-/** owner 还没认领完成不是故障：不进 startupFailure，只影响重试节奏。 */
 const OWNER_PENDING = Symbol('owner-pending');
 
 let current: Promise<Awaited<ReturnType<typeof createLocalAgentServer>>> | undefined;
@@ -64,11 +50,8 @@ let readyServer: Awaited<ReturnType<typeof createLocalAgentServer>> | undefined;
 let currentOwner: string | undefined;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let retryAttempt = 0;
-/** 当前在途尝试的抢锁取消句柄；dispose 时用它中断最多 STARTUP_LOCK_WAIT_MS 的等锁。 */
 let leaseAbort: AbortController | undefined;
-/** 退役 / 重新安装都会递增；迟到的重试因此不会复活已经换代的 host。 */
 let installEpoch = 0;
-/** 同一个失败码只告警一次，退避重试本身不再刷日志。 */
 let reportedFailureCode: string | undefined;
 
 function instanceInfo(): LocalAgentInstanceInfo {
@@ -114,7 +97,6 @@ function scheduleStartupRetry(maker: Maker, failure: unknown): void {
     if (epoch !== installEpoch || current) return;
     startLocalAgentHost(maker);
   }, delay);
-  // 退避中的重试不能让进程在退出时多等一个定时器。
   timer.unref?.();
   retryTimer = timer;
   log.debug('local agent API startup retry scheduled', {
@@ -124,8 +106,6 @@ function scheduleStartupRetry(maker: Maker, failure: unknown): void {
   });
 }
 
-/** A shared profile has one discovery endpoint and one grant writer. Reuse the
- * existing process lock so a passive/preview instance cannot resurrect revoked grants. */
 async function startWithProfileLease(deps: LocalAgentServerDeps, signal?: AbortSignal) {
   const discovery = deps.discoveryDirectory ?? deps.directory;
   await fs.mkdir(discovery, { recursive: true, mode: 0o700 });
@@ -143,8 +123,6 @@ async function startWithProfileLease(deps: LocalAgentServerDeps, signal?: AbortS
   });
   const lifetime = withCrossProcessLock(
     path.join(discovery, 'host.lock'),
-    // 旧实例刚退出时锁心跳仍在新窗口里：等过一个 stale 窗口再判占用，比立刻 HOST_IN_USE
-    // 更接近真实竞态。
     { label: 'local-agent-host', waitMs: STARTUP_LOCK_WAIT_MS },
     async (status) => {
       if (!status.held)
@@ -168,7 +146,6 @@ async function startWithProfileLease(deps: LocalAgentServerDeps, signal?: AbortS
         await server.close();
       }
     },
-    // 退役时中断等锁，否则退出 / 切账号要多等这一段 waitMs。
     signal,
   );
   void lifetime.catch(failed);
@@ -187,7 +164,6 @@ export function installLocalAgentHost(maker: Maker): void {
 function startLocalAgentHost(maker: Maker): void {
   const session = getActiveAppSession();
   if (!session.dataOwnerId || isAppSessionBoundaryPending()) {
-    // 抢在 owner 认领之前调用时不能就此放弃，否则整个进程都不会再有本机接入。
     scheduleStartupRetry(maker, OWNER_PENDING);
     return;
   }
@@ -244,8 +220,6 @@ function startLocalAgentHost(maker: Maker): void {
         return approved && !signal.aborted && scopeNow() === scope;
       },
       open: async (input, bridge) => {
-        // Load group orchestration only when an application actually opens a
-        // session; the HTTP discovery/startup path must stay lightweight.
         const [{ getProviderGroupRemoteClient, getProviderGroupApplicationLoad, getProviderGroupRouter }, { getSelfDeviceId }] = await Promise.all([
           import('../provider-group/runtime.js'), import('../device-link/index.js'),
         ]);
@@ -291,9 +265,7 @@ function startLocalAgentHost(maker: Maker): void {
     () => {},
   );
   void pending.catch((error) => {
-    // dispose 取消的抢锁不是启动失败：不记 startupFailure、不告警、不重试。
     if (lease.signal.aborted) return;
-    // 换代（dispose / 重新安装）之后才失败的尝试不再重试，避免旧 maker 复活。
     const stillCurrent = current === pending;
     if (stillCurrent) {
       current = undefined;
@@ -310,7 +282,6 @@ function startLocalAgentHost(maker: Maker): void {
   });
 }
 
-/** Read only this process's held endpoint. Never borrow a shared profile's discovery file. */
 export async function localAgentDeveloperConnection(
   assertCaller = () => {},
 ): Promise<LocalAgentDeveloperConnection | null> {
@@ -437,7 +408,6 @@ export async function disposeLocalAgentHost(): Promise<void> {
   cancelStartupRetry();
   retryAttempt = 0;
   reportedFailureCode = undefined;
-  // 中断在途的抢锁：跨进程锁最长会等 STARTUP_LOCK_WAIT_MS，不能把它算进退出 / 切账号的收尾。
   leaseAbort?.abort();
   leaseAbort = undefined;
   cancelLocalAgentConfirmations();

@@ -1,8 +1,3 @@
-/**
- * MCP 生命周期计数探针。远程 run 的接线由 roundtrip.test.ts 覆盖。
- * Pi 进程退出走真实 PiAgent 和本机 HTTP 桥。Pi 进程内的恢复和发现失败
- * 由 maker-core 的 Pi MCP 测试驱动。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -90,9 +85,6 @@ interface ScenarioResult {
 }
 
 describe('MCP bridge lifecycle accumulation probe', () => {
-  // 2026-11 堆积回归，真实 PiAgent.startSession/close 和正式扩展初始化真实 HTTP 桥。
-  // 最小输入是带 instance 的 Pi 连接和同任务的一条共享连接。保留桥注册以独立验证
-  // 确认退出的回调，避免 task dispose 掩盖漏接。Integration tier，原生二进制和 loopback。
   it.skipIf(!fs.existsSync(PI_BINARY))('returns to baseline after five Pi process exits for the same task', { timeout: 30_000 }, async () => {
     const bridge = await startCodexHttpBridge({
       serverFactories: Object.fromEntries(SERVER_NAMES.map(name => [name, createFixtureServer])),
@@ -125,7 +117,6 @@ describe('MCP bridge lifecycle accumulation probe', () => {
             name, url: withMcpRouteIdentity(bridge.url(name), { sessionId, sessionInstanceId }),
           })) },
           closeSessionInstance: () => bridge.closeSessionInstance(sessionInstanceId),
-          // Keep task registration alive across all five processes.
         };
       },
     });
@@ -157,9 +148,6 @@ describe('MCP bridge lifecycle accumulation probe', () => {
   it.skipIf(!REAL_CLI)(
     'real Claude Code sends DELETE on normal exit and SIGTERM',
     async () => {
-      // The opt-in CLI probe is intentionally kept out of the normal unit tier.
-      // The harness is run with an isolated CLAUDE_CONFIG_DIR and a loopback MCP
-      // config. The report path records whether the bridge count returned to zero.
       const { runClaudeCliProbe } = await import('./mcpLifecycle.realCliProbe.js');
       const result = await runClaudeCliProbe();
       writeReport([result]);

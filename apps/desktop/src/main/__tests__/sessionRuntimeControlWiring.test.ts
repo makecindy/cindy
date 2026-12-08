@@ -56,14 +56,10 @@ const coldPiRehydrationSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/coldPiRehydration.ts'),
   'utf8',
 );
-// register.ts's binding of the cold Pi window check moved verbatim into coldPiRehydrationBinding.ts;
-// register.ts calls createColdPiRehydrationBinding where it bound it.
 const coldPiRehydrationBindingSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/coldPiRehydrationBinding.ts'),
   'utf8',
 ).replace(/\r\n?/g, '\n');
-// The agent switch deps' rememberThinkingIntent moved verbatim into agentSwitchDepsCore.ts;
-// register.ts passes createRememberThinkingIntent's result where it defined it.
 const agentSwitchDepsCoreSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/agentSwitchDepsCore.ts'),
   'utf8',
@@ -76,9 +72,6 @@ const runtimeControlSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/sessionRuntimeControl.ts'),
   'utf8',
 ).replace(/\r\n?/g, '\n');
-// The task read projector and the archive/delete cleanup register.ts passed to
-// setSessionRuntimeProjector and setSessionRuntimeCleanup moved verbatim into sessionRuntimeProjection.ts
-// (createSessionRuntimeProjector, createSessionRuntimeCleanup); register.ts passes their results.
 const runtimeProjectionSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/sessionRuntimeProjection.ts'),
   'utf8',
@@ -108,22 +101,14 @@ const modelSwitchGateInputSource = readFileSync(
   'utf8',
 ).replace(/\r\n?/g, '\n');
 
-// handleSetModel moved verbatim into sessionRuntimeSelectionApply.ts; register.ts keeps the binding
-// (createHandleSetModel) and the set-model IPC registration that follows it. The text these
-// assertions read is the moved function followed by that register.ts tail, in their former order.
 const runtimeSelectionApplySource = readFileSync(
   resolve(mainRoot, 'maker-ipc/sessionRuntimeSelectionApply.ts'),
   'utf8',
 ).replace(/\r\n?/g, '\n');
-// selectSameAgentModel and recoverRenamedSessionModelOnSend moved verbatim into
-// sessionRuntimeSelectionLanding.ts; register.ts calls their factories where it defined them.
 const runtimeSelectionLandingSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/sessionRuntimeSelectionLanding.ts'),
   'utf8',
 ).replace(/\r\n?/g, '\n');
-// SET_EFFORT, SET_FAST_MODE and SET_THINKING_ENABLED's bodies after their sender check moved verbatim into
-// sessionRuntimeAxisSettings.ts; register.ts keeps each registration and its sender check and calls the
-// moved body. Slices of those handlers read register.ts with each body put back in place of that call.
 const runtimeAxisSettingsSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/sessionRuntimeAxisSettings.ts'),
   'utf8',
@@ -144,13 +129,10 @@ const registerWithAxisBodiesSource = registerSource
     movedHandlerBody('createSetSessionFastMode', 'sessionId: unknown, requestedSpeed: unknown'))
   .replace('      return handleSetSessionThinkingEnabled(sessionId, enabled);',
     movedHandlerBody('createSetSessionThinkingEnabled', 'sessionId: unknown, enabled: unknown'));
-// What register.ts held before handleSetModel moved out: the assertions that searched the whole of
-// register.ts for code of that function read this.
 const registerWithRuntimeSelectionSource = `${registerSource}\n${runtimeSelectionApplySource}\n${runtimeSelectionLandingSource}`;
 function setModelSource(): string {
   return handlerBody(runtimeSelectionApplySource, 'const handleSetModel = async (', '  return handleSetModel;')
     + handlerBody(registerSource, 'const handleSetModel = createHandleSetModel(', 'const recoverRemoteRuntimeAxisPersistence')
-    // recoverRenamedSessionModelOnSend, which register.ts assigned in that tail (its factory call).
     + handlerBody(runtimeSelectionLandingSource, 'export function createRecoverRenamedSessionModelOnSend(', '\n}\n');
 }
 function handlerBody(source: string, channel: string, nextChannel: string): string {
@@ -161,14 +143,8 @@ function handlerBody(source: string, channel: string, nextChannel: string): stri
   return source.slice(start, end);
 }
 
-// Run the production axis closures without importing the Electron bootstrap.
-// Guard tier: verifies the lifecycle/persistence contract shared by Desktop and
-// Device Link. The previous tests only checked that terminal guards existed;
-// an archived row plus a remote effort/Fast write is the minimal regression.
 const axisHandlers = new Map<string, string>();
 const registerAst = ts.createSourceFile('register.ts', registerSource, ts.ScriptTarget.Latest, true);
-// Compile only the production predicate; importing its runtime module here
-// would load the entire harness dependency chain into this fast guard suite.
 const switchAst = ts.createSourceFile('sessionAgentSwitchHandler.ts', readFileSync(
   resolve(mainRoot, 'maker-ipc/sessionAgentSwitchHandler.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
 const userIntentPredicate = switchAst.statements.find((node): node is ts.FunctionDeclaration =>
@@ -190,8 +166,6 @@ function collectAxisHandlers(node: ts.Node, ast: ts.SourceFile = registerAst): v
   ts.forEachChild(node, child => collectAxisHandlers(child, ast));
 }
 collectAxisHandlers(registerAst);
-// stagePendingUserRuntimeAxis, applyEffort and persistEffort are in sessionRuntimeAxisSettings.ts (register.ts
-// calls their factories); walking it after register.ts takes those declarations, with the same names.
 const runtimeAxisSettingsAst = ts.createSourceFile('sessionRuntimeAxisSettings.ts', runtimeAxisSettingsSource, ts.ScriptTarget.Latest, true);
 collectAxisHandlers(runtimeAxisSettingsAst, runtimeAxisSettingsAst);
 
@@ -333,8 +307,6 @@ it.each([
     expect(resolveRoute).not.toHaveBeenCalled();
   }
 });
-// Cross-file persistence contract: the real Renderer adapter must leave the
-// decision to Main even before its pending-intent projection reaches this UI.
 const rendererStoreAst = ts.createSourceFile('store.ts', readFileSync(
   resolve(mainRoot, '../renderer/lib/makerChatStore.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
 const rendererInputAst = ts.createSourceFile('ChatInput.tsx', readFileSync(
@@ -370,7 +342,6 @@ describe.each([
       getSessionProvider: () => 'next-provider',
       getPendingCredentialSwitchHolder: () => null,
       createSubscriptionFastPolicy: () => ({ isAllowed: () => true }),
-      // These archived fixtures have no saved automation model scope.
       updateSavedScheduledAxis: vi.fn(async () => false),
       updateScheduledPreference: vi.fn(async () => {}),
       assertOwnerCurrent: vi.fn(), assertSharedTaskCurrent: { admit: vi.fn() },
@@ -495,7 +466,7 @@ describe.each([
     if (hasIntent) {
       expect(h.pending.get('archived-task')).toMatchObject({ [field]: value });
       expect(h.persist).not.toHaveBeenCalled();
-      h.pending.clear(); // restart before send loses only the volatile selection
+      h.pending.clear();
       expect(h.row).toEqual({ status: 'archived', effort: 'low', fastMode: false });
     } else {
       expect(h.persist).toHaveBeenCalledOnce();
@@ -505,10 +476,6 @@ describe.each([
   });
 });
 
-// Review R11: run the production IPC closure with the real runtime policy
-// wrapper. Policy-only tests cannot catch an IPC branch that bypasses it.
-// Guard tier shares this file's compiled Electron closure fixture; the minimal
-// sequence is deny -> allow -> explicit enable on an active Claude task.
 describe('active Claude subscription Fast setting', () => {
   it.each([
     { id: 'anthropic', auth: { method: 'oauth', native: 'claude' } },
@@ -544,7 +511,6 @@ describe('active Claude subscription Fast setting', () => {
       recordUserSessionRuntimeAxisMutation: vi.fn(), setSessionFastMode: vi.fn(),
       maker: { getSession: () => ({ agentKind: 'claude-code', setFastMode: handle.setFastMode, getFastMode: handle.getFastMode }) },
       updateDeferredRouteFastMode: async () => false,
-      // The moved body reads the holder through its port (sessionRuntimeAxisSettings.ts); no switch is pending.
       persistFastMode, commitRuntimeAxisAfterPersistence, getPendingCredentialSwitchHolder: () => null,
       remoteResponse: undefined, log: { debug: vi.fn() },
     };
@@ -555,7 +521,7 @@ describe('active Claude subscription Fast setting', () => {
       expect(handle.getFastMode!()).toBe(false);
       allowed = true;
       await enforce();
-      expect(handle.getFastMode!()).toBe(false); // relaxation alone must never enable
+      expect(handle.getFastMode!()).toBe(false);
       onFastModeChanged.mockClear();
       await run();
       expect(persistFastMode).toHaveBeenCalledOnce();
@@ -595,9 +561,7 @@ describe('session runtime control wiring', () => {
       'ipcMain.handle(MAKER_INVOKE.GET_NEW_MAKER_DEFAULTS',
     );
     expect(capabilities).toContain('supportsModelWindowSwitchGuard: true');
-    // Controllers only offer moving a controlled Orca Lead / local Worker's Agent when this is declared.
     expect(capabilities).toContain('supportsOrcaAgentRelocation: true');
-    // Same for an execution-device Worker whose Lead is on another computer.
     expect(capabilities).toContain('supportsOrcaRemoteWorkerAgentRelocation: true');
   });
 
@@ -741,15 +705,13 @@ describe('session runtime control wiring', () => {
     const body = handlerBody(
       bootstrapSource,
       'setAppSessionCommitBoundaryHook(() => {',
-      '// ── Custom protocol registration',
+      'protocol.registerSchemesAsPrivileged([',
     );
     expect(body).toContain('sidebarTabWindowsController.destroyAllWindows();');
     expect(body.indexOf('clearAllSessionAttention();')).toBeGreaterThan(-1);
     expect(body.indexOf('clearAllSessionAttention();')).toBeLessThan(
       body.indexOf('authManager.setStableOwnerPostCommitTask('),
     );
-    // The owner-scoped runtime selection is cleared through the shared step (the Node Host's boundary
-    // hook calls the same one), before the post-commit task is registered.
     expect(body).toContain('clearOwnerScopedSessionRuntimeSelection();');
     expect(body.indexOf('clearOwnerScopedSessionRuntimeSelection();')).toBeLessThan(
       body.indexOf('authManager.setStableOwnerPostCommitTask('),
@@ -812,7 +774,7 @@ describe('session runtime control wiring', () => {
     const writableDirs = handlerBody(
       registerSource,
       'MAKER_INVOKE.SET_WRITABLE_DIRS',
-      '// ── Memory 控制',
+      'MAKER_INVOKE.MEMORY_GET',
     );
 
     expect(grantUpdate).toContain('withSendToSessionLock(sessionId');
@@ -858,7 +820,6 @@ describe('session runtime control wiring', () => {
     expect(syncLibrary).toContain(
       '!remote && grantRoot && sessionId === focused ? grantRoot : null',
     );
-    // A merged caller keeps the focus snapshot its coalescing key was built from; the queued run must not re-read it.
     expect(syncLibrary).toContain('queueLibraryReadonlyExtraDirSync(grantRoot, focused)');
     expect(syncLibrary.slice(syncLibrary.indexOf('const run = async'))).not.toContain('getFocusedGhostSessionId()');
     expect(syncLibrary).toContain("return 'superseded'");
@@ -892,8 +853,6 @@ describe('session runtime control wiring', () => {
       'export function applyDirectoryGrants(',
       'export async function applyLibraryReadonlyExtraDir(',
     );
-    // Execute the actual injected callback: writable rollback must always stop
-    // immediately, while only a running remote read-only grant can wait.
     const terminateExpression = grantUpdate.match(/terminate:\s*(\(\) => \([\s\S]*?\)),\n\s*\}\);/)?.[1];
     expect(terminateExpression).toBeDefined();
     const sessionId = 'directory-rollback';
@@ -944,8 +903,6 @@ describe('session runtime control wiring', () => {
     expect(setModel).not.toContain(
       "selectionEffort === null &&\n            (internalOptions.source !== 'user' ||\n              isDeviceLinkInvoke() ||\n              confirmedContextWindow !== undefined)",
     );
-    // #7449: a null wire axis must reach catalog normalization, otherwise the
-    // pending selection fails again on every queued-send retry.
     expect(setModel).not.toContain('`effort "null" is unavailable for model "${model}"`');
     expect(axisResolution).toBeGreaterThan(selectionValidation);
     expect(axisResolution).toBeLessThan(prepare);
@@ -960,9 +917,6 @@ describe('session runtime control wiring', () => {
     const axisValidation = setModel.indexOf('if (atomicSelection) {');
     expect(axisValidation).toBeGreaterThan(-1);
     expect(setModel).not.toContain("if (internalOptions.source !== 'user' && atomicSelection)");
-    // 用户 picker 选择按显式能力校验; 配置跟随(configStaged)带的是任务已有的
-    // 档位/Fast(Fast 根本不在渠道默认里), 不是用户对目标模型的显式选择 ——
-    // 目标模型不支持时轴收敛而不是拒(PR #5155 review P2)。
     expect(setModel).toContain(
       'effortExplicit:\n            (internalOptions.source === \'user\' && internalOptions.configStaged !== true) ||\n            internalOptions.effortExplicit === true',
     );
@@ -1113,11 +1067,6 @@ describe('session runtime control wiring', () => {
 
   it('restores the cold-session source provider before window evaluation even when the switch names a target provider (#3996)', () => {
     const setModel = setModelSource();
-    // 目标 provider(用户要切去的来源)与源会话 provider(窗口评估所需身份)是两个
-    // 独立事实。冷会话内存未 hydrate 时,即使请求显式携带目标 provider,也必须先从
-    // DB 恢复源 provider,否则 currentProviderId 为 null,源模型窗口按全局 modelId
-    // 反查,同名模型跨 provider 时不确定 → fail-closed 误报
-    // MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN(#3996)。
     expect(setModel).not.toContain(
       'if (requestedProviderId === undefined && !hasSessionProvider(sessionId)) {',
     );
@@ -1125,13 +1074,11 @@ describe('session runtime control wiring', () => {
     const restore = setModel.indexOf('if (!hasSessionProvider(sessionId)) {');
     const hydrate = setModel.indexOf('hydrateSessionProvider(sessionId, persistedProviderId);');
     const current = setModel.indexOf('const currentProviderId = internalOptions.previousPiRoute');
-    // The source window is resolved in modelSwitchGateInput.ts; handleSetModel calls it.
     const catalogCurrent = setModel.indexOf('const switchWindows = resolveModelSwitchWindows({');
     expect(requested).toBeGreaterThan(-1);
     expect(restore).toBeGreaterThan(requested);
     expect(hydrate).toBeGreaterThan(restore);
     expect(current).toBeGreaterThan(hydrate);
-    // 恢复出的源 provider 必须先于源窗口解析被消费;目标窗口仍由目标 provider 解析。
     expect(catalogCurrent).toBeGreaterThan(current);
     expect(setModel).toContain('currentRuntimeModel, currentProviderId, piPreview, liveCurrentWindow,');
     expect(modelSwitchGateInputSource).toContain('const catalogCurrentWindow =');
@@ -1139,8 +1086,6 @@ describe('session runtime control wiring', () => {
       'lookupVerifiedContextWindow(\n    resolveRouteWindow,\n    model,\n    targetRouteProviderId,',
     );
     expect(setModel).toContain('const targetProviderId =');
-    // 停用轴准入只依赖目标路由,源 provider 的 DB 查询失败不能跳过准入
-    // (只能放弃独占 pin 重裁决,#3996 review)。
     expect(setModel).not.toContain('? await assertModelRouteUsable(');
     const admission = setModel.indexOf('await assertModelRouteUsable(');
     const rerouteApply = setModel.indexOf('resolveExclusiveSetModelReroute(');
@@ -1175,18 +1120,24 @@ describe('session runtime control wiring', () => {
     expect(commitRebuild).toContain('try {\n        await createDbMessage(\n          sessionId,');
 
     const setModel = setModelSource();
-    // The usage reading is validated in modelSwitchGateInput.ts; handleSetModel calls it.
     expect(setModel).toContain('resolveModelSwitchContextTokens(runtimeStatus, liveContextTokens)');
     expect(modelSwitchGateInputSource).toContain("typeof runtimeStatus.contextTokens === 'number'");
     expect(modelSwitchGateInputSource).toContain('runtimeStatus.contextTokens >= 0');
     const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     const projectFinalWindow = setModel.indexOf(
-      '// commitRebuild first projects zero usage against the still-authoritative',
+      'if (modelWindowRebuilt && targetContextWindow) {',
+      persistFinalRoute,
     );
     expect(persistFinalRoute).toBeGreaterThan(-1);
     expect(projectFinalWindow).toBeGreaterThan(persistFinalRoute);
-    expect(setModel.slice(projectFinalWindow)).toContain('contextTokens: 0,');
-    expect(setModel.slice(projectFinalWindow)).toContain('contextWindow: targetContextWindow,');
+    const projectFinalWindowBlock = setModel.slice(
+      projectFinalWindow,
+      setModel.indexOf('\n          }', projectFinalWindow),
+    );
+    expect(projectFinalWindowBlock).toContain('broadcastSessionPatched(');
+    expect(projectFinalWindowBlock).toContain('contextTokens: 0,');
+    expect(projectFinalWindowBlock).toContain('contextWindow: targetContextWindow,');
+    expect(projectFinalWindowBlock).toContain('routeProjectionOwnerScope,');
     expect(setModel).toContain(
       'const routeProjectionOwnerScope = captureDataOwnerBroadcastScope();',
     );
@@ -1194,10 +1145,6 @@ describe('session runtime control wiring', () => {
 
   it('omits effort from the DB patch for fixed-effort models (sessions.effort NOT NULL)', () => {
     const setModel = setModelSource();
-    // 固定 effort 模型(efforts.length === 0)的运行时语义是 effort: null,但
-    // sessions.effort 列是 NOT NULL——把 null 写进 DB patch 会让整个模型切换被
-    // NOT NULL 约束炸掉(issue #3691)。持久化 patch 必须省略该字段,内存 store
-    // 照常清 null,重启后按目标模型能力重新归一化。
     const atomicPatch = setModel.indexOf(
       'if (atomicSelection) {',
       setModel.indexOf('const patch: Record<string, unknown>'),
@@ -1211,9 +1158,6 @@ describe('session runtime control wiring', () => {
   });
 
   it('normalizes hydrated effort to the current model capability on restart', () => {
-    // 重启后 DB 行里的 effort 是历史值;bootstrapSession hydrate 必须按当前模型
-    // 能力归一化(固定 effort → null,可调 → 兼容档),否则旧值会作为
-    // reasoningEffort 打给不支持的模型被 provider 拒绝(Greptile P1)。
     expect(registerSource).toContain(
       'resolveCompatibleSessionRuntimeEffort(hydrateModel, efRow?.effort ?? null)',
     );
@@ -1293,15 +1237,11 @@ describe('session runtime control wiring', () => {
         body.indexOf('return await apply'),
       );
     }
-    // recoverRemoteRuntimeAxisPersistence, which holds this fence, moved into sessionRuntimeAxisSettings.ts.
     expect(`${registerSource}\n${runtimeAxisSettingsSource}`).toContain(
       'if (!sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) return;',
     );
   });
 
-  // Guard tier: archive/delete and settings share the route lock. A picker may
-  // stage an archived task, but automatic changes and send-time application must
-  // still stop before recreating runtime state. The old guard rejected all three.
   it('allows only user picker staging on archived tasks inside the shared route lock', () => {
     const setModel = setModelSource();
     const terminalGuard = setModel.indexOf("runtimeStatus.status !== 'active'");
@@ -1326,7 +1266,11 @@ describe('session runtime control wiring', () => {
     expect(stage).toBeGreaterThan(body.indexOf('resolveSessionRuntimeAxes('));
     expect(stage).toBeLessThan(body.indexOf('prepareModelWindowSwitch('));
     expect(stage).toBeLessThan(body.indexOf('applyRuntimeSetModelChange({'));
-    const early = body.slice(body.indexOf('// A picker click'), body.indexOf('const axisPatch:'));
+    const earlyStart = body.indexOf(
+      "if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&",
+    );
+    expect(earlyStart).toBeGreaterThan(-1);
+    const early = body.slice(earlyStart, body.indexOf('const axisPatch:', earlyStart));
     expect(early).toContain('!internalOptions.applyingUserSelectionOnSend');
     expect(early).toContain('pendingUntilSend: true');
     expect(early).toContain('markRemoteSettingPersistedInsideHandler(response)');
@@ -1339,18 +1283,17 @@ describe('session runtime control wiring', () => {
 
   it('carries the Pi thinking intent through every staged selection replay', () => {
     const body = setModelSource();
-    const early = body.slice(body.indexOf('// A picker click'), body.indexOf('const axisPatch:'));
-    // 点选暂存：intent 必须带上思考意图，否则发送时回放会丢档位。
+    const earlyStart = body.indexOf(
+      "if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&",
+    );
+    expect(earlyStart).toBeGreaterThan(-1);
+    const early = body.slice(earlyStart, body.indexOf('const axisPatch:', earlyStart));
     expect(early).toContain('{ thinking: atomicSelection.thinking }');
-    // 发送回放 / deferred 结算另两条重建链也不能丢。
     expect(registerWithRuntimeSelectionSource).toContain('{ thinking: intent.thinking }');
     expect(runtimeControlSettlementSource).toContain('{ thinking: pending.thinking }');
     expect(
       registerWithRuntimeSelectionSource.split('{ thinking: atomicSelection.thinking }').length,
     ).toBeGreaterThanOrEqual(3);
-    // 回合中延期（deferLockedSelection）的两条登记都要暂存思考意图：只靠结算侧回放
-    // pending.thinking 不够，登记时不写就恒为 undefined，原症状会在「回合中切模」
-    // 场景原样复现。
     const defer = body.slice(
       body.indexOf('const deferLockedSelection = async () =>'),
       body.indexOf('if (runtimeStatus.remoteHostId && isSessionInTurn(sessionId)) {'),
@@ -1360,13 +1303,9 @@ describe('session runtime control wiring', () => {
     expect(
       defer.split('{ thinking: atomicSelection.thinking }').length - 1,
     ).toBeGreaterThanOrEqual(2);
-    // 非 Pi 引擎绝不能收到 thinkingEnabled（只有 Pi 的 set_model 会消费它）。
     expect(registerWithRuntimeSelectionSource).toContain(
       "runtimeAgentKind === 'pi' && atomicSelection?.thinking !== undefined",
     );
-    // 提交写入镜像后同步本机 renderer 记忆：renderer 的全量快照才会带上该选择，
-    // 镜像里的钉子得以撤销（否则会长期压住被控端后来的显式改动）。
-    // register.ts passes the moved closure to the agent switch deps.
     expect(handlerBody(registerSource, 'const agentSwitchDeps:', 'bootstrapSwitchedSession:'))
       .toContain('rememberThinkingIntent: createRememberThinkingIntent({ broadcastToAllWindows }),');
     const rememberThinking = handlerBody(
@@ -1392,26 +1331,18 @@ describe('session runtime control wiring', () => {
     expect(body).not.toContain('prepareNativeSessionRecovery(');
     expect(body).toContain('codexAuthInjection: getCodexProxyAuthInjectionState()');
     expect(body).toContain('confirmedTargetPressure:');
-    // Saved automation routes accept the documented smaller-window handoff;
-    // Agent catalog refreshes must still request confirmation.
     expect(body).toContain('internalOptions.applyingUnattendedSelection === true && localWindowRebuild');
     expect(body.match(/\| unattendedWindowRebuild \|\|/g)).toHaveLength(2);
-    // Node Host uses the same scheduler port; dropping this internal option there
-    // would reintroduce the unattended confirmation failure on the Host path.
     expect(hostRuntimeSelectionSource).toContain(
       "...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),",
     );
     expect(body).toContain('internalOptions.applyingUserSelectionOnSend === true');
     expect(body).toContain('if (atomicSelection.effort !== null)');
-    // The agent switch deps' selectSameAgentModel (register.ts binds it from this file).
     expect(runtimeSelectionLandingSource).toContain(
       'sessionLockHeld: true, applyingUserSelectionOnSend: applyNow',
     );
   });
 
-  // Regression: desktop persisted effort before the rejected runtime IPC, while
-  // Mobile rejected the whole action. Archived axes must acknowledge persistence
-  // without restoring the runtime stores cleared by archive cleanup.
   it('saves archived effort and Fast without recreating runtime state, and rejects deleted tasks', () => {
     const effort = handlerBody(
       registerWithAxisBodiesSource,
@@ -1510,7 +1441,6 @@ describe('session runtime control wiring', () => {
       'runtime selection was not changed',
     );
 
-    // The fallback is in sessionRuntimeFallback.ts; register.ts assembles it.
     expect(registerSource).toContain('const maybeApplySessionRuntimeFallback = createSessionRuntimeFallback<Session>({');
     const fallback = handlerBody(
       runtimeFallbackSource,
@@ -1558,7 +1488,6 @@ describe('session runtime control wiring', () => {
   });
 
   it('clears fixed-effort overrides from lazy bootstrap and the bridge effort store', () => {
-    // bootstrapSession starts on the override through the shared step in sessionRuntimeControl.ts.
     expect(registerSource).toContain('const runtimeOverride = applySessionRuntimeOverrideForStart(o, groupDecidesSource);');
     expect(runtimeControlSource).toContain('o.effort = runtimeOverride.effort ?? undefined;');
     expect(registerWithRuntimeSelectionSource).toContain('setSessionEffort(session.id, runtimeOverride.effort);');
@@ -1584,7 +1513,6 @@ describe('session runtime control wiring', () => {
     expect(runtimeControlSource).toContain('runtimePending: control.pending');
     expect(runtimeControlSource).toContain("effort: effective.effort ?? '',");
   });
-  // persists Pi runtime-verified windows without catalog replacement: covered by the executable sessionEventPipeline tests.
 
   it('counts fallback eligibility across the whole interrupted-turn episode', () => {
     expect(autoResumeHooksSource).toContain(
@@ -1593,7 +1521,6 @@ describe('session runtime control wiring', () => {
   });
 
   it('records failed fallback routes without allowing stale owner work to mutate state', () => {
-    // The fallback is in sessionRuntimeFallback.ts; register.ts assembles it.
     expect(registerSource).toContain('const maybeApplySessionRuntimeFallback = createSessionRuntimeFallback<Session>({');
     const fallback = handlerBody(
       runtimeFallbackSource,
@@ -1609,11 +1536,9 @@ describe('session runtime control wiring', () => {
     expect(fallback).toContain('await withSendToSessionLock(sessionId, async () => {');
     expect(fallback).toContain("if (runtimeStatus?.status !== 'active') return;");
     expect(fallback).toContain('recordFailedSessionRuntimeFallbackCandidate(');
-    // The committed-switch regression exercises the generation used to advance candidates.
   });
 
   it('rehydrates a cold Pi runtime before model-window assessment', () => {
-    // register.ts still binds it before the agent switch deps; the binding's text is in the moved file.
     expect(handlerBody(
       registerSource,
       'const rehydrateColdPiRuntimeForWindowVerification = createColdPiRehydrationBinding({',
@@ -1627,12 +1552,9 @@ describe('session runtime control wiring', () => {
     const rolloverWiring = handlerBody(
       registerSource,
       'contextOverflowRolloverHolder = createContextOverflowRollover({',
-      // The service is assembled through pendingCredentialSwitchAssembly.ts at the same place.
       'const pendingCredentialSwitchService = createPendingCredentialSwitchService({',
     );
 
-    // The flow itself lives in coldPiRehydration.ts so its failure paths can be executed
-    // in unit tests (#5508); register.ts only wires DB, probe and bootstrap into it.
     expect(coldPiRehydrationSource).toContain("row.agentKind !== 'pi'");
     expect(rehydrate).toContain('resumeSessionId: row.sdkSessionId');
     expect(rehydrate).toContain('bootstrapSession: (createOpts) => bootstrapSession(createOpts)');
@@ -1647,15 +1569,11 @@ describe('session runtime control wiring', () => {
     const apply = setModel.indexOf('await applyRuntimeSetModelChange({');
     expect(rehydrateCall).toBeGreaterThan(-1);
     expect(rehydrateCall).toBeLessThan(apply);
-    // The user-facing message is assembled by the diagnostics helper (#5508); the
-    // established prefix still lives there so copy and remote clients keep matching.
     expect(setModel).toContain('reportColdPiRehydrationFailure(');
     expect(coldPiRehydrationFailureSource).toContain('Pi current runtime could not be verified');
   });
 
   it('surfaces why a cold Pi rehydration failed instead of swallowing the error (#5508)', () => {
-    // Every fail-closed branch carries a category (executed for real in
-    // coldPiRehydration.test.ts); probe/lookup/options/bootstrap stages keep their cause.
     for (const category of ['session-row-missing', 'not-local-pi', 'native-session-missing', 'working-dir-missing']) {
       expect(coldPiRehydrationSource).toMatch(new RegExp(`new ColdPiRehydrationError\\(\\s*'${category}'`));
     }
@@ -1670,20 +1588,13 @@ describe('session runtime control wiring', () => {
     const catchBlock = setModel.slice(rehydrateCall, setModel.indexOf('rehydratedColdPiRuntime = liveSessionBeforeRouteChange;'));
     expect(catchBlock).toContain('} catch (error) {');
     expect(catchBlock).not.toContain('} catch {');
-    // Only the "not live after bootstrap" case still goes through the fail-closed
-    // reporter, which logs the full reason and throws the IPC error with a safe detail.
-    // The rehydration catch itself degrades and continues (dead stored route must not
-    // dead-lock the session); the full reason stays in the main log.
     expect(catchBlock.match(/reportColdPiRehydrationFailure\(/g)).toHaveLength(1);
     expect(catchBlock).toContain("new ColdPiRehydrationError('runtime-not-live'");
     expect(catchBlock).toContain('log,');
     expect(catchBlock).toContain('throwIpcError,');
     expect(catchBlock).toContain("coldPiRehydrationOutcome === 'fail-closed'");
-    // The error code and fail-closed outcome remain only for the non-degrade branch.
     expect(catchBlock.match(/localModelWindowSwitchErrorCode\('MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN'\)/g)).toHaveLength(1);
 
-    // Raw reasons (which may carry local paths or stderr) stay in the main log; the IPC
-    // message only carries the category and the name/code-based detail.
     const fieldsStart = coldPiRehydrationFailureSource.indexOf('function logColdPiRehydrationFields(');
     expect(fieldsStart).toBeGreaterThan(-1);
     const fields = coldPiRehydrationFailureSource.slice(fieldsStart);
@@ -1704,10 +1615,6 @@ describe('session runtime control wiring', () => {
 
   it('keeps the model switch alive when cold Pi rehydration fails (dead stored route)', () => {
     const setModel = setModelSource();
-    // 存量 BYOM 路由已死（provider 被删/不再提供该模型）时冷启动 bootstrap 必然
-    // fail-closed 失败；恢复失败若拒绝切模，发送与切模互相锁死（会话永久卡死）。
-    // catch 必须降级：只记日志，并与「跳过核实」同款语义置位，让目标路由由下一次
-    // 发送懒创建；闸门对未知当前窗口 fail-open 放行热切。
     const rehydrateCall = setModel.indexOf('await rehydrateColdPiRuntimeForWindowVerification(sessionId)');
     const postRehydrate = setModel.indexOf(
       'liveSessionBeforeRouteChange = maker.getSession(sessionId);',
@@ -1725,22 +1632,15 @@ describe('session runtime control wiring', () => {
 
   it('skips the cold Pi window rehydration when the live usage leaves the target headroom', () => {
     const setModel = setModelSource();
-    // 冷启动核实(2~3s)必须经预检：目标窗口对**已知占用**有余量时不再拉起运行时，
-    // 路由照常落定、下一次发送按目标窗口懒重建；danger/overflow 仍走原核实路径。
     const pressurePreflight = setModel.indexOf('shouldSkipColdPiWindowRehydration({');
     const rehydrate = setModel.indexOf(
       'await rehydrateColdPiRuntimeForWindowVerification(sessionId)',
     );
     expect(pressurePreflight).toBeGreaterThan(-1);
     expect(pressurePreflight).toBeLessThan(rehydrate);
-    // 占用只能取 runtime 关闭时固化的 live 读数：sessions.context_tokens 可能因
-    // 中断 / 崩溃低报，拿它判「有余量」会绕过缩窗交接（Greptile P1）。
     const liveUsageRead = setModel.indexOf('getSessionLastLiveUsage(sessionId)');
     expect(liveUsageRead).toBeGreaterThan(-1);
     expect(liveUsageRead).toBeLessThan(pressurePreflight);
-    // 预算必须在预检之前读到，且预检比较的目标窗口必须带预算：否则小预算任务会拿
-    // 目录默认大窗证明「有余量」，跳过冷启动核实和切换后的最终窗口校验，既有上下文
-    // 直接落进过载窗口（Greptile P1，2026-09-22）。
     const budgetRead = setModel.indexOf('await readStoredSessionContextWindowBudget(sessionId)');
     const targetWindowResolve = setModel.indexOf('const coldPiTargetContextWindow');
     expect(budgetRead).toBeGreaterThan(-1);
@@ -1749,13 +1649,11 @@ describe('session runtime control wiring', () => {
     expect(
       setModel.slice(targetWindowResolve, pressurePreflight).includes('sessionContextWindowBudget'),
     ).toBe(true);
-    // 预算只读一次，预检与后续的缩窗闸门共用同一个值（同一锁内不可能变化）。
     expect(
       setModel.split('await readStoredSessionContextWindowBudget(sessionId)').length - 1,
     ).toBe(1);
     expect(setModel).toContain('set-model: skipped cold Pi window verification');
     expect(setModel).toContain('coldPiRouteWithoutLiveWindowCheck = true;');
-    // 终态活进程核验必须同步跳过，否则只是换成 'Pi target runtime could not be verified'。
     const finalBlockStart = setModel.indexOf('const piSessionAfterRouteChange =');
     const finalVerification = setModel.indexOf(
       'Pi target runtime could not be verified',
@@ -1766,7 +1664,6 @@ describe('session runtime control wiring', () => {
     expect(setModel.slice(finalBlockStart, finalVerification)).toContain(
       '!coldPiRouteWithoutLiveWindowCheck',
     );
-    // 固化点：每个会话关闭时先记 live 用量，再走关闭清理。
     const closeCaptureLine = 'rememberSessionLastLiveUsage(session.id, session.getUsageSnapshot?.());';
     const closeCapture = registerSource.indexOf(closeCaptureLine);
     const closeHook = registerSource.indexOf(
@@ -1850,9 +1747,6 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain(
       "runtimeAgentKind !== 'pi' &&\n          confirmedContextWindow !== targetContextWindow",
     );
-    // #6509: 确认窗口与核实目标不一致时（目标未知或目录刷新后已变化），重放同一条确认永远不会成功。
-    // 必须给出可操作的窗口错误码，发送边界才能停止重放同一条挂起意图；这里守住这个映射，
-    // 防止退回成一律 INVALID_PARAMS。
     expect(setModel).toContain("'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',");
     expect(setModel).toContain(
       'confirmed context window ${confirmedContextWindow} does not match the verified target window ${targetContextWindow ?? \'unknown\'} for model "${model}"',
@@ -1885,10 +1779,6 @@ describe('session runtime control wiring', () => {
     expect(gate).toBeGreaterThan(-1);
     expect(gate).toBeLessThan(setModel.indexOf('await applyRuntimeSetModelChange({'));
     expect(refusal).toBeGreaterThan(gate);
-    // Guard-tier wiring contract: the gate lives in a closure too large to invoke in isolation.
-    // If the refusal stops going through describeModelWindowGateFailure, remote owners are back to
-    // an unactionable "could not be verified" with nothing in the log. Fixed prefixes: existing
-    // copy and log matching depend on them.
     expect(setModel).toContain("'Pi final context window could not be verified'");
     expect(setModel).toContain("'target context window or current usage could not be verified'");
     expect(setModel).toContain('(${windowGateFailure.category}: ${windowGateFailure.detail}); runtime selection was not changed`');
@@ -2060,10 +1950,6 @@ describe('session runtime control wiring', () => {
   });
 });
 
-// Guard tier: the scheduled startup owner assertion protects an asynchronous account switch.
-// Start before the automation preference holder: the buggy snapshot lived just
-// above the bootstrap holder assignment, so a block anchored on that assignment
-// would have skipped the exact line the guard is meant to catch.
 const WIRING_START = 'prepareScheduledModelPreferencesHolder = async';
 const WIRING_ANCHOR = 'scheduledSessionBootstrapHolder = createScheduledSessionBootstrap(';
 const WIRING_END = 'let recoverRenamedSessionModelOnSend';
@@ -2082,30 +1968,16 @@ describe('scheduled session bootstrap wiring', () => {
   });
 
   it('forwards the owner assertion into the startup funnel', () => {
-    // Losing this forwarder would silently downgrade the guard to the single
-    // entry check, so an account switch inside the funnel could create the task
-    // under the new owner instead of aborting.
     expect(wiringBlock()).toContain(
       'bootstrapSession(options as MakerSessionCreateOpts, assertAccess)',
     );
   });
 
   it('never snapshots the data owner for automations at registration time', () => {
-    // A snapshot evaluated once while the handlers register is the bug: the app
-    // session commit that restores the account can land later, so it stays stale
-    // and every automation fails until the app restarts. Assert on the wiring
-    // block, not on a variable name: any `const`/`let` shape that captures the
-    // scope here reintroduces the same failure.
     expect(wiringBlock()).not.toContain('captureDataOwnerBroadcastScope');
   });
 });
 
-
-// Recovery assembly guard: execute the actual Desktop callbacks, not a copy
-// of their bodies or a mock of the recovery deps. Covers owner/DB fences and
-// persistence-before-projection before these closures become host ports.
-// Minimal failures: changed owner across an await, or a card write failing
-// after context.rebuild committed. Ordinary factory tests replace these deps.
 async function recoveryAssembly<Result = Record<string, (...args: unknown[]) => unknown>>(bindings: Record<string, unknown>) {
   let rowReader: ts.VariableStatement | undefined;
   let assembly: ts.ExpressionStatement | undefined;
@@ -2121,9 +1993,6 @@ async function recoveryAssembly<Result = Record<string, (...args: unknown[]) => 
   if (!rowReader || !assembly || !hintReader) throw new Error('Desktop recovery assembly is missing');
   const code = ts.transpileModule(`let contextOverflowRolloverHolder;\n${rowReader.getText(registerAst)}\n${hintReader.getText(registerAst)}\n${assembly.getText(registerAst)}\nreturn contextOverflowRolloverHolder;`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, removeComments: true } }).outputText;
-  // Load newly extracted production functions from their real imports. Existing
-  // Desktop IO remains injected. This same guard runs unchanged before/after
-  // extraction and never recreates the extracted implementation in the test.
   for (const statement of registerAst.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
     const named = statement.importClause?.namedBindings;
@@ -2161,16 +2030,11 @@ function recoveryFixture() {
     log: { info: vi.fn(), warn: vi.fn(() => { order.push('warn'); }) },
     isHeadlessGhostSetupTurn: () => false, bindingStore: { findByTarget: () => null },
     needsSubscriptionAccountHandoff: vi.fn(), remoteBackgroundInvoke: vi.fn(),
-    // These ordering tests do not select an account. Keep the projection ports
-    // injected so source extraction cannot cold-load the subscription runtime
-    // inside a timed test; account handoff is exercised by runtime.test.ts.
     dbToMakerEngineKind: (x: unknown) => x,
     applySessionRuntimeOverrideForStart: vi.fn(), readProviderGroupBinding: vi.fn(),
     readCodexThreadStorageReadOnly: vi.fn(async () => ({ rolloutPath: '/fixture/history' })),
     classifyCodexHistoryOversized: vi.fn(async () => 'healthy'),
     DEFAULT_MODEL_COMPACTION_PCT: 80, getActiveCatalog: vi.fn(), dbToMakerAgentKind: (x: unknown) => x,
-    // This fixture checks recovery ordering and ownership, independent of the
-    // device/provider catalogue used to size a replay.
     resolveConfiguredContextWindow: vi.fn(), resolveDesktopHandoffWindow: vi.fn(async () => null),
     listMessagesForAgentHandoff: vi.fn(),
     listBotRecallSessionIds: vi.fn(), COMPANION_SESSION_IDS_LIMIT: 10,
@@ -2221,24 +2085,18 @@ describe('local-application visible task host', () => {
       getDbClient: () => ({ drizzle: { select: () => query } }), sessions: {}, eq: vi.fn(),
       persistSessionFields: vi.fn(async () => {}), wireSessionToIpc: vi.fn(), broadcastSessionCreated: vi.fn(),
       agentHandoffPending: { consume: vi.fn() },
-      // Real resolver and host capability: an ordinary claude-code task would get the cindy_helper route.
       resolveAgentSendToSessionHint, options: { supportsRemoteSessionHandoff: true },
     };
     new Function(...Object.keys(bindings), code)(...Object.values(bindings));
     const session: Record<string, unknown> = { id: 'local', close: vi.fn() };
     const localMaker = { getSession: () => undefined, createSession: vi.fn(async () => session) };
     const opened = await factory!(localMaker).open({ id: 'local', agentKind: 'claude-code', providerId: 'p' });
-    // PR #11894 review: LOCAL_AGENT_CLIENT replaces the MCP set with the application's endpoint,
-    // so cindy_helper is never mounted and no route may be projected for this task.
     expect(opened).toBe(session);
     expect(opened.sendToSessionHint).toBeUndefined();
   });
 });
 
 describe('Desktop recovery assembly ordering and fences', () => {
-  // L343 / guard: run the register.ts binding and the real claim/settlement and
-  // queue. Adapter-only coverage cannot distinguish a removed Session binding
-  // from the same instance advancing after a terminal has been attributed.
   it.each(['current', 'instance removed', 'generation advanced'] as const)(
     'hands off a claimed oversized terminal without attributing a stale turn (%s)',
     async (mode) => {
@@ -2325,8 +2183,6 @@ describe('Desktop recovery assembly ordering and fences', () => {
         };
         const claim = claimContextRecoveryTerminal(ports, input);
         expect(claim).toBe('claimed');
-        // Model liveness changing before settlement of the already attributed
-        // terminal. The vendor and binding registry are fixture ports.
         expect(deferContextRecoveryTerminal(ports, input, claim, () => {
           if (mode === 'instance removed') live = undefined;
           if (mode === 'generation advanced') generation += 1;
@@ -2361,16 +2217,11 @@ describe('Desktop recovery assembly ordering and fences', () => {
     const hint = { agentKind: 'claude-code', supportsRemote: true };
     (h.bindings.maker as { getSession: ReturnType<typeof vi.fn> }).getSession.mockReturnValue({ sendToSessionHint: hint });
     expect(deps.sendToSessionHint('s')).toBe(hint);
-    // PR #11894 review: the send transaction applies a pending engine switch before dispatch, so the
-    // old runtime's route would point the next engine (Pi, or a plugin engine without cindy_helper)
-    // at the wrong or a missing tool. Queued dispatch reads the same predicate.
     h.pendingSwitch.set('s', { targetAgentKind: 'acp' });
     expect(deps.sendToSessionHint('s')).toBeUndefined();
-    // A steer reaches the running runtime without the send transaction's switch, so it keeps the route.
     expect(deps.sendToSessionHint('s', 'live')).toBe(hint);
     h.pendingSwitch.set('s', { targetAgentKind: 'pi' });
     expect(deps.sendToSessionHint('s')).toBeUndefined();
-    // A same-engine model/provider selection (SET_MODEL) keeps the identical helper route.
     h.pendingSwitch.set('s', { targetAgentKind: 'claude-code', sameAgentSelection: true });
     expect(deps.sendToSessionHint('s')).toBe(hint);
     expect(registerSource).toMatch(/new AgentInputCoordinator\(\{\s*sendToSessionHint: confirmedSendToSessionHint,/);
@@ -2411,17 +2262,12 @@ describe('Desktop recovery assembly ordering and fences', () => {
     expect(h.order).toEqual(['read', 'read', 'commit']);
   });
 
-  // clearError returns a projection object in the real Desktop coordinator.
-  // The void callback contract must ignore it rather than treating it as a Promise.
   it.each(['rebuild', 'rebuild-during-pre-send-auto-resume', 'queued-input'])('keeps %s synchronous when clearError returns a projection', async (entry) => {
     const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
     if (entry === 'rebuild') {
       expect(deps.onRebuilt('s')).toBeUndefined();
       expect(h.order).toEqual(['clear', 'reset']);
     } else if (entry === 'rebuild-during-pre-send-auto-resume') {
-      // Pre-send rebuild for an in-flight auto-resume must reset wire notes
-      // without calling clearError, which cancels/supersedes that retry's own
-      // pendingAutoResumeRecoveries and autoResumeAttemptToken.
       (h.coordinator as Record<string, unknown>).hasInFlightPreSendAutoResume = vi.fn(() => true);
       expect(deps.onRebuilt('s')).toBeUndefined();
       expect(h.order).toEqual(['reset']);

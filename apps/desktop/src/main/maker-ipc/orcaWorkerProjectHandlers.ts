@@ -28,7 +28,6 @@ interface WorkerProjectHandlerDeps<Event, Owner> {
   log: { warn(message: string, meta: Record<string, unknown>): void };
 }
 
-/** Project IPC adapters on the Lead computer. Legacy requests retain their wire semantics. */
 export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: string }>(
   deps: WorkerProjectHandlerDeps<Event, Owner>,
 ) {
@@ -57,7 +56,6 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
     ) {
       throwIpcError('INVALID_PARAMS', 'Absolute project directory required');
     }
-    // A project change reads only its target; the renderer retains this opening's list.
     const context =
       typeof directory === 'string'
         ? await deps.probe(directory, true)
@@ -69,7 +67,7 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
   async function label(event: Event, workerSessionId: unknown) {
     if (deps.isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local project UI required');
     const { lead: worker, owner } = await workerProjectLead(event, workerSessionId);
-    if (worker.orcaRole !== 'worker') return null;
+    if (worker.orcaRole !== 'worker' || worker.workspaceKind === 'dialogue') return null;
     const team = await deps.getTeamByWorkerSession(worker.id);
     if (!team) return null;
     const { lead } = await workerProjectLead(event, team.leadSessionId);
@@ -88,20 +86,26 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
     return sameProject ? null : { name: path.basename(workerBase), path: workerBase };
   }
 
-  // Parse only the local project extension; callers retain legacy request parsing and
-  // lifecycle dispatch, and invoke remember only after successful Worker creation.
   async function workerProjectOptions(
     event: Event,
     id: string,
     body: Record<string, unknown>,
   ) {
     const requested =
+      body.workerDialogue !== undefined ||
       body.worktree !== undefined ||
       body.projectPath !== undefined ||
       (body.workingDir !== undefined && !body.executionDeviceId);
     if (!requested) return { fields: {}, remember: async () => {} };
     const { lead, owner } = await workerProjectLead(event, id);
     const remote = deps.isDeviceLinkInvoke();
+    if (body.workerDialogue !== undefined) {
+      if (body.workerDialogue !== true || body.workingDir !== undefined
+        || body.projectPath !== undefined || body.worktree !== undefined
+        || body.executionDeviceId !== undefined)
+        throwIpcError('INVALID_PARAMS', 'Worker dialogue requires local execution without project or worktree options');
+      return { fields: { workerDialogue: true as const }, remember: async () => {} };
+    }
     if (body.executionDeviceId)
       throwIpcError('INVALID_PARAMS', 'Worker project options require local execution');
     if (

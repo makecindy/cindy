@@ -1,5 +1,4 @@
 import type { PluginDetailModel } from "./pluginDetailModel";
-/** Status belongs to the smallest surface it blocks; independent scopes can coexist. */
 export function pluginDetailNotices(model: PluginDetailModel) {
   const fresh = !["offline", "loadFailed", "loading"].includes(
     model.status ?? "",

@@ -1,8 +1,3 @@
-/**
- * model-visibility-mirror 单测 —— renderer 镜像到 main 的可见性 override 缓存。
- * 覆盖:整表替换、脏数据过滤、key 维度命中、未设 ⇒ undefined(回落目录默认)、重置。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isModelVisible, type ProviderView } from '@cindy/model-providers';
 
@@ -23,8 +18,6 @@ afterEach(() => {
 });
 
 describe('model-visibility-mirror', () => {
-  // A bulk mobile reply must omit a suspended source's model IDs even when every model
-  // has an explicit preference. Missing enabled models still need their saved hidden flag.
   it('scopes picker preferences while preserving the complete settings snapshot', () => {
     const prefs = { 'codex:off:many:models': true, 'codex:off:old:model': false, 'codex:on:old:model': false };
     setModelVisibilityMirror(prefs);
@@ -48,7 +41,6 @@ describe('model-visibility-mirror', () => {
     });
     expect(getModelVisibilityOverride('claude-code', 'xd', 'gpt-5.5')).toBe(false);
     expect(getModelVisibilityOverride('codex', 'openai', 'gpt-5.5')).toBe(true);
-    // 维度不同(agent/provider)不串
     expect(getModelVisibilityOverride('codex', 'xd', 'gpt-5.5')).toBeUndefined();
     expect(getModelVisibilityOverride('claude-code', 'openai', 'gpt-5.5')).toBeUndefined();
   });
@@ -174,7 +166,7 @@ describe('initialized model visibility policy', () => {
 
   it('invalidates on policy-only changes, rejects stale-owner policy, and clears at account boundary', () => {
     const notify = vi.fn();
-    setModelVisibilityMirror({}); // Older renderer retains its legacy default semantics.
+    setModelVisibilityMirror({});
     expect(syncModelVisibilityMirror({}, notify, { fallback: false, followCatalogKeys: [] })).toBe(true);
     expect(syncModelVisibilityMirror({}, notify, { fallback: false, followCatalogKeys: [] })).toBe(false);
     expect(notify).toHaveBeenCalledOnce();
@@ -208,7 +200,7 @@ describe('model visibility synchronization readiness', () => {
     setModelVisibilityMirror({}, { fallback: false, pending: true });
     await Promise.resolve();
     expect(done).not.toHaveBeenCalled();
-    expect(getModelVisibilityMirrorSnapshot([], true)).toEqual({}); // local catalog can bootstrap
+    expect(getModelVisibilityMirrorSnapshot([], true)).toEqual({});
     expect(() => getModelVisibilityMirrorSnapshot()).toThrow('MODEL_VISIBILITY_NOT_READY');
     setModelVisibilityMirror({ 'pi:xd:kept': true, 'pi:xd:off': false }, { fallback: false });
     await waiting;

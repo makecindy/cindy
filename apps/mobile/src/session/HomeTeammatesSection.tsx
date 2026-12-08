@@ -2,16 +2,6 @@ import { HomeReadingRow } from './HomeReadingRow';
 import { TEAMMATE_AVATAR, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
-/**
- * 任务首页顶部的「伙伴」段（对照桌面 TeammatesSection.tsx 与 2026-10-24 手机「A+B 合一」定稿）：
- * 展开 = 伙伴行（CompanionListRow，默认 3 位，多了「显示全部」）；
- * 收起默认显示原有头像条；用户关闭「收起时显示头像」后只保留段头。两个选择分别按账号记住。
- * 伙伴与群聊按最近活动混排；不跟随顶栏的电脑范围筛选（与桌面一致）。手机没有单独的伙伴首页，
- * 搜索时本段只列出名字匹配的伙伴与群聊。只在首页（有共享伙伴名册）出现；没有伙伴也没有能新建的
- * 电脑时保留紧凑的邀请入口。
- * Android 把首页列表挂到根节点渲染（ResidentHomeList），所以名册与路由的导航上下文要在路由里取，
- * 再由本段重新提供。
- */
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { Keyboard, ScrollView, StyleSheet, View } from 'react-native';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
@@ -50,15 +40,12 @@ import { useTeammateNavigation } from './useTeammateNavigation';
 import { getHomeViewSession, useRetainedHomeState } from './homeViewSession';
 import type { HomeTeammatesViewMode } from './homeViewPreferenceStore';
 
-/** Desktop previews five in a 260px sidebar; three keeps the first screen of tasks on a phone. */
 export const HOME_TEAMMATE_PREVIEW_LIMIT = 3;
-/** A smaller portrait inside a full touch target, with room for the corner dot. */
 const STRIP_AVATAR_SIZE = TEAMMATE_AVATAR.strip;
 const STRIP_CELL_WIDTH = TEAMMATE_AVATAR.stripTarget;
 const SHOW_ALL_ROW_HEIGHT = 48;
 const ADD_ROW_HEIGHT = 64;
 
-/** Read at the route: the list may be drawn above the route (Android's resident home list). */
 export function useHomeTeammatesSectionContext() {
   const navigation = useContext(NavigationContext);
   const route = useContext(NavigationRouteContext);
@@ -68,21 +55,15 @@ export function useHomeTeammatesSectionContext() {
 
 export function HomeTeammatesSection({ context, active, refreshKey, visible, query, viewMode = 'list', onChangeViewMode, showCollapsedAvatars, onChangeShowCollapsedAvatars, showFooter, push, swipeRegistry, runDisclosure, prepareDisclosure }: {
   context: ReturnType<typeof useHomeTeammatesSectionContext>;
-  /** The home is the screen in front. */
   active: boolean;
-  /** Changes on each manual home refresh; the section then re-reads its cloud companions. */
   refreshKey: number;
-  /** Hidden while filtering or browsing archived tasks; the hooks stay mounted. */
   visible: boolean;
-  /** The home search text: lists every matching teammate, expanded, without create entries. */
   query: string;
-  /** Full-width hairline under the section, unless the next block draws its own top line. */
   showFooter: boolean;
   viewMode?: HomeTeammatesViewMode;
   onChangeViewMode?(mode: HomeTeammatesViewMode): void;
   showCollapsedAvatars: boolean;
   onChangeShowCollapsedAvatars?(value: boolean): void;
-  /** Embedded lists close their modal drawer before dispatching the route. */
   push?: ReturnType<typeof useGuardedPush>;
   swipeRegistry?: SwipeRowRegistry;
   runDisclosure(apply: () => void): void;
@@ -117,7 +98,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const focused = useIsFocused() && active;
   const { roster, groups } = shared;
   const cloud = useCloudCompanionHome(focused && visible);
-  // One row per companion (cloud-companions.md).
   const items = useMemo(() => cloud.supported ? cloudCompanionRows(roster.items, cloud.actors, cloud.deviceNames) : roster.items,
     [cloud.actors, cloud.deviceNames, cloud.supported, roster.items]);
   const listedCompanions = roster.items.map(row => `${row.key}\t${row.item.revision}`).sort().join('\n');
@@ -139,12 +119,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     items, isOnline: roster.isOnline, connectionState: roster.connectionState, quietPresence, onSelect: openTeammate, activities,
     groups: showGroups ? { items: groups.items, isOnline: groups.isOnline, onSelect: openGroup } : undefined,
   });
-  // The store answer is the account's choice; the local copy flips inside the disclosure window
-  // and never carries over to another account.
   const [local, setLocal] = useState<{ owner: string; collapsed: boolean } | null>(null);
   const owner = navigation.owner;
   const stored = local?.owner === owner ? local.collapsed : navigation.teammatesCollapsed;
-  // Search results are always rows; the stored fold and display mode return when search clears.
   const effectiveViewMode: HomeTeammatesViewMode = search ? 'list' : viewMode;
   const collapsed = stored && !search;
   const collapsedAvatars = effectiveViewMode === 'list' && collapsed && showCollapsedAvatars;
@@ -153,7 +130,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const [showAll, setShowAll] = useRetainedHomeState(getHomeViewSession(), 'teammatesShowAll', false);
   const preview = search ? entries : entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT);
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
-  // Any avatar can scroll out of view, so the header summarizes the entire strip.
   const summaryOnHeader = collapsed || showStrip;
   const summaryEntries = summaryOnHeader ? entries : showAll ? null : extra;
   const { unread, waiting, errorLabel } = useAttentionSummary(visible ? summaryEntries : null, activities, roster.isOnline, groups.isOnline);
@@ -173,15 +149,11 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const { user } = useAuth();
   const canInvite = !!user;
   const showCreate = (canCreate || canInvite) && !search;
-  // One controller for every trigger placement: the first teammate arriving while its form closes
-  // swaps the empty row for the rows, and must not take the form or its receipt with it.
   const creator = useTeammateCreateController({ targets: createTargets, groupTargets: groupCreateTargets,
     preferredDeviceId: navigation.lastTeammate?.deviceId,
     onInvite: canInvite ? () => { Keyboard.dismiss(); openManualChatInvite(); } : undefined,
     onCreated: (host, ref) => { void navigation.openCreatedTeammate(host, ref); },
     onGroupCreated: (host, groupId) => push(botGroupRoute(host, groupId)) });
-  // Keep cached rows during recovery. A lasting failure is surfaced inside the header's
-  // options sheet (retry action) without inserting a notice row or adding permanent header chrome.
   const error = groups.error ?? roster.error ?? cloud.error;
   const errorKey = error === 'CHAT_ENDPOINT_UNAVAILABLE' ? 'groupChat.server.endpointUnavailable'
     : error === 'CHAT_LIST_FAILED' ? 'groupChat.server.loadFailed'
@@ -215,8 +187,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const selectViewMode = useCallback((mode: HomeTeammatesViewMode) => {
     if (!onChangeViewMode) return;
     if (mode === 'icons' && stored && showCollapsedAvatars) {
-      // Previously viewing the collapsed avatar strip: promote to expanded avatar
-      // mode so switching to Avatars does not collapse the strip out of view.
       runDisclosure(() => { setLocal({ owner, collapsed: false }); });
       void setTeammatesCollapsed(false);
     }
@@ -332,7 +302,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     viewMode,
   ]);
   const hasOptions = !search && optionSections.length > 0;
-  // The invitation trigger is independent of device/roster loading; no empty body is reserved.
   const shown = visible && (search ? entries.length > 0 : canInvite || !!error || !(!entries.length && (!canCreate || roster.loading)));
   const title = t('devices.companions.title');
   const create = (trigger: (press: () => void, label: string) => ReactElement) => showCreate
@@ -426,7 +395,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   );
 }
 
-/** Summarize unfinished attention and unread without changing read receipts. */
 function useAttentionSummary(
   entries: readonly TeammateListEntry[] | null,
   activities: ReadonlyMap<string, string>,
@@ -486,8 +454,6 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastRe
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { user } = useAuth();
-  // Observe this companion's receipt, not the cache's global revision. Other
-  // rosters and read acknowledgements need not rerender every strip avatar.
   const readUnread = useCallback(() => isRemoteResourceUnread(user?.id ?? '', deviceId, botId, lastReplyAt),
     [user?.id, deviceId, botId, lastReplyAt]);
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
@@ -572,7 +538,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   addCircleRow: { width: COMPANION_ROW_AVATAR_SIZE, height: COMPANION_ROW_AVATAR_SIZE },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, height: ADD_ROW_HEIGHT, paddingLeft: spacing.lg, paddingRight: spacing.lg },
   addText: { flex: 1, minWidth: 0, color: colors.textSecondary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.regular },
-  // Text column of the rows above (16 inset + 44 avatar + 12 gap).
   moreRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: SHOW_ALL_ROW_HEIGHT,
     paddingLeft: spacing.lg + COMPANION_ROW_AVATAR_SIZE + spacing.md, paddingRight: spacing.lg },
   moreText: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular },

@@ -266,9 +266,12 @@
     "retry": "加载失败，重试",
     "moved": "任务已移动",
     "failed": "无法移动任务。请停止任务，检查目标目录后重试。",
-    "menuItem": "在另一台电脑继续…",
     "otherComputers": "在另一台电脑继续",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "这一轮结束后再移",
+      "description": "这一轮结束后才能移到 {{name}}。可以等它结束，也可以立即停止。"
+    },
     "dialog": {
       "title": "在另一台电脑继续",
       "description": "任务会连同对话和项目文件移到那台电脑，并在那里继续。这台电脑上的任务将变为只读。",
@@ -4429,8 +4432,6 @@
           "apiKeyEditPlaceholder": "保持不变（已保存）",
           "apiKeyHelp": "可选。如果你通过请求头管理认证，可留空。",
           "apiKeySaved": "已保存",
-          "models": "模型",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "显示名称",
           "modelContextWindowPlaceholder": "上下文（tokens）",
           "modelType": "模型类型",
@@ -4947,7 +4948,6 @@
       "wizard": {
         "title": "添加供应商",
         "titleWith": "添加 · {{name}}",
-        "closeAria": "关闭",
         "stepPick": "选择供应商",
         "stepConnect": "连接",
         "stepModels": "选择模型",
@@ -4961,14 +4961,12 @@
           "subscription": "订阅账号"
         },
         "groupApiKey": "更多供应商",
-        "groupCustom": "自定义",
         "metaOAuth": "订阅账号",
         "metaApiKey": "API key",
         "metaNoAuth": "本机 / 自托管 · 无需鉴权",
         "customAction": "没找到？添加自定义",
         "oauthDesc": "在浏览器中登录账号，无需 API key。",
         "deviceOAuthDesc": "使用一次性设备码，在供应商验证页面完成授权",
-        "authorizeInBrowser": "在浏览器中授权",
         "authorizeWithDeviceCode": "使用设备码",
         "copilot": {
           "hostLabel": "GitHub 账号类型",
@@ -7279,7 +7277,8 @@
         "allowInboundAria": "切换是否允许 {{name}} 控制本机",
         "peerControlOff": "对方未允许远程控制",
         "masterOffHint": "需先开启上方总开关",
-        "controllingThisMac": "已连接到 Cindy"
+        "controllingThisMac": "已连接到 Cindy",
+        "identityUntrustedHint": "该设备未通过 Agent-Net 身份验证，连接已被安全拦截。请在该设备的「远程连接」中重新加入 Agent-Net；如仍被拒，可先在本页移除该设备后再重新加入。"
       },
       "toast": {
         "revoked": "已撤销该设备的访问权限",
@@ -7650,7 +7649,8 @@
           "offline": "离线"
         },
         "attention": {
-          "unresponsive": "连接无响应，正在重试"
+          "unresponsive": "连接无响应，正在重试",
+          "identityUntrusted": "Agent-Net 身份未通过验证"
         },
         "relay": {
           "official": "Cindy 中转"
@@ -7961,7 +7961,12 @@
           "agentNet": "支持端到端加密（E2EE）与局域网/P2P 直连优化，延迟更低，并可查看实时连接拓扑、延迟与最近活动。",
           "deviceLink": "始终经中转服务器转发（中转链路不提供端到端加密），适用于特殊网络排查或兼容旧版设备；切换后不展示连接拓扑。",
           "interopNote": "仅影响这台电脑；当两台设备协议不一致时，会自动协商使用双方共同支持的协议。"
-        }
+        },
+        "refused": "这台设备的 Agent-Net 身份被拒绝，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。",
+        "refusedNeedsApproval": "这台设备的 Agent-Net 身份与云端记录不一致，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。请点下方按钮重新加入；若提示需要先移除，请在其他设备的「我的设备」中先移除本机，再回来点「重新加入 Agent-Net」。",
+        "refusedRejoin": "重新加入 Agent-Net",
+        "refusedRejoining": "正在重新加入…",
+        "refusedRejoinRequiresRemoval": "云端仍保留着本机旧的 Agent-Net 身份。请先在其他设备的「我的设备」中移除本机，再回来点「重新加入 Agent-Net」。"
       },
       "sshAccess": {
         "title": "允许我的其他设备通过 SSH 连接这台电脑",
@@ -8232,7 +8237,35 @@
         "activityTasksOnly_other": "当前有 {{count}} 个正在进行的任务。重启更新会暂时中断，更新完成后可在对应任务中点击「继续任务」恢复。",
         "activityTasksAndBackground_one": "当前有 {{count}} 个正在进行的任务，以及后台命令、生成或定时任务。对话任务可在更新后点击「继续任务」恢复，但后台命令与在途生成会被直接中止。",
         "activityTasksAndBackground_other": "当前有 {{count}} 个正在进行的任务，以及后台命令、生成或定时任务。对话任务可在更新后点击「继续任务」恢复，但后台命令与在途生成会被直接中止。",
-        "activityBackgroundOnly": "当前没有进行中的对话任务，但有后台命令、生成或定时任务正在运行，重启会直接中止它们。"
+        "activityBackgroundOnly": "当前没有进行中的对话任务，但有后台命令、生成或定时任务正在运行，重启会直接中止它们。",
+        "cloudHost": {
+          "statusUpdating": "正在更新",
+          "statusBlocked": "暂不能更新",
+          "availableNote": "可从 {{current}} 更新到 {{target}}。更新会重启 Cindy 后台服务，约 1–2 分钟。",
+          "availableNoteNoCurrent": "可更新到 {{target}}。更新会重启 Cindy 后台服务，约 1–2 分钟。",
+          "updatingNote": "正在更新到 {{version}}，期间 Cindy 后台服务会重启。可关闭窗口在后台等待。",
+          "updatingNoteNoVersion": "正在更新，期间 Cindy 后台服务会重启。可关闭窗口在后台等待。",
+          "readFailed": "暂时无法获取更新状态，请稍后重试。",
+          "reasonNotRunning": "云主机开机后才能更新。",
+          "reasonNotDelivered": "云主机交付完成后才能更新。",
+          "reasonExpired": "云主机已到期，续费后才能更新。",
+          "reasonReleaseUnavailable": "暂时取不到新版本，请稍后再试。",
+          "reasonUnsupported": "这台云主机暂不支持在这里更新。",
+          "outcomeUpdated": "已更新到 {{version}}。",
+          "outcomeAlreadyCurrent": "已是最新版本，无需更新。",
+          "outcomeBusy": "有任务正在运行，这次没有更新。",
+          "outcomeNotChanged": "没有更新成功，仍在运行原版本。",
+          "outcomeRolledBack": "新版本没有正常启动，已自动恢复到原版本。",
+          "outcomeFailed": "更新失败，请稍后重试。",
+          "outcomeUnreachable": "暂时连不上这台云主机，请确认它已开机后重试。",
+          "forceUpdate": "仍然更新",
+          "confirmDescription": "将从 {{from}} 更新到 {{to}}。Cindy 后台服务会重启约 1–2 分钟；有任务正在运行时不会更新。",
+          "confirmDescriptionNoCurrent": "将更新到 {{to}}。Cindy 后台服务会重启约 1–2 分钟；有任务正在运行时不会更新。",
+          "forceConfirmDescription": "Cindy 后台服务会立即重启，正在运行的任务会被中断。",
+          "toastUnavailable": "当前无法更新，请重新检查后再试。",
+          "toastResultUnknown": "更新请求可能已经提交，请稍后查看结果。",
+          "toastFailed": "未能提交更新，请稍后重试。"
+        }
       },
       "remotePowerControl": "允许远程休眠与重启",
       "remotePowerControlHint": "默认关闭，防止意外断电或中断运行中的任务。开启后，同账号下的其他设备经二次确认可请求本机休眠或重启；远程唤醒（WOL）无需开启此开关。",
@@ -10044,6 +10077,8 @@
         "agentModelPreferencesDetail": "可读取这台电脑上的模型收藏和最近使用的模型（含推理强度与 Fast 设置），并添加、修改或移除收藏，改动会同步显示在 Cindy 的模型选择器里。在插件里选择的模型不会记入最近使用。不包含你其他电脑上或别人分享给你的模型，也不提供任何凭证。",
         "harnesses": "提供执行引擎：{{names}}",
         "harnessesDetail": "可以在你的任务里读写工作目录、执行命令，并使用与内置 Pi 相同范围的 Cindy 工具。",
+        "byokModelRelay": "使用企业 BYOK 模型：{{names}}",
+        "byokModelRelayDetail": "这些任务引擎可以通过 Cindy 调用企业为你配置的 BYOK 模型。用量计入当前任务，插件拿不到密钥。",
         "runtimeDefaultOn": "对本机所有任务默认生效",
         "runtimeDefaultOnDetail": "可以读取并调整本机所有任务里发给模型的内容，包括系统提示词和对话历史；出错或超时时请求原样发出。停用或卸载该插件后不再生效。",
         "agentErrand": "可以新建任务、执行工作并读取结果",
@@ -12486,6 +12521,7 @@
       "restart": "重启",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "无法启动终端：{{detail}}",
+      "restoreFailed": "未能恢复终端输出。",
       "remoteUnavailableTitle": "远程任务暂不可用",
       "remoteUnavailableDescription": "终端目前仅适用于在此设备上运行的任务。"
     },
@@ -14797,6 +14833,7 @@
       "switchDescription": "从现在起 {{name}} 在「{{device}}」上运行，对话记录一起带过去。工作目录、连接和本机文件留在原来的电脑上。",
       "switchAction": "换到「{{device}}」",
       "switched": "{{name}} 已换到「{{device}}」运行",
+      "operationResultUnknown": "伙伴操作的结果暂未确认。请先刷新状态，再决定是否重试。",
       "switchConflict": "{{name}} 的主力电脑已经变了，这次没有更换",
       "switchOffline": "连接不上，{{name}} 的主力电脑没有变",
       "switchFailed": "未能把 {{name}} 换到「{{device}}」",
@@ -16057,6 +16094,7 @@
         },
         "agent": {
           "completedNoText": "✅ 跑完啦（这一轮 Agent 没说话）",
+          "deliveryUnconfirmed": "尚未确认飞书送达。结果保留在本任务中，请核对原对话和消息回执后再决定是否补发。",
           "runtimeError": "⚠️ Agent 翻车了：{{error}}",
           "sendInternalError": "❌ 内部出 bug 了：{{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key 还没配呢~\n去 desktop 的 Settings → 模型供应商里连接 Cindy AI，再来 ping 我",
@@ -18099,6 +18137,7 @@
       "sharedTurnBusy": "本次消息未发送：运行 Agent 的电脑还在处理上一条消息。请稍后重试。",
       "sharedTurnStopped": "本次消息未发送：运行 Agent 的电脑在发出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
+      "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "replyFailed": "回复未完成",
       "queuedSendRecovery": "上一条消息未发送。点「重试」可原样发送。发送新消息会替换这一条。",
       "retryTitle": "重新发送最后一条消息",
@@ -19500,7 +19539,9 @@
         "version-mismatch": "与服务端协议版本不一致，请升级应用后重试",
         "unstable": "本机连接反复断开又重连，远程操作可能一直超时；请检查网络，或重启 Cindy 后重试",
         "agent-net-relay-down": "本机连不上 Agent-Net 中转，正在重连；对方电脑不是直连时，远程操作会失败"
-      }
+      },
+      "identityUntrusted": "该设备未通过 Agent-Net 身份验证，已暂停同步；请在该设备重新加入 Agent-Net",
+      "openRemoteSettings": "去设置处理"
     },
     "common": {
       "openFolderFailed": "打开文件夹失败",
@@ -19690,7 +19731,8 @@
         "deselect": "取消勾选",
         "menuTrigger": "任务范围",
         "selectedCount_one": "{{count}} 台机器",
-        "selectedCount_other": "{{count}} 台设备"
+        "selectedCount_other": "{{count}} 台设备",
+        "tasksIdentityUntrusted": "{{device}} 未通过 Agent-Net 身份验证，已拒绝连接；请在该设备的「远程连接」中重新加入 Agent-Net"
       },
       "pinned": "置顶",
       "pinnedToggleExpand": "展开置顶",
@@ -20100,7 +20142,6 @@
         "moveToProjectFailed": "移动到项目失败",
         "moveToDialogueDone": "已移到对话",
         "moveToDialogueFailed": "移到对话失败",
-        "moveToProjectRunningBlocked": "任务正在运行，结束后再移动",
         "moveToProjectAttachedBlocked": "任务正在被接管，结束接管后再移动",
         "moveToProjectRemoteUnsupported": "暂不支持移动远程任务",
         "moveToProjectWorktreeBlocked": "该任务的工作目录是 worktree，暂不支持移动到其他项目",
@@ -23386,7 +23427,8 @@
       "remoteDirLabel": "{{device}} 上的工作目录",
       "remoteDirChat": "对话",
       "remoteDirPath": "指定目录",
-      "remoteDirChatHint": "在 {{device}} 上创建对话任务，不绑定项目。",
+      "remoteDirChatHint": "Worker 会在 {{device}} 上用一个自己的新目录工作，不改动任何项目。",
+      "remoteDirProjectHint": "将直接在 {{device}} 的 {{project}} 里修改。其他电脑上暂不支持为 Worker 新建 worktree。",
       "remoteDirPathHint": "在 {{device}} 上检查；不存在时报错，不会换成这台电脑的目录。",
       "remoteDirInvalid": "请输入 {{device}} 上的绝对路径。",
       "errors": {

@@ -161,8 +161,6 @@ const startInput = () => ({
 });
 const start = () => call('start', startInput());
 
-// #15500, unit: exercise the registered DB reader. The bridge mock supplies plain text
-// and cannot detect dropped rich content or a rejected usage-only historical turn.
 it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {
   await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
   const bridge = getRemoteVoiceCallBridge()!;
@@ -191,8 +189,6 @@ it('opens a usage-only rich reply but excludes failed sampling attempts', async 
   expect(outboundFetch).not.toHaveBeenCalled();
 });
 
-// #15509, unit: canned query results cannot distinguish a stored row from a visible reply.
-// Exercise the registered reader against an in-memory database through both playback entries.
 it('only opens replies strictly after the session clear boundary', async () => {
   const db = new DatabaseSync(':memory:');
   const bridge = getRemoteVoiceCallBridge()!;
@@ -229,8 +225,6 @@ it('only opens replies strictly after the session clear boundary', async () => {
   }
 });
 
-// #15509: a hook can start and finish during a DB read. Only a fresh click may
-// synthesize the rewritten answer, even when the first query returns stale text.
 it('discards a reply read overlapping hook eligibility or rewrite persistence', async () => {
   await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
   const bridge = getRemoteVoiceCallBridge()!;
@@ -254,7 +248,6 @@ it('discards a reply read overlapping hook eligibility or rewrite persistence', 
     const checking = runHook();
     await expect(open()).rejects.toThrow('busy');
     expect(speak).not.toHaveBeenCalled();
-    // #15509, unit: a reloaded desktop window has no renderer-side pending flag.
     const desktop = () => call('start-playback', { ...startInput(), messageId: 'history' });
     await expect(desktop()).rejects.toThrow();
     expect(outboundFetch).not.toHaveBeenCalled();
@@ -332,9 +325,6 @@ it('cancels only the matching window and realtime catalog request before fetchin
   expect(outboundFetch).toHaveBeenCalledTimes(2);
 });
 
-// PR #6900 unit: injected model tests missed production credential-store wiring.
-// Exercise real IPC -> catalog -> voice query/synthesis with a legacy display ID,
-// then remove its login. Only the stored ID is read, never an API-key fallback.
 it('uses the saved OpenRouter OAuth connection without exposing its credential to the renderer', async () => {
   const oauth = providerPresetOAuth('openrouter')!;
   const modelId = 'elevenlabs/eleven-v3';
@@ -374,8 +364,6 @@ it('uses the saved OpenRouter OAuth connection without exposing its credential t
   expect(outboundFetch).toHaveBeenCalledTimes(2);
 });
 
-// PR #6768 unit regression: model discovery must wait for current-owner display
-// preferences. Existing IPC tests start with ready state and cannot catch this race.
 it('waits for display preferences before returning the speech picker catalog', async () => {
   clearModelVisibilityMirror();
   const ready = vi.fn();
@@ -387,8 +375,6 @@ it('waits for display preferences before returning the speech picker catalog', a
   await expect(pending).resolves.toEqual([expect.objectContaining({ id: 'voice-test' })]);
 });
 
-// Oct 21 TTS stall: transport tests did not cover the IPC catch-all losing its
-// timeout cause. Unit: real handlers/service/transport, stalled fetch or PCM read.
 it.each(['headers', 'read'] as const)(
   'exposes only a safe timeout code for stalled speech %s',
   async (stage) => {
@@ -730,8 +716,6 @@ it('validates preview boundaries before synthesis and cleans up when its sender 
   await expect(start()).resolves.toEqual({ callId: 'call' });
 });
 
-// The call now outlives every route, so only a real reload may release it. A lease
-// left behind would refuse all later calls. Unit, real IPC wiring; under 1s with the file.
 it('reports a held voice lease distinctly and releases it when the owner window reloads', async () => {
   const event = sender();
   const input = await h.handlers.get('voice-conversation:start')!(event, startInput());
@@ -853,9 +837,6 @@ it('bounds semantic exit IPC to trusted local call/final/generation references',
   await expect(call('classify-exit', 'call', '1', 0)).rejects.toThrow('untrusted frame');
 });
 
-// #7942 / review 4555210017. Unit: real IPC -> service -> speech/catalog transport
-// plus the production OAuth runner with an expired in-memory blob. Cache-only
-// wiring used to send the old Bearer; fake fetches observe every outbound header.
 it.each([
   ...(['voices', 'preview', 'speak'] as const).flatMap(entry =>
     (['refresh-success', 'refresh-failed', 'logout'] as const).map(outcome => ({ entry, outcome }))),
@@ -904,7 +885,6 @@ it.each([
     expect((await pending).failed).toBe(outcome !== 'refresh-success');
     expect(outboundFetch).toHaveBeenCalledTimes(outcome === 'refresh-success' ? 1 : 0);
     if (outcome === 'refresh-success' && entry === 'speak') {
-      // A call can outlive a token; each subsequent utterance must prepare again.
       now += 3_600_000;
       refreshFetch.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'fake-next-voice', expires_in: 3600 })));
       await call('speak', { callId: 'call', requestId: 'speech-2', text: 'Again' });

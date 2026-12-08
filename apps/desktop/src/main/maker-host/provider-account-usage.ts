@@ -2,24 +2,6 @@ import { COPILOT_USAGE_ENDPOINT, copilotUsageEndpoint, isCopilotUsageProvider, p
 import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
 import { QIANFAN_PERSONAL_DASHBOARD, isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute, isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
-/**
- * provider-account-usage —— 供应商官方余额与订阅配额查询。
- *
- * 设计要点：
- *   - **端点钉死在 main**：integration 表是硬编码的官方端点（deepseek →
- *     `https://api.deepseek.com/user/balance`）。renderer 只传 providerId，不传 URL；
- *     key 只发给官方端点，永远不会发到用户配置的第三方代理。
- *   - **按官方 origin 认领**：只有当供应商某个 runtime 的 baseUrl origin 与官方端点
- *     origin 一致且鉴权方式是 apiKey 时才启用；Kimi Code 也接受宿主保存的 OAuth，
- *     且仅认领官方 Coding 路径。走代理 / 自定义域名的连接不查（key 属于
- *     代理，不属于官方账户）；这也让官方预设创建的老连接无需迁移就能直接生效。
- *   - **key 读取器注入**：同 provider-diagnostics 的 setDiagnosticsKeyReader 模式，模块
- *     不直接 import safeStorage（maker-host 不触电 Electron），host 注册期接通。
- *   - 查询型结果：失败不 throw，映射为 ProviderAccountUsageError（规则 13 例外条款）。
- *   - 缓存：按活跃度自适应内存缓存（活跃 2 分钟 / 空闲 30 分钟，命中已知重置边界且间隔 ≥15s 提前重查）；
- *     手动刷新受 15s 节流；账号切换（owner / generation 变化）整体失效。缓存键含 providerId + agent，
- *     换 runtime 配置不串数据。
- */
 
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -71,7 +53,6 @@ const MAX_RETRY_AFTER_MS = 60 * 60_000;
 const MAX_CACHE_ENTRIES = 256;
 const MAX_ACTIVITY_ENTRIES = 128;
 
-/** 官方账户接口清单。端点是唯一事实源，不从目录 / 用户配置推导。 */
 const INTEGRATIONS = {
   'copilot-quota-v1': { origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
   'kimi-coding-quota-v1': { origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
@@ -90,20 +71,14 @@ const INTEGRATIONS = {
     origins: ['https://api.deepseek.com'],
     endpoint: 'https://api.deepseek.com/user/balance',
   },
-  // 智谱 GLM Coding Plan 额度（GET /api/monitor/usage/quota/limit，裸 key 鉴权）。
-  // CN 与 Global 共享路径，端点跟认领到的 runtime 同域；按量付费（/api/paas）不认领。
   'zhipu-coding-plan-quota-v1': {
     origins: ZHIPU_CODING_PLAN_ORIGINS,
     endpointFor: (origin: string) =>
       origin === 'https://api.z.ai'
         ? 'https://api.z.ai/api/monitor/usage/quota/limit'
         : 'https://open.bigmodel.cn/api/monitor/usage/quota/limit',
-    // Coding Plan 专属接入路径：/api/anthropic（cc）或 /api/coding/*（codex/pi）。
-    // 按量付费连接也在这两个域，但路径是 /api/paas/*，不认领。
     matchesPath: isZhipuCodingPlanPath,
   },
-  // 小米 MiMo Token Plan 个人版套餐余量（GET /v1/platform/token_plan，Bearer 鉴权）。
-  // CN / SGP / AMS 共享路径，端点跟认领到的 runtime 同域；按量付费（api.xiaomimimo.com）不认领。
   'mimo-token-plan-quota-v1': {
     origins: MIMO_TOKEN_PLAN_ORIGINS,
     endpointFor: (origin: string) => `${origin}/v1/platform/token_plan`,
@@ -113,7 +88,6 @@ const INTEGRATIONS = {
 
 export type ProviderAccountUsageIntegrationId = keyof typeof INTEGRATIONS;
 
-/** 迭代时的宽化视图（异构配置统一成可选字段集合）。 */
 type IntegrationView = {
   origins: readonly string[];
   pathPrefixes?: readonly string[];
@@ -122,7 +96,6 @@ type IntegrationView = {
   endpointFor?: (origin: string) => string;
 };
 
-/** 该供应商是否命中智谱 GLM Coding Plan 的官方接入端点（设置页给「查看套餐用量」入口用）。 */
 export function isZhipuCodingPlanProvider(provider: Provider | undefined | null): boolean {
   if (!provider) return false;
   if (provider.id === 'zhipu-coding-plan-cn' || provider.id === 'zai-coding-plan-global') return true;
@@ -139,7 +112,6 @@ export function isZhipuCodingPlanProvider(provider: Provider | undefined | null)
 export interface ProviderAccountUsageResolution {
   integrationId: ProviderAccountUsageIntegrationId;
   endpoint: string;
-  /** key 所属 runtime；与缓存键一起区分不同 runtime 的 key。 */
   agent: AgentKind;
   key: string;
   generation?: number;
@@ -227,8 +199,6 @@ export function invalidateBailianCodingSession(): void {
   codingBinding = undefined;
   const adapter = bailianCodingAdapter;
   if (!adapter) return;
-  // Keep only a device-local cleanup marker. It grants neither access to
-  // the previous profile nor information about the previous owner.
   const session = invalidatedCodingSession ??= {};
   void cleanInvalidatedCodingSession(adapter, session);
 }
@@ -250,8 +220,6 @@ function currentCodingBindingStamp(providerId: string): string | undefined {
     const route = provider.routing[agent];
     return isBailianCodingUsageRoute(route) ? [{ agent, key: keyReader(providerId, agent), endpoint: route?.upstream }] : [];
   });
-  // The settings view binds the entire connection. Do not claim a shared
-  // subscription when different runtimes on that connection use different keys.
   if (!routes.length || routes.some(route => !route.key) || new Set(routes.map(route => route.key)).size !== 1) return undefined;
   return createHash('sha256').update(JSON.stringify([owner, providerId, routes])).digest('hex');
 }
@@ -291,7 +259,6 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
     const previous = codingBinding;
     if (previous) previous.disconnectRequired = true;
     try {
-      // Start a fresh isolated OAuth session; never reuse another route's approval.
       const disconnected = await adapter.disconnect(owner);
       if (disconnected.status === 'unavailable' && disconnected.error !== 'no-credentials') {
         return previous?.stamp === stamp && codingBinding === previous ? disconnectRequired() : { ...disconnected, dashboardUrl };
@@ -302,7 +269,6 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
       codingBinding = binding;
       const result = await adapter.connect(owner);
       if (!current() || codingBinding !== binding) {
-        // Invalidation may have tried disconnecting before the CLI session existed.
         if (codingBinding === binding) codingBinding = undefined;
         if (bailianCodingAdapter !== adapter) {
           await adapter.clear();
@@ -376,27 +342,22 @@ async function readBailianPersonalUsage(
 }
 let fetchImpl: typeof fetch = globalThis.fetch;
 
-/** host 注册期接通真实目录读取（active-catalog）。 */
 export function setAccountUsageProviderReader(reader: ProviderReader): void {
   providerReader = reader;
 }
 
-/** host 注册期接通真实 safeStorage key 读取（provider_key_<id>_<agent>）。 */
 export function setAccountUsageKeyReader(reader: KeyReader): void {
   keyReader = reader;
 }
 
-/** host 注册期接通账号身份戳（缓存隔离用）。 */
 export function setAccountUsageOwnerStampReader(reader: OwnerStampReader): void {
   ownerStampReader = reader;
 }
 
-/** host 注入统一出站 fetch；测试注入离线替身。 */
 export function setAccountUsageFetch(impl: typeof fetch): void {
   fetchImpl = impl;
 }
 
-/** 测试注入时钟。 */
 export let accountUsageNow: () => number = Date.now;
 
 export function setAccountUsageNow(now: () => number): void {
@@ -405,7 +366,6 @@ export function setAccountUsageNow(now: () => number): void {
 
 interface CacheRecord {
   snapshot?: ProviderAccountUsageSnapshot;
-  /** A panel read can precede the failed turn, even inside the refresh cooldown. */
   checkedAfterGoLimit?: boolean;
   fetchedAt: number;
   resetsAtMs: number[];
@@ -433,7 +393,6 @@ function activityScopeKey(ownerStamp: ReturnType<OwnerStampReader>, providerId: 
   return `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${providerId}`;
 }
 
-/** 记录某第三方供应商发生过真实对话活动，使后续余额/配额缓存按活跃档（5m）而非空闲档（30m）刷新。 */
 export function recordProviderAccountActivity(providerId: string): void {
   if (!providerId) return;
   const key = activityScopeKey(ownerStampReader(), providerId);
@@ -457,7 +416,6 @@ function isCacheRecordFresh(record: CacheRecord, now: number, currentActivitySeq
 }
 let kimiMutationEpoch = 0;
 const kimiIdentities = new Map<string, { identity: string }>();
-/** Provider edits/login/logout revoke pending quota reads, even when a token is later reused. */
 export function invalidateKimiAccountUsage(): void {
   kimiMutationEpoch += 1;
   kimiIdentities.clear();
@@ -489,7 +447,6 @@ function isDecimalString(value: unknown): value is string {
   return typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value);
 }
 
-/** 解析并校验 DeepSeek `/user/balance` 响应；字段缺失 / 形状不符直接抛错（invalid-response）。 */
 export function parseDeepSeekAccountUsage(
   value: unknown,
   fetchedAt: number,
@@ -525,11 +482,6 @@ export function parseDeepSeekAccountUsage(
   return { kind: 'deepseek-balance', isAvailable: payload.is_available, balances, fetchedAt };
 }
 
-/**
- * 认领规则：apiKey 鉴权 + 某 runtime 的 baseUrl 与官方端点同域且路径匹配。
- * https 之外一律不认领（规则同 provider-route 的上游判定，不做子串包含）。
- * 智谱只认领 Coding Plan 接入路径，按量付费（/api/paas）同域也不认领。
- */
 export function resolveProviderAccountUsage(
   providerId: string,
   agent?: AgentKind,
@@ -543,8 +495,6 @@ export function resolveProviderAccountUsage(
       : null;
   }
   if (!provider || (provider.auth.method !== 'apiKey' && !isKimiCodingProvider(provider, agent))) return null;
-  // 指定 agent 时只认领该 runtime：同一供应商各引擎可用不同账户的独立密钥，
-  // 会话查询必须对准当前会话实际路由的账户。
   const onlyStepFun = isStepFunPlanProvider(provider, agent);
   const onlyMimo = !onlyStepFun && hasMimoTokenPlanRoute(provider, agent);
   const agents = agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
@@ -587,7 +537,6 @@ export function resolveProviderAccountUsage(
   return null;
 }
 
-/** key 归属该 provider 的哪个 runtime 都不关键；额度对全账号生效，取任一可用 key。 */
 export function providerAccountUsageSupported(providerId: string): boolean {
   const provider = providerReader(providerId);
   if (isKimiCodingProvider(provider) || isCopilotUsageProvider(provider)) return true;
@@ -629,11 +578,6 @@ function mapHttpStatusToError(status: number): ProviderAccountUsageError | null 
   return null;
 }
 
-/**
- * 解析智谱 /api/monitor/usage/quota/limit 响应。
- * 按量付费账户回 200 + 业务错误（success:false 且 msg 提到没有 coding plan）→ noPlan
- * 快照（不是故障）；其余业务错误 → invalid-response。
- */
 export function parseZhipuCodingPlanQuota(
   value: unknown,
   fetchedAt: number,
@@ -676,15 +620,10 @@ export function parseZhipuCodingPlanQuota(
         ? line.nextResetTime
         : null;
     const unit = typeof line.unit === 'number' ? line.unit : null;
-    // unit 3 = 5 小时窗口、6 = 每周窗口（新套餐 unit 6 的 number 有 7 和 1 两种取值，
-    // 只锚 unit）；缺失时兑底见下。
     if (unit === 3 && !fiveHour) fiveHour = { usedPercent: percent, resetsAt };
     else if (unit === 6 && !weekly) weekly = { usedPercent: percent, resetsAt };
     else if (unit == null) unclassified.push({ reset: resetsAt, percent });
   }
-  // unit 缺失的兑底（与社区工具同口径）：无 nextResetTime 的条目优先归 5 小时
-  // （0% 状态下 5 小时桶可能没有 reset），其余按 reset 升序依次填入空缺槽位——
-  // 新套餐周末比 5 小时窗更早重置时，按数组顺序填会标反。
   unclassified.sort((a, b) => {
     const aHas = a.reset === null ? 0 : 1;
     const bHas = b.reset === null ? 0 : 1;
@@ -715,7 +654,6 @@ async function fetchDeepSeekBalance(
 async function fetchZhipuCodingPlanQuota(
   resolution: ProviderAccountUsageResolution,
 ): Promise<ZhipuCodingPlanQuotaSnapshot> {
-  // 智谱额度接口用裸 key（不带 Bearer），与 cc 实测一致（Bearer 亦可用，取裸 key 更稳）。
   return fetchAccountJson(resolution, resolution.key, parseZhipuCodingPlanQuota);
 }
 
@@ -779,7 +717,6 @@ async function fetchAccountJson<T>(
       headers.Accept = 'application/json';
     }
     if (resolution.integrationId === 'zhipu-coding-plan-quota-v1') {
-      // 与社区工具（cc-switch）实测口径一致：要求 JSON + 英文文案，响应 msg 语言稳定。
       headers['Content-Type'] = 'application/json';
       headers['Accept-Language'] = 'en-US,en';
     }
@@ -837,7 +774,6 @@ async function fetchAccountJson<T>(
   }
 }
 
-/** 查询入口：unsupported / unavailable / ready 三态。网络失败时回落过期快照（stale）。 */
 export async function readProviderAccountUsage(
   request: ProviderAccountUsageRequest,
   reason?: 'after-limit',
@@ -876,7 +812,6 @@ export async function readProviderAccountUsage(
   const resolution = resolveProviderAccountUsage(request.providerId, request.agent);
   if (!resolution) {
     if (hasKimiRoute) kimiIdentities.delete(scope);
-    // 区分没有额度接口和有接口但还没配密钥。
     return providerAccountUsageSupported(request.providerId)
       ? { status: 'unavailable', error: 'no-credentials' }
       : { status: 'unsupported' };
@@ -894,8 +829,6 @@ export async function readProviderAccountUsage(
   const current = () => !shareRead || (ownerCurrent() && (!kimi || kimiIdentities.get(scope) === generation)
     && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution));
 
-  // Account quotas are shared by credentials within the same owner generation and official
-  // endpoint. Kimi's logout/provider-change epoch also fences off in-flight requests.
   const accountQuotaKey = shareRead ? JSON.stringify([
     integrationId, ownerStamp.dataOwnerId, ownerStamp.generation, endpoint, fingerprint, kimi ? epoch : resolution.generation ?? null,
   ]) : undefined;
@@ -920,12 +853,10 @@ export async function readProviderAccountUsage(
       return latest;
     };
     const run = async (): Promise<ProviderAccountUsageResult> => {
-      // Let the earlier read settle before refreshing. Its response cannot then overwrite the post-limit cache.
       if (previous) await previous.result.catch(() => undefined);
       if (!readCurrent()) return { status: 'unavailable', error: 'updating' };
       return readResolvedAccountUsage(request, resolution, ownerStamp, readCurrent, readActivity, afterGoLimit, accountQuotaKey);
     };
-    // Let readers from the same collection join before checking freshness for their aliases.
     pending = accountQuotaKey ? Promise.resolve().then(run) : run();
     if (accountQuotaKey) {
       const entry = { freshness, result: pending, accountCallers };
@@ -952,7 +883,6 @@ async function readResolvedAccountUsage(
   afterGoLimit: boolean,
   accountQuotaKey?: string,
 ): Promise<ProviderAccountUsageResult> {
-  // 缓存键含凭证指纹：同一供应商下换 key（不同账户）后旧账户快照绝不复用。
   const keyFingerprint = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
   const cacheKey = accountQuotaKey ?? `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${request.providerId}:${resolution.integrationId}:${resolution.endpoint}:${resolution.agent}:${keyFingerprint}`;
   const now = accountUsageNow();
@@ -974,7 +904,6 @@ async function readResolvedAccountUsage(
     && record !== undefined
     && (!afterGoLimit || record.checkedAfterGoLimit === true)
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS;
-  // 限流窗口内不发起请求：有旧快照就回 stale，否则报 throttled（Retry-After 生效）。
   if (record?.retryAt && now < record.retryAt) {
     if (record.snapshot) {
       return {
@@ -988,7 +917,6 @@ async function readResolvedAccountUsage(
     }
     return { status: 'unavailable', error: 'throttled', retryAt: record.retryAt };
   }
-  // The read covers activity that already happened on any alias of this credential.
   const activitySeqBefore = accountQuotaKey ? activitySequence : currentActivitySeq();
   if (refreshBlocked && record.snapshot && isCacheRecordFresh(record, now, currentActivitySeq())) {
     return { status: 'ready', snapshot: record.snapshot, stale: false, agent: resolution.agent };
@@ -1057,15 +985,12 @@ async function readResolvedAccountUsage(
       'provider account usage fetch failed',
       { providerId: request.providerId, integrationId: resolution.integrationId, code },
     );
-    // 等待上游期间其它查询可能已更新同一账户；迟到失败不能覆盖该记录，
-    // 也不能把新余额/TTL/限流状态回退到本次请求开始前的值。
     let latest = cache.get(cacheKey);
     const retryAt = Math.max(
       latest?.retryAt ?? 0,
       err instanceof AccountUsageRequestError ? err.retryAt ?? 0 : 0,
     );
     if (latest && latest !== record) {
-      // 仅合并更长的上游等待时间；新余额、有效期与其它并行写入字段保持原值。
       if (retryAt > latest.retryAt) {
         latest = { ...latest, retryAt };
         setCacheRecord(cacheKey, latest);
@@ -1108,7 +1033,6 @@ async function readResolvedAccountUsage(
   }
 }
 
-/** 测试辅助：清空缓存与注入重置。 */
 export function resetProviderAccountUsageForTest(): void {
   cache.clear();
   providerActivitySeq.clear();
@@ -1126,18 +1050,14 @@ export function resetProviderAccountUsageForTest(): void {
   accountUsageNow = Date.now;
 }
 
-/** Only the fixed Kimi integration is exposed to linked same-account computers. */
 export async function readKimiCodingAccountUsage(request: ProviderAccountUsageRequest): Promise<ProviderAccountUsageResult> {
   const provider = providerReader(request.providerId);
   const agents = request.agent ? [request.agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
   const agent = agents.find(candidate => isKimiCodingProvider(provider, candidate));
   if (!agent) return { status: 'unsupported' };
-  // A mixed provider can also expose DeepSeek/Zhipu routes. Pin the generic reader
-  // to the Kimi route so it cannot select another integration or its credentials.
   return readProviderAccountUsage({ ...request, agent });
 }
 
-/** Only the fixed OpenCode Go integration is exposed to linked same-account computers. */
 export async function readOpenCodeGoAccountUsage(
   request: ProviderAccountUsageRequest,
   reason?: 'after-limit',
@@ -1146,12 +1066,9 @@ export async function readOpenCodeGoAccountUsage(
   const agents = request.agent ? [request.agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
   const agent = agents.find(candidate => isOpenCodeGoProvider(provider, candidate));
   if (!agent) return { status: 'unsupported' };
-  // Pin the generic reader to the official Go route so a mixed provider cannot
-  // select another integration or lend it the wrong runtime credential.
   return readProviderAccountUsage({ ...request, agent }, reason);
 }
 
-/** Select a local GLM route with its own stored key, even in a mixed connection. */
 export async function readZhipuCodingPlanAccountUsage(request: ProviderAccountUsageRequest): Promise<ProviderAccountUsageResult> {
   const provider = providerReader(request.providerId);
   if (provider?.auth.method !== 'apiKey') return { status: 'unsupported' };
@@ -1167,7 +1084,6 @@ export async function readZhipuCodingPlanAccountUsage(request: ProviderAccountUs
   return matchingRoute ? { status: 'unavailable', error: 'no-credentials' } : { status: 'unsupported' };
 }
 
-/** Select a local MiMo Token Plan route with its own stored key, even in a mixed connection. */
 export async function readMimoTokenPlanAccountUsage(
   request: ProviderAccountUsageRequest,
 ): Promise<ProviderAccountUsageResult> {

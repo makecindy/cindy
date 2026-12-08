@@ -47,11 +47,6 @@ function isMobileDevice(device: DeviceLinkDeviceView): boolean {
   return device.platform === 'ios' || device.platform === 'android';
 }
 
-/**
- * Layout and permission state are intentionally orthogonal: transient relay
- * connectivity never makes the whole dialog jump between onboarding and
- * device-management layouts.
- */
 export function resolveMobileRemotePresentation(
   snapshot: MobileRemoteSnapshot,
 ): MobileRemotePresentation {
@@ -72,7 +67,6 @@ export function resolveMobileRemotePresentation(
     .filter((device) => !device.isSelf)
     .sort(compareDevicesByName);
   const linkedMobileDevices = otherDevices.filter(isMobileDevice);
-  // 手机优先,同组内继续按名字排;显式写出并列条件,不依赖 sort 的稳定性。
   const previewDevices = [...otherDevices]
     .sort(
       (left, right) =>
@@ -139,12 +133,6 @@ function platformLabel(platform: string | null): string {
   }
 }
 
-/**
- * Desktop promotion surface for the regional Cindy mobile download page.
- * The QR card is a bare code: no brand edge, no border, no shadow and no
- * pointer tilt — the only brand artwork left in the dialog is the header icon
- * (docs/design-rules/exceptions/brand-surfaces.md). Its only motion is the linked ↔ onboarding size tween.
- */
 export function MobileDownloadDialog({
   open,
   onOpenChange,
@@ -167,10 +155,6 @@ export function MobileDownloadDialog({
   const openHandledRef = useRef(false);
   const websiteUrl = window.electronAPI.clientEndpoints.websiteUrl;
   const downloadUrl = useMemo(() => resolveMobileDownloadUrl(websiteUrl), [websiteUrl]);
-  // 已登录时二维码同时是登录码：系统相机扫打开下载页，Cindy App 扫直接登录这个账号
-  // （本机确认后）。出码失败或服务端未升级时保持原来的纯下载码。
-  // 登录码图片生成失败时，本次打开期间停用登录码（不再轮询，也不会过期后盖掉下载码），
-  // 界面退回下载码与下载文案；关掉弹窗再打开时重新尝试。
   const [handoffQrRenderFailed, setHandoffQrRenderFailed] = useState(false);
   useEffect(() => {
     if (!open) setHandoffQrRenderFailed(false);
@@ -183,7 +167,6 @@ export function MobileDownloadDialog({
     let active = true;
     setHandoffQrDataUrl(null);
     if (!handoffPayload) return;
-    // 一次性登录码不进模块级缓存（每张码都不同，缓存只会无界增长）。
     void QRCode.toDataURL(handoffPayload, { margin: 2, width: 234 })
       .then((dataUrl) => {
         if (active) setHandoffQrDataUrl(dataUrl);
@@ -204,11 +187,6 @@ export function MobileDownloadDialog({
   const handoffExpired = handoff.phase === 'expired';
   const shownQrDataUrl = loginQrPayload ? handoffQrDataUrl : handoffExpired ? null : qrDataUrl;
 
-  // Prepare the QR before the first click so opening the dialog never waits on
-  // canvas encoding. The module-level cache keeps this a once-per-endpoint cost.
-  // qrAttempt only moves when a reopen retries a previous failure — the sidebar
-  // keeps this component mounted, so without it one transient encoding error
-  // would strand the card in its error state until the app restarts.
   useEffect(() => {
     let active = true;
     setQrError(false);
@@ -239,9 +217,6 @@ export function MobileDownloadDialog({
     };
   }, [downloadUrl, qrAttempt]);
 
-  // Device state is also warmed while the dialog is closed. This makes its
-  // first rendered layout stable instead of showing a large QR and then
-  // shrinking it after the IPC calls resolve.
   useEffect(() => {
     if (!remoteAvailable) {
       setRemoteSnapshot(null);
@@ -260,35 +235,24 @@ export function MobileDownloadDialog({
         try {
           devices = (await window.electronAPI.deviceLink.listDevices()).devices;
         } catch {
-          // The permission switch remains useful even if the device list is
-          // temporarily unavailable. Null prevents a failed list from being
-          // presented as a confirmed empty state.
         }
         if (!active || generation !== refreshGeneration) return;
         setRemoteSnapshot((previous) => ({
           enabled: state.remoteControlEnabled,
-          // A transient list failure is unknown, not a confirmed empty
-          // account. Keep the last known devices so the dialog layout does
-          // not jump from linked back to onboarding during relay turbulence.
           devices: devices ?? previous?.devices ?? null,
         }));
         setRemoteStatusError(false);
       } catch {
         if (!active || generation !== refreshGeneration) return;
-        // Preserve the last known layout while exposing this failure through
-        // the permission card. A later presence/status event will retry.
         setRemoteStatusError(true);
       }
     };
 
-    // 设置页改权限、重命名/删除设备都不会经过下面这三个事件(离线时 presence
-    // 更是发不出去),所以每次打开弹窗都要主动重读一次,而不是只靠推送。
     refreshRemoteRef.current = () => {
       void refreshRemoteSnapshot();
     };
 
     void refreshRemoteSnapshot();
-    // 这一轮预热已经覆盖了「挂载时就是打开状态」的情况,下面的重开刷新不要重复打一次。
     skipNextOpenRefreshRef.current = true;
     return () => {
       active = false;
@@ -297,8 +261,6 @@ export function MobileDownloadDialog({
     };
   }, [remoteAvailable]);
 
-  // 三个推送只在弹窗打开期间订阅 —— 组件随侧边栏常驻,关着的时候没人看这份快照,
-  // 没必要为每次 presence 抖动跑一轮 IPC;重新打开时上面那次全量读取会补上。
   useEffect(() => {
     if (!open || !remoteAvailable) return;
 
@@ -319,8 +281,6 @@ export function MobileDownloadDialog({
       openHandledRef.current = false;
       return;
     }
-    // 每次打开只处理一次:后续 qrError / remoteAvailable 的变化不该再触发重试,
-    // 否则一次持续失败会变成打开期间的无限重试。
     if (openHandledRef.current) return;
     openHandledRef.current = true;
 
@@ -494,8 +454,6 @@ export function MobileDownloadDialog({
               </button>
 
               <div className={cn(hasLinkedMobile ? 'min-w-0 flex-1' : 'mt-4')}>
-                {/* 未连设备时只留扫码这一行说明(要求同时说清"登录同一账号"),
-                    不再补平台支持副标题。 */}
                 {handoffAwaitingDecision ? (
                   <div data-testid="mobile-download-qr-approval" className={cn(!hasLinkedMobile && 'max-w-[300px]')}>
                     <p className="text-14 font-medium text-[var(--confirm-title)]">
@@ -533,7 +491,6 @@ export function MobileDownloadDialog({
                         !hasLinkedMobile && 'max-w-[260px]',
                       )}
                     >
-                      {/* 已连过设备时码同样是登录码：说清楚扫码能直接登录，而不是只能下载。 */}
                       {hasLinkedMobile
                         ? loginQrPayload
                           ? t('sidebar.mobileDownload.scanAnotherToLogin')
@@ -662,8 +619,6 @@ export function MobileDownloadDialog({
                   ) : null}
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5 text-12 text-[var(--confirm-desc)]">
-                  {/* 状态读取失败时右侧文案已经是「暂不可用」,再留一颗上一次成功
-                      读到的绿点会同时给出两个互相矛盾的信号。 */}
                   {!remoteStatusError && remoteSnapshot?.enabled ? (
                     <span
                       className="h-1.5 w-1.5 rounded-full bg-[var(--remote-status-ready)]"

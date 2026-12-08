@@ -32,7 +32,6 @@ function statusOf(report: MakeDoctorReport, action?: CindyMakeTaskActionState): 
   return report.task?.executing ? 'running' : (report.task?.integration ?? 'unknown');
 }
 
-/** A bounded master/detail view: only the selected task mounts its preparation details. */
 export function CindyMakeTasksPanel({
   reports,
   taskActions = {},
@@ -75,7 +74,6 @@ export function CindyMakeTasksPanel({
       try {
         await cindyMakeState.refresh();
       } catch {
-        /* Keep the last known snapshot. */
       } finally {
         refreshing = false;
       }
@@ -121,8 +119,6 @@ export function CindyMakeTasksPanel({
     busy.current = true;
     setPending(true);
     try {
-      // Every deletion, including a retry, has the same explicit confirmation.
-      // The base copy warns about unintegrated work even if the last cell snapshot is stale.
       const accepted = await confirm({
         title: t('settings.cindyMake.tasks.end'),
         description: [

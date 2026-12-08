@@ -52,9 +52,7 @@ function trackMediaDirectory(work: Promise<unknown>): void {
 function live(): AgentNetSocket | null {
   try { current?.guard(); return current?.socket ?? null; } catch { return null; }
 }
-/** True once the Agent-Net service refused this phone's identity (e.g. permanently revoked on removal); resets on account/route/preference change. */
 export { mobileAgentNetIdentityRefused };
-/** After this removed phone rejoined (deviceRejoin.ts): its next connection tries Agent-Net again instead of running as with it off. */
 export function clearMobileAgentNetIdentityRefusal(): void {
   clearMobileAgentNetRefusal();
   membership.reset();
@@ -68,7 +66,6 @@ function isMobileIdentityRefusal(error: unknown): boolean {
     || code === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
     || code === 'DEVICE_REVOKED';
 }
-/** What the service answered, for the diagnostic log: an error code or status, never a message body or credential. */
 function refusalReason(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code, status = (error as { status?: unknown } | null)?.status;
   if (typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code)) return code;
@@ -82,12 +79,6 @@ function noteMobileIdentityRefused(reason: string): boolean {
   if (mobileAgentNetRequiresEncryption()) return false;
   return recordMobileAgentNetRefusal(reason);
 }
-/**
- * 2026-11-26（用户定：被删后默认关掉，再打开就重新加入）：官方服务说这台手机被移除过——身份被撤销（`DEVICE_REVOKED`），或读到的
- * 账号设备列表里没有它（重新登录后 Device Link 照常能连，同账号的电脑却在 Agent-Net 上都拦它，手机分不清被拦和慢，只能干等）——
- * 就把开关关掉并记下原因；设置里写明「重新打开即可重新加入」，打开时由 deviceRejoin.ts 重新加入。网络错误不算。
- * 「仅使用加密连接」时不关：关了就会改走未加密的 Device Link，照旧走「已移除」的重新加入入口。
- */
 function turnOffMobileAgentNetAfterRemoval(): boolean {
   const preferences = getMobileAgentNetPreferences();
   if (getActiveSelfHostedRelay() || !preferences.ready || !preferences.enabled || mobileAgentNetRequiresEncryption()) return false;
@@ -96,15 +87,8 @@ function turnOffMobileAgentNetAfterRemoval(): boolean {
 }
 const isRevocation = (error: unknown) => (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED';
 
-// ─── Sessions (docs/agent-net-session-plan.md §10, stage 4), as the Desktop's agentNetRuntime.ts ───────────────────
 let sessionConfig: SessionConfig | null = null;
-/** When this phone's connection to each peer came up (or changed), `performance.now()`; the session layer waits briefly after it. */
 const peerConnectedAt = new Map<string, number>();
-/**
- * Verified direct UDP addresses from the previous socket on the same local IP (process memory only, never persisted;
- * cleared on account/route/preference change and on physical route switches). Lets a foreground resume dial LAN computers
- * straight away without waiting for the relay WebSocket and relay UDP registration first.
- */
 const MAX_REMEMBERED_DIRECT = 64;
 const rememberedDirect = new Map<string, { address: string; port: number; localIp: string | null }>();
 let lastKnownLocalIp: string | null = null;
@@ -119,33 +103,21 @@ function rememberDirectAddress(deviceId: string, address: { address: string; por
   else if (rememberedDirect.size >= MAX_REMEMBERED_DIRECT) rememberedDirect.delete(rememberedDirect.keys().next().value!);
   rememberedDirect.set(deviceId, { address: address.address, port: address.port, localIp });
 }
-/**
- * Turns Agent-Net sessions on for this phone's connections: the main one (same account) and each shared task's own
- * (cross-account, as a guest). Two new nodes then talk on sessions instead of Device Link frames; with an older computer,
- * or Agent-Net off, nothing changes.
- */
 export function useMobileAgentNetSessions(config: SessionConfig | null): void {
   sessionConfig = config;
   if (config) live()?.useSessions(config);
   useMobileAgentNetSharingSessions(config);
 }
-/** The live session with this peer: a device of this account on the main connection, a shared task on its own; null otherwise. */
 export function mobileAgentNetSession(peer: string): SessionHandle | null {
   if (isScopedPeer(peer)) return mobileAgentNetSharingSession(peer);
   return live()?.session(peer) ?? null;
 }
-/** Connects before the first link so its session exists before the first message (PortableSocket.connectSession). */
 export function connectMobileAgentNetSessionPeer(peer: string): Promise<boolean> {
   if (isScopedPeer(peer)) return connectMobileAgentNetSharingSession(peer);
   const socket = live();
   if (!socket) return Promise.resolve(false);
-  // Both sides dialing at once: this phone's handshake can lose to the computer's, whose connection is up meanwhile.
   return socket.connectSession(peer).then(connected => connected || socket.pathTo(peer) !== null);
 }
-/**
- * This peer on this phone's Agent-Net (AgentNetSessionLinksOptions.agentNetPeer): a device of this account online on it now,
- * known but offline, or null (Agent-Net off, not an Agent-Net device). A shared task: online while its own connection exists.
- */
 export function mobileAgentNetPeerState(peer: string): 'online' | 'offline' | null {
   if (isScopedPeer(peer)) return mobileAgentNetSharingReachable(peer) ? 'online' : null;
   const socket = live();
@@ -165,10 +137,6 @@ export function mobileAgentNetRelayStalled(peer: string): void {
   if (!isScopedPeer(peer)) live()?.relayStalled();
 }
 export function mobileAgentNetPeerConnectedAt(peer: string): number | null { return peerConnectedAt.get(peer) ?? null; }
-/**
- * The phone changed networks: connections send from the new address now and candidates are gathered again. `routeChanged`
- * (Wi-Fi ↔ cellular, lost and back) also replaces the relay connection, which may sit half-open on the old route.
- */
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {
   if (options?.routeChanged) {
     mobileWebRtc?.suspend();
@@ -179,12 +147,6 @@ export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: bo
   if (options?.routeChanged) socket?.replaceRelayConnection(); else socket?.networkChanged();
 }
 
-// ─── Devices removed in Device Link (docs/dev-rules/protocol-compatibility/agent-net-device-removal.md) ─────────────
-/**
- * On the official Agent-Net, a computer removed from this account in Device Link keeps a valid certificate until it signs
- * in again; like the Desktop, this phone accepts only devices in the account's Device Link list. The list is read through
- * a raw official Device Link request. The merged UI directory can contain the same removed certificate.
- */
 let deviceListReader: (() => Promise<readonly string[] | null>) | null = null;
 const membership = new AgentNetMembership({
   readDeviceLinkDeviceIds: () => deviceListReader?.() ?? Promise.resolve(null),
@@ -192,7 +154,6 @@ const membership = new AgentNetMembership({
     if (getActiveSelfHostedRelay()) return;
     const socket = live();
     socket?.restrictPeers(rule);
-    // A later read of the list (it is read again in the background) no longer has this phone: removed, as at open below.
     const self = currentMobileAgentNetIdentity()?.api.identity.deviceId;
     if (socket && self && rule.allowed && !rule.allowed.includes(self)) {
       if (mobileAgentNetRequiresEncryption()) socket.close(4410);
@@ -201,15 +162,12 @@ const membership = new AgentNetMembership({
   },
   active: () => !!live() && !getActiveSelfHostedRelay(),
 });
-/** An existing read of the official device list finished (it started at `startedAt`). */
 export function noteMobileAgentNetDeviceList(deviceIds: readonly string[], startedAt: number): void {
   if (!getActiveSelfHostedRelay() && getMobileAgentNetPreferences().enabled && isMobileAgentNetActive()) {
     membership.noteDeviceList(deviceIds, startedAt);
   }
 }
 
-// ─── The relay's STUN and UDP forwarding (`/api/agent-net/info`) ─────────────────────────────────────────────────
-// A foreground reconnect can reuse both an in-flight lookup and its result.
 const RELAY_INFO_TTL_MS = 10 * 60_000;
 const RELAY_INFO_RETRY_MS = 60_000;
 interface RelayInfo { server: string | null; privateSharing: boolean; selfHosted: boolean; }
@@ -230,7 +188,7 @@ function readRelayInfo(base: string): Promise<RelayInfo> {
         entry.privateSharing = Array.isArray(info?.features) && info.features.includes('private-sharing-v1');
         interval = RELAY_INFO_TTL_MS;
       }
-    } catch { /* Keep the last known server while the lookup is unavailable. */ }
+    } catch { }
     finally {
       clearTimeout(timer);
       entry.nextReadAt = Date.now() + interval;
@@ -242,7 +200,6 @@ function readRelayInfo(base: string): Promise<RelayInfo> {
 }
 export function isMobileAgentNetActive(): boolean {
   const settings = getMobileAgentNetPreferences(), route = getActiveSelfHostedRelay();
-  // 只走 V2 的网络(别人分享来的中转)不看「启用 Agent-Net」开关:没有旧版可退。
   if (isAgentNetOnlyRoute(route)) return settings.ready && MobileAgentNetEngine.available() && !!route!.signing?.agentNet?.certificate;
   return settings.ready && settings.enabled && MobileAgentNetEngine.available()
     && !mobileAgentNetIdentityRefused()
@@ -261,7 +218,6 @@ export function mobileAgentNetMediaPeer(deviceId: string) {
   return certificate ? { certificate } : null;
 }
 export function canUploadMobileAgentNetMedia(deviceId?: string): boolean {
-  // A known V2 sharing route's errors must never permit plaintext fallback.
   if (deviceId && isScopedPeer(deviceId)) return !!mobileAgentNetSharingMediaTarget(deviceId);
   if (!deviceId || !isMobileAgentNetActive()) return false;
   const socket = live(), certificate = socket?.certificateFor(deviceId);
@@ -277,7 +233,6 @@ async function prepareMediaUpload({ deviceId, signal, assertCurrent }: MobileMed
     assertCurrent?.();
     if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
     const settings = getMobileAgentNetPreferences();
-    // The first successful read publishes exactly once. Any later preference change invalidates this upload.
     const expectedGeneration = preferences.generation + (!preferences.ready && settings.ready ? 1 : 0);
     if (!isMobileAuthOwnerCurrent(owner) || route !== getSelfHostedRelayRouteGeneration()
       || settings.generation !== expectedGeneration || (attempt !== undefined && attempt !== openAttempt)) throw new Error('AGENT_NET_OWNER_CHANGED');
@@ -330,11 +285,28 @@ installMobileAgentNetMedia({
     guard(); return result;
   },
 });
+const attestationLogAt = new Map<string, number>();
 export function verifyMobileAgentNetTransportProof(peer: string, requestId: string, proof: unknown): boolean {
   const socket = live();
   if (!socket?.knowsPeer(peer)) return true;
   const certificate = socket.certificateFor(peer);
-  return !!certificate && verifyMobileAgentNetModeProof(certificate, socket.deviceId, requestId, proof);
+  if (certificate && verifyMobileAgentNetModeProof(certificate, socket.deviceId, requestId, proof)) {
+    attestationLogAt.delete(peer);
+    return true;
+  }
+  const reason = !certificate ? 'no-certificate' : proof == null ? 'missing-proof' : 'invalid-proof';
+  const now = Date.now();
+  const last = attestationLogAt.get(peer) ?? 0;
+  if (now - last >= 30_000) {
+    attestationLogAt.set(peer, now);
+    mobileDebugLog('warn', 'device-link', 'agent-net transport attestation rejected', {
+      peer: peer.slice(0, 8),
+      reason,
+      hasCert: Boolean(certificate),
+      hasProof: proof != null,
+    });
+  }
+  return false;
 }
 export function stopMobileAgentNetRuntime(): void {
   openAttempt++;
@@ -346,6 +318,7 @@ export function stopMobileAgentNetRuntime(): void {
   previous?.socket.close();
   notifyMediaWaiters();
   peerConnectedAt.clear();
+  attestationLogAt.clear();
   rememberedDirect.clear();
   lastKnownLocalIp = null;
   deviceListReader = null;
@@ -363,7 +336,6 @@ installMobileAgentNetPush({ selected: isMobileAgentNetActive, clear: clearMobile
 export function openMobileAgentNetSocket(options: MobileAgentNetEnrollmentOptions): Promise<AgentNetSocket | null> {
   if (!isMobileAgentNetActive()) return Promise.resolve(null);
   const attempt = ++openAttempt;
-  // The old socket is no longer live, even if opening its replacement stalls.
   peerConnectedAt.clear();
   mobileWebRtc?.dispose();
   mobileWebRtc = undefined;
@@ -385,9 +357,6 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     }
   };
   guard();
-  // Read again on every network change, for this phone's candidates (NativeTransport.networkChanged).
-  // Prefer native multi-interface enumeration (Wi-Fi, cellular, VPN/Tailscale, IPv4 + IPv6); fall back to
-  // expo-network on older OTA binaries that do not expose `localIpAddresses` yet.
   const sanitizeCandidateIps = (raw: readonly string[]): string[] => {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -408,12 +377,12 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     try {
       const nativeIps = await MobileAgentNetEngine.localIpAddresses?.();
       if (Array.isArray(nativeIps) && nativeIps.length > 0) found = sanitizeCandidateIps(nativeIps);
-    } catch { /* Fall back to expo-network below. */ }
+    } catch { }
     if (found.length === 0) {
       try {
         const address = await Network.getIpAddressAsync();
         if (address) found = sanitizeCandidateIps([address]);
-      } catch { /* Relay remains available without a local candidate. */ }
+      } catch { }
     }
     if (attempt === openAttempt) {
       const nextLocalIp = found.find(ip => isIpv4Literal(ip)) ?? found[0] ?? null;
@@ -442,9 +411,6 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       membershipReady = (async () => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          // Bound pre-open wait to 1s so a slow /api/device-link/devices does not stall cold-start
-          // socket open for 3s; the 3s request still finishes in the background and applies via
-          // membership.apply / post-open check if it resolves later.
           await Promise.race([membership.prime(), new Promise<void>(resolve => { timer = setTimeout(resolve, 1_000); })]);
         } finally { clearTimeout(timer); }
       })();
@@ -481,9 +447,6 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     void enginePromise.then(created => created.destroy()).catch(() => undefined);
     throw error;
   }
-  // Signed in again after a removal: Device Link is back, but the account's device list does not have this phone, so every
-  // computer of the account refuses it on Agent-Net. Run as with Agent-Net off instead of waiting on them (2026-11-26); with
-  // 「仅使用加密连接」 there is nothing to fall back to: the same "removed" (with 「重新加入」) as a revoked identity, as the Desktop.
   if (official && membership.lists(options.deviceId) === false) {
     void engine.destroy().catch(() => undefined);
     if (mobileAgentNetRequiresEncryption()) {
@@ -495,9 +458,6 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     throw new DeviceLinkRegistrationRemovedError();
   }
   const cachedDirectory = [...(cached?.devices ?? [])];
-  // Match Desktop's offline startup: our validated local certificate keeps the
-  // node alive for V1 compatibility, without authorizing any unknown remote peer
-  // or extending the cached directory's original validity window.
   if (!cachedDirectory.some(view => view.certificate.deviceId === identity.api.identity.deviceId)) {
     cachedDirectory.push({ certificate: identity.api.certificate, name: '', online: false, remoteControlEnabled: false, capabilities: [] });
   }
@@ -631,7 +591,6 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
           let latestPrimary: string | undefined = knownServer;
           let latestPeer: string | undefined = knownPeerServer;
           if (base && (udp || privateNetwork)) {
-            // The existing WebSocket/direct connection can start while the optional lookup runs.
             void readRelayInfo(base).then(info => {
               guard();
               if (info.selfHosted) rtc?.dispose();
@@ -715,10 +674,6 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       }
     });
     if ((!mobileAgentNetRequiresEncryption() || official) && typeof identity.api.directory === 'function') {
-      // On React Native / server.ts `!active(principal)` (`socket.destroy()`), a revoked identity fails the WS upgrade as a
-      // generic socket error and `cachedDirectory` keeps `openWithBindings` alive, hiding Device Link's 4410 removal state or
-      // stranding a re-signed-in phone. Confirm once via `/directory` only when the initial WS relay attempt failed without an
-      // explicit 401/403 status (explicit 401/403/4410 refusals are already converted to 1006 by `onIdentityRefused` above).
       void (socket.whenInitialRelaySettled?.() ?? Promise.resolve()).then(async () => {
         if (!scopeCurrent() || current?.socket !== socket || mobileAgentNetIdentityRefused() || socket.relayConnected?.() !== false) return;
         try { await identity.api.directory!(); }

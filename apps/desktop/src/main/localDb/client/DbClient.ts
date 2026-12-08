@@ -15,7 +15,6 @@ import { invalidateAgentSwitchAttributionCache } from '../agentSwitchRows.js';
 import { invalidateSessionGetFlight, sqlMayAffectSessionGet } from '../ipc/sessionGetSingleFlight.js';
 
 export interface DbClient {
-  /** Optional only for legacy transports; callers must preserve on absence. */
   readLocalWorktreeReferences?(): Promise<LocalWorktreeReference[]>;
   query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]>;
   queryOne<T = unknown>(sql: string, params?: unknown[]): Promise<T | undefined>;
@@ -32,10 +31,8 @@ export interface DbClient {
   ): Promise<DbTxResultByName[N]>;
   tx<R = unknown>(name: string, args: unknown, transferList?: unknown[], preSend?: () => void): Promise<R>;
   drizzle: BetterSQLite3Database<typeof schema>;
-  /** Worker clients can bind a synchronous preSend to a scoped query builder. */
   drizzleWithPreSend?(preSend: () => void): BetterSQLite3Database<typeof schema>;
   readonly vecAvailable: boolean;
-  /** Present after this instance has observed reliable SQLite corruption. */
   readonly corruptionError?: Error | null;
   dispose(): Promise<void>;
 }
@@ -83,8 +80,6 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
       if (disposed || transport !== observedTransport) return;
       const { shouldRestart } = boundary.onWorkerTerminated(info);
       if (shouldRestart && kind === 'worker-thread') {
-        // A restarted worker opens a fresh SQLite connection whose pragma_data_version
-        // and temp.history_session_writes reset to 1/0; clear cached revisions on this drizzle proxy.
         invalidateAgentSwitchAttributionCache(clientRef?.drizzle);
         invalidateSessionGetFlight();
         transport = createTransport(kind, transportOptions);
@@ -151,11 +146,6 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   return client;
 }
 
-/**
- * Wrap the already-open Desktop connection. A Node host uses its own
- * connection with `createDbClientForHandle` and never reaches into this
- * module's singleton.
- */
 export function createInprocDbClientAfterReady(
   opts: Pick<CreateDbClientOptions, 'nativeBinding' | 'onCorruption'> = {},
 ): DbClient {
@@ -176,8 +166,6 @@ export async function createInprocDbClient(opts: CreateDbClientOptions = {}): Pr
 function createInprocClient(
   opts: Pick<CreateDbClientOptions, 'nativeBinding' | 'onCorruption'>,
 ): DbClient {
-  // Lazy getters keep the legacy handle resolution (and its readiness error)
-  // identical to the previous inline implementation.
   return createDbClientForHandle({
     get db() {
       return getRawDb();

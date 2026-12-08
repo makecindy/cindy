@@ -22,7 +22,6 @@ type FormProps = {
   disabled: boolean;
   onClosed(): void;
 };
-/** Loading a card never initializes native authorization or starts a connection. */
 export function PluginSetupNativeActions({
   request,
   deviceId,

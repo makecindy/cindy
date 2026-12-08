@@ -12,12 +12,6 @@ import type { ProviderConnectionTestResult } from '../../../shared/providerConne
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
 import { OFFICIAL_API_PRESETS } from './AddProviderWizard';
 let detectionRequestSequence = 0;
-/**
- * Connection credentials and advanced routing only. Model capabilities are imported into the
- * shared catalog and edited through standard model settings. Stored per-runtime credentials,
- * OAuth definitions and user overrides are preserved. Model routes follow endpoint
- * edits while retaining their independent protocol and path overrides.
- */
 
 import * as Dialog from '@radix-ui/react-dialog';
 import {
@@ -127,10 +121,6 @@ import {
   isConfiguredPresetRuntime,
 } from '@/../shared/piRuntimeInitialization';
 
-/**
- * 本面板配置 claude / codex / pi 三个 runtime。pi 是多协议 harness:BYOM 自定义/本地模型
- * 走 pi 原生 provider 直连(不过 anthropic-compat 代理),故 pi tab 额外提供显式 api 选择器。
- */
 type DialogAgentKind = Extract<AgentKind, 'claude-code' | 'codex' | 'pi'>;
 
 const AGENTS: DialogAgentKind[] = ['claude-code', 'codex', 'pi'];
@@ -158,10 +148,8 @@ const TAB_META: Record<
   },
 };
 
-/** pi 默认 wire protocol:BYOM 本地端点(Ollama/vLLM 的 /v1/chat/completions)最常见。 */
 const PI_DEFAULT_WIRE: ProviderWireProtocol = 'openai-chat';
 
-/** 某 agent runtime 的默认 wire protocol。 */
 function defaultWireFor(agent: DialogAgentKind): ProviderWireProtocol {
   if (agent === 'claude-code') return 'anthropic-messages';
   if (agent === 'pi') return PI_DEFAULT_WIRE;
@@ -188,14 +176,11 @@ interface ProviderConnectionDialogProps {
   draft?: DetectedProviderDraft;
   onDetected?: (draft: DetectedProviderDraft) => void;
   initial?: CustomProviderConfig;
-  /** Effective modes from the same connection's active catalog, separate from editable overrides. */
   catalogModels?: ProviderView['models'];
   providers?: ProviderView[];
   suspended?: boolean;
   onSelectProvider?: (target: ProviderSearchTarget) => void;
-  /** 已占用的全部 provider id（内置 anthropic/openai/xd + 全部自定义）；新建时自动生成 id 时避让，防撞内置保留 id。 */
   existingIds?: string[];
-  /** Stable fallback for transitions whose immediate opener unmounts before this dialog mounts. */
   returnFocusRef?: RefObject<HTMLElement | null>;
   focusAgent?: AgentKind;
   onSaved: () => void;
@@ -226,17 +211,12 @@ interface HeaderRow {
 }
 interface RuntimeFields extends RuntimeFillDraft {
   models: ModelRow[];
-  /** Draft-only provenance: model routes may come from a preset or another runtime. */
   modelRouteBaseUrl?: string;
   headers: HeaderRow[];
-  /** 隐藏字段：列模型端点（预设 / 已存配置快照进来），「获取模型列表」用；不在表单展示。 */
   modelsUrl: string;
-  /** 隐藏字段：从 Pi 官方目录生成该 runtime；编辑保存必须无损保留。 */
   piCatalogProviderId?: string;
   catalogPresetId?: string;
-  /** Codex Responses runtime 级原生图片生成能力。 */
   supportsImageGeneration: boolean;
-  /** Standalone Images API, independent of the Codex Responses hosted tool. */
   imageApi?: 'openai-images';
   videoApi?: ProviderVideoApi;
 }
@@ -269,10 +249,6 @@ function canRuntimeUseNativeImageGeneration(runtime: RuntimeFields): boolean {
   );
 }
 
-/**
- * Runtime 表单的唯一图片能力归一化入口。任何编辑一旦移除最后一个 Responses 前门，
- * 立即清掉声明；之后重新加入 Responses 也不会替用户静默恢复，需要显式重新开启。
- */
 function normalizeRuntimeImageGenerationCapability(
   agent: DialogAgentKind,
   runtime: RuntimeFields,
@@ -287,12 +263,9 @@ function normalizeRuntimeImageGenerationCapability(
   return runtime;
 }
 
-/** 每个 runtime Tab 的「测试连接」状态（idle → testing → ok/fail）。 */
 interface TestState {
   status: 'idle' | 'testing' | 'ok' | 'fail';
-  /** 失败分类码（providerError.<code> i18n 键）。 */
   code?: string;
-  /** 本次实际被测的模型 ID，失败时展示，避免用户把它当成别的模型的结果。 */
   modelId?: string;
   latencyMs?: number;
   decision?: ProviderConnectionTestResult['decision'];
@@ -314,16 +287,6 @@ function emptyRuntime(agent: DialogAgentKind): RuntimeFields {
   };
 }
 
-/**
- * 这个 runtime 上是否存在「保存时会悄悄丢掉」的协议选择。
- *
- * 未填写 baseUrl 的 runtime 会被保存逻辑整段跳过（视为未配置）。对打开时就没有端点的
- * runtime，跳过等于丢掉用户刚点选的协议——按钮已高亮、保存返回成功、重开却回到默认。
- * 这种草稿必须报错拦下。
- *
- * 但清空 baseUrl 也是用户移除一个已配置 runtime 的方式；此时丢弃是用户的意图，不能拦。
- * 两者的分界是打开时该 runtime 有没有端点。
- */
 function runtimeHasUnsavedProtocolChoice(
   agent: DialogAgentKind,
   runtime: RuntimeFields,
@@ -366,18 +329,12 @@ function initRuntimes(initial?: CustomProviderConfig): Record<DialogAgentKind, R
   return out;
 }
 
-// ── 小组件 ──────────────────────────────────────────────────────────────────
-
 function FieldLabel({ children }: { children: React.ReactNode }) {
   return (
     <span className="text-13 font-medium text-[var(--settings-section-title)]">{children}</span>
   );
 }
 
-/**
- * 预设模板下拉——统一的 Popover 菜单(与外观设置 FamilyDropdown 同款样式)。
- * 不用原生 <select>:其展开菜单由系统绘制,不吃主题 token,视觉与应用内其它下拉不一致。
- */
 function PresetDropdown({
   presets,
   appliedPreset,
@@ -401,8 +358,6 @@ function PresetDropdown({
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
-        {/* Shared Select trigger geometry (36px pill, full width). The panel stays a Popover:
-            the dialog's child-layer Escape/scrim contract and IME guard own its dismissal. */}
         <Button data-settings-search-action="Open the provider preset list"
           pressFeedback={false}
           variant="secondary"
@@ -428,13 +383,9 @@ function PresetDropdown({
         sideOffset={6}
         collisionPadding={8}
         onEscapeKeyDown={(event) => {
-          // Radix 自己也是该层的 dismiss owner；组合输入期间阻止它先于表单
-          // 的统一判据关闭菜单。
           if (event.isComposing || event.keyCode === 229) event.preventDefault();
         }}
         className={cn(
-          // 底/hover 用 cmd-palette 菜单 token 对——settings-menu-bg-hover 在深色下
-          // 与卡片底同色,hover 会看不出来。
           'max-h-[280px] w-[var(--radix-popover-trigger-width)] overflow-y-auto rounded-xl p-2',
           'border border-[var(--cmd-palette-border)]',
           'bg-[var(--cmd-palette-bg)] shadow-[shadow:var(--shadow-menu)]',
@@ -455,7 +406,6 @@ function PresetDropdown({
                   onOpenChange(false);
                 }}
                 className={cn(
-                  // 菜单项 hover 不加 transition——渐变会让高亮拖尾跟不上指针,菜单应瞬时切换
                   'flex w-full items-center justify-between rounded-lg px-3 py-2 text-left',
                   'hover:bg-[var(--cmd-palette-item-hover)]',
                   isSelected && 'bg-[var(--cmd-palette-item-hover)]',
@@ -491,7 +441,6 @@ export function ProviderConnectionDialog({
   onClose: notifyClosed,
 }: ProviderConnectionDialogProps) {
   const { t, i18n } = useTranslation();
-  // The cloud instance settings page supplies its instance; otherwise this computer.
   const setupSource = useProviderSetupSource();
   const api = setupSource ?? localProviderSetup;
   const dialog = useDialogExit(returnFocusRef);
@@ -517,7 +466,6 @@ export function ProviderConnectionDialog({
   const [fieldError, setFieldError] = useState<{ id: string; message: string } | null>(null);
   const errorFor = (key: string) =>
     fieldError?.id === fieldId(key) ? fieldError.message : undefined;
-  // UI identity is held outside business drafts and never enters saved configuration.
   const rowIds = useRef(new WeakMap<object, number>());
   const nextRowId = useRef(0);
   const rowId = useCallback((row: object) => {
@@ -571,7 +519,6 @@ export function ProviderConnectionDialog({
   const [saving, setSaving] = useState(false);
   const [imageGenerationReloadConfirmation, setImageGenerationReloadConfirmation] =
     useState<ImageGenerationReloadConfirmation | null>(null);
-  // 鉴权形态：API key（默认）/ OAuth / 无鉴权（本机或受信自托管代理）。
   const [selectedAuthMode, setAuthModeState] = useState<CustomProviderAuthMode>(
     initial?.auth?.method === 'oauth'
       ? 'oauth'
@@ -579,9 +526,6 @@ export function ProviderConnectionDialog({
         ? 'none'
         : 'apiKey',
   );
-  // The simplified add form has no auth selector. Infer no-auth only for an
-  // entirely local, credential-free draft; independent engines must not lose auth.
-  // Keep the key input visible so adding credentials switches back to API-key mode.
   const authMode: CustomProviderAuthMode = simpleAdding && selectedAuthMode !== 'oauth'
     ? rt[activeTab].baseUrl.trim() && Object.values(rt).every(fields =>
         !fields.apiKey.trim() && !fields.headers.some(header => header.name.trim()) &&
@@ -607,31 +551,24 @@ export function ProviderConnectionDialog({
     clientId: initialOAuth?.clientId ?? '',
     scopes: initialOAuth?.scopes ?? '',
   });
-  // OAuth 模式下模型 / 请求头收进默认折叠的「高级配置」——模型授权后自动发现,普通用户无需碰。
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showImageGenerationAdvanced, setShowImageGenerationAdvanced] = useState(false);
   const [imageGenerationHelpPinned, setImageGenerationHelpPinned] = useState(false);
   const [imageGenerationHelpHovered, setImageGenerationHelpHovered] = useState(false);
   const [imageGenerationHelpFocused, setImageGenerationHelpFocused] = useState(false);
-  // 预设模板（仅新建态展示；目录 presets 段，随 OSS 热更）。
   const [presets, setPresets] = useState<ProviderPreset[]>(() => [...(BUNDLED_CATALOG.presets ?? [])]);
   const [appliedPreset, setAppliedPreset] = useState<string | null>(null);
-  // 嵌套 dismiss layer 互斥且由表单统一持有：Radix Popover 只负责呈现，
-  // 不再让退场中的菜单与新打开的模型选择器同时成为 Escape owner。
   const [childLayer, setChildLayer] = useState<DialogChildLayer>(null);
-  // per-runtime 测试连接状态。
   const [test, setTest] = useState<Record<DialogAgentKind, TestState>>({
     'claude-code': IDLE_TEST,
     codex: IDLE_TEST,
     pi: IDLE_TEST,
   });
-  // per-runtime「获取模型列表」进行中标记（按钮瞬态 spinner）。
   const [fetchingModels, setFetchingModels] = useState<Record<DialogAgentKind, boolean>>({
     'claude-code': false,
     codex: false,
     pi: false,
   });
-  // 仅供当前表单展示；复用请求签名，使端点或凭证变化后不显示旧结果。
   const [modelFetchSummary, setModelFetchSummary] = useState<Partial<Record<DialogAgentKind, {
     signature: string;
     status: 'loading' | 'success' | 'error';
@@ -643,7 +580,6 @@ export function ProviderConnectionDialog({
       count: new Set(draft.catalog.models.map(model => model.id)).size,
     },
   } : {});
-  // 拉取成功后的勾选弹层：行集合 = 拉取结果 ∪ 表单已填（后者默认勾选、保留用户显示名）。
   const [runtimeFill, setRuntimeFill] = useState<RuntimeFillDialogState | null>(null);
   const picker = childLayer?.kind === 'model-picker' ? childLayer.value : null;
   const providerChoices = useMemo(() => providerSearchChoices(providers, sortPresetsForRegion(withSpeechApiPresets(presets), CURRENT_CINDY_REGION), i18n.language, t('settings.providers.local.title'), t('settings.providers.llamacpp.title'), OFFICIAL_API_PRESETS, !setupSource), [providers, presets, i18n.language, t, setupSource]);
@@ -666,8 +602,6 @@ export function ProviderConnectionDialog({
   const modelFetchInFlightRef = useRef(false);
   const dialogPanelRef = useRef<HTMLDivElement>(null);
   const saveButtonRef = useRef<HTMLButtonElement>(null);
-  // 原生 window listener 的生命周期不跟着每次 render 重绑；layout effect 只把
-  // 已提交的层状态写入 ref，既避开 passive effect 延迟，也不暴露被放弃的并发 render。
   const childLayerRef = useRef(childLayer);
   const runtimeFillRef = useRef(runtimeFill);
   const savingRef = useRef(saving);
@@ -714,9 +648,6 @@ export function ProviderConnectionDialog({
   }, [cancelImageGenerationHelpPointerSuppression, closeImageGenerationHelp]);
   const dismissImageGenerationHelp = useCallback(
     (restoreTriggerFocus: boolean) => {
-      // Popover 退场和回焦可能在同一物理 focus / hover 周期内再次派发事件。
-      // focus 防护延续到真实 blur；pointer 防护仅覆盖指针确实位于交互区时的
-      // 退场帧，不能变成等待未来 pointerLeave 才解除的长期闩锁。
       imageGenerationHelpFocusPreviewSuppressedRef.current = true;
       suppressImageGenerationHelpPointerForExitFrame();
       closeImageGenerationHelp();
@@ -753,8 +684,6 @@ export function ProviderConnectionDialog({
     onCloseRef.current = onClose;
   }, [childLayer, imageGenerationReloadConfirmation, onClose, runtimeFill, saving]);
 
-  // Dismissible form contract:一个关闭输入只结算最上层一次。runtime fill / 模型选择器
-  // 优先于预设菜单，最后才是表单；Cancel 仍直接表示用户要关闭表单，且无重复 ×。
   const dismissTopmostLayer = useCallback(() => {
     if (imageGenerationReloadConfirmationRef.current) {
       if (savingRef.current) return;
@@ -769,7 +698,6 @@ export function ProviderConnectionDialog({
     }
     const activeLayer = childLayerRef.current;
     if (activeLayer) {
-      // 同一事件周期内先同步更新 owner，避免快速连续输入重复结算旧层。
       childLayerRef.current = null;
       setChildLayer((current) => (current === activeLayer ? null : current));
       return;
@@ -782,7 +710,6 @@ export function ProviderConnectionDialog({
     if (suspended) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      // IME 候选窗的 Escape 是组合输入控制，不是弹层关闭意图。
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (imageGenerationReloadConfirmationRef.current) {
         event.preventDefault();
@@ -796,8 +723,6 @@ export function ProviderConnectionDialog({
         dismissImageGenerationHelp(true);
         return;
       }
-      // 在 Radix 的 document capture 之前由唯一 owner 结算；否则菜单的 80ms
-      // 退场层仍可能 preventDefault，吞掉刚打开的模型选择器的 Escape。
       event.preventDefault();
       event.stopPropagation();
       dismissTopmostLayer();
@@ -806,10 +731,6 @@ export function ProviderConnectionDialog({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [dismissImageGenerationHelp, dismissTopmostLayer, showImageGenerationHelp, suspended]);
 
-  // 最新 runtime 表单状态镜像：拉取响应到达时据此构建弹层行/预勾选，而不是用请求发出时的
-  // 闭包快照——在途期间被用户删除的行不得复活。镜像在每个 setRt updater 内**同步**更新
-  // （见 setRtSynced），不用被动 useEffect——effect 在 commit 后才跑，IPC 响应若落在
-  // 状态更新与 effect 之间会读到旧值。
   const rtRef = useRef(rt);
   useLayoutEffect(() => {
     const previousCatalogModels = catalogModelsRef.current;
@@ -823,15 +744,12 @@ export function ProviderConnectionDialog({
       return next;
     });
   }, [catalogModels]);
-  /** 唯一的 rt 写入口：状态更新的同时同步镜像进 rtRef（updater 幂等，StrictMode 双调无害）。 */
   const setRtSynced = useCallback(
     (
       fn: (prev: Record<DialogAgentKind, RuntimeFields>) => Record<DialogAgentKind, RuntimeFields>,
     ) => {
       setRt((prev) => {
         const updated = { ...fn(prev) };
-        // The add page edits one default connection. Keep independently configured
-        // draft fields, but let untouched engines follow this connection.
         if (simpleAdding) {
           const source = activeTab;
           for (const agent of AGENTS) {
@@ -852,10 +770,6 @@ export function ProviderConnectionDialog({
             normalizeRuntimeImageGenerationCapability(agent, updated[agent]),
           ]),
         ) as Record<DialogAgentKind, RuntimeFields>;
-        // Do not consume the catalog marker while the user is still editing.
-        // A temporary route/model change can be reverted before Save; marker
-        // ownership is decided once below from the persisted baseline and the
-        // final serialized values.
         for (const agent of AGENTS) {
           for (const kind of ['models', 'headers'] as const) {
             const before = prev[agent][kind];
@@ -873,21 +787,16 @@ export function ProviderConnectionDialog({
     [rowId, simpleAdding, activeTab],
   );
 
-  // 编辑态回填的已存明文 key(按 agent);测试连接据此判定凭证材料是否被改动。
   const loadedKeyRef = useRef<Record<DialogAgentKind, string>>({
     'claude-code': '',
     codex: '',
     pi: '',
   });
-  // A late safeStorage response must not overwrite a key edited or copied while
-  // hydration was in flight. Revisions only change for explicit key mutations.
   const keyEditRevisionRef = useRef<Record<DialogAgentKind, number>>({
     'claude-code': 0,
     codex: 0,
     pi: 0,
   });
-  // Each edited source keeps its own choices. null waits for hydrated defaults;
-  // a target can belong to only one source, and an independent edit releases it.
   const [keySync, setKeySync] = useState<Partial<Record<
     DialogAgentKind, Partial<Record<DialogAgentKind, boolean>> | null
   >>>({});
@@ -923,8 +832,6 @@ export function ProviderConnectionDialog({
             loadedKeyRef.current[target].trim() === loadedKeyRef.current[source].trim();
           if (selected[target]) {
             claimed.add(target);
-            // A temporarily reverted/removed source must not revive a stale
-            // checked claim after this default assigns the target elsewhere.
             for (const other of VISIBLE_AGENTS) {
               if (other !== source && next[other]?.[target]) {
                 next[other] = { ...next[other], [target]: false };
@@ -940,10 +847,6 @@ export function ProviderConnectionDialog({
   }, [keySync, keySyncTargetsFor, keyHydrationReady, rt]);
   const keySyncTargets = keySync[activeTab] !== undefined ? keySyncTargetsFor(activeTab) : [];
 
-  // 已存供应商在编辑态的基线快照:端点/协议/鉴权模式取自已存配置,apiKey 取回填值,
-  // headers 取已存非密文头(自定义鉴权头是 main-only 密文,不回读进表单)。测试连接 /
-  // 获取模型列表据此判定能否复用不回读的密文头(经 saved 探测 / savedProviderId 让 main
-  // 并入),而非把密钥回读到 renderer。非编辑态或该 runtime 未配置时返回 null。
   const savedBaselineFor = useCallback(
     (agent: DialogAgentKind): SavedProviderProbeBaseline | null => {
       if (!editing || !initial) return null;
@@ -977,16 +880,10 @@ export function ProviderConnectionDialog({
     [editing, initial, catalogModels],
   );
 
-  // URL edits temporarily clear an untouched hydrated key so it cannot be
-  // sent to a new endpoint. If the user returns to the saved credential
-  // target before editing the key, restore the in-memory hydration instead of
-  // forcing an unnecessary re-entry (or sending apiKey: null to model fetch).
   const restoreHydratedKey = useCallback(
     (agent: DialogAgentKind, draft: RuntimeFields): RuntimeFields => {
       const savedBaseline = savedBaselineFor(agent);
       if (!savedBaseline) return draft;
-      // Rebind only the old preset-generated URL. Returning to the original
-      // endpoint must also restore its exact saved credential target.
       if (draft.catalogPresetId === 'sub2api' && isLegacySub2apiCatalog(savedBaseline) &&
         (!draft.modelsUrl || draft.modelsUrl === savedBaseline.modelsUrl)) {
         draft = { ...draft, modelsUrl: draft.baseUrl.trim() === savedBaseline.baseUrl.trim() ? savedBaseline.modelsUrl : '' };
@@ -1015,8 +912,6 @@ export function ProviderConnectionDialog({
     [restoreHydratedKey, setRtSynced],
   );
 
-  // 新建和编辑态拉取预设模板（本地 IPC 极快返回；失败静默 —— 没有预设也不影响手填，规则 7 不做 loading）。
-  // 按实际构建区域排序，不随 UI 语言变化（只排序不过滤，可达性由测试连接实测裁决）。
   useEffect(() => {
     let cancelled = false;
     void api
@@ -1025,14 +920,12 @@ export function ProviderConnectionDialog({
         if (!cancelled) setPresets(sortPresetsForRegion(r.presets, CURRENT_CINDY_REGION));
       })
       .catch(() => {
-        /* 预设缺失不影响手填 */
       });
     return () => {
       cancelled = true;
     };
   }, [editing]);
 
-  /** 应用预设：预填显示名 + 各 runtime 的 baseUrl / 模型 / headers（创建时快照，之后与预设脱钩）。 */
   const applyPreset = useCallback(
     (p: ProviderPreset) => {
       setAppliedPreset(p.id);
@@ -1050,7 +943,7 @@ export function ProviderConnectionDialog({
             baseUrl: rc.baseUrl,
             modelRouteBaseUrl: rc.baseUrl,
             requestPath: a === 'pi' ? '' : (rc.requestPath ?? ''),
-            apiKey: prev[a].apiKey, // 已填的 key 保留
+            apiKey: prev[a].apiKey,
             wireProtocol: rc.wireProtocol ?? defaultWireFor(a),
             models: rc.models.length
               ? rc.models.map((m) => ({
@@ -1079,15 +972,8 @@ export function ProviderConnectionDialog({
         return next;
       });
       setTest({ 'claude-code': IDLE_TEST, codex: IDLE_TEST, pi: IDLE_TEST });
-      // 预设整体替换所有 runtime 的 models 数组(含清空未声明的 runtime),旧行号
-      // 全部失效——不清空的话陈旧草稿(如 -5)会挂在无关的新行、或挂在被预设清空
-      // 的 runtime 上,handleSave 的守卫拦不住"用户已经看不到"的这条草稿,表单
-      // 卡死报错却找不到对应输入框(review P1)。
       const first = configuredPresetAgents(p)[0];
       if (first) setActiveTab(first);
-      // 预设整体替换名称/鉴权/全部 runtime:任何既有字段错误的指向(字段值、
-      // 行结构、tab)都已失效。程序化赋值不触发输入的 change,须在此显式清除
-      // (review P1)。
       setFieldError(null);
     },
     [i18n.language, setRtSynced],
@@ -1137,10 +1023,7 @@ export function ProviderConnectionDialog({
         if (!runtime) return [];
         const value = rtRef.current[a];
         const independent = a !== sourceAgent && !followsDefaultConnection(a, value, fields);
-        // The existing wizard has one shared key. Never enroll independent
-        // drafts into its fetch/save loop; they remain in config/keys untouched.
         if (independent) return [];
-        // Inherited connections use each engine's provider defaults.
         return [[a, { ...runtime,
           headers: { ...runtime.headers, ...runtimes[a]?.headers },
           ...(value.requestPath ? { requestPath: value.requestPath } : {}),
@@ -1150,7 +1033,6 @@ export function ProviderConnectionDialog({
         }]];
       })),
     };
-    // The cache is settled before announcing a match; no credentials enter saved detection data.
     const cache = discoveryCache.current.get(sourceAgent);
     void (cache?.signature === context.signature ? cache.promise : Promise.resolve(undefined)).then(catalog => {
       if (detectionContext.current.signature !== context.signature || savingRef.current || childLayerRef.current || runtimeFillRef.current) return;
@@ -1162,7 +1044,6 @@ export function ProviderConnectionDialog({
   useEffect(() => {
     if (editing || !onDetected || authMode === 'oauth' || saving || !dialog.open) return;
     let live = true;
-    // Correlation only, scoped to this renderer; randomUUID requires a secure context.
     const requestId = `detect-${Date.now()}-${++detectionRequestSequence}`;
     const agent = activeTab;
     const fields = rt[agent];
@@ -1219,8 +1100,6 @@ export function ProviderConnectionDialog({
           setRtSynced(prev => ({ ...prev, [agent]: { ...prev[agent], models: [
             ...prev[agent].models.filter(m => m.id.trim()).map(model => {
               const fresh = catalog.models!.find(m => m.id === model.id);
-              // Refresh discovered facts after credentials/endpoint changes, without
-              // replacing explicit overrides or reselecting models the user removed.
               return fresh ? { ...model,
                 discoveredMetadata: fresh.discoveredMetadata ?? { contextWindow: fresh.contextWindow },
                 discoveredCost: fresh.discoveredCost,
@@ -1241,12 +1120,8 @@ export function ProviderConnectionDialog({
       clearTimeout(timer);
       void api.detectProvider?.({ requestId, cancel: true }).catch(() => undefined);
     };
-    // A model selection/name change is not a new connection or a reason to restart detection.
   }, [detectionSignature, presets, editing, authMode, saving, dialog.open, !!onDetected, setRtSynced]);
 
-  // 编辑态：回填各已配置 runtime 的已存明文密钥（用户本机自己的 key）——
-  // 让密钥框「能看」(eye 显形 / 可核对)，而非空白遮罩；据此点亮「已保存」徽标。
-  // 鉴权请求头是 main-only 密文,不回读进表单;未显式改动时由 main 侧 update 保留旧值。
   useEffect(() => {
     if (!editing || !initial) {
       setKeyHydrationReady(true);
@@ -1283,8 +1158,6 @@ export function ProviderConnectionDialog({
       }
       if (cancelled) return;
       setHasKey(nextHas);
-      // 记下回填的已存明文 key 作为基线:测试连接判定「凭证材料是否被改动」时用来决定
-      // 走受控 saved 探测还是 adhoc(headers 是 main-only 密文,基线取自 initial 的非密文头)。
       for (const a of AGENTS) loadedKeyRef.current[a] = fetched[a] ?? '';
       setRtSynced((prev) =>
         mergeHydratedRuntimeKeys(
@@ -1420,8 +1293,6 @@ export function ProviderConnectionDialog({
     );
     if (changedTargets.length === 0) return;
 
-    // Re-read targets immediately before applying. Background async work should not
-    // turn an empty field into an unconfirmed overwrite after the review snapshot.
     const freshTargets = runtimeFill.targets.map((target) => {
       const draft = cloneRuntimeFillDraft(rtRef.current[target.agent]);
       return {
@@ -1532,7 +1403,6 @@ export function ProviderConnectionDialog({
     });
   }, []);
 
-  /** 切换协议时保留用户已填写的 endpoint，仅使旧测试结果失效。 */
   const changeWireProtocol = useCallback(
     (agent: DialogAgentKind, wireProtocol: ProviderWireProtocol) => {
       setRtSynced((prev) => prev[agent].catalogPresetId || prev[agent].wireProtocol === wireProtocol ? prev : ({
@@ -1553,10 +1423,7 @@ export function ProviderConnectionDialog({
   const boundPreset = presets.find(preset => preset.id === f.catalogPresetId);
   const templateBound = Boolean(f.catalogPresetId);
   const endpointTemplate = boundPreset?.runtimes[activeTab]?.baseUrl;
-  // 只有 Pi runtime 的端点对用户开放改写；Claude / Codex 的模板绑定端点保持只读。
   const fixedTemplateEndpoint = activeTab !== 'pi' && templateBound && !endpointTemplate?.includes('{');
-  // Google inference and discovery already resolve to this native endpoint. The old
-  // compatibility base remains stored as a template reference, never an editable choice.
   const displayedBaseUrl = fixedTemplateEndpoint && f.catalogPresetId === 'google-gemini-api'
     ? resolveProviderConnectionProbeRoute(activeTab, f, presets)?.baseUrl ?? f.baseUrl : f.baseUrl;
   const canShowImageGenerationAdvanced =
@@ -1566,7 +1433,6 @@ export function ProviderConnectionDialog({
     resetImageGenerationHelp();
   }, [canShowImageGenerationAdvanced, resetImageGenerationHelp, showImageGenerationAdvanced]);
 
-  // Account/location edits must stay within the declared endpoint template.
   const matchesEndpointTemplate = useCallback((agent: DialogAgentKind, fields: RuntimeFields) => {
     const template = presets.find(preset => preset.id === fields.catalogPresetId)?.runtimes[agent]?.baseUrl;
     return !template?.includes('{') || providerEndpointBindings(template, fields.baseUrl.trim()) !== null;
@@ -1622,9 +1488,6 @@ export function ProviderConnectionDialog({
     }
     const requestHeaders = authMode === 'none' ? stripCredentialHeaders(headers) : headers;
     const requestSig = providerConnectionTestRequestSignature(probeFields, authMode);
-    // 编辑态且端点/协议/鉴权模式与凭证材料相对已存配置都未改动时,走受控 saved 探测:
-    // 它整体按已存 spec 发起,能带上不回读进表单的 main-only 密文鉴权头(否则纯密文头
-    // 供应商会因缺头而失败)。任一改动则回落 adhoc,测用户新填的值。
     const savedBaseline = savedBaselineFor(agent);
     const canSendApiKey =
       authMode !== 'apiKey' ||
@@ -1689,8 +1552,6 @@ export function ProviderConnectionDialog({
         const api = selected.wireProtocol === 'openai-chat' ? 'openai-completions' as const : selected.wireProtocol;
         setRtSynced(previous => ({ ...previous, [agent]: { ...previous[agent],
           baseUrl: selected.baseUrl, modelRouteBaseUrl: selected.baseUrl, wireProtocol: selected.wireProtocol, requestPath: '',
-          // The selected endpoint is already on the runtime. A duplicate model route
-          // would look user-authored after refresh and block a later Messages switch.
           models: previous[agent].models.map(model => model.id.trim() === firstModel
             ? { ...model, api, piApi: api } : model),
         } }));
@@ -1713,18 +1574,13 @@ export function ProviderConnectionDialog({
       if (requestId) connectionTestRef.current = null;
       const ipc = extractIpcError(e);
       setTest((prev) => ({ ...prev, [agent]: { status: 'fail', code: 'UNKNOWN',
-        // 只有 adhoc 请求的被测模型由本窗口决定；saved 请求由 Main 挑选，抛错时拿不到，
-        // 表单当前的首个模型可能不是它实际测的那个，宁可不标也不标错。
         ...(useSaved ? {} : { modelId: firstModel }) } }));
       if (ipc?.message) toast.error(ipc.message);
     }
   }, [activeTab, authMode, rt, t, savedBaselineFor, initial, presets, matchesEndpointTemplate, catalogModels, simpleAdding, setRtSynced, picker, draft]);
 
-  // 拉取单飞：任一 runtime（含 Pi）在途时所有 Tab 的拉取按钮都禁用——两个并发请求会竞争
-  // 同一个勾选弹层（后到的覆盖先开的、确认还会写进另一个 runtime），单飞直接消掉这类竞态。
   const anyFetching = fetchingModels['claude-code'] || fetchingModels.codex || fetchingModels.pi;
 
-  /** 获取模型列表：用当前 Tab 表单值 GET 列模型端点（key 仅内存透传），成功后开勾选弹层。 */
   const handleFetchModels = useCallback(async () => {
     const agent = activeTab;
     const rf = rt[agent];
@@ -1736,7 +1592,7 @@ export function ProviderConnectionDialog({
       fetchingModels.codex ||
       fetchingModels.pi
     )
-      return; // 单飞（按钮已禁用，兜底）
+      return;
     const requestSig = providerModelFetchRequestSignature(rf, authMode);
     const showFetchError = () => setModelFetchSummary((previous) => ({
       ...previous, [agent]: { signature: requestSig, status: 'error' },
@@ -1758,11 +1614,6 @@ export function ProviderConnectionDialog({
       if (n) headers[n] = h.value.trim();
     }
     const requestHeaders = authMode === 'none' ? stripCredentialHeaders(headers) : headers;
-    // 请求参数签名：响应回来时若该 runtime 的端点/凭证/请求头已被改动，响应按过期丢弃——
-    // 不能把旧端点的模型清单当成新端点的填进表单（成功和失败 toast 都不展示）。
-    // 编辑态且请求目标端点(baseUrl/modelsUrl)与鉴权模式相对已存配置未改动时,带上
-    // savedProviderId,让 main 侧并入不回读进 renderer 的 main-only 密文鉴权头(表单显式
-    // 填的头/key 仍由 main 以 renderer 值优先);端点一改就不带,避免把已存凭证外泄给新主机。
     const savedBaseline = savedBaselineFor(agent);
     const canSendApiKey =
       authMode !== 'apiKey' ||
@@ -1797,10 +1648,9 @@ export function ProviderConnectionDialog({
       if (
         providerModelFetchRequestSignature(rtRef.current[agent], authModeRef.current) !== requestSig
       )
-        return; // 过期响应，静默丢弃
+        return;
       if (result.ok && result.models) {
         if (!editing) discoveryCache.current.set(agent, { signature: `${agent}:${requestSig}`, promise: Promise.resolve(result) });
-        // 用**响应到达时**的最新表单行构建弹层（rtRef），不是请求发出时的 rf 快照。
         const current = rtRef.current[agent].models
           .map((m) => ({
             id: m.id.trim(),
@@ -1838,7 +1688,6 @@ export function ProviderConnectionDialog({
         const glmFlashUnavailable = 'glmFlashProbe' in result && result.glmFlashProbe === 'unavailable';
         const currentById = new Map(current.map((m) => [m.id, m]));
         const fetchedIds = new Set(result.models.map((m) => m.id));
-        // 行集合 = 表单已填但不在拉取结果里的（置顶保留）+ 拉取结果（撞 id 时保留用户显示名）。
         const rows: ModelRow[] = [
           ...current
             .filter((m) => !fetchedIds.has(m.id))
@@ -1848,9 +1697,6 @@ export function ProviderConnectionDialog({
             })),
           ...result.models.map((m) => {
             const cur = currentById.get(m.id);
-            // contextWindow:表单已有的行以用户当前值为准——包括「显式清空」
-            // (cur 存在但无值时不得被发现值回填,review P1);只有表单没见过的
-            // 新模型才带上端点声明的发现值(否则保存后回落 200K,review P1)。
             const contextWindow = cur?.contextWindow;
             return {
               id: m.id,
@@ -1895,8 +1741,6 @@ export function ProviderConnectionDialog({
           kind: 'model-picker',
           value: { agent, models: rows, selected: new Set(currentById.keys()), query: '' },
         });
-        // 弹层锁定所属 runtime：把背景 Tab 同步切回请求的 runtime（标题也带 runtime 名），
-        // 请求期间切过 Tab 也不会在错误上下文里确认。
         setActiveTab(agent);
       } else {
         if ('glmFlashProbe' in result && result.glmFlashProbe === 'unavailable') {
@@ -1911,7 +1755,7 @@ export function ProviderConnectionDialog({
       if (
         providerModelFetchRequestSignature(rtRef.current[agent], authModeRef.current) !== requestSig
       )
-        return; // 过期失败同样静默
+        return;
       showFetchError();
       const ipc = extractIpcError(e);
       toast.error(ipc?.message ?? t('settings.providers.custom.fetch.failed'));
@@ -1921,24 +1765,10 @@ export function ProviderConnectionDialog({
     }
   }, [activeTab, authMode, rt, fetchingModels, initial, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced]);
 
-  /**
-   * 勾选弹层确认：勾选集写回该 runtime 的模型行。基于**确认时的最新表单行**合并，
-   * 不用拉取时的快照整体替换——拉取在途/弹层打开期间用户对模型行的编辑不能被静默冲掉：
-   *   - 弹层见过且勾选的 id 保留（显示名若被用户后改过，跟随最新值）；
-   *   - 弹层见过但未勾选的 id 移除（明确的用户意图）；
-   *   - 弹层没见过的 id（之后新手填的行）原样保留。
-   */
   const applyPicker = useCallback(() => {
     if (!picker) return;
     const chosen = picker.models.filter((m) => picker.selected.has(m.id));
     const pickerIds = new Set(picker.models.map((m) => m.id));
-    // 重映射靠 id 而不是行号:picker 确认会任意增删/重排该 runtime 的行,旧行号
-    // 不能直接套到新数组。合并结果必须同步算出一份普通数组,同时喂给状态更新和
-    // 草稿重映射——不能指望 patch() 调用后立即读 rtRef 拿到刚提交的值:rtRef 只
-    // 在 setRtSynced 传给 setRt 的函数式 updater**内部**才写,而 React 不保证这个
-    // updater 会在 setRt() 调用后的下一行同步跑完;picker 移除/重排行、且 setRt
-    // 已有排队工作时,这次读到的可能仍是 previousModels,导致草稿按旧下标错配到
-    // 一个已经不存在的行上(review P1)。
     const previousModels = rtRef.current[picker.agent].models;
     const latestById = new Map<string, ModelRow>();
     for (const pm of previousModels) {
@@ -1971,7 +1801,6 @@ export function ProviderConnectionDialog({
         discoverySnapshotId: m.discoverySnapshotId,
         opaqueModelId: m.opaqueModelId || latest?.opaqueModelId,
         nameExplicit: latest?.nameExplicit ?? m.nameExplicit,
-        // Keep the Settings-refresh listing marker (#11298); a picker save is not a new listing.
         ...(latest?.listedUpstream ? { listedUpstream: true as const } : {}),
         ...(interfaceId ? { interfaceId } : {}),
         ...(api ? { api } : {}),
@@ -2075,12 +1904,9 @@ export function ProviderConnectionDialog({
     const keys: RuntimeKeys = {};
     for (const a of VISIBLE_AGENTS) {
       const rf = rt[a];
-      // 上游规则：pi 目录预选时，仍跟随默认连接、未独立配置的 runtime 整段跳过。
       if (simpleAdding && activeTab === 'pi' && !rt.pi.catalogPresetId && a !== 'pi'
         && (!draft?.config.runtimes[a] || followsDefaultConnection(a, rf, rt.pi))) continue;
       if (!rf.baseUrl.trim()) {
-        // 未配置的 runtime 整段跳过。但用户若已在这里选过协议，跳过即静默丢弃该选择；
-        // 要求补全基础 URL，让「改了协议却没保存上」变成一个看得见的错误。
         if (
           runtimeHasUnsavedProtocolChoice(
             a,
@@ -2092,7 +1918,7 @@ export function ProviderConnectionDialog({
           reportFieldError(`${a}:baseUrl`, t('settings.providers.custom.errors.baseUrlRequired'));
           return;
         }
-        continue; // 该 runtime 未配置
+        continue;
       }
       try {
         const u = new URL(rf.baseUrl.trim());
@@ -2160,7 +1986,6 @@ export function ProviderConnectionDialog({
         );
         return;
       }
-      // OAuth 形态模型可留空——授权成功后自动发现并持久化（与内置订阅统一）。
       if (models.length === 0 && authMode !== 'oauth') {
         setManualOpen(true);
         setActiveTab(a);
@@ -2220,7 +2045,6 @@ export function ProviderConnectionDialog({
           delete runtimes.pi!.piCatalogProviderId;
         }
       }
-      // OAuth 形态不收集 per-runtime API key（鉴权走 Runner 的 Bearer）。
       if (
         authMode === 'apiKey' &&
         rf.apiKey.trim() &&
@@ -2236,14 +2060,11 @@ export function ProviderConnectionDialog({
       );
       return;
     }
-    // The existing save submits config + per-runtime keys together. Selection is a
-    // save-time intent, not a live copy, so deselecting/cancelling never edits a target.
     for (const source of VISIBLE_AGENTS) for (const agent of keySyncTargetsFor(source)) {
       if (runtimes[source] && runtimes[agent] && keySync[source]?.[agent]) {
         keys[agent] = rt[source].apiKey.trim();
       }
     }
-    // OAuth 形态：四个必填字段 + 端点必须 https（与 main 侧校验同规则，先在表单挡住）。
     let auth: CustomProviderConfig['auth'];
     if (authMode === 'oauth') {
       const tokenUrl = oauthFields.tokenUrl.trim();
@@ -2352,14 +2173,12 @@ export function ProviderConnectionDialog({
         }
         toast.success(t('settings.providers.custom.toast.created'));
       }
-      // 成功:onSaved 关闭弹窗(父级 setDialog(null) 卸载本组件)。不在此 setSaving(false)——
-      // 让按钮维持 spinner 直到卸载,避免「spinner→普通态」闪一帧(规则 7)。
       onSaved();
     } catch (e) {
       const ipc = extractIpcError(e);
       toast.error(customProviderPartialSaveMessage(e, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
       savingRef.current = false;
-      setSaving(false); // 仅失败时复位:弹窗仍在,允许改后重试
+      setSaving(false);
     }
   }, [
     name,
@@ -2455,16 +2274,11 @@ export function ProviderConnectionDialog({
         : null;
 
   const activeSavedBaseline = savedBaselineFor(activeTab);
-  // 共享判据：当前表单的端点相对已存基线是否未变。密钥与请求头都只在
-  // 端点未变时继续有效——main 侧改端点后会清掉已存头，renderer 的徽标
-  // 必须同步消失，否则继续宣称「已配置」会误导用户。
   const activeSavedEndpointUnchanged =
     activeSavedBaseline != null &&
     f.baseUrl.trim() === activeSavedBaseline.baseUrl.trim() &&
     f.modelsUrl.trim() === activeSavedBaseline.modelsUrl.trim();
   const activeKeyCanRemainSaved = hasKey[activeTab] && activeSavedEndpointUnchanged;
-  // 已存密文头徽标的判据：端点未变 + 仍是 apiKey 鉴权（none 模式会剥凭证头）
-  // + 确实配置过头。headersState 是不可变初值，端点一变就必须隐藏。
   const activeHeadersCanRemainSaved =
     initial?.runtimes[activeTab]?.headersState === 'configured' &&
     authMode === 'apiKey' &&
@@ -2546,18 +2360,10 @@ export function ProviderConnectionDialog({
         }}
         onCloseAutoFocus={event => { if (suspendedRef.current) event.preventDefault(); else dialog.onCloseAutoFocus(event); }}
         onEscapeKeyDown={(event) => {
-          // The existing window-capture owner handles child layers and IME first.
           event.preventDefault();
         }}
         style={WINDOW_NO_DRAG_STYLE}
         onChangeCapture={(event) => {
-          // 错误清除粒度(review P2/P1 双向约束):
-          // - 报错字段自身被编辑时清除——改其它字段(名称/密钥/别的 runtime 行)
-          //   不得清掉当前字段的错误提示与 aria-invalid,保留到再次保存重新校验;
-          // - 例外是列表级错误(`${agent}:add-model`,模型列表为空,提示挂在
-          //   「添加模型」按钮旁、不依赖任何行存在):用户点该按钮新增行并填写
-          //   内容时,change 目标是新行输入而非按钮本身,这条填空路径正是对
-          //   列表错误的修正,须同步清除,否则提示要滞留到再次保存。
           const target = event.target;
           if (!(target instanceof HTMLElement) || !fieldError) return;
           if (target.id === fieldError.id) {
@@ -2578,7 +2384,6 @@ export function ProviderConnectionDialog({
           '[&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-[var(--focus-ring)]',
         )}
       >
-        {/* Header bar */}
         <div className="flex items-center px-3 py-3">
           <div className="flex items-center gap-2.5 pl-2">
             <Sparkles size={20} className="text-[var(--settings-section-title)]" />
@@ -2593,14 +2398,11 @@ export function ProviderConnectionDialog({
           </div>
         </div>
 
-        {/* Body (scrollable) */}
         <div className="flex min-h-0 flex-col gap-5 overflow-y-auto px-4 pb-4">
           <p className="text-13 leading-[1.55] text-[var(--settings-section-desc)]">
             {t('settings.providers.custom.dialog.desc')}
           </p>
 
-          {/* 预设模板（仅新建态、有预设时显示）：下拉选择，选中即预填 baseUrl / 模型清单，
-              用户只补 key。列表已按厂商首字母分组排序（同厂商国内/海外相邻，按构建区域排序）。 */}
           {!editing && !simpleAdding && presets.length > 0 && (
             <div className="flex flex-col gap-2">
               <FieldLabel>{t('settings.providers.custom.presets.label')}</FieldLabel>
@@ -2624,7 +2426,6 @@ export function ProviderConnectionDialog({
             </div>
           )}
 
-          {/* 显示名称（共享） */}
           <div className="flex flex-col gap-1.5">
             <FormField
               id={fieldId('name')}
@@ -2657,7 +2458,6 @@ export function ProviderConnectionDialog({
             </FormField>
           </div>
 
-          {/* 鉴权形态：API 密钥 / OAuth / 无鉴权。 */}
           {!initial?.auth?.native && <>
           {!simpleAdding && <div className="flex flex-col gap-2">
             <FieldLabel>{t('settings.providers.custom.authMode.label')}</FieldLabel>
@@ -2736,7 +2536,6 @@ export function ProviderConnectionDialog({
             )}
           </div>}
 
-          {/* Runtime 分段 Tab：Claude Code 与 Codex 各自维护端点、协议、模型与凭证。 */}
           {!simpleAdding && <div className="flex flex-col gap-2">
             <FieldLabel>{t('settings.providers.custom.fields.protocols')}</FieldLabel>
             <SegmentedControl
@@ -2778,7 +2577,6 @@ export function ProviderConnectionDialog({
             </span>
           </div>}
 
-          {/* 当前 Tab 的独立配置面板 */}
           <div
             className="flex flex-col gap-4 rounded-xl p-4"
             style={{
@@ -2786,7 +2584,6 @@ export function ProviderConnectionDialog({
               border: '1px solid var(--settings-theme-card-border)',
             }}
           >
-            {/* 基础 URL */}
             <div className="flex flex-col gap-1.5">
               <FormField
                 id={fieldId(`${activeTab}:baseUrl`)}
@@ -2824,7 +2621,6 @@ export function ProviderConnectionDialog({
               </FormField>
             </div>
 
-            {/* API 密钥（OAuth 形态隐藏——鉴权走 Runner 的 Bearer，不收集 key） */}
             {(simpleAdding || authMode === 'apiKey') && (
               <div className="flex flex-col gap-1.5">
                 <FormField
@@ -3076,7 +2872,6 @@ export function ProviderConnectionDialog({
               </div>
             )}
 
-            {/* 精确推理路径：给非标准兼容端点使用；留空仍按所选协议推导。 */}
             {(editing || !onDetected) && !templateBound && activeTab !== 'pi' && f.wireProtocol !== 'google-generative-ai' && (
               <div className="flex flex-col gap-1.5">
                 <FormField
@@ -3103,11 +2898,9 @@ export function ProviderConnectionDialog({
               </div>
             )}
 
-                {/* 请求头（可选） */}
                 <div className={cn('flex flex-col gap-3', simpleAdding && 'border-t border-[var(--border-default)] pt-4')}>
                   <div className="flex items-center gap-2">
                     <FieldLabel>{t('settings.providers.custom.fields.headers')}</FieldLabel>
-                    {/* 已存密文头时给明确徽标 —— 明文不回读进 renderer,无徽标会让人误以为没存上。 */}
                     {activeHeadersCanRemainSaved && (
                       <span
                         className="flex items-center gap-1 rounded-full px-2 py-0.5 text-11 font-medium"
@@ -3135,7 +2928,6 @@ export function ProviderConnectionDialog({
                               {...control}
                               surface="ivory"
                               value={h.name}
-                              // nameExplicit 同上:与 main #4108 的显式命名语义合并保留。
                               onChange={(v) =>
                                 patch(activeTab, (x) => ({
                                   ...x,
@@ -3235,7 +3027,6 @@ export function ProviderConnectionDialog({
                         checked={f.imageApi === 'openai-images'}
                         onChange={(event) => {
                           const enabled = event.currentTarget.checked;
-                          // One explicit media owner per provider; other chat routes and keys stay intact.
                           setRtSynced((prev) => Object.fromEntries(
                             Object.entries(prev).map(([agent, runtime]) => [agent, {
                               ...runtime,
@@ -3273,7 +3064,6 @@ export function ProviderConnectionDialog({
                             checked={f.videoApi === api}
                             onChange={(event) => {
                               const enabled = event.currentTarget.checked;
-                              // One explicit media owner and one video API per provider; other chat routes and keys stay intact.
                               setRtSynced((prev) => Object.fromEntries(
                                 Object.entries(prev).map(([agent, runtime]) => [agent, {
                                   ...runtime,
@@ -3297,8 +3087,6 @@ export function ProviderConnectionDialog({
                   </div>
                 )}
 
-                {/* Codex Responses Provider 级能力。放在自定义请求头之后，默认收起；
-                    同一张说明卡片支持 hover/focus 临时预览和 click/tap 固定。 */}
                 {!simpleAdding && canShowImageGenerationAdvanced && (
                   <div className="flex flex-col gap-2 border-t border-[var(--border-default)] pt-3">
                     <button
@@ -3435,8 +3223,6 @@ export function ProviderConnectionDialog({
               </div>
             )}
 
-                {/* 预设模板（仅新建态、有预设时显示）：下拉选择，选中即预填 baseUrl / 模型清单，
-                    用户只补 key。列表已按厂商首字母分组排序（同厂商国内/海外相邻，按构建区域排序）。 */}
             {authMode !== 'oauth' && (
               <div className="flex min-h-[32px] flex-wrap items-center gap-2.5 border-t border-[var(--border-default)] pt-4">
                     {!mediaOnly && <Button
@@ -3451,8 +3237,6 @@ export function ProviderConnectionDialog({
                       <Plug size={13} />
                       {t('settings.providers.custom.test.button')}
                     </Button>}
-                    {/* 预设模板（仅新建态、有预设时显示）：下拉选择，选中即预填 baseUrl / 模型清单，
-                        用户只补 key。列表已按厂商首字母分组排序（同厂商国内/海外相邻，按构建区域排序）。 */}
 
                 {!mediaOnly && test[activeTab].status === 'ok' && (
                   <span
@@ -3508,7 +3292,6 @@ export function ProviderConnectionDialog({
           </>}
         </div>
 
-        {/* Footer: only the save request owns this busy state. */}
         <div className="flex shrink-0 flex-wrap justify-end gap-2.5 border-t border-[var(--border-default)] p-4">
           <Button
             variant="secondary"
@@ -3537,7 +3320,6 @@ export function ProviderConnectionDialog({
       </Dialog.Content>
       </Dialog.Portal>
 
-      {/* 「获取模型列表」勾选弹层：可搜索多选，确认后替换该 runtime 的模型行。 */}
       {picker && (
         <ModelPickerOverlay
           picker={picker}
@@ -3654,7 +3436,6 @@ export function ProviderConnectionDialog({
   );
 }
 
-/** 勾选弹层内容（搜索 + 全选/清空 + 逐行勾选；> 8 项才显示搜索框，结构对齐 ModelListPanel）。 */
 export function ModelPickerOverlay({
   picker,
   onChange,
@@ -3726,7 +3507,6 @@ export function ModelPickerOverlay({
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
-          {/* Header */}
           <div className="flex items-center px-5 pb-1 pt-4">
             <div className="flex min-w-0 flex-col gap-0.5">
               <Dialog.Title className="text-15 font-medium text-[var(--settings-section-title)]">
@@ -3745,7 +3525,6 @@ export function ModelPickerOverlay({
               </Dialog.Description>
             </div>
           </div>
-          {/* 搜索（项目多才显示）+ 全选/清空（作用于当前过滤结果） */}
           <div className="flex flex-col gap-2 px-5 pt-2">
             {picker.models.length > 8 && (
               <SearchInput
@@ -3766,7 +3545,6 @@ export function ModelPickerOverlay({
               </Button>
             </div>
           </div>
-          {/* 列表 */}
           <div className="mt-2 flex-1 overflow-y-auto px-3 pb-2">
             {filtered.length === 0 ? (
               <div className="px-3 py-6 text-center text-13 text-[var(--text-tertiary)]">
@@ -3798,7 +3576,6 @@ export function ModelPickerOverlay({
               })
             )}
           </div>
-          {/* Footer */}
           <div className="flex justify-end gap-2.5 px-5 py-3.5">
             <Button variant="secondary" size="md" compact type="button" onClick={onClose}>
               {t('settings.providers.custom.cancel')}

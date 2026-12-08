@@ -1,11 +1,8 @@
-/** Same-account independent task copy. File bytes use existing peer attachments / OSS, never relay frames. */
 export const TASK_MIGRATION_CHANNEL = "maker:task-copy";
 export const TASK_MIGRATION_LOCAL_CHANNEL = "task-copy:request";
-/** `estimate` stops early with MIGRATION_TOO_MANY_FILES above this many project files. */
 export const TASK_MIGRATION_MAX_FILES = 500_000;
 export const TASK_MIGRATION_ESTIMATE_TIMEOUT_MS = 3 * 60_000;
 export const TASK_MIGRATION_RECEIVE_TIMEOUT_MS = 30 * 60_000;
-/** Most transcripts one copy sends beside its conversation package. */
 export const TASK_MIGRATION_MAX_TRANSCRIPTS = 256;
 export interface MigrationFileRef {
   ref: string;
@@ -21,7 +18,6 @@ export interface MigrationResources {
   manifestBytes: number;
   repositoryBytes: number;
   entries: number;
-  /** Native transcripts sent as separate files; absent from older sources. */
   transcriptBytes?: number;
 }
 export interface MigrationFiles {
@@ -33,42 +29,22 @@ export interface MigrationFiles {
     workspace: MigrationFile;
     repository?: MigrationFile;
   }>;
-  /**
-   * Native transcripts kept out of the conversation package, in the order the copy's
-   * workspace manifest lists them. Only sent to targets declaring `externalTranscripts`.
-   */
   transcripts?: MigrationFile[];
 }
-/**
- * A move ("continue on another computer"): the source task becomes read-only once the target
- * has it. Only hosts declaring `taskMove` accept it; older hosts drop the field and copy instead,
- * so controllers check the capability on both computers first.
- */
 export interface TaskMoveOptions {
-  /** The task on the target starts its first turn by itself. */
   autoContinue: boolean;
-  /** A running turn: move once it ends (a new message keeps the task here), or stop it now. */
   whenRunning?: "wait" | "stop";
 }
-/** What stays on the source computer and is paused once the task moves. */
 export type TaskMoveBindingKind = "schedule" | "goal" | "share" | "im" | "bot-route";
-/** Why a binding stays behind instead of going along with the moved task. */
 export type TaskMoveBindingReason =
-  /** A Webhook address belongs to this computer; senders would need the new one. */
   | "webhook"
-  /** A script automation runs files from this computer. */
   | "script"
-  /** A teammate's routine stays with that teammate. */
   | "teammate"
-  /** The new computer could not set it up. */
   | "failed";
 export interface TaskMoveBinding {
   kind: TaskMoveBindingKind;
-  /** Display name (an automation's title), when the binding has one. */
   name?: string;
-  /** It goes along with the task (automations and the goal). Absent: it stays here. */
   moves?: true;
-  /** Why it stays, when it is one that usually goes along. */
   reason?: TaskMoveBindingReason;
 }
 export type TaskMigrationRequest =
@@ -90,10 +66,6 @@ export type TaskMigrationRequest =
       action: "status" | "retry" | "cancel" | "move-info";
       sessionId: string;
     }
-  /**
-   * `changesOnly` asks what a move would send when only the repository's changes go; the source
-   * answers for the whole folder when they cannot (and older sources always do).
-   */
   | { action: "estimate"; sessionId: string; changesOnly?: true }
   | {
       action: "receive";
@@ -120,15 +92,11 @@ export interface TaskMigrationView {
     | "cancelled"
     | "receiving"
     | "active";
-  /** `changesOnly`: counts only the changes a changes-only move sends, and the local commits. */
   estimate?: { fileCount: number; bytes: number; changesOnly?: { commits: number } };
   copyEstimate?: true;
   running?: boolean;
-  /** A running copy accepts `cancel` (source staging only). Absent on older hosts. */
   cancellable?: true;
-  /** `cancel` was accepted; the running copy is unwinding. Absent on older hosts. */
   cancelling?: true;
-  /** Optional live source-side upload telemetry; absent on older hosts. Never persisted. */
   progress?: {
     phase: "sending" | "finishing";
     sentBytes: number;
@@ -138,58 +106,26 @@ export interface TaskMigrationView {
   targetDeviceId?: string;
   targetSessionId?: string;
   error?: string;
-  /** Project-relative entry blamed for `error` (e.g. a non-portable name). Absent on older hosts. */
   errorPath?: string;
-  /**
-   * Entries the copy left behind (a directory stands for its subtree), with why; `entries` is
-   * capped and `total` counts them all. Absent when nothing was skipped or on older hosts.
-   */
   skipped?: { total: number; entries: Array<{ path: string; code: string }> };
   projects?: string[];
   agents?: Array<"cc" | "codex" | "pi" | "acp">;
-  /**
-   * Available ACP plugin engine provider ids (`acp-plugin:<ghostId>:<harnessId>`)
-   * on the target computer. Absent on older hosts.
-   */
   acpProviders?: string[];
-  /** Entire Orca graph, native contexts and per-member workspaces. Absence means unsupported. */
   teamMigration?: true;
-  /** Accepts `files.transcripts` (large native transcripts streamed outside the package). */
   externalTranscripts?: true;
-  /**
-   * Accepts a move that carries only a repository's changes and rebuilds the rest from its
-   * remote, answering MIGRATION_REPOSITORY_UNAVAILABLE when it cannot. Absent on older hosts.
-   */
   gitMove?: true;
-  /** Bytes needed vs the limit, when `error` is a size failure. Absent on older hosts. */
   errorSize?: { needed: number; limit: number };
-  /** Moves tasks (as source and target), not only copies. Absent on older hosts. */
   taskMove?: true;
-  /** The record is a move, not a copy. */
   moving?: true;
-  /** A move accepted mid-turn, waiting for that turn to end. */
   waitingForTurn?: true;
-  /**
-   * The move failed after the target may have received it, so the task stays fenced until the
-   * target confirms whether it has the task (`retry`), or that it does not (`cancel`).
-   */
   confirming?: true;
-  /** The target computer's name as the source knew it when the move started. */
   targetDeviceName?: string;
-  /** A completed move paused these bindings on the source; set them up again on the target. */
   pausedBindings?: TaskMoveBinding[];
-  /** A completed move took these bindings along: they now act on the task on the target. */
   movedBindings?: TaskMoveBinding[];
-  /**
-   * `receive` / `receipt` of a move: what the target set up again for the task, by the source's
-   * automation ids and member session ids (for goals). The source removes its own copies.
-   */
   restoredBindings?: { schedules: string[]; goals: string[] };
-  /** `move-info`: what the move dialog needs before starting. */
   moveInfo?: {
     running: boolean;
     bindings: TaskMoveBinding[];
-    /** Why this task cannot move (an error code), when it cannot. */
     blocked?: string;
   };
 }

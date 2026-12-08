@@ -184,12 +184,10 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const isPluginEnabled = (pluginId: 'collab', directory?: string) =>
     createPluginRegistry().isEnabled(pluginId, directory);
   async function assertLocalExecution(id: string, row: Pick<Row, 'orcaRole' | 'orcaRemoteLead'>) {
-    // A cross-computer proxy has its route in orca_workers, not necessarily in sessions.
     assertHostOrcaRouteSupported(row, true);
     if (row.orcaRole === 'worker' && await store.getRemoteWorkerByProxySession(id))
       throwIpcError('UNSUPPORTED_CAPABILITY', 'This Worker runs on another computer');
   }
-  // Orca's own actions still refuse teammate, managed and remote tasks before using the route.
   async function assertOrcaTaskExecution(id: string, row: Row) {
     assertHostTaskExecutionSupported(row, true);
     await assertLocalExecution(id, row);
@@ -252,8 +250,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
     return options;
   }
   async function synthesize(id: string, opts: MakerSessionCreateOpts, row: Pick<Row, 'orcaRole'>) {
-    // The caller's createOpts can describe a stale runtime. Role and link always
-    // come from the owner's database, never from a controller or a queue payload.
     delete opts.orcaRole;
     if (opts.vendorOptions) {
       const { orcaRole, orcaRemoteLead, orcaRemoteWorker, orcaWorkflowId, orcaLeadSessionId,
@@ -364,7 +360,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
         throw error;
       }
     },
-    // Live dispatch is owned by the Host send transaction above.
     async createDbMessage() { throw new Error('Orca dispatch must use the send transaction'); },
     async beginDirectTurnChangeSet() { throw new Error('Orca dispatch must use the send transaction'); },
     abortDirectTurnChangeSet() {},
@@ -406,8 +401,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
     getOwnerToken: getCurrentDbClientSnapshot,
     runInBackground: run => controllerAuthority.exit(() => runOutsideDeviceLinkInvokeContext(run)),
     remoteInvoke(deviceId, channel, args) {
-      // Only the explicit request owns create/dispatch authority. Recovery and
-      // compensating release remain scoped to the current account.
       const assertRequestCurrent = channel === ORCA_REMOTE_WORKER_OPEN_CHANNEL || channel === MAKER_INVOKE.INPUT_ENQUEUE
         ? controllerAuthority.getStore() : undefined;
       return ports.remoteInvoke(deviceId, channel, args, assertRequestCurrent);
@@ -474,8 +467,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
       (!expected || coordinator().hasQueuedItemWhere(id, item => item === expected)) && coordinator().replaceQueuedMessage(id, clientId, next),
     mergeQueuedMessages: (id, ids, build) => coordinator().mergeQueuedMessagesAtomically(id, ids, build).merged,
     getWorkerQueueHeld: id => coordinator().getProjection(id).pendingQueue.some(item => item.held === true),
-    // 与界面同一条持久化闸门:暂停 → 改队列 → 等快照写完 → 再放行。gate 里的
-    // 权限断言在闸门内重跑:等待期间插件权限被撤销时仍会拦住。
     holdQueuedMessage: (id, clientId, gate) => ports.input.setHold(id, clientId, gate),
     releaseQueueHold: (id, gate) => ports.input.setHold(id, null, gate),
   } satisfies Pick<OrcaTeamServiceDeps, 'getSessionQueueSnapshot' | 'ensureWorkerQueueRestored' |
@@ -654,8 +645,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
       assertCurrent();
       const taskMaker = maker();
       try {
-        // Carry the caller's check to the write boundary, but do not let the
-        // Agent's callbacks inherit a controller grant from its creation.
         const session = await controllerAuthority.exit(() => taskMaker.createSession(opts, ports.input.profileRouteStartupSignal()));
         assertCurrent();
         const worktree = getWorkerOwnedWorktree(id);
@@ -779,7 +768,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
     closeSession: id => ports.input.closeRuntime(id),
     reconcileInactiveTeamWorkersForLead: store.reconcileInactiveTeamWorkersForLead,
     captureSessionRecycleScope: () => undefined,
-    // Host has no general archive recycler. Worktree contents remain with the task.
     async recycleSessionWorktreeForStatusChange() {},
     cleanupPendingInteractionsForSession: id => confirm.cleanupForSession(id, 'session_closed'),
     forgetKnownOrcaWorkerSession,
@@ -809,8 +797,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
       return result;
     }
     cancelTeamStarts(id);
-    // Drain a start that already entered its write section. Close Workers only
-    // after releasing the Lead route lock, as their close can settle a report.
     const finish = withSessionRouteLock(id, async () => { assertCurrent(); })
       .then(() => end(id, async () => { assertCurrent(); }, true));
     closingTeams.set(id, finish);
@@ -866,8 +852,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
         (pluginId, policyDir) => createPluginRegistry().getEnableState(pluginId, policyDir), isManagedDialogueWorkspace);
     });
     registerOrcaTeamUiHandlers(registry, {
-      // A remote controller has no native directory-picker proof. Explicit
-      // working directories are supported by the existing MCP route on this device.
       async projectOptions(_event, _id, body) {
         if (body.projectPath !== undefined || body.worktree !== undefined ||
             (body.workingDir !== undefined && !body.executionDeviceId))

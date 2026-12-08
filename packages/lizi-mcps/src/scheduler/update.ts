@@ -1,10 +1,3 @@
-/**
- * scheduler/update.ts — schedule_update tool
- *
- * Patch 形态：UpdateScheduleInput = Partial<CreateScheduleInput>。
- * 改 cronExpr / timezone 时 scheduler 自动重算 nextFireAt。
- */
-
 import { z } from 'zod';
 
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
@@ -190,10 +183,6 @@ export function registerScheduleUpdateTool(
         }
       }
       if (!isLocalDevice(device)) {
-        // The target's legacy Mobile normalizers identify full forms by these
-        // three fields, clearing omitted interval/model settings. Keep MCP
-        // patches unambiguous even on old targets; never read/copy stale fields
-        // or split one requested write into multiple partially applied writes.
         if (patch.cronExpr !== undefined && patch.manual !== undefined && patch.notify !== undefined) {
           return buildJsonResult({
             ok: false,
@@ -201,10 +190,6 @@ export function registerScheduleUpdateTool(
             message: 'invalid request: 跨电脑更新不能同时传 cronExpr、manual、notify；目标电脑可能将其视为旧手机全量表单并清除未传的间隔或模型设置。请单独修改 manual，其它字段另行更新。',
           }, true);
         }
-        // 对方电脑的 IPC 入口自己做校验与 hook 路径稳定化;这里只拦跨 JSON 边界
-        // 表达不了、或只对本机有意义的写法,明确报错而不是写出与意图不符的任务。
-        // 绑定任务 id 只在那台电脑上有效：带本设备前缀的去掉前缀，指向别的电脑的拒绝。
-        // 带 `::` 的只接受「本设备前缀 + 非空、不再含 `::` 的任务 id」。
         const target = (patch as { targetSessionId?: string | null }).targetSessionId;
         let targetInvalid = false;
         if (typeof target === 'string' && target.includes('::')) {
@@ -220,9 +205,6 @@ export function registerScheduleUpdateTool(
           : patch.preRunHook
               && typeof (patch.preRunHook as { timeoutMs?: unknown }).timeoutMs !== 'number'
               && (patch.preRunHook as { timeoutMs?: unknown }).timeoutMs !== null
-            // 对方入口整对象替换 preRunHook:省略超时会把它清成不限时,与本机「省略 = 沿用」
-            // 语义相反;先读后写又会覆盖别处同时改的超时。要求调用方显式给出:数值或
-            // null(不限时),由一次写入完成。
             ? '改其它电脑上的 preRunHook 必须显式传 timeoutMs(数值,或 null 表示不限时;先用 schedule_get 读到当前值)'
           : (patch as { preRunPlugin?: unknown }).preRunPlugin !== undefined
             ? '插件前置检查只能在本机设置（插件装在各自的电脑上）'
@@ -247,8 +229,6 @@ export function registerScheduleUpdateTool(
           );
         }
         const hook = patch.preRunHook as { command: string; timeoutMs?: number | null } | undefined;
-        // 不限时在对方入口的表达就是不带 timeoutMs 的整对象。
-        // Model-selection nulls must survive JSON; the receiving IPC clears them.
         const remotePatch = hook?.timeoutMs === null
           ? { ...patch, preRunHook: { command: hook.command } }
           : patch;
@@ -262,22 +242,11 @@ export function registerScheduleUpdateTool(
         let input = patch as UpdateScheduleInput;
         if (input.webhookTrigger) assertWebhookReceiverAvailable(deps, input.webhookTrigger);
         if ((patch as { targetSessionId?: string | null }).targetSessionId === null) {
-          // JSON 边界的"解绑"表达:null → 归一成 undefined 但保留 key(storage patch
-          // 按 hasOwnProperty 判定,key 在且 undefined = 清列 NULL,同 preRunHook 约定)。
-          // 没有这条翻译,已绑定的任务经 MCP 永远拼不出"解绑 + 切 script"的合法 patch
-          // (schema 只收 string 或缺省,而缺省 = 不修改)。
           input = { ...input, targetSessionId: undefined };
         }
         if ((patch as { intervalMs?: number | null }).intervalMs === null) {
-          // 同 targetSessionId:null → 带 key 的 undefined = 显式清空,调度回到
-          // cronExpr 壁钟槽位语义。引擎遵循真 partial 契约(没带 key 就不动),
-          // 这是 JSON 边界唯一的清空表达。
           input = { ...input, intervalMs: undefined };
         }
-        // 同上:model / providerId / effort / workingDir 的 null 也翻成带 key 的
-        // undefined(storage 按 hasOwnProperty 判定 → 清列 NULL)。此前 schema 只收
-        // string,agent 想把任务从一个引擎的模型路由上摘下来(如伙伴接管期用 Codex
-        // 模型跑过、再改回 Claude Code)只能报 INVALID_ARGS,陈旧路由永远清不掉。
         const agentDeviceId = (patch as { agentDeviceId?: string | null }).agentDeviceId;
         if (agentDeviceId === null || agentDeviceId === LOCAL_SCHEDULE_AGENT_DEVICE) {
           input = { ...input, agentDeviceId: undefined };
@@ -289,19 +258,10 @@ export function registerScheduleUpdateTool(
         }
         const clearsWorkingDir = (patch as { workingDir?: string | null }).workingDir === null;
         if (clearsWorkingDir) {
-          // 清目录 = 回到对话工作区语义(与 create 缺省目录时的推断、引擎「给了真实
-          // 目录翻成 project」对称),否则 workspaceKind 仍是 project 却无目录。
           input = { ...input, workspaceKind: 'dialogue' };
         }
-        // 无条件校验本次 patch 显式带的 cronExpr / timezone(函数对缺省字段是
-        // no-op)。不能只在 patch 带 intervalMs 数值时校验:任务已有 intervalMs、
-        // patch 只改 cronExpr 时,真 partial 语义保留原 interval,引擎按
-        // now + intervalMs 重排、全程不解析 cron——无效表达式会被静默写入,等
-        // 切回 cron 模式才爆(codex review 发现)。
         assertCronAndTimezoneValid(input.cronExpr, input.timezone);
         if (bindToCurrentSession) {
-          // 与 schedule_create 对称:把"改绑当前对话"翻成 targetSessionId,杜绝 agent
-          // 复用上下文里过期的 session id。识别不到当前会话时报 INVALID_PARAMS,不静默绑错。
           const sessionId = getSessionContext?.().sessionId;
           if (!sessionId) {
             throw new Error(
@@ -311,15 +271,10 @@ export function registerScheduleUpdateTool(
           input = { ...input, targetSessionId: sessionId };
         }
         const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
-        // 与桌面表单 / Host 同一规则：改提示词、目标会话、名称等不算群投递授权，
-        // 只有本次 patch 显式带 groupDelivery 才授权；否则路由保持待确认。
         const authorizeGroupDelivery = getSessionContext && patch.groupDelivery
           ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
           : undefined;
-        const updated = await scheduler.updateFromCurrent(id, async (existing) => {
-          // worktree 模式以 workingDir 为基仓(workdir-resolver 会拒绝无目录的 worktree
-          // 任务,每次 fire 都失败)。清目录时若任务仍开着 useWorktree 且本次没关,
-          // 明确拒绝而不是写出一条跑不动的任务(codex review)。
+        const update = () => scheduler.updateFromCurrent(id, async (existing) => {
           const nextUseWorktree = Object.prototype.hasOwnProperty.call(input, 'useWorktree')
             ? input.useWorktree
             : existing.useWorktree;
@@ -328,18 +283,12 @@ export function registerScheduleUpdateTool(
               'invalid request: workingDir 传 null 清空时任务仍开启 useWorktree(worktree 需要 workingDir 作为基仓);请同时传 useWorktree:false,或改传新的 workingDir',
             );
           }
-          // preRunHook.timeoutMs 的真 partial 表达:只改 command 时沿用任务现有超时
-          // (此前整对象替换会把省略的 timeoutMs 静默清成"不限时");传 null 才显式清除。
-          // null 在进入引擎前剥掉 —— 引擎/storage 只认 number | undefined。
           const rawHook = (patch as { preRunHook?: { command: string; timeoutMs?: number | null } | null })
             .preRunHook;
           if (rawHook && typeof rawHook === 'object') {
             if (rawHook.timeoutMs === null) {
               input = { ...input, preRunHook: { command: rawHook.command } };
             } else if (
-              // 「没提供」= 缺 key 或值为 undefined:MCP 走 JSON 表达不出带 key 的
-              // undefined,但进程内调用能;两种形态都视作缺省沿用现有超时,只有
-              // null 是清除(copilot review 指出带 key undefined 会漏进清空分支)。
               rawHook.timeoutMs === undefined &&
               existing.preRunHook?.timeoutMs !== undefined
             ) {
@@ -364,6 +313,9 @@ export function registerScheduleUpdateTool(
             stabilizeCommand: deps.hookScript.stabilizeCommand,
           });
         }, expected);
+        const caller = getSessionContext?.().sessionId;
+        const updated = await (bindToCurrentSession && caller && deps.withReplyOrigin
+          ? deps.withReplyOrigin(caller, update) : update());
         await authorizeDelivery?.(updated);
         await authorizeGroupDelivery?.(updated);
         return attachMultiPrSessionWarning(scheduler, updated);

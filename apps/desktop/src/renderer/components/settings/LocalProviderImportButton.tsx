@@ -29,7 +29,6 @@ const WIRES = [
   'google-generative-ai',
 ] as const;
 
-/** Only source selection and non-secret edits. Review/commit reuse the existing batch dialog. */
 export function LocalProviderImportButton({ onImported }: { onImported: (ids: string[]) => void }) {
   const pageApi = useProvidersPageApi();
   const { t } = useTranslation();

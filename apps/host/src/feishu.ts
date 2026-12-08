@@ -25,7 +25,6 @@ export interface HostFeishuPorts {
   attach(im: Feishu): { drain(): Promise<void>; unregister(): void };
   onDisconnect?(): void;
   onStatusInvalidated?(): void;
-  /** Test seam replacing FeishuIM. The Host entry points and owner vault still run. */
   createIm?: typeof createPersonalFeishuTransport;
 }
 
@@ -49,8 +48,6 @@ export function createHostFeishu(ports: HostFeishuPorts) {
   });
   const safeLog: NonNullable<ImHost['createLogger']> = () => {
     const scoped = createLogger('host:feishu-transport');
-    // SDK and Open Platform errors may contain the app secret. Keep transport
-    // diagnostics in the owner log without forwarding arbitrary platform text.
     return {
       trace() {}, debug() {},
       info: () => scoped.info('Feishu transport event'),
@@ -65,8 +62,6 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     paths: { feishuMediaDir: path.join(ports.profileDir, 'cc-agent', 'feishu-media') },
     media: ports.media,
     files: ports.files,
-    // Personal credentials are entered with the CLI; app registration stays in
-    // the Desktop UI and this Host never uses its HTTP registration endpoint.
     async httpPostForm() { throw new Error('Feishu app registration is unavailable in Host'); },
     createLogger: safeLog,
   };

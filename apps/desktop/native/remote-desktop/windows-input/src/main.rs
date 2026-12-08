@@ -18,9 +18,6 @@ fn send(input: INPUT) -> bool {
     if !ok {
         let status = unsafe { GetLastError() };
         if !FAILED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            // The parent treats any output line as "input failed" and stops
-            // reading, so the reason rides on the one line it already prints:
-            // which call failed and the Win32 status. No coordinates, no text.
             println!("error send_input {status}");
             io::stdout().flush().ok();
         }
@@ -188,7 +185,6 @@ fn main() {
             return;
         }
         Some("--away-guard") => { privacy::run(true); return; }
-        // `--verify-owner <window handle> <reason>`: fixed words only on stdout.
         Some("--verify-owner") => {
             let window = std::env::args().nth(2).and_then(|value| value.parse::<isize>().ok());
             let reason: String = std::env::args().nth(3).unwrap_or_default().chars().take(200).collect();
@@ -218,7 +214,6 @@ fn main() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--clipboard-version") {
-        // The user-session clipboard must never masquerade as secure-desktop data.
         match clipboard_counter() {
             Ok(value) => println!("{value}"),
             Err(_) => std::process::exit(2),
@@ -233,8 +228,6 @@ fn main() {
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
         loop {
-            // Bound allocation before reading, not after lines() has allocated
-            // an arbitrarily large attacker-controlled string.
             let mut line = Vec::new();
             match input.by_ref().take(32_769).read_until(b'\n', &mut line) {
                 Ok(0) | Err(_) => break,
@@ -282,7 +275,6 @@ fn main() {
             break;
         }
         for e in events {
-            // Never replay a queued batch on a newly active secure desktop.
             if desktop.bind() != Ok(false) {
                 break 'input;
             }

@@ -13,7 +13,6 @@ export function useWecomGroupNotificationSettings() {
     try {
       localStorage.removeItem(LEGACY_SESSION_NOTIFICATION_KEY);
     } catch {
-      // Legacy preference cleanup is best-effort.
     }
     void window.electronAPI.wecomGroupNotification
       .getState()

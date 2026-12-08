@@ -9,10 +9,6 @@ import type { RealtimeConnection } from './realtimeModels.js';
 
 const PROMPT_ECHO_PUNCTUATION = /[\s,，、.。;；:：!！?？"'`()（）[\]【】\-_/]+/g;
 
-/**
- * Guard against Whisper / 4o-transcribe echoing a comma-separated prompt list
- * verbatim when captured audio is silence or low-energy noise.
- */
 export function isPromptEchoTranscript(transcript: string, prompt?: string): boolean {
   const rawPrompt = prompt?.trim();
   const rawTranscript = transcript.trim();
@@ -32,8 +28,6 @@ export function isPromptEchoTranscript(transcript: string, prompt?: string): boo
     ),
   );
   if (terms.length < 4) return false;
-  // Detect partial prompt-list echoes: >= 4 distinct terms appearing in exact
-  // prompt order while accounting for >= 80% of the normalized transcript.
   let cursor = 0;
   let orderedMatches = 0;
   let matchedChars = 0;
@@ -84,7 +78,6 @@ export function realtimeHeaders(
   return headers;
 }
 
-/** Use a single call language tag, only on Cindy AI Gateway connections. */
 export function withRealtimeGatewayLocale(binding: RealtimeConnection, locale?: string): RealtimeConnection {
   const tag = locale?.trim().replaceAll('_', '-');
   if (
@@ -97,11 +90,6 @@ export function withRealtimeGatewayLocale(binding: RealtimeConnection, locale?: 
   return { ...binding, headers: { ...binding.headers, 'Accept-Language': tag } };
 }
 
-/**
- * Default server-side VAD silence threshold (ms). 1200ms absorbs natural
- * mid-sentence thinking pauses (~0.9–1.1s in Chinese/bilingual decisions)
- * without triggering premature false commits.
- */
 export const DEFAULT_REALTIME_VAD_SILENCE_MS = 1_200;
 
 const handoff = {
@@ -241,7 +229,6 @@ const fullCallTools = [
   manageQueueTool,
 ] as const;
 
-// GLM lacks call_id tagging and only tolerates a single tool per turn; keep a compact 4-tool set.
 const compactCallTools = [handoff, getChatStateTool, stopChatTool, manageQueueTool] as const;
 
 function toGeminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
@@ -286,7 +273,6 @@ function mapGeminiUsage(raw: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-/** Stateful 16 → 24 kHz linear conversion. Fractional positions carry across capture frames. */
 export class RealtimePcmResampler {
   private samples: number[] = [];
   private position = 0;
@@ -451,8 +437,6 @@ function toolRequest(event: WireEvent, requestKey: string): RealtimeToolRequest 
   };
 }
 
-// Every socket (including previews) owns its codec state. Only normalized event names
-// reach the session and playback consumers. Shared conversation semantics live there.
 export class RealtimeProtocolAdapter {
   private readonly resampler?: RealtimePcmResampler;
   private geminiModel?: string;
@@ -485,8 +469,6 @@ export class RealtimeProtocolAdapter {
   }
 
   checkCallAcknowledgement(event: WireEvent) {
-    // A provider that enables automatic generation could attach its response to
-    // a different explicit request. Never bind work under that configuration.
     if (this.requestsUserResponses && event.session?.turn_detection?.create_response === true)
       throw new Error('realtime_turn_detection_mismatch');
   }
@@ -584,8 +566,6 @@ export class RealtimeProtocolAdapter {
   private ensureGeminiResponse(out: WireEvent[]): void {
     if (this.geminiActiveResponseId) return;
     if (!this.geminiExpectingExplicitTurn) {
-      // A new automatic reply establishes a new turn even when the previous
-      // provider transcription never arrived.
       if (this.geminiUserInput?.responseEnded) this.geminiUserInput = undefined;
       const input = this.geminiUserInput ??= {
         id: `gusr_${++this.geminiUserInputSeq}`,
@@ -644,8 +624,6 @@ export class RealtimeProtocolAdapter {
     const serverContent =
       msg.serverContent && typeof msg.serverContent === 'object' ? msg.serverContent : undefined;
 
-    // Voice activity and server interruption are independent evidence of new
-    // speech. Audio appends alone can contain silence throughout playback.
     const activity = msg.voiceActivity?.type ?? msg.voiceActivity?.voiceActivityType;
     if (this.geminiUserInput?.committed &&
         (activity === 'ACTIVITY_START' || serverContent?.interrupted === true)) {
@@ -759,8 +737,6 @@ export class RealtimeProtocolAdapter {
     }
 
     if (serverContent?.turnComplete) {
-      // Input transcription has its own lifecycle and may follow turnComplete.
-      // Keep the committed item for a late subtitle, including across tools.
       if (this.geminiUserInput?.committed && serverContent.interactionStatus !== 'IN_PROGRESS') {
         this.geminiUserInput.responseEnded = true;
         this.finishGeminiTranscription(out, true);
@@ -816,8 +792,6 @@ export class RealtimeProtocolAdapter {
     return { bytes, durationMs: bytes.length / (this.resampler ? 48 : 32) };
   }
 
-  // GLM acknowledges function outputs without a call_id. Wait for the complete
-  // response and require one distinct output before any host work is dispatched.
   private pendingGlmTool?: { responseId: string; index: number; event: WireEvent };
 
   readTool(event: WireEvent): RealtimeToolRequest | undefined {
@@ -852,12 +826,6 @@ export class RealtimeProtocolAdapter {
     } };
   }
 
-  /**
-   * Build a `response.create` event. For host-initiated continuations on
-   * OpenAI Realtime (function_call_output confirmations, taskResult or
-   * taskProgress narration), disable tools at the protocol layer so the model
-   * cannot re-invoke `handoff_task` during its own confirmation/narration turn.
-   */
   createResponse(options?: { disableTools?: boolean }): Record<string, unknown> {
     if (this.protocol === 'openai-realtime' && options?.disableTools) {
       return { type: 'response.create', response: { tool_choice: 'none' } };

@@ -5,9 +5,6 @@ export interface QuestionReferencePart {
   href?: string;
 }
 
-// Questions are plain text with optional evidence references, not full Markdown.
-// Only identify candidates here: each client still verifies files using its
-// existing session-aware resolver before making them clickable.
 const FILE_REFERENCE = /^[^?#\n]+\.[A-Za-z0-9]{1,10}(?::[1-9]\d*(?:-[1-9]\d*)?(?::[1-9]\d*)?)?$/;
 const OTHER_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
@@ -21,7 +18,6 @@ function isReference(href: string): boolean {
   return !/[?#\r\n]/.test(href) && (absolutePath || FILE_REFERENCE.test(href));
 }
 
-/** Preserve prose and answer keys; recognize labelled links, code and bare files/URLs. */
 export function splitQuestionReferences(text: string): QuestionReferencePart[] {
   const parts: QuestionReferencePart[] = [];
   const append = (part: QuestionReferencePart) => {
@@ -56,15 +52,10 @@ export function splitQuestionReferences(text: string): QuestionReferencePart[] {
       append({ text: href, href });
       append({ text: raw.slice(href.length) });
     } else {
-      // Scan backwards once: an unanchored suffix regex retries at every
-      // punctuation character when the token ends with ordinary text.
       let hrefEnd = raw.length;
       while (hrefEnd > 0 && '.,;!?'.includes(raw[hrefEnd - 1])) hrefEnd--;
       const href = raw.slice(0, hrefEnd);
       const reference = isReference(href);
-      // An unquoted absolute path may contain spaces. Never turn just its
-      // trailing fragment into a relative link; code/labelled references can
-      // preserve the complete spaced path without guessing prose boundaries.
       const absoluteFragment = href.startsWith('/') || (/^[A-Za-z]:/.test(href) && (href[2] === '/' || href.charCodeAt(2) === 92));
       const hasExtension = FILE_REFERENCE.test(href);
       const spacedAbsolutePrefix = raw === href && absoluteFragment && !hasExtension

@@ -1,20 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：createHostIpcRoute + createHostIpcBindings（ghosts 族 18 条）+
- *   createHostGhostsIpcService + createHostService（/api/ghosts/mirrors、/api/ghosts/composer-list）；
- *   验证零 Electron 持久化读写、profileHold 期间纯读零落盘与写口 fail-closed、errand-prefs:set
- *   await 期间切号/进入 hold 零写入、未读 seenAt 条件清除、session-focused 去重与换号重置，以及
- *   所有 18 条通道返回零 result_mismatch。
- * - Bug／规则依据：Cindy Host 阶段 4 Batch 4B（ghosts:* 运行时核心与 6 条 S:mirror 同步镜像）与
- *   共存方案 A（profileHold 写隔离）。
- * - 现有覆盖缺口：新增 ghosts 通用 IPC 族与 /api/ghosts/mirrors / /api/ghosts/composer-list。
- * - 最小失败输入：profileHold 期间调 readMirrorsSnapshot 触发旧钉档迁移落盘；await validateTaskConfig
- *   期间切号或置 held 仍写入 ghost-errand-prefs.json；非可信调用方访问 /api/ghosts/mirrors；
- *   过旧 seenAt 误清最新未读；已存远程模型仅改权限被当成新的远程选择拒绝，或改模型/换电脑
- *   沿用旧位置仍写入。
- * - tier：unit（真实临时 profile 目录、真实持久化文件、内存插件运行时桩，无窗口无钥匙串）。
- */
-
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -181,14 +164,11 @@ function createFixture(t, options = {}) {
         listAccounts: () => [],
         clientConfigured: () => true,
       },
-      // setup-status reads OAuth through the read-only view (cross-check 4B-5 P1).
       oauthReadOnly: () => ({
         listAccounts: () => [],
         clientConfigured: () => true,
       }),
       connections: {
-        // Setup readiness must stay on metadata: list() would decrypt token tails
-        // (and write a missing tail back) even while the profile is held.
         count: (id, key) => {
           connectionCounts.push({ id, key });
           return 2;
@@ -324,11 +304,9 @@ function createFixture(t, options = {}) {
 test('ghosts IPC family handles reads and writes with zero result_mismatch and emits expected pushes', async (t) => {
   const fx = createFixture(t);
 
-  // Seed recommendation install priority & unread entry on disk.
   markGhostRecommendationInstalled('helper');
   markGhostUnread('helper', 'Unread summary', 500);
 
-  // Read endpoints
   const prompts = await fx.invoke('ghosts:ui-prompts');
   assert.equal(prompts.status, 200);
   assert.deepEqual(prompts.body.result, [{ id: 'helper', name: 'Helper Plugin', version: '1.2.3' }]);
@@ -362,7 +340,6 @@ test('ghosts IPC family handles reads and writes with zero result_mismatch and e
   assert.equal(openerBefore.status, 200);
   assert.deepEqual(openerBefore.body.result, { declared: true, enabled: true });
 
-  // Write endpoints
   const openerOff = await fx.invoke('ghosts:file-opener:set', ['helper', false]);
   assert.equal(openerOff.status, 200);
   assert.deepEqual(openerOff.body.result, { declared: true, enabled: false });
@@ -374,19 +351,16 @@ test('ghosts IPC family handles reads and writes with zero result_mismatch and e
   assert.ok(fx.pushes.some((p) => p.channel === 'ghosts:recent-usage-changed'));
   assert.ok(fx.pushes.some((p) => p.channel === 'ghosts:recommendations-changed'));
 
-  // Stale seenAt must NOT clear newer unread or emit badge push.
   const staleClear = await fx.invoke('ghosts:clear-unread', ['helper', 400]);
   assert.equal(staleClear.status, 200);
   assert.equal(readGhostUnread('helper')?.at, 500);
   assert.equal(fx.pushes.some((p) => p.channel === 'ghosts:badge'), false);
 
-  // Current seenAt clears unread and emits badge push.
   const clearOk = await fx.invoke('ghosts:clear-unread', ['helper', 500]);
   assert.equal(clearOk.status, 200);
   assert.equal(readGhostUnread('helper'), null);
   assert.ok(fx.pushes.some((p) => p.channel === 'ghosts:badge' && p.payload.unread === false));
 
-  // Workdir prefs write + read
   const wdSet = await fx.invoke('ghosts:workdir-prefs:set', ['/tmp/demo/', 'helper', true]);
   assert.equal(wdSet.status, 200);
   assert.deepEqual(wdSet.body.result, { disabled: ['helper'] });
@@ -397,7 +371,6 @@ test('ghosts IPC family handles reads and writes with zero result_mismatch and e
   assert.equal(wdGet.status, 200);
   assert.deepEqual(wdGet.body.result, { disabled: ['helper'], workdirKey: '/tmp/demo' });
 
-  // Errand prefs write
   const errandSet = await fx.invoke('ghosts:errand-prefs:set', ['helper', { permissionMode: 'auto' }]);
   assert.equal(errandSet.status, 200);
   assert.deepEqual(errandSet.body.result, { config: { permissionMode: 'auto' } });
@@ -405,7 +378,6 @@ test('ghosts IPC family handles reads and writes with zero result_mismatch and e
   assert.ok(fx.pushes.length > 0);
   for (const push of fx.pushes) assert.deepEqual(push.ownerStamp, getActiveDataOwnerPushStamp());
 
-  // Activate browser & reload
   const browserRes = await fx.invoke('ghosts:activate-browser', ['helper']);
   assert.equal(browserRes.status, 200);
   assert.deepEqual(browserRes.body.result, { ok: true });
@@ -414,7 +386,6 @@ test('ghosts IPC family handles reads and writes with zero result_mismatch and e
   assert.deepEqual(reloadRes.body.result, { state: 'running' });
   assert.deepEqual(fx.counts(), { browserActivated: 1, reloadCalls: 1 });
 
-  // Zero result_mismatch logs across every single invocation.
   assert.deepEqual(
     fx.routeLogs.filter((entry) => entry.outcome === 'result_mismatch'),
     [],
@@ -450,8 +421,6 @@ async function openPromptClients(t, options) {
   return { fx, token, instanceId, baseUrl, owner, prefFile, entry, open };
 }
 
-// Unit with real HTTP and disk. Closing a caller document must not reset Desktop's
-// in-memory preference view. A separate process view starts with no deferrals.
 test('prompt deferral survives same-process HTTP reconnect and clears in a new Desktop process', async t => {
   const { fx, token, instanceId, baseUrl, owner, prefFile, entry, open } = await openPromptClients(t);
   const expected = [{ id: 'helper', name: 'Helper Plugin', version: '1.2.3' }];
@@ -461,8 +430,6 @@ test('prompt deferral survives same-process HTTP reconnect and clears in a new D
   assert.deepEqual(await second.read(), expected);
   assert.equal(findHostIpcEntry('ghosts:defer-ui-prompt'), undefined);
 
-  // The Host remains an independent reader, even if another in-process
-  // presentation consumed this prompt. Local views filter by exact version.
   deferPluginUiPrompt('helper', '1.2.3');
   first.preferences.defer('helper', '1.2.2');
   assert.deepEqual(await first.read(), expected);
@@ -476,7 +443,6 @@ test('prompt deferral survives same-process HTTP reconnect and clears in a new D
   const reopened = open();
   assert.deepEqual(await reopened.read(), expected);
 
-  // Write from the owning client after warming the Host's settings cache.
   await second.preferences.decline('helper', '1.2.3');
   const saved = fs.readFileSync(prefFile());
   assert.deepEqual(await reopened.read(), []);
@@ -497,8 +463,6 @@ test('prompt deferral survives same-process HTTP reconnect and clears in a new D
   assert.deepEqual(fs.readFileSync(prefFile()), saved);
 });
 
-// Unit with real HTTP and disk. Each Desktop writer has its own cache, while the
-// list refresh reads the Host's cache. A's second write must merge B's refusal.
 test('sequential refusals from two Desktop clients preserve all three versions', async t => {
   const { prefFile, open } = await openPromptClients(t, { promptIds: ['one', 'two', 'three'] });
   const a = open();
@@ -514,8 +478,6 @@ test('sequential refusals from two Desktop clients preserve all three versions',
   assert.deepEqual(await ids(b), []);
 });
 
-// Unit with real HTTP and disk. Both requests start with the same cached file
-// while the real settings lock is held. They must serialize their disk merges.
 test('overlapping Desktop refusals wait for the settings lock and preserve both decisions', async t => {
   const { prefFile, open } = await openPromptClients(t, { promptIds: ['one', 'two', 'three'] });
   const a = open();
@@ -550,8 +512,6 @@ function seedPromptRefusals(file, count) {
   return records;
 }
 
-// Unit with real HTTP and disk. The first commit crosses the default inspection
-// limit. The second must reread and merge the larger file inside the lock.
 test('prompt refusals can commit twice across the 64 KiB boundary', async t => {
   const { prefFile, open } = await openPromptClients(t, { promptIds: ['plugin-0000', 'one', 'two'] });
   const history = seedPromptRefusals(prefFile(), 2520);
@@ -568,8 +528,6 @@ test('prompt refusals can commit twice across the 64 KiB boundary', async t => {
   assert.deepEqual(await reader.read(), []);
 });
 
-// Unit with real HTTP and disk. A larger legacy file remains visible to both
-// readers, survives a normal commit, and keeps its bytes if the write exceeds its budget.
 test('prompt refusals preserve and extend a legacy file above the default byte limit', async t => {
   const { prefFile, open } = await openPromptClients(t, { promptIds: ['plugin-7999', 'one'] });
   const history = seedPromptRefusals(prefFile(), 8000);
@@ -606,14 +564,12 @@ test('Host picker projection and the desktop route guard read the same owner mod
 test('mirrors and composer-list enforce trustedNativeClient and perform zero disk writes while profile-held', async (t) => {
   const fx = createFixture(t);
 
-  // Place legacy oneshot pins in ghost-cindy-prefs.json that readPluginTaskConfig() would migrate on write-capable paths.
   const legacyFile = ownerScopedUserDataPath('ghost-cindy-prefs.json');
   fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
   const legacyRaw = JSON.stringify({ overrides: { helper: 'cat:openai:codex:gpt-5' } });
   fs.writeFileSync(legacyFile, legacyRaw);
   const errandFile = ownerScopedUserDataPath('ghost-errand-prefs.json');
 
-  // Untrusted caller is refused.
   await assert.rejects(
     fx.hostService('/api/ghosts/mirrors', {}, { caller: 'web:cookie', trustedNativeClient: false }),
     (err) => err?.code === 'PERMISSION_DENIED',
@@ -623,7 +579,6 @@ test('mirrors and composer-list enforce trustedNativeClient and perform zero dis
     (err) => err?.code === 'PERMISSION_DENIED',
   );
 
-  // Enter profileHold: reads succeed AND never migrate or touch shared files on disk.
   fx.setHeld(true);
   const mirrorsRes = await fx.hostService('/api/ghosts/mirrors', {}, { caller: 'local-api:t', trustedNativeClient: true });
   assert.equal(mirrorsRes.status, 200);
@@ -639,7 +594,6 @@ test('mirrors and composer-list enforce trustedNativeClient and perform zero dis
   assert.equal(composerRes.status, 200);
   assert.equal(composerRes.body[0].manifest.id, 'helper');
 
-  // Every write channel fails closed while held without writing disk.
   for (const [channel, args] of [
     ['ghosts:mark-used', ['helper']],
     ['ghosts:clear-unread', ['helper']],
@@ -661,7 +615,6 @@ test('errand-prefs:set aborts with zero disk write if profileHold or owner switc
   const fx = createFixture(t);
   const errandFile = ownerScopedUserDataPath('ghost-errand-prefs.json');
 
-  // Case 1: profileHold activates mid-validation.
   let releaseHoldValidation;
   let markHoldEntered;
   const holdEntered = new Promise((resolve) => {
@@ -683,7 +636,6 @@ test('errand-prefs:set aborts with zero disk write if profileHold or owner switc
   assert.equal(fs.existsSync(errandFile), false);
 
   fx.setHeld(false);
-  // A different account and a new generation of the same account both invalidate the request.
   for (const nextOwner of ['owner-a', 'owner-b']) {
     let releaseSwitchValidation;
     let markSwitchEntered;
@@ -712,7 +664,6 @@ test('errand-prefs:set aborts with zero disk write if profileHold or owner switc
 test('ghosts:card:report-height validates params and ghosts:session-focused forwards focus transitions', async (t) => {
   const fx = createFixture(t);
 
-  // Invalid blank callId or non-number height is rejected with INVALID_PARAMS.
   const badCallId = await fx.invoke('ghosts:card:report-height', ['', 240]);
   assert.equal(badCallId.body.ok, false);
   assert.equal(badCallId.body.error.code, 'INVALID_PARAMS');
@@ -720,18 +671,15 @@ test('ghosts:card:report-height validates params and ghosts:session-focused forw
   assert.equal(badHeight.body.ok, false);
   assert.equal(badHeight.body.error.code, 'INVALID_PARAMS');
 
-  // Valid height report succeeds (missing DB row is swallowed per Desktop contract).
   const okHeight = await fx.invoke('ghosts:card:report-height', ['call-1', 240]);
   assert.equal(okHeight.status, 200);
   assert.deepEqual(okHeight.body.result, { ok: true });
 
-  // Session focus accepts string or null and does not emit result_mismatch.
   const focusRes = await fx.invoke('ghosts:session-focused', ['sess-focus-1']);
   assert.equal(focusRes.status, 200);
   const clearFocusRes = await fx.invoke('ghosts:session-focused', [null]);
   assert.equal(clearFocusRes.status, 200);
 
-  // Held profile refuses card:report-height cleanly.
   fx.setHeld(true);
   const heldHeight = await fx.invoke('ghosts:card:report-height', ['call-1', 240]);
   assert.equal(heldHeight.body.ok, false);
@@ -780,37 +728,35 @@ test('session focus can retry discovery for the same session without double disp
 
 test('session focus queued before a profile hold cannot publish after resume', async (t) => {
   const discovery = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  t.after(() => discovery.resolve());
   let discoveries = 0;
   const fx = createFixture(t, {
     prepareSessionPublish: () => {
       discoveries += 1;
-      return discoveries === 1 ? discovery.promise : undefined;
+      if (discoveries === 1) { entered.resolve(); return discovery.promise; }
     },
   });
   installFocusSessionReader(t);
 
-  assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
-  await flushFocus();
+  const pending = fx.invoke('ghosts:session-focused', ['session-a']);
+  await entered.promise;
   assert.equal(discoveries, 1);
   fx.setHeld(true);
   const held = await fx.invoke('ghosts:session-focused', ['session-b']);
   assert.equal(held.body.error.code, 'PRECONDITION_FAILED');
   fx.setHeld(false);
   discovery.resolve();
-  await flushFocus();
+  await pending;
   assert.deepEqual(fx.publishedEvents, []);
 
   assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
-  await flushFocus();
   assert.deepEqual(fx.publishedEvents, [
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'session-a', workdir: '/work/session-a' } },
   ]);
 });
 
 test('setup-status counts connection metadata only and never reads token tails', async (t) => {
-  // 生产入口:createHostIpcRoute + ghosts 族 IPC + createHostGhostsIpcService。
-  // 清单声明了一条连接;判定只需"配了几条"。旧实现走 connections.list().length,
-  // 在 held 状态下会为缺尾码的旧记录解密主凭证并回写保管库。
   const fx = createFixture(t, {
     manifest: {
       network: {
@@ -831,8 +777,6 @@ test('setup-status counts connection metadata only and never reads token tails',
   );
 });
 
-// Host runs plugin tasks on this computer, so it cannot revalidate a new remote catalog.
-// The saved route itself stays editable: only the computer and complete model choice are fixed.
 const savedRemoteModel = {
   agentKind: 'codex', providerId: 'openai', model: 'gpt-5', effort: 'high', fastMode: false,
   agentDeviceId: 'device-b',
@@ -843,7 +787,6 @@ const readStoredErrandConfig = () => Object.values(
 
 test('errand-prefs:set keeps a saved remote model when only other preferences change', async (t) => {
   const fx = createFixture(t);
-  // Seed the saved route through the same write path (the fixture validator accepts it).
   assert.equal((await fx.invoke('ghosts:errand-prefs:set', ['helper', savedRemoteModel])).status, 200);
   assert.equal(readStoredErrandConfig().agentDeviceId, 'device-b');
 
@@ -877,7 +820,6 @@ test('errand-prefs:set refuses a new or changed remote choice without dropping i
     assert.deepEqual(readStoredErrandConfig(), savedRemoteModel, 'a refused remote change must not rewrite the saved route');
   }
 
-  // A remote choice on a plugin with nothing saved yet is rejected the same way.
   fx.setValidateTaskConfig(async () => {});
   const cleared = await fx.invoke('ghosts:errand-prefs:set', ['helper', null]);
   assert.equal(cleared.body.ok, true);
@@ -905,7 +847,6 @@ test('activate-browser stays refused across a full same-account hold->resume cyc
 
   const pending = fx.invoke('ghosts:activate-browser', ['helper']);
   await entered;
-  // Same account pauses and resumes completely before the stale request continues.
   fx.setHeld(true);
   fx.setHeld(false);
   releaseActivate();
@@ -915,8 +856,6 @@ test('activate-browser stays refused across a full same-account hold->resume cyc
   assert.equal(published, 0);
 });
 
-// A disconnected renderer may get no HTTP reply, but the production route must
-// still settle as ABORTED and leave the owner's preferences and pushes untouched.
 test('errand write cancellation during validation leaves no settings file or push', async t => {
   const fx = createFixture(t);
   const entered = Promise.withResolvers();
@@ -934,8 +873,6 @@ test('errand write cancellation during validation leaves no settings file or pus
   assert.deepEqual(fx.pushes, []);
 });
 
-// Actual SQLite (including the trigger) detects any deferred statement that
-// runs past the request boundary. The fixture invokes the production IPC route.
 test('card height SQL executes with its original owner and profile admission', async t => {
   for (const change of ['hold', 'owner', 'database']) {
     const fx = createFixture(t);
@@ -949,7 +886,6 @@ test('card height SQL executes with its original owner and profile admission', a
       sqlite.function('boundary_moved', () => moved);
       sqlite.exec('CREATE TRIGGER trace BEFORE UPDATE ON ghost_cards BEGIN INSERT INTO audit VALUES(boundary_moved()); END');
       if (change === 'database') {
-        // Reinstalling even the same client changes the authoritative DB epoch.
         const original = client.drizzle;
         Object.defineProperty(client, 'drizzle', {
           get() {
