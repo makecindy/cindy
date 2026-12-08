@@ -1316,10 +1316,33 @@ function recordTransientFailureBackoff(
 export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
   if (!deviceId) {
     controlledBackoffResetEpoch += 1;
+    // 清掉定时器后必须叫醒这些来源的读者：挂在 scoped/legacy 链路上的来源，其设备代次不随主
+    // 连接前进，只按连接代次重跑的 hook 不会重跑，刚被清掉的唯一一次补读没人接（#14511 审查 P2）。
+    const affectedDeviceIds = new Set<string>([
+      ...controlledLocationsFailureBackoff.keys(),
+      ...controlledDeviceBackoffEpoch.keys(),
+    ]);
+    for (const key of controlledFailureBackoff.keys()) {
+      try {
+        const pair = JSON.parse(key) as unknown;
+        if (Array.isArray(pair) && typeof pair[0] === 'string') affectedDeviceIds.add(pair[0]);
+      } catch {
+        // ignore malformed key
+      }
+    }
     controlledFailureBackoff.clear();
     controlledLocationsFailureBackoff.clear();
     for (const retryKey of new Set([...controlledRetryTimers.keys(), ...controlledRetryAttempts.keys()])) {
       clearControlledRetry(retryKey);
+    }
+    for (const affectedDeviceId of affectedDeviceIds) {
+      controlledNotifyVersion.set(
+        affectedDeviceId,
+        (controlledNotifyVersion.get(affectedDeviceId) ?? 0) + 1,
+      );
+    }
+    if (affectedDeviceIds.size > 0) {
+      for (const listener of invalidationListeners) listener();
     }
     return;
   }

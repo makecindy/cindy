@@ -19,7 +19,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
+  loadControlledPluginEngineLocations,
   loadControlledPluginEngines,
+  resetControlledPluginEnginesBackoff,
+  useControlledPluginEngineInvalidationVersion,
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   setMobileAppForegroundForPluginEngines,
   useControlledRemotePluginEngines,
@@ -226,5 +229,36 @@ describe('resuming with only a locations read in flight', () => {
 
     expect(locationsCalls()).toBe(3);
     view.unmount();
+  });
+});
+describe('relay reconnect while a backoff retry is pending', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    act(() => { setMobileAuthOwner('resume-locations-owner'); });
+    act(() => { setMobileAppForegroundForPluginEngines(true); });
+  });
+
+  afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+  // 全局重连会清掉排好的唯一一次补读和退避；挂在 scoped/legacy 链路上的来源，其设备代次不随主
+  // 连接前进，读者不被叫醒就再也不会读，界面一直停在「读取中」（#14511 审查 P2）。
+  it('wakes the affected readers when a reconnect reset clears their retry', async () => {
+    const failing = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    }) as unknown as RemoteInvoke;
+
+    const version = renderHook(() => useControlledPluginEngineInvalidationVersion(HOST));
+    expect(version.result.current).toBe(0);
+
+    await act(async () => {
+      await loadControlledPluginEngineLocations(HOST, failing, true);
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 10);
+    });
+    expect(version.result.current).toBe(0);
+
+    await act(async () => { resetControlledPluginEnginesBackoff(); });
+
+    expect(version.result.current).toBe(1);
+    version.unmount();
   });
 });

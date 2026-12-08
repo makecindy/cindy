@@ -7,6 +7,7 @@ import { useRemoteProjectAliases as useProjectInfoSnapshots } from '@/session/re
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
@@ -854,9 +855,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 模型浮窗(ContextSheet 同款 Modal;新建页权限已提为独立选择器,浮窗只留模型)。
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const pluginScreenFocused = useIsFocused();
-  const [pluginAppActive, setPluginAppActive] = useState(() => AppState.currentState === 'active');
+  // 插件引擎的读取门槛跟随「有效前台」而不是裸 AppState：iOS 上 RAW 状态可能停在 background，
+  // 而 reconciled 覆盖已经判定前台，两个插件引擎 hook 自己也是按有效前台判可见（审查 P2）。
+  const [pluginAppActive, setPluginAppActive] = useState(() => getEffectiveAppState() === 'active');
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextState) => {
+    const subscription = subscribeAppForegroundState((nextState) => {
       setPluginAppActive(nextState === 'active');
     });
     return () => { subscription.remove(); };
