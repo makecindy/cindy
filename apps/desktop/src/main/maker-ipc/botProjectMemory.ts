@@ -1,17 +1,14 @@
-import { lstatSync, mkdirSync, promises as fs, writeFileSync } from 'node:fs';
+import { lstatSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { CORE_MEMORY_INDEX_MAX_BYTES, isSafeMemoryMarkdownFilename, MEMORY_STORAGE_MIGRATION_RECEIPT, MemoryError,
-  memoryScopeDirName, readProjectCoreMemoryIndex, resolveMemoryScopeKey } from '@cindy/maker-core';
+import { CORE_MEMORY_INDEX_MAX_BYTES, MemoryError, memoryScopeDirName, readProjectCoreMemoryIndex, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import { botProfileDir, botProfileMemoryDir } from './botProfileFolder.js';
 import { TEAMMATE_PROJECT_MEMORY_SEGMENTS } from './botProjectGitignore.js';
-import { legacyPublicationRoot, publishLegacyMemoryShard, type PendingMemoryShards } from './legacyBotFilePublication.js';
 
 export const TEAMMATE_V2_RECEIPT_FILE = 'v2-migration.json';
 export const TEAMMATE_MEMORY_MOVE_RECEIPT_FILE = 'project-memory-move.json';
-const HOST_MEMORY_IMPORT_RECEIPT = '.cindy-host-resource-memory-v1.json';
 export { TEAMMATE_PROJECT_MEMORY_SEGMENTS };
 
 const DERIVED_MEMORY_FILES = new Set(['USER.md', 'README.md']);
@@ -72,50 +69,14 @@ export async function hasTeammateMemoryMoved(ownerRoot: string, botId: string): 
   return exists(path.join(botProfileDir(ownerRoot, botId), TEAMMATE_MEMORY_MOVE_RECEIPT_FILE));
 }
 
-export async function teammateMemoryDirs(ownerRoot: string, botId: string, projectMode: boolean,
-  workspace = teammateWorkspaceDir(ownerRoot, botId), logicalWorkspace = teammateWorkspaceDir(ownerRoot, botId)): Promise<string[]> {
+export async function teammateMemoryDirs(ownerRoot: string, botId: string, projectMode: boolean): Promise<string[]> {
   const old = botProfileMemoryDir(ownerRoot, botId);
   if (!projectMode) return [old];
+  const workspace = teammateWorkspaceDir(ownerRoot, botId);
   const dirs = [unlinkedTeammateProjectMemoryDir(workspace)];
-  if (!await hasTeammateMemoryMoved(ownerRoot, botId)) dirs.push(await legacyTeammateProjectMemoryDir(ownerRoot, logicalWorkspace));
-  if (!await hasTeammateUpgraded(ownerRoot, botId) && !await exists(path.join(dirs[0], HOST_MEMORY_IMPORT_RECEIPT))) dirs.push(old);
+  if (!await hasTeammateMemoryMoved(ownerRoot, botId)) dirs.push(await legacyTeammateProjectMemoryDir(ownerRoot, workspace));
+  if (!await hasTeammateUpgraded(ownerRoot, botId)) dirs.push(old);
   return dirs;
-}
-
-export async function migrateHostTeammateProjectMemory(ownerRoot: string, botId: string, assertWritable: () => void,
-  workspace = teammateWorkspaceDir(ownerRoot, botId), logicalWorkspace = teammateWorkspaceDir(ownerRoot, botId)) {
-  const [target, ...old] = await teammateMemoryDirs(ownerRoot, botId, true, workspace, logicalWorkspace);
-  if (await exists(path.join(target, HOST_MEMORY_IMPORT_RECEIPT))) return;
-  let found = false;
-  const pending: PendingMemoryShards = new Map();
-  const root = botProfileDir(ownerRoot, botId);
-  const intentRoot = legacyPublicationRoot(ownerRoot);
-  for (const dir of old) {
-    if ((await fs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-    }))?.isDirectory() !== true) continue;
-    const records = await fs.readdir(dir, { withFileTypes: true });
-    for (const record of records) {
-      if (!record.isFile() || !isSafeMemoryMarkdownFilename(record.name, { allowIndex: true })) continue;
-      if (record.name === 'MEMORY.md' && dir === botProfileMemoryDir(ownerRoot, botId)) continue;
-      const source = path.join(dir, record.name);
-      const destination = path.join(target, record.name);
-      assertWritable();
-      unlinkedTeammateProjectMemoryDir(workspace);
-      const stat = lstatSync(source, { throwIfNoEntry: false });
-      if (!stat?.isFile()) { if (!pending.has(record.name)) pending.set(record.name, undefined); continue; }
-      mkdirSync(target, { recursive: true });
-      if (publishLegacyMemoryShard(source, destination, assertWritable, intentRoot, stat, pending)) found = true;
-    }
-  }
-  if (pending.size) return pending;
-  if (!found) return;
-  assertWritable();
-  for (const receipt of [path.join(target, MEMORY_STORAGE_MIGRATION_RECEIPT),
-    path.join(root, TEAMMATE_MEMORY_MOVE_RECEIPT_FILE), path.join(target, HOST_MEMORY_IMPORT_RECEIPT)]) {
-    try { writeFileSync(receipt, '{"schemaVersion":1}\n', { flag: 'wx' }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-  }
 }
 
 export async function readTeammateMemories(dirs: string[]): Promise<Array<{ filename: string; content: string }>> {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { constants, mkdirSync, promises as fs, renameSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import matter from 'gray-matter';
 
@@ -47,23 +47,29 @@ const mutationQueues = new Map<string, Promise<unknown>>();
 const BRIEF_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const BRIEF_LOCK_BACKOFF_MS = [10, 20, 40, 80, 160];
 
-async function writeFileNoFollow(target: string, content: string, beforeReplace?: () => void, didReplace?: () => void): Promise<void> {
-  const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+async function renameRetryingBriefLocks(from: string, to: string, beforeReplace?: () => void): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     beforeReplace?.();
-    writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx' });
     try {
-      renameSync(tmp, target);
+      await fs.rename(from, to);
+      return;
     } catch (error) {
-      unlinkSync(tmp);
       const code = (error as NodeJS.ErrnoException)?.code;
       const delay = BRIEF_LOCK_BACKOFF_MS[attempt];
       if (delay === undefined || !code || !BRIEF_LOCK_CODES.has(code)) throw error;
       await new Promise((resolve) => setTimeout(resolve, delay));
-      continue;
     }
-    didReplace?.();
-    return;
+  }
+}
+
+async function writeFileNoFollow(target: string, content: string, beforeReplace?: () => void): Promise<void> {
+  const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  await fs.writeFile(tmp, content, { encoding: 'utf8', flag: 'wx' });
+  try {
+    await renameRetryingBriefLocks(tmp, target, beforeReplace);
+  } catch (error) {
+    await fs.unlink(tmp).catch(() => {});
+    throw error;
   }
 }
 
@@ -169,13 +175,6 @@ export interface MemoryStorageMeta {
   lastUsedAt: string;
 }
 
-export type MemoryReadGuard = (file: string, opened: BigIntStats) => (bytes: Buffer) => boolean;
-
-function sameMemoryFile(before: BigIntStats, after: BigIntStats): boolean {
-  return after.isFile() && before.dev === after.dev && before.ino === after.ino && before.size === after.size
-    && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
-}
-
 export class MemoryStorage {
   private indexCache: string | null = null;
   private derivedIndexDirty = false;
@@ -185,7 +184,6 @@ export class MemoryStorage {
     public readonly config: MemoryConfig = DEFAULT_MEMORY_CONFIG,
     private readonly beforeFileWrite?: () => void,
     private readonly nativeFileEdits = false,
-    private readonly prepareRead?: MemoryReadGuard,
   ) {}
 
   async init(absWorkdir: string): Promise<void> {
@@ -193,8 +191,7 @@ export class MemoryStorage {
   }
 
   private async initLocked(absWorkdir: string): Promise<void> {
-    this.beforeFileWrite?.();
-    mkdirSync(this.dir, { recursive: true });
+    await fs.mkdir(this.dir, { recursive: true });
     const metaPath = path.join(this.dir, META_FILENAME);
     if (await fs.access(metaPath).then(() => true, () => false)) return;
     this.beforeFileWrite?.();
@@ -229,23 +226,22 @@ export class MemoryStorage {
       if (!entry.endsWith(SHARD_EXT)) continue;
       if (this.nativeFileEdits ? !isSafeMemoryMarkdownFilename(entry) : !parseFilename(entry)) continue;
       try {
-        const st = await fs.lstat(path.join(this.dir, entry), { bigint: true });
+        const st = await fs.lstat(path.join(this.dir, entry));
         if (!st.isFile() || st.isSymbolicLink()) continue;
-        stats.set(entry, { mtimeMs: Number(st.mtimeNs) / 1e6, size: Number(st.size) });
+        stats.set(entry, { mtimeMs: st.mtimeMs, size: st.size });
       } catch {
       }
     }
     return stats;
   }
 
-  async list(entries?: readonly string[]): Promise<MemoryRecord[]> {
-    if (entries === undefined) {
-      try {
-        entries = await fs.readdir(this.dir);
-      } catch (e) {
-        if (isENOENT(e)) return [];
-        throw new MemoryError('io-error', `readdir failed: ${(e as Error).message}`);
-      }
+  async list(): Promise<MemoryRecord[]> {
+    let entries: string[];
+    try {
+      entries = await fs.readdir(this.dir);
+    } catch (e) {
+      if (isENOENT(e)) return [];
+      throw new MemoryError('io-error', `readdir failed: ${(e as Error).message}`);
     }
     const records: MemoryRecord[] = [];
     for (const entry of entries) {
@@ -320,7 +316,6 @@ export class MemoryStorage {
     filename: string,
     expectedUpdatedAt: string,
     changes: Pick<WriteOptions, 'title' | 'description' | 'body'>,
-    didCommit?: () => void,
   ): Promise<MemoryRecord> {
     return this.mutate(async () => {
       const current = await this.checkVersion(filename, expectedUpdatedAt);
@@ -362,13 +357,13 @@ export class MemoryStorage {
           fileText = matter.stringify({ content: changes.body }, nextFrontmatter);
         }
         this.beforeFileWrite?.();
-        await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite, didCommit);
-        if (!didCommit) this.beforeFileWrite?.();
+        await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
+        this.beforeFileWrite?.();
         return this.read(filename);
       }
       await this.writeFile({
         ...changes, type: current.frontmatter.type, name: current.slug, mode: 'update',
-      }, filename, didCommit);
+      }, filename);
       return this.read(filename);
     });
   }
@@ -380,8 +375,7 @@ export class MemoryStorage {
       throw new MemoryError('shard-too-large', `raw ${Buffer.byteLength(raw, 'utf8')} bytes > 上限 ${maxBytes}`);
     }
     return this.mutate(async () => {
-      this.beforeFileWrite?.();
-      mkdirSync(this.dir, { recursive: true });
+      await fs.mkdir(this.dir, { recursive: true });
       this.beforeFileWrite?.();
       await writeFileNoFollow(path.join(this.dir, filename), raw, this.beforeFileWrite);
       if (filename === INDEX_FILENAME) {
@@ -414,7 +408,7 @@ export class MemoryStorage {
     return current;
   }
 
-  private async writeFile(opts: WriteOptions, filename: string, didCommit?: () => void): Promise<WriteResult> {
+  private async writeFile(opts: WriteOptions, filename: string): Promise<WriteResult> {
     this.validateOpts(opts);
     const fullPath = path.join(this.dir, filename);
 
@@ -467,12 +461,12 @@ export class MemoryStorage {
     if (preserveBody) nextFrontmatter.bodyLength = nextBody.length;
     const fileText = matter.stringify({ content: nextBody }, nextFrontmatter);
     this.beforeFileWrite?.();
-    await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite, this.deferIndexOnCommit(didCommit));
-    if (!didCommit && !this.nativeFileEdits) {
+    await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
+    if (!this.nativeFileEdits) {
       this.guardAfterMutation();
       await this.rebuildIndexLocked();
     }
-    if (!didCommit) this.beforeFileWrite?.();
+    this.beforeFileWrite?.();
 
     const result: WriteResult = { ok: true, filename };
     const detail = this.computeWarning(nextBody);
@@ -483,26 +477,22 @@ export class MemoryStorage {
     return result;
   }
 
-  async delete(filename: string, expectedUpdatedAt?: string, didCommit?: () => void): Promise<void> {
+  async delete(filename: string, expectedUpdatedAt?: string): Promise<void> {
     return this.mutate(async () => {
       if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
-      await this.deleteFile(filename, didCommit);
+      await this.deleteFile(filename);
     });
   }
 
-  private async deleteFile(filename: string, didCommit?: () => void): Promise<void> {
+  private async deleteFile(filename: string): Promise<void> {
     this.assertSafeFilename(filename);
     const fullPath = path.join(this.dir, filename);
     this.beforeFileWrite?.();
     try {
-      unlinkSync(fullPath);
+      await fs.unlink(fullPath);
     } catch (e) {
       if (isENOENT(e)) throw new MemoryError('not-found', `${filename} 不存在`);
       throw new MemoryError('io-error', `unlink failed: ${(e as Error).message}`);
-    }
-    if (didCommit) {
-      this.deferIndexOnCommit(didCommit)!();
-      return;
     }
     if (!this.nativeFileEdits) {
       this.guardAfterMutation();
@@ -530,27 +520,14 @@ export class MemoryStorage {
     this.indexCache = null;
   }
 
-  private deferIndexOnCommit(didCommit?: () => void): (() => void) | undefined {
-    if (!didCommit) return undefined;
-    return () => {
-      if (!this.nativeFileEdits) this.markIndexDirty();
-      didCommit();
-    };
-  }
-
   isIndexDirty(): boolean {
     return this.derivedIndexDirty;
   }
 
-  async repairIndexIfDirty(repairSearch?: () => Promise<void>): Promise<void> {
-    if (!this.derivedIndexDirty && !repairSearch) return;
-    await this.mutate(async () => {
-      if (this.derivedIndexDirty) {
-        await this.rebuildIndexLocked();
-        this.derivedIndexDirty = false;
-      }
-      await repairSearch?.();
-    });
+  async repairIndexIfDirty(): Promise<void> {
+    if (!this.derivedIndexDirty) return;
+    await this.rebuildIndex();
+    this.derivedIndexDirty = false;
   }
 
   async getIndex(): Promise<string> {
@@ -707,20 +684,10 @@ export class MemoryStorage {
 
   private async tryReadRawWithStat(fullPath: string): Promise<{ raw: string; mtimeMs: number } | null> {
     try {
-      const st = await fs.lstat(fullPath, { bigint: true });
-      if (!st.isFile()) return null;
-      const mtimeMs = Number(st.mtimeNs) / 1e6;
-      if (!this.prepareRead) return { raw: await fs.readFile(fullPath, 'utf8'), mtimeMs };
-      const handle = await fs.open(fullPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-      try {
-        const opened = await handle.stat({ bigint: true });
-        if (!sameMemoryFile(st, opened)) return null;
-        const accept = this.prepareRead(fullPath, opened);
-        const bytes = await handle.readFile();
-        if (BigInt(bytes.length) !== opened.size || !sameMemoryFile(opened, await handle.stat({ bigint: true }))
-          || !sameMemoryFile(opened, await fs.lstat(fullPath, { bigint: true })) || !accept(bytes)) return null;
-        return { raw: bytes.toString('utf8'), mtimeMs };
-      } finally { await handle.close(); }
+      const st = await fs.lstat(fullPath);
+      if (st.isSymbolicLink() || !st.isFile()) return null;
+      const raw = await fs.readFile(fullPath, 'utf8');
+      return { raw, mtimeMs: st.mtimeMs };
     } catch (e) {
       if (isENOENT(e)) return null;
       throw new MemoryError('io-error', `read failed: ${(e as Error).message}`);

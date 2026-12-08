@@ -1,12 +1,9 @@
 import * as path from 'node:path';
 import * as fsSync from 'node:fs';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type Database from 'better-sqlite3';
 
-import { MemoryFts } from './fts.js';
-import { resolveExistingMemoryFilename } from './existing-filename.js';
 import { MakerMemoryStore, memoryScopeDirName, parseFilename } from './store.js';
-import { MemoryStorage, parseBotMemoryScopeKey, type MemoryReadGuard } from './storage.js';
+import { parseBotMemoryScopeKey } from './storage.js';
 import {
   MemoryError,
   type MemoryConfig,
@@ -56,7 +53,6 @@ interface PooledEntry {
   store: MakerMemoryStore;
   db: Database.Database;
   independent: boolean;
-  storageDir: string;
   generation: number;
 }
 
@@ -106,67 +102,6 @@ function removeLinkedDatabaseFilesSync(dbPath: string): void {
 }
 
 export class MakerMemoryManager {
-  private readonly writeAdmission = new AsyncLocalStorage<() => void>();
-
-  withWriteAdmission<T>(assertWritable: () => void, operation: () => Promise<T>): Promise<T> {
-    const outer = this.writeAdmission.getStore();
-    return this.writeAdmission.run(outer ? () => { outer(); assertWritable(); } : assertWritable, operation);
-  }
-
-  async repairDeferredIndexes(assertWritable: () => void): Promise<void> {
-    await this.withWriteAdmission(assertWritable, async () => {
-      for (const { store } of this.stores.values()) await store.repairDeferredIndexes();
-    });
-  }
-
-  readStore(scope: string, projectDirs?: readonly string[],
-    extraSources: readonly { directory: string; filenames: readonly string[] }[] = [],
-    prepareRead?: MemoryReadGuard): Pick<MakerMemoryStore, 'list' | 'read' | 'search'> {
-    this.ensureOwnerScope();
-    const root = this.resolvedBasePath!;
-    const previous = path.join(root, MEMORY_SUBDIR, memoryScopeDirName(scope));
-    const target = projectDirs?.[0] ?? (this.deps.resolveStorageDir?.(scope, root) || previous);
-    const dirs = projectDirs ? [...projectDirs] : [target];
-    if (!projectDirs && previous !== target && !fsSync.existsSync(path.join(target, STORAGE_MIGRATION_RECEIPT))) dirs.push(previous);
-    const sources = new Map<string, readonly string[] | undefined>(dirs.map(dir => [dir, undefined]));
-    for (const { directory, filenames } of extraSources) if (!sources.has(directory)) sources.set(directory, filenames);
-    const native = !!projectDirs || this.getProjectMemoryDirectory(scope) !== undefined;
-    const readers = [...sources].map(([dir, filenames]) => ({
-      storage: new MemoryStorage(dir, undefined, undefined, native, prepareRead), filenames,
-    }));
-    const list = async () => {
-      const records = new Map<string, Awaited<ReturnType<MemoryStorage['read']>>>();
-      for (const { storage, filenames } of readers) {
-        for (const record of await storage.list(filenames)) if (!records.has(record.filename)) records.set(record.filename, record);
-      }
-      return [...records.values()];
-    };
-    return {
-      list,
-      async read(filename) {
-        let name = filename;
-        for (const { storage, filenames } of readers) {
-          const existing = await resolveExistingMemoryFilename(storage.dir, name);
-          if (!existing || (filenames && !filenames.includes(existing))) continue;
-          name = existing;
-          try { return await storage.read(existing); }
-          catch (error) { if (!(error instanceof MemoryError && error.code === 'not-found')) throw error; }
-        }
-        throw new MemoryError('not-found', 'Memory not found');
-      },
-      search: async (query, options) => {
-        const records = await list();
-        const db = this.deps.sqliteFactory(':memory:');
-        try {
-          const fts = new MemoryFts(db);
-          fts.init();
-          fts.rebuild(records);
-          return await fts.search(query, options);
-        } finally { db.close(); }
-      },
-    };
-  }
-
   getProjectMemoryDirectory(scopeKey: string): string | undefined {
     this.ensureOwnerScope();
     if (!path.isAbsolute(scopeKey)) return undefined;
@@ -367,14 +302,13 @@ export class MakerMemoryManager {
 
   async getStore(
     absWorkdir: string,
-    opts?: { skipDisabledCheck?: boolean; projectMemoryDir?: string },
+    opts?: { skipDisabledCheck?: boolean },
   ): Promise<MakerMemoryStore> {
-    this.writeAdmission.getStore()?.();
     if (!absWorkdir || absWorkdir.length === 0) {
       throw new Error('MakerMemoryManager.getStore: absWorkdir required');
     }
     this.ensureOwnerScope();
-    const independentScope = !!opts?.projectMemoryDir || this.deps.isIndependentScope?.(absWorkdir) === true;
+    const independentScope = this.deps.isIndependentScope?.(absWorkdir) === true;
     if (
       !opts?.skipDisabledCheck
       && this.deps.reloadEnabled
@@ -389,13 +323,9 @@ export class MakerMemoryManager {
     if (!independentScope && this.resetInFlight > 0) {
       throw new MemoryError('not-ready', 'memory reset in progress; retry shortly');
     }
-    const sanitized = memoryScopeDirName(absWorkdir);
-    const legacyStorageDir = path.join(this.resolvedBasePath!, MEMORY_SUBDIR, sanitized);
-    const resolvedStorageDir = opts?.projectMemoryDir ?? this.deps.resolveStorageDir?.(absWorkdir, this.resolvedBasePath!);
-    const storageDir = resolvedStorageDir?.trim() || legacyStorageDir;
     const cached = this.stores.get(absWorkdir);
     if (cached) {
-      if (cached.storageDir === storageDir && (cached.independent || cached.generation === this.poolGeneration)) return cached.store;
+      if (cached.independent || cached.generation === this.poolGeneration) return cached.store;
       try {
         cached.db.close();
       } catch {
@@ -405,12 +335,16 @@ export class MakerMemoryManager {
 
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
     const generationAtEntry = this.poolGeneration;
+    const rootAtEntry = this.resolvedBasePath!;
 
+    const sanitized = memoryScopeDirName(absWorkdir);
+    const legacyStorageDir = path.join(rootAtEntry, MEMORY_SUBDIR, sanitized);
+    const resolvedStorageDir = this.deps.resolveStorageDir?.(absWorkdir, rootAtEntry);
+    const storageDir = resolvedStorageDir?.trim() || legacyStorageDir;
     const dbPath = path.join(storageDir, FTS_DB_FILENAME);
 
     const fs = await import('node:fs');
     this.assertScopeUnchanged(scopeAtEntry);
-    this.writeAdmission.getStore()?.();
     if (!independentScope && this.resetInFlight > 0) {
       throw new MemoryError('not-ready', 'memory reset started; retry shortly');
     }
@@ -447,14 +381,13 @@ export class MakerMemoryManager {
     const store = new MakerMemoryStore({
       storageDir,
       absWorkdir,
-      nativeFileEdits: !!opts?.projectMemoryDir || this.getProjectMemoryDirectory(absWorkdir) !== undefined,
+      nativeFileEdits: this.getProjectMemoryDirectory(absWorkdir) !== undefined,
       db,
       logger: this.logger.child(`memory:${sanitized}`),
       ...(this.deps.config ? { config: this.deps.config } : {}),
-      scopeCheck: () => {
-        if (this.deps.ownerScopeKey) this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope);
-        this.writeAdmission.getStore()?.();
-      },
+      ...(this.deps.ownerScopeKey
+        ? { scopeCheck: () => this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope) }
+        : {}),
     });
     try {
       await store.init();
@@ -503,7 +436,7 @@ export class MakerMemoryManager {
     }
     const existing = this.stores.get(absWorkdir);
     if (existing) {
-      if (existing.storageDir === storageDir && (existing.independent || existing.generation === this.poolGeneration)) {
+      if (existing.independent || existing.generation === this.poolGeneration) {
         try {
           db.close();
         } catch {
@@ -519,7 +452,6 @@ export class MakerMemoryManager {
       store,
       db,
       independent: independentScope,
-      storageDir,
       generation: this.poolGeneration,
     });
     this.logger.debug('memory store opened', { workdir: absWorkdir, sanitized });

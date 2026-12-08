@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -9,32 +8,26 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { buildBotMemoryScopeKey, MakerMemoryManager, resolveExistingMemoryFilename, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { BOT_RESOURCES_IPC, findHostIpcEntry, HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
-import { MemoryStorage } from '../../../../packages/maker-core/src/memory/storage.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { createBetterSqliteDatabase } from '../../../desktop/src/main/localDb/betterSqliteFactory.js';
 import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
-import { botProfileDir, botProfileMemoryDir, writeBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { botProfileDir, migrateLegacyBotProfileFolder, writeBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { provisionDecoupledWorkspace } from '../../../desktop/src/main/workspace-migration/service.js';
-import { teammateProjectMemoryDir, teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { iterateBotSkillRuntimeSummaries } from '../../../desktop/src/main/maker-ipc/botSkillRuntimeSource.js';
 import { deleteBotSkillForBot } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
 import { botSkillsDir, saveBotSkill, saveBotSkillSource, setBotProjectSkillsDir, setBotSkillEnabled } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
-import type { BotMemoryDetail, BotMemorySummary } from '../../../desktop/src/shared/botMemory.js';
 import type { BotCoreSkill, BotSkillDetail, BotSkillSummary } from '../../../desktop/src/shared/botSkill.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createInputQueue } from '../agent/input-queue.mjs';
-import { createHostMemoryManager } from '../agent/memory.js';
 import { holdError } from '../agent/profile-hold.js';
-import { LOGGER } from '../agent/runtime.js';
 import { migrateAssembledBotResources } from '../assembly/bot-resources.js';
 import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
 import type { HostAssemblySources } from '../assembly/context.js';
@@ -52,8 +45,6 @@ const token = 'fake-bot-resources-token';
 const bot = 'legacy-companion';
 const projectBot = 'v2-companion';
 const channel = (action: string) => `local-db:bots:${action}`;
-const seedMemory = { type: 'project', name: 'preference', title: 'Existing memory', description: 'Project facts',
-  body: 'An existing durable preference.' } as const;
 const seedSkill = { name: 'Existing skill', description: 'Recorded before upgrade', slug: 'legacy-skill', body: '## Old procedure' };
 
 async function fixture(t: TestContext) {
@@ -76,15 +67,8 @@ async function fixture(t: TestContext) {
   let held = false;
   let generation = 0;
   const root = ownerScopedPath(profile, ownerId);
-  const legacyHostCwd = path.join(profile, 'legacy-host-cwd');
-  let legacyHostCwds = [legacyHostCwd];
   const refreshes: string[] = [];
   let onRefresh: ((id: string) => void) | undefined;
-  const manager = () => createHostMemoryManager({
-    userDataDir: profile, ownerId: dbOwnerId, profileHold: () => held ? 'Fixture hold' : null, profileHoldGeneration: () => generation,
-  });
-  let memory = manager();
-  cleanup.after(() => memory.dispose());
   const admission = {
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -102,7 +86,7 @@ async function fixture(t: TestContext) {
       serverApi() { throw new Error('This fixture serves only companion resources'); },
       onHold() {}, onOwnerStop() {},
     },
-    botResources: { ...admission, legacyHostCwds: () => legacyHostCwds, memory: () => memory, refreshRuntime(id) {
+    botResources: { ...admission, refreshRuntime(id) {
       refreshes.push(id);
       onRefresh?.(id);
     } },
@@ -162,12 +146,10 @@ async function fixture(t: TestContext) {
       identitySource: 'Existing identity', createdAt: 1, capabilitiesJson: JSON.stringify({ projectMode }) }).run();
   }
   return {
-    root, profile, legacyHostCwd, refreshes, memory: () => memory, addBot, invoke, request, fingerprint,
-    launchFrom(cwd: string, installRoot?: string) { legacyHostCwds = installRoot ? [cwd, installRoot] : [cwd]; },
+    root, profile, refreshes, addBot, invoke, request, fingerprint,
     onRefresh(callback: (id: string) => void) { onRefresh = callback; },
     migrate: () => migrateAssembledBotResources(assembly),
     async reopen(nextOwnerId = dbOwnerId) {
-      memory.dispose();
       clearCurrentDbClient(client);
       await client.dispose();
       if (nextOwnerId !== dbOwnerId) {
@@ -177,7 +159,6 @@ async function fixture(t: TestContext) {
       opened = await open();
       client = makeClient(opened);
       setCurrentDbClient(client, dbOwnerId);
-      memory = manager();
     },
     hold(value: boolean) { if (value) generation++; held = value; },
     replaceDb() { setCurrentDbClient(client, ownerId); },
@@ -193,7 +174,9 @@ async function seedLegacy(h: Awaited<ReturnType<typeof fixture>>) {
   const oldWorkspace = teammateWorkspaceDir(h.profile, bot);
   await fsp.mkdir(oldWorkspace, { recursive: true });
   await fsp.writeFile(path.join(oldWorkspace, 'existing.txt'), 'Existing workspace data');
-  const { filename } = await (await h.memory().getStore(buildBotMemoryScopeKey(bot), { skipDisabledCheck: true })).write(seedMemory);
+  const oldMemories = path.join(botProfileDir(h.profile, bot), 'memories');
+  await fsp.mkdir(oldMemories, { recursive: true });
+  await fsp.writeFile(path.join(oldMemories, 'existing.md'), 'Existing memory');
   const oldHome = botProfileDir(h.profile, bot);
   await saveBotSkill(h.profile, bot, seedSkill);
   await saveBotSkillSource(h.profile, bot, 'disabled', '---\nname: disabled\ndescription: Older skill\nallowed-tools: Read\n---\n\nDisabled body\n');
@@ -205,18 +188,19 @@ async function seedLegacy(h: Awaited<ReturnType<typeof fixture>>) {
   await fsp.mkdir(projectWorkspace, { recursive: true });
   setBotProjectSkillsDir(h.root, projectBot, true);
   await saveBotSkill(h.root, projectBot, { ...seedSkill, slug: 'project-skill' });
-  const projectMemory = await h.memory().getStore(await resolveMemoryScopeKey(projectWorkspace), { skipDisabledCheck: true });
-  await projectMemory.writeRaw('notes.md', '# Retained project note\n\nOld workspace facts\n');
-  return filename;
 }
 
-test('parent companion memory, home and project skills survive Host reopen and can be edited in place', { timeout: 60_000 }, async t => {
+test('legacy Home and project skills survive Host reopen and can be edited in place', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
-  const filename = await seedLegacy(h);
+  await seedLegacy(h);
   await h.reopen();
   await h.migrate();
   const home = botProfileDir(h.root, bot);
-  assert.equal(await fsp.readFile(path.join(home, 'workspace', 'existing.txt'), 'utf8'), 'Existing workspace data');
+  assert.equal(await fsp.readFile(path.join(teammateWorkspaceDir(h.profile, bot), 'existing.txt'), 'utf8'), 'Existing workspace data');
+  assert.equal(fs.existsSync(path.join(home, 'workspace', 'existing.txt')), false);
+  const homeReceipt = path.join(home, '.cindy-home-migration-v1.json');
+  assert.equal(fs.existsSync(homeReceipt), false);
+  assert.equal(fs.existsSync(path.join(home, 'memories', 'existing.md')), false);
   const before = h.fingerprint();
   h.hold(true);
   const core = await h.invoke<BotCoreSkill>('skills:core');
@@ -226,33 +210,27 @@ test('parent companion memory, home and project skills survive Host reopen and c
   const disabled = await h.invoke<BotSkillDetail>('skills:read', bot, 'disabled');
   assert.equal(disabled.enabled, false);
   assert.equal((await h.invoke<BotSkillSummary[]>('skills:list', projectBot))[0]?.slug, 'project-skill');
-  assert.equal((await h.invoke<BotMemorySummary[]>('memory:list', bot, 'durable'))[0]?.filename, filename);
-  const memory = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
-  assert.equal(memory.body, seedMemory.body);
-  const projectMemory = await h.invoke<BotMemoryDetail>('memory:read', projectBot, 'notes.md');
-  assert.match(projectMemory.body, /Old workspace facts/);
   assert.deepEqual(h.fingerprint(), before, 'held cold reads never touch disk');
 
   h.hold(false);
-  const edit = { botId: bot, filename, title: memory.title, body: 'Edited by the window', expectedUpdatedAt: memory.updatedAt };
-  const updated = await h.invoke<BotMemoryDetail>('memory:update', edit);
-  await assert.rejects(h.invoke('memory:update', edit), { code: 'PRECONDITION_FAILED' });
   await h.invoke('skills:save', bot, { slug: 'disabled', name: disabled.name, description: disabled.description,
     body: 'Edited disabled skill', expectedUpdatedAt: disabled.updatedAt });
   assert.match(await fsp.readFile(path.join(home, 'disabled-skills', 'disabled', 'SKILL.md'), 'utf8'), /allowed-tools: Read/);
   await h.invoke('skills:set-enabled', bot, 'disabled', true);
   await h.invoke('skills:delete', bot, 'legacy-skill');
-  await h.invoke('memory:delete', { botId: bot, filename, expectedUpdatedAt: updated.updatedAt });
   await h.reopen();
   await h.migrate();
   assert.deepEqual((await h.invoke<BotSkillSummary[]>('skills:list', bot)).map(skill => skill.slug), ['disabled']);
   assert.equal(await h.invoke('skills:read', bot, 'legacy-skill'), null);
-  assert.deepEqual(await h.invoke('memory:list', bot), []);
-  assert.match((await h.invoke<BotMemoryDetail>('memory:read', projectBot, 'notes.md')).body, /Old workspace facts/);
   assert.ok(h.refreshes.includes(bot + '-session'));
+  assert.equal(await migrateLegacyBotProfileFolder(h.root, h.profile, bot), true);
+  assert.equal(await fsp.readFile(path.join(home, 'workspace', 'existing.txt'), 'utf8'), 'Existing workspace data');
+  assert.equal(await fsp.readFile(path.join(home, 'memories', 'existing.md'), 'utf8'), 'Existing memory');
+  assert.equal(JSON.parse(await fsp.readFile(homeReceipt, 'utf8')).schemaVersion, 1);
+  assert.equal(await h.invoke('skills:read', bot, 'legacy-skill'), null);
 });
 
-test('Host uses one verified physical workspace for relocated project skills and memory', { timeout: 60_000 }, async t => {
+test('Host uses one verified physical workspace for relocated project skills', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   await h.addBot(projectBot, true);
   const customRoot = path.join(h.profile, 'isolated-custom-workspaces');
@@ -263,15 +241,6 @@ test('Host uses one verified physical workspace for relocated project skills and
   const skillDir = path.join(physical, '.agents', 'skills', 'relocated-skill');
   await fsp.mkdir(skillDir, { recursive: true });
   await fsp.writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: relocated\ndescription: verified\n---\n\nRelocated skill\n');
-  await fsp.mkdir(path.join(physical, '.cindy', 'memory'), { recursive: true });
-  const physicalSeed = new MakerMemoryManager({ basePath: h.root, sqliteFactory: createBetterSqliteDatabase,
-    agents: {}, logger: LOGGER.child('relocated-workspace-memory-fixture'), resolveStorageDir: () => path.join(physical, '.cindy', 'memory') });
-  const { filename } = await (async () => {
-    try {
-      const projectStore = await physicalSeed.getStore(await resolveMemoryScopeKey(logical), { skipDisabledCheck: true });
-      return await projectStore.write({ ...seedMemory, name: 'relocated-note', title: 'Seeded note', body: 'Initial physical workspace content' });
-    } finally { physicalSeed.dispose(); }
-  })();
   await writeShelfSkill(path.join(h.root, 'bot-skills', projectBot), 'legacy-relocated', 'Imported skill');
   await h.reopen();
   await h.migrate();
@@ -280,14 +249,37 @@ test('Host uses one verified physical workspace for relocated project skills and
   assert.equal((await h.invoke<BotSkillDetail>('skills:read', projectBot, 'legacy-relocated')).body, 'Imported skill');
   await h.invoke('skills:save', projectBot, { ...seedSkill, slug: 'relocated-skill', expectedUpdatedAt: skill.updatedAt });
   assert.match(await fsp.readFile(path.join(skillDir, 'SKILL.md'), 'utf8'), /Old procedure/);
-  assert.deepEqual((await h.invoke<BotMemorySummary[]>('memory:list', projectBot)).map(item => item.filename), [filename]);
-  const current = (await h.invoke<BotMemoryDetail>('memory:read', projectBot, filename));
-  const written = await h.invoke<BotMemoryDetail>('memory:update', { botId: projectBot, filename, title: current.title, body: 'Physical workspace write', expectedUpdatedAt: current.updatedAt });
-  assert.equal(written.body, 'Physical workspace write');
-  assert.equal(await fsp.readFile(path.join(physical, '.cindy', 'memory', filename), 'utf8').then(value => value.includes('Physical workspace write')), true);
 });
 
-for (const unavailable of ['unregistered', 'foreign owner', 'foreign companion', 'offline', 'replaced', '.agents', '.cindy'] as const) {
+test('preview publication logs do not settle incomplete plugin data or block healthy skills', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  await h.addBot(projectBot);
+  const shelf = path.join(h.root, 'bot-skills', bot);
+  const home = botProfileDir(h.root, bot);
+  const incoming = path.join(shelf, '.claude-plugin', 'plugin.json');
+  const target = path.join(home, '.claude-plugin', 'plugin.json');
+  const intentRoot = path.join(h.root, '.cindy-legacy-file-publication-v1');
+  const intent = path.join(intentRoot, createHash('sha256').update(target).digest('hex') + '.json');
+  const receipt = path.join(home, '.cindy-bot-skill-scoped-v1.json');
+  const complete = '{"name":"legacy-plugin"}';
+  for (const directory of [path.dirname(incoming), path.dirname(target), intentRoot]) await fsp.mkdir(directory, { recursive: true });
+  await fsp.writeFile(incoming, complete);
+  await fsp.writeFile(target, '{"name":');
+  await fsp.writeFile(intent, '{');
+  await writeShelfSkill(shelf, seedSkill.slug, seedSkill.body);
+  await writeShelfSkill(path.join(h.root, 'bot-skills', projectBot), seedSkill.slug, seedSkill.body);
+  await h.migrate();
+  assert.equal(await fsp.readFile(target, 'utf8'), '{"name":');
+  assert.equal(await fsp.readFile(incoming, 'utf8'), complete);
+  assert.equal(await fsp.readFile(intent, 'utf8'), '{');
+  assert.equal(fs.existsSync(receipt), false);
+  for (const id of [bot, projectBot]) {
+    assert.equal((await h.invoke<BotSkillDetail>('skills:read', id, seedSkill.slug)).body.trim(), seedSkill.body);
+  }
+});
+
+for (const unavailable of ['unregistered', 'foreign owner', 'foreign companion', 'offline', 'replaced', '.agents'] as const) {
   test('Host refuses a relocated workspace with ' + unavailable, { timeout: 60_000 }, async t => {
     const h = await fixture(t);
     await h.addBot(projectBot, true);
@@ -317,7 +309,6 @@ for (const unavailable of ['unregistered', 'foreign owner', 'foreign companion',
     const before = h.fingerprint();
     const refused = { code: 'PRECONDITION_FAILED' };
     await assert.rejects(h.invoke('skills:read', projectBot, seedSkill.slug), refused);
-    await assert.rejects(h.invoke('memory:list', projectBot), refused);
     await assert.rejects(h.invoke('skills:save', projectBot, seedSkill), refused);
     assert.deepEqual(h.fingerprint(), before);
   });
@@ -412,263 +403,6 @@ test('Host skill writes do not expose a visible change when touch persistence fa
   assert.equal((await h.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).enabled, false);
   assert.deepEqual(h.refreshes, [bot + '-session']);
 });
-
-async function writePreviousHostMemory(h: Awaited<ReturnType<typeof fixture>>, cwd: string,
-  name: string = seedMemory.name, body: string = seedMemory.body) {
-  const directory = path.resolve(cwd, botProfileMemoryDir(bot, h.root));
-  const old = new MakerMemoryManager({
-    basePath: h.root,
-    sqliteFactory: createBetterSqliteDatabase,
-    agents: {},
-    logger: LOGGER.child('legacy-companion-memory-fixture'),
-    resolveStorageDir: () => directory,
-  });
-  try {
-    const store = await old.getStore(buildBotMemoryScopeKey(bot));
-    const { filename } = await store.write({ ...seedMemory, name, body });
-    assert.equal((await store.read(filename)).body, body);
-    return { directory, filename };
-  } finally { old.dispose(); }
-}
-
-test('Host preserves a legacy workspace when its destination does not support hard links', { timeout: 60_000 }, async t => {
-  const h = await fixture(t);
-  await h.addBot(bot);
-  const source = teammateWorkspaceDir(h.profile, bot);
-  const target = teammateWorkspaceDir(h.root, bot);
-  const receipt = path.join(botProfileDir(h.root, bot), '.cindy-home-migration-v1.json');
-  await fsp.mkdir(source, { recursive: true });
-  await fsp.mkdir(target, { recursive: true });
-  await fsp.writeFile(path.join(source, 'retained.txt'), 'Legacy workspace file');
-  await fsp.writeFile(path.join(source, 'edited.txt'), 'Legacy version');
-  await fsp.writeFile(path.join(target, 'edited.txt'), 'Newer version');
-  const link = fs.linkSync;
-  let failure = 'EIO';
-  let attempts = 0;
-  const mock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
-    if (to !== path.join(target, 'retained.txt')) return link(from, to);
-    attempts++;
-    throw Object.assign(new Error(failure), { code: failure });
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(h.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
-    assert.equal(fs.existsSync(receipt), false);
-    assert.equal(fs.existsSync(path.join(target, 'retained.txt')), false);
-    failure = 'ENOTSUP';
-    await h.migrate();
-    assert.equal(attempts, 2);
-    assert.equal(await fsp.readFile(path.join(target, 'retained.txt'), 'utf8'), 'Legacy workspace file');
-    assert.equal(await fsp.readFile(path.join(target, 'edited.txt'), 'utf8'), 'Newer version');
-    assert.equal(await fsp.readFile(path.join(source, 'retained.txt'), 'utf8'), 'Legacy workspace file');
-    assert.ok(fs.existsSync(receipt));
-    await h.reopen();
-    const before = h.fingerprint();
-    await h.migrate();
-    assert.deepEqual(h.fingerprint(), before);
-    assert.equal(attempts, 2);
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
-});
-
-test('Host preserves an ambiguous interrupted workspace copy and a late external file', { timeout: 60_000 }, async t => {
-  const h = await fixture(t);
-  await h.addBot(bot);
-  const source = teammateWorkspaceDir(h.profile, bot);
-  const target = teammateWorkspaceDir(h.root, bot);
-  const interrupted = path.join(target, 'interrupted.txt');
-  const collision = path.join(target, 'late.txt');
-  const receipt = path.join(botProfileDir(h.root, bot), '.cindy-home-migration-v1.json');
-  const intentRoot = path.join(h.root, '.cindy-legacy-file-publication-v1');
-  const legacy = 'A complete legacy file';
-  const partial = Buffer.alloc(Buffer.byteLength(legacy));
-  partial.write(legacy.slice(0, 7));
-  await fsp.mkdir(source, { recursive: true });
-  await fsp.writeFile(path.join(source, 'interrupted.txt'), legacy);
-  const link = fs.linkSync;
-  const { openSync, writeSync } = fs;
-  const unlink = fs.unlinkSync;
-  let interruptedStage: string | undefined;
-  let interruptedFd: number | undefined;
-  let interrupt = true;
-  let collisions = 0;
-  const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
-    if (to !== interrupted && to !== collision) return link(from, to);
-    if (to === interrupted) interruptedStage = from;
-    throw Object.assign(new Error('links unsupported'), { code: 'ENOTSUP' });
-  });
-  const openMock = t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
-    const [file, flags] = args;
-    if (file === interrupted && interrupt && isExclusiveWrite(flags)) {
-      assert.equal(fs.readFileSync(interruptedStage!, 'utf8'), legacy);
-      const intents = fs.readdirSync(intentRoot);
-      assert.equal(intents.length, 1);
-      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(intentRoot, intents[0]), 'utf8')), {
-        target: interrupted, stage: path.basename(interruptedStage!), size: Buffer.byteLength(legacy),
-        sha256: createHash('sha256').update(legacy).digest('hex'),
-      });
-      interruptedFd = openSync(...args);
-      return interruptedFd;
-    }
-    if (file === collision && isExclusiveWrite(flags)) {
-      fs.writeFileSync(file, 'External file arrived at publication', { flag: 'wx' });
-      collisions++;
-    }
-    return openSync(...args);
-  });
-  const writeMock = t.mock.method(fs, 'writeSync', (fd: number, buffer: NodeJS.ArrayBufferView | string,
-    offset?: number | null, length?: number | BufferEncoding | null, position?: number | null) => {
-    if (interrupt && fd === interruptedFd) {
-      writeSync(fd, partial, 0, partial.length, null);
-      throw Object.assign(new Error('interrupted copy'), { code: 'EIO' });
-    }
-    return typeof buffer === 'string' ? writeSync(fd, buffer, offset, length as BufferEncoding | undefined)
-      : writeSync(fd, buffer, offset, length as number | null | undefined, position);
-  });
-  const unlinkMock = t.mock.method(fs, 'unlinkSync', (file: string) => {
-    if (!interrupt || file !== interruptedStage) unlink(file);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(h.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
-    assert.deepEqual(await fsp.readFile(interrupted), partial);
-    assert.equal(await fsp.readFile(path.join(source, 'interrupted.txt'), 'utf8'), legacy);
-    assert.ok(interruptedStage && fs.existsSync(interruptedStage));
-    assert.equal(fs.existsSync(receipt), false);
-    await fsp.writeFile(path.join(source, 'late.txt'), 'Legacy external-collision file');
-
-    interrupt = false;
-    await h.reopen();
-    await h.migrate();
-    assert.deepEqual(await fsp.readFile(interrupted), partial);
-    assert.equal(await fsp.readFile(collision, 'utf8'), 'External file arrived at publication');
-    assert.equal(await fsp.readFile(path.join(source, 'late.txt'), 'utf8'), 'Legacy external-collision file');
-    assert.equal(fs.existsSync(interruptedStage), false);
-    assert.deepEqual(await fsp.readdir(intentRoot), [createHash('sha256').update(interrupted).digest('hex') + '.json']);
-    assert.ok(fs.existsSync(receipt));
-    await h.reopen();
-    const before = h.fingerprint();
-    await h.migrate();
-    assert.deepEqual(h.fingerprint(), before);
-    assert.equal(collisions, 1);
-  } finally {
-    unlinkMock.mock.restore();
-    openMock.mock.restore();
-    writeMock.mock.restore();
-    linkMock.mock.restore();
-    syncBuiltinESMExports();
-  }
-});
-
-function isExclusiveWrite(flags: Parameters<typeof fs.openSync>[1]): boolean {
-  const exclusive = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
-  return typeof flags === 'number' && (flags & exclusive) === exclusive;
-}
-
-for (const interruption of ['missing', 'complete', 'created by user', 'edited by user', 'unreadable different size', 'unreadable same size', 'mode 000', 'I/O error'] as const) {
-  const noReadMode = interruption === 'mode 000';
-  const skip = noReadMode && (process.platform === 'win32' ? 'Windows chmod does not enforce POSIX read permissions'
-    : process.getuid?.() === 0 ? 'root can read POSIX mode 000' : false);
-  test('Host cold retry after interrupted publication: destination ' + interruption, { timeout: 60_000, skip }, async testContext => {
-    const host = await fixture(testContext);
-    await host.addBot(bot);
-    const source = path.join(teammateWorkspaceDir(host.profile, bot), 'notes.txt');
-    const target = path.join(teammateWorkspaceDir(host.root, bot), 'notes.txt');
-    const legacy = 'legacy contents';
-    let ioError = interruption === 'I/O error';
-    const newer = interruption === 'unreadable same size' || noReadMode || ioError ? 'x'.repeat(legacy.length) : 'independent newer document';
-    const unreadable = interruption.startsWith('unreadable');
-    const conflict = interruption === 'created by user' || interruption === 'edited by user' || unreadable || noReadMode || ioError;
-    const intentRoot = path.join(host.root, '.cindy-legacy-file-publication-v1');
-    const receipt = path.join(botProfileDir(host.root, bot), '.cindy-home-migration-v1.json');
-    await fsp.mkdir(path.dirname(source), { recursive: true });
-    await fsp.writeFile(source, legacy);
-    const { linkSync, openSync, writeSync } = fs;
-    let interrupted = false;
-    let rejectedReads = 0;
-    const linkMock = testContext.mock.method(fs, 'linkSync', (from: string, to: string) => {
-      if (to === target) throw Object.assign(new Error('links unsupported'), { code: 'ENOTSUP' });
-      return linkSync(from, to);
-    });
-    const openMock = testContext.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
-      if (args[0] === target && !interrupted && isExclusiveWrite(args[1])) {
-        interrupted = true;
-        if (interruption === 'complete' || interruption === 'edited by user') {
-          const descriptor = openSync(...args);
-          try {
-            const bytes = Buffer.from(interruption === 'complete' ? legacy : 'partial');
-            writeSync(descriptor, bytes, 0, bytes.length, null);
-          } finally { fs.closeSync(descriptor); }
-        }
-        throw Object.assign(new Error('interrupted copy'), { code: 'EIO' });
-      }
-      if (args[0] === target && (unreadable || ioError)) {
-        rejectedReads++;
-        throw Object.assign(new Error('workspace document cannot be opened'), { code: ioError ? 'EIO' : 'EACCES' });
-      }
-      if (args[0] === target && noReadMode) {
-        try { return openSync(...args); }
-        catch (error) {
-          rejectedReads++;
-          assert.match(String((error as NodeJS.ErrnoException).code), /^(EACCES|EPERM)$/);
-          throw error;
-        }
-      }
-      return openSync(...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(host.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
-      const [intent] = await fsp.readdir(intentRoot);
-      assert.ok(intent);
-      const publication = path.join(intentRoot, intent);
-      const evidence = await fsp.readFile(publication, 'utf8');
-      if (interruption === 'created by user' || unreadable || noReadMode || ioError) {
-        assert.equal(fs.existsSync(target), false);
-        await fsp.writeFile(target, newer, { flag: 'wx' });
-      }
-      if (interruption === 'edited by user') {
-        assert.equal(await fsp.readFile(target, 'utf8'), 'partial');
-        await fsp.writeFile(target, newer, { flag: 'r+' });
-      }
-      if (noReadMode) await fsp.chmod(target, 0o000);
-      const before = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
-      await host.reopen();
-      if (ioError) {
-        await assert.rejects(host.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
-        assert.equal(fs.existsSync(receipt), false);
-        assert.equal(await fsp.readFile(publication, 'utf8'), evidence);
-        ioError = false;
-        await host.reopen();
-      }
-      await host.migrate();
-      assert.ok(fs.existsSync(receipt));
-      const expectedReads = Number(interruption === 'unreadable same size' || noReadMode || interruption === 'I/O error');
-      assert.equal(rejectedReads, expectedReads);
-      await host.reopen();
-      await host.migrate();
-      assert.equal(rejectedReads, expectedReads);
-      if (before) {
-        const after = await fsp.stat(target, { bigint: true });
-        assert.equal(after.ino, before.ino);
-        assert.equal(after.mode, before.mode);
-        assert.equal(after.mtimeNs, before.mtimeNs);
-      }
-      if (noReadMode) await fsp.chmod(target, 0o600);
-      assert.equal(await fsp.readFile(target, 'utf8'), conflict ? newer : legacy);
-      assert.equal(await fsp.readFile(source, 'utf8'), legacy);
-      if (conflict) assert.equal(await fsp.readFile(publication, 'utf8'), evidence);
-      else assert.deepEqual(await fsp.readdir(intentRoot), []);
-    } finally {
-      if (noReadMode && fs.existsSync(target)) await fsp.chmod(target, 0o600);
-      openMock.mock.restore();
-      linkMock.mock.restore();
-      syncBuiltinESMExports();
-    }
-  });
-}
 
 test('held cold skill read finds a scoped legacy skill beside an unclaimed global shelf', { timeout: 60_000 }, async testContext => {
   const host = await fixture(testContext);
@@ -789,12 +523,11 @@ test('skill deletion records intent while the global legacy claim is unverifiabl
   assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
 });
 
-test('an unverifiable legacy Home does not resurrect deleted skills or block memory migration', { timeout: 60_000 }, async testContext => {
+test('an unverifiable legacy Home does not resurrect deleted skills', { timeout: 60_000 }, async testContext => {
   const host = await fixture(testContext);
   await host.addBot(bot);
   await saveBotSkill(host.profile, bot, { ...seedSkill, body: 'older body' });
   await saveBotSkill(host.root, bot, { ...seedSkill, body: 'current body' });
-  const { filename } = await writePreviousHostMemory(host, host.legacyHostCwd);
   const claim = path.join(botProfileDir(host.profile, bot), '.cindy-owner-claim-v1.json');
   const receipt = path.join(botProfileDir(host.root, bot), '.cindy-home-migration-v1.json');
   const value = JSON.stringify({ schemaVersion: 1, ownerRootSha256: createHash('sha256').update(path.resolve(host.root)).digest('hex') });
@@ -810,7 +543,6 @@ test('an unverifiable legacy Home does not resurrect deleted skills or block mem
     assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim(), 'current body');
     await host.invoke('skills:delete', bot, seedSkill.slug);
     assert.equal(await host.invoke('skills:read', bot, seedSkill.slug), null);
-    assert.ok(fs.existsSync(path.join(botProfileMemoryDir(host.root, bot), filename)));
     assert.equal(fs.existsSync(receipt), false);
     assert.equal(await fsp.readFile(claim, 'utf8'), value);
   } finally { metadata.mock.restore(); }
@@ -1053,757 +785,6 @@ test('held cold skill reads distinguish an unclaimed shelf from an empty or fore
   assert.equal(await fsp.readFile(claim, 'utf8'), claimed);
 });
 
-test('previous Host memory at the misplaced path is imported once and is writable in the owner Home', { timeout: 60_000 }, async t => {
-  const h = await fixture(t);
-  await h.addBot(bot);
-  const { filename } = await writePreviousHostMemory(h, h.legacyHostCwd);
-  h.hold(true);
-  const before = h.fingerprint();
-  const legacy = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
-  assert.equal(legacy.body, seedMemory.body);
-  assert.deepEqual(h.fingerprint(), before);
-  h.hold(false);
-  await h.migrate();
-  assert.ok(fs.existsSync(path.join(botProfileMemoryDir(h.root, bot), filename)));
-  await h.invoke('memory:delete', { botId: bot, filename, expectedUpdatedAt: legacy.updatedAt });
-  await h.reopen();
-  await h.migrate();
-  assert.deepEqual(await h.invoke('memory:list', bot), []);
-});
-
-test('a changed Host launch directory recovers memory from the known install root and preserves an unknown source', { timeout: 60_000 }, async t => {
-  const h = await fixture(t);
-  await h.addBot(bot);
-  const oldCwd = h.legacyHostCwd;
-  const { directory, filename } = await writePreviousHostMemory(h, oldCwd);
-  const oldFile = path.join(directory, filename);
-  const original = await fsp.readFile(oldFile, 'utf8');
-  const nextCwd = path.join(h.profile, 'different-launch-directory');
-  await fsp.mkdir(nextCwd);
-  h.launchFrom(nextCwd);
-  await h.reopen();
-  await h.migrate();
-  assert.deepEqual(await h.invoke('memory:list', bot), []);
-  assert.equal(await fsp.readFile(oldFile, 'utf8'), original);
-
-  const decoy = path.resolve(nextCwd, botProfileMemoryDir(bot, h.root));
-  await fsp.mkdir(decoy, { recursive: true });
-  await fsp.writeFile(path.join(decoy, 'meta.json'), JSON.stringify({ absPath: 'bot:other-partner' }));
-  await fsp.writeFile(path.join(decoy, filename), original.replace(seedMemory.body, 'Wrong scope'));
-  h.launchFrom(nextCwd, oldCwd);
-  await h.reopen();
-  assert.equal((await h.invoke<BotMemoryDetail>('memory:read', bot, filename)).body, seedMemory.body);
-  await h.migrate();
-  assert.equal(await fsp.readFile(path.join(botProfileMemoryDir(h.root, bot), filename), 'utf8'), original);
-  assert.equal(await fsp.readFile(oldFile, 'utf8'), original);
-});
-
-test('sequential discovery of two legacy Host memory sources preserves each source and the current Home',
-  { timeout: 60_000 }, async t => {
-    const h = await fixture(t);
-    await h.addBot(bot);
-    const first = path.join(h.profile, 'first');
-    const second = path.join(h.profile, 'second');
-    const alias = path.join(h.profile, 'alias-of-first');
-    const a = await writePreviousHostMemory(h, first, 'first-note', 'First source');
-    const deleted = await writePreviousHostMemory(h, first, 'discarded', 'Discarded after import');
-    const b = await writePreviousHostMemory(h, second, 'second-note', 'Second source');
-    const collision = await writePreviousHostMemory(h, second, 'first-note', 'Conflicting source');
-    const sources = [a.directory, b.directory];
-    const sourceFiles = () => sources.map(dir => fs.readdirSync(dir).sort().map(name =>
-      [name, fs.readFileSync(path.join(dir, name))]));
-    const original = sourceFiles();
-    await fsp.symlink(first, alias, 'junction');
-    const list = async () => (await h.invoke<BotMemorySummary[]>('memory:list', bot)).map(item => item.filename).sort();
-    const read = (filename: string) => h.invoke<BotMemoryDetail>('memory:read', bot, filename);
-
-    h.launchFrom(first);
-    await h.reopen();
-    await h.migrate();
-    assert.deepEqual(await list(), [a.filename, deleted.filename].sort());
-    const revision = await read(deleted.filename);
-    await h.invoke('memory:delete', { botId: bot, filename: deleted.filename, expectedUpdatedAt: revision.updatedAt });
-
-    h.launchFrom(second, alias);
-    await h.reopen();
-    h.hold(true);
-    const before = h.fingerprint();
-    const expected = [a.filename, b.filename].sort();
-    assert.deepEqual(await list(), expected);
-    assert.equal((await read(a.filename)).body, 'First source');
-    assert.equal((await read(b.filename)).body, 'Second source');
-    assert.deepEqual(h.fingerprint(), before, 'reading newly discoverable sources is read-only');
-    h.hold(false);
-    await h.migrate();
-
-    for (const cwd of [first, second]) {
-      h.launchFrom(cwd);
-      await h.reopen();
-      const cold = h.fingerprint();
-      await h.migrate();
-      assert.deepEqual(await list(), expected);
-      assert.equal((await read(a.filename)).body, 'First source');
-      assert.equal((await read(b.filename)).body, 'Second source');
-      assert.deepEqual(h.fingerprint(), cold, 'a processed source is not written again');
-    }
-    await assert.rejects(read(deleted.filename), { code: 'NOT_FOUND' });
-    assert.equal((await new MemoryStorage(a.directory).read(a.filename)).body, 'First source');
-    assert.equal((await new MemoryStorage(b.directory).read(b.filename)).body, 'Second source');
-    assert.equal((await new MemoryStorage(b.directory).read(collision.filename)).body, 'Conflicting source');
-    assert.deepEqual(sourceFiles(), original);
-  });
-
-test('a version-one legacy Host memory receipt allows discovery of a second source',
-  { timeout: 60_000 }, async t => {
-    const h = await fixture(t);
-    await h.addBot(bot);
-    const first = path.join(h.profile, 'first');
-    const second = path.join(h.profile, 'second');
-    const a = await writePreviousHostMemory(h, first, 'first-note', 'First source');
-    const b = await writePreviousHostMemory(h, second, 'second-note', 'Second source');
-    h.launchFrom(first);
-    await h.reopen();
-    await h.migrate();
-    const home = botProfileMemoryDir(h.root, bot);
-    const target = path.join(home, a.filename);
-    const current = await h.invoke<BotMemoryDetail>('memory:read', bot, a.filename);
-    await h.invoke('memory:update', { botId: bot, filename: a.filename, title: current.title,
-      expectedUpdatedAt: current.updatedAt, body: 'Edited in the owner Home' });
-    const migrated = await fsp.readFile(target);
-    await fsp.writeFile(path.join(home, '.cindy-host-memory-path-v1.json'), '{"schemaVersion":1}\n');
-
-    for (const cwd of [second, first]) {
-      h.launchFrom(cwd);
-      await h.reopen();
-      await h.migrate();
-      const records = await h.invoke<BotMemorySummary[]>('memory:list', bot);
-      assert.deepEqual(records.map(item => item.filename).sort(), [a.filename, b.filename].sort());
-      assert.deepEqual(await fsp.readFile(target), migrated);
-    }
-  });
-
-test('a parent write during rollback adds a new shard without restoring a deleted shard from the same source',
-  { timeout: 60_000 }, async t => {
-    const h = await fixture(t);
-    await h.addBot(bot);
-    const cwd = h.legacyHostCwd;
-    const first = await writePreviousHostMemory(h, cwd, 'first-note', 'Before the first upgrade');
-    const deleted = await writePreviousHostMemory(h, cwd, 'discarded', 'Deleted after migration');
-    const read = (filename: string) => h.invoke<BotMemoryDetail>('memory:read', bot, filename);
-    const list = async () => (await h.invoke<BotMemorySummary[]>('memory:list', bot)).map(item => item.filename).sort();
-
-    await h.reopen();
-    await h.migrate();
-    const revision = await read(deleted.filename);
-    await h.invoke('memory:delete', { botId: bot, filename: deleted.filename, expectedUpdatedAt: revision.updatedAt });
-    const added = await writePreviousHostMemory(h, cwd, 'after-rollback', 'Saved during rollback');
-    const sourceFiles = () => fs.readdirSync(first.directory).sort().map(name =>
-      [name, fs.readFileSync(path.join(first.directory, name))]);
-    const original = sourceFiles();
-    const expected = [first.filename, added.filename].sort();
-
-    await h.reopen();
-    await h.migrate();
-    assert.deepEqual(await list(), expected);
-    assert.equal((await read(added.filename)).body, 'Saved during rollback');
-    await assert.rejects(read(deleted.filename), { code: 'NOT_FOUND' });
-
-    await h.reopen();
-    const before = h.fingerprint();
-    await h.migrate();
-    assert.deepEqual(await list(), expected);
-    assert.deepEqual(h.fingerprint(), before, 'a second reopen does not copy or rewrite any shard');
-    assert.deepEqual(sourceFiles(), original);
-    assert.equal((await new MemoryStorage(added.directory).read(added.filename)).body, 'Saved during rollback');
-    assert.equal((await new MemoryStorage(deleted.directory).read(deleted.filename)).body, 'Deleted after migration');
-  });
-
-for (const kind of ['project Home', 'misplaced Host'] as const) {
-  test('legacy memory stays pending until fully published from ' + kind, { timeout: 60_000 }, async t => {
-    const h = await fixture(t);
-    await h.addBot(bot, true);
-    const home = botProfileMemoryDir(h.root, bot);
-    const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
-    const fromHome = kind === 'project Home';
-    const legacy = fromHome
-      ? { directory: home, ...(await (await h.memory().getStore(buildBotMemoryScopeKey(bot), { skipDisabledCheck: true })).write(seedMemory)) }
-      : await writePreviousHostMemory(h, h.legacyHostCwd);
-    const source = path.join(legacy.directory, legacy.filename);
-    const destination = path.join(project, legacy.filename);
-    const receipt = fromHome ? path.join(project, '.cindy-host-resource-memory-v1.json')
-      : path.join(home, '.cindy-host-memory-path-v1.json');
-    const copy = fs.copyFileSync;
-    const mock = t.mock.method(fs, 'copyFileSync', (from: string, to: string, mode?: number) => {
-      if (from !== source) return copy(from, to, mode);
-      fs.writeFileSync(to, 'Partial migration', { flag: 'wx' });
-      throw Object.assign(new Error('Interrupted legacy memory copy'), { code: 'EIO' });
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(h.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
-      assert.equal(fs.existsSync(destination), false, 'a failed copy never reaches a readable shard name');
-      assert.equal(fs.existsSync(receipt), false);
-    } finally { mock.mock.restore(); syncBuiltinESMExports(); }
-
-    await fsp.mkdir(destination, { recursive: true });
-    const external = path.join(destination, 'keep.txt');
-    await fsp.writeFile(external, 'External directory');
-    await h.reopen();
-    await h.migrate();
-    assert.equal(fs.existsSync(receipt), false, 'a non-file collision must not settle the source');
-    assert.equal(await fsp.readFile(external, 'utf8'), 'External directory');
-    assert.equal((await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename)).body, seedMemory.body);
-    const conflicting = await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename);
-    await assert.rejects(h.invoke('memory:update', { botId: bot, filename: legacy.filename, title: conflicting.title, body: 'New body',
-      expectedUpdatedAt: conflicting.updatedAt }), { code: 'PRECONDITION_FAILED' });
-    await fsp.rename(destination, path.join(project, 'retained-external'));
-    await h.reopen();
-    await h.migrate();
-    assert.equal(await fsp.readFile(destination, 'utf8'), await fsp.readFile(source, 'utf8'));
-    assert.ok(fs.existsSync(receipt));
-  });
-}
-
-test('legacy memory publication preserves a concurrent Cindy process write', { timeout: 60_000 }, async t => {
-  const h = await fixture(t);
-  await h.addBot(bot, true);
-  const legacy = await writePreviousHostMemory(h, h.legacyHostCwd);
-  const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
-  const target = path.join(project, legacy.filename);
-  const { openSync, linkSync, renameSync } = fs;
-  let childCommitted = false;
-  const writeFromOtherProcess = () => {
-    assert.equal(fs.existsSync(target), false);
-    const result = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
-      'import { MemoryStorage } from "../../packages/maker-core/src/memory/storage.ts"; const record = await new MemoryStorage(process.argv[1]).write(JSON.parse(process.argv[2])); console.log(record.filename);',
-      project, JSON.stringify({ ...seedMemory, body: 'New Cindy value' })],
-    { cwd: new URL('../..', import.meta.url), encoding: 'utf8', timeout: 15_000 });
-    assert.equal(result.trim(), legacy.filename);
-    assert.match(fs.readFileSync(target, 'utf8'), /New Cindy value/);
-    childCommitted = true;
-  };
-  const openMock = t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
-    if (args[0] === target && isExclusiveWrite(args[1]) && !fs.existsSync(target)) writeFromOtherProcess();
-    return openSync(...args);
-  });
-  const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
-    if (to === target) throw Object.assign(new Error('links unsupported'), { code: 'ENOTSUP' });
-    return linkSync(from, to);
-  });
-  const renameMock = t.mock.method(fs, 'renameSync', (from: string, to: string) => {
-    if (to === target && path.basename(from).startsWith('.cindy.migration-')) writeFromOtherProcess();
-    return renameSync(from, to);
-  });
-  syncBuiltinESMExports();
-  try {
-    await h.migrate();
-    assert.equal(childCommitted, true);
-    assert.equal((await new MemoryStorage(project).read(legacy.filename)).body, 'New Cindy value');
-    assert.equal((await new MemoryStorage(legacy.directory).read(legacy.filename)).body, seedMemory.body);
-    assert.equal(fs.existsSync(path.join(botProfileMemoryDir(h.root, bot), '.cindy-host-memory-path-v1.json')), false);
-  } finally { renameMock.mock.restore(); linkMock.mock.restore(); openMock.mock.restore(); syncBuiltinESMExports(); }
-});
-
-test('pending legacy memory does not block unrelated edits or settle its receipt', { timeout: 60_000 }, async t => {
-  const h = await fixture(t);
-  await h.addBot(bot, true);
-  const home = botProfileMemoryDir(h.root, bot);
-  const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
-  await fsp.mkdir(home, { recursive: true });
-  const legacy = await new MemoryStorage(home).write(seedMemory);
-  const occupied = path.join(project, legacy.filename);
-  await fsp.mkdir(occupied, { recursive: true });
-  const current = await new MemoryStorage(project).write({ ...seedMemory, name: 'already-here', body: 'Confirmed' });
-  const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, current.filename);
-  const written = await h.invoke<BotMemoryDetail>('memory:update', { botId: bot, filename: current.filename,
-    title: detail.title, body: 'Edited confirmed', expectedUpdatedAt: detail.updatedAt });
-  assert.equal(written.body, 'Edited confirmed');
-  assert.ok((await fsp.lstat(occupied)).isDirectory());
-  assert.equal(fs.existsSync(path.join(project, '.cindy-host-resource-memory-v1.json')), false);
-  assert.equal((await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename)).body, seedMemory.body);
-  await fsp.rmdir(occupied);
-  await h.reopen();
-  await h.migrate();
-  assert.equal((await new MemoryStorage(project).read(legacy.filename)).body, seedMemory.body);
-  assert.equal((await new MemoryStorage(project).read(current.filename)).body, 'Edited confirmed');
-});
-
-for (const replacement of [false, true]) {
-  test('interrupted exclusive memory write retains ' + (replacement ? 'concurrent replacement' : 'partial destination'),
-    { timeout: 60_000 }, async t => {
-      const h = await fixture(t);
-      await h.addBot(bot, true);
-      const legacy = await writePreviousHostMemory(h, h.legacyHostCwd);
-      const source = path.join(legacy.directory, legacy.filename);
-      const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
-      const target = path.join(project, legacy.filename);
-      const receipt = path.join(botProfileMemoryDir(h.root, bot), '.cindy-host-memory-path-v1.json');
-      const intent = path.join(h.root, '.cindy-legacy-file-publication-v1', createHash('sha256').update(target).digest('hex') + '.json');
-      const content = await fsp.readFile(source);
-      const partial = content.subarray(0, content.length - 5);
-      const newValue = content.toString('utf8').replace(seedMemory.body, 'New Cindy value');
-      const { linkSync, openSync, writeSync, copyFileSync, unlinkSync } = fs;
-      let descriptor: number | undefined;
-      const fail = (): never => { throw Object.assign(new Error('Injected mid-write failure'), { code: 'EIO' }); };
-      const replaceTarget = () => {
-        const competing = path.join(project, '.competing');
-        fs.writeFileSync(competing, newValue, { flag: 'wx' });
-        fs.renameSync(competing, target);
-      };
-      const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
-        if (to === target) throw Object.assign(new Error('links unsupported'), { code: 'ENOTSUP' });
-        return linkSync(from, to);
-      });
-      const openMock = t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
-        const fd = openSync(...args);
-        if (args[0] === target && isExclusiveWrite(args[1])) descriptor = fd;
-        return fd;
-      });
-      const writeMock = t.mock.method(fs, 'writeSync', (fd: number, buffer: NodeJS.ArrayBufferView | string,
-        offset?: number | null, length?: number | BufferEncoding | null, position?: number | null) => {
-        if (fd !== descriptor) return typeof buffer === 'string' ? writeSync(fd, buffer, offset, length as BufferEncoding | undefined)
-          : writeSync(fd, buffer, offset, length as number | null | undefined, position);
-        writeSync(fd, partial, 0, partial.length, null);
-        descriptor = undefined;
-        if (replacement) replaceTarget();
-        return fail();
-      });
-      const copyMock = t.mock.method(fs, 'copyFileSync', (from: string, to: string, flags?: number) => {
-        if (to !== target) return copyFileSync(from, to, flags);
-        fs.writeFileSync(target, partial, { flag: 'wx' });
-        if (replacement) replaceTarget();
-        unlinkSync(target);
-        fail();
-      });
-      syncBuiltinESMExports();
-      let failure: Error | undefined;
-      try {
-        await assert.rejects(h.migrate(), (error: unknown) => {
-          if (!(error instanceof AggregateError) || error.errors[0]?.code !== 'EIO') return false;
-          failure = error.errors[0];
-          return true;
-        });
-      } finally {
-        copyMock.mock.restore(); writeMock.mock.restore(); openMock.mock.restore(); linkMock.mock.restore(); syncBuiltinESMExports();
-      }
-      assert.deepEqual(await fsp.readFile(target), replacement ? Buffer.from(newValue) : partial);
-      assert.match(failure!.message, /original was retained/);
-      assert.deepEqual(await fsp.readFile(source), content);
-      assert.equal(fs.existsSync(receipt), false);
-      assert.ok(fs.existsSync(intent));
-      if (!replacement) {
-        const entry = await fsp.lstat(target, { bigint: true });
-        assert.deepEqual(JSON.parse(await fsp.readFile(intent, 'utf8')).identity,
-          { dev: String(entry.dev), ino: String(entry.ino) });
-      }
-      for (const cold of [false, true]) {
-        if (cold) { await h.reopen(); await h.migrate(); }
-        const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename);
-        assert.equal(detail.body, seedMemory.body);
-        const rows = await h.invoke<BotMemorySummary[]>('memory:list', bot, 'durable preference');
-        assert.ok(rows.some(row => row.filename === legacy.filename));
-        assert.deepEqual(await fsp.readFile(target), replacement ? Buffer.from(newValue) : partial);
-        assert.equal(fs.existsSync(receipt), false);
-        assert.ok(fs.existsSync(intent));
-      }
-      if (!replacement) {
-        const alias = legacy.filename.replace(/^[^.]+/, name => name.toUpperCase());
-        const aliasesResolve = fs.existsSync(path.join(project, alias));
-        if (aliasesResolve) {
-          const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, alias);
-          assert.equal(detail.body, seedMemory.body, 'case alias must not expose the partial destination');
-          assert.equal(detail.filename, legacy.filename);
-          const revision = { botId: bot, filename: alias, expectedUpdatedAt: detail.updatedAt };
-          await assert.rejects(h.invoke('memory:update', { ...revision, title: detail.title, body: 'Alias edit' }),
-            { code: 'PRECONDITION_FAILED' });
-          await assert.rejects(h.invoke('memory:delete', revision), { code: 'PRECONDITION_FAILED' });
-          assert.deepEqual(await fsp.readFile(target), partial);
-          assert.ok(fs.existsSync(intent));
-          assert.equal(fs.existsSync(receipt), false);
-        }
-        const open = fsp.open;
-        let completedDuringRead = false;
-        const readMock = t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
-          const handle = await open(...args);
-          if (args[0] === target && !completedDuringRead) {
-            const read = handle.readFile.bind(handle);
-            t.mock.method(handle, 'readFile', async () => {
-              const bytes = await read();
-              completedDuringRead = true;
-              await fsp.writeFile(target, content);
-              await h.migrate();
-              assert.equal(fs.existsSync(intent), false);
-              return bytes;
-            });
-          }
-          return handle;
-        });
-        try {
-          const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename);
-          assert.equal(completedDuringRead, true);
-          assert.equal(detail.body, seedMemory.body);
-        } finally { readMock.mock.restore(); }
-        assert.deepEqual(await fsp.readFile(target), content);
-        assert.ok(fs.existsSync(receipt));
-        if (aliasesResolve) {
-          const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, alias);
-          const updated = await h.invoke<BotMemoryDetail>('memory:update', { botId: bot, filename: alias, title: detail.title,
-            body: 'Edited after verified publication', expectedUpdatedAt: detail.updatedAt });
-          assert.equal(updated.filename, legacy.filename);
-          assert.equal((await new MemoryStorage(project).read(legacy.filename)).body, 'Edited after verified publication');
-        }
-        return;
-      }
-      await fsp.rename(target, path.join(project, '.preserved'));
-      await h.reopen();
-      await h.migrate();
-      assert.deepEqual(await fsp.readFile(target), content);
-      assert.ok(fs.existsSync(receipt));
-      assert.equal(fs.existsSync(intent), false);
-    });
-}
-
-test('memory reads protect a pending shard changed after directory enumeration', async t => {
-  const h = await fixture(t);
-  await h.addBot(bot, true);
-  const legacy = await writePreviousHostMemory(h, h.legacyHostCwd);
-  const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
-  await fsp.mkdir(project, { recursive: true });
-  const target = path.join(project, legacy.filename);
-  const alias = legacy.filename.replace(/^[^.]+/, name => name.toUpperCase());
-  const aliasPath = path.join(project, alias);
-  const content = await fsp.readFile(path.join(legacy.directory, legacy.filename));
-  const partial = content.subarray(0, content.length - 5);
-  const journal = path.join(h.root, '.cindy-legacy-file-publication-v1');
-  await fsp.mkdir(journal);
-  const intent = path.join(journal, createHash('sha256').update(target).digest('hex') + '.json');
-  await fsp.writeFile(intent, JSON.stringify({ target, size: content.length,
-    sha256: createHash('sha256').update(content).digest('hex'), stage: '.cindy.migration-00000000-0000-0000-0000-000000000000' }));
-  await fsp.writeFile(target, partial);
-  const actions = fs.existsSync(aliasPath) ? ['rename', 'delete'] : ['delete'];
-  for (const action of actions) {
-    if (action === 'rename') await fsp.rename(target, aliasPath);
-    const from = action === 'rename' ? aliasPath : target;
-    const requested = path.basename(from);
-    const readdir = fsp.readdir;
-    let changedAfterEnumeration = false;
-    const hook = t.mock.method(fsp, 'readdir', async (...args: Parameters<typeof fsp.readdir>) => {
-      const entries = await readdir(...args);
-      if (!changedAfterEnumeration && args[0] === project && entries.some((entry: unknown) => entry === requested)) {
-        changedAfterEnumeration = true;
-        if (action === 'rename') await fsp.rename(from, target);
-        else await fsp.unlink(from);
-      }
-      return entries;
-    });
-    try {
-      const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, requested);
-      assert.equal(changedAfterEnumeration, true);
-      assert.ok(fs.existsSync(intent));
-      assert.equal(detail.body, seedMemory.body, action + ' must not expose partial memory');
-    } finally { hook.mock.restore(); }
-  }
-  await fsp.writeFile(target, partial);
-  const entry = await fsp.lstat(target, { bigint: true });
-  const recorded = JSON.parse(await fsp.readFile(intent, 'utf8'));
-  await fsp.writeFile(intent, JSON.stringify({ ...recorded, identity: { dev: String(entry.dev), ino: String(entry.ino) } }));
-  const moved = 'Renamed.md';
-  await fsp.rename(target, path.join(project, moved));
-  await assert.rejects(h.invoke('memory:read', bot, moved), { code: 'NOT_FOUND' });
-  await assert.rejects(h.invoke('memory:delete', { botId: bot, filename: moved, expectedUpdatedAt: new Date().toISOString() }),
-    { code: 'PRECONDITION_FAILED' });
-  const fallback = await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename);
-  assert.equal(fallback.body, seedMemory.body);
-  assert.deepEqual(await fsp.readFile(path.join(project, moved)), partial);
-  assert.ok(fs.existsSync(intent));
-});
-
-test('Host accepts Unicode aliases resolved by the filesystem', async t => {
-  const h = await fixture(t);
-  await h.addBot(projectBot, true);
-  const directory = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, projectBot));
-  await fsp.mkdir(directory, { recursive: true });
-  await fsp.writeFile(path.join(directory, 'Σ.md'), '# Alias\n\nRetained body\n');
-  const normal = await h.invoke<BotMemoryDetail>('memory:read', projectBot, 'Σ.md');
-  const aliasPath = path.join(directory, 'ς.md');
-  if (!fs.existsSync(aliasPath)) {
-    await assert.rejects(h.invoke('memory:read', projectBot, 'ς.md'), { code: 'NOT_FOUND' });
-    return;
-  }
-  assert.equal((await fsp.stat(aliasPath, { bigint: true })).ino,
-    (await fsp.stat(path.join(directory, 'Σ.md'), { bigint: true })).ino);
-  const alias = await h.invoke<BotMemoryDetail>('memory:read', projectBot, 'ς.md');
-  assert.equal(alias.body, normal.body);
-  const updated = await h.invoke<BotMemoryDetail>('memory:update', { botId: projectBot, filename: 'ς.md', title: alias.title,
-    body: 'Edited through a Unicode alias', expectedUpdatedAt: alias.updatedAt });
-  assert.equal(updated.filename, 'Σ.md');
-  const target = path.join(directory, 'Σ.md');
-  const journal = path.join(h.root, '.cindy-legacy-file-publication-v1');
-  await fsp.mkdir(journal, { recursive: true });
-  const intent = path.join(journal, createHash('sha256').update(target).digest('hex') + '.json');
-  await fsp.writeFile(intent, JSON.stringify({ target, size: 1024, sha256: '0'.repeat(64),
-    stage: '.cindy.migration-00000000-0000-0000-0000-000000000000' }));
-  const revision = { botId: projectBot, filename: 'ς.md', expectedUpdatedAt: updated.updatedAt };
-  await assert.rejects(h.invoke('memory:delete', revision), { code: 'PRECONDITION_FAILED' });
-  await assert.rejects(h.invoke('memory:update', { ...revision, title: updated.title, body: 'Must not replace pending bytes' }),
-    { code: 'PRECONDITION_FAILED' });
-});
-
-test('case-sensitive memory lookup keeps case-distinct names independent', async t => {
-  const directory = path.resolve('case-sensitive-memory-fixture');
-  const names = ['Notes.md', 'notes.md'];
-  const readdir = t.mock.method(fsp, 'readdir', async (dir: string) => {
-    assert.equal(dir, directory);
-    return names;
-  });
-  const lstat = t.mock.method(fsp, 'lstat', async (file: string) => {
-    assert.equal(file, path.join(directory, 'NOTES.md'));
-    throw Object.assign(new Error('No entry with this spelling'), { code: 'ENOENT' });
-  });
-  try {
-    assert.equal(await resolveExistingMemoryFilename(directory, 'Notes.md'), 'Notes.md');
-    assert.equal(await resolveExistingMemoryFilename(directory, 'notes.md'), 'notes.md');
-    assert.equal(await resolveExistingMemoryFilename(directory, 'NOTES.md'), undefined);
-    assert.equal(lstat.mock.callCount(), 1, 'only the filesystem can confirm the requested spelling');
-  } finally { lstat.mock.restore(); readdir.mock.restore(); }
-});
-
-for (const linkFailure of ['EXDEV', 'EPERM'] as const) {
-  test('legacy memory stays writable when hard links fail with ' + linkFailure, { timeout: 60_000 }, async t => {
-    const h = await fixture(t);
-    await h.addBot(bot, true);
-    const home = botProfileMemoryDir(h.root, bot);
-    const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
-    const receipt = path.join(project, '.cindy-host-resource-memory-v1.json');
-    const store = await h.memory().getStore(buildBotMemoryScopeKey(bot), { skipDisabledCheck: true });
-    const { filename } = await store.write(seedMemory);
-    const { filename: conflict } = await store.write({ ...seedMemory, name: 'collision' });
-    const source = path.join(home, filename);
-    const target = path.join(project, filename);
-    const occupied = path.join(project, conflict);
-    const content = await fsp.readFile(source);
-    const external = Buffer.from(await fsp.readFile(path.join(home, conflict)));
-    external[0] ^= 1;
-    const copy = fs.copyFileSync;
-    const { openSync, closeSync } = fs;
-    const link = fs.linkSync;
-    const rename = fs.renameSync;
-    let staged = 0;
-    let committed = 0;
-    let injectCollision = true;
-    let occupiedFd: number | undefined;
-    let targetFd: number | undefined;
-    const copyMock = t.mock.method(fs, 'copyFileSync', (from: string, to: string, mode?: number) => {
-      assert.notEqual(to, target);
-      assert.notEqual(to, occupied);
-      if (from !== source || fs.existsSync(target)) return copy(from, to, mode);
-      assert.equal(path.dirname(to), project);
-      assert.notEqual(to, target);
-      assert.equal(mode, fs.constants.COPYFILE_EXCL);
-      fs.writeFileSync(to, content.subarray(0, 5), { flag: 'wx' });
-      assert.equal(fs.existsSync(target), false, 'the staging copy is not visible at the final name');
-      fs.writeFileSync(to, content);
-      staged++;
-    });
-    const openMock = t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
-      const fd = openSync(...args);
-      if (isExclusiveWrite(args[1])) {
-        if (args[0] === occupied) occupiedFd = fd;
-        if (args[0] === target) targetFd = fd;
-      }
-      return fd;
-    });
-    const closeMock = t.mock.method(fs, 'closeSync', (fd: number) => {
-      closeSync(fd);
-      if (fd === targetFd) {
-        targetFd = undefined;
-        assert.deepEqual(fs.readFileSync(target), content);
-        committed++;
-      }
-      if (fd === occupiedFd) {
-        occupiedFd = undefined;
-        if (!injectCollision) return;
-        const competing = path.join(project, '.competing');
-        fs.writeFileSync(competing, external, { flag: 'wx' });
-        rename(competing, occupied);
-        injectCollision = false;
-      }
-    });
-    const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
-      if (to !== target && to !== occupied) return link(from, to);
-      throw Object.assign(new Error('links unsupported'), { code: linkFailure });
-    });
-    const renameMock = t.mock.method(fs, 'renameSync', (from: string, to: string) => {
-      assert.ok((to !== target && to !== occupied) || !path.basename(from).startsWith('.cindy.migration-'),
-        'the fallback never renames staging over a public memory shard');
-      return rename(from, to);
-    });
-    syncBuiltinESMExports();
-    try {
-      await h.migrate();
-      assert.equal(staged, 1);
-      assert.equal(committed, 1);
-      assert.deepEqual(await fsp.readFile(occupied), external);
-      assert.equal((await new MemoryStorage(home).read(conflict)).body, seedMemory.body);
-      assert.equal(fs.existsSync(receipt), false);
-      await h.reopen();
-      await h.migrate();
-      assert.deepEqual(await fsp.readFile(occupied), external);
-      assert.equal(fs.existsSync(receipt), false, 'cold open must not settle the conflicting journal');
-      await fsp.rename(occupied, path.join(project, 'retained-external.md'));
-      const revision = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
-      const written = await h.invoke<BotMemoryDetail>('memory:update', { botId: bot, filename, title: revision.title,
-        body: 'Saved without hard links', expectedUpdatedAt: revision.updatedAt });
-      assert.equal(written.body, 'Saved without hard links');
-      assert.ok(fs.existsSync(receipt));
-      assert.equal((await h.invoke<BotMemoryDetail>('memory:read', bot, conflict)).body, seedMemory.body);
-    } finally {
-      renameMock.mock.restore(); linkMock.mock.restore(); closeMock.mock.restore(); openMock.mock.restore(); copyMock.mock.restore();
-      syncBuiltinESMExports();
-    }
-  });
-}
-
-test('project memory imports new rollback shards after the project receipt without restoring deletions', { timeout: 60_000 }, async t => {
-  const h = await fixture(t);
-  await h.addBot(bot, true);
-  const home = botProfileMemoryDir(h.root, bot);
-  const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
-  const { filename: existing } = await (await h.memory().getStore(buildBotMemoryScopeKey(bot), { skipDisabledCheck: true })).write(seedMemory);
-  const read = (filename: string) => h.invoke<BotMemoryDetail>('memory:read', bot, filename);
-  await h.migrate();
-  assert.equal((await read(existing)).body, seedMemory.body);
-  assert.ok(fs.existsSync(path.join(project, '.cindy-host-resource-memory-v1.json')));
-
-  const removed = await writePreviousHostMemory(h, h.legacyHostCwd, 'remove-after-upgrade', 'Old Host shard');
-  await h.reopen();
-  await h.migrate();
-  const revision = await read(removed.filename);
-  assert.equal(revision.body, 'Old Host shard');
-  assert.ok(fs.existsSync(path.join(project, removed.filename)));
-  assert.equal(fs.existsSync(path.join(home, removed.filename)), false);
-  await h.invoke('memory:delete', { botId: bot, filename: removed.filename, expectedUpdatedAt: revision.updatedAt });
-
-  const added = await writePreviousHostMemory(h, h.legacyHostCwd, 'write-after-rollback', 'Saved during rollback');
-  assert.equal((await new MemoryStorage(added.directory).read(added.filename)).body, 'Saved during rollback');
-  assert.equal((await new MemoryStorage(removed.directory).read(removed.filename)).body, 'Old Host shard');
-  await h.reopen();
-  await h.migrate();
-  assert.equal((await read(added.filename)).body, 'Saved during rollback');
-  assert.ok(fs.existsSync(path.join(project, added.filename)));
-  assert.equal(fs.existsSync(path.join(home, added.filename)), false);
-  await assert.rejects(read(removed.filename), { code: 'NOT_FOUND' });
-
-  await h.reopen();
-  const before = h.fingerprint();
-  await h.migrate();
-  assert.deepEqual(h.fingerprint(), before);
-  assert.equal((await read(added.filename)).body, 'Saved during rollback');
-  await assert.rejects(read(removed.filename), { code: 'NOT_FOUND' });
-});
-
-test('an old directory receipt preserves deletions while switching to filename tracking', { timeout: 60_000 }, async t => {
-  const h = await fixture(t);
-  await h.addBot(bot);
-  const deleted = await writePreviousHostMemory(h, h.legacyHostCwd);
-  await h.reopen();
-  await h.migrate();
-  const prior = await h.invoke<BotMemoryDetail>('memory:read', bot, deleted.filename);
-  await h.invoke('memory:delete', { botId: bot, filename: deleted.filename, expectedUpdatedAt: prior.updatedAt });
-  await fsp.writeFile(path.join(botProfileMemoryDir(h.root, bot), '.cindy-host-memory-path-v1.json'),
-    JSON.stringify({ schemaVersion: 2, sources: [await fsp.realpath(deleted.directory)] }));
-
-  await h.reopen();
-  h.hold(true);
-  const before = h.fingerprint();
-  assert.deepEqual(await h.invoke('memory:list', bot), []);
-  assert.deepEqual(h.fingerprint(), before, 'reading a v2 receipt must not upgrade it on disk');
-  h.hold(false);
-  await h.migrate();
-  const added = await writePreviousHostMemory(h, h.legacyHostCwd, 'added', 'Added after receipt conversion');
-  await h.reopen();
-  await h.migrate();
-  const memories = await h.invoke<BotMemorySummary[]>('memory:list', bot);
-  assert.deepEqual(memories.map(item => item.filename), [added.filename]);
-  await assert.rejects(h.invoke('memory:read', bot, deleted.filename), { code: 'NOT_FOUND' });
-});
-
-for (const [action, boundary] of [['update', 'hold'], ['delete', 'hold'], ['update', 'owner']] as const) {
-  const expected = boundary === 'hold' ? 'returns its receipt during hold and repairs both indexes on release' : 'rejects the old receipt on owner change';
-  test(`committed memory ${action} ${expected}`, { timeout: 60_000 }, async t => {
-    const h = await fixture(t);
-    const filename = await seedLegacy(h);
-    await h.migrate();
-    const old = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
-    const dir = botProfileMemoryDir(h.root, bot);
-    const shard = path.join(dir, filename);
-    const indexPath = path.join(dir, 'MEMORY.md');
-    const title = 'Updated during the request';
-    const marker = 'Changed at the publish boundary';
-    const settled = Promise.withResolvers<void>();
-    const proceed = Promise.withResolvers<void>();
-    const committed = () => action === 'update'
-      ? fs.existsSync(shard) && fs.readFileSync(shard, 'utf8').includes(marker)
-      : !fs.existsSync(shard);
-    const read = fsp.readdir.bind(fsp);
-    let blocked = false;
-    const hook = t.mock.method(fsp, 'readdir', async (...args: Parameters<typeof fsp.readdir>) => {
-      const result = await Reflect.apply(read, fsp, args);
-      if (!blocked && args[0] === dir && committed()) {
-        blocked = true;
-        settled.resolve();
-        await proceed.promise;
-      }
-      return result;
-    });
-    const previousIndex = fs.readFileSync(indexPath, 'utf8');
-    const response = h.request(`memory:${action}`, {
-      botId: bot, filename, expectedUpdatedAt: old.updatedAt,
-      ...(action === 'update' ? { title, body: marker } : {}),
-    });
-    let atHold: ReturnType<typeof h.fingerprint>;
-    try {
-      await Promise.race([settled.promise, response.then(() => assert.fail('Reply preceded index repair'))]);
-      if (boundary === 'hold') h.hold(true);
-      else h.switchOwner();
-      atHold = h.fingerprint();
-    } finally {
-      proceed.resolve();
-    }
-    const reply = await response;
-    hook.mock.restore();
-    assert.deepEqual(h.fingerprint(), atHold);
-    assert.equal(fs.readFileSync(indexPath, 'utf8'), previousIndex);
-    if (boundary === 'owner') {
-      assert.equal(reply.status, 409);
-      assert.equal((await reply.json()).error.code, 'owner_scope_changed');
-      assert.deepEqual(h.refreshes, []);
-      return;
-    }
-    assert.equal(reply.status, 200);
-    if (action === 'update') {
-      const { result } = await reply.json();
-      assert.equal(result.body, marker);
-      assert.notEqual(result.updatedAt, old.updatedAt);
-    }
-    assert.deepEqual(h.refreshes, [bot + '-session']);
-    h.hold(false);
-    await h.migrate();
-    const index = fs.readFileSync(indexPath, 'utf8');
-    const sqlite = createBetterSqliteDatabase(path.join(dir, 'fts.db'), { readonly: true, fileMustExist: true });
-    let indexedBody: unknown;
-    try { indexedBody = sqlite.prepare('SELECT body FROM memory_fts WHERE filename = ?').pluck().get(filename); }
-    finally { sqlite.close(); }
-    if (action === 'update') {
-      assert.ok(index.includes(title));
-      assert.equal(indexedBody, marker);
-    } else {
-      assert.ok(!index.includes(filename));
-      assert.equal(indexedBody, undefined);
-    }
-  });
-}
-
 test('legacy Home and shelves cannot reactivate an owner-disabled skill after two cold opens', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   await h.addBot(bot);
@@ -1828,17 +809,16 @@ test('legacy Home and shelves cannot reactivate an owner-disabled skill after tw
   assert.equal(fs.existsSync(path.join(shelf, 'SKILL.md')), true);
 });
 
-test('a memory save refreshes only on an idle Host send without interrupting background work', { timeout: 60_000 }, async t => {
+test('a skill save refreshes only on an idle Host send without interrupting background work', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
-  const filename = await seedLegacy(h);
+  await seedLegacy(h);
   await h.migrate();
   const maker = createFakeMaker();
   const loaded = new Map<string, string>();
   const create = maker.createSession.bind(maker);
   maker.createSession = async options => {
     const runtime = await create(options);
-    const storage = new MemoryStorage(botProfileMemoryDir(h.root, bot));
-    loaded.set(runtime.instanceId, (await storage.read(filename)).body);
+    loaded.set(runtime.instanceId, (await h.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug)).body.trim());
     return runtime;
   };
   const persisted: Array<{ sessionId: string }> = [];
@@ -1865,16 +845,16 @@ test('a memory save refreshes only on an idle Host send without interrupting bac
   }
   await send('first');
   const before = maker.getSession(id);
-  assert.equal(loaded.get(before.instanceId), seedMemory.body);
+  assert.equal(loaded.get(before.instanceId), seedSkill.body);
   before.backgroundTasks.push({ taskId: 'fixture-background-task' });
-  const old = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
-  await h.invoke('memory:update', { botId: bot, filename, expectedUpdatedAt: old.updatedAt, title: 'Feedback', body: 'Saved before the next turn' });
+  const old = await h.invoke<BotSkillDetail>('skills:read', bot, seedSkill.slug);
+  await h.invoke('skills:save', bot, { ...seedSkill, expectedUpdatedAt: old.updatedAt, body: 'Saved before the next turn' });
   assert.equal(maker.getSession(id), before);
   before.emit({ type: 'done', data: {} });
   await send('second');
   assert.equal(maker.getSession(id), before, 'the next send must not close a runtime with a background task');
   assert.deepEqual(before.sent, ['first', 'second']);
-  assert.equal(loaded.get(before.instanceId), seedMemory.body);
+  assert.equal(loaded.get(before.instanceId), seedSkill.body);
 
   before.backgroundTasks.length = 0;
   before.pendingWakeContinuations = 1;
@@ -1892,15 +872,13 @@ test('a memory save refreshes only on an idle Host send without interrupting bac
   assert.deepEqual(h.refreshes, [id]);
 });
 
-test('the five companion resource writes are refused with zero side effects while held', { timeout: 60_000 }, async t => {
+test('all companion skill writes are refused with zero side effects while held', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
-  const filename = await seedLegacy(h);
+  await seedLegacy(h);
   await h.reopen();
   h.hold(true);
   const held = h.fingerprint();
-  const input = { botId: bot, filename, title: 'New title', body: 'New body', expectedUpdatedAt: 'old' };
   for (const [action, ...args] of [
-    ['memory:update', input], ['memory:delete', { botId: bot, filename, expectedUpdatedAt: 'old' }],
     ['skills:save', bot, seedSkill], ['skills:set-enabled', bot, 'legacy-skill', false], ['skills:delete', bot, 'legacy-skill'],
   ] as const) {
     const response = await h.request(action, ...args);
@@ -1935,41 +913,6 @@ test('the commit fence rechecks a full hold cycle during a skill source read', {
   proceed.resolve();
   assert.equal((await response).status, 409);
   assert.deepEqual(h.fingerprint(), before);
-  assert.deepEqual(h.refreshes, []);
-});
-
-test('a queued memory edit rechecks the hold epoch and rejects a same-owner database replacement', { timeout: 60_000 }, async t => {
-  const h = await fixture(t);
-  const filename = await seedLegacy(h);
-  await h.migrate();
-  const current = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
-  const read = fsp.readFile;
-  const run = h.request;
-  for (const change of [() => { h.hold(true); h.hold(false); }, h.replaceDb]) {
-    const latch = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
-    let blocked = false;
-    const hook = t.mock.method(fsp, 'readFile', async (file: string, options: never) => {
-      const result = await read(file, options);
-      if (!blocked && String(file).endsWith(filename)) {
-        blocked = true;
-        latch.resolve();
-        await proceed.promise;
-      }
-      return result;
-    });
-    const before = h.fingerprint();
-    const response = run('memory:update', { botId: bot, filename, title: 'Uncommitted',
-      body: 'Uncommitted', expectedUpdatedAt: current.updatedAt });
-    await latch.promise;
-    change();
-    proceed.resolve();
-    const reply = await response;
-    hook.mock.restore();
-    assert.equal(reply.status, 409);
-    const code = change === h.replaceDb ? 'owner_scope_changed' : 'PRECONDITION_FAILED';
-    assert.equal((await reply.json()).error.code, code);
-    assert.deepEqual(h.fingerprint(), before);
-  }
   assert.deepEqual(h.refreshes, []);
 });
 

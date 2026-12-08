@@ -19666,11 +19666,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return settle;
   };
 
-  configureBotRuntimeEpochRefreshRequest((sessionId, reason, when) => {
+  configureBotRuntimeEpochRefreshRequest((sessionId, reason) => {
     return (async () => {
-      const refresh = async (live: WiredSession) => {
-        botCompactRuntimeRefreshCoordinator.noteBoundary(live, when);
-        return when === 'next-send' ? 'deferred' : botCompactRuntimeRefreshCoordinator.attempt(live);
+      const refresh = (live: WiredSession) => {
+        botCompactRuntimeRefreshCoordinator.noteBoundary(live);
+        return botCompactRuntimeRefreshCoordinator.attempt(live);
       };
       if (reason === 'model') {
         return refreshBotRuntimeAfterModelSelection({

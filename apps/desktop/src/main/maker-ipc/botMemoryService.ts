@@ -43,13 +43,11 @@ export function splitImportedMemoryText(text: string): string[] {
 interface BotMemoryOwner {
   canonicalSessionId: string | null;
   assertCurrent?: () => void;
-  deferIndexWrites?: (error: unknown) => boolean;
   scopeKey?: string;
 }
 
 export interface BotMemoryServiceDeps {
   getStore(scopeKey: string): Promise<MakerMemoryStore>;
-  getReadStore?(scopeKey: string): Promise<Pick<MakerMemoryStore, 'list' | 'read' | 'search'>>;
   readBot(botId: string): Promise<BotMemoryOwner | null>;
   requestRefresh(sessionId: string): Promise<unknown>;
   setTimer?: (callback: () => void, ms: number) => unknown;
@@ -149,10 +147,7 @@ function readExpected(value: unknown): string {
   return value;
 }
 
-export function createBotMemoryService(
-  deps: BotMemoryServiceDeps,
-  refreshMarking: 'coalesced' | 'immediate' = 'coalesced',
-) {
+export function createBotMemoryService(deps: BotMemoryServiceDeps) {
   const locks = new Map<string, Promise<unknown>>();
   const pendingRefresh = new Map<string, unknown>();
   const setTimer = deps.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
@@ -187,24 +182,10 @@ export function createBotMemoryService(
     return storeForOwner(botId, owner);
   }
 
-  async function readStoreForOwner(botId: string, owner: BotMemoryOwner) {
-    owner.assertCurrent?.();
-    const store = deps.getReadStore
-      ? await deps.getReadStore(owner.scopeKey ?? buildBotMemoryScopeKey(botId)).catch(translateStoreError)
-      : (await storeForOwner(botId, owner)).store;
-    owner.assertCurrent?.();
-    return store;
-  }
-
   function scheduleRefresh(owner: BotMemoryOwner, changedFilename?: string): void {
     if (owner.scopeKey && changedFilename && changedFilename !== 'MEMORY.md') return;
     const sessionId = owner.canonicalSessionId;
     if (!sessionId) return;
-    if (refreshMarking === 'immediate') {
-      owner.assertCurrent?.();
-      void deps.requestRefresh(sessionId).catch(() => {});
-      return;
-    }
     const previous = pendingRefresh.get(sessionId);
     if (previous !== undefined) clearTimer(previous);
     pendingRefresh.set(
@@ -272,7 +253,7 @@ export function createBotMemoryService(
       scheduleRefresh(owner);
     },
     async list(botId: string, rawQuery?: unknown): Promise<BotMemorySummary[]> {
-      const store = await readStoreForOwner(botId, await ownerOf(botId));
+      const { store } = await storeOf(botId);
       const query = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 200) : '';
       try {
         if (!query) {
@@ -298,7 +279,7 @@ export function createBotMemoryService(
     async read(botId: string, rawFilename: unknown): Promise<BotMemoryDetail> {
       const owner = await ownerOf(botId);
       const filename = readFilename(rawFilename, !!owner.scopeKey);
-      const store = await readStoreForOwner(botId, owner);
+      const { store } = await storeForOwner(botId, owner);
       return toDetail(await store.read(filename).catch(translateStoreError));
     },
 
@@ -329,7 +310,7 @@ export function createBotMemoryService(
             ? current.frontmatter.description
             : botMemoryDescriptionFromBody(body) || title;
         const saved = toDetail(await store
-          .update(filename, expected, { title, description, body }, owner.deferIndexWrites)
+          .update(filename, expected, { title, description, body })
           .catch(translateStoreError));
         scheduleRefresh(owner, filename);
         return saved;
@@ -396,7 +377,7 @@ export function createBotMemoryService(
       const { store } = await storeForOwner(input.botId, owner);
       await serialized(`${input.botId}/${filename}`, async () => {
         await readCurrent(store, filename, expected);
-        await store.delete(filename, expected, owner.deferIndexWrites).catch(translateStoreError);
+        await store.delete(filename, expected).catch(translateStoreError);
       });
       scheduleRefresh(owner, filename);
     },

@@ -213,29 +213,6 @@ describe('bot memory service', () => {
     flushTimers();
     expect(requestRefresh).not.toHaveBeenCalled();
   });
-
-  it('rechecks the owner when the three-second refresh timer fires', async () => {
-    const { store } = setup();
-    let currentOwner = true;
-    const requestRefresh = vi.fn(async () => true);
-    const setTimer = vi.fn((_callback: () => void, _ms: number) => 1);
-    const service = createBotMemoryService({
-      getStore: async () => store,
-      readBot: async () => ({
-        canonicalSessionId: 'session-1',
-        assertCurrent: () => { if (!currentOwner) throw new Error('account changed'); },
-      }),
-      requestRefresh,
-      setTimer,
-    });
-    const current = await service.read('bot-1', 'feedback_verify-before-claiming.md');
-    await service.delete({ botId: 'bot-1', filename: current.filename, expectedUpdatedAt: current.updatedAt });
-    expect(requestRefresh).not.toHaveBeenCalled();
-    expect(setTimer).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 3_000);
-    currentOwner = false;
-    setTimer.mock.calls[0]![0]();
-    expect(requestRefresh).not.toHaveBeenCalled();
-  });
 });
 
 describe('botMemoryDescriptionFromBody', () => {

@@ -65,7 +65,7 @@ test('every git-github channel is registered with the GitHub family scope', () =
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
 });
 
-test('all companion memory and skill channels register one reply scope', () => {
+test('all companion skill channels register one reply scope', () => {
   const resources = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'bot-resources');
   assert.ok(resources);
   const channels = HOST_IPC_FAMILIES['bot-resources'].map(entry => entry.channel).sort();
@@ -115,10 +115,6 @@ test('companion cloud replies are scoped for every channel', () => {
 
 const REQUIRED_REPLY_CHANNELS = {
   'bot-resources': [
-    'local-db:bots:memory:delete',
-    'local-db:bots:memory:list',
-    'local-db:bots:memory:read',
-    'local-db:bots:memory:update',
     'local-db:bots:skills:core',
     'local-db:bots:skills:delete',
     'local-db:bots:skills:list',

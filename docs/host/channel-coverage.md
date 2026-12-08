@@ -346,6 +346,8 @@
 | `dev:sqlite-vec:status` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `localDb/ipc/dev/sqliteVec.ts` |
 | `device-link:close-link` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-entry` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-host-update` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-host-update-status` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-list` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-power` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:cloud-computer-reconnect` | invoke | contract | — | 0 | `device-link/ipc.ts` |
@@ -624,10 +626,10 @@
 | `local-db:bots:get` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:history` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:list` | invoke | contract | — | 5 | `localDb/ipc/bots.ts` |
-| `local-db:bots:memory:delete` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:memory:list` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:memory:read` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:memory:update` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:memory:delete` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:memory:list` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:memory:read` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:memory:update` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:model-chain-settings-get` | invoke | contract | — | 6 | `localDb/ipc/bots.ts` |
 | `local-db:bots:model-chain-settings-reset` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:model-chain-settings-set` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |

@@ -817,7 +817,7 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
           (redirect && (!current || readlinkSync(source) !== link))) {
           throw new WorkspaceResourceError(message);
         }
-        for (const relative of ['.agents', '.agents/skills', '.cindy', '.cindy/memory']) {
+        for (const relative of ['.agents', '.agents/skills']) {
           const child = stat(path.join(directory, relative));
           if (child && !child.isDirectory()) throw new WorkspaceResourceError(message);
         }

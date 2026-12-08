@@ -47,7 +47,6 @@ export function hostRuntimeLayout() {
   const resource = (...parts) => path.join(root, 'resources', ...parts);
   const vec = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
   return {
-    installRoot: root,
     packaged: Boolean(release),
     version: release?.version ?? JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version,
     configDir: release ? resource('config') : path.join(root, 'config'),

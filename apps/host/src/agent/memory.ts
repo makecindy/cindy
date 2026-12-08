@@ -8,9 +8,9 @@ import { hostMemoryMcpPorts, type HostMemoryMcpPortInput } from './memory-mcp-po
 import { readHostMemorySettings } from './memory-settings.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
 
-export function createHostMemoryManager({ userDataDir, ownerId, review, profileHold, profileHoldGeneration }:
+export function createHostMemoryManager({ userDataDir, ownerId, review, profileHold }:
   Pick<HostMemoryManagerPortInput, 'userDataDir' | 'ownerId' | 'review'> &
-  { profileHold?: () => ProfileHold | null; profileHoldGeneration?: () => number }) {
+  { profileHold?: () => ProfileHold | null }) {
   const scope = getActiveAppSession();
   if (scope.dataOwnerId !== ownerId || isAppSessionBoundaryPending()) throw new Error('Memory owner is not ready');
   const manager = createMakerMemoryManagerForHost(hostMemoryManagerPorts({
@@ -25,14 +25,7 @@ export function createHostMemoryManager({ userDataDir, ownerId, review, profileH
     manager.getStore = async (...args) => {
       const held = profileHold();
       if (held) throw holdError(held);
-      const generation = profileHoldGeneration?.();
-      const store = await getStore(...args);
-      await manager.withWriteAdmission(() => {
-        const hold = profileHold();
-        if (hold) throw holdError(hold);
-        if (generation !== profileHoldGeneration?.()) throw holdError('Profile ownership changed while repairing memory');
-      }, () => store.repairDeferredIndexes());
-      return store;
+      return getStore(...args);
     };
   }
   return manager;

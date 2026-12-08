@@ -64,9 +64,7 @@ test('memory retained by an old task cannot reopen storage across an account bou
   }
 });
 
-const readHoldFrom = (profileHoldReason = () => null) => ({ profileHoldReason, profileHoldGeneration: () => 0 });
-
-async function hostMemoryFixture(t, ownerId, makeReview, queue = readHoldFrom()) {
+async function hostMemoryFixture(t, ownerId, makeReview, queue = { profileHoldReason: () => null }) {
   t = lifoCleanup(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-memory-review-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -163,7 +161,7 @@ test('profile hold refuses memory store tools and preserves the existing files',
 
 test('profile hold fences engine store initialization and Pi digest writes', async t => {
   let held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
-  const f = await hostMemoryFixture(t, 'memory-engine-hold-owner', undefined, readHoldFrom(() => held));
+  const f = await hostMemoryFixture(t, 'memory-engine-hold-owner', undefined, { profileHoldReason: () => held });
   const workdir = path.join(f.root, 'engine-task');
   const note = { ...NOTE, type: 'digest' };
   await assert.rejects(f.manager.getStore(workdir), { code: 'PRECONDITION_FAILED' });

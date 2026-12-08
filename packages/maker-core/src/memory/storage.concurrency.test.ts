@@ -1,5 +1,4 @@
-import fsModule, { promises as fs } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +20,6 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
-  syncBuiltinESMExports();
   await fs.rm(dir, { recursive: true, force: true });
 });
 
@@ -121,16 +119,22 @@ describe('conditional memory mutations', () => {
 
 describe('replacing memory files under Windows rename semantics', () => {
   function windowsRename(lockedOnce: Set<string> = new Set()) {
-    const rename = fsModule.renameSync;
-    const spy = vi.spyOn(fsModule, 'renameSync').mockImplementation((from, to) => {
+    const rename = fs.rename.bind(fs);
+    const inFlight = new Set<string>();
+    return vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
       const target = path.resolve(String(to));
-      if (lockedOnce.delete(target)) {
+      const locked = lockedOnce.delete(target);
+      if (locked || inFlight.has(target)) {
         throw Object.assign(new Error(`EPERM: operation not permitted, rename '${String(from)}'`), { code: 'EPERM' });
       }
-      return rename(from, to);
+      inFlight.add(target);
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        await rename(from, to);
+      } finally {
+        inFlight.delete(target);
+      }
     });
-    syncBuiltinESMExports();
-    return spy;
   }
 
   it('opens two stores on the same folder at once without overlapping replacements', async () => {
@@ -141,17 +145,15 @@ describe('replacing memory files under Windows rename semantics', () => {
       const stores = dbs.map((db) => new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger }));
       await Promise.all(stores.map((store) => store.init()));
       for (const store of stores) expect(await store.getIndex()).toContain(`[${filename}] Original`);
-      expect(rename).toHaveBeenCalled();
-      expect(rename.mock.results.every(result => result.type === 'return')).toBe(true);
+      expect(rename.mock.settledResults.filter((r) => r.type === 'rejected')).toEqual([]);
     } finally {
       for (const db of dbs) db.close();
     }
   });
 
   it('saves a memory when its file is briefly locked by another program', async () => {
-    const rename = windowsRename(new Set([path.resolve(dir, filename)]));
+    windowsRename(new Set([path.resolve(dir, filename)]));
     await storage.write({ ...seed, mode: 'update', body: 'Saved through a lock' });
-    expect(rename.mock.results[0]?.type).toBe('throw');
     expect((await storage.read(filename)).body).toBe('Saved through a lock');
   });
 
@@ -160,13 +162,12 @@ describe('replacing memory files under Windows rename semantics', () => {
     const guarded = new MemoryStorage(dir, undefined, () => {
       if (switched) throw new MemoryError('not-ready', 'owner scope changed');
     });
-    const rename = windowsRename().mockImplementationOnce(() => {
+    windowsRename().mockImplementationOnce(async () => {
       switched = true;
       throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
     });
     await expect(guarded.write({ ...seed, mode: 'update', body: 'Written for the old account' }))
       .rejects.toMatchObject({ code: 'not-ready' });
-    expect(rename).toHaveBeenCalledTimes(1);
     expect((await storage.read(filename)).body).toBe('Original');
     expect((await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
   });

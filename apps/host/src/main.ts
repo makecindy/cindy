@@ -2897,8 +2897,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     captureGitlabCredentialReader: () => plugins?.captureGitlabCredentialReader() ?? null,
     serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
   },
-  botResources: { ...taskWriteAdmission, legacyHostCwds: () => [process.cwd(), layout.installRoot], memory: () => makerMemory,
-    refreshRuntime: inputQueue.refreshCompanionResources },
+  botResources: { ...taskWriteAdmission, refreshRuntime: inputQueue.refreshCompanionResources },
   providerCustom: {
     ...hostProviderSettings,
     providerCustom: {

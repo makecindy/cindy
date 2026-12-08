@@ -43,7 +43,6 @@ export class MakerMemoryStore {
   private readonly fts: MemoryFts;
   private readonly logger: Logger;
   private initialized = false;
-  private readonly pendingIndexUpdates = new Set<string>();
   private syncedFileStats: Map<string, { mtimeMs: number; size: number }> | null = null;
 
   constructor(private readonly deps: MakerMemoryStoreDeps) {
@@ -138,15 +137,12 @@ export class MakerMemoryStore {
     filename: string,
     expectedUpdatedAt: string,
     changes: Pick<WriteOptions, 'title' | 'description' | 'body'>,
-    deferIndexWrites?: (error: unknown) => boolean,
   ): Promise<MemoryRecord> {
     this.assertScopeOk();
     await this.init();
     this.syncedFileStats = null;
-    const saved = await this.storage.update(filename, expectedUpdatedAt, changes,
-      deferIndexWrites ? () => { this.pendingIndexUpdates.add(filename); } : undefined);
-    if (deferIndexWrites) await this.settleCommittedIndexes(deferIndexWrites);
-    else if (filename !== 'MEMORY.md') {
+    const saved = await this.storage.update(filename, expectedUpdatedAt, changes);
+    if (filename !== 'MEMORY.md') {
       await this.syncWrite({ ok: true, filename });
     }
     return saved;
@@ -154,16 +150,9 @@ export class MakerMemoryStore {
 
   private async syncWrite(result: WriteResult): Promise<WriteResult> {
     this.assertScopeOk();
-    const rec = await this.storage.read(result.filename).catch(e => {
-      this.logger.warn('memory fts source read failed (file written ok, will rebuild on next sanity)', {
-        filename: result.filename,
-        error: String(e),
-      });
-      return null;
-    });
-    this.assertScopeOk();
-    if (!rec) return result;
     try {
+      const rec = await this.storage.read(result.filename);
+      this.assertScopeOk();
       this.syncedFileStats = null;
       this.fts.upsert(rec);
     } catch (e) {
@@ -176,16 +165,11 @@ export class MakerMemoryStore {
     return result;
   }
 
-  async delete(filename: string, expectedUpdatedAt?: string, deferIndexWrites?: (error: unknown) => boolean): Promise<void> {
+  async delete(filename: string, expectedUpdatedAt?: string): Promise<void> {
     this.assertScopeOk();
     await this.init();
     this.syncedFileStats = null;
-    await this.storage.delete(filename, expectedUpdatedAt,
-      deferIndexWrites ? () => { this.pendingIndexUpdates.add(filename); } : undefined);
-    if (deferIndexWrites) {
-      await this.settleCommittedIndexes(deferIndexWrites);
-      return;
-    }
+    await this.storage.delete(filename, expectedUpdatedAt);
     this.assertScopeOk();
     this.syncedFileStats = null;
     if (filename === 'MEMORY.md') return;
@@ -197,33 +181,6 @@ export class MakerMemoryStore {
         error: String(e),
       });
     }
-  }
-
-  private async settleCommittedIndexes(deferIndexWrites: (error: unknown) => boolean): Promise<void> {
-    try {
-      await this.repairDeferredIndexes();
-    } catch (error) {
-      if (!deferIndexWrites(error)) throw error;
-    }
-  }
-
-  async repairDeferredIndexes(): Promise<void> {
-    if (!this.pendingIndexUpdates.size) return;
-    await this.storage.repairIndexIfDirty(async () => {
-      for (const filename of this.pendingIndexUpdates) {
-        if (filename !== 'MEMORY.md') {
-          const record = await this.storage.read(filename).catch(error => {
-            if (error instanceof MemoryError && error.code === 'not-found') return null;
-            throw error;
-          });
-          this.assertScopeOk();
-          if (record) this.fts.upsert(record);
-          else this.fts.delete(filename);
-          this.syncedFileStats = null;
-        }
-        this.pendingIndexUpdates.delete(filename);
-      }
-    });
   }
 
   async resetType(type: MemoryType): Promise<{ removedCount: number }> {
