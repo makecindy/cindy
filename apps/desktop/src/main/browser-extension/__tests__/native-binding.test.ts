@@ -36,6 +36,34 @@ async function fixture() {
 }
 
 describe('native-binding', () => {
+  it('skips a linked macOS browser profile during registration and cleanup', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const linked = path.join(dir, 'linked');
+    const target = path.join(dir, 'target');
+    const host = 'com.example.browser';
+    const hosts = path.join(target, 'NativeMessagingHosts');
+    const file = path.join(hosts, host + '.json');
+    await fs.mkdir(hosts, { recursive: true });
+    await fs.symlink(target, linked, process.platform === 'win32' ? 'junction' : 'dir');
+    const foreign = JSON.stringify({ path: path.join(dir, 'other-binary') });
+    await fs.writeFile(file, foreign);
+    const options = { hostName: host, binaryDir, root, platform: 'darwin' as const, arch: 'arm64' };
+    const onlyLink = createNativeBinding({ ...options, profiles: [linked] });
+    expect(await onlyLink.install(18819, [EXT])).toMatchObject({ ok: false, reason: 'NATIVE_PATH_UNSAFE' });
+    expect(onlyLink.status()).toBe('unavailable');
+    const binding = createNativeBinding({ ...options, profiles: [linked, profile] });
+    try {
+      expect(await binding.install(18819, [EXT])).toEqual({ ok: true });
+      expect(await fs.readFile(file, 'utf8')).toBe(foreign);
+      const ordinary = path.join(profile, 'NativeMessagingHosts', host + '.json');
+      const manifest = await fs.readFile(ordinary, 'utf8');
+      await fs.writeFile(file, manifest);
+      await binding.close();
+      expect(await fs.readFile(file, 'utf8')).toBe(manifest);
+      await expect(fs.access(ordinary)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await binding.close(); await onlyLink.close(); }
+  });
+
   it('registers Chrome without creating other macOS browser directories', async () => {
     const { dir: home, binaryDir, root } = await fixture();
     const support = path.join(home, 'Library', 'Application Support');

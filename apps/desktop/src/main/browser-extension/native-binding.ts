@@ -191,7 +191,7 @@ $values = @(foreach ($key in $keys) {
       for (const file of files) requiredFiles.add(file);
     }
     const files = new Set([registrationFile, ...requiredFiles,
-      ...(platform === 'win32' ? [] : browserProfiles().map(profile =>
+      ...(platform === 'win32' ? [] : (await registrationProfiles(inaccessible)).map(profile =>
         path.join(profile, 'NativeMessagingHosts', options.hostName + '.json')))]);
     let matched: string | null = null;
     for (const file of files) {
@@ -232,6 +232,25 @@ $values = @(foreach ($key in $keys) {
             'BraveSoftware/Brave-Browser',
           ].map((p) => path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), p)))
     );
+  }
+
+  async function registrationProfiles(skipped?: Map<string, unknown>): Promise<string[]> {
+    const profiles = browserProfiles();
+    if (platform !== 'darwin') return profiles;
+    const eligible: string[] = [];
+    for (const profile of profiles) {
+      try {
+        if ((await fs.lstat(profile, { bigint: true })).isSymbolicLink()) {
+          skipped?.set(path.join(profile, 'NativeMessagingHosts', options.hostName + '.json'),
+            new Error('NATIVE_PATH_UNSAFE'));
+          continue;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !isProfilePermissionError(error)) throw error;
+      }
+      eligible.push(profile);
+    }
+    return eligible;
   }
 
   function portListening(port: number): Promise<boolean> {
@@ -282,7 +301,7 @@ $values = @(foreach ($key in $keys) {
       return;
     }
     let registrationStillInUse = false;
-    for (const profile of browserProfiles()) {
+    for (const profile of await registrationProfiles()) {
       const file = path.join(profile, 'NativeMessagingHosts', options.hostName + '.json');
       const registered = await fs.readFile(file, 'utf8').catch(() => null);
       let target: unknown = null;
@@ -479,7 +498,7 @@ $values = @(foreach ($key in $keys) {
 
     async function anyManifestReferencesBinary(): Promise<boolean> {
       const files = platform === 'win32' ? [registrationFile] : [registrationFile,
-        ...browserProfiles().map(profile =>
+        ...(await registrationProfiles()).map(profile =>
           path.join(profile, 'NativeMessagingHosts', options.hostName + '.json'))];
       for (const file of files) {
         if (await manifestReferencesBinary(file)) return true;
@@ -514,7 +533,7 @@ $values = @(foreach ($key in $keys) {
 
     async function anyExternalManifestReferencesBinary(): Promise<boolean> {
       if (platform === 'win32') return false;
-      for (const profile of browserProfiles()) {
+      for (const profile of await registrationProfiles()) {
         const file = path.join(profile, 'NativeMessagingHosts', options.hostName + '.json');
         if (await manifestReferencesBinary(file)) return true;
       }
