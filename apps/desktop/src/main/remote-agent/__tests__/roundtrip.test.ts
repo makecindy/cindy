@@ -2139,6 +2139,77 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
+  it('declares pluginEngineHostedSkills on new hosts and falls back to controller-side /skill expansion only on older hosts', async () => {
+    const skillDir = path.join(project, '.agents', 'skills', 'poteto-mode');
+    await fs.promises.mkdir(skillDir, { recursive: true });
+    const skillFile = path.join(skillDir, 'SKILL.md');
+    await fs.promises.writeFile(skillFile, '---\nname: poteto-mode\ndescription: Workflow\n---\n\nFollow align mode.');
+
+    const listPluginEngineSkills = vi.fn(async () => [
+      { name: 'poteto-mode', description: 'Workflow', path: skillFile, scope: 'repo' as const },
+    ]);
+
+    const newRun = createPluginEngineHost();
+    const sentToNew: string[] = [];
+    const origCaps = await newRun.host.handle(CONTROLLER, { op: 'caps' });
+    expect(origCaps).toMatchObject({ pluginEngines: true, pluginEngineHostedSkills: true });
+    const newDeps = makeDeps(newRun.host);
+    const newHandle = await startRemoteAgentSession('acp', {
+      sessionId: 'hosted-skills-new', workingDir: project, model: 'default', providerId: ENGINE,
+    }, {
+      ...newDeps,
+      listPluginEngineSkills,
+      invoke: async (args) => {
+        const req = args[0] as { op?: string; method?: string; payload?: { json?: unknown[] } };
+        if (req.op === 'call' && req.method === 'send' && req.payload?.json?.[0]) {
+          sentToNew.push(String((req.payload.json[0] as { content: string }).content));
+        }
+        return newDeps.invoke(args);
+      },
+    });
+    try {
+      await newHandle.send({ type: 'user', content: '/poteto-mode align this' });
+      expect(sentToNew).toEqual(['/poteto-mode align this']);
+      expect(listPluginEngineSkills).not.toHaveBeenCalled();
+    } finally {
+      await newHandle.close({ reason: 'navigation' });
+      newRun.host.dispose();
+    }
+
+    const oldRun = createPluginEngineHost();
+    const sentToOld: string[] = [];
+    const oldDeps = makeDeps(oldRun.host);
+    const oldHandle = await startRemoteAgentSession('acp', {
+      sessionId: 'hosted-skills-old', workingDir: project, model: 'default', providerId: ENGINE,
+    }, {
+      ...oldDeps,
+      listPluginEngineSkills,
+      invoke: async (args) => {
+        const req = args[0] as { op?: string; method?: string; payload?: { json?: unknown[] } };
+        if (req.op === 'call' && req.method === 'send' && req.payload?.json?.[0]) {
+          sentToOld.push(String((req.payload.json[0] as { content: string }).content));
+        }
+        const res = await oldDeps.invoke(args);
+        if (req.op === 'caps' && res && typeof res === 'object') {
+          const { pluginEngineHostedSkills: _omitted, ...legacy } = res as Record<string, unknown>;
+          return legacy;
+        }
+        return res;
+      },
+    });
+    try {
+      await oldHandle.send({ type: 'user', content: '/poteto-mode align this' });
+      expect(listPluginEngineSkills).toHaveBeenCalledWith({ workingDir: project });
+      expect(sentToOld).toHaveLength(1);
+      expect(sentToOld[0]).toContain('<skill name="poteto-mode"');
+      expect(sentToOld[0]).toContain('Follow align mode.');
+      expect(sentToOld[0]).toContain('align this');
+      expect(sentToOld[0]).not.toContain(project);
+    } finally {
+      await oldHandle.close({ reason: 'navigation' });
+      oldRun.host.dispose();
+    }
+  });
   it.each([['acp-plugin:_root__cindy-antigravity-acp:agy', true], [ENGINE, false]] as const)(
     'gates cindy_exec Read video resources for %s through the real reverse tunnel', async (provider, allowsVideo) => {
       const clipBytes = Buffer.from('00000018667479706d70343200000000', 'hex');

@@ -6113,9 +6113,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         try {
           const commands = clientCommand === 'help' || opts?.selectedSlashCommand
             ? await loadAllCommands(capabilityAgentKind, effectiveWorkingDir, {
-                skipAgentSkills: !!effectiveRemoteHostId ||
-                  (!!activePluginEngine?.engine.deviceId &&
-                    activePluginEngine.engine.deviceId !== effectiveDeviceLinkDeviceId),
+                skipAgentSkills: !!effectiveRemoteHostId,
                 ...(opts?.selectedSlashCommand ? { forceReload: true } : {}),
                 ...(activePluginEngine ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
               }, effectiveDeviceLinkDeviceId ?? undefined).catch(() => [])
