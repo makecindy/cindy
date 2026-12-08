@@ -256,8 +256,11 @@ export function DeliveryReceiptDialog({
           onOpenAutoFocus={dialog.onOpenAutoFocus}
           onCloseAutoFocus={dialog.onCloseAutoFocus}
           onPointerDownOutside={(event) => event.preventDefault()}
+          onFocusOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
-            if (hasOpenLightboxLayer()) event.preventDefault();
+            if (!preview && !hasOpenLightboxLayer()) return;
+            event.preventDefault();
+            setPreview(null);
           }}
         >
           <Dialog.Title className="text-lg font-medium">{t('deliveryReceipt.title')}</Dialog.Title>
