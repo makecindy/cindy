@@ -913,6 +913,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     createOneShotUsageRecorder,
     agents,
     storage: options.storage,
+    listFallbackPluginEngineSkills: undefined,
     startDeviceAgentSession: options.deviceLink && createHostScheduleAgentStarter({
       link: options.deviceLink,
       rgPath: runtimeConfigs.getRipgrepBinaryPath,

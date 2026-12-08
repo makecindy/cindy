@@ -142,6 +142,7 @@ async function fixture(context: TestContext) {
     entries: [...HOST_IPC_FAMILIES['git-worktree'], ...HOST_IPC_FAMILIES['worktree-lifecycle']],
     bindings: {
       ...gitWorktreeIpcBindings({ getWorktree: () => lifecycle, isOwnerBoundaryPending: () => false,
+        assertWritable, profileHoldGeneration: () => holdGeneration,
         isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration }),
       ...Object.fromEntries(Object.entries(assembleHostFamilies(HOST_FAMILY_ASSEMBLY, ctx)['worktree-lifecycle'])
         .map(([channel, binding]) => [channel, async (...args: Parameters<typeof binding>) => {

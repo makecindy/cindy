@@ -367,6 +367,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     requestGracefulStop: async () => { controlMutations.push('stop-turn'); return { status: 'requested', turnGeneration: 1 }; },
     getTurnControlSnapshot: () => ({ turnGeneration: 1, gracefulStopState: 'none' }),
   };
+  let visibleQueueBlock;
   const controlCoordinator = {
     ensureQueueRestored: async () => { controlQueueRestored = true; },
     isQueueRestored: () => controlQueueRestored,
@@ -392,7 +393,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       controlWriteHolders = Math.max(0, controlWriteHolders + (active ? 1 : -1));
       syncControlPause();
     },
-    isExecutionPaused: () => controlPaused, getQueueBlockAfterResume: () => undefined,
+    isExecutionPaused: () => controlPaused, getQueueBlock: () => undefined, getVisibleQueueBlock: () => visibleQueueBlock,
     resume: () => {}, retryLastErrorWithOutcome: async () => { controlMutations.push('retry'); return { outcome: 'resumed' }; },
   };
   const controlInput = {
@@ -2108,7 +2109,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
             return desktop.invoke('host', { channel, args });
           },
         });
+        visibleQueueBlock = { code: 'NOT_FOUND', queuedMessageId: 'queue-head', nextAction: 'list_session_queue' };
         const read = await remote.getSessionRuntime('host', 'task');
+        assert.deepEqual(read.runtime?.queueBlock, visibleQueueBlock);
+        visibleQueueBlock = undefined;
+        assert.equal((await remote.getSessionRuntime('host', 'task')).runtime?.queueBlock, undefined);
         assert.equal(read.ok, true, JSON.stringify(read));
         assert.equal(read.runtime.effectiveProfile.model, 'fixture-model');
         const written = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'task',

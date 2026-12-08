@@ -790,7 +790,7 @@ async function settleFailedCreate(
       if (!(await isWorktreeDirectoryAbsentOnDisk(receipt.path)) || !(await withdrawCreatedBranch(receipt.branch))) {
         return false;
       }
-      await store.del(receipt.sessionId, receipt, assertWriteAllowed);
+      await store.del(receipt.sessionId, receipt, undefined, assertWriteAllowed);
       return !isPending();
     }, undefined, assertWriteAllowed);
     if (cleared) return failure;
@@ -1958,7 +1958,7 @@ async function removeWorktreeForSessionInner(
       }
       if (!assertWrite) await gitExec(['worktree', 'prune'], meta.baseRepo).catch(() => undefined);
       if (!assertWrite) await removeWorktreeSafeDirectory(meta.baseRepo, meta.path, meta.quarantinePath);
-      await store.del(sessionId, meta, assertWrite);
+      await store.del(sessionId, meta, undefined, assertWrite);
       options.onMissingCheckoutPruned?.();
       log.info(`[worktree] pruned stale metadata for missing pre-created worktree at ${worktreePath}`);
       return null;
@@ -2162,7 +2162,7 @@ async function removeWorktreeForSessionInner(
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'remove-failed';
     }
     if (!assertWrite) await removeWorktreeSafeDirectory(meta.baseRepo, meta.path, meta.quarantinePath, removalPath);
-    await store.del(sessionId, meta, assertWrite);
+    await store.del(sessionId, meta, undefined, assertWrite);
     clearBackgroundCheckoutFailure(sessionId);
     return null;
   };
@@ -2391,7 +2391,7 @@ export async function reclaimFailedCreateResidue(
         || !(await isWorktreeDirectoryAbsentOnDisk(meta.path))) {
         return null;
       }
-      await store.del(sessionId, meta, options.assertWriteAllowed);
+      await store.del(sessionId, meta, undefined, options.assertWriteAllowed);
       if (store.getForRead(sessionId)?.generation === generation) return null;
       clearBackgroundCheckoutFailure(sessionId);
       return { status: 'discarded', branchDeleted: false };

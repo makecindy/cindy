@@ -165,21 +165,24 @@ export async function removePendingSafeDirectoryCleanups(paths: readonly string[
 export async function set(
   sessionId: string,
   meta: WorktreeMeta,
-  beforeMutation?: () => Promise<void>,
+  beforeMutation?: () => void | Promise<void>,
   options?: WorktreeStoreSetOptions,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.set: sessionId is required');
   const owner = options?.owner ?? storePorts().getOwnerStamp();
+  const expected = options?.expectedGeneration;
   await mutateRegistry(
-    (map) => {
-      const previous = Object.hasOwn(map, sessionId) ? map[sessionId] : undefined;
-      const expected = options?.expectedGeneration;
-      if (expected !== undefined && (expected === null ? previous !== undefined : previous?.generation !== expected)) {
-        throw new Error('Worktree registration changed before publication');
-      }
-      map[sessionId] = stampOwner(owner, meta, previous);
+    (map) => { map[sessionId] = stampOwner(owner, meta, registeredMeta(map, sessionId)); },
+    beforeMutation,
+    {
+      assertWriteAllowed: options?.assertWriteAllowed,
+      assertRegistry: expected === undefined ? undefined : (map) => {
+        const previous = registeredMeta(map, sessionId);
+        if (expected === null ? previous !== undefined : previous?.generation !== expected) {
+          throw new Error('Worktree registration changed before publication');
+        }
+      },
     },
-    beforeMutation, options?.assertWriteAllowed,
   );
   if (options?.syncDb === false || !isCurrentOwner(owner)) return;
   options?.assertWriteAllowed?.();
@@ -196,6 +199,7 @@ export async function set(
 export async function del(
   sessionId: string,
   expected?: Pick<WorktreeMeta, 'path' | 'generation'>,
+  beforeMutation?: () => void | Promise<void>,
   assertWriteAllowed?: () => void,
 ): Promise<void> {
   if (!sessionId) return;
@@ -203,7 +207,7 @@ export async function del(
     const current = map[sessionId];
     if (expected && (!current || current.path !== expected.path || current.generation !== expected.generation)) return;
     delete map[sessionId];
-  }, undefined, assertWriteAllowed);
+  }, beforeMutation, { assertWriteAllowed });
 }
 
 export async function replace(
@@ -211,7 +215,7 @@ export async function replace(
   sessionId: string,
   meta: WorktreeMeta,
   expected?: WorktreeMeta,
-  beforeMutation?: () => Promise<void>,
+  beforeMutation?: () => void | Promise<void>,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.replace: sessionId is required');
   const owner = storePorts().getOwnerStamp();
@@ -239,18 +243,36 @@ export async function replace(
   }
 }
 
+interface RegistryWriteGuards {
+  assertWriteAllowed?: () => void;
+  assertRegistry?: (map: Record<string, WorktreeMeta>) => void;
+}
+
+function registeredMeta(map: Record<string, WorktreeMeta>, sessionId: string): WorktreeMeta | undefined {
+  return Object.hasOwn(map, sessionId) ? map[sessionId] : undefined;
+}
+
 async function mutateRegistry(
   mutate: (map: Record<string, WorktreeMeta>) => void,
-  beforeMutation?: () => Promise<void>,
-  assertWriteAllowed?: () => void,
+  beforeMutation?: () => void | Promise<void>,
+  guards: RegistryWriteGuards = {},
 ): Promise<void> {
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const admittedMap = (): Record<string, WorktreeMeta> => {
+    guards.assertWriteAllowed?.();
+    const map = readMap();
+    guards.assertRegistry?.(map);
+    return map;
+  };
   await withCrossProcessLock(path.join(os.tmpdir(), `cindy-worktree-registry-${uid}.lock`),
-    { label: 'worktree-registry', beforeAttempt: assertWriteAllowed }, async (status) => {
+    { label: 'worktree-registry', beforeAttempt: guards.assertWriteAllowed }, async (status) => {
       if (!status.held) throw new Error('worktree registry is busy');
-      if (beforeMutation) await beforeMutation();
-      assertWriteAllowed?.();
-      const map = readMap();
+      if (beforeMutation) {
+        admittedMap();
+        const pending = beforeMutation();
+        if (pending) await pending;
+      }
+      const map = admittedMap();
       mutate(map);
       writeMap(map);
     });

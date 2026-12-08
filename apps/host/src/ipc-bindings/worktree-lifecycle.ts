@@ -98,7 +98,11 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         throwIpcError('INVALID_PARAMS', 'Invalid worktree creation parameters');
       }
       const lifecycle = ports.getLifecycle();
-      const { withRepository, authorizeGitDir } = gitWorktreeRepositoryAccess({ getWorktree: () => lifecycle });
+      const { withRepository, authorizeGitDir } = gitWorktreeRepositoryAccess({
+        getWorktree: () => lifecycle,
+        assertWritable: () => ports.assertWritable(),
+        profileHoldGeneration: () => ports.profileHoldGeneration(),
+      });
       return withRepository(args, ctx, async (repo, input) => {
         if (repo.gitDir !== repo.commonDir || !(await hasReadableGitHead(repo.root, async dir =>
           dir === repo.gitDir && authorizeGitDir(input.scope)(dir)))) {
