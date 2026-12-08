@@ -737,6 +737,14 @@ interface ReplayEntry {
   record?: ReplayRecord;
 }
 
+function formatHistoricalImageMentions(text: string, opts: BuildHandoffOptions): string {
+  if (opts.reason !== 'model-window-switch' || opts.toLabel !== 'Claude Code' ||
+      !/(^|\s)@(?="[^"\r\n]+\.(?:png|jpe?g|gif|webp)"|[^\s"]+\.(?:png|jpe?g|gif|webp)(?=\s|$))/i.test(text)) {
+    return text;
+  }
+  return 'Original text (JSON string): ' + JSON.stringify(text).replace(/@/g, '\\u0040');
+}
+
 function replayLine(record: ReplayRecord, text = record.text, includeMarker = true): string {
   const separator = record.label.startsWith('[Tool]') ? ' ' : '\n';
   const body = includeMarker && record.marker ? [text, record.marker].filter(Boolean).join('\n') : text;
@@ -944,10 +952,7 @@ export function buildHandoff(
     const record = opts.visibleProgressOnly
       ? visibleProgressRecord(message)
       : replayRecord(message, opts.includeToolResults !== false);
-    if (record && opts.reason === 'model-window-switch' && opts.toLabel === 'Claude Code' &&
-        /(^|\s)@(?="[^"\r\n]+\.(?:png|jpe?g|gif|webp)"|[^\s"]+\.(?:png|jpe?g|gif|webp)(?=\s|$))/i.test(record.text)) {
-      record.text = 'Original text (JSON string): ' + JSON.stringify(record.text).replace(/@/g, '\\u0040');
-    }
+    if (record) record.text = formatHistoricalImageMentions(record.text, opts);
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
       const role = opts.visibleProgressOnly && (message.role === 'ask_user' || message.role === 'plan_review') ? 'user' : message.role;
       entries.push({ role, record });
@@ -1289,17 +1294,18 @@ function assembleHandoffSections(
     const lines: string[] = [];
     if (work.changedFiles.length > 0) {
       lines.push('Files changed:');
-      for (const f of work.changedFiles) lines.push(`- ${f}`);
+      for (const f of work.changedFiles) lines.push(`- ${formatHistoricalImageMentions(f, opts)}`);
     }
     if (work.commands.length > 0) {
       lines.push('Commands (most recent):');
       for (const cmd of work.commands) {
-        lines.push(cmd.outcome ? `- ${cmd.command} → ${cmd.outcome}` : `- ${cmd.command}`);
+        const command = formatHistoricalImageMentions(cmd.command, opts);
+        lines.push(cmd.outcome ? `- ${command} → ${cmd.outcome}` : `- ${command}`);
       }
     }
     if (work.failedPaths.length > 0) {
       lines.push('Failed attempts:');
-      for (const path of work.failedPaths) lines.push(`- ${path}`);
+      for (const path of work.failedPaths) lines.push(`- ${formatHistoricalImageMentions(path, opts)}`);
     }
     sections.push(`== Work ledger (auto-extracted) ==\n${lines.join('\n')}`);
   }

@@ -341,7 +341,7 @@ export function createImSessionRepo(
               agentDeviceId: row.agentDeviceId ?? null,
               imDefaultRoute: defaultRouteRecordFor(row),
               source: ns.source,
-              ...ns.extraInsertColumns(botContextId, userId),
+              ...ns.extraInsertColumns(botContextId, userId, scopeKey),
               createdAt: now,
               updatedAt: now,
               userSendAt: now,
@@ -352,7 +352,7 @@ export function createImSessionRepo(
                 status: 'active',
                 source: ns.source,
                 ...correctedWorkspaceKind(botContextId),
-                ...ns.extraInsertColumns(botContextId, userId),
+                ...ns.extraInsertColumns(botContextId, userId, scopeKey),
                 updatedAt: now,
                 userSendAt: now,
               },
@@ -458,7 +458,7 @@ export function createImSessionRepo(
           assertCurrent();
           const client = getDbClient();
           const now = Date.now();
-          const markers = ns.extraInsertColumns(botContextId, userId);
+          const markers = ns.extraInsertColumns(botContextId, userId, scopeKey);
           const imBotContextId = markers.imBotContextId;
           const imUserId = markers.imUserId;
           if (typeof imBotContextId !== 'string' || typeof imUserId !== 'string') {

@@ -122,6 +122,35 @@ describe('opening a task on a plugin engine', () => {
     expect(admitPluginEngineSession(body({ agentDeviceId, effort: 'turbo' }), []).effort).toBe('');
   });
 
+  it('admits a local BYOK relay engine and refuses execution on another computer', () => {
+    const approved = { ...harness({ state: 'available' }), byokModelRelay: true as const };
+    const routing = { protocols: ['anthropic-messages' as const] };
+    const local = { ...approved, hostModelRouting: routing };
+    const providerId = 'byok-00000000-0000-4000-8000-000000000001';
+    const input = body({ providerId: `acp-plugin:${local.key}@${providerId}`, model: `${providerId}/sonnet` });
+    expect(() => admitPluginEngineSession(input, [approved])).toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...harness({ state: 'available' }), hostModelRouting: routing }]))
+      .toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...approved, hostModelRouting: { protocols: ['openai-responses'] } }]))
+      .toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...local, hostModelRouting: { ...routing, providers: ['xai'] } }]))
+      .toThrow('不支持绑定');
+    const byokOnly = { ...local, hostModelRouting: { ...routing, providers: ['byok'] } };
+    expect(admitPluginEngineSession(input, [byokOnly])).toMatchObject({ providerId: input.providerId });
+    for (const other of ['personal-messages', 'xai']) {
+      expect(() => admitPluginEngineSession({ ...input, providerId: `acp-plugin:${local.key}@${other}` }, [byokOnly]))
+        .toThrow('不支持绑定');
+    }
+    const union = { ...local, hostModelRouting: { ...routing, providers: ['byok', 'xai'] } };
+    const xaiInput = { ...input, providerId: `acp-plugin:${local.key}@xai` };
+    expect(admitPluginEngineSession(xaiInput, [union])).toMatchObject({ providerId: xaiInput.providerId });
+    expect(admitPluginEngineSession(input, [local])).toMatchObject({
+      providerId: input.providerId, model: input.model,
+    });
+    expect(() => admitPluginEngineSession({ ...input, agentDeviceId: 'other-computer' }, [local]))
+      .toThrow('仅能在本机使用');
+  });
+
   it('refuses a same-account remote plugin engine disabled locally while leaving received shares untouched', () => {
     const disabled = (deviceId: string, providerId: string) =>
       deviceId === 'mac-mini' && providerId === 'acp-plugin:_ns__local__dsh-acp:dsh';
