@@ -18,6 +18,9 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: async (key: string) => h.storage.get(key) ?? null,
   setItem: async (key: string, value: string) => { h.storage.set(key, value); },
+  mergeItem: async (key: string, value: string) => {
+    h.storage.set(key, JSON.stringify({ ...JSON.parse(h.storage.get(key) ?? '{}'), ...JSON.parse(value) }));
+  },
   getAllKeys: async () => [...h.storage.keys()],
   removeItem: async (key: string) => { h.storage.delete(key); },
 } }));

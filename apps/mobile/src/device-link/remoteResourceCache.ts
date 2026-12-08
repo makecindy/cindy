@@ -1,11 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { groupFailureReadKey, projectChatActivity, type ChatActivityEvidence } from '@cindy/maker-shared/teammate-status';
+import { GROUP_FAILURE_READ_PREFIX, groupFailureReadKey, projectChatActivity, type ChatActivityEvidence } from '@cindy/maker-shared/teammate-status';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { resolveRemoteText } from '@cindy/device-link';
 import { deviceDisplayName } from './deviceName';
 import { isMobileRemoteCollectionSupported, normalizeRemoteCollectionItems, type HostedRemoteCollectionItem, type RemoteHomeCollection, type RemoteResourceHostTarget } from './remoteResources';
 
 const PREFIX = 'cindy.remoteResources.v1.';
+const FAILURE_READ_PREFIX = 'cindy.groupFailureReads.v1.';
 const MAX_CHARS = 256 * 1024;
 const MAX_TARGETS = 32;
 const MAX_TARGET_FIELD_CHARS = 256;
@@ -14,7 +15,7 @@ type FailureActivity = Extract<ChatActivityEvidence, { phase: 'error' }>;
 export type ChatRosterRow = HostedRemoteCollectionItem & { failureActivity?: FailureActivity };
 type ChatRoster = { items: ChatRosterRow[]; ids: string[] };
 export type CachedCloudHome = { cindyIds?: string[]; supported: boolean; actors: ChatActor[]; deviceNames: Array<[string, string]> };
-type Snapshot = { home: RemoteHomeCollection[]; items: Record<string, HostedRemoteCollectionItem[]>; read: Record<string, number>; readSequences?: Record<string, string>; chatRosters?: Record<string, ChatRoster>; cloudHomes?: Record<string, CachedCloudHome> };
+type Snapshot = { home: RemoteHomeCollection[]; items: Record<string, HostedRemoteCollectionItem[]>; read: Record<string, number>; readSequences?: Record<string, string>; failureReads?: Record<string, number>; chatRosters?: Record<string, ChatRoster>; cloudHomes?: Record<string, CachedCloudHome> };
 const empty = (): Snapshot => ({ home: [], items: {}, read: {}, readSequences: {} });
 const validSequence = (value: unknown): value is string => typeof value === 'string' && /^\d{1,30}$/.test(value);
 let epoch = 0;
@@ -22,6 +23,7 @@ type PendingWrite = { expected: number; change: (snapshot: Snapshot) => boolean;
 const writeQueues = new Map<string, { pending: PendingWrite[]; running: Promise<void> }>();
 const snapshots = new Map<string, Snapshot>();
 const unsaved = new Set<string>();
+const pendingFailureReads = new WeakMap<Snapshot, Record<string, number>>();
 const listeners = new Set<() => void>();
 let revision = 0;
 const rowJsonLengthCache = new WeakMap<object, number>();
@@ -110,6 +112,8 @@ function cachedFailureActivity(value: FailureActivity | undefined): FailureActiv
 }
 
 export const failureReadScope = (realm: string) => 'chat-failure:' + realm;
+const failureReadPrefixes = ['cn', 'global'].map(realm => `["${failureReadScope(realm)}","${GROUP_FAILURE_READ_PREFIX}`);
+const isFailureReadKey = (key: string) => failureReadPrefixes.some(prefix => key.startsWith(prefix));
 
 export function projectChatRosterRow(userId: string, realm: string, row: ChatRosterRow): ChatRosterRow {
   if (!row.failureActivity) return row;
@@ -211,13 +215,31 @@ export async function readRemoteResourceSnapshot(userId: string): Promise<Snapsh
   const cached = snapshots.get(userId);
   if (cached) return cached;
   const expected = epoch;
-  const raw = await AsyncStorage.getItem(PREFIX + userId).catch(() => null);
+  const [raw, receipts] = await Promise.all([
+    AsyncStorage.getItem(PREFIX + userId).catch(() => null),
+    AsyncStorage.getItem(FAILURE_READ_PREFIX + userId).catch(() => null),
+  ]);
   let value = empty();
   try { if (raw && raw.length <= MAX_CHARS) value = normalize(JSON.parse(raw)); } catch { }
+  const failureReads = Object.fromEntries(Object.entries(value.read).filter(([key]) => isFailureReadKey(key)));
+  const migrateFailureReads = Object.keys(failureReads).length > 0;
+  for (const key of Object.keys(failureReads)) delete value.read[key];
+  try {
+    if (receipts) for (const [key, at] of Object.entries(JSON.parse(receipts))) {
+      if (key.length <= 600 && isFailureReadKey(key) && typeof at === 'number' && Number.isFinite(at) && at > 0) {
+        failureReads[key] = Math.max(failureReads[key] ?? 0, at);
+      }
+    }
+  } catch { }
+  if (Object.keys(failureReads).length) value.failureReads = failureReads;
   if (epoch !== expected) return empty();
   if (!snapshots.has(userId)) {
     snapshots.set(userId, value);
-    if (raw) emit();
+    if (migrateFailureReads) {
+      pendingFailureReads.set(value, { ...failureReads });
+      unsaved.add(userId);
+    }
+    if (raw || receipts) emit();
   }
   return snapshots.get(userId)!;
 }
@@ -438,7 +460,16 @@ async function drainWriteQueue(userId: string, queue: { pending: PendingWrite[];
       }
       if (changed || unsaved.has(userId)) {
         if (changed) emit();
-        const saved = await AsyncStorage.setItem(PREFIX + userId, serializeDiskSnapshot(snapshot)).then(() => true, () => false);
+        const { failureReads: _receipts, ...cache } = snapshot;
+        let saved = true;
+        try {
+          const pending = pendingFailureReads.get(snapshot);
+          if (pending) {
+            await AsyncStorage.mergeItem(FAILURE_READ_PREFIX + userId, JSON.stringify(pending));
+            pendingFailureReads.delete(snapshot);
+          }
+          await AsyncStorage.setItem(PREFIX + userId, serializeDiskSnapshot(cache));
+        } catch { saved = false; }
         if (expected !== epoch) {
           await AsyncStorage.removeItem(PREFIX + userId).catch(() => undefined);
           for (const item of valid) item.resolve();
@@ -532,6 +563,14 @@ export const cacheRemoteResourceItems = (userId: string, collectionId: string, i
 export const markRemoteResourceRead = (userId: string, deviceId: string, resourceId: string, at: number, sequence?: string) => update(userId, (s) => {
   const key = remoteResourceReadKey(deviceId, resourceId);
   if (key.length > 600) return false;
+  if (isFailureReadKey(key)) {
+    if (!Number.isFinite(at) || at <= (s.failureReads?.[key] ?? 0)) return false;
+    (s.failureReads ??= {})[key] = at;
+    const pending = pendingFailureReads.get(s) ?? {};
+    pending[key] = at;
+    pendingFailureReads.set(s, pending);
+    return true;
+  }
   let changed = false;
   if (Number.isFinite(at) && at >= 0) {
     const prev = s.read[key];
@@ -557,11 +596,13 @@ export const markRemoteResourceRead = (userId: string, deviceId: string, resourc
 });
 export function peekRemoteResourceReadAt(userId: string, deviceId: string, resourceId: string): number | null | undefined {
   const snapshot = snapshots.get(userId);
-  return snapshot && (snapshot.read[remoteResourceReadKey(deviceId, resourceId)] ?? null);
+  const key = remoteResourceReadKey(deviceId, resourceId);
+  return snapshot && (snapshot.failureReads?.[key] ?? snapshot.read[key] ?? null);
 }
 export async function readRemoteResourceReadAt(userId: string, deviceId: string, resourceId: string): Promise<number | null> {
   const snapshot = await readRemoteResourceSnapshot(userId);
-  return snapshot.read[remoteResourceReadKey(deviceId, resourceId)] ?? null;
+  const key = remoteResourceReadKey(deviceId, resourceId);
+  return snapshot.failureReads?.[key] ?? snapshot.read[key] ?? null;
 }
 export function isRemoteResourceUnread(userId: string, deviceId: string, resourceId: string, at?: number, sequence?: string): boolean {
   const snapshot = snapshots.get(userId);
@@ -604,7 +645,7 @@ export async function clearRemoteResourceCache(): Promise<void> {
   epoch += 1; snapshots.clear(); unsaved.clear(); emit();
   await Promise.allSettled([...writeQueues.values()].map((queue) => queue.running));
   const keys = await AsyncStorage.getAllKeys().catch(() => []);
-  await AsyncStorage.multiRemove(keys.filter((key) => key.startsWith(PREFIX))).catch(() => undefined);
+  await AsyncStorage.multiRemove(keys.filter((key) => key.startsWith(PREFIX) || key.startsWith(FAILURE_READ_PREFIX))).catch(() => undefined);
 }
 
 export const forgetRemoteResource = (userId: string, resourceId: string) => update(userId, s => {

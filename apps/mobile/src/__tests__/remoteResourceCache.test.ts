@@ -5,6 +5,9 @@ const disk = vi.hoisted(() => new Map<string, string>());
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: vi.fn(async (key: string) => disk.get(key) ?? null),
   setItem: vi.fn(async (key: string, value: string) => { disk.set(key, value); }),
+  mergeItem: vi.fn(async (key: string, value: string) => {
+    disk.set(key, JSON.stringify({ ...JSON.parse(disk.get(key) ?? '{}'), ...JSON.parse(value) }));
+  }),
   removeItem: vi.fn(async (key: string) => { disk.delete(key); }),
   getAllKeys: vi.fn(async () => [...disk.keys()]),
   multiRemove: vi.fn(async (keys: string[]) => { keys.forEach((key) => disk.delete(key)); }),
@@ -192,9 +195,12 @@ it('reprojects each cached failure from its own read position after restarting o
   await mark(1);
   expect(projectChatRosterRow('alice', 'global', row).item.display.teammateActivity?.phase).toBe('error');
   await mark(2);
-  const saved = disk.get('cindy.remoteResources.v1.alice')!;
+  await Promise.all(Array.from({ length: 2001 }, (_, i) => markRemoteResourceRead('alice', 'home', 'resource-' + i, i + 1)));
+  await Promise.all(Array.from({ length: 2001 }, (_, i) =>
+    markRemoteResourceRead('alice', failureReadScope('global'), 'thread:failure.another.run' + i + '.1', i + 1)));
+  const saved = new Map(disk);
   await clearRemoteResourceCache();
-  disk.set('cindy.remoteResources.v1.alice', saved);
+  for (const [key, value] of saved) disk.set(key, value);
   const restored = (await readCachedChatRoster('alice', 'global'))!.items[0]!;
   expect(projectChatRosterRow('alice', 'global', restored).item.display.teammateActivity?.phase).toBe('idle');
   expect(projectChatRosterRow('alice', 'cn', restored).item.display.teammateActivity?.phase).toBe('error');

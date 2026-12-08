@@ -1122,10 +1122,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => (nativeSidebarSessionId ? getSidebarTabBucket(nativeSidebarSessionId) : null),
     () => null,
   );
-  const visibleTopicTabId = useRightSidebarVisibleTabId(rightSidebarHost, nativeSidebarSessionId);
-  const nativeActiveTab = !rightSidebarCollapsed
-    ? nativeSidebarBucket?.tabs.find((tab) => tab.id === (visibleTopicTabId === undefined ? nativeSidebarBucket.activeTabId : visibleTopicTabId))
-    : undefined;
+  const visibleTabId = useRightSidebarVisibleTabId(rightSidebarHost, nativeSidebarSessionId);
+  const nativePanelId = rightSidebarCollapsed ? null
+    : (visibleTabId === undefined ? nativeSidebarBucket?.activeTabId : visibleTabId) ?? null;
+  const nativeActiveTab = nativeSidebarBucket?.tabs.find(tab => tab.id === nativePanelId);
   const nativeOpenThreadRootId =
     nativeActiveTab?.kind === 'group-thread'
       ? hydrateGroupThreadTabState(nativeActiveTab.state).rootId || null
@@ -1144,7 +1144,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const effectiveThreadPanelKey = useNativeSidebar
     ? nativeOpenThreadRootId ?? (nativeThreadListActive ? '__list__' : null)
     : threadPanelKey;
-  const mainFailurePaneFocused = useGroupFailurePaneFocus(scrollRef, 'main', effectiveThreadPanelKey);
+  const mainFailurePaneFocused = useGroupFailurePaneFocus(scrollRef, 'main', useNativeSidebar ? nativePanelId : threadPanelKey);
   const [threadFocus, setThreadFocus] = useState<{ messageId: string; nonce: number } | null>(null);
   const threadOpenerRef = useRef<HTMLElement | null>(null);
   const threadLayoutRef = useRef<HTMLDivElement>(null);

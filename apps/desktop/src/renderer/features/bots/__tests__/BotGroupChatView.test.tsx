@@ -8889,13 +8889,15 @@ describe('sidebar topic reply navigation', () => {
     expect(screen.queryByText('Latest 1101')).toBeNull();
   });
 
-  it.each(['pointer', 'wheel'])('reads a visible main failure on %s interaction with the native topic list still open', async input => {
+  it.each([
+    ['pointer', 'group-thread-list'], ['wheel', 'group-thread-list'], ['pointer', 'web-browser'],
+  ] as const)('reads a visible main failure on %s interaction with the native %s tab open', async (input, kind) => {
     const { addTab, closeTab, getBucket } = await import('@/features/right-sidebar/store');
     const readState = await import('../botReadState');
     const report = vi.spyOn(readState, 'acknowledgeGroupFailure');
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const session = 'bot-group:g1';
-    const tab = await addTab(session, 'group-thread-list', { groupId: 'g1' });
+    const tab = await addTab(session, kind, kind === 'group-thread-list' ? { groupId: 'g1' } : {});
     onTestFinished(async () => { report.mockRestore(); focus.mockRestore(); await closeTab(session, tab.id); });
     const noticeObservers = new Map<Element, IntersectionObserverCallback>();
     vi.stubGlobal('IntersectionObserver', class {
@@ -8908,7 +8910,7 @@ describe('sidebar topic reply navigation', () => {
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [failure] }) });
     const bridge: RightSidebarHostBridge = { isCollapsed: () => false, setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() };
     render(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><RightSidebarHostProvider value={bridge}>
-      <BotGroupChatView /><button>Topic list</button>
+      <BotGroupChatView /><input aria-label="Sidebar input" />
     </RightSidebarHostProvider></FeatureSidebarSlotProvider></Tooltip.Provider>);
     const timeline = await screen.findByTestId('bot-group-timeline');
     const notice = await waitFor(() => {
@@ -8916,7 +8918,7 @@ describe('sidebar topic reply navigation', () => {
       expect(element).toBeTruthy();
       return element!;
     });
-    fireEvent.focusIn(screen.getByRole('button', { name: 'Topic list' }));
+    fireEvent.focusIn(screen.getByRole('textbox', { name: 'Sidebar input' }));
     expect(noticeObservers.has(notice)).toBe(false);
     if (input === 'wheel') fireEvent.wheel(timeline, { deltaY: 120 });
     else fireEvent.pointerDown(timeline);
@@ -8927,7 +8929,7 @@ describe('sidebar topic reply navigation', () => {
     expect(report).not.toHaveBeenCalled();
     intersect(1);
     expect(report).toHaveBeenCalledExactlyOnceWith('thread:failure.g1.run.1', 300);
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Topic list' }));
+    fireEvent.pointerDown(screen.getByRole('textbox', { name: 'Sidebar input' }));
     intersect(1);
     expect(report).toHaveBeenCalledTimes(1);
   });
