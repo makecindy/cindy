@@ -709,10 +709,11 @@ export class RealtimeVoiceSession {
     });
     this.routeDiagnostics = binding.diagnostics;
     if (
-      binding.protocol === 'openai-realtime' &&
       binding.diagnostics?.provider === 'xd' &&
       binding.diagnostics.credentialSource === 'gateway' &&
-      MUTE_KEEPALIVE_MODELS.has(this.deps.selection.modelId)
+      ((this.adapter.isDashScope && this.adapter.gatewayNative) ||
+        (binding.protocol === 'openai-realtime' &&
+          MUTE_KEEPALIVE_MODELS.has(this.deps.selection.modelId)))
     ) {
       this.muteKeepalive = { lastDataAt: performance.now() };
     }
@@ -1017,16 +1018,18 @@ export class RealtimeVoiceSession {
     const keepalive = this.muteKeepalive;
     const now = performance.now();
     if (
+      !this.ready || this.stopped ||
       this.mutedSince === undefined || !keepalive || keepalive.rejected ||
       now - this.mutedSince >= MUTE_KEEPALIVE_MAX_MS ||
       now - keepalive.lastDataAt < MUTE_KEEPALIVE_IDLE_MS ||
       socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 0
     ) return;
-    // GA updates only the fields present; type is the required discriminator.
+    // DashScope accepts an empty update; GA requires its type discriminator.
+    // Never resend setup fields: DashScope rejects changing audio/VAD after input.
     this.send({
       type: 'session.update',
       event_id: MUTE_KEEPALIVE_EVENT_PREFIX + crypto.randomUUID(),
-      session: { type: 'realtime' },
+      session: this.adapter.isDashScope ? {} : { type: 'realtime' },
     });
   }
   private startGate(): void {
@@ -1139,6 +1142,7 @@ export class RealtimeVoiceSession {
         e.error.event_id.startsWith(MUTE_KEEPALIVE_EVENT_PREFIX)
       ) {
         this.muteKeepalive.rejected = true;
+        this.adapter.dashScopeBridge?.consumeLastErrorRejectedResponse();
         return;
       }
       if (this.ready && this.adapter.isDashScope && errorType === 'invalid_request_error') {

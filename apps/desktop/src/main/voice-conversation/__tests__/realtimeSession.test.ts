@@ -115,7 +115,8 @@ async function muteKeepaliveFixture({
   protocol = 'openai-realtime',
   modelId = 'gpt-realtime-2.1',
   gateway = true,
-}: { protocol?: RealtimeProtocol; modelId?: string; gateway?: boolean } = {}) {
+  gatewayNative = false,
+}: { protocol?: RealtimeProtocol; modelId?: string; gateway?: boolean; gatewayNative?: boolean } = {}) {
   const receive = (event: object) => socket.emit('message', Buffer.from(JSON.stringify(event)));
   const socket = Object.assign(new EventEmitter(), {
     readyState: WebSocket.OPEN,
@@ -130,7 +131,8 @@ async function muteKeepaliveFixture({
     selection: { mode: 'realtime', protocol, providerId: gateway ? 'xd' : 'test', modelId, voice: 'voice' },
     connection: () => ({
       protocol,
-      url: 'wss://gateway.example/v1/realtime',
+      ...(gatewayNative ? { gatewayNative: true as const } : {}),
+      url: gatewayNative ? 'wss://gateway.example/dashscope/api-ws/v1/realtime' : 'wss://gateway.example/v1/realtime',
       headers: {},
       diagnostics: {
         provider: gateway ? 'xd' : 'openai',
@@ -158,12 +160,17 @@ async function muteKeepaliveFixture({
 }
 
 describe('muted gateway realtime keepalive', () => {
+  const routes = [
+    { protocol: 'openai-realtime' as const, modelId: 'gpt-realtime-2.1', gatewayNative: false, update: { type: 'realtime' } },
+    { protocol: 'qwen-audio-realtime' as const, modelId: 'qwen-audio-3.1-realtime-flash', gatewayNative: true, update: {} },
+    { protocol: 'qwen-audio-realtime' as const, modelId: 'qwen-audio-3.1-realtime-plus', gatewayNative: true, update: {} },
+  ];
   // 生产入口：RealtimeVoiceSession.start/setMuted/audio/stop；历史只测试断线后待机，
   // 未覆盖 60s 前的应用帧。最小失败输入：静音 25s，仅 ping/pong 无法保活；tier: unit。
-  it('sends only a GA type discriminator while muted and idle, and stops on unmute or end', async () => {
+  it.each(routes)('sends only the partial update for $modelId while muted and idle, and stops on unmute or end', async ({ update, ...route }) => {
     vi.useFakeTimers();
     try {
-      const { session, socket, receive, emit } = await muteKeepaliveFixture();
+      const { session, socket, receive, emit } = await muteKeepaliveFixture(route);
       session.setMuted(true);
       session.audio(Uint8Array.of(1, 2, 3, 4).buffer);
       await vi.advanceTimersByTimeAsync(24_999);
@@ -172,10 +179,10 @@ describe('muted gateway realtime keepalive', () => {
       expect(socket.send).toHaveBeenCalledOnce();
       expect(JSON.parse(socket.send.mock.calls[0][0])).toEqual({
         type: 'session.update', event_id: expect.stringMatching(/^mute_keepalive_/),
-        session: { type: 'realtime' },
+        session: update,
       });
       await vi.advanceTimersByTimeAsync(1);
-      receive({ type: 'session.updated', session: { type: 'realtime' } });
+      receive({ type: 'session.updated', session: update });
       await vi.advanceTimersByTimeAsync(24_999);
       expect(socket.send).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(24_999);
@@ -200,14 +207,15 @@ describe('muted gateway realtime keepalive', () => {
 
   // 生产入口：RealtimeVoiceSession.start/setMuted；现有短时静音用例不覆盖上限。
   // 最小失败输入：静音满 5 分钟仍发送保活；再取消静音并静音应有新的窗口；tier: unit。
-  it('caps keepalive at five minutes of continuous mute and restarts the window on a new mute', async () => {
+  it.each(routes)('caps keepalive for $modelId at five minutes and restarts the window on a new mute', async (route) => {
     vi.useFakeTimers();
     try {
-      const { session, socket } = await muteKeepaliveFixture();
+      const { session, socket, receive } = await muteKeepaliveFixture(route);
       session.setMuted(true);
       for (let i = 1; i <= 11; i++) {
         await vi.advanceTimersByTimeAsync(25_000);
         expect(socket.send).toHaveBeenCalledTimes(i);
+        receive({ type: 'session.updated', session: route.update });
       }
       session.setMuted(true);
       await vi.advanceTimersByTimeAsync(25_000);
@@ -236,6 +244,7 @@ describe('muted gateway realtime keepalive', () => {
     { modelId: 'cindy/realtime' },
     { modelId: 'qwen-audio-3.1-realtime-flash' },
     { protocol: 'qwen-audio-realtime' as const, gateway: false },
+    { protocol: 'qwen-audio-realtime' as const, gateway: true },
     { protocol: 'glm-realtime' as const, gateway: false },
     { protocol: 'gemini-live' as const, gateway: false },
     { gateway: false },
@@ -254,10 +263,10 @@ describe('muted gateway realtime keepalive', () => {
 
   // 生产入口：RealtimeVoiceSession接收服务端帧；最小失败输入是空更新被拒，
   // 不能误断通话或继续重发，也不能吞掉其他请求的错误；tier: unit。
-  it('disables a rejected keepalive without swallowing unrelated errors', async () => {
+  it.each(routes)('disables a rejected keepalive for $modelId without swallowing unrelated errors', async (route) => {
     vi.useFakeTimers();
     try {
-      const { session, socket, receive, emit } = await muteKeepaliveFixture();
+      const { session, socket, receive, emit } = await muteKeepaliveFixture(route);
       session.setMuted(true);
       await vi.advanceTimersByTimeAsync(25_000);
       const { event_id } = JSON.parse(socket.send.mock.calls[0][0]);
@@ -266,7 +275,8 @@ describe('muted gateway realtime keepalive', () => {
       expect(socket.send).toHaveBeenCalledOnce();
       expect(emit).not.toHaveBeenCalled();
       receive({ type: 'error', error: { type: 'invalid_request_error', event_id: 'other_request' } });
-      expect(emit).toHaveBeenCalledWith({ type: 'error', text: '' });
+      expect(emit).toHaveBeenCalledWith(route.gatewayNative
+        ? { type: 'realtime-request-rejected' } : { type: 'error', text: '' });
     } finally {
       vi.useRealTimers();
     }
