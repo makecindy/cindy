@@ -1849,6 +1849,7 @@ interface ElectronAPI {
         ghostId: string;
         ghostName: string;
         iconDataUrl?: string;
+        title?: string;
         body: string;
         confirmText: string | null;
         cancelText: string | null;
