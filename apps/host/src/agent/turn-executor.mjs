@@ -856,18 +856,39 @@ export function createTurnExecutor(deps) {
     return rows;
   }
 
-  async function closeRuntime(id, onlyIfCurrent = false) {
-    const maker = deps.getMaker();
-    const session = maker.getSession(id);
-    const turn = turns.get(id);
+  function releaseRuntimeBinding(id) {
     deps.interactions?.detach(id);
     releaseBinding(id);
     bindings.get(id)?.unsubscribe();
     bindings.delete(id);
     wireNotes.reset(id);
+  }
+
+  async function closeRuntime(id, onlyIfCurrent = false) {
+    const maker = deps.getMaker();
+    const session = maker.getSession(id);
+    const turn = turns.get(id);
+    releaseRuntimeBinding(id);
     if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
     else await maker.closeSession(id);
     if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
+  }
+
+  async function refreshRuntimeIfIdle(id) {
+    const maker = deps.getMaker();
+    const session = maker.getSession(id);
+    if (!session) return true;
+    if (session.hasStartedClosing() || (deps.interactions?.pending(id)?.length ?? 0) > 0) return false;
+    const turn = turns.get(id);
+    const closing = maker.closeSessionIfCurrent(session, 'runtime-refresh', { onlyIfIdle: true });
+    if (!session.hasStartedClosing()) {
+      await closing;
+      return false;
+    }
+    releaseRuntimeBinding(id);
+    await closing;
+    confirmLearnDrain(turn, session, histories.get(id), 'closed');
+    return true;
   }
 
   function bindTurnSession(id, session) {
@@ -1313,6 +1334,7 @@ export function createTurnExecutor(deps) {
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     resetWireNotes: id => wireNotes.reset(id),
     closeRuntime: id => closeRuntime(id),
+    refreshRuntimeIfIdle,
     boundSession: id => bindings.get(id)?.session,
     startGitBaseline,
     async beforeDispatchUserTurn(id, item, signal, prepareSnapshot) {
