@@ -1,14 +1,3 @@
-/**
- * Native confirmation and OS handoff for third-party custom URL schemes on Desktop.
- *
- * Security invariants:
- * - Re-validates every URL with `parseCustomExternalUrl` before prompting or opening.
- * - Unallowlisted schemes always show a native modal confirmation dialog with
- *   Cancel as default/cancel (fail closed), displaying the scheme and full target URL.
- * - `Always Allow <scheme>://` persists the normalized scheme to the main-process store.
- * - Never falls back to silent success when `shell.openExternal` rejects.
- */
-
 import { BrowserWindow, dialog, shell } from 'electron';
 import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
 import { t } from './i18n.desktop.js';
@@ -27,9 +16,6 @@ export interface CustomExternalUrlOpenResult {
 
 export interface OpenCustomExternalUrlDeps {
   parentWindow?: BrowserWindow | null;
-  /** Optional deadline budget in ms (used by MCP App `ui/open-link` grants so
-   *  an expired confirmation prompt never launches the external app after the
-   *  host has already timed out the link request). */
   timeoutMs?: number;
   isAllowed?: (scheme: string) => boolean;
   allowScheme?: (scheme: string) => void;
@@ -41,8 +27,6 @@ export interface OpenCustomExternalUrlDeps {
   translate?: (key: string, params?: Record<string, string>) => string;
 }
 
-/** Leave a small margin for `shell.openExternal` + `link-result` IPC to finish
- *  before the host's link authorization grant expires. */
 const GRANT_COMPLETION_BUFFER_MS = 500;
 
 function defaultTranslate(key: string, params?: Record<string, string>): string {
@@ -62,7 +46,6 @@ async function defaultShowMessageBox(
   if (focused && !focused.isDestroyed()) {
     return dialog.showMessageBox(focused, options);
   }
-  // On macOS, MessageBoxOptions.signal only dismisses sheets attached to a parent window.
   const fallbackWindow =
     BrowserWindow.getAllWindows().find((win) => !win.isDestroyed() && win.isVisible()) ??
     BrowserWindow.getAllWindows().find((win) => !win.isDestroyed());
@@ -72,10 +55,6 @@ async function defaultShowMessageBox(
   return dialog.showMessageBox(options);
 }
 
-/**
- * Open a validated third-party custom URL scheme via OS handler, prompting the
- * user via native dialog on first use unless the scheme is already allowlisted.
- */
 export async function openCustomExternalUrl(
   url: string,
   deps: OpenCustomExternalUrlDeps = {},
@@ -127,7 +106,6 @@ export async function openCustomExternalUrl(
         ...(controller ? { signal: controller.signal } : {}),
       });
       if (controller) {
-        // Suppress late unhandled rejections if the timeout wins while the dialog is still closing.
         dialogPromise.catch(() => undefined);
         const raced = await new Promise<
           | { expired: true }
@@ -186,13 +164,6 @@ export async function openCustomExternalUrl(
   }
 }
 
-/**
- * Unified external link opener for MCP App `ui/open-link`:
- * - `http:` / `https:` opens directly via `shell.openExternal`.
- * - Valid third-party custom URL schemes go through `openCustomExternalUrl`,
- *   throwing explicit `MCP_APP_*` error codes on cancel/block/failure so the
- *   calling MCP App never sees silent success.
- */
 export async function openMcpAppExternalLink(
   url: string,
   deps: OpenCustomExternalUrlDeps = {},

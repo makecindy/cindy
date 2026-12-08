@@ -1,16 +1,3 @@
-/**
- * custom-url-schemes-settings-store — user-managed allowlist of third-party
- * custom URL schemes (e.g. `eudic`, `obsidian`, `anki`, `pab`).
- *
- * File: <userData>/custom-url-schemes-settings.json
- *
- * Defaults:
- *  - allowedSchemes: []
- *
- * Dangerous and internal schemes are always rejected by
- * `@cindy/maker-shared/custom-url-scheme` on both read and write.
- */
-
 import { app } from 'electron';
 import path from 'node:path';
 import {

@@ -70,7 +70,6 @@ function CustomUrlSchemesRow() {
       const res = await api.get();
       setSchemes(res.allowedSchemes);
     } catch {
-      /* keep current state */
     }
   }, []);
 

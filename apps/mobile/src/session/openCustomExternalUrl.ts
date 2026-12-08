@@ -1,6 +1,5 @@
 import { Alert, Linking, type AlertButton, type AlertOptions } from 'react-native';
 import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
-// App bootstrap initializes this instance; importing '@/i18n' pulls in react-i18next at module load.
 import i18n from 'i18next';
 import {
   addMobileAllowedCustomUrlScheme,
@@ -16,8 +15,6 @@ export interface MobileCustomUrlOpenResult {
 }
 
 export interface OpenCustomExternalUrlMobileDeps {
-  /** Optional deadline budget in ms (used by MCP App `ui/open-link` grants so
-   *  a late tap after grant expiry never launches the external app). */
   timeoutMs?: number;
   isAllowed?: (scheme: string) => Promise<boolean>;
   allowScheme?: (scheme: string) => Promise<unknown>;
@@ -77,11 +74,6 @@ function promptConfirmCustomScheme(
   });
 }
 
-/**
- * Open a validated third-party custom URL scheme on Mobile with native
- * confirmation on first use, persistent allowlist support, and explicit error
- * feedback if the target app is not installed or fails to launch.
- */
 export async function openCustomExternalUrlMobile(
   url: string,
   deps: OpenCustomExternalUrlMobileDeps = {},
@@ -115,7 +107,6 @@ export async function openCustomExternalUrlMobile(
       try {
         await allowScheme(parsed.scheme);
       } catch {
-        /* Still proceed with opening once if persistence fails. */
       }
     }
   }

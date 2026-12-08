@@ -4254,7 +4254,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   openExternal: (url: string): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('shell:open-external', url),
-  // Open validated third-party custom URL scheme with native confirmation + allowlist
   openCustomExternal: (
     url: string,
   ): Promise<{ ok: boolean; status: 'opened' | 'cancelled'; scheme?: string }> =>

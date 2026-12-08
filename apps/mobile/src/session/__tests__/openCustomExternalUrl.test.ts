@@ -21,10 +21,6 @@ vi.mock('i18next', () => ({
 import { parseMobileMarkdownInlines } from '../messageMarkdown';
 import { openCustomExternalUrlMobile } from '../openCustomExternalUrl';
 
-// Basis: Issue #12251 mobile Markdown parsing and confirmation/allowlist flow for custom URL schemes.
-// Gap: Mobile Markdown stripped third-party schemes and had no confirmation/failure handling.
-// Minimal failing input: `[cut back](eudic://dict/cut%20back)`, `[Intranet](pab://internal.corp/a)`, `file:///etc/passwd`.
-// Tier: unit.
 describe('mobile custom URL scheme support', () => {
   it('parses valid third-party custom URL scheme links in Markdown while ignoring blocked schemes', () => {
     expect(parseMobileMarkdownInlines('[cut back](eudic://dict/cut%20back)')).toEqual([
@@ -33,7 +29,6 @@ describe('mobile custom URL scheme support', () => {
     expect(parseMobileMarkdownInlines('[Intranet](pab://internal.corp.example/app?q=1)')).toEqual([
       { type: 'link', text: 'Intranet', url: 'pab://internal.corp.example/app?q=1' },
     ]);
-    // Regression (PR #14023 P2): explicit Markdown links must preserve trailing punctuation.
     expect(parseMobileMarkdownInlines('[查词](eudic://dict/hello!)')).toEqual([
       { type: 'link', text: '查词', url: 'eudic://dict/hello!' },
     ]);
@@ -56,7 +51,6 @@ describe('mobile custom URL scheme support', () => {
     const openURL = vi.fn().mockResolvedValue(undefined);
     const allowScheme = vi.fn().mockResolvedValue(undefined);
 
-    // Cancel
     const cancelled = await openCustomExternalUrlMobile('eudic://dict/cut%20back', {
       isAllowed: async () => false,
       allowScheme,
@@ -69,7 +63,6 @@ describe('mobile custom URL scheme support', () => {
     expect(openURL).not.toHaveBeenCalled();
     expect(allowScheme).not.toHaveBeenCalled();
 
-    // Open Once
     const once = await openCustomExternalUrlMobile('pab://internal.corp.example/path', {
       isAllowed: async () => false,
       allowScheme,
@@ -82,7 +75,6 @@ describe('mobile custom URL scheme support', () => {
     expect(openURL).toHaveBeenCalledWith('pab://internal.corp.example/path');
     expect(allowScheme).not.toHaveBeenCalled();
 
-    // Always Allow
     const always = await openCustomExternalUrlMobile('obsidian://open?vault=Notes', {
       isAllowed: async () => false,
       allowScheme,
@@ -123,10 +115,6 @@ describe('mobile custom URL scheme support', () => {
     expect(openURL).not.toHaveBeenCalled();
   });
 
-  // Basis: PR #14023 P1 review — late tap after MCP App grant expiry must not launch the app.
-  // Gap: Mobile Alert.alert cannot be dismissed programmatically, so late taps must be ignored.
-  // Minimal failing input: `openCustomExternalUrlMobile('eudic://dict/cut%20back', { timeoutMs: 25 })` + late tap.
-  // Tier: unit.
   it('returns expired on timeoutMs expiry and ignores late Alert taps', async () => {
     const allowScheme = vi.fn().mockResolvedValue(undefined);
     const openURL = vi.fn().mockResolvedValue(undefined);
@@ -143,17 +131,12 @@ describe('mobile custom URL scheme support', () => {
     });
 
     expect(res).toEqual({ ok: false, status: 'expired', scheme: 'eudic' });
-    // Simulate user tapping "Always Allow" after the grant already timed out.
     lateAlwaysAllow?.();
     await Promise.resolve();
     expect(allowScheme).not.toHaveBeenCalled();
     expect(openURL).not.toHaveBeenCalled();
   });
 
-  // Basis: Android Alert.alert can be dismissed via hardware back / outside tap.
-  // Gap: Without onDismiss handling, dismissing the confirmation dialog left the promise pending.
-  // Minimal failing input: openCustomExternalUrlMobile('eudic://dict/cut%20back') dismissed via options.onDismiss.
-  // Tier: unit.
   it('resolves cancelled when the native alert is dismissed without pressing a button', async () => {
     const openURL = vi.fn().mockResolvedValue(undefined);
     const res = await openCustomExternalUrlMobile('eudic://dict/cut%20back', {

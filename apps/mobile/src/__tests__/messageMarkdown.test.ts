@@ -2223,10 +2223,6 @@ it('uses rendered nested-prefix offsets when quoting text with an emoji', () => 
 });
 
 describe('custom URL scheme Markdown links', () => {
-  // Basis: PR #14023 P2 review — explicit [label](url) custom scheme links must preserve trailing punctuation.
-  // Gap: Previously matchCustomSchemeLink ran trimUrlPunctuation, truncating ! and . from explicit URLs.
-  // Minimal failing input: [查词](eudic://dict/hello!) and [笔记](obsidian://open?file=Daily.).
-  // Tier: unit.
   it('preserves trailing punctuation in explicit custom URL scheme Markdown links', () => {
     const blocks = parseMobileMarkdown('[查词](eudic://dict/hello!) 和 [笔记](obsidian://open?file=Daily.)');
     const first = blocks[0];
@@ -2238,10 +2234,6 @@ describe('custom URL scheme Markdown links', () => {
     ]);
   });
 
-  // Basis: Issue #12251 custom URL scheme parsing in Mobile chat Markdown with hard-blocked scheme exclusion.
-  // Gap: No messageMarkdown parser tests covered third-party custom schemes vs blocked/image links.
-  // Minimal failing input: [cut back](eudic://dict/cut%20back), [Prisma](pab://example.com/help), [bad](smb://host/share).
-  // Tier: unit.
   it('parses valid third-party custom schemes and ignores blocked schemes or image syntax', () => {
     const blocks = parseMobileMarkdown(
       '[cut back](eudic://dict/cut%20back) [Prisma](pab://example.com/help) [bad](smb://host/share) [msdt](ms-msdt://id/PCWDiagnostic) [js](javascript://alert) ![img](eudic://dict/hello)',

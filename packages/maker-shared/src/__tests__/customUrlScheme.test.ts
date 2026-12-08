@@ -7,10 +7,6 @@ import {
   validateCustomUrlSchemeInput,
 } from '../customUrlScheme';
 
-// Basis: Issue #12251 custom URL scheme security boundary.
-// Gap: Shared parser/allowlist validation across Desktop and Mobile had no tests.
-// Minimal failing input: `eudic://dict/cut%20back`, `pab://internal.example.com/a`, `file:///etc/passwd`, `ms-msdt://...`.
-// Tier: unit.
 describe('customUrlScheme', () => {
   it.each([
     ['eudic://dict/cut%20back', 'eudic', 'eudic://dict/cut%20back'],

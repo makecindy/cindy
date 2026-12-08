@@ -336,10 +336,6 @@ describe('classifyMarkdownLinkTarget', () => {
     });
   });
 
-  // Basis: Issue #12251 third-party custom URL scheme classification in Desktop chat Markdown.
-  // Gap: Custom schemes like eudic://, obsidian://, anki://, pab:// were previously plain-text.
-  // Minimal failing input: `eudic://dict/cut%20back`, `pab://internal.corp/path`, `smb://host/share`.
-  // Tier: unit.
   it('classifies valid third-party custom URL schemes as custom-external while blocking dangerous schemes', () => {
     expect(classifyMarkdownLinkTarget('eudic://dict/cut%20back')).toEqual({
       kind: 'custom-external',

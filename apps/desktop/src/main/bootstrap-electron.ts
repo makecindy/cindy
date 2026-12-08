@@ -7582,9 +7582,6 @@ const registerIpcHandlers = () => {
     },
   );
 
-  // Open a validated third-party custom URL scheme (e.g. eudic://, obsidian://,
-  // anki://, pab://) via native user confirmation + allowlist. Hard-blocked
-  // schemes, embedded credentials, and untrusted senders are rejected fail-closed.
   ipcMain.handle(
     'shell:open-custom-external',
     async (event: Electron.IpcMainInvokeEvent, url: unknown) => {

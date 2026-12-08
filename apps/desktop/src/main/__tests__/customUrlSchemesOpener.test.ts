@@ -4,10 +4,6 @@ import {
   openMcpAppExternalLink,
 } from '../custom-url-schemes-opener.js';
 
-// Basis: Issue #12251 desktop native confirmation + allowlist + MCP App openLink error boundary.
-// Gap: Custom URL scheme prompt, fail-closed cancel, allowlist bypass, and error propagation had no tests.
-// Minimal failing input: `eudic://dict/cut%20back`, `pab://internal.corp/app`, `ms-msdt://id/PCWDiagnostic`.
-// Tier: unit.
 describe('custom-url-schemes-opener', () => {
   const translate = (key: string, params?: Record<string, string>) =>
     params ? `${key}:${JSON.stringify(params)}` : key;
@@ -155,10 +151,6 @@ describe('custom-url-schemes-opener', () => {
     expect(openExternal).toHaveBeenCalledWith('https://example.com/docs');
   });
 
-  // Basis: PR #14023 P1 review — confirmation dialog must coordinate with MCP App link grant deadline.
-  // Gap: Late confirmation after grant expiry could launch external app while host already failed the RPC.
-  // Minimal failing input: `openMcpAppExternalLink('eudic://dict/cut%20back', { timeoutMs: 25 })` with delayed confirm.
-  // Tier: unit.
   it('aborts confirmation and refuses to open external app once grant timeoutMs expires', async () => {
     const allowScheme = vi.fn();
     const openExternal = vi.fn().mockResolvedValue(undefined);
@@ -169,8 +161,6 @@ describe('custom-url-schemes-opener', () => {
         new Promise((resolve) => {
           capturedSignal = options.signal;
           options.signal?.addEventListener('abort', () => {
-            // Even if a platform dialog resolves with "Always Allow" on abort,
-            // the opener must still reject as expired and never launch the app.
             resolve({ response: 2, checkboxChecked: false });
           });
         }),
@@ -207,10 +197,6 @@ describe('custom-url-schemes-opener', () => {
     expect(openExternal).not.toHaveBeenCalled();
   });
 
-  // Basis: PR #14023 P1 review — opener must not hang or launch if platform dialog ignores AbortSignal.
-  // Gap: Without racing AbortSignal against showMessageBox, a dialog that ignores signal keeps waiting past expiry.
-  // Minimal failing input: openMcpAppExternalLink('eudic://dict/cut%20back', { timeoutMs: 25 }) with non-aborting dialog.
-  // Tier: unit.
   it('rejects immediately on timeoutMs expiry even if showMessageBox ignores AbortSignal and resolves late', async () => {
     const allowScheme = vi.fn();
     const openExternal = vi.fn().mockResolvedValue(undefined);
@@ -234,7 +220,6 @@ describe('custom-url-schemes-opener', () => {
       }),
     ).rejects.toThrow('MCP_APP_LINK_NOT_AUTHORIZED');
 
-    // Simulate user clicking "Always Allow" after the grant has already expired.
     resolveLateDialog({ response: 2, checkboxChecked: false });
     await Promise.resolve();
     expect(allowScheme).not.toHaveBeenCalled();
