@@ -4,8 +4,11 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 
 import type { DbClient } from '../localDb/client/DbClient';
+import { hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/current';
 import { messages, sessions } from '../localDb/schema';
+import { tx } from '../localDb/worker/opHandlers/tx.js';
+import { createSessionActionRuntime } from '../maker-ipc/sessionActionRuntime.js';
 import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind';
 import type { RewindCommitArgs } from '../localDb/client/tx/types';
 
@@ -51,11 +54,12 @@ const fakeSession: FakeSession = {
   previewRewindFiles: vi.fn(async () => ({ canRewind: true, filesChanged: [] })),
 };
 
-const closeSessionMock = vi.fn(async (_sessionId: string) => undefined);
+let liveSession: FakeSession | undefined;
+const closeSessionMock = vi.fn(async (_sessionId: string) => { liveSession = undefined; });
 
 vi.mock('../maker-host/index.js', () => ({
   getMaker: () => ({
-    getSession: () => fakeSession,
+    getSession: () => liveSession,
     getSessionMeta: async () => ({ sdkSessionId: fakeSession.sdkSessionId }),
     closeSession: closeSessionMock,
   }),
@@ -93,6 +97,7 @@ function insertSession(over: { clearedAt?: number | null; agentKind?: string } =
     .values({
       id: 'sess-1',
       title: 'demo',
+      status: 'active',
       workingDir: '/work',
       model: 'gpt-5.4',
       agentKind: over.agentKind ?? 'codex',
@@ -139,6 +144,7 @@ const oldAnchorMeta = JSON.stringify({
 
 beforeEach(() => {
   fakeSession.agentKind = 'codex';
+  liveSession = fakeSession;
   sqlite = new Database(':memory:');
   for (const table of [sessions, messages]) {
     const { name, columns } = getTableConfig(table);
@@ -414,6 +420,43 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
 });
 
 describe('editing the latest message sent before the task changed engines', () => {
+  it.each(['codex', 'pi'] as const)('%s can rewind again before resending', async (agentKind) => {
+    fakeSession.agentKind = agentKind;
+    insertSession({ agentKind });
+    insertMessage({ id: 'earlier', role: 'user', createdAt: 1000, content: '"earlier question"' });
+    insertMessage({ id: 'target', role: 'user', createdAt: 2000 });
+    insertMessage({ id: 'switch', role: 'agent_switch', createdAt: 3000 });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+    const load = async () => await client.drizzle.select().from(sessions).get();
+    const resume = vi.fn(async () => fakeSession);
+    const prepare = createSessionActionRuntime({
+      getLive: () => liveSession,
+      load,
+      ownerGeneration: () => 1,
+      hasPendingMessageRewind,
+      resume,
+      close: async () => {},
+      holdsPendingRewind: () => false,
+    });
+
+    await expect(prepare('sess-1', 'rewind')).resolves.toBe(fakeSession);
+    await commitRewindAtMessage('sess-1', 'target', { requireLatestUser: true });
+    await prepare.release('sess-1', { rewindCommitted: true });
+    expect(await load()).toMatchObject({ agentKind, sdkSessionId: null });
+
+    await expect(prepare('sess-1', 'rewind')).resolves.toBeNull();
+    await expect(previewRewindAtMessage('sess-1', 'earlier')).resolves.toMatchObject({
+      canRewind: true, conversationOnly: true,
+    });
+    await commitRewindAtMessage('sess-1', 'earlier', { requireLatestUser: true });
+    expect(await load()).toMatchObject({ agentKind, sdkSessionId: null });
+    const remaining = sqlite.prepare("SELECT client_id FROM messages WHERE rewind_at IS NULL").all();
+    expect(remaining).toEqual([]);
+    expect(resume).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { agent: 'claude-code', dbAgentKind: 'cc', boundary: 'agent_switch' },
     { agent: 'pi', dbAgentKind: 'pi', boundary: 'agent_switch' },

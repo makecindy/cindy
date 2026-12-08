@@ -2,6 +2,7 @@ import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 
 import { getDbClient } from '../localDb/client/current';
+import { hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
 import { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { scheduleNativeHistoryBackupCleanup } from '../remote-agent/controller/nativeHistoryBackup.js';
 import { assertTaskActionCurrent, runTaskActionRewindBoundary } from '../maker-ipc/taskActionAuthorization.js';
@@ -220,6 +221,7 @@ async function loadRewindContext(
   const maker = getMaker();
   const makerSession = maker.getSession(sessionId);
   let detached = false;
+  let detachedResetEngine: 'codex' | 'pi' | undefined;
   let detachedRow: {
     agentKind: string | null;
     sdkSessionId: string | null;
@@ -233,13 +235,20 @@ async function loadRewindContext(
         sdkSessionId: sessions.sdkSessionId,
         workingDir: sessions.workingDir,
         remoteHostId: sessions.remoteHostId,
+        clearedAt: sessions.clearedAt,
       })
       .from(sessions)
       .where(eq(sessions.id, sessionId))
       .limit(1);
     const detachedClaude = row?.agentKind === 'cc' && !activeSdkSessionId(row.sdkSessionId ?? undefined);
     const detachedAcp = row?.agentKind === 'acp';
-    if (!detachedClaude && !detachedAcp) {
+    if (
+      row?.sdkSessionId === null && (row.agentKind === 'codex' || row.agentKind === 'pi') &&
+      await hasPendingMessageRewind(sessionId, row.clearedAt)
+    ) {
+      detachedResetEngine = row.agentKind;
+    }
+    if (!detachedClaude && !detachedAcp && !detachedResetEngine) {
       throw rewindError(
         'NO_LIVE_QUERY',
         '任务运行环境未能恢复，无法回退',
@@ -259,9 +268,7 @@ async function loadRewindContext(
         : makerSession.agentKind === 'acp'
           ? 'acp'
           : 'claude-code'
-    : detachedRow?.agentKind === 'acp'
-      ? 'acp'
-      : 'claude-code';
+    : detachedResetEngine ?? (detachedRow?.agentKind === 'acp' ? 'acp' : 'claude-code');
 
   let [target] = await db
     .select({
@@ -324,7 +331,7 @@ async function loadRewindContext(
           and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
           eq(messages.role, 'context_rebuild'),
         );
-  const [boundaryAfterTarget] = await db
+  const [boundaryAfterTarget] = detachedResetEngine ? [] : await db
     .select({ rowid: messageRowid })
     .from(messages)
     .where(
@@ -339,7 +346,7 @@ async function loadRewindContext(
     )
     .limit(1);
 
-  if (agentKind === 'acp' || boundaryAfterTarget) {
+  if (agentKind === 'acp' || detachedResetEngine || boundaryAfterTarget) {
     const tailTurns = await loadTailUserTurns(sessionId, target);
     const targetStillVisible = tailTurns.some((row) => row.rowid === target.rowid);
     if (!targetStillVisible) {
