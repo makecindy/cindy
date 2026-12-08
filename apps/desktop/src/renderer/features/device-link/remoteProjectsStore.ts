@@ -34,6 +34,7 @@ interface DeviceShard {
   loadedStatuses: Set<RemoteSessionStatus>;
   completeStatuses: Set<RemoteSessionStatus>;
   scheduleIndex?: ReadonlyMap<string, AutomationScheduleSessionInfo>;
+  filteredScheduleIndex?: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   scheduleBindings?: ReadonlyMap<string, ScheduleBinding[]>;
 }
 
@@ -86,13 +87,25 @@ function recomputeScheduleIndex(): void {
   const nextFailedRows = new Set<string>();
   for (const shard of shards.values()) {
     const optimisticReadRunIds = remoteScheduleReadQueue.getOptimisticallyReadRunIds(shard.deviceId);
-    for (const [id, rawInfo] of shard.scheduleIndex ?? []) {
-      const info = filterScheduleSessionInfoWithOptimisticReads(rawInfo, optimisticReadRunIds);
-      next.set(id, info);
-      const row = sessionRowKey({ id, deviceLinkDeviceId: shard.deviceId });
-      if (info.hasUnreadRun) nextUnreadRows.add(row);
-      if (info.hasUnreadFailedRun) nextFailedRows.add(row);
+    const prevFiltered = shard.filteredScheduleIndex;
+    let nextFiltered: Map<string, AutomationScheduleSessionInfo> | undefined;
+    if (shard.scheduleIndex) {
+      nextFiltered = new Map();
+      for (const [id, rawInfo] of shard.scheduleIndex) {
+        const computed = filterScheduleSessionInfoWithOptimisticReads(rawInfo, optimisticReadRunIds);
+        const prev = prevFiltered?.get(id);
+        const info =
+          prev && (prev === computed || JSON.stringify(prev) === JSON.stringify(computed))
+            ? prev
+            : computed;
+        nextFiltered.set(id, info);
+        next.set(id, info);
+        const row = sessionRowKey({ id, deviceLinkDeviceId: shard.deviceId });
+        if (info.hasUnreadRun) nextUnreadRows.add(row);
+        if (info.hasUnreadFailedRun) nextFailedRows.add(row);
+      }
     }
+    shard.filteredScheduleIndex = nextFiltered;
   }
   if (JSON.stringify([...next]) !== JSON.stringify([...mergedScheduleIndex]))
     mergedScheduleIndex = next;
@@ -717,12 +730,7 @@ const actions = {
   getSessionScheduleInfo(sessionId: string, origin?: string | null): AutomationScheduleSessionInfo | undefined {
     const deviceId = origin === undefined ? sessionDeviceIndex.get(sessionId) : origin;
     if (!deviceId) return undefined;
-    const raw = shards.get(deviceId)?.scheduleIndex?.get(sessionId);
-    if (!raw) return undefined;
-    return filterScheduleSessionInfoWithOptimisticReads(
-      raw,
-      remoteScheduleReadQueue.getOptimisticallyReadRunIds(deviceId),
-    );
+    return shards.get(deviceId)?.filteredScheduleIndex?.get(sessionId);
   },
   markScheduleRunsReadOptimistically(
     deviceId: string,
@@ -839,6 +847,7 @@ const actions = {
       connectionStatus,
       sessions: nextSessions,
       scheduleIndex: existing?.scheduleIndex,
+      filteredScheduleIndex: existing?.filteredScheduleIndex,
       scheduleBindings: existing?.scheduleBindings,
       loadedStatuses,
       completeStatuses,
