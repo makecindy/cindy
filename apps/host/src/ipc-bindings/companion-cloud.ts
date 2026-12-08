@@ -105,7 +105,7 @@ export function createHostCompanionCloudReadPort(deps: CompanionCloudReadDeps) {
           throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed; retry the companion read');
       };
       try {
-        return await read(runtime, { signal: ctx.signal, assertCurrent: assertAuthorized, assertWritable, registerReplyCheck: ctx.registerReplyCheck });
+        return await read(runtime, { signal: ctx.signal, assertCurrent: assertAuthorized, assertWritable, registerReplyCheck: ctx.registerReplyCheck, onReplyFinished: ctx.onReplyFinished });
       } catch (error) {
         assertCurrent();
         const status = (error as { status?: unknown } | null)?.status;
