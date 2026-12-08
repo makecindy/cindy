@@ -19933,6 +19933,7 @@
       "taskInfo": {
         "harness": "Harness 圖示",
         "project": "專案圖示",
+        "projectPinnedHint": "置頂始終顯示",
         "projectName": "專案名稱",
         "automation": "自動化圖示",
         "teammate": "夥伴頭像",

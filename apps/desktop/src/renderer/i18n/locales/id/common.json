@@ -20019,6 +20019,7 @@
       "taskInfo": {
         "harness": "Ikon Harness",
         "project": "Ikon proyek",
+        "projectPinnedHint": "Selalu tampil di Sematan",
         "projectName": "Nama proyek",
         "automation": "Ikon otomatisasi",
         "teammate": "Foto profil Rekan",

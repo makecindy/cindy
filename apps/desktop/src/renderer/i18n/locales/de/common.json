@@ -20036,6 +20036,7 @@
       "taskInfo": {
         "harness": "Harness-Symbol",
         "project": "Projektsymbol",
+        "projectPinnedHint": "In Angeheftet immer sichtbar",
         "projectName": "Projektname",
         "automation": "Automatisierungssymbol",
         "teammate": "Avatar des Freundes",
