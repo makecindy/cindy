@@ -2641,10 +2641,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     name: string;
     avatarUrl: string | null;
   }> => ipcRenderer.invoke('profile:get-state'),
-  profileChooseAvatar: (): Promise<{
+  profileChooseAvatar: (owner: DataOwnerPushStamp): Promise<{
     canceled: boolean;
     previewDataUrl?: string;
-  }> => ipcRenderer.invoke('profile:choose-avatar'),
+  }> => ipcRenderer.invoke('profile:choose-avatar', owner),
   profileUpdate: (params: {
     name: string | null;
     avatar:
@@ -6896,6 +6896,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:companion-cloud:transcript', botId, before),
     getCompanionHomeChoices: (botId: string): Promise<import('../shared/companionCloud').CompanionHomeChoices> =>
       ipcRenderer.invoke('maker:companion-cloud:home-choices', botId),
+    setCompanionCloudSync: (
+      botId: string,
+      enabled: boolean,
+      options?: import('../shared/companionCloud').CompanionCloudSyncOptions,
+    ): Promise<import('../shared/companionCloud').CompanionCloudActionResult> =>
+      ipcRenderer.invoke('maker:companion-cloud:set-sync', botId, enabled, options),
     listCindyCopies: (): Promise<import('../shared/companionCloud').CompanionCindyCopy[]> =>
       ipcRenderer.invoke('maker:companion-cloud:cindy-copies'),
     mergeCindy: (keepBotId: string, fromBotIds: string[]): Promise<import('../shared/companionCloud').CompanionMergeResult> =>
@@ -7699,6 +7705,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
     ): Promise<import('@cindy/maker-core').ContextUsageData> =>
       ipcRenderer.invoke('maker:get-context-usage', sessionId, createOpts),
+
+    getContextBreakdown: (
+      sessionId: string,
+      opts?: { reportedContextTokens?: number; reportedContextWindow?: number },
+    ): Promise<import('../shared/contextBreakdown.js').ContextBreakdownResult | null> =>
+      ipcRenderer.invoke('maker:get-context-breakdown', sessionId, opts),
 
     getSessionTurnActive: (sessionId: string): Promise<{ inTurn: boolean }> =>
       ipcRenderer.invoke('maker:session:turn-active', sessionId),

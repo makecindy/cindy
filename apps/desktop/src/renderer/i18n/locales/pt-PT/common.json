@@ -1522,6 +1522,7 @@
     "openPermissionInNewWindow": "Abrir noutra janela"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Foi atingido o limite de terminais em execução. Feche um terminal em execução e tente novamente.",
     "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
     "DEVICE_LINK_NOT_CONNECTED": "A ligação remota não está pronta. Verifique a sua rede e tente novamente.",
@@ -3068,7 +3069,8 @@
           "zoomOut": "Reduzir",
           "exportFailed": "Não foi possível exportar o avatar ajustado"
         }
-      }
+      },
+      "myQrCode": "O meu código QR"
     },
     "contactChange": {
       "phone": {
@@ -12685,6 +12687,7 @@
       "processExited": "O processo terminou (código {{code}})",
       "processKilled": "O processo foi terminado (sinal {{signal}})",
       "restart": "Reiniciar",
+      "capacityReached": "Foi atingido o limite de terminais em execução. Feche um terminal em execução e tente novamente.",
       "shellNotFound": "Shell não encontrada: {{detail}}",
       "spawnFailed": "Falha ao iniciar o terminal: {{detail}}",
       "restoreFailed": "Não foi possível restaurar a saída do terminal.",
@@ -15091,6 +15094,30 @@
         "backupFailed": "Não foi possível guardar uma cópia do perfil original. A correção não foi aplicada. Verifique o espaço livre e tente novamente.",
         "saveFailed": "O amigo ainda não foi restaurado. As suas alterações continuam aqui; tente novamente.",
         "reload": "Recarregar"
+      },
+      "sync": {
+        "label": "Sincronização na nuvem",
+        "onHint": "Guarda uma cópia das conversas, do perfil e das memórias na nuvem para continuar noutro computador ou quando este estiver offline",
+        "offHint": "Funciona só neste computador. As conversas e o perfil nunca passam pela nuvem",
+        "clearing": "Só neste computador · A apagar o que ficou na nuvem…",
+        "cleared": "Só neste computador · O que ficou na nuvem foi apagado",
+        "clearAction": "Apagar o que ficou na nuvem",
+        "offTitle": "Desativar a sincronização na nuvem de «{{name}}»?",
+        "offDescription": "{{name}} vai funcionar só neste computador. As conversas, o perfil, as memórias e as Skills deixam de ser enviados; os seus outros dispositivos acedem-lhe pela ligação entre dispositivos.",
+        "offDescriptionClear": "{{name}} vai funcionar só neste computador. As conversas, o perfil, as memórias e as Skills deixam de ser enviados; os seus outros dispositivos acedem-lhe pela ligação entre dispositivos. Os ficheiros anexados às mensagens só serão removidos por completo quando o servidor o permitir.",
+        "offLimits": "Enquanto estiver desativada, {{name}} não pode entrar em conversas de grupo nem mudar de computador, e os seus outros dispositivos não o veem quando este computador estiver offline.",
+        "offClear": "Apagar também as conversas e o perfil que já estão na nuvem",
+        "offConfirm": "Desativar",
+        "onTitle": "Ativar a sincronização na nuvem de «{{name}}»?",
+        "onDescription": "O perfil, as memórias e as Skills são enviados de novo. Só as conversas a partir de agora são sincronizadas.",
+        "onConfirm": "Ativar",
+        "clearTitle": "Apagar o que a nuvem guardou de «{{name}}»?",
+        "clearDescription": "Apaga as conversas, o perfil, as memórias e as Skills guardados na nuvem. Os registos deste computador mantêm-se. Os ficheiros anexados às mensagens só serão removidos por completo quando o servidor o permitir.",
+        "clearConfirm": "Apagar",
+        "notHere": "A sincronização na nuvem só pode ser alterada no computador onde {{name}} funciona",
+        "offline": "Não foi possível ligar à nuvem. Tente novamente mais tarde",
+        "stillClearing": "Ainda a apagar o que ficou na nuvem. Volte a ativar a sincronização quando terminar",
+        "failed": "Não foi possível alterar a sincronização na nuvem de {{name}}. Tente novamente mais tarde"
       }
     },
     "market": {
@@ -19615,6 +19642,14 @@
       "untitled": "Tarefa sem título",
       "startedOne": "Iniciada",
       "handedToOne": "Entregue a",
+      "orcaHandedTo": "Atribuído a",
+      "orcaSeparator": ", ",
+      "orcaAnd": " e ",
+      "orcaUnnamed_one": "{{count}} Worker sem nome",
+      "orcaUnnamed_many": "{{count}} Workers sem nome",
+      "orcaUnnamed_other": "{{count}} Workers sem nome",
+      "orcaMore": "{{count}} Workers no total",
+      "orcaCollapse": "Mostrar menos",
       "status": {
         "running": "Em execução",
         "needsAction": "A aguardar por si",
@@ -19776,7 +19811,19 @@
       "costHint": "Uma janela maior contém mais conteúdo e pode custar mais.",
       "technical": "Detalhes técnicos",
       "auto": "Compactação automática",
-      "autoHelp": "O Codex compacta automaticamente o contexto perto do limiar de compactação."
+      "autoHelp": "O Codex compacta automaticamente o contexto perto do limiar de compactação.",
+      "breakdownTitle": "Distribuição",
+      "breakdownEstimated": "Estimado",
+      "breakdownTopItems": "Principais itens",
+      "breakdownNote": "Os valores por categoria e os principais itens são estimados a partir do histórico local. O total de tokens é comunicado pelo runtime do modelo.",
+      "breakdownCategoryUser": "Utilizador",
+      "breakdownCategoryAssistant": "Assistente",
+      "breakdownCategoryTools": "Ferramentas",
+      "breakdownCategoryMedia": "Multimédia",
+      "breakdownCategoryUnattributed": "Não atribuído",
+      "breakdownTruncatedBadge": "Truncado",
+      "breakdownTruncatedNote": "Algumas saídas de ferramentas guardadas foram truncadas e são estimadas parcialmente; o uso restante em execução é apresentado em Não atribuído.",
+      "breakdownJumpHint": "Ir para a mensagem no chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Janela de contexto da tarefa",
@@ -27260,7 +27307,32 @@
     "keepEditing": "Continuar a editar",
     "discard": "Descartar",
     "colors": {
-      "default": "Predefinida (seguir tema)"
+      "default": "Predefinida (seguir tema)",
+      "soft": "Suaves",
+      "vivid": "Vivas",
+      "gradient": "Gradiente",
+      "peach": "Pêssego",
+      "apricot": "Alperce",
+      "butter": "Manteiga",
+      "lime": "Lima",
+      "mint": "Menta",
+      "aqua": "Água",
+      "sky": "Céu",
+      "periwinkle": "Pervinca",
+      "lilac": "Lilás",
+      "orchid": "Orquídea",
+      "sakura": "Sakura",
+      "rosy": "Rosado",
+      "gradient-sunset": "Pôr do sol",
+      "gradient-glow": "Crepúsculo",
+      "gradient-grape": "Uva",
+      "gradient-ocean": "Oceano",
+      "gradient-forest": "Floresta",
+      "gradient-lime": "Lima",
+      "gradient-rainbow": "Arco-íris",
+      "gradient-holo": "Holográfico",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Diretórios do projeto",
     "directoriesHint": "Aplica-se a todas as tarefas deste projeto a partir do próximo turno. Os diretórios específicos de cada tarefa são mantidos.",
