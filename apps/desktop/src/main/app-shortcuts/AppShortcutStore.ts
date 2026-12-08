@@ -101,25 +101,39 @@ export class AppShortcutStore {
   inspectHost() { return this.hostFile().inspect(); }
 
   async commitHost(overrides: AppShortcutOverrides, editableIds: readonly AppShortcutId[], options: OverrideSettingsCommitOptions) {
+    const { receipt, applicationFailed } = await this.commitOverridesAtomic(previous => {
+      const next = { ...previous };
+      for (const id of editableIds) delete next[id];
+      Object.assign(next, overrides);
+      for (const [id, combo] of Object.entries(overrides)) {
+        if (!isAppShortcutId(id) || !editableIds.includes(id)) throw new Error('Shortcut unavailable');
+        const reason = this.validateOverride(id, combo, next);
+        if (reason) throw new Error(`Shortcut ${reason}`);
+      }
+      return next;
+    }, options);
+    return { ...receipt, applicationFailed };
+  }
+
+  private async commitOverridesAtomic(
+    select: (previous: AppShortcutOverrides) => AppShortcutOverrides | null,
+    options?: OverrideSettingsCommitOptions,
+  ) {
     const file = this.hostFile();
     let applicationFailed = false;
+    let written = false;
     // Publish before releasing the file lock so a later edit can't be overwritten by a stale snapshot.
     file.onChanged(() => {
+      written = true;
       this.overrides = normalizeAppShortcutOverrides(file.read().overrides, this.options.platform);
       const snapshot = { ...this.overrides };
       try { this.options.onChanged?.(snapshot); } catch { applicationFailed = true; }
       for (const listener of this.changeListeners) { try { listener(snapshot); } catch { applicationFailed = true; } }
     });
-    const result = await file.commitAtomic(state => {
+    const receipt = await file.commitAtomic(state => {
       const previous = (state.value.overrides ?? {}) as AppShortcutOverrides;
-      const current = { ...previous };
-      for (const id of editableIds) delete current[id];
-      Object.assign(current, overrides);
-      for (const [id, combo] of Object.entries(overrides)) {
-        if (!isAppShortcutId(id) || !editableIds.includes(id)) throw new Error('Shortcut unavailable');
-        const reason = this.validateOverride(id, combo, current);
-        if (reason) throw new Error(`Shortcut ${reason}`);
-      }
+      const current = select(previous);
+      if (!current) return {};
       return {
         ...(Object.keys(current).length ? { set: { version: 1, overrides: current } } : { clear: ['version', 'overrides'] }),
         prepareWrite: () => {
@@ -129,7 +143,7 @@ export class AppShortcutStore {
         },
       };
     }, options);
-    return { ...result, applicationFailed };
+    return { receipt, applicationFailed, written };
   }
 
   /** main 内部订阅 (如菜单重建); 返回取消订阅函数。 */
@@ -256,9 +270,8 @@ export class AppShortcutStore {
         return out;
       },
       applyPatch: async (select) => {
-        let writtenOverrides: AppShortcutOverrides | null = null;
-        await this.hostFile().updateAtomic((state) => {
-          const current = normalizeAppShortcutOverrides(state.value.overrides, this.options.platform);
+        const { written } = await this.commitOverridesAtomic(previous => {
+          const current = normalizeAppShortcutOverrides(previous, this.options.platform);
           const customizedHere: Record<string, unknown> = {};
           for (const [id, combo] of Object.entries(current)) {
             if (combo !== undefined) customizedHere[id] = combo === null ? null : { ...combo };
@@ -272,18 +285,9 @@ export class AppShortcutStore {
             next[id as AppShortcutId] = rawCombo === null ? null : normalizeAppShortcutCombo(rawCombo)!;
             changed = true;
           }
-          if (!changed) return null;
-          writtenOverrides = next;
-          return { version: 1, overrides: next };
-        }, { preserveDefaults: true });
-        if (!writtenOverrides) return false;
-        this.overrides = writtenOverrides;
-        const snapshot = { ...(writtenOverrides as AppShortcutOverrides) };
-        try { this.options.onChanged?.(snapshot); } catch { /* menu refresh must not fail a saved write */ }
-        for (const listener of this.changeListeners) {
-          try { listener(snapshot); } catch { /* listener failure must not fail a saved write */ }
-        }
-        return true;
+          return changed ? next : null;
+        });
+        return written;
       },
     };
   }

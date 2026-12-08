@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppShortcutOverrides } from '../../../shared/appShortcuts';
 import { nativeShortcutSettings } from '../../host-settings/additionalShortcuts';
-import { getAppShortcutStore, registerAppShortcutIpc } from '../index';
+import { appShortcutsPortableSettings, getAppShortcutStore, registerAppShortcutIpc } from '../index';
 import { registerGlobalAppShortcuts } from '../registerGlobalAppShortcuts';
 import { VoiceInputDataStore, voiceInputDataStore } from '../../voice-input/VoiceInputDataStore.js';
 
@@ -206,6 +206,44 @@ describe('desktop global shortcuts', () => {
     expect.soft(native.keys.get('F20')).toBe(externalOwner);
     native.keys.get('F17')?.();
     expect(showMainWindow).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the working default and file when migration imports an externally owned key', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    const external = vi.fn();
+    native.keys.set('F20', external);
+    const file = path.join(native.directory, 'app-shortcuts.v1.json');
+    const original = fs.readFileSync(file, 'utf8');
+    await expect(appShortcutsPortableSettings.applyPatch(() => ({
+      'show-main-window': key('F20'),
+    }))).rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect(snapshot().overrides['show-main-window']).toBeUndefined();
+    expect(native.keys.get('F20')).toBe(external);
+    if (process.platform !== 'linux') {
+      native.keys.get(process.platform === 'darwin' ? 'Alt+Command+C' : 'Ctrl+Alt+C')!();
+      expect(showMainWindow).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('reserves a migrated key through disk replacement and releases it on failure', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    const apply = (code: string) => appShortcutsPortableSettings.applyPatch(() => ({
+      'show-main-window': key(code),
+    }));
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      expect(native.keys.has('F19')).toBe(true);
+      throw new Error('disk full');
+    });
+    await expect(apply('F19')).rejects.toThrow('disk full');
+    expect(native.keys.has('F19')).toBe(false);
+    expect(disk()['show-main-window']).toBeUndefined();
+    expect(await apply('F19')).toBe(true);
+    expect(await apply('F20')).toBe(false);
+    expect(disk()['show-main-window']).toEqual(key('F19'));
+    native.keys.get('F19')!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+    expect(native.keys.has('F20')).toBe(false);
   });
 
   it('releases the candidate on host write failure and allows a later retry', async () => {
