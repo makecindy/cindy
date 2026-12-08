@@ -13,6 +13,7 @@ import {
   providerSyncFileName,
   providerUseRecordFileName,
 } from '../../../desktop/src/main/provider-sync/providerSyncStorage.js';
+import { createProviderUse } from '../../../desktop/src/main/provider-sync/providerUseCore.js';
 import { createProviderUseRecorder } from '../../../desktop/src/main/provider-sync/providerUseRecorderCore.js';
 
 type ChatRequest = (
@@ -125,24 +126,17 @@ export function createHostProviderUse(ports: {
     log: ports.log,
     now: () => Date.now(),
   });
-  let offLocalChange: (() => void) | null = null;
+  const use = createProviderUse({
+    sync: ports.sync,
+    recorder,
+    onLocalChange: listener => ports.onLocalChange(listener),
+  });
   return {
-    start() {
-      if (offLocalChange) return;
-      ports.sync.start();
-      recorder.start();
-      offLocalChange = ports.onLocalChange(() => recorder.schedule());
-    },
-    stop() {
-      offLocalChange?.();
-      offLocalChange = null;
-      recorder.stop();
-      ports.sync.stop();
-    },
+    start: () => use.start(),
+    stop: () => use.stop(),
     resumed(missed) {
       try {
-        ports.sync.resumed(missed);
-        recorder.schedule();
+        use.resumed(missed);
       } catch {
         ports.log.warn('provider use could not resume');
       }

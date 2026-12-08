@@ -22,6 +22,7 @@ import {
   desktopProviderSyncEndpoint,
 } from './providerSync.desktop.js';
 import { createProviderUseRecordFileStorage, providerUseRecordFileName } from './providerSyncStorage.js';
+import { createProviderUse } from './providerUseCore.js';
 import { createProviderUseRecorder } from './providerUseRecorderCore.js';
 
 const log = desktopMakerLogger.child('provider-use');
@@ -57,23 +58,26 @@ const desktopProviderUseRecorder = createProviderUseRecorder({
   now: () => Date.now(),
 });
 
-let started = false;
+const desktopProviderUse = createProviderUse({
+  sync: desktopProviderSync,
+  recorder: desktopProviderUseRecorder,
+  onLocalChange(changed) {
+    const offs = [
+      onLocalProvidersChanged(changed),
+      onActiveCatalogChanged(changed),
+      onProviderDisableChange(changed),
+      onRemoteProviderAccessChanged(changed),
+      onPluginEnginesChanged(changed),
+      onAppSessionStable(() => desktopProviderUseResumed(false)),
+    ];
+    return () => { for (const off of offs) off(); };
+  },
+});
 
 export function startDesktopProviderUse(): void {
-  if (started) return;
-  started = true;
-  desktopProviderSync.start();
-  desktopProviderUseRecorder.start();
-  const changed = () => desktopProviderUseRecorder.schedule();
-  onLocalProvidersChanged(changed);
-  onActiveCatalogChanged(changed);
-  onProviderDisableChange(changed);
-  onRemoteProviderAccessChanged(changed);
-  onPluginEnginesChanged(changed);
-  onAppSessionStable(() => desktopProviderUseResumed(false));
+  desktopProviderUse.start();
 }
 
 export function desktopProviderUseResumed(missed: boolean): void {
-  desktopProviderSync.resumed(missed);
-  desktopProviderUseRecorder.schedule();
+  desktopProviderUse.resumed(missed);
 }

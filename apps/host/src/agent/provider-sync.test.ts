@@ -11,6 +11,7 @@ import { configureOwnerContext } from '../../../desktop/src/main/ownerContext.js
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createHostAccountPreferenceRequest, createHostProviderSync, createHostProviderUse } from './provider-sync.js';
 
+const SWITCH = 'CINDY_PROVIDER_SYNC';
 const ENDPOINT = 'https://chat.invalid';
 const LIST = 'providers.index.v1';
 const HOST = 'host-device';
@@ -24,7 +25,14 @@ function relay(id: string): { view: ProviderView; config: CustomProviderConfig }
   };
 }
 
-function profile(t: TestContext) {
+function profile(t: TestContext, switchedOn = true) {
+  const flip = (value: string | undefined) => {
+    if (value === undefined) delete process.env[SWITCH];
+    else process.env[SWITCH] = value;
+  };
+  const inherited = process.env[SWITCH];
+  flip(switchedOn ? '1' : undefined);
+  t.after(() => flip(inherited));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-provider-sync-'));
   const settle = async () => {
     for (let quiet = 0; quiet < 3;) {
@@ -267,6 +275,20 @@ test('records what this Host has once it is started, and again when something he
   await p.pass(2 * MINUTE);
   assert.deepEqual([p.local.looked, p.local.named, p.asked.length], before);
   assert.deepEqual(p.listed(), ['relay', 'second']);
+});
+
+test('takes no part while the switch is not set: nothing is read here, asked of the account, saved or listened to', async t => {
+  const p = profile(t, false);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { use, sync } = p.recording();
+  use.start();
+  use.resumed(true);
+  sync.notifyPreferenceChanged(LIST);
+  p.local.changed();
+  await p.pass(3 * 60 * MINUTE, 10_000);
+  assert.deepEqual([p.local.looked, p.local.named, p.asked, p.local.listeners.size], [0, 0, [], 0]);
+  assert.deepEqual(fs.readdirSync(p.root), []);
+  assert.equal(sync.snapshot().phase, 'off');
 });
 
 test('sends nothing that says where an API provider connects, what it offers or what it goes by on this Host', async t => {
