@@ -41,6 +41,7 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
   const drawn = node != null && !showSource;
   const canvas = result.ok && !result.themed && mode === 'dark' ? lightColors.surfaceElevated : undefined;
   const intrinsicWidth = info.width ?? (result.ok ? Number(result.viewBox.split(' ')[2]) : 0);
+  const maxWidth = intrinsicWidth > 0 ? Math.max(intrinsicWidth, 64) : undefined;
 
   const copy = async () => {
     try {
@@ -73,20 +74,28 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
           accessibilityLabel={result.ok ? result.alt ?? t('message.svg.viewOriginal') : undefined}
           disabled={!interactive}
           onPress={() => setViewerOpen(true)}
-          style={[styles.frame, { borderColor: colors.border }, canvas ? { backgroundColor: canvas } : null]}
+          style={[styles.frame, { borderColor: colors.border }]}
           testID="message.svgDrawing"
         >
-          <AnswerVector
-            node={node}
-            palette={palette}
-            rawColors
-            style={{
-              width: '100%',
-              maxWidth: intrinsicWidth > 0 ? Math.max(intrinsicWidth, 64) : undefined,
-              maxHeight: 480,
-              alignSelf: 'center',
-            }}
-          />
+          {canvas ? (
+            <View
+              style={[
+                styles.canvas,
+                { backgroundColor: canvas, borderColor: colors.border },
+                maxWidth ? { maxWidth: maxWidth + spacing.sm * 2 } : null,
+              ]}
+              testID="message.svgCanvas"
+            >
+              <AnswerVector node={node} palette={palette} rawColors style={{ width: '100%', maxHeight: 480 }} />
+            </View>
+          ) : (
+            <AnswerVector
+              node={node}
+              palette={palette}
+              rawColors
+              style={{ width: '100%', maxWidth, maxHeight: 480, alignSelf: 'center' }}
+            />
+          )}
         </Pressable>
       ) : (
         source
@@ -233,6 +242,13 @@ const styles = StyleSheet.create({
     borderRadius: radius.container,
     padding: spacing.md,
     overflow: 'hidden',
+  },
+  canvas: {
+    width: '100%',
+    alignSelf: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.container,
+    padding: spacing.sm,
   },
   note: { marginTop: spacing.xs },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, marginTop: spacing.xs },

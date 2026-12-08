@@ -96,6 +96,7 @@ export const MarkdownSvgBlock = memo(function MarkdownSvgBlock({ raw, open = fal
   const intrinsicWidth = info?.width ?? Number(result?.ok ? result.viewBox.split(' ')[2] : 0);
   const label = result?.ok ? result.alt : undefined;
   const canvas = drawn && result?.ok && !result.themed && isDark ? SVG_LIGHT_CANVAS : undefined;
+  const maxWidth = intrinsicWidth > 0 ? Math.max(intrinsicWidth, 64) : undefined;
 
   return (
     <div data-chat-svg-block className="group relative my-3">
@@ -112,19 +113,24 @@ export const MarkdownSvgBlock = memo(function MarkdownSvgBlock({ raw, open = fal
             }
           }}
           aria-label={t('chat.svg.viewOriginal')}
-          data-svg-canvas={canvas ? 'light' : undefined}
           className={cn(frame, 'flex cursor-zoom-in justify-center overflow-hidden p-4')}
-          style={canvas ? { backgroundColor: canvas } : undefined}
         >
-          <RichVectorSvg
-            node={node}
-            label={label}
-            rawColors
-            style={{
-              maxWidth: intrinsicWidth > 0 ? `${Math.max(intrinsicWidth, 64)}px` : undefined,
-              maxHeight: '60vh',
-            }}
-          />
+          {canvas ? (
+            <div
+              data-svg-canvas="light"
+              className="w-full rounded-xl border border-[var(--msg-tool-card-border)] p-3"
+              style={{ backgroundColor: canvas, maxWidth: maxWidth ? `${maxWidth + 26}px` : undefined }}
+            >
+              <RichVectorSvg node={node} label={label} rawColors style={{ maxHeight: '60vh' }} />
+            </div>
+          ) : (
+            <RichVectorSvg
+              node={node}
+              label={label}
+              rawColors
+              style={{ maxWidth: maxWidth ? `${maxWidth}px` : undefined, maxHeight: '60vh' }}
+            />
+          )}
         </div>
       ) : (
         <pre

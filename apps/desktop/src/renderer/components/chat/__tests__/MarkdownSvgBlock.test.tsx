@@ -34,6 +34,7 @@ const LEGEND = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 20"><te
 
 const drawing = (container: HTMLElement) => container.querySelector('svg[data-chat-rich-svg]');
 const frameOf = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-chat-svg-drawing]')!;
+const canvasOf = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-svg-canvas]');
 
 describe('isOpenTrailingSvgFence', () => {
   it('is true only for the trailing svg fence that has not closed', () => {
@@ -65,27 +66,32 @@ describe('MarkdownSvgBlock', () => {
     expect(svg.querySelector('text')!.style.fill).toBe('rgb(0, 0, 0)');
   });
 
-  it('keeps original colors in both modes and puts a light canvas under them in dark mode', () => {
+  it('keeps original colors in both modes and wraps only the picture in a light canvas in dark mode', () => {
     const light = render(<MarkdownSvgBlock raw={FLOWCHART} />);
-    expect(frameOf(light.container).hasAttribute('data-svg-canvas')).toBe(false);
+    expect(canvasOf(light.container)).toBeNull();
     expect(frameOf(light.container).style.backgroundColor).toBe('');
     const lightRect = drawing(light.container)!.querySelector('rect')!.getAttribute('style');
     light.unmount();
     document.documentElement.classList.add('dark');
     const dark = render(<MarkdownSvgBlock raw={FLOWCHART} />);
-    expect(frameOf(dark.container).getAttribute('data-svg-canvas')).toBe('light');
-    expect(frameOf(dark.container).style.backgroundColor).toBe('rgb(253, 253, 248)');
+    const canvas = canvasOf(dark.container)!;
+    expect(canvas.getAttribute('data-svg-canvas')).toBe('light');
+    expect(canvas.style.backgroundColor).toBe('rgb(253, 253, 248)');
+    expect(canvas.className).toContain('rounded-xl');
+    expect(canvas.className).toContain('border-[var(--msg-tool-card-border)]');
+    expect(canvas.contains(drawing(dark.container))).toBe(true);
+    expect(frameOf(dark.container).style.backgroundColor).toBe('');
     expect(drawing(dark.container)!.querySelector('rect')!.getAttribute('style')).toBe(lightRect);
   });
 
   it('lets an svg that supports day and night follow the theme without a canvas', () => {
     document.documentElement.classList.add('dark');
     const icon = render(<MarkdownSvgBlock raw={ICON} />);
-    expect(frameOf(icon.container).hasAttribute('data-svg-canvas')).toBe(false);
+    expect(canvasOf(icon.container)).toBeNull();
     expect(drawing(icon.container)!.querySelector('path')!.getAttribute('style')).toContain('var(--text-primary)');
     icon.unmount();
     const schemed = render(<MarkdownSvgBlock raw={SCHEMED} />);
-    expect(frameOf(schemed.container).hasAttribute('data-svg-canvas')).toBe(false);
+    expect(canvasOf(schemed.container)).toBeNull();
     expect(drawing(schemed.container)!.querySelector('rect')!.style.fill).toBe('rgb(238, 238, 238)');
     schemed.unmount();
     document.documentElement.classList.remove('dark');

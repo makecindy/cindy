@@ -52,6 +52,35 @@ const broken = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><tit
 
 const drawing = (page) => page.locator('[data-chat-svg-block] svg[data-chat-rich-svg]');
 const frame = (page) => page.locator('[data-chat-svg-drawing]');
+const canvas = (page) => page.locator('[data-chat-svg-drawing] [data-svg-canvas]');
+async function checkCanvas(page, ui) {
+  if (ui.theme !== 'dark') {
+    assert.equal(await canvas(page).count(), 0, 'no canvas in light mode');
+    return;
+  }
+  assert.equal(await canvas(page).count(), 1, 'a light canvas in dark mode');
+  const look = await canvas(page).evaluate((node) => {
+    const style = getComputedStyle(node);
+    const card = getComputedStyle(node.closest('[data-chat-svg-drawing]'));
+    const box = node.getBoundingClientRect();
+    const outer = node.closest('[data-chat-svg-drawing]').getBoundingClientRect();
+    return {
+      background: style.backgroundColor,
+      border: style.borderTopColor,
+      borderWidth: style.borderTopWidth,
+      radius: style.borderTopLeftRadius,
+      cardBackground: card.backgroundColor,
+      inside: box.left > outer.left && box.right < outer.right && box.top > outer.top && box.bottom < outer.bottom,
+      wrapsPicture: !!node.querySelector('svg[data-chat-rich-svg]'),
+    };
+  });
+  assert.equal(look.background, 'rgb(253, 253, 248)');
+  assert.notEqual(look.cardBackground, look.background, 'the card itself stays dark');
+  assert.notEqual(look.border, look.background, 'the canvas edge is visible');
+  assert.equal(look.borderWidth, '1px');
+  assert.notEqual(look.radius, '0px');
+  assert.ok(look.inside && look.wrapsPicture, 'the canvas only wraps the picture');
+}
 const fillOf = (locator) => locator.evaluate((node) => getComputedStyle(node).fill);
 const strokeOf = (locator) => locator.evaluate((node) => getComputedStyle(node).stroke);
 const sourceCode = (page) => page.locator('[data-chat-svg-block] code.language-svg');
@@ -157,7 +186,7 @@ export default {
     }
     await drawing(page).waitFor();
     if (ui.case === 'current-color' || ui.case === 'color-scheme') {
-      assert.equal(await frame(page).getAttribute('data-svg-canvas'), null, 'a day and night svg has no canvas');
+      assert.equal(await canvas(page).count(), 0, 'a day and night svg has no canvas');
       if (ui.case === 'current-color') {
         const text = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--text-primary').trim());
         const path = drawing(page).locator('path');
@@ -178,7 +207,7 @@ export default {
         ['rgb(63, 81, 181)', 'rgb(156, 39, 176)', 'rgb(0, 150, 136)'],
       );
       assert.equal(await strokeOf(drawing(page).locator('polyline').first()), 'rgb(63, 81, 181)');
-      assert.equal(await frame(page).getAttribute('data-svg-canvas'), ui.theme === 'dark' ? 'light' : null);
+      await checkCanvas(page, ui);
       await ui.capture('legend');
       return;
     }
@@ -204,9 +233,7 @@ export default {
     }
     assert.equal(await drawing(page).getAttribute('aria-label'), 'Order flow');
     assert.equal(await fillOf(drawing(page).locator('rect').first()), 'rgb(227, 242, 253)', 'original colors in every theme');
-    assert.equal(await frame(page).getAttribute('data-svg-canvas'), ui.theme === 'dark' ? 'light' : null);
-    if (ui.theme === 'dark')
-      assert.equal(await frame(page).evaluate((node) => getComputedStyle(node).backgroundColor), 'rgb(253, 253, 248)');
+    await checkCanvas(page, ui);
     assert.equal(await (await button(page, ui, 'chat.svg.viewImage')).count(), 0);
     await (await button(page, ui, 'chat.svg.viewSource')).click();
     await sourceCode(page).waitFor();

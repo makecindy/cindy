@@ -11,7 +11,20 @@ const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
 const vectors = vi.hoisted(() => [] as Array<Record<string, any>>);
 
 vi.mock('react-native', () => ({
-  View: ({ children, testID }: any) => <div data-testid={testID}>{children}</div>,
+  View: ({ children, testID, style }: any) => {
+    const flat = Object.assign({}, ...[style].flat(3).filter(Boolean));
+    return (
+      <div
+        data-testid={testID}
+        data-background={flat.backgroundColor}
+        data-border={flat.borderColor}
+        data-radius={flat.borderRadius}
+        data-padding={flat.padding}
+      >
+        {children}
+      </div>
+    );
+  },
   Pressable: ({ children, onPress, disabled, testID, style }: any) => (
     <button
       data-testid={testID}
@@ -38,10 +51,10 @@ vi.mock('lucide-react-native', () => Object.fromEntries(['Copy', 'Download', 'Gr
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => <span data-testid={testID}>{children}</span> }));
 vi.mock('@/theme', () => ({
-  useTheme: () => ({ colors: {}, mode: theme.mode }),
+  useTheme: () => ({ colors: { border: '#3a3a3a' }, mode: theme.mode }),
   lightColors: { surface: '#ffffff', surfaceElevated: '#fffffc', border: '#e5e5e5' },
   darkColors: { surface: '#111111' },
-  radius: {}, spacing: {}, textStyles: {},
+  radius: { container: 12 }, spacing: { xs: 4, sm: 8, md: 12 }, textStyles: {},
 }));
 vi.mock('@/session/PreviewChrome', () => ({
   PreviewHeader: ({ name, detail, onClose }: any) => (
@@ -164,26 +177,33 @@ describe('svgOriginalHtml', () => {
     expect(page).not.toMatch(/<script/i);
   });
 
-  it('keeps original colors in both modes and puts a light canvas under them in dark mode', async () => {
+  it('keeps original colors in both modes and wraps only the picture in a light canvas in dark mode', async () => {
     await render(drawable);
     expect(byId('message.svgDrawing')!.hasAttribute('data-background')).toBe(false);
+    expect(byId('message.svgCanvas')).toBeNull();
     const light = vectors.at(-1)!;
     expect(light.rawColors).toBe(true);
     expect(light.node.props.shapes[0]).toMatchObject({ fill: '#2563eb' });
     theme.mode = 'dark';
     await render(drawable);
-    expect(byId('message.svgDrawing')!.getAttribute('data-background')).toBe('#fffffc');
+    expect(byId('message.svgDrawing')!.hasAttribute('data-background')).toBe(false);
+    const canvas = byId('message.svgCanvas')!;
+    expect(canvas.getAttribute('data-background')).toBe('#fffffc');
+    expect(canvas.getAttribute('data-border')).toBe('#3a3a3a');
+    expect(canvas.getAttribute('data-radius')).toBe('12');
+    expect(canvas.getAttribute('data-padding')).toBe('8');
+    expect(canvas.querySelector('[data-testid="vector"]')).not.toBeNull();
     expect(vectors.at(-1)!.node.props.shapes).toEqual(light.node.props.shapes);
   });
 
   it('lets an svg that supports day and night follow the theme without a canvas', async () => {
     theme.mode = 'dark';
     await render('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 3 L21 21"/></svg>');
-    expect(byId('message.svgDrawing')!.hasAttribute('data-background')).toBe(false);
+    expect(byId('message.svgCanvas')).toBeNull();
     expect(vectors.at(-1)!.node.props.shapes[0]).toMatchObject({ stroke: 'primary' });
     const schemed = '<svg viewBox="0 0 10 10"><style>rect { fill: #111111 } @media (prefers-color-scheme: dark) { rect { fill: #eeeeee } }</style><rect width="5" height="5"/></svg>';
     await render(schemed);
-    expect(byId('message.svgDrawing')!.hasAttribute('data-background')).toBe(false);
+    expect(byId('message.svgCanvas')).toBeNull();
     expect(vectors.at(-1)!.node.props.shapes[0]).toMatchObject({ fill: '#eeeeee' });
     theme.mode = 'light';
     await render(schemed);
