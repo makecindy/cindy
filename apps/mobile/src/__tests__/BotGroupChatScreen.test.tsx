@@ -2598,7 +2598,8 @@ describe('group settings', () => {
     expect(byId('botGroup.settings')).not.toBeNull();
   }
 
-  it('acknowledges only the visible failure on the connected-computer route', async () => {
+  it('acknowledges only visible failure content on the connected-computer route', async () => {
+    h.platform.OS = 'android';
     const markFailureRead = vi.fn();
     Object.assign(h.chat, { server: false, verified: true, markFailureRead });
     const notices = [1, 2].map(epoch => message(`execution-failure:run:${epoch}`, epoch, {
@@ -2606,6 +2607,8 @@ describe('group settings', () => {
     }));
     const data = group({ serverBacked: true, supportsFailureNoticeRead: true, messages: notices });
     await render(data, 'ready', undefined, 'mac', 'g1', true);
+    const scrollTo = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y },
+      contentSize: { height: 1600 }, layoutMeasurement: { height: 500 } } });
     await act(async () => {
       h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
       for (const [index, notice] of notices.entries()) {
@@ -2613,7 +2616,10 @@ describe('group settings', () => {
       }
     });
     expect(markFailureRead).not.toHaveBeenCalled();
+    await act(async () => scrollTo(109));
     await render(data);
+    expect(markFailureRead).not.toHaveBeenCalled();
+    await act(async () => scrollTo(60));
     expect(markFailureRead.mock.calls).toEqual([[notices[0]!.id, notices[0]!.createdAt, notices[0]!.failureSourceMessageId]]);
   });
 
