@@ -146,6 +146,31 @@ describe('feishu ImChannelAdapter characterization', () => {
   scopeMocks.root = path.join(os.tmpdir(), 'xdt-feishu-adapter-test');
   scopeMocks.join = path.join;
 
+  it('restores only the bound companion group or topic on the connected bot', () => {
+    const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBe('g/oc_group');
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group:t:omt_thread')).toBe('g/oc_group/omt_thread');
+    for (const key of ['im:feishu:other:g:oc_group', 'im:feishu:cli_abc:dm:ou_owner', 'im:feishu:cli_abc:g:oc_group:bad']) {
+      expect(cold.connectedChatForLane?.('buddy', key)).toBeUndefined();
+    }
+    expect(cold.connectedChatForLane?.('other', 'im:feishu:cli_abc:g:oc_group')).toBeUndefined();
+    getStatus.mockReturnValueOnce({ kind: 'idle' });
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBeUndefined();
+  });
+
+  it('keeps private topics separate and restores only the original owner topic', () => {
+    const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
+    const scope = 'feishu-topic:om_root:omt_private:oc_private';
+    expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
+    expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
+    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
+    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
+    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
+    expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
+  });
+
   it('channel / source 恒为 feishu', () => {
     expect(adapter.channel).toBe('feishu');
     expect(adapter.sessions.source).toBe('feishu');

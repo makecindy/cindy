@@ -3068,7 +3068,8 @@
           "zoomOut": "Zoom arrière",
           "exportFailed": "Impossible d'exporter l'avatar ajusté"
         }
-      }
+      },
+      "myQrCode": "Mon QR code"
     },
     "contactChange": {
       "phone": {
@@ -4562,8 +4563,6 @@
           "apiKeyEditPlaceholder": "Inchangée (enregistrée)",
           "apiKeyHelp": "Facultatif. Laissez vide si vous gérez l'authentification via les en-têtes de requête.",
           "apiKeySaved": "Enregistrée",
-          "models": "Modèles",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "Nom affiché",
           "modelContextWindowPlaceholder": "Contexte (jetons)",
           "modelType": "Type de modèle",
@@ -5089,7 +5088,6 @@
       "wizard": {
         "title": "Ajouter un fournisseur",
         "titleWith": "Ajouter · {{name}}",
-        "closeAria": "Fermer",
         "stepPick": "Choisir le fournisseur",
         "stepConnect": "Connecter",
         "stepModels": "Choisir les modèles",
@@ -5103,14 +5101,12 @@
           "subscription": "Compte d'abonnement"
         },
         "groupApiKey": "Autres fournisseurs",
-        "groupCustom": "Personnalisé",
         "metaOAuth": "Compte d'abonnement",
         "metaApiKey": "Clé API",
         "metaNoAuth": "Local / auto-hébergé · sans authentification",
         "customAction": "Pas dans la liste ? Ajouter le vôtre",
         "oauthDesc": "Connectez-vous via votre navigateur. Aucune clé API requise.",
         "deviceOAuthDesc": "Autorisez l'accès sur la page de vérification du fournisseur avec un code d'appareil à usage unique",
-        "authorizeInBrowser": "Autoriser dans le navigateur",
         "authorizeWithDeviceCode": "Utiliser un code d'appareil",
         "copilot": {
           "hostLabel": "Type de compte GitHub",
@@ -8401,7 +8397,35 @@
         "activityTasksAndBackground_other": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées.",
         "activityBackgroundOnly": "Aucune tâche de conversation en cours, mais des commandes, générations ou exécutions planifiées en arrière-plan sont actives et seront arrêtées au redémarrage.",
         "activityTasksOnly_many": "{{count}} tâches sont actuellement en cours. Le redémarrage les mettra en pause temporairement ; vous pourrez les reprendre via « Continuer la tâche » après la mise à jour.",
-        "activityTasksAndBackground_many": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées."
+        "activityTasksAndBackground_many": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées.",
+        "cloudHost": {
+          "statusUpdating": "Mise à jour en cours",
+          "statusBlocked": "Mise à jour impossible pour l’instant",
+          "availableNote": "Mise à jour possible de {{current}} vers {{target}}. Le service d’arrière-plan de Cindy redémarre pendant environ 1 à 2 minutes.",
+          "availableNoteNoCurrent": "Mise à jour possible vers {{target}}. Le service d’arrière-plan de Cindy redémarre pendant environ 1 à 2 minutes.",
+          "updatingNote": "Mise à jour vers {{version}} en cours. Le service d’arrière-plan de Cindy va redémarrer. Vous pouvez fermer cette fenêtre.",
+          "updatingNoteNoVersion": "Mise à jour en cours. Le service d’arrière-plan de Cindy va redémarrer. Vous pouvez fermer cette fenêtre.",
+          "readFailed": "Impossible d’obtenir l’état de la mise à jour. Réessayez plus tard.",
+          "reasonNotRunning": "Démarrez l’hôte cloud pour le mettre à jour.",
+          "reasonNotDelivered": "La mise à jour sera possible une fois l’hôte cloud livré.",
+          "reasonExpired": "La période payée de l’hôte cloud est terminée. Renouvelez-la pour le mettre à jour.",
+          "reasonReleaseUnavailable": "La nouvelle version n’est pas disponible pour le moment. Réessayez plus tard.",
+          "reasonUnsupported": "Cet hôte cloud ne peut pas encore être mis à jour ici.",
+          "outcomeUpdated": "Mis à jour vers {{version}}.",
+          "outcomeAlreadyCurrent": "Déjà à jour.",
+          "outcomeBusy": "Une tâche était en cours, la mise à jour n’a donc pas eu lieu.",
+          "outcomeNotChanged": "La mise à jour n’a pas abouti. La version actuelle continue de fonctionner.",
+          "outcomeRolledBack": "La nouvelle version n’a pas démarré correctement ; la version précédente a été restaurée.",
+          "outcomeFailed": "La mise à jour a échoué. Réessayez plus tard.",
+          "outcomeUnreachable": "Impossible de joindre cet hôte cloud. Vérifiez qu’il est démarré, puis réessayez.",
+          "forceUpdate": "Mettre à jour quand même",
+          "confirmDescription": "Mise à jour de {{from}} vers {{to}}. Le service d’arrière-plan de Cindy redémarre pendant environ 1 à 2 minutes ; aucune mise à jour tant qu’une tâche est en cours.",
+          "confirmDescriptionNoCurrent": "Mise à jour vers {{to}}. Le service d’arrière-plan de Cindy redémarre pendant environ 1 à 2 minutes ; aucune mise à jour tant qu’une tâche est en cours.",
+          "forceConfirmDescription": "Le service d’arrière-plan de Cindy redémarre immédiatement et les tâches en cours sont interrompues.",
+          "toastUnavailable": "Mise à jour impossible pour l’instant. Vérifiez à nouveau, puis réessayez.",
+          "toastResultUnknown": "La mise à jour a peut-être déjà été demandée. Consultez le résultat dans un instant.",
+          "toastFailed": "Impossible de demander la mise à jour. Réessayez plus tard."
+        }
       },
       "remotePowerControl": "Autoriser la mise en veille et le redémarrage à distance",
       "remotePowerControlHint": "Désactivé par défaut pour éviter toute interruption accidentelle. Une fois activé, les autres appareils de votre compte peuvent demander la mise en veille ou le redémarrage de cet ordinateur après confirmation. Wake-on-LAN fonctionne sans activer cette option.",
@@ -10223,6 +10247,8 @@
         "agentModelPreferencesDetail": "Peut lire les modèles favoris et récemment utilisés sur cet ordinateur, y compris l’effort de raisonnement et Fast, et ajouter, modifier ou retirer des favoris. Les modifications apparaissent aussi dans le sélecteur de modèle de Cindy. Les modèles choisis dans le plugin ne sont pas ajoutés aux récents. Les modèles de vos autres ordinateurs ou partagés avec vous ne sont pas inclus, et aucun identifiant n’est transmis.",
         "harnesses": "Fournit des moteurs d'exécution : {{names}}",
         "harnessesDetail": "Dans vos tâches, peut lire et écrire dans le répertoire de travail, exécuter des commandes et utiliser les mêmes outils de Cindy que Pi intégré.",
+        "byokModelRelay": "Utiliser les modèles BYOK de l’entreprise : {{names}}",
+        "byokModelRelayDetail": "Ces moteurs de tâches peuvent utiliser via Cindy les modèles BYOK que votre entreprise a configurés pour vous. L’utilisation est comptabilisée dans la tâche en cours. Le plugin ne reçoit pas la clé.",
         "runtimeDefaultOn": "Activé par défaut pour toutes les tâches de cet ordinateur",
         "runtimeDefaultOnDetail": "Dans toutes les tâches de cet ordinateur, il peut lire et ajuster ce qui est envoyé au modèle, y compris l'invite système et l'historique de la conversation. En cas d'erreur ou de dépassement de délai, la requête est envoyée telle quelle. Il cesse de s'appliquer lorsque vous désactivez ou désinstallez le plugin.",
         "agentErrand": "Créer des tâches, effectuer du travail et lire les résultats",
@@ -15018,6 +15044,7 @@
       "switchDescription": "Désormais, {{name}} s'exécute sur « {{device}} », et l'historique de conversation suit. Les répertoires de travail, les connexions et les fichiers locaux restent sur leur ordinateur actuel.",
       "switchAction": "Déplacer vers « {{device}} »",
       "switched": "{{name}} s'exécute désormais sur « {{device}} »",
+      "operationResultUnknown": "Le résultat n’a pas pu être confirmé. Actualisez l’état du compagnon avant de réessayer.",
       "switchConflict": "L'ordinateur principal de {{name}} a déjà changé, il n'a donc pas été déplacé",
       "switchOffline": "Connexion impossible. L'ordinateur principal de {{name}} n'a pas changé",
       "switchFailed": "Impossible de déplacer {{name}} vers « {{device}} »",
@@ -16300,6 +16327,7 @@
         },
         "agent": {
           "completedNoText": "✅ Terminé (l'Agent n'a rien dit pendant ce tour)",
+          "deliveryUnconfirmed": "La remise dans Feishu n’a pas pu être confirmée. Le résultat reste dans cette tâche. Vérifiez le chat d’origine et l’accusé de réception avant tout nouvel envoi.",
           "runtimeError": "⚠️ L'Agent a rencontré un problème : {{error}}",
           "sendInternalError": "❌ Erreur interne : {{error}}",
           "apiKeyMissing": "⚠️ La Cindy AI Key n'est pas encore configurée~\nConnectez Cindy AI dans l'app de bureau, sous Paramètres → Fournisseurs, puis relancez-moi",
@@ -18350,6 +18378,7 @@
       "sharedTurnBusy": "Message non envoyé. L'ordinateur qui exécute l'Agent traite encore le message précédent. Réessayez dans un instant.",
       "sharedTurnStopped": "Message non envoyé. L'ordinateur qui exécute l'Agent l'a arrêté avant l'envoi.",
       "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
+      "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
       "retryTitle": "Renvoyer le dernier message",
@@ -19594,6 +19623,14 @@
       "untitled": "Tâche sans titre",
       "startedOne": "Lancée",
       "handedToOne": "Confiée à",
+      "orcaHandedTo": "Confié à",
+      "orcaSeparator": ", ",
+      "orcaAnd": " et ",
+      "orcaUnnamed_one": "{{count}} Worker sans nom",
+      "orcaUnnamed_many": "{{count}} Workers sans nom",
+      "orcaUnnamed_other": "{{count}} Workers sans nom",
+      "orcaMore": "{{count}} Workers au total",
+      "orcaCollapse": "Afficher moins",
       "status": {
         "running": "En cours d'exécution",
         "needsAction": "Attend votre action",

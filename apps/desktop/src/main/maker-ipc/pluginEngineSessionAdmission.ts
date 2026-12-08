@@ -7,6 +7,7 @@ import {
   type ModelDisableOverrides,
 } from '@cindy/model-providers';
 import type { PluginHarness } from '../cindy-brain/pluginHarnesses.js';
+import { isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import type { SessionOpenBody } from '../localDb/sessionOpening.js';
 import { SessionModelUnavailableError } from './sessionExecutionSelection.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -19,6 +20,7 @@ import {
   parseOfferedPluginEngines,
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  supportsPluginEngineHostProvider,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionModeId,
@@ -76,6 +78,9 @@ export function admitPluginEngineSession(
     throw new Error('插件引擎不能在 SSH 工作区里运行。请在新建任务时选择本机或你的另一台电脑。');
   }
   if (typeof body.agentDeviceId === 'string' && body.agentDeviceId.trim()) {
+    if (pluginEngineHostProviderIdFromProviderId(body.providerId)?.startsWith('byok-')) {
+      throw new SessionModelUnavailableError('插件引擎的企业 BYOK 模型仅能在本机使用。');
+    }
     return admitPluginEngineSessionElsewhere(body, isRemoteDisabled);
   }
   const harness = harnesses.find((item) => item.key === key.replace(/~[a-z0-9]{8}$/, ''));
@@ -99,7 +104,7 @@ export function admitPluginEngineSession(
   }
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(body.providerId);
   if (hostProviderId) {
-    if (!harness.hostModelRouting?.protocols.length) {
+    if (!supportsPluginEngineHostProvider(harness, hostProviderId, isXaiSubscriptionProviderId)) {
       throw new SessionModelUnavailableError(`${harness.name} 不支持绑定 Cindy 模型供应商，请重新选择模型或引擎。`);
     }
     const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : '';
@@ -159,7 +164,7 @@ export function admitDispatchedPluginEngineTarget(
   const engine = engines.find(item => item.key === pluginEngineKeyFromProviderId(target.providerId));
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(target.providerId);
   if (hostProviderId) {
-    if (!engine?.hostModelRouting?.protocols.length) {
+    if (!engine || !supportsPluginEngineHostProvider(engine, hostProviderId, isXaiSubscriptionProviderId)) {
       throw new Error('The selected plugin engine does not support host model routing');
     }
     if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
@@ -210,7 +215,7 @@ export function admitPluginEngineSwitchTarget(
   const model = target.model.trim() ? target.model : PLUGIN_ENGINE_DEFAULT_MODEL;
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(target.providerId);
   if (hostProviderId) {
-    if (!engine.hostModelRouting?.protocols.length) {
+    if (!supportsPluginEngineHostProvider(engine, hostProviderId, isXaiSubscriptionProviderId)) {
       throw new SessionModelUnavailableError(`${engine.name} 不支持通过 Cindy 宿主模型供应商运行。请重新选择执行引擎。`);
     }
     if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {

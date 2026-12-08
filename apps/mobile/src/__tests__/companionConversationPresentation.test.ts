@@ -372,3 +372,77 @@ it('attaches send_to_session receipts directly on ordinary task timelines and pr
     { sessionId: sharedLink, title: '共享原任务', created: false },
   ]);
 });
+
+it('keeps dispatch input cards separate from confirmed Orca receipts', () => {
+  const call = (i: number, toolName: string, input = {}, mcpToolName?: string) =>
+    row(`t${i}`, 'tool_use', { toolName, input, toolUseId: `call-${i}`, mcpToolName });
+  const result = (i: number, parent: number, payload: unknown) => ({
+    ...row(`r${i}`, 'tool_result', payload), toolUseId: `call-${parent}`,
+  });
+  const ok = (target_session_id: string) => ({ ok: true, target_session_id });
+  const items = attachCompanionStartedTasks(buildMobileMessageRenderItems([
+    row('u0', 'user', 'Please delegate'),
+    call(1, 'cindy_mcp_call_tool', { server: 'cindy_orca', tool: 'send_to_worker', args: { message: 'Run mobile tests' } }),
+    result(2, 1, { content: [{ type: 'text', text: JSON.stringify({ ...ok('a'), target_title: 'Worker · tester' }) }] }),
+    call(3, 'mcp__cindy_orca__call_tool', { name: 'create_workers' }),
+    result(4, 3, { ok: true, data: { results: [
+      { status: 'created', worker_session_id: 'b', role: 'developer', initial_task_state: 'delivered' },
+      { status: 'failed', worker_session_id: 'failed' },
+    ] } }),
+    call(5, 'send_to_worker'),
+    result(6, 5, ok('bare')),
+    call(7, 'Send', {}, 'mcp:third_party:send_to_worker'),
+    result(8, 7, ok('same-name')),
+    call(9, 'mcp__cindy_orca__send_to_worker'),
+    result(10, 99, ok('wrong-id')),
+    call(11, 'mcp:cindy_orca:send_to_worker'),
+    result(12, 11, { ok: false, target_session_id: 'failed' }),
+    call(13, 'mcp:cindy_orca:send_to_worker'),
+    result(14, 13, { isError: true, text: JSON.stringify(ok('wrapped-failure')) }),
+    row('a15', 'assistant', JSON.stringify(ok('forged')), { turnCompleted: true }),
+  ]));
+  expect(items.find(item => item.type === 'message' && item.message.kind === 'assistant')).toMatchObject({
+    message: { botStartedTasks: [
+      { sessionId: 'a', title: 'tester', orcaDispatch: true },
+      { sessionId: 'b', title: 'developer', orcaDispatch: true },
+    ] },
+  });
+  expect(items.some(item => item.type === 'message' && item.message.orcaCard?.body === 'Run mobile tests')).toBe(true);
+  expect(items.some(item => item.type === 'work_group' && item.children.some(child => child.type === 'tool_group'))).toBe(true);
+});
+
+
+it('adds known successes from a batch error and its same-turn wait, never from a later turn', () => {
+  const call = (n: number, name: string, input = {}) =>
+    row(`t${n}`, 'tool_use', { toolName: `mcp:cindy_orca:${name}`, input, toolUseId: `t${n}` });
+  const result = (n: number, callId: number, content: unknown) =>
+    ({ ...row(`r${n}`, 'tool_result', content), toolUseId: `t${callId}` });
+  const item = (id: string) => ({ worker_session_id: id, status: 'created', initial_task_state: 'queued' });
+  const waiting = (id: string) => ({ ok: true, status: 'in_progress', batch_id: id, results: [] });
+  const complete = (id: string, worker: string, status = 'completed') => ({ ok: true, creation_batches: [
+    { batch_id: id, status, results: [item(worker), { status: 'unknown', worker_session_id: 'unknown' }] },
+  ] });
+  const items = attachCompanionStartedTasks(buildMobileMessageRenderItems([
+    row('u0', 'user', 'Delegate'),
+    call(1, 'create_workers'),
+    result(2, 1, { isError: true, content: [{ type: 'text', text: JSON.stringify({
+      ok: false, errorCode: 'HOST_NOT_READY', data: { results: [
+        item('partial'), { status: 'failed', errorCode: 'HOST_NOT_READY' }, { status: 'skipped' },
+      ] },
+    }) }] }),
+    call(3, 'create_workers'), result(4, 3, waiting('slow')),
+    row('u5', 'user', 'Also run the smoke tests', { delivery: 'steer' }),
+    call(5, 'list_workers', { wait_for_batch: 'slow' }), result(6, 5, complete('different', 'wrong')),
+    call(7, 'list_workers', { wait_for_batch: 'slow' }), result(8, 7, complete('slow', 'already-queued', 'in_progress')),
+    call(9, 'list_workers', { wait_for_batch: 'slow' }), result(10, 9, complete('slow', 'before-interruption', 'interrupted')),
+    call(11, 'list_workers', { wait_for_batch: 'slow' }), result(12, 11, complete('slow', 'finished')),
+    call(13, 'create_workers'), result(14, 13, waiting('leftover')),
+    row('a15', 'assistant', 'Done', { turnCompleted: true }),
+    row('u16', 'user', 'Next'),
+    call(17, 'list_workers', { wait_for_batch: 'leftover' }), result(18, 17, complete('leftover', 'previous')),
+    row('a19', 'assistant', 'No new work', { turnCompleted: true }),
+  ]));
+  expect(items.flatMap(item => item.type === 'message' && item.message.botStartedTasks
+    ? [[item.message.source.id, item.message.botStartedTasks.map(task => task.sessionId)]] : []))
+    .toEqual([['a15', ['partial', 'already-queued', 'before-interruption', 'finished']]]);
+});

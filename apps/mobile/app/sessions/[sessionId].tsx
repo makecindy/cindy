@@ -11162,6 +11162,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
   }, [collab.team.workers, deviceId, deviceName, router, sessionId]);
 
+  const openOrcaWorker = useCallback((workerSessionId: string) => {
+    const worker = collab.team.workers.find(item => item.sessionId === workerSessionId);
+    if (worker) collab.openWorker(worker);
+    else openOriginSession(workerSessionId);
+  }, [collab.team.workers, collab.openWorker, openOriginSession]);
+
   const openSourceGroup = useCallback((group: { groupId: string; messageId?: string; threadRootId?: string }) => {
     if (isSharedTaskPeer(deviceId)) return;
     const id = group.groupId.trim();
@@ -12451,6 +12457,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onRetryImageDelivery={isSharedTaskPeer(deviceId) ? undefined : retryImageDelivery}
                     onOpenForkOrigin={forkOrigin ? openForkOrigin : undefined}
                     onOpenOriginSession={isSharedTaskPeer(deviceId) ? undefined : openOriginSession}
+                    orcaWorkers={collab.team.workers}
+                    onOpenOrcaWorker={isSharedTaskPeer(deviceId) ? undefined : openOrcaWorker}
                     onOpenSourceGroup={isSharedTaskPeer(deviceId) ? undefined : openSourceGroup}
                     viewerDeviceId={auth.deviceId}
                     onOpenSourceDevice={openSourceDevice}

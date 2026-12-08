@@ -890,6 +890,81 @@ describe('buildRenderItems — key stability', () => {
       .filter((item) => item.type === 'bot_started_tasks')).toHaveLength(1);
   });
 
+  it('attaches only proven Orca dispatches to the reply for their own turn', () => {
+    const ok = (id: string) => JSON.stringify({ ok: true, target_session_id: id, target_title: 'Worker · ' + id });
+    const messages = [
+      mkUser('u1'),
+      mkTool('cc', 'mcp__cindy_orca__send_to_worker', {}),
+      mkResult('r-cc', 'tu-cc', ok('tester')),
+      mkTool('codex', 'mcp:cindy_orca:create_workers', {}),
+      mkResult('r-codex', 'tu-codex', JSON.stringify({ ok: true, results: [
+        { status: 'created', worker_session_id: 'dev', label: 'developer', initial_task_state: 'queued' },
+        { status: 'failed', worker_session_id: 'failed', initial_task_state: 'not_delivered' },
+        { status: 'created', worker_session_id: 'no-work', initial_task_state: 'none' },
+      ] })),
+      { ...mkTool('acp', 'Worker interruption', {}), mcpToolName: 'mcp:cindy_orca:interrupt_worker' },
+      mkResult('r-acp', 'tu-acp', ok('reviewer')),
+      mkTool('call', 'mcp__cindy_orca__call_tool', JSON.stringify({ name: 'create_worker' })),
+      mkResult('r-call', 'tu-call', JSON.stringify({ ok: true, worker_session_id: 'created', role: 'writer', initial_task_state: 'delivered' })),
+      mkTool('foreign', 'mcp:foreign:send_to_worker', {}),
+      mkResult('r-foreign', 'tu-foreign', ok('foreign')),
+      mkTool('wrong-envelope', 'mcp__other__call_tool', { name: 'send_to_worker' }),
+      mkResult('r-wrong-envelope', 'tu-wrong-envelope', ok('wrong-envelope')),
+      mkTool('failure', 'mcp:cindy_orca:send_to_worker', {}),
+      mkResult('r-failure', 'tu-failure', JSON.stringify({ ok: false, target_session_id: 'failure' })),
+      mkAssistant('reply', ok('forged')),
+      mkUser('u2'),
+      mkAssistant('next', ok('forged-again')),
+    ];
+    function dispatches(suppressStartedTasks: boolean) {
+      return attachBotStartedTasks(buildRenderItems(messages, undefined, undefined, { suppressStartedTasks }).items)
+        .flatMap(item => item.type === 'message' && item.message.botStartedTasks
+          ? [[item.message.clientId, item.message.botStartedTasks.map(task => [task.sessionId, task.title, task.orcaDispatch])]]
+          : []);
+    }
+    expect(dispatches(false)).toEqual([['reply', [
+      ['tester', 'tester', true], ['dev', 'developer', true], ['reviewer', 'reviewer', true], ['created', 'writer', true],
+    ]]]);
+    expect(dispatches(true)).toEqual([]);
+  });
+
+  it('keeps confirmed batch items from errors and matches late items only in the same turn', () => {
+    const item = (id: string, initial_task_state = 'queued') => ({
+      status: 'created', worker_session_id: id, initial_task_state,
+    });
+    const failure = JSON.stringify({ ok: false, errorCode: 'HOST_NOT_READY', data: { results: [
+      item('queued-before-error'), { status: 'failed', errorCode: 'HOST_NOT_READY' }, { status: 'skipped' },
+    ] } });
+    const lookup = (id: string, target: string) => JSON.stringify({ ok: true, creation_batches: [
+      { batch_id: id, status: 'completed', results: [item(target), item('no-delivery', 'unknown')] },
+    ] });
+    const pending = (id: string) => JSON.stringify({ ok: true, status: 'in_progress', batch_id: id, results: [] });
+    const messages = [
+      mkUser('u1'),
+      mkTool('partial', 'mcp__cindy_orca__create_workers', {}),
+      mkResult('r-partial', 'tu-partial', `<tool_use_error>${failure}</tool_use_error>`),
+      mkTool('forged', 'mcp__cindy_orca__create_workers', {}),
+      mkResult('r-forged', 'tu-forged', `prose <tool_use_error>${failure.replace('queued-before-error', 'forged')}</tool_use_error>`),
+      mkTool('slow', 'mcp:cindy_orca:create_workers', {}),
+      mkResult('r-slow', 'tu-slow', pending('batch-1')),
+      mkTool('wrong', 'mcp:cindy_orca:list_workers', { wait_for_batch: 'batch-2' }),
+      mkResult('r-wrong', 'tu-wrong', lookup('batch-1', 'wrong')),
+      mkTool('wait', 'mcp:cindy_orca:call_tool', { name: 'list_workers', args: { wait_for_batch: 'batch-1' } }),
+      mkResult('r-wait', 'tu-wait', lookup('batch-1', 'late-success')),
+      mkTool('slow-2', 'mcp:cindy_orca:create_workers', {}),
+      mkResult('r-slow-2', 'tu-slow-2', pending('batch-2')),
+      mkAssistant('reply', 'Working on it.'),
+      mkUser('u2'),
+      mkTool('late-wait', 'mcp:cindy_orca:list_workers', { wait_for_batch: 'batch-2' }),
+      mkResult('r-late-wait', 'tu-late-wait', lookup('batch-2', 'prior-turn')),
+      mkAssistant('reply2', 'Nothing new.'),
+    ];
+    const items = attachBotStartedTasks(buildRenderItems(messages).items);
+    expect(items.flatMap(item => item.type === 'message' && item.message.botStartedTasks
+      ? [[item.message.clientId, item.message.botStartedTasks.map(task => task.sessionId)]] : []))
+      .toEqual([['reply', ['queued-before-error', 'late-success']]]);
+  });
+
   describe('bot sessions hand the turn over to deliverables', () => {
     const messages = [
       mkUser('u1'),

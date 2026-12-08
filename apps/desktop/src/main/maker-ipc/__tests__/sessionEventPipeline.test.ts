@@ -1478,7 +1478,7 @@ describe('production Session event pipeline', () => {
     const ctx = createPiTranslateContext(h.deps.log);
     const registry = new XdtHelperToolRegistry();
     const sendToWorker = vi.fn(async () => ({
-      ok: true as const, agentKind: 'pi' as const, wakeKind: 'already-active' as const,
+      ok: true as const, workerId: 'worker', workerSessionId: 'worker-session', agentKind: 'pi' as const, wakeKind: 'already-active' as const,
       targetTitle: null, targetLastUserSendAt: null,
     }));
     registerSendToWorkerTool(registry, {
@@ -3736,6 +3736,192 @@ describe('usage through the production event pipeline', () => {
       await h.dispose();
     },
   );
+
+  it.each(['byok-openai-codex/gpt-6.1-sol', undefined] as const)('prices BYOK Codex using request model or legacy pricing fallback (%s)', async (segmentRequestModel) => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const quote = {
+      providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference', approximate: true,
+      inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1,
+    };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getReferenceModelPricing').mockReturnValue({ [providerId]: { [requestModel]: quote } });
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel ? quote : undefined);
+    try {
+      h.emit(event('done', { usage: {
+        promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+        execution: { model: requestModel, providerId, credentialMode: 'provider-oauth' },
+        segments: [{ ...segment, model: 'gpt-6.1-sol', ...(segmentRequestModel ? { requestModel: segmentRequestModel } : {}) }],
+      } }));
+      await microtasks();
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, requestModel, 'codex');
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'gpt-6.1-sol#billing=api', inputTokensDelta: 100,
+      }));
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls.at(-1)?.[0]?.turnUsageDetails;
+      expect(details?.perModelTokens).toEqual([expect.objectContaining({ model: 'gpt-6.1-sol' })]);
+      expect(details?.perModelTokens?.[0]).not.toHaveProperty('requestModel');
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+        money: expect.objectContaining({ amount: 0.000141, kind: 'value-estimate' }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['inconsistent', [{ inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0,
+      model: 'gpt-6.1-sol', requestModel: 'byok-openai-codex/gpt-6.1-sol' }]],
+  ] as const)('prices BYOK Codex aggregate tokens when segments are %s', async (_case, segments) => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const quote = { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+      approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel ? quote : undefined);
+    try {
+      h.emit(event('done', { usage: {
+        promptTokens: 110, completionTokens: 20, cachedTokens: 10,
+        execution: { model: requestModel, providerId, credentialMode: 'provider-oauth' },
+        ...(segments ? { segments } : {}),
+      } }));
+      await microtasks();
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, requestModel, 'codex');
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+        money: expect.objectContaining({ kind: 'value-estimate' }),
+        turnUsageDetails: expect.objectContaining({ perModelCost: [expect.objectContaining({ model: requestModel })] }),
+      }));
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000151, 9);
+    } finally { await h.dispose(); }
+  });
+
+  it('prices two BYOK request models separately under one response model', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const first = `${providerId}/model-a`;
+    const second = `${providerId}/model-b`;
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && (model === first || model === second)
+        ? { providerId, modelId: model, currency: 'USD', source: 'provider-reference', approximate: true,
+            inputPerMtok: model === first ? 1 : 2, outputPerMtok: model === first ? 2 : 4,
+            cacheReadPerMtok: model === first ? 0.1 : 0.2 }
+        : undefined);
+    try {
+      h.emit(event('done', { usage: {
+        promptTokens: 200, completionTokens: 40, cachedTokens: 20,
+        execution: { model: first, providerId, credentialMode: 'provider-oauth' },
+        segments: [
+          { ...segment, model: 'served-model', requestModel: first },
+          { ...segment, model: 'served-model', requestModel: second },
+        ],
+      } }));
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+        money: expect.objectContaining({ currency: 'USD' }),
+        turnUsageDetails: expect.objectContaining({ perModelTokens: [
+          expect.objectContaining({ model: 'served-model', inputTokens: 200 }),
+        ] }),
+      }));
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000423);
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, first, 'codex');
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, second, 'codex');
+    } finally { await h.dispose(); }
+  });
+
+  it('does not show a partial BYOK turn estimate when a different response model has no price', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const pricedModel = `${providerId}/model-a`;
+    const unpricedModel = `${providerId}/model-b`;
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === pricedModel
+        ? { providerId, modelId: pricedModel, currency: 'USD', source: 'provider-reference', approximate: true,
+            inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    try {
+      h.emit(event('done', { usage: {
+        promptTokens: 200, completionTokens: 40, cachedTokens: 20,
+        execution: { model: pricedModel, providerId, credentialMode: 'provider-oauth' },
+        segments: [
+          { ...segment, model: 'served-a', requestModel: pricedModel },
+          { ...segment, model: 'served-b', requestModel: unpricedModel },
+        ],
+      } }));
+      await microtasks();
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, pricedModel, 'codex');
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, unpricedModel, 'codex');
+      expect(effects.fn('recordSchedulerTurnCost')).not.toHaveBeenCalled();
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalled();
+    } finally { await h.dispose(); }
+  });
+
+  it('looks up a BYOK Codex incremental receipt by request model', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const quote = { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+      approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel ? quote : undefined);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', usage: {
+        promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+        execution: { model: requestModel, providerId, credentialMode: 'provider-oauth' },
+        segments: [{ ...segment, id: 'byok-receipt:1', model: 'gpt-6.1-sol', requestModel }],
+      } }, { source: 'codex' }));
+      await microtasks();
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, requestModel, 'codex');
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'gpt-6.1-sol#billing=api', inputTokensDelta: 100,
+      }));
+    } finally { await h.dispose(); }
+  });
+
+  it('reports BYOK Codex company usage under the response model', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const record = vi.fn();
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    installCompanyUsageCapture(() => record);
+    installExecutionReporting({ direct: provider => provider === providerId, available: () => true,
+      challenge: () => null, issue: async () => null, redeem: async () => undefined });
+    try {
+      h.emit(event('status', { isRunning: true }));
+      h.emit(event('done', { usage: {
+        promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+        execution: { model: `${providerId}/gpt-6.1-sol`, providerId, credentialMode: 'provider-oauth' },
+        segments: [{ ...segment, model: 'gpt-6.1-sol', requestModel: `${providerId}/gpt-6.1-sol` }],
+      } }));
+      await microtasks();
+      expect(record).toHaveBeenCalledWith([
+        { model: 'gpt-6.1-sol', input: 100, output: 20, cacheRead: 10, cacheWrite: 0 },
+      ]);
+    } finally {
+      installCompanyUsageCapture(() => undefined);
+      installExecutionReporting(undefined);
+      await h.dispose();
+    }
+  });
 
   it.each([
     ['legacy', undefined, true],

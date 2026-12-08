@@ -306,6 +306,7 @@ import {
   indexActiveOrcaWorkersByLead,
   orcaLeadSessionKey,
 } from '@cindy/maker-shared/orca-team';
+import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from '@/session/orcaLeadRunning';
 import {
   createProjectOrderFetchFence,
   isHostProjectOrderReachable,
@@ -560,6 +561,7 @@ export interface MobileHomeProps {
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
 }
 const ActiveHomeSession = createContext<string | undefined>(undefined);
+const OrcaLeadRunningSessions = createContext<ReadonlySet<string>>(new Set());
 export const HomeListViewportContext = createContext<{
   scrollY: SharedValue<number>;
   viewportHeight: number;
@@ -2816,6 +2818,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [visibleDevices, network, status, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, revokedDevices]);
+  const orcaLeadRunningIdsRaw = useMemo(
+    () => collectOrcaLeadsWithRunningWorkers(sessions, createOrcaWorkerRunningReader(
+      remoteSessionStore,
+      (sessionId) => scheduleIndex.get(sessionId)?.running === true,
+    )),
+    [sessions, homeStatusVersion, scheduleIndex],
+  );
+  const orcaLeadRunningIds = useStableValue(
+    orcaLeadRunningIdsRaw,
+    (a, b) => a.size === b.size && [...a].every((id) => b.has(id)),
+  );
   const runningSessionIdsRaw = useMemo(() => {
     const ids = new Set<string>();
     for (const session of homeSessions) {
@@ -2825,8 +2838,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [homeSessions, homeStatusVersion, liveActivityIndex, scheduleIndex]);
+  const hasOwnRunningTasks = runningSessionIdsRaw.size > 0;
+  const displayRunningSessionIdsRaw = useMemo(() => {
+    if (orcaLeadRunningIds.size === 0) return runningSessionIdsRaw;
+    const ids = new Set(runningSessionIdsRaw);
+    for (const session of homeSessions) {
+      if (orcaLeadRunningIds.has(session.id)) ids.add(session.id);
+    }
+    return ids;
+  }, [homeSessions, orcaLeadRunningIds, runningSessionIdsRaw]);
   const runningSessionIds = useStableValue(
-    runningSessionIdsRaw,
+    displayRunningSessionIdsRaw,
     (a, b) => a.size === b.size && [...a].every((id) => b.has(id)),
   );
   const homePriorityItems = useMemo(
@@ -4547,7 +4569,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const homeListNode = (
     <WallpaperContext.Provider value={listWallpaper}>
-      <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+      <OrcaLeadRunningSessions.Provider value={orcaLeadRunningIds}>
+        <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+      </OrcaLeadRunningSessions.Provider>
     </WallpaperContext.Provider>
   );
   const homeListOverlays = (<>
@@ -4843,13 +4867,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           setChromeMenuOpen(false);
           guardedPush('/settings');
         }}
-        hasRunningTasks={runningSessionIds.size > 0}
+        hasRunningTasks={hasOwnRunningTasks}
         onLogout={() => void logout()}
         open={chromeMenuOpen}
         user={user}
       />}</MountOnFirstOpen>
       <MountOnFirstOpen open={accountSwitcherOpen}>{() => <AccountSwitcherSheet
-        hasRunningTasks={runningSessionIds.size > 0}
+        hasRunningTasks={hasOwnRunningTasks}
         onAddAccount={() => {
           pendingAccountSwitcherActionRef.current = () => {
             void auth.beginAddAccount();
@@ -5527,12 +5551,14 @@ function ProjectRow({
       isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
     },
   );
+  const orcaLeadRunningIds = useContext(OrcaLeadRunningSessions);
   const collapsedStatus = useMemo(() => {
     const raw = collapsed
-      ? resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) => remoteSessionStore.isSessionRunning(sessionId))
+      ? resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) =>
+          remoteSessionStore.isSessionRunning(sessionId) || orcaLeadRunningIds.has(sessionId))
       : null;
     return raw && projectMuted && raw.dot === 'done' ? { ...raw, dot: null } : raw;
-  }, [collapsed, homeStatusVersion, project.sessions, projectMuted]);
+  }, [collapsed, homeStatusVersion, orcaLeadRunningIds, project.sessions, projectMuted]);
   const groupIconColor = collapsedStatus?.running ? colors.statusAccent : colors.textSecondary;
   const collapsedStatusA11y = [
     collapsedStatus?.running ? t('devices.list.a11y.running') : null,
@@ -6203,7 +6229,8 @@ function HomeSessionRowInner({
   const sourceLabel = [pluginName, extraLabel ?? (rowIdentity.showInlineProjectName ? projectLabel : undefined)]
     .filter(Boolean)
     .join(' · ');
-  const sessionIsRunning = useSessionRunning(latestItem.session.id);
+  const orcaWorkerRunning = useContext(OrcaLeadRunningSessions).has(latestItem.session.id);
+  const sessionIsRunning = useSessionRunning(latestItem.session.id) || orcaWorkerRunning;
   const loadedMessagePreview = useRemoteSessionMessagePreview(item.session.id);
   const running = sessionIsRunning || !!latestItem.scheduleInfo?.running
     || (latestItem.session.source === 'plugin-page' && latestItem.liveActivity?.phase === 'running');
