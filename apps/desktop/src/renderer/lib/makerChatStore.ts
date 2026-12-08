@@ -487,6 +487,7 @@ export interface ChatMessage {
   toolInput?: unknown;
   payloadCompacted?: true;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
   planUpdatedAtMs?: number;
   terminalPlanSnapshot?: boolean;
   terminalPlanAtMs?: number;
@@ -17447,6 +17448,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
+        ...(typeof m.agentMeta?.observedThinking === 'string'
+          ? { observedThinking: m.agentMeta.observedThinking } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true
           ? {
               terminalPlanSnapshot: true,
