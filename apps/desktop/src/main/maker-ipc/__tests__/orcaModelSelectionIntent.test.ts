@@ -244,6 +244,53 @@ describe('complete selection commit boundaries', () => {
     expect(baseline === null).toBe(route === 'ordinary');
   });
 
+  it('restores the owner baseline after IM withdraws a failed system route', async () => {
+    const sessionId = 'im-withdrawn-system-route';
+    const pending = createPendingAgentSwitchRegistry();
+    const intent: PendingAgentSwitchIntent = {
+      runtimeSource: 'system', configStaged: true, sameAgentSelection: true,
+      targetAgentKind: 'codex', model: 'unavailable-model', providerId: 'provider',
+    };
+    pending.set(sessionId, intent);
+    const owner: ScheduledModelSelection = {
+      agentKind: 'pi', model: 'owner-model', providerId: 'owner-provider', effort: 'high', fastMode: true,
+    };
+    let profile: ScheduledModelSelection = {
+      agentKind: 'codex', model: 'system-model', providerId: 'provider', effort: null, fastMode: false,
+    };
+    let baseline: string | null = JSON.stringify({ ...owner, scopeId: 'owner-baseline' });
+    const scope = createScheduledModelScope({
+      createId: () => 'unexpected-new-baseline', read: async () => ({ profile, baseline }),
+      write: async (_id, next) => { baseline = next ? JSON.stringify(next) : null; },
+      isBusy: () => pending.get(sessionId) !== undefined,
+      apply: async (_id, next) => { profile = next; },
+    });
+    const adapter = compile(directSendAdapter, {
+      takeOverLocalAgentVisibleSession, acquireSendToSessionLock, scheduledModelScope: scope,
+      agentSwitchPending: pending, isUserPendingAgentSwitchIntent,
+      restoreArchivedSessionForSend: vi.fn(), reconcileBotModelRoute: vi.fn(async () => {}),
+      applyPendingAgentSwitchIfIdle: vi.fn(async () => {}), agentSwitchDeps: {},
+      replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+      applyScheduledProfile: vi.fn(async (_id: string, next: ScheduledModelSelection) => next),
+      contextOverflowRolloverHolder: null,
+    }) as (id: string, signal?: AbortSignal, selection?: ScheduledModelSelection,
+      beforeApply?: () => Promise<boolean | void>, scheduledModelOverride?: boolean) => Promise<unknown>;
+
+    const lease = await adapter(sessionId, undefined, undefined, async () => {
+      // Channel sync catches the failed route apply, withdraws its system intent,
+      // and returns false so this direct send can continue.
+      pending.clear(sessionId);
+      return false;
+    });
+    try {
+      expect(profile).toEqual(owner);
+      expect(baseline).toBeNull();
+    } finally {
+      if (typeof lease === 'function') lease();
+      else (lease as { release(): void }).release();
+    }
+  });
+
   // Test value
   // - Production entry and observable result: the actual direct-send lease keeps a complete Agent or config-staged route until the send consumer applies it.
   // - Bug basis: #8263; an automatic scheduled baseline must not overwrite an Agent or system-selected route on a later send.
