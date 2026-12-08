@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sidebarOwnerStorageKey, writeSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { useDeviceLinkDeviceList, useDeviceLinkDeviceListAuthoritative } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useCompanionCloud } from './companionCloudStore';
 import { taskBotKey } from './remoteBotRoster';
 import { cloudTeammateOrganizationKey, emptyTeammateOrganization, LEGACY_CINDY_ORGANIZATION_KEY, migrateTeammateOrganizationKeys,
@@ -94,10 +96,34 @@ function sameVerifiedAliases(saved: Record<string, string> | undefined, live: Re
   return Object.keys(saved ?? {}).length === live.size && [...live].every(([source, target]) => saved?.[source] === target);
 }
 
+function preferenceKeyDuringCapabilityLoss(
+  source: string, saved: TeammateOrganization['verifiedAliases'], selfDeviceId: string,
+  linkedDevices: ReadonlySet<string>, demotedBotIds: readonly string[],
+): string {
+  const target = saved?.[source];
+  if (!target) return source;
+  let tuple: unknown;
+  try { tuple = JSON.parse(source); } catch { return source; }
+  if (!Array.isArray(tuple) || tuple.length !== 2 || typeof tuple[1] !== 'string') return source;
+  const [deviceId, botId] = tuple;
+  if (deviceId === null) {
+    return !demotedBotIds.includes(botId) && saved?.[taskBotKey({ id: botId, deviceId: selfDeviceId })] === target ? target : source;
+  }
+  return typeof deviceId === 'string' && deviceId !== selfDeviceId && linkedDevices.has(deviceId) ? target : source;
+}
+
 export function useTeammateOrganization(ownerId: string | null, singletonCindyDeviceKey?: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
   const verifiedCloud = useCompanionCloud(true);
+  const devices = useDeviceLinkDeviceList();
+  const authoritativeDevices = useDeviceLinkDeviceListAuthoritative();
+  const revokedDevices = useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot, revokedDevicesStore.getSnapshot);
   const hasLiveIdentity = verifiedCloud.enabled || Boolean(verifiedCloud.humanActorId);
+  const unavailableOnDevice = !verifiedCloud.enabled && verifiedCloud.humanActorId ? verifiedCloud.selfDeviceId : null;
+  const canRefreshAliases = hasLiveIdentity && !unavailableOnDevice;
+  const linkedDevices = useMemo(() => new Set(unavailableOnDevice && authoritativeDevices ? (devices ?? [])
+    .filter(device => !device.isSelf && device.controlEnabled && device.remoteControlEnabled && !revokedDevices.has(device.deviceId))
+    .map(device => device.deviceId) : []), [unavailableOnDevice, authoritativeDevices, devices, revokedDevices]);
   const aliases = useMemo(() => teammateCloudOrganizationAliases(verifiedCloud), [verifiedCloud]);
   const localOnlyKeys = useMemo(() => {
     const self = verifiedCloud.selfDeviceId;
@@ -160,19 +186,20 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
   const displayAliases = useMemo(() => aliasesForOrganization(saved, aliases, singletonCindyDeviceKey, true), [saved, aliases, singletonCindyDeviceKey]);
   const organization = useMemo(() => migrateTeammateOrganizationKeys(saved, displayAliases), [saved, displayAliases]);
   useEffect(() => {
-    if (raw !== null && owner.dataOwnerId === ownerId && hasLiveIdentity &&
+    if (raw !== null && owner.dataOwnerId === ownerId && canRefreshAliases &&
         (migrated !== saved || !sameVerifiedAliases(saved.verifiedAliases, rememberedAliases))) {
       updateTeammateOrganization(owner, null, aliases, true, singletonCindyDeviceKey, localOnlyKeys);
     }
-  }, [raw, owner, ownerId, migrated, saved, aliases, rememberedAliases, hasLiveIdentity, singletonCindyDeviceKey, localOnlyKeys]);
+  }, [raw, owner, ownerId, migrated, saved, aliases, rememberedAliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys]);
   const update = useCallback((action: TeammateOrganizationAction, expectedOwner = owner) => {
-    return expectedOwner.dataOwnerId === ownerId && updateTeammateOrganization(expectedOwner, action, aliases, hasLiveIdentity, singletonCindyDeviceKey, localOnlyKeys);
-  }, [owner, ownerId, aliases, hasLiveIdentity, singletonCindyDeviceKey, localOnlyKeys]);
+    return expectedOwner.dataOwnerId === ownerId && updateTeammateOrganization(expectedOwner, action, aliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys);
+  }, [owner, ownerId, aliases, canRefreshAliases, singletonCindyDeviceKey, localOnlyKeys]);
   const resolveBuddyKey = useCallback((key: string) => {
     const resolved = displayAliases.get(key) ?? key;
     if (!hasLiveIdentity) return saved.verifiedAliases?.[resolved] ?? resolved;
+    if (unavailableOnDevice) return preferenceKeyDuringCapabilityLoss(resolved, saved.verifiedAliases, unavailableOnDevice, linkedDevices, verifiedCloud.demotedBotIds);
     return localOnlyKeys.local.has(resolved) || localOnlyKeys.remote.has(resolved) ? rememberedAliases.get(resolved) ?? resolved : resolved;
-  }, [displayAliases, hasLiveIdentity, saved.verifiedAliases, localOnlyKeys, rememberedAliases]);
+  }, [displayAliases, hasLiveIdentity, saved.verifiedAliases, unavailableOnDevice, linkedDevices, verifiedCloud.demotedBotIds, localOnlyKeys, rememberedAliases]);
   const buddyOrganizationKey = useCallback((bot: Parameters<typeof taskBotKey>[0]) =>
     resolveBuddyKey(taskBotKey(bot)), [resolveBuddyKey]);
   return { organization, update, buddyOrganizationKey, resolveBuddyKey };

@@ -43,7 +43,8 @@ const mocks = vi.hoisted(() => ({
   profiles: [] as unknown[],
   running: new Map<string, { isRunning: boolean }>(),
   remoteBots: [] as import('../remoteBotRoster').RemoteBot[],
-  devices: [] as Array<{ deviceId: string; name: string; isSelf: boolean }>,
+  devices: [] as Array<{ deviceId: string; name: string; isSelf: boolean; controlEnabled?: boolean; remoteControlEnabled?: boolean }>,
+  authoritativeDevices: true,
   health: new Map<string, string>(),
   unread: {} as Record<string, number>,
   groupMessages: new Map<string, unknown[]>(),
@@ -66,6 +67,7 @@ vi.mock('@/lib/toast', async importOriginal => {
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.devices,
+  useDeviceLinkDeviceListAuthoritative: () => mocks.authoritativeDevices,
 }));
 
 vi.mock('@/state/agentIslandActivity', () => ({
@@ -114,6 +116,7 @@ vi.mock('../BotDeleteDialog', () => ({
 
 import { TeammatesSection } from '../TeammatesSection';
 import { companionSnapshot } from '../../../../main/companion-cloud/homes';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
@@ -182,6 +185,8 @@ beforeEach(() => {
   mocks.running = new Map();
   mocks.remoteBots = [];
   mocks.devices = [];
+  mocks.authoritativeDevices = true;
+  revokedDevicesStore.clearAll();
   mocks.islandActivity = new Map();
   mocks.cloud = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] };
   mocks.verifiedCloud = null;
@@ -530,6 +535,82 @@ describe('one Cindy entry across devices', () => {
     view.rerender(<TeammatesSection />);
     expect(row().getAttribute('data-teammate-organization-key')).toBe(canonical);
     expect(JSON.parse(localStorage.getItem(storageKey)!).pins).toEqual([canonical]);
+  });
+
+  it('reads verified preferences while the signed-in server has no companion home capability', async () => {
+    const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const canonical = (id: string) => JSON.stringify(['cloud', id, null]);
+    const writerKey = canonical('actor-writer');
+    const readerKey = canonical('actor-reader');
+    const peerKey = canonical('actor-peer');
+    const input = { selfDeviceId: 'desk', humanActorId: 'human' };
+    const actors = [
+      { id: 'actor-writer', kind: 'bot', externalId: 'writer', name: 'Writer', homeDeviceId: 'desk' },
+      { id: 'actor-reader', kind: 'bot', externalId: 'reader', name: 'Reader', homeDeviceId: 'desk' },
+      { id: 'actor-peer', kind: 'bot', externalId: 'helper', name: 'Peer Helper', homeDeviceId: 'peer' },
+    ];
+    mocks.cloud = companionSnapshot({ ...input, enabled: true, actors });
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' }), bot({ id: 'reader', name: 'Reader', pinnedAt: 1 })];
+    mocks.remoteBots = [remote('peer', 'Peer', { id: 'helper', name: 'Peer Helper' })];
+    const peer = { deviceId: 'peer', name: 'Peer', isSelf: false, controlEnabled: true, remoteControlEnabled: true };
+    const newPeer = { ...peer, deviceId: 'new-peer', name: 'New Peer' };
+    mocks.devices = [peer, newPeer];
+    localStorage.setItem(storageKey, JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { [writerKey]: 'work', [readerKey]: 'work', [peerKey]: 'work' },
+      pins: [writerKey, peerKey], legacyUnpinned: [readerKey],
+    }));
+    const view = await renderSidebar();
+    const row = (name: string) => screen.getByText(name).closest('[data-teammate-organization-key]')!;
+    const pinRegion = '[aria-label="bots.folders.pinned"]';
+    const available = mocks.cloud;
+    const before = localStorage.getItem(storageKey);
+    expect(JSON.parse(before!).verifiedAliases?.['[null,"reader"]']).toBe(readerKey);
+    const unavailable = companionSnapshot({ ...input, enabled: false, actors: [] });
+    mocks.cloud = unavailable;
+    view.rerender(<TeammatesSection />);
+    expect.soft(row('Writer').closest(pinRegion)).toBeTruthy();
+    expect.soft(row('Reader').closest(pinRegion)).toBeNull();
+    expect.soft(row('Reader').closest('[data-teammate-folder]')).toBeTruthy();
+    expect.soft(row('Peer Helper').closest(pinRegion)).toBeTruthy();
+    expect.soft(localStorage.getItem(storageKey)).toBe(before);
+
+    mocks.authoritativeDevices = false;
+    view.rerender(<TeammatesSection />);
+    expect(row('Peer Helper').closest(pinRegion)).toBeNull();
+    mocks.authoritativeDevices = true;
+    view.rerender(<TeammatesSection />);
+    act(() => revokedDevicesStore.markRevoked('peer'));
+    expect(row('Peer Helper').closest(pinRegion)).toBeNull();
+    mocks.devices = [newPeer];
+    act(() => revokedDevicesStore.clearAll());
+    mocks.remoteBots = [...mocks.remoteBots, remote('new-peer', 'New Peer', { id: 'helper', name: 'Other Helper' })];
+    view.rerender(<TeammatesSection />);
+    expect(row('Peer Helper').getAttribute('data-teammate-organization-key')).toBe('["peer","helper"]');
+    expect(row('Other Helper').getAttribute('data-teammate-organization-key')).toBe('["new-peer","helper"]');
+
+    mocks.cloud = { ...unavailable, selfDeviceId: 'new-desk' };
+    view.rerender(<TeammatesSection />);
+    expect(row('Writer').getAttribute('data-teammate-organization-key')).toBe('[null,"writer"]');
+    mocks.cloud = companionSnapshot({ ...input, enabled: true, actors: [...actors.slice(0, 2), { ...actors[2]!, homeDeviceId: 'new-peer' }] });
+    view.rerender(<TeammatesSection />);
+    expect(row('Reader').getAttribute('data-teammate-organization-key')).toBe(readerKey);
+    expect(row('Other Helper').getAttribute('data-teammate-organization-key')).toBe(peerKey);
+
+    mocks.cloud = companionSnapshot({ ...input, enabled: true, actors: [...actors.slice(0, 2), { ...actors[2]!, id: 'replacement', homeDeviceId: 'new-peer' }] });
+    view.rerender(<TeammatesSection />);
+    expect(row('Other Helper').getAttribute('data-teammate-organization-key')).toBe(canonical('replacement'));
+    expect(row('Other Helper').closest(pinRegion)).toBeNull();
+
+    mocks.verifiedCloud = unavailable;
+    mocks.cloud = available;
+    mocks.dataOwnerId = 'other-owner';
+    act(() => setDataOwnerGeneration('other-owner'));
+    view.rerender(<TeammatesSection />);
+    expect(row('Writer').getAttribute('data-teammate-organization-key')).toBe('[null,"writer"]');
+    fireEvent.contextMenu(screen.getByText('Writer'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    expect(JSON.parse(localStorage.getItem('sidebar.teammateOrganization.v1.owner.other-owner')!).pins).toContain('[null,"writer"]');
   });
 
   it('reads previously verified organization after an offline roster remount within the same account', async () => {

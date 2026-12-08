@@ -690,6 +690,7 @@ describe('Chat Server cloud companions', () => {
     me = { ...me, capabilities: { directRoomClaim: true } };
     await vi.advanceTimersByTimeAsync(2000);
     await vi.advanceTimersByTimeAsync(0);
+    expect(host.homes.snapshot()).toMatchObject({ enabled: false, humanActorId: selfId, selfDeviceId: 'desk-1', actors: [] });
     expect(calls('/executions/claim').length).toBeGreaterThan(0);
     for (const call of calls('/executions/claim')) expect(call[2]).not.toHaveProperty('directRoomVersion');
   });

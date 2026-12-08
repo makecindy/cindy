@@ -58,6 +58,7 @@ vi.mock('@/contexts/dataOwnerGeneration', () => {
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [],
+  useDeviceLinkDeviceListAuthoritative: () => false,
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
