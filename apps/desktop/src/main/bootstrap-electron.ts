@@ -1258,7 +1258,7 @@ import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
 import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
 import { startBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
-import { registerFileBrowserIpc } from './file-browser/index.js';
+import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-browser/index.js';
 import { disposeHtmlPreviews } from './file-browser/html-preview-ipc.js';
 import { disposeRemoteFileBrowser } from './file-browser/remote-deps.js';
 import { registerFileBrowserDeviceOp } from './file-browser/device-op.js';
@@ -7359,6 +7359,11 @@ const registerIpcHandlers = () => {
         registerComputerUseIpc();
       } catch (err) {
         console.error('[bootstrap-electron] failed to register computer-use IPC', err);
+      }
+      try {
+        registerFileBrowserTreeIpc({ hostClientMode: true });
+      } catch (err) {
+        console.error('[bootstrap-electron] failed to register file-browser IPC', err);
       }
       return;
     }
