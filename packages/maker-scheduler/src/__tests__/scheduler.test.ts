@@ -6329,7 +6329,7 @@ describe('Scheduler preRunHook results', () => {
     expect(run?.preRunHookResult).toEqual(preRunHookResult);
   });
 
-  it.each(['exit 2: no new PRs', 'Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.'])
+  it.each(['exit 2: no new PRs', '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.'])
     ('cron fire skipped with %s: remains read and emits only skipped, not completed or failed', async (resultText) => {
     const h = makeHarness({
       runnerImpl: async () => ({

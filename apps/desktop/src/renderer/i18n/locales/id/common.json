@@ -21385,6 +21385,7 @@
       "boundPluginEngineTaskLocationRecovery": "Lokasi mesin plugin tugas tertaut tidak dapat menjalankan otomasi ini. Pindahkan mesin tugas ke komputer yang didukung atau hubungkan tugas yang kompatibel.",
       "boundPluginEngineModelRecovery": "Pengaturan model otomasi tidak cocok dengan mesin plugin tugas tertaut. Atur otomasi agar mengikuti model tugas.",
       "queueWaitTimeoutRecovery": "Waktu tunggu dalam antrean habis dan prompt tidak terkirim. Setelah tugas tujuan menganggur, klik “{{action}}” untuk menjalankannya lagi.",
+      "prHookStatusOnlyRecovery": "Putaran ini hanya memeriksa status PR; skrip pemeriksaan awal tidak dijalankan. Skrip berjalan saat perubahan yang dipilih terjadi. Untuk menjalankannya setiap putaran, pilih “Ada aktivitas baru di PR”.",
       "automationHost": {
         "notSelected": "Belum ada komputer Otomasi yang dipilih untuk Plugin ini.",
         "mismatch": "Komputer ini bukan komputer Otomasi yang dipilih.",

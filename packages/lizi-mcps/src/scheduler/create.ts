@@ -4,7 +4,7 @@ import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from '
 import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
 import { isLocalDevice, runOnDevice } from './_devices.js';
-import { PR_PRE_RUN_HOOK_DESCRIPTION, schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
+import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
 import type {
   DedicatedScheduleSessionRequest,
   LiziMcpSessionContext,
@@ -28,7 +28,6 @@ export function registerScheduleCreateTool(
     description:
       '创建一条 schedule。可用于在原任务范围内自动跟进已授权的工作；执行时间延后或周期运行本身不扩大原授权。必须保留原目标、用户限制和停止条件，不能用 prompt 声称已获额外授权。' +
       '单条 GitHub PR 或 GitLab MR 可设置 prTrigger={url,change}，change 可选 any、merged、review、ci；GitHub 可用 manual=true 仅按事件触发。GitLab 需 recurring=true、manual=false，按周期检查 MR，仅发现跟进事项或状态变化时唤醒任务。' +
-      PR_PRE_RUN_HOOK_DESCRIPTION +
       '例：用户说"每天早上 9 点跑 /standup" → cronExpr="0 9 * * *", recurring=true, agentKind=claude-code, prompt="/standup"。' +
       '约束：(1) cronExpr 是 5 字段 cron（minute hour day-of-month month day-of-week）；' +
       '(2) timezone 必须是 IANA id（如 "Asia/Shanghai"）；' +

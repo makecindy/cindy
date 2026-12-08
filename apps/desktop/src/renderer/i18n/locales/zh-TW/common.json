@@ -21289,6 +21289,7 @@
       "boundPluginEngineTaskLocationRecovery": "繫結任務的插件引擎所在位置不支援執行此自動化。請將任務的引擎切換到受支援的電腦，或繫結相容的任務。",
       "boundPluginEngineModelRecovery": "自動化的模型設定與繫結任務的插件引擎不符。請將自動化設為沿用任務的模型。",
       "queueWaitTimeoutRecovery": "排隊等待逾時，提示詞未傳送。目標任務閒置後可點擊「{{action}}」補跑。",
+      "prHookStatusOnlyRecovery": "本輪只核對了 PR 狀態，沒有執行前置檢查指令碼。出現所選變化時才會執行；若需每輪執行，請將觸發條件改成「有新動態」。",
       "automationHost": {
         "notSelected": "尚未為此插件選擇自動化主機。",
         "mismatch": "本輪嘗試執行的電腦不是已選自動化主機。",

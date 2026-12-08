@@ -117,7 +117,7 @@ describe('scheduler queue wiring', () => {
       expect(refreshSchedulePr).not.toHaveBeenCalled();
       expect(mocks.runnerFire).toHaveBeenCalledTimes(1);
     } else {
-      expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining('any') });
+      expect(result).toMatchObject({ skipped: true, resultText: expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\] .*any/) });
       expect(mocks.runnerFire).not.toHaveBeenCalled();
       expect(mocks.notifierNotify).not.toHaveBeenCalled();
     }

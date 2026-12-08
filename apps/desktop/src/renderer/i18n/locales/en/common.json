@@ -21415,6 +21415,7 @@
       "boundPluginEngineTaskLocationRecovery": "The linked task’s plugin engine location cannot run this automation. Move the task’s engine to a supported computer or link a compatible task.",
       "boundPluginEngineModelRecovery": "The automation’s model settings do not match the linked task’s plugin engine. Set the automation to follow the task’s model.",
       "queueWaitTimeoutRecovery": "Queue wait expired before the prompt was sent. When the target session is idle, choose {{action}} to run it.",
+      "prHookStatusOnlyRecovery": "This round only checked PR status; the pre-run script was not executed. It runs when the selected change occurs. To run it every round, change the trigger to Activity.",
       "automationHost": {
         "notSelected": "No automation host has been selected for this plugin.",
         "mismatch": "This computer is not the selected automation host.",

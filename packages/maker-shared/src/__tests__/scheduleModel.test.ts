@@ -43,7 +43,7 @@ function run(patch: Partial<RemoteScheduleRun>): RemoteScheduleRun {
 
 describe('schedule model', () => {
   it('does not count a skipped PR check with guidance as unread', () => {
-    const resultText = 'Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.';
+    const resultText = '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.';
     const skipped = run({ status: 'skipped', resultText });
     expect(countUnreadRuns([skipped], NOW)).toBe(0);
     expect(summarizeRun(skipped, NOW)).toMatchObject({ status: 'skipped', canMarkRead: false, unread: false });

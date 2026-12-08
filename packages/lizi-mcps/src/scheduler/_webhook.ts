@@ -44,10 +44,8 @@ export function assertWebhookReceiverAvailable(
   }
 }
 
-export const PR_PRE_RUN_HOOK_DESCRIPTION =
-  'GitHub PR 的 change 非 any 时，定时轮次只核对状态，不运行 preRunHook；只有匹配所选变化类别时才执行检查脚本。review 不含 PR 对话区普通评论；没有 GitHub App 事件时也可能漏掉已有评审讨论中的新回复。需要每轮执行脚本请选择 any 并启用定时检查（manual=false），由脚本筛选。GitLab MR 的定时轮次始终只核对状态（包括 any），匹配变化或发现跟进事项才运行检查脚本。GitHub 非 any 同时配置 preRunHook 时，成功回执会附带 prTriggerPreRunHookWarning，不拒绝或自动修改配置。';
-
 export const schedulePrTriggerSchema = z.strictObject({
   url: z.string().url(),
   change: z.enum(['any', 'merged', 'review', 'ci']),
-}).nullable().optional().describe('在指定 GitHub PR 或 GitLab MR（https://<实例>/group/project/-/merge_requests/N）变化时提前运行。any 包含评论事件和状态；merged 只在合并时，review 在评审时，ci 在检查变化时。GitHub 可选周期补查；GitLab 定时读取状态须启用重复定时检查（recurring=true、manual=false）。null 关闭 PR 提前触发。' + PR_PRE_RUN_HOOK_DESCRIPTION);
+}).nullable().optional().describe('在指定 GitHub PR 或 GitLab MR（https://<实例>/group/project/-/merge_requests/N）变化时提前运行。any 包含评论事件和状态；merged 只在合并时，review 在评审时，ci 在检查变化时。GitHub 可选周期补查；GitLab 定时读取状态须启用重复定时检查（recurring=true、manual=false）。null 关闭 PR 提前触发。' +
+  'GitHub PR 的 change 非 any 时，定时轮次只核对状态，不运行 preRunHook；匹配所选变化才执行脚本。review 不含 PR 对话区普通评论；没有 GitHub App 事件时也可能漏掉已有讨论的新回复。需要每轮执行脚本请选择 any 并开启定时检查（manual=false）。GitLab MR 的定时轮次始终只核对状态（包括 any），匹配变化或发现跟进事项才执行脚本。');

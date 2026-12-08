@@ -21664,6 +21664,7 @@
       "boundPluginEngineTaskLocationRecovery": "A automação não pode ser executada no local do mecanismo de plug-in da tarefa vinculada. Mova o mecanismo da tarefa para um computador compatível ou vincule uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As configurações de modelo da automação são incompatíveis com o mecanismo de plug-in da tarefa vinculada. Configure a automação para usar o modelo da tarefa.",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes do envio da mensagem. Quando a sessão de destino estiver livre, escolha {{action}} para executá-la.",
+      "prHookStatusOnlyRecovery": "Neste ciclo, apenas o estado do PR foi consultado; o script de pré-verificação não foi executado. Ele é executado quando ocorre a alteração selecionada. Para executá-lo em todos os ciclos, altere a condição para Atividade.",
       "automationHost": {
         "notSelected": "Nenhum computador de automação foi selecionado para este plugin.",
         "mismatch": "Este computador não é o computador de automação selecionado.",

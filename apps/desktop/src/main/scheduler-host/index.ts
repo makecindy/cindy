@@ -166,7 +166,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           if (reconciliation) return {
             sessionId: '', skipped: true,
             ...(isGithubPrTriggerUrl(trigger.url) && trigger.change !== 'any' && schedule.preRunHook?.command.trim()
-              ? { resultText: 'Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.' }
+              ? { resultText: '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.' }
               : {}),
           };
           const stopped = deps.screenControlPoint

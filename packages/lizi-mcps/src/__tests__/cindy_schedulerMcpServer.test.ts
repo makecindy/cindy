@@ -353,6 +353,11 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
       expect(metadata.tool.inputSchema.properties).toHaveProperty('timezone');
       expect(metadata.tool.inputSchema.properties.manual).toMatchObject({ type: 'boolean', description: expect.any(String) });
       expect(metadata.tool.inputSchema.required).not.toContain('manual');
+      const prDescription = metadata.tool.inputSchema.properties.prTrigger.description;
+      expect(prDescription).toContain('review 不含 PR 对话区普通评论');
+      expect(prDescription).toContain('包括 any');
+      expect(metadata.tool.description).not.toContain('review 不含 PR 对话区普通评论');
+      expect(prDescription).not.toContain('prTriggerPreRunHookWarning');
       expect(await h.storage.list()).toEqual([]);
     } finally { await h.cleanup(); }
   });
