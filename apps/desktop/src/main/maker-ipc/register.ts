@@ -20287,6 +20287,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     );
   };
   const sessionControlService = createSessionControlService({
+    readQueueBlock,
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
       interactions: sessionExecutionInteractions,
@@ -20377,7 +20378,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : null;
       return {
         ...activity,
-        queueBlock: meta && !meta.remoteHostId ? await readQueueBlock(sessionId) : undefined,
         permissionMode: meta?.permissionMode,
         turnGeneration: turnControl?.turnGeneration ?? null,
         gracefulStopState: turnControl?.gracefulStopState ?? 'none',

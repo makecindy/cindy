@@ -116,6 +116,10 @@ export function createHostSessionControl(ports: {
     isPluginEngineTask: async id => isPluginEngineTask(await ports.getMaker()?.getSessionMeta(id)),
     getLiveSession: getLive,
     getSessionActivitySnapshot: activity,
+    readQueueBlock: id => readVisibleSessionQueueBlock(
+      () => ports.input.profileHoldReason() ? undefined : coordinator().getVisibleQueueBlock(id),
+      () => getSessionRowSnapshotStrict(id),
+    ),
     getSessionRuntimeDetails: async id => {
       const builtin = await ports.runtime.readSessionRuntimeProfiles(id);
       const profiles = builtin ?? await readAcpSessionRuntimeProfiles(id, taskId => getLive(taskId) ?? undefined);
@@ -144,10 +148,6 @@ export function createHostSessionControl(ports: {
         : ports.readProviderGroupBinding(id) ? 'provider-group' : null;
       return {
         ...state,
-        queueBlock: meta && !meta.remoteHostId ? await readVisibleSessionQueueBlock(
-          () => ports.input.profileHoldReason() ? undefined : coordinator().getVisibleQueueBlock(id),
-          () => getSessionRowSnapshotStrict(id),
-        ) : undefined,
         permissionMode: meta?.permissionMode,
         runtimeGeneration: profiles.control.generation,
         baselineProfile: profiles.baseline,

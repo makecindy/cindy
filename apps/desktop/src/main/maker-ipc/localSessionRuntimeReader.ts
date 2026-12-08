@@ -43,11 +43,16 @@ export function createLocalSessionRuntimeReader(deps: {
     const row = await deps.readAcpTask(id);
     const missing = { ok: false, errorCode: 'NOT_FOUND', message: `session ${id} not found` } as const;
     if (!current()) return missing;
-    if (!row) return deps.readOther(params);
+    if (!row) {
+      const result = await deps.readOther(params);
+      return current() ? result : missing;
+    }
     const agentDeviceId = typeof row.agentDeviceId === 'string' && row.agentDeviceId.trim()
       ? row.agentDeviceId.trim()
       : null;
-    const [activity, control, queueBlock] = await Promise.all([deps.readActivity(id), deps.readControl(id, agentDeviceId), deps.readQueueBlock(id)]);
+    const [activity, control] = await Promise.all([deps.readActivity(id), deps.readControl(id, agentDeviceId)]);
+    if (!current()) return missing;
+    const queueBlock = await deps.readQueueBlock(id);
     if (!current()) return missing;
     const live = deps.live(id);
     const turn = live?.getTurnControlSnapshot();

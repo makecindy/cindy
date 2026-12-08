@@ -67,6 +67,31 @@ it('reads the current live ACP task and a persisted child through get_session_ru
   }
 });
 
+it.each(['codex', 'acp'] as const)('reads the %s queue head after slow activity resolution', async kind => {
+  const { deps, service } = setup();
+  const waiting = deferred<void>();
+  const release = deferred<void>();
+  const activity = await deps.getSessionActivitySnapshot();
+  const readActivity = async () => { waiting.resolve(); await release.promise; return activity; };
+  let blocked = true;
+  const readQueueBlock = async () => blocked
+    ? { code: 'NOT_FOUND', queuedMessageId: 'A', nextAction: 'list_session_queue' } as const : undefined;
+  deps.getSessionActivitySnapshot.mockImplementation(readActivity);
+  Object.assign(deps, { readQueueBlock });
+  const read = createLocalSessionRuntimeReader({
+    readAcpTask: async () => kind === 'acp' ? { model: 'test', permissionMode: 'ask' } : null,
+    readActivity, readQueueBlock, live: () => undefined, readControl: async () => ({ runtimeGeneration: 0, fallbackEnabled: false }),
+    ownerGuard: () => () => true, readOther: service.getSessionRuntime,
+  });
+  const pending = read({ targetSessionId: 'target' });
+  await waiting.promise;
+  blocked = false;
+  release.resolve();
+  const result = await pending;
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(result.runtime.queueBlock).toBeUndefined();
+});
+
 it('reads a remote-provider ACP task with agentDeviceId through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
@@ -208,6 +233,7 @@ function setup(opts?: {
     getLiveSession,
     getSessionActivitySnapshot: vi.fn(async () => activity),
     setSessionPermissionMode: vi.fn(async ({ beforeMutation }: { sessionId: string; mode: string; beforeMutation?: () => Promise<void> }) => { await beforeMutation?.(); return true; }),
+    readQueueBlock: async () => undefined,
     getSessionRuntimeDetails: vi.fn(async () => ({
       ...activity,
       runtimeGeneration: 0,
