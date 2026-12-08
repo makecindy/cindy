@@ -35,6 +35,12 @@ export function cindyDeviceKey(bot: { id: string; deviceId?: string }): string {
   return JSON.stringify([bot.deviceId ?? null, bot.id]);
 }
 
+function legacyRemoteBots(cloud: CompanionCloudSnapshot, remoteBots: readonly RemoteBot[]): RemoteBot[] {
+  const disabledHomes = new Set(cloud.enabled ? cloud.disabledRemoteHomes?.map(home =>
+    cindyDeviceKey({ id: home.botId, deviceId: home.deviceId })) : []);
+  return withoutCloudCompanions(remoteBots, cloud).filter(bot => !disabledHomes.has(cindyDeviceKey(bot)));
+}
+
 export function legacyCindyDeviceOptions(
   cloud: CompanionCloudSnapshot,
   bots: readonly BotProfile[],
@@ -43,7 +49,7 @@ export function legacyCindyDeviceOptions(
   unreadByBotId: Readonly<Record<string, number>> = {},
   localLabel = '',
 ): CindyDeviceOption[] {
-  return cindyDeviceOptions(withoutCloudCompanions(bots, cloud), withoutCloudCompanions(remoteBots, cloud),
+  return cindyDeviceOptions(withoutCloudCompanions(bots, cloud), legacyRemoteBots(cloud, remoteBots),
     devices, unreadByBotId, localLabel);
 }
 
@@ -54,7 +60,7 @@ export function hasMultipleLegacyCindyDevices(
 ): boolean {
   const local = withoutCloudCompanions(bots, cloud).filter(bot =>
     isCindyDeviceBot(bot) && bot.status !== 'archived' && bot.status !== 'deleting');
-  const remote = withoutCloudCompanions(remoteBots, cloud).filter(isCindyDeviceBot);
+  const remote = legacyRemoteBots(cloud, remoteBots).filter(isCindyDeviceBot);
   return new Set([...local, ...remote].map(cindyDeviceKey)).size > 1;
 }
 

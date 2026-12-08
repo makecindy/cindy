@@ -113,6 +113,7 @@ vi.mock('../BotDeleteDialog', () => ({
 }));
 
 import { TeammatesSection } from '../TeammatesSection';
+import { companionSnapshot } from '../../../../main/companion-cloud/homes';
 import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
@@ -183,6 +184,7 @@ beforeEach(() => {
   mocks.devices = [];
   mocks.islandActivity = new Map();
   mocks.cloud = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] };
+  mocks.verifiedCloud = null;
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     writable: true,
@@ -457,6 +459,77 @@ describe('one Cindy entry across devices', () => {
     setDataOwnerGeneration('other-owner');
     view.rerender(<TeammatesSection />);
     expect(row().getAttribute('data-teammate-organization-key')).toBe('[null,"writer"]');
+  });
+
+  it.each([true, false])('keeps verified organization when a remote home disables cloud sync (pinned: %s)', async pinned => {
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const canonical = '["cloud","actor-writer",null]';
+    const remoteKey = '["peer","writer"]';
+    const actor = { id: 'actor-writer', kind: 'bot', externalId: 'writer', name: 'Peer Writer', homeDeviceId: 'peer' };
+    const snapshot = (actors: Array<typeof actor & { disabled?: boolean }>) =>
+      companionSnapshot({ enabled: true, selfDeviceId: 'desk', humanActorId: 'human', actors });
+    const disabled = snapshot([{ ...actor, disabled: true }]);
+    const templateId = pinned ? undefined : 'cindy';
+    mocks.remoteBots = [remote('peer', 'Peer', { id: 'writer', name: 'Peer Writer', templateId }),
+      remote('other', 'Other', { id: 'writer', name: 'Other Writer', templateId })];
+    mocks.cloud = snapshot([actor]);
+    localStorage.setItem(key, JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { [canonical]: 'work' }, pins: pinned ? [canonical] : [], legacyUnpinned: pinned ? [] : [canonical],
+    }));
+    const view = await renderSidebar();
+    const row = (name = 'Peer Writer') => screen.getByText(name).closest('[data-teammate-organization-key]')!;
+    const checkPreference = (expectedPinned: boolean) => {
+      expect.soft(row().getAttribute('data-teammate-organization-key')).toBe(canonical);
+      expect.soft(Boolean(row().closest('[aria-label="bots.folders.pinned"]'))).toBe(expectedPinned);
+      expect.soft(Boolean(row().closest('[data-teammate-folder]'))).toBe(!expectedPinned);
+      expect.soft(JSON.parse(localStorage.getItem(key)!).legacyUnpinned).toEqual(expectedPinned ? [] : [canonical]);
+    };
+    checkPreference(pinned);
+    mocks.cloud = disabled;
+    view.rerender(<TeammatesSection />);
+    checkPreference(pinned);
+    expect.soft(row('Other Writer').getAttribute('data-teammate-organization-key')).toBe('["other","writer"]');
+    expect.soft(JSON.parse(localStorage.getItem(key)!).verifiedAliases?.[remoteKey]).toBe(canonical);
+    fireEvent.contextMenu(screen.getByText('Peer Writer'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: pinned ? 'bots.list.unpin' : 'bots.list.pin' }));
+    checkPreference(!pinned);
+    mocks.cloud = snapshot([actor]);
+    view.rerender(<TeammatesSection />);
+    checkPreference(!pinned);
+
+    mocks.cloud = disabled;
+    mocks.dataOwnerId = 'other-owner';
+    act(() => setDataOwnerGeneration('other-owner'));
+    view.rerender(<TeammatesSection />);
+    expect(row().getAttribute('data-teammate-organization-key')).toBe(remoteKey);
+  });
+
+  it('cannot claim a remote organization key from a disabled home shown only in cache', async () => {
+    const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const remoteKey = '["peer","writer"]';
+    const canonical = '["cloud","actor-writer",null]';
+    const input = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human' };
+    const actor = { id: 'actor-writer', kind: 'bot', externalId: 'writer', name: 'Peer Writer', homeDeviceId: 'peer' };
+    mocks.remoteBots = [remote('peer', 'Peer', { id: 'writer', name: 'Peer Writer' })];
+    mocks.cloud = companionSnapshot({ ...input, actors: [{ ...actor, disabled: true }] });
+    mocks.verifiedCloud = companionSnapshot({ ...input, actors: [] });
+    localStorage.setItem(storageKey, JSON.stringify({ folders: [], membership: {}, pins: [canonical],
+      legacyUnpinned: [], verifiedAliases: { [remoteKey]: canonical } }));
+    const view = await renderSidebar();
+    const row = () => screen.getByText('Peer Writer').closest('[data-teammate-organization-key]')!;
+    expect(row().getAttribute('data-teammate-organization-key')).toBe(remoteKey);
+    expect(JSON.parse(localStorage.getItem(storageKey)!).verifiedAliases).toEqual({});
+    fireEvent.contextMenu(screen.getByText('Peer Writer'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    mocks.verifiedCloud = mocks.cloud;
+    view.rerender(<TeammatesSection />);
+    expect(row().getAttribute('data-teammate-organization-key')).toBe(remoteKey);
+    expect(JSON.parse(localStorage.getItem(storageKey)!).pins).toEqual([canonical, remoteKey]);
+    mocks.cloud = mocks.verifiedCloud = companionSnapshot({ ...input, actors: [actor] });
+    view.rerender(<TeammatesSection />);
+    expect(row().getAttribute('data-teammate-organization-key')).toBe(canonical);
+    expect(JSON.parse(localStorage.getItem(storageKey)!).pins).toEqual([canonical]);
   });
 
   it('reads previously verified organization after an offline roster remount within the same account', async () => {

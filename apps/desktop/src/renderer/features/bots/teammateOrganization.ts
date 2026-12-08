@@ -58,6 +58,10 @@ export function singletonCindyKey(local: readonly OrganizationBuddy[], remote: r
   return candidates.size === 1 ? candidates.values().next().value : undefined;
 }
 
+export function cloudTeammateOrganizationKey(actorId: string): string {
+  return JSON.stringify(['cloud', actorId, null]);
+}
+
 export function teammateCloudOrganizationAliases(cloud: CompanionCloudSnapshot): ReadonlyMap<string, string> {
   const aliases = new Map<string, string>();
   const ambiguous = new Set<string>();
@@ -65,7 +69,7 @@ export function teammateCloudOrganizationAliases(cloud: CompanionCloudSnapshot):
   for (const actor of cloud.actors) {
     const deviceId = actor.homeDeviceId;
     if (!deviceId || !actor.id || !actor.externalId) continue;
-    const canonical = JSON.stringify(['cloud', actor.id, null]);
+    const canonical = cloudTeammateOrganizationKey(actor.id);
     const sources = [taskBotKey({ id: actor.externalId, deviceId })];
     if (deviceId === cloud.selfDeviceId) sources.unshift(taskBotKey({ id: actor.externalId }));
     for (const source of sources) {
