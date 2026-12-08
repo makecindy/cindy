@@ -6240,6 +6240,18 @@
       "options": {
         "sidebar": "内置浏览器",
         "external": "系统常例浏览器"
+      },
+      "customSchemes": {
+        "label": "所许自定 URL 协定",
+        "description": "凡已信之外器连（若 eudic://、obsidian://、anki://、pab://），触之即启，不复再询；余者初启必先请示。",
+        "placeholder": "若 eudic、obsidian、anki、pab",
+        "inputAriaLabel": "自定 URL 协定",
+        "add": "增",
+        "empty": "尚未录所许自定协定。",
+        "invalidError": "请入合式之协定名（首以字母，可兼数字及 +、-、.）。",
+        "blockedError": "此协定关乎安危，禁录于白籍。",
+        "saveFailed": "存自定 URL 协定未成。",
+        "removeAriaLabel": "除 {{scheme}}"
       }
     },
     "streamFade": {
@@ -18981,7 +18993,8 @@
       "openInSidebarFailed": "于侧栏浏览器中开之未成",
       "openInCurrentWindow": "于此窗口开",
       "locateProject": "定位其案",
-      "shiftClick": "Shift+点"
+      "shiftClick": "Shift+点",
+      "openCustomSchemeFailed": "未能启 {{scheme}} 之连，请察彼器已设否。"
     },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",
@@ -27303,5 +27316,13 @@
         "countPrefix": "冠数以重行多次"
       }
     }
+  },
+  "customUrlScheme": {
+    "confirmTitle": "启外器",
+    "confirmMessage": "欲以外器启「{{scheme}}」之连乎？",
+    "confirmDetail": "所赴之址：\n{{url}}\n\n唯所信者可启。",
+    "cancel": "止",
+    "openOnce": "唯启此度",
+    "alwaysAllow": "恒许 {{scheme}}"
   }
 }

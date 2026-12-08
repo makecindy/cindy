@@ -186,6 +186,20 @@ export const personalizationDetailsSettings = defineSettings({
     ],
     descriptionKey: 'settings.linkOpen.local.description',
   },
+  linkOpenCustomSchemesLabel: {
+    id: 'settings.linkOpen.customSchemes.label',
+    fallbackTargetId: 'settings-search-target-personalization-link-open',
+    tab: 'personalization',
+    targetId: 'settings-link-open-custom-schemes',
+    titleKey: 'settings.linkOpen.customSchemes.label',
+    sectionKey: 'settings.sections.linkOpen',
+    keywordKeys: [
+      'settings.linkOpen.customSchemes.inputAriaLabel',
+      'settings.linkOpen.customSchemes.removeAriaLabel',
+    ],
+    aliases: ['custom url scheme', 'url scheme', 'eudic', 'obsidian', 'anki', 'pab', '自定义协议', '协议白名单'],
+    descriptionKey: 'settings.linkOpen.customSchemes.description',
+  },
   compatModeTitle: {
     id: 'settings.compatMode.title',
     fallbackTargetId: 'settings-search-target-personalization-tips',

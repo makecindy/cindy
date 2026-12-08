@@ -4289,6 +4289,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   openExternal: (url: string): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('shell:open-external', url),
+  openCustomExternal: (
+    url: string,
+  ): Promise<{ ok: boolean; status: 'opened' | 'cancelled'; scheme?: string }> =>
+    ipcRenderer.invoke('shell:open-custom-external', url),
+  customUrlSchemes: {
+    get: (): Promise<{ allowedSchemes: string[] }> =>
+      ipcRenderer.invoke('settings:custom-url-schemes:get'),
+    add: (
+      scheme: string,
+    ): Promise<{ ok: boolean; scheme?: string; allowedSchemes: string[]; reason?: 'invalid' | 'blocked' }> =>
+      ipcRenderer.invoke('settings:custom-url-schemes:add', scheme),
+    remove: (scheme: string): Promise<{ allowedSchemes: string[] }> =>
+      ipcRenderer.invoke('settings:custom-url-schemes:remove', scheme),
+    reset: (): Promise<{ allowedSchemes: string[] }> =>
+      ipcRenderer.invoke('settings:custom-url-schemes:reset'),
+  },
   openChatGPTApp: (): Promise<{ success: boolean }> => ipcRenderer.invoke('shell:open-chatgpt-app'),
 
   openFileInBrowser: (filePathOrUrl: string): Promise<{ success: true }> =>

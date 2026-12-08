@@ -6337,6 +6337,18 @@
       "options": {
         "sidebar": "Integrierter Browser",
         "external": "Standardbrowser des Systems"
+      },
+      "customSchemes": {
+        "label": "Erlaubte benutzerdefinierte URL-Schemas",
+        "description": "Vertrauenswürdige Drittanbieter-Links (z. B. eudic://, obsidian://, anki://, pab://) werden direkt ohne Rückfrage geöffnet. Andere Schemas fragen vor dem Öffnen nach.",
+        "placeholder": "z. B. eudic, obsidian, anki, pab",
+        "inputAriaLabel": "Benutzerdefiniertes URL-Schema",
+        "add": "Hinzufügen",
+        "empty": "Noch keine benutzerdefinierten URL-Schemas erlaubt.",
+        "invalidError": "Gib einen gültigen URL-Schemanamen ein (Buchstaben, Ziffern, +, - oder .).",
+        "blockedError": "Dieses Protokoll ist aus Sicherheitsgründen gesperrt und kann nicht hinzugefügt werden.",
+        "saveFailed": "Benutzerdefinierte URL-Schemas konnten nicht gespeichert werden.",
+        "removeAriaLabel": "{{scheme}} entfernen"
       }
     },
     "streamFade": {
@@ -19054,7 +19066,8 @@
       "openInSidebarFailed": "Öffnen im Browser der Seitenleiste fehlgeschlagen",
       "openInCurrentWindow": "Im aktuellen Fenster öffnen",
       "locateProject": "Projekt finden",
-      "shiftClick": "Umschalt+Klick"
+      "shiftClick": "Umschalt+Klick",
+      "openCustomSchemeFailed": "Link {{scheme}} konnte nicht geöffnet werden. Stelle sicher, dass die Ziel-App installiert ist."
     },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",
@@ -27460,5 +27473,13 @@
         "countPrefix": "Aktion N-mal wiederholen"
       }
     }
+  },
+  "customUrlScheme": {
+    "confirmTitle": "Externe App öffnen",
+    "confirmMessage": "Link „{{scheme}}“ in einer externen App öffnen?",
+    "confirmDetail": "Ziel-URL:\n{{url}}\n\nÖffne nur Links aus vertrauenswürdigen Quellen.",
+    "cancel": "Abbrechen",
+    "openOnce": "Einmal öffnen",
+    "alwaysAllow": "{{scheme}} immer erlauben"
   }
 }

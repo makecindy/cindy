@@ -6240,6 +6240,18 @@
       "options": {
         "sidebar": "内置浏览器",
         "external": "系统默认浏览器"
+      },
+      "customSchemes": {
+        "label": "已允许的自定义 URL 协议",
+        "description": "已信任的第三方应用链接（如 eudic://、obsidian://、anki://、pab://）点击后直接打开，不再重复确认；其余自定义协议首次打开时会先询问。",
+        "placeholder": "如 eudic、obsidian、anki、pab",
+        "inputAriaLabel": "自定义 URL 协议",
+        "add": "添加",
+        "empty": "尚未添加允许的自定义协议。",
+        "invalidError": "请输入合法的协议名（以字母开头，可含字母、数字、+、- 或 .）。",
+        "blockedError": "出于安全原因，该协议已被禁止，无法添加到白名单。",
+        "saveFailed": "保存自定义 URL 协议失败。",
+        "removeAriaLabel": "移除 {{scheme}}"
       }
     },
     "streamFade": {
@@ -18990,7 +19002,8 @@
       "openInSidebarFailed": "在侧边栏浏览器中打开失败",
       "openInCurrentWindow": "在当前窗口打开",
       "locateProject": "定位到项目",
-      "shiftClick": "Shift+点击"
+      "shiftClick": "Shift+点击",
+      "openCustomSchemeFailed": "无法打开 {{scheme}} 链接，请确认已安装对应应用。"
     },
     "ghostSummon": {
       "directiveLabel": "追加给模型的指令",
@@ -27298,5 +27311,13 @@
         "countPrefix": "数字前缀重复执行次数"
       }
     }
+  },
+  "customUrlScheme": {
+    "confirmTitle": "打开外部应用",
+    "confirmMessage": "是否使用外部应用打开「{{scheme}}」链接？",
+    "confirmDetail": "目标地址：\n{{url}}\n\n仅打开你信任来源的链接。",
+    "cancel": "取消",
+    "openOnce": "仅打开一次",
+    "alwaysAllow": "始终允许 {{scheme}}"
   }
 }

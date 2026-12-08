@@ -196,10 +196,22 @@ describe('standard MCP Apps metadata and policy', () => {
     'file:///C:/secret',
     'javascript:alert(1)',
     'data:text/html,x',
+    'smb://fileserver/share',
+    'ms-msdt://id/PCWDiagnostic',
+    'cindy://session/abc',
+    'eudic://user:secret@dict/word',
     'https://user:secret@example.org',
     'not a URL',
   ])('rejects privileged or malformed links: %s', (url) => {
     expect(() => safeAppLink(url)).toThrow('MCP_APP_INVALID_LINK');
+  });
+  it.each([
+    'eudic://dict/cut%20back',
+    'obsidian://open?vault=Notes&file=Daily',
+    'anki://x-callback-url/addnote',
+    'pab://internal.corp.example/app/path',
+  ])('accepts valid third-party custom URL schemes: %s', (url) => {
+    expect(safeAppLink(url)).toBe(url);
   });
 });
 

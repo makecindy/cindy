@@ -6240,6 +6240,18 @@
       "options": {
         "sidebar": "內建瀏覽器",
         "external": "系統預設瀏覽器"
+      },
+      "customSchemes": {
+        "label": "已允許的自訂 URL 協定",
+        "description": "已信任的第三方應用程式連結（如 eudic://、obsidian://、anki://、pab://）點擊後直接開啟，不再重複確認；其餘自訂協定首次開啟時會先詢問。",
+        "placeholder": "如 eudic、obsidian、anki、pab",
+        "inputAriaLabel": "自訂 URL 協定",
+        "add": "新增",
+        "empty": "尚未新增允許的自訂協定。",
+        "invalidError": "請輸入合法的協定名稱（以字母開頭，可含字母、數字、+、- 或 .）。",
+        "blockedError": "基於安全考量，此協定已被封鎖，無法加入白名單。",
+        "saveFailed": "儲存自訂 URL 協定失敗。",
+        "removeAriaLabel": "移除 {{scheme}}"
       }
     },
     "streamFade": {
@@ -18989,7 +19001,8 @@
       "openInSidebarFailed": "在側邊欄瀏覽器中開啟失敗",
       "openInCurrentWindow": "在目前視窗開啟",
       "locateProject": "定位到專案",
-      "shiftClick": "Shift+點擊"
+      "shiftClick": "Shift+點擊",
+      "openCustomSchemeFailed": "無法開啟 {{scheme}} 連結，請確認已安裝對應應用程式。"
     },
     "ghostSummon": {
       "directiveLabel": "追加給模型的指令",
@@ -27298,5 +27311,13 @@
         "countPrefix": "數字前綴重複執行次數"
       }
     }
+  },
+  "customUrlScheme": {
+    "confirmTitle": "開啟外部應用程式",
+    "confirmMessage": "是否使用外部應用程式開啟「{{scheme}}」連結？",
+    "confirmDetail": "目標網址：\n{{url}}\n\n請僅開啟你信任來源的連結。",
+    "cancel": "取消",
+    "openOnce": "僅開啟一次",
+    "alwaysAllow": "一律允許 {{scheme}}"
   }
 }

@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "分享與禮卡"
+  },
+  "customUrlSchemes": {
+    "title": "自定 URL 協定",
+    "entryHint": "理凡觸之即啟、不復再詢之外器協定（若 eudic://、obsidian://、anki://、pab://）。",
+    "addTitle": "增協定",
+    "listTitle": "所許協定",
+    "description": "凡已信之外器連（若 eudic://、obsidian://、anki://、pab://），觸之即啟，不復再詢；餘者初啟必先請示。",
+    "placeholder": "若 eudic、obsidian、anki、pab",
+    "add": "增",
+    "remove": "除",
+    "removeAriaLabel": "除 {{scheme}}",
+    "empty": "尚未錄所許自定協定。",
+    "invalidError": "請入合式之協定名（首以字母，可兼數字及 +、-、.）。",
+    "blockedError": "此協定關乎安危，禁錄於白籍。",
+    "saveFailed": "存自定 URL 協定未成。",
+    "confirmTitle": "啟外器",
+    "confirmDetail": "欲以外器啟 {{scheme}} 之連乎？\n\n{{url}}",
+    "cancel": "止",
+    "openOnce": "唯啟此度",
+    "alwaysAllow": "恆許 {{scheme}}",
+    "openFailedTitle": "未能啟連",
+    "openFailedDetail": "未能啟 {{scheme}} 之連，請察此器已設彼應用否。"
   }
 }

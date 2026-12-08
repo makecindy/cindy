@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "공유 및 기프트 카드"
+  },
+  "customUrlSchemes": {
+    "title": "사용자 지정 URL 스킴",
+    "entryHint": "다시 묻지 않고 열 수 있는 타사 앱 링크를 관리합니다(예: eudic://, obsidian://, anki://, pab://).",
+    "addTitle": "스킴 추가",
+    "listTitle": "허용된 스킴",
+    "description": "신뢰할 수 있는 타사 앱 링크(eudic://, obsidian://, anki://, pab:// 등)는 다시 묻지 않고 바로 열립니다. 그 외 스킴은 열기 전에 확인합니다.",
+    "placeholder": "예: eudic, obsidian, anki, pab",
+    "add": "추가",
+    "remove": "제거",
+    "removeAriaLabel": "{{scheme}} 제거",
+    "empty": "허용된 사용자 지정 URL 스킴이 아직 없습니다.",
+    "invalidError": "올바른 URL 스킴 이름을 입력하세요(영문자, 숫자, +, -, .).",
+    "blockedError": "보안상의 이유로 이 프로토콜은 차단되어 추가할 수 없습니다.",
+    "saveFailed": "사용자 지정 URL 스킴을 저장하지 못했습니다.",
+    "confirmTitle": "외부 앱 열기",
+    "confirmDetail": "{{scheme}} 링크를 외부 앱에서 열까요?\n\n{{url}}",
+    "cancel": "취소",
+    "openOnce": "한 번만 열기",
+    "alwaysAllow": "{{scheme}} 항상 허용",
+    "openFailedTitle": "링크를 열 수 없음",
+    "openFailedDetail": "{{scheme}} 링크를 열 수 없습니다. 이 기기에 대상 앱이 설치되어 있는지 확인하세요."
   }
 }

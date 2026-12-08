@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "Berbagi & Kartu Hadiah"
+  },
+  "customUrlSchemes": {
+    "title": "Skema URL Kustom",
+    "entryHint": "Kelola tautan aplikasi pihak ketiga yang dibuka langsung tanpa bertanya lagi (mis. eudic://, obsidian://, anki://, pab://).",
+    "addTitle": "Tambah Skema",
+    "listTitle": "Skema yang Diizinkan",
+    "description": "Tautan aplikasi pihak ketiga tepercaya (seperti eudic://, obsidian://, anki://, pab://) akan dibuka langsung tanpa bertanya lagi. Skema kustom lain akan meminta konfirmasi sebelum dibuka.",
+    "placeholder": "mis. eudic, obsidian, anki, pab",
+    "add": "Tambah",
+    "remove": "Hapus",
+    "removeAriaLabel": "Hapus {{scheme}}",
+    "empty": "Belum ada skema URL kustom yang diizinkan.",
+    "invalidError": "Masukkan nama skema URL yang valid (huruf, angka, +, -, atau .).",
+    "blockedError": "Protokol ini diblokir demi keamanan dan tidak dapat ditambahkan.",
+    "saveFailed": "Gagal menyimpan skema URL kustom.",
+    "confirmTitle": "Buka Aplikasi Eksternal",
+    "confirmDetail": "Buka tautan {{scheme}} di aplikasi eksternal?\n\n{{url}}",
+    "cancel": "Batal",
+    "openOnce": "Buka Sekali",
+    "alwaysAllow": "Selalu Izinkan {{scheme}}",
+    "openFailedTitle": "Tidak Dapat Membuka Tautan",
+    "openFailedDetail": "Tidak dapat membuka tautan {{scheme}}. Pastikan aplikasi tujuan sudah terpasang di perangkat ini."
   }
 }

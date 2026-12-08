@@ -5,6 +5,13 @@ import { createCompanyTokenReporting } from './usage/companyTokenReporting.deskt
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
+import {
+  addAllowedCustomUrlScheme,
+  readCustomUrlSchemesSettings,
+  removeAllowedCustomUrlScheme,
+  resetCustomUrlSchemesSettings,
+} from './custom-url-schemes-settings-store.js';
+import { openCustomExternalUrl } from './custom-url-schemes-opener.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
@@ -7616,6 +7623,59 @@ const registerIpcHandlers = () => {
     },
   );
 
+  ipcMain.handle(
+    'shell:open-custom-external',
+    async (event: Electron.IpcMainInvokeEvent, url: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof url !== 'string' || !url.trim()) {
+        throwIpcError('INVALID_PARAMS', 'CUSTOM_URL_INVALID');
+      }
+      const parentWindow = !event.sender.isDestroyed() ? BrowserWindow.fromWebContents(event.sender) : null;
+      const result = await openCustomExternalUrl(url, { parentWindow });
+      if (result.status === 'cancelled') {
+        return { ok: false, status: 'cancelled' as const, scheme: result.scheme };
+      }
+      if (result.status === 'blocked') {
+        throwIpcError('PERMISSION_DENIED', 'CUSTOM_URL_SCHEME_BLOCKED');
+      }
+      if (!result.ok) {
+        throwIpcError('INTERNAL', 'CUSTOM_URL_OPEN_FAILED');
+      }
+      return { ok: true, status: 'opened' as const, scheme: result.scheme };
+    },
+  );
+
+  ipcMain.handle('settings:custom-url-schemes:get', (event: Electron.IpcMainInvokeEvent) => {
+    assertTrustedAppRendererEvent(event);
+    return readCustomUrlSchemesSettings();
+  });
+
+  ipcMain.handle(
+    'settings:custom-url-schemes:add',
+    (event: Electron.IpcMainInvokeEvent, scheme: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof scheme !== 'string') {
+        throwIpcError('INVALID_PARAMS', 'CUSTOM_URL_SCHEME_INVALID');
+      }
+      return addAllowedCustomUrlScheme(scheme);
+    },
+  );
+
+  ipcMain.handle(
+    'settings:custom-url-schemes:remove',
+    (event: Electron.IpcMainInvokeEvent, scheme: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (typeof scheme !== 'string') {
+        throwIpcError('INVALID_PARAMS', 'CUSTOM_URL_SCHEME_INVALID');
+      }
+      return removeAllowedCustomUrlScheme(scheme);
+    },
+  );
+
+  ipcMain.handle('settings:custom-url-schemes:reset', (event: Electron.IpcMainInvokeEvent) => {
+    assertTrustedAppRendererEvent(event);
+    return resetCustomUrlSchemesSettings();
+  });
   ipcMain.handle('shell:open-chatgpt-app', async (event): Promise<{ success: boolean }> =>
     handleOpenChatGPTApp(event, {
       assertTrustedSender: (candidate) => {

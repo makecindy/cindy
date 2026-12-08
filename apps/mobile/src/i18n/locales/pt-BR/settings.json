@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "Compartilhamento e vales-presente"
+  },
+  "customUrlSchemes": {
+    "title": "Esquemas de URL personalizados",
+    "entryHint": "Gerencie links de aplicativos de terceiros que abrem sem perguntar novamente (ex.: eudic://, obsidian://, anki://, pab://).",
+    "addTitle": "Adicionar esquema",
+    "listTitle": "Esquemas permitidos",
+    "description": "Links de aplicativos de terceiros confiáveis (como eudic://, obsidian://, anki://, pab://) abrem diretamente sem perguntar novamente. Outros esquemas pedem confirmação.",
+    "placeholder": "ex.: eudic, obsidian, anki, pab",
+    "add": "Adicionar",
+    "remove": "Remover",
+    "removeAriaLabel": "Remover {{scheme}}",
+    "empty": "Nenhum esquema de URL personalizado permitido ainda.",
+    "invalidError": "Digite um nome de esquema de URL válido (letras, dígitos, +, - ou .).",
+    "blockedError": "Este protocolo está bloqueado por motivos de segurança e não pode ser adicionado.",
+    "saveFailed": "Falha ao salvar os esquemas de URL personalizados.",
+    "confirmTitle": "Abrir aplicativo externo",
+    "confirmDetail": "Abrir o link {{scheme}} em um aplicativo externo?\n\n{{url}}",
+    "cancel": "Cancelar",
+    "openOnce": "Abrir uma vez",
+    "alwaysAllow": "Sempre permitir {{scheme}}",
+    "openFailedTitle": "Não foi possível abrir o link",
+    "openFailedDetail": "Não foi possível abrir o link {{scheme}}. Verifique se o aplicativo de destino está instalado neste dispositivo."
   }
 }

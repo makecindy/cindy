@@ -6322,6 +6322,18 @@
       "options": {
         "sidebar": "Browser bawaan",
         "external": "Browser bawaan sistem"
+      },
+      "customSchemes": {
+        "label": "Skema URL kustom yang diizinkan",
+        "description": "Tautan aplikasi pihak ketiga tepercaya (seperti eudic://, obsidian://, anki://, pab://) akan dibuka langsung tanpa bertanya lagi. Skema kustom lain akan meminta konfirmasi sebelum dibuka.",
+        "placeholder": "mis. eudic, obsidian, anki, pab",
+        "inputAriaLabel": "Skema URL kustom",
+        "add": "Tambah",
+        "empty": "Belum ada skema URL kustom yang diizinkan.",
+        "invalidError": "Masukkan nama skema URL yang valid (huruf, angka, +, -, atau .).",
+        "blockedError": "Protokol ini diblokir demi keamanan dan tidak dapat ditambahkan.",
+        "saveFailed": "Gagal menyimpan skema URL kustom.",
+        "removeAriaLabel": "Hapus {{scheme}}"
       }
     },
     "streamFade": {
@@ -19074,7 +19086,8 @@
       "openInSidebarFailed": "Gagal membuka di browser sidebar",
       "openInCurrentWindow": "Buka di jendela saat ini",
       "locateProject": "Temukan proyek",
-      "shiftClick": "Shift+klik"
+      "shiftClick": "Shift+klik",
+      "openCustomSchemeFailed": "Tidak dapat membuka tautan {{scheme}}. Pastikan aplikasi tujuan sudah terpasang."
     },
     "ghostSummon": {
       "directiveLabel": "Instruksi yang ditambahkan untuk model",
@@ -27423,5 +27436,13 @@
         "countPrefix": "Ulangi tindakan N kali"
       }
     }
+  },
+  "customUrlScheme": {
+    "confirmTitle": "Buka Aplikasi Eksternal",
+    "confirmMessage": "Buka tautan “{{scheme}}” di aplikasi eksternal?",
+    "confirmDetail": "URL tujuan:\n{{url}}\n\nHanya buka tautan dari sumber yang Anda percaya.",
+    "cancel": "Batal",
+    "openOnce": "Buka Sekali",
+    "alwaysAllow": "Selalu Izinkan {{scheme}}"
   }
 }

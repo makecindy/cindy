@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "分享與禮品卡"
+  },
+  "customUrlSchemes": {
+    "title": "自訂 URL 協定",
+    "entryHint": "管理點擊後無需再次確認即可開啟的第三方應用程式協定（如 eudic://、obsidian://、anki://、pab://）。",
+    "addTitle": "新增協定",
+    "listTitle": "已允許的協定",
+    "description": "已信任的第三方應用程式連結（如 eudic://、obsidian://、anki://、pab://）點擊後直接開啟，不再重複確認；其餘自訂協定首次開啟時會先詢問。",
+    "placeholder": "如 eudic、obsidian、anki、pab",
+    "add": "新增",
+    "remove": "移除",
+    "removeAriaLabel": "移除 {{scheme}}",
+    "empty": "尚未新增允許的自訂協定。",
+    "invalidError": "請輸入合法的協定名稱（以字母開頭，可含字母、數字、+、- 或 .）。",
+    "blockedError": "基於安全考量，此協定已被封鎖，無法加入白名單。",
+    "saveFailed": "儲存自訂 URL 協定失敗。",
+    "confirmTitle": "開啟外部應用程式",
+    "confirmDetail": "是否使用外部應用程式開啟 {{scheme}} 連結？\n\n{{url}}",
+    "cancel": "取消",
+    "openOnce": "僅開啟一次",
+    "alwaysAllow": "一律允許 {{scheme}}",
+    "openFailedTitle": "無法開啟連結",
+    "openFailedDetail": "無法開啟 {{scheme}} 連結，請確認此裝置已安裝對應應用程式。"
   }
 }

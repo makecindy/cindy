@@ -6275,6 +6275,18 @@
       "options": {
         "sidebar": "内蔵ブラウザー",
         "external": "システムの既定ブラウザー"
+      },
+      "customSchemes": {
+        "label": "許可されたカスタム URL スキーム",
+        "description": "信頼済みのサードパーティアプリリンク（eudic://、obsidian://、anki://、pab:// など）は確認なしで直接開きます。その他のカスタムスキームは初回に確認します。",
+        "placeholder": "例: eudic, obsidian, anki, pab",
+        "inputAriaLabel": "カスタム URL スキーム",
+        "add": "追加",
+        "empty": "許可されたカスタム URL スキームはまだありません。",
+        "invalidError": "有効な URL スキーム名を入力してください（英字で始まり、英数字・+・-・. を使用）。",
+        "blockedError": "セキュリティ上の理由により、このプロトコルは追加できません。",
+        "saveFailed": "カスタム URL スキームの保存に失敗しました。",
+        "removeAriaLabel": "{{scheme}} を削除"
       }
     },
     "streamFade": {
@@ -18990,7 +19002,8 @@
       "openInSidebarFailed": "サイドバーのブラウザで開けませんでした",
       "openInCurrentWindow": "現在のウィンドウで開く",
       "locateProject": "プロジェクトを表示",
-      "shiftClick": "Shift+クリック"
+      "shiftClick": "Shift+クリック",
+      "openCustomSchemeFailed": "{{scheme}} リンクを開けませんでした。対象アプリがインストールされているか確認してください。"
     },
     "ghostSummon": {
       "directiveLabel": "モデルに追加された指示",
@@ -27303,5 +27316,13 @@
         "countPrefix": "回数指定で繰り返し実行"
       }
     }
+  },
+  "customUrlScheme": {
+    "confirmTitle": "外部アプリを開く",
+    "confirmMessage": "「{{scheme}}」リンクを外部アプリで開きますか？",
+    "confirmDetail": "対象 URL:\n{{url}}\n\n信頼できるソースのリンクのみ開いてください。",
+    "cancel": "キャンセル",
+    "openOnce": "1 回だけ開く",
+    "alwaysAllow": "{{scheme}} を常に許可"
   }
 }

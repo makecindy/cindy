@@ -598,7 +598,10 @@ describe('MCP App transport lifecycle', () => {
     await f.controller.open({});
     f.controller.sandboxReady();
     await flush();
-    expect(f.link).toHaveBeenCalledWith('https://example.org/');
+    expect(f.link).toHaveBeenCalledWith(
+      'https://example.org/',
+      expect.objectContaining({ timeoutMs: expect.any(Number) }),
+    );
     expect(f.invoke).toHaveBeenCalledWith('task', {
       op: 'link-result',
       viewId: 'view',
@@ -656,7 +659,10 @@ describe('MCP App transport lifecycle', () => {
     expect(f.link).not.toHaveBeenCalled();
     authorize({ authorized: true, validForMs: 30_000 });
     await flush();
-    expect(f.link).toHaveBeenCalledExactlyOnceWith('https://example.org/');
+    expect(f.link).toHaveBeenCalledExactlyOnceWith(
+      'https://example.org/',
+      expect.objectContaining({ timeoutMs: expect.any(Number) }),
+    );
     expect(f.invoke).toHaveBeenCalledWith('task', {
       op: 'link-result', viewId: 'view', linkId: 'link', success: true,
     });

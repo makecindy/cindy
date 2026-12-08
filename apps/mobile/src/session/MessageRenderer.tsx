@@ -1,5 +1,7 @@
 import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
+import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
+import { openCustomExternalUrlMobile } from './openCustomExternalUrl';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { SettingsLinkSpan } from './SettingsLinkSpan';
@@ -7427,6 +7429,21 @@ function renderInline(
             styles={styles}
             url={inline.url}
           />
+        );
+      }
+      if (parseCustomExternalUrl(inline.url)) {
+        const openCustomUrl = () => {
+          void openCustomExternalUrlMobile(inline.url);
+        };
+        return (
+          <SpanText
+            maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+            key={spanKey(`custom-link:${index}:${inline.url}`)}
+            onPress={openCustomUrl}
+            style={clickableInlineStyle(styles, openCustomUrl, ctx.baseStyle)}
+          >
+            {inline.text}
+          </SpanText>
         );
       }
       const openExternalUrl = () => {

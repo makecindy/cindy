@@ -6275,6 +6275,18 @@
       "options": {
         "sidebar": "내장 브라우저",
         "external": "시스템 기본 브라우저"
+      },
+      "customSchemes": {
+        "label": "허용된 사용자 지정 URL 스킴",
+        "description": "신뢰할 수 있는 타사 앱 링크(eudic://, obsidian://, anki://, pab:// 등)는 다시 묻지 않고 바로 열립니다. 그 외 스킴은 열기 전에 확인합니다.",
+        "placeholder": "예: eudic, obsidian, anki, pab",
+        "inputAriaLabel": "사용자 지정 URL 스킴",
+        "add": "추가",
+        "empty": "허용된 사용자 지정 URL 스킴이 아직 없습니다.",
+        "invalidError": "올바른 URL 스킴 이름을 입력하세요(영문자, 숫자, +, -, .).",
+        "blockedError": "보안상의 이유로 이 프로토콜은 차단되어 추가할 수 없습니다.",
+        "saveFailed": "사용자 지정 URL 스킴을 저장하지 못했습니다.",
+        "removeAriaLabel": "{{scheme}} 제거"
       }
     },
     "streamFade": {
@@ -18990,7 +19002,8 @@
       "openInSidebarFailed": "사이드바 브라우저에서 열지 못했습니다",
       "openInCurrentWindow": "현재 창에서 열기",
       "locateProject": "프로젝트로 이동",
-      "shiftClick": "Shift+클릭"
+      "shiftClick": "Shift+클릭",
+      "openCustomSchemeFailed": "{{scheme}} 링크를 열 수 없습니다. 대상 앱이 설치되어 있는지 확인하세요."
     },
     "ghostSummon": {
       "directiveLabel": "모델에 추가된 지시문",
@@ -27303,5 +27316,13 @@
         "countPrefix": "숫자 접두사로 N회 반복"
       }
     }
+  },
+  "customUrlScheme": {
+    "confirmTitle": "외부 앱 열기",
+    "confirmMessage": "\"{{scheme}}\" 링크를 외부 앱에서 열까요?",
+    "confirmDetail": "대상 URL:\n{{url}}\n\n신뢰할 수 있는 출처의 링크만 여세요.",
+    "cancel": "취소",
+    "openOnce": "한 번만 열기",
+    "alwaysAllow": "{{scheme}} 항상 허용"
   }
 }

@@ -2221,3 +2221,29 @@ it('uses rendered nested-prefix offsets when quoting text with an emoji', () => 
   expect(sliceRenderedSelection([rendered], prefix.length, rendered.length)).toBe('B😀C');
   expect(sliceRenderedSelection([rendered], 0, rendered.length)).toBe('\u2003◦ B😀C');
 });
+
+describe('custom URL scheme Markdown links', () => {
+  it('preserves trailing punctuation in explicit custom URL scheme Markdown links', () => {
+    const blocks = parseMobileMarkdown('[查词](eudic://dict/hello!) 和 [笔记](obsidian://open?file=Daily.)');
+    const first = blocks[0];
+    if (first?.type !== 'paragraph') throw new Error('paragraph expected');
+    const links = first.inlines.filter((item) => item.type === 'link');
+    expect(links).toEqual([
+      { type: 'link', text: '查词', url: 'eudic://dict/hello!' },
+      { type: 'link', text: '笔记', url: 'obsidian://open?file=Daily.' },
+    ]);
+  });
+
+  it('parses valid third-party custom schemes and ignores blocked schemes or image syntax', () => {
+    const blocks = parseMobileMarkdown(
+      '[cut back](eudic://dict/cut%20back) [Prisma](pab://example.com/help) [bad](smb://host/share) [msdt](ms-msdt://id/PCWDiagnostic) [js](javascript://alert) ![img](eudic://dict/hello)',
+    );
+    const first = blocks[0];
+    if (first?.type !== 'paragraph') throw new Error('paragraph expected');
+    const links = first.inlines.filter((item) => item.type === 'link');
+    expect(links).toEqual([
+      { type: 'link', text: 'cut back', url: 'eudic://dict/cut%20back' },
+      { type: 'link', text: 'Prisma', url: 'pab://example.com/help' },
+    ]);
+  });
+});

@@ -690,5 +690,27 @@
   },
   "sharing": {
     "title": "Teilen & Geschenkkarten"
+  },
+  "customUrlSchemes": {
+    "title": "Benutzerdefinierte URL-Schemas",
+    "entryHint": "Verwalte Drittanbieter-App-Links, die ohne erneute Rückfrage geöffnet werden (z. B. eudic://, obsidian://, anki://, pab://).",
+    "addTitle": "Schema hinzufügen",
+    "listTitle": "Erlaubte Schemas",
+    "description": "Vertrauenswürdige Drittanbieter-Links (z. B. eudic://, obsidian://, anki://, pab://) werden direkt ohne Rückfrage geöffnet. Andere Schemas fragen vor dem Öffnen nach.",
+    "placeholder": "z. B. eudic, obsidian, anki, pab",
+    "add": "Hinzufügen",
+    "remove": "Entfernen",
+    "removeAriaLabel": "{{scheme}} entfernen",
+    "empty": "Noch keine benutzerdefinierten URL-Schemas erlaubt.",
+    "invalidError": "Gib einen gültigen URL-Schemanamen ein (Buchstaben, Ziffern, +, - oder .).",
+    "blockedError": "Dieses Protokoll ist aus Sicherheitsgründen gesperrt und kann nicht hinzugefügt werden.",
+    "saveFailed": "Benutzerdefinierte URL-Schemas konnten nicht gespeichert werden.",
+    "confirmTitle": "Externe App öffnen",
+    "confirmDetail": "Link {{scheme}} in einer externen App öffnen?\n\n{{url}}",
+    "cancel": "Abbrechen",
+    "openOnce": "Einmal öffnen",
+    "alwaysAllow": "{{scheme}} immer erlauben",
+    "openFailedTitle": "Link konnte nicht geöffnet werden",
+    "openFailedDetail": "Link {{scheme}} konnte nicht geöffnet werden. Stelle sicher, dass die Ziel-App auf diesem Gerät installiert ist."
   }
 }

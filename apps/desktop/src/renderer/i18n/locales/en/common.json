@@ -6336,6 +6336,18 @@
       "options": {
         "sidebar": "Built-In Browser",
         "external": "System Default Browser"
+      },
+      "customSchemes": {
+        "label": "Allowed custom URL schemes",
+        "description": "Trusted third-party app links (such as eudic://, obsidian://, anki://, pab://) open directly without asking again. Other custom schemes ask before opening.",
+        "placeholder": "e.g. eudic, obsidian, anki, pab",
+        "inputAriaLabel": "Custom URL scheme",
+        "add": "Add",
+        "empty": "No custom URL schemes allowed yet.",
+        "invalidError": "Enter a valid URL scheme name (letters, digits, +, -, or .).",
+        "blockedError": "This protocol is blocked for security reasons and cannot be added.",
+        "saveFailed": "Failed to save custom URL schemes.",
+        "removeAriaLabel": "Remove {{scheme}}"
       }
     },
     "streamFade": {
@@ -19089,7 +19101,8 @@
       "openInSidebarFailed": "Failed to open in sidebar browser",
       "openInCurrentWindow": "Open in current window",
       "locateProject": "Locate project",
-      "shiftClick": "Shift+click"
+      "shiftClick": "Shift+click",
+      "openCustomSchemeFailed": "Unable to open {{scheme}} link. Make sure the target app is installed."
     },
     "ghostSummon": {
       "directiveLabel": "Directive appended for the model",
@@ -27458,5 +27471,13 @@
         "countPrefix": "Repeat action N times"
       }
     }
+  },
+  "customUrlScheme": {
+    "confirmTitle": "Open External App",
+    "confirmMessage": "Open “{{scheme}}” link in an external app?",
+    "confirmDetail": "Target URL:\n{{url}}\n\nOnly open links from sources you trust.",
+    "cancel": "Cancel",
+    "openOnce": "Open Once",
+    "alwaysAllow": "Always Allow {{scheme}}"
   }
 }

@@ -7,6 +7,7 @@ import { createPluginFileAccess } from './pluginFileAccess.js';
 import { configurePluginAppearanceFiles } from './appearance.js';
 import { mediaTypeForLibraryPath } from '../cindy-brain/runtime/ghostFiles.js';
 import { ipcMain, shell, BrowserWindow, dialog, webContents } from 'electron';
+import { openMcpAppExternalLink } from '../custom-url-schemes-opener.js';
 import { bindPluginUiResource, finishPluginUiAction, hasComposerAttachmentInWindow } from './hostUi.js';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { nativePluginUi, parsePluginUiInterests } from './nativeRuntime.js';
@@ -187,7 +188,10 @@ export function registerMcpAppsIpc(
         throw new Error('MCP_APP_CHANNEL_NOT_ALLOWED');
       throw new Error(result.error.message);
     },
-    openLink: (url) => shell.openExternal(url),
+    openLink: (url, options) => openMcpAppExternalLink(url, {
+      openExternal: (target) => shell.openExternal(target),
+      timeoutMs: options?.timeoutMs,
+    }),
     cindyLinks: { parse: parseMcpAppCindyLink, open: openMcpAppCindyLink },
   });
   setMcpAppCallerCleanup(async (caller) => {
@@ -406,9 +410,14 @@ export function registerMcpAppsIpc(
                       sessionId,
                       document.viewId,
                       input,
-                      async (url) => {
+                      async (url, options) => {
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
-                        await shell.openExternal(url);
+                        const parentWindow = !event.sender.isDestroyed() ? BrowserWindow.fromWebContents(event.sender) : null;
+                        await openMcpAppExternalLink(url, {
+                          parentWindow,
+                          openExternal: (target) => shell.openExternal(target),
+                          timeoutMs: options?.timeoutMs,
+                        });
                       },
                       { parse: parseMcpAppCindyLink, open: (target) => {
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);

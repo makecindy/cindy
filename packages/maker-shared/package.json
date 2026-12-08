@@ -169,7 +169,8 @@
     "./host-ssh-window": "./src/hostSshWindow.ts",
     "./host-platform-rpc": "./src/hostPlatformRpc.ts",
     "./settings-tabs": "./src/settingsTabs.ts",
-    "./settings-navigation": "./src/settingsNavigation.ts"
+    "./settings-navigation": "./src/settingsNavigation.ts",
+    "./custom-url-scheme": "./src/customUrlScheme.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

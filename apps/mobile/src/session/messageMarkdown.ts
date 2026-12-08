@@ -1,3 +1,4 @@
+import { parseCustomExternalUrl } from '@cindy/maker-shared/custom-url-scheme';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
 import { isCarouselFenceLanguage, splitCarouselSlides } from '@cindy/maker-shared/markdown-carousel';
@@ -1303,6 +1304,7 @@ function findNextInlineToken(
     context.search.next('MarkdownImage', from, () => matchMarkdownImage(input, from, context)),
     context.search.next('HtmlImage', from, () => matchHtmlImage(input, from, context)),
     context.nextLink(from),
+    context.search.next('CustomSchemeLink', from, () => matchCustomSchemeLink(input, from, context)),
     context.nextLocalPathLink(from),
     context.search.next('BareFilePathLink', from, () => matchBareFilePathLink(input, from, context)),
     matchRegex(input, from, /`([^`]+)`/g, (match) => ({ type: 'code' as const, text: match[1] }), undefined, context.search.exec),
@@ -1464,6 +1466,28 @@ function matchMarkdownLink(
         url,
         ...(url.startsWith('cindy-media://') ? { managedMediaKind: 'video' as const } : {}),
       },
+    };
+  }
+  return null;
+}
+
+function matchCustomSchemeLink(
+  input: string,
+  from: number,
+  context: InlineParseContext,
+): { index: number; end: number; inline: MobileMarkdownInline } | null {
+  if (!input.includes('://')) return null;
+  const re = /\[([^\]]+)\]\(([a-z][a-z0-9+.-]{1,63}:\/\/[^)\s]+)\)/gi;
+  re.lastIndex = from;
+  let match: RegExpExecArray | null;
+  while ((match = context.search.exec(re)) !== null) {
+    if (match.index > 0 && input[match.index - 1] === '!') continue;
+    const parsed = parseCustomExternalUrl(match[2]);
+    if (!parsed) continue;
+    return {
+      index: match.index,
+      end: match.index + match[0].length,
+      inline: { type: 'link', text: match[1], url: parsed.href },
     };
   }
   return null;
