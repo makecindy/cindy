@@ -1328,7 +1328,10 @@ async function scheduleGhostFixture(t) {
     owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal,
   }).statuses;
   const initial = statuses();
-  assert.equal(initial.length, 7);
+  assert.deepEqual(initial.map(status => status.capability), [
+    'github.read', 'jira.read', 'jira.comment', 'sessions.dispatch', 'feishu.read',
+    'settings.read', 'usage.read', 'state.get', 'state.set', 'notify',
+  ]);
   assert.deepEqual(initial.find(status => status.capability === 'feishu.read'), { capability: 'feishu.read', state: 'ok' });
   assert.deepEqual(initial.find(status => status.capability === 'jira.read'),
     { capability: 'jira.read', state: 'ghost-missing', ghostName: 'xd-atlassian' });
