@@ -517,6 +517,9 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
     }
   };
 
+  /** Group-originated deliveries may outlive the first read of the DM timeline. */
+  const runtimeAuthorizedQueuedDeliveries = new Set<string>();
+
   /** Reconcile receipts after restart without replaying uncertain model/tool work. */
   let restoreFlight: Promise<void> | null = null;
   const restore = async (): Promise<void> => {
@@ -552,7 +555,8 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         // it based on the absence of a receipt in this device's local database.
         if (parseBotPeerAddress(row.recipientBotId)) return;
         const clientId = `bot-dm:${row.threadId}:${row.id}`;
-        const restorable = await canRestoreDelivery(db, row);
+        const runtimeAuthorized = runtimeAuthorizedQueuedDeliveries.has(row.id);
+        const restorable = runtimeAuthorized || await canRestoreDelivery(db, row);
         if (!restorable && row.recipientSessionId) {
           assertOwner();
           await deps.discardQueuedDelivery?.(row.recipientSessionId, clientId, assertOwner);
@@ -605,7 +609,10 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         assertOwner();
         // Finish last: a crash while repairing anchors/counts leaves a pending row
         // that the next restore can reconcile again without replaying the delivery.
-        if (!receipt && !queued) projectionChanged = await persistFailedTimelineAnchor(db, row, owner);
+        if (!receipt && !queued) {
+          projectionChanged = await persistFailedTimelineAnchor(db, row, owner);
+          runtimeAuthorizedQueuedDeliveries.delete(row.id);
+        }
         await db.update(botDirectMessages).set({ deliveryStatus: receipt ? 'delivered' : queued ? 'pending' : 'failed' })
           .where(and(eq(botDirectMessages.id, row.id), eq(botDirectMessages.deliveryStatus, 'pending')));
         assertOwner();
@@ -1081,6 +1088,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
               .where(and(eq(botDirectMessages.id, deliveryId),
                 inArray(botDirectMessages.deliveryStatus, ['pending', 'delivered'])));
             accepted = true;
+            runtimeAuthorizedQueuedDeliveries.delete(deliveryId);
             deps.onChanged?.({ threadId: thread.id, participantBotIds: [botAId, botBId] }, ownerScope);
             return;
           }
@@ -1089,6 +1097,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
           .update(botDirectMessages)
           .set({ deliveryStatus: 'failed' })
           .where(eq(botDirectMessages.id, deliveryId));
+        runtimeAuthorizedQueuedDeliveries.delete(deliveryId);
         // `onAccepted` writes one anchor per canonical timeline. If its second
         // write (or the final delivery-status update) fails, remove any partial
         // projection so neither Bot sees a conversation entry that never
@@ -1153,6 +1162,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         await db.update(botDirectMessages).set({ deliveryStatus: 'delivered' })
           .where(and(eq(botDirectMessages.id, deliveryId), eq(botDirectMessages.deliveryStatus, 'pending')));
         accepted = true;
+        runtimeAuthorizedQueuedDeliveries.delete(deliveryId);
         deps.onChanged?.({ threadId: thread.id, participantBotIds: [botAId, botBId] }, ownerScope);
       };
       if (remoteTarget) return async (): Promise<BotDirectMessageResult> => {
@@ -1182,6 +1192,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
       };
       let dispatched: DispatchResult;
       {
+        if (groupAuthority) runtimeAuthorizedQueuedDeliveries.add(deliveryId);
         try {
           dispatched = await deps.dispatch({
             targetSessionId: targetSessionId!, message: envelope, autoReviewUserText: captured.autoReviewUserText,
