@@ -140,6 +140,7 @@ import { useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory
 import {
   connectedProvidersForAgent,
   chatEligibleSourcesForModel,
+  deriveModelsFromProviders,
   actualSourceIdForModel,
   effectiveSourceIdForModel,
   findCatalogModel,
@@ -1462,8 +1463,8 @@ function ModelSelectorContentView({
   const localAnthropicProvider = localProviders.providers.find((provider) => provider.id === 'anthropic');
   const hasVisibleLocalAnthropicModel = !!localAnthropicProvider && localAnthropicProvider.agents.some((agent) => {
     if (unifiedAgents && !unifiedAgents.includes(agent)) return false;
-    return (localAnthropicProvider.models[agent] ?? []).some((model) =>
-      isModelEnabled(agent, localAnthropicProvider.id, model),
+    return deriveModelsFromProviders([localAnthropicProvider], agent, { admissionFiltered: true }).some((model) =>
+      isModelEnabled(agent, localAnthropicProvider.id, model.id),
     );
   });
   const poolAttributionEnabled = shouldReadLocalAnthropicPool({
