@@ -67,12 +67,14 @@ const mocks = vi.hoisted(() => ({
       supportsOrcaWorkerPermissionMode?: boolean;
       supportsOrcaWorkerAgentDevice?: boolean;
       supportsOrcaWorkerProject?: boolean;
+      supportsOrcaWorkerDialogue?: boolean;
     } | null,
     'claude-code': null as {
       availableModels: Array<{ id: string }>;
       supportsOrcaWorkerPermissionMode?: boolean;
       supportsOrcaWorkerAgentDevice?: boolean;
       supportsOrcaWorkerProject?: boolean;
+      supportsOrcaWorkerDialogue?: boolean;
     } | null,
   },
   capabilitiesLoading: false,
@@ -3727,6 +3729,51 @@ describe('local Worker project selection', () => {
     (window as unknown as {electronAPI: unknown}).electronAPI = {workerPrefsOwnerScopeKey, localDb: {orcaWorkflows: {projectContext}}, worktreeListBranches: vi.fn().mockResolvedValue({branches: ['main']})};
   });
   afterEach(() => {cleanup(); vi.unstubAllGlobals(); Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView'); delete (window as unknown as {electronAPI?: unknown}).electronAPI;});
+  it('selects an independent dialogue from a local Git project and clears worktree intent', async () => {
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open leadSessionId="lead" onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    const current = await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'orca.workerProject.newWorktree' }));
+    fireEvent.click(current);
+    fireEvent.click(await screen.findByRole('button', { name: 'newChat.folderPicker.dialogue' }));
+    await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
+    expect(screen.queryByRole('checkbox', { name: 'orca.workerProject.newWorktree' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ workerDialogue: true });
+    for (const field of ['workingDir', 'projectPath', 'worktree']) expect(onCreate.mock.calls[0]![0]).not.toHaveProperty(field);
+    expect(projectContext).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('distinguishes the default Lead dialogue directory from a new independent dialogue (%s)', async chooseNew => {
+    const dialogue = { ...project, baseRepo: null, branch: null, headState: undefined };
+    projectContext.mockResolvedValue({
+      ...context, dialogue: true, inherited: dialogue, selected: dialogue,
+      projects: [{ path: dialogue.directory, name: 'lead-dir', description: dialogue.directory, missing: false }],
+    });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open leadSessionId="lead" onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    const current = await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    fireEvent.click(current);
+    expect(screen.getByRole('button', { name: /lead-dir/ })).toBeTruthy();
+    if (chooseNew) {
+      fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.dialogue' }));
+      await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
+    } else {
+      const row = screen.getByRole('button', { name: /lead-dir/ });
+      fireEvent.click(row);
+    }
+    expect(screen.queryByText('orca.workerProject.newWorktree')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    if (chooseNew) expect(onCreate.mock.calls[0]![0]).toMatchObject({ workerDialogue: true });
+    else expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workerDialogue');
+    for (const field of ['workingDir', 'projectPath', 'worktree']) expect(onCreate.mock.calls[0]![0]).not.toHaveProperty(field);
+    expect(projectContext).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['cancel', 'error'] as const)('keeps the selected project ready, closable and submittable after native picker %s', async (outcome) => {
     const user = userEvent.setup();
     window.localStorage.clear();
@@ -4034,6 +4081,64 @@ describe('controlled Lead Worker project selection', () => {
       expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('worktree');
     }
   });
+  it.each([undefined, false, 'true', true])('shows the independent dialogue only on a capable controlled Lead: %s', async capability => {
+    mocks.capabilitiesByAgent['claude-code'] = {
+      ...mocks.capabilitiesByAgent['claude-code']!,
+      supportsOrcaWorkerDialogue: capability as boolean | undefined,
+    };
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover {...props} onCreate={onCreate} />);
+    await openMoreSettings();
+    const picker = await screen.findByRole('button', { name: 'orca.workerProject.current' });
+    fireEvent.click(picker);
+    const dialogue = screen.queryByRole('button', { name: 'newChat.folderPicker.dialogue' });
+    if (capability === true) {
+      expect(dialogue).toBeTruthy();
+      fireEvent.click(dialogue!);
+      await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
+      expect(screen.queryByText('orca.workerProject.newWorktree')).toBeNull();
+    } else {
+      expect(dialogue).toBeNull();
+      fireEvent.click(await screen.findByRole('button', { name: /repo/ }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    const payload = onCreate.mock.calls[0]![0];
+    if (capability === true) expect(payload).toMatchObject({ workerDialogue: true });
+    else expect(payload).not.toHaveProperty('workerDialogue');
+    for (const field of ['workingDir', 'projectPath', 'worktree']) expect(payload).not.toHaveProperty(field);
+    expect(projectContext.mock.calls).toEqual([['lead-1']]);
+  });
+  it('clears independent dialogue intent when switching execution away and back', async () => {
+    const { result, rerender } = renderHook(({ active }) =>
+      useWorkerProjectSelection(true, 'lead-1', active, { deviceId: 'host-b', active }),
+      { initialProps: { active: true } });
+    await waitFor(() => expect(result.current.context).toBeTruthy());
+    act(() => result.current.select('', 'dialogue'));
+    expect(result.current.fields).toEqual({ workerDialogue: true });
+    rerender({ active: false });
+    expect(result.current.fields).toEqual({});
+    rerender({ active: true });
+    await waitFor(() => expect(result.current.context).toBeTruthy());
+    expect(result.current.fields).toEqual({});
+    expect(result.current.sameProject).toBe(true);
+    expect(projectContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not silently revert an explicit dialogue when the remote capability disappears', async () => {
+    mocks.capabilitiesByAgent['claude-code'] = { ...mocks.capabilitiesByAgent['claude-code']!, supportsOrcaWorkerDialogue: true };
+    const onCreate = vi.fn();
+    const view = render(<CreateWorkerPopover {...props} onCreate={onCreate} />);
+    await openMoreSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'newChat.folderPicker.dialogue' }));
+    await waitFor(() => expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy());
+    mocks.capabilitiesByAgent['claude-code'] = { ...mocks.capabilitiesByAgent['claude-code']!, supportsOrcaWorkerDialogue: false };
+    view.rerender(<CreateWorkerPopover {...props} onCreate={onCreate} />);
+    expect((screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(onCreate).not.toHaveBeenCalled();
+  });
+
   it('reads one opening context, uses the selected B project and chooses a B branch without local reads', async () => {
     const onCreate = vi.fn();
     const view = render(<CreateWorkerPopover {...props} onCreate={onCreate} />);

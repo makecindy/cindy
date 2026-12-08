@@ -399,7 +399,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       permissionMode: 'auto', title: 'Cloud Worker', workingDir: profile,
       lead: { leadSessionId: 'desktop-lead', leadTitle: 'Desktop Lead', workerLabel: 'reviewer', leadDeviceId: 'ios' } };
     assert.deepEqual(await call(desktop, ORCA_REMOTE_WORKER_CAPS_CHANNEL), {
-      version: 1, workerBridge: true, modelGroup: true, pluginEngines: true,
+      version: 1, workerBridge: true, archiveReasons: true, modelGroup: true, pluginEngines: true,
     });
     const catalog = await call(desktop, ORCA_REMOTE_WORKER_MODELS_CHANNEL, { agent: 'codex' });
     assert.ok(catalog.codex.some(item => item.id === model.id));

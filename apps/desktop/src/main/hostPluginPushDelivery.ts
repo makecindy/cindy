@@ -34,9 +34,10 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   boundaryPending: boolean;
   applyMirrorPush?: (channel: string, payload: unknown, ownerStamp: unknown) => true | void;
 }): number {
+  const scopedRecentWorkdirs = input.channel === 'local-db:recent-workdirs:changed' && input.ownerStamp !== undefined;
   if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed'
     || input.channel === 'maker:bot-group:outbox-changed'
-    || input.channel === 'maker:bot-profile:changed')
+    || input.channel === 'maker:bot-profile:changed' || scopedRecentWorkdirs)
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   if (input.applyMirrorPush?.(input.channel, input.payload, input.ownerStamp)) return 0;
   let payload = input.payload;
