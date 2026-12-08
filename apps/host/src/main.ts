@@ -743,7 +743,6 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
       void telegram?.start();
-      void orca?.reloadWorkerPermissionMode().catch(() => hostLog.warn('Worker permission reload after profile hold postponed'));
       void orca?.restoreReportQueues();
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
