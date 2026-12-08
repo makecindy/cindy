@@ -66,7 +66,7 @@ test('two public deliveries to a Codex companion retain their IDs through a pre-
     assert.equal(absent.isError, true);
     assert.deepEqual(JSON.parse(absent.content[0].text), {
       ok: false, errorCode: 'NOT_FOUND', data: {
-        hint: 'Session does not exist Unqualified task IDs are resolved on the Cindy host handling this call. The message was not sent.',
+        hint: 'Session does not exist\nBare task IDs and local:: IDs are resolved by the Cindy host handling this call. The message was not sent.',
       },
     });
     const coordinator = input.orcaCoordinator();

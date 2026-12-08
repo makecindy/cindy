@@ -532,7 +532,7 @@ export function registerSendToSessionTool(
           ...(silent === true ? { silent: true } : {}),
         });
         if (!remote.ok) return errorPayload(remote.errorCode, remote.errorCode === "NOT_FOUND" && !remote.movedTo
-          ? `${remote.message} This request targeted computer ${qualified.deviceId}. The message was not sent.`
+          ? `${remote.message}\nThis request targeted computer ${qualified.deviceId}. The message was not sent.`
           : remote.message, {
           ...movedFields(remote.movedTo, failedDelivery(remote.errorCode)),
           ...failedReplyAccessFields(remote, qualified.deviceId),
@@ -583,7 +583,7 @@ export function registerSendToSessionTool(
           );
         }
         return errorPayload(result.errorCode, target_session_id && result.errorCode === "NOT_FOUND" && !result.movedTo && !result.recoverySessionId
-          ? `${result.message} Unqualified task IDs are resolved on the Cindy host handling this call. The message was not sent.`
+          ? `${result.message}\nBare task IDs and local:: IDs are resolved by the Cindy host handling this call. The message was not sent.`
           : result.message, {
           ...(result.recoverySessionId ? {
             target_session_id: result.recoverySessionId,

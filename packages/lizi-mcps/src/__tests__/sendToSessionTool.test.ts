@@ -737,7 +737,7 @@ describe('send_to_session tool', () => {
       const response = await s.registry.call('send_to_session', { target_session_id, message: 'x' });
       expect(response.isError).toBe(true);
       expect(parse(response)).toEqual({ ok: false, errorCode: 'NOT_FOUND', data: {
-        hint: hint + ' Unqualified task IDs are resolved on the Cindy host handling this call. The message was not sent.',
+        hint: hint + '\nBare task IDs and local:: IDs are resolved by the Cindy host handling this call. The message was not sent.',
       } });
       expect(s.sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ targetSessionId: UUID }));
     }
@@ -904,7 +904,7 @@ describe('send_to_session → 另一台电脑上的任务', () => {
       const result = await s.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' });
       expect(result.isError).toBe(true);
       expect(parse(result)).toEqual({ ok: false, errorCode, data: {
-        hint: errorCode === 'NOT_FOUND' ? 'NOT_FOUND This request targeted computer mbp. The message was not sent.' : errorCode,
+        hint: errorCode === 'NOT_FOUND' ? 'NOT_FOUND\nThis request targeted computer mbp. The message was not sent.' : errorCode,
       } });
       expect(s.sendToRemoteSession).toHaveBeenCalledOnce();
       expect(s.sendToSession).not.toHaveBeenCalled();
@@ -957,8 +957,8 @@ describe('send_to_session → 另一台电脑上的任务', () => {
       sendToSession, sendToRemoteSession,
     });
     for (const [target_session_id, hint] of [
-      [UUID, 'missing Unqualified task IDs are resolved on the Cindy host handling this call. The message was not sent.'],
-      [remoteId, 'missing This request targeted computer mbp. The message was not sent.'],
+      [UUID, 'missing\nBare task IDs and local:: IDs are resolved by the Cindy host handling this call. The message was not sent.'],
+      [remoteId, 'missing\nThis request targeted computer mbp. The message was not sent.'],
     ]) {
       const response = await registry.call('send_to_session', { target_session_id, message: 'hi' });
       expect(response.isError).toBe(true);
