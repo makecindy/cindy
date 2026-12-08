@@ -1546,8 +1546,6 @@
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy kann diese SSH-Konfiguration nicht sicher verwalten. Lade sie neu und prüfe dann die Cindy-Eigentumsmarkierung sowie die Eindeutigkeit des Host-Alias.",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy kann einige SSH-Konfigurationsregeln für diesen Host nicht sicher nachbilden. SSH im Terminal funktioniert möglicherweise weiterhin. Überprüfe Match, bedingte Include-Regeln, IdentityAgent, IdentitiesOnly und die Einstellungen für öffentliche Schlüssel.",
     "SSH_AGENT_UNAVAILABLE": "Der lokale SSH-Schlüsselagent (ssh-agent) ist nicht verfügbar. Prüfe, ob er läuft und ob ssh-add -l den benötigten Schlüssel auflistet. Hinweise findest du unter Schlüssel verwalten.",
-    "SSH_HOST_UNVERIFIED": "Der Fingerabdruck dieses Servers wurde noch nicht bestätigt. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und bestätige den Fingerabdruck. Danach kannst du die Änderungen hier ansehen.",
-    "SSH_PASSPHRASE_REQUIRED": "Der Schlüssel für diesen Server braucht seine Passphrase. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und gib die Passphrase ein. Danach kannst du die Änderungen hier ansehen.",
     "SSH_HOST_PREFS_WRITE_FAILED": "Der Host ist weiterhin gespeichert, aber sein Anzeigename oder seine Agent-Proxy-Einstellungen konnten nicht gespeichert werden. Prüfe die lokalen Speicherberechtigungen und versuch es erneut.",
     "RIGHT_SIDEBAR_TOO_MANY_TABS": "Diese Aufgabe hat ihr Tab-Limit erreicht. Schließe zuerst einige Tabs",
     "RIGHT_SIDEBAR_STATE_TOO_LARGE": "Tab-Inhalt ist zu groß zum Hinzufügen",
@@ -12953,7 +12951,11 @@
       "touchCountAria_one": "{{count}} Mal bearbeitet",
       "touchCountAria_other": "{{count}} Mal bearbeitet",
       "expandAllAria": "Alle Dateien ausklappen",
-      "collapseAllAria": "Alle Dateien einklappen"
+      "collapseAllAria": "Alle Dateien einklappen",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "Der Fingerabdruck dieses Servers wurde noch nicht bestätigt. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und bestätige den Fingerabdruck. Danach kannst du die Änderungen hier ansehen.",
+        "SSH_PASSPHRASE_REQUIRED": "Der Schlüssel für diesen Server braucht seine Passphrase. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und gib die Passphrase ein. Danach kannst du die Änderungen hier ansehen."
+      }
     },
     "subagents": {
       "running": "Wird ausgeführt",

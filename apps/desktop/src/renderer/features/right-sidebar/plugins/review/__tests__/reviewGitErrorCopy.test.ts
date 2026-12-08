@@ -34,6 +34,20 @@ describe('review git error copy', () => {
     }
   });
 
+  it('keeps the review guidance out of the shared ipcError copy so other SSH screens keep their messages', () => {
+    for (const locale of fs.readdirSync(LOCALES)) {
+      const messages = JSON.parse(fs.readFileSync(path.join(LOCALES, locale, 'common.json'), 'utf8'));
+      expect(Object.keys(messages.ipcError), locale).not.toContain('SSH_HOST_UNVERIFIED');
+      expect(Object.keys(messages.ipcError), locale).not.toContain('SSH_PASSPHRASE_REQUIRED');
+      expect(Object.keys(messages.rightSidebar.review.sshError).sort(), locale)
+        .toEqual(['SSH_HOST_UNVERIFIED', 'SSH_PASSPHRASE_REQUIRED']);
+      const t = lookup(locale);
+      expect(reviewGitErrorText(t, 'SSH_HOST_UNVERIFIED', ''), locale).toBe(messages.rightSidebar.review.sshError.SSH_HOST_UNVERIFIED);
+      expect(reviewGitErrorText(t, 'SSH_PASSPHRASE_REQUIRED', ''), locale)
+        .toBe(messages.rightSidebar.review.sshError.SSH_PASSPHRASE_REQUIRED);
+    }
+  });
+
   it('keeps the Host message for every other code', () => {
     const t = lookup('zh-CN');
     expect(reviewGitErrorText(t, 'SSH_CONNECT_FAILED', 'raw')).toBe('raw');

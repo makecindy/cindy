@@ -41,13 +41,13 @@ const PNG_A = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QD
 const PNG_B = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const HOST_ID = 'ssh-fixture';
 
-function loopbackExec(home: string) {
+function loopbackExec(home: string, env: Record<string, string> = {}) {
   return (command: string, opts: ExecOpts = {}): Promise<ExecResult> => {
     opts.beforeDispatch?.();
     opts.signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
       const child = spawn('/bin/sh', ['-c', command], {
-        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, LANG: 'C' },
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, LANG: 'C', ...env },
         cwd: home,
         signal: opts.signal,
         timeout: opts.timeoutMs,
@@ -79,6 +79,7 @@ function createFakePool(home: string) {
     interactiveDials: 0,
     execs: [] as ExecOpts[],
     beforeExec: undefined as (() => void) | undefined,
+    afterExec: undefined as (() => void) | undefined,
     onDial: undefined as (() => void) | undefined,
   };
   const exec = loopbackExec(home);
@@ -87,7 +88,9 @@ function createFakePool(home: string) {
     async exec(command, opts = {}) {
       state.execs.push(opts);
       state.beforeExec?.();
-      return exec(command, opts);
+      const result = await exec(command, opts);
+      state.afterExec?.();
+      return result;
     },
   };
   let current: GitReviewSshHost | undefined = host;
@@ -345,6 +348,33 @@ test('a connection that drops, is replaced or changes account mid-read never ret
   assert.equal((await f.read('git-review:summary', { sessionId: 'session-ssh' })).disabledReason, null);
 });
 
+test('a connection replaced or an account changed while a dispatched command runs never delivers its answer', async t => {
+  const f = await fixture(t);
+  for (const channel of ['git-review:summary', 'git-review:get']) {
+    f.fake.state.execs.length = 0;
+    await f.read(channel, { sessionId: 'session-ssh' });
+    const total = f.fake.state.execs.length;
+    assert.ok(total > 1, channel);
+    for (const at of [1, total]) {
+      let execs = 0;
+      f.fake.state.afterExec = () => { if (++execs === at) f.fake.swap(); };
+      const replaced = await f.call(channel, { sessionId: 'session-ssh' });
+      assert.equal(replaced.error?.code, 'SSH_NOT_CONNECTED', `${channel} replaced during exec ${at} of ${total}`);
+      assert.equal(replaced.result, undefined);
+      assert.equal(execs, at, `${channel} sent no command after the replacement at exec ${at}`);
+      f.fake.restore();
+    }
+    let execs = 0;
+    f.fake.state.afterExec = () => { if (++execs === total) f.setOwnerCurrent(false); };
+    const late = await f.call(channel, { sessionId: 'session-ssh' });
+    assert.equal(late.error?.code, 'OWNER_CHANGED', `${channel} owner changed during the last exec`);
+    assert.equal(late.result, undefined);
+    f.setOwnerCurrent(true);
+  }
+  f.fake.state.afterExec = undefined;
+  assert.equal((await f.read('git-review:summary', { sessionId: 'session-ssh' })).disabledReason, null);
+});
+
 test('the SSH read shares the request budget and stops issuing commands once the request is cancelled', async t => {
   const f = await fixture(t);
   const admission = { owner: f.owner, client: null, assertCurrent() {} } as unknown as GitReadAdmission;
@@ -454,6 +484,29 @@ test('the one-shot SSH file read stays inside the repository and reads exact byt
       },
     }),
   });
+  for (const [mode, params] of [
+    ['stat', { workdir: f.repo, relPath: 'tracked.txt' }],
+    ['readFileChunk', { workdir: f.repo, relPath: 'tracked.txt', offset: 0, length: 1024 }],
+  ] as const) {
+    const cut = createExecReviewFileBrowser({
+      exec: async (command, opts) => ({ ...(await loopbackExec(f.home)(command, opts)), truncated: true }),
+    });
+    await assert.rejects(cut.request(HOST_ID, mode, params), /read failed/, mode);
+  }
+
+  const race = path.join(f.repo, 'race.txt');
+  fs.writeFileSync(race, 'inside\n');
+  const trap = path.join(f.root, 'swap-before-open.sh');
+  fs.writeFileSync(trap, 'trap \'case $BASH_COMMAND in "exec 3<"*) rm -f "$RACE_TARGET"; ln -s "$RACE_LINK" "$RACE_TARGET";; esac\' DEBUG\n');
+  const swapped = createExecReviewFileBrowser({
+    exec: loopbackExec(f.home, { BASH_ENV: trap, RACE_TARGET: race, RACE_LINK: path.join(outside, 'secret.txt') }),
+  });
+  await assert.rejects(
+    swapped.request(HOST_ID, 'readFileChunk', { workdir: f.repo, relPath: 'race.txt', offset: 0, length: 1024 }),
+    /symbolic link/,
+  );
+  assert.equal(fs.lstatSync(race).isSymbolicLink(), true);
+
   await assert.rejects(viaHost(oversize), /exceeds the read limit/);
   reads = 0;
   await assert.rejects(viaHost(growing), /exceeds the read limit/);

@@ -1533,8 +1533,6 @@
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy はこの SSH 設定を安全に管理できません。再読み込みして、Cindy の所有マーカーとホストエイリアスの一意性を確認してください。",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy はこのホストの一部の SSH 設定規則を安全に再現できません。ターミナルの SSH は動作する場合があります。Match、条件付き Include、IdentityAgent、IdentitiesOnly、公開鍵設定を確認してください。",
     "SSH_AGENT_UNAVAILABLE": "このコンピューターの SSH 鍵エージェント（ssh-agent）を利用できません。起動していることと、ssh-add -l に必要な鍵が表示されることを確認してください。「鍵の管理」に対処方法があります。",
-    "SSH_HOST_UNVERIFIED": "このサーバーのフィンガープリントはまだ確認されていません。設定の「リモート接続」から一度接続してフィンガープリントを確認してから、ここに戻って変更を確認してください。",
-    "SSH_PASSPHRASE_REQUIRED": "このサーバーの鍵には passphrase が必要です。設定の「リモート接続」から一度接続して passphrase を入力してから、ここに戻って変更を確認してください。",
     "SSH_HOST_PREFS_WRITE_FAILED": "ホストは保存されていますが、表示名または Agent Proxy の設定を保存できませんでした。ローカルストレージの権限を確認して再試行してください。",
     "RIGHT_SIDEBAR_TOO_MANY_TABS": "このタスクのタブ数の上限に達しました。いくつかのタブを閉じてください",
     "RIGHT_SIDEBAR_STATE_TOO_LARGE": "タブの内容が大きすぎるため、追加できません",
@@ -12886,7 +12884,11 @@
       "touchCountAria_one": "{{count}} 回編集",
       "touchCountAria_other": "{{count}} 回編集",
       "expandAllAria": "すべてのファイルを展開",
-      "collapseAllAria": "すべてのファイルを折りたたむ"
+      "collapseAllAria": "すべてのファイルを折りたたむ",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "このサーバーのフィンガープリントはまだ確認されていません。設定の「リモート接続」から一度接続してフィンガープリントを確認してから、ここに戻って変更を確認してください。",
+        "SSH_PASSPHRASE_REQUIRED": "このサーバーの鍵には passphrase が必要です。設定の「リモート接続」から一度接続して passphrase を入力してから、ここに戻って変更を確認してください。"
+      }
     },
     "subagents": {
       "running": "実行中",
