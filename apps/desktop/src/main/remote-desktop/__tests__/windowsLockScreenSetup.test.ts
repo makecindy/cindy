@@ -28,6 +28,7 @@ import {
   configureWindowsDesktopSupport,
   readWindowsDesktopDetail,
   readWindowsDesktopSupport,
+  resetWindowsDesktopSupportCache,
   windowsCargoTarget,
   WindowsDesktopSetupError,
 } from '../windowsHost';
@@ -47,6 +48,7 @@ afterEach(() => {
   electronApp.getAppPath.mockReset();
   electronApp.getPath.mockReset();
   execFile.mockReset();
+  resetWindowsDesktopSupportCache();
 });
 Object.defineProperty(process, 'resourcesPath', {
   value: 'C:\\Program Files\\Cindy\\resources',
@@ -101,5 +103,23 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
   it('does not offer setup when the helper cannot locate an installation', async () => {
     helperPrints('installRequired protected-root 0');
     expect(await readWindowsDesktopSupport()).toBe('unavailable');
+  });
+
+  it('shares one status read between simultaneous callers', async () => {
+    helperPrints('missing');
+    const [first, second] = await Promise.all([
+      readWindowsDesktopSupport(),
+      readWindowsDesktopSupport(),
+    ]);
+    expect([first, second]).toEqual(['missing', 'missing']);
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads a missing service instead of remembering it', async () => {
+    helperPrints('missing');
+    expect(await readWindowsDesktopSupport()).toBe('missing');
+    helperPrints('missing');
+    expect(await readWindowsDesktopSupport()).toBe('missing');
+    expect(execFile).toHaveBeenCalledTimes(2);
   });
 });

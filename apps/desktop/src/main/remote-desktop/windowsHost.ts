@@ -201,8 +201,23 @@ export class WindowsDesktopSetupError extends Error {
   }
 }
 
-export async function readWindowsDesktopSupport(): Promise<WindowsDesktopSupport | undefined> {
-  if (process.platform !== 'win32') return undefined;
+const SUPPORT_READY_TTL_MS = 30_000;
+const PROBE_ATTEMPTS = 2;
+const PROBE_RETRY_MS = 300;
+let supportReadyUntil = 0;
+let supportReading: Promise<WindowsDesktopSupport | undefined> | null = null;
+
+// A ready answer is reused briefly so one connection attempt does not run the
+// status helper repeatedly; anything else is re-read, so a recovered service is
+// picked up on the next attempt.
+export function resetWindowsDesktopSupportCache(): void {
+  supportReadyUntil = 0;
+  supportReading = null;
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function probeWindowsDesktopSupport(): Promise<WindowsDesktopSupport | undefined> {
   let stdout: string;
   try {
     const { binary } = await resolveArtifacts({ allowBuild: false });
@@ -220,23 +235,45 @@ export async function readWindowsDesktopSupport(): Promise<WindowsDesktopSupport
     return 'unavailable';
   }
   const status = stdout.trim().split(' ')[0];
-  if (status === 'ready') {
+  if (status === 'missing') return 'missing';
+  if (status !== 'ready') {
+    log.warn('lock-screen setup unavailable:', readWindowsDesktopDetail(stdout) ?? status);
+    return 'unavailable';
+  }
+  for (let attempt = 1; ; attempt += 1) {
     try {
       const connection = await openWindowsDesktopConnection({ mode: 'probe' });
       connection.close();
+      return 'ready';
     } catch (error) {
-      log.warn('service is running but refused a pipe probe', error);
-      return 'missing';
+      if (attempt >= PROBE_ATTEMPTS) {
+        log.warn('service is running but refused a pipe probe', error);
+        return 'missing';
+      }
+      await pause(PROBE_RETRY_MS);
     }
-    return 'ready';
   }
-  if (status === 'missing') return 'missing';
-  log.warn('lock-screen setup unavailable:', readWindowsDesktopDetail(stdout) ?? status);
-  return 'unavailable';
+}
+
+export function readWindowsDesktopSupport(): Promise<WindowsDesktopSupport | undefined> {
+  if (process.platform !== 'win32') return Promise.resolve(undefined);
+  if (performance.now() < supportReadyUntil) return Promise.resolve('ready');
+  if (supportReading) return supportReading;
+  const reading = probeWindowsDesktopSupport()
+    .then((support) => {
+      if (support === 'ready') supportReadyUntil = performance.now() + SUPPORT_READY_TTL_MS;
+      return support;
+    })
+    .finally(() => {
+      if (supportReading === reading) supportReading = null;
+    });
+  supportReading = reading;
+  return reading;
 }
 
 export async function configureWindowsDesktopSupport(enabled: boolean): Promise<void> {
   if (process.platform !== 'win32') throw new WindowsDesktopSetupError();
+  resetWindowsDesktopSupportCache();
   log.info(enabled ? 'installing the lock-screen service' : 'removing the lock-screen service');
   try {
     const { binary } = await resolveArtifacts();

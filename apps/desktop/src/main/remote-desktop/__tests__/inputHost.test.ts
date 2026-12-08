@@ -65,7 +65,7 @@ it('shares a macOS lock probe and invalidates reads across screen and power even
 });
 vi.mock('../windowsHost', () => ({
   openWindowsDesktopConnection: vi.fn(),
-  readWindowsDesktopSupport: async () => 'ready',
+  readWindowsDesktopSupport: vi.fn(async () => 'ready'),
 }));
 function childProcess() {
   const child = Object.assign(new EventEmitter(), {
@@ -189,6 +189,35 @@ describe('native input lifecycle', () => {
     vi.advanceTimersByTime(1);
     await flush();
     await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+  });
+  it('keeps the Windows service path on the lock screen instead of an unelevated helper', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const { readWindowsDesktopSupport } = await import('../windowsHost');
+    vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('missing');
+    vi.mocked(openWindowsDesktopConnection).mockRejectedValue(
+      new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE'),
+    );
+    Object.defineProperty(process, 'resourcesPath', {
+      value: 'C:\\Cindy\\resources',
+      configurable: true,
+    });
+    probe.mockResolvedValueOnce({ stdout: 'locked' });
+    const spawn = vi.fn();
+    const host = new DesktopInputHost(vi.fn(), {
+      resolveBinary: async () => '/test/helper',
+      spawn,
+    });
+    const before = vi.mocked(openWindowsDesktopConnection).mock.calls.length;
+    try {
+      await expect(host.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+      expect(vi.mocked(openWindowsDesktopConnection).mock.calls.length - before).toBe(2);
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(openWindowsDesktopConnection).mockReset();
+      Object.defineProperty(process, 'resourcesPath', { value: undefined, configurable: true });
+      host.stop();
+      await host.release();
+    }
   });
   it('waits for native completion of text and key-up instead of unlocking on stdin write', async () => {
     vi.useFakeTimers();

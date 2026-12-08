@@ -316,7 +316,7 @@ export class RemoteDesktopController {
   private clipboardTransfer = new ClipboardTransfer();
   private lastFrame = -Infinity;
   private controlGeneration = 0;
-  private inputStarting = false;
+  private inputStarting: Promise<void> | null = null;
   private inputRecoveryUsed = false;
   private userStopped = new Map<string, string>();
   private coveredExits = new Map<string, string>();
@@ -738,13 +738,27 @@ export class RemoteDesktopController {
     recovering = false,
   ): Promise<void> {
     if (this.locking) throw new Error('DESKTOP_BUSY');
-    if (this.inputStarting) throw new Error('DESKTOP_INPUT_BUSY');
+    const inFlight = this.inputStarting;
+    if (inFlight) {
+      await inFlight.catch(() => {});
+      if (this.active !== active) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (active.controlling) {
+        this.require(peer, active.lease);
+        this.deps.changed();
+        return;
+      }
+      if (this.inputStarting) throw new Error('DESKTOP_INPUT_BUSY');
+    }
     if (!recovering) this.inputRecoveryUsed = false;
     this.setBackgroundViewing(active, false);
     this.clipboardTransfer.reset();
     const generation = ++this.controlGeneration;
     if (!active.controlling) {
-      this.inputStarting = true;
+      let settle!: () => void;
+      const starting = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      this.inputStarting = starting;
       try {
         if (!active.screen)
           await (active.handoff
@@ -771,7 +785,8 @@ export class RemoteDesktopController {
           );
         throw error;
       } finally {
-        this.inputStarting = false;
+        this.inputStarting = null;
+        settle();
       }
     }
     this.deps.changed();

@@ -404,22 +404,42 @@ export class DesktopInputHost {
         this.linuxPoint = linuxInputMapping(await linuxMonitors(), displayId);
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
       } else this.linuxPoint = null;
-      if (
-        platform === 'win32' &&
-        !this.runtime.platform &&
-        (await readWindowsDesktopSupport()) === 'ready'
-      ) {
+      if (platform === 'win32' && !this.runtime.platform) {
+        const support = await readWindowsDesktopSupport();
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-        const connection = await openWindowsDesktopConnection({ mode: 'input' });
-        if (generation !== this.generation) {
-          connection.close();
-          throw new Error('DESKTOP_LEASE_EXPIRED');
+        // A missing service usually means the unelevated helper is the only option, but
+        // that helper can never reach the Windows lock screen: keep trying the service
+        // there instead of silently degrading to a path that is certain to fail.
+        const secureDesktop =
+          support === 'missing' && (await readDesktopLockState()) === 'locked';
+        if (support !== 'missing' || secureDesktop) {
+          const attempts = support === 'ready' ? 1 : 2;
+          let failure: unknown;
+          for (let attempt = 0; attempt < attempts; attempt += 1) {
+            if (attempt) await new Promise((resolve) => setTimeout(resolve, 400));
+            if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+            try {
+              const connection = await openWindowsDesktopConnection({ mode: 'input' });
+              if (generation !== this.generation) {
+                connection.close();
+                throw new Error('DESKTOP_LEASE_EXPIRED');
+              }
+              this.windows = connection;
+              this.displayId = displayId;
+              this.heartbeat = setInterval(() => this.write([]), 2000);
+              this.privacyPaused = false;
+              return;
+            } catch (error) {
+              if (error instanceof Error && error.message === 'DESKTOP_LEASE_EXPIRED') throw error;
+              failure = error;
+            }
+          }
+          if (secureDesktop || (await readDesktopLockState()) === 'locked') {
+            log.warn('Windows lock-screen input needs the system service', failure);
+            throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+          }
+          if (failure) log.warn('Windows system input service unavailable', failure);
         }
-        this.windows = connection;
-        this.displayId = displayId;
-        this.heartbeat = setInterval(() => this.write([]), 2000);
-        this.privacyPaused = false;
-        return;
       }
       const binary = await this.runtime.resolveBinary();
       if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');

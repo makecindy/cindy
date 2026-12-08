@@ -1584,12 +1584,12 @@ describe('remote desktop authority and lifecycle', () => {
         finish = resolve;
       });
     const start = h.controller.request('phone', { op: 'control', lease, enabled: true });
-    await expect(
-      h.controller.request('phone', { op: 'control', lease, enabled: true }),
-    ).rejects.toThrow('BUSY');
+    const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await Promise.resolve();
     h.controller.stop();
     finish();
     await expect(start).rejects.toThrow('EXPIRED');
+    await expect(waiting).rejects.toThrow('EXPIRED');
     expect(h.controller.state).toBeNull();
   });
   it('arbitrates pending starts instead of allocating two leases', async () => {
@@ -2058,7 +2058,7 @@ it('reports each background viewing change once, ending it when control returns'
     [lease, false],
   ]);
 });
-it('keeps background viewing when a control request is refused as busy', async () => {
+it('waits for an in-flight control start instead of refusing the next request as busy', async () => {
   const h = harness(),
     { lease } = await h.start();
   let started!: () => void;
@@ -2071,14 +2071,18 @@ it('keeps background viewing when a control request is refused as busy', async (
   h.deps.videoBackground = vi.fn();
   const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
   await Promise.resolve();
-  await h.controller.request('phone', { op: 'presentation', lease, enabled: true });
-  await expect(
-    h.controller.request('phone', { op: 'control', lease, enabled: true }),
-  ).rejects.toThrow('DESKTOP_INPUT_BUSY');
-  expect(h.controller.isBackgroundViewing(lease)).toBe(true);
-  expect(vi.mocked(h.deps.videoBackground).mock.calls.at(-1)).toEqual([lease, true]);
+  const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  let settled = false;
+  void waiting.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  await Promise.resolve();
+  expect(settled).toBe(false);
   started();
-  await starting.catch(() => {});
+  const [, reply] = await Promise.all([starting, waiting]);
+  expect((reply as { controlling: boolean }).controlling).toBe(true);
+  expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
 });
 
 describe('automatic control (autoControl)', () => {
