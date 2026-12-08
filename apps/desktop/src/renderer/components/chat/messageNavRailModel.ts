@@ -142,10 +142,18 @@ function isSealedAssistantAnswer(message: ChatMessage): boolean {
   );
 }
 
+function stripHtmlComments(raw: string): string {
+  let stripped = raw;
+  let previous: string;
+  do {
+    previous = stripped;
+    stripped = stripped.replace(/<!--[\s\S]*?-->/g, '');
+  } while (stripped !== previous);
+  return stripped;
+}
 
 export function normalizeExcerpt(raw: string): string {
-  return raw
-    .replace(/<!--[\s\S]*?-->/g, '')
+  return stripHtmlComments(raw)
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^>\s?/gm, '')

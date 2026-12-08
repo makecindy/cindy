@@ -459,6 +459,11 @@ describe('normalizeExcerpt', () => {
     expect(normalizeExcerpt('-5度 是正文')).toBe('-5度 是正文');
   });
 
+  it('剥掉 HTML 注释,含剥一层后才拼出的隐藏注释', () => {
+    expect(normalizeExcerpt('<!-- cindy:marker -->\n正文')).toBe('正文');
+    expect(normalizeExcerpt('<!<!---->-- hidden -->可见')).toBe('可见');
+  });
+
   it('截断到摘要上限', () => {
     expect(normalizeExcerpt('长'.repeat(500))).toHaveLength(NAV_RAIL_EXCERPT_MAX_CHARS);
   });
