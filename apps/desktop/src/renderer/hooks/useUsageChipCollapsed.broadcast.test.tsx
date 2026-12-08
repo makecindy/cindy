@@ -1,6 +1,21 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+let storageListeners: EventListenerOrEventListenerObject[] = [];
+let addListenerSpy: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+  storageListeners = [];
+  const original = window.addEventListener.bind(window);
+  addListenerSpy = vi.spyOn(window, 'addEventListener').mockImplementation(((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+    if (type === 'storage') storageListeners.push(listener);
+    original(type, listener, options);
+  }) as typeof window.addEventListener);
+});
+afterEach(() => {
+  addListenerSpy.mockRestore();
+  for (const listener of storageListeners) window.removeEventListener('storage', listener);
+});
 
 const fakeChannels: InstanceType<typeof FakeChannel>[] = [];
 
@@ -392,6 +407,54 @@ it('keeps the adopted value when the record on disk is older', async () => {
   }
 });
 
+it('restores the adopted winner after a stale write and renderer restart', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  const stale = JSON.stringify({ value: false, revision: { t: 9000, w: 'aaa', c: 1 } });
+  const winner = JSON.stringify({ value: true, revision: { t: 9001, w: 'bbb', c: 1 } });
+  localStorage.setItem('usageChip.collapsed', stale);
+  // reset-modules: 模拟已有窗口和随后重启的独立渲染进程。
+  vi.resetModules();
+  const mod = await import('./useUsageChipCollapsed');
+  const view = renderHook(() => mod.useUsageChipCollapsed());
+  localStorage.setItem('usageChip.collapsed', winner);
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: winner })));
+  localStorage.setItem('usageChip.collapsed', stale);
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: stale })));
+  expect(view.result.current.collapsed).toBe(true);
+  view.unmount();
+  resetFakeChannels();
+  // reset-modules: 重启后没有其他窗口或待处理消息，必须从磁盘恢复选择。
+  vi.resetModules();
+  const restarted = await import('./useUsageChipCollapsed');
+  const remounted = renderHook(() => restarted.useUsageChipCollapsed());
+  expect(remounted.result.current.collapsed).toBe(true);
+  expect(localStorage.getItem('usageChip.collapsed')).toBe(winner);
+  remounted.unmount();
+  vi.unstubAllGlobals();
+});
+
+it('does not repair an equal, newer, or unversioned disk record', async () => {
+  resetFakeChannels();
+  vi.stubGlobal('BroadcastChannel', FakeChannel);
+  const revision = { t: 9001, w: 'bbb', c: 1 };
+  const winner = JSON.stringify({ value: true, revision });
+  localStorage.setItem('usageChip.collapsed', winner);
+  // reset-modules: 模拟持有获胜记录的独立渲染进程。
+  vi.resetModules();
+  const mod = await import('./useUsageChipCollapsed');
+  const writes = vi.spyOn(Storage.prototype, 'setItem');
+  for (const record of [winner, JSON.stringify({ value: false, revision: { t: 9002, w: 'ccc', c: 1 } }), 'false']) {
+    localStorage.setItem('usageChip.collapsed', record);
+    writes.mockClear();
+    mod.__receiveExternalPreferenceSignalForTests({ type: 'persisted', value: true, revision });
+    expect(writes).not.toHaveBeenCalled();
+    expect(localStorage.getItem('usageChip.collapsed')).toBe(record);
+  }
+  writes.mockRestore();
+  vi.unstubAllGlobals();
+});
+
 it('rechecks durability when the adopted revision is overwritten on disk', async () => {
   resetFakeChannels();
   vi.stubGlobal('BroadcastChannel', FakeChannel);
@@ -421,11 +484,8 @@ it('rechecks durability when the adopted revision is overwritten on disk', async
       window.dispatchEvent(new StorageEvent('storage', { key: 'usageChip.collapsed', newValue: staleRecord }));
     });
     expect(view.result.current.collapsed).toBe(true);
-    expect(mod.__snapshotReplyForTests()).toEqual({
-      type: 'persisted',
-      value: true,
-      revision: { t: 9001, w: 'bbb', c: 1 },
-    });
+    expect(localStorage.getItem('usageChip.collapsed')).toBe(winRecord);
+    expect(mod.__snapshotReplyForTests()).toBeNull();
     // reset-modules: 相同 revision 的 channel 消息重发触发复核；磁盘恢复后 durable。
     localStorage.setItem('usageChip.collapsed', winRecord);
     act(() => {

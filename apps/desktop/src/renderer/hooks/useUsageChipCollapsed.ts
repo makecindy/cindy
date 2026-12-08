@@ -109,6 +109,25 @@ function syncRevDurable(revision: PreferenceRevision): void {
   revDurable = record !== null && compareRevisions(record.revision, revision) === 0;
 }
 
+function repairDurableRecord(): void {
+  if (!canPersistPreference) return;
+  if (latestChoice === null || latestValue === null) return;
+  try {
+    const disk = readPersistedRecord();
+    if (disk === null) return;
+    const order = compareRevisions(disk.revision, latestChoice);
+    if (order === 0) {
+      revDurable = true;
+      return;
+    }
+    if (order > 0) return;
+    localStorage.setItem(STORAGE_KEY, encodeRecord(latestValue, latestChoice));
+    revDurable = true;
+  } catch {
+    revDurable = false;
+  }
+}
+
 export function getUsageChipCollapsed(): boolean {
   if (!canPersistPreference) return memoryPreference ?? true;
   try {
@@ -179,15 +198,18 @@ function handleExternalSignal(data: unknown): void {
     if (!shouldAdoptExternal(revision)) {
       if (latestChoice !== null && compareRevisions(revision, latestChoice) === 0) {
         syncRevDurable(revision);
+        repairDurableRecord();
         return;
       }
       revDurable = false;
+      repairDurableRecord();
       return;
     }
     noteAdopted(revision);
-    if (typeof value === 'boolean') latestValue = value;
+    latestValue = typeof value === 'boolean' ? value : null;
     syncRevDurable(revision);
     adoptExternalPreferenceWrite();
+    repairDurableRecord();
     window.dispatchEvent(
       typeof value === 'boolean'
         ? new CustomEvent<boolean>(CHANGE_EVENT, { detail: value })
@@ -213,15 +235,19 @@ function consumeExternalStorageEvent(event: StorageEvent): boolean {
       if (revision !== null && latestChoice !== null && compareRevisions(revision, latestChoice) === 0) {
         return true;
       }
-      if (revision !== null && latestChoice !== null) revDurable = false;
+      if (revision !== null && latestChoice !== null) {
+        revDurable = false;
+        repairDurableRecord();
+      }
       return false;
     }
     noteAdopted(revision);
+    adoptExternalPreferenceWrite();
     if (revision !== null) {
       latestValue = record!.value;
       syncRevDurable(revision);
+      repairDurableRecord();
     }
-    adoptExternalPreferenceWrite();
     return true;
   }
   if (event.key !== null) return false;
