@@ -14834,6 +14834,7 @@
       "unavailableHint": "Indisponível neste computador ou destino de execução. Configure primeiro a conexão ou o acesso ao sistema.",
       "notOnThisComputer": "Indisponível neste computador",
       "empty_toolset": "Nenhuma ferramenta integrada disponível neste destino de execução.",
+      "mcpLoadFailed": "Não foi possível carregar a lista de servidores MCP.",
       "empty_mcp": "Nenhum servidor MCP personalizado foi adicionado.",
       "empty_skill": "Nenhuma Skill disponível para selecionar.",
       "inputHandoff": {
@@ -15414,7 +15415,8 @@
         "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
         "proOptionHint": "Cerca de {{price}}/min · Nível Pro, compreensão mais forte, cobrado por uso",
         "byokHint": "Você também pode usar sua própria chave de API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxies compatíveis).",
-        "manageByok": "Usar chave própria"
+        "manageByok": "Usar chave própria",
+        "repeatAfterReconnect": "Conexão restabelecida. Repita o que acabou de dizer."
       },
       "openConversation": "Abrir conversa",
       "dragFloatingBar": "Arraste para mover, clique duas vezes para redefinir",

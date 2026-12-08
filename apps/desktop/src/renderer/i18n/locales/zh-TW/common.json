@@ -14630,6 +14630,7 @@
       "unavailableHint": "本機或目前執行環境暫不可用，請先設定連線或系統授權。",
       "notOnThisComputer": "這台電腦不可用",
       "empty_toolset": "目前執行環境沒有可用的內建工具。",
+      "mcpLoadFailed": "無法載入 MCP 服務清單。",
       "empty_mcp": "尚未新增自訂 MCP 服務。",
       "empty_skill": "暫無可選的技能。",
       "inputHandoff": {
@@ -15208,7 +15209,8 @@
         "standardOptionHint": "通常約 {{price}} / 分鐘 · 標準方案，回應快、依實際用量計費",
         "proOptionHint": "通常約 {{price}} / 分鐘 · 進階方案，理解與指令遵循更強、依實際用量計費",
         "byokHint": "亦支援自備 OpenAI、阿里雲百煉、智譜 GLM 或相容的 API 中轉服務的 API Key。",
-        "manageByok": "自備 API Key"
+        "manageByok": "自備 API Key",
+        "repeatAfterReconnect": "連線已恢復，剛才的話沒收全，請再說一遍。"
       },
       "openConversation": "開啟對話",
       "dragFloatingBar": "拖曳調整位置，連按兩下重設",
