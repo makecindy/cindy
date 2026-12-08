@@ -33,7 +33,7 @@ function createFakeTransport(opts?: { hostToolsOnly?: boolean }) {
           id: msg.id,
           result: {
             protocolVersion: 1,
-            agentCapabilities: { mcpCapabilities: { http: true } },
+            agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
             authMethods: [],
           },
         }));
@@ -45,6 +45,8 @@ function createFakeTransport(opts?: { hostToolsOnly?: boolean }) {
             ...(opts?.hostToolsOnly ? { _meta: { cindy: { hostToolsOnly: true } } } : {}),
           },
         }));
+      } else if (msg.method === 'session/resume' && msg.id !== undefined) {
+        queueMicrotask(() => emit({ id: msg.id, result: {} }));
       } else if (msg.method === 'session/prompt' && msg.id !== undefined) {
         prompts.push({ id: msg.id, params: msg.params ?? {} });
         queueMicrotask(() => emit({ id: msg.id, result: { stopReason: 'end_turn' } }));
@@ -195,7 +197,11 @@ describe('listHostedPluginEngineSkills', () => {
     );
   });
 
-  it('injects hosted shadowDir Skills into briefing and expands /<skill> without reading host Skills', async () => {
+  it.each([
+    { allowed: true, resume: false },
+    { allowed: false, resume: false },
+    { allowed: false, resume: true },
+  ])('honors the hosted Skill grant in the briefing and slash expansion (allowed=$allowed, resume=$resume)', async ({ allowed, resume }) => {
     const shadow = await makeTempDir('cindy-acp-hosted-');
     const skillDir = path.join(shadow, '.agents', 'skills', 'poteto-mode');
     await mkdir(skillDir, { recursive: true });
@@ -220,7 +226,9 @@ describe('listHostedPluginEngineSkills', () => {
       workingDir: shadow,
       model: '',
       providerId: 'acp-plugin:antigravity:agy',
+      ...(resume ? { resumeSessionId: 'sess-hosted-1' } : {}),
       deviceHosted: {
+        ...(allowed ? { acpSkillsAllowed: true as const } : {}),
         workingDir: shadow,
         extraDirs: [],
         writableDirs: [],
@@ -238,6 +246,12 @@ describe('listHostedPluginEngineSkills', () => {
       await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
       expect(hostSkills).not.toHaveBeenCalled();
       const blocks = fake.prompts[0]!.params.prompt as Array<{ text: string }>;
+      if (!allowed) {
+        expect(blocks.at(-1)?.text).toBe('/poteto-mode align check this');
+        expect(blocks.slice(0, -1).map(block => block.text).join('\n')).not.toContain('poteto-mode');
+        expect(blocks.map(block => block.text).join('\n')).not.toContain('<cindy-skills>');
+        return;
+      }
       expect(blocks[0]!.text).toContain('<cindy-skills>');
       expect(blocks[0]!.text).toContain('poteto-mode');
       expect(blocks[0]!.text).not.toContain('host-only');
