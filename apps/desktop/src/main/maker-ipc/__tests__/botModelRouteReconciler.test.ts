@@ -344,6 +344,15 @@ describe('permanent Bot model selection', () => {
     expect(await h.reconcile.preview('canonical')).toEqual(h.state.next);
     expect(h.apply).not.toHaveBeenCalled();
   });
+  it('previews the runtime route of a partner without a model chain', async () => {
+    const h = harness();
+    h.state.chain = [];
+    h.state.hasRuntimeOverride = true;
+    expect(await h.reconcile.preview('canonical')).toEqual(h.state.current);
+    h.state.next = { ...h.state.current, model: 'pending-runtime-model' };
+    expect(await h.reconcile.preview('canonical')).toEqual(h.state.next);
+    expect(h.apply).not.toHaveBeenCalled();
+  });
   describe.each(['paused', 'no-enabled-model'] as const)('after a temporarily %s profile', (unavailable) => {
     it.each([
       { pending: false, changed: false },
