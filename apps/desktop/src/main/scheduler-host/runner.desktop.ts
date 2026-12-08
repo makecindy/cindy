@@ -1,3 +1,4 @@
+import { verifyRelocatedTaskWorkdir } from '../localDb/relocatedTaskWorkdir.js';
 import { beginScheduledFeishuDelivery, scheduledFeishuTarget } from './feishuDelivery.js';
 import { beginScheduledCindyGroupDelivery, scheduledCindyGroupTarget } from './cindyGroupDelivery.js';
 import { terminalErrorText } from '../im/shared/turnRetryNotice.js';
@@ -19,6 +20,7 @@ export * from './runner.js';
 export class MakerScheduleRunner extends SharedScheduleRunner {
   constructor(deps: MakerScheduleRunnerDeps) {
     super(deps, {
+      verifyRelocatedTaskWorkdir,
       scheduledFeishuTarget, feishuDeliveryUnavailable: () => t('scheduler.feishuDelivery.CONNECTION'),
       beginFeishuDelivery: (...args) => beginScheduledFeishuDelivery(...args),
       cindyGroupDeliveryUnavailable: () => t('scheduler.groupDelivery.CONNECTION'),

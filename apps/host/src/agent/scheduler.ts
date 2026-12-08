@@ -416,6 +416,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           releaseWorktree: releaseCancelledScheduledWorktree,
           isManagedScheduledTarget,
           restoreScheduledTarget,
+          verifyRelocatedTaskWorkdir,
           taskMoveBlock: (sessionId) => {
             const moved = readTaskMoveStateSafely(sessionId);
             return moved ? { state: moved.state, message: taskMoveInputMessage(moved) } : null;
@@ -423,7 +424,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         }),
         scriptRunner: new ScriptScheduleRunner({
           ...deps, broker: ports.scriptBroker, notifier, hookEnv: buildHostScheduleHookEnv,
-        }, { isManagedScheduledTarget, restoreScheduledTarget }),
+        }, { isManagedScheduledTarget, restoreScheduledTarget, verifyRelocatedTaskWorkdir }),
       };
     },
     isPassive: () => false,

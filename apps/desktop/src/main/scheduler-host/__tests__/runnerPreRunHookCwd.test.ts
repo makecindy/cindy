@@ -12,6 +12,7 @@ import { workingDirectoryRecovery } from '../../maker-ipc/workingDirectoryRecove
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 
 const mocks = vi.hoisted(() => ({
+  verifyRelocatedTaskWorkdir: vi.fn(async () => false),
   executePreRunHook: vi.fn(),
   formatPreRunHookFailure: vi.fn(() => 'pre-run hook failed with exit code 1'),
   buildSkipResultText: vi.fn(() => 'skipped'),
@@ -25,6 +26,9 @@ const mocks = vi.hoisted(() => ({
   backfillSessionMeta: vi.fn(),
 }));
 
+vi.mock('../../localDb/relocatedTaskWorkdir.js', () => ({
+  verifyRelocatedTaskWorkdir: mocks.verifyRelocatedTaskWorkdir,
+}));
 vi.mock('../pre-run-hook', () => ({
   executePreRunHook: mocks.executePreRunHook,
   formatPreRunHookFailure: mocks.formatPreRunHookFailure,
@@ -223,6 +227,13 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     expect(mocks.createMessage).not.toHaveBeenCalled();
     expect(notifier.notify).not.toHaveBeenCalled();
     expect(context.onPreRunHookCompleted).toHaveBeenCalledOnce();
+  });
+
+  it.each(['missing', 'replaced'])('blocks the pre-run hook before spawning in a %s directory', async reason => {
+    mocks.verifyRelocatedTaskWorkdir.mockRejectedValueOnce(new Error(reason));
+    const { runner } = createRunner(vi.fn(async () => ({ workDir: '/bound/project' })) as never);
+    await expect(runner.fire(baseSchedule({ targetSessionId: 'sess-bound' }), createFireContext())).rejects.toThrow(reason);
+    expect(mocks.executePreRunHook).not.toHaveBeenCalled();
   });
 
   it('heartbeat 任务(workingDir 空)→ 先解析绑定会话 meta.workDir 再跑 hook', async () => {

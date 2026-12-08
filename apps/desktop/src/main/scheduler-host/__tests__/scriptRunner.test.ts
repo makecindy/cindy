@@ -1,3 +1,4 @@
+vi.mock('../../localDb/relocatedTaskWorkdir.js', () => ({ verifyRelocatedTaskWorkdir: async () => false }));
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';

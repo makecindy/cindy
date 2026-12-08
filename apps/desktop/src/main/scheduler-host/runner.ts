@@ -474,6 +474,7 @@ export interface SchedulerRunnerRuntime {
   releaseWorktree: typeof import('../worktree').WorktreePool.releaseWorktree;
   isManagedScheduledTarget: typeof import('./restore-target.desktop').isManagedScheduledTarget;
   restoreScheduledTarget: typeof import('./restore-target.desktop').restoreScheduledTarget;
+  verifyRelocatedTaskWorkdir?: (sessionId: string, dir: string | undefined) => Promise<boolean>;
   resolveRecoveredWorkingDir?: (sessionId: string, workingDir: string) => string;
   taskMoveBlock?: (sessionId: string) => TaskMoveBlock | null;
   peekWorkingDirectoryRecoveryNote?: (sessionId: string, workingDir: string) => string | null;
@@ -1213,6 +1214,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const effectiveHookCommand = this.deps.resolvePluginSkillProjection
         ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
         : schedule.preRunHook.command;
+      if (schedule.targetSessionId) await this.runtime.verifyRelocatedTaskWorkdir?.(schedule.targetSessionId, effectiveHookCwd);
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
         command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,

@@ -152,6 +152,7 @@ export class ScriptScheduleRunner {
   constructor(
     private readonly deps: ScriptScheduleRunnerDeps,
     private readonly targets: {
+      verifyRelocatedTaskWorkdir?: (sessionId: string, dir: string | undefined) => Promise<boolean>;
       isManagedScheduledTarget: typeof isManagedScheduledTarget;
       restoreScheduledTarget: typeof restoreScheduledTarget;
     },
@@ -244,6 +245,7 @@ export class ScriptScheduleRunner {
       const effectiveHookCommand = this.deps.resolvePluginSkillProjection
         ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
         : schedule.preRunHook.command;
+      if (schedule.targetSessionId) await this.targets.verifyRelocatedTaskWorkdir?.(schedule.targetSessionId, schedule.workingDir);
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
         command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,
@@ -310,6 +312,7 @@ export class ScriptScheduleRunner {
     }
     const movedBeforeSpawn = taskMoveOutcome(schedule);
     if (movedBeforeSpawn) return movedBeforeSpawn;
+    if (schedule.targetSessionId) await this.targets.verifyRelocatedTaskWorkdir?.(schedule.targetSessionId, schedule.workingDir);
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
     let child: ChildProcess;
