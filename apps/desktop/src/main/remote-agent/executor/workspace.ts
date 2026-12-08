@@ -542,6 +542,18 @@ export class ExecutorWorkspace {
     this.setAliases([...kept, ...aliases]);
   }
 
+  withoutAliases(excludeFrom: ReadonlySet<string>): ExecutorWorkspace {
+    if (!excludeFrom.size) return this;
+    const kept = this.aliases.filter((alias) => !excludeFrom.has(alias.from));
+    if (kept.length === this.aliases.length) return this;
+    const view = new ExecutorWorkspace({ workingDir: this.workingDir });
+    view.roots = this.roots;
+    view.extraDirs = this.extraDirs;
+    view.aliases = kept;
+    view.virtualRoot = this.virtualRoot;
+    return view;
+  }
+
   setVirtualRoot(root?: string): void {
     this.virtualRoot = root;
     if (root) this.virtualizeDirs(this.unaliasedSearchDirs());

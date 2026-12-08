@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -127,6 +128,7 @@ interface Fixture {
   mcpProviders?: AgentDeps['mcpProviders'];
   makerMemoryEnabled?: boolean;
   controllerManagedSkills?: boolean;
+  tunnelUrl?: string;
 }
 
 const FEATURE_PAGES: Record<string, { data: Array<{ name: string; stage: string; enabled: boolean }>; nextCursor: string | null }> = {
@@ -328,7 +330,7 @@ async function startHosted(fixture: Fixture) {
     platform: 'darwin',
     shell: 'zsh',
     isGitRepo: false,
-    tunnelUrl: 'http://127.0.0.1:4000/',
+    tunnelUrl: fixture.tunnelUrl ?? 'http://127.0.0.1:4000/',
     tunnelToken: 'tok',
     mcpServers: fixture.mcpServers ?? ['cindy_contacts'],
     mirrorRoot,
@@ -987,6 +989,100 @@ describe('Codex device-hosted guest sessions', () => {
       expect(fixture.getHost).not.toHaveBeenCalledWith(undefined, 'provider-oauth', expect.objectContaining({ hostPurpose: 'control-plane' }));
     }
     await handle.close();
+  });
+
+  it('prefers the synced repo-scope Skill over an Agent-host user Skill and reloads skills on hosted turns', async () => {
+    const fixture = await startHosted({ guest: false });
+    const repoCopy = path.join(fixture.workingDir, '.agents', 'skills', 'shared', 'SKILL.md');
+    const hostCopy = path.join(fixture.codexHome, 'skills', 'shared', 'SKILL.md');
+    const handle = await fixture.started;
+    const request = fixture.request.getMockImplementation()!;
+    fixture.request.mockClear();
+    fixture.request.mockImplementation(async (method, params) => {
+      if (method !== Method.SkillsList) return request(method, params);
+      return {
+        data: [{
+          cwd: fixture.workingDir,
+          skills: [
+            { name: 'shared', description: 'host user copy', path: hostCopy, scope: 'user', enabled: true },
+            { name: 'shared', description: 'task synced copy', path: repoCopy, scope: 'repo', enabled: true },
+          ],
+          errors: [],
+        }],
+      };
+    });
+    await handle.send({ type: 'user', content: '/shared run' });
+    expect(threadParams(fixture.request, Method.SkillsList)).toMatchObject({
+      cwds: [fixture.workingDir],
+      forceReload: true,
+    });
+    const turn = threadParams(fixture.request, Method.TurnStart);
+    const skillInputs = (turn.input as Array<{ type: string; path?: string }>).filter((item) => item.type === 'skill');
+    expect(skillInputs.map((item) => item.path)).toEqual([repoCopy]);
+    await handle.close();
+  });
+
+  it('resolves explicit slash skills live via controller tunnel, refuses stale repo fallback on null, enforces guest root, and falls back on 404', async () => {
+    let responder: (name: string) => { status: number; body: Record<string, unknown> } = () => ({ status: 404, body: {} });
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => { raw += chunk; });
+      req.on('end', () => {
+        if (req.url !== '/codex/resolve-skill' || req.headers.authorization !== 'Bearer tok') {
+          res.writeHead(404, { 'content-type': 'application/json' }).end('{}');
+          return;
+        }
+        const parsed = JSON.parse(raw || '{}') as { name?: string };
+        const reply = responder(parsed.name ?? '');
+        res.writeHead(reply.status, { 'content-type': 'application/json' }).end(JSON.stringify(reply.body));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const tunnelUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+    const fixture = await startHosted({ guest: true, guestHome: true, tunnelUrl });
+    const handle = await fixture.started;
+    const lastTurnInput = () => {
+      const calls = fixture.request.mock.calls.filter(([method]) => method === Method.TurnStart);
+      return (calls[calls.length - 1]?.[1] as { input?: Array<{ type: string; name?: string; path?: string; text?: string }> })?.input ?? [];
+    };
+    try {
+      const liveSkillPath = path.join(fixture.workingDir, '.agents', 'skills', 'foo', 'SKILL.md');
+      responder = (name) => name === 'project-foo'
+        ? { status: 200, body: { skill: { name: 'project-foo', path: liveSkillPath, defaultPrompt: 'LIVE_DEFAULT_PROMPT' } } }
+        : { status: 200, body: { skill: null } };
+      await handle.send({ type: 'user', content: '/project-foo' });
+      expect(lastTurnInput()).toEqual([
+        { type: 'skill', name: 'project-foo', path: liveSkillPath },
+        { type: 'text', text: 'LIVE_DEFAULT_PROMPT' },
+      ]);
+
+      await handle.send({ type: 'user', content: '/guest run' });
+      expect(lastTurnInput().some((item) => item.type === 'skill')).toBe(false);
+
+      responder = () => ({ status: 200, body: { skill: null, complete: false } });
+      await handle.send({ type: 'user', content: '/guest run' });
+      expect(lastTurnInput().filter((item) => item.type === 'skill').map((item) => item.path)).toEqual([fixture.guestSkill]);
+
+      const lowerGlobalPath = path.join(fixture.workingDir, '.agents', 'skills', 'another-dir', 'SKILL.md');
+      responder = (name) => name === 'guest'
+        ? { status: 200, body: { skill: { name: 'guest', path: lowerGlobalPath }, complete: false } }
+        : { status: 200, body: { skill: { name: 'only-global', path: lowerGlobalPath }, complete: false } };
+      await handle.send({ type: 'user', content: '/guest run' });
+      expect(lastTurnInput().filter((item) => item.type === 'skill').map((item) => item.path)).toEqual([fixture.guestSkill]);
+      await handle.send({ type: 'user', content: '/only-global run' });
+      expect(lastTurnInput().filter((item) => item.type === 'skill').map((item) => item.path)).toEqual([lowerGlobalPath]);
+
+      responder = () => ({ status: 200, body: { skill: { name: 'private', path: fixture.hostSkill } } });
+      await handle.send({ type: 'user', content: '/private run' });
+      expect(lastTurnInput().some((item) => item.type === 'skill')).toBe(false);
+
+      responder = () => ({ status: 404, body: { error: 'unknown path' } });
+      await handle.send({ type: 'user', content: '/guest run' });
+      expect(lastTurnInput().filter((item) => item.type === 'skill').map((item) => item.path)).toEqual([fixture.guestSkill]);
+    } finally {
+      await handle.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('drops the spawn model-override switch from a shared user\'s app-server configuration', () => {

@@ -19,7 +19,7 @@ import {
   collectPersonalConfig,
   collectProjectInstructionFiles,
 } from '../controller/projectFiles';
-import { managedAliasSources, shadowAliases, startRemoteAgentSession } from '../controller/startRemote';
+import { managedAliasSources, personalSkillAliasSources, shadowAliases, startRemoteAgentSession } from '../controller/startRemote';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient';
 import { EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '../host/runHost';
@@ -355,11 +355,15 @@ describe('what gets synced', () => {
     write(path.join(big, 'SKILL.md'), 'big');
     for (let index = 0; index < 600; index += 1) write(path.join(big, 'references', `r${index}.txt`), 'x');
     write(path.join(project, '.claude', 'skills', 'zz-small', 'SKILL.md'), 'small');
+    write(path.join(project, '.claude', 'skills', 'zz-small', 'agents', 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n');
+    write(path.join(project, '.claude', 'skills', 'ns', 'nested', 'SKILL.md'), 'nested');
     write(path.join(project, '.claude', 'agents', 'helper.md'), 'helper');
     const files = decode(await collectProjectInstructionFiles(project));
     expect(Object.keys(files)).toHaveLength(512);
     expect(files['.claude/skills/big/SKILL.md']).toBe('big');
     expect(files['.claude/skills/zz-small/SKILL.md']).toBe('small');
+    expect(files['.claude/skills/zz-small/agents/openai.yaml']).toContain('allow_implicit_invocation: false');
+    expect(files['.claude/skills/ns/nested/SKILL.md']).toBe('nested');
     expect(files['.claude/agents/helper.md']).toBe('helper');
   });
 });
@@ -596,6 +600,81 @@ describe('collectPersonalConfig', () => {
     write(path.join(codexHome, 'AGENTS.override.md'), 'override');
     expect((await collectPersonalConfig('codex', [], { env: { CODEX_HOME: codexHome }, home: root })).personal.instructions)
       .toBe('override');
+  });
+
+  it('handles namespaced personal Skills, nested disabled paths, oversized attachments, broad links, and reconnect alias revocation', async () => {
+    const home = path.join(root, 'home');
+    write(path.join(home, '.agents', 'skills', 'org', 'local', 'SKILL.md'), 'global local');
+    write(path.join(home, '.agents', 'skills', 'org', 'remote', 'SKILL.md'), 'global remote');
+    write(path.join(home, '.agents', 'skills', 'org', 'off', 'SKILL.md'), 'global off');
+    write(path.join(home, '.agents', 'skills', 'cased', 'SKILL.md'), 'global lower cased');
+    write(path.join(home, '.agents', 'skills', 'heavy', 'SKILL.md'), 'heavy skill');
+    write(path.join(home, '.agents', 'skills', 'heavy', 'agents', 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n');
+    write(path.join(home, '.agents', 'skills', 'heavy', 'huge.bin'), 'x'.repeat(600 * 1024));
+    linkDir(home, path.join(home, '.agents', 'skills', 'too-broad'));
+    write(path.join(home, 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n');
+    write(path.join(home, '.agents', 'skills', 'broad-agents', 'SKILL.md'), 'broad agents skill');
+    linkDir(home, path.join(home, '.agents', 'skills', 'broad-agents', 'agents'));
+
+    const collected = await collectPersonalConfig('codex', [
+      { path: '.agents/skills/org/local/SKILL.md', data: Buffer.from('project local').toString('base64') },
+      { path: '.agents/skills/Cased/SKILL.md', data: Buffer.from('project upper cased').toString('base64') },
+    ], {
+      env: {},
+      home,
+      disabledSkillPaths: [path.join(home, '.agents', 'skills', 'org', 'off', 'SKILL.md')],
+    });
+    expect(decode(collected.personal.files)).toEqual({
+      '.agents/skills/org/remote/SKILL.md': 'global remote',
+      '.agents/skills/heavy/SKILL.md': 'heavy skill',
+      '.agents/skills/heavy/agents/openai.yaml': 'policy:\n  allow_implicit_invocation: false\n',
+    });
+    expect(collected.roots).toEqual(expect.arrayContaining([
+      { relative: '.agents/skills/org/remote', local: path.join(home, '.agents', 'skills', 'org', 'remote') },
+      { relative: '.agents/skills/heavy', local: path.join(home, '.agents', 'skills', 'heavy') },
+    ]));
+    expect(collected.roots).toHaveLength(2);
+
+    const tightHome = path.join(root, 'tight-home');
+    for (let index = 0; index < 511; index += 1) {
+      const id = String(index).padStart(3, '0');
+      write(path.join(tightHome, '.agents', 'skills', `a-${id}`, 'SKILL.md'), `s${id}`);
+    }
+    write(path.join(tightHome, '.agents', 'skills', 'zz-explicit', 'SKILL.md'), 'explicit only');
+    write(path.join(tightHome, '.agents', 'skills', 'zz-explicit', 'agents', 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n');
+    write(path.join(tightHome, '.agents', 'skills', 'zz-explicit', 'helper.txt'), 'helper');
+    const tight = await collectPersonalConfig('codex', [], { env: {}, home: tightHome });
+    const tightMap = decode(tight.personal.files);
+    expect(tightMap['.agents/skills/zz-explicit/SKILL.md']).toBeUndefined();
+    expect(tightMap['.agents/skills/zz-explicit/agents/openai.yaml']).toBeUndefined();
+    expect(tightMap['.agents/skills/zz-explicit/helper.txt']).toBeUndefined();
+    expect(tight.roots.some((item) => item.relative === '.agents/skills/zz-explicit')).toBe(false);
+
+    const lowerHome = path.join(root, 'lower-home');
+    for (let index = 0; index < 520; index += 1) write(path.join(lowerHome, '.agents', 'skills', 'a-big', `ref-${index}.txt`), 'x');
+    write(path.join(lowerHome, '.agents', 'skills', 'a-big', 'SKILL.md'), 'big');
+    write(path.join(lowerHome, '.agents', 'skills', 'zz-lower', 'skill.md'), 'lowercase entry');
+    const lower = await collectPersonalConfig('codex', [], { env: {}, home: lowerHome });
+    expect(decode(lower.personal.files)['.agents/skills/zz-lower/skill.md']).toBe('lowercase entry');
+
+    const shadow = path.join(root, 'shadow-personal');
+    const project = path.join(root, 'project-personal');
+    const globalFoo = path.join(home, '.agents', 'skills', 'foo');
+    fs.mkdirSync(project, { recursive: true });
+    fs.mkdirSync(globalFoo, { recursive: true });
+    const projection = { shadowDir: shadow, mirrorRoot: path.dirname(shadow) };
+    const first = [{ relative: '.agents/skills/foo', local: globalFoo }];
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    workspace.setAliases(shadowAliases(projection, project, first));
+    workspace.setVirtualRoot(path.dirname(shadow));
+    expect(path.normalize(workspace.mapTextFromAgent(`${shadow}/.agents/skills/foo/SKILL.md`)))
+      .toBe(path.join(globalFoo, 'SKILL.md'));
+    const prevPersonal = personalSkillAliasSources(shadow, first);
+    const second: Array<{ relative: string; local: string; managed?: true }> = [];
+    const nextPersonal = personalSkillAliasSources(shadow, second);
+    workspace.addAliases(shadowAliases(projection, project, second), new Set([...prevPersonal, ...nextPersonal]));
+    expect(path.normalize(workspace.mapTextFromAgent(`${shadow}/.agents/skills/foo/SKILL.md`)))
+      .toBe(path.join(project, '.agents', 'skills', 'foo', 'SKILL.md'));
   });
 });
 

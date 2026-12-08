@@ -72,11 +72,25 @@ async function readLimited(file: string, budget: Budget, sanitized = false): Pro
   }
 }
 
-function isTooBroad(realDir: string): boolean {
+function isTooBroad(realDir: string, home?: string): boolean {
   if (path.dirname(realDir) === realDir) return true;
-  const home = path.resolve(os.homedir());
-  const relative = path.relative(realDir, home);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  for (const candidate of home ? [os.homedir(), home] : [os.homedir()]) {
+    const resolved = path.resolve(candidate);
+    const relative = path.relative(realDir, resolved);
+    if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) return true;
+  }
+  return false;
+}
+
+async function directSkillEntryFile(dir: string): Promise<string | null> {
+  for (const name of ['SKILL.md', 'skill.md']) {
+    const candidate = path.join(dir, name);
+    try {
+      if ((await fs.stat(candidate)).isFile()) return candidate;
+    } catch {
+    }
+  }
+  return null;
 }
 
 interface ScanRoot {
@@ -93,8 +107,11 @@ interface Candidate {
 
 function isEntry(skills: boolean, within: string): boolean {
   const parts = within.split('/');
-  if (!skills) return /\.md$/i.test(parts[parts.length - 1]);
-  return (parts.length === 2 && parts[1] === 'SKILL.md') || (parts.length === 1 && /\.md$/i.test(parts[0]));
+  const last = parts[parts.length - 1];
+  if (!skills) return /\.md$/i.test(last);
+  return (parts.length >= 2 && /^skill\.md$/i.test(last))
+    || (parts.length >= 3 && parts[parts.length - 2] === 'agents' && last === 'openai.yaml')
+    || (parts.length === 1 && /\.md$/i.test(last));
 }
 
 function scanRoot(local: string, wire: string): ScanRoot {
@@ -107,6 +124,7 @@ async function scan(
   depth: number,
   out: Candidate[],
   ancestors: ReadonlySet<string> = new Set(),
+  broadHome?: string,
 ): Promise<void> {
   if (depth > MAX_DEPTH || out.length >= MAX_CANDIDATES) return;
   const dir = within ? path.join(root.local, ...within.split('/')) : root.local;
@@ -118,7 +136,7 @@ async function scan(
   } catch {
     return;
   }
-  if (ancestors.has(realDir) || isTooBroad(realDir)) return;
+  if (ancestors.has(realDir) || isTooBroad(realDir, broadHome)) return;
   const inside = new Set(ancestors).add(realDir);
   for (const entry of entries) {
     if (out.length >= MAX_CANDIDATES) return;
@@ -136,7 +154,7 @@ async function scan(
         continue;
       }
     }
-    if (isDir) await scan(root, child, depth + 1, out, inside);
+    if (isDir) await scan(root, child, depth + 1, out, inside, broadHome);
     else if (isFile) {
       const wirePath = `${root.wire}/${child}`;
       if (isSafeProjectFilePath(wirePath)) out.push({ path: wirePath, local, entry: isEntry(root.skills, child) });
@@ -144,13 +162,104 @@ async function scan(
   }
 }
 
+function skillEntryDir(wirePath: string): string | null {
+  const match = /^(\.(?:agents|codex|claude)\/skills\/.+)\/skill\.md$/i.exec(wirePath);
+  return match ? match[1] : null;
+}
+
+function skillPolicyDir(wirePath: string): string | null {
+  const match = /^(\.(?:agents|codex|claude)\/skills\/.+)\/agents\/openai\.yaml$/i.exec(wirePath);
+  return match ? match[1] : null;
+}
+
+async function readAtomicGroup(
+  items: readonly Array<{ path: string; local: string }>[number][],
+  budget: Budget,
+): Promise<RemoteAgentWireFile[] | null> {
+  if (budget.files + items.length > budget.maxFiles) return null;
+  let totalBytes = 0;
+  const buffers: Buffer[] = [];
+  for (const item of items) {
+    try {
+      const stat = await fs.stat(item.local);
+      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
+      if (budget.skipCredentials && (isShareCredentialPath(item.local) || isShareCredentialPath(await fs.realpath(item.local)))) {
+        return null;
+      }
+      const data = await fs.readFile(item.local);
+      if (data.length > MAX_FILE_BYTES) return null;
+      totalBytes += data.length;
+      if (budget.bytes + totalBytes > budget.maxBytes) return null;
+      buffers.push(data);
+    } catch {
+      return null;
+    }
+  }
+  budget.files += items.length;
+  budget.bytes += totalBytes;
+  return items.map((item, index) => ({ path: item.path, data: buffers[index].toString('base64') }));
+}
+
 async function readCandidates(candidates: readonly Candidate[], budget: Budget, out: RemoteAgentWireFile[]): Promise<void> {
-  for (const entry of [true, false]) {
-    for (const candidate of candidates) {
-      if (candidate.entry !== entry) continue;
+  const policiesByDir = new Map<string, Candidate>();
+  for (const candidate of candidates) {
+    const dir = skillPolicyDir(candidate.path);
+    if (dir) policiesByDir.set(dir, candidate);
+  }
+  const handledPolicies = new Set<string>();
+  const rejectedSkillDirs = new Set<string>();
+
+  for (const candidate of candidates) {
+    if (!candidate.entry) continue;
+    const policyDir = skillPolicyDir(candidate.path);
+    if (policyDir) continue;
+    const skillDir = skillEntryDir(candidate.path);
+    if (skillDir) {
+      const candidatePolicy = policiesByDir.get(skillDir);
+      if (candidatePolicy) {
+        handledPolicies.add(skillDir);
+        const group = await readAtomicGroup([
+          { path: candidate.path, local: candidate.local },
+          { path: candidatePolicy.path, local: candidatePolicy.local },
+        ], budget);
+        if (group) out.push(...group);
+        else rejectedSkillDirs.add(skillDir);
+        continue;
+      }
+      let policyFilteredOut = false;
+      try {
+        await fs.lstat(path.join(path.dirname(candidate.local), 'agents', 'openai.yaml'));
+        policyFilteredOut = true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') policyFilteredOut = true;
+      }
+      if (policyFilteredOut) {
+        rejectedSkillDirs.add(skillDir);
+        continue;
+      }
       const data = await readLimited(candidate.local, budget);
       if (data) out.push({ path: candidate.path, data: data.toString('base64') });
+      else rejectedSkillDirs.add(skillDir);
+      continue;
     }
+    const data = await readLimited(candidate.local, budget);
+    if (data) out.push({ path: candidate.path, data: data.toString('base64') });
+  }
+
+  for (const candidate of candidates) {
+    if (candidate.entry) {
+      const policyDir = skillPolicyDir(candidate.path);
+      if (!policyDir || handledPolicies.has(policyDir) || rejectedSkillDirs.has(policyDir)) continue;
+    } else if (rejectedSkillDirs.size) {
+      let skipped = false;
+      for (const dir of rejectedSkillDirs) {
+        if (candidate.path.startsWith(`${dir}/`)) { skipped = true; break; }
+      }
+      if (skipped) continue;
+    }
+    const data = await readLimited(candidate.local, budget);
+    if (data) out.push({ path: candidate.path, data: data.toString('base64') });
   }
 }
 
@@ -298,11 +407,73 @@ export async function collectPersonalConfig(
 ): Promise<CollectedPersonalConfig> {
   const env = options.env ?? process.env;
   const home = options.home ?? os.homedir();
+  const broadHome = await fs.realpath(home).catch(() => path.resolve(home));
   const budget = newBudget(options);
   const personal: RemoteAgentWirePersonal = { files: [] };
   const projectEntries = new Set(projectFiles.map((file) => file.path.split('/').slice(0, 3).join('/')));
+  const projectFilePathsLower = projectFiles.map((file) => file.path.toLowerCase());
+  const projectSkillDirsLower = new Set<string>();
+  for (const filePath of projectFilePathsLower) {
+    const match = /^(\.(?:agents|codex|claude)\/skills\/.+)\/skill\.md$/i.exec(filePath);
+    if (match) projectSkillDirsLower.add(match[1]);
+  }
+  const hasProjectSkillCollision = (relative: string): boolean => {
+    const lower = relative.toLowerCase();
+    if (projectFilePathsLower.some((filePath) => filePath === lower || filePath.startsWith(`${lower}/`))) return true;
+    for (const dir of projectSkillDirsLower) {
+      if (lower.startsWith(`${dir}/`)) return true;
+    }
+    return false;
+  };
   const candidates: Candidate[] = [];
   const entries: Array<{ relative: string; local: string }> = [];
+  const addSkillDir = async (
+    root: ScanRoot,
+    within: string,
+    localDir: string,
+    depth: number,
+    ancestors: ReadonlySet<string>,
+  ): Promise<void> => {
+    if (depth > MAX_DEPTH || candidates.length >= MAX_CANDIDATES) return;
+    let realDir: string;
+    try {
+      realDir = await fs.realpath(localDir);
+    } catch {
+      return;
+    }
+    if (ancestors.has(realDir) || isTooBroad(realDir, broadHome)) return;
+    const relative = `${root.wire}/${within}`;
+    const directSkill = await directSkillEntryFile(localDir);
+    if (directSkill) {
+      if (hasProjectSkillCollision(relative)) return;
+      if (options.disabledSkillPaths?.length && isSkillDisabled(directSkill, options.disabledSkillPaths)) return;
+      await scan(root, within, depth, candidates, ancestors, broadHome);
+      entries.push({ relative, local: localDir });
+      return;
+    }
+    const inside = new Set(ancestors).add(realDir);
+    let children: import('node:fs').Dirent[];
+    try {
+      children = await fs.readdir(localDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const child of children) {
+      if (candidates.length >= MAX_CANDIDATES) return;
+      if (child.name === '.git' || child.name === 'node_modules' || child.name.startsWith('.')) continue;
+      const childWithin = `${within}/${child.name}`;
+      const childRelative = `${root.wire}/${childWithin}`;
+      if (!isSafeProjectFilePath(childRelative)) continue;
+      const childLocal = path.join(localDir, child.name);
+      let childStat: import('node:fs').Stats;
+      try {
+        childStat = await fs.stat(childLocal);
+      } catch {
+        continue;
+      }
+      if (childStat.isDirectory()) await addSkillDir(root, childWithin, childLocal, depth + 1, inside);
+    }
+  };
   const addSource = async (root: ScanRoot, skipManaged: boolean) => {
     let items: import('node:fs').Dirent[];
     try {
@@ -312,8 +483,9 @@ export async function collectPersonalConfig(
     }
     for (const item of items) {
       if (skipManaged && isManagedSkillEntry(item.name)) continue;
+      if (item.name === '.git' || item.name === 'node_modules') continue;
       const relative = `${root.wire}/${item.name}`;
-      if (projectEntries.has(relative) || !isSafeProjectFilePath(relative)) continue;
+      if (!isSafeProjectFilePath(relative)) continue;
       const local = path.join(root.local, item.name);
       let stat: import('node:fs').Stats;
       try {
@@ -321,10 +493,20 @@ export async function collectPersonalConfig(
       } catch {
         continue;
       }
-      if (root.skills && options.disabledSkillPaths?.length
-        && isSkillDisabled(stat.isDirectory() ? path.join(local, 'SKILL.md') : local, options.disabledSkillPaths)) continue;
-      if (stat.isDirectory()) await scan(root, item.name, 1, candidates);
-      else if (stat.isFile()) candidates.push({ path: relative, local, entry: isEntry(root.skills, item.name) });
+      if (root.skills) {
+        if (stat.isDirectory()) {
+          await addSkillDir(root, item.name, local, 1, new Set());
+        } else if (stat.isFile()) {
+          if (hasProjectSkillCollision(relative)) continue;
+          if (options.disabledSkillPaths?.length && isSkillDisabled(local, options.disabledSkillPaths)) continue;
+          candidates.push({ path: relative, local, entry: isEntry(true, item.name) });
+          entries.push({ relative, local });
+        }
+        continue;
+      }
+      if (projectEntries.has(relative)) continue;
+      if (stat.isDirectory()) await scan(root, item.name, 1, candidates, new Set(), broadHome);
+      else if (stat.isFile()) candidates.push({ path: relative, local, entry: isEntry(false, item.name) });
       else continue;
       entries.push({ relative, local });
     }

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { CodexAgent, type AgentDeps, type AgentEvent, type InteractionRequest, type Logger } from '@cindy/maker-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { collectPersonalConfig } from '../controller/projectFiles';
+import { collectAncestorMarkers, collectPersonalConfig, collectProjectInstructionFiles } from '../controller/projectFiles';
 import { startRemoteAgentSession } from '../controller/startRemote';
 import { createRemoteAgentHost } from '../host/runHost';
 import { hostedStartOptions } from '../host/service';
@@ -309,5 +309,347 @@ describe.skipIf(!available)('remote agent with a real Codex', () => {
     expect(commands.some((command) => command.includes(`rm -rf ${deniedVictim}`))).toBe(true);
     expect(fs.existsSync(approvedVictim)).toBe(false);
     expect(fs.existsSync(deniedVictim)).toBe(true);
+  });
+});
+
+describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG))('remote Codex loads task-computer global skills', () => {
+  it('discovers implicit and namespaced global skills without prompts in default mode, respects project precedence, and injects an explicit-only global skill via slash command', { timeout: 180_000 }, async () => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-global-skills-')));
+    const project = path.join(root, 'project');
+    const taskHome = path.join(root, 'task-home');
+    const managedDir = path.join(root, 'managed', 'remote-managed');
+    const hostRoot = path.join(root, 'host-runs');
+    const codexHome = path.join(root, 'agent-codex-home');
+    const writeFile = (file: string, content: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content);
+    };
+    fs.mkdirSync(project, { recursive: true });
+    fs.mkdirSync(codexHome, { recursive: true });
+    writeFile(path.join(project, 'hello.txt'), 'hello\n');
+    writeFile(
+      path.join(project, '.agents', 'skills', 'shared-skill', 'SKILL.md'),
+      '---\nname: shared-skill\ndescription: PROJECT_SHARED_DESC\n---\nPROJECT_SHARED_BODY\n',
+    );
+    writeFile(
+      path.join(project, '.agents', 'skills', 'org', 'local-ns', 'SKILL.md'),
+      '---\nname: local-ns\ndescription: PROJECT_ORG_LOCAL_DESC\n---\nPROJECT_ORG_LOCAL_BODY\n',
+    );
+    writeFile(
+      path.join(taskHome, '.agents', 'skills', 'shared-skill', 'SKILL.md'),
+      '---\nname: shared-skill\ndescription: GLOBAL_SHARED_DESC\n---\nGLOBAL_SHARED_BODY\n',
+    );
+    writeFile(
+      path.join(taskHome, '.agents', 'skills', 'org', 'remote-ns', 'SKILL.md'),
+      '---\nname: remote-ns\ndescription: GLOBAL_ORG_REMOTE_DESC\n---\nGLOBAL_ORG_REMOTE_BODY\n',
+    );
+    writeFile(
+      path.join(taskHome, '.agents', 'skills', 'remote-explicit-only', 'SKILL.md'),
+      '---\nname: remote-explicit-only\ndescription: REMOTE_EXPLICIT_ONLY_DESC\n---\nREMOTE_EXPLICIT_ONLY_BODY\n',
+    );
+    writeFile(
+      path.join(taskHome, '.agents', 'skills', 'remote-explicit-only', 'agents', 'openai.yaml'),
+      'policy:\n  allow_implicit_invocation: false\n',
+    );
+    writeFile(
+      path.join(taskHome, '.agents', 'skills', 'remote-global-implicit', 'SKILL.md'),
+      '---\nname: remote-global-implicit\ndescription: REMOTE_GLOBAL_IMPLICIT_DESC\n---\nREMOTE_GLOBAL_IMPLICIT_BODY\n',
+    );
+    writeFile(
+      path.join(managedDir, 'SKILL.md'),
+      '---\nname: remote-managed\ndescription: REMOTE_MANAGED_DESC\n---\nREMOTE_MANAGED_BODY\n',
+    );
+
+    const bodies: string[] = [];
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        if (!req.url?.includes('/responses')) { res.writeHead(404).end('{}'); return; }
+        bodies.push(body);
+        const item = { type: 'message', id: `msg_${bodies.length}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'DONE', annotations: [] }] };
+        const events = [
+          { type: 'response.created', response: { id: `resp_${bodies.length}`, status: 'in_progress', output: [] } },
+          { type: 'response.output_item.added', output_index: 0, item },
+          { type: 'response.output_item.done', output_index: 0, item },
+          { type: 'response.completed', response: { id: `resp_${bodies.length}`, status: 'completed', output: [item], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } },
+        ];
+        res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+        res.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const endpoint = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+    writeFile(path.join(codexHome, 'config.toml'), [
+      'model="gpt-5.5"',
+      'model_provider="fixture"',
+      'cli_auth_credentials_store="ephemeral"',
+      'check_for_update_on_startup=false',
+      '[analytics]', 'enabled=false',
+      '[model_providers.fixture]', 'name="Fixture"',
+      `base_url="${endpoint}"`, 'wire_api="responses"',
+      'requires_openai_auth=false', 'request_max_retries=0', 'supports_websockets=false',
+    ].join('\n'));
+
+    const agent = new CodexAgent({
+      binaryPath: CODEX,
+      logger: noopLogger,
+      runtimeConfig: {},
+      resolveCodexLocalAuthPolicy: () => 'isolated',
+      prepareCodexExtraSpawnConfig: async () => ({ extraArgs: [], extraEnv: {}, codexProxyActive: true }),
+      auth: {
+        getState: async () => ({ authenticated: true }),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => {},
+        getAuthEnv: async () => ({
+          HOME: path.dirname(codexHome),
+          USERPROFILE: path.dirname(codexHome),
+          CODEX_HOME: codexHome,
+          OPENAI_API_KEY: '',
+          CODEX_API_KEY: '',
+          NO_PROXY: '127.0.0.1,localhost',
+        }),
+      },
+    } as AgentDeps);
+    const host = createRemoteAgentHost({
+      isAgentAvailable: (kind) => kind === 'codex',
+      startHosted: (input) => agent.startSession(hostedStartOptions(input)),
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const handle = await startRemoteAgentSession('codex', {
+      sessionId: 'codex-hosted-global-skills',
+      workingDir: project,
+      model: 'gpt-5.5',
+      permissionMode: 'default',
+    }, {
+      invoke: async (args) => JSON.parse(JSON.stringify(await host.handle('controller-1', JSON.parse(JSON.stringify(args[0]))) ?? null)),
+      rgPath: RG,
+      codexPath: () => CODEX,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: (dir) => collectProjectInstructionFiles(dir),
+      collectAncestorMarkers,
+      collectPersonal: (kind, projectFiles, agentInfo) => collectPersonalConfig(kind, projectFiles, {
+        env: {},
+        home: taskHome,
+        managedSkills: [{ command: 'cindy:remote-managed', dir: managedDir }],
+        ...(agentInfo?.managedSkillDigests ? { agentDigests: agentInfo.managedSkillDigests } : {}),
+      }),
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const asked: string[] = [];
+    try {
+      handle.setInteractionResolver(async (request) => {
+        asked.push(request.kind === 'permission' ? request.toolName : request.kind);
+        return { kind: 'permission', behavior: 'allow' };
+      });
+      const events = handle.events()[Symbol.asyncIterator]();
+      const waitDone = async () => {
+        for (;;) {
+          const step = await events.next();
+          if (step.done) throw new Error('event stream ended before done');
+          const event = step.value;
+          if (event.type === 'error' && (event.data as { isTerminal?: boolean }).isTerminal !== false) {
+            throw new Error(JSON.stringify(event.data));
+          }
+          if (event.type === 'done') return;
+        }
+      };
+      const turn1Done = waitDone();
+      await handle.send({ type: 'user', content: '/remote-explicit-only run the workflow' }, { throwOnStartFailure: true });
+      await turn1Done;
+
+      const textOf = (bodyIndex: number, role: string) => {
+        const parsed = JSON.parse(bodies[bodyIndex] ?? '{}') as {
+          input?: Array<{ role?: string; content?: Array<{ text?: string }> }>;
+        };
+        return (parsed.input ?? [])
+          .filter((item) => item.role === role)
+          .flatMap((item) => (item.content ?? []).map((part) => part.text ?? ''))
+          .join('\n');
+      };
+      const developerText = textOf(0, 'developer');
+      const userText = textOf(0, 'user');
+
+      expect(asked).toEqual([]);
+      expect(developerText).toContain('REMOTE_GLOBAL_IMPLICIT_DESC');
+      expect(developerText).toContain('PROJECT_ORG_LOCAL_DESC');
+      expect(developerText).toContain('GLOBAL_ORG_REMOTE_DESC');
+      expect(developerText).toContain('REMOTE_MANAGED_DESC');
+      expect(developerText).toContain('PROJECT_SHARED_DESC');
+      expect(developerText).not.toContain('GLOBAL_SHARED_DESC');
+      expect(developerText).not.toContain('REMOTE_EXPLICIT_ONLY_DESC');
+      expect(userText).toContain('REMOTE_EXPLICIT_ONLY_BODY');
+
+      writeFile(
+        path.join(project, '.agents', 'skills', 'remote-global-implicit', 'SKILL.md'),
+        '---\nname: remote-live-added\ndescription: REMOTE_LIVE_ADDED_DESC\n---\nREMOTE_LIVE_ADDED_BODY\n',
+      );
+      writeFile(
+        path.join(project, '.agents', 'skills', 'remote-global-implicit', 'agents', 'openai.yaml'),
+        'interface:\n  default_prompt: "LIVE_DEFAULT_PROMPT"\npolicy:\n  allow_implicit_invocation: false\n',
+      );
+      const turn2Done = waitDone();
+      await handle.send({ type: 'user', content: '/remote-live-added' }, { throwOnStartFailure: true });
+      await turn2Done;
+      const turn2UserText = textOf(1, 'user');
+      expect(asked).toEqual([]);
+      expect(turn2UserText).toContain('REMOTE_LIVE_ADDED_BODY');
+      expect(turn2UserText).toContain('LIVE_DEFAULT_PROMPT');
+
+      fs.rmSync(path.join(project, '.agents', 'skills', 'remote-global-implicit'), { recursive: true, force: true });
+      const turn3Done = waitDone();
+      await handle.send({ type: 'user', content: '/remote-global-implicit' }, { throwOnStartFailure: true });
+      await turn3Done;
+      const turn3UserText = textOf(2, 'user').slice(turn2UserText.length);
+      expect(asked).toEqual([]);
+      expect(turn3UserText).toContain('REMOTE_GLOBAL_IMPLICIT_BODY');
+      expect(turn3UserText).not.toContain('REMOTE_LIVE_ADDED_BODY');
+    } finally {
+      await handle.close({ reason: 'navigation' });
+      await agent.dispose?.();
+      host.dispose();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  });
+
+  it('prompts on ~/.codex/skills in default mode and leaks neither body nor default_prompt when denied', { timeout: 180_000 }, async () => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-gated-skill-')));
+    const project = path.join(root, 'project');
+    const taskHome = path.join(root, 'task-home');
+    const hostRoot = path.join(root, 'host-runs');
+    const codexHome = path.join(root, 'agent-codex-home');
+    const writeFile = (file: string, content: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content);
+    };
+    fs.mkdirSync(project, { recursive: true });
+    fs.mkdirSync(codexHome, { recursive: true });
+    writeFile(path.join(project, 'hello.txt'), 'hello\n');
+    writeFile(
+      path.join(taskHome, '.codex', 'skills', 'codex-gated', 'SKILL.md'),
+      '---\nname: codex-gated\ndescription: CODEX_GATED_DESC\n---\nCODEX_GATED_SECRET_BODY\n',
+    );
+    writeFile(
+      path.join(taskHome, '.codex', 'skills', 'codex-gated', 'agents', 'openai.yaml'),
+      'interface:\n  default_prompt: "CODEX_GATED_SECRET_DEFAULT_PROMPT"\npolicy:\n  allow_implicit_invocation: false\n',
+    );
+
+    const bodies: string[] = [];
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        if (!req.url?.includes('/responses')) { res.writeHead(404).end('{}'); return; }
+        bodies.push(body);
+        const item = { type: 'message', id: `msg_${bodies.length}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'DONE', annotations: [] }] };
+        const events = [
+          { type: 'response.created', response: { id: `resp_${bodies.length}`, status: 'in_progress', output: [] } },
+          { type: 'response.output_item.added', output_index: 0, item },
+          { type: 'response.output_item.done', output_index: 0, item },
+          { type: 'response.completed', response: { id: `resp_${bodies.length}`, status: 'completed', output: [item], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } },
+        ];
+        res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+        res.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const endpoint = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+    writeFile(path.join(codexHome, 'config.toml'), [
+      'model="gpt-5.5"',
+      'model_provider="fixture"',
+      'cli_auth_credentials_store="ephemeral"',
+      'check_for_update_on_startup=false',
+      '[analytics]', 'enabled=false',
+      '[model_providers.fixture]', 'name="Fixture"',
+      `base_url="${endpoint}"`, 'wire_api="responses"',
+      'requires_openai_auth=false', 'request_max_retries=0', 'supports_websockets=false',
+    ].join('\n'));
+
+    const agent = new CodexAgent({
+      binaryPath: CODEX,
+      logger: noopLogger,
+      runtimeConfig: {},
+      resolveCodexLocalAuthPolicy: () => 'isolated',
+      prepareCodexExtraSpawnConfig: async () => ({ extraArgs: [], extraEnv: {}, codexProxyActive: true }),
+      auth: {
+        getState: async () => ({ authenticated: true }),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => {},
+        getAuthEnv: async () => ({
+          HOME: path.dirname(codexHome),
+          USERPROFILE: path.dirname(codexHome),
+          CODEX_HOME: codexHome,
+          OPENAI_API_KEY: '',
+          CODEX_API_KEY: '',
+          NO_PROXY: '127.0.0.1,localhost',
+        }),
+      },
+    } as AgentDeps);
+    const host = createRemoteAgentHost({
+      isAgentAvailable: (kind) => kind === 'codex',
+      startHosted: (input) => agent.startSession(hostedStartOptions(input)),
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const warned: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+    const handle = await startRemoteAgentSession('codex', {
+      sessionId: 'codex-hosted-gated-skill',
+      workingDir: project,
+      model: 'gpt-5.5',
+      permissionMode: 'default',
+    }, {
+      invoke: async (args) => JSON.parse(JSON.stringify(await host.handle('controller-1', JSON.parse(JSON.stringify(args[0]))) ?? null)),
+      rgPath: RG,
+      codexPath: () => CODEX,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: (dir) => collectProjectInstructionFiles(dir),
+      collectAncestorMarkers,
+      collectPersonal: (kind, projectFiles, agentInfo) => collectPersonalConfig(kind, projectFiles, {
+        env: {},
+        home: taskHome,
+        ...(agentInfo?.managedSkillDigests ? { agentDigests: agentInfo.managedSkillDigests } : {}),
+      }),
+      isGitRepo: async () => false,
+      newId: randomUUID,
+      log: {
+        info() {},
+        warn(message, meta) { warned.push({ message, meta }); },
+      },
+    });
+    const asked: string[] = [];
+    try {
+      handle.setInteractionResolver(async (request) => {
+        asked.push(request.kind === 'permission' ? request.toolName : request.kind);
+        return { kind: 'permission', behavior: 'deny', message: 'denied by user' };
+      });
+      const done = (async () => {
+        for await (const event of handle.events()) {
+          if (event.type === 'error' && (event.data as { isTerminal?: boolean }).isTerminal !== false) {
+            throw new Error(JSON.stringify(event.data));
+          }
+          if (event.type === 'done') return;
+        }
+      })();
+      await handle.send({ type: 'user', content: '/codex-gated' }, { throwOnStartFailure: true });
+      await done;
+
+      expect(bodies[0] ?? '').not.toContain('CODEX_GATED_SECRET_BODY');
+      expect(bodies[0] ?? '').not.toContain('CODEX_GATED_SECRET_DEFAULT_PROMPT');
+    } finally {
+      await handle.close({ reason: 'navigation' });
+      await agent.dispose?.();
+      host.dispose();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+    const relaySummary = warned.find((entry) => entry.message.includes('exec-server relay summary'));
+    expect(asked.length > 0 || Number(relaySummary?.meta?.rejected ?? 0) > 0).toBe(true);
   });
 });

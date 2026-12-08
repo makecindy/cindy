@@ -849,7 +849,8 @@ function paletteVisibleCodexSkills(skills: readonly SkillMetadata[]): SkillMetad
 
 function selectInvocableCodexSkill(skills: readonly SkillMetadata[], name: string): SkillMetadata | undefined {
   const matching = skills.filter((skill) => skill.enabled && skill.name.toLowerCase() === name.toLowerCase());
-  return matching.find((skill) => skill.scope !== 'system' && skill.scope !== 'admin')
+  return matching.find((skill) => skill.scope === 'repo')
+    ?? matching.find((skill) => skill.scope !== 'system' && skill.scope !== 'admin')
     ?? matching[0];
 }
 
@@ -5147,10 +5148,14 @@ assertRouteCurrent();
     const skillDiscoveryHostKey = !opts.remoteHostId && !sessionStorage && sessionCredentialMode === 'provider-oauth'
       ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
       : null;
-    const listSessionSkills = async (timeoutMs?: number, startupCatalog?: typeof refreshedSkills) => {
+    const listSessionSkills = async (
+      timeoutMs?: number,
+      startupCatalog?: typeof refreshedSkills,
+      forceReload = false,
+    ) => {
       assertCurrentHost('Skill discovery');
       if (skillDiscoveryHostKey === null) {
-        const catalog = startupCatalog ?? await this.listSkillsForHost(host, opts.workingDir, false, timeoutMs);
+        const catalog = startupCatalog ?? await this.listSkillsForHost(host, opts.workingDir, forceReload, timeoutMs);
         assertCurrentHost('Skill discovery');
         return catalog;
       }
@@ -5173,7 +5178,7 @@ assertRouteCurrent();
         throw new Error('Codex Skill discovery expired because its control-plane app-server was replaced');
       };
       assertCurrentSkillDiscoveryHost();
-      const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
+      const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, forceReload, timeoutMs);
       assertCurrentSkillDiscoveryHost();
       return catalog;
     };
@@ -6506,11 +6511,88 @@ assertRouteCurrent();
       if (!slash) return toAppServerInput(content, opts.workingDir);
 
       try {
-        const { skills } = await listSessionSkills();
-        const skill = selectInvocableCodexSkill(
-          guestSkillAllowed ? skills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope)) : skills,
-          slash.name,
-        );
+        let liveResolved: { authoritative: boolean; skill: { name: string; path: string; defaultPrompt?: string } | null } = {
+          authoritative: false,
+          skill: null,
+        };
+        if (hosted?.tunnelUrl && hosted.tunnelToken) {
+          try {
+            const response = await fetch(`${stripTrailingSlashes(hosted.tunnelUrl)}/codex/resolve-skill`, {
+              method: 'POST',
+              headers: {
+                authorization: `Bearer ${hosted.tunnelToken}`,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({ name: slash.name }),
+              signal: AbortSignal.timeout(5_000),
+            });
+            if (response.status === 200) {
+              const payload = await response.json().catch(() => null) as { skill?: unknown; complete?: unknown } | null;
+              if (payload && typeof payload === 'object' && 'skill' in payload) {
+                const candidate = payload.skill && typeof payload.skill === 'object'
+                  ? payload.skill as { name?: unknown; path?: unknown; defaultPrompt?: unknown }
+                  : null;
+                const valid = candidate
+                  && typeof candidate.name === 'string'
+                  && typeof candidate.path === 'string'
+                  && candidate.name.toLowerCase() === slash.name.toLowerCase()
+                  && (!guestSkillAllowed || guestSkillAllowed(candidate.path, 'repo'));
+                const isComplete = payload.complete !== false;
+                liveResolved = {
+                  authoritative: isComplete,
+                  skill: valid
+                    ? {
+                        name: candidate.name as string,
+                        path: candidate.path as string,
+                        ...(typeof candidate.defaultPrompt === 'string' && candidate.defaultPrompt.trim()
+                          ? { defaultPrompt: candidate.defaultPrompt.trim() }
+                          : {}),
+                      }
+                    : null,
+                };
+              }
+            }
+          } catch {
+          }
+        }
+        if (liveResolved.authoritative && liveResolved.skill) {
+          const inputs: UserInput[] = [{ type: 'skill', name: liveResolved.skill.name, path: liveResolved.skill.path }];
+          const prompt = slash.rest.trim() || liveResolved.skill.defaultPrompt || '';
+          if (prompt) inputs.push({ type: 'text', text: prompt });
+          return inputs;
+        }
+        const { skills } = await listSessionSkills(undefined, undefined, Boolean(hosted) && !liveResolved.authoritative);
+        const scopedSkills = liveResolved.authoritative
+          ? skills.filter((candidate) => candidate.scope !== 'repo')
+          : skills;
+        const allowedSkills = guestSkillAllowed
+          ? scopedSkills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope))
+          : scopedSkills;
+        if (!liveResolved.authoritative && liveResolved.skill) {
+          const fallbackNorm = path.resolve(liveResolved.skill.path).toLowerCase();
+          const higherPriorityRepo = allowedSkills.find(
+            (candidate) => candidate.enabled
+              && candidate.scope === 'repo'
+              && candidate.name.toLowerCase() === slash.name.toLowerCase()
+              && path.resolve(candidate.path).toLowerCase() !== fallbackNorm,
+          );
+          const chosen = higherPriorityRepo
+            ? {
+                name: higherPriorityRepo.name,
+                path: higherPriorityRepo.path,
+                defaultPrompt: higherPriorityRepo.interface?.defaultPrompt?.trim() || '',
+              }
+            : {
+                name: liveResolved.skill.name,
+                path: liveResolved.skill.path,
+                defaultPrompt: liveResolved.skill.defaultPrompt || '',
+              };
+          const inputs: UserInput[] = [{ type: 'skill', name: chosen.name, path: chosen.path }];
+          const prompt = slash.rest.trim() || chosen.defaultPrompt;
+          if (prompt) inputs.push({ type: 'text', text: prompt });
+          return inputs;
+        }
+        const skill = selectInvocableCodexSkill(allowedSkills, slash.name);
         if (!skill) return toAppServerInput(content, opts.workingDir);
 
         const inputs: UserInput[] = [{ type: 'skill', name: skill.name, path: skill.path }];

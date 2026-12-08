@@ -14,11 +14,17 @@ export interface LocalMcpTarget {
   localBridge?: true;
 }
 
+export const CODEX_RESOLVE_SKILL_PATH = '/codex/resolve-skill';
+
 export interface ReverseHttpRouterDeps {
   attachments?: Pick<ReturnType<typeof createAttachmentPreservationReceiver>, 'handle'>;
   hostToolsOnly?: boolean;
   executor: RemoteExecutor;
   mcpTarget(name: string): LocalMcpTarget | undefined;
+  resolveCodexSkill?(
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<{ skill: { name: string; path: string; defaultPrompt?: string } | null; complete: boolean }>;
   fetch?: typeof fetch;
 }
 
@@ -199,6 +205,25 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
       if (request.method !== 'POST') return json(405, { error: 'POST only' });
       try { return json(200, await deps.attachments.handle(JSON.parse(body?.toString('utf8') ?? '{}'), signal)); }
       catch { return json(409, { error: 'Attachment preservation failed' }); }
+    }
+    if (url.pathname === CODEX_RESOLVE_SKILL_PATH && deps.resolveCodexSkill) {
+      if (request.method !== 'POST') return json(405, { error: { code: 'INVALID', message: 'POST only' } });
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body?.toString('utf8') ?? '{}');
+      } catch {
+        return json(400, { error: { code: 'INVALID', message: 'invalid JSON body' } });
+      }
+      const name = parsed && typeof parsed === 'object' ? (parsed as { name?: unknown }).name : undefined;
+      if (typeof name !== 'string' || !name.trim() || name.length > 256) {
+        return json(400, { error: { code: 'INVALID', message: 'invalid skill name' } });
+      }
+      try {
+        return json(200, await deps.resolveCodexSkill(name, signal));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return json(500, { error: { code: 'RESOLVE_SKILL_FAILED', message } });
+      }
     }
     const execMatch = /^\/exec\/([a-z]+\.[a-z]+)$/.exec(url.pathname);
     if (execMatch) {

@@ -17,7 +17,16 @@ import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
-import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
+import {
+  applyManagedSkillOverlay,
+  findPersonalOverlayTransitions,
+  managedSkillOverlayRequest,
+  mapArgvForAbsentPersonalOverlays,
+  mapShellCommandForAbsentPersonalOverlays,
+  type ManagedSkillOverlay,
+  type ManagedSkillOverlayRequest,
+  type ShadowedPersonalOverlay,
+} from './managedSkillOverlay';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
 const MAX_LINE_CHARS = 48 * 1024 * 1024;
@@ -37,6 +46,8 @@ export interface ExecServerRelayDeps {
   now?: () => number;
   onProcessesEnded?(): void;
   managedSkillOverlays?(): readonly ManagedSkillOverlay[];
+  onPersonalOverlayShadowed?(shadowed: readonly ShadowedPersonalOverlay[]): void;
+  onPersonalOverlayRestored?(agentDirs: readonly string[], options?: { clearRedirectOnly?: boolean }): void;
 }
 
 export interface ExecServerRelayStats {
@@ -94,6 +105,29 @@ const READ_METHODS = new Set(['fs/readFile', 'fs/open', 'fs/readDirectory', 'fs/
 const TREE_READ_METHODS = new Set(['fs/walk']);
 const METADATA_METHODS = new Set(['fs/getMetadata', 'fs/exists', 'fs/stat', 'fs/canonicalize']);
 
+function isContentReadFsMethod(method: string, params: unknown): boolean {
+  if (!READ_METHODS.has(method)) return false;
+  if (method !== 'fs/open') return true;
+  const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
+  return record.mode === undefined || record.mode === 'read';
+}
+
+function fsWriteTargetParams(method: string, params: unknown): Record<string, unknown> | null {
+  if (!method.startsWith('fs/') || METADATA_METHODS.has(method) || TREE_READ_METHODS.has(method) || isContentReadFsMethod(method, params)) {
+    return null;
+  }
+  const record = params && typeof params === 'object' ? params as Record<string, unknown> : null;
+  if (!record) return null;
+  const keys = method === 'fs/rename' || method === 'fs/move'
+    ? ['path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target']
+    : ['path', 'destinationPath', 'destination', 'to', 'target'];
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (typeof record[key] === 'string') out[key] = record[key];
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
   if (method === 'process/start') {
@@ -111,25 +145,56 @@ export function execServerActions(method: string, params: unknown, cwd: string):
   return paths.map((target) => ({ kind, path: target }) as ExecutorAction);
 }
 
-export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace, method?: string, mapFileData = true): unknown {
+export function mapExecServerParams(
+  value: unknown,
+  workspace: ExecutorWorkspace,
+  method?: string,
+  mapFileData = true,
+  projectWriteOptions?: {
+    writeTargetWorkspace?: ExecutorWorkspace;
+    absentPersonalOverlays?: readonly ManagedSkillOverlay[];
+  },
+): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const result = { ...value as Record<string, unknown> };
+  const writeTargetKeys = method === 'fs/copy'
+    ? new Set(['path', 'destinationPath', 'destination', 'to', 'target'])
+    : new Set(['cwd', 'path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target']);
+  const writeWorkspace = projectWriteOptions?.writeTargetWorkspace;
   for (const key of ['cwd', 'path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target']) {
     const item = result[key];
     if (typeof item !== 'string') continue;
+    const targetWs = writeWorkspace && writeTargetKeys.has(key) ? writeWorkspace : workspace;
     if (item.startsWith('file://')) {
       const url = new URL(item);
       const foreign = decodeURIComponent(url.pathname).replace(/^\/([A-Za-z]:)/, '$1');
-      result[key] = pathToFileURL(workspace.resolve(foreign)).href;
-    } else result[key] = workspace.resolve(item);
+      result[key] = pathToFileURL(targetWs.resolve(foreign)).href;
+    } else result[key] = targetWs.resolve(item);
   }
-  if (Array.isArray(result.argv)) result.argv = result.argv.map((part, index) => {
-    if (typeof part !== 'string') return part;
-    return index === 0 ? workspace.mapAlias(part) : workspace.mapCommand(part, resolveExecutorShell().dialect);
-  });
-  if (typeof result.command === 'string') result.command = workspace.mapCommand(result.command, resolveExecutorShell().dialect);
-  if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, workspace);
-  return mapFileData ? mapExecServerFileData(result, workspace, method) : result;
+  const dialect = resolveExecutorShell().dialect;
+  const absentOverlays = projectWriteOptions?.absentPersonalOverlays;
+  if (Array.isArray(result.argv)) {
+    result.argv = mapArgvForAbsentPersonalOverlays(
+      result.argv,
+      absentOverlays ?? [],
+      (part) => workspace.mapAlias(part),
+      (part, excludeFrom) => workspace.withoutAliases(excludeFrom).mapAlias(part),
+      (text) => workspace.mapCommand(text, dialect),
+      (text, excludeFrom) => workspace.withoutAliases(excludeFrom).mapCommand(text, dialect),
+    );
+  }
+  if (typeof result.command === 'string') {
+    result.command = absentOverlays?.length
+      ? mapShellCommandForAbsentPersonalOverlays(
+          result.command,
+          absentOverlays,
+          (text) => workspace.mapCommand(text, dialect),
+          (text, excludeFrom) => workspace.withoutAliases(excludeFrom).mapCommand(text, dialect),
+        )
+      : workspace.mapCommand(result.command, dialect);
+  }
+  if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, writeWorkspace ?? workspace);
+  return mapFileData ? mapExecServerFileData(result, writeWorkspace ?? workspace, method) : result;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -296,7 +361,7 @@ function projectExecServerResult(value: unknown, projection: ExecutorAgentProjec
         const virtual = projection.toAgentPath(real);
         if (virtual === real) return value;
         uri.host = '';
-        uri.pathname = virtual.replace(/\\/g, '/');
+        uri.pathname = virtual.replace(/\\/g, '/').replace(/%/g, '%25');
         return uri.href;
       } catch { return value; }
     }
@@ -455,13 +520,56 @@ export class ExecServerRelay {
       message = null;
     }
     let actions: ExecutorAction[] = [];
+    let fileDataWorkspace = this.deps.workspace;
     let read: PendingRead | undefined;
     if (message && typeof message.method === 'string' && message.id !== undefined) {
       this.counts.requests += 1;
+      let writeTargetWorkspace: ExecutorWorkspace | undefined;
+      let absentPersonalOverlays: ManagedSkillOverlay[] | undefined;
+      if ((message.method.startsWith('fs/') || message.method === 'process/start')
+        && (this.deps.onPersonalOverlayShadowed || this.deps.onPersonalOverlayRestored)) {
+        const overlays = this.deps.managedSkillOverlays?.() ?? [];
+        const { shadowed, restored } = findPersonalOverlayTransitions(message.params, overlays);
+        if (shadowed.length) this.deps.onPersonalOverlayShadowed?.(shadowed);
+        if (restored.length) {
+          if (isContentReadFsMethod(message.method, message.params)) {
+            this.deps.onPersonalOverlayRestored?.(restored);
+          } else {
+            this.deps.onPersonalOverlayRestored?.(restored, { clearRedirectOnly: true });
+          }
+        }
+        const writeTargets = fsWriteTargetParams(message.method, message.params);
+        const writeAbsent = writeTargets
+          ? findPersonalOverlayTransitions(writeTargets, overlays).restored
+          : [];
+        if (writeAbsent.length) {
+          const writeAbsentSet = new Set(writeAbsent);
+          const excludeFrom = new Set<string>();
+          for (const overlay of overlays) {
+            if (overlay.managed !== false || !writeAbsentSet.has(overlay.agentDir)) continue;
+            excludeFrom.add(overlay.agentDir);
+            for (const dir of overlay.aliasDirs ?? []) excludeFrom.add(dir);
+          }
+          writeTargetWorkspace = this.deps.workspace.withoutAliases(excludeFrom);
+          fileDataWorkspace = writeTargetWorkspace;
+        }
+        if (message.method === 'process/start' && restored.length) {
+          const restoredSet = new Set(restored);
+          absentPersonalOverlays = overlays.filter((overlay) => overlay.managed === false && restoredSet.has(overlay.agentDir));
+        }
+      }
       const overlay = managedSkillOverlayRequest(message.method, message.params, this.deps.managedSkillOverlays?.() ?? []);
       if (overlay) connection.overlays.set(JSON.stringify(message.id), overlay);
       try {
-        message.params = mapExecServerParams(message.params, this.deps.workspace, message.method, false);
+        message.params = mapExecServerParams(
+          message.params,
+          this.deps.workspace,
+          message.method,
+          false,
+          writeTargetWorkspace || absentPersonalOverlays?.length
+            ? { writeTargetWorkspace, absentPersonalOverlays }
+            : undefined,
+        );
       } catch (error) {
         if (!(error instanceof ExecutorPathError)) throw error;
         this.rejectInvalidPath(connId, message.id, error.message);
@@ -479,7 +587,7 @@ export class ExecServerRelay {
     const line = () => {
       if (message && typeof message.method === 'string' && message.id !== undefined) {
         if (read) read.phase = 'awaiting-child-reply';
-        return JSON.stringify({ ...message, params: mapExecServerFileData(message.params, this.deps.workspace, message.method) }) + '\n';
+        return JSON.stringify({ ...message, params: mapExecServerFileData(message.params, fileDataWorkspace, message.method) }) + '\n';
       }
       return data + '\n';
     };
@@ -664,7 +772,10 @@ export class ExecServerRelay {
     const overlay = key === undefined ? undefined : connection.overlays.get(key);
     if (!overlay || !key) return JSON.stringify(projected);
     connection.overlays.delete(key);
-    return JSON.stringify(await applyManagedSkillOverlay(overlay, projected as Record<string, unknown>));
+    return JSON.stringify(await applyManagedSkillOverlay(overlay, projected as Record<string, unknown>, {
+      onPersonalShadowed: (shadowed) => this.deps.onPersonalOverlayShadowed?.(shadowed),
+      onPersonalRestored: (agentDirs) => this.deps.onPersonalOverlayRestored?.(agentDirs),
+    }));
   }
 
   private dropConnection(connId: string, notifyRemote: boolean): void {
