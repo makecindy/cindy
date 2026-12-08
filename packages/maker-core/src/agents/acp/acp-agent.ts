@@ -61,7 +61,15 @@ const MAX_CONTEXT_SNAPSHOTS = 512;
 interface RetainedContextSnapshot {
   snapshot: AcpContextSnapshot;
   mcpScope: string;
-  legacyBriefingPending: boolean;
+}
+
+function retainContextEntry<T>(entries: Map<string, T>, key: string, entry: T): void {
+  entries.delete(key);
+  entries.set(key, entry);
+  if (entries.size > MAX_CONTEXT_SNAPSHOTS) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
+  }
 }
 
 // eslint-disable-next-line no-control-regex
@@ -213,6 +221,7 @@ export class AcpAgent extends BaseAgent {
   readonly capabilities: Capabilities = NO_INIT;
   private readonly acpDeps: AcpAgentDeps;
   private readonly contextSnapshots = new Map<string, RetainedContextSnapshot>();
+  private readonly pendingLegacyBriefings = new Map<string, symbol>();
 
   constructor(deps: AcpAgentDeps) {
     super({ ...deps, binaryPath: deps.binaryPath || ACP_PLUGIN_BINARY_PLACEHOLDER });
@@ -221,15 +230,7 @@ export class AcpAgent extends BaseAgent {
 
   override async dispose(): Promise<void> {
     this.contextSnapshots.clear();
-  }
-
-  private retainContextSnapshot(key: string, entry: RetainedContextSnapshot): void {
-    this.contextSnapshots.delete(key);
-    this.contextSnapshots.set(key, entry);
-    if (this.contextSnapshots.size > MAX_CONTEXT_SNAPSHOTS) {
-      const oldest = this.contextSnapshots.keys().next().value;
-      if (oldest !== undefined) this.contextSnapshots.delete(oldest);
-    }
+    this.pendingLegacyBriefings.clear();
   }
 
   override async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
@@ -415,7 +416,7 @@ export class AcpAgent extends BaseAgent {
       capabilities ? renderPluginEngineCapabilityBriefing(capabilities, acceptedMcpServers) : '',
       roleBriefing,
     ].filter((part) => part.trim()).join('\n\n');
-    const refreshDurableBriefing = reviewMode ? undefined : async (acceptedMcpServers: readonly string[]) => {
+    const refreshDurableBriefing: OpenAcpSessionOptions['refreshDurableBriefing'] = reviewMode ? undefined : async (acceptedMcpServers, reason) => {
       const [freshMemory, freshCapabilities] = await Promise.all([
         loadMemoryForBriefing(true),
         loadCapabilitiesForBriefing(),
@@ -428,7 +429,7 @@ export class AcpAgent extends BaseAgent {
         freshCapabilities ? renderPluginEngineCapabilityBriefing(freshCapabilities, acceptedMcpServers) : '',
       ].filter((part) => part.trim()).join('\n\n');
       return {
-        text: formatPluginEngineCompactionBriefing(body),
+        text: reason === 'compaction' ? formatPluginEngineCompactionBriefing(body) : body,
         skillCommandNames: freshSkillNames,
       };
     };
@@ -460,19 +461,22 @@ export class AcpAgent extends BaseAgent {
       : opts.userPrompt?.trim();
     const contextSnapshot = !reviewMode && !application && !opts.botRuntimeProfile && opts.sessionId
       ? (() => {
-        const scope = [
-          opts.sessionId, harnessKey, opts.workingDir, accountDir, hosted?.workingDir, hosted?.guest,
+        const sessionScope = [opts.sessionId, harnessKey, accountDir, Boolean(hosted), hosted?.guest];
+        const sessionKey = (nativeId: string) => JSON.stringify([...sessionScope, nativeId]);
+        const snapshotKey = (nativeId: string) => JSON.stringify([
+          ...sessionScope, nativeId, opts.workingDir, hosted?.workingDir,
           memoryScopeKey, memoryEnabled, opts.makerMemoryProjectDir,
-        ];
-        const key = (nativeId: string) => JSON.stringify([...scope, nativeId]);
-        const resumeKey = opts.resumeSessionId ? key(opts.resumeSessionId) : undefined;
+        ]);
+        const resumeKey = opts.resumeSessionId ? snapshotKey(opts.resumeSessionId) : undefined;
         const retained = resumeKey ? this.contextSnapshots.get(resumeKey) : undefined;
-        if (resumeKey && retained) this.retainContextSnapshot(resumeKey, retained);
+        if (resumeKey && retained) retainContextEntry(this.contextSnapshots, resumeKey, retained);
+        const legacyKey = opts.resumeSessionId ? sessionKey(opts.resumeSessionId) : undefined;
+        let pendingDelivery: symbol | undefined;
         let mcpScope = '';
         return {
           read: async (acceptedMcpServers) => {
             mcpScope = JSON.stringify([...new Set(acceptedMcpServers)].sort());
-            if (retained) return retained.mcpScope === mcpScope ? retained.snapshot : undefined;
+            if (retained?.mcpScope === mcpScope) return retained.snapshot;
             const [memory, currentCapabilities] = opts.resumeSessionId
               ? await Promise.all([loadMemoryForBriefing(false), loadCapabilitiesForBriefing()])
               : [memoryContext, capabilities];
@@ -485,13 +489,20 @@ export class AcpAgent extends BaseAgent {
             return { snapshotId: randomUUID(), text, skillCommandNames: names };
           },
           onApplied: (nativeId, snapshot) => {
-            const entry = retained ?? { snapshot, mcpScope, legacyBriefingPending: true };
-            entry.legacyBriefingPending = true;
-            this.retainContextSnapshot(key(nativeId), entry);
+            retainContextEntry(this.contextSnapshots, snapshotKey(nativeId), { snapshot, mcpScope });
+            retainContextEntry(this.pendingLegacyBriefings, sessionKey(nativeId), Symbol());
           },
-          legacyBriefingPending: () => retained?.legacyBriefingPending === true,
+          legacyBriefingPending: () => {
+            if (!legacyKey) return false;
+            pendingDelivery = this.pendingLegacyBriefings.get(legacyKey);
+            if (!pendingDelivery) return false;
+            retainContextEntry(this.pendingLegacyBriefings, legacyKey, pendingDelivery);
+            return true;
+          },
           onLegacyBriefingSent: () => {
-            if (retained) retained.legacyBriefingPending = false;
+            if (legacyKey && pendingDelivery && this.pendingLegacyBriefings.get(legacyKey) === pendingDelivery) {
+              this.pendingLegacyBriefings.delete(legacyKey);
+            }
           },
         } satisfies NonNullable<OpenAcpSessionOptions['contextSnapshot']>;
       })()

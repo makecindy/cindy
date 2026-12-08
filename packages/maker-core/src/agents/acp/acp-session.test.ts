@@ -2671,17 +2671,21 @@ describe('Cindy system context snapshot over ACP', () => {
   const paramsFor = (agent: FakeAgent, method: string) =>
     asRecord(agent.sent.find((message) => message.method === method)?.params);
 
-  function engine(connect: () => FakeAgent, content: () => string) {
+  function engine(
+    connect: () => FakeAgent,
+    content: () => string,
+    options: { servers?: () => string[]; logger?: Logger } = {},
+  ) {
     return new AcpAgent({
       auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
-      runtimeConfig: {}, binaryPath: '', logger: silentLogger, clientInfo: { name: 'cindy', version: 'test' },
+      runtimeConfig: {}, binaryPath: '', logger: options.logger ?? silentLogger, clientInfo: { name: 'cindy', version: 'test' },
       endpoints: { connect: async () => connect().transport },
       getGhostRosterPrompt: () => '<ghost-roster>' + content() + '</ghost-roster>',
       listSessionSkills: async () => [{ name: 'task-check', description: 'Current task skill', path: resolve('task-check', 'SKILL.md') }],
       preparePiExtraSpawnConfig: async () => ({
         mcpBridge: {
           token: 'fixture',
-          servers: ['cindy', 'cindy_orca', 'orca_worker_bridge'].map((name) => ({
+          servers: (options.servers?.() ?? ['cindy', 'cindy_orca', 'orca_worker_bridge']).map((name) => ({
             name, url: 'http://127.0.0.1:9/mcp/' + name,
           })),
         },
@@ -2753,18 +2757,27 @@ describe('Cindy system context snapshot over ACP', () => {
     expect(rebuilt.snapshotId).not.toBe(nextOldest.snapshotId);
   });
 
-  it('restores message briefing once when an attached plugin stops accepting snapshots', async () => {
+  it('restores only the current briefing once when memory is disabled and the plugin stops accepting snapshots', async () => {
     let agent = peer({ maxUtf8Bytes: 32768 });
-    const host = engine(() => agent, () => 'legacy context');
-    const first = await host.startSession(opts);
-    expect(snapshot(paramsFor(agent, 'session/new')).text).toEqual(expect.stringContaining('legacy context'));
+    let roster = 'initial plugin roster';
+    const host = engine(() => agent, () => roster);
+    const memoryIndex = 'private memory index marker';
+    const first = await host.startSession({
+      ...opts, makerMemoryEnabled: true, makerMemoryIndexSnapshot: memoryIndex,
+    });
+    expect(snapshot(paramsFor(agent, 'session/new')).text).toEqual(expect.stringContaining(memoryIndex));
     await first.close();
-    const resume = { ...opts, resumeSessionId: 'sess-1' };
+
+    roster = 'current plugin roster';
+    const resume = { ...opts, resumeSessionId: 'sess-1', makerMemoryEnabled: false, makerMemoryIndexSnapshot: memoryIndex };
     agent = peer({});
     const legacy = await host.startSession(resume);
     expect(paramsFor(agent, 'session/resume').systemPrompt).toBeDefined();
-    const restored = await sendToPeer(legacy, agent, 'recovered message');
-    expect(JSON.stringify(restored)).toContain('legacy context');
+    const restored = JSON.stringify(await sendToPeer(legacy, agent, 'recovered message'));
+    expect(restored).toContain('current plugin roster');
+    expect(restored).toContain('task-check');
+    expect(restored).not.toContain(memoryIndex);
+    expect(restored).not.toContain('Context restored after compaction');
     expect(await sendToPeer(legacy, agent, 'second message')).toEqual([{ type: 'text', text: 'second message' }]);
     await legacy.close();
     agent = peer({});
@@ -2772,6 +2785,71 @@ describe('Cindy system context snapshot over ACP', () => {
     expect(await sendToPeer(again, agent, 'next reconnect')).toEqual([{ type: 'text', text: 'next reconnect' }]);
     await again.close();
   });
+
+  it('rebuilds a snapshot on consecutive MCP scope changes and drops the old roster when the gateway goes away', async () => {
+    let agent = peer({ maxUtf8Bytes: 32768 });
+    let servers = ['cindy'];
+    const host = engine(() => agent, () => 'workspace plugin roster', { servers: () => servers });
+    const first = await host.startSession(opts);
+    const initial = snapshot(paramsFor(agent, 'session/new'));
+    expect(initial.text).toEqual(expect.stringContaining('workspace plugin roster'));
+    expect(initial.text).not.toEqual(expect.stringContaining('cindy_scheduler'));
+    await first.close();
+
+    const resume = { ...opts, resumeSessionId: 'sess-1' };
+    let previous = initial;
+    for (const [active, hasScheduler, hasRoster] of [
+      [['cindy', 'cindy_orca'], false, true],
+      [['cindy', 'cindy_orca', 'cindy_scheduler'], true, true],
+      [['cindy_orca', 'cindy_scheduler'], true, false],
+    ] as const) {
+      servers = [...active];
+      agent = peer({ maxUtf8Bytes: 32768 });
+      const reconnected = await host.startSession(resume);
+      const current = snapshot(paramsFor(agent, 'session/resume'));
+      expect(current.snapshotId).toEqual(expect.any(String));
+      expect(current.snapshotId).not.toBe(previous.snapshotId);
+      expect(current.text).toEqual(expect.stringContaining('task-check'));
+      expect(String(current.text).includes('cindy_scheduler')).toBe(hasScheduler);
+      expect(String(current.text).includes('workspace plugin roster')).toBe(hasRoster);
+      expect(await sendToPeer(reconnected, agent, 'continue')).toEqual([{ type: 'text', text: 'continue' }]);
+      await reconnected.close();
+      previous = current;
+    }
+
+    agent = peer({ maxUtf8Bytes: 32768 });
+    const unchanged = await host.startSession(resume);
+    expect(snapshot(paramsFor(agent, 'session/resume'))).toEqual(previous);
+    await unchanged.close();
+
+    agent = peer({});
+    const legacy = await host.startSession(resume);
+    const restored = JSON.stringify(await sendToPeer(legacy, agent, 'continue without snapshots'));
+    expect(restored).toContain('cindy_scheduler');
+    expect(restored).not.toContain('workspace plugin roster');
+    await legacy.close();
+  });
+
+  it.each([undefined, 'Dynamic startup note'] as const)(
+    'records the acknowledged snapshot UTF-8 footprint exactly once (dynamic startup: %s)',
+    async (pluginEngineBriefing) => {
+      const agent = peer({ maxUtf8Bytes: 32768 });
+      const info = vi.fn<Logger['info']>();
+      const logger: Logger = { ...silentLogger, info, child: () => logger };
+      const marker = '插件清单 marker';
+      const handle = await engine(() => agent, () => marker, { logger }).startSession({ ...opts, pluginEngineBriefing });
+      const text = String(snapshot(paramsFor(agent, 'session/new')).text);
+      await sendToPeer(handle, agent, 'first');
+      await sendToPeer(handle, agent, 'second');
+      const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+      const bytes = Buffer.byteLength(text, 'utf8');
+      expect(logs).toEqual([['session startup context footprint', expect.objectContaining({
+        systemTotalBytes: bytes, systemBlocks: { contextSnapshot: bytes },
+      })]]);
+      expect(JSON.stringify(logs)).not.toContain(marker);
+      await handle.close();
+    },
+  );
 
   it.each([undefined, 128, 100_000])('keeps the legacy personal prompt separate when the peer budget is %s', async (maxUtf8Bytes) => {
     const agent = peer({ maxUtf8Bytes });
@@ -2783,22 +2861,6 @@ describe('Cindy system context snapshot over ACP', () => {
     const prompt = await sendToPeer(handle, agent, 'message');
     expect(JSON.stringify(prompt)).toContain(roster);
     await handle.close();
-  });
-
-  it('does not leak the retained roster if a reconnected peer drops the plugin gateway', async () => {
-    let agent = peer({ maxUtf8Bytes: 32768 });
-    const host = engine(() => agent, () => 'workspace plugin roster');
-    const first = await host.startSession(opts);
-    expect(snapshot(paramsFor(agent, 'session/new')).text).toEqual(expect.stringContaining('workspace plugin roster'));
-    await first.close();
-
-    agent = peer({ maxUtf8Bytes: 32768, mcpHttp: false });
-    const reconnected = await host.startSession({ ...opts, resumeSessionId: 'sess-1' });
-    expect(snapshot(paramsFor(agent, 'session/resume')).text).toBeUndefined();
-    const restored = JSON.stringify(await sendToPeer(reconnected, agent, 'continue'));
-    expect(restored).not.toContain('workspace plugin roster');
-    expect(restored).toContain('task-check');
-    await reconnected.close();
   });
 
   it('does not send a prompt if the claimed snapshot was not acknowledged', async () => {

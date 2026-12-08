@@ -221,6 +221,8 @@ interface AcpContextSnapshotSource {
   onLegacyBriefingSent(): void;
 }
 
+type AcpBriefingRefreshReason = 'compaction' | 'legacy-fallback';
+
 export interface OpenAcpSessionOptions {
   recoverVerification?: AcpVerificationRecovery;
   transport: AcpLineTransport;
@@ -253,6 +255,7 @@ export interface OpenAcpSessionOptions {
   briefing?: string | ((acceptedMcpServers: readonly string[]) => string);
   refreshDurableBriefing?: (
     acceptedMcpServers: readonly string[],
+    reason: AcpBriefingRefreshReason,
   ) => Promise<AcpDurableBriefingRefreshResult | string>;
   initialContextWatermark?: AcpContextWatermarkState;
   onContextWatermarkChange?: (nativeSessionId: string, state: AcpContextWatermarkState) => void;
@@ -528,6 +531,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     const offer = asRecord(asRecord(asRecord(initializeResult._meta).cindy).contextSnapshot);
     const limit = offer.maxUtf8Bytes;
     let snapshot: AcpContextSnapshot | undefined;
+    let snapshotBytes = 0;
     if (snapshotSource && offer.version === 1 && typeof limit === 'number'
       && Number.isSafeInteger(limit) && limit > 0) {
       const budget = Math.min(limit, ACP_CONTEXT_SNAPSHOT_MAX_BYTES);
@@ -536,6 +540,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         const utf8Bytes = Buffer.byteLength(candidate.text, 'utf8');
         if (utf8Bytes <= budget) {
           snapshot = candidate;
+          snapshotBytes = utf8Bytes;
           sessionParams._meta = {
             cindy: { contextSnapshot: { version: 1, snapshotId: snapshot.snapshotId, text: snapshot.text } },
           };
@@ -621,7 +626,19 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.reviewMode ? false : opts.planMode,
     );
     if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
-    if (snapshot) snapshotSource?.onApplied(sessionId, snapshot);
+    if (snapshot) {
+      snapshotSource?.onApplied(sessionId, snapshot);
+      opts.logger?.info('session startup context footprint', {
+        ...buildStartupContextFootprint({
+          engine: 'acp',
+          sessionMode: deriveContextSessionMode({ reviewMode: opts.reviewMode }),
+          systemBlocks: {},
+          mcpServerNames: acceptedMcpServers,
+        }),
+        systemTotalBytes: snapshotBytes,
+        systemBlocks: { contextSnapshot: snapshotBytes },
+      });
+    }
     return session;
   } catch (error) {
     await connection.close().catch(() => {});
@@ -865,7 +882,7 @@ export class AcpSession {
   private watermarkWindow = 0;
   private autoCompactBaseline = 0;
   private latestCompactedContext: number | null = null;
-  private durableBriefingRefreshPending = false;
+  private durableBriefingRefreshPending: AcpBriefingRefreshReason | null = null;
   private durableBriefingRefreshResolvedEmpty = false;
   private pendingDurableBriefingRefresh: string | null = null;
   private durableBriefingRefreshPromise: Promise<void> | null = null;
@@ -1000,8 +1017,8 @@ export class AcpSession {
       }
       if (restored.briefingRefreshPending) this.scheduleCompactionBriefing();
     }
-    if (this.onRestoredLegacyBriefing && this.refreshDurableBriefing) {
-      this.durableBriefingRefreshPending = true;
+    if (this.onRestoredLegacyBriefing && this.refreshDurableBriefing && !this.durableBriefingRefreshPending) {
+      this.durableBriefingRefreshPending = 'legacy-fallback';
       void this.prefetchDurableBriefingRefresh();
     }
     if (!this.getOrcaRole?.()) this.readOrcaDiscoveryBriefing = init.options.bindOrcaDiscoveryBriefing?.({
@@ -1997,7 +2014,7 @@ export class AcpSession {
         if (directoryGrantsText) hostParts.push(directoryGrantsText);
       }
       const briefing = hostParts.filter((part) => part?.trim()).join('\n\n');
-      if (consumedInitialBriefing) {
+      if (consumedInitialBriefing && !this.hasContextSnapshot) {
         this.logger?.info('session startup context footprint', {
           ...buildStartupContextFootprint({
             engine: 'acp',
@@ -2082,7 +2099,7 @@ export class AcpSession {
       const consumedDynamicRefresh = this.compactionDynamicBriefingPending;
       this.compactionDynamicBriefingPending = false;
       if (consumedDurableRefresh) {
-        this.durableBriefingRefreshPending = false;
+        this.durableBriefingRefreshPending = null;
         this.durableBriefingRefreshResolvedEmpty = false;
         this.pendingDurableBriefingRefresh = null;
         this.durableBriefingRefreshPromise = null;
@@ -2344,7 +2361,7 @@ export class AcpSession {
       this.onContextWatermarkChange(this.id, {
         peakContextTokens: this.peakContextTokens,
         contextWindow: this.watermarkWindow,
-        briefingRefreshPending: this.durableBriefingRefreshPending || this.compactionDynamicBriefingPending,
+        briefingRefreshPending: this.durableBriefingRefreshPending === 'compaction' || this.compactionDynamicBriefingPending,
       });
     } catch (error) {
       this.logger?.warn('acp: context watermark observer failed', { error: String(error) });
@@ -2362,7 +2379,7 @@ export class AcpSession {
     if (this.reviewMode || (!this.hasContextSnapshot && !this.refreshDurableBriefing)) return;
     this.compactionDynamicBriefingPending = true;
     if (!this.refreshDurableBriefing) return;
-    this.durableBriefingRefreshPending = true;
+    this.durableBriefingRefreshPending = 'compaction';
     this.durableBriefingRefreshResolvedEmpty = false;
     this.pendingDurableBriefingRefresh = null;
     this.durableBriefingRefreshPromise = null;
@@ -2413,14 +2430,15 @@ export class AcpSession {
   }
 
   private prefetchDurableBriefingRefresh(): Promise<void> {
-    if (!this.durableBriefingRefreshPending || !this.refreshDurableBriefing || this.reviewMode || this.ended) {
+    const reason = this.durableBriefingRefreshPending;
+    if (!reason || !this.refreshDurableBriefing || this.reviewMode || this.ended) {
       return Promise.resolve();
     }
     if (this.durableBriefingRefreshPromise) return this.durableBriefingRefreshPromise;
     const promise = Promise.resolve()
-      .then(() => this.refreshDurableBriefing!(this.acceptedMcpServers))
+      .then(() => this.refreshDurableBriefing!(this.acceptedMcpServers, reason))
       .then((result) => {
-        if (!this.durableBriefingRefreshPending || this.ended) return;
+        if (this.durableBriefingRefreshPromise !== promise || !this.durableBriefingRefreshPending || this.ended) return;
         const text = typeof result === 'string' ? result : result.text;
         const skillNames = typeof result === 'string' ? [] : (result.skillCommandNames ?? []);
         for (const name of skillNames) {
