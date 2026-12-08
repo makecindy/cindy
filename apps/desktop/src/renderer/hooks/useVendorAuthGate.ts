@@ -280,7 +280,13 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
           && readProviderMetadataContinuity(providersRes.value) !== undefined;
         if (!earlyDefinitiveKey && statusOfflineOrStale && (cachedSourceReady || mayBeContinuitySnapshot)) {
           const [liveProvidersRes] = await Promise.allSettled([
-            invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST]),
+            invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST])
+              .catch((error: unknown) => {
+                const rejection = extractIpcError(error);
+                if (!catalogRoute || rejection?.code !== 'INVALID_PARAMS'
+                  || rejection.message !== 'Invalid model catalog arguments') throw error;
+                return invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', []);
+              }),
           ]);
           providersRes = liveProvidersRes;
           providersFromCache = false;

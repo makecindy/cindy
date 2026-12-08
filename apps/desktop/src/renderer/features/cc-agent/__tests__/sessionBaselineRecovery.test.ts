@@ -556,6 +556,38 @@ it.each([false, true])('checks the live standby behind a recently cached owner c
   expect(invoke).toHaveBeenCalledTimes(3);
 });
 
+it.each(['standby', 'remembered owner', 'denied'])(
+  'keeps the routed send decision trustworthy with an older controlled host (%s)', async outcome => {
+    const deviceId = modelCatalogKey('share:selected', 'controlled')!;
+    const catalog = { providers: [{ id: 'shared', name: 'Shared', connected: true, agents: ['pi'], routing: {},
+      models: { pi: [{ id: 'model', name: 'Model', contextWindow: 32_000, efforts: [] }] } }] };
+    const remembered = { ...catalog, providerContinuity: { stale: false, remainingMs: 60_000 } };
+    const reads: unknown[][] = [];
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]) => {
+      const request = args[0] as { channel: string; args: unknown[] };
+      if (request.channel === 'maker:agent:status') throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner device offline');
+      reads.push(request.args);
+      if (request.args.length > 0) {
+        throw new Error(outcome === 'denied' ? '[REMOTE_AGENT_SHARE_PAUSED] paused'
+          : '[INVALID_PARAMS] Invalid model catalog arguments');
+      }
+      return reads.length === 1 || outcome === 'remembered owner' ? remembered : catalog;
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    const { result } = renderHook(() => useVendorAuthGate());
+    const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: deviceId });
+    await expect(send('send via standby', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+      .resolves.toBe(outcome === 'standby');
+    const expectedReads: unknown[][] = [[], [{ liveShareCatalog: true }]];
+    if (outcome !== 'denied') expectedReads.push([]);
+    expect(reads).toEqual(expectedReads);
+    if (outcome === 'standby') expect(confirm).not.toHaveBeenCalled();
+    else expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      description: outcome === 'denied' ? 'chat.remoteError.REMOTE_AGENT_SHARE_PAUSED' : 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+    }));
+  },
+);
+
 it('does not mistake a fresh-window host snapshot for an online standby catalog', async () => {
   receivedShare.mockReturnValue({ shareId: 'selected', status: 'active', hostOnline: true, hostDeviceOnline: false, standbyOnline: true });
   const invoke = vi.fn(async (_device: string, channel: string) => {
