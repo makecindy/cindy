@@ -575,6 +575,24 @@ describe('client-mode registration', () => {
     expect(host.ipc[0]!.body.args).toEqual(['parent']);
   });
 
+  it('rejects Feishu confirmation locally and strips an omitted preload token from status requests', async () => {
+    const { host, proxy, fetch, logs } = fakeHost();
+    const entry = findHostIpcEntry('maker:schedule:feishu-delivery')!;
+    host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), entries: [entry],
+      admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent,
+        'trusted-main-window-main-frame': assertTrustedAppRendererEvent } });
+    const handler = handlers.get(entry.channel)!;
+    for (const token of ['', null, 'fixture-confirmation-secret']) {
+      await expect(handler(event('trusted'), 'plan', token)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(JSON.stringify(logs)).not.toContain('fixture-confirmation-secret');
+    host.replies.push(() => ({ status: 200, body: { ok: true, result: { state: 'unavailable' } } }));
+    await expect(handler(event('trusted'), 'plan', undefined)).resolves.toEqual({ state: 'unavailable' });
+    expect(host.ipc.map(call => call.body.args)).toEqual([['plan']]);
+  });
+
   it('admits billing only from the main frame of the trusted main window, as the bootstrap wires it', async () => {
     const { host, proxy } = fakeHost();
     const balance = findHostIpcEntry('billing:get-balance')!;

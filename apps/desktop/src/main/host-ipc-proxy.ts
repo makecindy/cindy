@@ -599,6 +599,9 @@ export function registerHostIpcProxies(input: {
     input.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args) => {
       admit(event);
+      if (entry.channel === 'maker:schedule:feishu-delivery' && (args[1] !== undefined || args.length > 2)) {
+        throw createIpcError('INVALID_PARAMS', 'Delivery confirmation is unavailable in Host client mode');
+      }
       const current = currentDocument(event.sender);
       if (entry === outboxCommand) {
         const command = args[0] as { action?: unknown; owner?: unknown } | undefined;
