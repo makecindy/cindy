@@ -398,7 +398,8 @@ const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentId
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
 type ResponsesAttempt = { sessionId: string; turnId: string | null; ambiguous: boolean; failedAt?: number };
 const activeResponsesByThread = new Map<string, Set<ResponsesAttempt>>();
-const responsesAttemptByThread = new Map<string, ResponsesAttempt>();
+const MAX_RECENT_RESPONSE_TURNS = 8;
+const responsesAttemptsByThread = new Map<string, Map<string, ResponsesAttempt>>();
 const responsesAttemptByHeaders = new WeakMap<RequestTransformCtx['headers'], ResponsesAttempt>();
 
 function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['headers']): (() => void) | undefined {
@@ -418,7 +419,18 @@ function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['h
   }
   active.add(attempt);
   activeResponsesByThread.set(threadId, active);
-  responsesAttemptByThread.set(threadId, attempt);
+  if (turnId) {
+    const recent = responsesAttemptsByThread.get(threadId) ?? new Map<string, ResponsesAttempt>();
+    recent.delete(turnId);
+    recent.set(turnId, attempt);
+    if (recent.size > MAX_RECENT_RESPONSE_TURNS) {
+      const oldest = recent.keys().next();
+      if (!oldest.done) recent.delete(oldest.value);
+    }
+    responsesAttemptsByThread.set(threadId, recent);
+  } else {
+    responsesAttemptsByThread.delete(threadId);
+  }
   responsesAttemptByHeaders.set(headers, attempt);
   return () => {
     active.delete(attempt);
@@ -427,7 +439,7 @@ function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['h
 }
 
 function hasCodexUpstreamServerError(sessionId: string, threadId: string, turnId: string): boolean {
-  const attempt = responsesAttemptByThread.get(threadId);
+  const attempt = responsesAttemptsByThread.get(threadId)?.get(turnId);
   return !!turnId && sessionToThread.get(sessionId) === threadId && attempt?.sessionId === sessionId
     && attempt.turnId === turnId && !attempt.ambiguous && attempt.failedAt !== undefined
     && performance.now() - attempt.failedAt <= 30_000;
@@ -4313,7 +4325,7 @@ async function createCodexProxyHandle(
             revalidateAfterFit = () => authorizeLiveHosted(liveHostedModel);
           }
         }
-        responsesAttemptByThread.delete(wsThreadId);
+        responsesAttemptsByThread.delete(wsThreadId);
         downshiftByThread.delete(wsThreadId);
         capacityRequestByThread.delete(wsThreadId);
         upstreamCapacityByThread.delete(wsThreadId);
@@ -5017,7 +5029,7 @@ function clearSessionThreads(sessionId: string): string[] {
       }
       threadToSession.delete(threadId);
       activeResponsesByThread.delete(threadId);
-      responsesAttemptByThread.delete(threadId);
+      responsesAttemptsByThread.delete(threadId);
       downshiftByThread.delete(threadId);
       capacityRequestByThread.delete(threadId);
       upstreamCapacityByThread.delete(threadId);
@@ -5059,7 +5071,7 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThreads.clear();
   threadToSession.clear();
   activeResponsesByThread.clear();
-  responsesAttemptByThread.clear();
+  responsesAttemptsByThread.clear();
   downshiftByThread.clear();
   capacityRequestByThread.clear();
   upstreamCapacityByThread.clear();

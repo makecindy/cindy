@@ -3622,7 +3622,7 @@ describe('codex proxy host', () => {
     const requestScopedTransforms = proxyOpts.transformRequest.filter(
       (transform) => transform.onRequestSettled,
     );
-    expect(requestScopedTransforms).toHaveLength(2);
+    expect(requestScopedTransforms).toHaveLength(3);
     expect(requestScopedTransforms[0]?.errorMode).toBe('reject-request');
     const strip = mockState.createAnthropicCompatProxy.mock.calls[0][0].transformRequest.at(-4);
     const body = { model: 'gpt-5', input: [] };
@@ -11380,6 +11380,7 @@ it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt'
   const observed = (turn: string) => host.hasCodexUpstreamServerError('session-a', 'thread-a', turn);
   try {
     const first = await start('thread-a', 'turn-1');
+    const nextTurn = await start('thread-a', 'turn-2');
     const other = await start('thread-b', 'turn-1');
     first?.onData?.(failure);
     expect(observed('turn-1')).toBe(true);
@@ -11387,6 +11388,10 @@ it('keeps SSE server failures scoped to a recent, unambiguous Responses attempt'
     expect(host.hasCodexUpstreamServerError('session-b', 'thread-a', 'turn-1')).toBe(false);
     expect(host.hasCodexUpstreamServerError('session-b', 'thread-b', 'turn-1')).toBe(false);
     first.settle();
+    nextTurn.onData?.(failure);
+    nextTurn.settle();
+    expect(observed('turn-1')).toBe(true);
+    expect(observed('turn-2')).toBe(true);
     other.settle();
     const now = performance.now();
     const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 60_000);
