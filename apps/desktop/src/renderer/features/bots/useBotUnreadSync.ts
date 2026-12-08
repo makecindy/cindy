@@ -24,6 +24,7 @@ export function useBotUnreadSync(): void {
     const maker = window.electronAPI?.maker;
     const subscriptions = [
       maker?.onBotProfileChanged?.(refresh),
+      maker?.onCompanionCloudChanged?.((_payload, stamp) => { if (isDataOwnerPushCurrent(stamp)) refresh(); }),
       maker?.onBotLifecycleChanged?.((_payload, stamp) => { if (isDataOwnerPushCurrent(stamp)) refresh(); }),
       subscribeBotReadState(refresh),
       startBotGroupSync(),
