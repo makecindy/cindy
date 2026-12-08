@@ -679,18 +679,19 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     return { facts, settlePending };
   }
 
-  async function resolve(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult> {
+  async function resolve(request: ModelGroupResolveRequest, limits?: { readOnlyLocal?: boolean }): Promise<ModelGroupResolveResult> {
     const scope = deps.scope();
     const now = deps.now();
     const allViews = await deps.views();
     const target = modelGroupRouteFor(deps.config(), request.selection, now);
     if (target.outcome === 'missing') return prepare(request, scope, { outcome: 'missing', groupName: target.groupName, trace: [] });
     const { groupName, via } = target;
-    const location = request.sshHostId ? { agentDeviceId: null } : request.location;
+    const location = request.sshHostId || limits?.readOnlyLocal ? { agentDeviceId: null } : request.location;
     const route = location
       ? {
           ...target.route,
           candidates: target.route.candidates.map((candidate) => ((candidate.agentDeviceId ?? null) === location.agentDeviceId
+            && !(limits?.readOnlyLocal && candidate.agentKind === 'acp')
             ? candidate
             : { ...candidate, off: true })),
         }
