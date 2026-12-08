@@ -280,6 +280,28 @@ describe('ExternalRemoteSessionWatcher', () => {
     await singleSettleClickCase.step(EXTERNAL_REMOTE_SETTLE_MS);
     expect(singleSettleClickCase.cover).not.toHaveBeenCalled();
 
+    const jitterClickCase = setup();
+    await jitterClickCase.confirmActive(['apple-screen-sharing']);
+    jitterClickCase.state.providers = [];
+    jitterClickCase.state.sinceOwner = 0;
+    await jitterClickCase.step(2_000);
+    jitterClickCase.state.sinceOwner = 1_000;
+    await jitterClickCase.step(1_970);
+    jitterClickCase.state.sinceOwner = 3_000;
+    await jitterClickCase.step(1_990);
+    expect(jitterClickCase.cover).not.toHaveBeenCalled();
+
+    const jitterPreDisconnectCase = setup();
+    await jitterPreDisconnectCase.confirmActive(['apple-screen-sharing']);
+    jitterPreDisconnectCase.state.providers = [];
+    jitterPreDisconnectCase.state.sinceOwner = 1_000;
+    await jitterPreDisconnectCase.step(2_000);
+    jitterPreDisconnectCase.state.sinceOwner = 2_000;
+    await jitterPreDisconnectCase.step(1_970);
+    jitterPreDisconnectCase.state.sinceOwner = 4_000;
+    await jitterPreDisconnectCase.step(1_990);
+    expect(jitterPreDisconnectCase.cover).toHaveBeenCalledTimes(1);
+
     const idleDropCase = setup();
     await idleDropCase.confirmActive(['rustdesk']);
     idleDropCase.state.providers = [];

@@ -340,13 +340,12 @@ export class ExternalRemoteSessionWatcher {
 
     const sinceInput = readFiniteIdleMs(this.deps.msSinceOwnerInput());
     if (sinceInput !== null) {
-      const elapsedWholeSecondsMs =
-        Math.floor(Math.max(0, now - this.pendingDisconnect.detectedAt) / 1000) * 1000;
+      const elapsedSinceDisconnect = Math.max(0, now - this.pendingDisconnect.detectedAt);
       const idleDropped =
         this.pendingDisconnect.lastObservedSince !== null &&
         sinceInput < this.pendingDisconnect.lastObservedSince;
       const inputAfterDisconnect =
-        elapsedWholeSecondsMs > 0 && sinceInput < elapsedWholeSecondsMs;
+        elapsedSinceDisconnect > 0 && sinceInput < elapsedSinceDisconnect;
       if (idleDropped || inputAfterDisconnect) {
         const skippedProviders = this.pendingDisconnect.providers;
         this.pendingDisconnect = null;
