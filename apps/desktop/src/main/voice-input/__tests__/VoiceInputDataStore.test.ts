@@ -129,6 +129,8 @@ describe('VoiceInputDataStore persistence', () => {
 
   it('notifies shortcut subscribers after persistence and before renderer broadcast', () => {
     const store = new VoiceInputDataStore();
+    store.updateSettings({ shortcut: getDefaultVoiceInputSettings('win32').shortcut });
+    mocks.window.webContents.send.mockClear();
     const original = store.getSettings().shortcut;
     const changed = vi.fn(() => {
       expect(new VoiceInputDataStore().getSettings().shortcut).toBeNull();

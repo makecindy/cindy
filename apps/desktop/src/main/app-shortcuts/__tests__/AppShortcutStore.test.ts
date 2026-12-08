@@ -16,6 +16,7 @@ vi.mock('../../logger.js', () => ({
 
 import { AppShortcutStore } from '../AppShortcutStore';
 import {
+  findAppShortcutConflict,
   findInteractiveAppShortcutConflict,
   findYieldedAppShortcutReason,
   type AppShortcutCombo,
@@ -316,6 +317,22 @@ describe('AppShortcutStore', () => {
     expect(older.getOverrides()).toEqual({ 'away-guard': custom });
     older.resetAll();
     expect(new AppShortcutStore({ ...options, osRelease: '23.0.0' }).getEffectiveCombos('away-guard')).toEqual([custom]);
+  });
+
+  it('reserves a retained away binding until macOS supports it again', () => {
+    const options = { getFilePath: filePath, platform: 'darwin' };
+    const custom = combo('KeyK', { ctrl: true, shift: true });
+    const newer = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(newer.setOverride('away-guard', custom)).toBeNull();
+    const older = new AppShortcutStore({ ...options, osRelease: '22.6.0' });
+    older.resetAll();
+    expect(older.getEffectiveCombos('away-guard')).toEqual([]);
+    expect(findAppShortcutConflict('toggle-sidebar', custom, older.getOverrides(), 'darwin', false, '22.6.0')).toBe('away-guard');
+    expect(findInteractiveAppShortcutConflict('toggle-sidebar', custom, older.getOverrides(), 'darwin', [], false, '22.6.0')).toBe('away-guard');
+    expect(older.setOverride('toggle-sidebar', custom)).toBe('conflict');
+    const upgraded = new AppShortcutStore({ ...options, osRelease: '23.0.0' });
+    expect(upgraded.getEffectiveCombos('away-guard')).toEqual([custom]);
+    expect(upgraded.getEffectiveCombos('toggle-sidebar')).not.toContainEqual(custom);
   });
 
   it('resetAll clears every override', () => {

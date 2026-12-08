@@ -116,6 +116,22 @@ describe('actual interaction preference readers', () => {
       value: [{ code: 'KeyL', meta: false, ctrl: true, alt: true, shift: true }],
     });
   });
+  it('does not let an unavailable local away override suppress a published shortcut snapshot', () => {
+    const file = write('app-shortcuts.v1.json', { version: 1, overrides: {
+      'away-guard': { code: 'KeyJ', meta: true },
+    } }, false);
+    const before = fs.readFileSync(file);
+    const older = { ...context(), osRelease: '22.6.0' };
+    const result = noWrites(() => inspectInteractionSettings(older));
+    expect(value(result, 'shortcuts.focus-composer')).toEqual([
+      { code: 'KeyJ', meta: true, ctrl: false, alt: false, shift: false },
+    ]);
+    expect(result.fields).not.toHaveProperty('shortcuts.away-guard');
+    expect(fs.readFileSync(file)).toEqual(before);
+    const newer = { ...context(), osRelease: '23.0.0' };
+    expect(value(noWrites(() => inspectInteractionSettings(newer)), 'shortcuts.focus-composer')).toEqual([]);
+  });
+
   it('reads saved owner preferences, not live model eligibility, and drops sensitive payloads', () => {
     write('voice-input-data.v1.json', { settings: { language: 'ja', microphoneDeviceId: 'private-mic', refinementInstructions: 'private-prompt', dictionaryEntries: [{ text: 'private-dictionary' }], dictionarySyncEnabledOverride: false }, history: [{ transcript: 'private-history' }] });
     write('voice-input-models.json', { serviceMode: 'byok', customAsr: { protocol: 'openai-realtime', websocketUrl: 'wss://example.test/private', model: 'private-asr-model' } });

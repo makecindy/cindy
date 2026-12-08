@@ -1277,11 +1277,12 @@ function matchesRetainedSessionOverride(
   platform: string,
   linuxX11: boolean,
   comboValue: AppShortcutCombo,
+  osRelease?: string,
 ): boolean {
   const retained = overrides[def.id];
   return Boolean(
     retained &&
-      !isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11) &&
+      !isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, osRelease) &&
       isAppShortcutAvailableOnPlatform(def.id, platform, true) &&
       appShortcutCombosEqual(retained, comboValue),
   );
@@ -1304,7 +1305,7 @@ export function findAppShortcutConflict(
     if (def.yieldsToUserBindings && overrides[def.id] === undefined) continue;
     const combos = effective.get(def.id);
     if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
-    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue)) return def.id;
+    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue, osRelease)) return def.id;
   }
   return null;
 }
@@ -1326,7 +1327,7 @@ export function findInteractiveAppShortcutConflict(
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
     const combos = effective.get(def.id);
     if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
-    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue)) return def.id;
+    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue, osRelease)) return def.id;
   }
   return null;
 }
