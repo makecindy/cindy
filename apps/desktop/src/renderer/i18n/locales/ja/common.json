@@ -19263,6 +19263,7 @@
       "mailRemoveAttachment": "{{name}}を削除",
       "mailUpdated": "更新済みの下書き（読み取り専用）",
       "mailLegacy": "下書きの履歴（読み取り専用）",
+      "mailSending": "送信中…",
       "taskAutoArchived": "「{{title}}」をアーカイブしました",
       "taskAutoArchivedUndo": "元に戻す",
       "taskAutoArchivePending": "このタスクを離れると自動アーカイブします",
@@ -19936,6 +19937,7 @@
       "taskInfo": {
         "harness": "Harness アイコン",
         "project": "プロジェクトアイコン",
+        "projectPinnedHint": "ピン留めでは常に表示",
         "projectName": "プロジェクト名",
         "automation": "自動化アイコン",
         "teammate": "仲間のアバター",
@@ -26301,6 +26303,7 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "残りの利用枠を更新",
     "managementUnavailable": "このウィンドウではサブスクリプションアカウントを管理できません。",
     "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",
     "pluginLoginBusy": "ログイン中です。完了するまでお待ちください。",

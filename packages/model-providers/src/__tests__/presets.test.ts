@@ -1005,23 +1005,45 @@ describe('官方渠道预设契约', () => {
     }
   });
 
+  it('offers supported Ark and iFLYTEK models without changing defaults', () => {
+    const ark = preset('volcengine-agent-plan')?.runtimes.pi?.models;
+    expect(ark?.filter(model => model.defaultEnabled !== false).map(model => model.id)).toEqual(['ark-code-latest']);
+    expect(ark).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'glm-5.4', defaultEnabled: false }),
+      expect.objectContaining({ id: 'deepseek-v4.1-flash-economy', defaultEnabled: false }),
+    ]));
+    expect(preset('iflytek-maas')?.runtimes.pi?.models).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'spark-x2.6-preview', defaultEnabled: false }),
+      expect.objectContaining({ id: 'xop3qwencodernext', defaultEnabled: false }),
+    ]));
+    expect(preset('tencentcloud-coding-plan')?.runtimes.pi?.models.find(model => model.id === 'glm-5'))
+      .toMatchObject({ defaultEnabled: false });
+  });
+
+  it('omits the two retired MiMo chat IDs from the China API setup', () => {
+    const ids = preset('xiaomi-mimo-api-cn')?.runtimes.pi?.models.map(model => model.id);
+    expect(ids).toContain('mimo-v2.6-pro');
+    expect(ids).not.toContain('mimo-v2.5');
+    expect(ids).not.toContain('mimo-v2.5-pro');
+  });
+
   it('LongCat 同时提供 Anthropic Messages、Codex 与 Pi Chat 端点', () => {
     expect(preset('longcat')?.runtimes).toMatchObject({
       'claude-code': {
         baseUrl: 'https://api.longcat.chat/anthropic',
         modelsUrl: 'https://api.longcat.chat/openai/v1/models',
-        models: [{ id: 'LongCat-2.0', name: 'LongCat 2.0', contextWindow: 1_000_000 }],
+        models: [{ id: 'LongCat-2.5', name: 'LongCat 2.5', contextWindow: 1_000_000, supportsImageInput: true }, { id: 'LongCat-2.0', defaultEnabled: false }],
       },
       codex: {
         baseUrl: 'https://api.longcat.chat/openai/v1',
         modelsUrl: 'https://api.longcat.chat/openai/v1/models',
-        models: [{ id: 'LongCat-2.0', name: 'LongCat 2.0', contextWindow: 1_000_000, api: 'openai-responses', route: { baseUrl: 'https://api.longcat.chat/openai/v1', wireProtocol: 'openai-responses' } }],
+        models: [{ id: 'LongCat-2.5', name: 'LongCat 2.5', contextWindow: 1_000_000, supportsImageInput: true, api: 'openai-responses', route: { baseUrl: 'https://api.longcat.chat/openai/v1', wireProtocol: 'openai-responses' } }, { id: 'LongCat-2.0', defaultEnabled: false }],
       },
       pi: {
         baseUrl: 'https://api.longcat.chat/openai/v1',
         wireProtocol: 'openai-chat',
         modelsUrl: 'https://api.longcat.chat/openai/v1/models',
-        models: [{ id: 'LongCat-2.0', name: 'LongCat 2.0', contextWindow: 1_000_000 }],
+        models: [{ id: 'LongCat-2.5', name: 'LongCat 2.5', contextWindow: 1_000_000, supportsImageInput: true }, { id: 'LongCat-2.0', defaultEnabled: false }],
       },
     });
   });

@@ -19530,6 +19530,7 @@
       "mailRemoveAttachment": "Retirer {{name}}",
       "mailUpdated": "Brouillon mis à jour (lecture seule)",
       "mailLegacy": "Historique du brouillon (lecture seule)",
+      "mailSending": "Envoi…",
       "taskAutoArchived": "« {{title}} » archivée",
       "taskAutoArchivedUndo": "Annuler",
       "taskAutoArchivePending": "Archivage automatique en quittant cette tâche",
@@ -20247,6 +20248,7 @@
       "taskInfo": {
         "harness": "Icône du harness",
         "project": "Icône du projet",
+        "projectPinnedHint": "Toujours visible dans Épinglés",
         "projectName": "Nom du projet",
         "automation": "Icône d'automatisation",
         "teammate": "Avatar de l'ami",
@@ -26754,6 +26756,7 @@
     "refresh": "Actualiser le quota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Actualiser le quota restant",
     "managementUnavailable": "Les comptes d’abonnement ne peuvent pas être gérés dans cette fenêtre.",
     "pluginLoginTimeout": "Le délai de connexion a expiré. Réessayez de vous connecter.",
     "pluginLoginBusy": "Une connexion est déjà en cours. Attendez la fin de celle-ci.",

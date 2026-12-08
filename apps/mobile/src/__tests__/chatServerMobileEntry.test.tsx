@@ -1121,7 +1121,7 @@ it.each(['group', 'direct'])('preserves explicit self only in groups and exclude
   await act(async () => { await send({ text: 'hello', clientId: 'broadcast-only', mentions: { all: true, botIds: [] } }); });
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/messages`, expect.objectContaining({ method: 'POST', body: { operationId: 'broadcast-only', content: [{ type: 'text', text: 'hello' }], mentions: [other] } }));
 });
-it('imports read_seq and acknowledges only displayed incoming messages with their exact sequences', async () => {
+it.each([false, true])('acknowledges only displayed incoming messages with exact sequences (offline: %s)', async offline => {
   await clearRemoteResourceCache();
   const first = '9007199254740992', second = '9007199254740993';
   const messages = [first, second].map((seq, index) => ({ id: `00000000-0000-4000-8000-${String(index + 20).padStart(12, '0')}`, seq, authorId: id,
@@ -1129,7 +1129,10 @@ it('imports read_seq and acknowledges only displayed incoming messages with thei
     createdAt: '2026-10-09T10:00:00.123Z', deleted: false, threadRootId: null }));
   const original = h.auth.apiFetch.getMockImplementation()!;
   h.auth.apiFetch.mockImplementation(async (path, options) => {
-    if (path.endsWith('/read')) return { readSeq: options.body.readSeq };
+    if (path.endsWith('/read')) {
+      if (offline) throw Object.assign(new Error('SERVICE_UNAVAILABLE'), { status: 503 });
+      return { readSeq: options.body.readSeq };
+    }
     if (path.includes('/messages?')) return messages;
     const value = await original(path, options);
     return path.endsWith('/snapshot') ? { ...value, messages, cursor: second, reads: [{ thread_key: 'main', read_seq: first }] } : value;
@@ -1144,11 +1147,61 @@ it('imports read_seq and acknowledges only displayed incoming messages with thei
   await act(async () => { await chat.markRead!([messages[0].id, messages[1].id]); });
   expect(unread()).toBe(false);
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/read`, expect.objectContaining({
-    method: 'POST', body: { operationId: `read-main:${second}`, readSeq: second },
+    method: 'POST', body: { operationId: `read-main:${id}:${second}`, readSeq: second },
   }));
   await act(async () => { await chat.markRead!([messages[0].id, messages[1].id]); });
   expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/read'))).toHaveLength(1);
 });
+it.each(['periodic', 'reset', 'reconnect'] as const)('honors a rate-limited group read receipt during %s recovery', async trigger => {
+  vi.useFakeTimers();
+  const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; close(): void; send: ReturnType<typeof vi.fn> }> = [];
+  vi.stubGlobal('WebSocket', class {
+    readyState = 1; onmessage = null; onopen = null; onclose: (() => void) | null = null; onerror = null;
+    send = vi.fn();
+    constructor() { sockets.push(this); }
+    close() { this.onclose?.(); }
+  });
+  const frame = async (value: unknown) => {
+    await act(async () => sockets.at(-1)!.onmessage!({ data: JSON.stringify(value) }));
+  };
+  const tick = async (ms: number) => { await act(async () => vi.advanceTimersByTimeAsync(ms)); };
+  const readRequests = () => h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/read'));
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const retryAt = Date.now() + 65_000;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/read')) {
+      if (Date.now() < retryAt) throw Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt });
+      return { readSeq: options.body.readSeq };
+    }
+    const value = await original(path, options);
+    if (path.endsWith('/snapshot')) return { ...value, reads: [{ thread_key: 'main', read_seq: '0' }] };
+    return value;
+  });
+
+  showChat = true;
+  await render();
+  await frame({ type: 'ready', actorId: self });
+  expect(sockets[0].send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '1' }));
+  await act(async () => { await chat.markRead!([self]); });
+  expect(readRequests()).toHaveLength(1);
+
+  if (trigger === 'reset') {
+    await frame({ type: 'scope_error', scope: `conversation:${id}`, error: { code: 'RESET_REQUIRED', details: { head: '2' } } });
+    expect(sockets[0].send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '2' }));
+  } else if (trigger === 'reconnect') {
+    await act(async () => sockets[0].close());
+    await tick(1_000);
+    expect(sockets).toHaveLength(2);
+    await frame({ type: 'ready', actorId: self });
+  }
+  expect(readRequests()).toHaveLength(1);
+  await tick(trigger === 'reconnect' ? 59_000 : 60_000);
+  expect(readRequests()).toHaveLength(1);
+  await tick(30_000);
+  expect(readRequests()).toHaveLength(2);
+  expect(readRequests()[1][1].body).toEqual(readRequests()[0][1].body);
+});
+
 it.each(['refresh', 'read-event', 'reconnect'] as const)('refreshes personal read metadata with an unchanged room head on %s', async trigger => {
   const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; send: ReturnType<typeof vi.fn> }> = [];
   vi.stubGlobal('WebSocket', class {

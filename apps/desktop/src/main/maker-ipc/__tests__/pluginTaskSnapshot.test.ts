@@ -282,6 +282,7 @@ it('applies project permission only after the selected idle Agent has replaced t
   const control = createSessionControlService({
     sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
     getSessionActivitySnapshot: async () => ({}),
+    readQueueBlock: async () => undefined,
     getSessionRuntimeDetails: async () => ({ runtimeGeneration: generation, effectiveProfile: effective,
       baselineProfile: effective, pendingMutation: pending ? { profile: pending } : null, permissionMode: permission }),
     setSessionRuntime: async ({ patch, beforeMutation }: Parameters<SessionControlServiceDeps['setSessionRuntime']>[0]) => {
