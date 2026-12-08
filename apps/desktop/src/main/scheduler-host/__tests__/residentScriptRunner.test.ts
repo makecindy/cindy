@@ -208,6 +208,38 @@ describe('ResidentScriptExecutor (real child process)', () => {
     expect(onExit).toHaveBeenCalled();
   });
 
+  it('carries the manual run note into the event frame metadata', async () => {
+    const metaFixture = `
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+const emit = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    emit({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs });
+  } else if (frame.type === 'event') {
+    emit({ protocol: 'cindy-script/1', type: 'event_result', seq: frame.seq, ok: true, summary: JSON.stringify(frame.metadata ?? null) });
+  } else if (frame.type === 'stop') {
+    emit({ protocol: 'cindy-script/1', type: 'complete', resultText: '已停止' });
+  }
+});
+rl.on('close', () => process.exit(0));
+`;
+    const { instance } = executor(await fixtureCommand(metaFixture));
+    instance.start();
+    await instance.waitForReady(5_000);
+
+    const withNote = await instance.sendEvent(1, { trigger: 'manual', note: '  手动补一次  ' }, Date.now(), 'run-1');
+    expect(JSON.parse(withNote.summary ?? 'null')).toEqual({ note: '  手动补一次  ' });
+
+    const withoutNote = await instance.sendEvent(2, { trigger: 'manual' }, Date.now(), 'run-1');
+    expect(JSON.parse(withoutNote.summary ?? 'null')).toBeNull();
+
+    instance.sendStop('release');
+    instance.finishLifecycle();
+    await instance.waitForExit(5_000);
+  });
+
   it('carries stderr lines across a restart and marks the boundary', () => {
     const instance = new ResidentScriptExecutor({
       schedule: { id: 's1', name: '常驻夹具', scriptConfig: { command: 'true' }, workingDir: null },

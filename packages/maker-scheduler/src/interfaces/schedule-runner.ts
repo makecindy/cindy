@@ -30,6 +30,7 @@ export interface FireContext {
   canDispatch?: () => boolean;
   confirmDispatch?: () => Promise<boolean>;
   webhook?: { events: ScheduleWebhookEvent[]; omitted: number };
+  note?: string;
   expectedPreRunWorkingDir?: string;
   trigger?: ScheduleRunTrigger;
   signal: AbortSignal;

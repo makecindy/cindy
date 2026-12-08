@@ -30,6 +30,10 @@ const mockState = vi.hoisted(() => ({
     _sessionInstanceId: string | undefined,
   ) => ({ ok: true as const })),
   capturedProvidersConfig: null as null | Record<string, unknown>,
+  residentSupervisor: null as null | {
+    statusFor: ReturnType<typeof vi.fn>;
+    restart: ReturnType<typeof vi.fn>;
+  },
   afterSelectCompanion: null as null | (() => void),
   invitationSession: null as null | { instanceId: string; stablePermissionModeState: { mode: string; generation: number } },
   invitationInput: null as null | { key: string; boundary: string; permission: { isCurrent(): boolean; planModeEnabled: boolean; permissionMode: string } },
@@ -107,6 +111,9 @@ vi.mock('../../maker-host/index.js', () => ({
 
 vi.mock('../../scheduler-host/index.desktop.js', () => ({
   getScheduler: () => null,
+}));
+vi.mock('../../scheduler-host/resident-control.js', () => ({
+  residentSupervisorForIpc: () => mockState.residentSupervisor,
 }));
 vi.mock('../historyAttachment.desktop.js', () => ({ readDesktopHistoryAttachment: vi.fn() }));
 vi.mock('../../maker-ipc/fork.js', () => ({ forkTaskAtMessage: vi.fn() }));
@@ -1342,4 +1349,52 @@ it('forwards HostKeyAlias from remote SSH pool into isRemoteHostKeyKnown without
   for (const item of result.machines?.ssh ?? []) {
     expect('hostKeyAlias' in item).toBe(false);
   }
+});
+
+describe('scheduler MCP deps wire the resident supervisor', () => {
+  const buildSchedulerDeps = (): Record<string, unknown> => {
+    createDesktopMcpProviders({
+      botCapabilities,
+      getMakerMemoryManager: vi.fn(),
+      lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+      invokeRemote: vi.fn(),
+    });
+    return mockState.capturedProvidersConfig!.scheduler as Record<string, unknown>;
+  };
+
+  afterEach(() => {
+    mockState.residentSupervisor = null;
+  });
+
+  it('exposes residentExecutor so schedule_restart and resident state reach the supervisor', async () => {
+    const statusFor = vi.fn(() => ({ state: 'ready', startedAt: 1_700_000_000_000, restartCount: 2 }));
+    const restart = vi.fn(async () => undefined);
+    mockState.residentSupervisor = { statusFor, restart };
+
+    const scheduler = buildSchedulerDeps();
+    const executor = scheduler.residentExecutor as {
+      statusFor(id: string): unknown;
+      restart(schedule: unknown): Promise<void>;
+    };
+    expect(executor).toBeTruthy();
+
+    expect(executor.statusFor('s1')).toEqual({ state: 'ready', startedAt: 1_700_000_000_000, restartCount: 2 });
+    expect(statusFor).toHaveBeenCalledWith('s1');
+
+    const schedule = { id: 's1', lifecycle: 'resident' };
+    await executor.restart(schedule);
+    expect(restart).toHaveBeenCalledWith(schedule);
+  });
+
+  it('reports unknown state and rejects restart when the supervisor is not ready', async () => {
+    mockState.residentSupervisor = null;
+    const executor = buildSchedulerDeps().residentExecutor as {
+      statusFor(id: string): unknown;
+      restart(schedule: unknown): Promise<void>;
+    };
+
+    expect(executor.statusFor('s1')).toBeNull();
+    await expect(executor.restart({ id: 's1' })).rejects.toThrow(/resident supervisor/);
+  });
 });

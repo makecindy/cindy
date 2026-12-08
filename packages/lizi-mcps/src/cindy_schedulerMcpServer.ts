@@ -18,6 +18,7 @@ import {
   registerSchedulePauseTool,
   registerScheduleResumeTool,
   registerScheduleRunNowTool,
+  registerScheduleRestartResidentTool,
   registerScheduleSetPreRunHookTool,
   registerScheduleSilenceCurrentRunTool,
   registerScheduleUpdateTool,
@@ -192,6 +193,7 @@ function createSchedulerCore(
   registerSchedulePauseTool(registry, deps, getSessionContext);
   registerScheduleResumeTool(registry, deps);
   registerScheduleRunNowTool(registry, deps);
+  registerScheduleRestartResidentTool(registry, deps);
   registerScheduleSilenceCurrentRunTool(registry, deps, getSessionContext);
   registerScheduleNotifyCurrentRunTool(registry, deps, getSessionContext);
   registerScheduleDeleteTool(registry, deps, getSessionContext);

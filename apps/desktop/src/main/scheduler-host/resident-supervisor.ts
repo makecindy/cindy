@@ -1233,7 +1233,7 @@ export class ResidentSupervisor {
           : undefined,
       };
     }
-    return { trigger };
+    return { trigger, ...(ctx.note ? { note: ctx.note } : {}) };
   }
 }
 

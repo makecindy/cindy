@@ -123,6 +123,7 @@ export interface RunNowOptions {
   webhook?: FireContext['webhook'];
   trigger?: ScheduleRunTrigger;
   mrObservation?: ScheduleRun['mrObservation'];
+  note?: string;
   onRunCreated?: () => Promise<void>;
 }
 
@@ -2172,6 +2173,7 @@ export class Scheduler extends EventEmitter {
         assertFireContext: assertAgentContext,
         deferToCaller: options?.deferToCaller,
         webhook: options?.webhook,
+        ...(options?.note ? { note: options.note } : {}),
         resumeSessionId: recovery?.sessionId,
         canDispatch: options?.canDispatch,
         ...(options?.trigger ? { trigger: options.trigger } : {}),

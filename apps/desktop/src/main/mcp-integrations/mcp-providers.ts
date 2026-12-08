@@ -140,6 +140,7 @@ import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } fr
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
 import { getScheduler } from '../scheduler-host/index.desktop.js';
+import { residentSupervisorForIpc } from '../scheduler-host/resident-control.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
 import { stabilizeHookCommand } from '../scheduler-host/hook-script-generator.js';
 import { assertPreRunHookCommandSyntax } from '../scheduler-host/pre-run-hook.js';
@@ -826,6 +827,14 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
+      residentExecutor: {
+        statusFor: scheduleId => residentSupervisorForIpc()?.statusFor(scheduleId) ?? null,
+        restart: async schedule => {
+          const supervisor = residentSupervisorForIpc();
+          if (!supervisor) throw new Error('resident supervisor is not ready');
+          await supervisor.restart(schedule);
+        },
+      },
       getLocalDeviceId: deps.getLocalDeviceId,
       getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
       getPluginPendingCallSessionIds: (pluginId) =>
