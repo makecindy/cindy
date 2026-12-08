@@ -52,7 +52,6 @@ export interface PluginHarnessSpawnOptions {
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
   hostModelProxy?: PluginHarnessHostModelProxyConfig;
-  prepareModelRequest?: true;
 }
 
 export interface PluginHarness {
@@ -592,7 +591,6 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
         ...(options?.accountDir !== undefined ? { accountDir: options.accountDir } : {}),
         ...(options?.hostModelProxy ? { hostModelProxy: options.hostModelProxy } : {}),
-        ...(options?.prepareModelRequest ? { prepareModelRequest: true } : {}),
       };
       return Object.keys(spawnOptions).length
         ? deps.spawn(harness.ghostId, harness.harnessId, spawnOptions)

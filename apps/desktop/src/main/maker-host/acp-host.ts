@@ -7,8 +7,6 @@ import {
   type InstallPluginEnginesCoreOpts,
 } from './acpHostCore.js';
 import { openDesktopPluginHarnessModelProxy } from './pluginHarnessModelProxy.desktop.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { prepareManagedModelRequest } from './runtime-model-request-policy.js';
 
 export { createAcpProcessTransport } from './acp-transport.js';
 export {
@@ -24,23 +22,6 @@ const desktopVerificationForTask: NonNullable<AcpAgentDeps['verificationForTask'
     ? async (probe, signal) => (await import('./antigravityVerification.desktop.js')).verifyAntigravityAccount(sessionId, probe, signal)
     : undefined;
 
-const desktopModelRequestPreparationForTask: NonNullable<AcpAgentDeps['modelRequestPreparationForTask']> =
-  (harnessId, sessionId, providerId) => {
-    const ownerScope = activeOwnerScopeKey();
-    return async (request, isTurnCurrent, signal) => {
-      const isCurrent = () => isTurnCurrent() && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScope;
-      if (!isCurrent()) return { action: 'allow' };
-      const outcome = await prepareManagedModelRequest({ harnessId, sessionId, providerId, companionEligible: isCurrent }, request, signal);
-      if (!isCurrent()) return { action: 'allow' };
-      if (outcome.kind === 'skip' || outcome.kind === 'block') return { action: outcome.kind, reason: outcome.reason };
-      if (outcome.kind === 'transformed' && outcome.request.model === request.model &&
-        (!outcome.isCurrent || await outcome.isCurrent()) && isCurrent()) {
-        return { action: 'transform', request: outcome.request };
-      }
-      return { action: 'allow' };
-    };
-  };
-
 export type BuildAcpAgentOpts = Omit<BuildAcpAgentCoreOpts, 'preparePiExtraSpawnConfig'> & {
   preparePiExtraSpawnConfig?: BuildAcpAgentCoreOpts['preparePiExtraSpawnConfig'];
 };
@@ -52,7 +33,6 @@ export function buildAcpAgent(opts: BuildAcpAgentOpts): AcpAgent {
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,
-    modelRequestPreparationForTask: opts.modelRequestPreparationForTask ?? desktopModelRequestPreparationForTask,
     supportsByokModelRelay: true,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
   });
@@ -69,7 +49,6 @@ export function installPluginEngines(opts: InstallPluginEnginesOpts): () => void
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,
-    modelRequestPreparationForTask: opts.modelRequestPreparationForTask ?? desktopModelRequestPreparationForTask,
     supportsByokModelRelay: true,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
   });

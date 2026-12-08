@@ -9,10 +9,6 @@
 - **后端单点准入**：绝不信任前端 `hidden` 状态（`hidden` 仅控陈列、不阻准入）；用户关闭任一模型后 `defaultModelAllowed === false`，执行端必须拒绝 `model === 'default'`。
 - **身份保留与懒启动**：分隔卡/摘要/反馈/图标全程保留 ACP 身份不回落 Claude；切换至插件引擎采用发送时懒启动，发前检查须优先核对持久化路由；跨账号分享须同时满足 `remoteWorkspace && guestWorkspace`。
 
-## 本机独立连接的模型请求准备
-
-Desktop 在本机普通会话的客户端握手中公布 `_meta.cindy.prepareModelRequest: 1`。托管执行、应用工具限定、只读评审以及已使用宿主模型代理的会话省略此字段。支持的引擎可在活跃普通轮次内调用 `_cindy/prepareModelRequest`，宿主按原生会话 ID 和当前轮次核验请求，再以 Cindy 自己绑定的业务会话查验授权。每轮最多一个并发请求。连接关闭、轮次结束、授权变化或未匹配授权时返回原样放行。旧引擎和旧 Host 可继续原来的请求流程。
-
 ## 本机 Gemini API 模型转发
 
 `hostModelRouting.protocols` 可声明 `google-generative-ai`，用于使用原生 Gemini API 的本机自定义供应商。`CINDY_HOST_MODEL_PROXY_URL` 为回环地址根路径，入口可将 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为 `x-goog-api-key` 提交。代理提供 `/v1beta/models` 及当次授权模型的 `generateContent`、`streamGenerateContent`，流式调用使用 SSE。宿主在准备请求时提供模型标识，出站模型从路径确定，凭据在宿主内注入。旧宿主忽略未知协议，旧引擎沿用既有地址和授权方式。

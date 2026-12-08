@@ -3850,17 +3850,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally { broker.destroyAll(); }
   });
 
-  it('exposes model request preparation only to a local direct harness', async () => {
-    const { broker, spawned } = setupHarness(harnessGhost());
-    const envKey = 'CINDY_ACP_PREPARE_MODEL_REQUEST';
-    try {
-      await broker.spawnHarness('node-ghost', 'dsh', { prepareModelRequest: true });
-      await broker.spawnHarness('node-ghost', 'dsh', { prepareModelRequest: true, remoteWorkspace: true });
-      await broker.spawnHarness('node-ghost', 'dsh');
-      expect(spawned.map(entry => entry.overrideEnv?.[envKey])).toEqual(['1', undefined, undefined]);
-    } finally { broker.destroyAll(); }
-  });
-
   it.each([
     ['disabled', (g: InstalledGhost) => { g.enabled = false; }],
     ['not approved', (g: InstalledGhost) => { g.approval = { state: 'legacy-unapproved' }; }],

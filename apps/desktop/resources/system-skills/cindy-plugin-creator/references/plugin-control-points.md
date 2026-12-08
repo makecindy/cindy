@@ -230,8 +230,7 @@ cindy.send({
 | 本机 Codex | 支持 | 不支持 | 支持：本地代理层（HTTP 与 WebSocket Responses，不改落库历史） |
 | 本机 Pi | 支持 | 支持：原生虚拟模型 | 支持：原生 `before_provider_request`（大载荷由桥接就地外置与还原） |
 | 本机 ACP 宿主模型路由 | 视引擎支持 | 不支持 | 支持：普通本地模型代理，限显式批准的伙伴或任务 |
-| 本机独立连接的 ACP | 视引擎支持 | 不支持 | 引擎可通过 `_cindy/prepareModelRequest` 显式提交正文 |
-| SSH／设备托管 | 视引擎支持 | 不支持 | 不支持（`skip-optimization` / `allow` 放行） |
+| SSH／设备托管／自有账号直连的 ACP | 视引擎支持 | 不支持 | 不支持（`skip-optimization` / `allow` 放行） |
 
 超时、整包安装批准失效、被停用、非法结果或不可用路由都走该任务为该插件设置的出错策略。`skip` 跳过
 本次回复，`block` 停止并报错；插件不能更改出错策略。逐请求阶段发生时，Pi 已接受本次输入，

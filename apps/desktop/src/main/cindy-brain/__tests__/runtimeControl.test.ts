@@ -726,7 +726,7 @@ describe('task runtime plugin control', () => {
     },
   );
 
-  it('skips inherited defaults before and during direct ACP request preparation', async () => {
+  it('skips inherited defaults before and during managed ACP request preparation', async () => {
     const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'default-plugin', onFailure: 'skip-optimization' }] };
     const request = { model: 'm1', input: 'original' };
     const rewritten = { model: 'm1', input: 'folded' };
@@ -749,7 +749,7 @@ describe('task runtime plugin control', () => {
     const turns = createTaskRuntimePlugins({
       control, readSettings: () => settings, ...companionSettings,
       readRoute: async () => { throw new Error('Task runtime unavailable'); },
-      managedAcpRequestSupported: async () => false,
+      managedAcpRequestSupported: async () => true,
       routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
     });
     const send = (sessionId: string) => policy.prepareManagedModelRequest({
@@ -1066,7 +1066,7 @@ describe('task runtime plugin control', () => {
     }
   });
 
-  it.each(['allow', 'skip-optimization'] as const)('defers optional ACP request controls with policy %s to the direct hook', async onFailure => {
+  it.each(['allow', 'skip-optimization'] as const)('allows an ACP send without request control under optional policy %s', async onFailure => {
     const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure }] };
     const f = fixture(settings);
     const managedAcpRequestSupported = vi.fn(async () => false);
@@ -1079,16 +1079,6 @@ describe('task runtime plugin control', () => {
     await expect(service.prepare('direct', 'hello')).resolves.toEqual({});
     expect(f.screen).not.toHaveBeenCalled();
     expect(managedAcpRequestSupported).not.toHaveBeenCalled();
-    const request = { model: 'm1', input: 'original' };
-    const rewritten = { ...request, input: 'folded' };
-    f.screen.mockResolvedValueOnce({ action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: rewritten });
-    const policy = createRuntimeModelRequestProxyPolicy({
-      control: () => f.control, readSettings: () => settings, readTaskSettings: () => settings,
-    });
-    await expect(policy.prepareManagedModelRequest({
-      sessionId: 'direct', harnessId: 'sample:engine', providerId: 'fixture', companionEligible: () => true,
-    }, request, new AbortController().signal)).resolves.toMatchObject({ kind: 'transformed', request: rewritten });
-    expect(f.screen).toHaveBeenCalledOnce();
   });
 
   it.each(['skip', 'block'] as const)('requires the managed ACP proxy for policy %s even with a default-on optimizer', async onFailure => {

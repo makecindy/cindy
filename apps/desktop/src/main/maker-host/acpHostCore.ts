@@ -55,7 +55,6 @@ export interface BuildAcpAgentCoreOpts {
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
   listSessionSkills?: AcpAgentDeps['listSessionSkills'];
-  modelRequestPreparationForTask?: AcpAgentDeps['modelRequestPreparationForTask'];
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
   spawnHarness(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
   openHostModelProxy?(
@@ -139,7 +138,6 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     ...(opts.getMcpToolApprovalEvidence ? { getMcpToolApprovalEvidence: opts.getMcpToolApprovalEvidence } : {}),
     ...(opts.getGhostRosterPrompt ? { getGhostRosterPrompt: opts.getGhostRosterPrompt } : {}),
     ...(opts.listSessionSkills ? { listSessionSkills: opts.listSessionSkills } : {}),
-    ...(opts.modelRequestPreparationForTask ? { modelRequestPreparationForTask: opts.modelRequestPreparationForTask } : {}),
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
     clientInfo: { name: 'cindy', title: 'Cindy', version: opts.appVersion },
     endpoints: {
@@ -173,7 +171,6 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
             ...(options?.remoteWorkspace ? { remoteWorkspace: true } : {}),
             ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
             ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
-            ...(options?.prepareModelRequest ? { prepareModelRequest: true } : {}),
             ...(options?.accountDir ? { accountDir: options.accountDir } : {}),
             ...(modelProxy ? {
               hostModelProxy: {
@@ -339,7 +336,6 @@ export interface InstallPluginEnginesCoreOpts {
   turnChangeCapture?: AgentDeps['turnChangeCapture'];
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
   listSessionSkills?: AcpAgentDeps['listSessionSkills'];
-  modelRequestPreparationForTask?: AcpAgentDeps['modelRequestPreparationForTask'];
   reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
@@ -365,7 +361,6 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
       ...(opts.turnChangeCapture ? { turnChangeCapture: opts.turnChangeCapture } : {}),
       ...(opts.getGhostRosterPrompt ? { getGhostRosterPrompt: opts.getGhostRosterPrompt } : {}),
       ...(opts.listSessionSkills ? { listSessionSkills: opts.listSessionSkills } : {}),
-      ...(opts.modelRequestPreparationForTask ? { modelRequestPreparationForTask: opts.modelRequestPreparationForTask } : {}),
       ...(opts.reviewAutoPermissionAction ? { reviewAutoPermissionAction: opts.reviewAutoPermissionAction } : {}),
       getMcpToolApprovalPolicy: opts.getMcpToolApprovalPolicy ?? getDesktopMcpToolApprovalPolicy,
       getMcpToolApprovalEvidence: 'getMcpToolApprovalEvidence' in opts
