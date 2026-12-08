@@ -640,6 +640,26 @@ function enableLegacySessionFallback(
 }
 
 describe('DrizzleScheduleStorage (in-memory)', () => {
+  it('reports stale ACP companion overrides on reads without writing definitions, and clears the warning after repair', async () => {
+    const queries: { query: string; params: unknown[] }[] = [];
+    const h = createStorageHarness(queries);
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'codex')");
+      await h.storage.insert(baseSchedule({ targetSessionId: 'companion', modelAgentKind: 'codex', model: 'fixture-model' }));
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      h.sqlite.exec("UPDATE sessions SET agent_kind = 'acp' WHERE id = 'companion'");
+      const before = h.sqlite.prepare('SELECT * FROM schedules').all();
+      queries.length = 0;
+      expect(await h.storage.get('sch-1')).toMatchObject({ modelSelectionWarning: expect.stringContaining('Clear the model override') });
+      expect(await h.storage.list()).toEqual([expect.objectContaining({ modelSelectionWarning: expect.any(String) })]);
+      expect(queries).toHaveLength(2);
+      expect(queries.every(({ query }) => query.startsWith('select '))).toBe(true);
+      expect(h.sqlite.prepare('SELECT * FROM schedules').all()).toEqual(before);
+      await h.storage.update('sch-1', { modelAgentKind: undefined, model: undefined, providerId: undefined, effort: undefined, fastMode: false });
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+    } finally { h.close(); }
+  });
+
   it('round-trips edited Fast and Ultrafast speeds through scheduler storage', async () => {
     const harness = createStorageHarness();
     try {

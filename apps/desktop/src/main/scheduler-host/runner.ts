@@ -192,9 +192,9 @@ function scheduledBuiltinAgentKind(kind: EngineKind | undefined): AgentKind | un
   return kind;
 }
 
-function hasScheduledModelOverride(schedule: Schedule): boolean {
+function hasScheduledModelOverride(schedule: Schedule, targetAgentKind?: EngineKind): boolean {
   return !!(schedule.model?.trim() || schedule.providerId?.trim() || schedule.effort ||
-    schedule.fastMode !== undefined);
+    (schedule.fastMode !== undefined && !(targetAgentKind === 'acp' && schedule.fastMode === false)));
 }
 
 function hasScheduledRouteOverride(schedule: Schedule): boolean {
@@ -3082,7 +3082,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           assertQueuedRoute(live, routingBaseline, selection ? getSessionProvider(sessionId) : null, false, true);
         }
         if (schedule.targetSessionId && this.deps.prepareModelPreferences) {
-          await this.deps.prepareModelPreferences(sessionId, hasScheduledModelOverride(schedule));
+          await this.deps.prepareModelPreferences(sessionId, hasScheduledModelOverride(schedule, routingBaseline.agentKind));
           const meta = await this.deps.maker.getSessionMeta(sessionId);
           const rowSnapshot = !meta || getSessionProvider(sessionId) === undefined
             || routingBaseline.agentDeviceId !== undefined
