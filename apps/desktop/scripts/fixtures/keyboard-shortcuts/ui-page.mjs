@@ -12,15 +12,45 @@ export default {
     default: { about: 'Round-trip a binding on an initially unbound row and restore a neighboring default', data: {} },
     'show-main-window': { about: 'Find the platform default, rebind it, handle a conflict, clear it and restore the default' },
     'show-main-window-voice': { about: 'Keep an existing voice shortcut when it matches the new main-window default' },
+    'show-main-window-account-switch': { about: 'Keep, restore and clear a saved main-window binding used by another account for voice input' },
   },
   async check(page, ui) {
-    if (ui.case === 'show-main-window' || ui.case === 'show-main-window-voice') {
-      if (ui.role === 'before') return;
+    if (ui.case.startsWith('show-main-window')) {
+      if (ui.role === 'before' && ui.case !== 'show-main-window-account-switch') return;
       const name = await ui.t('settings.shortcuts.items.show-main-window.label');
       await page.getByRole('textbox').fill(name);
       const row = page.locator('#settings-shortcut-show-main-window');
       const edit = row.getByRole('button', { name: await ui.t('settings.shortcuts.editAria', { name }) });
       const remove = row.getByRole('button', { name: await ui.t('settings.shortcuts.deleteAria', { name }) });
+      if (ui.case === 'show-main-window-account-switch') {
+        assert.equal(await edit.locator('kbd').last().textContent(), 'J');
+        await ui.emit('switch-account', 'B');
+        if (ui.role === 'before') return;
+        const reason = row.getByText(await ui.t('settings.shortcuts.yielded.savedVoice'));
+        await reason.waitFor({ timeout: 5000 });
+        assert.equal(await edit.locator('kbd').last().textContent(), 'J');
+        assert.ok(await remove.isEnabled());
+        await ui.emit('switch-account', 'A');
+        await reason.waitFor({ state: 'detached' });
+        assert.equal(await edit.locator('kbd').last().textContent(), 'J');
+        await ui.emit('switch-account', 'B');
+        await reason.waitFor();
+        await edit.click();
+        await row.getByRole('status').waitFor();
+        await page.keyboard.press('Backspace');
+        await remove.waitFor({ state: 'detached' });
+        await ui.emit('release-voice-shortcut', null);
+        assert.equal(await edit.innerText(), await ui.t('settings.shortcuts.clickToSet'));
+        await ui.emit('switch-account', 'A');
+        await edit.click();
+        await row.getByRole('status').waitFor();
+        await page.keyboard.press(ui.platform === 'darwin' ? 'Meta+Alt+J' : 'Control+Alt+J');
+        assert.equal(await edit.locator('kbd').last().textContent(), 'J');
+        await ui.emit('switch-account', 'B');
+        await reason.waitFor();
+        await page.mouse.move(0, 0);
+        return;
+      }
       if (ui.case === 'show-main-window-voice') {
         await remove.waitFor({ state: 'detached' });
         if (ui.platform !== 'linux') {

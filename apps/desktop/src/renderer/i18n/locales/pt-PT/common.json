@@ -9669,6 +9669,7 @@
         "rerecord": "Gravar novamente"
       },
       "yielded": {
+        "savedVoice": "A entrada de voz desta conta usa esta combinação de teclas. O seu atalho voltará a funcionar quando a combinação estiver livre.",
         "shortcut": "O atalho predefinido cedeu lugar à sua definição «{{name}}». Clique para atribuir outra tecla.",
         "voice": "O atalho predefinido cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
       },

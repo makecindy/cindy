@@ -9559,6 +9559,7 @@
         "rerecord": "Rekam lagi"
       },
       "yielded": {
+        "savedVoice": "Input suara akun ini memakai kombinasi tombol ini. Pintasan yang kamu simpan akan berfungsi lagi saat kombinasi ini tersedia.",
         "shortcut": "Tombol default mengalah pada pintasan “{{name}}” yang sudah kamu tetapkan. Klik untuk menetapkan tombol baru.",
         "voice": "Tombol default mengalah pada pintasan input suara kamu. Klik untuk menetapkan tombol baru."
       },

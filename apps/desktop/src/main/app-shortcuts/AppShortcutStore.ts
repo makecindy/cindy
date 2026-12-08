@@ -165,9 +165,9 @@ export class AppShortcutStore {
     const candidate = next['show-main-window'];
     if (old === candidate || (old && candidate && appShortcutCombosEqual(old, candidate))) return;
 
+    if (candidate && this.voiceCombo && appShortcutCombosEqual(this.voiceCombo, candidate)) return false;
     const effective = this.getEffectiveMap(undefined, next).get('show-main-window')?.[0];
     if (!effective) return;
-    if (this.voiceCombo && appShortcutCombosEqual(this.voiceCombo, effective)) return false;
     return this.reserveShowShortcut(effective);
   }
 

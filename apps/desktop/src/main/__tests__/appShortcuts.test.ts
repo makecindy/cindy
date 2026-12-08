@@ -68,7 +68,10 @@ describe('matching', () => {
       expect(effective({ 'region-screenshot': binding })).toEqual([]);
       expect(effective({}, [binding])).toEqual([]);
       expect(effective({ 'show-main-window': null })).toEqual([]);
-      expect(effective({ 'show-main-window': combo('F17') })).toEqual([combo('F17')]);
+      const custom = { 'show-main-window': combo('F17') };
+      expect(effective(custom)).toEqual([custom['show-main-window']]);
+      expect(effective(custom, [combo('F17')])).toEqual([]);
+      expect(findYieldedAppShortcutReason('show-main-window', custom, platform, [combo('F17')], true)).toEqual({ kind: 'voice' });
     }
   });
   it('matches exact modifier state only', () => {

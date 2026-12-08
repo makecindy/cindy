@@ -1,6 +1,7 @@
 import { globalShortcut } from 'electron';
 import { comboToElectronAccelerator, voiceInputShortcutToAppShortcutCombo, type AppShortcutId } from '../../shared/appShortcuts.js';
 import { createLogger } from '../logger.js';
+import { voiceShortcutRegistration } from '../voice-input/voiceShortcutRegistration.js';
 import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore.js';
 import {
   getAppShortcutStore,
@@ -65,6 +66,12 @@ export function registerGlobalAppShortcuts(
     setGlobalShortcutRegistrationFailures(failures);
   }
 
+  const onVoiceReleased = (accelerator: string) => {
+    if (isAppShortcutRecordingActive() || registered.has(accelerator)) return;
+    const combo = store.getEffectiveCombos('show-main-window')[0];
+    if (combo && comboToElectronAccelerator(combo, process.platform) === accelerator) sync();
+  };
+  voiceShortcutRegistration.on('released', onVoiceReleased);
   const unsubscribeStore = store.subscribe(sync);
   const unsubscribeRecording = subscribeAppShortcutRecording((active) => {
     if (active) {
@@ -90,6 +97,7 @@ export function registerGlobalAppShortcuts(
     unsubscribeStore();
     unsubscribeRecording();
     unsubscribeVoice();
+    voiceShortcutRegistration.off('released', onVoiceReleased);
     store.setVoiceShortcut(null);
     store.setShowShortcutReservation(undefined);
     for (const accelerator of registered.keys()) release(accelerator);

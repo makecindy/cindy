@@ -796,6 +796,14 @@ function defaultYieldsToUserBindings(def: AppShortcutDefinition, platform: strin
   return def.yieldsToUserBindings === true || (def.linuxX11Only === true && platform === 'linux');
 }
 
+export function isAppShortcutOverrideYieldedToVoice(
+  id: AppShortcutId,
+  binding: AppShortcutCombo | null | undefined,
+  voice: readonly AppShortcutCombo[],
+): binding is AppShortcutCombo {
+  return id === 'show-main-window' && binding != null && voice.some(combo => appShortcutCombosEqual(combo, binding));
+}
+
 export function getEffectiveAppShortcuts(
   overrides: AppShortcutOverrides,
   platform: string,
@@ -818,6 +826,10 @@ export function getEffectiveAppShortcuts(
       continue;
     }
     if (override) {
+      if (isAppShortcutOverrideYieldedToVoice(def.id, override, yieldToCombos)) {
+        result.set(def.id, []);
+        continue;
+      }
       const shadowed =
         def.linuxX11Only === true &&
         platform === 'linux' &&
@@ -1340,8 +1352,14 @@ export function findYieldedAppShortcutReason(
   linuxX11 = false,
 ): YieldedAppShortcutReason | null {
   const def = lookupShortcut(id);
-  if (!def || !defaultYieldsToUserBindings(def, platform) || overrides[id] !== undefined) return null;
-  if (!isAppShortcutAvailableOnPlatform(id, platform, linuxX11)) return null;
+  if (!def || !isAppShortcutAvailableOnPlatform(id, platform, linuxX11)) return null;
+  const override = overrides[id];
+  if (override !== undefined) {
+    return isAppShortcutOverrideYieldedToVoice(id, override, yieldToCombos)
+      ? { kind: 'voice' }
+      : null;
+  }
+  if (!defaultYieldsToUserBindings(def, platform)) return null;
   const defaults = def.getDefaultCombos(platform);
   if (defaults.length === 0) return null;
   const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11).get(id) ?? [];

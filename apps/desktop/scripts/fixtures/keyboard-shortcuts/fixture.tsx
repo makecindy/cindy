@@ -11,13 +11,21 @@ mountPage({
       overrides['open-companion:removed'] = { code: 'KeyU', ctrl: true, alt: true, meta: false, shift: false };
     }
     const state = () => ({ platform: ctx.platform, linuxX11: ctx.platform === 'linux', overrides: { ...overrides } });
-    let voiceShortcut: VoiceInputShortcut | null = ctx.case === 'show-main-window-voice' ? {
-      trigger: 'keyboard', code: 'KeyC', key: 'c',
-      modifiers: { ctrl: ctx.platform !== 'darwin', meta: ctx.platform === 'darwin', alt: true, shift: false, fn: false },
-    } : null;
+    const modifiers = { ctrl: ctx.platform !== 'darwin', meta: ctx.platform === 'darwin', alt: true, shift: false };
+    const savedVoice: VoiceInputShortcut = {
+      trigger: 'keyboard', code: 'KeyJ', key: 'j', modifiers: { ...modifiers, fn: false },
+    };
+    if (ctx.case === 'show-main-window-account-switch') {
+      overrides['show-main-window'] = { code: 'KeyJ', ...modifiers };
+    }
+    let voiceShortcut: VoiceInputShortcut | null = ctx.case === 'show-main-window-voice'
+      ? { ...savedVoice, code: 'KeyC', key: 'c' }
+      : null;
+    subscription('switch-account')((account) => { voiceShortcut = account === 'B' ? savedVoice : null; });
     subscription('release-voice-shortcut')(() => { voiceShortcut = null; });
     let notify = (_value: ReturnType<typeof state>) => {};
     return {
+      onAuthStateChange: subscription('switch-account'),
       appShortcuts: {
         getState: state,
         onChanged: (callback: typeof notify) => { notify = callback; },

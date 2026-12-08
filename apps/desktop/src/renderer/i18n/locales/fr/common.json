@@ -9669,6 +9669,7 @@
         "rerecord": "Réenregistrer"
       },
       "yielded": {
+        "savedVoice": "La saisie vocale de ce compte utilise cette combinaison de touches. Votre raccourci fonctionnera de nouveau dès qu’elle sera libre.",
         "shortcut": "Le raccourci par défaut a cédé devant « {{name}} ». Cliquez pour en définir un autre.",
         "voice": "Le raccourci par défaut a cédé devant la saisie vocale. Cliquez pour en définir un autre."
       },

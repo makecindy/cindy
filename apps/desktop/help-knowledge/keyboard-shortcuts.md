@@ -57,6 +57,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 
 - Click a shortcut to record a new combination. To clear a binding, hover over its row or focus its keycap, then select **Clear shortcut**.
 - For **Show main window**, clearing the shortcut keeps it off across restarts. Select **Reset to default** on that row to restore the platform default. If another app holds the key, Cindy shows a warning in the row. You can choose a different combination there.
+- If you switch to an account that uses your saved **Show main window** shortcut for voice input, the keys activate voice input. Settings still shows your saved combination and lets you change or clear it. Switch back to the original account or change the voice input shortcut to use the saved combination again.
 - If a new key conflicts with another rebindable Cindy shortcut, an inline bar lets you **Replace binding**, **Record again**, or **Cancel** in one click.
 - Existing custom bindings and voice input shortcuts always take priority; newly added default shortcuts automatically yield rather than overwriting your setup.
 - Under **Terminal & Related Input**, **Let built-in terminal receive Ctrl shortcuts first** is on by default so Shell, Vim, and Tmux keys (Ctrl+B/C/E/K/N/F/R) stay inside the terminal while `Ctrl+`` still toggles the terminal panel.

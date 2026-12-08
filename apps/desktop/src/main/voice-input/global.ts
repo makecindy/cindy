@@ -18,6 +18,7 @@ import {
   type DictationDictionaryAdviceInput,
 } from '@cindy/voice-input-core';
 
+import { voiceShortcutRegistration } from './voiceShortcutRegistration.js';
 import { hasPersistedSessionHint } from '../authSessionHint.js';
 import { markAppearanceSettingsReaderWindow } from '../appearance-settings-reader.js';
 import { markMicrophonePermissionReaderWindow } from './microphonePermissionIpc.js';
@@ -139,9 +140,14 @@ function handleNativeGlobalShortcutPhase(
   }
 }
 
+function releaseVoiceAccelerator(accelerator: string): void {
+  globalShortcut.unregister(accelerator);
+  voiceShortcutRegistration.emit('released', accelerator);
+}
+
 function abandonNativeShortcutAfterRestartLimit(): void {
   if (registeredAccelerator) {
-    globalShortcut.unregister(registeredAccelerator);
+    releaseVoiceAccelerator(registeredAccelerator);
     registeredAccelerator = null;
   }
   registeredShortcut = null;
@@ -1275,7 +1281,7 @@ async function setVoiceInputGlobalShortcut(
 
   if (!shortcut) {
     if (registeredAccelerator) {
-      globalShortcut.unregister(registeredAccelerator);
+      releaseVoiceAccelerator(registeredAccelerator);
       registeredAccelerator = null;
     }
     registeredShortcut = null;
@@ -1318,7 +1324,7 @@ async function setVoiceInputGlobalShortcut(
       macModifierShortcutListener.isReady()
     ) {
       if (reservedNewAccelerator && reservationAccelerator) {
-        if (registeredAccelerator) globalShortcut.unregister(registeredAccelerator);
+        if (registeredAccelerator) releaseVoiceAccelerator(registeredAccelerator);
         registeredAccelerator = reservationAccelerator;
       }
       return { ok: true };
@@ -1326,7 +1332,7 @@ async function setVoiceInputGlobalShortcut(
     const result = await startMacNativeListener(() => macModifierShortcutListener.setShortcut(shortcut));
     if (!result.ok && result.superseded) {
       if (reservedNewAccelerator && reservationAccelerator) {
-        globalShortcut.unregister(reservationAccelerator);
+        releaseVoiceAccelerator(reservationAccelerator);
       }
       log.debug('native global shortcut registration superseded', { code: shortcut.code });
       return { ok: false, error: result.error, errorCode: 'superseded' };
@@ -1349,7 +1355,7 @@ async function setVoiceInputGlobalShortcut(
         }
       }
       if (reservedNewAccelerator && reservationAccelerator) {
-        globalShortcut.unregister(reservationAccelerator);
+        releaseVoiceAccelerator(reservationAccelerator);
       }
       const errorCode = await classifyMacNativeListenerFailure();
       log.warn('native global shortcut registration failed', {
@@ -1361,7 +1367,7 @@ async function setVoiceInputGlobalShortcut(
       return { ok: false, error: MAC_NATIVE_LISTENER_FAILURE_MESSAGE, errorCode };
     }
     if (registeredAccelerator && registeredAccelerator !== reservationAccelerator) {
-      globalShortcut.unregister(registeredAccelerator);
+      releaseVoiceAccelerator(registeredAccelerator);
     }
     registeredAccelerator = reservationAccelerator;
     windowsFunctionKeyShortcutListener.stop();
@@ -1408,11 +1414,11 @@ async function setVoiceInputGlobalShortcut(
       windowsFunctionKeyShortcutListener.setShortcut(shortcut),
     );
     if (!result.ok && result.superseded) {
-      if (reservedNewAccelerator) globalShortcut.unregister(reservationAccelerator);
+      if (reservedNewAccelerator) releaseVoiceAccelerator(reservationAccelerator);
       return { ok: false, error: result.error, errorCode: 'superseded' };
     }
     if (!result.ok) {
-      if (reservedNewAccelerator) globalShortcut.unregister(reservationAccelerator);
+      if (reservedNewAccelerator) releaseVoiceAccelerator(reservationAccelerator);
       if (
         previousShortcut &&
         voiceInputShortcutNeedsWindowsNativeListener(previousShortcut, process.platform)
@@ -1438,7 +1444,7 @@ async function setVoiceInputGlobalShortcut(
       };
     }
     if (registeredAccelerator && registeredAccelerator !== reservationAccelerator) {
-      globalShortcut.unregister(registeredAccelerator);
+      releaseVoiceAccelerator(registeredAccelerator);
     }
     registeredAccelerator = reservationAccelerator;
     registeredShortcut = shortcut;
@@ -1468,7 +1474,7 @@ async function setVoiceInputGlobalShortcut(
   }
 
   if (registeredAccelerator && registeredAccelerator !== accelerator) {
-    globalShortcut.unregister(registeredAccelerator);
+    releaseVoiceAccelerator(registeredAccelerator);
   }
   registeredAccelerator = accelerator;
   registeredShortcut = shortcut;

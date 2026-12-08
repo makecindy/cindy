@@ -9573,6 +9573,7 @@
         "rerecord": "Record again"
       },
       "yielded": {
+        "savedVoice": "Voice input uses this key combination for this account. Your saved shortcut will work again once the keys are free.",
         "shortcut": "Default key yielded to your existing “{{name}}” binding. Click to assign a new key.",
         "voice": "Default key yielded to your voice input shortcut. Click to assign a new key."
       },

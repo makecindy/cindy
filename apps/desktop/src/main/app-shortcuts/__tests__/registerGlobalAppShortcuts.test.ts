@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { commitVolatileAppSession, getActiveAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
+import { registerGlobalVoiceInputIpc } from '../../voice-input/global.js';
+import type { VoiceInputShortcut } from '../../../shared/voiceInputData';
 import type { AppShortcutOverrides } from '../../../shared/appShortcuts';
 import { nativeShortcutSettings } from '../../host-settings/additionalShortcuts';
 import { appShortcutsPortableSettings, getAppShortcutStore, registerAppShortcutIpc } from '../index';
@@ -10,13 +14,14 @@ import { VoiceInputDataStore, voiceInputDataStore } from '../../voice-input/Voic
 
 const native = vi.hoisted(() => ({
   keys: new Map<string, () => void>(),
+  focusedWindow: { webContents: { id: 1, send: vi.fn() } },
   invoke: vi.fn(),
   on: vi.fn(),
   directory: '',
 }));
 vi.mock('electron', () => ({
-  app: { getPath: () => native.directory },
-  BrowserWindow: { getAllWindows: () => [] },
+  app: { getPath: () => native.directory, on: vi.fn(), once: vi.fn() },
+  BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => native.focusedWindow },
   ipcMain: { handle: native.invoke, on: native.on },
   globalShortcut: {
     register(key: string, callback: () => void) {
@@ -27,8 +32,12 @@ vi.mock('electron', () => ({
     unregister: (key: string) => native.keys.delete(key),
   },
 }));
+vi.mock('../../voice-input/index.js', () => ({
+  onVoiceInputReady: vi.fn(),
+  prewarmVoiceInputProvider: vi.fn(),
+}));
 vi.mock('../../linuxX11Session.js', () => ({ isLinuxX11Session: () => true }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn() }) }));
 
 function key(code: string) {
   return { code, ctrl: false, alt: false, meta: false, shift: false };
@@ -38,6 +47,7 @@ let clearBinding: (event: object, id: string) => unknown;
 let resetBindings: (event: object) => unknown;
 let setRecording: (event: object, active: boolean) => void;
 let getBindings: (event: object) => void;
+let syncVoice: (event: object, shortcut: VoiceInputShortcut | null) => Promise<{ ok: boolean }>;
 function setOverride(id: string, code: string | null) {
   return setBinding({}, id, code === null ? null : key(code));
 }
@@ -53,13 +63,13 @@ function disk() {
   return JSON.parse(fs.readFileSync(path.join(native.directory, 'app-shortcuts.v1.json'), 'utf8')).overrides;
 }
 
-function commitHostBinding(code: string) {
+function commitHostBinding(code: string | ReturnType<typeof key>) {
   const before = nativeShortcutSettings.read();
   if (before.status !== 'ready') throw new Error('Expected readable shortcut settings');
   return nativeShortcutSettings.commit({
     set: {
       entries: [
-        { id: 'show-main-window', ...key(code) },
+        { id: 'show-main-window', ...(typeof code === 'string' ? key(code) : code) },
         { id: 'region-screenshot', ...key('F18') },
       ],
     },
@@ -73,6 +83,8 @@ describe('desktop global shortcuts', () => {
   let stop: (() => void) | undefined;
   beforeAll(() => {
     registerAppShortcutIpc();
+    registerGlobalVoiceInputIpc({ getMainWindow: () => null, isSecondaryAppWindow: () => false });
+    syncVoice = native.invoke.mock.calls.find(([channel]) => channel === 'voice-input:global-shortcut:set')![1];
     setBinding = native.invoke.mock.calls.find(([channel]) => channel === 'app-shortcuts:set-override')![1];
     clearBinding = native.invoke.mock.calls.find(([channel]) => channel === 'app-shortcuts:clear-override')![1];
     resetBindings = native.invoke.mock.calls.find(([channel]) => channel === 'app-shortcuts:reset-all')![1];
@@ -83,6 +95,7 @@ describe('desktop global shortcuts', () => {
     vi.stubEnv('XDT_DISABLE_GLOBAL_SHORTCUTS', '');
     native.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-shortcut-'));
     native.keys.clear();
+    native.focusedWindow.webContents.send.mockClear();
     showMainWindow.mockClear();
     captureRegion.mockClear();
     getAppShortcutStore().resetAll();
@@ -122,7 +135,7 @@ describe('desktop global shortcuts', () => {
     expect(native.keys.size).toBe(0);
   });
 
-  it.skipIf(process.platform === 'linux')('honors an existing voice key at startup and follows its settings changes', () => {
+  it.skipIf(process.platform === 'linux')('honors an existing voice key at startup and follows its settings changes', async () => {
     const darwin = process.platform === 'darwin';
     const accelerator = darwin ? 'Alt+Command+C' : 'Ctrl+Alt+C';
     const shortcut = { code: 'KeyC', key: 'c', modifiers: { meta: darwin, ctrl: !darwin, alt: true, shift: false, fn: false } };
@@ -132,12 +145,80 @@ describe('desktop global shortcuts', () => {
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
     expect(native.keys.has(accelerator)).toBe(false);
     expect(getAppShortcutStore().getEffectiveCombos('show-main-window')).toEqual([]);
+    const candidate = { ...key('KeyC'), ctrl: !darwin, meta: darwin, alt: true };
+    const previous = disk();
+    expect(() => setBinding({}, 'show-main-window', candidate)).toThrow('APP_SHORTCUT_UNAVAILABLE');
+    await expect(commitHostBinding(candidate)).rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    await expect(appShortcutsPortableSettings.applyPatch(() => ({ 'show-main-window': candidate })))
+      .rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    expect(disk()).toEqual(previous);
     voice.updateSettings({ shortcut: null });
     native.keys.get(accelerator)!();
     expect(showMainWindow).toHaveBeenCalledOnce();
     voice.updateSettings({ shortcut });
     expect(native.keys.has(accelerator)).toBe(false);
     voice.updateSettings({ shortcut: null });
+  });
+
+  it.each([false, true])('routes a saved binding to the active account voice shortcut and restores it after release (recording=%s)', async recording => {
+    vi.useFakeTimers();
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    const originalDirectory = getUserDataDir();
+    const originalSession = getActiveAppSession();
+    configureUserDataDir(native.directory);
+    const combo = { ...key('KeyU'), ctrl: true, alt: true };
+    const accelerator = 'Ctrl+Alt+U';
+    const voiceKey = { code: 'KeyU', key: 'u', modifiers: { ctrl: true, alt: true, meta: false, shift: false, fn: false } };
+    const saveVoice = (owner: string, shortcut: typeof voiceKey | null) => {
+      commitVolatileAppSession('cloud', owner);
+      const file = ownerScopedUserDataPath('voice-input-data.v1.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ settings: { shortcut }, dictionarySyncInitialized: true, linuxX11DefaultShortcutMigrated: true }));
+      return file;
+    };
+    try {
+      const voiceB = saveVoice('B', voiceKey);
+      const voiceA = saveVoice('A', null);
+      stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+      setBinding({}, 'show-main-window', combo);
+      const files = [path.join(native.directory, 'app-shortcuts.v1.json'), voiceA, voiceB];
+      const readFiles = () => files.map(file => fs.readFileSync(file, 'utf8'));
+      const saved = readFiles();
+      const show = native.keys.get(accelerator)!;
+      show();
+      commitVolatileAppSession('cloud', 'B');
+      expect(getAppShortcutStore().getEffectiveCombos('show-main-window')).toEqual([]);
+      expect(native.keys.has(accelerator)).toBe(false);
+      expect(await syncVoice({}, voiceInputDataStore.getSettings().shortcut)).toMatchObject({ ok: true });
+      const voice = native.keys.get(accelerator);
+      expect(voice).toBeTypeOf('function');
+      expect(voice).not.toBe(show);
+      voice!();
+      expect(native.focusedWindow.webContents.send).toHaveBeenCalledWith('voice-input:global-shortcut-trigger', expect.any(Object));
+      expect(showMainWindow).toHaveBeenCalledOnce();
+      record(true);
+      record(false);
+      expect(native.keys.get(accelerator)).toBe(voice);
+      record(recording);
+      commitVolatileAppSession('cloud', 'A');
+      expect(await syncVoice({}, voiceInputDataStore.getSettings().shortcut)).toMatchObject({ ok: true });
+      if (recording) {
+        expect(native.keys.has(accelerator)).toBe(false);
+        record(false);
+      }
+      native.keys.get(accelerator)?.();
+      expect(showMainWindow).toHaveBeenCalledTimes(2);
+      expect(snapshot().globalFailures).not.toContain('show-main-window');
+      expect(readFiles()).toEqual(saved);
+    } finally {
+      stop?.();
+      stop = undefined;
+      commitVolatileAppSession(originalSession.mode, originalSession.dataOwnerId);
+      configureUserDataDir(originalDirectory);
+      vi.useRealTimers();
+    }
   });
 
   it.skipIf(process.platform === 'linux')('preserves a custom key when the default is occupied during reset', () => {
