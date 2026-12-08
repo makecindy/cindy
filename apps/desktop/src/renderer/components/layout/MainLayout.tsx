@@ -2026,8 +2026,6 @@ export function MainLayout() {
       <div
         ref={rowRef}
         data-plugin-ui-element="workspace"
-        // Keep 320px for chat when possible. In the narrowest Mac windows the
-        // task list can use 40% so both columns remain usable.
         style={isMac && !isSettingsRoute ? {
           '--docked-sidebar-max-width': 'max(40vw, calc(100vw - 320px))',
           '--docked-sidebar-chrome-overlap': !isFullscreen && !isSidebarCollapsed && !isRailMode

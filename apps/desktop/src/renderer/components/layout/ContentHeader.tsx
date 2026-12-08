@@ -69,7 +69,6 @@ export function ContentHeader({
   const isInvisibleChrome = !sidebarVisible && !showCollapsedActions;
 
   if (hidden) {
-    // A route with its own header starts below the window buttons only while they overlap its pane.
     return atLeft && atTop ? (
       <div aria-hidden className="shrink-0" style={{
         height: `calc(${CONTENT_HEADER_HEIGHT_PX}px * sign(var(--docked-sidebar-chrome-overlap, 0px)))`,
