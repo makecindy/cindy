@@ -3,9 +3,10 @@ import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { getDraft, resetDraftWorkspaceTargets, useNewMakerDraft } from '@/state/newMakerDraft';
 import { projectIdentityKey } from '../lib/projectGrouping';
 import { buildProjectKeyComparisonSet, projectKeyComparisonSetHas } from '../lib/sidebarProjectVisibility';
+import { stripDraftProjectMentions } from '../lib/draftProjectMentions';
 import { useHiddenProjects } from './useHiddenProjects';
 
-export function useNewMakerWorkspaceVisibility() {
+export function useNewMakerWorkspaceVisibility(composerKey: string) {
   const storedDraft = useNewMakerDraft();
   const { hiddenProjectKeys, initialSnapshot } = useHiddenProjects();
   const platform = window.electronAPI.platform;
@@ -29,8 +30,9 @@ export function useNewMakerWorkspaceVisibility() {
   } : storedDraft, [removed, storedDraft]);
   useLayoutEffect(() => {
     if (removed && getDraft() === storedDraft && isDataOwnerPushStampCurrent(initialSnapshot)) {
+      stripDraftProjectMentions(composerKey);
       resetDraftWorkspaceTargets();
     }
-  }, [removed, storedDraft, initialSnapshot]);
+  }, [removed, storedDraft, initialSnapshot, composerKey]);
   return { savedDraft, visibleWorkingDir };
 }

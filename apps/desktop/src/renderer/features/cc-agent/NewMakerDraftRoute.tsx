@@ -74,6 +74,7 @@ import type { Theme as ColorTheme } from '@/themes/types';
 import { ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
 import { ChatInput } from '@/components/new-chat/ChatInput';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
+import { stripDraftProjectMentions, stripLocalMentionChips } from './lib/draftProjectMentions';
 import { useNewMakerWorkspaceVisibility } from './hooks/useNewMakerWorkspaceVisibility';
 import {
   WorktreeChipsRow,
@@ -481,19 +482,6 @@ function makeDraftSessionId(): string {
   return crypto.randomUUID();
 }
 
-function stripLocalMentionChips(node: JSONContent | null, deviceChanged = false): JSONContent | null {
-  if (!node) return null;
-  if (node.type === 'mentionChip') {
-    const kind = (node.attrs as { kind?: string } | undefined)?.kind;
-    if (kind === 'file' || kind === 'dir' || kind === 'agent' || (deviceChanged && kind === 'bot')) return null;
-  }
-  if (!node.content) return node;
-  const filtered = node.content
-    .map((child) => stripLocalMentionChips(child, deviceChanged))
-    .filter((c): c is JSONContent => c !== null);
-  return { ...node, content: filtered };
-}
-
 export { NEW_MAKER_DRAFT_KEY };
 
 const DRAFT_IMAGE_URL_PREFIX = `xdt-image://${NEW_MAKER_DRAFT_KEY}/`;
@@ -781,7 +769,7 @@ export function NewMakerDraftRoute() {
 function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: string }) {
   const { t, i18n } = useTranslation();
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
-  const { savedDraft, visibleWorkingDir } = useNewMakerWorkspaceVisibility();
+  const { savedDraft, visibleWorkingDir } = useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY);
   const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup] = useAlternateDraftModel(
     NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
   );
@@ -1025,14 +1013,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   } | null>(null);
   const collab = draft.collab;
   const attachmentState = useAttachments(undefined, NEW_MAKER_DRAFT_KEY);
-  const stripProjectRelativeMentions = useCallback((deviceChanged = false) => {
-    const composerDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-    if (!composerDraft?.text) return;
-    saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
-      ...composerDraft,
-      text: stripLocalMentionChips(composerDraft.text, deviceChanged),
-    });
-  }, []);
+  const stripProjectRelativeMentions = useCallback(
+    (deviceChanged = false) => stripDraftProjectMentions(NEW_MAKER_DRAFT_KEY, deviceChanged),
+    [NEW_MAKER_DRAFT_KEY],
+  );
   const effectiveWorkingDir = draft.workingDir;
   const effectiveRemoteHostId = draft.remoteHostId;
   const isRemoteProjectDraft = effectiveWorkingDir != null && effectiveRemoteHostId != null;

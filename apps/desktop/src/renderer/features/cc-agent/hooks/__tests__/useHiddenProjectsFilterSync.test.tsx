@@ -85,14 +85,20 @@ describe('hidden-project filter synchronization', () => {
     rememberCreatedTaskWorkspace('owner-a', { workingDir: path, deviceId: null, deviceName: null, remoteHostId: null });
     localStorage.removeItem('cindy:lastDeviceTaskWorkspace:v1:owner-a');
     const text = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Unsent message' }] }] };
-    saveComposerDraft(NEW_MAKER_DRAFT_KEY, { text, attachments: [] });
+    const bot = { type: 'mentionChip', attrs: { kind: 'bot', path: 'buddy' } };
+    const survivingContent = [...text.content[0].content, bot];
+    saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
+      text: { ...text, content: [{ type: 'paragraph', content: [
+        ...survivingContent, { type: 'mentionChip', attrs: { kind: 'file', path: 'src/index.ts' } },
+      ] }] }, attachments: [],
+    });
 
     for (let open = 0; open < 2; open++) {
-      const view = renderHook(useNewMakerWorkspaceVisibility);
+      const view = renderHook(() => useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY));
       const { savedDraft, visibleWorkingDir } = view.result.current;
       expect(savedDraft).toMatchObject({ workingDir: null, explicitNoProject: true, extraDirs: [] });
       expect(getDraft().workingDir).toBeNull();
-      expect(getComposerDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(text);
+      expect(getComposerDraft(NEW_MAKER_DRAFT_KEY)?.text?.content?.[0]?.content).toEqual(survivingContent);
       const last = getLastCreatedTaskWorkspace('owner-a')!;
       expect(visibleWorkingDir(last.workingDir, last.deviceId, last.remoteHostId)).toBeNull();
       const local = resolveDeviceSwitchWorkspace('owner-a', null);
@@ -107,7 +113,7 @@ describe('hidden-project filter synchronization', () => {
   it('reacts to removal and explicit restoration only within the active owner', () => {
     setNewMakerDraftOwner('owner-a');
     patchDraft({ workingDir: '/workspace/a' });
-    const view = renderHook(useNewMakerWorkspaceVisibility);
+    const view = renderHook(() => useNewMakerWorkspaceVisibility(NEW_MAKER_DRAFT_KEY));
     const publish = (keys: string[], stamp = OWNER_STAMP) => act(() => {
       for (const listener of hiddenProjectsListeners) listener(keys, stamp);
     });
