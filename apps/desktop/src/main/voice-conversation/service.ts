@@ -951,23 +951,10 @@ export class VoiceConversationService {
               event: { type: 'realtime-reconnect-audio-lost' },
             });
           } else {
-            if (bufferedAudio === seededAudio && seededAudio.inputId) {
-              next.markReplayedInput(seededAudio.inputId, bufferedAudio.bytes);
-            }
-            let replayedBytes = 0;
-            let replayFailed = false;
-            for (const chunk of bufferedAudio.chunks) {
-              if (this.call !== call || call.realtime !== next || next.isStopped()) {
-                replayFailed = true;
-                break;
-              }
-              next.audio(chunk.pcm, chunk.trace);
-              if (next.isStopped()) {
-                replayFailed = true;
-                break;
-              }
-              replayedBytes += chunk.pcm.byteLength;
-            }
+            const replayedBytes = this.call === call && call.realtime === next
+              ? next.replayAudio(bufferedAudio)
+              : 0;
+            const replayFailed = replayedBytes !== bufferedAudio.bytes;
             if (!replayFailed) {
               const alreadyTranscribedSeed =
                 bufferedAudio === seededAudio &&

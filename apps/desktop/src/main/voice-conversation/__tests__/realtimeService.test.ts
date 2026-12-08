@@ -2280,7 +2280,7 @@ it.each([false, true])('keeps subtitle audio in capture order with a delayed sid
   ]);
 });
 
-it('reconciles already-transcribed replayed user speech across reconnect without duplicating history or turns', async () => {
+it.each([false, true])('keeps a replayed turn across a second disconnect (speech started: %s)', async (speechStarted) => {
   const tone = (bytes: number, amplitude: number): ArrayBuffer => {
     const samples = new Int16Array(bytes / 2);
     for (let i = 0; i < samples.length; i += 1) {
@@ -2403,7 +2403,10 @@ it('reconciles already-transcribed replayed user speech across reconnect without
       expect.objectContaining({ event: { type: 'realtime-input-start', itemId: 'u_1' } }),
     ),
   );
-  service.audio(1, 'reconcile-call', tone(6_400, 1_500), undefined, 0);
+  for (const amplitude of [1_500, 2_000, 2_500]) {
+    service.audio(1, 'reconcile-call', tone(12_800, amplitude), undefined, 0);
+  }
+  await vi.waitFor(() => expect(socketAppends[0]).toHaveLength(3));
   peers[0]!.send(JSON.stringify({ type: 'input_audio_buffer.speech_stopped', item_id: 'u_1' }));
   peers[0]!.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'u_1' }));
   peers[0]!.send(
@@ -2427,26 +2430,42 @@ it('reconciles already-transcribed replayed user speech across reconnect without
 
   expect(sessionInstructions[1]).toContain('先记住这个前置问题');
   expect(sessionInstructions[1]).not.toContain('帮我查一下今天天气');
-  await vi.waitFor(() => expect(socketAppends[1]!.length).toBeGreaterThanOrEqual(1));
+  await vi.waitFor(() => expect(socketAppends[1]).toEqual(socketAppends[0]));
 
-  peers[1]!.send(
+  if (speechStarted) {
+    peers[1]!.send(JSON.stringify({
+      type: 'input_audio_buffer.speech_started',
+      item_id: 'u_interrupted_replay',
+      audio_start_ms: 0,
+    }));
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith(1, expect.objectContaining({
+      event: { type: 'realtime-input-start', itemId: 'u_interrupted_replay' },
+    })));
+  }
+  peers[1]!.close(1001, 'Going away again');
+  await vi.waitFor(() => expect(socketAppends[2]).toEqual(socketAppends[0]));
+  expect(sessionInstructions[2]).toContain('先记住这个前置问题');
+  expect(sessionInstructions[2]).not.toContain('帮我查一下今天天气');
+  const resumedPeer = peers[2]!;
+
+  resumedPeer.send(
     JSON.stringify({
       type: 'input_audio_buffer.speech_started',
       item_id: 'u_2',
       audio_start_ms: 0,
     }),
   );
-  peers[1]!.send(JSON.stringify({ type: 'input_audio_buffer.speech_stopped', item_id: 'u_2' }));
-  peers[1]!.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'u_2' }));
-  peers[1]!.send(
+  resumedPeer.send(JSON.stringify({ type: 'input_audio_buffer.speech_stopped', item_id: 'u_2' }));
+  resumedPeer.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'u_2' }));
+  resumedPeer.send(
     JSON.stringify({
       type: 'conversation.item.input_audio_transcription.completed',
       item_id: 'u_2',
       transcript: '帮我查一下今天天气',
     }),
   );
-  peers[1]!.send(JSON.stringify({ type: 'response.created', response: { id: 'resp_2' } }));
-  peers[1]!.send(
+  resumedPeer.send(JSON.stringify({ type: 'response.created', response: { id: 'resp_2' } }));
+  resumedPeer.send(
     JSON.stringify({
       type: 'response.function_call_arguments.done',
       response_id: 'resp_2',
@@ -2456,7 +2475,7 @@ it('reconciles already-transcribed replayed user speech across reconnect without
       arguments: JSON.stringify({ request: '帮我查一下今天天气', supplement: '' }),
     }),
   );
-  peers[1]!.send(JSON.stringify({ type: 'response.done', response: { id: 'resp_2', status: 'completed' } }));
+  resumedPeer.send(JSON.stringify({ type: 'response.done', response: { id: 'resp_2', status: 'completed' } }));
   await vi.waitFor(() => expect(dispatchedHandoffs).toHaveLength(1));
   expect(dispatchedHandoffs[0]).toEqual({ inputId: 'u_1', original: '帮我查一下今天天气' });
   expect(context.record.turns.map((turn) => ({ id: turn.id, text: turn.text }))).toEqual([
@@ -2465,14 +2484,14 @@ it('reconciles already-transcribed replayed user speech across reconnect without
     { id: 'u_1', text: '帮我查一下今天天气' },
   ]);
 
-  peers[1]!.send(
+  resumedPeer.send(
     JSON.stringify({
       type: 'input_audio_buffer.speech_started',
       item_id: 'u_3',
       audio_start_ms: 5_000,
     }),
   );
-  peers[1]!.send(
+  resumedPeer.send(
     JSON.stringify({
       type: 'conversation.item.input_audio_transcription.completed',
       item_id: 'u_3',
