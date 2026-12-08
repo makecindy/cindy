@@ -270,7 +270,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       if (e.key === 'Escape') exitedFullscreenAt = -Infinity;
     };
     const onEscape = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.key !== 'Escape' || e.repeat || e.isComposing || e.keyCode === 229) return;
       const overlay = overlayRef.current;
       if (!overlay || isLightboxCovered(overlay)) return;
       if (isPreviewPopupKeyEvent(e, overlay)) return;

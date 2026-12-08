@@ -16,6 +16,7 @@ import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { useDialogExit } from '@/hooks/useDialogExit';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import type { Session } from '@/lib/ccAgent.types';
@@ -259,6 +260,9 @@ export function DeliveryReceiptDialog({
           onOpenAutoFocus={dialog.onOpenAutoFocus}
           onCloseAutoFocus={dialog.onCloseAutoFocus}
           onPointerDownOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            if (hasOpenLightboxLayer()) event.preventDefault();
+          }}
         >
           <Dialog.Title className="text-lg font-medium">{t('deliveryReceipt.title')}</Dialog.Title>
           <Dialog.Description className="mt-1 text-sm text-[var(--text-secondary)]">
