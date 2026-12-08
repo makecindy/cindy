@@ -8066,7 +8066,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 });
               }
               if (!resp.ok) {
-                await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
+                if (resp.recoverable) {
+                  await registerPendingRemotePrecreatedWorktree(
+                    { ...reservation, lastFailureKind: 'preserved', lastFailureAt: Date.now() },
+                    isCurrentDataOwner,
+                  );
+                } else {
+                  await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
+                }
                 throw new Error(resp.error.message ?? resp.error.kind);
               }
               remoteWorkingDir = resp.meta.path;

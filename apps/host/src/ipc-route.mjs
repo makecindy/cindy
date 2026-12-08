@@ -99,7 +99,7 @@ export function createHostIpcRoute(deps) {
     const entry = byChannel.get(channel);
     if (!entry) return reject(404, HOST_IPC_REJECTION.channelUnknown, 'Channel is not registered');
     if (!entry.audience.includes(audience)) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
-    if (!trustedNativeClient && (isOwnerLocationChooser(channel) || nativeOnly.has(channel))) {
+    if ((entry.nativeOnly || isOwnerLocationChooser(channel) || nativeOnly.has(channel)) && !trustedNativeClient) {
       return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     }
     if (unsupported.has(channel)) return reject(501, HOST_IPC_REJECTION.channelUnsupported, 'Channel is not served by this Host');
