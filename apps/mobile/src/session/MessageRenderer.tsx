@@ -2606,12 +2606,16 @@ export function MessageRenderer({
       nearBottomRef.current = nearBottom;
       if (!wasNearBottom && nearBottom && (scrollDelta > 0 || repinnedByViewportExpand)) {
         userScrollForOlderRef.current = false;
-        if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
-          const currentItems = typeof listDataRef !== 'undefined'
-            ? listDataRef.current
-            : (typeof listData !== 'undefined' ? listData : []);
-          const currentReply = findMobileLatestTurnReply(currentItems);
-          explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
+        if (scrollDelta > 0 && !repinnedByViewportExpand) {
+          if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof anchoredTurnTopKeyRef !== 'undefined') {
+            const currentItems = typeof listDataRef !== 'undefined'
+              ? listDataRef.current
+              : (typeof listData !== 'undefined' ? listData : []);
+            const currentReply = findMobileLatestTurnReply(currentItems);
+            explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
+            anchoredTurnTopKeyRef.current = null;
+          }
+        } else if (typeof anchoredTurnTopKeyRef !== 'undefined') {
           anchoredTurnTopKeyRef.current = null;
         }
       }
@@ -3067,8 +3071,21 @@ export function MessageRenderer({
     const saved = entryBookmarkRef.current;
     entryBookmarkRef.current = null;
     if (!saved || shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) return;
-    if (!nearBottomRef.current) scrollToBottom(false);
-    else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
+    if (!nearBottomRef.current) {
+      const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+        ? checkTurnTopAnchorRef.current
+        : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
+      let anchored = false;
+      if (typeof anchorChecker === 'function') {
+        const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
+        if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+          anchored = true;
+        }
+      }
+      if (!anchored) {
+        scrollToBottom(false);
+      }
+    } else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
   }, [historyActive, historyPositioning, bookmarkHydrating, seekReadingBookmark, canUseReadingTail, readingPosition, listData, readingTail, focusedItemKey, scrollToBottom]);
 
   const readingVisitRef = useRef<{ bookmark?: MessageReadingPosition; tail?: HistoryReadingTail } | null>(null);
