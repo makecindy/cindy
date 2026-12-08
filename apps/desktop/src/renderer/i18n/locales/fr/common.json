@@ -24005,10 +24005,10 @@
         "dirUnavailable": "Le dossier sur {{device}} est temporairement indisponible. Vérifiez la connexion ou le lecteur réseau, puis réessayez. Le Worker n'a pas été créé."
       },
       "memberLabel": "Collaborateur",
-      "temporaryWorker": "Worker temporaire",
+      "plainWorker": "Worker",
       "companionHint": "Utilise le modèle, la mémoire, les compétences et les capacités de ce compagnon.",
       "enableBotCollabTitle": "Démarrer la collaboration avec {{name}}",
-      "enableBotCollabDescription": "Crée une tâche de collaboration dirigée par {{name}} avec un compagnon ou un Worker temporaire.",
+      "enableBotCollabDescription": "Crée une tâche de collaboration dirigée par {{name}} avec un compagnon ou un Worker.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "Sur quoi travailler ensemble ?",
       "carrySourceContext": "Inclure les derniers échanges avec {{name}} ({{count}})",

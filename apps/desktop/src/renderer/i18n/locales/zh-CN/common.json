@@ -23596,10 +23596,10 @@
         "dirUnavailable": "{{device}} 上的目录暂时无法访问。请检查连接或网络盘后重试。Worker 没有创建。"
       },
       "memberLabel": "成员",
-      "temporaryWorker": "临时 Worker",
+      "plainWorker": "Worker",
       "companionHint": "复用该伙伴的模型配置、记忆、技能与能力。",
       "enableBotCollabTitle": "由 {{name}} 发起协同",
-      "enableBotCollabDescription": "开启一条由 {{name}} 统筹的独立协同任务，并选一位伙伴或临时 Worker 加入。",
+      "enableBotCollabDescription": "开启一条由 {{name}} 统筹的独立协同任务，并选一位伙伴或 Worker 加入。",
       "companionLeadDefaultTitle": "{{name}} · 协同",
       "companionGoalLabel": "这次协同要做什么",
       "carrySourceContext": "带上与 {{name}} 最近的对话上下文（{{count}} 条）",

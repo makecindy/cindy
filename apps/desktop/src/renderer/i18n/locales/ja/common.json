@@ -23596,10 +23596,10 @@
         "dirUnavailable": "{{device}} のフォルダーは一時的に使用できません。接続やネットワークドライブを確認して再試行してください。Worker は作成されていません。"
       },
       "memberLabel": "メンバー",
-      "temporaryWorker": "一時 Worker",
+      "plainWorker": "Worker",
       "companionHint": "この仲間のモデル、メモリ、スキル、能力を引き継ぎます。",
       "enableBotCollabTitle": "{{name}} で共同作業を開始",
-      "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または一時 Worker を選んで参加させます。",
+      "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または Worker を選んで参加させます。",
       "companionLeadDefaultTitle": "{{name}} · 共同作業",
       "companionGoalLabel": "今回の共同作業の内容",
       "carrySourceContext": "{{name}} との直近の会話を引き継ぐ（{{count}} 件）",
