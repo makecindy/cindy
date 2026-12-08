@@ -23,7 +23,7 @@ import { captureSessionCreationCancellation } from '../sessionRuntimeCleanup.js'
 import { pagePermissionSessionChanged } from '../../mcp-apps/pagePermissions.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 import { removeSessionModelInterface } from '../../maker-host/session-model-interface.js';
-import { clearDesktopComposerDraftForLifecycle } from '../../maker-ipc/composerDraftSync.js';
+import { clearDesktopComposerDraftForLifecycle } from '../../maker-ipc/composerDraftLifecycle.js';
 import { getSilentContinuationTiming, isEndedWriteSuppressed } from '../sessionActiveTurn.js';
 import { isHostAutoContinuePending, noteHostAutoContinueSessionPatch } from '../sessionInterruptionBoot.js';
 import { writeSessionListActivity } from '../sessionActivityWrite.js';

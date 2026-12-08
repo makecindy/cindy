@@ -5123,7 +5123,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (!url || !url.startsWith('cindy-media://blobs/')) continue;
       if (resolvingRemotePreviewIdsRef.current.has(attachment.id)) continue;
       resolvingRemotePreviewIdsRef.current.add(attachment.id);
-      void resolveRemoteMedia({ kind: 'image', url, previewable: false, thumbnail: true })
+      void resolveRemoteMedia({ kind: 'image', url, thumbnail: true })
         .then((resolved) => {
           if (cancelled || !resolved.url) return;
           setAttachmentPreviews((current) =>

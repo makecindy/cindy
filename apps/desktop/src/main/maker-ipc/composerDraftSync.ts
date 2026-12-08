@@ -31,6 +31,7 @@ import { createDesktopRemoteOutboxStore } from '../maker-host/remoteOutboxStoreC
 import { ownerScopedPath } from '../ownerContext.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { setDesktopComposerDraftLifecycleClearer } from './composerDraftLifecycle.js';
 
 export const DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL = 'desktop:remote-outbox:list';
 export const DESKTOP_REMOTE_OUTBOX_UPSERT_CHANNEL = 'desktop:remote-outbox:upsert';
@@ -57,68 +58,96 @@ function isOwnerChatAttachmentsPath(candidate: string): boolean {
   }
 }
 
-const composerDraftStore = createComposerDraftStore({
-  resolveOwnerScope: activeOwnerScopeKey,
-  resolveFilePath: () => ownerScopedPath('composer-drafts.json'),
-  isBoundaryPending: isAppSessionBoundaryPending,
-  isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
-  materializeAttachment: async ({ attachment }) => {
-    const parsed = attachment.remoteRef ? parseRemoteAttachmentRef(attachment.remoteRef) : null;
-    if (!parsed) {
-      throwIpcError('INVALID_PARAMS', 'Invalid remote attachment reference');
-    }
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-draft-attach-'));
-    const safeName = sanitizeFileSegment(parsed.originalName ?? attachment.name);
-    const tmpFile = path.join(tmpDir, safeName);
-    try {
-      const integrity =
-        parsed.size !== undefined && parsed.sha256
-          ? { size: parsed.size, sha256: parsed.sha256 }
-          : undefined;
-      await materializeRemoteAttachment(parsed, tmpFile, integrity);
-      const stat = await fs.stat(tmpFile);
-      if (attachment.category === 'image') {
-        const buffer = await fs.readFile(tmpFile);
-        const mimeType = parsed.mimeType ?? attachment.mimeType ?? 'image/png';
-        const ingested = await ingestChatImageBuffer({ buffer, mimeType });
-        return {
-          mediaUrl: ingested.url,
-          mimeType,
-          size: stat.size,
-          ext: path.extname(ingested.filename).toLowerCase() || attachment.ext,
-          name: attachment.name,
-          originalName: parsed.originalName ?? attachment.originalName,
-        };
-      }
-      const destDir = path.join(ownerScopedPath('chat-attachments'), 'drafts');
-      await fs.mkdir(destDir, { recursive: true, mode: 0o700 });
-      const destPath = path.join(destDir, `${randomUUID()}-${safeName}`);
-      await fs.copyFile(tmpFile, destPath);
-      await fs.chmod(destPath, 0o600).catch(() => undefined);
-      return {
-        stagedPath: destPath,
-        mimeType: parsed.mimeType ?? attachment.mimeType,
-        size: stat.size,
-        ext: path.extname(safeName).toLowerCase() || attachment.ext,
-        name: attachment.name,
-        originalName: parsed.originalName ?? attachment.originalName,
-      };
-    } finally {
-      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-    }
-  },
-  onChanged: (event) => {
-    broadcastChanged?.(event);
-  },
-  log,
-});
+function isOwnerDraftAttachmentsPath(candidate: string): boolean {
+  try {
+    const root = path.resolve(path.join(ownerScopedPath('chat-attachments'), 'drafts'));
+    const resolved = path.resolve(candidate);
+    return resolved.startsWith(`${root}${path.sep}`);
+  } catch {
+    return false;
+  }
+}
 
-const desktopRemoteOutboxStore = createDesktopRemoteOutboxStore({
-  resolveOwnerScope: activeOwnerScopeKey,
-  resolveFilePath: () => ownerScopedPath('desktop-remote-outbox.json'),
-  isBoundaryPending: isAppSessionBoundaryPending,
-  log,
-});
+let composerDraftStoreInstance: ReturnType<typeof createComposerDraftStore> | null = null;
+let desktopRemoteOutboxStoreInstance: ReturnType<typeof createDesktopRemoteOutboxStore> | null = null;
+
+function getComposerDraftStore() {
+  if (!composerDraftStoreInstance) {
+    composerDraftStoreInstance = createComposerDraftStore({
+      resolveOwnerScope: activeOwnerScopeKey,
+      resolveFilePath: () => ownerScopedPath('composer-drafts.json'),
+      isBoundaryPending: isAppSessionBoundaryPending,
+      isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
+      materializeAttachment: async ({ attachment }) => {
+        const parsed = attachment.remoteRef ? parseRemoteAttachmentRef(attachment.remoteRef) : null;
+        if (!parsed) {
+          throwIpcError('INVALID_PARAMS', 'Invalid remote attachment reference');
+        }
+        const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-draft-attach-'));
+        const safeName = sanitizeFileSegment(parsed.originalName ?? attachment.name);
+        const tmpFile = path.join(tmpDir, safeName);
+        try {
+          const integrity =
+            parsed.size !== undefined && parsed.sha256
+              ? { size: parsed.size, sha256: parsed.sha256 }
+              : undefined;
+          await materializeRemoteAttachment(parsed, tmpFile, integrity);
+          const stat = await fs.stat(tmpFile);
+          if (attachment.category === 'image') {
+            const buffer = await fs.readFile(tmpFile);
+            const mimeType = parsed.mimeType ?? attachment.mimeType ?? 'image/png';
+            const ingested = await ingestChatImageBuffer({ buffer, mimeType });
+            return {
+              mediaUrl: ingested.url,
+              mimeType,
+              size: stat.size,
+              ext: path.extname(ingested.filename).toLowerCase() || attachment.ext,
+              name: attachment.name,
+              originalName: parsed.originalName ?? attachment.originalName,
+            };
+          }
+          const destDir = path.join(ownerScopedPath('chat-attachments'), 'drafts');
+          await fs.mkdir(destDir, { recursive: true, mode: 0o700 });
+          const destPath = path.join(destDir, `${randomUUID()}-${safeName}`);
+          await fs.copyFile(tmpFile, destPath);
+          await fs.chmod(destPath, 0o600).catch(() => undefined);
+          return {
+            stagedPath: destPath,
+            mimeType: parsed.mimeType ?? attachment.mimeType,
+            size: stat.size,
+            ext: path.extname(safeName).toLowerCase() || attachment.ext,
+            name: attachment.name,
+            originalName: parsed.originalName ?? attachment.originalName,
+          };
+        } finally {
+          await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+      },
+      cleanupMaterializedAttachment: async (attachment) => {
+        if (attachment.stagedPath && isOwnerDraftAttachmentsPath(attachment.stagedPath)) {
+          await fs.unlink(attachment.stagedPath).catch(() => undefined);
+        }
+      },
+      onChanged: (event) => {
+        broadcastChanged?.(event);
+      },
+      log,
+    });
+  }
+  return composerDraftStoreInstance;
+}
+
+function getDesktopRemoteOutboxStore() {
+  if (!desktopRemoteOutboxStoreInstance) {
+    desktopRemoteOutboxStoreInstance = createDesktopRemoteOutboxStore({
+      resolveOwnerScope: activeOwnerScopeKey,
+      resolveFilePath: () => ownerScopedPath('desktop-remote-outbox.json'),
+      isBoundaryPending: isAppSessionBoundaryPending,
+      log,
+    });
+  }
+  return desktopRemoteOutboxStoreInstance;
+}
 
 function assertDraftCallerAuthorized(event: Electron.IpcMainInvokeEvent | null) {
   const remoteCtx = getDeviceLinkInvokeContext();
@@ -148,43 +177,44 @@ export function registerComposerDraftIpc(deps: {
   broadcastChanged = (event) => {
     deps.broadcastToAllWindows(COMPOSER_DRAFT_CHANGED_CHANNEL, event);
   };
+  setDesktopComposerDraftLifecycleClearer(clearDesktopComposerDraftForLifecycle);
 
   ipcMain.handle(COMPOSER_DRAFT_GET_CHANNEL, (event, sessionKey: unknown) => {
     assertDraftCallerAuthorized(event);
-    return composerDraftStore.get(sessionKey);
+    return getComposerDraftStore().get(sessionKey);
   });
 
   ipcMain.handle(COMPOSER_DRAFT_LIST_CHANNEL, (event) => {
     assertDraftCallerAuthorized(event);
-    return composerDraftStore.list();
+    return getComposerDraftStore().list();
   });
 
   ipcMain.handle(COMPOSER_DRAFT_MUTATE_CHANNEL, (event, mutation: unknown) => {
     const context = assertDraftCallerAuthorized(event);
-    return composerDraftStore.mutate(mutation, context);
+    return getComposerDraftStore().mutate(mutation, context);
   });
 
   ipcMain.handle(DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);
-    return desktopRemoteOutboxStore.list();
+    return getDesktopRemoteOutboxStore().list();
   });
 
   ipcMain.handle(DESKTOP_REMOTE_OUTBOX_UPSERT_CHANNEL, (event, record: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return desktopRemoteOutboxStore.upsert(record);
+    return getDesktopRemoteOutboxStore().upsert(record);
   });
 
   ipcMain.handle(
     DESKTOP_REMOTE_OUTBOX_REMOVE_CHANNEL,
     (event, params: { sessionId: string; clientId: string; kind?: 'message' | 'creation' }) => {
       assertTrustedAppRendererEvent(event);
-      return desktopRemoteOutboxStore.remove(params);
+      return getDesktopRemoteOutboxStore().remove(params);
     },
   );
 
   ipcMain.handle(DESKTOP_REMOTE_OUTBOX_REMOVE_SESSION_CHANNEL, (event, sessionId: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return desktopRemoteOutboxStore.removeSession(sessionId);
+    return getDesktopRemoteOutboxStore().removeSession(sessionId);
   });
 }
 
@@ -193,19 +223,19 @@ export function clearDesktopComposerDraftForLifecycle(
   reason: 'sent' | 'deleted',
   opts?: { baseRevision?: number; updatedAt?: number; sourceDeviceId?: string },
 ): Promise<ComposerDraftMutateResult | null> {
-  return composerDraftStore.clearForLifecycle(sessionKey, reason, opts);
+  return getComposerDraftStore().clearForLifecycle(sessionKey, reason, opts);
 }
 
 export function getDesktopProtectedComposerMediaUrlsSync(): string[] {
   const urls = new Set<string>();
-  for (const url of composerDraftStore.getAllProtectedMediaUrlsSync()) urls.add(url);
-  for (const url of desktopRemoteOutboxStore.getAllProtectedMediaUrlsSync()) urls.add(url);
+  for (const url of getComposerDraftStore().getAllProtectedMediaUrlsSync()) urls.add(url);
+  for (const url of getDesktopRemoteOutboxStore().getAllProtectedMediaUrlsSync()) urls.add(url);
   return [...urls];
 }
 
 export function resetDesktopComposerDraftCaches(): void {
-  composerDraftStore.resetCache();
-  desktopRemoteOutboxStore.resetCache();
+  composerDraftStoreInstance?.resetCache();
+  desktopRemoteOutboxStoreInstance?.resetCache();
 }
 
 export { isOwnerChatAttachmentsPath };

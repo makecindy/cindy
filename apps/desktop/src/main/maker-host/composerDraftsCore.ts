@@ -57,6 +57,9 @@ export interface ComposerDraftStoreDeps {
   materializeAttachment?: (
     params: MaterializeDraftAttachmentParams,
   ) => Promise<MaterializedDraftAttachmentResult>;
+  cleanupMaterializedAttachment?: (
+    attachment: ComposerDraftAttachment,
+  ) => Promise<void> | void;
   isLocalStagedPathAllowed?: (stagedPath: string) => boolean;
   onChanged?: (event: ComposerDraftChangedEvent, ownerScope: string) => void;
   log?: { warn: (msg: string, meta?: Record<string, unknown>) => void };
@@ -67,6 +70,7 @@ interface PersistedDraftFile {
   nextRevision: number;
   drafts: Record<string, ComposerDraftRecord>;
   clearedAt: Record<string, number>;
+  clearedRevision: Record<string, number>;
 }
 
 function emptyFile(): PersistedDraftFile {
@@ -75,6 +79,7 @@ function emptyFile(): PersistedDraftFile {
     nextRevision: 1,
     drafts: {},
     clearedAt: {},
+    clearedRevision: {},
   };
 }
 
@@ -139,6 +144,23 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
   const clearedAt: Record<string, number> = {};
   for (const [key, ts] of clearedEntries) clearedAt[key] = ts;
 
+  const rawClearedRev = isPlainObject(raw.clearedRevision) ? raw.clearedRevision : {};
+  const clearedRevision: Record<string, number> = {};
+  for (const [key, rev] of Object.entries(rawClearedRev)) {
+    if (
+      key in clearedAt &&
+      typeof rev === 'number' &&
+      Number.isFinite(rev) &&
+      rev >= 0
+    ) {
+      const normalized = Math.floor(rev);
+      clearedRevision[key] = normalized;
+      if (normalized > maxSeenRevision) maxSeenRevision = normalized;
+    } else if (key in rawClearedRev) {
+      dirty = true;
+    }
+  }
+
   const rawNextRev =
     typeof raw.nextRevision === 'number' && Number.isFinite(raw.nextRevision) && raw.nextRevision >= 1
       ? Math.floor(raw.nextRevision)
@@ -152,6 +174,7 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
       nextRevision,
       drafts,
       clearedAt,
+      clearedRevision,
     },
     dirty,
   };
@@ -191,8 +214,15 @@ function pruneInPlace(state: PersistedDraftFile, nowMs: number): boolean {
       clearedEntries.length = COMPOSER_DRAFT_TOMBSTONE_MAX_ENTRIES;
     }
     const nextCleared: Record<string, number> = {};
-    for (const [key, ts] of clearedEntries) nextCleared[key] = ts;
+    const nextClearedRev: Record<string, number> = {};
+    for (const [key, ts] of clearedEntries) {
+      nextCleared[key] = ts;
+      if (state.clearedRevision[key] !== undefined) {
+        nextClearedRev[key] = state.clearedRevision[key];
+      }
+    }
     state.clearedAt = nextCleared;
+    state.clearedRevision = nextClearedRev;
     dirty = true;
   }
   return dirty;
@@ -224,6 +254,29 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   const now = deps.now ?? Date.now;
   let cached: { scope: string; filePath: string; state: PersistedDraftFile } | null = null;
   let serialChain: Promise<unknown> = Promise.resolve();
+  const clearEpochByScopeSession = new Map<string, number>();
+
+  function clearEpochKey(scope: string, sessionKey: string): string {
+    return `${scope}\u0000${sessionKey}`;
+  }
+
+  function bumpClearEpoch(scope: string, sessionKey: string): void {
+    const key = clearEpochKey(scope, sessionKey);
+    clearEpochByScopeSession.set(key, (clearEpochByScopeSession.get(key) ?? 0) + 1);
+  }
+
+  async function cleanupSupersededMaterialized(
+    attachment: ComposerDraftAttachment | undefined,
+  ): Promise<void> {
+    if (!attachment || !deps.cleanupMaterializedAttachment) return;
+    try {
+      await deps.cleanupMaterializedAttachment(attachment);
+    } catch (err) {
+      deps.log?.warn('failed to cleanup superseded materialized draft attachment', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
 
   function currentScope(): { scope: string; filePath: string } {
     if (deps.isBoundaryPending?.()) {
@@ -416,6 +469,10 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     const target = currentScope();
     const effectiveSourceDeviceId = parsed.sourceDeviceId ?? context.sourceDeviceId;
     const timestamp = now();
+    const startClearEpoch =
+      parsed.op === 'addAttachment'
+        ? (clearEpochByScopeSession.get(clearEpochKey(target.scope, parsed.sessionKey)) ?? 0)
+        : 0;
 
     let preMaterialized: ComposerDraftAttachment | undefined;
     if (parsed.op === 'addAttachment') {
@@ -425,12 +482,22 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         { caller: context.caller, sourceDeviceId: effectiveSourceDeviceId },
         parsed.updatedAt ?? timestamp,
       );
-      assertScopeCurrent(target);
+      try {
+        assertScopeCurrent(target);
+      } catch (err) {
+        await cleanupSupersededMaterialized(preMaterialized);
+        throw err;
+      }
     }
 
     let emittedEvent: ComposerDraftChangedEvent | null = null;
     const result = await runSerial(async (): Promise<ComposerDraftMutateResult> => {
-      assertScopeCurrent(target);
+      try {
+        assertScopeCurrent(target);
+      } catch (err) {
+        await cleanupSupersededMaterialized(preMaterialized);
+        throw err;
+      }
       const state = await loadLocked(target);
       const currentNow = now();
 
@@ -468,6 +535,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const sessionKey = parsed.sessionKey;
       const existing = state.drafts[sessionKey] ?? null;
       const existingClearedAt = state.clearedAt[sessionKey];
+      const existingClearedRevision = state.clearedRevision[sessionKey];
       const opUpdatedAt = parsed.updatedAt ?? currentNow;
 
       if (parsed.op === 'setText') {
@@ -495,7 +563,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           return {
             applied: false,
             draft: null,
-            revision: Math.max(0, state.nextRevision - 1),
+            revision: existingClearedRevision ?? Math.max(0, state.nextRevision - 1),
             clearedAt: existingClearedAt,
           };
         }
@@ -506,13 +574,15 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             return {
               applied: false,
               draft: null,
-              revision: Math.max(0, state.nextRevision - 1),
+              revision: existingClearedRevision ?? Math.max(0, state.nextRevision - 1),
               ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
             };
           }
           const revision = state.nextRevision++;
           delete state.drafts[sessionKey];
-          state.clearedAt[sessionKey] = currentNow;
+          state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
+          state.clearedRevision[sessionKey] = revision;
+          bumpClearEpoch(target.scope, sessionKey);
           pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
           emittedEvent = {
@@ -520,15 +590,15 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             op: 'clear',
             draft: null,
             revision,
-            updatedAt: currentNow,
-            clearedAt: currentNow,
+            updatedAt: state.clearedAt[sessionKey],
+            clearedAt: state.clearedAt[sessionKey],
             ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
           };
           return {
             applied: true,
             draft: null,
             revision,
-            clearedAt: currentNow,
+            clearedAt: state.clearedAt[sessionKey],
           };
         }
 
@@ -566,6 +636,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         };
         state.drafts[sessionKey] = nextRecord;
         delete state.clearedAt[sessionKey];
+        delete state.clearedRevision[sessionKey];
         pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
         const snapshot = cloneRecord(nextRecord);
@@ -586,9 +657,33 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
 
       if (parsed.op === 'addAttachment') {
         const attachment = preMaterialized!;
+        const currentClearEpoch =
+          clearEpochByScopeSession.get(clearEpochKey(target.scope, sessionKey)) ?? 0;
+        const clearedWhileMaterializing = currentClearEpoch !== startClearEpoch;
+        const supersededByTombstone =
+          existingClearedAt !== undefined &&
+          (clearedWhileMaterializing ||
+            (parsed.baseRevision !== undefined &&
+              existingClearedRevision !== undefined &&
+              parsed.baseRevision < existingClearedRevision) ||
+            (parsed.baseRevision === undefined && opUpdatedAt <= existingClearedAt) ||
+            (existingClearedRevision === undefined && opUpdatedAt <= existingClearedAt));
+        if (clearedWhileMaterializing || supersededByTombstone) {
+          await cleanupSupersededMaterialized(attachment);
+          return {
+            applied: false,
+            draft: existing ? cloneRecord(existing) : null,
+            revision:
+              existing?.revision ??
+              existingClearedRevision ??
+              Math.max(0, state.nextRevision - 1),
+            ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
+          };
+        }
         const existingAttachments = existing ? existing.attachments : [];
         const existingIndex = existingAttachments.findIndex((item) => item.id === attachment.id);
         if (existingIndex < 0 && existingAttachments.length >= COMPOSER_DRAFT_MAX_ATTACHMENTS) {
+          await cleanupSupersededMaterialized(attachment);
           throwIpcError('INVALID_PARAMS', 'draft attachment limit reached');
         }
         const nextAttachments =
@@ -610,6 +705,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         };
         state.drafts[sessionKey] = nextRecord;
         delete state.clearedAt[sessionKey];
+        delete state.clearedRevision[sessionKey];
         pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
         const snapshot = cloneRecord(nextRecord);
@@ -634,7 +730,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           return {
             applied: false,
             draft: null,
-            revision: Math.max(0, state.nextRevision - 1),
+            revision: existingClearedRevision ?? Math.max(0, state.nextRevision - 1),
             ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
           };
         }
@@ -649,7 +745,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         const revision = state.nextRevision++;
         if (existing.text.trim().length === 0 && nextAttachments.length === 0) {
           delete state.drafts[sessionKey];
-          state.clearedAt[sessionKey] = currentNow;
+          state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
+          state.clearedRevision[sessionKey] = revision;
+          bumpClearEpoch(target.scope, sessionKey);
           pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
           emittedEvent = {
@@ -657,15 +755,15 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             op: 'removeAttachment',
             draft: null,
             revision,
-            updatedAt: currentNow,
-            clearedAt: currentNow,
+            updatedAt: state.clearedAt[sessionKey],
+            clearedAt: state.clearedAt[sessionKey],
             ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
           };
           return {
             applied: true,
             draft: null,
             revision,
-            clearedAt: currentNow,
+            clearedAt: state.clearedAt[sessionKey],
           };
         }
         const nextRecord: ComposerDraftRecord = {
@@ -712,11 +810,13 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           revision: existing.revision,
         };
       }
-      const clearTimestamp = Math.max(currentNow, opUpdatedAt);
+      const clearTimestamp = Math.max(currentNow, opUpdatedAt, (existingClearedAt ?? 0) + 1);
       const hadExisting = existing !== null;
       const revision = state.nextRevision++;
       delete state.drafts[sessionKey];
       state.clearedAt[sessionKey] = clearTimestamp;
+      state.clearedRevision[sessionKey] = revision;
+      bumpClearEpoch(target.scope, sessionKey);
       pruneInPlace(state, currentNow);
       await atomicWriteJson(target.filePath, state);
       emittedEvent = {
@@ -801,6 +901,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
 
   function resetCache(): void {
     cached = null;
+    clearEpochByScopeSession.clear();
   }
 
   return {

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { COMPOSER_DRAFT_NEW_SESSION_KEY } from '@cindy/device-link';
+import { COMPOSER_DRAFT_NEW_SESSION_KEY, buildAttachmentOssRef } from '@cindy/device-link';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 
@@ -14,6 +14,7 @@ configureHostOwner({ userDataDir: profile, ownerId: 'composer-drafts-host-test' 
 
 const {
   clearHostComposerDraftForLifecycle,
+  configureHostComposerDraftAttachmentDownloader,
   getHostComposerDraft,
   getHostProtectedDraftMediaUrlsSync,
   listHostComposerDrafts,
@@ -70,4 +71,34 @@ test('Host composer drafts persist, broadcast changes, protect blob URLs, and cl
   await clearHostComposerDraftForLifecycle('sess-9', 'deleted');
   assert.equal((await getHostComposerDraft('sess-9')).draft, null);
   assert.deepEqual(getHostProtectedDraftMediaUrlsSync(), []);
+
+  configureHostComposerDraftAttachmentDownloader(async (_ossKey, dest) => {
+    await fs.promises.writeFile(dest, 'remote pdf payload', 'utf8');
+  });
+  const remotePdfRef = buildAttachmentOssRef({
+    ossKey: 'cindy/device-link/att/spec.pdf',
+    mimeType: 'application/pdf',
+    originalName: 'spec.pdf',
+    size: 18,
+    sha256: 'c'.repeat(64),
+  });
+  const materialized = await mutateHostComposerDraft(
+    {
+      op: 'addAttachment',
+      sessionKey: 'sess-remote-file',
+      attachment: {
+        id: 'pdf-1',
+        name: 'spec.pdf',
+        mimeType: 'application/pdf',
+        size: 18,
+        ext: '.pdf',
+        category: 'pdf',
+        remoteRef: remotePdfRef,
+      },
+    },
+    { caller: 'remote', sourceDeviceId: 'iphone-1' },
+  );
+  assert.equal(materialized.applied, true);
+  assert.ok(materialized.attachment?.stagedPath);
+  assert.equal(fs.readFileSync(materialized.attachment.stagedPath, 'utf8'), 'remote pdf payload');
 });

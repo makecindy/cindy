@@ -265,4 +265,118 @@ describe('composerDraftsCore', () => {
     owner = 'owner-a';
     expect((await store.get('__new__')).draft?.text).toBe('owner A secret');
   });
+
+  it('rejects addAttachment superseded by clear while materializing and cleans up materialized file', async () => {
+    let releaseDownload!: () => void;
+    const downloadStarted = new Promise<void>((resolve) => {
+      releaseDownload = resolve;
+    });
+    let finishDownload!: () => void;
+    const downloadGate = new Promise<void>((resolve) => {
+      finishDownload = resolve;
+    });
+    const cleanup = vi.fn();
+    const store = makeStore({
+      materializeAttachment: async () => {
+        releaseDownload();
+        await downloadGate;
+        return { stagedPath: '/tmp/staged-superseded.pdf', mimeType: 'application/pdf' };
+      },
+      cleanupMaterializedAttachment: cleanup,
+    });
+
+    await store.mutate({ op: 'setText', sessionKey: 'sess-race', text: 'draft' }, { caller: 'local' });
+
+    const addPromise = store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-race',
+        baseRevision: 1,
+        updatedAt: clock + 10,
+        attachment: {
+          id: 'slow-1',
+          name: 'doc.pdf',
+          mimeType: 'application/pdf',
+          size: 512,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: buildAttachmentOssRef({
+            ossKey: 'cindy/device-link/att/doc.pdf',
+            mimeType: 'application/pdf',
+            originalName: 'doc.pdf',
+            size: 512,
+            sha256: 'a'.repeat(64),
+          }),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+
+    await downloadStarted;
+    clock += 100;
+    const clearRes = await store.mutate(
+      { op: 'clear', sessionKey: 'sess-race', reason: 'sent', updatedAt: clock },
+      { caller: 'local' },
+    );
+    expect(clearRes.applied).toBe(true);
+
+    finishDownload();
+    const addRes = await addPromise;
+    expect(addRes.applied).toBe(false);
+    expect(addRes.draft).toBeNull();
+    expect(cleanup).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'slow-1', stagedPath: '/tmp/staged-superseded.pdf' }),
+    );
+    const fetched = await store.get('sess-race');
+    expect(fetched.draft).toBeNull();
+    expect(fetched.clearedAt).toBeDefined();
+  });
+
+  it('rejects stale addAttachment with baseRevision older than clearedRevision', async () => {
+    const cleanup = vi.fn();
+    const store = makeStore({
+      materializeAttachment: async () => ({
+        stagedPath: '/tmp/staged-stale.pdf',
+        mimeType: 'application/pdf',
+      }),
+      cleanupMaterializedAttachment: cleanup,
+    });
+
+    await store.mutate({ op: 'setText', sessionKey: 'sess-stale', text: 'v1' }, { caller: 'local' });
+    clock += 100;
+    const cleared = await store.mutate(
+      { op: 'clear', sessionKey: 'sess-stale', reason: 'sent', updatedAt: clock },
+      { caller: 'local' },
+    );
+
+    const lateRes = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-stale',
+        baseRevision: 1,
+        updatedAt: clock + 500,
+        attachment: {
+          id: 'late-1',
+          name: 'late.pdf',
+          mimeType: 'application/pdf',
+          size: 128,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: buildAttachmentOssRef({
+            ossKey: 'cindy/device-link/att/late.pdf',
+            mimeType: 'application/pdf',
+            originalName: 'late.pdf',
+            size: 128,
+            sha256: 'b'.repeat(64),
+          }),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(lateRes.applied).toBe(false);
+    expect(lateRes.draft).toBeNull();
+    expect(lateRes.revision).toBe(cleared.revision);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect((await store.get('sess-stale')).draft).toBeNull();
+  });
 });

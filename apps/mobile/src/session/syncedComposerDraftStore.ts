@@ -3,10 +3,7 @@ import type {
   ComposerDraftAttachment,
   ComposerDraftClearReason,
 } from '@cindy/device-link';
-import {
-  getMobileAuthOwner,
-  subscribeMobileAuthOwner,
-} from '@/auth/authOwnerGeneration';
+import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 
 export interface PendingRemoteDraftClear {
   baseRevision?: number;
@@ -23,6 +20,7 @@ export interface SyncedComposerDraftCacheEntry {
   updatedAt: number;
   dirtyText?: boolean;
   pendingClear?: PendingRemoteDraftClear;
+  pendingRemovedAttachmentIds?: string[];
 }
 
 const STORAGE_PREFIX = '@cindy/synced-composer-drafts:v1:';
@@ -33,8 +31,21 @@ const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
 const presenceByOwnerSession = new Map<string, Set<string>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
+  try {
+    const subscribe = authOwnerGeneration.subscribeMobileAuthOwner;
+    return typeof subscribe === 'function' ? subscribe(listener) : () => {};
+  } catch {
+    return () => {};
+  }
+}
+
 function currentAccountKey(): string {
-  return getMobileAuthOwner().accountKey;
+  try {
+    return authOwnerGeneration.getMobileAuthOwner().accountKey;
+  } catch {
+    return '';
+  }
 }
 
 function makeCacheKey(accountKey: string, deviceId: string, sessionKey: string): string {
@@ -56,6 +67,16 @@ function makePresenceKey(accountKey: string, sessionKey: string): string {
 function hasVisibleDraftContent(entry: SyncedComposerDraftCacheEntry | undefined): boolean {
   if (!entry) return false;
   return entry.text.trim().length > 0 || entry.attachments.length > 0;
+}
+
+function hasRetainedEntryState(entry: SyncedComposerDraftCacheEntry | undefined): boolean {
+  if (!entry) return false;
+  return (
+    hasVisibleDraftContent(entry) ||
+    Boolean(entry.pendingClear) ||
+    entry.dirtyText === true ||
+    (entry.pendingRemovedAttachmentIds?.length ?? 0) > 0
+  );
 }
 
 function updatePresenceIndex(
@@ -92,13 +113,28 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
     ) {
       return null;
     }
+    const pendingRemovedAttachmentIds = Array.isArray(parsed.pendingRemovedAttachmentIds)
+      ? [
+          ...new Set(
+            parsed.pendingRemovedAttachmentIds.filter(
+              (item): item is string => typeof item === 'string' && item.length > 0,
+            ),
+          ),
+        ]
+      : undefined;
     return {
       deviceId: parsed.deviceId,
       sessionKey: parsed.sessionKey,
       text: parsed.text,
       attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
-      revision: typeof parsed.revision === 'number' && Number.isFinite(parsed.revision) ? parsed.revision : 0,
-      updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
+      revision:
+        typeof parsed.revision === 'number' && Number.isFinite(parsed.revision)
+          ? parsed.revision
+          : 0,
+      updatedAt:
+        typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
+          ? parsed.updatedAt
+          : 0,
       ...(parsed.dirtyText === true ? { dirtyText: true } : {}),
       ...(parsed.pendingClear &&
       typeof parsed.pendingClear === 'object' &&
@@ -112,6 +148,9 @@ function parseStoredEntry(raw: string | null): SyncedComposerDraftCacheEntry | n
               reason: parsed.pendingClear.reason ?? 'manual',
             },
           }
+        : {}),
+      ...(pendingRemovedAttachmentIds && pendingRemovedAttachmentIds.length > 0
+        ? { pendingRemovedAttachmentIds }
         : {}),
     };
   } catch {
@@ -147,7 +186,7 @@ function flushEntryToStorage(
   entry: SyncedComposerDraftCacheEntry | undefined,
 ): void {
   const sKey = makeStorageKey(accountKey, deviceId, sessionKey);
-  if (!entry || (!hasVisibleDraftContent(entry) && !entry.pendingClear)) {
+  if (!hasRetainedEntryState(entry)) {
     void AsyncStorage.removeItem(sKey).catch(() => undefined);
     void trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, false);
     return;
@@ -156,7 +195,7 @@ function flushEntryToStorage(
   void trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, true);
 }
 
-subscribeMobileAuthOwner(() => {
+subscribeMobileAuthOwnerSafe(() => {
   for (const timer of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();
   memoryCache.clear();
@@ -208,7 +247,7 @@ export function writeSyncedComposerDraft(
     clearTimeout(prevTimer);
     persistTimers.delete(cKey);
   }
-  if (!entry || (!hasVisibleDraftContent(entry) && !entry.pendingClear)) {
+  if (!entry || !hasRetainedEntryState(entry)) {
     memoryCache.delete(cKey);
     updatePresenceIndex(accountKey, deviceId, sessionKey, undefined);
     flushEntryToStorage(accountKey, deviceId, sessionKey, undefined);
@@ -260,7 +299,56 @@ export function clearPendingRemoteDraftClear(deviceId: string, sessionKey: strin
   writeSyncedComposerDraft(
     deviceId,
     sessionKey,
-    hasVisibleDraftContent(next) ? next : null,
+    hasRetainedEntryState(next) ? next : null,
+    { immediate: true },
+  );
+}
+
+export function recordPendingRemoteDraftAttachmentRemoval(
+  deviceId: string,
+  sessionKey: string,
+  attachmentId: string,
+): void {
+  if (!attachmentId) return;
+  const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
+  const ids = new Set(prev?.pendingRemovedAttachmentIds ?? []);
+  ids.add(attachmentId);
+  writeSyncedComposerDraft(
+    deviceId,
+    sessionKey,
+    {
+      deviceId,
+      sessionKey,
+      text: prev?.text ?? '',
+      attachments: (prev?.attachments ?? []).filter((item) => item.id !== attachmentId),
+      revision: prev?.revision ?? 0,
+      updatedAt: Date.now(),
+      ...(prev?.dirtyText ? { dirtyText: true } : {}),
+      ...(prev?.pendingClear ? { pendingClear: prev.pendingClear } : {}),
+      pendingRemovedAttachmentIds: [...ids],
+    },
+    { immediate: true },
+  );
+}
+
+export function clearPendingRemoteDraftAttachmentRemoval(
+  deviceId: string,
+  sessionKey: string,
+  attachmentId: string,
+): void {
+  const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
+  if (!prev?.pendingRemovedAttachmentIds?.length) return;
+  const remaining = prev.pendingRemovedAttachmentIds.filter((id) => id !== attachmentId);
+  const next: SyncedComposerDraftCacheEntry = {
+    ...prev,
+    ...(remaining.length > 0
+      ? { pendingRemovedAttachmentIds: remaining }
+      : { pendingRemovedAttachmentIds: undefined }),
+  };
+  writeSyncedComposerDraft(
+    deviceId,
+    sessionKey,
+    hasRetainedEntryState(next) ? next : null,
     { immediate: true },
   );
 }

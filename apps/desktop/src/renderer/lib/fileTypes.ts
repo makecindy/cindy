@@ -56,6 +56,8 @@ export interface AttachedFile {
   remoteTargetDeviceId?: string;
   remoteMediaUrl?: string;
   remoteStagedPath?: string;
+  remoteMaterializedSourceUrl?: string;
+  remoteMaterializedSourcePath?: string;
   thumbnailUrl?: never;
 }
 

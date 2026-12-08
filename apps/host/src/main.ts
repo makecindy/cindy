@@ -147,6 +147,8 @@ import { getReferenceModelPricing, REFERENCE_MODEL_PRICING_CHANGED_CHANNEL } fro
 import { readProviderOrder } from '../../desktop/src/main/maker-host/provider-order-store.js';
 import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot } from '../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
+import { createMediaTransfer, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
+import { configureHostComposerDraftAttachmentDownloader } from './agent/composer-drafts.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -3986,6 +3988,7 @@ async function disposeOwnerRuntime(): Promise<void> {
   stopMultiboxAutoUpdate();
   const remote = deviceLink;
   deviceLink = null;
+  configureHostComposerDraftAttachmentDownloader(null);
   remoteIdentityReady = false;
   endAuthRefreshes();
   coexistenceMonitor?.stop(); coexistenceMonitor = null;
@@ -4789,6 +4792,21 @@ function startDeviceLink(): void {
   const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
   const endpoint = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
   if (!endpoint) throw new Error('The endpoint manifest does not contain a Device Link relay');
+  const hostMediaFetch: MediaTransferPorts['deviceLinkApiFetch'] = <T>(
+    apiPath: string,
+    opts?: Parameters<MediaTransferPorts['deviceLinkApiFetch']>[1],
+  ): Promise<T> =>
+    serverApi<T>(apiPath, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true });
+  const hostMediaTransfer = createMediaTransfer({
+    fetch: (url, init) => globalThis.fetch(url, init),
+    uploadFetch: (url, init) => globalThis.fetch(url, init),
+    deviceLinkApiFetch: hostMediaFetch,
+    officialDeviceLinkApiFetch: hostMediaFetch,
+    requireAppCapability: () => undefined,
+  });
+  configureHostComposerDraftAttachmentDownloader((ossKey, destination, integrity) =>
+    hostMediaTransfer.downloadToFile(ossKey, destination, integrity),
+  );
   const worktree = hostWorktreeLifecycle ?? (hostWorktreeLifecycle = createHostWorktreeLifecycle(profileDir));
   if (!hostWorktreeProvisioning) {
     hostWorktreeProvisioning = createHandoffProvisioningService({

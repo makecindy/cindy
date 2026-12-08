@@ -55,16 +55,36 @@ function readLegacyInlineFields(file: AttachedFile | SerializedAttachedFile): Le
   return file as LegacyInlineAttachmentFields;
 }
 
+export function isRemoteMaterializationValid(
+  file: AttachedFile,
+  targetRemoteDeviceId?: string | null,
+): boolean {
+  if (!targetRemoteDeviceId) return false;
+  if (file.remoteTargetDeviceId !== targetRemoteDeviceId) return false;
+  if (!file.remoteMediaUrl && !file.remoteStagedPath) return false;
+  if (!file.annotated && (file.annotationStrokes?.length ?? 0) > 0) return false;
+  if (
+    file.remoteMaterializedSourceUrl !== undefined &&
+    file.url !== file.remoteMaterializedSourceUrl
+  ) {
+    return false;
+  }
+  if (
+    file.remoteMaterializedSourcePath !== undefined &&
+    file.path !== file.remoteMaterializedSourcePath
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function serializeAttachedFiles(
   files?: readonly AttachedFile[],
   targetRemoteDeviceId?: string | null,
 ): SerializedAttachedFile[] | undefined {
   return files?.map((file) => {
     const legacy = readLegacyInlineFields(file);
-    const materializedOnTarget =
-      Boolean(targetRemoteDeviceId) &&
-      file.remoteTargetDeviceId === targetRemoteDeviceId &&
-      Boolean(file.remoteMediaUrl || file.remoteStagedPath);
+    const materializedOnTarget = isRemoteMaterializationValid(file, targetRemoteDeviceId);
     const effectiveUrl = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
     const effectivePath = materializedOnTarget
       ? (file.remoteStagedPath ?? file.remoteMediaUrl ?? file.path)
@@ -133,10 +153,7 @@ export function buildUserMessageAttachmentPayload(
     .map((file) => ({ name: file.name, path: file.path }));
   const persistImageRefs = (files ?? []).flatMap((file): ImageRef[] => {
     if (file.category !== 'image') return [];
-    const materializedOnTarget =
-      Boolean(targetRemoteDeviceId) &&
-      file.remoteTargetDeviceId === targetRemoteDeviceId &&
-      Boolean(file.remoteMediaUrl || file.remoteStagedPath);
+    const materializedOnTarget = isRemoteMaterializationValid(file, targetRemoteDeviceId);
     const url = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
     if (!url) return [];
     return [{

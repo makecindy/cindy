@@ -147,4 +147,53 @@ describe('remoteOutboxStoreCore', () => {
     clock += DESKTOP_REMOTE_OUTBOX_TTL_MS + 1;
     expect(await store.list()).toEqual([]);
   });
+
+  it('retains all undelivered records beyond 200 entries without evicting the earliest creation', async () => {
+    const store = makeStore();
+    await store.upsert({
+      kind: 'creation',
+      id: 'creation:s-bulk:c0',
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 's-bulk',
+      clientId: 'c0',
+      createdAt: clock,
+      updatedAt: clock,
+      localSeq: 0,
+      state: 'queued',
+      title: 'Bulk task',
+      createArgs: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/repo' },
+      firstMessage: {
+        clientId: 'c0',
+        content: 'first message must survive',
+        createdAt: new Date(clock).toISOString(),
+      },
+    });
+    for (let idx = 1; idx <= 205; idx += 1) {
+      await store.upsert({
+        kind: 'message',
+        id: `message:s-bulk:c${idx}`,
+        deviceId: 'mac-mini',
+        sessionId: 's-bulk',
+        clientId: `c${idx}`,
+        createdAt: clock + idx,
+        updatedAt: clock + idx,
+        localSeq: 0,
+        deliveryMode: 'queue',
+        state: 'queued',
+        queued: {
+          clientId: `c${idx}`,
+          content: `msg ${idx}`,
+          createdAt: new Date(clock + idx).toISOString(),
+        },
+      });
+    }
+
+    const restarted = makeStore();
+    const list = await restarted.list();
+    expect(list).toHaveLength(206);
+    expect(list[0]?.kind).toBe('creation');
+    expect(list[0]?.clientId).toBe('c0');
+    expect(list[205]?.clientId).toBe('c205');
+  });
 });

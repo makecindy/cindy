@@ -11,7 +11,16 @@ import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { createLogger } from '@/lib/logger';
-import { markSessionStarting } from '@/lib/sessionStartingStore';
+import { clearSessionStarting, markSessionStarting } from '@/lib/sessionStartingStore';
+import {
+  clearDraftAndNotify,
+  flushDraft,
+  getDraft as getComposerDraft,
+  restoreRemoteOptimisticDraft,
+  saveDraft as saveComposerDraft,
+} from '@/lib/composerDraftStore';
+import { plainTextToComposerDocument } from '@/lib/composerListDocument';
+import { patchDraft } from '@/state/newMakerDraft';
 import {
   completePendingRemoteCreation,
   failPendingRemoteCreation,
@@ -206,6 +215,9 @@ export async function resumePersistedRemoteCreation(
     firstMessage: DesktopRemoteOutboxCreationRecord['firstMessage'];
     files: AttachedFile[] | undefined;
   }) => Promise<boolean>,
+  options?: {
+    onEditAfterFailureNavigate?: (sessionId: string) => void;
+  },
 ): Promise<void> {
   const owner = getDataOwnerGeneration();
   const createArgs = record.createArgs as unknown as DeviceLinkCreateArgs;
@@ -283,7 +295,48 @@ export async function resumePersistedRemoteCreation(
       sessionId: record.sessionId,
       error: String(err),
     });
-    failPendingRemoteCreation(record.sessionId);
-    remoteProjectsStore.clearCreationPreview(record.sessionId);
+    clearSessionStarting(record.sessionId);
+    remoteProjectsStore.clearPendingTitlePreview(record.sessionId);
+    remoteProjectsStore.clearPendingFirstSend(record.sessionId);
+    const preview = remoteProjectsStore.getCreationPreview(record.sessionId);
+    if (!preview) {
+      failPendingRemoteCreation(record.sessionId);
+      return;
+    }
+    const editAfterFailure = () => {
+      if (
+        !isDataOwnerGenerationCurrent(owner) ||
+        !remoteProjectsStore.getCreationPreview(record.sessionId)
+      ) {
+        return;
+      }
+      if (!record.worktree?.enabled) {
+        rememberRemoteCreationRetry(record.sessionId, record.deviceId, createArgs);
+      }
+      const recoveredKey = `remote-create-draft-${record.sessionId}`;
+      flushDraft(record.sessionId);
+      const followup = getComposerDraft(record.sessionId);
+      if (followup) saveComposerDraft(recoveredKey, followup);
+      restoreRemoteOptimisticDraft(recoveredKey, {
+        clientId: record.firstMessage.clientId,
+        text: record.firstMessage.content
+          ? plainTextToComposerDocument(record.firstMessage.content)
+          : null,
+        attachments: files ?? [],
+        browserComments: [],
+      });
+      clearDraftAndNotify(record.sessionId);
+      patchDraft({
+        workingDir: createArgs.workingDir ?? '',
+        deviceLinkDeviceId: record.deviceId,
+        deviceLinkDeviceName: record.deviceName,
+        extraDirs: createArgs.extraDirs ?? [],
+        writableDirs: createArgs.writableDirs ?? [],
+      });
+      remoteProjectsStore.clearCreationPreview(record.sessionId);
+      failPendingRemoteCreation(record.sessionId);
+      options?.onEditAfterFailureNavigate?.(record.sessionId);
+    };
+    remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure });
   }
 }

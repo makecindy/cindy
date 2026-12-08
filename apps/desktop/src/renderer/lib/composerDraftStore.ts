@@ -194,8 +194,16 @@ function draftKey(sessionId: string): string {
 }
 
 export function setComposerDraftOwner(ownerId: string | null): void {
-  if (activeDataOwnerId !== ownerId) setBotGroupThreadAttachmentUrls([]);
+  const ownerChanged = activeDataOwnerId !== ownerId;
+  if (ownerChanged) {
+    setBotGroupThreadAttachmentUrls([]);
+    for (const timer of persistTimers.values()) clearTimeout(timer);
+    persistTimers.clear();
+  }
   activeDataOwnerId = ownerId;
+  if (ownerChanged) {
+    syncBridge.resetOwnerState();
+  }
   hydratePersistedDrafts();
 }
 
@@ -291,12 +299,20 @@ const syncBridge = createComposerDraftSyncBridge({
     let changed = false;
     const nextAttachments = existing.attachments.map((file) => {
       if (file.id !== attachmentId) return file;
+      if (
+        (info.sourceUrl !== undefined && file.url !== info.sourceUrl) ||
+        (info.sourcePath !== undefined && file.path !== info.sourcePath)
+      ) {
+        return file;
+      }
       changed = true;
       return {
         ...file,
         remoteTargetDeviceId: info.deviceId,
         ...(info.mediaUrl ? { remoteMediaUrl: info.mediaUrl } : {}),
         ...(info.stagedPath ? { remoteStagedPath: info.stagedPath } : {}),
+        ...(info.sourceUrl !== undefined ? { remoteMaterializedSourceUrl: info.sourceUrl } : {}),
+        ...(info.sourcePath !== undefined ? { remoteMaterializedSourcePath: info.sourcePath } : {}),
       };
     });
     if (!changed) return;

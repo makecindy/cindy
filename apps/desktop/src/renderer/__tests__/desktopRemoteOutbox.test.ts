@@ -15,7 +15,13 @@ import {
 import {
   createRemoteSessionForPreview,
   previewRemoteCreation,
+  resumePersistedRemoteCreation,
 } from '@/features/cc-agent/remoteSessionHandoff';
+import {
+  getDraft as getComposerDraft,
+  setComposerDraftOwner,
+} from '@/lib/composerDraftStore';
+import { composerDocumentToPlainText } from '@/lib/composerListDocument';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { DeviceLinkCreateArgs } from '@/features/cc-agent/deviceLinkCreateArgs';
@@ -232,5 +238,78 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
 
     completePendingRemoteCreation('sess-restart-1');
     expect(hasPendingRemoteCreation('sess-restart-1')).toBe(false);
+  });
+
+  it('retains recoverable creation preview with editAfterFailure when resumed creation fails deterministically', async () => {
+    setComposerDraftOwner('owner-1');
+    const invoke = vi.fn(async () => {
+      throw new Error('[INVALID_ARGS] working directory deleted');
+    });
+    Object.assign(window.electronAPI as unknown as Record<string, unknown>, {
+      deviceLink: { invoke },
+    });
+
+    const onNavigate = vi.fn();
+    await resumePersistedRemoteCreation(
+      {
+        kind: 'creation',
+        id: 'creation:sess-recover-1:client-rec-1',
+        deviceId: 'mac-mini',
+        deviceName: 'Mac mini',
+        sessionId: 'sess-recover-1',
+        clientId: 'client-rec-1',
+        createdAt: 1000,
+        updatedAt: 1000,
+        localSeq: 1,
+        state: 'queued',
+        title: 'Deleted dir task',
+        createArgs: {
+          id: 'sess-recover-1',
+          agentKind: 'claude-code',
+          workspaceKind: 'project',
+          workingDir: '/deleted/project',
+          model: 'claude-sonnet-4-5',
+          effort: 'high',
+          permissionMode: 'default',
+          fastMode: false,
+        },
+        firstMessage: {
+          clientId: 'client-rec-1',
+          content: 'do not lose this first message',
+          createdAt: '2026-12-09T00:00:00.000Z',
+          workingDir: '/deleted/project',
+          attachments: [
+            {
+              id: 'att-rec-1',
+              name: 'diagram.png',
+              path: '/tmp/diagram.png',
+              ext: '.png',
+              size: 1024,
+              category: 'image',
+              mimeType: 'image/png',
+              url: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+            },
+          ],
+        },
+      },
+      async () => true,
+      { onEditAfterFailureNavigate: onNavigate },
+    );
+
+    const preview = remoteProjectsStore.getCreationPreview('sess-recover-1');
+    expect(preview).toBeDefined();
+    expect(typeof preview?.editAfterFailure).toBe('function');
+
+    preview!.editAfterFailure!();
+
+    const recovered = getComposerDraft('remote-create-draft-sess-recover-1');
+    expect(composerDocumentToPlainText(recovered?.text ?? null).trim()).toBe(
+      'do not lose this first message',
+    );
+    expect(recovered?.attachments).toHaveLength(1);
+    expect(recovered?.attachments[0]?.id).toBe('att-rec-1');
+    expect(remoteProjectsStore.getCreationPreview('sess-recover-1')).toBeUndefined();
+    expect(hasPendingRemoteCreation('sess-recover-1')).toBe(false);
+    expect(onNavigate).toHaveBeenCalledWith('sess-recover-1');
   });
 });

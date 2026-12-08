@@ -349,10 +349,6 @@ function normalizeFile(raw: unknown, nowMs: number): { state: PersistedOutboxFil
     dedup.set(recordKey(parsed), parsed);
   }
   const records = [...dedup.values()].sort((a, b) => a.localSeq - b.localSeq);
-  if (records.length > DESKTOP_REMOTE_OUTBOX_MAX_ENTRIES) {
-    records.splice(0, records.length - DESKTOP_REMOTE_OUTBOX_MAX_ENTRIES);
-    dirty = true;
-  }
   const rawNextSeq = readFiniteNumber(raw.nextSeq) ?? 1;
   const nextSeq = Math.max(rawNextSeq, maxSeq + 1, 1);
   if (nextSeq !== rawNextSeq) dirty = true;
@@ -478,9 +474,6 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
       if (idx >= 0) state.records[idx] = stored;
       else state.records.push(stored);
       state.records.sort((a, b) => a.localSeq - b.localSeq);
-      if (state.records.length > DESKTOP_REMOTE_OUTBOX_MAX_ENTRIES) {
-        state.records.splice(0, state.records.length - DESKTOP_REMOTE_OUTBOX_MAX_ENTRIES);
-      }
       await atomicWriteJson(target.filePath, state);
       return structuredClone(stored);
     });
