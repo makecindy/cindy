@@ -140,6 +140,10 @@ class FakeBrowserWindow extends EventEmitter {
   }
 
   async loadURL(url: string): Promise<void> {
+    if (url === 'about:blank') {
+      FakeBrowserWindow.calls.push('loadURL:about:blank');
+      return;
+    }
     this.loadedUrl = url;
     FakeBrowserWindow.calls.push('loadURL');
     await FakeBrowserWindow.loadBehavior(this, url);
@@ -218,7 +222,7 @@ afterEach(async () => {
 });
 
 describe('htmlScreenshotRenderer security and Electron 42 lifecycle', () => {
-  it('hardcodes all Electron §3 security flags, never shows the window, and attaches debugger strictly after loadFile', async () => {
+  it('hardcodes all Electron §3 security flags and never shows the window', async () => {
     const out = await renderHtmlScreenshot({
       source: { kind: 'html', htmlBytes: Buffer.from('<h1>ok</h1>', 'utf8') },
       shots: [BASE_SHOT],
@@ -261,15 +265,43 @@ describe('htmlScreenshotRenderer security and Electron 42 lifecycle', () => {
     });
     expect(prefs.preload).toBeUndefined();
 
-    const loadIdx = FakeBrowserWindow.calls.indexOf('loadFile');
-    const attachIdx = FakeBrowserWindow.calls.indexOf('debugger.attach:1.3');
-    const emuIdx = FakeBrowserWindow.calls.indexOf('cdp:Emulation.setDeviceMetricsOverride');
-    expect(loadIdx).toBeGreaterThanOrEqual(0);
-    expect(attachIdx).toBeGreaterThan(loadIdx);
-    expect(emuIdx).toBeGreaterThan(attachIdx);
-
     const remaining = await fs.readdir(tempRoot);
     expect(remaining).toEqual([]);
+  });
+
+  it.each([
+    { source: { kind: 'html' as const, htmlBytes: Buffer.from('<h1>ok</h1>') }, navigation: 'loadFile' },
+    { source: { kind: 'loopback-url' as const, url: 'http://127.0.0.1:4173/' }, navigation: 'loadURL' },
+  ])('warms a blank renderer and applies first-shot settings before $navigation', async ({ source, navigation }) => {
+    const startupCalls: string[][] = [];
+    FakeBrowserWindow.loadBehavior = async () => {
+      startupCalls.push([...FakeBrowserWindow.calls]);
+      expect(FakeBrowserWindow.cdpCommands).toEqual([
+        {
+          method: 'Emulation.setDeviceMetricsOverride',
+          params: { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false },
+        },
+        {
+          method: 'Emulation.setEmulatedMedia',
+          params: { features: [{ name: 'prefers-color-scheme', value: 'dark' }] },
+        },
+      ]);
+    };
+
+    await renderHtmlScreenshot({
+      source,
+      shots: [{ ...BASE_SHOT, deviceScaleFactor: 2, colorScheme: 'dark' }],
+      timeoutMs: 10_000,
+      fontTimeoutMs: 2_000,
+    });
+
+    expect(startupCalls).toEqual([[
+      'loadURL:about:blank',
+      'debugger.attach:1.3',
+      'cdp:Emulation.setDeviceMetricsOverride',
+      'cdp:Emulation.setEmulatedMedia',
+      navigation,
+    ]]);
   });
 
   it('rejects non-loopback, file, and credentialed URLs before creating any BrowserWindow', async () => {

@@ -189,12 +189,7 @@ async function renderScreenshotOnce(
 
     const work = (async (): Promise<BrowserRenderScreenshotOutput> => {
       const failure = createWindowFailurePromise(target);
-
-      if (entryFilePath) {
-        await Promise.race([target.loadFile(entryFilePath), failure]);
-      } else {
-        await Promise.race([target.loadURL(loopbackUrl!.href), failure]);
-      }
+      await Promise.race([target.loadURL('about:blank'), failure]);
 
       const dbg = target.webContents.debugger;
       if (!dbg.isAttached()) {
@@ -234,6 +229,13 @@ async function renderScreenshotOnce(
           currentColorScheme = colorScheme;
         }
       };
+
+      await applyEmulation(firstShot.viewport, firstShot.deviceScaleFactor, firstShot.colorScheme);
+      if (entryFilePath) {
+        await Promise.race([target.loadFile(entryFilePath), failure]);
+      } else {
+        await Promise.race([target.loadURL(loopbackUrl!.href), failure]);
+      }
 
       const fontsReady = await Promise.race([
         waitForOffscreenFonts(target, input.fontTimeoutMs, log),
