@@ -154,7 +154,9 @@ import {
   findReceivedShare,
   findReceivedShareForExecution,
   providerShareAccessEpoch,
+  receivedShareCredentialTrustInfo,
   skipsReceivedShareCredentialConsent,
+  trustReceivedShareCredentialConsent,
 } from '../providerShareGuest';
 import { captureProviderMetadataContinuityScope } from '../providerMetadataContinuity';
 import {
@@ -1666,6 +1668,31 @@ describe('provider share guest routing', () => {
         retainedShareIds: new Set(['share-1']), isCurrent: () => true });
       expect(findReceivedShareForExecution('share-1')).not.toBeNull();
       expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+      expect(receivedShareCredentialTrustInfo('share:share-1')).toBeNull();
+      await expect(trustReceivedShareCredentialConsent('share:share-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
+    it('exposes verified trust metadata and persists share trust only while the share is active and confirmed', async () => {
+      state.received = [received('active')];
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('test');
+
+      expect(receivedShareCredentialTrustInfo('share:share-1')).toEqual({
+        ownerName: 'Magi',
+        providerLabel: 'Anthropic',
+      });
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+
+      await trustReceivedShareCredentialConsent('share:share-1');
+      await flushProviderShareGuestPrefs();
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(true);
+      expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);
+
+      state.received = [received('paused')];
+      await refreshReceivedShares('paused');
+      expect(receivedShareCredentialTrustInfo('share:share-1')).toBeNull();
+      await expect(trustReceivedShareCredentialConsent('share:share-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(trustReceivedShareCredentialConsent('not-a-share')).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
 
     it('survives a failed refresh and a pause, and goes away once the owner removed the share', async () => {

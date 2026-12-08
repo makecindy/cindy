@@ -2338,50 +2338,104 @@ describe('microphone-only mute', () => {
     f.controller.end();
   });
 
-  it('tracks realtime auto-reconnect progress with audio cues and falls back to error when exhausted', async () => {
-    const f = fixture();
-    await f.controller.start({
-      mode: 'realtime',
-      providerId: 'xd',
-      modelId: 'cindy/realtime',
-      protocol: 'openai-realtime',
-      voice: 'marin',
-    });
-    expect(f.controller.getSnapshot()).toMatchObject({
-      phase: 'listening',
-      reconnecting: null,
-      error: null,
-    });
+  it('keeps listening seamlessly on first reconnect attempt, escalates on subsequent retries, notifies on lost audio, and falls back to error when exhausted', async () => {
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => '' as never);
+    try {
+      const f = fixture();
+      await f.controller.start({
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: 'cindy/realtime',
+        protocol: 'openai-realtime',
+        voice: 'marin',
+      });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: null,
+        error: null,
+      });
 
-    f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 });
-    expect(f.controller.getSnapshot()).toMatchObject({
-      phase: 'connecting',
-      reconnecting: { attempt: 1, maxAttempts: 3 },
-      error: null,
-    });
-    expect(f.playCue).toHaveBeenNthCalledWith(1, 'connected');
-    expect(f.playCue).toHaveBeenNthCalledWith(2, 'disconnect');
-    expect(f.api.end).not.toHaveBeenCalled();
+      f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: null,
+        error: null,
+      });
+      expect(f.playCue).toHaveBeenCalledTimes(1);
+      expect(f.playCue).toHaveBeenNthCalledWith(1, 'connected');
+      expect(f.api.end).not.toHaveBeenCalled();
 
-    f.emit({ type: 'realtime-reconnecting', attempt: 2, maxAttempts: 3 });
-    expect(f.controller.getSnapshot().reconnecting).toEqual({ attempt: 2, maxAttempts: 3 });
-    expect(f.playCue).toHaveBeenCalledTimes(2);
+      f.emit({ type: 'realtime-reconnected' });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: null,
+        error: null,
+      });
+      expect(f.playCue).toHaveBeenCalledTimes(1);
 
-    f.emit({ type: 'realtime-reconnected' });
-    expect(f.controller.getSnapshot()).toMatchObject({
-      phase: 'listening',
-      reconnecting: null,
-      error: null,
-    });
-    expect(f.playCue).toHaveBeenNthCalledWith(3, 'reconnected');
+      f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 });
+      f.emit({ type: 'realtime-reconnecting', attempt: 2, maxAttempts: 3 });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: { attempt: 2, maxAttempts: 3 },
+        error: null,
+      });
+      expect(f.playCue).toHaveBeenNthCalledWith(2, 'disconnect');
 
-    f.emit({ type: 'error', text: '' });
-    expect(f.controller.getSnapshot()).toMatchObject({
-      phase: 'error',
-      error: 'connection',
-      reconnecting: null,
-    });
-    expect(f.playCue).toHaveBeenNthCalledWith(4, 'disconnect');
+      f.emit({ type: 'realtime-reconnecting', attempt: 3, maxAttempts: 3 });
+      expect(f.controller.getSnapshot().reconnecting).toEqual({ attempt: 3, maxAttempts: 3 });
+      expect(f.playCue).toHaveBeenCalledTimes(2);
+
+      f.emit({ type: 'realtime-reconnected' });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: null,
+        error: null,
+      });
+      expect(f.playCue).toHaveBeenNthCalledWith(3, 'reconnected');
+
+      f.emit({ type: 'realtime-reconnect-audio-lost' });
+      expect(infoSpy).toHaveBeenCalledWith('Connection restored. Repeat what you just said.');
+
+      f.emit({ type: 'error', text: '' });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'error',
+        error: 'connection',
+        reconnecting: null,
+      });
+      expect(f.playCue).toHaveBeenNthCalledWith(4, 'disconnect');
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
+
+  it('does not start idle exit countdown while seamlessly reconnecting in listening phase', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      await f.controller.start({
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: 'cindy/realtime',
+        protocol: 'openai-realtime',
+        voice: 'marin',
+      });
+      f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: null,
+      });
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+      expect(f.api.end).not.toHaveBeenCalled();
+
+      f.emit({ type: 'realtime-reconnected' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.controller.getSnapshot().exitCountdown?.reason).toBe('idle');
+      f.controller.end();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('recovers a stalled microphone in place without dropping the live call, and fails cleanly if recovery exhausts', async () => {
