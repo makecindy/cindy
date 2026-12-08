@@ -66,6 +66,28 @@ test('nested image label remains inside its enclosing Markdown link label', () =
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
 });
 
+test('unquoted Markdown and JSX text links remain excluded', () => {
+  for (const source of ['See [#4022](pr.md)', 'const view = <p>[#4022](pr.md)</p>;']) {
+    assert.deepEqual(matchBareColors(source), [], source);
+    assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
+  }
+});
+
+test('a completed non-link bracket cannot exempt a later color declaration', () => {
+  const source = "const css = `[data-x] { color: #fff; } .hint::after { content: '](help.md)'; }`;";
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const findings = inspect(`${renderer}components/Example.tsx`, source).filter(f => f.rule === 'bare-color');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].value, '#fff');
+  assert.equal(findings[0].disposition, 'block');
+});
+
+test('parentheses in a quoted Markdown title do not unbalance the destination', () => {
+  const source = `const label = '[#4022](pr.md "Open (draft")';`;
+  assert.deepEqual(matchBareColors(source), [], source);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
+});
+
 test('Markdown links in interpolated templates do not exempt executable style expressions', () => {
   const source = "const label = `[${render({ color: '#fff' })}](help.md)`;";
   assert.deepEqual(matchBareColors(source), ['#fff']);
@@ -781,5 +803,6 @@ test('plus-signed radii and Tailwind arbitrary properties are checked', () => {
   // The hyphenated form inside prose / embedded CSS strings stays a report.
   assert.deepEqual(run('const h = "CSS example: border-radius: 6px";'), ['report']);
 });
+
 
 
