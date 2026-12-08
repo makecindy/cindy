@@ -14595,6 +14595,7 @@
       "unavailableHint": "此机或今之运行环境暂不可用，请先设连接或系统授权。",
       "notOnThisComputer": "此机不可用",
       "empty_toolset": "今之运行环境无可用之内置器具。",
+      "mcpLoadFailed": "MCP 服务之目未能载入。",
       "empty_mcp": "尚未增自订 MCP 服务。",
       "empty_skill": "暂无可选之技艺。",
       "inputHandoff": {

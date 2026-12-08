@@ -14595,6 +14595,7 @@
       "unavailableHint": "このコンピューターまたは実行環境では利用できません。先に接続やシステム権限を設定してください。",
       "notOnThisComputer": "このコンピューターでは利用できません",
       "empty_toolset": "この実行環境には利用できる内蔵ツールがありません。",
+      "mcpLoadFailed": "MCP サーバーの一覧を読み込めませんでした。",
       "empty_mcp": "カスタム MCP サーバーはまだ追加されていません。",
       "empty_skill": "選択できるスキルはありません。",
       "inputHandoff": {

@@ -14798,6 +14798,7 @@
       "unavailableHint": "No disponible en esta computadora o destino de ejecución. Primero configura su conexión o acceso al sistema.",
       "notOnThisComputer": "No disponible en esta computadora",
       "empty_toolset": "No hay herramientas integradas disponibles en este destino de ejecución.",
+      "mcpLoadFailed": "No se pudo cargar la lista de servidores MCP.",
       "empty_mcp": "No se han agregado servidores MCP personalizados.",
       "empty_skill": "No hay habilidades disponibles para seleccionar.",
       "inputHandoff": {

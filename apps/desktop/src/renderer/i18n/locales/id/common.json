@@ -14648,6 +14648,7 @@
       "unavailableHint": "Belum tersedia di komputer ini atau di target eksekusi saat ini. Atur koneksi atau izin sistemnya dulu.",
       "notOnThisComputer": "Tidak tersedia di komputer ini",
       "empty_toolset": "Tidak ada alat bawaan yang tersedia di target eksekusi ini.",
+      "mcpLoadFailed": "Daftar server MCP gagal dimuat.",
       "empty_mcp": "Belum ada server MCP kustom yang ditambahkan.",
       "empty_skill": "Belum ada Skill yang bisa dipilih.",
       "inputHandoff": {

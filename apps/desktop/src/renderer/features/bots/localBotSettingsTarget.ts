@@ -40,25 +40,34 @@ async function loadCatalog(
   const session = await sessionService.get(bot.canonicalSessionId);
   if (!isCurrent()) return {};
   const maker = window.electronAPI.maker;
-  const mcpResult = await maker.listCustomMcpServers({
-    agentKind:
-      session.runtimePending?.profile.agentKind ??
-      session.runtimeEffective?.agentKind ??
-      dbToMakerEngineKind(session.agentKind),
-    botSessionId: bot.canonicalSessionId,
-    modelChain,
-  });
+  const [personalResult, routeResult] = await Promise.allSettled([
+    api().listSkills(bot.id),
+    maker.listCustomMcpServers({
+      agentKind:
+        session.runtimePending?.profile.agentKind ??
+        session.runtimeEffective?.agentKind ??
+        dbToMakerEngineKind(session.agentKind),
+      botSessionId: bot.canonicalSessionId,
+      modelChain,
+    }),
+  ]);
   if (!isCurrent()) return {};
-  const agentKind = mcpResult.agentKind;
-  if (!agentKind) throw new Error('Missing next-turn route');
+  const next: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> = {};
+  if (personalResult.status === 'fulfilled')
+    next.skill = personalResult.value.map((item) => ({
+      id: `personal:${item.slug}`, name: item.name, description: item.description || undefined,
+      available: item.enabled !== false, personal: true,
+    }));
+  if (routeResult.status === 'rejected' || !routeResult.value.agentKind) return next;
+  const mcpResult = routeResult.value;
+  const agentKind = routeResult.value.agentKind;
   const skillParams = {
     forceReload: true,
     workingDir: session.workingDir ?? undefined,
     remoteHostId: session.remoteHostId ?? undefined,
   };
   const skillEngines = mcpResult.engineKind ? [mcpResult.engineKind, agentKind] : [agentKind];
-  const results = await Promise.allSettled([
-    api().listSkills(bot.id),
+  const [toolsetResult, ...skillResults] = await Promise.allSettled([
     maker.plugins.list(session.workingDir ?? undefined, true, {
       botId: bot.id,
       agentKind,
@@ -66,8 +75,6 @@ async function loadCatalog(
     }),
     ...skillEngines.map((kind) => maker.listAgentSkills(kind, skillParams)),
   ] as const);
-  const [personalResult, toolsetResult, ...skillResults] = results;
-  const next: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> = {};
   const catalogs = skillResults.flatMap((result) =>
     result.status === 'fulfilled' && result.value.success ? [result.value.skills ?? []] : []);
   if (catalogs.length) {
@@ -78,19 +85,15 @@ async function loadCatalog(
       if (kept?.cindyOfficial && kept.enabled !== false && kept.runtimeStatus !== 'failed' && !item.cindyOfficial) continue;
       skillsByName.set(item.name, item);
     }
-    next.skill = [...skillsByName.values()].map((item) => ({
+    const sharedSkills = [...skillsByName.values()].map((item) => ({
       id: item.name,
       name: item.name,
       description: item.description,
       cindyOfficial: item.cindyOfficial,
       available: item.enabled !== false && item.runtimeStatus !== 'failed',
     }));
+    next.skill = [...(next.skill ?? []), ...sharedSkills];
   }
-  if (personalResult.status === 'fulfilled')
-    next.skill = [
-      ...personalResult.value.map((item) => ({ id: `personal:${item.slug}`, name: item.name, description: item.description || undefined, available: item.enabled !== false, personal: true })),
-      ...(next.skill ?? []),
-    ];
   next.mcp = mcpResult.servers.map((item) => ({ id: item.id, name: item.name, available: item.available === true }));
   if (toolsetResult.status === 'fulfilled')
     next.toolset = toolsetResult.value
