@@ -108,6 +108,29 @@ describe('native-binding', () => {
     } finally { denied.mockRestore(); await binding.close(); }
   });
 
+  it('cleans other writable macOS registrations when an owned manifest cannot be removed', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const host = 'com.example.browser';
+    const profiles = [profile, path.join(dir, 'second'), path.join(dir, 'third')];
+    for (const p of profiles.slice(1)) await fs.mkdir(p);
+    const [deniedFile, writableFile, foreignFile] = profiles.map(p => path.join(p, 'NativeMessagingHosts', host + '.json'));
+    const binding = createNativeBinding({ hostName: host, binaryDir, root, profiles, platform: 'darwin', arch: 'arm64' });
+    expect(await binding.install(18819, [EXT])).toEqual({ ok: true });
+    const foreign = JSON.stringify({ path: path.join(dir, 'new-owner') });
+    await fs.writeFile(foreignFile, foreign);
+    const remove = fs.rm;
+    const denied = vi.spyOn(fs, 'rm').mockImplementation(async (file, options) => {
+      if (file === deniedFile) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+      await remove(file, options);
+    });
+    try {
+      await binding.close();
+      await expect(fs.access(writableFile)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readFile(foreignFile, 'utf8')).toBe(foreign);
+      expect(await fs.readFile(deniedFile, 'utf8')).toBe(await fs.readFile(path.join(root, host + '.json'), 'utf8'));
+    } finally { denied.mockRestore(); }
+  });
+
   it('reports a busy registration as unavailable and installs after the lock is released', async () => {
     const { binaryDir, profile, root } = await fixture();
     const binding = createNativeBinding({ hostName: 'com.example.browser', binaryDir, root,

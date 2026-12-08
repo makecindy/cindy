@@ -281,6 +281,7 @@ $values = @(foreach ($key in $keys) {
       await fs.rm(registrationFile, { force: true });
       return;
     }
+    let registrationStillInUse = false;
     for (const profile of browserProfiles()) {
       const file = path.join(profile, 'NativeMessagingHosts', options.hostName + '.json');
       const registered = await fs.readFile(file, 'utf8').catch(() => null);
@@ -290,9 +291,15 @@ $values = @(foreach ($key in $keys) {
       } catch {
         target = null;
       }
-      if (target === ours) await fs.rm(file, { force: true });
+      if (target !== ours) continue;
+      try {
+        await fs.rm(file, { force: true });
+      } catch (error) {
+        if (platform !== 'darwin' || !isProfilePermissionError(error)) throw error;
+        registrationStillInUse = true;
+      }
     }
-    await fs.rm(registrationFile, { force: true });
+    if (!registrationStillInUse) await fs.rm(registrationFile, { force: true });
   }
 
   async function liveExtensionIds(ownPort: number, own: readonly string[]): Promise<string[]> {
