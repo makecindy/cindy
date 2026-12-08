@@ -6,7 +6,6 @@ export const PLUGIN_UI_MIN_CINDY_VERSION = '0.1.122-beta';
 export interface GhostUiResource {
   uri: string;
   file: string;
-  /** Optional package subdirectory containing the HTML and its local Desktop assets. */
   assetRoot?: string;
   csp?: { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
   prefersBorder?: boolean;

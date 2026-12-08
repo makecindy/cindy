@@ -125,7 +125,6 @@ describe('plugin virtual App server', () => {
       await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
         params: { protocolVersion: '2026-01-26', appInfo: { name: 'Named', version: '1' }, appCapabilities: {} } });
       const initial = await host.poll(caller, sessionId, document.viewId, 0);
-      // Only the local, opted-in View advertises static files in the SDK handshake.
       const initialized = initial.map(event => event.message).find(message => message && 'id' in message && message.id === 1);
       const capabilities = initialized && 'result' in initialized ? initialized.result.hostCapabilities : undefined;
       expect(capabilities).toBeDefined();

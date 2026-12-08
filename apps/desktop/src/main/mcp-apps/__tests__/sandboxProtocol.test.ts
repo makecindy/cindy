@@ -93,8 +93,6 @@ describe('MCP App local protocol isolation', () => {
     clearMcpAppDocuments();
     expect(dispose).toHaveBeenCalledOnce();
   });
-  // Unit: exercise the protocol handler and the Chromium frame gate with an actual package.
-  // The single-document tests do not cover a nested asset, a revoked request, or a page with no declaration.
   it('serves only bounded files from a declared directory to its current resource frame', async () => {
     const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'view-assets-'));
     try {
@@ -151,8 +149,6 @@ describe('MCP App local protocol isolation', () => {
       expect((await read('data.json')).status).toBe(404);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
-  // Unit: the fetch URL from an installed page is encoded. Exercise the production
-  // frame gate and disk lookup, including two spellings that may be distinct on disk.
   it('reads the exact asset name after decoding each URL segment once', async () => {
     const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'view-asset-names-'));
     try {

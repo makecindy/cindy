@@ -2202,7 +2202,6 @@
           "type": "string"
         },
         "assetRoot": {
-          "description": "Optional package subdirectory containing the HTML and its local Desktop assets.",
           "type": "string",
           "maxLength": 256,
           "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}(?:/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})*$",

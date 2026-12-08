@@ -611,7 +611,6 @@ export type GhostUiNeeds = {
 export type GhostUiResource = {
   uri: string;
   file: string;
-  /** Optional package subdirectory containing the HTML and its local Desktop assets. */
   assetRoot?: string;
   csp?: {
     connectDomains?: Array<string>;

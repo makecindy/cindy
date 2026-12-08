@@ -15,14 +15,11 @@ const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 export const assetPrefix = '/__cindy/assets/';
 
 function decodeAssetPath(pathname: string): string | undefined {
-  // A percent-encoded UTF-8 scalar uses at most 12 characters.
   if (pathname.length > 256 * 12) return;
   const segments = pathname.split('/').map(segment => decodeURIComponent(segment));
   for (const segment of segments) {
     if (segment.length > 64 || !/^[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd} ._-]*$/u.test(segment) ||
         /[. ]$|\p{Default_Ignorable_Code_Point}/u.test(segment)) return;
-    // Compare reserved names conservatively. Always look up the original spelling
-    // so filesystems that distinguish NFC and NFD can serve two distinct files.
     const name = segment.normalize('NFKC').toUpperCase();
     if (/^(?:MAIN\.JS|GHOST\.JSON)$|^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/.test(name)) return;
   }
@@ -30,7 +27,6 @@ function decodeAssetPath(pathname: string): string | undefined {
   return relative.length <= 256 ? relative : undefined;
 }
 
-/** One budget per local View. Reserve before allocating so parallel module loads share the limit. */
 export function createPluginAssets(directory: string, root: string, entry: string, htmlBytes: number, assertCurrent: () => Promise<void>) {
   const absoluteRoot = path.join(directory, root);
   let used = htmlBytes;

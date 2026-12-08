@@ -7,7 +7,7 @@ const src = new URL('../src/', import.meta.url);
 const revision = 'v3.3.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
-const publishedDeclaration = fileURLToPath(new URL('../author/v3.0.0/ghost.d.ts', import.meta.url));
+const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
 const program = ts.createProgram([
   ...['manifest.ts', 'recommendations.ts'].map(file => fileURLToPath(new URL(file, src))),
   publishedDeclaration,

@@ -2487,8 +2487,6 @@ describe('interactive page declarations', () => {
             file: 'ui/planner.html',
             csp: { connectDomains: ['https://api.example.com'] }
         }], tools: { help: { resourceUri: "ui://planner", visibility: ['model', 'app'] } } } } };
-  // Unit: a package directory changes how already-declared HTML is bundled. Keep the
-  // existing approval for this change alone, but still detect newly requested origins.
   it('validates a page asset directory without hiding other approval changes', () => {
     const page = base.mcpApps.ui.resources[0];
     const manifest = (assetRoot: string, connectDomains = page.csp.connectDomains) => ({
@@ -2503,9 +2501,6 @@ describe('interactive page declarations', () => {
     expect(pluginUiPermissionsExpand(manifest('ui', []), manifest('ui'))).toBe(true);
     expect(getPluginToolUi(base)?.resources[0]).toEqual(page);
   });
-  // Unit: the manifest validator must accept an explicitly declared origin without
-  // granting another protocol, host or port. Existing domain-only tests did not
-  // cover the loopback HTTP/WS grant that was rejected by hostname-only matching.
   it.each([
     { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'], allowed: true },
     { hosts: ['https://api.example.com:8443'], connectDomains: ['https://api.example.com:8443'], allowed: true },

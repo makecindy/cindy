@@ -1400,10 +1400,8 @@ export class McpAppsHost {
       throw new Error('MCP_APP_CARD_UNAVAILABLE');
   }
 
-  /** Main-only binding; package paths never enter the remote document descriptor. */
   localPackageAssets(viewId: string) { return this.views.get(viewId)?.assets; }
 
-  /** Called only by the local protocol after Chromium frame verification. */
   async readPluginFile(viewId: string, token: string, request: Request): Promise<Response> {
     const view = this.views.get(viewId);
     if (!view?.files) return new Response(null, { status: 404 });
