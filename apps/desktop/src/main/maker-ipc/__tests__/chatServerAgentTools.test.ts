@@ -1157,6 +1157,12 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       const [ct, st] = InMemoryTransport.createLinkedPair();
       try {
         await Promise.all([server.connect(st), client.connect(ct)]);
+        const description = await client.callTool({ name: 'list_tools', arguments: { name: 'send_group_message' } });
+        const [schema] = description.content as Array<{ text: string }>;
+        expect(JSON.parse(schema.text), entry).toMatchObject({ ok: true, tool: {
+          description: expect.stringContaining('as_teammate=true'),
+          inputSchema: { properties: { group_id: { type: 'string' }, mention_actor_ids: { type: 'array' }, as_teammate: { type: 'boolean' } } },
+        } });
         const result = await client.callTool({ name: 'call_tool', arguments: { name: 'send_group_message', args: {
           as_teammate: true, group_id: ROOM_BETA, text: 'Update', mention_actor_ids: [PEER_HUMAN_ID],
         } } });
