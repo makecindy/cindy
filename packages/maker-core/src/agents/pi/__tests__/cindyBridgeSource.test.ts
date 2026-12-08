@@ -721,6 +721,20 @@ describe('cindy-bridge extension source', () => {
     expect(sandbox.runtimeModelControl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       phase: 'payload', request: expect.objectContaining({ max_tokens: 384_000 }),
     }));
+    const signal = new AbortController().signal;
+    const geminiConfig = { maxOutputTokens: 8096, abortSignal: signal };
+    sandbox.runtimeModelControl = vi.fn(async () => ({ request: {
+      contents: [{ role: 'user', parts: [{ text: 'Folded context' }] }],
+      config: { maxOutputTokens: 8096, abortSignal: { invalid: true } },
+    } }));
+    const gemini = await callback({ payload: { contents: [], config: geminiConfig } }, {
+      ...ctx(1), model: { api: 'google-generative-ai', id: 'gemini-fixture', provider: 'fixture' },
+    });
+    expect(sandbox.runtimeModelControl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      phase: 'payload', request: { contents: [], config: { maxOutputTokens: 8096 } },
+    }));
+    expect(gemini.contents).toEqual([{ role: 'user', parts: [{ text: 'Folded context' }] }]);
+    expect((gemini.config as typeof geminiConfig).abortSignal).toBe(signal);
 
     sandbox.modelRequestControlActive = false;
     const call = (id: unknown, name: unknown) => ({ id, type: 'function', function: { name, arguments: '{}' } });
