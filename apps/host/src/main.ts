@@ -250,6 +250,7 @@ import { createHostProfile } from './ipc-bindings/profile.js';
 import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
+import { migrateAssembledBotResources } from './assembly/bot-resources.js';
 import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud.js';
 import { isCindyLearnSkillEnabled } from '../../desktop/src/main/skillhub/activationPreferences.js';
 import { getNewTaskDraftSelection } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
@@ -746,6 +747,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       modelAccess?.resumeAfterProfileHold();
       recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       notifyProfileWritable();
+      void migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
@@ -2023,6 +2025,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       payload: { sessionId, route },
     });
   });
+  if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
   hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
@@ -3002,6 +3005,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     captureGitlabCredentialReader: () => plugins?.captureGitlabCredentialReader() ?? null,
     serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
   },
+  botResources: { ...taskWriteAdmission, refreshRuntime: inputQueue.refreshCompanionResources },
   providerCustom: {
     ...hostProviderSettings,
     providerCustom: {
@@ -3056,6 +3060,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
   getGhostsIpcService: () => ghostsIpcService,
+  gitReview: { getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir) },
   worktreeWrites: {
     ...taskWriteAdmission,
     getLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
