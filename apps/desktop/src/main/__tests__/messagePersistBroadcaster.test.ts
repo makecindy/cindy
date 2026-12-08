@@ -1054,22 +1054,6 @@ describe('update_plan tool_use persistence', () => {
     expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
   });
 
-  it('does not persist an ACP update_plan snapshot: the plugin engine owns it', async () => {
-    noteSessionAgentKind(SESSION, 'acp');
-    onToolUseEvent(
-      SESSION,
-      {
-        toolUseId: 'plan:acp-1',
-        toolName: 'update_plan',
-        input: { plan: [{ step: 'ACP step', status: 'in_progress' }] },
-      },
-      null,
-    );
-    await flushWrites();
-
-    expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
-  });
-
   it('persists a Claude TodoWrite row so the panel lifecycle stays live', async () => {
     noteSessionAgentKind(SESSION, 'cc');
     onToolUseEvent(

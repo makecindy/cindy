@@ -1404,9 +1404,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
 
     if (scope === 'turn') {
-=======
-      const planUpdate = parseCodexPlanUpdate(data);
->>>>>>> upstream/main
+      const planUpdate = parseSessionPlanUpdate(data, agentMeta);
       const currentTurnAttemptToken = _turnAttemptTokenBySession.get(sessionId);
       const turnStartedAt =
         currentTurnAttemptToken !== undefined && currentTurnAttemptToken !== turnAttemptToken
