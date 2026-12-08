@@ -109,6 +109,8 @@ export function trimGroupReplyText(text: string, limit: number): string {
   const cut = parts.find((part, index) => part.bodyStart !== undefined
     && part.key < limit && (parts[index + 1]?.key ?? text.length) > limit);
   if (cut?.bodyStart === undefined) return text.slice(0, limit);
+  const bodyEnd = cut.bodyStart + cut.source.trimEnd().length;
+  if (cut.complete && bodyEnd <= limit) return text.slice(0, bodyEnd);
   const lastWholeLine = text.lastIndexOf('\n', limit - 2);
   return lastWholeLine >= cut.bodyStart ? text.slice(0, lastWholeLine + 1) + '?' : text.slice(0, cut.key);
 }

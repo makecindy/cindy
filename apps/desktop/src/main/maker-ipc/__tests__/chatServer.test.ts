@@ -3603,6 +3603,37 @@ describe('Chat Server result delivery and refresh', () => {
     expect([...doc.nodes.keys()]).toEqual(['send']);
   });
 
+  it.each([
+    ['```cindy-ui ', ' ```', 1],
+    ['~~~cindy-ui\n', '\r\n~~~', 1],
+    ['```cindy-ui ', ' ```', 2],
+  ])('delivers the complete rich body when only its closing fence crosses the cap (%j, %j, seq %d)', async (startFence, endFence, seq) => {
+    const content = { text: '' };
+    const operation = { seq, op: 'create', id: 'answer', kind: 'text', props: content };
+    content.text = 'a'.repeat(16_000 - startFence.length - JSON.stringify(operation).length);
+    const completeBody = startFence + JSON.stringify(operation);
+    const resultText = completeBody + endFence + '\n';
+    replyImages.mockResolvedValue({ text: resultText, attachments: [] });
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    const text = deliveries()[0][2].content[0].text;
+    const part = splitRichAnswer(text).find(part => part.kind === 'rich')!;
+    const doc = new RichAnswerStream().update(part.source, true);
+    expect(text).toBe(completeBody);
+    expect(text).toHaveLength(16_000);
+    expect(doc.issues).toBe(seq - 1);
+    expect(doc.nodes.get('answer')?.props.text).toBe(content.text);
+  });
+
+  it('drops an inline operation when its JSON crosses the reply cap', async () => {
+    const leadingText = 'Here is the summary.\n';
+    const operation = { seq: 1, op: 'create', id: 'answer', kind: 'text', props: { text: 'a'.repeat(16_000) } };
+    const resultText = leadingText + '```cindy-ui ' + JSON.stringify(operation) + ' ```';
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    expect(deliveries()[0][2].content[0].text).toBe(leadingText);
+  });
+
   it.each([undefined, 30_000, 120_000])('waits for PUT 429 cooldown %s before retrying the same reply', async delay => {
     replyImages.mockResolvedValue({ text: 'image', attachments: [replyImage] });
     await start();
@@ -4758,6 +4789,35 @@ describe('Chat Server result delivery and refresh', () => {
       const [delivery] = deliveries();
       expect(delivery[2].content).toEqual([{ type: 'text', text: 'My view.' }, processRecord]);
       expect(delivery[2]).not.toHaveProperty('continueDiscussion');
+    });
+
+    it('retains the rich fence after the prefix for a reply to several messages', async () => {
+      const planId = '80000000-0000-4000-8000-000000000001';
+      const source = message(execution.source_message_id, 'Write a report');
+      const noteId = '50000000-0000-4000-8000-000000000012';
+      const note = message(noteId, 'Add the conclusion', { seq: '2' });
+      const plan = { id: planId, revision: 1, source_message_id: source.id, organizer_id: botId,
+        creator_id: selfId, note_message_ids: [noteId], status: 'running', current_step: 0, kind: 'talk',
+        steps: [{ position: 0, botId, botName: 'Bot', task: 'report', status: 'running' }] };
+      singleSpeaker(route => {
+        if (route === '/executions/claim' && !claimed) {
+          claimed = true;
+          return { body: { execution: { ...execution, context_seq: '2', access_mode: 'owner', plan_id: planId, plan_step: 0 } } };
+        }
+        if (route.includes('/plans?ids=')) return { body: [plan] };
+        if (route.includes('/messages?all=true')) return { body: [note, source] };
+        if (route.endsWith('/messages/' + source.id)) return { body: source };
+        if (route.endsWith('/messages/' + note.id)) return { body: note };
+        return undefined;
+      });
+      const operation = JSON.stringify({ seq: 1, op: 'create', id: 'answer', kind: 'text', props: { text: 'Conclusion' } });
+      const resultText = '```cindy-ui ' + operation + ' ```';
+      await start();
+      await service.settleLaneTurn({ ...terminal, resultText });
+      const blocks = deliveries()[0][2].content;
+      expect(groupChatContract.readBotGroupQuote(blocks)?.messageId).toBe(noteId);
+      const text = blocks.find((block: { type: string }) => block.type === 'text').text;
+      expect(splitRichAnswer(text).find(part => part.kind === 'rich')?.source).toBe(operation);
     });
 
     it.each(['talk', 'work'] as const)('gives a %s step the context of its kind', async (kind) => {

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
+import { splitRichAnswer } from '@cindy/maker-shared/rich-answer';
 import {
   BOT_GROUP_ATTACHMENTS_MAX, botGroupProcessCard, buildBotGroupQuoteCard, isBotGroupNoReplyText, readBotGroupQuote,
   type BotGroupLocalFailureDiagnostic, type BotGroupRuntimeFailureCode,
@@ -249,8 +250,12 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
             if (quote) {
               if (multiple) {
                 const body = blocks.find(block => block.type === 'text');
-                if (body) body.text = trimGroupReplyText(t('bots.groupChat.assistant.replyingTo').replace(/{{(name|text)}}/g,
-                  (_, field: string) => field === 'name' ? quote.authorName : body.text), 16000);
+                if (body) {
+                  const replyText = contentText || body.text;
+                  const quotedText = splitRichAnswer(replyText)[0]?.kind === 'rich' ? '\n' + replyText : replyText;
+                  body.text = trimGroupReplyText(t('bots.groupChat.assistant.replyingTo').replace(/{{(name|text)}}/g,
+                    (_, field: string) => field === 'name' ? quote.authorName : quotedText), 16000);
+                }
               }
               const card = buildBotGroupQuoteCard(quote);
               if (Buffer.byteLength(JSON.stringify([card, ...blocks])) <= 64 * 1024) {
