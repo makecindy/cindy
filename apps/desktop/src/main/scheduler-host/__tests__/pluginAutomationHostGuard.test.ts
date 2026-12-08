@@ -106,6 +106,7 @@ it('gates the resident executor behind the same host check as fire', async () =>
     config: {} as never,
     signal,
   });
+  const selection = (isPrimary: boolean) => async () => ({ selected: true, isPrimary, deviceName: isPrimary ? 'This Mac' : 'Studio' });
 
   const offline = withPluginAutomationHost(runner);
   await offline.ensureResidentExecutor!(input({ primaryHostKey: 'public/cindy-house' }));
@@ -116,8 +117,29 @@ it('gates the resident executor behind the same host check as fire', async () =>
   await remote.ensureResidentExecutor!(input({ modelAgentDeviceId: 'studio' }));
   expect(started).not.toHaveBeenCalled();
 
-  await remote.ensureResidentExecutor!(input({ primaryHostKey: undefined }));
-  await remote.ensureResidentExecutor!(input({}));
+  const follower = withPluginAutomationHost(runner, () => ({ run: async () => ({ granted: true, validForMs: 60_000 }), read: selection(false) }));
+  await follower.ensureResidentExecutor!(input({}));
+  expect(started).not.toHaveBeenCalled();
+
+  const primary = withPluginAutomationHost(runner, () => ({ run: async () => ({ granted: true, validForMs: 60_000 }), read: selection(true) }));
+  await primary.ensureResidentExecutor!(input({}));
+  await primary.ensureResidentExecutor!(input({ primaryHostKey: undefined }));
   expect(started).toHaveBeenCalledTimes(2);
-  expect(released).toHaveBeenCalledTimes(2);
+  expect(released).toHaveBeenCalledTimes(3);
+});
+
+it('stops a local resident executor when the host lease is denied', async () => {
+  const fired = vi.fn(async () => ({ sessionId: 'synthetic' }));
+  const released = vi.fn(async () => {});
+  const guard = withPluginAutomationHost({ fire: fired, releaseResidentExecutor: released }, () => ({
+    run: async () => ({ granted: false }),
+    read: async () => ({ selected: true, isPrimary: false, deviceName: 'Studio' }),
+  }));
+
+  expect(await guard.fire({ ...schedule, lifecycle: 'resident' }, context())).toMatchObject({ skipped: true });
+  expect(released).toHaveBeenCalledOnce();
+
+  expect(await guard.fire({ ...schedule, lifecycle: 'oneshot' }, context())).toMatchObject({ skipped: true });
+  expect(released).toHaveBeenCalledOnce();
+  expect(fired).not.toHaveBeenCalled();
 });

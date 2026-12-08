@@ -35,7 +35,7 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
 
 import { useRuns } from '../hooks/useRuns';
-import { useResidentExecutor } from '../hooks/useResidentExecutor';
+import { useResidentExecutor, remoteResidentStatus } from '../hooks/useResidentExecutor';
 import { useSessionReferences } from '../hooks/useSessionReferences';
 import { cronToConfig, formatIntervalDuration, summarizeConfig } from '../lib/cronCodexPreset';
 import {
@@ -114,11 +114,13 @@ export function RunHistoryPane({
   const isRemote = Boolean(deviceId);
   const actionsDisabledByOffline = isRemote && !deviceOnline;
   const resident = s.lifecycle === 'resident';
-  const { status: residentStatus, restart: restartResident } = useResidentExecutor(
+  const remoteResident = isRemote ? remoteResidentStatus(s) : null;
+  const { status: localResidentStatus, restart: restartResident } = useResidentExecutor(
     s.id,
-    resident,
-    s.status === 'active' && !actionsDisabledByOffline,
+    resident && !isRemote,
+    s.status === 'active' && !actionsDisabledByOffline && !isRemote,
   );
+  const residentStatus = isRemote ? remoteResident : localResidentStatus;
   const pluginEngineIdentity = usePluginEngineIdentity(
     s.agentKind === 'acp' ? s.providerId : null,
     (s.modelAgentDeviceId || s.agentDeviceId || deviceId) || undefined,
@@ -612,7 +614,7 @@ export function RunHistoryPane({
               <Play size={12} strokeWidth={2.25} aria-hidden />
               <span>{t('scheduler.button.runNow')}</span>
             </Button>
-            {resident && (
+            {resident && !isRemote && (
               <ResidentRestartButton
                 status={residentStatus}
                 automationStatus={s.status}
@@ -800,6 +802,7 @@ export function RunHistoryPane({
           <ResidentExecutorPanel
             scheduleId={s.id}
             status={residentStatus}
+            logsAvailable={!isRemote}
             refreshKey={residentStatus
               ? `${residentStatus.startedAt ?? ''}:${residentStatus.restartCount}`
               : ''}

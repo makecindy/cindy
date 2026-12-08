@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Schedule } from '@cindy/maker-scheduler';
+import type { RemoteSchedule } from '@cindy/maker-shared';
 import type {
   ResidentExecutorState,
   ResidentExecutorStatus,
@@ -66,22 +68,32 @@ export function useResidentExecutor(scheduleId: string, resident: boolean, enabl
   return { status, refresh, restart };
 }
 
+function sameStates(
+  previous: Map<string, ResidentExecutorState>,
+  entries: ReadonlyArray<readonly [string, ResidentExecutorState]>,
+): boolean {
+  if (previous.size !== entries.length) return false;
+  return entries.every(([id, state]) => previous.get(id) === state);
+}
+
 export function useResidentStates(
   schedules: ReadonlyArray<{ id: string; lifecycle?: 'oneshot' | 'resident'; status: string }>,
 ): Map<string, ResidentExecutorState> {
-  const ids = useMemo(
+  const idsKey = useMemo(
     () =>
       schedules
         .filter((s) => s.lifecycle === 'resident' && s.status === 'active')
         .map((s) => s.id)
-        .sort(),
+        .sort()
+        .join('\n'),
     [schedules],
   );
   const [states, setStates] = useState<Map<string, ResidentExecutorState>>(() => new Map());
 
   useEffect(() => {
+    const ids = idsKey ? idsKey.split('\n') : [];
     if (ids.length === 0) {
-      setStates(new Map());
+      setStates((previous) => (previous.size === 0 ? previous : new Map()));
       return;
     }
     let alive = true;
@@ -96,7 +108,8 @@ export function useResidentStates(
           ),
         ),
       ).then((entries) => {
-        if (alive) setStates(new Map(entries));
+        if (!alive) return;
+        setStates((previous) => (sameStates(previous, entries) ? previous : new Map(entries)));
       });
     };
     load();
@@ -105,7 +118,21 @@ export function useResidentStates(
       alive = false;
       clearInterval(timer);
     };
-  }, [ids]);
+  }, [idsKey]);
 
   return states;
+}
+
+export function remoteResidentStatus(schedule: Schedule): ResidentExecutorStatus | null {
+  const snapshot = (schedule as Schedule & { residentExecutor?: RemoteSchedule['residentExecutor'] })
+    .residentExecutor;
+  if (!snapshot || typeof snapshot.state !== 'string') return null;
+  return {
+    state: snapshot.state,
+    startedAt: typeof snapshot.startedAt === 'number' ? snapshot.startedAt : null,
+    restartCount: typeof snapshot.restartCount === 'number' ? snapshot.restartCount : 0,
+    memoryMb: null,
+    lastError: null,
+    pid: null,
+  };
 }

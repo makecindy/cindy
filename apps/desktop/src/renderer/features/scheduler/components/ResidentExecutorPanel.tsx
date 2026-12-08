@@ -14,10 +14,12 @@ export function ResidentExecutorPanel({
   scheduleId,
   status,
   refreshKey,
+  logsAvailable = true,
 }: {
   scheduleId: string;
   status: ResidentExecutorStatus | null;
   refreshKey?: string;
+  logsAvailable?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -98,17 +100,19 @@ export function ResidentExecutorPanel({
           </span>
         )}
         <div className="ml-auto">
-          <Button
-            variant="secondary"
-            size="xs"
-            compact
-            type="button"
-            aria-expanded={open}
-            onClick={toggleLog}
-          >
-            {open ? <ChevronDown size={12} strokeWidth={2} /> : <ChevronRight size={12} strokeWidth={2} />}
-            {open ? t('scheduler.resident.logHide') : t('scheduler.resident.logShow')}
-          </Button>
+          {logsAvailable && (
+            <Button
+              variant="secondary"
+              size="xs"
+              compact
+              type="button"
+              aria-expanded={open}
+              onClick={toggleLog}
+            >
+              {open ? <ChevronDown size={12} strokeWidth={2} /> : <ChevronRight size={12} strokeWidth={2} />}
+              {open ? t('scheduler.resident.logHide') : t('scheduler.resident.logShow')}
+            </Button>
+          )}
         </div>
       </div>
       {note && (
@@ -119,7 +123,7 @@ export function ResidentExecutorPanel({
           {note}
         </p>
       )}
-      {open && (
+      {logsAvailable && open && (
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-11 font-medium text-[var(--text-secondary)]">

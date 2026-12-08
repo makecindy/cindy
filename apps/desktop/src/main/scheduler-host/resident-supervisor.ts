@@ -66,6 +66,7 @@ export interface ResidentSupervisorDeps {
   readProcessStartTime?: (pid: number) => Promise<number | null>;
   killProcessTree?: (pid: number) => void;
   isPassive?: () => boolean;
+  authorizeStart?: (schedule: Schedule) => Promise<boolean>;
 }
 
 interface PendingEvent {
@@ -124,6 +125,10 @@ function codeError(code: string, message: string): Error {
   const error = new Error(message) as Error & { code: string };
   error.code = code;
   return error;
+}
+
+function isHostNotAuthorized(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'RESIDENT_HOST_NOT_AUTHORIZED';
 }
 
 export class ResidentSupervisor {
@@ -554,6 +559,25 @@ export class ResidentSupervisor {
     if (!inst.schedule.workingDir?.trim()) throw new Error('持续运行脚本需要本机项目工作目录');
 
     if (inst.stopping || !inst.desired) throw abortError();
+    if (this.deps.authorizeStart) {
+      const allowed = await this.deps.authorizeStart(inst.schedule).catch(() => false);
+      if (!allowed) {
+        const message = '当前电脑不是该自动化的执行电脑';
+        const error = codeError('RESIDENT_HOST_NOT_AUTHORIZED', message);
+        inst.desired = false;
+        inst.stopping = true;
+        inst.state = 'stopped';
+        inst.lastError = message;
+        this.settleReady(inst, error);
+        if (inst.generation > 0) {
+          await this.flushLease(inst, { state: 'stopped', pid: null, startedAt: null, lastError: message })
+            .catch(() => undefined);
+        }
+        throw error;
+      }
+      if (inst.starting) return inst.starting;
+      if (inst.stopping || !inst.desired) throw abortError();
+    }
     const job = (async () => {
       const lease = await this.deps.leaseStore.takeover(inst.schedule.id, this.now());
       if (inst.stopping || !inst.desired) throw abortError();
@@ -802,11 +826,12 @@ export class ResidentSupervisor {
       this.finalizeCapabilityCalls(pending.capabilityRunId);
     }
     if (inst.stopping) {
-      inst.state = 'stopped';
+      const completed = inst.state === 'completed';
+      inst.state = completed ? 'completed' : 'stopped';
       this.settleReady(inst);
       const waiters = inst.releaseWaiters.splice(0);
       for (const waiter of waiters) waiter();
-      void this.flushLease(inst, { state: 'stopped', pid: null, startedAt: null });
+      void this.flushLease(inst, { state: completed ? 'completed' : 'stopped', pid: null, startedAt: null });
       return;
     }
     if (inst.state === 'completed') {
@@ -884,6 +909,7 @@ export class ResidentSupervisor {
           scheduleId: inst.schedule.id,
           error: inst.lastError,
         });
+        if (isHostNotAuthorized(error)) return;
         if (inst.restartScheduledGeneration === inst.generation || inst.state === 'circuit_open') return;
         if (!inst.everReady && inst.restartCount === 0) {
           this.openCircuit(inst, inst.lastError, true);
@@ -920,6 +946,8 @@ export class ResidentSupervisor {
   private async stopInstance(inst: Instance, signal: AbortSignal, graceMs: number): Promise<void> {
     this.clearBackoff(inst);
     this.clearStartDeadline(inst);
+    const completed = inst.state === 'completed';
+    const settledState = completed ? 'completed' : 'stopped';
     let executor = inst.executor;
     if (!executor && inst.starting) {
       await Promise.race([
@@ -930,16 +958,18 @@ export class ResidentSupervisor {
       if (executor && !executor.hasExited) executor.sendStop('release');
     }
     if (!executor || executor.hasExited) {
-      inst.state = 'stopped';
+      inst.state = settledState;
       inst.pid = null;
       if (inst.generation > 0) {
-        await this.flushLease(inst, { state: 'stopped', pid: null, startedAt: null });
+        await this.flushLease(inst, { state: settledState, pid: null, startedAt: null });
       }
       this.settleReady(inst, new Error('执行体已停止'));
       return;
     }
-    inst.state = 'stopping';
-    await this.flushLease(inst, { state: 'stopping' });
+    if (!completed) {
+      inst.state = 'stopping';
+      await this.flushLease(inst, { state: 'stopping' });
+    }
     executor.sendStop('release');
     const exited = await this.raceRelease(inst, signal, graceMs);
     if (!exited) {
@@ -952,12 +982,12 @@ export class ResidentSupervisor {
         });
       }
     }
-    inst.state = 'stopped';
+    inst.state = settledState;
     inst.pid = null;
     inst.startedAt = null;
     this.settleReady(inst, new Error('执行体已停止'));
     if (inst.generation > 0) {
-      await this.flushLease(inst, { state: 'stopped', pid: null, startedAt: null });
+      await this.flushLease(inst, { state: settledState, pid: null, startedAt: null });
     }
   }
 
@@ -1069,6 +1099,7 @@ export class ResidentSupervisor {
       if (inst.state === 'circuit_open' && !inst.hardCircuit && inst.circuitUntil !== null &&
         now >= inst.circuitUntil && inst.desired && !inst.stopping && !this.shuttingDown) {
         void this.startInstance(inst).catch(error => {
+          if (isHostNotAuthorized(error)) return;
           if (!inst.desired || inst.stopping || this.shuttingDown) {
             inst.state = 'stopped';
             inst.lastError = null;

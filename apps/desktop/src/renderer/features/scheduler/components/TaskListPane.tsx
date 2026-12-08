@@ -21,7 +21,7 @@ import { useProjectLabel } from '../hooks/useProjectLabel';
 import type { SchedulerRuntimeSnapshot } from '@cindy/maker-scheduler';
 
 import { TaskListCell } from './TaskListCell';
-import { useResidentStates } from '../hooks/useResidentExecutor';
+import { useResidentStates, remoteResidentStatus } from '../hooks/useResidentExecutor';
 import { STATUS_VALUES, type StatusFilter } from '../lib/statusFilter';
 import {
   LOCAL_SCHEDULE_DEVICE,
@@ -448,7 +448,9 @@ export function TaskListPane({
                       }
                       queuedForSession={queuedSet?.has(s.id) ?? false}
                       deferredForSession={deferredMap?.get(s.id)}
-                      residentState={item.deviceId ? undefined : residentStates.get(s.id)}
+                      residentState={item.deviceId
+                        ? remoteResidentStatus(s)?.state
+                        : residentStates.get(s.id)}
                     />
                   </li>
                 );

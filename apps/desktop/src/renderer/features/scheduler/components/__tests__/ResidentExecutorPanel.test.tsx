@@ -72,6 +72,12 @@ describe('ResidentExecutorPanel', () => {
     }
   });
 
+  it('hides the log control when logs only exist on another computer', () => {
+    render(<ResidentExecutorPanel scheduleId="s1" status={status({})} logsAvailable={false} />);
+    expect(screen.getByText('scheduler.resident.state.running')).toBeTruthy();
+    expect(screen.queryByText('scheduler.resident.logShow')).toBeNull();
+  });
+
   it('reads the log only on demand, caps it at 200 lines and marks restarts', async () => {
     const lines = Array.from({ length: 201 }, (_, index) => `line-${index}`);
     const residentLog = stubLog(async () => ({ lines, restartMarkers: [{ afterLine: 1, count: 2 }] }));

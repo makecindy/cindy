@@ -508,6 +508,37 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(fakes).toHaveLength(1);
   });
 
+  it('keeps the completed state and logs when a finished schedule is retired', async () => {
+    const { supervisor, fakes, leaseStore } = harness({ fake: { ready: true } });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    const options = (fakes[0]!.executor as unknown as { options: ResidentExecutorOptions }).options;
+    options.onComplete({ type: 'complete', protocol: 'cindy-script/1', resultText: '任务完成' });
+
+    const released = supervisor.release({ schedule: { ...input, status: 'expired' }, signal: signal() });
+    await vi.advanceTimersByTimeAsync(10);
+    await released;
+
+    expect(supervisor.statusFor(input.id).state).toBe('completed');
+    expect(leaseStore.rows.get(input.id)?.state).toBe('completed');
+    expect(supervisor.logTailFor(input.id)).not.toBeNull();
+  });
+
+  it('refuses to start an executor on a computer that does not own the automation host', async () => {
+    const { supervisor, fakes } = harness({
+      fake: { ready: true },
+      supervisor: { authorizeStart: async () => false },
+    });
+    const input = schedule();
+    await expect(supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    })).rejects.toThrow('执行电脑');
+    expect(fakes).toHaveLength(0);
+    expect(supervisor.statusFor(input.id).state).toBe('stopped');
+  });
+
   it('stops itself when a newer generation took over the lease', async () => {
     const { supervisor, leaseStore, fakes } = harness({ fake: { ready: true } });
     const input = schedule();

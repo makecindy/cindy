@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FireContext, Schedule, ScheduleRunner } from '@cindy/maker-scheduler';
 import type { PluginAutomationHostCheck, PreRunHookRunResult } from '@cindy/maker-scheduler/types';
 
-interface Account {
+export interface Account {
   readonly deviceId?: string;
   read?(signal?: AbortSignal): Promise<{ selected: boolean; isPrimary: boolean; deviceName: string | null }>;
   run(action: 'acquire' | 'renew' | 'release', runId: string, signal?: AbortSignal): Promise<{ granted?: boolean; validForMs?: number }>;
@@ -31,6 +31,12 @@ export async function skipPrimaryHostRun(ctx: FireContext, resultText: string, s
   return { skipped: true, sessionId, resultText };
 }
 
+export async function isPrimaryAutomationHost(account: Account | undefined): Promise<boolean> {
+  if (!account?.read) return false;
+  const selection = await account.read().catch(() => null);
+  return Boolean(selection?.selected && selection.isPrimary);
+}
+
 export function withPluginAutomationHost(runner: ScheduleRunner, accountFor?: (key: string) => Account): ScheduleRunner {
   const ensure = runner.ensureResidentExecutor;
   const release = runner.releaseResidentExecutor;
@@ -40,13 +46,21 @@ export function withPluginAutomationHost(runner: ScheduleRunner, accountFor?: (k
     if (!accountFor || modelDeviceId || (schedule.targetSessionId && !schedule.persistentSession)) {
       return skipPrimaryHostRun(ctx, 'This automation needs its selected execution computer.');
     }
-    return runOnPrimary(runner, schedule, ctx, accountFor(schedule.primaryHostKey));
+    const result = await runOnPrimary(runner, schedule, ctx, accountFor(schedule.primaryHostKey));
+    if (result.skipped && schedule.lifecycle === 'resident') {
+      await release?.({ schedule, signal: ctx.signal }).catch(() => undefined);
+    }
+    return result;
   } };
   if (ensure) {
     guarded.ensureResidentExecutor = async input => {
       const { schedule } = input;
       const modelDeviceId = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
       if (schedule.primaryHostKey && (!accountFor || modelDeviceId || (schedule.targetSessionId && !schedule.persistentSession))) {
+        await release?.({ schedule, signal: input.signal });
+        return;
+      }
+      if (schedule.primaryHostKey && !(await isPrimaryAutomationHost(accountFor?.(schedule.primaryHostKey)))) {
         await release?.({ schedule, signal: input.signal });
         return;
       }
