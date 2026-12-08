@@ -157,13 +157,18 @@ export interface ParkedEngineSession {
   watermarkRowid: number;
   parkedContextTokens?: number | null;
   parkedProviderId?: string | null;
+  parkedNativeResumeSupported?: boolean;
 }
 
 export async function findParkedEngineSession(
   sessionId: string,
-  targetDbKind: 'cc' | 'codex' | 'pi',
+  targetDbKind: DbEngineKind,
   fromAgentDeviceId?: string | null,
+  targetProviderId?: string | null,
 ): Promise<ParkedEngineSession | null> {
+  if (targetDbKind === 'acp' && (typeof targetProviderId !== 'string' || targetProviderId.length === 0)) {
+    return null;
+  }
   const db = getDbClient().drizzle;
   const [sessRow] = await db
     .select({ clearedAt: sessions.clearedAt })
@@ -204,13 +209,17 @@ export async function findParkedEngineSession(
       toAgentDeviceId?: unknown;
       fromContextTokens?: unknown;
       fromProviderId?: unknown;
+      fromNativeResumeSupported?: unknown;
     };
     try {
       parsed = JSON.parse(row.content) as typeof parsed;
     } catch {
       continue;
     }
-    if (parsed.fromAgentKind !== targetDbKind) {
+    const matchesTarget = targetDbKind === 'acp'
+      ? parsed.fromAgentKind === 'acp' && parsed.fromProviderId === targetProviderId
+      : parsed.fromAgentKind === targetDbKind;
+    if (!matchesTarget) {
       if (parsed.toAgentDeviceId !== undefined) deviceMovedAfterBoundary = true;
       continue;
     }
@@ -233,6 +242,9 @@ export async function findParkedEngineSession(
     ) {
       return null;
     }
+    if (parsed.fromNativeResumeSupported === false) {
+      return null;
+    }
     if (typeof parsed.fromSdkSessionId !== 'string' || parsed.fromSdkSessionId.length === 0) {
       return null;
     }
@@ -248,12 +260,17 @@ export async function findParkedEngineSession(
         : typeof parsed.fromProviderId === 'string'
           ? parsed.fromProviderId
           : undefined;
+    const parkedNativeResumeSupported =
+      typeof parsed.fromNativeResumeSupported === 'boolean'
+        ? parsed.fromNativeResumeSupported
+        : undefined;
     return {
       sdkSessionId: parsed.fromSdkSessionId,
       watermarkCreatedAt: row.createdAt,
       watermarkRowid: row.rowid,
       ...(parkedContextTokens !== undefined ? { parkedContextTokens } : {}),
       ...(parkedProviderId !== undefined ? { parkedProviderId } : {}),
+      ...(parkedNativeResumeSupported !== undefined ? { parkedNativeResumeSupported } : {}),
     };
   }
   return null;

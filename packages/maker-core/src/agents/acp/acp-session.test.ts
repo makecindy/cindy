@@ -7565,4 +7565,47 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(session.isTurnRunning()).toBe(false);
     await session.close();
   });
+
+  it('reports ACP resume support on open and marks unsupported resume probes false without leaking transport', async () => {
+    const observed: Array<[string, boolean]> = [];
+    const makeEngine = (agent: FakeAgent) => new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      observeResumeSupport: (harnessKey, supported) => { observed.push([harnessKey, supported]); },
+      endpoints: { connect: async () => agent.transport },
+    });
+
+    const loadAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      handlers: { 'session/load': () => ({}) },
+    });
+    const loadSession = await makeEngine(loadAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy', resumeSessionId: 'parked-1',
+    });
+    expect(loadSession.id).toBe('parked-1');
+    await loadSession.close();
+
+    const noResumeAgent = createFakeAgent({ agentCapabilities: { loadSession: false } });
+    const freshSession = await makeEngine(noResumeAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:ephemeral:e1',
+    });
+    await freshSession.close();
+
+    const probeAgent = createFakeAgent({ agentCapabilities: { loadSession: false } });
+    await expect(makeEngine(probeAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:ephemeral:e1', resumeSessionId: 'stale-1',
+    })).rejects.toSatisfy((error: unknown) => {
+      const cause = error instanceof AgentStartupStoppedError ? error.cause : error;
+      return cause instanceof AcpResumeUnavailableError && cause.why === 'unsupported';
+    });
+
+    expect(observed).toEqual([
+      ['agy:agy', true],
+      ['ephemeral:e1', false],
+      ['ephemeral:e1', false],
+    ]);
+  });
 });
