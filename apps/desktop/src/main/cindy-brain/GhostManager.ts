@@ -84,7 +84,7 @@ import {
   resolveGhostContentPathSync,
   type GhostDirEntryKind,
 } from './ghostContentTree.js';
-import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import { readBoundedFileNoFollowSync, readBoundedFileNoFollowSyncWithStat } from '../utils/readBoundedFile.js';
 import { buildCompactIconDataUrl, compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 import { checkSkillMdConsistency } from './skillSlot.js';
 import {
@@ -93,6 +93,7 @@ import {
   findBlockingInstance,
   findInstanceByContentRelId,
   findReusableInstance,
+  parsePluginInstanceRegistryDocument,
   pluginInstanceRegistryPath,
   reconcileInstanceReceipt,
   type InstanceConfirmationEvidence,
@@ -385,6 +386,7 @@ export interface GhostManagerOptions {
 const TRANSIENT_RENAME_ERROR_CODES: ReadonlySet<string> = new Set(['EPERM', 'EBUSY', 'EACCES']);
 export const DEFAULT_RENAME_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 3000, 3000];
 const MANAGED_ROOT_RECHECK_MS = 1000;
+const MAX_REGISTRY_READ_BYTES = 0x7fff_ffff;
 
 export const RENAME_RETRY_EXHAUSTED_HINT = '文件可能被安全软件或其它程序占用,请稍后重试';
 
@@ -2107,16 +2109,12 @@ export class GhostManager {
   }
 
   private isDisabledMarkerPresentSync(dir: string): boolean {
-    return this.readDisabledMarkerPresenceSync(dir) ?? true;
-  }
-
-  private readDisabledMarkerPresenceSync(dir: string): boolean | null {
     const marker = path.join(dir, DISABLED_MARKER_FILE);
     try {
       classifyGhostDirEntrySync(marker);
       return true;
     } catch (error) {
-      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? false : null;
+      return (error as NodeJS.ErrnoException).code !== 'ENOENT';
     }
   }
 
@@ -2660,20 +2658,39 @@ export class GhostManager {
       const mutation = this.mutationTail;
       const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
       if (this.activeMutationContext || this.ownerContextKeyForRoots(contentRoot, stateRoot) !== owner) return null;
-      const registryFile = pluginInstanceRegistryPath(stateRoot);
-      const readVersion = (file: string, isDirectory: boolean) => {
-        const stat = fs.lstatSync(file, { bigint: true });
-        if (stat.ino === 0n || !(isDirectory ? stat.isDirectory() : stat.isFile())) {
-          throw new Error('Unable to verify Ghost roster identity');
-        }
-        return [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs, stat.mtimeNs, stat.size].join(':');
+      type EntryKind = 'directory' | 'file' | 'marker';
+      const inputs: Array<{ file: string; kind: EntryKind; version: string | null }> = [];
+      const versionOf = (stat: fs.BigIntStats) => {
+        if (stat.ino === 0n) throw new Error('Unable to verify Ghost roster identity');
+        return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(':');
       };
-      const inputs = [
-        { file: registryFile, isDirectory: false },
-        { file: contentRoot, isDirectory: true },
-        { file: stateRoot, isDirectory: true },
-      ].map(input => ({ ...input, version: readVersion(input.file, input.isDirectory) }));
-      const read = createPluginInstanceRegistryStore(registryFile).read();
+      const readVersion = (file: string, kind: EntryKind) => {
+        let stat: fs.BigIntStats;
+        try {
+          stat = fs.lstatSync(file, { bigint: true });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw error;
+        }
+        if ((kind === 'directory' && !stat.isDirectory()) || (kind === 'file' && !stat.isFile())) {
+          throw new Error('Unable to verify Ghost roster entry type');
+        }
+        return versionOf(stat);
+      };
+      const observePath = (file: string, kind: EntryKind) => {
+        const version = readVersion(file, kind);
+        inputs.push({ file, kind, version });
+        return version;
+      };
+      const observeFile = (file: string, stat: fs.BigIntStats) => {
+        inputs.push({ file, kind: 'file', version: versionOf(stat) });
+      };
+      if (observePath(contentRoot, 'directory') === null || observePath(stateRoot, 'directory') === null) return null;
+      const registryFile = pluginInstanceRegistryPath(stateRoot);
+      const registry = readBoundedFileNoFollowSyncWithStat(registryFile, MAX_REGISTRY_READ_BYTES, { containWithin: stateRoot });
+      if (!registry) return null;
+      observeFile(registryFile, registry.stat);
+      const read = parsePluginInstanceRegistryDocument(JSON.parse(registry.bytes.toString('utf8')));
       if (read.kind !== 'ok' || !read.registry.census) return null;
       const installed = Object.values(read.registry.instances).filter(record => record.active);
       const installedIds = new Set(installed.map(record => record.contentRelId));
@@ -2684,19 +2701,18 @@ export class GhostManager {
         const relId = record.contentRelId;
         const identity = parsePluginInstallRelId(relId);
         if (identity?.ghostId !== record.ghostId || !assertManagedPluginParentSync(contentRoot, relId)
-          || receipts.readPendingMutationSync(relId).state !== 'missing') return null;
+          || observePath(receipts.pendingMutationPath(relId), 'marker') !== null) return null;
         const dir = path.join(contentRoot, relId);
-        inputs.push({ file: dir, isDirectory: true, version: readVersion(dir, true) });
-        const approval = this.readApproval(relId, () => receipts.read(relId));
+        if (observePath(dir, 'directory') === null) return null;
+        const approval = this.readApproval(relId, () => receipts.read(relId, observeFile));
         if (approval.state !== 'approved' || approval.receipt.id !== record.ghostId
           || approval.receipt.revision !== record.receiptRevision) return null;
-        const disabled = this.readDisabledMarkerPresenceSync(dir);
-        if (disabled === null) return null;
+        const disabled = observePath(path.join(dir, DISABLED_MARKER_FILE), 'marker') !== null;
         const { manifest, enabled } = approval.receipt;
         states.push({ id: manifest.id, name: manifest.name, enabled: enabled && !disabled && !findFeatureRetirement(manifest) });
       }
       const roots = this.resolvePhysicalRoots(true);
-      if (inputs.some(input => readVersion(input.file, input.isDirectory) !== input.version)
+      if (inputs.some(input => readVersion(input.file, input.kind) !== input.version)
         || this.mutationTail !== mutation || this.ownerContextKey !== owner
         || this.ownerContextKeyForRoots(roots.contentRoot, roots.stateRoot) !== owner) return null;
       return states;

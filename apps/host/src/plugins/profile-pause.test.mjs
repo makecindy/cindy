@@ -1328,6 +1328,7 @@ async function scheduleGhostFixture(t) {
     owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal,
   }).statuses;
   const initial = statuses();
+  assert.equal(initial.length, 7);
   assert.deepEqual(initial.find(status => status.capability === 'feishu.read'), { capability: 'feishu.read', state: 'ok' });
   assert.deepEqual(initial.find(status => status.capability === 'jira.read'),
     { capability: 'jira.read', state: 'ghost-missing', ghostName: 'xd-atlassian' });
@@ -1335,7 +1336,10 @@ async function scheduleGhostFixture(t) {
   for (const method of ['list', 'listAsync', 'listReadOnly', 'ensureNamespaceMigrationCensus']) {
     t.mock.method(f.manager, method, () => assert.fail('status must not scan or rebuild the registry'));
   }
-  return { ...f, registry, statuses };
+  const segments = installedGhostPhysicalRelId(f.installed).split('/');
+  const receipt = path.join(path.dirname(registry), ...segments.slice(0, -1), `${segments.at(-1)}.json`);
+  const marker = path.join(f.installed.dir, '.disabled');
+  return { ...f, registry, receipt, marker, statuses };
 }
 
 for (const schemaVersion of [1, 2]) {
@@ -1360,11 +1364,10 @@ test('schedule Ghost status is empty if the registry file is missing', async t =
 
 test('schedule Ghost status is empty if the disabled marker point read fails with EIO', async t => {
   const f = await scheduleGhostFixture(t);
-  const marker = path.join(f.installed.dir, '.disabled');
   const lstat = syncFs.lstatSync;
   let hit = false;
   t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
-    if (name === marker) {
+    if (name === f.marker) {
       hit = true;
       throw Object.assign(new Error('injected marker read failure'), { code: 'EIO' });
     }
@@ -1376,11 +1379,10 @@ test('schedule Ghost status is empty if the disabled marker point read fails wit
 
 test('schedule Ghost status is empty if the owner generation changes during a point read', async t => {
   const f = await scheduleGhostFixture(t);
-  const marker = path.join(f.installed.dir, '.disabled');
   const lstat = syncFs.lstatSync;
   let hit = false;
   t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
-    if (name === marker && !hit) {
+    if (name === f.marker && !hit) {
       hit = true;
       commitVolatileAppSession('local', null, true);
     }
@@ -1392,13 +1394,11 @@ test('schedule Ghost status is empty if the owner generation changes during a po
 
 test('schedule Ghost status is empty if the install receipt point read fails with EIO', async t => {
   const f = await scheduleGhostFixture(t);
-  const segments = installedGhostPhysicalRelId(f.installed).split('/');
-  const receipt = path.join(path.dirname(f.registry), ...segments.slice(0, -1), `${segments.at(-1)}.json`);
-  assert.ok((await fs.stat(receipt)).isFile());
+  assert.ok((await fs.stat(f.receipt)).isFile());
   const open = syncFs.openSync;
   let hit = false;
   t.mock.method(syncFs, 'openSync', (name, ...args) => {
-    if (name === receipt) {
+    if (name === f.receipt) {
       hit = true;
       throw Object.assign(new Error('injected receipt read failure'), { code: 'EIO' });
     }
@@ -1408,20 +1408,68 @@ test('schedule Ghost status is empty if the install receipt point read fails wit
   assert.equal(hit, true);
 });
 
-test('schedule Ghost status is empty if the registry identity changes during a point read', async t => {
+const snapshotFileChanges = {
+  'move away': file => syncFs.renameSync(file, file + '.moved'),
+  'replace inode': file => syncFs.renameSync(file + '.replacement', file),
+  'delete': file => syncFs.unlinkSync(file),
+  'rewrite in place': file => syncFs.appendFileSync(file, ' '),
+  'create': (file, bytes) => syncFs.writeFileSync(file, bytes, { flag: 'wx' }),
+};
+
+for (const target of ['registry', 'receipt', 'marker']) {
+  for (const [change, mutate] of Object.entries(snapshotFileChanges)) {
+    test(`schedule Ghost status is empty if ${target} changes after observation (${change})`, async t => {
+      const f = await scheduleGhostFixture(t);
+      const file = f[target];
+      const creating = change === 'create';
+      if (target === 'marker' && !creating) await fs.writeFile(file, '');
+      const bytes = target === 'marker' ? Buffer.alloc(0) : await fs.readFile(file);
+      if (creating && target !== 'marker') await fs.unlink(file);
+      if (change === 'replace inode') await fs.copyFile(file, file + '.replacement');
+
+      let hit = false;
+      const inject = () => {
+        assert.equal(hit, false);
+        mutate(file, bytes);
+        hit = true;
+      };
+      for (const method of ['lstatSync', 'openSync']) {
+        const original = syncFs[method];
+        t.mock.method(syncFs, method, (name, ...args) => {
+          if (!hit && !creating && target !== 'marker' && method === 'lstatSync' && name === f.marker) inject();
+          let result;
+          try {
+            result = original(name, ...args);
+          } catch (error) {
+            if (!hit && creating && name === file && error.code === 'ENOENT') inject();
+            throw error;
+          }
+          if (!hit && !creating && target === 'marker' && method === 'lstatSync' && name === file) inject();
+          return result;
+        });
+      }
+
+      const statuses = f.statuses();
+      assert.equal(hit, true);
+      assert.deepEqual(statuses, []);
+    });
+  }
+}
+
+test('schedule Ghost status is empty if a pending mutation journal appears after observation', async t => {
   const f = await scheduleGhostFixture(t);
-  const marker = path.join(f.installed.dir, '.disabled');
-  const replacement = path.join(path.dirname(f.registry), 'replacement.json');
-  await fs.copyFile(f.registry, replacement);
+  const receipts = new GhostInstallReceiptStore(() => path.dirname(f.registry));
+  const journal = receipts.pendingMutationPath(installedGhostPhysicalRelId(f.installed));
   const lstat = syncFs.lstatSync;
   let hit = false;
   t.mock.method(syncFs, 'lstatSync', (name, ...args) => {
-    if (name === marker && !hit) {
+    if (name === f.marker && !hit) {
+      syncFs.writeFileSync(journal, '{}', { flag: 'wx' });
       hit = true;
-      syncFs.renameSync(replacement, f.registry);
     }
     return lstat(name, ...args);
   });
-  assert.deepEqual(f.statuses(), []);
+  const statuses = f.statuses();
   assert.equal(hit, true);
+  assert.deepEqual(statuses, []);
 });
