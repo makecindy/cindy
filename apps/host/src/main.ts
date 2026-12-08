@@ -5309,6 +5309,7 @@ function startDeviceLink(): void {
     ),
     hasPendingInteraction: id => interactionBroker.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
       || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0,
+    abortRuntimeSession: (id, assertAuthority) => inputQueue.abortSession(id, assertAuthority),
     closeRuntimeSession: (id, rawOpts) => {
       const owner = activeOwnerScopeKey();
       const onlyIfIdle = typeof rawOpts === 'object' && rawOpts !== null

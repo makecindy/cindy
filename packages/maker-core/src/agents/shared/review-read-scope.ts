@@ -2,7 +2,7 @@ import { promises as fs, type Stats } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { UserMessage } from "../../types/common.js";
+import type { UserContentBlock, UserMessage } from "../../types/common.js";
 import { isReviewSensitiveCredentialPath } from "./sensitive-credential-paths.js";
 
 export interface ReviewReadGrant {
@@ -282,6 +282,66 @@ export async function resolveReviewReadPath(
     return null;
   }
   return realPath;
+}
+
+const HOST_MEDIA_BLOB_URL = /^cindy-media:\/\/blobs\/([0-9a-f]{64})(\.[a-z0-9]+)$/;
+
+async function resolveHostManagedImagePath(
+  block: UserContentBlock,
+): Promise<string | null> {
+  if (block.type !== "image" || !block.managedUrl) return null;
+  const match = HOST_MEDIA_BLOB_URL.exec(block.managedUrl);
+  if (!match || !path.isAbsolute(block.path)) return null;
+  const hash = match[1]!;
+  const ext = match[2]!;
+  const realPath = await fs.realpath(block.path).catch(() => null);
+  if (
+    !realPath ||
+    path.basename(realPath) !== `${hash}${ext}` ||
+    path.basename(path.dirname(realPath)) !== hash.slice(0, 2) ||
+    isReviewSensitiveCredentialPath(realPath)
+  ) {
+    return null;
+  }
+  const stat = await fs.stat(realPath, { bigint: true }).catch(() => null);
+  if (!stat || !stat.isFile() || stat.nlink > 1n) return null;
+  return realPath;
+}
+
+export function readOnlyOmittedAttachmentsNotice(count: number): string {
+  return `[${count} attachment(s) omitted: this read-only task can only open files inside its bound project directories. Do not claim to have seen them; ask for the content as text or as an image posted in this conversation when it matters.]`;
+}
+
+export async function confineReadOnlyMessageContent(
+  content: UserMessage["content"],
+  workingDir: string,
+  grants: readonly ReviewReadGrant[],
+): Promise<UserMessage["content"]> {
+  if (typeof content === "string") return content;
+  const kept: UserContentBlock[] = [];
+  let omitted = 0;
+  for (const block of content) {
+    if (
+      block.type !== "image" &&
+      block.type !== "file" &&
+      block.type !== "mention"
+    ) {
+      kept.push(block);
+      continue;
+    }
+    const resolved =
+      (await resolveReviewReadPath(block.path, workingDir, grants)) ??
+      (await resolveHostManagedImagePath(block));
+    if (resolved) {
+      kept.push({ ...block, path: resolved });
+    } else {
+      omitted += 1;
+    }
+  }
+  if (omitted > 0) {
+    kept.push({ type: "text", text: readOnlyOmittedAttachmentsNotice(omitted) });
+  }
+  return kept;
 }
 
 export async function assertReviewMessageContentPaths(
