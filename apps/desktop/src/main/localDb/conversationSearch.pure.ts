@@ -7,6 +7,7 @@ import type {
 } from '../../shared/conversationSearch.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
+import { messageAnnotationPresentation } from '../../shared/messageAnnotations.js';
 
 const Bonus = {
   WORD_BOUNDARY: 15,
@@ -281,6 +282,8 @@ function roleVisibleText(role: string, content: unknown): string {
 
 function userVisibleText(content: unknown): string {
   const text = userVisibleTextRaw(content);
+  const annotation = messageAnnotationPresentation(text);
+  if (annotation) return [annotation.text, ...annotation.annotations.map(a => `${a.quote}\n${a.reply}`)].filter(Boolean).join('\n');
   return isSyntheticTriggerText(text) ? '' : text;
 }
 

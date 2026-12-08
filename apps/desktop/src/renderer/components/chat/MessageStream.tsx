@@ -56,6 +56,7 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createPortal, flushSync } from 'react-dom';
 import { GitFork } from 'lucide-react';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
+import { MessageAnnotations } from './MessageAnnotations';
 import { copyChatSelection } from './chatSelectionClipboard';
 import {
   groupWorkRuns,
@@ -5894,7 +5895,10 @@ export function MessageStream({
         <>
           <div className="relative h-full w-full">
             {sessionId ? (
-              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} onAskInSideChat={onAskInSideChat} />
+              <>
+                <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} onAskInSideChat={onAskInSideChat} />
+                {!ownerDeviceId && <MessageAnnotations sessionId={sessionId} containerRef={scrollRef} />}
+              </>
             ) : null}
             <div
               ref={scrollRef}

@@ -19521,6 +19521,22 @@
         "action1": "视下方误报以明断因，定夺是否重试。",
         "action2": "可径点重试或发新讯以续，已留之文仍可参照。"
       }
+    },
+    "annotations": {
+      "queued": "已列队，待发",
+      "add": "添批注",
+      "title": "批注",
+      "open": "阅批注 {{number}}",
+      "close": "阖",
+      "placeholder": "就此文写下回复…",
+      "pending": "随下则讯息遣出",
+      "sent": "已遣 · 留存于历史",
+      "save": "存批注",
+      "saving": "方存…",
+      "remove": "删除",
+      "saveFailed": "批注未能储存，原文可能已变更或已达 99 则。请重新选取文字后再试。",
+      "ready": "待遣批注 {{count}} 则，正文留白亦可传送。",
+      "deliverySaveFailed": "讯息已传送，但批注传送状态未能储存。再次传送前请检查。"
     }
   },
   "ccAgent": {
@@ -23833,7 +23849,8 @@
       "LEARN_INVALID_STATE": "议之状已变，请重整后再试",
       "NOT_FOUND": "学习差事不存，或已清除",
       "INVALID_PARAMS": "参数无效",
-      "INTERNAL": "内部谬误，请稍后再试"
+      "INTERNAL": "内部谬误，请稍后再试",
+      "ANNOTATION_ALREADY_QUEUED": "此批注已列队，请候发送，或先撤去队中相应消息。"
     },
     "hub": {
       "learnButton": "学此技艺",

@@ -19521,6 +19521,22 @@
         "action1": "查看下方的错误提示了解具体中断原因，并确认是否需要重试。",
         "action2": "可以直接点击重试或发送新消息继续，已保留的内容仍可作参考，无需从头说明。"
       }
+    },
+    "annotations": {
+      "queued": "已排队，等待发送",
+      "add": "添加批注",
+      "title": "批注",
+      "open": "查看批注 {{number}}",
+      "close": "关闭",
+      "placeholder": "针对这段原文，写下你的回复…",
+      "pending": "随下一条消息发送",
+      "sent": "已发送 · 保留在历史中",
+      "save": "保存批注",
+      "saving": "正在保存…",
+      "remove": "删除",
+      "saveFailed": "批注未能保存，原文可能已变化或已达 99 条。请重新划词后再试。",
+      "ready": "有 {{count}} 条批注待发送，无需填写正文也可发送。",
+      "deliverySaveFailed": "消息已发送，但批注发送状态未能保存。再次发送前请检查。"
     }
   },
   "ccAgent": {
@@ -23833,7 +23849,8 @@
       "LEARN_INVALID_STATE": "提案状态已变化，请刷新后重试",
       "NOT_FOUND": "学习任务不存在或已被清理",
       "INVALID_PARAMS": "参数无效",
-      "INTERNAL": "内部错误，请稍后重试"
+      "INTERNAL": "内部错误，请稍后重试",
+      "ANNOTATION_ALREADY_QUEUED": "这条批注已在发送队列中，请等待发送或先移除对应的排队消息。"
     },
     "hub": {
       "learnButton": "学习此技能",

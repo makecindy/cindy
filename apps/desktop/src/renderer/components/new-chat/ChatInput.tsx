@@ -255,6 +255,8 @@ import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../..
 import { filterGhostsForWorkdir, useWorkdirDisabledGhostIds } from '@/cindy-brain/ghostWorkdirFilter';
 import { pluginSuggestionComposerText } from '@/features/cc-agent/pluginHomeSuggestions';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { useMessageAnnotations, loadMessageAnnotations } from '@/lib/messageAnnotationStore';
+import { formatMessageAnnotationsForSend } from '../../../shared/messageAnnotations';
 import { useRemoteComposerGhosts } from '@/cindy-brain/useRemoteComposerGhosts';
 import { projectGhostComposerEntries, type GhostCommandSource } from '../../../shared/ghostComposer';
 import {
@@ -2631,6 +2633,10 @@ export function ChatInput({
   }, []);
 
   const installedGhosts = useInstalledGhosts(deviceLinkDeviceId === null);
+  const messageAnnotations = useMessageAnnotations(deviceLinkDeviceId ? null : sessionId);
+  const pendingMessageAnnotations = messageAnnotations.filter(annotation => annotation.sentAt === null && !annotation.queued);
+  const pendingMessageAnnotationsRef = useRef(pendingMessageAnnotations);
+  pendingMessageAnnotationsRef.current = pendingMessageAnnotations;
   const installedGhostsRef = useRef(installedGhosts);
   installedGhostsRef.current = installedGhosts;
   const trigger: TriggerState = editor ? detectTrigger(editor.state, buddy?.name) : NONE_TRIGGER;
@@ -5112,7 +5118,9 @@ export function ChatInput({
           }
           return;
         }
-        const text = formatBrowserCommentsForSend(commentsForSend, editorText);
+        const annotationsForSend = sourceSessionId && !deviceLinkDeviceId && pendingMessageAnnotationsRef.current.length > 0
+          ? (await loadMessageAnnotations(sourceSessionId)).filter(annotation => annotation.sentAt === null && !annotation.queued) : [];
+        const text = formatMessageAnnotationsForSend(formatBrowserCommentsForSend(commentsForSend, editorText), annotationsForSend);
         if (!text && attachmentsForSend.length === 0) return;
 
         if (remoteModelListBlocked) {
@@ -5467,6 +5475,9 @@ export function ChatInput({
               )
             : () => {};
         const onDeferredAccepted = () => {
+          if (sourceSessionId && annotationsForSend.length) {
+            void loadMessageAnnotations(sourceSessionId).catch(() => {});
+          }
           if (optimisticallyClearRemoteComposer) {
             optimisticComposerRestored = false;
             clearSentComposer({ preserveNewerContent: true });
@@ -5590,6 +5601,10 @@ export function ChatInput({
         if (result === false) {
           restoreRemoteComposerAndRelease();
           return;
+        }
+        if (sourceSessionId && annotationsForSend.length) {
+          try { await loadMessageAnnotations(sourceSessionId); }
+          catch { toast.error(t('chat.annotations.deliverySaveFailed')); }
         }
         if (!sourceSessionId) clearSentComposer();
         releaseRemoteComposerTransition();
@@ -7932,7 +7947,7 @@ export function ChatInput({
     window.electronAPI?.platform,
     composerSendShortcutPreference === 'smart' ? { multiline: smartDraftMultiline } : undefined,
   );
-  const hasComposerPayload = hasMessage || hasPreparedOrPendingAttachments || browserComments.length > 0;
+  const hasComposerPayload = hasMessage || hasPreparedOrPendingAttachments || browserComments.length > 0 || pendingMessageAnnotations.length > 0;
   const hasVoiceDraftText = voiceBusyOnCurrentComposer && voiceInput.draftText.trim().length > 0;
   const recommendationComposerState = {
     enabled: recommendationEnabled,
@@ -7942,7 +7957,7 @@ export function ChatInput({
       !isRestoringRef.current,
     hasMessage,
     hasAttachments: hasPreparedOrPendingAttachments,
-    hasBrowserComments: browserComments.length > 0,
+    hasBrowserComments: browserComments.length > 0 || pendingMessageAnnotations.length > 0,
     hasVoiceDraftText,
     mutationLocked: composerMutationLocked || showStopButton,
   };
@@ -8358,6 +8373,9 @@ export function ChatInput({
               />
             )}
 
+            {pendingMessageAnnotations.length > 0 && <div className="px-3 py-2 text-xs text-muted-foreground" role="status">
+              {t('chat.annotations.ready', { count: pendingMessageAnnotations.length })}
+            </div>}
             {browserComments.length > 0 && (
               <div className="pb-1.5">
                 <div className="group/bcomment relative inline-flex">

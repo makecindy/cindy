@@ -19521,6 +19521,22 @@
         "action1": "查看下方的錯誤提示了解具體中斷原因，並確認是否需要重試。",
         "action2": "可以直接點擊重試或傳送新訊息繼續，已保留的內容仍可作參考，無需從頭說明。"
       }
+    },
+    "annotations": {
+      "queued": "已排隊，等待傳送",
+      "add": "新增批註",
+      "title": "批註",
+      "open": "查看批註 {{number}}",
+      "close": "關閉",
+      "placeholder": "針對這段原文，寫下你的回覆…",
+      "pending": "隨下一則訊息傳送",
+      "sent": "已傳送 · 保留於歷史",
+      "save": "儲存批註",
+      "saving": "儲存中…",
+      "remove": "刪除",
+      "saveFailed": "無法儲存批註，原文可能已變更或已達 99 則。請重新選取文字後再試。",
+      "ready": "有 {{count}} 則批註待傳送，不填正文也可傳送。",
+      "deliverySaveFailed": "訊息已傳送，但無法儲存批註傳送狀態。再次傳送前請檢查。"
     }
   },
   "ccAgent": {
@@ -23833,7 +23849,8 @@
       "LEARN_INVALID_STATE": "提案狀態已變化，請重新整理後重試",
       "NOT_FOUND": "學習任務不存在或已被清理",
       "INVALID_PARAMS": "參數無效",
-      "INTERNAL": "內部錯誤，請稍後重試"
+      "INTERNAL": "內部錯誤，請稍後重試",
+      "ANNOTATION_ALREADY_QUEUED": "這則批註已在傳送佇列中，請等待傳送或先移除對應的排隊訊息。"
     },
     "hub": {
       "learnButton": "學習此技能",

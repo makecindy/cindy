@@ -19828,6 +19828,22 @@
         "action1": "Consultez la carte d’erreur ci-dessous pour connaître la cause exacte et voir s’il faut réessayer.",
         "action2": "Cliquez sur « Réessayer » ou envoyez un nouveau message pour poursuivre en vous appuyant sur ce qui est déjà affiché."
       }
+    },
+    "annotations": {
+      "queued": "En attente d’envoi",
+      "add": "Ajouter une annotation",
+      "title": "Annotation",
+      "open": "Ouvrir l’annotation {{number}}",
+      "close": "Fermer",
+      "placeholder": "Répondez à ce passage…",
+      "pending": "Incluse dans votre prochain message",
+      "sent": "Envoyée · conservée dans l’historique",
+      "save": "Enregistrer",
+      "saving": "Enregistrement…",
+      "remove": "Supprimer",
+      "saveFailed": "Enregistrement impossible. La réponse a peut-être changé ou atteint 99 annotations. Sélectionnez à nouveau le texte et réessayez.",
+      "ready": "{{count}} annotations seront envoyées. Vous pouvez envoyer sans saisir de texte.",
+      "deliverySaveFailed": "Le message a été envoyé, mais le statut des annotations n’a pas pu être enregistré. Vérifiez avant de renvoyer."
     }
   },
   "ccAgent": {
@@ -24230,7 +24246,8 @@
       "LEARN_INVALID_STATE": "L'état de la proposition a changé. Veuillez actualiser et réessayer.",
       "NOT_FOUND": "La tâche d'apprentissage n'existe pas ou a été nettoyée",
       "INVALID_PARAMS": "Paramètres invalides",
-      "INTERNAL": "Erreur interne. Veuillez réessayer plus tard."
+      "INTERNAL": "Erreur interne. Veuillez réessayer plus tard.",
+      "ANNOTATION_ALREADY_QUEUED": "Cette annotation est déjà en attente. Attendez son envoi ou retirez le message de la file."
     },
     "hub": {
       "learnButton": "Apprendre ce skill",

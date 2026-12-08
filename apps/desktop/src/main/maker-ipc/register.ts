@@ -13,6 +13,7 @@ import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '.
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
 import { prepareTaskFileHandoff } from './taskFileHandoff';
 import { assertSessionTreeOwner, navigateAndRehydrateSessionTree } from './sessionTreeNavigation.js';
+import { setMessageAnnotationQueueReader } from '../localDb/messageAnnotationQueue.js';
 import { selectMakerBroadcastTargets } from './broadcastTargets.js';
 import {
   clearAllLocalDeltaBroadcasts,
@@ -23890,6 +23891,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;
+  setMessageAnnotationQueueReader(sessionId => inputCoordinator.getQueuedMessageAnnotationIds(sessionId));
   setSessionSenderAnchorCandidateReader(liveSenderAnchorCandidates);
   setBotInvitationRuntimeReady({
     discardLegacyQueuedWelcome: async (sessionId) =>

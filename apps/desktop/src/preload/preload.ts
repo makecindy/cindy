@@ -6195,6 +6195,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   localDb: {
+    messageAnnotations: (request: import('../shared/messageAnnotations').MessageAnnotationRequest): Promise<import('../shared/messageAnnotations').MessageAnnotation[]> =>
+      ipcRenderer.invoke('local-db:message-annotations', request),
     onRuntimeCorruption: (callback: (stamp: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) =>
       fanOutLocalDbRuntimeCorruption((data) => {
         if (isDataOwnerPushStamp(data)) callback(data);

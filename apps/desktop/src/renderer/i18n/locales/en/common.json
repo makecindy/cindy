@@ -19622,6 +19622,22 @@
         "action1": "Check the error card below for the specific failure reason and whether you should retry.",
         "action2": "Click Retry or send a follow-up message to continue—you can reference the partial text without starting over."
       }
+    },
+    "annotations": {
+      "queued": "Queued to send",
+      "add": "Add annotation",
+      "title": "Annotation",
+      "open": "Open annotation {{number}}",
+      "close": "Close",
+      "placeholder": "Reply to this passage…",
+      "pending": "Included in your next message",
+      "sent": "Sent · kept in history",
+      "save": "Save annotation",
+      "saving": "Saving…",
+      "remove": "Delete",
+      "saveFailed": "Could not save. The response may have changed or reached 99 annotations. Select the text again and retry.",
+      "ready": "{{count}} annotations will be included when you send. You can send without typing.",
+      "deliverySaveFailed": "Your message was sent, but annotation delivery status could not be saved. Check before sending again."
     }
   },
   "ccAgent": {
@@ -23962,7 +23978,8 @@
       "LEARN_INVALID_STATE": "The proposal state has changed. Refresh and try again.",
       "NOT_FOUND": "The learn task does not exist or has been cleaned up",
       "INVALID_PARAMS": "Invalid parameters",
-      "INTERNAL": "Internal error. The action wasn’t completed."
+      "INTERNAL": "Internal error. The action wasn’t completed.",
+      "ANNOTATION_ALREADY_QUEUED": "This annotation is already queued. Wait for it to send or remove the queued message."
     },
     "hub": {
       "learnButton": "Learn this skill",

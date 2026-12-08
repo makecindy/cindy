@@ -19624,6 +19624,22 @@
         "action1": "Prüfe die Fehlerkarte darunter, um die genaue Ursache zu sehen und ob sich ein Neuversuch lohnt.",
         "action2": "Klicke auf „Erneut versuchen“ oder sende eine neue Nachricht — den sichtbaren Teil kannst du weiterhin als Referenz nutzen."
       }
+    },
+    "annotations": {
+      "queued": "Zum Senden eingereiht",
+      "add": "Anmerkung hinzufügen",
+      "title": "Anmerkung",
+      "open": "Anmerkung {{number}} öffnen",
+      "close": "Schließen",
+      "placeholder": "Auf diese Passage antworten…",
+      "pending": "Wird mit der nächsten Nachricht gesendet",
+      "sent": "Gesendet · im Verlauf gespeichert",
+      "save": "Anmerkung speichern",
+      "saving": "Wird gespeichert…",
+      "remove": "Löschen",
+      "saveFailed": "Speichern fehlgeschlagen. Die Antwort wurde möglicherweise geändert oder hat 99 Anmerkungen. Wähle den Text erneut und versuche es noch einmal.",
+      "ready": "{{count}} Anmerkungen werden gesendet. Du kannst ohne Nachrichtentext senden.",
+      "deliverySaveFailed": "Die Nachricht wurde gesendet, der Anmerkungsstatus konnte aber nicht gespeichert werden. Bitte vor dem erneuten Senden prüfen."
     }
   },
   "ccAgent": {
@@ -23964,7 +23980,8 @@
       "LEARN_INVALID_STATE": "Der Status des Vorschlags hat sich geändert. Aktualisiere die Ansicht und versuch es erneut.",
       "NOT_FOUND": "Die Lernaufgabe existiert nicht oder wurde bereits bereinigt",
       "INVALID_PARAMS": "Ungültige Parameter",
-      "INTERNAL": "Interner Fehler. Versuch es später erneut."
+      "INTERNAL": "Interner Fehler. Versuch es später erneut.",
+      "ANNOTATION_ALREADY_QUEUED": "Diese Anmerkung ist bereits zum Senden eingereiht. Warte auf den Versand oder entferne die Nachricht aus der Warteschlange."
     },
     "hub": {
       "learnButton": "Diesen Skill lernen",

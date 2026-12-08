@@ -1,8 +1,12 @@
 import { Button } from '@/components/ui/button';
+import type { MessageAnnotationAnchor } from '../../../shared/messageAnnotations';
+import { captureAnnotationSelection, openMessageAnnotation } from './messageAnnotationRange';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { MessageSquarePlus } from 'lucide-react';
+import { MessageSquarePlus, Highlighter } from 'lucide-react';
+import './messageAnnotations.css';
 import { useTranslation } from 'react-i18next';
 
 import type { ChatQuote } from '@/lib/chatQuotes';
@@ -12,6 +16,7 @@ import { CHAT_SELECTION_EXCLUDE_SELECTOR, hasChatSelectionGap, isChatSelectionRo
 const QUOTE_MAX_CHARS = 4000;
 
 interface SelectionAnchor {
+  annotation?: MessageAnnotationAnchor;
   text: string;
   x: number;
   y: number;
@@ -221,6 +226,7 @@ export function SelectionQuoteButton({
   containerRef: React.RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
+  const annotationsEnabled = !sourcePath && !window.electronAPI?.hostClientMode && !!window.electronAPI?.localDb?.messageAnnotations && !getStickySessionDeviceId(sessionId);
   const [anchor, setAnchor] = useState<SelectionAnchor | null>(null);
   const [openingSideChat, setOpeningSideChat] = useState(false);
   const pillRef = useRef<HTMLDivElement>(null);
@@ -264,7 +270,7 @@ export function SelectionQuoteButton({
       const floatingAnchor = getFloatingAnchor(sel, range);
       if (!floatingAnchor) return null;
 
-      return { text, ...floatingAnchor };
+      return { text, ...floatingAnchor, annotation: annotationsEnabled ? captureAnnotationSelection(range, sessionId) ?? undefined : undefined };
     };
 
     const onMouseUp = () => {
@@ -297,7 +303,7 @@ export function SelectionQuoteButton({
         delete container.dataset.selectionQuoteContext;
       }
     };
-  }, [commitQuote, containerRef, getQuoteText]);
+  }, [commitQuote, containerRef, getQuoteText, annotationsEnabled, sessionId]);
 
   if (!anchor) return null;
 
@@ -340,6 +346,12 @@ export function SelectionQuoteButton({
           } finally { setOpeningSideChat(false); }
         }}>
         {t(openingSideChat ? 'chat.sideChat.opening' : 'chat.sideChat.title')}
+      </Button>}
+      {anchor.annotation && annotationsEnabled && <Button variant="secondary" size="sm" compact type="button"
+        className="message-annotation-action"
+        onClick={() => { openMessageAnnotation(sessionId, anchor.annotation!, { x: anchor.x, y: anchor.y }); setAnchor(null); }}>
+        <Highlighter className="h-3.5 w-3.5" aria-hidden="true" />
+        {t('chat.annotations.add')}
       </Button>}
     </div>,
     document.body,

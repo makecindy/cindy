@@ -19828,6 +19828,22 @@
         "action1": "Consulta o cartão de erro abaixo para veres a causa exata e se deves tentar novamente.",
         "action2": "Podes clicar em «Tentar novamente» ou enviar uma nova mensagem para continuar a partir daqui."
       }
+    },
+    "annotations": {
+      "queued": "Na fila para enviar",
+      "add": "Adicionar anotação",
+      "title": "Anotação",
+      "open": "Abrir anotação {{number}}",
+      "close": "Fechar",
+      "placeholder": "Responda a este excerto…",
+      "pending": "Incluída na próxima mensagem",
+      "sent": "Enviada · guardada no histórico",
+      "save": "Guardar anotação",
+      "saving": "A guardar…",
+      "remove": "Eliminar",
+      "saveFailed": "Não foi possível guardar. A resposta pode ter mudado ou atingido 99 anotações. Selecione novamente o texto e tente outra vez.",
+      "ready": "Serão enviadas {{count}} anotações. Pode enviar sem escrever texto.",
+      "deliverySaveFailed": "A mensagem foi enviada, mas não foi possível guardar o estado das anotações. Verifique antes de voltar a enviar."
     }
   },
   "ccAgent": {
@@ -24230,7 +24246,8 @@
       "LEARN_INVALID_STATE": "O estado da proposta mudou. Atualize e tente novamente.",
       "NOT_FOUND": "A tarefa de aprendizagem não existe ou foi removida",
       "INVALID_PARAMS": "Parâmetros inválidos",
-      "INTERNAL": "Erro interno. Tente novamente mais tarde."
+      "INTERNAL": "Erro interno. Tente novamente mais tarde.",
+      "ANNOTATION_ALREADY_QUEUED": "Esta anotação já está na fila. Aguarde o envio ou remova a mensagem da fila."
     },
     "hub": {
       "learnButton": "Aprender esta Skill",

@@ -666,6 +666,7 @@
 | `local-db:maintenance:scan` | invoke | A（任务、消息与输入队列） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:maintenance:schedule` | invoke | A（任务、消息与输入队列） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:maintenance:startup-progress` | invoke | A（任务、消息与输入队列） | — | 1 | `bootstrap-electron.ts` |
+| `local-db:message-annotations` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/messageAnnotations.ts` |
 | `local-db:messages:around` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:around-client-id` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:create` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
