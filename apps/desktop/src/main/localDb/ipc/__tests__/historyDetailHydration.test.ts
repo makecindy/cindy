@@ -3,7 +3,7 @@ import { type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { createHistoryViewReader } from '../historyViewReader';
 import { throwIpcError } from '../../../utils/ipcValidate';
 
-function fixture(count: number, bodySize: number) {
+function fixture(count: number, bodySize: number, beforeHydrate?: () => void) {
   const content = 'x'.repeat(bodySize);
   const source: HistoryMessageSource[] = Array.from({ length: count }, (_, index) => ({
     id: String(index), clientId: String(index), rowid: index, role: 'thinking', content,
@@ -13,20 +13,21 @@ function fixture(count: number, bodySize: number) {
   const hydrated: string[] = [];
   const batches: number[] = [];
   const anchor = async (_session: string, id: string) => {
-    const row = source[Number(id)];
+    const row = source.find(candidate => candidate.id === id);
     if (!row) throwIpcError('NOT_FOUND', 'History range changed');
     return row.role === 'thinking' ? { ...row, content: '' } : row;
   };
   const outline = async (session: string, opts: { after?: string; limit: number }) => {
-    const start = Number(opts.after) + 1;
+    const start = source.findIndex(row => row.id === opts.after) + 1;
     return Promise.all(source.slice(start, start + opts.limit).reverse().map(row => anchor(session, row.id)));
   };
   const api = createHistoryViewReader({ list: outline, outline, anchor, revision: async () => state.revision,
     shareScope: () => state.scope, running: () => state.running, live: () => state.live ? [source[0]] : [],
     hydrate: async (_session, ids) => {
+      beforeHydrate?.();
       batches.push(ids.length);
       hydrated.push(...ids);
-      return ids.map(id => ({ ...source[Number(id)], content: state.marker + content }));
+      return Promise.all(ids.map(async id => ({ ...await anchor(_session, id), content: state.marker + content })));
     } });
   const read = (parentToolUseId: string, after?: string, session = 's') => api.details(session,
     { key: parentToolUseId, firstMessageId: '0', lastMessageId: String(count - 1), parentToolUseId }, after);
@@ -82,6 +83,22 @@ it('returns an oversized first row alone without fetching its successor', async 
   expect(hydrated).toEqual(['0']);
   expect((await read('a', '0')).hasMore).toBe(false);
   expect(hydrated).toEqual(['0', '3']);
+});
+
+it('skips a successor deleted after outline and resumes at the next survivor on revision change', async () => {
+  const { read, source, state, hydrated } = fixture(8, 300000, () => {
+    if (state.revision !== '1') return;
+    source.splice(3, 1);
+    state.revision = '2';
+  });
+  const first = await read('a');
+  expect(first.messages.map(row => row.id)).toEqual(['0']);
+  expect(first).toMatchObject({ hasMore: true, nextCursor: '0' });
+  expect(hydrated).toEqual(['0']);
+  const next = await read('a', first.nextCursor!);
+  expect(next.messages.map(row => row.id)).toEqual(['6']);
+  expect(next).toMatchObject({ hasMore: false, nextCursor: null });
+  expect(hydrated).toEqual(['0', '6']);
 });
 
 it.each(['clear', 'rewind'])('revalidates anchors after %s between pages', async change => {

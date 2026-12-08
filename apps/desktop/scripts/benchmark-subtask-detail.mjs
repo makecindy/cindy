@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { build } from 'esbuild';
 import { createHistoryViewReader } from '../src/main/localDb/ipc/historyViewReader.ts';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const readerPath = 'apps/desktop/src/main/localDb/ipc/historyViewReader.ts';
 const baseline = process.argv[2];
 assert.ok(baseline && /^[a-f0-9]{7,40}$/i.test(baseline), 'Pass a baseline commit SHA; run with node --import tsx');
-const directory = await mkdtemp(join(repo, 'apps/desktop/src/main/localDb/detail-benchmark-'));
+const directory = await mkdtemp(join(tmpdir(), 'detail-benchmark-'));
 
 function fixture(count) {
   const payload = 'x'.repeat(8192);
@@ -59,10 +62,11 @@ async function measure(factory, { headers, bodies, sizes }) {
 }
 
 try {
-  const source = execFileSync('git', ['show', baseline + ':' + readerPath], { cwd: repo });
-  const copy = join(directory, 'historyViewReader.ts');
-  await writeFile(copy, source);
-  const previous = (await import(pathToFileURL(copy).href)).createHistoryViewReader;
+  const source = execFileSync('git', ['show', baseline + ':' + readerPath], { cwd: repo, encoding: 'utf8' });
+  const copy = join(directory, 'historyViewReader.cjs');
+  await build({ stdin: { contents: source, loader: 'ts', resolveDir: dirname(join(repo, readerPath)) },
+    bundle: true, platform: 'node', format: 'cjs', outfile: copy });
+  const previous = createRequire(import.meta.url)(copy).createHistoryViewReader;
   for (const count of [1000, 10000, 50000]) {
     const data = fixture(count);
     const before = await measure(previous, data);
