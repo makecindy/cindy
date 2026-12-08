@@ -2179,4 +2179,51 @@ describe('buildMenubarView All models tab', () => {
     expect(geminiGroup?.saySecondary).toContain(fourHourFact!.value);
     expect(agyView.details[providerId]?.saySecondary).toBe(geminiGroup?.saySecondary);
   });
+
+  it.each([false, true])('aligns non-Antigravity plugin default grouped detail with subscriptionState across spent pool order and unknown resets (reversed: %s)', (reversed) => {
+    const buildPlugin = (modelBShortResetMs: number | null): MenubarSubscriptionInput => {
+      const modelA: MenubarSubscriptionInput['windows'] = [
+        { kind: 'custom', label: 'ModelA · weekly', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'ModelA · 5h', usedPercent: 10, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+      ];
+      const modelB: MenubarSubscriptionInput['windows'] = [
+        { kind: 'custom', label: 'ModelB · weekly', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'ModelB · 5h', usedPercent: 100, resetsAtMs: modelBShortResetMs, windowMinutes: 300 },
+      ];
+      return {
+        kind: 'subscription',
+        id: 'plugin-spent-default',
+        providerId: 'acp-plugin:custom:pools',
+        family: 'plugin',
+        logoSvg: familyLogo('plugin'),
+        brand: 'CustomPlugin',
+        account: 'alice@example.com',
+        plan: 'Pro',
+        windows: reversed ? [...modelB, ...modelA] : [...modelA, ...modelB],
+        credits: null,
+        creditsUnlimited: false,
+        prepaidUsd: null,
+        updatedAtMs: NOW - 60_000,
+      };
+    };
+
+    const laterView = tabbed([buildPlugin(NOW + 4 * HOUR), codex('beta', 20)]);
+    const laterCell = laterView.sources.find((entry) => entry.id === 'plugin-spent-default');
+    const laterDetail = laterView.details['plugin-spent-default'];
+    const laterGroupB = laterDetail?.groups?.find((group) => group.label === 'ModelB');
+    const fourHourFact = laterGroupB?.facts.find((fact) => fact.sub?.includes('4 hours'));
+    expect(laterCell).toMatchObject({ fill: 0, level: 'error', low: true, when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(laterDetail?.defaultGroupId).toBe(laterGroupB?.id);
+    expect(laterDetail?.sayPrimary).toContain('5-hour');
+    expect(fourHourFact).toBeDefined();
+    expect(laterDetail?.saySecondary).toContain(fourHourFact!.value);
+
+    const unknownView = tabbed([buildPlugin(null), codex('beta', 20)]);
+    const unknownCell = unknownView.sources.find((entry) => entry.id === 'plugin-spent-default');
+    const unknownDetail = unknownView.details['plugin-spent-default'];
+    const unknownGroupB = unknownDetail?.groups?.find((group) => group.label === 'ModelB');
+    expect(unknownCell).toMatchObject({ fill: 0, level: 'error', low: true, when: '', resetsAtMs: null });
+    expect(unknownDetail?.defaultGroupId).toBe(unknownGroupB?.id);
+    expect(unknownDetail?.saySecondary).toBeNull();
+  });
 });

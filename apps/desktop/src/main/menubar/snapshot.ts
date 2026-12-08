@@ -2097,19 +2097,16 @@ class Builder {
     });
 
     const groups = builtGroups.map((item) => item.built);
-    const preferredItem = isAntigravityProviderId(source.providerId, source.brand)
-      ? (() => {
-          const state = this.state(source);
-          const governing = state.limit?.window ?? state.cycleLimit?.window;
-          if (governing) {
-            const index = poolGroups.findIndex((group) =>
-              group.entries.some((entry) => entry.state.window === governing),
-            );
-            if (index >= 0) return builtGroups[index]!;
-          }
-          return builtGroups.find((item) => /\bgemini\b/i.test(item.built.id) || /\bgemini\b/i.test(item.built.label)) ?? null;
-        })()
-      : null;
+    const state = this.state(source);
+    const governing = state.limit?.window ?? state.cycleLimit?.window;
+    const governingIndex = governing
+      ? poolGroups.findIndex((group) => group.entries.some((entry) => entry.state.window === governing))
+      : -1;
+    const preferredItem = governingIndex >= 0
+      ? builtGroups[governingIndex]!
+      : isAntigravityProviderId(source.providerId, source.brand)
+        ? builtGroups.find((item) => /\bgemini\b/i.test(item.built.id) || /\bgemini\b/i.test(item.built.label)) ?? null
+        : null;
     const defaultItem = preferredItem ?? builtGroups.reduce((tightest, item) =>
       item.remaining < tightest.remaining ? item : tightest,
     );
