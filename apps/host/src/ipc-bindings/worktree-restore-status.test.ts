@@ -494,6 +494,11 @@ test('Host preflight holds borrower tasks while a managed directory is being rem
   const f = await fixture(t);
   const borrowerDir = path.join(f.live, 'nested');
   const record = await newRecycleRecord({ ...f.saved.meta, sessionId: 'live', name: 'live', path: f.live, branch: 'cindy/live' });
+  const snapshot = await captureWorktreeContent(
+    f.live,
+    'refs/cindy/worktree-recovery/' + record.id + '/' + randomUUID(),
+    { includeUntracked: true },
+  );
   fs.mkdirSync(borrowerDir);
   const { checkWorkDirExists } = createHostWorkingDirectory({
     readBoundWorkingDir: async id => [id === 'live' ? f.live : borrowerDir],
@@ -503,10 +508,50 @@ test('Host preflight holds borrower tasks while a managed directory is being rem
   for (const [phase, ownerReady, borrowerReady] of [
     ['removing', false, false], ['restoring', false, false], ['restored', true, true], ['removed', false, true],
   ] as const) {
-    await writeRecycleRecord({ ...record, phase });
+    await writeRecycleRecord({ ...record, phase, snapshot });
     assert.equal(await checkWorkDirExists('live', f.live, 'codex'), ownerReady, phase);
     assert.equal(await checkWorkDirExists('borrower', borrowerDir, 'codex'), borrowerReady, phase);
   }
+  for (const phase of ['removing', 'restoring'] as const) {
+    await writeRecycleRecord({ ...record, phase });
+    assert.equal(await checkWorkDirExists('live', f.live, 'codex'), false, `${phase}-without-snapshot`);
+    assert.equal(await checkWorkDirExists('borrower', borrowerDir, 'codex'), false, `${phase}-borrower-without-snapshot`);
+  }
+});
+
+test('Host preflight allows sends after branch-only restore with a discarded recovery record', async t => {
+  const f = await fixture(t, true);
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => { commitVolatileAppSession('signed-out'); });
+  fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+    version: 1, phase: 'stable', ownerId: OWNER, transitionId: 'restore-branch-only', updatedAt: Date.now(),
+  }));
+  const worktreeDir = path.join(f.repo, '.cindy-worktrees', 'branch-only');
+  const branch = 'cindy/branch-only';
+  const id = 'branch-only';
+  f.git('worktree', 'add', '-b', branch, worktreeDir);
+  f.add(id, worktreeDir, f.repo, null, 'archived');
+  const head = f.git('-C', worktreeDir, 'rev-parse', 'HEAD');
+  const record = await newRecycleRecord({
+    sessionId: id, name: 'branch-only', baseRepo: f.repo, branch,
+    path: worktreeDir, sourceBranch: 'main', createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: OWNER },
+  });
+  f.git('worktree', 'remove', '--force', worktreeDir);
+  await writeRecycleRecord({
+    ...record,
+    phase: 'removed',
+    discardedSnapshot: { ref: 'refs/cindy/worktree-recovery/' + record.id + '/' + randomUUID(), commit: head },
+  });
+  const { checkWorkDirExists } = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [worktreeDir],
+    listActiveSessions: () => [],
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  assert.deepEqual(await f.invoke(id), { state: 'restorable', worktreePath: worktreeDir, hasSnapshot: false });
+  assert.equal(await checkWorkDirExists(id, worktreeDir, 'codex'), false);
+  assert.deepEqual(await f.restore(id), { ok: true, snapshotApplied: true });
+  assert.deepEqual(await f.invoke(id), { state: 'present', worktreePath: worktreeDir, hasSnapshot: false });
+  assert.equal(await checkWorkDirExists(id, worktreeDir, 'codex'), true);
 });
 
 test('Host preflight holds a session with a historical removed record after another session restores the same path', async t => {

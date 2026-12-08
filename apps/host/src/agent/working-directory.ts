@@ -12,6 +12,7 @@ import {
   findSimilarWorkingDirectory, mkdirWorkingDirectory, realpathWorkingDirectory, runBoundedWorkdirOperation, statWorkingDirectory,
 } from '../../../desktop/src/main/workdir-probe-host/index.ts';
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
+import { hasRecordedRecovery } from '../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { readHostWorktreeRecycleRecords } from './worktree-restore-status.js';
 import { isCindyMakeWorktreePath } from '../../../desktop/src/main/cindy-make/sourcePaths.ts';
@@ -58,7 +59,8 @@ export function createHostWorkingDirectory(deps: {
           const key = await physicalWorktreeKey(path.join(baseRepo, container, name));
           return readHostWorktreeRecycleRecords(profile, key, sessionId);
         });
-        if (current?.phase === 'removing' || current?.phase === 'restoring' || record?.phase === 'removed') return 'retry';
+        if (current?.phase === 'removing' || current?.phase === 'restoring'
+          || (record?.phase === 'removed' && hasRecordedRecovery(record))) return 'retry';
         return 'ready';
       } catch {
         return 'retry';
