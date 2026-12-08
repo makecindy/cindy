@@ -233,6 +233,16 @@ export interface XdtHelperHistoryDeps {
     failed: Array<{ teammateId: string; teammateName: string; code: string }>;
     incomplete: boolean;
   } | null>;
+  listDispatchedTasks?: (args: {
+    callerSessionId: string;
+    includeArchived: boolean;
+    activeWithinMinutes: number | null;
+  }) => Promise<
+    ControlResult<
+      { rows: import('./list_dispatched_tasks.js').DispatchedTaskHostRow[]; total: number },
+      string
+    >
+  >;
   taskDigest?: (args: {
     sessionId: string;
     callerSessionId?: string;

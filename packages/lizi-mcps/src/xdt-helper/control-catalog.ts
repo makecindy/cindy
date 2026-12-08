@@ -36,6 +36,10 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
     '任务发消息', '会话发消息', '跨任务发送', '跨会话发送',
     '给伙伴发消息', 'send to session', 'message another task', 'send a message to another task', 'send a message to another session',
   ],
+  'native.list_dispatched_tasks': [
+    '派出的任务', '派出去的任务', '我派出的任务', '派出任务一览', '新建的任务怎么样了', '派出去的任务怎么样了',
+    'dispatched tasks', 'tasks I created', 'delegated tasks status',
+  ],
 };
 export const CONTROL_CATALOG: readonly Control[] = [
   helper('models.provider-sharing', 'models', '供应商分享成员', '查询自己分享的成员、暂停恢复与成员模型范围；默认本机，可指定同账号已授权电脑。', ['list_provider_share_members', 'set_provider_share_member_status', 'get_provider_share_model_access', 'set_provider_share_model_access'], ['供应商分享成员', '供应商组', '分享', '成员', '暂停分享', 'provider', 'sharing']),
