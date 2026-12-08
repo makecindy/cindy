@@ -370,6 +370,17 @@ function fixture(agentKind: ScheduledModelSelection['agentKind'] = 'codex') {
 }
 
 describe('saved automation model selection at dispatch', () => {
+  it.each(['codex', 'acp'] as const)('rejects a stale %s override before changing an ACP companion', async agentKind => {
+    const deps = { ...fixture('pi'), getTarget: async () => ({
+      agentKind: 'acp' as const, status: 'active', source: 'bot', providerId: 'acp-plugin:test:engine',
+    }) };
+    await expect(applyScheduledModelSelection({ ...selection, agentKind }, deps)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('沿用伙伴当前模型'),
+    });
+    expect(deps.resolveSelection).not.toHaveBeenCalled();
+    expect(deps.switchHarness).not.toHaveBeenCalled();
+    expect(deps.applyModel).not.toHaveBeenCalled();
+  });
   it.each([
     { current: null, chosen: 'shared:owner', expected: 'shared:owner', switches: true },
     { current: 'shared:owner', chosen: null, expected: null, switches: true },
@@ -1026,7 +1037,6 @@ describe('scheduled baseline permissionMode preservation', () => {
       { agentKind: 'acp' as const, status: 'active', source: 'scheduler', providerId: REMOTE_ENGINE },
       { agentKind: 'acp' as const, status: 'active', source: 'feishu', providerId: REMOTE_ENGINE },
       { agentKind: 'acp' as const, status: 'active', source: 'telegram', providerId: REMOTE_ENGINE },
-      { agentKind: 'acp' as const, status: 'active', source: 'bot', providerId: REMOTE_ENGINE },
       { agentKind: 'acp' as const, status: 'active', source: 'desktop', orcaRole: 'lead', providerId: REMOTE_ENGINE },
     ]) {
       expect(() => assertScheduledHarnessSupported(target, 'codex', null)).not.toThrow();

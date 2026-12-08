@@ -67,6 +67,7 @@ const COMPACT_SCHEDULE_KEYS = [
   'workingDir',
   'agentKind',
   'modelAgentKind',
+  'modelSelectionWarning',
   'model',
   'providerId',
   'modelAgentDeviceId',

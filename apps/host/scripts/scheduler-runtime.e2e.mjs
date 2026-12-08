@@ -43,6 +43,7 @@ import {
   saveAgentInputQueueSnapshot,
 } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
+import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import { beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.ts';
 import { applyProjectAutomations, readProjectValues } from '../../desktop/src/main/companion-cloud/project.ts';
@@ -50,6 +51,9 @@ import { ProjectAutomationLoader } from '../../desktop/src/main/scheduler-host/p
 import { Scheduler } from '@cindy/maker-scheduler';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 import { createSchedulerHost } from '../../desktop/src/main/scheduler-host/index.ts';
+import { createSchedulerMcpServer } from '@cindy/mcps';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.ts';
 import { DrizzleScheduleStorage } from '../../desktop/src/main/scheduler-host/storage.ts';
 import { MakerScheduleRunner } from '../../desktop/src/main/scheduler-host/runner.ts';
@@ -59,6 +63,70 @@ import { SchedulerScriptCapabilityBroker } from '../../desktop/src/main/schedule
 import { isManagedScheduledTarget } from '../../desktop/src/main/scheduler-host/restore-target.ts';
 import { acquireSendToSessionLock, sendToSessionLocks } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+
+async function verifyCompanionModelOverrides(scheduler, database, sqlite, profile) {
+  const companionId = 'scheduler-acp-companion';
+  const engine = 'acp-plugin:_ns__local__e2e-engine-fixture:e2e-ready';
+  await new OwnerSessionStorage({ db: () => database }).create({
+    id: companionId, title: 'Companion', agentKind: 'codex', model: 'existing-model', workDir: profile,
+  });
+  const switchCompanion = sqlite.prepare("UPDATE sessions SET source='bot', agent_kind=?, provider_id=? WHERE id=?");
+  switchCompanion.run('acp', engine, companionId);
+  const server = createSchedulerMcpServer({ getScheduler: () => scheduler }, {
+    sessionId: companionId, agentKind: 'codex', workingDir: profile,
+  });
+  const client = new Client({ name: 'scheduler-companion-test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const call = async (name, args) => JSON.parse((await client.callTool({
+      name: 'call_tool', arguments: { name, args },
+    })).content[0].text);
+    const input = { name: 'Companion automation', prompt: 'hello', cronExpr: '0 9 * * *', timezone: 'UTC',
+      recurring: true, manual: true, agentKind: 'codex', bindToCurrentSession: true };
+    const created = await call('schedule_create', input);
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const id = created.data.id;
+    const readDefinition = () => sqlite.prepare('SELECT * FROM schedules WHERE id=?').get(id);
+    const original = readDefinition();
+    const listBound = async () => (await call('schedule_list', { targetSessionId: companionId, compact: true })).data;
+    for (const route of [
+      { modelAgentKind: 'codex', model: 'explicit-model', providerId: 'openai', modelAgentDeviceId: '' },
+      { modelAgentKind: 'acp', model: 'another-plugin-model', providerId: engine, modelAgentDeviceId: '' },
+    ]) {
+      for (const result of [await call('schedule_create', { ...input, ...route }),
+        await call('schedule_update', { id, ...route })]) {
+        assert.equal(result.code, 'UNSUPPORTED_CAPABILITY', JSON.stringify(result));
+        assert.match(result.message, /清除.*沿用伙伴当前模型/);
+      }
+      assert.deepEqual(readDefinition(), original);
+      assert.deepEqual((await listBound()).map(row => row.id), [id]);
+    }
+    switchCompanion.run('codex', 'openai', companionId);
+    const builtin = await call('schedule_update', {
+      id, modelAgentKind: 'codex', model: 'explicit-model', providerId: 'openai', modelAgentDeviceId: '',
+    });
+    assert.equal(builtin.ok, true, JSON.stringify(builtin));
+    assert.equal((await call('schedule_get', { id })).data.modelSelectionWarning, undefined);
+    switchCompanion.run('acp', engine, companionId);
+    assert.match((await listBound())[0].modelSelectionWarning, /沿用伙伴当前模型/);
+    assert.match((await call('schedule_get', { id })).data.modelSelectionWarning, /沿用伙伴当前模型/);
+    const { runId } = await scheduler.runNow(id);
+    const staleRun = (await scheduler.listRuns(id)).find(run => run.id === runId);
+    assert.equal(staleRun.status, 'failed');
+    assert.match(staleRun.errorMsg, /UNSUPPORTED_CAPABILITY.*沿用伙伴当前模型/);
+    const cleared = await call('schedule_update', { id, modelAgentKind: null, model: null,
+      providerId: null, effort: null, modelAgentDeviceId: null, fastMode: false });
+    assert.equal(cleared.ok, true, JSON.stringify(cleared));
+    assert.equal(readDefinition().model, null);
+    assert.equal((await listBound())[0].modelSelectionWarning, undefined);
+    await scheduler.delete(id);
+    console.log('PASS ACP companion MCP create/update, SQLite atomicity, live binding warning and repair');
+  } finally {
+    await client.close();
+    await server.close();
+  }
+}
 
 const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-scheduler-e2e-')));
 const inherited = process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -93,12 +161,17 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 `);
   const notices = [];
   const create = () => createSchedulerHost({
-    createStorage: getDb => new DrizzleScheduleStorage(getDb, unexpected),
+    createStorage: getDb => new DrizzleScheduleStorage(getDb, (id, patch) => {
+      assert.equal(id, 'scheduler-acp-companion');
+      assert.ok(patch.updatedAt);
+    }),
     createRunners(deps) {
       const notifier = { notify: async (_schedule, run) => { notices.push(run); } };
       return {
         notifier,
-        promptRunner: new MakerScheduleRunner({ ...deps, notifier }, {}),
+        promptRunner: new MakerScheduleRunner({
+          ...deps, notifier, resolveModelSelection: async selection => selection,
+        }, { getSessionRowSnapshot }),
         scriptRunner: new ScriptScheduleRunner({ ...deps, notifier,
           broker: new SchedulerScriptCapabilityBroker({}, {
             findTrustedXdGhostForScript: unexpected, getGhostCardService: unexpected,
@@ -113,6 +186,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const deps = { maker: {}, getDb: () => database.drizzle, logger: {} };
   host = create();
   const scheduler = await host.startScheduler(deps);
+  await verifyCompanionModelOverrides(scheduler, database, opened.db, profile);
   const schedule = await scheduler.create({ name: 'Fixture automation', prompt: '', kind: 'cron',
     cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: true,
     agentKind: 'codex', workingDir: profile, useWorktree: false, executionMode: 'script',

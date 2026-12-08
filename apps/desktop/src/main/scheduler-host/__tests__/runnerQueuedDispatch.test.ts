@@ -1214,11 +1214,14 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(admitPluginEngine).toHaveBeenCalledTimes(2);
   });
 
-  it.each([false, true])('runs a linked plugin-engine task as a queued message on its own model (busy=%s)', async (busy) => {
+  it.each([
+    { source: 'desktop', busy: false }, { source: 'desktop', busy: true },
+    { source: 'bot', busy: false }, { source: 'bot', busy: true },
+  ])('runs a linked plugin-engine $source on its own model (busy=$busy)', async ({ source, busy }) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
     mocks.getSessionRowSnapshot.mockResolvedValue({
-      status: 'active', agentKind: 'acp', userSendAt: null, providerId: 'acp-plugin:test:engine',
+      status: 'active', source, agentKind: 'acp', userSendAt: null, providerId: 'acp-plugin:test:engine',
     });
     const queue = createQueueHarness({ busy });
     const prepareModelPreferences = vi.fn(async () => undefined);
@@ -1227,7 +1230,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       metaModel: 'plugin-model', prepareModelPreferences, admitPluginEngine,
     });
     const ctx = createFireContext();
-    const outcome = runner.fire(heartbeatSchedule(), ctx).then(result => ({ result }), error => ({ error }));
+    const outcome = runner.fire(heartbeatSchedule({ fastMode: false }), ctx).then(result => ({ result }), error => ({ error }));
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     expect(queue.enqueueCalls[0]).toMatchObject({ sessionId: SESSION_ID, persistedContent: 'PR #971 heartbeat prompt' });
     await queue.accept();

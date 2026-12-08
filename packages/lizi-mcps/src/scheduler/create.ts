@@ -32,7 +32,7 @@ export function registerScheduleCreateTool(
       '约束：(1) cronExpr 是 5 字段 cron（minute hour day-of-month month day-of-week）；' +
       '(2) timezone 必须是 IANA id（如 "Asia/Shanghai"）；' +
       '(3) 一次性任务用 recurring=false（触发后 status 会自动置 expired）；' +
-      '(4) heartbeat 模式（注入到已存 session）：**要跟进当前这条对话就传 bindToCurrentSession=true**（代码自动绑定本会话,无需也不要自己去查 / 传 session id）；只有要绑到另一条已知 session 时才显式传 targetSessionId。heartbeat 模式不传 workingDir；model / providerId / effort 留空沿用绑定会话，传入则改用；' +
+      '(4) heartbeat 模式（注入到已存 session）：**要跟进当前这条对话就传 bindToCurrentSession=true**（代码自动绑定本会话,无需也不要自己去查 / 传 session id）；只有要绑到另一条已知 session 时才显式传 targetSessionId。heartbeat 模式不传 workingDir；model / providerId / effort 留空沿用绑定会话，传入则改用。绑定插件引擎（ACP）伙伴主对话时须省略模型覆盖，沿用伙伴当前模型；' +
       '(5) 默认 useWorktree=false。用户没指定通知时省略 notify：支持桌面通知的执行设备默认开启，不支持的设备默认关闭，飞书通知默认关闭；' +
       '(6) 删除已有调度前先用 schedule_get / schedule_list 核对目标和授权；本次自动跟进达到既定停止条件时，可自行停止和清理自身调度，不影响其他调度；' +
       '(7) 用户希望默认不打扰、不需要每轮完成都收到通知时（如说"静默运行 / 没事别打扰我 / 只记录不用每次提醒"）设 silentWhenIdle=true；什么时候需要提醒写进 prompt（如 CI 失败/新评论时提醒），满足时用 schedule_notify_current_run 主动上报。省略此字段按 false 处理；保留用户已有选择；' +

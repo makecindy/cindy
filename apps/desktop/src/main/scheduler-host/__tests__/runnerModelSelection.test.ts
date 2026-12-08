@@ -757,7 +757,6 @@ describe('MakerScheduleRunner model selection', () => {
       )).not.toThrow();
 
       const allowedCases: Array<[Parameters<typeof assertScheduledHarnessSupported>[0], Parameters<typeof assertScheduledHarnessSupported>[1], string | null]> = [
-        [{ agentKind: 'acp', status: 'active', source: 'bot' }, 'codex', null],
         [{ agentKind: 'codex', status: 'active', source: 'bot' }, 'acp', null],
         [{ agentKind: 'acp', status: 'active', source: 'desktop', orcaRole: 'worker' }, 'codex', null],
         [{ agentKind: 'codex', status: 'active', source: 'desktop', orcaRole: 'lead' }, 'acp', null],

@@ -236,6 +236,7 @@ export interface PreRunHookMissingPlugin {
 }
 
 export interface Schedule {
+  modelSelectionWarning?: string;
   id: string;
   name: string;
   prompt: string;

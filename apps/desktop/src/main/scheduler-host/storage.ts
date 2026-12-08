@@ -1,5 +1,6 @@
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
 import type { ScheduleReplyOriginPersistence } from './replyOrigin';
+import { scheduledCompanionModelWarning } from '@cindy/maker-scheduler';
 
 import { asc, eq, gte, desc, and, isNull, isNotNull, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
@@ -61,6 +62,14 @@ import {
 } from './scheduleUnread.js';
 
 export type SchedulerDrizzleDb = BetterSQLite3Database<typeof schema>;
+
+function scheduleWithModelWarning(row: {
+  schedule: typeof schedules.$inferSelect; source: string | null; agentKind: string | null; status: string | null;
+}): Schedule {
+  const schedule = scheduleToCamel(row.schedule);
+  const warning = scheduledCompanionModelWarning(row, schedule);
+  return warning ? { ...schedule, modelSelectionWarning: warning } : schedule;
+}
 
 function missingPluginField(raw: string | null): { missingPlugin?: ScheduleMissingPlugin } {
   if (!raw) return {};
@@ -522,13 +531,18 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     ].join(':');
   }
 
+  private schedulesWithTarget() {
+    return this.getDb().select({
+      schedule: schedules, source: sessions.source, agentKind: sessions.agentKind, status: sessions.status,
+    }).from(schedules).leftJoin(sessions, eq(schedules.targetSessionId, sessions.id));
+  }
+
   async list(filter?: ListFilter): Promise<Schedule[]> {
-    const db = this.getDb();
-    const query = db.select().from(schedules);
+    const query = this.schedulesWithTarget();
     const rows = filter?.status
       ? await query.where(eq(schedules.status, filter.status))
       : await query;
-    return rows.map(scheduleToCamel);
+    return rows.map(scheduleWithModelWarning);
   }
 
   async listActive(): Promise<Schedule[]> {
@@ -538,9 +552,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   async get(id: string): Promise<Schedule | null> {
-    const db = this.getDb();
-    const [row] = await db.select().from(schedules).where(eq(schedules.id, id)).limit(1);
-    return row ? scheduleToCamel(row) : null;
+    const [row] = await this.schedulesWithTarget().where(eq(schedules.id, id)).limit(1);
+    return row ? scheduleWithModelWarning(row) : null;
   }
 
   async insert(s: Schedule): Promise<Schedule> {

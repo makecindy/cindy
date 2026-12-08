@@ -12975,9 +12975,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ) => applyScheduledModelSelection(await resolveScheduledExecutionSelection(sessionId, selection), {
     getTarget: async () => {
       const row = await agentSwitchDeps.getSessionRow(sessionId);
-      if (row?.status === 'active' && row.agentKind === 'acp' && row.source === 'bot') {
-        throwIpcError('UNSUPPORTED_CAPABILITY', '插件引擎伙伴不支持自动任务临时指定其他模型');
-      }
       return row ? {
         agentKind: dbToMakerEngineKind(row.agentKind),
         providerId: row.providerId,

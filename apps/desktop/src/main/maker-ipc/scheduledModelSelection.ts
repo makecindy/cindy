@@ -1,4 +1,5 @@
 import { ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
+import { scheduledCompanionModelWarning } from '@cindy/maker-scheduler';
 import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
 import { actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
@@ -328,6 +329,8 @@ export async function applyScheduledModelSelection(
   if (!target || target.status === 'archived' || target.status === 'deleted') {
     return selection;
   }
+  const warning = scheduledCompanionModelWarning(target, { executionMode: 'agent', modelAgentKind: selection.agentKind });
+  if (warning) throwIpcError('UNSUPPORTED_CAPABILITY', warning);
   if (deps.isBusy()) throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
   assertScheduledHarnessSupported(target, selection.agentKind, selection.agentDeviceId, selection.providerId);
   const resolved = await deps.resolveSelection({ ...selection,

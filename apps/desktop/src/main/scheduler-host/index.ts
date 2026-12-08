@@ -2,7 +2,8 @@ import { primaryHostTargetIsRemote, withPluginAutomationHost } from './pluginAut
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, eq, or } from 'drizzle-orm';
-import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type SchedulerOptions, type Notifier } from '@cindy/maker-scheduler';
+import { Scheduler, scheduledCompanionModelWarning, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type SchedulerOptions, type Notifier } from '@cindy/maker-scheduler';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
@@ -222,6 +223,8 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         if (isReviewSessionSource(row?.source)) {
           throw new Error('Review tasks cannot be targets of scheduled automations');
         }
+        const warning = scheduledCompanionModelWarning(row, selection);
+        if (warning) throwIpcError('UNSUPPORTED_CAPABILITY', warning);
         if (selection.modelAgentKind === 'acp') {
           if (row?.remoteHostId) {
             throw new Error('SSH automation targets must keep their current Harness');
