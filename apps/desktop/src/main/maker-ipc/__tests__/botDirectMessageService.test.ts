@@ -301,6 +301,44 @@ describe('botDirectMessageService', () => {
     } finally { release(); }
   });
 
+  it('keeps a live queued group-source DM when reading its private thread', async () => {
+    sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
+    const release = registerGroupToolAuthority('a-group', { botId: 'bot-a', mode: 'owner',
+      isCurrent: () => true, validate: async () => {} });
+    const queued = new Set<string>();
+    const discardQueuedDelivery = vi.fn(async () => {});
+    dispatch.mockImplementationOnce(async params => {
+      if (params.clientId) queued.add(params.clientId);
+      return { ok: true as const, targetSessionId: 'b-main', wakeKind: 'queued' as const };
+    });
+    const service = createBotDirectMessageService({
+      dispatch,
+      hasQueuedDelivery: async (_sessionId, clientId) => queued.has(clientId),
+      discardQueuedDelivery,
+    });
+    try {
+      const sent = await service.messageAgent({ callerSessionId: 'a-group', targetBotId: 'bot-b', message: 'Keep this queued' });
+      if (!sent.ok) throw new Error(sent.errorCode);
+      expect(sent.delivered).toBe(false);
+      expect(sqlite.prepare('SELECT delivery_status FROM bot_direct_messages WHERE id = ?').get(sent.messageId))
+        .toEqual({ delivery_status: 'pending' });
+
+      const thread = await service.getThread(sent.threadId, 'bot-a');
+      expect(thread).toMatchObject({ ok: true });
+      expect(discardQueuedDelivery).not.toHaveBeenCalled();
+      expect(sqlite.prepare('SELECT delivery_status FROM bot_direct_messages WHERE id = ?').get(sent.messageId))
+        .toEqual({ delivery_status: 'pending' });
+
+      const queuedDispatch = dispatch.mock.calls[0]![0];
+      sqlite.prepare(`INSERT INTO messages
+        (id, session_id, client_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'user', '', 1, NULL)`)
+        .run(`receipt-${queuedDispatch.clientId}`, queuedDispatch.targetSessionId, queuedDispatch.clientId);
+      await queuedDispatch.onAccepted?.();
+      expect(sqlite.prepare('SELECT delivery_status FROM bot_direct_messages WHERE id = ?').get(sent.messageId))
+        .toEqual({ delivery_status: 'delivered' });
+    } finally { release(); }
+  });
+
   it.each(['valid', 'server-revoked', 'execution-ended'] as const)('uses the host cancellation adapter when a queued group DM drains: %s', async condition => {
     sqlite.exec("INSERT INTO sessions VALUES ('a-group','bot','active'); INSERT INTO bot_session_links VALUES ('a-group-link','bot-a','a-group','group',NULL)");
     let draining = false;
