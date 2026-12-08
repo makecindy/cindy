@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -195,6 +195,10 @@ describe('hydrateQueuedAgentReferences message visibility', () => {
 
     const hydrated = await hydrateQueuedAgentReferences(input, {
       callerSessionId: 'source-session',
+      ensureCanonicalSession: async (botId) => {
+        expect(botId).toBe('bot-b');
+        return { ok: true, sessionId: 'bot-b-main' };
+      },
       isSessionTurnRunning: (sessionId) => sessionId === 'bot-b-main',
     });
 
@@ -276,5 +280,75 @@ describe('hydrateQueuedAgentReferences message visibility', () => {
     });
     expect(projected).toContain('target_session_id "ensured-main"');
     expect(projected).not.toContain('list_agents');
+  });
+
+  it('repairs an existing canonical link whose Session is deleted', async () => {
+    rawDb.exec(`
+      INSERT INTO bot_profiles (id, display_name, status, attention_reason)
+      VALUES ('bot-b', '小柴', 'active', NULL);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at)
+      VALUES ('bot-b', 'deleted-main', 'canonical', NULL);
+    `);
+    const href = 'cindy://bot/bot-b';
+    const text = `@${href}`;
+    const input = queued();
+    input.text = text;
+    input.persistedContent = JSON.stringify({ text, agentReferences: [{
+      kind: 'bot', start: 1, end: text.length, href, botId: 'bot-b', name: '小柴',
+    }] });
+    const ensureCanonicalSession = vi.fn(async (botId: string) => {
+      expect(botId).toBe('bot-b');
+      rawDb.prepare(`DELETE FROM bot_session_links WHERE session_id = 'deleted-main'`).run();
+      rawDb.prepare(`
+        INSERT INTO bot_session_links (bot_id, session_id, role, archived_at)
+        VALUES ('bot-b', 'repaired-main', 'canonical', NULL)
+      `).run();
+      return { ok: true as const, sessionId: 'repaired-main' };
+    });
+
+    const hydrated = await hydrateQueuedAgentReferences(input, {
+      callerSessionId: 'source-session',
+      ensureCanonicalSession,
+    });
+    const projected = projectAgentFacingText({ text, agentReferences: hydrated.agentReferences });
+
+    expect(ensureCanonicalSession).toHaveBeenCalledExactlyOnceWith('bot-b');
+    expect(hydrated.agentReferences?.[0]).toMatchObject({
+      hostSnapshot: { contactRoute: 'main-session', mainSessionId: 'repaired-main' },
+    });
+    expect(projected).toContain('target_session_id "repaired-main"');
+    expect(projected).not.toContain('target_session_id "deleted-main"');
+  });
+
+  it('does not project an existing canonical ID when host health validation fails', async () => {
+    rawDb.exec(`
+      INSERT INTO bot_profiles (id, display_name, status, attention_reason)
+      VALUES ('bot-b', '小柴', 'active', NULL);
+      INSERT INTO bot_session_links (bot_id, session_id, role, archived_at)
+      VALUES ('bot-b', 'deleted-main', 'canonical', NULL);
+    `);
+    const href = 'cindy://bot/bot-b';
+    const text = `@${href}`;
+    const input = queued();
+    input.text = text;
+    input.persistedContent = JSON.stringify({ text, agentReferences: [{
+      kind: 'bot', start: 1, end: text.length, href, botId: 'bot-b', name: '小柴',
+    }] });
+
+    const hydrated = await hydrateQueuedAgentReferences(input, {
+      callerSessionId: 'source-session',
+      ensureCanonicalSession: async () => ({
+        ok: false,
+        errorCode: 'TARGET_CANONICAL_UNAVAILABLE',
+        message: 'Target session is unavailable',
+      }),
+    });
+    const snapshot = hydrated.agentReferences?.[0]?.hostSnapshot;
+    const projected = projectAgentFacingText({ text, agentReferences: hydrated.agentReferences });
+
+    expect(snapshot).toBeDefined();
+    expect(snapshot).not.toHaveProperty('mainSessionId');
+    expect(projected).toContain('host could not resolve an active main chat');
+    expect(projected).not.toContain('target_session_id "deleted-main"');
   });
 });
