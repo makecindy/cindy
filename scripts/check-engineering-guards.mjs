@@ -47,6 +47,7 @@ export const STRICT_RULES = [
   'noUnsafeInodeIsInteger',
   'noOrdinaryComments',
   'noUnapprovedNativeMessageBox',
+  'errorBoundaryReportsDiagnostics',
 ];
 
 export const RATCHET_RULES = [
@@ -800,6 +801,27 @@ export function scanFileSource(relPath, code) {
       }
     }
 
+    if (
+      (inDesktopRenderer || rel.startsWith('apps/mobile/src/')) &&
+      ts.isMethodDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === 'componentDidCatch' &&
+      node.body
+    ) {
+      const bodyText = node.body.getText(sf);
+      if (
+        !/\b(?:reportRendererUnknownError|reportRendererDiagnosticError|recordJsError|reportMobileDiagnosticError)\s*\(/.test(
+          bodyText,
+        )
+      ) {
+        add(
+          'errorBoundaryReportsDiagnostics',
+          lineOf(sf, node),
+          'React ErrorBoundary componentDidCatch must emit structured diagnostics (reportRendererUnknownError / reportRendererDiagnosticError / recordJsError / reportMobileDiagnosticError)',
+        );
+      }
+    }
+
     if (ts.isPropertyAccessExpression(node) && node.name.text === 'ino') {
       fileReadsIno = true;
     }
@@ -839,7 +861,7 @@ function walkSourceFiles(rootDir) {
 }
 
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bcomponentDidCatch\b/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];
