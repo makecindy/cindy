@@ -749,6 +749,25 @@ describe('the shown cloud settings', () => {
       name: 'Cloud trial',
     });
   });
+  it('hides the open remote desktop action in More settings and nested fallbacks for headless hosts', async () => {
+    Object.assign(window, { electronAPI: { openRemoteDesktop: vi.fn() } });
+    render(
+      <CloudSettingsPanel
+        name="a1-free · Cindy Host"
+        client={createTrialCloudSettingsClient()}
+        online
+        trial
+        onBack={vi.fn()}
+        initialTab="more"
+        canOpenRemoteDesktop={false}
+      />,
+    );
+    expect(await screen.findByText('cloudSettings.moreSettingsFallback')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'cloudSettings.openInCloudDesktop' })).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
+    expect(await screen.findByText('bots.remoteSettings.finishOnHost')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'cloudSettings.openInCloudDesktop' })).toBeNull();
+  });
   it('points an unreachable instance at its device card instead of an empty page', async () => {
     const onOpenDeviceCard = vi.fn();
     Object.assign(window, { electronAPI: {} });
