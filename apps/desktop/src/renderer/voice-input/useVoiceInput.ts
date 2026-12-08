@@ -233,6 +233,7 @@ export type UseVoiceInputOptions = {
   onMicrophonePermissionRequired?: (error: string) => void | Promise<void>;
   shouldApplyToEditor?: () => boolean;
   getDraftStorageKey?: () => string | undefined;
+  onTranscriptLanded?: () => void;
 };
 
 export type VoiceInputTextTarget = {
@@ -1574,6 +1575,7 @@ export function useVoiceInput(
             const range = insertSubmittedText(event.text);
             transcriptLandedRef.current = Boolean(range);
             if (range) {
+              if (event.text.trim()) optionsRef.current?.onTranscriptLanded?.();
               audioAccumulatorRef.current.clear();
               clearRetainedFailedAudio();
               const rawTranscriptText = event.segment.basedOnText ?? event.text;

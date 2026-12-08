@@ -79,6 +79,7 @@ import { companionHomes } from '../companion-cloud/homes.js';
 import { startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
+import { observeSleepDecision } from '../sleepAware.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -213,6 +214,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   ),
   getTeammateProjectState: ownTeammateProjectState,
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
+  canTick: (due) => {
+    if (due) observeSleepDecision('would-hold', due);
+    return true;
+  },
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),

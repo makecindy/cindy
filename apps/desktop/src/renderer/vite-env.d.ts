@@ -1725,6 +1725,12 @@ interface ElectronAPI {
         state?: 'working' | 'done' | null;
       }) => void,
     ) => () => void;
+    /** The host's record of a click on a card changed; pending null = nothing in flight. */
+    onCardPending: (
+      callback: (payload: { callId: string; pending: import('@cindy/maker-shared/ghost-card-action').GhostCardPendingView | null }) => void,
+    ) => () => void;
+    /** Every click on this computer's cards the host is still tracking, keyed by callId. */
+    getCardPendingSnapshot: () => Promise<Record<string, import('@cindy/maker-shared/ghost-card-action').GhostCardPendingView>>;
     /** 意识后台活动(card-action 干活)会话忙闲推送:0↔1 转变才推,
      *  ghostSessionActivityStore 消费(侧栏呼吸 OR 信号)。 */
     onSessionActivity: (
@@ -1739,7 +1745,8 @@ interface ElectronAPI {
      *  here from their data). Null: no card, an older host or a legacy mail card; failed: the read
      *  itself failed. */
     getRemoteCard: (deviceId: string, sessionId: string, callId: string) => Promise<{
-      card: { ghostId: string; html: string; height: number; revision: string; externalLinks: boolean; mailUpload?: boolean } | null;
+      card: { ghostId: string; html: string; height: number; revision: string; externalLinks: boolean; mailUpload?: boolean;
+        pending?: import('@cindy/maker-shared/ghost-card-action').GhostCardPendingView | null } | null;
       unsupported?: true;
       failed?: true;
     }>;
@@ -4918,7 +4925,7 @@ interface ElectronAPI {
       }) => void,
     ) => () => void;
     /** 本机远程控制开关经设置页或授权弹窗变更后推送 */
-    onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean }) => void) => () => void;
+    onControlEnabledChanged?: (cb: (payload: { remoteControlEnabled: boolean; revokedControllers?: string[] }) => void) => () => void;
     onRemoteControlConsentRequest?: (
       cb: (request: import('../shared/deviceLinkIpc').RemoteControlConsentPrompt) => void,
     ) => () => void;

@@ -435,6 +435,7 @@ import { pluginTokenAttribution } from '../product-token-usage/pluginAttribution
 import { createTurnModelAttribution } from './turnModelAttribution.js';
 import { createUserMessageDurableWrite } from './userMessageDurableWrite.js';
 import { createInterruptedTurnAutoResumeHooks } from './interruptedTurnAutoResumeHooks.js';
+import { observeSleepDecision } from '../sleepAware.js';
 import { createAutoResumeRuntime } from './autoResumeRuntime.js';
 import { createSessionRuntimeFallback } from './sessionRuntimeFallback.js';
 import { handleDesktopSilentStopTurnEnd } from './silentStopTurnEnd.desktop.js';
@@ -1480,9 +1481,11 @@ import {
 } from '../../shared/orcaRemoteWorker.js';
 import {
   buildSessionCreatedBy,
+  parseSessionCreatedBy,
   serializeSessionCreatedBy,
   type SessionCreatedBy,
 } from '../../shared/sessionOrigin.js';
+import { readGroupToolSource } from './botGroupToolAuthorization.js';
 import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
@@ -3252,6 +3255,7 @@ export async function listStartupAutoResumeCoveredSessionIds(
 }
 
 const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
+  observeSleepDecision,
   now: () => Date.now(),
   random: () => Math.random(),
   setTimer: (fn, delayMs) => {
@@ -14057,11 +14061,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             .limit(1);
           if (!sourcePlugin) {
             const originInfo = queuedOrigin?.kind === 'session' ? queuedOrigin : undefined;
+            let resolvedBotId = originInfo?.senderBotId;
+            let resolvedBotName = originInfo?.senderBotName;
+            if (!resolvedBotId) {
+              const [botLink] = await db
+                .select({ botId: botSessionLinks.botId, botName: botProfiles.displayName })
+                .from(botSessionLinks)
+                .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+                .where(and(
+                  eq(botSessionLinks.sessionId, dispatcherSessionId),
+                  isNull(botSessionLinks.archivedAt),
+                  inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine', 'collab']),
+                  ne(botProfiles.status, 'deleting'),
+                ))
+                .limit(1);
+              if (botLink?.botId) {
+                resolvedBotId = botLink.botId;
+                resolvedBotName = botLink.botName || botLink.botId;
+              }
+            }
+            const inheritedOrigin = parseSessionCreatedBy(row?.createdBySession ?? null);
+            const activeGroup = resolvedBotId ? undefined : readGroupToolSource(dispatcherSessionId);
+            const resolvedGroupId = resolvedBotId ? undefined : (activeGroup?.groupId ?? inheritedOrigin?.groupId);
+            const resolvedGroupName = resolvedGroupId ? (activeGroup?.name ?? inheritedOrigin?.groupName) : undefined;
             createdBySession = buildSessionCreatedBy({
               sessionId: dispatcherSessionId,
               title: row?.title ?? originInfo?.senderSessionTitle,
-              botId: originInfo?.senderBotId,
-              botName: originInfo?.senderBotName,
+              botId: resolvedBotId,
+              botName: resolvedBotName,
+              groupId: resolvedGroupId,
+              groupName: resolvedGroupName,
               messageClientId: originInfo?.senderMessageClientId,
             }) ?? undefined;
           }
@@ -20715,6 +20744,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   ...(remoteSender.senderMessageClientId ? { senderMessageClientId: remoteSender.senderMessageClientId } : {}),
                   displayText: message,
                   ...(remoteSender.senderSessionTitle ? { senderSessionTitle: remoteSender.senderSessionTitle } : {}),
+                  ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}),
                 },
               }),
           meta,
@@ -22219,6 +22249,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   }
   const interruptedTurnAutoResumeHooks = createInterruptedTurnAutoResumeHooks<Session>({
+    observeSleepDecision,
     inputCoordinator: {
       isExecutionPaused: (sessionId) => inputCoordinator.isExecutionPaused(sessionId),
       isAutoResumeAttemptCurrent: (sessionId, attemptToken) => inputCoordinator.isAutoResumeAttemptCurrent(sessionId, attemptToken),
@@ -24229,6 +24260,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     delete normalized.orcaReportDeliveryFence;
     delete normalized.mergedDeliveryClientIds;
     if (normalized.durableDelivery !== true) delete normalized.durableDelivery;
+    if (normalized.voiceDictation !== true) delete normalized.voiceDictation;
     delete normalized.toolsDisabled;
     delete normalized.feishuCardReply;
     delete normalized.directSessionRecovery;
