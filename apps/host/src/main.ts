@@ -326,8 +326,8 @@ import {
   writeAppearanceSettingsPatch,
   writeAppShortcutOverrides,
   writeLayout,
-  writeSidebarSettings,
 } from './profile-settings.mjs';
+import { applySidebarSettingsChange } from './sidebar-settings-change.js';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostSshRuntime } from './ssh/runtime.js';
@@ -3433,7 +3433,7 @@ const serverDeps = {
       return applied;
     },
     setSidebar: async (value: unknown) => {
-      const applied = writeSidebarSettings(hostProfileInput(), value);
+      const applied = await applySidebarSettingsChange(value);
       eventHub.publish({ type: 'settings_changed', domain: 'sidebar', value: applied });
       return applied;
     },
