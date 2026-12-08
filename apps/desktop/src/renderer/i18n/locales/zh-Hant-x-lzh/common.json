@@ -7971,7 +7971,26 @@
         "refusedNeedsApproval": "本器之 Agent-Net 身分與雲籍不符，今暫退 Device Link，餘啟 Agent-Net 者皆不得連。可試下方重入；若須先除籍，請於他器「我的裝置」中除之，再歸此重入。",
         "refusedRejoin": "重入 Agent-Net",
         "refusedRejoining": "方重入…",
-        "refusedRejoinRequiresRemoval": "雲端尚存本器舊籍。請先於他器「我的裝置」中移除本器，再歸此點「重入 Agent-Net」。"
+        "refusedRejoinRequiresRemoval": "雲端尚存本器舊籍。請先於他器「我的裝置」中移除本器，再歸此點「重入 Agent-Net」。",
+        "unreadableCredentials": {
+          "bannerMessage": "此機密存之 Agent-Net 憑證不能解。常例共享供應商仍可經 Device Link 供用，密道與私享暫止。",
+          "bannerMessageOnlyEncrypted": "此機密存之 Agent-Net 憑證不能解。既啟唯密之禁，未重設本機憑證前，連線與共享皆暫止。",
+          "bannerAction": "備份而重設",
+          "bannerDismiss": "閉此提示",
+          "cardHint": "系統密庫不能解此機 Agent-Net 加密文卷（多因 Windows 憑證或金鑰更易）。今暫退歸 Device Link，以保常連與共享供應商無礙；可備份而重設本機憑證，以復 Agent-Net。",
+          "cardHintOnlyEncrypted": "系統密庫不能解此機 Agent-Net 加密文卷。既啟唯密之禁，未備份重設前，連線與共享皆暫止。",
+          "cardAction": "備份而重設本機憑證",
+          "dialogTitle": "備份而重設本機 Agent-Net 憑證",
+          "dialogIntro": "系統密庫不能解此機舊存之 Agent-Net 加密文卷。",
+          "dialogStepBackup": "不可讀之加密文卷將易名為 .bak 存留本機，不徑刪削。",
+          "dialogStepRegenerate": "Cindy 將新立本機 Agent-Net 憑證，並自動復連。",
+          "dialogStepReshare": "昔經私密密道所入之共享或須重入；常例共享供應商無礙。",
+          "dialogOnlyEncryptedNote": "未畢重設之前，仍守唯密之約，不降歸常道。",
+          "confirmAction": "備份而重設本機憑證",
+          "resetting": "方重設…",
+          "resetDone": "已備份不可讀憑證，方啟復連",
+          "resetFailed": "未能重設本機 Agent-Net 憑證"
+        }
       },
       "sshAccess": {
         "title": "許吾之他裝置經 SSH 連此機",
@@ -17366,7 +17385,13 @@
       "saveEdit": "存文"
     },
     "sharedProviderCredential": {
-      "description": "此差事所用乃分享而來之供方，Agent 所讀之內容將經分享者或其所安排之機。此步或涉憑證（如金鑰、.env），須君確認方續。擇「此差事恆許」後，此差事其後之憑證操作不再額外確認；切換權柄模式、計畫模式或退出 Cindy 後須再確認。"
+      "description": "此差事所用乃分享而來之供方，Agent 所讀之內容將經分享者或其所安排之機。此步或涉憑證（如金鑰、.env），須君確認方續。擇「此差事恆許」後，此差事其後之憑證操作不再額外確認；切換權柄模式、計畫模式或退出 Cindy 後須再確認。",
+      "descriptionWithOwner": "此差事所用乃 {{name}} 分享之供方，Agent 所讀之內容將經其機或其所安排之機。此步或涉憑證（如金鑰、.env），須君確認方續。",
+      "sessionApprovalHint": "此差事其後之憑證操作不再額外確認；切換權柄模式、計畫模式或退出 Cindy 後須再確認。",
+      "trustHint": "信 {{name}}，此後不復逐次彈出",
+      "trustHintWithProvider": "信 {{name}}（{{provider}}），此後不復逐次彈出",
+      "trustScope": "僅及此機之此分享，隨時可於「規制 → 模型供方」閉之。",
+      "trustAction": "信任並准許"
     },
     "mediaDownload": {
       "title": "許下載所生之媒體？",

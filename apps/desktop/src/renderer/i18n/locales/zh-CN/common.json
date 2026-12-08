@@ -7971,7 +7971,26 @@
         "refusedNeedsApproval": "这台设备的 Agent-Net 身份与云端记录不一致，当前已退回 Device Link，其他开启了 Agent-Net 的设备将无法连上本机。请点下方按钮重新加入；若提示需要先移除，请在其他设备的「我的设备」中先移除本机，再回来点「重新加入 Agent-Net」。",
         "refusedRejoin": "重新加入 Agent-Net",
         "refusedRejoining": "正在重新加入…",
-        "refusedRejoinRequiresRemoval": "云端仍保留着本机旧的 Agent-Net 身份。请先在其他设备的「我的设备」中移除本机，再回来点「重新加入 Agent-Net」。"
+        "refusedRejoinRequiresRemoval": "云端仍保留着本机旧的 Agent-Net 身份。请先在其他设备的「我的设备」中移除本机，再回来点「重新加入 Agent-Net」。",
+        "unreadableCredentials": {
+          "bannerMessage": "本机加密保存的 Agent-Net 凭据无法解密。常规共享供应商仍可通过 Device Link 使用，加密通道与私密共享暂不可用。",
+          "bannerMessageOnlyEncrypted": "本机加密保存的 Agent-Net 凭据无法解密。当前已开启仅加密连接，重置本地凭据前连接与共享将保持暂停。",
+          "bannerAction": "备份并重置",
+          "bannerDismiss": "关闭提示",
+          "cardHint": "系统凭据库无法解密本机的 Agent-Net 加密凭据文件（常见于 Windows 凭据或系统密钥变更后）。当前已退回 Device Link 以保持常规连接与共享供应商可用，可备份并重置本地凭据以恢复 Agent-Net。",
+          "cardHintOnlyEncrypted": "系统凭据库无法解密本机的 Agent-Net 加密凭据文件。由于已开启仅加密连接，在备份并重置本地凭据前连接与共享将保持暂停。",
+          "cardAction": "备份并重置本地凭据",
+          "dialogTitle": "备份并重置本地 Agent-Net 凭据",
+          "dialogIntro": "系统安全存储无法解密这台电脑上已保存的 Agent-Net 加密文件。",
+          "dialogStepBackup": "无法读取的加密文件会先重命名为 .bak 备份保留在本机，不会直接删除。",
+          "dialogStepRegenerate": "Cindy 会重新生成本机 Agent-Net 凭据并自动重连。",
+          "dialogStepReshare": "此前通过私密加密通道加入的共享可能需要重新加入；常规共享供应商不受影响。",
+          "dialogOnlyEncryptedNote": "重置完成前将继续保持仅加密限制，不会降级到非加密通道。",
+          "confirmAction": "备份并重置本地凭据",
+          "resetting": "正在重置…",
+          "resetDone": "已备份损坏的本地凭据并开始重连",
+          "resetFailed": "未能重置本地 Agent-Net 凭据"
+        }
       },
       "sshAccess": {
         "title": "允许我的其他设备通过 SSH 连接这台电脑",
@@ -17366,7 +17385,13 @@
       "saveEdit": "保存文本"
     },
     "sharedProviderCredential": {
-      "description": "这个任务用的是分享来的供应商，Agent 读到的内容会经过分享者或其安排的电脑。这一步可能涉及凭证（如密钥、.env），需要你确认后才继续。选择「本任务总是允许」后，本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。"
+      "description": "这个任务用的是分享来的供应商，Agent 读到的内容会经过分享者或其安排的电脑。这一步可能涉及凭证（如密钥、.env），需要你确认后才继续。选择「本任务总是允许」后，本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。",
+      "descriptionWithOwner": "这个任务用的是 {{name}} 分享的供应商，Agent 读到的内容会经过对方或其安排的电脑。这一步可能涉及凭证（如密钥、.env），需要你确认后才继续。",
+      "sessionApprovalHint": "本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。",
+      "trustHint": "信任 {{name}} 后不再每次弹窗",
+      "trustHintWithProvider": "信任 {{name}}（{{provider}}）后不再每次弹窗",
+      "trustScope": "只对这台电脑的这个分享生效，可在「设置 → 模型供应商」随时关闭。",
+      "trustAction": "信任并允许"
     },
     "mediaDownload": {
       "title": "允许下载生成的媒体？",

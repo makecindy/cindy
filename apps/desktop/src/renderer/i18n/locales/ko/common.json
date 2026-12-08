@@ -7971,7 +7971,26 @@
         "refusedNeedsApproval": "이 기기의 Agent-Net 신원이 클라우드 기록과 일치하지 않아 Device Link로 전환되었습니다. 아래에서 다시 참여하거나, 다른 기기의 내 기기에서 이 기기를 먼저 제거한 뒤 다시 참여하세요.",
         "refusedRejoin": "Agent-Net 다시 참여",
         "refusedRejoining": "다시 참여 중…",
-        "refusedRejoinRequiresRemoval": "이 기기의 이전 Agent-Net 신원이 아직 활성 상태입니다. 먼저 다른 기기의 내 기기에서 이 기기를 제거한 다음 여기에서 Agent-Net 다시 참여를 선택하세요."
+        "refusedRejoinRequiresRemoval": "이 기기의 이전 Agent-Net 신원이 아직 활성 상태입니다. 먼저 다른 기기의 내 기기에서 이 기기를 제거한 다음 여기에서 Agent-Net 다시 참여를 선택하세요.",
+        "unreadableCredentials": {
+          "bannerMessage": "이 컴퓨터에 암호화 저장된 로컬 Agent-Net 자격 증명을 복호화할 수 없습니다. 일반 공유 제공자는 Device Link로 계속 사용할 수 있으며 암호화된 Agent-Net 기능은 일시 중지됩니다.",
+          "bannerMessageOnlyEncrypted": "이 컴퓨터에 암호화 저장된 로컬 Agent-Net 자격 증명을 복호화할 수 없습니다. 암호화 전용 모드가 켜져 있어 로컬 자격 증명을 재설정할 때까지 연결과 공유가 일시 중지됩니다.",
+          "bannerAction": "백업 후 재설정",
+          "bannerDismiss": "알림 닫기",
+          "cardHint": "시스템 보안 저장소가 로컬 Agent-Net 암호화 파일을 복호화할 수 없습니다(예: Windows 자격 증명 변경 후). 일반 Device Link 연결과 공유 제공자는 계속 작동하며, 로컬 자격 증명을 백업 후 재설정하면 Agent-Net을 복구할 수 있습니다.",
+          "cardHintOnlyEncrypted": "시스템 보안 저장소가 로컬 Agent-Net 암호화 파일을 복호화할 수 없습니다. 암호화 전용 모드가 켜져 있어 로컬 자격 증명을 백업 후 재설정할 때까지 연결과 공유가 일시 중지됩니다.",
+          "cardAction": "로컬 자격 증명 백업 후 재설정",
+          "dialogTitle": "로컬 Agent-Net 자격 증명 백업 후 재설정",
+          "dialogIntro": "시스템 보안 저장소가 이 컴퓨터의 로컬 Agent-Net 암호화 파일을 복호화할 수 없습니다.",
+          "dialogStepBackup": "읽을 수 없는 암호화 파일은 삭제하지 않고 이 컴퓨터에 .bak 백업으로 이름을 바꿔 보관합니다.",
+          "dialogStepRegenerate": "Cindy가 새 로컬 Agent-Net 자격 증명을 생성하고 이 기기를 자동으로 다시 연결합니다.",
+          "dialogStepReshare": "이전에 비공개 암호화 공유로 참여한 항목은 다시 참여해야 할 수 있으며 일반 공유 제공자는 계속 작동합니다.",
+          "dialogOnlyEncryptedNote": "로컬 자격 증명을 재설정할 때까지 암호화 전용 제한이 유지됩니다.",
+          "confirmAction": "자격 증명 백업 후 재설정",
+          "resetting": "재설정 중…",
+          "resetDone": "읽을 수 없는 자격 증명을 백업하고 다시 연결하기 시작했습니다",
+          "resetFailed": "로컬 Agent-Net 자격 증명을 재설정할 수 없습니다"
+        }
       },
       "sshAccess": {
         "title": "내 다른 기기에서 SSH로 이 컴퓨터에 연결하도록 허용",
@@ -17366,7 +17385,13 @@
       "saveEdit": "텍스트 저장"
     },
     "sharedProviderCredential": {
-      "description": "이 작업은 공유받은 제공자를 사용하므로 Agent가 읽은 내용은 공유한 사람의 컴퓨터 또는 그 사람이 지정한 컴퓨터를 거칩니다. 이 단계는 자격 증명(키, .env 등)과 관련될 수 있어 확인이 필요합니다. ‘이 작업에서 항상 허용’을 선택하면 이 작업에서 공유에 따른 자격 증명 확인을 반복하지 않습니다. 권한 모드나 계획 모드를 변경하거나 Cindy를 종료하면 다시 확인합니다."
+      "description": "이 작업은 공유받은 제공자를 사용하므로 Agent가 읽은 내용은 공유한 사람의 컴퓨터 또는 그 사람이 지정한 컴퓨터를 거칩니다. 이 단계는 자격 증명(키, .env 등)과 관련될 수 있어 확인이 필요합니다. ‘이 작업에서 항상 허용’을 선택하면 이 작업에서 공유에 따른 자격 증명 확인을 반복하지 않습니다. 권한 모드나 계획 모드를 변경하거나 Cindy를 종료하면 다시 확인합니다.",
+      "descriptionWithOwner": "이 작업은 {{name}}님이 공유한 제공자를 사용하므로, Agent가 읽은 내용은 상대방 또는 상대방이 지정한 컴퓨터를 거칩니다. 이 단계는 인증 정보(키, .env 등)와 관련될 수 있어 확인이 필요합니다.",
+      "sessionApprovalHint": "이 작업의 이후 인증 정보 확인을 생략합니다. 권한 모드나 계획 모드를 바꾸거나 Cindy를 종료하면 다시 확인합니다.",
+      "trustHint": "{{name}}님을 신뢰하고 매번 묻지 않기",
+      "trustHintWithProvider": "{{name}}님({{provider}})을 신뢰하고 매번 묻지 않기",
+      "trustScope": "이 컴퓨터의 이 공유에만 적용됩니다. 설정 → 제공자에서 언제든 끌 수 있습니다.",
+      "trustAction": "신뢰하고 허용"
     },
     "mediaDownload": {
       "title": "생성된 미디어를 다운로드할까요?",
