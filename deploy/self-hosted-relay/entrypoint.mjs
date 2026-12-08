@@ -1,16 +1,3 @@
-/**
- * Single-container entrypoint for Cindy self-hosted relay (device-link + private Agent-Net).
- *
- * Lifecycle:
- * - Uninitialized data directory: requires SETUP_TOKEN or SETUP_TOKEN_FILE (never prints tokens
- *   to logs), listens on HTTP_HOST:HTTP_PORT with a one-time, token-protected POST setup endpoint
- *   (no web UI; GET requests return 404 except /health). Once claimed by Cindy Desktop, it runs
- *   `relay.mjs init`, writes `agent-net-bootstrap.json` and `docker-config.json`, closes the setup
- *   server permanently, and starts both relay processes.
- * - Initialized data directory (restarts / image upgrades): starts `relay.mjs` and `agent-net.mjs`
- *   directly (the Agent-Net plain-HTTP gateway multiplexes /api/agent-net/* and /api/device-link/*
- *   on HTTP_HOST:HTTP_PORT while preserving trusted reverse-proxy headers).
- */
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -62,7 +49,6 @@ function plainAddress(address) {
   return /^::ffff:\d{1,3}(?:\.\d{1,3}){3}$/i.test(address) ? address.slice(7) : address;
 }
 
-/** Build a trusted-proxy matcher (loopback is always trusted, plus configured IPs/CIDRs). */
 export function createTrustedProxyMatcher(entries = []) {
   const list = new BlockList();
   list.addSubnet('127.0.0.0', 8, 'ipv4');
@@ -86,7 +72,6 @@ export function createTrustedProxyMatcher(entries = []) {
   };
 }
 
-/** Resolve the real client IP for rate limiting, trusting X-Forwarded-For only from trusted proxies. */
 export function resolveClientIp(req, isTrustedProxy) {
   const direct = plainAddress(req.socket?.remoteAddress ?? 'unknown');
   if (!isTrustedProxy(direct)) return direct;
@@ -108,10 +93,6 @@ function isPlaceholderSetupToken(token) {
     || /^(?:replace[-_]?with|change[-_]?me|your[-_]?setup[-_]?token|example[-_]?token)/i.test(token);
 }
 
-/**
- * Load the operator-provisioned setup token from SETUP_TOKEN_FILE or SETUP_TOKEN.
- * Tokens are never generated into container logs; obvious unreplaced placeholders are rejected.
- */
 export async function resolveSetupToken(env = process.env) {
   const tokenFile = env.SETUP_TOKEN_FILE?.trim();
   if (tokenFile) {
@@ -155,7 +136,6 @@ function isNonEmptyString(value, max = 512) {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 }
 
-/** Validate the public-only claim payload submitted by Cindy Desktop. */
 export function validateClaimPayload(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, code: 'BAD_REQUEST', message: 'payload must be an object' };
@@ -282,7 +262,6 @@ async function readBody(req, limit) {
   return Buffer.concat(chunks);
 }
 
-/** Initialize relay-state.json via relay.mjs init, then persist agent-net bootstrap & docker config. */
 export async function applyClaim(options, payload) {
   const { dataDir, nodeExec = process.execPath, relayBundle } = options;
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
@@ -342,17 +321,11 @@ export async function applyClaim(options, payload) {
       0o600,
     );
   } catch (error) {
-    // Roll back relay-state.json if persisting the rest of the claim fails so container stays claimable.
     await rm(statePath, { force: true }).catch(() => undefined);
     throw error;
   }
 }
 
-/**
- * Start the one-time setup HTTP server (no web UI).
- * Rate-limits invalid token attempts per verified client IP (resolving X-Forwarded-For from
- * trusted proxies) without a shared global bucket so third-party probes cannot block the real claim.
- */
 export async function startSetupServer(options) {
   const {
     host = '0.0.0.0',
@@ -419,7 +392,6 @@ export async function startSetupServer(options) {
       return;
     }
 
-    // No web UI: every other path or method returns 404.
     if (req.method !== 'POST' || url.pathname !== SETUP_PATH) {
       sendJson(res, 404, { error: { code: 'NOT_FOUND', message: 'not found' } });
       return;
@@ -565,7 +537,6 @@ function waitForRelayListening(child, timeoutMs = RELAY_READY_TIMEOUT_MS) {
             return;
           }
         } catch {
-          // ignore non-JSON lines
         }
       }
     };
@@ -575,7 +546,6 @@ function waitForRelayListening(child, timeoutMs = RELAY_READY_TIMEOUT_MS) {
   });
 }
 
-/** Build the CLI arguments for both child processes (exported for unit tests). */
 export function buildChildArgs(config) {
   const relayArgs = [
     config.relayBundle,

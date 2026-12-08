@@ -9,9 +9,7 @@ export async function startRelayGateway(options: {
   host: string; port: number; legacyUrl: string; agentNetUrl: string;
   tls?: { cert: string | Buffer; key: string | Buffer };
   turnSocket?: string;
-  /** Trust X-Forwarded-Proto/Host/For from an upstream reverse proxy (e.g. Docker/1Panel ingress). */
   trustProxy?: boolean;
-  /** Additional proxy IPs or CIDRs beyond loopback trusted when `trustProxy` is true. */
   trustedProxies?: readonly string[];
 }): Promise<{ port: number; updateTls(value: { cert: string | Buffer; key: string | Buffer }): void; close(): Promise<void> }> {
   const protocol = options.tls ? 'https' : 'http';

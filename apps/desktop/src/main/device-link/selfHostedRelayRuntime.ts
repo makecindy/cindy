@@ -1618,7 +1618,6 @@ async function claimDocker(input: { address: string; name: string; setupToken: s
   try {
     const sharingAuth = await sharingAuthConfig();
     assertOwner();
-    // 先落盘本机密钥与待确认记录,防止容器初始化成功但回包断连时丢失所有者私钥。
     const previousConfig = readRelayConfig();
     if (!reuse) writeRelaySecrets(relayId, secrets);
     writeRelayConfig({ ...previousConfig, deployments: withDeployment(previousConfig.deployments, record) });

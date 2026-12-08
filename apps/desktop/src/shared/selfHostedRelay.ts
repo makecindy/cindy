@@ -187,7 +187,6 @@ export type SelfHostedRelayServerCheck =
 export interface SelfHostedRelayDeploymentView {
   relayId: string;
   sshHostId: string;
-  /** 部署方式:缺省为经 SSH 部署的宿主机 systemd 服务;`docker` 为手动部署并认领的 Docker 容器。 */
   kind?: 'ssh' | 'docker';
   address: string;
   baseUrl: string;

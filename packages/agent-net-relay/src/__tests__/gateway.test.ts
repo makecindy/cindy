@@ -1,9 +1,3 @@
-/**
- * #16400: plain-HTTP relay gateway behind a trusted reverse proxy (e.g. 1Panel OpenResty)
- * must preserve X-Forwarded-Proto/Host and resolve the verified client IP from X-Forwarded-For,
- * while default (untrusted) mode keeps overwriting forwarded headers to prevent spoofing.
- * unit: loopback HTTP servers on ephemeral ports; no files or external network.
- */
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -55,7 +49,6 @@ describe('startRelayGateway proxy header handling', () => {
     const agentBody = (await resAgent.json()) as { headers: Record<string, string> };
     expect(agentBody.headers['x-forwarded-proto']).toBe('https');
     expect(agentBody.headers['x-forwarded-host']).toBe('relay.example.com');
-    // Walks right past trusted 172.18.0.2 and stops at first untrusted hop (ignores spoofed 198.51.100.9).
     expect(agentBody.headers['x-forwarded-for']).toBe('203.0.113.42');
 
     const resLegacy = await fetch(`http://127.0.0.1:${gateway.port}/api/device-link/relay/info`, {

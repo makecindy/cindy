@@ -3,7 +3,6 @@ import type { Duplex } from 'node:stream';
 import { clientAddressOf, plainAddress, trustedProxies } from './clientAddress.js';
 
 export interface LoopbackIngressOptions {
-  /** Preserve external X-Forwarded-Proto/Host/For headers from trusted reverse proxies (e.g. OpenResty/Nginx). */
   trustProxy?: boolean;
   trustedProxy?: (address: string) => boolean;
 }

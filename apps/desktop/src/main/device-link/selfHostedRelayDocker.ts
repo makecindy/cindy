@@ -1,9 +1,3 @@
-/**
- * 经 HTTPS 一次性认领接口初始化用户以 Docker 启动的自建中转容器。
- *
- * 只上传公开材料(中转 ID、凭证哈希、所有者公钥、设备证书与 Agent-Net bootstrap),
- * 所有者私钥和明文凭证始终只保留在这台电脑的系统安全存储中。
- */
 import type { Bootstrap } from '@cindy/agent-net-relay';
 import type { RelayDeployErrorCode } from '../../shared/selfHostedRelay.js';
 
@@ -42,11 +36,8 @@ export interface ClaimDockerRelayParams {
     peerRegion?: 'cn' | 'global';
   };
   verifyAgentNet: (baseUrl: string) => Promise<void>;
-  /** 重试未完成的 Docker 认领时设为 true:容器可能已关闭 /docker-setup,先核对 /relay/info 是否已是本机身份。 */
   tryVerifyExisting?: boolean;
-  /** 仅测试注入;默认使用全局 fetch。 */
   fetchImpl?: typeof fetch;
-  /** 仅测试注入;验证重试间隔(毫秒),默认 1500ms。 */
   retryDelayMs?: number;
 }
 
@@ -128,10 +119,6 @@ async function verifyAgentNetReady(
   }
 }
 
-/**
- * 向处于等待认领态的 Docker 容器提交公开初始化材料,随后验证 `/api/device-link/relay/info`
- * 与 `/api/agent-net/directory` 均已就绪。
- */
 export async function claimDockerRelay(params: ClaimDockerRelayParams): Promise<ClaimDockerRelayResult> {
   const baseUrl = params.baseUrl.replace(/\/+$/, '');
   if (!isAllowedTarget(baseUrl)) {
@@ -140,7 +127,6 @@ export async function claimDockerRelay(params: ClaimDockerRelayParams): Promise<
   const fetchFn = params.fetchImpl ?? fetch;
   const delayMs = params.retryDelayMs ?? 1_500;
 
-  // 重试未完成的认领:容器可能已写入本机身份并关闭 /docker-setup,先核对 /relay/info 以免被 404 误拦。
   if (params.tryVerifyExisting) {
     const existing = await probeRelayInfo(fetchFn, baseUrl, params.init);
     if (existing.matched) {
@@ -205,7 +191,6 @@ export async function claimDockerRelay(params: ClaimDockerRelayParams): Promise<
     throw new DockerRelayClaimError('RELAY_MISMATCH');
   }
 
-  // 容器在返回 200 后关闭认领端口并拉起 relay.mjs 与 agent-net.mjs;短时间轮询直到就绪。
   const info = await waitForRelayInfo(fetchFn, baseUrl, params.init, delayMs, 8);
   if (!info.matched) {
     throw new DockerRelayClaimError('NOT_REACHABLE', info.error.slice(0, 300));

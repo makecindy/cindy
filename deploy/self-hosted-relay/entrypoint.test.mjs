@@ -1,9 +1,3 @@
-/**
- * Real entrypoint tests for the single-container self-hosted relay Docker setup flow.
- * Covers payload validation, one-time token-protected setup server (no web UI, rate limit,
- * single-use closeout), and child process CLI argument construction.
- * Minimal failure inputs: mismatched bootstrap identity, bad setup token, repeated bad tokens, GET /.
- */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -142,11 +136,9 @@ describe('startSetupServer', () => {
       assert.equal(health.status, 200);
       assert.deepEqual(await health.json(), { status: 'waiting-for-claim' });
 
-      // No web UI exposed on GET / or GET setup path.
       assert.equal((await fetch(`${base}/`)).status, 404);
       assert.equal((await fetch(`${base}${SETUP_PATH}`)).status, 404);
 
-      // Invalid token returns 401.
       const bad = await fetch(`${base}${SETUP_PATH}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: 'Bearer wrong-token' },
@@ -155,7 +147,6 @@ describe('startSetupServer', () => {
       assert.equal(bad.status, 401);
       assert.equal((await bad.json()).error.code, 'SETUP_TOKEN_INVALID');
 
-      // Valid token claims once.
       const ok = await fetch(`${base}${SETUP_PATH}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: 'Bearer secret-setup-token-1234' },
@@ -168,7 +159,6 @@ describe('startSetupServer', () => {
       assert.ok(claimedPayload);
       await server.claimed;
 
-      // Setup endpoint is permanently closed once claimed.
       const second = await fetch(`${base}${SETUP_PATH}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: 'Bearer secret-setup-token-1234' },
@@ -234,7 +224,6 @@ describe('startSetupServer', () => {
       });
       assert.equal(attackerBlocked.status, 429);
 
-      // Legitimate owner from another IP behind the same reverse proxy can still claim.
       const ownerOk = await fetch(`${base}${SETUP_PATH}`, {
         method: 'POST',
         headers: {
@@ -285,7 +274,6 @@ describe('startSetupServer', () => {
       req.end(body);
 
       await claimStarted;
-      // Simulate client timeout/disconnect while onClaim is committing.
       req.destroy();
       await new Promise((r) => setTimeout(r, 50));
       continueClaim();

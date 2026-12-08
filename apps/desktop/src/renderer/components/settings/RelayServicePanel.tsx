@@ -468,7 +468,6 @@ volumes:
   cindy-relay-data:`;
 }
 
-/** 连接并认领用户以 Docker / 1Panel 启动的自建中转容器(只上传公开材料,私钥留在本地钥匙串)。 */
 function DockerForm({
   controller,
   initial,

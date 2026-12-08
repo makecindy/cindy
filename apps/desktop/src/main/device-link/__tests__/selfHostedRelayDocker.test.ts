@@ -1,9 +1,3 @@
-/**
- * #16400: Docker self-hosted relay claim flow & command parser validation.
- * Tests claimDockerRelay against injected fetch (happy path with startup retries, token/conflict/rate-limit
- * error mapping, HTTPS enforcement) and parseSelfHostedRelayCommand for `claim-docker`.
- * unit: injected fetchImpl with retryDelayMs=0; no real network, sockets or filesystem.
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { Bootstrap } from '@cindy/agent-net-relay';
 import { claimDockerRelay, DOCKER_SETUP_PATH, DockerRelayClaimError, type DockerRelayInitArgs } from '../selfHostedRelayDocker.js';
