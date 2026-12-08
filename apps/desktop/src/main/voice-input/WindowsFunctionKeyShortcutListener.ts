@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 
 import {
-  isVoiceInputBareFunctionKeyShortcut,
+  windowsVoiceInputNativeAccelerator,
   type VoiceInputShortcut,
 } from '../../shared/voiceInputData.js';
 import { createLogger } from '../logger.js';
@@ -63,18 +63,19 @@ export class WindowsFunctionKeyShortcutListener {
   }
 
   async setShortcut(shortcut: VoiceInputShortcut): Promise<WindowsFunctionKeyListenerStartResult> {
-    if (!isVoiceInputBareFunctionKeyShortcut(shortcut)) {
+    const code = windowsVoiceInputNativeAccelerator(shortcut);
+    if (!code) {
       this.stop();
       return { ok: true };
     }
-    if (this.shortcutCode === shortcut.code && this.isReady()) return { ok: true };
+    if (this.shortcutCode === code && this.isReady()) return { ok: true };
 
-    this.shortcutCode = shortcut.code;
+    this.shortcutCode = code;
     this.restartAttempts = 0;
     this.clearRestartTimer();
     this.clearStableTimer();
     this.stopChildKeepingShortcut();
-    return this.startChildProcess(shortcut.code);
+    return this.startChildProcess(code);
   }
 
   releaseActiveTrigger(): void {

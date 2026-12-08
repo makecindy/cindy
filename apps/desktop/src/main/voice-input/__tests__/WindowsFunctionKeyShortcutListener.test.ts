@@ -113,6 +113,33 @@ describe('WindowsFunctionKeyShortcutListener', () => {
     listener.stop();
   });
 
+  it('uses the configured chord and retains the tap and hold boundary', async () => {
+    const { WindowsFunctionKeyShortcutListener } =
+      await import('../WindowsFunctionKeyShortcutListener.js');
+    const onTrigger = vi.fn();
+    const listener = new WindowsFunctionKeyShortcutListener({ onTrigger });
+    const starting = listener.setShortcut({
+      ...f2Shortcut,
+      code: 'Space',
+      key: ' ',
+      modifiers: { ...f2Shortcut.modifiers, ctrl: true, shift: true },
+    });
+    await flush();
+    const child = mocks.spawnedChildren[0];
+    expect(child.args).toEqual(['Ctrl+Shift+Space']);
+    child.stdoutData('{"type":"ready"}\n');
+    await expect(starting).resolves.toEqual({ ok: true });
+    vi.useFakeTimers();
+    for (const duration of [449, 450]) {
+      child.stdoutData('{"type":"pressed","pressed":true}\n');
+      vi.advanceTimersByTime(duration);
+      child.stdoutData('{"type":"pressed","pressed":true}\n');
+      child.stdoutData('{"type":"pressed","pressed":false}\n');
+    }
+    expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'tap', 'start', 'end']);
+    listener.stop();
+  });
+
   it('cancels an active press when a modifier joins and waits for the real key-up', async () => {
     const { WindowsFunctionKeyShortcutListener } =
       await import('../WindowsFunctionKeyShortcutListener.js');

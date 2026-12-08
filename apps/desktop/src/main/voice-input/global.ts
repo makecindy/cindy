@@ -55,6 +55,7 @@ import {
   supportsGlobalVoiceShortcut,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
+  voiceInputAccelerator,
   type VoiceInputSettings,
   type VoiceInputShortcut,
 } from '../../shared/voiceInputData.js';
@@ -1294,7 +1295,7 @@ async function setVoiceInputGlobalShortcut(
     }
     const nativeShortcutKey = stableVoiceInputShortcutKey(shortcut);
     const reservationAccelerator = isVoiceInputBareFunctionKeyShortcut(shortcut)
-      ? toElectronAccelerator(shortcut)
+      ? voiceInputAccelerator(shortcut, process.platform)
       : null;
     if (isVoiceInputBareFunctionKeyShortcut(shortcut) && !reservationAccelerator) {
       return { ok: false, error: 'Unsupported voice input shortcut.' };
@@ -1378,12 +1379,17 @@ async function setVoiceInputGlobalShortcut(
     return { ok: true };
   }
 
+  const accelerator = voiceInputAccelerator(shortcut, process.platform);
+  if (!accelerator) {
+    return { ok: false, error: 'Unsupported voice input shortcut.' };
+  }
+  if (isReservedGlobalShortcut(shortcut)) {
+    return { ok: false, error: 'This shortcut conflicts with a system or common editing shortcut.' };
+  }
+
   if (voiceInputShortcutNeedsWindowsNativeListener(shortcut, process.platform)) {
     const nativeShortcutKey = stableVoiceInputShortcutKey(shortcut);
-    const reservationAccelerator = toElectronAccelerator(shortcut);
-    if (!reservationAccelerator) {
-      return { ok: false, error: 'Unsupported voice input shortcut.' };
-    }
+    const reservationAccelerator = accelerator;
     const reservedNewAccelerator = registeredAccelerator !== reservationAccelerator;
     if (
       reservedNewAccelerator &&
@@ -1451,13 +1457,6 @@ async function setVoiceInputGlobalShortcut(
     return { ok: true };
   }
 
-  const accelerator = toElectronAccelerator(shortcut);
-  if (!accelerator) {
-    return { ok: false, error: 'Unsupported voice input shortcut.' };
-  }
-  if (isReservedGlobalShortcut(shortcut)) {
-    return { ok: false, error: 'This shortcut conflicts with a system or common editing shortcut.' };
-  }
   if (registeredAccelerator === accelerator) {
     return { ok: true };
   }
@@ -3852,19 +3851,6 @@ function isWindowsReservedGlobalShortcut(shortcut: VoiceInputShortcut): boolean 
   return shortcut.modifiers.meta;
 }
 
-function toElectronAccelerator(shortcut: VoiceInputShortcut): string | null {
-  if (shortcut.trigger === 'modifier' || shortcut.modifiers.fn) return null;
-  const key = toAcceleratorKey(shortcut);
-  if (!key) return null;
-
-  const modifiers: string[] = [];
-  if (shortcut.modifiers.ctrl) modifiers.push('Ctrl');
-  if (shortcut.modifiers.alt) modifiers.push('Alt');
-  if (shortcut.modifiers.shift) modifiers.push('Shift');
-  if (shortcut.modifiers.meta) modifiers.push(process.platform === 'darwin' ? 'Command' : 'Super');
-  return [...modifiers, key].join('+');
-}
-
 function getNativeShortcutLogLabel(shortcut: VoiceInputShortcut): string {
   const modifiers = [
     shortcut.modifiers.fn ? 'Fn' : '',
@@ -3875,28 +3861,3 @@ function getNativeShortcutLogLabel(shortcut: VoiceInputShortcut): string {
   ].filter(Boolean);
   return [shortcut.trigger === 'modifier' ? 'modifier' : 'keyboard', ...modifiers, shortcut.code].join('+');
 }
-
-function toAcceleratorKey(shortcut: VoiceInputShortcut): string | null {
-  const { code, key } = shortcut;
-  const keyFromCode = code.match(/^Key([A-Z])$/)?.[1] ?? code.match(/^Digit([0-9])$/)?.[1];
-  if (keyFromCode) return keyFromCode;
-  if (/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
-
-  const mapped = KEY_CODE_TO_ACCELERATOR[code];
-  if (mapped) return mapped;
-  if (key && key.length === 1 && /^[A-Za-z0-9]$/.test(key)) return key.toUpperCase();
-  return null;
-}
-
-const KEY_CODE_TO_ACCELERATOR: Record<string, string> = {
-  Backspace: 'Backspace',
-  Delete: 'Delete',
-  Enter: 'Enter',
-  Escape: 'Esc',
-  Space: 'Space',
-  Tab: 'Tab',
-  ArrowUp: 'Up',
-  ArrowDown: 'Down',
-  ArrowLeft: 'Left',
-  ArrowRight: 'Right',
-};
