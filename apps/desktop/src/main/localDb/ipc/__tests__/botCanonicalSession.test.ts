@@ -2797,6 +2797,41 @@ describe('Bot canonical Session lifecycle', () => {
     expect(read(roLane.sessionId)).toMatchObject({ permission_mode: 'ask', status: 'active' });
   });
 
+  it('picks a read-only guest lane model group route on this computer and moves a lane stranded elsewhere back', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
+      harness: 'codex', model: 'gpt', providerId: 'openai',
+      modelChain: [{ harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false, modelGroup: 'src:openai' }],
+    }));
+    const remote: BotModelRoute = { harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false, agentDeviceId: 'other-mac' };
+    const local: BotModelRoute = { harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false };
+    const preview = vi.fn(async (_groupId: string, pick?: { localOnly?: boolean }) => (pick?.localOnly ? local : remote));
+    const device = (id: string) => (h.sqlite!.prepare('SELECT agent_device_id FROM sessions WHERE id = ?').get(id) as { agent_device_id: string | null }).agent_device_id;
+    const roAccess = { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const };
+    modelSettings.setBotModelGroupPreview(preview);
+    try {
+      const owner = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 } });
+      if (!owner.ok) throw new Error(owner.message);
+      expect(device(owner.sessionId)).toBe('other-mac');
+
+      const guest = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      if (!guest.ok) throw new Error(guest.message);
+      expect(device(guest.sessionId)).toBeNull();
+      expect(preview).toHaveBeenLastCalledWith('src:openai', { localOnly: true });
+
+      h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-mac' WHERE id = ?").run(guest.sessionId);
+      const moved = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      if (!moved.ok) throw new Error(moved.message);
+      expect(moved.sessionId).not.toBe(guest.sessionId);
+      expect(device(moved.sessionId)).toBeNull();
+
+      const settled = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      expect(settled).toMatchObject({ ok: true, sessionId: moved.sessionId, created: false });
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',

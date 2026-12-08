@@ -3,7 +3,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import {
   botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey,
   chatGroupThreadRouteKey, effectiveBotLanePermissionMode, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
-  type ChatLaneAccess,
+  isReadOnlyProjectGroupLane, type ChatLaneAccess,
 } from '../../../shared/botGroupChat.js';
 import { groupBotModelRoute, type GroupBotModelRouteOverride } from '../../../shared/groupBotSettings.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
@@ -117,7 +117,7 @@ export async function ensureBotGroupLane(
       .limit(1);
     if (!profileVersion) return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴资料版本不存在' };
     const config = parseJson(profileVersion.capabilitiesJson);
-    const primaryRoute = overrideRoute ?? await ports.readPrimaryRoute(config);
+    const primaryRoute = overrideRoute ?? await ports.readPrimaryRoute(config, undefined, { localOnly: isReadOnlyProjectGroupLane(routeKey) });
     if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
     loadedConfig = config;
     loadedPrimaryRoute = primaryRoute;
@@ -145,6 +145,15 @@ export async function ensureBotGroupLane(
         || (expected.providerId !== undefined && existing.providerId !== expected.providerId)
         || (expected.effort !== undefined && existing.effort !== expected.effort)
       );
+    }
+  }
+  if (existing && !overrideRoute && !modelChanged && isReadOnlyProjectGroupLane(routeKey)
+    && (existing.agentDeviceId || existing.agentKind === 'acp')) {
+    const loaded = await loadProfileRoute();
+    owner.assertCurrent();
+    if (loaded.ok) {
+      const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
+      modelChanged = !expected.agentDeviceId && expected.agentKind !== 'acp';
     }
   }
   const moves = !!existing && (chatDir

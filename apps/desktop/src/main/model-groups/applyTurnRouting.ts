@@ -60,6 +60,7 @@ export interface RunModelGroupBeforeSendSessionRow {
   fastMode?: boolean | 'ultrafast' | null;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
+  readOnlyLocal?: boolean;
   sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
@@ -210,6 +211,7 @@ export async function runModelGroupBeforeSend(
       effort: row.effort ?? null,
       fastMode: row.fastMode ?? false,
       remoteHostId: row.remoteHostId ?? null,
+      ...(row.readOnlyLocal ? { readOnlyLocal: true } : {}),
       sdkSessionId: row.sdkSessionId ?? null,
       lastTurnEndedAt: row.lastTurnEndedAt ?? null,
       contextTokens: row.contextTokens ?? null,
@@ -248,7 +250,7 @@ export async function runModelGroupBeforeSend(
       const resolved = await ports.resolveDeferredSelection({
         selection: deferred.selection,
         ...(row.remoteHostId ? { sshHostId: row.remoteHostId } : {}),
-        ...(deferred.options.location ? { location: deferred.options.location } : {}),
+        ...(row.readOnlyLocal ? { location: { agentDeviceId: null } } : deferred.options.location ? { location: deferred.options.location } : {}),
         context: {
           effort: effectiveDeferredEffort,
           ...(useTaskEffort ? { taskEffort: true } : {}),

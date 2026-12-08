@@ -317,6 +317,26 @@ describe('computeModelGroupSwitchOffer', () => {
     );
   });
 
+  it('recovers a read-only guest lane only onto sources this computer can run read-only', async () => {
+    const remote: ModelGroupCandidate = { agentKind: 'codex', providerId: 'acct-c', model: 'gpt', agentDeviceId: 'dev-2' };
+    const plugin: ModelGroupCandidate = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'default' };
+    const d = deps({
+      config: { routes: [{ ...route('order'), candidates: [CANDIDATES[0], remote, plugin, CANDIDATES[3]] }] },
+      facts: [FACTS[0], fact('C', used(10)), fact('Agy', used(10)), FACTS[3]],
+    });
+    const recovery = (readOnlyLocal?: true) => ({
+      current: CANDIDATES[0], accountUnavailable: true, visited: new Set<string>(), recordUnavailable: vi.fn(),
+      ...(readOnlyLocal ? { readOnlyLocal } : {}),
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1', recovery(true))).toMatchObject({ providerId: 'acct-b' });
+    const onlyElsewhere = deps({
+      config: { routes: [{ ...route('order'), candidates: [CANDIDATES[0], remote, plugin] }] },
+      facts: [FACTS[0], fact('C', used(10)), fact('Agy', used(10))],
+    });
+    expect(await computeModelGroupSwitchOffer(onlyElsewhere, 's1', recovery())).not.toBeNull();
+    expect(await computeModelGroupSwitchOffer(onlyElsewhere, 's1', recovery(true))).toBeNull();
+  });
+
   it('recovers a task currently running on another computer back to a healthy local or remote source', async () => {
     const remoteCurrent: ModelGroupCandidate = { agentKind: 'codex', providerId: 'acct-a', model: 'gpt', agentDeviceId: 'dev-2' };
     const localBackup: ModelGroupCandidate = { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' };
