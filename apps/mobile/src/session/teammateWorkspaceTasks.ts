@@ -171,15 +171,20 @@ export function createMobileTeammateKeyResolver(input: {
     return undefined;
   };
 
-  const isOwnedByAnyPartner = (session: RemoteSession): boolean => {
+  const isExplicitPartnerSession = (session: RemoteSession): boolean => {
     if (isTeammateTask(session)) return true;
     if (session.companion?.role === 'collab' && session.orcaRole !== 'worker') return true;
     if (session.createdBySession?.botId) return true;
-    if (teammateFolderOfProjectPath(sessionProjectDirectory(session)) !== null) return true;
-    return resolveKey(session) !== undefined;
+    const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
+    if (folder !== null && folder !== 'cindy-default') return true;
+    const taskDeviceId = session.deviceLinkDeviceId ?? '';
+    return Boolean(
+      followingToKey.get(JSON.stringify([taskDeviceId, session.id])) ??
+        anyDeviceFollowingToKey.get(session.id),
+    );
   };
 
-  return { visibleKeys, mainSessionKeys, resolveKey, isOwnedByAnyPartner };
+  return { visibleKeys, mainSessionKeys, resolveKey, isExplicitPartnerSession };
 }
 
 export function groupHomeTeammateTasks(input: {
@@ -192,7 +197,7 @@ export function groupHomeTeammateTasks(input: {
   nowMs: number;
 }): MobileHomeTeammateTasksGrouping {
   const { sessions, teammates, groups = [], cloudIds, cindyIds, signals, nowMs } = input;
-  const { visibleKeys, mainSessionKeys, resolveKey, isOwnedByAnyPartner } = createMobileTeammateKeyResolver({
+  const { visibleKeys, mainSessionKeys, resolveKey, isExplicitPartnerSession } = createMobileTeammateKeyResolver({
     teammates,
     cloudIds,
     cindyIds,
@@ -221,24 +226,18 @@ export function groupHomeTeammateTasks(input: {
     return { byTeammateKey: new Map(), byGroupId: new Map(), claimedSessionKeys: new Set() };
   }
 
-  const sessionsByKey = new Map<string, RemoteSession[]>();
-  const nonPartnerSessions: RemoteSession[] = [];
+  const eligibleSessions: RemoteSession[] = [];
+  const groupCandidateSessions: RemoteSession[] = [];
   for (const session of sessions) {
     if (session.status === 'deleted' || session.orcaRole === 'worker') continue;
     if (mainSessionKeys.has(mobileSessionIdentityKey(session))) continue;
-    const key = resolveKey(session);
-    if (key) {
-      const bucket = sessionsByKey.get(key);
-      if (bucket) bucket.push(session);
-      else sessionsByKey.set(key, [session]);
-      continue;
-    }
-    if (!isOwnedByAnyPartner(session)) {
-      nonPartnerSessions.push(session);
+    eligibleSessions.push(session);
+    if (!isExplicitPartnerSession(session)) {
+      groupCandidateSessions.push(session);
     }
   }
 
-  for (const session of nonPartnerSessions) {
+  for (const session of groupCandidateSessions) {
     const key = mobileSessionIdentityKey(session);
     if (groupOwnerBySessionKey.has(key)) continue;
     const groupId = session.createdBySession?.groupId;
@@ -249,7 +248,7 @@ export function groupHomeTeammateTasks(input: {
 
   for (let hop = 0; hop < 3; hop += 1) {
     let changed = false;
-    for (const session of nonPartnerSessions) {
+    for (const session of groupCandidateSessions) {
       const key = mobileSessionIdentityKey(session);
       if (groupOwnerBySessionKey.has(key)) continue;
       const origin = session.createdBySession;
@@ -270,12 +269,25 @@ export function groupHomeTeammateTasks(input: {
   }
 
   const sessionsByGroupId = new Map<string, RemoteSession[]>();
-  for (const session of nonPartnerSessions) {
-    const groupId = groupOwnerBySessionKey.get(mobileSessionIdentityKey(session));
+  const claimedByGroup = new Set<string>();
+  for (const session of groupCandidateSessions) {
+    const identityKey = mobileSessionIdentityKey(session);
+    const groupId = groupOwnerBySessionKey.get(identityKey);
     if (!groupId) continue;
+    claimedByGroup.add(identityKey);
     const bucket = sessionsByGroupId.get(groupId);
     if (bucket) bucket.push(session);
     else sessionsByGroupId.set(groupId, [session]);
+  }
+
+  const sessionsByKey = new Map<string, RemoteSession[]>();
+  for (const session of eligibleSessions) {
+    if (claimedByGroup.has(mobileSessionIdentityKey(session))) continue;
+    const key = resolveKey(session);
+    if (!key) continue;
+    const bucket = sessionsByKey.get(key);
+    if (bucket) bucket.push(session);
+    else sessionsByKey.set(key, [session]);
   }
 
   const byTeammateKey = new Map<string, MobileTeammateTasksSummary>();
@@ -293,9 +305,20 @@ export function groupHomeTeammateTasks(input: {
   }
 
   for (const [groupId, list] of sessionsByGroupId) {
-    const summary = classifyMobileTeammateTasks(list, signals, nowMs);
+    const rawSummary = classifyMobileTeammateTasks(list, signals, nowMs);
+    const sidebarIds = new Set(rawSummary.sidebarTasks.map((item) => item.session.id));
+    const remainingActive = rawSummary.allTasks.filter(
+      (item) =>
+        item.session.status === 'active' &&
+        !item.session.pinnedAt &&
+        !sidebarIds.has(item.session.id),
+    );
+    const summary: MobileTeammateTasksSummary = {
+      ...rawSummary,
+      sidebarTasks: [...rawSummary.sidebarTasks, ...remainingActive],
+    };
     byGroupId.set(groupId, summary);
-    for (const item of summary.sidebarTasks) {
+    for (const item of [...summary.allTasks, ...summary.sidebarTasks]) {
       if (item.session.status === 'active' && !item.session.pinnedAt) {
         claimedSessionKeys.add(mobileSessionIdentityKey(item.session));
       }

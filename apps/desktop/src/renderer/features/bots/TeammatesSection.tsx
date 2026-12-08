@@ -584,8 +584,17 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
         .map((entry) => entry.group),
     [visibleChats],
   );
-  const nestedTasksByPartner = useBotNestedTasksMap(nestedPartners);
   const nestedTasksByGroup = useGroupNestedTasksMap(visibleActiveGroups);
+  const groupOwnedSessionKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const summary of nestedTasksByGroup.values()) {
+      for (const { session } of [...summary.allTasks, ...summary.sidebarTasks]) {
+        keys.add(`${session.deviceLinkDeviceId ?? ''}:${session.id}`);
+      }
+    }
+    return keys;
+  }, [nestedTasksByGroup]);
+  const nestedTasksByPartner = useBotNestedTasksMap(nestedPartners, groupOwnedSessionKeys);
   const visibleNestedTaskKeys = JSON.stringify([...new Set([
     ...[...nestedTasksByPartner.values()].flatMap((summary) =>
       [...summary.allTasks, ...summary.sidebarTasks]
@@ -593,7 +602,7 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
         .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
     ),
     ...[...nestedTasksByGroup.values()].flatMap((summary) =>
-      summary.sidebarTasks
+      [...summary.allTasks, ...summary.sidebarTasks]
         .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
         .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
     ),

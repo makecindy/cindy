@@ -264,12 +264,23 @@ export function resolveSessionCreatorKeys(
   return directCreators ?? createdByCreators;
 }
 
-export function isSessionOwnedByAnyPartner(
+export function isSessionOwnedByExplicitPartner(
   session: Session,
   index: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean {
   if (isTeammateTaskSession(session) || isCompanionCollabLead(session)) return true;
   if (session.createdBySession?.botId) return true;
+  const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
+  if (folder !== null && folder !== 'cindy-default') return true;
+  const direct = index.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId));
+  return Boolean(direct && direct.size > 0);
+}
+
+export function isSessionOwnedByAnyPartner(
+  session: Session,
+  index: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  if (isSessionOwnedByExplicitPartner(session, index)) return true;
   if (teammateFolderOfProjectPath(sessionProjectDirectory(session)) !== null) return true;
   const creators = resolveSessionCreatorKeys(session, index);
   return Boolean(creators && creators.size > 0);

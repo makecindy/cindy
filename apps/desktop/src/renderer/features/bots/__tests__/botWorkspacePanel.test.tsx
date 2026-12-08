@@ -764,4 +764,37 @@ describe('BotSidebarNestedTasks', () => {
     fireEvent.click(screen.getByTestId('bot-nested-view-all'));
     expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(5);
   });
+
+  it('attributes group default Cindy sessions inside bots/cindy-default/workspace to the group rather than cindy-default partner', () => {
+    const groupCindyWorkspaceSession = makeSession({
+      id: 'group-cindy-ws',
+      title: '群聊·Cindy · 回复GROUP-CINDY-OK',
+      workingDir: '/Users/dev/owners/u1/bots/cindy-default/workspace',
+      projectDir: '/Users/dev/owners/u1/bots/cindy-default/workspace',
+      workspaceKind: 'project',
+      source: 'desktop',
+    });
+    const partnerInGroupTask = makeSession({
+      id: 'partner-in-group-ws',
+      title: '群伙伴验收任务',
+      createdBySession: {
+        kind: 'session',
+        sessionId: 'partner-lane-1',
+        botId: 'bot-partner',
+        botName: 'Partner',
+      },
+    });
+    const index = new Map<string, ReadonlySet<string>>([
+      [JSON.stringify(['project', null, 'cindy-default']), new Set(['cindy'])],
+      ['creator:[null,"bot-partner"]', new Set(['bot-partner'])],
+    ]);
+
+    const grouped = collectGroupAssistantSessions(
+      [groupCindyWorkspaceSession, partnerInGroupTask],
+      [{ id: 'group-live', assistantSessionIds: ['group-cindy-ws'] }],
+      index,
+    );
+
+    expect(grouped.get('group-live')?.map((s) => s.id)).toEqual(['group-cindy-ws']);
+  });
 });

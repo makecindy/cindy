@@ -261,6 +261,58 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     expect(summary.working.map((t) => t.session.id)).toEqual(['v2-project-task']);
     expect(summary.sidebarTasks.map((t) => t.session.id)).toEqual(['v2-project-task']);
   });
+
+  it('keeps finished group default Cindy tasks in bots/cindy-default/workspace under the group and out of cindy-default partner and inbox', () => {
+    const now = Date.parse('2026-10-16T09:00:00.000Z');
+    const cindyHost: HostedRemoteCollectionItem = {
+      key: 'mac-1:companion:cindy-default',
+      host: { deviceId: 'mac-1', deviceName: 'Mac' },
+      item: {
+        ref: { kind: 'companion', id: 'cindy-default' },
+        title: 'Cindy',
+        updatedAt: now,
+        links: [{ rel: 'main-session', target: { kind: 'session', sessionId: 'cindy-main' } }],
+        data: {
+          templateId: 'cindy',
+          name: 'Cindy',
+          status: 'active',
+        },
+      } as any,
+    };
+    const groupRow: HostedRemoteCollectionItem = {
+      key: 'mac-1:group:group-live',
+      host: { deviceId: 'mac-1', deviceName: 'Mac' },
+      item: {
+        ref: { kind: 'group', id: 'group-live' },
+        title: 'QA Group',
+        updatedAt: now,
+        links: [{ rel: 'assistant-session', target: { kind: 'session', sessionId: 'group-cindy-idle' } }],
+        data: { name: 'QA Group' },
+      } as any,
+    };
+    const idleGroupCindy = makeSession({
+      id: 'group-cindy-idle',
+      title: '群聊·Cindy · 回复OK',
+      workingDir: '/Users/dev/owners/u1/bots/cindy-default/workspace',
+      deviceLinkDeviceId: 'mac-1',
+      taskTeammate: undefined,
+      source: 'desktop',
+    });
+
+    const grouping = groupHomeTeammateTasks({
+      sessions: [idleGroupCindy],
+      teammates: [cindyHost],
+      groups: [groupRow],
+      cloudIds: new Set(),
+      cindyIds: new Set(['cindy-default']),
+      signals: { runningSessionIds: new Set(), getLiveActivity: () => null },
+      nowMs: now,
+    });
+
+    expect(grouping.byGroupId.get('group-live')?.sidebarTasks.map((t) => t.session.id)).toEqual(['group-cindy-idle']);
+    expect(grouping.byTeammateKey.size).toBe(0);
+    expect(grouping.claimedSessionKeys.has('mac-1:group-cindy-idle')).toBe(true);
+  });
 });
 
 describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {

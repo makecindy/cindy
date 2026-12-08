@@ -1628,7 +1628,9 @@ function ExpandedView({
       return next;
     });
   }, []);
-  const dedupeNestedTasks = !filter.isSessionContentFiltered && nestedTaskKeys.size > 0;
+  const dedupeNestedTasks =
+    filter.status === 'active' && filter.creators === 'all' && nestedTaskKeys.size > 0;
+  const dedupeInboxNestedTasks = filter.inbox.creators === 'all' && nestedTaskKeys.size > 0;
   const alreadyShownWithPartner = useCallback((session: Session) => (
     session.status === 'active' && !session.pinnedAt &&
     nestedTaskKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`)
@@ -1661,7 +1663,7 @@ function ExpandedView({
   const deviceView = useSidebarDeviceView();
   const deviceLampSessions = useMemo(() => {
     if (deviceView !== 'devices') return EMPTY_DEVICE_LAMP_SESSIONS;
-    if (selectedMachineId === MACHINE_ALL) return baseActivityFilteredSessions;
+    if (selectedMachineId === MACHINE_ALL) return activityFilteredSessions;
     const scoped = selectVisibleSessions(sessions, remoteProjectSessions, MACHINE_ALL)
       .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId))
       .filter(session => !isOrcaWorkerSession(session)
@@ -1699,7 +1701,7 @@ function ExpandedView({
     [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources],
   );
   const inboxSourceSessions = useMemo(() => {
-    if (dedupeNestedTasks) {
+    if (dedupeInboxNestedTasks) {
       let anyOmitted = false;
       for (const session of baseInboxSourceSessions) {
         if (alreadyShownWithPartner(session)) {
@@ -1712,7 +1714,7 @@ function ExpandedView({
       }
     }
     return baseInboxSourceSessions;
-  }, [baseInboxSourceSessions, alreadyShownWithPartner, dedupeNestedTasks]);
+  }, [baseInboxSourceSessions, alreadyShownWithPartner, dedupeInboxNestedTasks]);
   const isInboxTeammateTask = isTeammateOwnInboxTask;
   const inboxGroups = useProjectGroups(inboxSourceSessions, projectAliases.aliases, true,
     undefined, localPlatform, undefined, projectAliasMembers);

@@ -43,8 +43,9 @@ import { readWorkingPhase, WORKING_PHASE_KEYS } from '../../../shared/workingSta
 import type { BotDelegationView } from '../../../shared/botDelegation';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
 import { useBotDelegationRecords } from './botDelegationHistory';
+import { useBotGroupList } from './botGroupStore';
 import {
-  isSessionOwnedByAnyPartner,
+  isSessionOwnedByExplicitPartner,
   matchesTaskCreators,
   parseQualifiedSessionRef,
   useTaskCreatorIndex,
@@ -440,6 +441,21 @@ export function useBotWorkspaceData(
     }
   }, [hostsKey, refreshRemote]);
 
+  const { groups: botGroups } = useBotGroupList();
+  const groupOwnedSessionKeys = useMemo(() => {
+    const activeGroups = botGroups.filter((group) => !group.archived && !group.dissolvedAt);
+    if (activeGroups.length === 0) return null;
+    const byGroup = collectGroupAssistantSessions([...local, ...remote], activeGroups, creators);
+    if (byGroup.size === 0) return null;
+    const keys = new Set<string>();
+    for (const list of byGroup.values()) {
+      for (const task of list) {
+        keys.add(`${task.deviceLinkDeviceId ?? ''}:${task.id}`);
+      }
+    }
+    return keys;
+  }, [botGroups, local, remote, creators]);
+
   const rawTasks = useMemo(
     () =>
       [...local, ...remote]
@@ -448,9 +464,10 @@ export function useBotWorkspaceData(
             task.id !== bot.sessionId &&
             task.orcaRole !== 'worker' &&
             (task.status === 'active' || task.status === 'archived') &&
+            !groupOwnedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`) &&
             matchesTaskCreators(task, [creatorKey], creators),
         ),
-    [local, remote, creators, creatorKey, bot.sessionId],
+    [local, remote, creators, creatorKey, bot.sessionId, groupOwnedSessionKeys],
   );
 
   const localRunningSnapshot = useLocalRunningSnapshot();
@@ -536,6 +553,7 @@ export interface SidebarPartnerDescriptor {
 
 export function useBotNestedTasksMap(
   partners: readonly SidebarPartnerDescriptor[],
+  excludedSessionKeys?: ReadonlySet<string>,
 ): ReadonlyMap<string, BotWorkspaceTasksSummary> {
   const { sessions: local } = useCCSessions({ includeArchived: 'active' });
   const remote = useRemoteProjectSessions();
@@ -559,9 +577,12 @@ export function useBotNestedTasksMap(
   const allSessions = useMemo(
     () =>
       [...local, ...remote].filter(
-        (task) => task.orcaRole !== 'worker' && task.status === 'active',
+        (task) =>
+          task.orcaRole !== 'worker' &&
+          task.status === 'active' &&
+          !excludedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`),
       ),
-    [local, remote],
+    [local, remote, excludedSessionKeys],
   );
 
   const localRunningSnapshot = useLocalRunningSnapshot();
@@ -658,7 +679,7 @@ export function collectGroupAssistantSessions(
     (session) =>
       session.status !== 'deleted' &&
       session.orcaRole !== 'worker' &&
-      !isSessionOwnedByAnyPartner(session, taskCreatorIndex),
+      !isSessionOwnedByExplicitPartner(session, taskCreatorIndex),
   );
 
   for (const session of eligible) {
@@ -746,19 +767,27 @@ export function useGroupNestedTasksMap(
     );
     for (const [groupId, matched] of byGroup) {
       if (matched.length === 0) continue;
-      result.set(
-        groupId,
-        classifyBotWorkspaceTasks(
-          matched,
-          displayRunningSessionIds,
-          attentionKinds,
-          localActivityMap,
-          getRemoteSessionActivity,
-          localRunningSnapshot,
-          Infinity,
-          inboxContext,
-        ),
+      const summary = classifyBotWorkspaceTasks(
+        matched,
+        displayRunningSessionIds,
+        attentionKinds,
+        localActivityMap,
+        getRemoteSessionActivity,
+        localRunningSnapshot,
+        Infinity,
+        inboxContext,
       );
+      const sidebarIds = new Set(summary.sidebarTasks.map((item) => item.session.id));
+      const remainingActive = summary.allTasks.filter(
+        (item) =>
+          item.session.status === 'active' &&
+          !item.session.pinnedAt &&
+          !sidebarIds.has(item.session.id),
+      );
+      result.set(groupId, {
+        ...summary,
+        sidebarTasks: [...summary.sidebarTasks, ...remainingActive],
+      });
     }
     return result;
   }, [
