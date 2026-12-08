@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import type { SelfHostedRelayState } from '../../../shared/selfHostedRelay';
+import type {
+  AgentNetCredentialResetOutcome,
+  SelfHostedRelayState,
+} from '../../../shared/selfHostedRelay';
 
 export type AgentNetRemoteChange = NonNullable<SelfHostedRelayState['agentNetChangedBy']>;
 export type AgentNetIdentityRefusedReason = NonNullable<SelfHostedRelayState['agentNetIdentityRefusedReason']>;
@@ -113,13 +116,13 @@ export function setRemoteConnectionOnlyEncrypted(next: boolean): Promise<void> {
     if (epoch === hostEpoch) applyState(result.state);
   });
 }
-export function resetUnreadableAgentNetCredentials(): Promise<void> {
+export function resetUnreadableAgentNetCredentials(): Promise<AgentNetCredentialResetOutcome> {
   const api = window.electronAPI?.selfHostedRelay;
-  if (!api) return Promise.resolve();
+  if (!api) return Promise.resolve('reconnecting');
   const epoch = ++hostEpoch;
   return api.command({ type: 'reset-unreadable-agent-net-credentials' }).then((result) => {
-    if (result.error) throw new Error(result.error);
     if (epoch === hostEpoch) applyState(result.state);
+    return result.credentialReset ?? 'reconnecting';
   });
 }
 
@@ -133,7 +136,7 @@ export function useRemoteConnectionV2(): {
   identityRefused: boolean;
   identityRefusedReason: AgentNetIdentityRefusedReason | null;
   localCredentialsUnreadable: AgentNetLocalCredentialsUnreadable | null;
-  resetUnreadableCredentials: () => Promise<void>;
+  resetUnreadableCredentials: () => Promise<AgentNetCredentialResetOutcome>;
 } {
   const [enabled, setState] = useState<boolean>(getRemoteConnectionV2Enabled);
   const [onlyEncrypted, setOnlyEncryptedState] = useState(getRemoteConnectionOnlyEncrypted);

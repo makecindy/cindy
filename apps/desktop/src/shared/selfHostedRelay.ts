@@ -371,6 +371,8 @@ export type PeerAgentNetReply = { ok: true; result: unknown; controllerBlock?: A
 
 export type PeerAppUpdateReply = { ok: true; result: unknown } | { ok: false; code: string; message: string };
 
+export type AgentNetCredentialResetOutcome = 'rejoined' | 'requires-approval' | 'reconnecting';
+
 export interface SelfHostedRelayCommandResult {
   state: SelfHostedRelayState;
   error?: SelfHostedRelayErrorCode;
@@ -379,6 +381,7 @@ export interface SelfHostedRelayCommandResult {
   check?: SelfHostedRelayServerCheck;
   deploymentStatus?: SelfHostedRelayDeploymentStatus;
   rejoin?: AgentNetSwitchRejoin;
+  credentialReset?: AgentNetCredentialResetOutcome;
 }
 
 export type AgentNetSwitchRejoin = 'rejoined' | 'agent-net-unavailable' | 'unsupported' | 'failed';

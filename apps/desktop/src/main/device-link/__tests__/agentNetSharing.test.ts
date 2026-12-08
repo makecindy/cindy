@@ -3130,6 +3130,11 @@ it('serves healthy legacy shared providers with authorityIncomplete when the loc
 
   const cardCallsBeforeOwned = state.card.mock.calls.length;
   await expect(providerShareApi.listOwned()).rejects.toThrow();
+  await expect(providerShareApi.approve('req-1')).rejects.toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  expect(() => providerShareApi.reject('req-1')).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  await expect(providerShareApi.setMember('member-1', 'pause')).rejects.toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  expect(() => providerShareLinkFor('L'.repeat(43))).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  await expect(listAgentNetSharedTasks(async () => ({ sharedTasks: [] }))).rejects.toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
   expect(state.card).toHaveBeenCalledTimes(cardCallsBeforeOwned);
 
   await expect(providerShareApi.preview('L'.repeat(43))).resolves.toMatchObject({
@@ -3157,4 +3162,30 @@ it('serves healthy legacy shared providers with authorityIncomplete when the loc
   const recovered = await providerShareApi.listReceived();
   expect(recovered.authorityIncomplete).toBeUndefined();
   expect(recovered.map(share => share.shareId).sort()).toEqual(['4d304999-legacy-share', 'private-agent-net-share']);
+});
+
+it('does not flag or back up a decryptable sharing vault when runtime route validation fails', () => {
+  stopAgentNetSharing();
+  const v3Path = '/unit-only-vault/owner-a/sharing-v3.enc';
+  const decryptableInvalidRoutePayload = Buffer.from('unit-vault:' + JSON.stringify({
+    version: 3,
+    seed: randomBytes(32).toString('base64url'),
+    routes: [{
+      role: 'host',
+      category: 'provider-share',
+      resourceId: 'lan-host-share',
+      server: 'http://192.0.2.10:47820',
+      networkId: 'private:lan-net',
+      rootPublicKey: 'root-key',
+      hostDeviceId: 'self-device',
+      slot: 'inactive-host-slot',
+      updatedAt: Date.now(),
+    }],
+  })).toString('base64');
+  state.files.set(v3Path, decryptableInvalidRoutePayload);
+
+  expect(() => agentNetSharingRoute('provider-share', 'lan-host-share')).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  expect(agentNetSharingVaultUnreadable()).toBe(false);
+  expect(backupUnreadableAgentNetSharingVaults()).toBe(0);
+  expect(state.files.get(v3Path)).toBe(decryptableInvalidRoutePayload);
 });

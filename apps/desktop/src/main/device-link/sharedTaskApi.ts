@@ -73,17 +73,7 @@ const accountApi = createSharedTaskApi({
           if (isAgentNetActive()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Agent-Net is not ready');
         }
         const match = /^\/api\/device-link\/shared-tasks\/([^/]+)/.exec(path);
-        let route: ReturnType<typeof agentNetSharingRoute> = null;
-        if (match && match[1] !== 'join') {
-          try {
-            route = agentNetSharingRoute('shared-task', decodeURIComponent(match[1]));
-          } catch (error) {
-            const vaultUnreadable = error instanceof Error
-              && (error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE'
-                || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
-            if (!agentNetAllowsLegacy() || !vaultUnreadable) throw error;
-          }
-        }
+        const route = match && match[1] !== 'join' ? agentNetSharingRoute('shared-task', decodeURIComponent(match[1])) : null;
         if (!route) return legacy();
         const value = await requestAgentNetSharing(route, path, options);
         if (path.endsWith('/leave')) retireAgentNetSharingGuest('shared-task', route.resourceId);

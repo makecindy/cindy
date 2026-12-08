@@ -102,13 +102,12 @@ export function NetworkProtocolCard({
     !showCredentialsUnreadable && v2.enabled && v2.identityRefused === true;
   const handleConfirmReset = async () => {
     if (v2.resetUnreadableCredentials) {
-      await v2.resetUnreadableCredentials();
-      return;
+      return v2.resetUnreadableCredentials();
     }
     const api = window.electronAPI?.selfHostedRelay;
     if (!api) return;
     const result = await api.command({ type: 'reset-unreadable-agent-net-credentials' });
-    if (result.error) throw new Error(result.error);
+    return result.credentialReset ?? 'reconnecting';
   };
 
   const handleRejoinAgentNet = async () => {

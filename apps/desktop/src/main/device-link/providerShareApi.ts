@@ -125,12 +125,18 @@ function isSharingVaultUnreadable(error: unknown): boolean {
     && (error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE'
       || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
 }
-function aliasApi(category: 'members' | 'requests' | 'invitations', id: string) {
+function aliasApi(
+  category: 'members' | 'requests' | 'invitations',
+  id: string,
+  options: { allowLegacyOnUnreadableVault?: boolean } = {},
+) {
   let route: AgentNetSharingRoute | null = null;
   try {
     route = agentNetSharingAlias('provider-share', category, id);
   } catch (error) {
-    if (!agentNetAllowsLegacy() || !isSharingVaultUnreadable(error)) throw error;
+    if (!options.allowLegacyOnUnreadableVault || !agentNetAllowsLegacy() || !isSharingVaultUnreadable(error)) {
+      throw error;
+    }
   }
   return { route, api: route ? scopedApi(route) : legacyProviderShareApi };
 }
@@ -185,15 +191,15 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'
     addAlias({ ...route, resourceId: result.shareId }, 'invitations', sha256Hex(result.invitation));
     return result;
   },
-  preview: invitation => aliasApi('invitations', sha256Hex(invitation)).api.preview(invitation),
+  preview: invitation => aliasApi('invitations', sha256Hex(invitation), { allowLegacyOnUnreadableVault: true }).api.preview(invitation),
   async sendRequest(invitation, card) {
-    const { route, api } = aliasApi('invitations', sha256Hex(invitation));
+    const { route, api } = aliasApi('invitations', sha256Hex(invitation), { allowLegacyOnUnreadableVault: true });
     const result = await api.sendRequest(invitation, route?.v === 3 ? PRIVATE_IDENTITY_CARD : card);
     if (route) addAlias(route, 'requests', result.requestId);
     return result;
   },
   async getRequest(id) {
-    const { route, api } = aliasApi('requests', id), result = await api.getRequest(id);
+    const { route, api } = aliasApi('requests', id, { allowLegacyOnUnreadableVault: true }), result = await api.getRequest(id);
     if (route && result.status === 'approved') {
       if (result.shareId !== route.resourceId || !result.memberId) throw new Error('INVALID_AGENT_NET_SHARING_ADMISSION');
       const next = route.hostDeviceId !== getDeviceId() ? rememberAgentNetSharingGuest(route, result.memberId) : route;
@@ -210,7 +216,7 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'
     return result;
   },
   reject: id => aliasApi('requests', id).api.reject(id),
-  withdraw: id => aliasApi('requests', id).api.withdraw(id),
+  withdraw: id => aliasApi('requests', id, { allowLegacyOnUnreadableVault: true }).api.withdraw(id),
   async setMember(id, action) {
     const scope = captureScope();
     const { route, api } = aliasApi('members', id);
@@ -222,7 +228,7 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'
       isCurrent: () => scope.isCurrent() && proof.isCurrent(), allowsResume: () => scope.isCurrent() && proof.allowsResume() } };
   },
   async leave(id) {
-    const { route, api } = aliasApi('members', id); await api.leave(id);
+    const { route, api } = aliasApi('members', id, { allowLegacyOnUnreadableVault: true }); await api.leave(id);
     forgetAgentNetProviderShareMember(id, route);
     if (route) retireAgentNetSharingGuest('provider-share', route.resourceId);
   },
@@ -490,12 +496,7 @@ export function providerShareLinkApp(): SharedTaskInvitationApp {
 }
 
 export function providerShareLinkFor(invitation: string): string {
-  let route: AgentNetSharingRoute | null = null;
-  try {
-    route = agentNetSharingAlias('provider-share', 'invitations', sha256Hex(invitation));
-  } catch (error) {
-    if (!agentNetAllowsLegacy() || !isSharingVaultUnreadable(error)) throw error;
-  }
+  const route = agentNetSharingAlias('provider-share', 'invitations', sha256Hex(invitation));
   if (route) return agentNetSharingInvitation('provider-share', route.resourceId, invitation, providerShareLinkApp())!;
   return buildProviderShareLink(invitation, getClientEndpoint('deviceLinkApiBaseUrl'), providerShareLinkApp());
 }

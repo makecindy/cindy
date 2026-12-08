@@ -391,6 +391,7 @@ export function isAgentNetActive(): boolean {
 let refusedSelection: string | null = null;
 let refusedReason: string | null = null;
 let unreadableIdentitySelection: string | null = null;
+let reenrollmentApprovalSelection: string | null = null;
 const refusalListeners = new Set<() => void>();
 const agentNetRouteScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
 function notifyRefusalChanged(): void {
@@ -407,20 +408,36 @@ export function agentNetIdentityRefusalReason(): string | null { return agentNet
 export function agentNetIdentityUnreadable(): boolean {
   return unreadableIdentitySelection !== null && unreadableIdentitySelection === agentNetRouteScope();
 }
+export function agentNetReenrollmentApprovalRequired(): boolean {
+  return reenrollmentApprovalSelection !== null && reenrollmentApprovalSelection === agentNetRouteScope();
+}
 export function isAgentNetIdentityUnreadable(error: unknown): boolean {
   return error instanceof Error && error.message === 'AGENT_NET_IDENTITY_UNREADABLE';
 }
-function noteAgentNetIdentityUnreadable(): void {
+function markAgentNetIdentityUnreadable(): boolean {
   const scope = agentNetRouteScope();
-  if (unreadableIdentitySelection === scope) return;
+  if (unreadableIdentitySelection === scope) return false;
   unreadableIdentitySelection = scope;
-  notifyRefusalChanged();
+  return true;
+}
+function markAgentNetReenrollmentApprovalRequired(): boolean {
+  const scope = agentNetRouteScope();
+  if (reenrollmentApprovalSelection === scope) return false;
+  reenrollmentApprovalSelection = scope;
+  return true;
+}
+export function noteAgentNetReenrollmentApprovalRequired(): void {
+  if (markAgentNetReenrollmentApprovalRequired()) notifyRefusalChanged();
 }
 export function clearAgentNetLocalIdentityRefusal(): void {
-  const changed = refusedSelection !== null || refusedReason !== null || unreadableIdentitySelection !== null;
+  const changed = refusedSelection !== null
+    || refusedReason !== null
+    || unreadableIdentitySelection !== null
+    || reenrollmentApprovalSelection !== null;
   refusedSelection = null;
   refusedReason = null;
   unreadableIdentitySelection = null;
+  reenrollmentApprovalSelection = null;
   if (changed) notifyRefusalChanged();
 }
 export function isAgentNetIdentityRefusal(error: unknown): boolean {
@@ -429,15 +446,19 @@ export function isAgentNetIdentityRefusal(error: unknown): boolean {
     || isAgentNetIdentityUnreadable(error)
     || ['DEVICE_REVOKED', 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'].includes(String((error as { code?: unknown } | null)?.code));
 }
-export function noteAgentNetIdentityRefused(reason: string): boolean {
-  if (agentNetRequiresEncryption()) return false;
+function recordAgentNetIdentityRefused(reason: string): { refused: boolean; changed: boolean } {
+  if (agentNetRequiresEncryption()) return { refused: false, changed: false };
   const scope = agentNetRouteScope();
   const changed = refusedSelection !== scope || refusedReason !== reason;
   if (changed) agentNetLog.warn(`agent-net refused this device (${reason}); running on Device Link until the account or selection changes`);
   refusedSelection = scope;
   refusedReason = reason;
-  if (changed) notifyRefusalChanged();
-  return true;
+  return { refused: true, changed };
+}
+export function noteAgentNetIdentityRefused(reason: string): boolean {
+  const result = recordAgentNetIdentityRefused(reason);
+  if (result.changed) notifyRefusalChanged();
+  return result.refused;
 }
 export async function rejoinOfficialAgentNet(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
   if (activeSelfHostedRelay() || !officialAgentNetBase()) { membership.reset(); return 'skipped'; }
@@ -448,10 +469,13 @@ export async function rejoinOfficialAgentNet(options?: { force?: boolean }): Pro
     return 'skipped';
   }
   await ensureOfficialAgentNetClient(deviceName(), { rejoin: true });
-  const wasChanged = refusedSelection !== null || unreadableIdentitySelection !== null;
+  const wasChanged = refusedSelection !== null
+    || unreadableIdentitySelection !== null
+    || reenrollmentApprovalSelection !== null;
   refusedSelection = null;
   refusedReason = null;
   unreadableIdentitySelection = null;
+  reenrollmentApprovalSelection = null;
   membership.reset();
   if (wasChanged) notifyRefusalChanged();
   return 'rejoined';
@@ -513,24 +537,37 @@ export async function createAgentNetOrLegacySocket<T>(
   try { encrypted = await createAgentNetAppSocket(identityConflict); }
   catch (error) {
     if (scope !== agentNetRouteScope() || isAppSessionBoundaryPending()) throw error;
-    if (!activeSelfHostedRelay() && isAgentNetIdentityUnreadable(error)) noteAgentNetIdentityUnreadable();
-    if (!activeSelfHostedRelay() && agentNetRequiresEncryption()
-      && (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED') {
+    let stateChanged = false;
+    if (!activeSelfHostedRelay() && isAgentNetIdentityUnreadable(error)) {
+      stateChanged = markAgentNetIdentityUnreadable() || stateChanged;
+    }
+    const errorCode = (error as { code?: unknown } | null)?.code;
+    if (!activeSelfHostedRelay() && errorCode === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL') {
+      stateChanged = markAgentNetReenrollmentApprovalRequired() || stateChanged;
+    }
+    if (!activeSelfHostedRelay() && agentNetRequiresEncryption() && errorCode === 'DEVICE_REVOKED') {
+      if (stateChanged) notifyRefusalChanged();
       throw new DeviceLinkRegistrationRemovedError();
     }
-    if (!activeSelfHostedRelay() && (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED') noteAgentNetRemoved();
-    const errorCode = (error as { code?: unknown } | null)?.code;
+    if (!activeSelfHostedRelay() && errorCode === 'DEVICE_REVOKED') noteAgentNetRemoved();
     const refusalReason = typeof errorCode === 'string' && errorCode
       ? errorCode
       : error instanceof Error && error.message
         ? error.message
         : 'refused';
-    if (!isAgentNetIdentityRefusal(error) || !noteAgentNetIdentityRefused(refusalReason)) throw error;
+    if (!isAgentNetIdentityRefusal(error)) {
+      if (stateChanged) notifyRefusalChanged();
+      throw error;
+    }
+    const refusal = recordAgentNetIdentityRefused(refusalReason);
+    if (stateChanged || refusal.changed) notifyRefusalChanged();
+    if (!refusal.refused) throw error;
     throw new Error('AGENT_NET_IDENTITY_REFUSED');
   }
   if (encrypted) {
-    if (!activeSelfHostedRelay() && unreadableIdentitySelection !== null) {
+    if (!activeSelfHostedRelay() && (unreadableIdentitySelection !== null || reenrollmentApprovalSelection !== null)) {
       unreadableIdentitySelection = null;
+      reenrollmentApprovalSelection = null;
       notifyRefusalChanged();
     }
     onTransport?.(true);

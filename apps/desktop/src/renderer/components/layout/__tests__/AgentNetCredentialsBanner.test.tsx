@@ -7,8 +7,9 @@ const state = vi.hoisted(() => ({
   credentialStoreUnavailable: false,
   onlyEncrypted: false,
   localCredentialsUnreadable: null as { identity: boolean; sharingVault: boolean } | null,
-  resetUnreadableCredentials: vi.fn(async () => undefined),
+  resetUnreadableCredentials: vi.fn(async () => 'rejoined' as const),
   toastSuccess: vi.fn(),
+  toastWarning: vi.fn(),
   toastError: vi.fn(),
 }));
 
@@ -35,6 +36,7 @@ vi.mock('@/features/remote-connection-v2/useRemoteConnectionV2', () => ({
 vi.mock('@/lib/toast', () => ({
   toast: {
     success: state.toastSuccess,
+    warning: state.toastWarning,
     error: state.toastError,
   },
 }));
@@ -52,8 +54,9 @@ describe('AgentNetCredentialsBanner', () => {
     state.onlyEncrypted = false;
     state.localCredentialsUnreadable = null;
     state.resetUnreadableCredentials.mockReset();
-    state.resetUnreadableCredentials.mockResolvedValue(undefined);
+    state.resetUnreadableCredentials.mockResolvedValue('rejoined');
     state.toastSuccess.mockReset();
+    state.toastWarning.mockReset();
     state.toastError.mockReset();
   });
 

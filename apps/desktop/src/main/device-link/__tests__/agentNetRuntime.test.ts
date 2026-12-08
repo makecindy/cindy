@@ -31,7 +31,7 @@ vi.mock('../agentNetOfficial.js', () => ({ officialAgentNetBase: () => state.off
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Unit device' }));
 import { ensureOwnerAgentNetBootstrap, currentAgentNetClient, agentNetAllowsLegacy, createAgentNetOrLegacySocket,
   createAgentNetAppSocket, agentNetPeerSnapshot, agentNetDeviceAccepted, agentNetNoteDeviceLinkDevices, agentNetNoteDeviceRemoved,
-  isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, agentNetIdentityUnreadable, clearAgentNetLocalIdentityRefusal, onAgentNetIdentityRefusedChange,
+  isAgentNetActive, agentNetIdentityRefused, agentNetIdentityRefusalReason, agentNetIdentityUnreadable, agentNetReenrollmentApprovalRequired, clearAgentNetLocalIdentityRefusal, onAgentNetIdentityRefusedChange,
   verifyAgentNetTransportAttestation, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed,
   agentNetTransportCapabilities, agentNetTransportAttestation, agentNetListedPhones, officialAgentNetRemoved, onAgentNetRemoved, rejoinOfficialAgentNet,
   useDeviceLinkDeviceList, openScopedAgentNetAppSocket, connectAgentNetSessionPeer, agentNetPeerState,
@@ -1012,6 +1012,18 @@ it('falls back cleanly to Device Link on AGENT_NET_IDENTITY_UNREADABLE when lega
     expect(agentNetIdentityUnreadable()).toBe(true);
     expect(agentNetIdentityRefused()).toBe(false);
     expect(legacy).not.toHaveBeenCalled();
+
+    state.owner = 'reenrollment-only-encrypted';
+    state.officialEnsure.mockRejectedValueOnce(
+      Object.assign(new Error('approval required'), { code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL' }),
+    );
+    await expect(createAgentNetOrLegacySocket(legacy)).rejects.toThrow('approval required');
+    expect(agentNetReenrollmentApprovalRequired()).toBe(true);
+    expect(agentNetIdentityRefused()).toBe(false);
+    expect(isAgentNetActive()).toBe(true);
+    expect(legacy).not.toHaveBeenCalled();
+    clearAgentNetLocalIdentityRefusal();
+    expect(agentNetReenrollmentApprovalRequired()).toBe(false);
   } finally {
     clearAgentNetLocalIdentityRefusal();
     off();

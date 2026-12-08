@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
+import type { AgentNetCredentialResetOutcome } from '../../../shared/selfHostedRelay';
 
 export function AgentNetCredentialsRecoveryDialog({
   open,
@@ -13,7 +15,7 @@ export function AgentNetCredentialsRecoveryDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onlyEncrypted?: boolean;
-  onConfirmReset: () => Promise<void>;
+  onConfirmReset: () => Promise<AgentNetCredentialResetOutcome | void>;
 }) {
   const { t } = useTranslation();
   const [resetting, setResetting] = useState(false);
@@ -43,11 +45,22 @@ export function AgentNetCredentialsRecoveryDialog({
     if (resetting) return;
     setResetting(true);
     try {
-      await onConfirmReset();
+      const outcome = await onConfirmReset();
       onOpenChange(false);
-      toast.success(t('settings.remoteControl.v2.unreadableCredentials.resetDone'));
-    } catch {
-      toast.error(t('settings.remoteControl.v2.unreadableCredentials.resetFailed'));
+      if (outcome === 'requires-approval') {
+        toast.warning(t('settings.remoteControl.v2.refusedRejoinRequiresRemoval'));
+      } else {
+        toast.success(t('settings.remoteControl.v2.unreadableCredentials.resetDone'));
+      }
+    } catch (error) {
+      const code = extractIpcError(error)?.code;
+      toast.error(
+        t(
+          code === 'CREDENTIAL_STORAGE_UNAVAILABLE'
+            ? 'settings.remoteControl.relay.errors.SECURE_STORAGE_UNAVAILABLE'
+            : 'settings.remoteControl.v2.unreadableCredentials.resetFailed',
+        ),
+      );
     } finally {
       setResetting(false);
     }

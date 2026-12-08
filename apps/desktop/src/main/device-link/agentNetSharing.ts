@@ -254,22 +254,36 @@ function owner(forgettingRelayId?: string): Session {
     transportControls: new Map(), hostOnline: new Map(), guestStatus: new Map() };
   return session;
 }
+class VaultDecryptError extends Error {
+  constructor() {
+    super('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  }
+}
+function decryptVaultFile(file: string, version: RouteVersion): VaultFile {
+  if (!fs.existsSync(file)) return { version, seed: randomBytes(32).toString('base64url'), routes: [] };
+  if (!secureStorageAvailable() || fs.statSync(file).size > 2 * 1024 * 1024) throw new Error('AGENT_NET_SHARING_VAULT_UNAVAILABLE');
+  let saved: VaultFile;
+  try { saved = JSON.parse(safeStorage.decryptString(Buffer.from(fs.readFileSync(file, 'utf8'), 'base64'))); }
+  catch { throw new VaultDecryptError(); }
+  if (saved?.version !== version || !seedValid(saved.seed) || !Array.isArray(saved.routes)
+    || saved.routes.length > 1024
+    || saved.services !== undefined && (!Array.isArray(saved.services) || saved.services.length > 1024)) {
+    throw new VaultDecryptError();
+  }
+  return saved;
+}
 function readVaultFile(
   file: string,
   version: RouteVersion,
   outgoing = false,
   forgettingRelayId?: string,
 ): VaultFile {
-  if (!fs.existsSync(file)) return { version, seed: randomBytes(32).toString('base64url'), routes: [] };
-  if (!secureStorageAvailable() || fs.statSync(file).size > 2 * 1024 * 1024) throw new Error('AGENT_NET_SHARING_VAULT_UNAVAILABLE');
-  let saved: VaultFile;
-  try { saved = JSON.parse(safeStorage.decryptString(Buffer.from(fs.readFileSync(file, 'utf8'), 'base64'))); }
-  catch { throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE'); }
+  const saved = decryptVaultFile(file, version);
   const validRoutes = (routes: AgentNetSharingRoute[]) =>
-    Array.isArray(routes) && routes.length <= 1024
-    && routes.every(route => route?.v === version && routeValid(route, outgoing, true, forgettingRelayId));
-  if (saved?.version !== version || !seedValid(saved.seed) || !validRoutes(saved.routes)
-    || saved.services !== undefined && !validRoutes(saved.services)) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+    routes.every(route => route?.v === version && routeValid(route, outgoing, true, forgettingRelayId));
+  if (!validRoutes(saved.routes) || saved.services !== undefined && !validRoutes(saved.services)) {
+    throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  }
   return saved;
 }
 function readVault(
@@ -287,7 +301,7 @@ function readVault(
       throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
     }
   } catch (error) {
-    if (!outgoing && error instanceof Error && error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE') {
+    if (!outgoing && error instanceof VaultDecryptError) {
       noteSharingVaultUnreadable();
     }
     throw error;
@@ -320,8 +334,9 @@ export function backupUnreadableAgentNetSharingVaults(): number {
     const file = files[version];
     if (!fs.existsSync(file)) continue;
     try {
-      readVaultFile(file, version, false);
-    } catch {
+      decryptVaultFile(file, version);
+    } catch (error) {
+      if (!(error instanceof VaultDecryptError)) continue;
       const backup = `${file}.unreadable-${Date.now()}-${randomBytes(4).toString('hex')}.bak`;
       fs.renameSync(file, backup);
       backedUp++;
@@ -1762,14 +1777,7 @@ export async function joinAgentNetSharedTask(input: string, displayName: string)
 }
 export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): Promise<unknown | null> {
   const selected = selectedAgentNetSharingRoute('shared-task');
-  let state: Session;
-  try {
-    state = owner();
-  } catch (error) {
-    if (isAgentNetSharingVaultUnreadableError(error) && agentNetAllowsLegacy()) return null;
-    throw error;
-  }
-  await syncOrigins(state);
+  const state = owner(); await syncOrigins(state);
   const known = state.vault.routes.filter(r => r.kind === 'shared-task');
   if (!selected && known.length === 0 && !state.vault.services?.length) return null;
   const services = new Map<string, AgentNetSharingRoute>();
