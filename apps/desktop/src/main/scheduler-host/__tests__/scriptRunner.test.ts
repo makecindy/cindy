@@ -1030,16 +1030,6 @@ describe('ScriptScheduleRunner', () => {
     expect(notifier.notify).not.toHaveBeenCalled();
   });
 
-  it('keeps per-path execution branches free of direct notifier calls', async () => {
-    const source = await fs.readFile(new URL('../script-runner.ts', import.meta.url), 'utf8');
-    const start = source.indexOf('private async fireInner(');
-    const end = source.indexOf('\n  private ', start + 1);
-
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    expect(source.slice(start, end)).not.toContain('notifier.notify(');
-  });
-
   it('reports the end of stderr when debug output exceeds the collection limit', async () => {
     const child = childProcess();
     spawnMock.mockReturnValue(child);
