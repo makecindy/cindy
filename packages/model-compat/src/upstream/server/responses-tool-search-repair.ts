@@ -39,11 +39,6 @@ class ClassifiedItemIdCountExceededError extends Error {
   }
 }
 
-/**
- * Public Responses gateways stream a lowered search as a normal function lifecycle. Codex expects
- * only `tool_search_call` items, so classify each item before dropping its function-argument
- * frames. Unknown early argument frames stay bounded until their item arrives.
- */
 export function createRoutedToolSearchRestoreBlockRewrite(
   names: ReadonlySet<string>,
   budget?: TranslatorBudget,
@@ -119,10 +114,6 @@ export function createRoutedToolSearchRestoreBlockRewrite(
       pendingArguments = [];
       pendingArgumentBytes = 0;
       passthrough = true;
-      // Deliberately KEEP routedItemIds. Overflow means we stop buffering UNKNOWN frames, not
-      // that we forget what we already classified: an item restored to `tool_search_call`
-      // upstream of here would otherwise start emitting `function_call_arguments.*` again and
-      // the client would see a mixed private/public lifecycle for one call.
       clearOrdinaryItemIds();
       return flushed;
     }
@@ -138,8 +129,6 @@ export function createRoutedToolSearchRestoreBlockRewrite(
         pendingArguments = [];
         pendingArgumentBytes = 0;
         passthrough = true;
-        // Same reasoning as the frame/byte overflow above: an already-restored routed item
-        // must keep its frames suppressed even once buffering stops.
         clearOrdinaryItemIds();
         return flushed;
       }
@@ -200,10 +189,6 @@ export function createRoutedToolSearchRestoreBlockRewrite(
 
     const type = typeof parsed.type === "string" ? parsed.type : "";
     const terminal = type === "response.completed" || type === "response.failed" || type === "response.incomplete";
-    // After overflow we stop BUFFERING unknown frames, but an item already restored to
-    // `tool_search_call` must keep its public argument frames suppressed — otherwise the client
-    // receives a private item followed by `function_call_arguments.*` for the same id, which is
-    // exactly the mixed lifecycle this rewrite exists to prevent. Everything else passes through.
     if (passthrough) {
       if (terminal) {
         releaseAll();
@@ -234,16 +219,6 @@ export function createRoutedToolSearchRestoreBlockRewrite(
       const restoredBlock = restored.changed
         ? replaceSseDataPayload(block, JSON.stringify(restored.value))
         : block;
-      // Classification is retained past `output_item.done` for BOTH kinds, until the terminal
-      // event releases the bounded, budgeted state.
-      //
-      // `done` ends the item, not the id's relevance. Forgetting a ROUTED id let a trailing
-      // `function_call_arguments.*` — which some upstreams emit after done — fall through to
-      // the unknown-id branch and reach the client as a public frame for an item the client
-      // was told is a private `tool_search_call`: the mixed lifecycle this rewrite exists to
-      // prevent. Forgetting an ORDINARY id is not leak-shaped but is not free either, because
-      // the same fall-through buffers its trailing frames as unknown and delays them until an
-      // item that will never arrive. Neither id is dropped early.
       return routed ? [restoredBlock] : [...pending, restoredBlock];
     }
 

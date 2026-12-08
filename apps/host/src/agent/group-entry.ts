@@ -1,4 +1,3 @@
-/** Host ports for the shared Chat Server group model and execution core. */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
@@ -21,7 +20,7 @@ import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkP
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
 import type { BotGroupOutboxSendAuthority } from '../../../desktop/src/main/maker-ipc/botGroupOutboxCore.js';
 import { readChatGroupSendReceipt } from '../../../desktop/src/main/maker-ipc/chatGroupSend.js';
-import type { Execution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
+import type { RoomExecution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
 import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -131,8 +130,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     if (id) {
       summaryReads.delete(id);
       desktopSummaryReads.delete(id);
-      // Inactive rows use /conversations alone. To observe an unarchive, their
-      // next summary must start from a fresh roster instead of the cached row.
       if (desktopInactiveRooms?.has(id)) desktopRosterRead = undefined;
     } else {
       roomsRead = undefined;
@@ -206,7 +203,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         dispatched = false;
         assertCurrent();
       }, readOnly, undefined, beforeDispatch);
-      // A successful write may have completed just before a hold. Let it settle.
       if (!beforeDispatch) assertCurrent();
       return result;
     } catch (error) {
@@ -234,7 +230,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return Math.max(error.retryAt ?? 0, cooldown);
   }
   async function readIdentity(api: ChatRequest = request, includeLocalProfiles = true) {
-    // A failed half of the identity read cannot release the retry while its sibling is still in flight.
     const [meRead, actorsRead] = await Promise.allSettled([readChatMe(api), readChatActors(api)]);
     if (meRead.status === 'rejected') {
       const time = now();
@@ -269,7 +264,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       localBot: actorId => profiles.get(botId(actorId) ?? ''),
       actorHome: actorId => directory.get(actorId)?.homeDeviceId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
-      // The same-account controller takes authorized media on demand. Never return a signed URL or a Host path.
       attachment: (_roomId, mediaId, name) => attachmentPlaceholder(mediaId, name),
     });
     return { self, selfDeviceId, directory, assistant, capabilities, profileIds, projection, me,
@@ -461,8 +455,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       } else {
         rooms.push(...joined.slice(0, MAX_GROUPS - rooms.length));
       }
-      // Only the existing remote-resource preview is capped. The desktop
-      // receives an authoritative roster and needs all pages.
       if (page.length < 100 || (!desktop && (pageNumber === MAX_LIST_PAGES || rooms.length === MAX_GROUPS))) return rooms;
       const next = chatId.parse(page.at(-1)?.id);
       if (cursors.has(next)) throw new Error('INVALID_CHAT_RESPONSE');
@@ -491,7 +483,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       });
       if (shares.length) {
         const sources = new Map<string, Message | null>([...s.messages, ...visible].map(message => [message.id, message]));
-        // Most sources are already in the snapshot. Bound recovery of older authorized replies per opening.
         const missing = [...new Set(shares.map(({ card }) => card.messageId))].filter(messageId => !sources.has(messageId));
         const reads = await settleBounded(missing.slice(0, MAX_SHARE_SOURCE_READS), MAX_SHARE_SOURCE_CONCURRENCY, async messageId => {
           const source = await request<Message>(`/conversations/${id}/messages/${chatId.parse(messageId)}`);
@@ -512,11 +503,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       }
     }
     if (!current()) throw new Error('OWNER_CHANGED');
-    // Internal action preflights do not create a viewing lease.
     if (!summaryOnly && !writeAuthority.getStore()) changes?.watchRoom(person.self, id, s.cursor);
     return {
-      // The internal list backs both the schedule picker and the restricted resource list.
-      // Keep the server capability in the shared cache and restrict it at the resource boundary.
       ...projection.summary(s, false, summaryOnly || includeExecution
         ? { ...person.capabilities, groupAssistant: person.assistant !== null }
         : person.capabilities),
@@ -591,14 +579,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const { person, desktopCapabilities, rooms } = await roster;
     const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room =>
       readSummary(desktopSummaryReads, room.id, async () => {
-        // Historical groups remain searchable without opening history or
-        // querying execution, plans or membership for every archived room.
         const projection = person.projection;
         const snapshot = inactiveRoom(room)
           ? { room: { ...room, topic: room.topic ?? '', description: room.description ?? '' }, members: [], messages: [], cursor: '' }
           : projection.shownSnapshot(await validatedSnapshot(read, room.id));
-        // The snapshot includes topic replies. Reuse the window's fallback to
-        // the latest main-chat page only when those replies displaced its preview.
         const mainChat = !inactiveRoom(snapshot.room) && snapshot.messages.length && !botGroupListMessage(snapshot.messages)
           ? await readChatMessages(read, room.id, new URLSearchParams({ limit: '20' }))
           : [];
@@ -622,16 +606,12 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (!current()) throw new Error('OWNER_CHANGED');
       const groups = rooms.map(room => room.summary);
       desktopInactiveRooms = new Set(groups.filter(group => group.archived).map(group => group.id));
-      // Muted and mentions-only groups do not get an account notice for every
-      // message. Give their previews the first room slots on the shared socket.
       const priority = ({ summary }: DesktopGroupRead) => Number(summary.notificationMode === 'all');
       const watchOrder = rooms.slice().sort((left, right) => priority(left) - priority(right));
       const scopes = new Map(watchOrder.map(({ summary, cursor }) => [summary.id, cursor]));
       changes?.watchDesktopList(self, scopes);
       return { ok: true as const, groups };
     } catch (error) {
-      // The IPC route compares its ingress owner on egress. Return a data-free
-      // failure here, including when an upstream await rejected during a switch.
       if (!current()) return chatGroupFailure(new Error('OWNER_CHANGED'));
       if (isIpcError(error)) throw error;
       const retryAt = rateLimitDeadline(error, LIST_TTL_MS, now());
@@ -679,7 +659,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             break;
           case 'cancelAssistantDeviceWait': {
             activeExecution();
-            const rows = await request<Execution[]>(`/conversations/${id}/executions`);
+            const rows = await request<RoomExecution[]>(`/conversations/${id}/executions`);
             const value = rows.find(candidate => candidate.id === action.executionId);
             if (!value || !['queued', 'needs_input'].includes(value.status)) break;
             const person = await identity();

@@ -1,7 +1,3 @@
-// 启动 JS 热更闸门 hook:冷启动时跑一次 runStartupOtaUpdate,期间返回 ready=false 让调用方渲染
-// loading 门(避免先显示旧 UI 再 reload 的闪帧)。gate 不满足(非自建 / dev / updates 不可用)时
-// 直接 ready=true,不阻塞、不发起任何网络。判定逻辑在 startupOtaUpdate.ts(纯函数、已单测)。
-
 import { useEffect, useRef, useState } from 'react';
 import * as Updates from 'expo-updates';
 import { IS_OTA_SELFHOST, REVIEW_MODE } from '@/config/env';
@@ -19,22 +15,10 @@ import {
   shouldBlockOtaReload,
 } from './otaReloadGuard';
 
-/**
- * 启动闸门链全部走完(业务树可用)后调用:只有当次 reload 的目标 update 确实成为当前
- * 运行版本时才清闸门记录。放在这里而不是热更门放行处——被闸门拦下也会放行进 App,
- * 那时清记录等于每次冷启动都重新放开一次 reload,循环只会变成「每启动闪一轮」。
- */
 export function markStartupOtaLaunchSuccess(): void {
   void clearOtaReloadGuardIfLaunched(Updates.updateId);
 }
 
-/**
- * 启动时把「本次跑的是哪份 JS」钉进日志流。
- *
- * 曾经排查一台无限转圈的设备时,客户端一行相关日志都没有,只能靠原生 dev.expo.updates
- * 日志反推当前启动的是包内 bundle 还是热更包。这一行让同类问题一眼可判,
- * 沿用 mobile 既有 `console.*` + `[tag]` 前缀约定。
- */
 function logStartupOtaLaunch(outcome: StartupOtaOutcome): void {
   console.info(
     '[ota] startup gate',
@@ -51,25 +35,17 @@ function logStartupOtaLaunch(outcome: StartupOtaOutcome): void {
 }
 
 export function useStartupOtaGate(channel: UpdateChannel = 'release'): boolean {
-  // 仅自建变体 + 非 dev + expo-updates 运行时可用才走热更门;其余一律直接放行。
-  // 审核模式(清单 review 送审版本号命中当前二进制版本)本门关闭:启动不走 JS
-  // 显式 check→fetch→reload,直接进主界面(expo-updates 原生层的后台静默检查是
-  // build-time 配置,不受此字段控制,边界见 maker-shared clientEndpoints 的
-  // CLIENT_ENDPOINT_REVIEW_KEY)。REVIEW_MODE 是 live binding,本 hook 挂载在
-  // 端点闸门 ready 之后,读到的必是清单匹配结果。
   const baseEnabled = IS_OTA_SELFHOST && !__DEV__ && Updates.isEnabled && !REVIEW_MODE;
   const [ready, setReady] = useState(!baseEnabled);
   const started = useRef(false);
 
   useEffect(() => {
-    // 非自建变体:ready 初值已是 true,无需处理。
     if (!baseEnabled) return;
     if (started.current) return;
-    started.current = true; // 只冷启一次(不随 resume 重跑)
+    started.current = true;
     let cancelled = false;
     const otaDeps = (client: OtaRequestClient) => ({
       enabled: true,
-      // URL + requestHeaders 已由 runSelfHostedOtaRequest 事务式配置。
       configureUpdateUrl: () => undefined,
       checkForUpdateAsync: client.checkForUpdateAsync,
       fetchUpdateAsync: client.fetchUpdateAsync,
@@ -86,9 +62,6 @@ export function useStartupOtaGate(channel: UpdateChannel = 'release'): boolean {
       (client) => runStartupOtaUpdate(otaDeps(client)),
     ).then((outcome) => {
       logStartupOtaLaunch(outcome);
-      // emergency launch:门已放行,修复版热更改在后台找(绝不 reload,见
-      // runEmergencyOtaRecovery)。fire-and-forget——它的结果不影响本次启动,
-      // 只是让下一次冷启动有机会跑上修复版,而不是等用户去清应用数据。
       if (outcome === 'emergency-launch') {
         void runSelfHostedOtaRequest(
           channel,
@@ -97,12 +70,9 @@ export function useStartupOtaGate(channel: UpdateChannel = 'release'): boolean {
           console.info('[ota] emergency recovery', JSON.stringify({ recovery }));
         }).catch(() => undefined);
       }
-      // 'reloading' 时 app 正在重启,保持 loading 门直到重启;其余情况放行进 App。
       if (!cancelled && outcome !== 'reloading') setReady(true);
     }).catch(() => {
       logStartupOtaLaunch('error');
-      // runStartupOtaUpdate 设计为永不 reject;万一意外 reject,兜底 fail-open 放行,
-      // 否则 loading 门会永久卡住且不可自恢复(后续 OTA 也进不来),与全模块 fail-open 一致。
       if (!cancelled) setReady(true);
     });
     return () => { cancelled = true; };

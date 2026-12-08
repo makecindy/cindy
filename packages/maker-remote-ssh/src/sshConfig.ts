@@ -1,15 +1,3 @@
-/**
- * OpenSSH config discovery plus Cindy's narrowly-owned config writer.
- *
- * Discovery intentionally implements only the subset Cindy consumes. Include
- * is expanded at root scope and inside a pure `Host *` block. Other Host
- * scopes are conditional, so expanding them without evaluating OpenSSH's full
- * matcher would invent aliases that `ssh <alias>` cannot actually see. If a
- * skipped conditional Include or an unevaluated Match may affect a discovered
- * alias, that host remains visible but is marked unsupported instead of using
- * default fields.
- */
-
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -28,7 +16,6 @@ const MAX_INCLUDE_DEPTH = 16;
 const MAX_INCLUDE_FILES = 64;
 const MAX_INCLUDE_BYTES = 1024 * 1024;
 const AUTH_MARKER_PREFIX = '# xdt-maker:auth=';
-/** File-level marker proving that Cindy created/owns the managed config. */
 export const MANAGED_CONFIG_MARKER = '# xdt-maker:managed=v1';
 export const MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE = 'SSH_CONFIG_OWNERSHIP_REQUIRED';
 export const MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE = 'SSH_CONFIG_CONCURRENT_MODIFICATION';
@@ -59,9 +46,7 @@ export interface SshConfigDiagnostic {
 }
 
 export interface ReadSshConfigOptions {
-  /** Cindy-owned config file. Omit it to make every discovered host read-only. */
   managedConfigPath?: string;
-  /** Observe filesystem inputs before discovery reads them. */
   observePath?: (value: string) => void;
 }
 
@@ -69,13 +54,6 @@ export interface ReadSshConfigResult {
   hosts: HostConfig[];
   diagnostic: SshConfigDiagnostic | null;
   warnings: string[];
-  /**
-   * Opaque SHA-256 token for the exact Cindy-owned managed config bytes read
-   * during this discovery pass. Trusted hosts may pass it to managed writers;
-   * it must never be projected over IPC or stored on a host snapshot.
-   * Undefined when no managed path was requested, the file was not reached,
-   * or its Cindy ownership marker was absent.
-   */
   managedConfigWriteToken?: ManagedConfigWriteToken;
 }
 
@@ -84,10 +62,6 @@ export type ManagedConfigWriteToken = string & {
   readonly [managedConfigWriteTokenBrand]: true;
 };
 
-/**
- * Conditional rollback for a host that was successfully published to the
- * managed SSH file. The rollback refuses to overwrite later external edits.
- */
 export interface ManagedHostAddReceipt {
   rollback(): Promise<boolean>;
 }
@@ -108,13 +82,11 @@ interface HostDeclaration {
 
 interface MatchDeclaration {
   expression: string;
-  /** True once the block contains a directive Cindy would otherwise ignore. */
   hasDirectives: boolean;
   order: number;
 }
 
 interface SkippedConditionalInclude {
-  /** Host scope whose effective directives may come from the skipped Include. */
   scope: Extract<Scope, { kind: 'host' }>;
 }
 
@@ -160,12 +132,12 @@ interface SshConfigValueToken { val?: unknown }
 const SSH_CONFIG_DIRECTIVE_TYPE = 1;
 const SSH_CONFIG_COMMENT_TYPE = 2;
 
-export function defaultSshConfigPath(): string {
-  return path.join(os.homedir(), '.ssh', 'config');
+export function defaultSshConfigPath(homeDir = os.homedir()): string {
+  return path.join(homeDir, '.ssh', 'config');
 }
 
-export function defaultManagedSshConfigPath(): string {
-  return path.join(os.homedir(), '.ssh', 'cindy.conf');
+export function defaultManagedSshConfigPath(homeDir = os.homedir()): string {
+  return path.join(homeDir, '.ssh', 'cindy.conf');
 }
 
 export function expandHome(value: string): string {
@@ -181,7 +153,6 @@ type IncludePathExpansionResult =
   | { pattern: string; warning?: never }
   | { pattern?: never; warning: string };
 
-/** Expand the environment and home-directory forms accepted by OpenSSH Include. */
 function expandIncludePath(value: string): IncludePathExpansionResult {
   let pattern = '';
   let cursor = 0;
@@ -233,7 +204,6 @@ type HostNameExpansionResult =
   | { hostname: string; unsupportedToken?: never }
   | { hostname?: never; unsupportedToken: string };
 
-/** HostName accepts only %% and %h; expand once so alias contents are not re-read as tokens. */
 function expandHostNameTokens(value: string, alias: string): HostNameExpansionResult {
   let hostname = '';
   for (let index = 0; index < value.length; index += 1) {
@@ -454,8 +424,6 @@ async function walkFile(
             && state.managedComparable !== null
             && state.visited.has(includedComparable)
             && pathsEqual(includedComparable, state.managedComparable);
-          // The child starts in the parent's active scope. This local scope is
-          // deliberately restored when the recursive call returns.
           await walkFile(includedPath, scope, state, depth + 1, true);
           if (repeatedManagedGlob) {
             state.warnings.push(
@@ -521,9 +489,6 @@ async function buildHosts(
   }
 
   const hosts: HostConfig[] = [];
-  // Keep public-key inspection sequential. A config may contain many aliases
-  // pointing at the same identities; unbounded Promise.all would turn a small
-  // config into a burst of file descriptors during startup.
   for (const alias of aliases) {
     const introducing = state.declarations.filter((declaration) =>
       declaration.patterns.some((pattern) => pattern === alias));
@@ -540,13 +505,6 @@ async function buildHosts(
     const conditionalIncludeMayAffectHost = state.skippedConditionalIncludes.some(
       ({ scope }) => scopeMatches(scope, alias),
     );
-    // Strategy B: ordinary OpenSSH hosts are Agent-first, independently of
-    // whether the concrete IdentityFile lives in the main file or an Include.
-    // Only Cindy's marker opts into direct private-key reads or an explicit
-    // agent pin. Compatibility trade-off: a legacy no-marker host that relied
-    // on Cindy reading an unencrypted private key must load it with ssh-add or
-    // migrate to a marked Cindy-managed key host. managedByCindy remains
-    // ownership-only.
     const authMethod = marker ?? 'agent';
     const identityRaw = marker === 'key'
       ? introducingIdentity
@@ -564,8 +522,6 @@ async function buildHosts(
         + `${JSON.stringify(hostnameExpansion.unsupportedToken)}.`,
       );
     }
-    // The alias is display-only on this path. unsupportedReason below prevents
-    // it from reaching TCP, TOFU, or endpoint fingerprinting.
     const hostname = hostnameExpansion.hostname ?? alias;
     const user = firstMatchingDirective(state.directives, alias, 'user')
       ?? os.userInfo().username;
@@ -579,8 +535,6 @@ async function buildHosts(
     const managedAliasConflict = state.managedConfigOwned && managedComparable !== null
       && introducing.some((declaration) => pathsEqual(declaration.physicalPath, managedComparable))
       && introducing.some((declaration) => !pathsEqual(declaration.physicalPath, managedComparable));
-    // A pinned host key is read only from the host's own block in Cindy's file: a `Host *` or root value in the
-    // person's config never changes how Cindy trusts its hosts, and their own hosts keep TOFU by hostname:port.
     const ownManagedBlock = (scope: Scope): boolean =>
       managedOwnership && scope.kind === 'host' && scope.declaration === firstIntroducing;
     const pinnedHostKeyAlias = firstMatchingDirective(state.directives, alias, 'hostkeyalias', ownManagedBlock);
@@ -791,11 +745,6 @@ function scopeMatches(scope: Scope, alias: string): boolean {
   }
 }
 
-/**
- * OpenSSH host patterns support only `*`, `?`, and a leading `!` negation.
- * The ssh-config package's glob helper treats `?` as optional (`.?`), which
- * can apply a wildcard block to the wrong alias (for example `foo?` → `foo`).
- */
 function matchesHostPattern(patterns: readonly string[], alias: string): boolean {
   let matched = false;
   for (const rawPattern of patterns) {
@@ -808,8 +757,6 @@ function matchesHostPattern(patterns: readonly string[], alias: string): boolean
       else source += char.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
     }
     source += '$';
-    // OpenSSH host patterns are case-sensitive. Do not pass the `i` flag:
-    // `Host F*` must not match the distinct alias `foo`.
     if (!new RegExp(source).test(alias)) continue;
     if (negated) return false;
     matched = true;
@@ -817,13 +764,6 @@ function matchesHostPattern(patterns: readonly string[], alias: string): boolean
   return matched;
 }
 
-/**
- * Cindy deliberately does not execute OpenSSH Match expressions. We only
- * prove a block cannot affect an alias when an `originalhost` criterion
- * excludes it; every other condition remains conservatively possible.
- * Match criteria are ANDed, so one definitely-false originalhost condition
- * is enough to make the whole expression irrelevant to this alias.
- */
 function matchExpressionMayApplyToAlias(expression: string, alias: string): boolean {
   const words = splitWords(expression);
   if (words.length === 0) return true;
@@ -843,7 +783,6 @@ function matchExpressionMayApplyToAlias(expression: string, alias: string): bool
   return true;
 }
 
-/** Match pattern-lists are comma-separated and may contain negated entries. */
 function matchesMatchPatternList(value: string, alias: string): boolean {
   const patterns = value.split(',').filter(Boolean);
   if (patterns.length === 0) return true;
@@ -964,7 +903,6 @@ type IdentityFileExpansionResult =
   | { filePath: string }
   | { unsupportedToken: string };
 
-/** Expand IdentityFile tokens once using the effective host connection context. */
 function expandIdentityFile(
   value: string,
   context: IdentityFileTokenContext,
@@ -1005,8 +943,6 @@ function expandIdentityFile(
     index += 1;
   }
   expanded = expandHome(expanded);
-  // Unlike Include, OpenSSH does not resolve a relative IdentityFile against
-  // the config file directory. It remains relative to the ssh process cwd.
   return {
     filePath: path.isAbsolute(expanded) ? expanded : path.resolve(process.cwd(), expanded),
   };
@@ -1062,7 +998,6 @@ function hasGlob(value: string): boolean {
   return /[*?\[]/.test(value);
 }
 
-/** Ensure the main config has one supported, canonical exact Include. */
 export async function ensureManagedConfigInclude(
   mainConfigPath: string,
   managedConfigPath: string,
@@ -1122,17 +1057,12 @@ export async function ensureManagedConfigInclude(
   }
 }
 
-/** Append a new, single-alias Host block to Cindy's managed file. */
 export async function addManagedHost(host: HostConfig, managedConfigPath: string): Promise<void> {
   const existing = await readRawConfig(managedConfigPath);
   const next = prepareManagedHostAdd(host, existing);
   await writeAtomicPreservingTarget(managedConfigPath, next, existing);
 }
 
-/**
- * Publish a new managed host without ever making a known-bad managed file
- * reachable from the user's main SSH config.
- */
 export async function addManagedHostWithInclude(
   host: HostConfig,
   mainConfigPath: string,
@@ -1140,17 +1070,11 @@ export async function addManagedHostWithInclude(
 ): Promise<ManagedHostAddReceipt> {
   const existing = await readRawConfig(managedConfigPath);
   assertManagedConfigOwnership(existing);
-  // Parse and serialize the complete next file before publishing either disk
-  // mutation. A malformed pre-existing cindy.conf therefore cannot be exposed
-  // by a newly inserted Include.
   const next = prepareManagedHostAdd(host, existing);
   await writeAtomicPreservingTarget(managedConfigPath, next, existing);
   try {
     await ensureManagedConfigInclude(mainConfigPath, managedConfigPath);
   } catch (includeError) {
-    // Roll back only if nobody changed the managed file after our atomic write.
-    // If it did change, preserving that external edit is safer; both versions
-    // are syntactically valid, so the main SSH graph is not poisoned.
     try {
       await restoreManagedConfigIfUnchanged(managedConfigPath, next, existing);
     } catch (rollbackError) {
@@ -1166,7 +1090,6 @@ export async function addManagedHostWithInclude(
   };
 }
 
-/** Update only Cindy-owned connection fields and preserve all other directives. */
 export async function updateManagedHostFields(
   host: HostConfig,
   managedConfigPath: string,
@@ -1189,11 +1112,6 @@ export async function updateManagedHostFields(
   );
 }
 
-/**
- * Move one managed Host block to a new alias in a single atomic write: the block keeps its place and every other
- * directive, its `Host` line names `host.id`, and Cindy-owned connection fields are projected from `host`. Refuses
- * when the old alias is missing or ambiguous, or any Host block in the managed file already names the new alias.
- */
 export async function renameManagedHost(
   fromAlias: string,
   host: HostConfig,
@@ -1215,7 +1133,6 @@ export async function renameManagedHost(
   section.quoted = false;
   projectManagedFields(section, host, existing.includes('\r\n') ? '\r\n' : '\n');
   const next = (parsed as unknown as { toString(): string }).toString();
-  // Same syntax gate as an add: the exact bytes must read back with the new alias in place of the old one.
   const reparsed = SSHConfig.parse(next) as SshConfigSection[];
   if (!findSingleHostSection(reparsed, host.id) || findAnyHostSection(reparsed, fromAlias)) {
     throw new Error(`managed SSH host rename did not round-trip: ${fromAlias}`);
@@ -1245,7 +1162,6 @@ export async function removeManagedHost(
   );
 }
 
-/** Legacy helpers retained for package callers/tests. Every path is required. */
 export async function upsertHost(host: HostConfig, filePath: string): Promise<void> {
   const existing = await readRawConfig(filePath);
   const parsed = SSHConfig.parse(existing) as SshConfigSection[];
@@ -1287,7 +1203,6 @@ export async function removeHost(alias: string, filePath: string): Promise<void>
 
 function projectManagedFields(section: SshConfigSection, host: HostConfig, eol: string): void {
   const hasIdentity = !!host.identityFile;
-  // A pinned host (one of the person's own Cindy devices) always spells out its port for the terminal alias.
   const pinned = host.hostKeyAlias !== undefined;
   const desired: Array<[string, string | null]> = [
     ['HostName', host.hostname],
@@ -1296,22 +1211,16 @@ function projectManagedFields(section: SshConfigSection, host: HostConfig, eol: 
     ['IdentityFile', hasIdentity ? host.identityFile! : null],
     ['IdentitiesOnly', hasIdentity ? 'yes' : null],
   ];
-  // Host-key pinning is written only by callers that pin a key. Ordinary edits (which never carry
-  // hostKeyAlias) leave these directives exactly as they are.
   if (pinned) {
     assertManagedAlias(host.hostKeyAlias!);
     desired.push(
       ['HostKeyAlias', host.hostKeyAlias!],
       ['UserKnownHostsFile', host.userKnownHostsFile ?? null],
       ['StrictHostKeyChecking', host.strictHostKeyChecking ? 'yes' : null],
-      // With a strict alias the address is not a second identity: no IP lines are added to the known-hosts file.
       ['CheckHostIP', host.strictHostKeyChecking ? 'no' : null],
     );
   }
   for (const [name, value] of desired) applyDirective(section, name, value, eol);
-  // Always persist Cindy's auth choice. Without an agent marker, a managed
-  // host with no local IdentityFile would silently become key auth if it
-  // inherits an IdentityFile from an earlier Host * block.
   applyAuthMarker(section, host.authMethod, eol);
 }
 
@@ -1433,9 +1342,6 @@ function prepareManagedHostAdd(host: HostConfig, existing: string): string {
   const eol = existing.includes('\r\n') ? '\r\n' : '\n';
   const separator = existing && !existing.endsWith('\n') && !existing.endsWith('\r') ? eol : '';
   const next = `${ownedExisting}${separator}${formatHostBlock(host, eol)}`;
-  // The package parser is also the syntax gate used by discovery. Reparse the
-  // exact bytes that will be written so escaping changes cannot publish an
-  // unreadable managed file.
   SSHConfig.parse(next);
   return next;
 }
@@ -1516,7 +1422,6 @@ function stripLineEnding(value: string): string {
   return value.replace(/[\r\n]+$/, '');
 }
 
-/** Return an OpenSSH inline comment; token-internal `#` is ordinary text. */
 function extractInlineComment(line: string): string | null {
   let quote: '"' | "'" | null = null;
   for (let index = 0; index < line.length; index += 1) {

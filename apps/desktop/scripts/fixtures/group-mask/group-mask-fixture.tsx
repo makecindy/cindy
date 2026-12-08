@@ -1,4 +1,3 @@
-/** Isolated test adapter: no real account, messages, runtime, storage or permissions. */
 import { useEffect, useRef, useState } from 'react';
 import { Routes, Route } from 'react-router-dom';
 import { AppFrame, ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
@@ -50,8 +49,6 @@ const listeners = new Set<(event: { groupId: string; change: string }) => void>(
 function changed() { for (const notify of listeners) notify({ groupId, change: 'message' }); void refreshBotGroups(); }
 let sendPresence: (() => void) | undefined;
 let counter = 10;
-// UI Check can serve the fixture from a non-secure origin, unlike the desktop
-// renderer. Supply deterministic IDs only for this isolated fault/retry case.
 if (ctx.case === 'mention-read-error' && !crypto.randomUUID) {
   let mockId = 0;
   Object.defineProperty(crypto, 'randomUUID', { value: () => `00000000-0000-4000-8000-${String(++mockId).padStart(12, '0')}` });
@@ -76,7 +73,6 @@ void mountPage({
       listBotGroups: async () => ({ ok: true, groups: [group] }),
       getBotGroup: async () => ({ ok: true, group: { ...group, messages: [...group.messages] } }),
       onBotGroupChanged: (listener: (event: { groupId: string; change: string }) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
-      // A local echo exercises the real composer/outbox. It never leaves this Electron page.
       sendBotGroupMessage: async (input: { text: string; quote?: { messageId: string } }) => {
         sendPresence?.();
         const quoted = group.messages.find(m => m.id === input.quote?.messageId);
@@ -221,7 +217,6 @@ function Fixture() {
   </GroupMaskContext.Provider>;
 }
 
-/** Fixture-only simulation; production status comes from Chat Server. */
 function groupMaskStatus(settings: GroupMaskSettings, runtime: {
   online: boolean; lastParticipation: number | null; manualRunning: boolean; now: number;
 }): GroupMaskStatus {

@@ -42,8 +42,6 @@ subscribeMobileAuthOwner(() => {
   remoteReadQueue.reset();
 });
 
-// Automatically cancel stale queued attention / offline index-scan replays if a genuinely
-// newer turn or error arrives for that session before reconnect completes.
 remoteSessionStore.subscribeSessionActivitySuperseded?.((deviceId, sessionId) => {
   if (deviceId) {
     remoteReadQueue.noteSessionSuperseded(deviceId, sessionId);
@@ -297,14 +295,12 @@ export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplay
             } else {
               const discovered = index.get(entry.sessionId)?.unreadRunIds ?? [];
               for (const runId of discovered) runIdsToSend.add(runId);
-              // Persist discovered runIds before clearing needsIndexScan so a mid-loop scope abort never loses them.
               if (discovered.length > 0) {
                 remoteReadQueue.markScheduleRunsRead(deviceId, entry.sessionId, discovered, { pendingReplay: true });
               }
               remoteReadQueue.clearPendingIndexScan(deviceId, entry.sessionId);
             }
           } catch (error) {
-            // Pull-to-refresh / scope change must abort without wiping queued offline reads.
             if (!valid() || (error instanceof Error && error.message === 'OWNER_CHANGED')) return;
             if (!isRetryableReadError(error)) {
               remoteReadQueue.clearPendingIndexScan(deviceId, entry.sessionId);

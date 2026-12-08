@@ -7,9 +7,22 @@ import {
   normalizeBotModelChain,
   normalizeBotProfileModelChain,
   primaryBotModelRoute,
+  selectBotFallbackRoute,
 } from '../botModelChain';
 
 describe('Bot model chain', () => {
+  it('skips all backup models on a failed location but keeps the same provider available elsewhere', () => {
+    const primary = {
+      harness: 'pi' as const, model: 'primary', agentDeviceId: 'offline', providerId: 'provider', effort: '' as const, fastMode: false,
+    };
+    const otherModel = { ...primary, model: 'backup', providerId: 'different-provider' };
+    const online = { ...primary, agentDeviceId: 'online' };
+    const chain = [primary, otherModel, online];
+    expect(selectBotFallbackRoute(chain, primary, [], null, () => undefined).route).toMatchObject(otherModel);
+    expect(selectBotFallbackRoute(chain, primary, [], null, () => undefined, undefined, 'offline').route)
+      .toMatchObject(online);
+  });
+
   it('keeps a legacy single-model Bot as a one-route chain', () => {
     expect(
       normalizeBotModelChain(undefined, {
@@ -30,8 +43,6 @@ describe('Bot model chain', () => {
     ]);
   });
 
-  // 2026-11-26 user decision: a buddy uses one model (or one smart route); backup models are gone. Older peers may still
-  // send up to five routes: the first valid one is kept.
   it('keeps only the first route of an older multi-route chain', () => {
     const routes = Array.from({ length: 7 }, (_, index) => ({
       harness: index % 2 === 0 ? 'pi' : 'codex',
@@ -144,20 +155,17 @@ describe('Bot model chain', () => {
   });
 });
 
-// Regression: shared/local accounts used to collapse to the same candidate and lose their location.
 it('preserves locations through persistence and ordered fallback', () => {
   const local = { harness: 'codex' as const, model: 'same-model', providerId: 'openai', effort: 'medium', fastMode: false };
   const shared = { ...local, agentDeviceId: 'share:one' };
   const other = { ...local, agentDeviceId: 'device-two' };
   for (const route of [shared, local, other]) expect(normalizeBotModelChain(JSON.parse(JSON.stringify([route])))).toEqual([route]);
-  // A smart route expands into routes at several locations; failover walks them in order.
   const chain = [shared, local, other];
   expect(nextBotModelRoute(chain, shared)).toEqual(local);
   expect(nextBotModelRoute(chain, local)).toEqual(other);
   expect(nextBotModelRoute(chain, other)).toBeNull();
 });
 
-// Unit regression: chain-only coverage missed a stale top-level location after returning home.
 it('mirrors the primary location on save and clears it when only the fallback is remote', () => {
   const local = { harness: 'codex' as const, model: 'same-model', providerId: 'openai', effort: '', fastMode: false };
   const remote = { ...local, agentDeviceId: 'share:one' };
@@ -172,11 +180,10 @@ it('round trips remote forms without exposing a same-named local source to older
   const route = { harness: 'codex' as const, model: 'same-model', providerId: 'openai', effort: '', fastMode: false, agentDeviceId: 'share:one' };
   const wire = JSON.parse(serializeModelRoutes([route]));
   expect(wire[0].providerId).not.toBe('openai');
-  delete wire[0].agentDeviceId; // old editors keep providerId but strip unknown fields
+  delete wire[0].agentDeviceId;
   expect(normalizeBotModelChain(wire)).toEqual([route]);
 });
 
-// Companion settings round-trip local, remote and shared plugin routes without losing location; damaged sources are dropped.
 it('round-trips host, remote and shared plugin models and rejects damaged sources', () => {
   const plugin = { harness: 'acp' as const, model: 'sample-model', providerId: 'acp-plugin:sample:engine', effort: 'high', fastMode: false };
   const remotePlugin = { ...plugin, agentDeviceId: 'other-device' };

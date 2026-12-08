@@ -1,3 +1,4 @@
+import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -67,19 +68,6 @@ const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
 const dbKind = kind => kind === 'claude-code' ? 'cc' : kind;
 const errorText = error => error instanceof Error ? error.message : String(error);
 
-/**
- * Node platform adapter for one maker-core turn. Queue order, recovery and
- * dispatch ownership belong to AgentInputCoordinator, never to this adapter.
- * The coordinator receives a turn's terminal when it arrives, as on the desktop; the next input
- * still waits until all visible reply rows have settled, because the turn counts as running
- * (isRunning, the coordinator's dispatch boundary) until then.
- */
-/**
- * Publishes an agent event to the Host's clients (the event stream and the device link read the
- * hub). As on the desktop (sessionEventPreparation.ts broadcastEvent), what leaves is the
- * renderer-boundary projection of the event; persistence and bookkeeping keep the original.
- */
-// The English of settings.piPackages.failure.runtimeRetirementFailed, for a main i18n that lacks it (ui-text.ts).
 const RUNTIME_RETIREMENT_FAILED_EN = 'Pi extensions could not be refreshed. Restart Cindy before using Pi again.';
 
 export function publishAgentEvent(hub, sessionId, event, fields) {
@@ -99,20 +87,21 @@ export function createTurnExecutor(deps) {
     const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
     if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
       throwIpcError('PRECONDITION_FAILED', 'The scheduled Agent computer changed');
-    assertSupported(facts, Boolean(deps.getOrca?.()),
+    const ssh = stored.remoteHostId ? requireSshTaskDispatch(stored.id, stored) : checkSshDispatch(stored.id, stored);
+    if (ssh && (facts.remoteHostId !== stored.remoteHostId || facts.agentKind !== 'codex'
+        || (facts.workDir ?? facts.workingDir) !== ssh.workingDir)) {
+      throwIpcError('PRECONDITION_FAILED', 'The stored SSH task route changed');
+    }
+    assertSupported(ssh ? { ...facts, remoteHostId: null } : facts, Boolean(deps.getOrca?.()),
       facts.companionReady === true || deps.assertGroupLaneAdmission?.(stored.id, facts) === true,
       scheduledDeviceAgent);
   };
   const assertLocalProvider = (id, facts) => {
-    if (!facts.agentDeviceId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
+    if (!facts.agentDeviceId && !facts.remoteHostId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
   };
-  // Context recovery of a terminal error (context-recovery.ts); without a recovery factory the
-  // listener behaves as before.
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
     isRecoverable: deps.isContextRecoveryOpen, isErrorSuppressed: deps.isSessionErrorSuppressed,
     publish: (id, event, fields) => publishAgentEvent(deps.hub, id, event, fields), log }) : null;
-  // The desktop's silent-stop continuation (silent-stop.ts), with the input coordinator's ports; an
-  // executor without them (a unit fixture) ends a silent-stop done as any done.
   const silentStop = deps.silentStopCoordinator ? createHostSilentStop({
     coordinator: deps.silentStopCoordinator,
     guard: () => deps.getAutoResume?.()?.silentStopAutoResumeGuard ?? null,
@@ -120,12 +109,9 @@ export function createTurnExecutor(deps) {
     isProfileHeld: () => deps.isProfileHeld?.() === true,
     isStopping: () => deps.isStoppingRuntime() === true,
     writeRow: (id, message, options) => behindDurableWrites(id, `silent-stop-row:${id}`, () => deps.persistMessage(id, message, options)),
-    // As the desktop broadcasts the banner (register.ts surfaceSilentStopExhaustedBanner, source as there),
-    // with the turn's input so /api/chat ends on it.
     publishFailure: (id, turn, data) => publishAgentEvent(deps.hub, id, { type: 'error', data, source: 'claude-code' }, turnStreamFields(turn)),
     isTurnCurrent: (id, turn) => turns.get(id) === turn,
     isAwaitingDecision: (id, turn) => turns.get(id) === turn && turn.silentStopPending === true && !turn.terminal,
-    // The listener keeps only the turn's own generation (listen): the continuation's events carry the new one.
     adoptGeneration: (turn, generation) => {
       turn.preContinuationGeneration = turn.generation;
       turn.generation = generation;
@@ -144,11 +130,7 @@ export function createTurnExecutor(deps) {
     usageTrackers: () => deps.usage ?? null,
     log,
   }) : null;
-  // The fields a turn's events carry for its clients: its input, and the input an automatic resume continues.
   const turnStreamFields = turn => ({ inputClientId: turn.clientId, ...(turn.resumeOf ? { autoResumeOf: turn.resumeOf } : {}) });
-  // The auto-resume bookkeeping steps of the desktop's event preparation (sessionEventAutoResumeSteps.ts),
-  // over the auto-resume runtime (auto-resume.ts). The failed-turn assistant pairing map is the
-  // desktop's; the Host only keeps it so a new turn drops a stale entry, as there.
   const pendingFailedTurnAssistantPersistId = new Map();
   function autoResumeStepDeps() {
     const autoResume = deps.getAutoResume?.();
@@ -220,16 +202,8 @@ export function createTurnExecutor(deps) {
     turn.exclusiveEndDurable = true;
   }
 
-  // The Git baseline of one turn, settled as the desktop's event delivery settles it
-  // (sessionEventDelivery.ts: a done takes the after-edit savepoint, a terminal error cancels the
-  // baseline), each at most once for this turn of this instance. A failed turn that reports its
-  // error and then its done settles both, as there. A stop the Host settles itself takes the
-  // savepoint once the engine is idle and closes both, so a late done or error of the stopped
-  // turn takes nothing from the next turn's baseline.
   function settleGitBaseline(sessionId, turn, kind) {
     const git = turn.gitBaseline;
-    // Only this turn's accepted dispatch can own a baseline. Host-originated
-    // adapters may deliver terminals without having opened one.
     if (!git) return;
     const snapshot = deps.getGitSnapshot?.();
     if (kind === 'end') {
@@ -256,9 +230,6 @@ export function createTurnExecutor(deps) {
     return prepareSnapshot ? prepareSnapshot(snapshot) : snapshot.onTurnStart(sessionId, signal);
   }
 
-  // The desktop's list preview refresh after a done (sessionTaskSummary.ts refreshSessionListPreview, called
-  // by sessionEventTerminal.ts once the write queue has drained): the latest visible message goes to the task
-  // list, whatever the pinned section shows. A failure is logged and swallowed, as there.
   async function refreshListPreview(sessionId) {
     const owner = deps.getOwner?.();
     try {
@@ -270,14 +241,6 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  // As the desktop's terminal stage (sessionEventTerminal.ts), in the same write queue and before an
-  // error row: the last top-level reply since the previous seal gets its seal. A successful done (for
-  // Codex, also requiring raw status completed) seals it completed, with the native fork anchor. A
-  // terminal error or an unsuccessful done seals it failed, so later history reads neither take a
-  // progress note for the final answer nor a stopped plan for a finished one. Teammate result ids are not
-  // passed: the Host refuses teammate tasks. Without a terminal event nothing is sealed; the id is
-  // consumed either way so it cannot seal a later turn. A paused write queue keeps the seal for its retry
-  // and reports the failure itself (onPersistenceError); the rejected promise only says so.
   function sealLastReply(sessionId, history, failed, event) {
     const sealId = history.consumeLastTopLevelAssistantPersistId(sessionId);
     if (!sealId || (!failed && !event)) return;
@@ -290,29 +253,20 @@ export function createTurnExecutor(deps) {
       : history.markAssistantTurnFailed(sessionId, sealId)).catch(() => {});
   }
 
-  // The desktop's terminal stage runs on every done and terminal error, also those that do not end the
-  // Host's turn: a continuation boundary of the foreground turn, and a background turn's terminal. There it
-  // writes the reply block (with the event's agent meta), the orphan tool results, seals the last reply,
-  // and resets the per-turn persistence state (keeping what a late background result still needs), so
-  // the segments before and after a continuation stay two replies with a seal each.
   function settleTurnBoundary(sessionId, history, event, usageSlot = null) {
     const agentMeta = event.agentMeta ?? null;
     history.flushAssistantBlock(sessionId, agentMeta);
-    // The usage target the desktop's terminal stage consumes after the reply block (sessionEventTerminal.ts).
     const consumed = history.consumeLastAssistantPersistId(sessionId);
     if (usageSlot) usageSlot.consumed = consumed;
     history.flushOrphanToolResults(sessionId, agentMeta);
     sealLastReply(sessionId, history, event.type !== 'done', event);
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
-    // The desktop refreshes the list preview after every done that is not a continuation boundary
-    // (sessionEventTerminal.ts), a background turn's done included, once the writes have drained.
     if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
       void history.drain().then(() => { if (deps.isCurrent()) return refreshListPreview(sessionId); }, () => {});
     }
   }
 
-  // recoveryOwnsError: context recovery claimed this terminal error and writes its row if it fails.
   function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
     if (turn.terminal) return turn.settlement;
     turn.terminal = true;
@@ -321,26 +275,18 @@ export function createTurnExecutor(deps) {
       turn.observeExclusiveEvent?.(turn.exclusiveSilentStop, 'settled-segment');
       settleGitBaseline(sessionId, turn, 'end');
     }
-    // A stop the engine acknowledged without a terminal event: the engines' stop paths end in a
-    // done on the desktop, which takes the after-edit savepoint there.
     if (!event && !error && turn.abortRequested && !deps.isStoppingRuntime()) {
       settleGitBaseline(sessionId, turn, turn.assertMarkerCurrent && !turn.exclusiveReservation ? 'discard' : 'stopped');
     }
-    // A silent stop that did not continue ended at its done (silent-stop.ts), as the desktop marks it there.
     turn.endedAt = turn.silentStopDoneAt ?? Date.now();
     turn.interruptedByShutdown = deps.isStoppingRuntime();
     const history = historyFor(sessionId);
     history.flushAssistantBlock(sessionId);
-    // As the desktop's terminal stage and stop (sessionEventTerminal.ts, register.ts abort): the usage target
-    // is consumed with the seal, so it cannot attach a later turn's usage to this turn's reply.
     const consumed = history.consumeLastAssistantPersistId(sessionId);
     if (usageSlot) usageSlot.consumed = consumed;
     history.flushOrphanToolResults(sessionId, event?.agentMeta ?? null);
     sealLastReply(sessionId, history, Boolean(error), event);
     if (error && !recoveryOwnsError) {
-      // As the desktop's terminal stage (sessionEventTerminal.ts): while an automatic resume holds this
-      // error (pending or deferred, sessionErrorSuppression.ts), its row is not written; the bookkeeping
-      // keeps it, with the turn's start for the clear cap, and writes it once if the resume gives up.
       if (event && deps.isSessionErrorSuppressed?.(sessionId, event) === true && deps.holdSuppressedError) {
         history.saveTurnStartedAtForDeferred(sessionId);
         const orcaTerminal = productOwner && isTerminalTurnErrorEvent(event)
@@ -351,7 +297,6 @@ export function createTurnExecutor(deps) {
         }
       } else {
         history.onTurnErrorEvent(sessionId, { ...event?.data, message: error }, event?.agentMeta ?? null);
-        // A new terminal replaces an older interruption's replacement (sessionEventTerminal.ts).
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
       }
     }
@@ -374,14 +319,9 @@ export function createTurnExecutor(deps) {
           }
         }
       }
-      // Only after a done, as the desktop; not awaited, so the turn's end is not held by the read. The
-      // pinned card summary that follows it there is not generated on the Host (release table 甲 13).
       if (event?.type === 'done' && deps.isCurrent()) void refreshListPreview(sessionId);
       turn.running = false;
       if (turns.get(sessionId) === turn) {
-        // Some providers become idle after abort without emitting done. Publish
-        // the settled input receipt after persistence drains, never fake a
-        // successful provider result or close another queued input's stream.
         if (!event && turn.abortRequested && typeof turn.clientId === 'string'
           && !turn.interruptedByShutdown && deps.isCurrent()) {
           deps.hub.publish({ type: 'input_receipt', sessionId, inputClientId: turn.clientId,
@@ -429,24 +369,14 @@ export function createTurnExecutor(deps) {
     void Promise.resolve(turn.settlement ?? history?.drain()).then(confirm, confirm);
   }
 
-  // Desktop's exact-instance binding (sessionBindingLifecycle.ts): when the bound
-  // instance closes, the snapshot state is released, then the unfinished turn
-  // change record; a replaced instance only drops its record, and a late close of
-  // an instance that is no longer bound changes nothing.
   function releaseBinding(sessionId) {
     if (!bindings.has(sessionId)) return;
     deps.getGitSnapshot?.()?.onSessionClosed(sessionId);
     clearPendingTurnChangeSets(sessionId);
-    // As the desktop's close (sessionBindingLifecycle.ts teardown, finalizeClosedSession): the closed
-    // runtime's deferred failures and the task's list activity record go.
     deps.productTurn?.closed(sessionId, bindings.get(sessionId).session);
     listActivityInTurn.delete(sessionId);
-    // As the desktop's session close (register.ts :6064–6070, sessionBindingLifecycle.ts): the task's usage
-    // tables and its failed-turn usage handoff go with the runtime.
     deps.usage?.clear(sessionId);
     pendingFailedTurnAssistantPersistId.delete(sessionId);
-    // As the desktop's turn observer teardown: the closed runtime's silent-stop decision goes. Its turn
-    // cannot continue on it and no terminal will come (the runtime already sent its done): it ends here.
     const bound = bindings.get(sessionId).session;
     silentStop?.released(sessionId, bound.instanceId);
     const turn = turns.get(sessionId);
@@ -460,13 +390,6 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  // A silent-stop done closes its segment's rows as the desktop's terminal stage does for it (the reply
-  // block, its seal and the list preview: settleTurnBoundary). The Host's turn stays open for the decision
-  // (silent-stop.ts): the coordinator does not get this done (handTerminalToCoordinator), and the next input
-  // waits. The turn's end is not marked here: the desktop marks it at this done (markTurnEndedAfterPersistDrain),
-  // so a crash or an account boundary during the decision or the continuation leaves it looking finished.
-  // On the Host it stays a running turn until it really ends (review item 2): a settle without a continuation
-  // marks the end at the done's time (finish), a continuation at its own end, and an interruption marks none.
   function settleSilentStopSegment(sessionId, turn, session, history, event, usageSlot = null) {
     turn.silentStopPending = true;
     turn.silentStopDoneAt = Date.now();
@@ -474,18 +397,12 @@ export function createTurnExecutor(deps) {
     silentStop.decideLater(session, turn, event);
   }
 
-  // A silent stop that does not continue ends its turn as a done (silentStopSettle.ts): the turn's finish
-  // hands the coordinator its done and runs the settled-turn hooks. Host-only (/api/chat, chat.mjs): a
-  // stream that followed the silent stop ends with the recorded receipt (skipped, or its decision failed);
-  // an exhausted one already ended on its banner's error, a stopped one on its interrupted receipt.
   const silentStopSettled = new EventEmitter();
   function endSilentStopTurn(sessionId, turn, reason) {
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
     void finish(sessionId, turn).then(() => {
       if (deps.isCurrent()) {
-        // A failing subscriber must not block the other subscribers or the receipt.
-        // If once subscribers are added, use rawListeners() so their wrappers remove themselves.
         for (const listener of silentStopSettled.listeners('task:' + sessionId)) {
           try {
             listener.call(silentStopSettled, sessionId, reason);
@@ -494,28 +411,16 @@ export function createTurnExecutor(deps) {
           }
         }
       }
-      // A turn the owner boundary interrupted gets no receipt from here (/api/chat ends on the boundary's).
       if (reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
         || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
       deps.hub.publish({ type: 'input_receipt', sessionId, ...turnStreamFields(turn), clientId: turn.clientId, status: 'recorded' });
     }, () => {});
   }
 
-  // The task list activity of the desktop (SessionListActivityTracker, product-turn.ts), at the desktop's
-  // points: a foreground running status starts it (sessionEventPreparation.ts), a foreground not-running
-  // status ends it once the event batch is over (sessionEventDelivery.ts, statusOnly), a turn's done or
-  // terminal error ends it (sessionEventTerminal.ts), held while an automatic resume or a context recovery
-  // owns the turn, which commits it later through the product-turn failure gate. Goal turns write none.
   const listActivityInTurn = new Set();
   const activityIdentity = (session, event) => event.sessionTurnGeneration === undefined ? undefined
     : `${event.sessionInstanceId ?? session.instanceId}:${event.sessionTurnGeneration}`;
 
-  // Claude's background-activity detection (claude-session-background-activity.ts) reads the logical
-  // turn's start and end at the desktop's points: a running status of the foreground turn starts it
-  // (sessionEventPreparation.ts); a done, a terminal error or a foreground running=false status ends
-  // it, refreshing the background command work (sessionEventDelivery.ts); a task update refreshes
-  // that work. Idle release reads the result (idle-release.ts). A silent-stop done whose decision is
-  // pending keeps the logical turn going, as the desktop's preparation notes it; its settle ends it.
   function noteBackgroundActivity(session, event) {
     if (silentStop?.isScheduled(event)) {
       noteClaudeSessionTurnState(session.id, true);
@@ -533,12 +438,6 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  // As the desktop's event preparation (sessionEventPreparation.ts) hands a terminal to the input
-  // coordinator: a product done (not a continuation boundary, not a silent-stop done, which the
-  // desktop decides on later) and a terminal error with its message and structured signals. The
-  // desktop leaves out the planned close of a remote daemon; the Host runs no remote tasks.
-  // Whether the terminal is this input's and current is the coordinator's own decision
-  // (shouldIgnoreUnownedTerminal, isFencedStaleTerminal).
   function handTerminalToCoordinator(sessionId, event, session) {
     if (!deps.handTerminal) return false;
     const meta = { sessionTurnGeneration: event.sessionTurnGeneration, sessionInstanceId: event.sessionInstanceId };
@@ -558,25 +457,17 @@ export function createTurnExecutor(deps) {
     return true;
   }
 
-  // The desktop's preparation steps that come before it hands a terminal to the coordinator
-  // (sessionEventPreparation.ts :219, :363, :409, :483): the first event of a resume's attempt, a
-  // foreground running status starting a new attempt, a done or terminal error settling it.
   function noteAutoResumeEventBeforeTerminal(session, event) {
     const steps = autoResumeStepDeps();
     if (!steps) return;
     if (typeof event.turnAttemptToken === 'number') steps.interruptedTurnAutoResumeGuard.noteAttemptEvent(session.id, event.turnAttemptToken);
     if (event.type === 'status' && event.data && isForegroundRunningStatus(event.data, event)) {
-      // The turn's start for the clear cap is noted by the Host at dispatch (beginHostTurn, the send
-      // transaction); subagent observation is the desktop's renderer feature.
       noteForegroundTurnStarted(steps, session, event, { noteTurnStarted: () => {}, noteSubagentObservationTurnStarted: () => {} });
     }
     if (event.type === 'done') settleAutoResumeAttemptOnDone(steps, session, event, isTurnContinuationBoundaryEvent(event));
     if (isTerminalTurnErrorEvent(event)) settleAutoResumeAttemptOnTerminalError(steps, session, event);
   }
 
-  // The desktop's ports of these steps (register.ts), as the Host has them. The accepted input of the
-  // notice is this turn's; its provenance only tells a bot's private reply, and the Host refuses bot
-  // inputs at admission.
   function standaloneTextPorts(session) {
     return { redactEventForRenderer, agentInputCoordinatorHolder: {
       getActiveInputClientId(id, generation) {
@@ -588,9 +479,6 @@ export function createTurnExecutor(deps) {
       getAcceptedInputProvenance: () => null,
     } };
   }
-  // The pending card leaves the Host's broker (interactions.mjs) as the desktop's clearPendingInteraction;
-  // the decision of a question or plan is saved, as the desktop's persistInteractionDecision; the
-  // floating island is a desktop window.
   function interactionDismissedPorts(sessionId, history) {
     return {
       handleAgentIslandInteractionDismissed: () => {},
@@ -605,26 +493,15 @@ export function createTurnExecutor(deps) {
     };
   }
 
-  // The product-turn bookkeeping runs inside the event callback, before the turn's finish: a throw there
-  // would leave the turn without its end. The desktop has no such guard; the Host adds one, so a failure
-  // costs at most this turn's activity time and is logged (task id and error name only).
   function guardProductTurn(sessionId, step) {
     try {
       return step() ?? null;
     } catch (error) {
-      // deps.productTurnLog: a test reads the warning there; the Host itself logs as the executor does.
       (deps.productTurnLog ?? log).warn('product turn bookkeeping failed', { sessionId, error: error instanceof Error ? error.name : typeof error });
       return null;
     }
   }
 
-  // The desktop's terminal stage for the product turn (sessionEventTerminal.ts), in its order. A
-  // terminal an automatic resume holds (its error row suppressed) defers its owner, as the shared
-  // deferContextRecoveryTerminal does; a context recovery that claimed it deferred it already (its
-  // claim). The turn's list activity then ends, held while either owns it or a resume is pending or
-  // deferred. A successful reply's done clears the owner; an unsuccessful terminal that nothing holds
-  // goes through the finalizer at once. The Host writes the error row of a gateway key recovery and of
-  // a planned close at once (it has no deferred persist to settle them later), so those are not held.
   function settleProductTurn(session, event, owner, claim) {
     const sessionId = session.id;
     const productTurn = deps.productTurn;
@@ -637,8 +514,6 @@ export function createTurnExecutor(deps) {
       if (event.type === 'done' && !isTerminalTurnErrorEvent(event) && isSilencedTurnEvent(sessionId, event)) {
         productTurn.listActivity.deleteSession(sessionId);
       } else {
-        // The desktop also holds a silent-stop done's end (sessionEventTerminal.ts): the continuation drops
-        // it, a settle without one commits it (silent-stop.ts).
         productTurn.listActivity.end(sessionId, { identity: activityIdentity(session, event),
           hold: suppressed || recoveryOwns || resumeHeld || silentStop?.isScheduled(event) === true });
       }
@@ -656,22 +531,14 @@ export function createTurnExecutor(deps) {
     if (!successfulReply && !recoveryOwns && !suppressed) productTurn.interrupt(sessionId, owner);
   }
 
-  // The turn usage recorders (usage-recording.ts) where the desktop's pipeline runs them: after the terminal
-  // stage, for every event its preparation keeps (sessionEventPipeline.ts :61–71). A done or terminal error
-  // takes its usage target from that stage (`consumed`); a late one (after the Host's turn ended, or of
-  // another generation) takes only a failed turn's handed-over id (release table row 13).
   function recordTurnUsage(session, event, history, consumed) {
     const usage = deps.usage;
     if (!usage) return;
     const terminalError = isTerminalTurnErrorEvent(event);
     const target = event.type === 'done' || terminalError
       ? usage.usageTarget(session.id, event, consumed, pendingFailedTurnAssistantPersistId, terminalError) : undefined;
-    // The owner the input runtime was bound to when its turns started (input-queue.mjs assertCurrent).
     usage.record(session, event, target, history, deps.runtimeOwner?.());
   }
-  // The usage steps of the desktop's preparation for the foreground turn (sessionEventPreparation.ts): a
-  // running status starts the turn's usage state, a terminal error drops its model (:391–395), and its end
-  // (a final done, a terminal error, a not-running status) is noted for the next start.
   function noteUsageTurnState(session, event) {
     const usage = deps.usage;
     if (!usage || event.turnScope === 'background') return;
@@ -694,31 +561,16 @@ export function createTurnExecutor(deps) {
     history.noteSessionAgentKind(sessionId, dbKind(session.agentKind ?? turns.get(sessionId)?.dbKind));
     deps.interactions?.attach(session, sessionId, { history, isCurrent: deps.isCurrent,
       isPaused: () => deps.isExecutionPaused?.(sessionId) === true });
-    // As the desktop wires a runtime (register.ts): the owner it was wired under, which a runtime's own
-    // Plan change is saved for.
     const ownerDb = deps.getOwner?.() ?? null;
     const unsubscribe = session.onEvent(event => {
       const learnTurn = turns.get(sessionId);
       if (learnTurn?.exclusiveKind === 'Learn' && learnTurn.running && learnTurn.exclusiveReservation
         && event.turnScope !== 'background' && event.sessionInstanceId !== session.instanceId) return;
-      // As the desktop's emitWiredSessionEvent: a Plan mode the runtime changed itself is saved (behind
-      // the task's permission queue, only while the owner, this binding and the runtime's value hold), in
-      // or out of a turn, and is not delivered as a turn event.
       if (event.type === 'plan_mode_changed') {
         deps.persistAgentPlanModeChange?.({ ownerDb, sessionBindings: { getSession: id => bindings.get(id)?.session } }, session, event);
         return;
       }
-      // The coordinator gets a terminal before the Host's own turn filters below, which only keep the
-      // Host's records, publishing and rows: a follow-up of Session.holdEventStream was handled by the
-      // host that held it (as the desktop), and an owner that is not current has its coordinator closing.
       const prepared = !event.hostProjection && deps.isCurrent();
-      // As the desktop's preparation (sessionEventPreparation.ts and its shared steps), in or out of a
-      // turn and in its order: a standalone notice is its own row, not a reply nor a client event; a
-      // Claude Opus plan-mode terminal error carries its normalized reason before the coordinator and the
-      // records see it; then, after the attempt's bookkeeping, a card the runtime closed itself leaves the
-      // pending cards with its decision saved, and a Codex generated image is stored and delivered as its
-      // imagegen tool rows (agent/generated-images.ts), which the stream waits for
-      // (Session.holdEventStream); the raw image event, with its bytes, is neither history nor sent.
       if (prepared) {
         if (routeStandaloneTextEvent(standalonePorts, session, event, history.onStandaloneTextEvent)) return;
         const opusPlanErrorData = claudeOpusPlanTerminalErrorData({ log }, session, event);
@@ -735,11 +587,6 @@ export function createTurnExecutor(deps) {
       }
       const turn = turns.get(sessionId);
       if (!turn || turn.session !== session || !deps.isCurrent()) return;
-      // The context usage a status event carries, decided as the desktop decides it
-      // (sessionEventPreparation.ts: before its turn bookkeeping, from the shared rules) and written
-      // once the event is delivered, as the desktop writes it (sessionEventSnapshots.ts). The
-      // `event.data` check is the Host's own guard (the desktop reads a status event's data as
-      // present); a status without data carries no snapshot either way.
       const contextSnapshot = event.type === 'status' && event.data
         ? contextSnapshotForStatus(isContextCompactionSnapshot(session, event, event.data), event.data)
         : null;
@@ -750,7 +597,6 @@ export function createTurnExecutor(deps) {
         if (event.hostProjection) return;
         if (typeof event.sessionTurnGeneration === 'number' && (typeof turn.generation === 'number'
           ? event.sessionTurnGeneration !== turn.generation : event.sessionTurnGeneration === turn.previousGeneration)) {
-          // Another generation's event is not this turn's; its usage is still recorded, once (release table row 13).
           recordTurnUsage(session, event, history, undefined);
           return;
         }
@@ -760,8 +606,6 @@ export function createTurnExecutor(deps) {
           && event.sessionInstanceId === session.instanceId && event.sessionTurnGeneration === turn.generation) {
           confirmLearnDrain(turn, session, history);
         }
-        // A silent-stop done of this turn gets one decision (silent-stop.ts); a second one is dropped, as the
-        // desktop's preparation drops it.
         if (!turn.terminal && silentStop?.schedule(session, event) === 'duplicate') return;
         noteBackgroundActivity(session, event);
         noteUsageTurnState(session, event);
@@ -788,11 +632,8 @@ export function createTurnExecutor(deps) {
         }
         if (turn.terminal) {
           recordContextSnapshot();
-          // The turn has ended for the Host; only its Git baseline still listens.
           if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) settleGitBaseline(sessionId, turn, 'end');
           else if (isTerminalTurnErrorEvent(event)) settleGitBaseline(sessionId, turn, 'abort');
-          // Usage that arrives after the turn ended (a failed turn's paired done) is still recorded, once,
-          // without rows or client events, as on the desktop (release table row 13).
           recordTurnUsage(session, event, history, undefined);
           return;
         }
@@ -808,36 +649,22 @@ export function createTurnExecutor(deps) {
       }
       if (event.turnScope === 'background') noteBackgroundActivity(session, event);
       if (event.type === 'compact_boundary') wireNotes.reset(sessionId);
-      // Desktop records Codex's native turn diff from the event stream (register.ts)
-      // and closes the turn change record at the turn's end (sessionEventPreparation.ts).
       noteTurnDiffEvent(sessionId, event, session.remoteHostId !== null);
-      // As the desktop (sessionEventPreparation.ts): the diff is kept by the change record only; it is
-      // not saved as history or sent to clients (it can be several megabytes).
       if (event.type === 'turn_diff') return;
       if (turn.changeRecordStarted && event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
         const rawTurn = event.data?.raw;
-        // Desktop settles a silent-stop done once its guard declines to resume (settleSilentStopDone,
-        // silent-stop.ts); an executor without the continuation settles it now.
         if (event.data?.silentStop === true) { if (!silentStop?.isScheduled(event)) void finalizeTurnChangeSet(sessionId, null, 'complete'); }
         else void finalizeTurnChangeSet(sessionId, typeof rawTurn?.id === 'string' ? rawTurn.id : null,
           rawTurn && rawTurn.status !== 'completed' ? 'partial' : 'complete');
       }
       if (turn.changeRecordStarted && isTerminalTurnErrorEvent(event)) void finalizeTurnChangeSet(sessionId, null, 'partial');
       const stream = history.event(session, event);
-      // As the desktop's preparation, after the event's bookkeeping: substantive output proves a resume.
       const steps = autoResumeStepDeps();
       if (steps) noteAutoResumeProgress(steps, session, event);
-      // As the desktop (sessionEventDelivery.ts): a turn that ended on a rejected Cindy AI Key
-      // reports the current key, which resynchronizes the credentials.
       const gatewayKeyRejected = isGatewayProxyTokenRecoveryErrorEventForProvider(getSessionProvider(sessionId), event);
       if (gatewayKeyRejected) deps.reportAgentCindyGatewayKeyRejected?.();
       const fields = { ...stream, ...turnStreamFields(turn) };
-      // Host-only (/api/chat, chat.mjs): a silent-stop done whose decision is pending does not end the
-      // stream; the continuation, the banner or the recorded receipt does.
       if (silentStop?.isScheduled(event)) fields.silentStopPending = true;
-      // A terminal error the coordinator took over for an automatic resume (handed over above): its
-      // clients see it with the takeover, as the desktop's window sees the error and the activity row,
-      // and a stream that waits for this input follows the resume instead of ending here.
       if (handedOver && event.turnScope !== 'background' && isTerminalTurnErrorEvent(event)) {
         const pending = deps.autoResumePendingOf?.(sessionId, turn.resumeOf ?? turn.clientId);
         if (pending) {
@@ -845,17 +672,12 @@ export function createTurnExecutor(deps) {
           turn.groupResumeHeld = true;
         }
       }
-      // Recovery claims a turn's terminal error synchronously, after the coordinator has it (above), as on
-      // the desktop: its preparation hands it over first, its delivery and terminal stages claim it.
-      // The product turn's owner (task, runtime instance, turn generation) at its terminal, captured before
-      // anything can start the next turn (sessionEventTerminal.ts terminalOwner).
       const productOwner = deps.productTurn && (event.type === 'done' || isTerminalTurnErrorEvent(event))
         && event.turnScope !== 'background' && !isTurnContinuationBoundaryEvent(event)
         ? guardProductTurn(sessionId, () => deps.productTurn.capture(session, event)) : null;
       const recoveryTerminal = recovery && !turn.assertMarkerCurrent && event.type === 'error' && isTerminalTurnErrorEvent(event)
         && event.turnScope !== 'background'
         ? { session, event, history, fields, isStopping: deps.isStoppingRuntime(), isGatewayProxyTokenRecovery: gatewayKeyRejected,
-          // A recovery that claims the terminal holds its failure; its final failure settles it.
           deferProductTurn: () => { if (productOwner) deps.productTurn.defer(productOwner); },
           notifyProductTurn: () => {
             if (productOwner) deps.productTurn.interrupt(sessionId, productOwner);
@@ -889,11 +711,9 @@ export function createTurnExecutor(deps) {
         deps.productTurn.listActivity.end(sessionId, { identity: activityIdentity(session, event), statusOnly: true,
           hold: deps.isAutoResumeHeld?.(sessionId) === true });
       }
-      // Desktop takes the after-edit savepoint once the event is delivered (sessionEventDelivery.ts).
       if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)
         && (!turn.exclusiveReservation || !silentStop?.isScheduled(event))) settleGitBaseline(sessionId, turn, 'end');
       if (isTerminalTurnErrorEvent(event)) settleGitBaseline(sessionId, turn, 'abort');
-      // The terminal stage's usage target (finish, settleTurnBoundary), for the recorders below.
       const usageSlot = { consumed: undefined };
       if ((event.type === 'done' || isTerminalTurnErrorEvent(event))
         && (event.turnScope === 'background' || isTurnContinuationBoundaryEvent(event))) settleTurnBoundary(sessionId, history, event, usageSlot);
@@ -905,16 +725,13 @@ export function createTurnExecutor(deps) {
           recordTurnUsage(session, event, history, usageSlot.consumed);
           return;
         }
-        // As the desktop's turn observer: a terminal that is not a silent stop ends a pending decision.
         silentStop?.supersede(sessionId);
         turn.terminalMeta = { sessionTurnGeneration: event.sessionTurnGeneration,
           sessionInstanceId: event.sessionInstanceId };
-        // A resumed turn that ended without another takeover answered the input it continued.
         if (turn.resumeOf !== undefined && !fields.autoResumePending) deps.resumeAnswered?.(sessionId, turn.resumeOf);
         const error = event.type === 'error'
           ? event.data?.message || event.message || (typeof event.data === 'string' ? event.data : 'Agent error')
           : undefined;
-        // The coordinator has this terminal already; finish then only wakes it once the rows settle.
         if (handedOver) turn.terminalHandedOver = true;
         if (productOwner) guardProductTurn(sessionId, () => settleProductTurn(session, event, productOwner, claim));
         void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot, productOwner);
@@ -952,10 +769,6 @@ export function createTurnExecutor(deps) {
         confirmLearnDrain(turns.get(sessionId), session, history, 'closed');
       }
     });
-    // As the desktop (register.ts passes session.onRuntimeRecovery to its event pipeline): the receipt of
-    // a runtime retirement that failed after its turn (agent/pi-packages.ts retires Pi runtimes) becomes
-    // the localized notice of sessionEventPreparationSteps.ts, saved and published outside any turn, for
-    // the owner and runtime it was wired under only. Its copy is the main i18n (ui-text.ts).
     const unsubscribeRecovery = session.onRuntimeRecovery?.(event => {
       if (!deps.isCurrent() || bindings.get(sessionId)?.session !== session) return;
       const localized = localizeRuntimeRecoveryEvent(event, key => uiText(key, RUNTIME_RETIREMENT_FAILED_EN));
@@ -963,7 +776,6 @@ export function createTurnExecutor(deps) {
       publishAgentEvent(deps.hub, sessionId, localized, stream);
     });
     bindings.set(sessionId, { session, unsubscribe: () => { unsubscribe(); unsubscribeStatus?.(); unsubscribeRecovery?.(); } });
-    // A runtime that replaces this task's runtime takes over its held failures (register.ts onBind).
     deps.productTurn?.rebind(sessionId, session);
   }
 
@@ -991,12 +803,6 @@ export function createTurnExecutor(deps) {
     assertLocalProvider(id, row);
   }
 
-  // As the desktop's bootstrapSession (register.ts) once the runtime has started: the task row takes the
-  // start's provider (a route the start admission rerouted or pinned included), and a failed write
-  // refuses the start. A start on an accepted runtime override keeps the saved provider baseline, as the
-  // desktop's `providerId: runtimeOverride ? undefined : o.providerId`.
-  // An async caller guard (restoreSession's) settles first; its refusal closes the start the same way
-  // and keeps its own error.
   async function persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride = null, settleAccess) {
     let accessSettled = false;
     try {
@@ -1027,7 +833,6 @@ export function createTurnExecutor(deps) {
         sessionId: session.id,
         error: err instanceof Error ? err.message : String(err),
       });
-      // A duplicate create can reuse a running Session; do not interrupt its turn.
       await deps.getMaker().closeSessionIfCurrent(session, 'requested', { onlyIfIdle: true }).catch((closeError) => {
         log.warn('failed to close task after provider persistence failure', {
           sessionId: session.id, error: String(closeError),
@@ -1049,14 +854,11 @@ export function createTurnExecutor(deps) {
     return rows;
   }
 
-  // A runtime refresh occurs inside an active send transaction. It must never
-  // settle that input, delete its turn, or clear its persisted reply state.
   async function closeRuntime(id, onlyIfCurrent = false) {
     const maker = deps.getMaker();
     const session = maker.getSession(id);
     const turn = turns.get(id);
     deps.interactions?.detach(id);
-    // The bound instance closes here; release it before the binding goes away.
     releaseBinding(id);
     bindings.get(id)?.unsubscribe();
     bindings.delete(id);
@@ -1073,12 +875,6 @@ export function createTurnExecutor(deps) {
     listen(id, session);
   }
 
-  // The desktop's write FIFO does not pause on a failed write (messagePersistBroadcaster.ts
-  // enqueueDurableWrite pauses only when given onPersistenceError, which the desktop never passes);
-  // the Host's pauses the task's reply writes after one, until it is retried. Used for two reads (the
-  // plan snapshot, the goal note) and two best-effort writes (clearing a sealed plan, recording the
-  // turn's model and its model-change card): they wait behind the task's writes, as on the desktop,
-  // and their failure goes back to the caller (which skips the note or logs) without pausing the task.
   function behindDurableWrites(id, label, fn) {
     return historyFor(id).enqueueDurableWrite(label, () => Promise.resolve().then(fn)
       .then(value => ({ value }), error => ({ error })))
@@ -1086,7 +882,6 @@ export function createTurnExecutor(deps) {
   }
 
   const reconcileCreateOptsWithDb = createSessionOptionsReconciler({ log, readSession: readExecutionSession });
-  // The desktop's working-directory check and recovery (working-directory.ts).
   const workingDirectory = createHostWorkingDirectory({
     stat: deps.statDirectory,
     readBoundWorkingDir: async id => [deps.getMaker().getSession(id)?.workDir || null,
@@ -1096,8 +891,6 @@ export function createTurnExecutor(deps) {
   });
   const statDirectory = workingDirectory.statDirectory;
   const transactionDeps = {
-    // A model or engine the user picked lands when the message is sent, before the runtime is read
-    // (makerSendTransaction.ts), with the desktop's steps (runtime-selection.ts).
     applyPendingAgentSwitch: deps.applyPendingAgentSwitch,
     readDispatchRoute: deps.readDispatchRoute,
     prepareUnhealthySession: deps.prepareUnhealthySession,
@@ -1108,7 +901,6 @@ export function createTurnExecutor(deps) {
     },
     prepareRuntimePrompt: id => deps.getTaskRuntimePlugins?.()?.prepareTaskPromptForSend(id),
     composeRuntimeContext: (id, text, signal) => deps.getTaskRuntimePlugins?.()?.composeRuntimeContext(id, text, signal),
-    // A server's OS language is not the remote user's interface preference.
     getResolvedMainLocale: deps.getResolvedMainLocale ?? (() => null),
     getMainClassicalStyle: deps.getMainClassicalStyle ?? (() => DEFAULT_CLASSICAL_REPLY_STYLE),
     readAutoReviewHistory,
@@ -1120,13 +912,18 @@ export function createTurnExecutor(deps) {
     getSessionMeta: id => deps.getMaker().getSessionMeta(id),
     ensureRemoteReadyForSessionStart: async ({ session, createOpts }) => {
       const deviceId = session?.agentDeviceId ?? createOpts?.agentDeviceId;
-      const stored = deviceId ? await readExecutionSession(session?.id ?? createOpts?.id) : undefined;
+      const stored = deviceId || session?.remoteHostId || createOpts?.remoteHostId
+        ? await readExecutionSession(session?.id ?? createOpts?.id) : undefined;
       if (session) assertHostTaskExecutionSupported(session, stored ?? session);
       if (createOpts) assertHostTaskExecutionSupported(createOpts, stored ?? createOpts);
     },
-    checkWorkDirExists: async (id, ...args) => {
-      await readExecutionSession(id);
-      return workingDirectory.checkWorkDirExists(id, ...args);
+    checkWorkDirExists: async (id, workingDir, agentKind, remoteHostId, options) => {
+      const row = await readExecutionSession(id);
+      if (row.remoteHostId) {
+        assertHostTaskExecutionSupported({ remoteHostId, agentKind, workingDir }, row);
+        return true;
+      }
+      return workingDirectory.checkWorkDirExists(id, workingDir, agentKind, remoteHostId, options);
     },
     resolveRecoveredWorkingDir: workingDirectory.resolveRecoveredWorkingDir,
     isPersistedWorktreeFallback: workingDirectory.isPersistedWorktreeFallback,
@@ -1141,8 +938,6 @@ export function createTurnExecutor(deps) {
       assertHostTaskExecutionSupported(opts, row);
       return deps.getOrca?.()?.synthesize(id, opts, row) ?? false;
     },
-    // The shared send transaction can rebuild a persisted role; only the
-    // Orca creation service may assign a new one.
     markOrcaRoleIfNeeded: async (id, role) => {
       if (role && (await readExecutionSession(id)).orcaRole !== role)
         throwIpcError('PERMISSION_DENIED', 'Task collaboration role changed');
@@ -1151,10 +946,6 @@ export function createTurnExecutor(deps) {
     readSessionExtraDirsFromDb: deps.readSessionExtraDirs ?? (async () => []),
     readSessionWritableDirsFromDb: deps.readSessionWritableDirs ?? (async () => []),
     withRehydrateCloseSuppressed,
-    // assertAccess and nativeHistoryResume as the desktop's bootstrapSession (register.ts) takes them
-    // from a committed engine switch (agentSwitchDepsCore.ts createSwitchedSessionBootstrap): the owner
-    // check before the start, and a parked native session that must resume or fail (the switch then
-    // handles the failure; no fresh start here).
     bootstrapSession: async (opts, assertAccess, nativeHistoryResume = false, routeStartupSignal) => {
       const previous = turns.get(opts.id);
       const turn = previous?.running ? previous : undefined;
@@ -1164,8 +955,7 @@ export function createTurnExecutor(deps) {
       const preparing = (async () => {
         const stored = await readExecutionSession(opts.id);
         assertHostTaskExecutionSupported(opts, stored);
-        await prepareDirectoryGrantsForBootstrap(opts, {
-          // Recovery must never persist unavailable grants as revocations.
+        if (!stored.remoteHostId) await prepareDirectoryGrantsForBootstrap(opts, {
           preservePersistedGrants: true,
           statDirectory,
           readPersistedWritableDirs: deps.readSessionWritableDirs ?? (async () => []),
@@ -1174,19 +964,9 @@ export function createTurnExecutor(deps) {
         deps.assertCurrent();
         assertAccess?.();
         turn?.check();
-        // The resume id is known before the start admission reads it: a verified resume of the task's
-        // stored route keeps that route (register.ts admitLocalRoute). The admission may reroute
-        // `providerId` before createSession freezes it (start-options.ts).
-        // Kept for the flow of o.resumeSessionId in the desktop's bootstrapSession, which the admission
-        // reads already set. Every current caller brings the task row's id (the shared options
-        // reconciler, the cold Pi check, the engine switch, storedSessionOptions), so the fallback to
-        // stored.sdkSessionId takes no different value; for that reason no test covers this step alone.
         opts.resumeSessionId = opts.resumeSessionId ?? (opts.agentKind === makerKind(stored.agentKind) ? stored.sdkSessionId || undefined : undefined);
-        // The accepted runtime mutation (an automatic route fallback) wins over the stored route,
-        // before the start admission, through the desktop's own step. The Host refuses provider-group
-        // tasks at admission (send-preflight.ts), so a provider group never decides the source.
         const runtimeOverride = applySessionRuntimeOverrideForStart(opts, false);
-        if (!opts.agentDeviceId) await deps.admitLocalRoute(opts);
+        if (!opts.agentDeviceId && !opts.remoteHostId) await deps.admitLocalRoute(opts);
         assertAccess?.();
         turn?.check();
         const turnSignal = turn?.sendOpts.signal;
@@ -1225,21 +1005,11 @@ export function createTurnExecutor(deps) {
       if (turn) turn.preparing = preparing;
       return preparing;
     },
-    // Runtime creation updates an existing task; it does not create another row.
     broadcastSessionCreated: id => deps.hub.publish({ type: 'session_changed', sessionId: id }),
     readReplyQuoteNote,
     readBotThreadNote: readBotDmThreadContextNote,
     prepareSendUserMessage: deps.prepareUserMessage ?? prepareHostUserMessage,
-    // The trusted /learn Skill of a persisted user turn, as on the desktop (learn-capture.ts).
     captureCindyLearnInvocation: deps.captureCindyLearnInvocation ?? createHostLearnInvocationCapture({ getMaker: deps.getMaker }),
-    // The turn's user row, through the one entry the desktop writes it from (register.ts:17811,
-    // createUserMessageDurably): it recharges the resume budgets for a person's message, registers an
-    // auto-resume's pending outcome, and writes the row behind the task's reply rows with its
-    // transcript anchor. A failed write goes back to the transaction, as on the desktop: it does not
-    // pause the task's reply writes and is not written later (auto-resume.ts). As on the desktop, the
-    // turn is checked once, before the row queues behind the reply rows; a turn cancelled while it
-    // waits still gets its row, as register.ts:17811 passes createUserMessageDurably unwrapped. There is
-    // no other path: an executor without the auto-resume runtime refuses to write a user row.
     createDbMessage: async (id, message, options) => {
       const turn = turns.get(id);
       turn?.check();
@@ -1252,8 +1022,6 @@ export function createTurnExecutor(deps) {
     readWorkingDirectoryRecoveryCreateOpts: async id => {
       const stored = await readExecutionSession(id);
       const turn = turns.get(id);
-      // The shared reconciler refreshes execution settings before bootstrap;
-      // recovery also needs the current task directory and native identity.
       if (!turn?.running || !turn.createOpts) return deps.storedSessionOptions(stored);
       return { ...turn.createOpts, workingDir: stored.workingDir,
         resumeSessionId: turn.createOpts.agentKind === makerKind(stored.agentKind) ? stored.sdkSessionId || undefined : undefined };
@@ -1264,8 +1032,6 @@ export function createTurnExecutor(deps) {
     },
     assertScheduledDispatchRoute: async id => { await readExecutionSession(id); },
     beforeProviderStart: async id => {
-      // As the desktop's provider start (sessionTurnObserver.ts): a task a desktop moved to another
-      // computer, or is moving now, never starts a turn here.
       assertTaskAcceptsInput(id);
       deps.getTaskRuntimePlugins?.()?.assertTaskPromptCurrent(id);
       const turn = turns.get(id);
@@ -1279,15 +1045,12 @@ export function createTurnExecutor(deps) {
       turn.check();
     },
     assertBeforeVendorDispatch: id => {
-      // Again at the provider call: a move may have begun while the turn prepared.
       assertTaskAcceptsInput(id);
       const turn = turns.get(id);
       turn.check();
       assertLocalProvider(id, turn.createOpts);
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
-    // The pending handoff summary (handoff-pending.ts): sent once with the next accepted send, as
-    // on the desktop (register.ts peekPendingHandoff / consumePendingHandoff).
     peekPendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.peek(id) : undefined,
     consumePendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.consume(id) : undefined,
     isClearBoundaryCurrent: deps.isClearBoundaryCurrent,
@@ -1304,25 +1067,17 @@ export function createTurnExecutor(deps) {
         try {
           return await deps.linkPiUserEntry(id, clientId, entryId);
         } catch (error) {
-          // This optional identity patch follows the accepted user row in the
-          // same FIFO. Catch inside it so a failed link cannot pause subsequent
-          // reply writes; Desktop likewise falls back to legacy Pi recovery.
           log.warn('send: Pi transcript entry link failed (non-fatal)', {
             sessionId: id, clientId, err: errorText(error),
           });
         }
       }) : undefined,
     readTaskSource: async id => (await readExecutionSession(id)).source ?? null,
-    // Sending to an archived task makes it active first (task-restore.ts), as on the desktop.
     restoreArchivedSessionForSend: deps.restoreArchivedSessionForSend,
-    // Desktop register.ts: a direct (non-queued) user turn takes the Git baseline
-    // before dispatch and drops it when the turn is not dispatched.
     beforeDispatchDirectUserTurn: startGitBaseline,
     onUndispatchedDirectUserTurn: id => { const turn = turns.get(id); if (turn) settleGitBaseline(id, turn, 'abort'); },
     readHostDeviceIdentity: deps.readHostDeviceIdentity,
     planRepeatableWireNotes: (id, notes, options) => wireNotes.plan(id, notes, options),
-    // The plan reconciliation and goal notes, read behind the task's durable writes, as register.ts
-    // reads them behind its write FIFO (so a reply still being stored is not missed).
     peekPlanReconcileNote: async id => {
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;
@@ -1334,7 +1089,6 @@ export function createTurnExecutor(deps) {
     consumeSealedPlanReconcileNote: (id, turnId) =>
       behindDurableWrites(id, `plan-seal-consume:${id}:${turnId}`, () => clearSealedCodexPlanState(id, turnId)),
     peekGoalInactiveNote: id => behindDurableWrites(id, `goal-inactive-read:${id}`, () => peekGoalInactiveNote(id)),
-    // Which model ran a dispatched user turn, and a model-change card when it changed (turnModelAttribution.ts).
     onModelDispatched: (id, clientId) => {
       deps.onModelGroupDispatched?.(id, clientId);
       createTurnModelAttribution({
@@ -1380,7 +1134,6 @@ export function createTurnExecutor(deps) {
     getResolvedMainLocale: deps.getResolvedMainLocale ?? (() => null),
     getMainClassicalStyle: deps.getMainClassicalStyle ?? (() => DEFAULT_CLASSICAL_REPLY_STYLE),
     wireNoteMemory: wireNotes,
-    // Host has no input-handoff service yet, so no pending handoff note exists.
     inputHandoffSteerNote: () => null,
     inputHandoffNoteDelivered: () => {},
     mcpAppModelContext: deps.readMcpAppModelContext ?? (async () => ({ text: '', async assertCurrent() {}, consume() {} })),
@@ -1402,8 +1155,6 @@ export function createTurnExecutor(deps) {
         throw new Error('[STALE_TURN] Session changed turns before steer delivery');
       }
     };
-    // Bind before any async normalization/history IO. The common transaction
-    // and the provider-start hook both reject a replacement turn or owner.
     await steerTransaction(id, message, { ...opts,
       expectedTurnSession: opts.expectedTurnSession ?? session,
       expectedTurnGeneration: opts.expectedTurnGeneration ?? generation,
@@ -1416,12 +1167,8 @@ export function createTurnExecutor(deps) {
     });
   }
 
-  // The record a dispatched turn runs under. The listener only accepts events of the record's
-  // instance and generation (listen), and the shared transaction's hooks read it (turns.get), so
-  // every dispatch, an input's send or a context recovery's replay, opens one.
   function openTurn(sessionId, createOpts, sendOpts, clientId) {
     assertExclusiveMarkerCanBeReplaced(sessionId);
-    // Until this turn reserves its own generation, events of the previous one are recognised by theirs.
     const group = deps.groupInput?.(sessionId);
     const turn = { running: true, terminal: false, dbKind: dbKind(createOpts.agentKind),
       createOpts, sendOpts: group?.toolsDisabled ? { ...sendOpts, toolsDisabled: true } : sendOpts,
@@ -1434,6 +1181,7 @@ export function createTurnExecutor(deps) {
     turn.check = () => {
       if (getActiveAppSession().generation !== ownerGeneration) throw new Error('input runtime owner changed');
       deps.assertCurrent();
+      checkSshDispatch(sessionId, createOpts);
       group?.assertCurrent();
       sendOpts.signal?.throwIfAborted();
       sendOpts.assertOrcaAuthority?.();
@@ -1442,9 +1190,6 @@ export function createTurnExecutor(deps) {
     return turn;
   }
 
-  // Runs the shared send transaction for a turn once it is prepared, binding the instance and
-  // generation it reserves (bindTurnSession listens to that instance). A dispatch that throws
-  // leaves the record not running.
   async function dispatchTurn(sessionId, turn, message, dispatch) {
     try {
       await turn.preparing;
@@ -1454,7 +1199,6 @@ export function createTurnExecutor(deps) {
         onVendorTurnReserved: generation => {
           turn.check();
           bindTurnSession(sessionId, deps.getMaker().getSession(sessionId));
-          // As the desktop's provider start (sessionTurnObserver.ts): a newer turn ends a pending silent-stop decision.
           silentStop?.supersede(sessionId);
           turn.generation = generation;
           turn.sendOpts.onVendorTurnReserved?.(generation);
@@ -1466,9 +1210,6 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  // As the desktop's sendToAgentAccepted (register.ts), every send of a task runs under that
-  // task's send lock, shared with the entries that change its runtime or route
-  // (session-route-lock.mjs) and with context recovery. Held until the send is accepted or refused.
   function send(sessionId, message, createOpts, sendOpts, lockSignal) {
     return withSendToSessionLock(sessionId, () => sendUnlocked(sessionId, message, createOpts, sendOpts),
       undefined, lockSignal);
@@ -1479,7 +1220,6 @@ export function createTurnExecutor(deps) {
     sendOpts = sendOpts ?? {};
     if (deps.isStoppingRuntime?.()) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
     const turn = openTurn(sessionId, createOpts, sendOpts, sendOpts.persistUserMessage?.clientId);
-    // An automatic resume continues an earlier input whose stream (/api/chat) still waits for it.
     if (sendOpts.persistUserMessage?.autoResume === true) turn.resumeOf = deps.resumeOriginOf?.(sessionId);
     const check = turn.check;
     turn.preparing = (async () => {
@@ -1488,8 +1228,6 @@ export function createTurnExecutor(deps) {
       const stored = await readExecutionSession(sessionId);
       const queuedPlan = createOpts.planMode;
       await reconcileCreateOptsWithDb(sessionId, createOpts);
-      // Every input retains its enqueue-time Plan intent, as on Desktop. The
-      // shared transaction reconciles a copy for cold bootstrap separately.
       createOpts.planMode = queuedPlan;
       createOpts.workingDir = stored.workingDir || '';
       turn.dbKind = dbKind(createOpts.agentKind);
@@ -1504,6 +1242,7 @@ export function createTurnExecutor(deps) {
         session = null;
       }
       if (session) {
+        if (stored.remoteHostId || session.remoteHostId) assertHostTaskExecutionSupported(session, stored);
         await applyQueuedSessionSettings(session, createOpts, stored);
         check();
         bindTurnSession(sessionId, session);
@@ -1517,8 +1256,6 @@ export function createTurnExecutor(deps) {
         turn.running = false;
         if (deps.isCurrent()) await deps.markEnded?.(sessionId, Date.now());
       } else if (deps.isCurrent() && deps.sent) {
-        // Acceptance is irreversible. A failed draft promotion is a pending
-        // durable write, not a failed send: pause and retry only the write.
         await historyFor(sessionId).enqueueDurableWrite(`draft-commit:${sessionId}`,
           () => deps.sent(sessionId)).catch(() => {});
       }
@@ -1529,16 +1266,6 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  // A context recovery's replay of the user's message (contextRecoveryAssembly.ts
-  // replayContextRecoveryWithPorts, the desktop's sendToAgentAcceptedUnlocked): a turn of its own
-  // through the same shared transaction, with no input-queue item, no new user row and no send lock
-  // (recovery holds it). Recovery has closed the task's runtime and waited for the claimed turn's
-  // settlement before it replays; a turn of the task still running, or a live runtime, means
-  // something started since, so the replay is refused. As on the desktop, its Git baseline is the
-  // transaction's: a replay has no persistUserMessage, so beforeDispatchDirectUserTurn opens it and
-  // onUndispatchedDirectUserTurn drops it when the replay is refused or fails. Its turn carries the
-  // claimed input's client id, only to stamp its events and receipts (Host-only: /api/chat ends a
-  // message's stream on a terminal of its own client id); no user row is written for it.
   async function replay(sessionId, message, createOpts, sendOpts = {}) {
     if (turns.get(sessionId)?.running || deps.getMaker().getSession(sessionId)) return { accepted: false };
     createOpts = { ...createOpts, id: sessionId };
@@ -1559,13 +1286,6 @@ export function createTurnExecutor(deps) {
 
   return {
     send,
-    /**
-     * What starting a task's runtime outside a turn reads, as the desktop binds the same functions
-     * for the send transaction and for a cold Pi runtime's window check (register.ts
-     * createColdPiRehydrationForWindowVerification): the start options with the stderr capture, the
-     * working directory check, the Orca and directory option preparation, and the bootstrap, which
-     * creates the runtime and listens to it as a send does.
-     */
     startPorts: {
       buildCreateOptsWithStderr: transactionDeps.buildCreateOptsWithStderr,
       checkWorkDirExists: transactionDeps.checkWorkDirExists,
@@ -1577,29 +1297,15 @@ export function createTurnExecutor(deps) {
       bindSession: listen,
       broadcastSessionCreated: transactionDeps.broadcastSessionCreated,
     },
-    /** Forgets a task's working-directory recovery at its archive or delete (working-directory.ts). */
     discardWorkingDirectoryRecovery: id => workingDirectory.discardWorkingDirectoryRecovery(id),
-    /** The engine of a task as its message persistence knows it (the desktop's getSessionDbAgentKind). */
     sessionDbAgentKind: id => histories.get(id)?.getSessionDbAgentKind(id) ?? null,
-    /** Rows of a task's turn not in the database yet, as the history view shows them (the desktop's
-     * getSessionThinkingSnapshots, which its history view reads, bootstrap-electron.ts readHistoryLiveMessages). */
     liveHistory: id => histories.get(id)?.getSessionThinkingSnapshots(id) ?? [],
-    /** On shutdown, before stopping tasks: waits (bounded) for context recoveries in flight to end. */
     drainRecoveriesForShutdown: () => recovery?.drainForShutdown(),
-    /** A recovery's replay was accepted (the recovery factory's onRebuilt). */
     noteRecoveryRebuilt: id => recovery?.noteRebuilt(id),
     replay,
-    /** Writes the queued history of every task, as the desktop's drainPersistQueue. */
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
-    /** A rebuilt native context has seen no environment notes (contextRecoveryRebuilt). */
     resetWireNotes: id => wireNotes.reset(id),
-    /**
-     * Closes a task's runtime outside a turn, as a runtime refresh does: the executor lets go of the
-     * instance (interactions, binding, environment notes) before Maker closes it. A working-directory
-     * move closes an idle runtime this way (session-move.ts).
-     */
     closeRuntime: id => closeRuntime(id),
-    /** The runtime the Host binds for a task (the product-turn failure gate's current-owner check). */
     boundSession: id => bindings.get(id)?.session,
     startGitBaseline,
     async beforeDispatchUserTurn(id, item, signal, prepareSnapshot) {
@@ -1665,12 +1371,9 @@ export function createTurnExecutor(deps) {
     },
     async beginHostTurn(id, assertAdmission, assertMarkerCurrent, exclusiveKind) {
       deps.assertCurrent();
-      // IM and Goal turns send to the Session directly, past the send transaction's provider start.
       assertTaskAcceptsInput(id);
       const session = deps.getMaker()?.getSession(id);
       if (!session) throw new Error('Host Session is unavailable');
-      // Both IM and the Goal path arrive with the task's route lock held.
-      // Preserve the failed turn's marker so resume can retry that exact write.
       assertExclusiveMarkerCanBeReplaced(id);
       const previous = turns.get(id);
       const generation = session.getTurnGeneration?.();
@@ -1683,8 +1386,6 @@ export function createTurnExecutor(deps) {
       turns.get(id)?.learnTerminal?.resolve(false);
       turns.get(id)?.learnEnd?.resolve(false);
       turns.set(id, turn);
-      // A failed Session.send rolls back its reserved generation. Compare our
-      // captured record instead of the Session's live generation after the send.
       const abandon = async () => {
         if (turns.get(id) !== turn || turn.session !== session
           || (!assertAdmission && turn.generation !== generation)) return;
@@ -1695,8 +1396,6 @@ export function createTurnExecutor(deps) {
           confirmLearnDrain(turn, session, histories.get(id), 'abandoned');
           return;
         }
-        // Dispatch admission includes its caller's request signal. A disconnect leaves
-        // the Host owning the marker it started, so only marker ownership withdraws its end.
         try { (assertMarkerCurrent ?? assertAdmission)?.(); }
         catch {
           turn.withdrawnOnBoundary = true;
@@ -1753,18 +1452,13 @@ export function createTurnExecutor(deps) {
       const maker = deps.getMaker();
       let session = maker.getSession(id);
       if (!session) {
-        // As every runtime start (the bootstrap above): the start admission, then the start's provider
-        // on the task row.
         const start = { ...options, id };
-        // As the bootstrap above (the desktop restores through bootstrapSession too).
         const runtimeOverride = applySessionRuntimeOverrideForStart(start, false);
         if (!start.agentDeviceId) await deps.admitLocalRoute(start);
         deps.assertCurrent();
         const settling = assertCurrent();
         await settling;
         session = await maker.createSession({ ...start });
-        // The provider write runs its guard synchronously. A sync guard (the Goal's) stays at the write;
-        // an async one (a plugin page grant, a remote compact) settles before it, and the write keeps the owner check.
         await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
           settling ? assertCurrent : undefined);
         rememberLiveSessionSettings(session, start);
@@ -1786,15 +1480,7 @@ export function createTurnExecutor(deps) {
     },
     behindDurableWrites,
     enqueueDurableWrite(id, label, fn) { return historyFor(id).enqueueDurableWrite(label, fn); },
-    /** A task's event persistence, for the auto-resume runtime (auto-resume.ts) and the reply anchor. */
     autoResumeHistory: id => historyFor(id),
-    // The coordinator's hooks for a user turn stored but not dispatched, as register.ts passes them:
-    // a retryable error row (the desktop's onTurnErrorEvent with the Pi prompt-timeout reason), and
-    // for a Pi prompt timeout, closing the stuck native process (no replay; the user retries).
-    // Host-only: the input's interrupted receipt once its error row is stored. /api/chat (chat.mjs)
-    // ends a message's stream on it; without it a stream for this input waited for a terminal event
-    // that never comes. Only this path sends it: an error claimed by context recovery (or, later,
-    // held by an automatic continuation) stores no row here, so that stream stays open.
     persistTerminalSendError(id, message, inputClientId) {
       const history = historyFor(id);
       const persistId = history.onTurnErrorEvent(id, {
@@ -1816,28 +1502,20 @@ export function createTurnExecutor(deps) {
     },
     recordRuntimeControlError(id, data) { historyFor(id).onTurnErrorEvent(id, data, null); },
     isRunning(id) { return turns.get(id)?.running === true; },
-    // The turn has its terminal and its rows are still settling: still running for dispatch (isRunning).
     isSettling(id) { const turn = turns.get(id); return turn?.terminal === true && turn.running === true; },
     isInputRunning(id, clientId) {
       const turn = turns.get(id);
       return turn?.running && (turn.clientId === clientId || turn.groupInputId === clientId);
     },
-    // Context recovery has claimed this input's terminal error and is rebuilding before its replay:
-    // the input is still being answered (the replay carries its client id).
     isInputRecovering(id, clientId) {
       return recovery?.replayClientId(id) === clientId
         || (recovery?.isRecovering(id) === true && turns.get(id)?.groupInputId === clientId);
     },
     recoveryGroupInputId(id) { return recovery?.isRecovering(id) ? turns.get(id)?.groupInputId : undefined; },
-    /** A context recovery of the task is running: part of its turn (input-queue.mjs releaseDesktopHold). */
     isRecovering(id) { return recovery?.isRecovering(id) === true; },
     reconcileIdle(id) {
       const turn = turns.get(id);
       if (!turn?.abortRequested || turn.terminal || turn.session?.isTurnRunning?.() !== false) return false;
-      // finish owns the durable terminal and its asynchronous settlement wakes the coordinator. What
-      // holds the next input until the rows settle is isRunning (the coordinator rechecks it before any
-      // dispatch; input-queue.test.mjs 'the next input is not dispatched before the reply rows settle');
-      // this only reports that the turn has not been reconciled, so no idle is claimed while it writes.
       void finish(id, turn);
       return false;
     },
@@ -1858,9 +1536,6 @@ export function createTurnExecutor(deps) {
         if (exclusiveReservation && !ownsExclusiveTurn()) return;
         if (turn) turn.abortRequested = true;
         deps.hub.publish({ type: 'turn_stop_requested', sessionId: id });
-        // Host-originated plugin/file confirmations are outside Session's own
-        // interaction listener. Settle them before awaiting provider shutdown,
-        // while retaining the listener needed by the next turn in this task.
         deps.interactions?.cancelHostWaits?.(id);
         await turn?.preparing?.catch(() => {});
         if (exclusiveReservation && !ownsExclusiveTurn()) return;
@@ -1883,8 +1558,6 @@ export function createTurnExecutor(deps) {
           throw error;
         }
         deps.hub.publish({ type: 'turn_stopped', sessionId: id });
-        // A failed abort throws above and retains the active boundary/listener.
-        // A real maker-core Session can settle abort before the provider is idle.
         if (turn && session?.isTurnRunning?.() !== true &&
             !(turn.exclusiveKind === 'Learn' && session?.hasStartedClosing?.())) await finish(id, turn);
         if (session) confirmLearnDrain(turn, session, histories.get(id));
@@ -1899,7 +1572,6 @@ export function createTurnExecutor(deps) {
       return turn?.running === true && !turn.terminal && matchesLearnRevision(session, event, turn);
     },
     async learnRevisionSettled(session, event) {
-      // The controller may receive the terminal before the executor's listener.
       await Promise.resolve();
       const turn = turns.get(session.id);
       if (!matchesLearnRevision(session, event, turn) || !turn.settlement) return false;
@@ -1927,7 +1599,6 @@ export function createTurnExecutor(deps) {
         await this.abort(id, undefined, false, check);
         check();
         if (!turn.settlement) {
-          // The provider's abort receipt can precede its terminal event.
           const cancelled = Promise.withResolvers();
           const listener = addAbortListener(signal, () => cancelled.resolve(false));
           try {
@@ -1966,8 +1637,6 @@ export function createTurnExecutor(deps) {
       deps.interactions?.detach(id);
       const turn = turns.get(id);
       const history = histories.get(id);
-      // 0163 makes a committed deletion the history boundary. Pending or failed
-      // history writes cannot be recovered and must not prevent closing the task.
       if (!deleted) {
         await turn?.settlement;
         await history?.drain();
@@ -1989,7 +1658,6 @@ export function createTurnExecutor(deps) {
       histories.delete(id);
       wireNotes.reset(id);
       clearSessionProvider(id);
-      // The desktop session runtime cleanup clears the effort axis with the provider.
       setSessionEffort(id, null);
       const maker = deps.getMaker();
       const session = turn?.exclusiveKind === 'Learn' ? maker?.getSession(id) : null;

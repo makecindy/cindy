@@ -1,10 +1,3 @@
-/**
- * Registry entries for the Pi kernel the Host installs and runs:
- * - `maker:agent:pi-kernel-install`
- * - `maker:agent:pi-kernel-state`
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const text = { type: 'string' } as const;
@@ -77,13 +70,7 @@ export const MAKER_AGENT_BINARIES_IPC: readonly HostIpcEntry[] = [
       },
     ],
     result: PI_KERNEL_STATE,
-    // The Host gives the install 180 s (lookup, download, verify, publish) and then reads the
-    // state (a bounded version probe). The window waits longer than that, so it never reports
-    // a failure for an install the Host still completes; a window that gives up closes the
-    // connection, which aborts the install before it publishes.
     timeoutMs: 240_000,
-    // A reply lost after the request went out may follow a published install: the window reads
-    // RESULT_UNKNOWN and settles it from the Host's saved selection, never a definite failure.
     awaitsAcceptedWork: true,
   },
   {

@@ -1,17 +1,3 @@
-/**
- * The ContentHeader lockup for a teammate's canonical chat.
- *
- * A Bot chat is not a task the user manages, so it does not get the task header
- * (rename / pin / archive / export …). It gets what an IM conversation gets: who
- * you are talking to, and the way into their settings. Two entrances, both
- * leading to the same place — the name/avatar lockup itself, and the gear at the
- * right end of the bar — because "click the name" is the discoverable one and
- * "the gear is on the right" is the learned one. Every teammate with a live main
- * task (this computer's or another computer's) also gets the 近况 popover here —
- * where it runs (and switching computers), the user's todos and its outputs —
- * plus, for local teammates, the IM-style "add people" entry that turns this chat
- * into a group or brings the teammate into one.
- */
 import { useMemo } from 'react';
 import { Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -32,12 +18,10 @@ export interface BotChatIdentity {
   templateId?: string;
   deviceId?: string;
   deviceName?: string;
-  /** 伙伴主任务的 session id(本机或那台电脑上的);有它才有近况入口。名册里尚未就绪时为 null。 */
   sessionId?: string | null;
   name: string;
   avatar?: string | null;
   avatarColor?: string | null;
-  /** Only the teammate's own canonical private chat (not channel routes or read-only history) can start a group. */
   canonicalChat?: boolean;
 }
 
@@ -55,8 +39,6 @@ function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
   const { t } = useTranslation();
   const openSettings = useOpenBotSettings();
   const cloud = useCompanionCloud();
-  // A cloud companion is one teammate wherever it runs: 近况 names its main computer and
-  // switches it, instead of listing per-computer copies (the older Cindy device picker).
   const homeKnown =
     cloud.enabled &&
     cloud.actors.some((actor) => actor.externalId === bot.id && !!actor.homeDeviceId);
@@ -104,11 +86,6 @@ export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotC
   );
 }
 
-/**
- * Registration wrapper — same contract as `SessionContentHeaderRegistration`:
- * mounting registers, unmounting clears, and only the route-owning chat instance
- * renders it. On Windows this wrapper also renders the actions in the chat body.
- */
 export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentity }) {
   const { bot } = props;
   const actionsInContent = window.electronAPI?.platform === 'win32';

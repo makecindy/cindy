@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'zh-CN' },
-    // Append the product name so each harness row's actions stay distinguishable.
     t: (key: string, values?: { name?: string }) => (values?.name ? `${key} ${values.name}` : key),
   }),
 }));
@@ -105,8 +104,6 @@ describe('AboutSection agent binary versions', () => {
     });
   });
 
-  // Client-mode regression, unit. A Host update result must never offer Desktop
-  // preparation/relaunch or mount the local Pi manager.
   it('reads Host versions without checking for updates until requested and never offers a local update', async () => {
     Object.assign(window.electronAPI, { hostClientMode: true, appDisplayVersion: '7.8.9' });
     getBinaryVersion.mockImplementation((kind: string, options?: { checkLatest?: boolean }) =>
@@ -160,7 +157,6 @@ describe('AboutSection agent binary versions', () => {
   });
 
   it('keeps Pi-style collapsed rows and marks only the harness Main reports as newer', async () => {
-    // A local build newer than the channel manifest differs but is not an update.
     mockOnline({ 'claude-code': { latestVersion: '0.9.0', updateAvailable: false }, codex: CODEX_UPDATE });
 
     renderRows();
@@ -274,8 +270,6 @@ describe('AboutSection agent binary versions', () => {
     await waitFor(() => expect(relaunchForHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', 'v1.1.0'));
   });
 
-  // Manual updates now prepare outside Splash. Keep restart confirmation after
-  // the transfer, and leave failed or abandoned requests safe to retry. Tier: unit.
   it('shows preparation before asking to restart and permits a retry after download failure', async () => {
     mockOnline({ codex: CODEX_UPDATE });
     const preparation = Promise.withResolvers<{ ready: true }>();

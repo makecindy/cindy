@@ -13,9 +13,6 @@ import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting, s
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 
-// Keep the historical session-bound/visibility regression, but execute the
-// production focus-effect expression and real mark-read orchestration instead
-// of asserting its dependency strings. Deferred idle work is run synchronously.
 const screen = ts.createSourceFile('screen.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let expression: string | undefined;
 function visit(node: ts.Node) {

@@ -1,5 +1,3 @@
-/** trustedAppRenderer.test — 高权限 IPC 只接受 Cindy 自有顶层页面。 */
-
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -125,11 +123,6 @@ describe('trustedAppRenderer · sender frame', () => {
   });
 });
 
-/**
- * 出站推送(webContents.send)与入站 IPC 是同一道授权边界。载荷带用户私密内容时
- * (如插件未读摘要:工单标题、邮件主题),拿 getAllWindows() 无条件广播就是把它
- * 发给所有窗口,包括已经导航到别处的那些。
- */
 describe('trustedAppRenderer · 窗口级判据(出站推送用)', () => {
   const fakeWindow = (url: string) =>
     ({
@@ -173,8 +166,6 @@ describe('trustedAppRenderer · 窗口级判据(出站推送用)', () => {
     expect(isTrustedAppRendererWindowForLocation(undefined, packagedOptions)).toBe(false);
   });
 
-  // NZWG-9FC9：renderer 被系统 kill 后窗口与 WebContents 都还没销毁，读取 mainFrame
-  // 抛错；聚焦触发的权限广播把它变成主进程 uncaughtException。
   it('renderer 已退出、读取 frame 抛错时判为不可信，不向外抛', () => {
     const disposed = {
       isDestroyed: () => false,
@@ -201,17 +192,6 @@ describe('trustedAppRenderer · 窗口级判据(出站推送用)', () => {
   });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：guardTrustedAppRendererIpcOnEventForLocation 与 assertTrustedAppRendererEvent；
- *   验证 ipcMain.on 路径在非可信来源和窗口销毁/forceQuit 竞态下返回 false 且不抛出 uncaughtException，
- *   日志按 channel 节流且区分销毁期(debug)与存活非可信源(warn)，同时 ipcMain.handle 的断言仍抛 PERMISSION_DENIED。
- * - Bug／规则依据：生产跨三端 FATAL uncaughtException（GLOBAL-3K6S-Y9MR、CN-82N8-MHME、CN-BJP4-3VAV、CN-5C2Q-K2ZC）；
- *   docs/dev-rules/electron-security-and-process-boundaries.md §5。
- * - 现有覆盖缺口：既有测试仅覆盖 isTrusted* 布尔判据，未覆盖 ipcMain.on 非抛错守卫、销毁期竞态、节流防风暴与 handle 差异。
- * - 最小失败输入：已销毁主窗/已释放 senderFrame 或外部页面事件触发 guardTrustedAppRendererIpcOnEventForLocation。
- * - tier：unit（纯内存 fake，无外部资源）。
- */
 describe('trustedAppRenderer · ipcMain.on 非抛错来源闸', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -238,7 +218,6 @@ describe('trustedAppRenderer · ipcMain.on 非抛错来源闸', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
 
-    // 未登记窗口或 webview guest（fromWebContents 返回 null）
     electronMocks.fromWebContents.mockReturnValue(null);
     const guestEvent = fakeEvent('https://attacker.example/');
 
@@ -255,7 +234,6 @@ describe('trustedAppRenderer · ipcMain.on 非抛错来源闸', () => {
     );
     expect(electronMocks.logDebug).not.toHaveBeenCalled();
 
-    // 超过 30 秒节流窗口后可再次记录
     vi.advanceTimersByTime(30_000);
     expect(
       guardTrustedAppRendererIpcOnEventForLocation(guestEvent, 'update-relaunch', packagedOptions),

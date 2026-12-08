@@ -1,7 +1,6 @@
 import type { ThemeMode } from '@/theme/tokens';
 
 function resolveStyle(css: string, mode: ThemeMode): string {
-  // Ignore braces and @media text inside CSS comments, strings and escapes.
   const tokens = /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]|@media\s*\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)\s*\{|[{}]/gi;
   let depth = 0;
   let media: { start: number; body: number; scheme: string } | undefined;
@@ -30,7 +29,6 @@ function resolveStyle(css: string, mode: ThemeMode): string {
   return result + css.slice(cursor);
 }
 
-/** Resolve simple color-scheme queries for expo-image's native SVG decoders. */
 export function resolveProviderSvgColorScheme(svg: string, mode: ThemeMode): string {
   return svg.replace(
     /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|(<style(?:\s[^>]*)?>)([\s\S]*?)(<\/style\s*>)/gi,

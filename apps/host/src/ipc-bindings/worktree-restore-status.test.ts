@@ -1,9 +1,3 @@
-/*
- * Production path: Desktop proxy -> loopback HTTP -> Git worktree binding -> shared planner.
- * A linked checkout, missing checkout, backup registry and small journals exercise the gap in
- * the desktop-only restore tests: account/DB changes and filesystem admission during a held read.
- * Tier: headless integration with real Git, temporary profiles and SQLite.
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -148,7 +142,7 @@ test('hold reads match the desktop planner and do not repair the registry, Git, 
   const live = { state: 'present', worktreePath: f.live, hasSnapshot: false };
   const restorable = { state: 'restorable', worktreePath: f.missing, hasSnapshot: false };
   assert.deepEqual(await getWorktreeRestoreStatus('live'), live);
-  assert.deepEqual(await getWorktreeRestoreStatus('missing'), restorable);
+  assert.deepEqual(await getWorktreeRestoreStatus('missing'), { ...restorable, autoRestoreFailed: false });
   fs.renameSync(f.registry, f.registry + '.bak');
   const before = fingerprint(f.root);
   const changes = f.changes();

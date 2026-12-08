@@ -1,8 +1,3 @@
-/**
- * WeCom template card builder unit tests.
- * Verifies text_notice vs button_interaction mapping, automatic >6-button pagination,
- * quote_area option legend, and longBodyMarkdown companion extraction.
- */
 import { describe, expect, it } from "vitest";
 
 import {
@@ -67,7 +62,6 @@ describe("buildWecomTemplateCard", () => {
     );
     expect(page0.totalPages).toBe(3);
     expect(page0.page).toBe(0);
-    // 4 options + 1 next button = 5 (<=6 WeCom hard cap)
     expect(page0.card.button_list).toHaveLength(5);
     expect(page0.card.quote_area?.quote_text).toContain("1. Project Number 1");
     expect(page0.card.quote_area?.quote_text).toContain("4. Project Number 4");
@@ -81,7 +75,6 @@ describe("buildWecomTemplateCard", () => {
       "card_3",
       1,
     );
-    // 4 options + prev + next = 6 (exact WeCom hard cap)
     expect(page1.card.button_list).toHaveLength(6);
     expect(parseWecomButtonKey(page1.card.button_list![4]!.key)).toEqual({
       kind: "page",
@@ -97,7 +90,6 @@ describe("buildWecomTemplateCard", () => {
     });
   });
 
-  // Unit regression for PR #15698: a long question without buttons was truncated on send.
   it.each([
     { buttons: [] },
     { buttons: [{ id: "approve", label: "Approve", type: "primary" as const }] },

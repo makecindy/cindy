@@ -7,7 +7,6 @@ import { RemoteTerminalHostService } from './remoteTerminalService.js';
 
 let service: RemoteTerminalHostService | undefined;
 
-/** Desktop singleton for Device Link remote terminal sessions. */
 export function getDesktopRemoteTerminalService(): RemoteTerminalHostService;
 export function getDesktopRemoteTerminalService(create: false): RemoteTerminalHostService | undefined;
 export function getDesktopRemoteTerminalService(create = true): RemoteTerminalHostService | undefined {

@@ -7,11 +7,8 @@ export const escapeHtml = (value: string) =>
     (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!,
   );
 
-/** Full brightness after the page (re)loads, then dimmed (docs/product-rules/privacy-screen.md). */
 export const PRIVACY_SCREEN_BRIGHT_MS = 10_000;
-/** One drift position is held this long, the move included. */
 const DRIFT_STEP_S = 90;
-/** Offsets in vw / vh around the centre; the content never leaves the middle of the screen. */
 const DRIFT: Array<[number, number]> = [
   [0, 0],
   [6, -4],
@@ -25,7 +22,6 @@ const DRIFT: Array<[number, number]> = [
 
 function driftKeyframes(reducedMotion: boolean): string {
   const step = 100 / DRIFT.length;
-  // Moves take about a tenth of a step: slow enough to read as drifting, not jumping.
   const move = step / 9;
   const at = ([x, y]: [number, number]) => `transform:translate(${x}vw,${y}vh)`;
   const frames: string[] = [];
@@ -36,7 +32,6 @@ function driftKeyframes(reducedMotion: boolean): string {
       frames.push(`${start.toFixed(2)}%,${hold.toFixed(2)}%{${at(position)}}`);
       return;
     }
-    // Reduced motion: fade out, change place while invisible, fade in. No sliding.
     const next = DRIFT[(index + 1) % DRIFT.length];
     frames.push(
       `${start.toFixed(2)}%,${hold.toFixed(2)}%{${at(position)};opacity:1}`,
@@ -48,16 +43,6 @@ function driftKeyframes(reducedMotion: boolean): string {
   return frames.join('');
 }
 
-/**
- * The privacy screen, the same in every scene (away, after a remote session, during
- * one): black so the display reads as off (OLED pixels and local-dimming zones stay
- * dark), with the Cindy illustration and a status line so anyone nearby knows what is
- * going on. The bright parts are protected from burn-in: full brightness for ten
- * seconds after the page loads (Main reloads it when someone moves the pointer), then
- * dimmed to about a third, and the whole group drifts slowly around the centre.
- * Functional pixels, independent of the light / dark theme. Bundled artwork only: the
- * privacy partition never needs file or network access, and the page runs no script.
- */
 export function privacyScreenHtml(status: string, hint: string): string {
   const total = DRIFT_STEP_S * DRIFT.length;
   const brightS = PRIVACY_SCREEN_BRIGHT_MS / 1000;

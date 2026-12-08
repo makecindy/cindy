@@ -30,7 +30,6 @@ import type { MobileLocalAttachmentUploadDeps } from '@/session/mobileLocalAttac
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { useTranslation } from 'react-i18next';
 
-// Shared only within the current authenticated account generation and realm.
 let listOwner = '';
 let accountList = createConversationListState();
 function listFor(owner: string) {
@@ -39,17 +38,7 @@ function listFor(owner: string) {
 }
 
 type ChatAuth = ReturnType<typeof useAuth>;
-/** Messages the shared history keeps in memory for rooms with nothing in flight. The list
- * holds at most the newest 100 of each room, so dozens of rooms fit; a room scrolled far
- * back is the first to be released once it is idle. */
 const IDLE_ROOM_MESSAGES = 4000;
-/**
- * One Chat Server session per signed-in account. Who the account is, what its server supports
- * and the local history projection belong to the account, not to a screen: the group a person
- * opens was usually verified by the list a moment earlier, and must not be re-identified,
- * re-read from disk and re-requested because a new screen mounted. Everything here is fenced
- * to the account and realm only; each screen keeps its own fence on top (useChatClient).
- */
 interface ChatAccountSession {
   owner: string; realm: ReturnType<typeof getActiveMobileSessionRealm>; authOwner: ReturnType<typeof getMobileAuthOwner>; storeEpoch: number;
   auth: ChatAuth; identity: ChatAccountIdentity;
@@ -66,7 +55,6 @@ interface ChatAccountSession {
   flushOptimisticReads(roomId?: string, ignoreBackoff?: boolean): Promise<void>;
 }
 let accountSession: ChatAccountSession | undefined;
-// The newest 「群里的 Cindy」 values belong to one signed-in account; a switch or sign-out drops them.
 subscribeMobileAuthOwner(() => {
   const identity = accountSession?.identity;
   if (identity?.groupAssistant?.size) { identity.groupAssistant.clear(); chatGroupAssistantChanged(identity); }
@@ -94,7 +82,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const rateLimitRemainingMs = () => chatRetryWaitMs(readRetryAt);
   const endpoint = async () => {
     check();
-    try { return baseUrl(); } catch { /* An older snapshot may predate the chat endpoint. */ }
+    try { return baseUrl(); } catch { }
     const pending = discovering ??= loadMobileEndpointsForRealm(realm, { refresh: true })
       .then(() => { check(); return baseUrl(); })
       .catch(() => { check(); throw new Error('CHAT_ENDPOINT_UNAVAILABLE'); })
@@ -185,9 +173,6 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
         opened = (async () => {
           const url = await endpoint(); check();
           const { randomUUID } = await import('expo-crypto');
-          // The phone stores each room as one file: commit once per room operation. This
-          // history lives as long as the account session, so rooms nobody is using are held
-          // in memory only up to a budget and come back from their file when opened again.
           const created = createChatHistory({ api: request, current, newGeneration: randomUUID, coalesceWrites: true,
             maxIdleMessages: IDLE_ROOM_MESSAGES, store: createMobileChatHistoryStore(userId, realm, url, human, current) });
           resolvedHistories.set(human, created);
@@ -207,14 +192,12 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   accountSession = session;
   return session;
 }
-/** Only the reader's own position moves; follow, mute and notification writes are preferences. */
 function ordinaryRead(path: string, room: string, body: unknown): body is { threadRootId?: string } {
   if (path !== `/conversations/${room}/read` || !body || typeof body !== 'object') return false;
   const read = body as Record<string, unknown>;
   return ['following', 'muted', 'markedUnread', 'notificationMode'].every(field => read[field] === undefined);
 }
 
-/** The account's Chat Server client, fenced to the current account, realm and mount. */
 export function useChatClient() {
   const auth = useAuth();
   const owner = `${auth.user?.id ?? ''}:${auth.accountGeneration}:${getActiveMobileSessionRealm()}`;
@@ -222,7 +205,6 @@ export function useChatClient() {
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const deps = useRef(auth); deps.current = auth;
-  // Every screen reads the same auth context; keep the shared session on its latest value.
   if (accountSession?.owner === owner) accountSession.auth = auth;
   return useMemo(() => {
     const session = chatAccountSession(owner, deps.current);
@@ -237,8 +219,6 @@ export function useChatClient() {
       check();
       if (method !== 'GET') {
         const room = path.match(/^\/conversations\/([^/]+)/)?.[1];
-        // The receipt of an ordinary read already carries the new position; merge it instead
-        // of marking the room for a snapshot download.
         if (room && ordinaryRead(path, room, body)) await client.acceptRead(room, result, body.threadRootId, true).catch(() => client.invalidateHistory(room, true));
         else if (room) client.invalidateHistory(room, path.endsWith('/read'));
       }
@@ -256,7 +236,6 @@ export function useChatClient() {
         await putMobileAttachmentUploadFromFile(url, uri, type, {}, { signal, signedHeaders: { 'Content-Type': type } });
       },
     });
-    /** A group avatar file (already resized) to a public URL; see publicAvatarUpload.ts. */
     const uploadAvatar = (file: { uri: string; size: number; mimeType: 'image/jpeg' | 'image/png' }) => uploadPublicAvatar({ current,
       presign: async body => {
         check();
@@ -291,13 +270,11 @@ export function useChatClient() {
   }, [owner, !!auth.user]);
 }
 
-/** Direct server roster, independent of device discovery and presence. */
 export function useChatServerRoster(enabled: boolean) {
   const api = useChatClient();
   const saved = peekCachedChatRoster(api.userId, api.realm);
   const known = useRef({ owner: api.owner, ids: new Set(saved?.ids) });
   if (known.current.owner !== api.owner) known.current = { owner: api.owner, ids: new Set(saved?.ids) };
-  // A remounted roster must suppress already-known hidden rooms even if HTTP is offline.
   for (const id of api.client.personalList.ids()) known.current.ids.add(id);
   const snapshots = useRef(new Map<string, { owner: string; head: string | undefined; room: ChatRoom; value: ChatSnapshot; activity: TeammateActivity | undefined; mainChat?: ChatMessage[]; at: number }>());
   const selfIdRef = useRef({ owner: api.owner, id: '' });
@@ -328,21 +305,16 @@ export function useChatServerRoster(enabled: boolean) {
       }
       const rows: ReturnType<typeof chatRoomRow>[] = [];
       const fresh = new Map<string, { owner: string; head: string | undefined; room: ChatRoom; value: ChatSnapshot; activity: TeammateActivity | undefined; mainChat?: ChatMessage[]; at: number }>();
-      // Keep archived IDs in `rooms` for computer-copy deduplication, but do not
-      // download their histories or project them into the default teammate list.
       const visibleRooms = rooms.filter(room => !room.archived);
       let partial = false;
       const now = Date.now();
       const fallbackRow = (room: (typeof visibleRooms)[number]) => {
         const previous = cached.items.find(row => row.item.ref.id === room.id);
         const row = chatRoomRow(room);
-        // Member links back the composite avatar and member search until a snapshot replaces them.
         return previous ? { ...previous, item: { ...row.item,
           display: { ...previous.item.display, title: row.item.display.title, badges: row.item.display.badges },
           links: previous.item.links } } : row;
       };
-      // List provides room heads, so unchanged rooms need no history download on polling
-      // or on the realtime handshake that immediately follows focus.
       for (let offset = 0; offset < visibleRooms.length; offset += 4) {
         await Promise.all(visibleRooms.slice(offset, offset + 4).map(async room => {
           const prev = snapshots.current.get(room.id);
@@ -368,7 +340,6 @@ export function useChatServerRoster(enabled: boolean) {
               : await api.client.snapshot(room.id, room.head === undefined
                 || run.reasons.some(reason => ['focus', 'connected', 'visible'].includes(reason)));
             if (!reuseSnapshot) api.optimisticReads.reconcileReads(room.id, value.reads);
-            // An archive can land between the list and the newer snapshot.
             let activity: TeammateActivity | undefined;
             let mainChat: ChatMessage[] | undefined;
             if (!value.room.archived) {
@@ -395,8 +366,6 @@ export function useChatServerRoster(enabled: boolean) {
         if (run.isStale() || !api.current()) return;
       }
       if (!run.isStale() && api.current()) {
-        // Reuse the existing account-scoped local read mirror, without persisting messages
-        // or making a server read-state mutation just because the roster was fetched.
         for (const [id, snapshot] of fresh) {
           if (run.isStale() || !api.current()) return;
           const effective = api.applyOptimisticReads(id, snapshot.value);
@@ -432,8 +401,6 @@ export function useChatServerRoster(enabled: boolean) {
       stop?.(); subscribed = false; clearInterval(poll);
       if (AppState.currentState !== 'active') return;
       void read({ reason: 'focus' });
-      // Actor events cover membership; room heads also catch messages and renames without
-      // subscribing every group (the service limits each socket to 16 scopes).
       poll = setInterval(() => { if (!subscribed) start(); else void read({ reason: 'poll' }); }, 30000);
       let cancelled = false;
       let disposeSocket: (() => void) | undefined;
@@ -446,7 +413,7 @@ export function useChatServerRoster(enabled: boolean) {
           try { cursor = chatCursor((await api.request<{ head: string }>(`/changes?scope=actor:${actorId}&after=0&limit=1`)).head); }
           catch (error) {
             if ((error as { code?: string }).code !== 'RESET_REQUIRED') throw error;
-            cursor = '0'; // The socket returns the reset head without changing shared API errors.
+            cursor = '0';
           }
           if (api.optimisticReads.hasPending()) await api.flushOptimisticReads(undefined, true);
           await read({ reason: 'connected' });
@@ -454,7 +421,6 @@ export function useChatServerRoster(enabled: boolean) {
         }, reset: async () => { await api.client.resyncListState(); if (api.optimisticReads.hasPending()) await api.flushOptimisticReads(undefined, true); await read({ reason: 'connected' }); }, changed: changes => {
           for (const change of changes ?? []) {
             if (change.type === 'conversation.list.changed') api.client.personalList.merge(change.data);
-            // Personal reads and membership preferences do not advance room.head.
             if ((change.type === 'read.changed' || change.type === 'membership.changed') && typeof change.entityId === 'string') {
               api.client.invalidateHistory(change.entityId, true);
               snapshots.current.delete(change.entityId);
@@ -462,7 +428,7 @@ export function useChatServerRoster(enabled: boolean) {
           }
           return read({ reason: 'changed' });
         }, available: () => { subscribed = true; }, unavailable: () => { subscribed = false; } });
-      }).catch(() => {}); // HTTP read presents endpoint errors.
+      }).catch(() => {});
     };
     start();
     const foreground = AppState.addEventListener('change', value => { if (value === 'active') start(); else { stop?.(); clearInterval(poll); } });
@@ -514,13 +480,8 @@ export function useChatServerRoster(enabled: boolean) {
     refreshing: own && state.refreshing, error: own ? state.error : null, refresh };
 }
 
-/** How long a complete read of the room vouches for its executions, plans and failure notices
- * when the realtime handshake that follows it finds the room's change cursor unmoved. */
 const FULL_READ_REUSE_MS = 30_000;
-/** Reads that can only have changed the reader's own metadata: the realtime handshake that
- * follows a read, and the account's own read positions. Everything else re-reads the room. */
 const METADATA_READS = ['connected', 'reads'];
-/** Bounded foreground recovery backoff (clamped to server Retry-After when rate-limited). */
 const GROUP_RECOVERY_BACKOFF_MS = [2_000, 4_000, 8_000, 15_000, 30_000];
 
 function mergeTimelineMessages(
@@ -586,7 +547,6 @@ function changeAffectsThreadAggregate(change: { type: string; data: unknown }, t
   return Array.isArray(message.content) && message.content.some(block => block?.type === 'card' && block.namespace === 'cindy.thread-share');
 }
 
-/** Reads and sends use the account's Chat Server identity, never its computer identity. */
 export function useChatServerGroup(groupId: string, enabled: boolean, threadRootId?: string, notificationResponse?: string) {
   const api = useChatClient();
   const focused = useIsFocused();
@@ -634,7 +594,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     return saved;
   })();
   const [state, setState] = useJsonSnapshotState<{ identity: string; value: BotGroupChatState; online: boolean; verified: boolean; verifiedNotification?: string; loadingOlder: boolean }>(() => {
-    // Not built through `view`, but the account's copy may be newer than anything read here: record its 群里的 Cindy value.
     if (cached) api.client.groupAssistant(cached.page.snapshot.room, cached.self);
     const cachedPage = cached ? { ...cached.page, snapshot: api.applyOptimisticReads(groupId, cached.page.snapshot) } : null;
     return { identity, value: cached && cachedPage ? { kind: 'ready', group: chatGroupView(cachedPage, cached.self, cached.actors, 'group') } : { kind: 'loading' },
@@ -647,9 +606,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const freshRead = useRef(false);
   const fullRead = useRef({ identity, at: 0 });
   const recoveryControl = useRef<{ identity: string; schedule: (retryAt?: number) => void; ensureScheduled: (retryAt?: number) => void; clear: () => void; reset: () => void } | null>(null);
-  // Whether the actor list on screen was actually read, not the empty stand-in for a failed read.
   const actorsRead = useRef({ identity, ok: false });
-  // Phone-local timing of one opening: when something was first shown, and when it was verified.
   const opening = useRef({ identity, at: Date.now(), shownMs: cached ? 0 : -1, source: cached ? 'memory' : '', fresh: false });
   if (opening.current.identity !== identity) opening.current = { identity, at: Date.now(), shownMs: cached ? 0 : -1, source: cached ? 'memory' : '', fresh: false };
   const olderPending = useRef<Promise<void> | null>(null);
@@ -722,8 +679,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     planAction.current?.controller.abort();
     planAction.current = null;
   }, [identity, enabled]));
-  // Keep the timeline's action/media props stable during viewport-only renders.
-  // Identity and focus changes still replace the callbacks and retain their fences.
   const valid = useCallback(() => api.current() && active.current === identity, [api, identity]);
   const loseAccess = useCallback(() => {
     accessGeneration.current++; freshRead.current = false; page.current = null;
@@ -761,10 +716,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const history = currentIndex(next.historyRevision)?.result;
     const effectiveSnapshot = api.applyOptimisticReads(groupId, next.snapshot);
     const withReads = effectiveSnapshot === next.snapshot ? next : { ...next, snapshot: effectiveSnapshot };
-    // Enrich only the displayed index. The timeline and its on-disk copy keep their original window.
     const shown = history ? { ...withReads, cachedMessages: [...history.messages, ...(withReads.cachedMessages ?? [])],
       threadRoots: { ...history.roots, ...withReads.threadRoots } } : withReads;
-    // Settings fall back to this view when their own read fails, so it carries the switch value too.
     return { ...chatGroupView(shown, self, actors, 'group'), ...api.client.lifecycleCapabilities(), ...api.client.groupAssistant(shown.snapshot.room, self) };
   }, [api, currentIndex, groupId]);
   const hydrate = useCallback(async (previous: NonNullable<typeof page.current>) => {
@@ -786,7 +739,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     let cancelled = false;
     const generation = accessGeneration.current;
     const before = page.current;
-    // Disk hydration never waits for endpoint discovery, authentication or HTTP.
     if (!threadRootId && !peekChatThreadIndex(groupId)) {
       void readChatThreadIndex(groupId).then(cachedIndex => {
         if (cancelled || !cachedIndex || !valid() || generation !== accessGeneration.current) return;
@@ -814,13 +766,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const requestNotification = notificationRef.current.key;
     const needsNotificationRefresh = !!requestNotification && notificationRef.current.verifiedKey !== requestNotification;
     if (needsNotificationRefresh) {
-      // A push notification implies a newer message may exist on the server; bypass the 30s local snapshot reuse.
       notificationRef.current.triggeredKey = requestNotification;
       api.client.invalidateHistory(groupId, true);
     }
-    // A complete read moments ago still describes the room if its cursor has not moved.
-    // The account's own read position says nothing about the room; the handshake after a read
-    // is trusted only while that read is recent. Either way the cursor comparison decides.
     const verified = !needsNotificationRefresh && freshRead.current && fullRead.current.identity === identity && page.current?.identity === identity
       && (run.reasons.every(reason => reason === 'reads')
         || run.reasons.every(reason => METADATA_READS.includes(reason)) && Date.now() - fullRead.current.at < FULL_READ_REUSE_MS) ? page.current : null;
@@ -835,14 +783,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       const previousEntry = page.current?.identity === identity ? page.current : null;
       const previous = previousEntry?.page ?? null;
       const oldest = previous?.messages.filter(message => !threadRootId || message.threadRootId === threadRootId).reduce<string | undefined>((oldest, message) => !oldest || BigInt(message.seq) < BigInt(oldest) ? message.seq : oldest, undefined);
-      // The account's actors say which computer runs each owned companion (live task cards);
-      // the group still reads when that list is unavailable.
-      // A list that failed to load is asked for again; only a successful read is reused.
       const knownActors = (verified || skipMetadata) && actorsRead.current.identity === identity && actorsRead.current.ok
         ? (verified?.actors ?? previousEntry?.actors ?? null) : null;
       const loadSeq = readingUpdateSeqRef.current;
-      // A POST receipt confirms a message, not a complete change cursor. Protect
-      // only messages projected during this read without skipping any WS changes.
       const postedDuringRead = new Map<string, string | undefined>();
       stopTrackingPosts = api.subscribePosted((roomId, message) => {
         if (roomId === groupId && !run.isStale() && valid() && generation === accessGeneration.current) {
@@ -870,7 +813,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           ...candidate.messages.map(message => message.id),
           ...(messageUpdates ?? []).filter(message => message.deleted).map(message => message.id),
         ]) : null;
-        // Keep a server copy (including an edit or deletion) over a compact receipt.
         const missingPosts = currentPosts.filter(message => !received?.has(message.id));
         if (!currentNewer && !liveNewer && !missingPosts.length) {
           return messageUpdates === candidate.messageUpdates ? candidate : { ...candidate, messageUpdates };
@@ -910,14 +852,12 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           (): ChatActor[] => { actorsRead.current = { identity, ok: false }; return []; }),
       ]);
       if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
-      // Replace the reauthorized window; no stale history survives changed access.
       if (api.client.personalList.hidden(groupId)) { loseAccess(); return; }
       api.optimisticReads.reconcileReads(groupId, loadedNext.snapshot.reads);
       if (api.optimisticReads.hasPending(groupId)) void api.flushOptimisticReads(groupId);
       if (loadedNext.messageUpdates?.length) {
         recordReadingUpdates(loadedNext.messageUpdates, loadedNext.historyRevision);
       }
-      // A push deferred during this read still needs a metadata fetch after cooldown.
       const deferredDuringLoad = deferredMetadataVersion.current !== metadataVersionAtLoad;
       const next = preserveNewerMessages(deferredDuringLoad ? { ...loadedNext, metadataIncomplete: true } : loadedNext);
       const complete = !next.metadataIncomplete;
@@ -928,14 +868,11 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       if (opening.current.identity === identity && !opening.current.fresh) {
         opening.current.fresh = true;
         const verifiedMs = Date.now() - opening.current.at;
-        // Counts and durations only: no room, member or message content.
         if (mobileDebugEnabled()) mobileDebugLog('info', 'performance', 'chat-group-open', {
           shownFrom: opening.current.shownMs < 0 ? 'network' : opening.current.source, shownMs: opening.current.shownMs < 0 ? verifiedMs : opening.current.shownMs,
           verifiedMs, readMs: Date.now() - started, messages: next.messages.length, thread: !!threadRootId });
       }
       page.current = { identity, page: next, self, actors };
-      // A sent message waiting to be confirmed leaves the outbox only once this page is saved:
-      // save now for it. An ordinary refresh is saved after the screen has drawn it.
       const confirming = mobileDurableOutbox.getSnapshot().some(row => row.chat?.roomId === groupId && !!row.chat.messageId);
       const cachedPage = next.messageUpdates ? { ...next, messageUpdates: undefined } : next;
       void cacheChatMessages(groupId, { version: 1, page: cachedPage, self, actors }, !confirming).then(saved => {
@@ -1019,8 +956,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       const retained = saved && typeof id === 'string' ? saved.messages.findIndex(message => message.id === id) : -1;
       const affectsCached = !!saved && typeof id === 'string' && (retained >= 0 || Object.hasOwn(saved.roots, id));
       const isThreadMessage = typeof data?.threadRootId === 'string' || typeof data?.message?.threadRootId === 'string';
-      // Only abort an in-flight backfill when the edit touches a thread or a cached entry;
-      // bots streaming main-chat process cards must not cancel historical thread indexing.
       if (affectsCached || isThreadMessage) backfillInFlight.current?.abort();
       if (!saved || typeof id !== 'string') return;
       if (change.type === 'message.deleted') saved.pendingEdits.delete(id);
@@ -1041,11 +976,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const start = (opened = false) => {
       stop?.(); subscribed = false; clearInterval(recovery); control.reset();
       if (AppState.currentState !== 'active') return;
-      // Opening the screen shows what the account already verified (the list reads every room
-      // it shows) and lets the handshake below bring the personal metadata up to date. A
-      // return to the foreground or a recovery has no such recent read: refresh in full.
       if (opened) void request({ reason: 'changed' }); else reload();
-      // Safety net if the socket stays disconnected or a read failed without a backoff timer.
       recovery = setInterval(() => {
         if (api.optimisticReads.hasPending(groupId)) void api.flushOptimisticReads(groupId, true);
         if (!subscribed) start(); else if (!freshRead.current && !backoffTimer) reload();
@@ -1065,7 +996,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           api.client.invalidateHistory(groupId, true);
           await request({ reason: 'connected' });
           const latest = page.current;
-          // Allow subscribing when messages were verified even if secondary metadata degraded on 429.
           if ((!freshRead.current && !latest?.page.metadataIncomplete) || !latest || latest.identity !== identity) throw new Error('CHAT_READ_FAILED');
           return head === null ? { scope: `conversation:${groupId}`, cursor: latest.page.snapshot.cursor }
             : [{ scope: `conversation:${groupId}`, cursor: latest.page.snapshot.cursor }, { scope: `actor:${actorId}`, cursor: head }];
@@ -1104,8 +1034,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           for (const change of changes) {
             invalidateThreadIndex(change);
             if (change.type === 'conversation.list.changed') api.client.personalList.merge(change.data);
-            // The account's own read position (this phone's receipt, or another of its devices)
-            // carries its new value: merge it instead of downloading the room again.
             else if (change.type === 'read.changed' && typeof change.entityId === 'string') {
               const applied = await api.client.acceptRead(change.entityId, change.data).catch(() => false);
               if (change.entityId === groupId && !applied) reads = false;
@@ -1128,8 +1056,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
             return;
           }
           if (frame.scope === `conversation:${groupId}` && changes.length > 0 && !hasRoomMeta) {
-            // Apply authorized message/execution/plan delta directly into ChatHistory (0 HTTP when contiguous).
-            // Membership changes and missing message bodies return undefined and fall back to full refresh below.
             const appliedCursor = await api.client.receiveChanges(groupId, {
               cursor: frame.cursor,
               changes: changes as Parameters<typeof api.client.receiveChanges>[1]['changes'],
@@ -1218,11 +1144,9 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           }
           void request({ reason: 'changed' });
         }, available: () => { subscribed = true; }, unavailable: () => { subscribed = false; freshRead.current = false; api.client.invalidateHistory(groupId); } });
-      }).catch(() => {}); // Read presents endpoint errors.
+      }).catch(() => {});
     };
     start(true);
-    // The page on screen is saved shortly after it is drawn; do not leave that pending when
-    // the app is put away or the screen is left.
     const foreground = AppState.addEventListener('change', value => { if (value === 'active') start(); else { stop?.(); clearInterval(recovery); control.clear(); flushChatMessageCache(); } });
     return () => { stop?.(); clearInterval(recovery); control.clear(); if (recoveryControl.current === control) recoveryControl.current = null; foreground.remove(); flushChatMessageCache(); };
   }, [api, enabled, groupId, hydrate, identity, loseAccess, recordReadingUpdates, reload, request, threadRootId, valid, view]));
@@ -1368,7 +1292,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         return { effects: [] };
       } finally {
         attempt.pending = false;
-        // A rejection/conflict also needs a fresh role and plan, never an optimistic step advance.
         if (current()) reload();
       }
     }
@@ -1398,7 +1321,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       return { effects: [] };
     }
     if (action === 'assistantDevice' || action === 'cancelAssistantDeviceWait') {
-      // The requester's own card: choose the computer, or end the requests waiting for one.
       if (!enabled || !focused || !valid()) throw new Error('OWNER_CHANGED');
       const value = action === 'assistantDevice' ? input?.deviceId : input?.executionId;
       if (typeof value !== 'string' || !value) throw new Error('INVALID_PARAMS');
@@ -1456,7 +1378,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       if (!valid() || generation !== accessGeneration.current) throw new Error('OWNER_CHANGED');
       return attachment;
     } catch (error) {
-      // A missing/deleted attachment is distinct from losing the room's membership.
       if (valid() && generation === accessGeneration.current && chatAccessLost(error)
         && (error as { code?: string }).code !== 'MEDIA_NOT_FOUND') loseAccess();
       throw error;
@@ -1482,10 +1403,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const markRead = useCallback(async (messageIds: readonly string[]) => {
     const latest = page.current;
     if (!api.current() || active.current !== identity || !latest || latest.identity !== identity) return;
-    // Only the measured UI's messages are acknowledged, even if a newer read is settling.
     const seen = new Set(messageIds);
     const messages = latest.page.messages.filter(message => seen.has(message.id));
-    // Old servers omit reads; never infer a read position without a snapshot read table.
     if (latest.page.snapshot.reads) {
       const key = threadRootId ?? 'main';
       const effectiveSnap = api.applyOptimisticReads(groupId, latest.page.snapshot);
@@ -1496,9 +1415,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         before,
       );
       if (BigInt(newest) > BigInt(before)) {
-        // Optimistically update the local read cursor at 0ms before any disk or network I/O.
-        // Keep `page.current` pointing at the raw authoritative snapshot so a rejected/dropped
-        // write cleanly reverts on the next overlay projection.
         api.optimisticReads.advance(groupId, threadRootId ?? null, newest);
         const cachedPage: ChatPage = { ...latest.page, snapshot: api.applyOptimisticReads(groupId, latest.page.snapshot) };
         void cacheChatMessages(groupId, { version: 1, page: cachedPage.messageUpdates ? { ...cachedPage, messageUpdates: undefined } : cachedPage, self: latest.self, actors: latest.actors }, true);
@@ -1520,7 +1436,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (!valid() || !enabled || !threadRootId) throw new Error('THREAD_FOLLOW_UNSUPPORTED');
     const operationId = (await import('expo-crypto')).randomUUID();
     const result = await api.client.followThread(groupId, threadRootId, following, operationId);
-    // Commit the page already being fetched before replacing it with follow metadata or a reload.
     while (olderPending.current) await olderPending.current.catch(() => undefined);
     if (valid()) {
       const latest = page.current;

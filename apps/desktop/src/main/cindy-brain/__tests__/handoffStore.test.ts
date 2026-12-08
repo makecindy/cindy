@@ -1,9 +1,3 @@
-/**
- * Chat files handed to a plugin are host-owned 7-day copies (`handoff:<uuid>`).
- * Rule: docs/dev-rules/plugin-security-and-authoring.md §4 (attachment handoff).
- * Gap: new store; nothing else covers expiry, crash leftovers, isolation or quota.
- * Tier: unit, real filesystem under a mkdtemp root, injected clock.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +15,6 @@ function store(now: { value: number }, quota?: { files: number; bytes: number })
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 describe('GhostHandoffStore', () => {
-  // Boundary: a copy is live strictly before createdAt + 7 days and gone from then on.
   it('expires exactly at seven days and removes the copy on access', async () => {
     const now = { value: 1_000 };
     const { root, store: s } = store(now);
@@ -39,7 +32,6 @@ describe('GhostHandoffStore', () => {
     expect(fs.readdirSync(path.join(root, 'art')).filter((name) => name !== '.tmp')).toEqual([]);
   });
 
-  // Crash safety: half-written staging and entries without metadata never surface.
   it('sweeps stale staging and unreadable entries but keeps complete copies', async () => {
     const now = { value: Date.now() };
     const { root, store: s } = store(now);
@@ -60,7 +52,6 @@ describe('GhostHandoffStore', () => {
     expect((await s.list('art')).map((file) => file.ref)).toEqual([kept!.ref]);
   });
 
-  // An ordinary failure mid-batch leaves neither copies nor staging behind.
   it('removes the staging directory of a batch that fails before publishing', async () => {
     const { root, store: s } = store({ value: Date.now() });
     let checks = 0;
@@ -71,12 +62,9 @@ describe('GhostHandoffStore', () => {
     expect(await s.list('art')).toEqual([]);
   });
 
-  // Finder / Explorer show the user's file name; the name on disk must still be
-  // creatable on macOS and Windows. The original name stays in the list.
   it('stores each copy under a readable portable name next to hidden metadata', async () => {
     const { root, store: s } = store({ value: Date.now() });
     const long = '季度销售数据汇总'.repeat(10) + '.xlsx';
-    // Greptile 4431495701: a device name at the length limit must keep its `_` within it.
     const reservedLong = 'CON.' + 'a'.repeat(56) + '.csv';
     const names = [long, 'CON.csv', 'report..', '???.csv', 'a:b.tsv', reservedLong, 'COM¹.csv'];
     const files = await s.import('art', names.map((name) => ({ name, bytes: bytes(name) })), () => {});
@@ -90,7 +78,6 @@ describe('GhostHandoffStore', () => {
       ['_CON.csv'], ['report'], ['file.csv'], ['ab.tsv'], ['_CON.' + 'a'.repeat(55) + '.csv'], ['_COM¹.csv'],
     ]);
     expect(files.map((file) => file.name)).toEqual(names);
-    // The stored name must validate again on the next read, or the copy is swept as damaged.
     expect((await s.list('art')).map((file) => file.name).sort()).toEqual([...names].sort());
     const opened = await s.open('art', files[0]!.ref);
     expect(await opened!.file.readFile({ encoding: 'utf8' })).toBe(long);
@@ -99,8 +86,6 @@ describe('GhostHandoffStore', () => {
     expect(await s.folder('other')).toBeNull();
   });
 
-  // Codex 4431682665: the folder is user-visible. A payload renamed or deleted there
-  // drops the entry from the list and frees its quota instead of lingering 7 days.
   it('drops an entry whose file was renamed or deleted in the folder', async () => {
     const { root, store: s } = store({ value: Date.now() }, { files: 2, bytes: 1024 });
     const [renamed, deleted] = await s.import('art', [{ name: 'a.csv', bytes: bytes('1') }, { name: 'b.csv', bytes: bytes('2') }], () => {});
@@ -113,8 +98,6 @@ describe('GhostHandoffStore', () => {
     await expect(s.import('art', [{ name: 'c.csv', bytes: bytes('3') }], () => {})).resolves.toHaveLength(1);
   });
 
-  // Sliding expiry writes metadata at most once an hour per copy, and only on use:
-  // listing for the settings page never renews.
   it('renews on use at most once an hour and never on listing', async () => {
     const now = { value: 0 };
     const { store: s } = store(now);
@@ -131,7 +114,6 @@ describe('GhostHandoffStore', () => {
     expect(await expiry()).toBe(60 * 60_000 + GHOST_HANDOFF_TTL_MS);
   });
 
-  // Renewal racing a delete or a source change must neither throw nor revive the copy.
   it('skips renewal during a delete or a source change', async () => {
     const now = { value: 0 };
     const { root, store: s } = store(now);
@@ -146,7 +128,6 @@ describe('GhostHandoffStore', () => {
     expect(s.isBusy('art')).toBe(false);
   });
 
-  // Isolation: a reference is meaningful only inside the instance it was handed to.
   it('does not open another instance reference', async () => {
     const { store: s } = store({ value: Date.now() });
     const [file] = await s.import('art', [{ name: 'a.csv', bytes: bytes('x') }], () => {});
@@ -155,7 +136,6 @@ describe('GhostHandoffStore', () => {
     expect(await s.list('art')).toHaveLength(1);
   });
 
-  // Quota: a full instance rejects new copies instead of evicting unprocessed ones.
   it('rejects the copy that would exceed the per-instance file quota', async () => {
     const { store: s } = store({ value: Date.now() }, { files: 2, bytes: 1024 });
     await s.import('art', [{ name: '1.csv', bytes: bytes('x') }, { name: '2.csv', bytes: bytes('y') }], () => {});

@@ -1,8 +1,3 @@
-/**
- * lightboxMediaActions 单测:URL 分类 / 文件名推导纯函数 + 三个 handler body
- * (注入内存 fake deps,不启动 Electron)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import * as path from 'node:path';
 import { buildRemoteMediaUrl } from '../../shared/remoteMediaUrl';
@@ -20,13 +15,7 @@ import {
   type LightboxMediaDeps,
 } from '../lightboxMediaActions';
 
-// 生成平台正确的 xdt-file URL:win32 下 '/pics/x.png' 这类 POSIX 绝对路径会被
-// path.resolve 补上盘符,而分类器要求 resolve/normalize 一致,直接编码 POSIX 路径会被拒。
 const localFileUrl = (p: string) => `xdt-file://local/?path=${encodeURIComponent(path.resolve(p))}`;
-
-// ---------------------------------------------------------------------------
-// classifyLightboxMediaUrl
-// ---------------------------------------------------------------------------
 
 describe('classifyLightboxMediaUrl', () => {
   it('classifies xdt-image URLs as image-cache without resolving', () => {
@@ -46,9 +35,6 @@ describe('classifyLightboxMediaUrl', () => {
     expect(
       classifyLightboxMediaUrl('xdt-file://local/?path=relative%2Fpic.png').kind,
     ).toBe('unsupported');
-    // 与 localFileProtocol 一致:normalize 折叠 `..` 后仍是绝对路径就放行分类,
-    // 访问控制由 handler 层的 isPathAllowed 兜底。win32 下用带盘符的路径,
-    // 否则 resolve 补盘符会与 normalize 不一致而被分类器拒绝。
     const traversal =
       process.platform === 'win32' ? 'C:\\tmp\\..\\etc\\passwd.png' : '/tmp/../etc/passwd.png';
     expect(
@@ -98,10 +84,6 @@ describe('classifyLightboxMediaUrl', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// suggestSaveFileName / mime helpers
-// ---------------------------------------------------------------------------
-
 describe('suggestSaveFileName', () => {
   const NOW = 1720000000000;
 
@@ -135,8 +117,6 @@ describe('decodeDataImageOrThrow', () => {
     expect(decodeDataImageOrThrow(Buffer.from('hello').toString('base64')).toString()).toBe(
       'hello',
     );
-    // 构造一个"声称"解码后超 100MB 的 base64 长度(不真分配 100MB 字符串
-    // 内容——用 length 估算即拒,这里用足够长的空串填充验证阈值)。
     const oversizedLen = Math.ceil(((REMOTE_IMAGE_MAX_BYTES + 1024) * 4) / 3);
     const oversized = 'A'.repeat(oversizedLen);
     expect(() => decodeDataImageOrThrow(oversized)).toThrow(/\[INVALID_PARAMS\]/);
@@ -151,10 +131,6 @@ describe('mime helpers', () => {
     expect(extForMimeType('application/pdf')).toBe('.png');
   });
 });
-
-// ---------------------------------------------------------------------------
-// handler bodies
-// ---------------------------------------------------------------------------
 
 function makeDeps(overrides: Partial<LightboxMediaDeps> = {}): LightboxMediaDeps {
   return {
@@ -232,8 +208,6 @@ describe('openWithDefaultApp', () => {
 });
 
 describe('saveAs', () => {
-  // Unified previews: PDF/video originals save with their names, while image-only
-  // reading stays closed to binary files and protected symlink targets stay blocked.
   it.each(['report.pdf', 'clip.mp4', 'archive.zip'])(
     'saves the original %s without image decoding',
     async (name) => {
@@ -297,8 +271,6 @@ describe('saveAs', () => {
     expect(deps.writeFile).not.toHaveBeenCalled();
   });
 
-  // #10128: real save handler, minimum canceled/confirmed remote source. The old
-  // handler fetched before offering the dialog; image-only actions must still use their cap.
   it.each([false, true])('offers remote filename before any fetch (canceled=%s)', async (canceled) => {
     const url = buildRemoteMediaUrl({ kind: 'device', deviceId: 'device' },
       'xdt-file://local/?path=' + encodeURIComponent('C:\\clips\\movie.mp4'));
@@ -429,7 +401,6 @@ describe('remote-media source', () => {
       url: 'cindy-remote-media://m/abc/def',
     });
     const written = (deps.writeFile as ReturnType<typeof vi.fn>).mock.calls[0][0] as string;
-    // 生产用 path.join 拼临时路径,win32 下是反斜杠,前缀比较走 normalize。
     expect(written.startsWith(path.normalize('/tmp-dir/'))).toBe(true);
     expect(written.endsWith('.jpg')).toBe(true);
     expect(deps.openPath).toHaveBeenCalledWith(written);
@@ -444,8 +415,8 @@ describe('remote-media source', () => {
     const writes = (deps.writeFile as ReturnType<typeof vi.fn>).mock.calls.map(
       (c) => c[0] as string,
     );
-    expect(writes[0]).toBe(writes[1]); // 同 URL 重开覆盖同一文件
-    expect(writes[2]).not.toBe(writes[0]); // 不同 URL 各自独立
+    expect(writes[0]).toBe(writes[1]);
+    expect(writes[2]).not.toBe(writes[0]);
   });
 
   it('readImageBytes serves http and remote-media, rejects image-cache sources', async () => {
@@ -453,14 +424,13 @@ describe('remote-media source', () => {
     const handlers = createLightboxMediaHandlers(deps);
     const remote = await handlers.readImageBytes({ url: 'cindy-remote-media://m/abc/def' });
     expect(remote.mimeType).toBe('image/jpeg');
-    // xdt-image:// renderer 直读 readCachedImageAsBase64,不走本 IPC。
     await expect(handlers.readImageBytes({ url: 'xdt-image://s/i.png' })).rejects.toThrow(
       /\[INVALID_PARAMS\]/,
     );
   });
 
   it('readImageBytes serves local files with ext-derived mime, no attachment cap', async () => {
-    const deps = makeDeps({ statSize: async () => 50 * 1024 * 1024 }); // 50MB > 附件 30MB 上限
+    const deps = makeDeps({ statSize: async () => 50 * 1024 * 1024 });
     const res = await createLightboxMediaHandlers(deps).readImageBytes({
       url: localFileUrl('/pics/diagram.svg'),
     });
@@ -488,7 +458,6 @@ describe('remote-media source', () => {
         url: localFileUrl('/pics/big.png'),
       }),
     ).rejects.toThrow(/\[INVALID_PARAMS\]/);
-    // 非图片扩展名在 classify 层就被拒(IMAGE_EXTS 白名单)
     await expect(
       createLightboxMediaHandlers(makeDeps()).readImageBytes({
         url: localFileUrl('/pics/data.txt'),

@@ -1,10 +1,3 @@
-/**
- * memory/index.ts
- *
- * Bundle export for the memory tool family. cindy_memoryMcpServer.ts imports
- * from here and registers everything in one go (mirrors scheduler/index.ts).
- */
-
 export { registerMemoryReadTool } from './read.js';
 export { registerMemoryListTool } from './list.js';
 export { registerMemoryWriteTool } from './write.js';

@@ -1,15 +1,3 @@
-/**
- * Shared local-optimistic read state and reconnect replay primitives for both
- * Desktop and Mobile (zero React/Electron/Expo dependencies).
- *
- * Covers three domains with the same account-fenced, monotonic semantics:
- *  1. Chat Server main & thread read cursors (`createChatOptimisticReadStore`)
- *  2. Chat Server personal-mask @mention reads (`createOptimisticMentionReadStore`)
- *  3. Device-Link remote session attention & automation run reads
- *     (`createRemoteAttentionSuppression`, `isRemoteActivitySuppressed`,
- *      `createPendingRemoteReadQueue`)
- */
-
 const CURSOR_RE = /^\d{1,30}$/;
 const MAX_CHAT_READ_ENTRIES = 512;
 const MAX_MENTION_GROUPS = 128;
@@ -49,25 +37,13 @@ export interface ChatReadLike {
 }
 
 export interface ChatOptimisticReadStore {
-  /** Monotonically advances the local optimistic read cursor and marks it pending sync. */
   advance(roomId: string, threadRootId: string | null | undefined, readSeq: string): boolean;
-  /** Reconciles an authoritative server read position for one thread or main timeline. */
   reconcile(roomId: string, threadRootId: string | null | undefined, serverReadSeq: string): void;
-  /** Reconciles an entire snapshot `reads` array from the server. */
   reconcileReads(roomId: string, reads: readonly ChatReadLike[] | undefined): void;
-  /** Returns max(serverReadSeq, optimisticReadSeq) for the current owner. */
   effectiveReadSeq(roomId: string, threadRootId: string | null | undefined, serverReadSeq?: string): string;
-  /**
-   * Overlays higher local optimistic read cursors onto a snapshot's `reads` array.
-   * Preserves `undefined` for legacy servers that omit read state, and returns the
-   * same array reference when nothing changes.
-   */
   overlayReads<T extends ChatReadLike>(roomId: string, reads: readonly T[] | undefined): T[] | undefined;
-  /** Whether any pending unsynced read exists (optionally scoped to one room). */
   hasPending(roomId?: string): boolean;
-  /** Flushes pending reads (optionally for one room); transient failures stay queued. */
   flush(send: ChatOptimisticReadSend, options?: { roomId?: string; ignoreBackoff?: boolean; now?: number }): Promise<void>;
-  /** Drops all optimistic and pending entries for a room (leave / hide / access lost). */
   forgetRoom(roomId: string): void;
   subscribe(listener: () => void): () => void;
   getVersion(): number;
@@ -305,7 +281,6 @@ export function createChatOptimisticReadStore<Owner>(owners: {
           entry.touchedAt = ++touchCounter;
           return;
         }
-        // A newer readSeq arrived while this request was in flight; loop and send the latest.
       }
     } finally {
       entry.inFlight = false;
@@ -369,10 +344,6 @@ export function createChatOptimisticReadStore<Owner>(owners: {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Personal-mask @mention optimistic read queue
-// ---------------------------------------------------------------------------
-
 export interface MentionReadBatch {
   readIds: string[];
   operationId: string;
@@ -381,21 +352,15 @@ export interface MentionReadBatch {
 export type MentionReadSendResult = 'ok' | 'retry' | 'permanent' | 'drop';
 
 export interface OptimisticMentionReadStore {
-  /** Immediately marks `messageIds` as locally read and queues chunked batches with stable operation IDs. */
   acknowledge(groupId: string, messageIds: readonly string[], makeOperationId: () => string): boolean;
-  /** Filters out mentions already acknowledged locally for the current owner. */
   filterUnread<T extends { messageId: string }>(groupId: string, mentions: readonly T[]): T[];
-  /** Prunes locally acknowledged IDs that are no longer pending and either absent from the authoritative list or confirmed before `snapshotVersion`. */
   reconcile(groupId: string, serverMentions: readonly { messageId: string }[], snapshotVersion?: number): void;
-  /** Replays pending batches for a group (in order, preserving operation IDs across retries). */
   flush(
     groupId: string,
     sendBatch: (batch: MentionReadBatch) => Promise<MentionReadSendResult>,
     options?: { includeFailed?: boolean; retryInFlight?: boolean },
   ): Promise<{ progressed: boolean; permanentFailure: boolean }>;
-  /** Whether the group has pending batches awaiting network recovery (or manual retry). */
   hasPending(groupId: string): boolean;
-  /** Whether a permanent (non-transient) failure needs explicit user retry. */
   hasPermanentFailure(groupId: string): boolean;
   forgetGroup(groupId: string): void;
   subscribe(listener: () => void): () => void;
@@ -405,13 +370,9 @@ export interface OptimisticMentionReadStore {
 
 interface MentionGroupState<Owner> {
   owner: Owner;
-  /** IDs hidden from unread mentions locally (pending + recently confirmed until reload drops them). */
   acknowledgedIds: Set<string>;
-  /** Store version at which each non-pending ID was confirmed by the server. */
   confirmedAtVersion: Map<string, number>;
-  /** Ordered batches awaiting delivery; each keeps its original operationId for idempotency. */
   pendingBatches: MentionReadBatch[];
-  /** Batches that failed permanently and were reverted to visible until explicit retry. */
   permanentFailedBatches: MentionReadBatch[];
   inFlight: boolean;
   retryInFlight?: boolean;
@@ -481,7 +442,6 @@ export function createOptimisticMentionReadStore<Owner>(owners: {
       fresh.push(id);
     }
     if (fresh.length === 0) return false;
-    // Prune re-acknowledged IDs from prior permanent failures so fresh retries supersede stale errors.
     if (state.permanentFailedBatches.length > 0) {
       const freshSet = new Set(fresh);
       const remaining: MentionReadBatch[] = [];
@@ -502,7 +462,6 @@ export function createOptimisticMentionReadStore<Owner>(owners: {
         operationId: makeOperationId(),
       });
     }
-    // Bound settled history per group in one pass without ever evicting pending or newly added IDs.
     if (state.acknowledgedIds.size > MAX_MENTION_IDS_PER_GROUP) {
       const protectedIds = new Set<string>(fresh);
       for (const batch of state.pendingBatches) {
@@ -587,7 +546,6 @@ export function createOptimisticMentionReadStore<Owner>(owners: {
       for (const batch of restored) {
         for (const id of batch.readIds) state.acknowledgedIds.add(id);
       }
-      // Preserve any currently in-flight batch at index 0 while queueing restored batches right behind it.
       state.pendingBatches.splice(state.inFlight ? 1 : 0, 0, ...restored);
       emit();
     }
@@ -638,7 +596,6 @@ export function createOptimisticMentionReadStore<Owner>(owners: {
           return { progressed, permanentFailure: true };
         }
         if (state.retryInFlight) continue;
-        // 'retry': keep batch with its original operationId and keep mentions hidden locally.
         return { progressed, permanentFailure: state.permanentFailedBatches.length > 0 };
       }
       return { progressed, permanentFailure: state.permanentFailedBatches.length > 0 };
@@ -685,10 +642,6 @@ export function createOptimisticMentionReadStore<Owner>(owners: {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Device-Link remote session attention & automation run read helpers
-// ---------------------------------------------------------------------------
-
 export type RemoteAttentionReadIntent = 'passive' | 'explicit';
 
 export interface RemoteTerminalActivityLike {
@@ -705,10 +658,6 @@ export interface OptimisticRemoteAttentionSuppression {
   intent: RemoteAttentionReadIntent;
 }
 
-/**
- * Whether `activity` may be optimistically cleared locally under `intent`.
- * Active turns and waiting interactions are never cleared; `error` requires `explicit`.
- */
 export function canOptimisticallyClearRemoteActivity(
   activity: RemoteTerminalActivityLike | null | undefined,
   intent: RemoteAttentionReadIntent,
@@ -733,12 +682,6 @@ export function createRemoteAttentionSuppression(
   };
 }
 
-/**
- * Whether an incoming remote activity payload represents the same terminal unread state
- * that was already acknowledged optimistically locally (so a stale relay replay must not
- * resurrect the dot). Any active phase, cleared attention, phase change, or new turn token
- * returns `false` so the caller drops the suppression and shows the new activity at once.
- */
 export function isRemoteActivitySuppressed(
   incoming: RemoteTerminalActivityLike,
   suppression: OptimisticRemoteAttentionSuppression,
@@ -757,7 +700,6 @@ export interface PendingRemoteAttentionReplay {
   deviceId: string;
   sessionId: string;
   intent: RemoteAttentionReadIntent;
-  /** Incoming-activity epoch captured when the user marked read; changes supersede replay. */
   incomingEpoch?: number;
   receiptVersion?: number;
 }
@@ -766,33 +708,24 @@ export interface PendingRemoteScheduleReadReplay {
   deviceId: string;
   sessionId: string;
   runIds: string[];
-  /** True when an automation task was marked read offline before its unread run IDs were loaded. */
   needsIndexScan: boolean;
   incomingEpoch?: number;
 }
 
 export interface PendingRemoteReadQueue {
-  /** Queues a remote session attention clear for replay on reconnect; merges strongest intent. */
   enqueueAttention(deviceId: string, sessionId: string, intent: RemoteAttentionReadIntent, incomingEpoch?: number, receiptVersion?: number): void;
-  /** Removes a queued attention clear (e.g., settled, superseded by newer turn, or session deleted). */
   clearAttention(deviceId: string, sessionId: string, receiptId?: number): boolean;
   isCurrentAttention(deviceId: string, sessionId: string, receiptId: number): boolean;
-  /** Marks specific automation run IDs optimistically read and optionally queues them for replay. */
   markScheduleRunsRead(
     deviceId: string,
     sessionId: string,
     runIds: readonly string[],
     options?: { pendingReplay?: boolean; needsIndexScan?: boolean; incomingEpoch?: number },
   ): boolean;
-  /** Drops a specific pending run ID after host confirmation (keeps local read until index omits it). */
   confirmScheduleRunRead(deviceId: string, runId: string): void;
-  /** Removes a run ID from both pending and optimistic sets (on permanent non-transient rejection). */
   revertScheduleRunRead(deviceId: string, runId: string): void;
-  /** Returns locally read/pending run IDs for a device so schedule indices hide them immediately. */
   getOptimisticallyReadRunIds(deviceId: string): ReadonlySet<string>;
-  /** Prunes settled run IDs no longer present in the host's authoritative unread set. */
   reconcileDeviceUnreadRuns(deviceId: string, authoritativeUnreadRunIds: ReadonlySet<string>): void;
-  /** Cancels pending attention/index-scan replays when a newer turn/activity arrives for the session. */
   noteSessionSuperseded(deviceId: string, sessionId: string): void;
   getPendingAttention(deviceId: string): PendingRemoteAttentionReplay[];
   getPendingScheduleReads(deviceId: string): PendingRemoteScheduleReadReplay[];
@@ -816,11 +749,8 @@ interface RemoteAttentionQueueItem<Owner> {
 
 interface RemoteScheduleDeviceState<Owner> {
   owner: Owner;
-  /** All run IDs suppressed locally (pending + settled awaiting host index refresh). */
   optimisticRunIds: Set<string>;
-  /** Run IDs still awaiting network `markRunRead` delivery. */
   pendingRunIdsBySession: Map<string, Set<string>>;
-  /** Sessions marked read offline before their schedule index was fetched. */
   pendingIndexScanBySession: Map<string, number | undefined>;
 }
 

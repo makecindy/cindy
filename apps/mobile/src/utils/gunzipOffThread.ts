@@ -3,17 +3,10 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { base64ToUint8Array, decodeGzipBase64TextBounded } from './gzipBase64';
 import { gunzipBase64Worklet, type GunzipWorkletResult } from './gunzipBase64Worklet';
 
-/** Below this a JS worklet runtime hop costs about as much as decoding in place. */
 export const OFF_THREAD_GUNZIP_MIN_BASE64_CHARS = 16 * 1024;
-/**
- * Output-aware twin of the threshold above: repetitive JSON can be a few KB on the wire and
- * hundreds of KB once inflated, which is the case that blocks the JS thread longest.
- */
 export const OFF_THREAD_GUNZIP_MIN_OUTPUT_BYTES = 64 * 1024;
-/** Native zlib on a background queue has minimal JSI overhead compared to pure-JS pako. */
 export const NATIVE_GUNZIP_MIN_BASE64_CHARS = 4 * 1024;
 export const NATIVE_GUNZIP_MIN_OUTPUT_BYTES = 16 * 1024;
-/** Runs are serial, so this also has to cover a short backlog of large results. */
 export const OFF_THREAD_GUNZIP_TIMEOUT_MS = 10_000;
 
 export type OffThreadGunzipFallbackReason =
@@ -28,10 +21,6 @@ type NativeGunzip = (base64: string, maxChars: number) => Promise<string>;
 
 const NATIVE_LIMIT_EXCEEDED_CODE = 'DECOMPRESSED_LIMIT_EXCEEDED';
 
-/**
- * Optional native zlib / GZIPInputStream module shipped in newer builds.
- * Older native binaries return null here and fall through to the JS worklet runtime.
- */
 function loadNativeGunzip(): NativeGunzip | null {
   try {
     const { requireOptionalNativeModule } =
@@ -54,13 +43,10 @@ function isNativeLimitExceededError(error: unknown): boolean {
   return typeof message === 'string' && message.includes(NATIVE_LIMIT_EXCEEDED_CODE);
 }
 
-/** Uses the worklets package every build already ships, so older native binaries stay off-thread too. */
 function createWorkletSchedule(): Schedule | null {
   try {
     const { createWorkletRuntime, scheduleOnRN, scheduleOnRuntime } =
       require('react-native-worklets') as typeof import('react-native-worklets');
-    // react-native-worklets 0.13+ enables an event loop + networking stack by default.
-    // The gunzip runtime only runs pure synchronous inflation, so keep both disabled.
     const runtime = createWorkletRuntime({
       name: 'cindy-gunzip',
       enableEventLoop: false,
@@ -77,11 +63,6 @@ function createWorkletSchedule(): Schedule | null {
   }
 }
 
-/**
- * The gzip trailer ends with ISIZE, the uncompressed length mod 2^32, so the size is known from
- * the last 12 base64 characters without inflating. It only routes the work; the decoder still
- * enforces the real limit, and a lying trailer just picks the other (correct) path.
- */
 export function gzipUncompressedSizeHint(base64: string): number | null {
   if (base64.length < 12 || base64.length % 4 !== 0) return null;
   try {
@@ -173,7 +154,6 @@ export function createOffThreadGunzip(options: {
     let failureReason: OffThreadGunzipFallbackReason = 'worklet-failed';
     const result = await new Promise<GunzipWorkletResult | null>((resolve) => {
       const timer = setTimeout(() => {
-        // A runtime that stopped answering would delay every later result by the full timeout.
         if (schedule === run) schedule = null;
         failureReason = 'worklet-timeout';
         resolve(null);
@@ -195,7 +175,6 @@ export function createOffThreadGunzip(options: {
     }
     if (result?.limitExceeded) throw new RangeError(result.message);
     noteFallback(failureReason);
-    // pako stays the authority: an unexpected failure here must not fail a valid response.
     return onThread(base64, maxChars, true);
   };
 }

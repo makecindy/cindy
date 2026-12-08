@@ -10,10 +10,6 @@ import {
 } from '@cindy/plugin-protocol';
 import { createGhostPageBridge } from '../ghostPageBridge';
 
-// 测试价值：validateGhostManifest 的主视图图标提示须在安装解析后保留，
-// 依据 plugin-security-and-authoring §6 的双解析器契约；既有 icon 用例未覆盖 preferredIcon。
-// 最小输入：mainView.preferredIcon='future-icon'；非字符串应忽略而保留兼容 icon。
-// tier=unit，纯内存解析，无新增资源。单文件实测耗时 1.01s。
 it.each([2, 3])('preserves preferred navigation icons and ignores malformed hints in schema v%s', schemaVersion => {
   const base = {
     schemaVersion, minCindyVersion: '0.1.61', id: 'icon-hint', name: 'Icon hint',
@@ -33,7 +29,6 @@ it.each([2, 3])('preserves preferred navigation icons and ignores malformed hint
   }
 });
 
-// Host groups are separate install permissions; unknown groups never become permissions.
 it('validates and projects each host tool group independently in both manifest readers', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'host-tools', name: 'Host tools', version: '1.0.0', entry: 'main.js' };
   const agent = { hostTools: ['history', 'scheduler', 'terminal', 'future-group'] };
@@ -47,14 +42,10 @@ it('validates and projects each host tool group independently in both manifest r
   if (!before.ok || !after.ok) throw new Error('invalid fixture');
   expect(ghostPermissionItems(after.manifest).filter(item => item.key.startsWith('agent:host-tools:')).map(item => item.key))
     .toEqual(['agent:host-tools:history', 'agent:host-tools:scheduler', 'agent:host-tools:terminal']);
-  // A command-capable plugin must not be described as unable to access local files.
   expect(ghostPermissionItems(after.manifest).find(item => item.kind === 'code')?.detailKey).toBe('codeDetailTerminal');
   expect(diffGhostPermissionItems(before.manifest, after.manifest).added.map(item => item.key)).toEqual(['agent:host-tools:scheduler', 'agent:host-tools:terminal', 'code']);
 });
 
-// User decision 2026-11-18: `imEntrance` only lists a plugin on the IM bots page. Both manifest readers
-// must agree, it needs the task/target declarations it relies on, and adding it in an update must not
-// add a permission prompt (existing installs keep working). Minimal inputs: with/without tasks+targets.
 it('accepts imEntrance only with tasks and targets, in both readers, without a new permission', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'im-plugin', name: 'IM plugin', version: '1.0.0', entry: 'main.js',
     agent: { tasks: true, targets: true } };
@@ -64,7 +55,6 @@ it('accepts imEntrance only with tasks and targets, in both readers, without a n
       expect(validate({ ...base, ...invalid }).ok).toBe(false);
   }
   for (const validate of [validateInstalledGhostManifest, validateStoredGhostManifest, validateStoredProtocolManifest]) {
-    // PR #11208 unit regression: former extension values survive stored validation.
     const historical = { internal: 'legacy' };
     expect(validate({ ...base, imEntrance: historical })).toMatchObject({ ok: true, manifest: { imEntrance: historical } });
     expect(validate({ ...base, imEntrance: true, agent: { tasks: true } })).toMatchObject({ ok: true, manifest: { imEntrance: true } });
@@ -76,9 +66,6 @@ it('accepts imEntrance only with tasks and targets, in both readers, without a n
   expect(diffGhostPermissionItems(before.manifest, after.manifest).added).toEqual([]);
 });
 
-// 测试价值：协议正本与 Desktop 镜像对网络凭证预算必须同步（plugin-security §6）；
-// 网页搜索插件接入第 5 个自备 provider 时靠这次上限调整放行。
-// 最小输入：同一清单分别声明 4/6/7 条 secrets；tier=unit，纯内存解析。
 it('keeps the Desktop and protocol network secret budgets in sync', () => {
   const secrets = (count: number) => Array.from({ length: count }, (_, index) => ({
     key: `provider_key_${index}`,
@@ -99,7 +86,6 @@ it('keeps the Desktop and protocol network secret budgets in sync', () => {
   expect(validateProtocolManifest(over)).toMatchObject({ ok: false, reason: expect.stringContaining('1–6 条') });
 });
 
-// 第23项：HTTPS 域名旧批准不能变成 HTTP 或自定义端口批准；双 validator 与权限 diff 共用真实入口。
 it('keeps exact-origin network permissions separate from existing HTTPS domain approvals', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'local-service', name: 'Local service', version: '1.0.0', kind: 'chip', entry: 'main.js' };
   const oldNetwork = { hosts: ['*.example.com'] }, newNetwork = { hosts: ['http://api.example.com', 'https://api.example.com:8443'] };
@@ -174,7 +160,6 @@ import {
   type InstalledGhost,
 } from '../ghost';
 
-// Unit: mirror the protocol's stored compatibility at the Desktop production readers.
 it.each([{}, [], ['rerank', 'rerank'], [42]])('keeps old capabilities beside malformed historical model APIs %j', models => {
   const raw = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'example', name: 'Example',
     version: '1', kind: 'chip', entry: 'main.js', cindy: { image: ['generate'], models } };
@@ -190,10 +175,7 @@ it.each([{}, [], ['rerank', 'rerank'], [42]])('keeps old capabilities beside mal
   }
 });
 
-// Unit: runtime projection follows installation authority; display projections stay read-only.
 describe('installed Host UI', () => {
-  // Unit: an accepted installation grants the current manifest, including old
-  // receipts without per-Host grants; legacy page approval remains independent.
   it.each([undefined, [], ['obsolete-token']])('uses the installed manifest without a separate Host grant: %j', approvedHostUi => {
     const manifest = { schemaVersion: 3, id: 'example', name: 'Example', version: '1', kind: 'chip', entry: 'main.js',
       tools: [{ name: 'lookup', description: 'Lookup' }], mcpApps: { host: {
@@ -216,8 +198,6 @@ describe('installed Host UI', () => {
         contributions: [{ id: 'future', title: 'Future', position: 'future.slot', tool: 'lookup' }] } },
     } })).toBeUndefined();
   });
-  // Unit, #9987 compatibility: exercise the real installed-reader and receipt,
-  // which the protocol-only tests cannot cover. Invalid new fields stay inert.
   it('retains installed legacy entries beside invalid historical extensions', () => {
     const host: GhostHostUi = { contributions: [{ id: 'old', title: 'Toolbar', position: 'composer.toolbar', tool: 'help' }],
       commands: [{ id: 'open', title: 'Command', tool: 'help', shortcut: 'Mod+Shift+H' }] };
@@ -259,7 +239,6 @@ describe('installed Host UI', () => {
   });
 });
 
-/** 一份全绿的清单基底(意识唯一形态:芯片,2026-07-12 单形态定案),单点破坏它来测各字段规则。 */
 function goodManifest(): Record<string, unknown> {
   return {
     schemaVersion: 2,
@@ -273,7 +252,6 @@ function goodManifest(): Record<string, unknown> {
   };
 }
 
-// The account gate follows declared services, not the author's chosen name (unit).
 describe('plugin account service requirements', () => {
   it('keeps direct and BYOK plugins usable regardless of the name', () => {
     for (const id of ['cindy-art', 'xd-feishu', 'ordinary']) {
@@ -292,7 +270,6 @@ describe('plugin account service requirements', () => {
   });
 });
 
-/** 一份全绿的芯片型清单基底。 */
 function goodChipManifest(): Record<string, unknown> {
   return {
     schemaVersion: 2,
@@ -396,7 +373,7 @@ describe('ghost · 清单校验', () => {
     const manifest = (v as { ok: true; manifest: GhostManifest }).manifest;
     const expected = goodManifest();
     delete expected.slots;
-    expect(manifest).toEqual(expected); // 未知字段与 v2 slots 被丢弃
+    expect(manifest).toEqual(expected);
   });
 
   it('panel 可省略(slots 不含 panel 时)', () => {
@@ -444,11 +421,9 @@ describe('ghost · 清单校验', () => {
 
   it('kind 只认 chip;declaration 已移除(2026-07-12 单形态定案)', () => {
     expect(validateGhostManifest({ ...goodManifest(), kind: 'plugin' }).ok).toBe(false);
-    // v2 清单标 kind: declaration → 拒,错误话术点明形态已移除
     const declV2 = validateGhostManifest({ ...goodManifest(), kind: 'declaration' });
     expect(declV2.ok).toBe(false);
     expect(!declV2.ok && declV2.reason).toContain('chip');
-    // 完整的老声明型清单(v1 + declaration + 静态 body 面板)→ 拒
     const legacy = validateGhostManifest({
       schemaVersion: 1,
       id: 'legacy',
@@ -464,7 +439,6 @@ describe('ghost · 清单校验', () => {
     const withPanel = (panel: Record<string, unknown>) =>
       validateGhostManifest({ ...goodManifest(), panel: { html: 'panel.html', ...panel } });
     expect(validateGhostManifest({ ...goodManifest(), panel: 'not-object' }).ok).toBe(false);
-    // html 必填(declaration 时代的静态 body 面板已随单形态定案移除)
     expect(validateGhostManifest({ ...goodManifest(), panel: { title: 'X' } }).ok).toBe(false);
     expect(
       validateGhostManifest({ ...goodManifest(), panel: { title: 'X', body: '正文' } }).ok,
@@ -476,17 +450,14 @@ describe('ghost · 清单校验', () => {
     expect(withPanel({ minWidth: Number.NaN }).ok).toBe(false);
     expect(withPanel({ defaultFraction: 0.04 }).ok).toBe(false);
     expect(withPanel({ defaultFraction: 0.81 }).ok).toBe(false);
-    // 边界值本身合法
     expect(withPanel({ minWidth: 120, defaultFraction: 0.05 }).ok).toBe(true);
     expect(withPanel({ minWidth: 1200, defaultFraction: 0.8 }).ok).toBe(true);
-    // 只有 html 的 panel 合法(其余字段可选)
     expect(withPanel({}).ok).toBe(true);
   });
 
   it('panel.systemButtons:标准头系统按钮开关 —— 布尔白名单键,tab 形态拒装', () => {
     const withPanel = (panel: Record<string, unknown>) =>
       validateGhostManifest({ ...goodManifest(), panel: { html: 'panel.html', ...panel } });
-    // 合法:关掉 maximize / detach / 空对象(= 全默认) / 显式 true / 双键并存
     const off = withPanel({ systemButtons: { maximize: false } });
     expect(
       off.ok && (off as { ok: true; manifest: GhostManifest }).manifest.panel?.systemButtons,
@@ -516,7 +487,6 @@ describe('ghost · 清单校验', () => {
     ).toEqual({ maximize: false, detach: false, minimize: false });
     expect(withPanel({ systemButtons: {} }).ok).toBe(true);
     expect(withPanel({ systemButtons: { maximize: true, detach: true } }).ok).toBe(true);
-    // 已知按钮校验类型，未知按钮仅保留声明。
     expect(withPanel({ systemButtons: 'off' }).ok).toBe(false);
     expect(withPanel({ systemButtons: { refresh: false } })).toMatchObject({
       ok: true, manifest: { panel: { systemButtons: { refresh: false } } },
@@ -525,9 +495,7 @@ describe('ghost · 清单校验', () => {
     expect(withPanel({ systemButtons: { detach: 0 } }).ok).toBe(false);
     expect(withPanel({ systemButtons: { minimize: 0 } }).ok).toBe(false);
     expect(withPanel({ position: 'tab', systemButtons: { minimize: false } }).ok).toBe(false);
-    // 页签形态没有标准头:声明即拒(与 minWidth/defaultFraction 同款语义)
     expect(withPanel({ position: 'tab', systemButtons: { maximize: false } }).ok).toBe(false);
-    // 缺省(不声明)不产出字段
     const plain = withPanel({});
     expect(
       plain.ok && (plain as { ok: true; manifest: GhostManifest }).manifest.panel?.systemButtons,
@@ -786,7 +754,6 @@ describe('ghost · 清单校验', () => {
     expect(ghostLocalePathFor(parsed.manifest, 'zh-CN')).toBe('locales/en.json');
     expect(ghostLocalePathFor(parsed.manifest, 'zh-TW')).toBe('locales/zh-TW.json');
     expect(ghostLocalePathFor(parsed.manifest, 'zh-Hant-x-lzh')).toBe('locales/zh-TW.json');
-    // No simplified Chinese resource: its classical edition still falls back to English.
     expect(ghostLocalePathFor(parsed.manifest, 'zh-Hans-x-lzh')).toBe('locales/en.json');
     expect(ghostLocalePathFor(parsed.manifest, 'fr')).toBe('locales/fr.json');
     expect(ghostLocalePathFor(parsed.manifest, 'fr-FR')).toBe('locales/en.json');
@@ -795,8 +762,6 @@ describe('ghost · 清单校验', () => {
     expect(withGhostResolvedLocale(parsed.manifest, 'fr-FR').resolvedLocale).toBe('en');
   });
 
-  // PR #8210: both plugin context transports must resolve classical UI locales to authored resources.
-  // Unit: the production context builder preserves the legacy field while exposing a modern uiLocale.
   it.each([
     ['zh-Hant-x-lzh', 'zh-TW'],
     ['zh-Hans-x-lzh', 'zh-CN'],
@@ -900,8 +865,6 @@ describe('ghost · 清单校验', () => {
         { name: 'beta', description: 'Localized beta' },
       ],
     });
-    // 部分翻译是合法状态:只翻 alpha 的 description(不翻参数、不翻 beta),
-    // 缺失条目解析时回退原文。
     const partial = validateGhostManifestLocaleResource(
       {
         name: 'Partial',
@@ -927,7 +890,6 @@ describe('ghost · 清单校验', () => {
         { name: 'beta', description: 'Base beta' },
       ],
     });
-    // 连 name 都可以省:空对象 locale 合法,解析后与原 manifest 恒等。
     const empty = validateGhostManifestLocaleResource({}, parsed.manifest);
     expect(empty.ok).toBe(true);
     if (!empty.ok) return;
@@ -938,7 +900,6 @@ describe('ghost · 清单校验', () => {
         { name: 'beta', description: 'Base beta' },
       ],
     });
-    // 参数翻译允许只覆盖部分 pointer,未覆盖的回退。
     const partialParams = validateGhostManifestLocaleResource(
       {
         tools: {
@@ -971,7 +932,6 @@ describe('ghost · 清单校验', () => {
         { name: 'beta', description: 'Base beta' },
       ],
     });
-    // 翻译错位仍是硬错误:未知工具 / 未知 pointer / 未知字段 / 提供了条目却缺 description。
     expect(
       validateGhostManifestLocaleResource(
         {
@@ -1018,13 +978,6 @@ describe('ghost · 清单校验', () => {
     ).toBe(false);
   });
 
-  // 依据: RFC 6901 JSON Pointer 寻址与 validateGhostManifestLocaleResource / resolveGhostManifestLocale
-  // 的全量 schema 关键字遍历契约(GLOBAL-54SD-M26R 性能优化回归保护)。
-  // 覆盖缺口: 既有单测仅覆盖 properties 与 oneOf,未覆盖全部 MAP / SINGLE / ARRAY 关键字、
-  // 布尔/空子节点跳过、以及含 `~` / `/` / `~/` 组合键的转义与顺序不变量。
-  // 最小失败输入: 含 `'a~b/c~1'` 属性键(先 `/` 后 `~` 会二次转义)、或漏遍历任一关键字类别、
-  // 或 `additionalProperties: false` 误收集为可本地化节点、或 `title`/`description` 字段越界误放行。
-  // Tier: unit
   it('locale schema 校验与解析完整覆盖 MAP/SINGLE/ARRAY 关键字、非对象子节点与 ~/ 转义', () => {
     const parsed = validateGhostManifest({
       schemaVersion: 3,
@@ -1165,7 +1118,6 @@ describe('ghost · 清单校验', () => {
       allOf: [],
     });
 
-    // 错误路径等价校验: 未转义 `/`、字段越界(原节点无 title 却传 title)、以及无文案 schema 传 parameters 均按原口径拒绝。
     expect(
       validateGhostManifestLocaleResource(
         {
@@ -1331,7 +1283,6 @@ describe('ghost · 清单校验', () => {
         ],
       },
     });
-    // 只翻面板标题、不翻凭证/连接/kv 也合法,缺失标签回退原文。
     const panelOnly = validateGhostManifestLocaleResource(
       {
         name: 'Partial labels',
@@ -1359,7 +1310,6 @@ describe('ghost · 清单校验', () => {
         { ...parsed.manifest, mainView: { html: 'main-view.html' } },
       ),
     ).toMatchObject({ ok: false, reason: expect.stringContaining('mainView.title') });
-    // 提供的标签条目 label 必填、hint 可省(缺 hint 回退原文);未知 key 仍拒。
     const labelNoHint = validateGhostManifestLocaleResource(
       {
         network: { secrets: { api_key: { label: 'Localized API key' } } },
@@ -1439,7 +1389,6 @@ describe('ghost · 清单校验', () => {
     expect(chip.ok && (chip as { ok: true; manifest: GhostManifest }).manifest.icon).toBe(
       'icon.webp',
     );
-    // 大小写不敏感的扩展名
     expect(validateGhostManifest({ ...goodManifest(), icon: 'ICON.PNG' }).ok).toBe(true);
     for (const icon of ['../evil.png', '/abs.png', 'a\\b.png', 'icon.svg', 'icon.js', 'icon', 42]) {
       expect(validateGhostManifest({ ...goodManifest(), icon }).ok, String(icon)).toBe(false);
@@ -1470,9 +1419,7 @@ describe('ghost · 清单校验', () => {
       ok: false,
       reason: 'tools[].parameters 过大(上限 16KB)',
     });
-    // 升级前按 UTF-16 长度装入的多字节 schema,读取安装快照时不能因口径收紧失效。
     expect(validateInstalledGhostManifest(withParameters(overLimit)).ok).toBe(true);
-    // #7408: stored releases get only parameter-size compatibility, not relaxed agent declarations.
     expect(validateStoredGhostManifest(withParameters(overLimit)).ok).toBe(true);
     expect(validateStoredGhostManifest({
       ...withParameters(overLimit), agent: { tasks: 'historical' },
@@ -1513,7 +1460,6 @@ describe('ghost · Manifest v3 直接能力声明', () => {
     expect(result.manifest.notify).toBe(true);
     expect(result.manifest.library).toBe(true);
     expect(ghostPermissionItems(result.manifest).map((item) => item.key)).toContain('library');
-    // form 是独立权限项:已装插件新增表单弹窗时,更新的扩权确认要能拦下。
     expect(result.manifest.form).toBe(true);
     expect(ghostPermissionItems(result.manifest).map((item) => item.key)).toContain('form');
     expect(result.manifest.futureCapability).toEqual({ mode: 'example' });
@@ -1680,7 +1626,6 @@ describe('ghost · 芯片型清单(schemaVersion 2)', () => {
     if (!all.ok) return;
     expect(all.manifest.agent).toEqual({ background: true, errand: true, schedule: true });
 
-    // 扩权复核必须看得见它:只加 schedule 的更新,added 恰好是这一项。
     const userActionOnly = validateGhostManifest({
       ...goodChipManifest(),
       slots: ['panel', 'agent'],
@@ -1691,7 +1636,6 @@ describe('ghost · 芯片型清单(schemaVersion 2)', () => {
     expect(diff.added.map((item) => item.key)).toEqual(['agent:schedule']);
     expect(diff.removed).toHaveLength(0);
 
-    // schedule: false 且其余非 true = 详单没意义,拒(应省略字段)。
     expect(
       validateGhostManifest({
         ...goodChipManifest(),
@@ -1699,7 +1643,6 @@ describe('ghost · 芯片型清单(schemaVersion 2)', () => {
         agent: { schedule: false },
       }).ok,
     ).toBe(false);
-    // schedule 非布尔 → 拒。
     expect(
       validateGhostManifest({
         ...goodChipManifest(),
@@ -1710,9 +1653,6 @@ describe('ghost · 芯片型清单(schemaVersion 2)', () => {
   });
 
   it('存量兼容红线:不声明 agent.schedule 的清单,权限项与内容键逐字不变', () => {
-    // 这条钉的是仓规红线(plugin-security-and-authoring.md §5):用户升级客户端后
-    // 什么都不做,已装插件必须照旧可用 —— 不能因为新增了 schedule 加档,就让任何
-    // 老清单多出/少掉一项权限或内容键(那会触发扩权复核、要求用户重新确认)。
     for (const agentNeeds of [undefined, { background: true }, { errand: true }]) {
       const result = validateGhostManifest({
         ...goodChipManifest(),
@@ -1789,7 +1729,6 @@ describe('ghost · 芯片型清单(schemaVersion 2)', () => {
       expect.arrayContaining(['agent:user-action', 'agent:background', 'agent:errand']),
     );
 
-    // errand: false 与 background 双双非 true = 详单没意义,拒(应省略字段)。
     expect(
       validateGhostManifest({
         ...goodChipManifest(),
@@ -1797,7 +1736,6 @@ describe('ghost · 芯片型清单(schemaVersion 2)', () => {
         agent: { errand: false },
       }).ok,
     ).toBe(false);
-    // errand 非布尔 → 拒。
     expect(
       validateGhostManifest({
         ...goodChipManifest(),
@@ -2012,17 +1950,13 @@ describe('ghost · 芯片型清单(schemaVersion 2)', () => {
   it('工具详单必须有 tool 槽；空槽按零能力兼容；名/描述/条数校验', () => {
     const withTools = (slots: string[], tools: unknown) =>
       validateGhostManifest({ ...goodChipManifest(), slots, tools });
-    // 旧包只写 tool 槽但没有详单，可以安装，运行时不获得工具能力。
     const emptyTool = validateGhostManifest({ ...goodChipManifest(), slots: ['panel', 'tool'] });
     expect(emptyTool.ok).toBe(true);
     if (emptyTool.ok) expect(emptyTool.manifest.tools).toBeUndefined();
-    // 有详单仍必须有对应槽。
     expect(withTools(['panel'], [{ name: 'x', description: 'y' }]).ok).toBe(false);
-    // 合法
     expect(withTools(['panel', 'tool'], [{ name: 'gen_image', description: '生成图片' }]).ok).toBe(
       true,
     );
-    // 名字非法 / 重名 / 描述空 / 超 48 条
     expect(withTools(['panel', 'tool'], [{ name: 'Bad', description: 'y' }]).ok).toBe(false);
     expect(
       withTools(
@@ -2207,9 +2141,7 @@ describe('ghost · 芯片型清单(schemaVersion 2)', () => {
   });
 
   it('panel.html 与 panel 槽必须成对出现', () => {
-    // 有 html 无 panel 槽
     expect(validateGhostManifest({ ...goodChipManifest(), slots: ['model'] }).ok).toBe(false);
-    // 有 panel 槽无 html
     const noHtml = goodChipManifest();
     (noHtml.panel as Record<string, unknown>).html = undefined;
     delete (noHtml.panel as Record<string, unknown>).html;
@@ -2317,7 +2249,6 @@ describe('ghost · 芯片型清单(schemaVersion 2)', () => {
     expect(validateGhostManifest({ ...chipWithTool(), command: 'a b' }).ok).toBe(false);
     expect(validateGhostManifest({ ...chipWithTool(), command: 'a/b' }).ok).toBe(false);
     expect(validateGhostManifest({ ...chipWithTool(), command: 'x'.repeat(33) }).ok).toBe(false);
-    // 没有工具的指令无事可做
     expect(validateGhostManifest({ ...goodChipManifest(), command: '画图' }).ok).toBe(false);
   });
 
@@ -2401,8 +2332,6 @@ describe('ghost · cindy 能力详单校验(字段旧名 model 别名兼容)', (
     }
   });
 
-  // #784:media 类目落位必须独立成键——曾经的 `else cindy.video = …` 兜底
-  // 分支会把新类目的动作静默塞进 video,校验层还照样放行。
   it('media 类目落进 cindy.media,不串到 video', () => {
     const v = validateGhostManifest(chipWithModel({ media: ['deposit'] }));
     expect(v.ok, JSON.stringify(v)).toBe(true);
@@ -2422,8 +2351,6 @@ describe('ghost · cindy 能力详单校验(字段旧名 model 别名兼容)', (
     });
   });
 
-  // 2026-07-31 快问快答:text 类目独立落位(同 #784 的落位纪律),权限清单
-  // 单独成行(cindy:text.oneshot,带固定说明)。
   it('text 类目落进 cindy.text,并生成 cindy:text.oneshot 权限行', () => {
     const v = validateGhostManifest(chipWithModel({ text: ['oneshot'] }));
     expect(v.ok, JSON.stringify(v)).toBe(true);
@@ -2443,8 +2370,6 @@ describe('ghost · cindy 能力详单校验(字段旧名 model 别名兼容)', (
     );
   });
 
-  // 2026-08-04 文本转向量:embed 类目独立落位(同 #784 的落位纪律),权限清单
-  // 单独成行,说明里插值单次条数上限(常量单源,四份 locale 自动跟随)。
   it('embed 类目落进 cindy.embed,并生成带条数上限的 cindy:embed.text 权限行', () => {
     const v = validateGhostManifest(chipWithModel({ embed: ['text'] }));
     expect(v.ok, JSON.stringify(v)).toBe(true);
@@ -2513,8 +2438,6 @@ describe('ghost · cindy 能力详单校验(字段旧名 model 别名兼容)', (
     );
   });
 
-  // 2026-08-05:oneshotModel 快问快答偏好模型(标量意图键,不是类目;
-  // 必须与 text.oneshot 成对;权限行说明换带模型版本,装入即知情)。
   it('oneshotModel 合法声明:落 cindy.oneshotModel,权限行说明带模型', () => {
     const v = validateGhostManifest(
       chipWithModel({ text: ['oneshot'], oneshotModel: 'codex/gpt-5.5' }),
@@ -2553,9 +2476,6 @@ describe('ghost · cindy 能力详单校验(字段旧名 model 别名兼容)', (
     }
   });
 
-  // 2026-08-05 review:权限指纹必须含 detailKey/detailArgs——同一 key 的固定说明
-  // 随声明变(新增/改/删 oneshotModel),只看 key+detail 会把变化漏判成"权限面
-  // 没变",更新时用户看不到重新确认。
   it('oneshotModel 新增/变更/移除都算权限面变化(diff/基线/未审三条路径)', () => {
     const plain = validateGhostManifest(chipWithModel({ text: ['oneshot'] }));
     const declared = validateGhostManifest(
@@ -2566,7 +2486,6 @@ describe('ghost · cindy 能力详单校验(字段旧名 model 别名兼容)', (
     );
     if (!plain.ok || !declared.ok || !declared2.ok) throw new Error('fixture 应合法');
 
-    // 新增声明:diff 标 added+removed(key 同、说明变),基线不同,未审列出。
     const addDiff = diffGhostPermissionItems(plain.manifest, declared.manifest);
     expect(addDiff.added.map((i) => i.key)).toEqual(['cindy:text.oneshot']);
     expect(addDiff.removed.map((i) => i.key)).toEqual(['cindy:text.oneshot']);
@@ -2579,17 +2498,14 @@ describe('ghost · cindy 能力详单校验(字段旧名 model 别名兼容)', (
       ),
     ).toEqual(['cindy:text.oneshot']);
 
-    // 改模型:同样算变化。
     expect(
       diffGhostPermissionItems(declared.manifest, declared2.manifest).added.map((i) => i.key),
     ).toEqual(['cindy:text.oneshot']);
 
-    // 移除声明:同样算变化。
     expect(
       diffGhostPermissionItems(declared.manifest, plain.manifest).added.map((i) => i.key),
     ).toEqual(['cindy:text.oneshot']);
 
-    // 声明原样:三条路径都认为无变化。
     const same = validateGhostManifest(
       chipWithModel({ text: ['oneshot'], oneshotModel: 'codex/gpt-5.5' }),
     );
@@ -2643,8 +2559,6 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     ...extra,
   });
 
-  // Unit / installation disclosure: the new content topic needs its own visible
-  // capability row; the legacy turn-only manifest must retain its original row.
   it('discloses tool execution content separately while retaining legacy topic permissions', () => {
     const result = validateGhostManifest(withSub({ topics: ['turn', 'tool-execution'] }));
     expect(result.ok).toBe(true);
@@ -2663,8 +2577,6 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     if (r.ok) expect(r.manifest.subscribe).toEqual({ topics: ['turn', 'session', 'activity'] });
   });
 
-  // Installation disclosure: applying to every task of this computer is its own permission row,
-  // shown only when the manifest declares it, and only pure optimisation controls may declare it.
   it('defaultOn 只接受纯优化节点,并单列一项权限', () => {
     const hooks = ['will-model-request', 'did-tool-result'];
     const result = validateGhostManifest(withSub({ hooks, defaultOn: true }));
@@ -2681,9 +2593,6 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     expect(plain.ok && ghostPermissionItems(plain.manifest).some(item => item.key === 'runtime-default-on')).toBe(false);
   });
 
-  // Compatibility: Hosts that predate this field never validated it, so installed snapshots may
-  // carry `defaultOn: false` or a non-optimisation hook set. Such a snapshot must keep every other
-  // capability and merely lose default-on; only newly installed packages are rejected.
   it('installed snapshots keep a historical defaultOn declaration usable but never default-on', () => {
     const hooks = ['will-model-request', 'did-tool-result'];
     for (const subscribe of [
@@ -2732,7 +2641,7 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     expect(validateGhostManifest(withSub({ topics: ['turn', 'turn'] })).ok).toBe(false);
     expect(validateGhostManifest({ ...goodManifest(), subscribe: { topics: ['turn'] } }).ok).toBe(
       false,
-    ); // slots 没含 subscribe
+    );
   });
 
   it('有槽无详单允许装入(零事件,老包语义)', () => {
@@ -2764,7 +2673,6 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     expect(turnOnly.ok && withActivity.ok && turnAndSession.ok).toBe(true);
     if (!turnOnly.ok || !withActivity.ok || !turnAndSession.ok) return;
 
-    // activity 是独立一项(带自己的 label/detail),不并进固定的 subscribe:topics。
     expect(ghostPermissionItems(withActivity.manifest).map((i) => i.key)).toContain(
       'subscribe:topics:activity',
     );
@@ -2774,17 +2682,14 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
       ),
     ).toMatchObject({ labelKey: 'subscribeActivity', detailKey: 'subscribeActivityDetail' });
 
-    // 存量插件更新时新增 activity 必须被权限扩张检测抓到(plugin-market 要求复核)。
     const added = diffGhostPermissionItems(turnOnly.manifest, withActivity.manifest).added;
     expect(added.map((i) => i.key)).toEqual(['subscribe:topics:activity']);
 
-    // 只动 turn / session 的存量插件权限清单不 churn(批准状态不受影响)。
     expect(diffGhostPermissionItems(turnOnly.manifest, turnAndSession.manifest).added).toEqual([]);
     expect(
       ghostPermissionItems(turnAndSession.manifest).filter((i) => i.kind === 'subscribe'),
     ).toEqual(ghostPermissionItems(turnOnly.manifest).filter((i) => i.kind === 'subscribe'));
 
-    // 取消订阅 activity 应报为 removed。
     expect(
       diffGhostPermissionItems(withActivity.manifest, turnOnly.manifest).removed.map((i) => i.key),
     ).toEqual(['subscribe:topics:activity']);
@@ -2797,7 +2702,6 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     const keys = ghostPermissionItems(activityOnly.manifest)
       .filter((i) => i.kind === 'subscribe')
       .map((i) => i.key);
-    // 网关不会给它投 turn / session,所以固定的 subscribe:topics 一行不该出现。
     expect(keys).toEqual(['subscribe:topics:activity']);
   });
 
@@ -2827,7 +2731,7 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
 
   it('will-assistant-message:出口钩子合法(继承 resident 要求),单列一档权限行', () => {
     const noResident = validateGhostManifest(withSub({ hooks: ['will-assistant-message'] }));
-    expect(noResident.ok).toBe(false); // resident 要求 key 在 hooks 非空,自动覆盖新钩子
+    expect(noResident.ok).toBe(false);
 
     const both = validateGhostManifest(
       withSub({ hooks: ['will-user-message', 'will-assistant-message'] }, { launch: 'resident' }),
@@ -2835,14 +2739,12 @@ describe('ghost · subscribe 订阅详单校验(卡槽①,2026-07-12)', () => {
     expect(both.ok).toBe(true);
     if (both.ok) {
       const items = ghostPermissionItems(both.manifest);
-      // 两个钩点各一行,都在最顶(拦截最重),入口在出口之前。
       expect(items[0]).toMatchObject({ key: 'subscribe:hooks', labelKey: 'subscribeHooks' });
       expect(items[1]).toMatchObject({
         key: 'subscribe:hooks:assistant',
         labelKey: 'subscribeAssistantReply',
       });
     }
-    // 只声明出口钩子:只出该行,不误带入口行。
     const outOnly = validateGhostManifest(
       withSub({ hooks: ['will-assistant-message'] }, { launch: 'resident' }),
     );
@@ -2883,13 +2785,6 @@ describe('ghost · panel.position 校验', () => {
     expect(validateGhostManifest(withPos('center')).ok).toBe(false);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:validateGhostManifest 对 mainView.open / side 的校验;可观察的是
-  //   合法组合原样保留、open 野值拒、side 在 open 非 sidebar 时拒(规则 9 不静默忽略)。
-  // - Bug / 规则依据:插件可声明左侧栏入口的默认打开方式(页签组模型第三阶段)。
-  // - 现有覆盖缺口:mainView 此前只有 html / title / icon 用例。
-  // - 最小失败输入:{ open: 'sidebar', side: 'left' }。
-  // - tier:unit。
   it('mainView.open / side:合法组合保留,open 野值与 open 非 sidebar 时的 side 都拒', () => {
     const withView = (mainView: Record<string, unknown>) => ({
       ...goodChipManifest(),
@@ -2909,7 +2804,6 @@ describe('ghost · panel.position 校验', () => {
     expect(validateGhostManifest(withView({ open: 'page', side: 'left' })).ok).toBe(false);
     expect(validateGhostManifest(withView({ side: 'left' })).ok).toBe(false);
     expect(validateGhostManifest(withView({ open: 'sidebar', side: 'middle' })).ok).toBe(false);
-    // multiple:只接受字面量 true(缺省单实例,主机互斥整页与页签)。
     expect(validateGhostManifest(withView({ multiple: true }))).toMatchObject({
       ok: true,
       manifest: { mainView: { multiple: true } },
@@ -2918,11 +2812,6 @@ describe('ghost · panel.position 校验', () => {
     expect(validateGhostManifest(withView({ multiple: 'yes' })).ok).toBe(false);
   });
 
-  // - 生产入口与可观察结果:validateGhostManifest / 本地化 / 入口白名单 / 权限差异对 taskView 的处理。
-  // - Bug / 规则依据:插件可声明跟对话的任务页(按任务存在右侧栏,随任务切换)。
-  // - 现有覆盖缺口:taskView 是新字段。
-  // - 最小失败输入:taskView.html 缺失、与 slot 不成对。
-  // - tier:unit。
   it('taskView:合法声明保留并放行入口、本地化标题、作为新增能力;html 缺失或与槽不成对都拒', () => {
     const withTask = (taskView: unknown, slots = ['panel', 'task-view']) => ({
       ...goodChipManifest(),
@@ -2940,7 +2829,6 @@ describe('ghost · panel.position 校验', () => {
     const locale = validateGhostManifestLocaleResource({ taskView: { title: 'Simulator' } }, ok.manifest);
     expect(locale.ok && resolveGhostManifestLocale(ok.manifest, locale.resource).taskView?.title).toBe('Simulator');
 
-    // 声明任务页 + node + 回环预览的插件,其页面可嵌入自己的本机画面;缺 node 就不行。
     const embed = { ...ok.manifest, node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' as const }, preview: { hosts: ['127.0.0.1'] } };
     expect(ghostPanelLoopbackEmbedAllowed({ ...embed, panel: undefined })).toBe(true);
     expect(ghostPanelLoopbackEmbedAllowed({ ...embed, panel: undefined, node: undefined })).toBe(false);
@@ -2957,7 +2845,6 @@ describe('ghost · panel.position 校验', () => {
     });
     expect(tab.ok && tab.manifest.panel?.position).toBe('tab');
 
-    // 页签没有拖缝宽度语义:带停靠专属字段必须明确拒绝,不静默忽略(规则 9)。
     for (const extra of [
       { minWidth: 240 },
       { defaultFraction: 0.2 },
@@ -3015,8 +2902,6 @@ describe('ghost · cindy 详单 video 类目', () => {
     if (future.ok) expect(ghostPermissionItems(future.manifest).filter((item) => item.kind === 'cindy')).toEqual([]);
   });
 
-  // #784:寄存是唯一"不花钱就写用户媒体库"的能力,确认框必须单独列一行,
-  // 并带上主机固定说明(内含字节上限,由常量插值,不在 locale 里写死数字)。
   it('权限清单推导:media.deposit 单独成行且带上限说明', () => {
     const v = validateGhostManifest(withCindy({ media: ['deposit'] }));
     expect(v.ok, JSON.stringify(v)).toBe(true);
@@ -3028,8 +2913,6 @@ describe('ghost · cindy 详单 video 类目', () => {
       labelKey: 'cindyMediaDeposit',
       detailKey: 'cindyMediaDepositDetail',
     });
-    // 数字与单位都从常量算出来(locale 里只有 {{quota}} 占位):反解回字节
-    // 必须等于常量本身 —— 上限调成 GB 量级时,写死 "MB" 的文案就是错的。
     const quota = items[0].detailArgs?.quota ?? '';
     expect(quota).toMatch(/^\d+ (MB|GB)$/);
     const [amount, unit] = quota.split(' ');
@@ -3057,7 +2940,6 @@ describe('ghost · cindy 详单 video 类目', () => {
 });
 
 describe('ghost · 逐项权限清单', () => {
-  /** 全能力芯片清单:cindy 两动作 + 两工具 + 指令 + 左停面板。 */
   const fullChip = (): GhostManifest => ({
     schemaVersion: 2,
     id: 'art-like',
@@ -3113,7 +2995,6 @@ describe('ghost · 逐项权限清单', () => {
     expect(items.map((i) => i.key)).toEqual(['panel:left', 'code']);
     expect(items[0]).toMatchObject({ labelKey: 'panelLeft', labelArgs: { title: '说明书' } });
 
-    // 页签形态在确认框同样逐项如实展示(labelKey 独立成 panelTab)。
     const tabbed = ghostPermissionItems({
       ...plain,
       panel: { html: 'panel.html', position: 'tab' },
@@ -3139,9 +3020,9 @@ describe('ghost · 逐项权限清单', () => {
     const next: GhostManifest = {
       ...fullChip(),
       version: '2.0.0',
-      cindy: { image: ['generate'] }, // 移除 edit
-      tools: [...(fullChip().tools ?? []), { name: 'style_image', description: '风格化' }], // 新增工具
-      panel: { title: '画廊', html: 'panel.html', position: 'tab' }, // 换形态(right 已退役)
+      cindy: { image: ['generate'] },
+      tools: [...(fullChip().tools ?? []), { name: 'style_image', description: '风格化' }],
+      panel: { title: '画廊', html: 'panel.html', position: 'tab' },
     };
     const diff = diffGhostPermissionItems(prev, next);
     expect(diff.added.map((i) => i.key).sort()).toEqual(['panel:tab', 'tool:style_image']);
@@ -3215,7 +3096,6 @@ describe('ghost · 逐项权限清单', () => {
 });
 
 describe('ghost · setup 就绪声明校验(使用前置检查,2026-07-21)', () => {
-  /** 带凭证 / 连接 / 设置页的全绿基底,单点破坏它来测 setup 规则。 */
   function setupBase(): Record<string, unknown> {
     return {
       schemaVersion: 2,
@@ -3365,7 +3245,7 @@ describe('ghost · setup 就绪声明校验(使用前置检查,2026-07-21)', () 
   it('kv 引用要求 settingsHtml(没有设置页没人填参数)', () => {
     const base = setupBase();
     delete base.settingsHtml;
-    delete base.network; // user 凭证自身也要求 settingsHtml,先摘掉隔离变量
+    delete base.network;
     (base.slots as string[]).splice((base.slots as string[]).indexOf('network'), 1);
     const result = validateGhostManifest({
       ...base,
@@ -3451,7 +3331,6 @@ describe('ghost · 官方保留 id 前缀', () => {
     expect(isOfficialGhostId('cindy-art')).toBe(true);
     expect(isOfficialGhostId('filo-google')).toBe(true);
     expect(isOfficialGhostId('xd-mivo')).toBe(true);
-    // 前缀必须完整命中:cindyart 无连字符、my-cindy- 前缀不在最左都不算官方。
     expect(isOfficialGhostId('cindyart')).toBe(false);
     expect(isOfficialGhostId('my-cindy-tool')).toBe(false);
     expect(isOfficialGhostId('web-search')).toBe(false);
@@ -3471,7 +3350,6 @@ describe('ghost · 官方保留 id 前缀', () => {
     const predicates = [
       isOfficialGhostId,
             ];
-    // 期望值写死,避免用任一被测谓词或同一前缀表反推 expected 后让错误实现自证正确。
     for (const [id, expected] of cases) {
       for (const predicate of predicates) {
         expect(predicate(id), `${predicate.name}(${JSON.stringify(id)})`).toBe(expected);
@@ -3513,7 +3391,6 @@ describe('ghost · network 域名条目格式与匹配', () => {
     expect(ghostNetworkHostMatches('*.example.com', 'a.example.com')).toBe(true);
     expect(ghostNetworkHostMatches('*.example.com', 'a.b.example.com')).toBe(true);
     expect(ghostNetworkHostMatches('*.example.com', 'example.com')).toBe(false);
-    // 后缀伪装:evilexample.com 不该命中 *.example.com
     expect(ghostNetworkHostMatches('*.example.com', 'evilexample.com')).toBe(false);
   });
 });
@@ -3522,8 +3399,6 @@ describe('ghost · network 详单校验', () => {
   const withNet = (network: unknown, extra: Record<string, unknown> = {}) => ({
     ...goodManifest(),
     slots: ['panel', 'network'],
-    // user 凭证一律意识收单(2026-07-13 宿主凭证渲染退役),声明 user 凭证
-    // 必须带 settingsHtml——secrets 用例默认给上,免逐个重复;extra 可覆盖。
     settingsHtml: 'settings.html',
     network,
     ...extra,
@@ -3633,7 +3508,6 @@ describe('ghost · network 详单校验', () => {
     const withSource = (secret: Record<string, unknown>) =>
       validateGhostManifest(withNet({ hosts: ['api.example.com'], secrets: [secret] }));
 
-    // login-email:原样收入(设置页据此只读展示登录邮箱)。
     const identity = withSource({
       key: 'pages_token',
       label: 'Pages 身份',
@@ -3643,7 +3517,6 @@ describe('ghost · network 详单校验', () => {
     expect(identity.ok).toBe(true);
     if (identity.ok) expect(identity.manifest.network?.secrets?.[0]?.source).toBe('login-email');
 
-    // 'user' 与缺省同义:归一化后不落清单(权限 diff 不 churn)。
     const explicit = withSource({ ...goodSecret(), source: 'user' });
     expect(explicit.ok).toBe(true);
     if (explicit.ok) expect(explicit.manifest.network?.secrets?.[0]?.source).toBeUndefined();
@@ -3651,7 +3524,6 @@ describe('ghost · network 详单校验', () => {
     for (const bad of ['email', 'host-email', '', 42, {}]) {
       expect(withSource({ ...goodSecret(), source: bad }).ok, String(bad)).toBe(false);
     }
-    // login-email 没有"前往控制台"可去,声明 url 是清单自相矛盾。
     expect(
       withSource({
         ...goodSecret(),
@@ -3659,7 +3531,6 @@ describe('ghost · network 详单校验', () => {
         url: 'https://example.com/console',
       }).ok,
     ).toBe(false);
-    // login-email + exchange 组合被禁:登录邮箱不外送交换端点。
     expect(
       withSource({
         ...goodSecret(),
@@ -3830,13 +3701,13 @@ describe('ghost · network 详单校验', () => {
       { ...goodSecret(), key: 'Bad-Key' },
       { ...goodSecret(), key: '_x' },
       { ...goodSecret(), label: '' },
-      { key: 'a', label: 'A' }, // 无 inject
-      { ...goodSecret(), inject: { header: 'Host', format: '{value}' } }, // 协议关键头
+      { key: 'a', label: 'A' },
+      { ...goodSecret(), inject: { header: 'Host', format: '{value}' } },
       { ...goodSecret(), inject: { header: 'Cookie', format: '{value}' } },
-      { ...goodSecret(), inject: { header: 'Content-Type', format: '{value}' } }, // 上传通道 boundary 依赖,禁占用
-      { ...goodSecret(), inject: { header: 'X Token', format: '{value}' } }, // 头名带空格
-      { ...goodSecret(), inject: { header: 'Authorization', format: 'Bearer' } }, // 无占位
-      { ...goodSecret(), inject: { header: 'Authorization', format: '{value}{value}' } }, // 双占位
+      { ...goodSecret(), inject: { header: 'Content-Type', format: '{value}' } },
+      { ...goodSecret(), inject: { header: 'X Token', format: '{value}' } },
+      { ...goodSecret(), inject: { header: 'Authorization', format: 'Bearer' } },
+      { ...goodSecret(), inject: { header: 'Authorization', format: '{value}{value}' } },
     ];
     for (const s of bads) {
       const r = validateGhostManifest(withNet({ hosts: ['api.example.com'], secrets: [s] }));
@@ -3874,7 +3745,6 @@ describe('ghost · network 详单校验', () => {
       }),
     );
     expect(outside.ok).toBe(false);
-    // 子域字符串 ≠ 声明的通配条目本身:必须逐字取声明条目
     const literal = validateGhostManifest(
       withNet({
         hosts: ['*.tavily.com'],
@@ -3933,19 +3803,19 @@ describe('ghost · network 详单校验', () => {
       tokenPath: 'session',
     };
     const bads: Array<Record<string, unknown>> = [
-      { ...good, url: 'http://api.example.com/token' }, // 非 https
-      { ...good, url: 'https://api.example.com:8443/token' }, // 非默认端口
-      { ...good, url: 'https://user:pw@api.example.com/token' }, // 内嵌凭证
-      { ...good, url: 'https://api.other.com/token' }, // 域名不在白名单
-      { ...good, bodyFormat: '{"sub":"key"}' }, // 无 {value} 占位
-      { ...good, bodyFormat: '{value}{value}' }, // 双占位
-      { ...good, contentType: 'text/plain' }, // contentType 不在白名单
+      { ...good, url: 'http://api.example.com/token' },
+      { ...good, url: 'https://api.example.com:8443/token' },
+      { ...good, url: 'https://user:pw@api.example.com/token' },
+      { ...good, url: 'https://api.other.com/token' },
+      { ...good, bodyFormat: '{"sub":"key"}' },
+      { ...good, bodyFormat: '{value}{value}' },
+      { ...good, contentType: 'text/plain' },
       { ...good, tokenPath: '' },
-      { ...good, tokenPath: 'a..b' }, // 空段
-      { ...good, tokenPath: 'a[0].b' }, // 数组下标不支持
-      { ...good, ttlSeconds: 30 }, // 低于下限
-      { ...good, ttlSeconds: 90 * 24 * 3600 }, // 超上限
-      { ...good, ttlSeconds: 3600.5 }, // 非整数
+      { ...good, tokenPath: 'a..b' },
+      { ...good, tokenPath: 'a[0].b' },
+      { ...good, ttlSeconds: 30 },
+      { ...good, ttlSeconds: 90 * 24 * 3600 },
+      { ...good, ttlSeconds: 3600.5 },
     ];
     for (const exchange of bads) {
       const r = validateGhostManifest(
@@ -3953,7 +3823,6 @@ describe('ghost · network 详单校验', () => {
       );
       expect(r.ok, JSON.stringify(exchange)).toBe(false);
     }
-    // exchange 非对象也拒
     const notObj = validateGhostManifest(
       withNet({ hosts: ['api.example.com'], secrets: [{ ...goodSecret(), exchange: 'yes' }] }),
     );
@@ -3982,7 +3851,6 @@ describe('ghost · network 详单校验', () => {
     });
     const code = items.find((i) => i.key === 'code');
     expect(code?.detailKey).toBe('codeDetailNetwork');
-    // 无 network 槽的意识维持原说明
     const plain = validateGhostManifest(goodManifest());
     if (plain.ok) {
       expect(ghostPermissionItems(plain.manifest).find((i) => i.key === 'code')?.detailKey).toBe(
@@ -4009,7 +3877,6 @@ describe('ghost · network 详单校验', () => {
     expect(ghostContentKeys(r.manifest)).toContain('slotNotify');
     const item = ghostPermissionItems(r.manifest).find((i) => i.key === 'notify');
     expect(item).toMatchObject({ kind: 'notify', labelKey: 'notify', detailKey: 'notifyDetail' });
-    // 没声明 notify.badge 的老包不该凭空多出未读角标权限。
     expect(ghostPermissionItems(r.manifest).map((i) => i.key)).not.toContain('badge');
   });
 
@@ -4023,8 +3890,6 @@ describe('ghost · network 详单校验', () => {
       labelKey: 'badge',
       detailKey: 'badgeDetail',
     });
-    // 关键回归:并进既有 notify key 会让 added 为空,扩权确认框永远不弹
-    // (与 subscribe 的 activity topic 同一先例)。
     const diff = diffGhostPermissionItems(before.manifest, after.manifest);
     expect(diff.added.map((i) => i.key)).toEqual(['badge']);
     expect(diff.removed).toHaveLength(0);
@@ -4040,14 +3905,9 @@ describe('ghost · network 详单校验', () => {
   });
 
   it('存量兼容(红线):老包里任何形态的 notify 顶层字段都照旧被忽略,不影响装入', () => {
-    // `notify` 顶层字段从头到尾就没被登记过,校验器「宽进严出」直接忽略。
-    // 现在角标改由 `badge` **卡槽**声明,这个字段更是彻底不参与解释——
-    // 老包里写成什么形态都装得进来,也不会因此白拿角标能力。
     for (const shape of [true, 'badge', ['badge'], { badge: true }, { sound: true }, {}]) {
       const r = validateGhostManifest({ ...goodManifest(), slots: ['panel'], notify: shape });
       expect(r.ok, `notify: ${JSON.stringify(shape)} 不该被判 invalid`).toBe(true);
-      // **关键**:哪怕老包恰好写成 { badge: true } 且有 panel,也不得凭空获得能力
-      // ——它没有经过任何安装/更新确认(codex review P1)。
       if (r.ok) expect(ghostPermissionItems(r.manifest).map((i) => i.key)).not.toContain('badge');
     }
   });
@@ -4067,22 +3927,16 @@ describe('ghost · network 详单校验', () => {
   });
 
   it('来源投影丢掉 badge 槽时,包里的 badge 必须被识别成「未审权限」', () => {
-    // 场景:服务端市场那份平行校验器不认识 `badge` 槽(它连 `confirm` 都还没有),
-    // 投影出的 manifest 少了这一档 → 确认框漏列;而下载的 .cindy 包里 ghost.json
-    // 原样带着。装入出口就是拿这个 diff 拦下的(codex review P1)。
     const reviewed = validateGhostManifest({ ...goodManifest(), slots: ['panel'] });
     const packed = validateGhostManifest({ ...goodManifest(), slots: ['panel', 'badge'] });
     expect(reviewed.ok && packed.ok).toBe(true);
     if (!reviewed.ok || !packed.ok) return;
     const unreviewed = diffGhostPermissionItems(reviewed.manifest, packed.manifest).added;
     expect(unreviewed.map((i) => i.key)).toEqual(['badge']);
-    // 反向:两份一致时不得误报,否则正常安装会被闸门全拦死。
     expect(diffGhostPermissionItems(packed.manifest, packed.manifest).added).toHaveLength(0);
   });
 
   it('badge 槽与 panel 严格成对:声明了槽却没有面板一律拒装', () => {
-    // 这里可以放心用严格拒绝:带 badge 槽的清单必然是本能力上线之后写的,
-    // 不存在"拒了会让存量插件消失"的问题(见上一条的可证明性)。
     const noPanel = validateGhostManifest({
       ...goodManifest(),
       slots: ['tool', 'badge'],
@@ -4092,7 +3946,6 @@ describe('ghost · network 详单校验', () => {
     expect(noPanel.ok).toBe(false);
     if (!noPanel.ok) expect(noPanel.reason).toContain('panel');
 
-    // 有面板就通过,并落成权限项。
     const ok = validateGhostManifest({ ...goodManifest(), slots: ['panel', 'badge'] });
     expect(ok.ok).toBe(true);
     if (ok.ok) expect(ghostPermissionItems(ok.manifest).map((i) => i.key)).toContain('badge');
@@ -4100,8 +3953,6 @@ describe('ghost · network 详单校验', () => {
 });
 
 describe('ghost · network 多连接声明(connections)', () => {
-  // connections 的收单入口是意识 settingsHtml(地址与 token 都由它收),
-  // 基底默认带上;extra 可覆盖(测"缺 settingsHtml 拒"时显式抹掉)。
   const withNet = (network: unknown, extra: Record<string, unknown> = {}) => ({
     ...goodManifest(),
     slots: ['panel', 'network'],
@@ -4132,7 +3983,6 @@ describe('ghost · network 多连接声明(connections)', () => {
         maxConnections: 4,
       },
     ]);
-    // 可选字段缺省不落清单(权限 diff 不 churn)。
     const minimal = validateGhostManifest(
       withNet({
         hosts: ['api.example.com'],
@@ -4152,7 +4002,6 @@ describe('ghost · network 多连接声明(connections)', () => {
     if (noHosts.ok) expect(noHosts.manifest.network?.hosts).toEqual([]);
     const emptyHosts = validateGhostManifest(withNet({ hosts: [], connections: [goodConn()] }));
     expect(emptyHosts.ok).toBe(true);
-    // 双双缺席仍拒(既有回归):静态域名与动态连接至少有其一。
     expect(validateGhostManifest(withNet({})).ok).toBe(false);
     expect(validateGhostManifest(withNet({ hosts: [] })).ok).toBe(false);
   });
@@ -4200,7 +4049,6 @@ describe('ghost · network 多连接声明(connections)', () => {
     );
     expect(withHosts.ok).toBe(false);
     expect(!withHosts.ok && withHosts.reason).toContain('inject.hosts');
-    // 协议关键头拒;format 必须恰含一个 {value}。
     expect(
       validateGhostManifest(
         withNet({
@@ -4266,7 +4114,6 @@ describe('ghost · network 多连接声明(connections)', () => {
 
 describe('ghost · 交互卡 action id 形状(v2)', () => {
   it('放行含 :: 的 mivo customId 与普通 id;拒空/超长/非法字符/带引号', () => {
-    // mivo 真实 customId 形态必须过——正则漏收 `:` 会让整排按钮被净化器丢。
     for (const ok of [
       'MJ::JOB::upsample::1::0f3a2b1c-4d5e-6f70-8a9b-0c1d2e3f4a5b',
       'NANOBANANA::image::imgPrompt::0::6a546d8ddb8533fb8eea063f',
@@ -4547,11 +4394,9 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
 
   it('preview 详单必须有槽；空槽按零能力兼容；hosts 语法同 network 白名单', () => {
     const base = goodChipManifest();
-    // 旧包空槽可以安装，但不产生 preview 能力。
     const emptyPreview = validateGhostManifest({ ...base, slots: ['panel', 'preview'] });
     expect(emptyPreview.ok).toBe(true);
     if (emptyPreview.ok) expect(emptyPreview.manifest.preview).toBeUndefined();
-    // 有详单必有槽
     expect(validateGhostManifest({ ...base, preview: { hosts: ['example.com'] } }).ok).toBe(false);
     const good = validateGhostManifest({
       ...base,
@@ -4560,7 +4405,6 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
     });
     expect(good.ok).toBe(true);
     if (good.ok) expect(good.manifest.preview?.hosts).toEqual(['*.example.dev', 'localhost']);
-    // 非法模式 / 超条数 / 重复 / 自造字段
     const withPreview = (preview: unknown) =>
       validateGhostManifest({ ...base, slots: ['panel', 'preview'], preview });
     expect(withPreview({ hosts: [] }).ok).toBe(false);
@@ -4643,17 +4487,12 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
     const m = r.manifest;
     expect(ghostPreviewUrlAllowed(m, 'https://demo.example.dev/x?y=1')).toBe(true);
     expect(ghostPreviewUrlAllowed(m, 'http://localhost:5173/preview')).toBe(true);
-    // http 非 loopback 域名拒(即便命中白名单模式)
     expect(ghostPreviewUrlAllowed(m, 'http://demo.example.dev/')).toBe(false);
-    // 白名单外 / 多级子域越界(*. 只放一层由 ghostNetworkHostMatches 决定,这里至少验非白名单域)
     expect(ghostPreviewUrlAllowed(m, 'https://evil.com/')).toBe(false);
-    // URL 内嵌凭证拒
     expect(ghostPreviewUrlAllowed(m, 'https://a:b@demo.example.dev/')).toBe(false);
-    // 畸形 / 超长 / 空
     expect(ghostPreviewUrlAllowed(m, 'not-a-url')).toBe(false);
     expect(ghostPreviewUrlAllowed(m, '')).toBe(false);
     expect(ghostPreviewUrlAllowed(m, `https://demo.example.dev/${'x'.repeat(3000)}`)).toBe(false);
-    // 未声明详单的清单恒拒
     const none = validateGhostManifest(goodChipManifest());
     expect(none.ok).toBe(true);
     if (none.ok)
@@ -4661,21 +4500,18 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
   });
 
   it('deriveGhostSessionContext:证明不了本地就 fail closed', () => {
-    // 无 sessionId 语境:回落 ALS workdir,恒不可当本地
     expect(deriveGhostSessionContext(null, '/als/dir', null)).toEqual({
       session_id: null,
       workdir: '/als/dir',
       workdir_is_local: false,
       workdir_is_read_only: true,
     });
-    // 有 sessionId 但查无会话:同样不可当本地
     expect(deriveGhostSessionContext('s1', '/als/dir', null)).toEqual({
       session_id: 's1',
       workdir: '/als/dir',
       workdir_is_local: false,
       workdir_is_read_only: true,
     });
-    // 本地会话:workdir 取会话真身,可当本地
     expect(
       deriveGhostSessionContext('s1', null, {
         workingDir: '/proj',
@@ -4688,7 +4524,6 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
       workdir_is_local: true,
       workdir_is_read_only: false,
     });
-    // 计划 / 只读会话:位置仍是本地,但插件不得修改 workdir
     expect(
       deriveGhostSessionContext('s1', null, {
         workingDir: '/proj',
@@ -4701,7 +4536,6 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
       workdir_is_local: true,
       workdir_is_read_only: true,
     });
-    // SSH 远程会话:路径给(远端事实),但绝不许当本地
     expect(
       deriveGhostSessionContext('s1', null, {
         workingDir: '/remote/proj',
@@ -4714,7 +4548,6 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
       workdir_is_local: false,
       workdir_is_read_only: false,
     });
-    // 会话存在但没 workdir:没有可当本地的对象
     expect(
       deriveGhostSessionContext('s1', null, {
         workingDir: null,
@@ -4727,8 +4560,6 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
       workdir_is_local: false,
       workdir_is_read_only: false,
     });
-    // 依据：活跃 /goal 需由宿主通过 session_context 只读透出，插件据此自动解耦独立跟进任务；
-    // 既有断言未覆盖 goalActive；最小失败输入：goalActive=true 透出 goal_active:true，false/缺省省略。tier: unit。
     expect(
       deriveGhostSessionContext('s1', null, {
         workingDir: '/proj',
@@ -4756,9 +4587,6 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
       workdir_is_local: true,
       workdir_is_read_only: false,
     });
-    // 依据：docs/host-capabilities-plan.md Phase 1 统一只读任务快照与 SSOT 校验；
-    // 最小输入：完整原始快照经 toGhostSessionContextSnapshot 转换后应一次性透出低敏感状态位；
-    // 协议枚举与 @cindy/plugin-protocol 必须零漂移；cindy.host.capabilities() 走 host-request kind:'capabilities'。tier: unit。
     expect(
       deriveGhostSessionContext(
         's1',
@@ -4800,8 +4628,6 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
   it('keeps Desktop manifest enums strictly aligned with @cindy/plugin-protocol SSOT and routes host.capabilities()', async () => {
     expect([...GHOST_SUBSCRIBE_TOPICS]).toEqual([...PROTOCOL_SUBSCRIBE_TOPICS]);
     expect([...GHOST_RUNTIME_DEFAULT_ON_HOOKS]).toEqual([...PROTOCOL_RUNTIME_DEFAULT_ON_HOOKS]);
-    // Historical exemption: `login-feishu-token` was retired on Desktop (2026-07-17) while retained in
-    // plugin-protocol for legacy catalog compatibility; every active secret source must stay in sync.
     expect(new Set(GHOST_SECRET_SOURCES)).toEqual(
       new Set(PROTOCOL_SECRET_SOURCES.filter((source) => source !== 'login-feishu-token')),
     );
@@ -4846,7 +4672,6 @@ describe('ghost · 宿主代启子进程(node.childSpawn,2026-07-23)', () => {
         }),
       ]),
     );
-    // 不声明就没有这一行
     const off = withNode({ entry: 'node/a.cjs', protocol: 'json-rpc-stdio' });
     expect(off.ok).toBe(true);
     if (off.ok) {
@@ -4881,7 +4706,6 @@ describe('ghost · 宿主代启子进程(node.childSpawn,2026-07-23)', () => {
       type: 'child-stdin-end',
       childId: 'c1',
     });
-    // 畸形:类型不认 / id 形状不对 / args 超条数 / 单参超长 / b64 超帧
     expect(parseGhostNodeChildToHostMessage(null)).toBeNull();
     expect(parseGhostNodeChildToHostMessage({ type: 'evil' })).toBeNull();
     expect(parseGhostNodeChildToHostMessage({ type: 'child-kill', childId: 'bad id!' })).toBeNull();
@@ -4917,14 +4741,12 @@ describe('ghost · skill 槽(捆绑 Agent Skills,2026-07-25)', () => {
   const goodItems = [{ dir: 'skills/foo', name: 'foo', description: '教 Agent 用 foo' }];
 
   it('skill 详单必须有槽；空槽按零能力兼容；合法声明原样收录', () => {
-    // 旧包空槽可以安装，但不产生 skill 能力。
     const emptySkill = validateGhostManifest({
       ...goodChipManifest(),
       slots: ['panel', 'skill'],
     });
     expect(emptySkill.ok).toBe(true);
     if (emptySkill.ok) expect(emptySkill.manifest.skill).toBeUndefined();
-    // 有详单必有槽
     expect(validateGhostManifest({ ...goodChipManifest(), skill: { items: goodItems } }).ok).toBe(
       false,
     );
@@ -4945,7 +4767,6 @@ describe('ghost · skill 槽(捆绑 Agent Skills,2026-07-25)', () => {
       description: 'x',
     }));
     expect(withSkill({ items: five }).ok).toBe(false);
-    // 恰好 4 条放行
     expect(withSkill({ items: five.slice(0, 4) }).ok).toBe(true);
   });
 
@@ -4981,7 +4802,6 @@ describe('ghost · skill 槽(捆绑 Agent Skills,2026-07-25)', () => {
     expect(desc('x'.repeat(1025)).ok).toBe(false);
     expect(desc('x'.repeat(1024)).ok).toBe(true);
     expect(desc(42).ok).toBe(false);
-    // 重复 name(等值)拒
     expect(
       withSkill({
         items: [
@@ -4990,7 +4810,6 @@ describe('ghost · skill 槽(捆绑 Agent Skills,2026-07-25)', () => {
         ],
       }).ok,
     ).toBe(false);
-    // 重复 dir 大小写折叠拒(win32 文件系统折叠大小写)
     expect(
       withSkill({
         items: [
@@ -5011,7 +4830,6 @@ describe('ghost · skill 槽(捆绑 Agent Skills,2026-07-25)', () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     const items = ghostPermissionItems(r.manifest);
-    // 置顶簇:两条 skill 项按声明顺序排在清单最前
     expect(items[0]).toMatchObject({
       key: 'skill:alpha',
       kind: 'skill',
@@ -5369,8 +5187,6 @@ describe('ghostPermissionProjectionFingerprint', () => {
       preview: { hosts: ['*.example.dev', 'localhost'] },
     };
     const a = validateGhostManifest(base);
-    // 同一个 key(preview 的 key 不随 hosts 变),hosts 换成别的域 —— 用户在确认卡
-    // 看到的授权范围完全不同,只比 key 的旧判据放行,指纹必须拒。
     const b = validateGhostManifest({
       ...base,
       preview: { hosts: ['evil.example.com'] },
@@ -5383,12 +5199,11 @@ describe('ghostPermissionProjectionFingerprint', () => {
     const keysB = ghostPermissionItems(b.manifest)
       .map((i) => i.key)
       .sort();
-    expect(keysA).toEqual(keysB); // 前提成立:key 集相同
+    expect(keysA).toEqual(keysB);
     expect(ghostPermissionProjectionFingerprint(a.manifest)).not.toBe(
       ghostPermissionProjectionFingerprint(b.manifest),
     );
 
-    // 工具描述(作者自由文本,经 detail 展示)漂移同样必须判不同。
     const toolBase = {
       ...goodChipManifest(),
       slots: ['panel', 'model', 'tool'],
@@ -5443,7 +5258,6 @@ describe('ghostPermissionProjectionFingerprint', () => {
 
     expect(ghostToolParametersWithinCap(reviewed.manifest, reordered.manifest)).toBe(true);
     expect(ghostToolParametersWithinCap(reviewed.manifest, expanded.manifest)).toBe(false);
-    // 权限展示投影刻意不重复完整 JSON Schema；专用上限必须补上这条边界。
     expect(unreviewedGhostPermissionItems(reviewed.manifest, undefined, expanded.manifest)).toEqual(
       [],
     );
@@ -5639,7 +5453,6 @@ describe('ghost · browserExtension 槽(2026-10-27 浏览器扩展经宿主桥�
     if (!ok.ok) return;
     expect(ok.manifest.browserExtension).toEqual({ ...good, future: { mode: 1 } });
     expect(validateGhostManifest(ok.manifest)).toEqual(ok);
-    // 没有 native host、没有 pageControl 也是合法的纯通道声明。
     expect(withNeeds({ protocol: good.protocol, extensionIds: [chromeId] }).ok).toBe(true);
     for (const bad of [
       'string',
@@ -5664,9 +5477,6 @@ describe('ghost · browserExtension 槽(2026-10-27 浏览器扩展经宿主桥�
     }
   });
 
-  // Review 2026-10-29 (Greptile P2): browserExtension was missing from the known top-level fields, so
-  // the full install check demanded the real package match the market manifest exactly and refused a
-  // package that only narrows what was reviewed, although the cap check accepts it.
   it('完整安装检查接受只收窄浏览器扩展声明的真实包,仍拒绝扩权', () => {
     const reviewed = withNeeds(good);
     const narrowed = withNeeds({ protocol: good.protocol, extensionIds: [chromeId] });
@@ -5676,7 +5486,6 @@ describe('ghost · browserExtension 槽(2026-10-27 浏览器扩展经宿主桥�
     expect(ghostBrowserExtensionWithinCap(reviewed.manifest, expanded.manifest)).toBe(false);
   });
 
-  // Review 2026-10-30 (Codex P1): an undeclared nested member must not slip through the cap unreviewed.
   it('浏览器扩展声明里未识别的嵌套成员须与已审清单一致', () => {
     const reviewed = withNeeds(good);
     const withUnknown = withNeeds({ ...good, futureCapability: { enabled: true } });
@@ -5686,7 +5495,6 @@ describe('ghost · browserExtension 槽(2026-10-27 浏览器扩展经宿主桥�
     expect(ghostBrowserExtensionWithinCap(withUnknown.manifest, sameUnknown.manifest)).toBe(true);
   });
 
-  // Review 2026-10-30 (Codex P1): the same holds for members nested inside nativeHost.
   it('nativeHost 里未识别的成员也须与已审清单一致', () => {
     const reviewed = withNeeds(good);
     const nativeHost = { name: 'com.example.browser', binary: 'native-host/bin' };
@@ -5731,7 +5539,6 @@ describe('ghost · browserExtension 槽(2026-10-27 浏览器扩展经宿主桥�
     if (!controlAdded.ok) throw new Error('fixture');
     expect(unreviewedGhostPermissionItems(channelOnly.manifest, undefined, controlAdded.manifest).map((item) => item.key))
       .toEqual(['browser-extension', 'browser-native-host:com.example.browser']);
-    // 既有安装基线已批准页面控制时,市场清单收窄也不算扩权。
     expect(unreviewedGhostPermissionItems(channelOnly.manifest, reviewed.manifest, controlAdded.manifest)).toEqual([]);
   });
 });
@@ -5757,7 +5564,6 @@ describe('liveScreen declaration', () => {
     const alone = validateGhostManifest({ ...base, liveScreen: true });
     expect(alone.ok).toBe(false);
   });
-  // 任务在另一台电脑上时也显示任务页：只有提供设备画面的插件能声明，且只接受字面量 true。
   it('lets a task page opt into tasks on another computer only together with liveScreen', () => {
     const taskView = { html: 'task.html', remote: true };
     const declared = validateGhostManifest({ ...base, node, liveScreen: true, taskView });
@@ -5771,16 +5577,6 @@ describe('liveScreen declaration', () => {
   });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：Desktop validateGhostManifest / validateStoredGhostManifest /
- *   validateInstalledGhostManifest 对 `harnesses` 的结论与协议正本一致，并投影出独立的 `harnesses` 权限项。
- * - Bug／规则依据：plugin-security-and-authoring.md §6（两份 validator 同步）、§5 红线（已装快照不因新校验
- *   失效）、§3.1（独立 key，权限变多可识别）。
- * - 现有覆盖缺口：新字段；协议侧 manifest.test.ts 只覆盖正本。
- * - 最小失败输入：entry 指向 node.entry；已装快照里不合新规则的 harnesses。
- * - tier：unit。实测耗时：随本文件整体约 1–2s。
- */
 describe('harnesses declaration', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.61', id: 'dsh', name: 'DSH', version: '1.0.0', entry: 'main.js',
     node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js', 'other.js'] } };
@@ -5822,8 +5618,6 @@ describe('harnesses declaration', () => {
 });
 
 describe('ghost · readme 详细介绍声明', () => {
-  // protocol-compatibility §3:Desktop 运行时 validator 与协议正本对同一 fixture 结论一致;
-  // 两边漂移会让 Forge 能打包、市场或安装却拒收(或反之)。
   it.each<[string, unknown, boolean]>([
     ['按语言指向包内 Markdown', { en: 'README.md', 'zh-CN': 'docs/README.zh-CN.md' }, true],
     ['多个语言共用一份文件', { en: 'README.md', ja: 'README.md' }, true],
@@ -5842,16 +5636,6 @@ describe('ghost · readme 详细介绍声明', () => {
   });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：validateGhostManifest / validateInstalledGhostManifest / ghostPermissionItems /
- *   diffGhostPermissionItems / unreviewedGhostPermissionItems 对 fileOpener 的结果：装入确认单列一条
- *   权限、更新新增该能力算权限变多、市场真实包只能收窄扩展名、已装快照里不合规的历史值只丢弃。
- * - 规则依据：plugin-security-and-authoring.md §1.2、§3.1、§5（存量插件升级必须无感）。
- * - 现有覆盖缺口：新字段，此前作为未知字段原样保留。
- * - 最小失败输入：真实包比审核清单多一个 .pdf；已装快照里声明了 fileOpener 却没有 node。
- * - tier：unit（纯函数）。实测耗时：随本文件整体运行。
- */
 it('lists fileOpener as its own permission, caps it to reviewed extensions and keeps old installs usable', () => {
   const base = {
     schemaVersion: 3, minCindyVersion: '0.1.145', id: 'office', name: 'Office', version: '1.0.0', kind: 'chip',
@@ -5871,7 +5655,6 @@ it('lists fileOpener as its own permission, caps it to reviewed extensions and k
   expect(unreviewedGhostPermissionItems(reviewed.manifest, undefined, narrower.manifest)).toEqual([]);
   expect(unreviewedGhostPermissionItems(reviewed.manifest, undefined, wider.manifest).map((item) => item.key)).toEqual(['file-opener']);
 
-  // 存量：Host 认识该字段之前写下的不合规声明只丢弃，插件其余能力照常可用。
   const installed = validateInstalledGhostManifest({ ...base, node: undefined, fileOpener: { extensions: ['.docx'] } });
   expect(installed.ok).toBe(true);
   if (installed.ok) expect(installed.manifest.fileOpener).toBeUndefined();

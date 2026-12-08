@@ -59,10 +59,6 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
 vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: (error: Error) => error.message }));
 vi.mock('@/session/newSessionCreation', () => ({ withNewSessionCreationRemoval: vi.fn() }));
 
-// Unit, PR #6980 review: invoke the real hook, transport, device resolver and
-// schedule-read orchestration. Gesture tests stub the callback and cannot catch
-// old-host alerts or requests sent to a stale shard. Minimum regression: a Host
-// rejects clear-attention with CHANNEL_NOT_ALLOWED; no failure alert is shown.
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let actions: ReturnType<typeof useSessionListActions>;
@@ -94,8 +90,6 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); setMobileAuthOwner(null); });
 
-// Unit, home task menu: message-level fork tests start with an explicit anchor and cannot
-// catch selection of an unfinished reply, a second create after timeout, or a late list navigation.
 describe('fork from the task options sheet', () => {
   const row = { ...task, title: 'Original', status: 'active' as const, deviceLinkDeviceName: 'Mac' };
   const child = { ...row, id: 'branch', parentSessionId: row.id, title: 'Branch' };
@@ -147,7 +141,6 @@ describe('fork from the task options sheet', () => {
   });
 
   it('waits for dismissal, takes the latest completed reply and opens the child once on its computer', async () => {
-    // This short wire page lost older rows to response-size compaction.
     list.mockReturnValueOnce([{ ...message('tool', 180, 'tool_result'), agentMeta: { remoteRowsTrimmed: true } }])
       .mockReturnValueOnce([{ ...message('removed', 110), rewindAt: 160 }, message('latest', 100), message('earlier', 100)]);
     act(() => actions.showSessionOptions(row));
@@ -266,8 +259,6 @@ describe('fork from the task options sheet', () => {
   });
 });
 
-// Unit: the list and the rename dialog share a generation RPC but have different write contracts.
-// Two taps before a render, a cancelled request, and a host missing the channel exercise those boundaries.
 describe('home AI rename', () => {
   const row = { ...task, title: 'Old title', status: 'active' as const };
   function choose(action: 'rename' | 'aiRename', session = row) {
@@ -386,7 +377,6 @@ describe('task list mark-read', () => {
     await markRead();
     if (change === 'restart-and-complete') {
       remoteSessionStore.applySessionActivity('host', { sessionId: 'task', phase: 'running' });
-      // Same final label and phase: the newer run must still invalidate the old receipt.
       remoteSessionStore.applySessionActivity('host', { sessionId: 'task', phase: 'completed', attention: true, compactDetail: 'original' });
     } else if (change !== 'unchanged') {
       remoteSessionStore.applySessionActivity('host', { sessionId: 'task', phase: change, attention: true, compactDetail: 'new' });
@@ -398,9 +388,6 @@ describe('task list mark-read', () => {
     expect(Alert.alert).not.toHaveBeenCalled();
   });
 
-  // Same receipt invariant across both writes: late index data and queued run
-  // writes cannot consume a completion produced after the gesture. A normal
-  // attention-clear broadcast must not prevent reading the original run.
   it.each(['index', 'run-write', 'unchanged'])('fences automation reads across %s settling', async (stage) => {
     remoteSessionStore.applySessionActivity('host', { sessionId: 'task', phase: 'completed', attention: true, compactDetail: 'old' });
     const sentRunIds: string[] = [];
@@ -569,13 +556,11 @@ describe('task list mark-read', () => {
     act(() => root.render(createElement(Probe)));
 
     await markRead({ ...task, source: 'scheduler' });
-    // 0ms local optimistic clear without sending RPCs or alerting while offline.
     expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
     expect(getOptimisticallyReadMobileRunIds('host').has('run-offline-1')).toBe(true);
     expect(mocks.invoke).not.toHaveBeenCalled();
     expect(Alert.alert).not.toHaveBeenCalled();
 
-    // Stale host replay of the same completionToken must not resurrect the dot while offline.
     remoteSessionStore.applySessionActivity('host', {
       sessionId: 'task',
       phase: 'completed',
@@ -639,7 +624,6 @@ describe('task list mark-read', () => {
     await markRead();
     expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
 
-    // New turn completes before reconnect -> breaks suppression and cancels stale queued clear.
     remoteSessionStore.applySessionActivity('host', {
       sessionId: 'task',
       phase: 'completed',
@@ -742,7 +726,6 @@ describe('task list mark-read', () => {
   });
 });
 
-// Unit: legacy hosts must not turn an ignored metadata write into an optimistic success.
 describe('task snooze writes', () => {
   it.each([true, false])('settles the authoritative pair or rolls back unsupported hosts (%s)', async supported => {
     const original = { ...task, status: 'active', updatedAt: '2026-11-12T00:00:00.000Z', snoozedUntil: null, snoozedAt: null } as RemoteSession;
@@ -793,8 +776,6 @@ it('opens snooze without writing, cancels cleanly, and saves the selected instan
   expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta', ['task', { snoozedUntil: null }], expect.any(Object));
 });
 
-// Inbox Done (2026-11-18): one tap archives even when an automation is bound; the ordinary
-// archive keeps its reminder. Minimal input: a task targeted by an active schedule.
 it('archives with one tap from inbox Done, while ordinary archive still reminds about automations', async () => {
   const original = { ...task, status: 'active' } as RemoteSession;
   remoteSessionStore.upsertDeviceSession('old-shard', 'Host', original);
@@ -818,12 +799,9 @@ it('archives with one tap from inbox Done, while ordinary archive still reminds 
   expect(Alert.alert).not.toHaveBeenCalled();
   expect(mocks.invoke).toHaveBeenCalledWith('host', 'local-db:sessions:patch-meta',
     ['task', expect.objectContaining({ status: 'archived' })], expect.any(Object));
-  // Done never looks up automations: the only schedule read is the ordinary archive's.
   expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list')).toHaveLength(1);
 });
 
-// 2026-11-18 user decision: with an active automation bound, inbox Done only marks the round
-// read (the task returns to Working); archiving would recycle the worktree every round.
 it.each(['pinned', 'automation'])('only marks the %s task read from inbox Done', async reason => {
   const original = { ...task, status: 'active', pinnedAt: reason === 'pinned' ? '2026-11-25T00:00:00Z' : null } as RemoteSession;
   remoteSessionStore.upsertDeviceSession('old-shard', 'Host', original);
@@ -835,9 +813,6 @@ it.each(['pinned', 'automation'])('only marks the %s task read from inbox Done',
   expect(Alert.alert).not.toHaveBeenCalled();
 });
 
-// 2026-12-05 user decision: reading never settles a task. On a host that keeps the handled time
-// (inboxHandledAt present, even null), Done also records it there and the row adopts the host's
-// stamp; a host that rejects the write leaves the task in Pending with an error, never silently.
 it.each([
   { reason: 'pinned', reply: '2026-12-05T08:00:00.000Z' },
   { reason: 'automation', reply: '2026-12-05T08:00:00.000Z' },
@@ -865,8 +840,6 @@ it.each([
   else expect(Alert.alert).toHaveBeenCalledTimes(1);
 });
 
-// Unit: archiving stamps optimistic archivedAt, settles to the host value (or clears
-// to null when an older host does not return archivedAt), and restoring clears it.
 it.each([
   { label: 'modern host', hostArchivedAt: '2026-11-27T10:00:00.000Z', expected: '2026-11-27T10:00:00.000Z' },
   { label: 'legacy host', hostArchivedAt: undefined, expected: null },
@@ -922,7 +895,6 @@ it.each([
   });
 });
 
-// Unit, #14359: a cache-only sibling and another account survive a cold reopen.
 it.each([
   { lastRow: true, status: 'deleted' }, { lastRow: false, status: 'deleted' },
   { lastRow: true, status: 'archived' },
@@ -947,8 +919,6 @@ it.each([
   expect((await getCachedHomeListSnapshot('second-owner'))[0].sessions[0].id).toBe(original.id);
 });
 
-// Unit, native alert and list projection after the same receipt the remote
-// transport returns. A timeout used to replay an ordinary delete in this hook.
 it.each(['confirmed', 'missing', 'wrong host', 'hidden', 'unknown', 'timeout', 'revoked'] as const)('keeps one delete and shows the outcome (%s)', async outcome => {
   const original = { ...task, id: 'delete-fixture', title: 'Fixture', status: 'active' } as RemoteSession;
   remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
@@ -993,9 +963,6 @@ it.each(['confirmed', 'missing', 'wrong host', 'hidden', 'unknown', 'timeout', '
   }
 });
 
-// Unit regression: dual-pane sidebar archive and inbox complete (online archive,
-// pinned/automation mark-read, offline queue) must prepare the advance snapshot
-// up front and commit it only once the action actually applies/succeeds.
 describe('dual-pane session removal advance in useSessionListActions', () => {
   it('advances on archive, skips restore, and respects schedule confirmation cancel', async () => {
     const activeTask = { ...task, id: 'task-active', status: 'active' } as RemoteSession;
@@ -1015,13 +982,11 @@ describe('dual-pane session removal advance in useSessionListActions', () => {
     }
     act(() => root.render(createElement(Probe)));
 
-    // Archiving active task snapshots and commits advance.
     await act(async () => { actions.archiveSession(activeTask); });
     expect(prepare).toHaveBeenCalledWith(activeTask, { preferInboxPending: false, includeArchived: false });
     expect(commit).toHaveBeenCalledOnce();
     expect(cancel).not.toHaveBeenCalled();
 
-    // Restoring an archived task never triggers removal advance.
     prepare.mockClear();
     commit.mockClear();
     cancel.mockClear();
@@ -1030,7 +995,6 @@ describe('dual-pane session removal advance in useSessionListActions', () => {
     expect(commit).not.toHaveBeenCalled();
     expect(cancel).not.toHaveBeenCalled();
 
-    // Cancelling bound-schedule confirmation must not advance and must release pending guard.
     const scheduledTask = { ...task, id: 'task-sched', status: 'active', source: 'scheduler' } as RemoteSession;
     remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', scheduledTask);
     mocks.invoke.mockImplementation(async (_host, channel) => {
@@ -1100,12 +1064,6 @@ describe('dual-pane session removal advance in useSessionListActions', () => {
   );
 });
 
-// Unit: swipe-to-archive, swipe-to-mark-read, and inbox swipe-to-complete each play their
-// matching haptic as soon as the command is written out (`onRequestWritten` or offline queue
-// persistence, docs/haptics.md) without waiting for the remote reply, and stay silent when
-// refused/cancelled/superseded/failed before send, unmounted, or stale.
-// Minimal failure: playing before `onRequestWritten`, double-playing on reply, or playing when
-// a pre-send/cancel/offline error prevented dispatch.
 describe('swipe action dispatch haptics', () => {
   it('plays read haptic immediately on onRequestWritten without double-playing, and stays silent on pre-send errors or superseding', async () => {
     remoteSessionStore.applySessionActivity('host', { sessionId: 'task', phase: 'completed', attention: true, compactDetail: 'old' });
@@ -1136,18 +1094,15 @@ describe('swipe action dispatch haptics', () => {
     await markRead();
     expect(mocks.playHaptic).not.toHaveBeenCalled();
     act(() => triggerWritten());
-    // Immediate feedback as soon as the command leaves the socket, before the remote reply arrives.
     expect(mocks.playHaptic.mock.calls).toEqual([['read']]);
     await act(async () => resolveRead());
     expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
 
-    // Pre-send failure (e.g. offline/disconnected before write) stays silent.
     mocks.playHaptic.mockClear();
     mocks.invoke.mockImplementationOnce(async () => { throw new Error('NOT_CONNECTED'); });
     await markRead();
     expect(mocks.playHaptic).not.toHaveBeenCalled();
 
-    // Schedule lookup failure suppresses read haptic even if attention write runs after.
     resetScheduleIndexThrottleForTesting();
     mocks.invoke.mockImplementation(async (
       _device: string,
@@ -1163,7 +1118,6 @@ describe('swipe action dispatch haptics', () => {
     expect(Alert.alert).toHaveBeenCalledWith('devices.list.alert.actionFailed', 'schedule unavailable');
     expect(mocks.playHaptic).not.toHaveBeenCalled();
 
-    // Superseded before write throws in preSend and never fires haptic.
     resetScheduleIndexThrottleForTesting();
     let flush!: () => void;
     mocks.invoke.mockImplementation((
@@ -1226,7 +1180,6 @@ describe('swipe action dispatch haptics', () => {
     await act(async () => { resolvePatch!({ ...active, status: 'archived' }); });
     expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
 
-    // Cancelled automation confirmation prompt stays silent; confirming plays commit haptic on dispatch.
     mocks.playHaptic.mockClear();
     const scheduled = { ...task, id: 'sched-archive', status: 'active' } as RemoteSession;
     remoteSessionStore.upsertDeviceSession('old-shard', 'Host', scheduled);
@@ -1254,7 +1207,6 @@ describe('swipe action dispatch haptics', () => {
     try {
       await act(async () => { actions.sessionSwipeControls.onArchive(scheduled); });
       const confirmBtn = vi.mocked(Alert.alert).mock.calls.at(-1)?.[2]?.find((b) => b.style !== 'cancel');
-      // Reading the confirmation dialog for 10s must not expire the haptic freshness window.
       vi.advanceTimersByTime(10_000);
       await act(async () => { confirmBtn?.onPress?.(); });
       expect(mocks.playHaptic.mock.calls).toEqual([['commit']]);
@@ -1262,7 +1214,6 @@ describe('swipe action dispatch haptics', () => {
       vi.useRealTimers();
     }
 
-    // Archiving from the options sheet does not trigger the swipe haptic.
     mocks.playHaptic.mockClear();
     const sheetTask = { ...task, id: 'sheet-archive', status: 'active' } as RemoteSession;
     remoteSessionStore.upsertDeviceSession('old-shard', 'Host', sheetTask);
@@ -1280,7 +1231,6 @@ describe('swipe action dispatch haptics', () => {
     await act(async () => { actions.handleSessionSheetClosed(); });
     expect(mocks.playHaptic).not.toHaveBeenCalled();
 
-    // Failed swipe archive before write rolls back without firing a haptic.
     mocks.invoke.mockImplementation(async (_host, channel) => {
       if (channel === 'local-db:sessions:patch-meta') throw new Error('NOT_CONNECTED');
       return [];
@@ -1309,7 +1259,6 @@ describe('swipe action dispatch haptics', () => {
     }
     act(() => root.render(createElement(InboxHapticProbe)));
 
-    // Online archive completion plays 'commit' immediately on onRequestWritten.
     let resolvePatch!: (value: RemoteSession) => void;
     let triggerPatchWritten!: () => void;
     let resolvePinnedRead!: () => void;
@@ -1350,7 +1299,6 @@ describe('swipe action dispatch haptics', () => {
     await act(async () => { resolvePatch({ ...onlineTask, status: 'archived' }); });
     expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
 
-    // Pinned inbox Done plays 'commit' once immediately when attention-clear writes out (never 'read').
     mocks.playHaptic.mockClear();
     await act(async () => { actions.sessionSwipeControls.onComplete?.(pinnedTask); });
     await vi.waitFor(() => expect(triggerPinnedWritten).toBeDefined());
@@ -1359,12 +1307,10 @@ describe('swipe action dispatch haptics', () => {
     await act(async () => resolvePinnedRead());
     expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
 
-    // Failed inbox Done before write does not play a haptic.
     mocks.playHaptic.mockClear();
     await act(async () => { actions.sessionSwipeControls.onComplete?.(failedTask); });
     expect(mocks.playHaptic).not.toHaveBeenCalled();
 
-    // Offline inbox Done queues locally and plays 'commit'; offline undo-complete also plays 'commit'.
     deviceOffline = true;
     await act(async () => { actions.sessionSwipeControls.onComplete?.(offlineTask); });
     expect(mocks.playHaptic.mock.calls).toEqual([['commit']]);
@@ -1438,7 +1384,6 @@ describe('swipe action dispatch haptics', () => {
       await act(async () => { finishRead(); });
       expect(mocks.playHaptic).not.toHaveBeenCalled();
 
-      // Unmounting before a fast write also suppresses the haptic.
       await markRead(staleTask);
       act(() => root.unmount());
       act(() => triggerWritten());
@@ -1495,9 +1440,7 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
       actions.sessionSwipeControls.onComplete?.(pinnedTask);
     });
 
-    // Must NOT eagerly bounce the swiped row back to 0 while completing in place.
     expect(closeRow).not.toHaveBeenCalled();
-    // Immediately hides from Inbox pending projection while RPC is in flight.
     expect(remoteSessionStore.getInboxCompletePreviewIds().has('pinned-done')).toBe(true);
 
     await vi.waitFor(() => expect(resolveRead).toBeDefined());
@@ -1509,7 +1452,6 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.getSessionLiveActivity('pinned-done')).toBeNull();
     expect(onMarkedRead).not.toHaveBeenCalled();
 
-    // Failure case: preview rolls back and row closes back to 0.
     resolveRead = undefined;
     rejectRead = undefined;
     remoteSessionStore.applySessionActivity('old-shard', {
@@ -1632,7 +1574,6 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     });
     await vi.waitFor(() => expect(resolveRead).toBeDefined());
 
-    // Simulate Host's normal attention=false relay echo arriving before RPC response.
     act(() => {
       remoteSessionStore.applySessionActivity('old-shard', {
         sessionId: 'auto-echo-done',

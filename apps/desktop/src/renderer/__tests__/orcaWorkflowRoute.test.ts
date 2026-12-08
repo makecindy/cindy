@@ -1,10 +1,3 @@
-/**
- * OrcaWorkflowRoute regression tests.
- *
- * The route keeps parse/lookup helpers private, so these tests mirror the small
- * pure worker-selection contract and statically check source invariants.
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -47,7 +40,6 @@ function findWorkerSession(params: {
     : null;
 }
 
-// Windows checkout(core.autocrlf)下源码是 CRLF;统一归一成 LF,含 \n 的多行片段断言才跨平台成立。
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, '\n');
 
@@ -199,10 +191,6 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('does not subscribe to project policy updates from the legacy Orca route', () => {
-    // eligible 的判据本体收敛进了 resolveCollabEntryPolicy(issue #1170:草稿与会话视图
-    // 曾各写一份,同一个 device-link 项目两边给出相反答案)。这里守的仍是原来那件事 ——
-    // legacy /orca 路由(orcaMode)必须先被 `!orcaMode &&` 短路掉,否则它也会去跑项目
-    // 策略查询并订阅刷新。
     expect(sessionViewSource).toContain(
       'const collabPolicyEligible =\n    !orcaMode && (!botChatIdentity || canStartCollabFromBotChat) && collabEntry.eligible;',
     );
@@ -253,15 +241,11 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(chatInputSource).toContain(
       "autofocus: !disableAutofocus && !disabled ? 'end' : false",
     );
-    // The composer is also temporarily read-only during the bounded effort-runtime
-    // preflight, so a pending send cannot clear text entered after its snapshot.
     expect(chatInputSource).toContain('editor?.setEditable(!composerTypingLocked)');
   });
 
   it('does not block collaboration tab opening on worker SDK bootstrap', () => {
     const requestEnable = sessionViewSource.indexOf('const requestEnableCollab = useCallback');
-    // device-link 按粘滞 deviceId 走共享远程 handoff；本机会话仍直调本机 IPC。
-    // reveal promise 必须在两条 mutation 分支之前启动，不能等 Worker bootstrap 完成后才开 tab。
     const remoteEnableCall = sessionViewSource.indexOf(
       'await enableRemoteCollabForSession({',
       requestEnable,
@@ -298,8 +282,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('maps manual collaboration start failures through i18n instead of raw IPC messages', () => {
-    expect(sessionViewSource).toContain('getCollaborationStartErrorMessage(err, t, {');
-    expect(sessionViewSource).toContain('remoteDevice: Boolean(remoteDeviceId)');
+    expect(sessionViewSource).toContain('toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(remoteDeviceId)))');
     expect(sessionViewSource).not.toContain("ipcError?.message ?? t('newChat.collaboration.startFailed'");
   });
 
@@ -307,8 +290,6 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(sessionViewSource).toContain('if (!sessionId || !searchJump) return;');
     expect(sessionViewSource).toContain(`if (searchJump.sessionId !== sessionId) {
       if (!session) return;`);
-    // 陈旧跳转只由路由主权实例回收：Orca 视图与分屏嵌入 pane 都不得取消
-    // owner 正在消费的跳转。
     expect(sessionViewSource).toContain(`if (!isOrcaMode && !isOrcaLeadSessionView && ownsWindowRoute) {
         clearSearchJumpState();
       }`);
@@ -367,17 +348,10 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(sessionViewSource).toContain(
       'declare(sessionId, { initialCollapsed, writeInitialCollapsedRecord, subagentsAvailable });',
     );
-    // The declaration is multi-line since the Subagents entry also follows
-    // durable Pi runs (a task switched off Pi keeps the tab while its runs
-    // exist), so the attribute and its expression are pinned separately.
     expect(sessionViewSource).toContain('subagentsAvailable={');
     expect(sessionViewSource).toContain(
       "(session.agentKind === 'pi' && !session.remoteHostId) || subagentRunsPresent",
     );
-    // The harness alone must not declare the entry for an SSH-hosted task:
-    // `agents/pi` disables the durable Subagent extension whenever
-    // `remoteHostId` is set, so such a task can never produce a run and the tab
-    // would stay empty while its controls addressed the local filesystem.
     expect(sessionViewSource).not.toContain(
       "session ? session.agentKind === 'pi' || subagentRunsPresent : undefined",
     );
@@ -424,22 +398,16 @@ describe('OrcaWorkflowRoute source invariants', () => {
       'workerConversationVisible && workerSessionId && workerSessionId !== leadSessionId',
     );
     expect(workerPanelSource).toContain('[leadSessionId, workerSessionId]');
-    // 分离窗只显示占位,不能把 Worker 上报为可见。
     expect(workerPanelSource).toContain('const workerConversationVisible = viewVisible && !isSidebarWindow();');
     expect(workerPanelSource).toContain('window.electronAPI.agentIsland?.setVisibleSession?.(visibleSessionIds)');
   });
 
   it('does not navigate the detached sidebar window to settings from the worker toolbar', () => {
-    // 硬上限时 + 按钮跳转到协同设置（codex P1 逃生口），但分离侧栏窗口与 device-link 受控面板
-    // 不能整壳替换成设置路由（前者固定 /sidebar-window 壳路由，后者上限走 device-link 远程路径）。
-    // 实现用 onOpenSettings={isSidebarWindow() || deviceId !== null ? undefined : handleOpenSettings} 在调用处守卫：
-    // 两类面板下传 undefined，+ 按钮回退为 disabled（不再呈现点了没反应的「设置 · 协同」按钮）。
     expect(workerPanelSource).toContain("import { isSidebarWindow } from '@/lib/sidebarWindow';");
     expect(workerPanelSource).toContain('onOpenSettings={isSidebarWindow() || deviceId !== null ? undefined : handleOpenSettings}');
     expect(workerPanelSource).toContain("navigate('/settings?section=collaboration')");
     expect(workerPanelSource).not.toContain('settingsEnabled');
     expect(workersTabBodySource).toContain("import { isSidebarWindow } from '@/lib/sidebarWindow';");
-    // 分离窗额外接「在主窗口查看」，仍复用同一份 workerPanelProps。
     expect(workersTabBodySource).toMatch(
       /<OrcaWorkerPanel\s+\{\.\.\.workerPanelProps\}\s+onViewWorkerInMainWindow=\{handleViewWorkerInMainWindow\}\s*\/>/,
     );
@@ -504,7 +472,6 @@ describe('OrcaWorkflowRoute source invariants', () => {
       sessionViewSource.indexOf('const prevCollabEnabledRef'),
       sessionViewSource.indexOf('// F-COLLAB: 关闭协同复用'),
     );
-    // 边沿判定(同任务、数据已就绪)见 collabEnabledEdge 的单测；这里只钉住接线。
     const knownGuard = edgeEffect.indexOf(
       'const knownCollabEnabled = session?.id === collabSessionId ? collabEnabled : null;',
     );
@@ -526,7 +493,6 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(edgeEffect.slice(revealCall, closeEdge)).toContain('return;');
     expect(closeEdge).toBeGreaterThan(revealCall);
     expect(closeCall).toBeGreaterThan(closeEdge);
-    // 新的 false→true 外部意图覆盖旧折叠历史；mount 的常驻恢复逻辑仍在上方 effect。
     expect(edgeEffect).not.toContain('rightSidebarCollapsedRecord');
   });
 

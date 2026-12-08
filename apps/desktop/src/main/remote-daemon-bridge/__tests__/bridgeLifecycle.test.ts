@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证 Desktop 侧 `remote-daemon-bridge` 的完整闭环：
- *   (1) 挂载运行中独立守护进程后自动同步初始设置、并在发现更高版本内置发布包时自动暂存（活跃远桌下延迟至空闲再升）；
- *   (2) `prepareRemoteDaemonForDesktopUpgrade` 同时通知守护进程进入上游升级态并落盘控制端 5 分钟续连提示，
- *       重启后 `restoreViewerResumeAfterUpgrade` 按同账号一次性消费恢复。
- * - Bug／规则依据：docs/remote-daemon-architecture.md（Desktop 桥接 + Viewer 升级续连 + 守护进程无人连才升级）。
- * - 现有覆盖缺口：自动暂存升级、Viewer 升级提示落盘，以及 daemon 正常重启后重连并同步当前设置（#15119）。
- * - 最小失败输入：Desktop 不退出，旧 daemon 正常关闭，设置变化后以同一目录启动新版 daemon。
- * - tier：unit（本地 loopback 0 端口 + 临时目录，无真实等待，运行 < 1s）。
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -153,7 +142,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     });
     await daemon.start();
 
-    // Start an active remote desktop session BEFORE Desktop attaches with a newer bundled daemon v0.2.0.
     const started = (await daemon.routeInboundInvoke('viewer-mac', REMOTE_DESKTOP_CHANNEL, [
       { op: 'start', displayId: '1', control: true },
     ])) as { lease: string };
@@ -182,7 +170,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(true);
     expect(onRemoteDesktopChanged).toHaveBeenLastCalledWith(expect.objectContaining({ lease: started.lease }));
 
-    // Wait briefly via event loop for async stage + settings-sync frames to land.
     await vi.waitFor(() => {
       expect(daemon!.getSettings().revokedControllers).toEqual(['revoked-peer']);
       expect(daemon!.upgradeController.getSnapshot().stagedVersion).toBe('0.2.0');
@@ -190,7 +177,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     expect(daemon.upgradeController.getSnapshot().status).toBe('staged-waiting-idle');
     expect(daemon.upgradeController.getSnapshot().blockReasons).toEqual(['remote-desktop-active']);
 
-    // Register an active Viewer target and trigger Desktop upgrade preparation!
     mod.registerActiveViewerTargetProvider(() => ({
       ownerKey: 'owner-dash',
       deviceId: 'mac-mini-office',
@@ -207,13 +193,11 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       expect(daemon!.getStatus().upstream.upgrading).toBe(true);
     });
 
-    // After upgrade relaunch, same owner restores hint once and consumes it.
     const restored = await mod.restoreViewerResumeAfterUpgrade('owner-dash');
     expect(restored?.deviceId).toBe('mac-mini-office');
     expect(restored?.deviceName).toBe('Mac mini');
     expect(await mod.restoreViewerResumeAfterUpgrade('owner-dash')).toBeNull();
 
-    // A different owner cannot read a saved hint and purges it fail-closed.
     await mod.persistViewerResumeBeforeUpgrade({
       ownerKey: 'owner-dash',
       deviceId: 'mac-mini-office',
@@ -472,7 +456,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         expect(edgeStates.some((s) => s.mode === 'delegated-relay' && s.connected)).toBe(true);
       });
 
-      // Logout revokes the daemon edge cleanly.
       await mod.revokeRemoteDaemonEdge('logout');
       await vi.waitFor(() => {
         expect(daemon?.getStatus().deviceLinkConnected).toBe(false);
@@ -480,7 +463,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         expect(mod.getRemoteDaemonEdgeState()).toBeNull();
       });
 
-      // Restart daemon -> Desktop reattaches and re-pushes current edge config automatically!
       currentEdgeToken = 'short-jwt-after-restart';
       await daemon.close();
       expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(false);
@@ -612,7 +594,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       expect(attached).toBe(true);
       await vi.waitFor(() => expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true));
 
-      // Outbound open -> invoke -> close via Desktop bridge helpers.
       const openRes = await mod.openOutboundLinkViaRemoteDaemon('remote-peer', {
         controllerName: 'Dash-Mac',
         protocolVersion: PROTOCOL_VERSION,
@@ -634,7 +615,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         );
       });
 
-      // Inbound controller link-open advertises Desktop's capabilities and delivers guarded push!
       relaySock!.send(
         JSON.stringify({
           v: PROTOCOL_VERSION,
@@ -657,7 +637,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         }),
       );
 
-      // Mismatched guard push is dropped; matching guard push is sent to relay.
       mod.sendPushViaRemoteDaemon('mobile-viewer', 'sessions:changed', { drop: true }, {
         connectionEpoch: link.connectionEpoch,
         linkGeneration: link.linkGeneration + 99,
@@ -681,7 +660,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         ),
       ).toBe(false);
 
-      // The modern owner stamp must survive the daemon bridge end to end.
       const ownerStamp = { dataOwnerId: 'account-user', ownerGeneration: 7 };
       mod.sendPushViaRemoteDaemon('mobile-viewer', 'sessions:changed', { stamped: true }, {
         connectionEpoch: link.connectionEpoch,
@@ -697,7 +675,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         );
       });
 
-      // Incoming presence, push, and link-close events arrive on Desktop bridge callbacks.
       relaySock!.send(
         JSON.stringify({
           v: PROTOCOL_VERSION,
@@ -735,7 +712,6 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         expect(closedLinks).toContainEqual(expect.objectContaining({ srcDeviceId: 'mobile-viewer', reason: 'user' }));
       });
 
-      // When superseded by a replacement Host bridge, outbound calls fail closed with NOT_CONNECTED.
       replacement = new RemoteDaemonBridgeClient({
         rootDir,
         kind: 'host',

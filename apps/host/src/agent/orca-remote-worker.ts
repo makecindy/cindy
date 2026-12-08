@@ -67,7 +67,6 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
         return { ...selection, providerId: opts.providerId };
       },
     }, commit),
-    // Host project git initialization uses the existing first-send path.
     deferGitInit: true,
     isSelfDeviceId: isLocalDevice,
     captureOwner: () => assertWrite,
@@ -122,8 +121,6 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       const row = await getSessionRowSnapshotStrict(id);
       if (!row) return null;
       const { status } = row;
-      // Only the three persisted task states below have defined open/release semantics.
-      // A future or malformed state must fail before an existing Worker is reused.
       if (status !== 'active' && status !== 'archived' && status !== 'deleted')
         throwIpcError('PRECONDITION_FAILED', 'Existing task has an unsupported state');
       return { status, workingDir: row.workingDir, model: row.model ?? '', effort: row.effort ?? undefined,

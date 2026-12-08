@@ -12,8 +12,6 @@ const registry = JSON.parse(
 
 describe("XD 路由独立条目", () => {
   it("XD 路由不与其他供应商共用条目，XD 的显示与排序可单独维护", () => {
-    // 服务端生成 Gateway /models 时读取 XD 路由所在条目的 defaultEnabled / sortOrder;
-    // 与订阅共用条目会让订阅侧的显示调整连带改动 XD。
     const mixed = registry.models
       .filter((entry) => {
         const providers = new Set(

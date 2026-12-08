@@ -37,26 +37,6 @@ import { hasNativeLoginButtons, LoginNativeButton } from './LoginNativeButton';
 import { useTheme, useThemedStyles } from '@/theme';
 import { fontWeight, loginSizes, motionDuration, radius, type ThemeColors } from '@/theme/tokens';
 
-/**
- * LoginSkinControls —— 登录布局与跨平台入口。iOS 按钮交给 LoginNativeButton，
- * 共用应用的原生玻璃样式、SwiftUI 点击反馈与 ProgressView；以下手绘态系仅为
- * 非 iOS 回退。输入框、协议勾选与内联法律链接仍沿用 RN 实现。
- *
- * 态系(design.md §2,移动无 hover):
- *  - pressed = 叠遮罩不改布局:主钮/圆钮亮色叠黑 50% / 暗色叠黑 10%(figma
- *    white_button Pressed)、浅底控件(方式行/tabs/返回钮)两模式叠黑 8%(§2.2)——
- *    overlay View 挂在内容之上,pointerEvents 穿透;
- *  - disabled = login.disabledButtonOverlay 白 70% 叠层 + 边 controlBorderDisabled
- *    + 文字 opacity 0.8(两模式同构,DESIGN.md §16.5 disabled 特例);
- *  - spinner/loading 环动画 = 外层 Animated 旋转 wrapper + 静态 SVG 图形
- *    (仓规 7 的 RN 对应:useNativeDriver transform,compositor-only;仅 loading 期挂载)。
- *
- * 尺寸全部为 750 设计 px(loginSkinLayout 常量),由消费方外层统一 transform 缩放。
- * 颜色只从 `colors.login` 双态色板取(仓规 16;暗色实现 PR 起登录皮随 light/dark
- * 二态切换,叠层 rgba 已并入色板二态,DESIGN.md §16.1/§16.5)。
- */
-
-/** pressed / disabled 叠层(圆角随宿主传入,盖满整个控件面)。 */
 function StateOverlay({
   pressed,
   disabled,
@@ -66,7 +46,6 @@ function StateOverlay({
   pressed: boolean;
   disabled?: boolean;
   cornerRadius: number;
-  /** dark = 主钮/圆钮(亮黑50%/暗黑10%);light = 浅底控件(两模式黑8%) */
   pressedTone: 'dark' | 'light';
 }) {
   const { colors } = useTheme();
@@ -90,13 +69,6 @@ function StateOverlay({
   );
 }
 
-/* ── 协议同意族(consent PR;figma wave5 radiobutton 600:627 + 弹窗 602:822/1249,
-      与桌面 LoginControls 同参数源) ── */
-
-/**
- * 协议声明内联渲染:文本段原样、`<terms>/<privacy>` 链接段 = Bold + underline 可点
- * (RN 嵌套 Text onPress;颜色继承正文,点击只开系统浏览器不冒泡切 radio)。
- */
 function LegalStatementText({
   statement,
   color,
@@ -148,7 +120,6 @@ function LegalStatementText({
   );
 }
 
-/** radio 选中对勾(figma 600:632:约 8.65×5.13 @圈内,stroke 3 round;静态矢量)。 */
 function ConsentCheckGlyph({ color }: { color: string }) {
   const s = LOGIN_CONSENT_ROW.radio.ringSize;
   return (
@@ -164,17 +135,6 @@ function ConsentCheckGlyph({ color }: { color: string }) {
   );
 }
 
-/**
- * 协议同意行(figma 600:660:登录组下方 22 设计px @y582,680×40 内容居中):
- * radio 四态双模式反色(选中 = 对勾),文字 20 Regular controlText 双态,
- * 「服务条款」「隐私协议」为 Bold underline 内联链接。radio 态切换只变圈色
- * (仓规 7:无布局跳变、无常驻动画)。
- *
- * 整行热区(对齐桌面 2026-07-29 拍板):680×88 整行可点(上扩 22 贴齐社交行底、下扩 26
- * 围绕视觉圈体居中),点勾选框、周边空白或非链接正文均切换勾选;「服务条款」「隐私协议」
- * 链接独立拦截只开浏览器不切勾选。外层 Pressable 设 accessible={false},读屏焦点保持
- * 在唯一 checkbox 节点与两个链接上。
- */
 export function LoginConsentRow({
   checked,
   onToggle,
@@ -191,7 +151,6 @@ export function LoginConsentRow({
   const { colors } = useTheme();
   const login = colors.login;
   const { radio, pressTopExpand, pressBottomExpand } = LOGIN_CONSENT_ROW;
-  // 读屏标签 = 协议声明整行纯文本(剥掉 <terms>/<privacy> 标记;五语随 i18n;codex P1)
   const statementLabel = parseLegalSegments(statement)
     .map((segment) => segment.text)
     .join('');
@@ -214,10 +173,6 @@ export function LoginConsentRow({
       }}
       testID="login.consentRow"
     >
-      {/* 命中区 88×88 设计px(≈44 物理pt,codex P1),不加 hitSlop(父 bounds 裁剪、
-          Android 界外不派发——历史结论)。垂直居中围绕视觉圈体(上 32 / 下 36 设计px),
-          不侵入上方社交圆钮(top=560)与右侧协议链接(右缘对齐 24 槽位右缘);
-          布局占位仍 24×40(负 margin 回收),视觉圆圈与文字位置逐像素不变 */}
       <Pressable
         accessibilityLabel={statementLabel}
         accessibilityRole="checkbox"
@@ -267,7 +222,6 @@ export function LoginConsentRow({
   );
 }
 
-/** 弹窗双色小按钮(wave5 §11.3:260×80 r40 Bold 24;primary=强调 / secondary=普通)。 */
 function ConsentDialogButton({
   x,
   label,
@@ -340,12 +294,6 @@ function ConsentDialogButton({
   );
 }
 
-/**
- * 服务条款弹窗(figma 602:822/602:1249):stage 内全屏遮罩(黑 85%,继承首启亮色门
- * 主题上下文,不用 RN Modal)+ 680×380 r36 面板按 groupScale 缩放居中;标题 Bold 32、
- * 正文 26/40(secondaryText,内联链接可点),不同意 = 次级钮 / 同意 = 强调钮。
- * 遮罩不可点穿:协议确认必须显式选择(仓规 9 确定性分支)。
- */
 export function LoginConsentDialog({
   scale,
   title,
@@ -357,7 +305,6 @@ export function LoginConsentDialog({
   onOpenTerms,
   onOpenPrivacy,
 }: {
-  /** 面板缩放 = stage.scale × loginGroupScale(与登录组同口径,750 设计 px → 物理 px) */
   scale: number;
   title: string;
   body: string;
@@ -371,8 +318,6 @@ export function LoginConsentDialog({
   const { colors } = useTheme();
   const login = colors.login;
   const D = LOGIN_CONSENT_DIALOG;
-  // Android 硬件返回键 = 不同意(与 Esc/遮罩语义一致);非 Modal 弹窗需自行拦截,
-  // 否则返回键会触发路由默认行为绕过协议门(codex 审查 P2)。iOS 无此按键,no-op。
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       onDisagree();
@@ -394,7 +339,6 @@ export function LoginConsentDialog({
       ]}
       testID="login.consentDialog"
     >
-      {/* 外层物理尺寸盒(设计尺寸 × scale),内层 680×380 设计坐标系整层缩放 */}
       <View style={{ height: D.height * scale, width: D.width * scale }}>
         <View
           style={{
@@ -466,7 +410,6 @@ export function LoginConsentDialog({
   );
 }
 
-/** 面板(figma §4:680×440 r36 panelBg;wave4 1px inside 描边 368:1383 → RN borderWidth 1)。 */
 export function LoginPanel({
   children,
   testID,
@@ -482,8 +425,6 @@ export function LoginPanel({
   );
 }
 
-/** 标题块(figma §5.1:标题 y=31 h=38 32 Bold 居中;副标题 @(70,75) 540 宽 ≤2 行
- *  顶对齐 20 Regular——2026-07-24 拍板,原单行 599@41 作废,见 DESIGN.md §16.2)。 */
 export function LoginTitleBlock({
   title,
   subtitle,
@@ -508,11 +449,6 @@ export function LoginTitleBlock({
   );
 }
 
-/**
- * 输入框(figma §4.1/§4.2:540×80 r40 controlBg;default 边 controlBorder +
- * 24 Regular placeholder;focus/filled 边 controlBorderActive + 24 Bold controlText;
- * error 边 loginError;center=验证码变体居中)。
- */
 export function LoginSkinInput({
   value,
   onChangeText,
@@ -531,7 +467,6 @@ export function LoginSkinInput({
   placeholder: string;
   editable?: boolean;
   error?: boolean;
-  /** 验证码变体:文本居中(figma §4.2) */
   center?: boolean;
   top?: number;
   testID?: string;
@@ -581,7 +516,6 @@ export function LoginSkinInput({
   );
 }
 
-/** Visual-only recent organization menu used by the SSO identifier field. */
 export function LoginSsoOrgHistoryList({
   entries,
   value,
@@ -658,10 +592,6 @@ export function LoginSsoOrgHistoryList({
   );
 }
 
-/**
- * 固定国家码手机号输入。外层视觉沿用 LoginSkinInput,左侧纯文本前缀不可点击,
- * 输入框只承载本地 11 位号码。
- */
 export function LoginSkinPhoneInput({
   value,
   onChangeText,
@@ -732,7 +662,6 @@ export function LoginSkinPhoneInput({
   );
 }
 
-/** spinner 图形(静态 SVG,旋转由外层 Animated wrapper 承载——仓规 7 RN 对应)。 */
 function LoginSpinnerGlyph({ box }: { box: number }) {
   const { colors } = useTheme();
   return (
@@ -755,7 +684,6 @@ function LoginSpinnerGlyph({ box }: { box: number }) {
   );
 }
 
-/** 旋转 wrapper(Animated.loop + useNativeDriver transform;仅挂载期常转,离场即卸)。 */
 function SpinBox({ box, children }: { box: number; children: ReactNode }) {
   const spin = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -781,11 +709,6 @@ function SpinBox({ box, children }: { box: number; children: ReactNode }) {
   );
 }
 
-/**
- * 主按钮(figma §4.3 五态的移动子集:normal / pressed 黑 50% / loading spinner 24@(487,27)
- * / disabled 白 70% 叠层 + 边 controlBorderDisabled + 文字 80%)。busy 阻断交互但
- * 不套 disabled 视觉(五态互斥,对齐桌面)。
- */
 export function LoginPrimaryButton({
   label,
   onPress,
@@ -818,7 +741,6 @@ export function LoginPrimaryButton({
         styles.primaryButton,
         {
           top,
-          // disabled 底/边/字两模式同构(暗色不随 primaryButtonBg 反相为白;figma Disable)
           backgroundColor: disabled
             ? colors.login.disabledButtonBg
             : colors.login.primaryButtonBg,
@@ -861,10 +783,6 @@ export function LoginPrimaryButton({
   );
 }
 
-/**
- * 第三方圆钮行(figma §4.5:y=480、80×80、gap 70,行内水平居中——demo socialRow left 公式)。
- * SSO 圆钮同款,作为行内最后一颗(329:243)。
- */
 export function LoginSocialRow({
   children,
   count,
@@ -886,15 +804,6 @@ export function LoginSocialRow({
   );
 }
 
-/**
- * 第三方/SSO 圆钮(80×80 r50→radius.pill 圆,icon 48 居中)。
- *
- * 态系(§10 拍板 2026-07-21):仅 normal + pressed(双端,黑 50% 叠层照抄主按钮);
- * **无 disabled / loading 态**(用户 2026-07-21 拍板移除,覆盖 §2.2 表 2026-07-19
- * loading/disabled 两行;圆钮从不曾实现 loading/busy,disabled 渲染路径本轮删除)。
- * 移动端无 hover(figma §0.1)。normal 底色/描边走 loginColors token;pressed 叠层
- * 为 figma §2.1 实测 rgba 字面参数(与主按钮同款,非主题色——token-decision-table §3)。
- */
 export function LoginSocialButton({
   label,
   onPress,
@@ -907,17 +816,7 @@ export function LoginSocialButton({
   onPress: () => void;
   children: ReactNode;
   testID?: string;
-  /**
-   * in-flight 态(登录发起中):仅输出 accessibilityState.busy 无障碍语义,不传原生 disabled——
-   * 圆钮无 disabled 视觉态(§10 拍板 2026-07-21 移除 loading/disabled 态),视觉/交互态不变;
-   * 交互 guard 由调用方 onPress 闭包兜(login.tsx SC-SOC-7:`if (disabled) return`),
-   * 与本组件对称的桌面 LoginSocialButton `aria-disabled` 语义一致。
-   * iOS 原生路径同时禁用 Button，阻止飞行中的重复激活，保留品牌图标。
-   */
   busy?: boolean;
-  /** 'apple' = ADR 官方配色圆钮(纯黑/白底 appleCircleBg、无描边 borderWidth 0);
-   *  'default' = 常规皮肤圆钮(primaryButtonBg 底 + primaryButtonBorder 描边)。
-   *  apple 变体 pressed 叠层与 default 同款(StateOverlay 黑 50%)。 */
   variant?: 'default' | 'apple';
 }) {
   const { colors } = useTheme();
@@ -931,8 +830,6 @@ export function LoginSocialButton({
     <Pressable
       accessibilityLabel={label}
       accessibilityRole="button"
-      // 无障碍语义:in-flight 时标 busy(对齐桌面 aria-disabled);不传原生 disabled——
-      // 圆钮无 disabled 视觉态(§10 拍板),视觉/交互态不变。
       accessibilityState={{ busy: busy }}
       onPress={onPress}
       style={[
@@ -960,7 +857,6 @@ export function LoginSocialButton({
   );
 }
 
-/** 返回按钮(figma §4.6:@(20,20) 60×60 r40 controlBg,边框白 247:1636;pressed 黑 8%)。 */
 export function LoginBackButton({
   label,
   onPress,
@@ -994,7 +890,6 @@ export function LoginBackButton({
     >
       {({ pressed }) => (
         <>
-          {/* 24 box 内左向 chevron(247:1635 icon 语义;矢量重绘,静态) */}
           <Svg
             width={LOGIN_BACK.icon}
             height={LOGIN_BACK.icon}
@@ -1021,7 +916,6 @@ export function LoginBackButton({
   );
 }
 
-/** 错误提示文本(figma §4.8:680×50 @(0,380) 20 Regular loginError 居中)。 */
 export function LoginErrorText({
   children,
   testID,
@@ -1030,7 +924,6 @@ export function LoginErrorText({
   testID?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
-  // 外层定高容器承载垂直居中(iOS Text 不支持 textAlignVertical,统一用 View 布局)
   return (
     <View pointerEvents="none" style={styles.errorText}>
       <Text
@@ -1045,11 +938,6 @@ export function LoginErrorText({
   );
 }
 
-/**
- * 方式行(figma §4.9 + demo:540×100 r60 controlBg/controlBorder;标题 24 Bold /
- * 副行 20 secondaryText 左对齐 x=67;左 enterprise 24 box @(27,37) / person 18×20 @(30,39);
- * 右 share 18 @(490,40);pressed 黑 8%)。
- */
 export function LoginMethodRow({
   top,
   title,
@@ -1117,10 +1005,6 @@ export function LoginMethodRow({
   );
 }
 
-/**
- * 大 loading 环(figma §5.2:64×64 @(308,158/193);底圈浅 + 深色内弧;
- * 静态 SVG + 外层 Animated 旋转 wrapper,仅挂载期动画)。
- */
 export function LoginLoadingRing({ y, label }: { y: number; label: string }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -1157,14 +1041,6 @@ export function LoginLoadingRing({ y, label }: { y: number; label: string }) {
   );
 }
 
-/**
- * 验证码重发倒计时链接(figma §4.7 + Step 3a 契约:@(70,238) 540×50 20;
- * 倒计时中 = controlPlaceholder 无下划线「{n} 秒后可重新发送」(60 起,首帧 60);
- * 归零 = controlText 带下划线「重新发送验证码」可点)。
- * 绝对 deadline 模型:渲染每 tick 用 Date.now() 重算剩余秒(非递减计数,
- * 系统休眠/挂起恢复自校正);deadline 变化(重发成功重置)即重启 tick;
- * 卸载/离开清理 interval。
- */
 export function LoginResendCountdown({
   deadline,
   countdownTemplate,
@@ -1173,11 +1049,8 @@ export function LoginResendCountdown({
   disabled,
   testID,
 }: {
-  /** 绝对 deadline(ms);null = 无倒计时,直接可点 */
   deadline: number | null;
-  /** 5 语「{n} 秒后可重新发送」模板(loginText('resendCountdown')) */
   countdownTemplate: string;
-  /** 归零后的「重新发送验证码」文案 */
   resendLabel: string;
   onResend: () => void;
   disabled?: boolean;
@@ -1189,7 +1062,6 @@ export function LoginResendCountdown({
     deadline == null ? 0 : resendCountdownRemaining(deadline, now);
   useEffect(() => {
     if (deadline == null) return;
-    // deadline <= now 时同步切链接态,无需再起 interval
     if (resendCountdownRemaining(deadline, Date.now()) <= 0) {
       setNow(Date.now());
       return;
@@ -1198,7 +1070,6 @@ export function LoginResendCountdown({
     const timer = setInterval(() => {
       const ts = Date.now();
       setNow(ts);
-      // 归零即停表:切链接态后不再空 tick(避免每秒无意义 setState/重渲染)
       if (resendCountdownRemaining(deadline, ts) <= 0) clearInterval(timer);
     }, RESEND_COUNTDOWN_TICK_MS);
     return () => clearInterval(timer);
@@ -1222,7 +1093,6 @@ export function LoginResendCountdown({
   );
 }
 
-/** 登录面板内的次要文字动作，与验证码重发共用同一定位和视觉。 */
 export function LoginTextAction({
   disabled,
   label,
@@ -1257,10 +1127,6 @@ export function LoginTextAction({
   );
 }
 
-/** Text_link 位静态说明文案(sso-org hint / binding contact 等,figma §4.7 位)。
- *  共享 textLinkSlotBox 槽(与 LoginResendCountdown 倒计时/重发同槽),View +
- *  justifyContent center 构造保证各屏同位、切换零跳(iOS 上 Text 的 textAlignVertical
- *  不生效,旧写法顶对齐→与重发 Pressable 居中错位)。 */
 export function LoginTextLinkSlot({
   children,
   top,
@@ -1270,7 +1136,6 @@ export function LoginTextLinkSlot({
   children: ReactNode;
   top?: number;
   tone?: 'placeholder' | 'secondary';
-  /** align="top":说明/提示类顶对齐 ≤2 行槽,槽高=行高×2(DESIGN.md §16.2,与桌面 SSO_ORG_HINT 同构);"center":与倒计时/重发同位垂直居中。 */
   align?: 'center' | 'top';
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -1298,14 +1163,6 @@ export function LoginTextLinkSlot({
   );
 }
 
-/* ── 图标(矢量源 = figma 现导 SVG path 内联,登记见 asset-manifest.md;
-      Google/WeChat fill 为厂商固定品牌色,跨模式不变;SSO 为单色图标,
-      随圆钮底反相(亮色深圆上白/浅图标,暗色白圆上 #2A2828 深图标——figma
-      white SSO 489:710 核验)——与桌面 assets/login/icons 同源)。Apple logo 不在
-      本图标集:由 AppleLogoGlyph 承载(ADR 官方 Logo-only path 逐字节原样,
-      App Store Guideline 4;见该组件注释)。 ── */
-
-/** Google(247:1714,material-icon-theme:google 四色品牌 mark)。 */
 function GoogleIcon() {
   return (
     <Svg width="100%" height="100%" viewBox="0 0 48 48" fill="none" aria-hidden>
@@ -1333,7 +1190,6 @@ function GoogleIcon() {
   );
 }
 
-/** WeChat(247:1724,selfhst:wechat 品牌绿)。 */
 function WeChatIcon() {
   return (
     <Svg width="100%" height="100%" viewBox="0 0 48 48" fill="none" aria-hidden>
@@ -1345,7 +1201,6 @@ function WeChatIcon() {
   );
 }
 
-/** SSO(329:248,「SSO」三字母矢量;亮 #EEEEEE / 暗 #2A2828 反相)。 */
 function SsoIcon() {
   const { mode } = useTheme();
   const fill = mode === 'dark' ? '#2A2828' : '#EEEEEE';
@@ -1367,12 +1222,6 @@ function SsoIcon() {
   );
 }
 
-/** Apple logo(ADR 官方「SIWA Logo-only」变体,path d 逐字节原样未改动,与桌面端
- *  apps/desktop/src/renderer/assets/login/icons/apple.svg 同源同值,由单测逐字节对比
- *  防漂移;黑白两版 path 相同仅 fill 不同,这里 fill 随圆钮底反相 = colors.login.appleLogoInk)。
- *  HIG 允许 logo-only 自定义按钮(圆形),artwork 来自 Apple Design Resources 未改动,
- *  对齐 App Store Guideline 4(用户标准图 2026-07-24);viewBox 15.7 13.2 24.6 24.6
- *  按 logo 光学中心裁切,logo≈圆钮 46% 高,与桌面端同口径。供后续苹果审核回复引用。 */
 export function AppleLogoGlyph() {
   const { colors } = useTheme();
   return (
@@ -1385,9 +1234,6 @@ export function AppleLogoGlyph() {
   );
 }
 
-/** 第三方圆钮图标分发(figma §4.5 icon 48;providers.social 驱动显隐,无返回不渲染)。
- *  Apple 走 AppleLogoGlyph(圆钮行第一颗,LoginSocialButton variant='apple'),
- *  此处只列 Google/微信/SSO。 */
 export function LoginSocialGlyph({
   provider,
 }: {
@@ -1398,7 +1244,6 @@ export function LoginSocialGlyph({
   return <SsoIcon />;
 }
 
-/** 方式行左 icon:carbon:enterprise(figma 现导矢量)。 */
 function EnterpriseIcon() {
   const { colors } = useTheme();
   return (
@@ -1415,7 +1260,6 @@ function EnterpriseIcon() {
   );
 }
 
-/** 方式行左 icon:person(18×20,figma 现导矢量)。 */
 function PersonIcon() {
   const { colors } = useTheme();
   return (
@@ -1428,7 +1272,6 @@ function PersonIcon() {
   );
 }
 
-/** 方式行左 icon:注册前确认 / 扫码登录 / 切换版本 / 不切换(24 box 线性图标)。 */
 function MethodRowLineIcon({ kind }: { kind: 'person-add' | 'scan' | 'switch' | 'back' }) {
   const { colors } = useTheme();
   const stroke = {
@@ -1462,7 +1305,6 @@ function MethodRowLineIcon({ kind }: { kind: 'person-add' | 'scan' | 'switch' | 
   );
 }
 
-/** 方式行右 icon:icon-park:share(18×18,figma 现导矢量)。 */
 function ShareIcon() {
   const { colors } = useTheme();
   return (
@@ -1492,11 +1334,6 @@ function ShareIcon() {
   );
 }
 
-/* ── styles(全部为 750 设计 px;文字排版档为设计稿几何值,不走 typeScale 阶梯——
-      整层由消费方 transform 缩放,故引用 loginSkinLayout 常量而非主题排版 token)。
-      工厂形态:登录皮随 light/dark 二态切换(暗色实现 PR),色值经 colors.login
-      进入,useThemedStyles 按 mode 编译缓存(模块级工厂身份稳定,零热路径分配)。 ── */
-
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
   panel: {
@@ -1516,8 +1353,6 @@ const makeStyles = (colors: ThemeColors) =>
     fontSize: LOGIN_TITLE.font,
     fontWeight: fontWeight.bold,
     left: 0,
-    // 行框 = 设计 h(38 @32):RN 默认行高 <38 且固定 height 会裁 descender
-    // (AVD 实拍「登录 Cindy」y 尾巴被切)——显式 lineHeight + 去固定高,字形完整
     lineHeight: LOGIN_TITLE.height,
     position: 'absolute',
     textAlign: 'center',
@@ -1529,9 +1364,7 @@ const makeStyles = (colors: ThemeColors) =>
     fontSize: LOGIN_SUBTITLE.font,
     fontWeight: fontWeight.regular,
     left: LOGIN_SUBTITLE.x,
-    // 显式行高:两行槽高 = 行高 × maxLines,折行只向下伸展(§16.2 折行分级 2)
     lineHeight: LOGIN_SUBTITLE.height,
-    // 同查:不设固定 height(设计 h=23 仅几何参考),盒随字形,descender 不受裁切
     position: 'absolute',
     textAlign: 'center',
     top: LOGIN_SUBTITLE.y,
@@ -1644,8 +1477,6 @@ const makeStyles = (colors: ThemeColors) =>
     width: LOGIN_BACK.size,
     zIndex: 2,
   },
-  // 错误提示定位:主按钮底(380)与面板底(440)之间的整段区间,文案垂直居中
-  // (用户拍板 2026-07-24;旧实现 top 380 顶对齐视觉上紧贴按钮)。
   errorText: {
     alignItems: 'center',
     height: LOGIN_ERROR_TEXT.height,
@@ -1726,10 +1557,6 @@ const makeStyles = (colors: ThemeColors) =>
     fontSize: LOGIN_TEXT_LINK.font,
     fontWeight: fontWeight.regular,
   },
-  // 共享次要文本行定位槽(倒计时/重发共用,figma §4.7 @(70,238) 540×50):View +
-  // justifyContent center 构造保证两态同位、切换零跳。iOS 上 Text 的 textAlignVertical
-  // 不生效(旧写法倒计时顶对齐 → 与重发 Pressable 居中错位 → 跳位);SSO hint 等
-  // LoginTextLinkSlot 行待 SSO 位置裁定(设计稿 y=380 vs 重发位 y=238)后迁入此槽。
   textLinkSlotBox: {
     alignItems: 'center',
     height: LOGIN_TEXT_LINK.height,
@@ -1739,7 +1566,6 @@ const makeStyles = (colors: ThemeColors) =>
     top: LOGIN_TEXT_LINK.y,
     width: LOGIN_TEXT_LINK.width,
   },
-  // 顶对齐变体:说明/提示类 ≤2 行,槽高=行高×2,折行只向下伸展(DESIGN.md §16.2)
   textLinkSlotBoxTop: {
     height: LOGIN_TEXT_LINK.lineHeight * 2,
     justifyContent: 'flex-start',
@@ -1753,7 +1579,6 @@ const makeStyles = (colors: ThemeColors) =>
   textLinkSlotText: {
     fontSize: LOGIN_TEXT_LINK.font,
     fontWeight: fontWeight.regular,
-    // 显式行高:两行(numberOfLines=2)共 46 ≤ 槽高 50,不再依赖平台默认行高
     lineHeight: LOGIN_TEXT_LINK.lineHeight,
     textAlign: 'center',
     width: LOGIN_TEXT_LINK.width,

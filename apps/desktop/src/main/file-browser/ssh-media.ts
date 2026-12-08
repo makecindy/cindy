@@ -1,25 +1,3 @@
-/**
- * ssh-media.ts — SSH 远端会话的聊天媒体取回与服务(cindy-remote-media:// 的 ssh 分支)。
- * ---------------------------------------------------------------------------
- * renderer 把 SSH 会话里 workdir 内的 `xdt-file://?path=` / `xdt-audio://?path=`
- * 媒体 URL 改写成携带 `{k:'ssh',id,wd}` token 的 cindy-remote-media://(见
- * shared/remoteMediaUrl.ts)。本模块负责控制端 main 侧的服务:
- *
- *   1. 从原始 URL 解出绝对路径 → 换算 workdir 相对 POSIX 路径(workdir 外拒绝
- *      —— file-service 的 assertInsideWorkdir 铁律,双保险这里先挡);
- *   2. `stat` 拿 size/mtime → `fetchRemoteFileToCache` 分片拉到本地磁盘缓存
- *      (与侧边栏文件浏览器共享 `ssh:{hostId}|{workdir}` 缓存桶:同一文件两个
- *      入口只拉一次;LRU 4GB、identity 含 size/mtime 天然失效);
- *   3. 从缓存文件流式服务,支持 HTTP Range(206)—— SSH 会话的 <video> seek
- *      靠磁盘 range,不整读进内存(与 device 分支的 OSS range 流对位)。
- *
- * 与 device 分支(OSS 中转 + 内存缓存)的差异是刻意的:SSH 字节走 file-service
- * 直连、不经任何服务器,落盘缓存跨重启复用;两条管线各用各的缓存,互不迁就。
- *
- * 依赖注入:request(file-service RPC)与 fetchToCache 可注入,单测不触 SSH /
- * electron;生产默认走 RemoteFileBrowserManager 单例(getRemoteFileBrowser)。
- */
-
 import { createHash } from 'node:crypto';
 import { createReadStream, promises as fsPromises } from 'node:fs';
 import path from 'node:path';
@@ -33,20 +11,17 @@ import { getRemoteFileBrowser } from './remote-deps.js';
 
 const log = createLogger('file-browser/ssh-media');
 
-/** file-service RPC 请求形态(RemoteFileBrowserManager.request 的窄化投影)。 */
 export type SshFsRequest = <T>(
   hostId: string,
   method: 'stat' | 'readFileChunk' | 'statAbs' | 'readFileChunkAbs',
   params: Record<string, unknown>,
 ) => Promise<T>;
 
-/** 可注入依赖(单测替换;生产用默认值)。 */
 export interface SshMediaDeps {
   request: SshFsRequest;
   fetchToCache: typeof fetchRemoteFileToCache;
 }
 
-/** SSH 媒体取回的本地缓存结果；供协议响应与 device-link 上传共用。 */
 export type MaterializedSshRemoteMedia =
   | {
       ok: true;
@@ -74,14 +49,8 @@ function defaultDeps(): SshMediaDeps {
   };
 }
 
-/** file-service 单片上限(与 fetchRemoteBigFile 的 SSH 分支同值)。 */
 const CHUNK_LENGTH = 1024 * 1024;
 
-/**
- * SSH 分片取回执行体:readFileChunk 循环写 destPath。从 fetchRemoteBigFile 的
- * SSH 分支抽出成共享实现——大文件浏览器取回与聊天媒体取回必须是同一条管线
- * (同缓存、同容错语义),不许各自漂移。
- */
 export function makeSshChunkExecutor(
   request: SshFsRequest,
   hostId: string,
@@ -114,11 +83,6 @@ export function makeSshChunkExecutor(
   };
 }
 
-/**
- * SSH 只读绝对路径分片取回执行体:readFileChunkAbs 循环写 destPath。
- * 供 workdir 外聊天文件、SSH 媒体与 HTML 预览复用(daemon 侧强制敏感目录黑名单、
- * 可选 baseDir 同目录约束与 maxBytes 上限)。
- */
 export function makeSshAbsChunkExecutor(
   request: SshFsRequest,
   hostId: string,
@@ -157,16 +121,9 @@ export function makeSshAbsChunkExecutor(
   };
 }
 
-// 绝对路径 → workdir 相对 POSIX 路径:实现已抽到 shared/workdirPath(renderer
-// 的目录 chip 定位也要用),这里保留 re-export 维持既有引用面。
 import { toWorkdirRelPosix } from '../../shared/workdirPath.js';
 export { toWorkdirRelPosix };
 
-/**
- * 媒体扩展名 → MIME。与 localFileProtocol 的白名单同族并补音频(xdt-audio://
- * 会被改写进本管线);名单外一律 415 —— 本协议只服务渲染层媒体,不做任意
- * 二进制下载通道(文件打开走 chat-file:fetch,另一条 IPC)。
- */
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -190,7 +147,6 @@ const MIME_BY_EXT: Record<string, string> = {
   '.aac': 'audio/aac',
   '.ogg': 'audio/ogg',
   '.flac': 'audio/flac',
-  // HTML 预览:入口文档与同目录资源都走这条 SSH 媒体管线。只放宽类型,不放宽范围。
   '.html': 'text/html',
   '.htm': 'text/html',
   '.xhtml': 'application/xhtml+xml',
@@ -206,12 +162,10 @@ const MIME_BY_EXT: Record<string, string> = {
   '.opus': 'audio/ogg',
 };
 
-/** createReadStream → fetch Response 可用的 web ReadableStream。 */
 function streamBody(filePath: string, opts?: { start: number; end: number }): ReadableStream {
   return Readable.toWeb(createReadStream(filePath, opts)) as unknown as ReadableStream;
 }
 
-/** 从本地缓存副本按 Range 语义组装 Response(三态与 localFileProtocol 对齐)。 */
 export function serveCachedFile(
   cachePath: string,
   size: number,
@@ -279,14 +233,6 @@ function isPosixPathInsideBase(absPath: string, baseDir: string): boolean {
   return normTarget.startsWith(prefix);
 }
 
-/**
- * 把 SSH 远端文件/媒体取回到本地磁盘缓存。
- *  - workdir 内优先走 file-service `stat` + `readFileChunk`（共享侧边栏缓存桶）；
- *  - workdir 外（或 workdir 内指向外部的软链）在 `allowOutsideWorkdir !== false` 时走
- *    `statAbs` + `readFileChunkAbs`（daemon 强制敏感目录黑名单 + 可选 baseDir realpath）。
- *  - 共享任务访客必须传 `allowOutsideWorkdir: false`，保持严格 workdir 限界。
- * 失败语义与 device 分支对齐:上游(SSH / file-service)失败 → 502;路径非法/受限/超限 → 4xx。
- */
 export async function materializeSshRemoteMedia(
   origin: { remoteHostId: string; workdir: string },
   origUrl: string,
@@ -294,12 +240,7 @@ export async function materializeSshRemoteMedia(
   limits?: {
     baseDir?: string;
     maxBytes?: number;
-    /** 显式为 false 时仅允许 workdir 内（共享任务访客强制约束）；默认 true。 */
     allowOutsideWorkdir?: boolean;
-    /**
-     * Device-Link `media:fetch` 取件（含文档/文本/压缩包）设为 true，允许非媒体扩展名
-     * 以 `application/octet-stream` 透传；`cindy-remote-media://` 协议保持 false（仅白名单媒体）。
-     */
     allowAnyMime?: boolean;
   },
 ): Promise<MaterializedSshRemoteMedia> {
@@ -426,8 +367,6 @@ export async function materializeSshRemoteMedia(
       makeSshChunkExecutor(deps.request, origin.remoteHostId, origin.workdir, relPath),
       noopProgress,
     );
-    // Source identity belongs to the remote file, not the generation-scoped local copy.
-    // Consumers already isolate their persistent cache by stable account and device.
     const sourceVersion = createHash('sha256')
       .update(
         JSON.stringify(['ssh', origin.remoteHostId, origin.workdir, relPath, stat.size, stat.mtimeMs]),
@@ -435,8 +374,6 @@ export async function materializeSshRemoteMedia(
       .digest('hex');
     return { ok: true, cachePath, sourceVersion, size: stat.size, mime, relPath };
   } catch (err) {
-    // workdir 内的软链指向外部:同账号允许回落 statAbs(受敏感目录黑名单约束);
-    // 共享任务访客(allowOutside=false)明确拒绝并返回 403。
     if (isSymlinkEscapeError(err)) {
       if (allowOutside) return fetchViaAbs();
       return { ok: false, status: 403, message: '媒体路径不在 SSH 会话工作目录内' };
@@ -451,7 +388,6 @@ export async function materializeSshRemoteMedia(
   }
 }
 
-/** 处理一个 ssh 来源的 cindy-remote-media 请求。 */
 export async function serveSshRemoteMedia(
   origin: { remoteHostId: string; workdir: string },
   origUrl: string,

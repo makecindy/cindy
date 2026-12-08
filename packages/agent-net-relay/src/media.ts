@@ -29,7 +29,6 @@ function unwrapMediaKey(api: AgentNetClient, header: Buffer, binding?: string): 
     return Buffer.concat([decipher.update(capsule.subarray(0, 32)), decipher.final()]);
   } finally { wrapping.fill(0); }
 }
-/** Independent AEAD blocks allow authenticated seeks without downloading an entire video. */
 export async function uploadEncryptedMedia(api: AgentNetClient, recipient: string, transportKey: string, size: number,
   read: (offset: number, length: number) => Promise<Uint8Array>, options: { signal?: AbortSignal; onProgress?(bytes: number): void; assertCurrent?(): void; binding?: string } = {},
 ): Promise<{ id: string; sha256: string; headerSha256: string }> {
@@ -43,7 +42,6 @@ export async function uploadEncryptedMedia(api: AgentNetClient, recipient: strin
   let id: string | undefined;
   try {
   check();
-  // The uploader can reopen its own attachment; the relay has neither wrapping private key.
   for (const [index, publicKey] of [api.identity.transportKey, transportKey].entries()) {
     const offset = 61 + index * 80, publicBytes = Buffer.from(publicKey, 'base64url');
     if (publicBytes.length !== 32) throw new Error('INVALID_MEDIA_RECIPIENT_KEY');
@@ -145,7 +143,6 @@ function ciphertextReader(body: ReadableStream<Uint8Array>, check: () => void, o
   };
 }
 
-/** Ciphertext always stays in the relay; plaintext is streamed to the caller's existing media/file store. */
 export async function openEncryptedMedia(api: AgentNetClient, id: string, headerSha256: string, range: string | undefined, contentType: string,
   options: { signal?: AbortSignal; assertCurrent?(): void; binding?: string; onByteProgress?(bytes: number): void } = {},
 ): Promise<Response> {
