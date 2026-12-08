@@ -53,9 +53,9 @@ export function toSelectableDevices(list: readonly DeviceLinkDeviceView[]): Sele
 
 export function deviceLinkDisplayName(
   list: readonly DeviceLinkDeviceView[] | null,
-  deviceId: string | undefined,
+  deviceId: unknown,
 ): string | undefined {
-  if (!deviceId || !list) return undefined;
+  if (typeof deviceId !== 'string' || !list) return undefined;
   const device = list.find((entry) => entry.deviceId === deviceId);
   if (!device) return undefined;
   return device.isSelf ? device.selfName || device.name : device.name;
