@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, promises as fs, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { constants, mkdirSync, promises as fs, renameSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import * as path from 'node:path';
 import matter from 'gray-matter';
 
@@ -169,6 +169,13 @@ export interface MemoryStorageMeta {
   lastUsedAt: string;
 }
 
+export type MemoryReadGuard = (file: string, opened: BigIntStats) => (bytes: Buffer) => boolean;
+
+function sameMemoryFile(before: BigIntStats, after: BigIntStats): boolean {
+  return after.isFile() && before.dev === after.dev && before.ino === after.ino && before.size === after.size
+    && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+}
+
 export class MemoryStorage {
   private indexCache: string | null = null;
   private derivedIndexDirty = false;
@@ -178,7 +185,7 @@ export class MemoryStorage {
     public readonly config: MemoryConfig = DEFAULT_MEMORY_CONFIG,
     private readonly beforeFileWrite?: () => void,
     private readonly nativeFileEdits = false,
-    private readonly prepareRead?: (file: string) => (bytes: Buffer) => boolean,
+    private readonly prepareRead?: MemoryReadGuard,
   ) {}
 
   async init(absWorkdir: string): Promise<void> {
@@ -222,9 +229,9 @@ export class MemoryStorage {
       if (!entry.endsWith(SHARD_EXT)) continue;
       if (this.nativeFileEdits ? !isSafeMemoryMarkdownFilename(entry) : !parseFilename(entry)) continue;
       try {
-        const st = await fs.lstat(path.join(this.dir, entry));
+        const st = await fs.lstat(path.join(this.dir, entry), { bigint: true });
         if (!st.isFile() || st.isSymbolicLink()) continue;
-        stats.set(entry, { mtimeMs: st.mtimeMs, size: st.size });
+        stats.set(entry, { mtimeMs: Number(st.mtimeNs) / 1e6, size: Number(st.size) });
       } catch {
       }
     }
@@ -700,12 +707,20 @@ export class MemoryStorage {
 
   private async tryReadRawWithStat(fullPath: string): Promise<{ raw: string; mtimeMs: number } | null> {
     try {
-      const st = await fs.lstat(fullPath);
-      if (st.isSymbolicLink() || !st.isFile()) return null;
-      if (!this.prepareRead) return { raw: await fs.readFile(fullPath, 'utf8'), mtimeMs: st.mtimeMs };
-      const accept = this.prepareRead(fullPath);
-      const bytes = await fs.readFile(fullPath);
-      return accept(bytes) ? { raw: bytes.toString('utf8'), mtimeMs: st.mtimeMs } : null;
+      const st = await fs.lstat(fullPath, { bigint: true });
+      if (!st.isFile()) return null;
+      const mtimeMs = Number(st.mtimeNs) / 1e6;
+      if (!this.prepareRead) return { raw: await fs.readFile(fullPath, 'utf8'), mtimeMs };
+      const handle = await fs.open(fullPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      try {
+        const opened = await handle.stat({ bigint: true });
+        if (!sameMemoryFile(st, opened)) return null;
+        const accept = this.prepareRead(fullPath, opened);
+        const bytes = await handle.readFile();
+        if (BigInt(bytes.length) !== opened.size || !sameMemoryFile(opened, await handle.stat({ bigint: true }))
+          || !sameMemoryFile(opened, await fs.lstat(fullPath, { bigint: true })) || !accept(bytes)) return null;
+        return { raw: bytes.toString('utf8'), mtimeMs };
+      } finally { await handle.close(); }
     } catch (e) {
       if (isENOENT(e)) return null;
       throw new MemoryError('io-error', `read failed: ${(e as Error).message}`);

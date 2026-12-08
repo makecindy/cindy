@@ -6,7 +6,7 @@ import type Database from 'better-sqlite3';
 import { MemoryFts } from './fts.js';
 import { resolveExistingMemoryFilename } from './existing-filename.js';
 import { MakerMemoryStore, memoryScopeDirName, parseFilename } from './store.js';
-import { MemoryStorage, parseBotMemoryScopeKey } from './storage.js';
+import { MemoryStorage, parseBotMemoryScopeKey, type MemoryReadGuard } from './storage.js';
 import {
   MemoryError,
   type MemoryConfig,
@@ -121,7 +121,7 @@ export class MakerMemoryManager {
 
   readStore(scope: string, projectDirs?: readonly string[],
     extraSources: readonly { directory: string; filenames: readonly string[] }[] = [],
-    prepareRead?: (file: string) => (bytes: Buffer) => boolean): Pick<MakerMemoryStore, 'list' | 'read' | 'search'> {
+    prepareRead?: MemoryReadGuard): Pick<MakerMemoryStore, 'list' | 'read' | 'search'> {
     this.ensureOwnerScope();
     const root = this.resolvedBasePath!;
     const previous = path.join(root, MEMORY_SUBDIR, memoryScopeDirName(scope));

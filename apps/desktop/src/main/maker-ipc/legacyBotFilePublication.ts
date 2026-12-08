@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, copyFileSync, fstatSync, fsyncSync, futimesSync, linkSync, lstatSync, openSync, readSync,
+import { closeSync, constants, copyFileSync, fstatSync, fsyncSync, futimesSync, linkSync, lstatSync, openSync, readdirSync, readSync,
   renameSync, unlinkSync, utimesSync, writeSync, type BigIntStats, type Stats } from 'node:fs';
 import path from 'node:path';
 import { createLogger } from '../logger.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 type FileDigest = { size: number; sha256: string };
-type PublishIntent = FileDigest & { target: string; stage: string };
+type FileIdentity = { dev: string; ino: string };
+type PublishIntent = FileDigest & { target: string; stage: string; identity?: FileIdentity };
 class PublicationChangedError extends Error {}
 
 class InterruptedPublicationError extends Error {
@@ -65,7 +66,7 @@ function unlinkIfPresent(file: string): void {
   catch (error) { if (errno(error) !== 'ENOENT') throw error; }
 }
 
-function readIntent(file: string, target: string, repair = true): PublishIntent | undefined {
+function readIntent(file: string, target?: string, repair = true): PublishIntent | undefined {
   const main = fileStat(file);
   const backup = fileStat(file + '.bak');
   if (!main && !backup) return;
@@ -75,9 +76,13 @@ function readIntent(file: string, target: string, repair = true): PublishIntent 
   const raw = readAtomicFileSync(file, { repair });
   if (raw === null && !repair) return;
   const value = JSON.parse(raw ?? 'null') as PublishIntent | null;
-  if (!value || value.target !== target || !Number.isSafeInteger(value.size) || value.size < 0
+  if (!value || typeof value.target !== 'string' || !path.isAbsolute(value.target)
+    || (target !== undefined && value.target !== target) || intentPath(path.dirname(file), value.target) !== file
+    || !Number.isSafeInteger(value.size) || value.size < 0
     || typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)
-    || typeof value.stage !== 'string' || !/^\.cindy\.migration-[a-f0-9-]{36}$/.test(value.stage)) {
+    || typeof value.stage !== 'string' || !/^\.cindy\.migration-[a-f0-9-]{36}$/.test(value.stage)
+    || (value.identity !== undefined && (!value.identity || typeof value.identity.dev !== 'string'
+      || !/^\d+$/.test(value.identity.dev) || typeof value.identity.ino !== 'string' || !/^[1-9]\d*$/.test(value.identity.ino)))) {
     throw new Error('Invalid legacy file publication intent');
   }
   return value;
@@ -110,18 +115,43 @@ function intentPath(root: string, target: string): string {
   return path.join(root, createHash('sha256').update(target).digest('hex') + '.json');
 }
 
-export function validateLegacyMemoryRead(ownerRoot: string, file: string): (bytes: Buffer) => boolean {
-  const journal = intentPath(legacyPublicationRoot(ownerRoot), file);
-  const initialIntent = readIntent(journal, file, false);
-  const initialFile = fileStat(file);
+function matchesIdentity(identity: FileIdentity | undefined, entry: BigIntStats | undefined): boolean {
+  return !!identity && !!entry?.isFile() && identity.dev === String(entry.dev) && identity.ino === String(entry.ino);
+}
+
+function memoryIntents(ownerRoot: string, file: string, opened: BigIntStats): (PublishIntent | undefined)[] {
+  const root = legacyPublicationRoot(ownerRoot);
+  if (!fileStat(root)) return [];
+  const journals = new Set(readdirSync(root).filter(name => /^[a-f0-9]{64}\.json(?:\.bak)?$/.test(name))
+    .map(name => name.replace(/\.bak$/, '')));
+  const intents: (PublishIntent | undefined)[] = [];
+  for (const name of journals) {
+    const intent = readIntent(path.join(root, name), undefined, false);
+    if (!intent || path.dirname(intent.target) !== path.dirname(file)) continue;
+    const target = fileStat(intent.target);
+    if (matchesIdentity(intent.identity, opened) || (opened.ino !== 0n && target?.isFile()
+      && target.dev === opened.dev && target.ino === opened.ino)) intents.push(intent);
+    else if (opened.ino === 0n || (!target && !intent.identity)) intents.push(undefined);
+  }
+  return intents;
+}
+
+export function hasPendingLegacyMemoryPublication(ownerRoot: string, file: string): boolean {
+  const current = fileStat(file);
+  return !!current?.isFile() && memoryIntents(ownerRoot, file, current).length !== 0;
+}
+
+export function validateLegacyMemoryRead(ownerRoot: string, file: string, opened: BigIntStats): (bytes: Buffer) => boolean {
+  const initial = memoryIntents(ownerRoot, file, opened);
   return bytes => {
-    const intent = initialIntent ?? readIntent(journal, file, false);
-    if (intent) return bytes.length === intent.size && createHash('sha256').update(bytes).digest('hex') === intent.sha256;
-    return !!initialFile?.isFile() && initialFile.size === BigInt(bytes.length) && sameVersion(initialFile, fileStat(file));
+    const intents = [...initial, ...memoryIntents(ownerRoot, file, opened)];
+    if (!intents.length) return true;
+    const digest = { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    return intents.every(intent => intent !== undefined && matches(digest, intent));
   };
 }
 
-function copyExclusivelyThroughFd(stage: string, target: string, times?: Stats): void {
+function copyExclusivelyThroughFd(stage: string, target: string, recordIdentity?: (entry: BigIntStats) => void, times?: Stats): void {
   const source = openSync(stage, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const snapshot = fstatSync(source, { bigint: true });
@@ -129,6 +159,7 @@ function copyExclusivelyThroughFd(stage: string, target: string, times?: Stats):
     const destination = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, Number(snapshot.mode & 0o777n));
     try {
       try {
+        recordIdentity?.(fstatSync(destination, { bigint: true }));
         const buffer = Buffer.allocUnsafe(64 * 1024);
         for (let read = readSync(source, buffer, 0, buffer.length, null); read > 0;
           read = readSync(source, buffer, 0, buffer.length, null)) {
@@ -147,6 +178,10 @@ function copyExclusivelyThroughFd(stage: string, target: string, times?: Stats):
 
 function recover(file: string, intent: PublishIntent, assertWritable: () => void, memory: boolean): 'missing' | 'conflict' | 'settled' {
   const entry = fileStat(intent.target);
+  if (memory && intent.identity && !matchesIdentity(intent.identity, entry)) {
+    const dir = path.dirname(intent.target);
+    if (readdirSync(dir).some(name => matchesIdentity(intent.identity, fileStat(path.join(dir, name))))) return 'conflict';
+  }
   const conflict = entry && !confirmsPublishedTarget(intent, entry, memory);
   assertWritable();
   unlinkIfPresent(path.join(path.dirname(intent.target), intent.stage));
@@ -208,7 +243,13 @@ export function publishLegacyBotFile(source: string, target: string, assertWrita
     const publication = { target, stage: stageName, size, sha256 } satisfies PublishIntent;
     atomicWriteFileSync(intentFile, JSON.stringify(publication), { durable: true });
     assertWritable();
-    try { copyExclusivelyThroughFd(stage, target, preserveMemoryTimes); }
+    const recordIdentity = preserveMemoryTimes && ((entry: BigIntStats) => {
+      assertWritable();
+      if (entry.ino === 0n) throw new Error('Legacy publication destination identity is unavailable');
+      const identity = { dev: String(entry.dev), ino: String(entry.ino) };
+      atomicWriteFileSync(intentFile, JSON.stringify({ ...publication, identity }), { durable: true });
+    });
+    try { copyExclusivelyThroughFd(stage, target, recordIdentity, preserveMemoryTimes); }
     catch (error) {
       if (error instanceof InterruptedPublicationError || errno(error) !== 'EEXIST') throw error;
       if (preserveMemoryTimes) {

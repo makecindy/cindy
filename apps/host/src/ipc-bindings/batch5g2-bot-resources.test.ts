@@ -1391,6 +1391,11 @@ for (const replacement of [false, true]) {
       assert.deepEqual(await fsp.readFile(source), content);
       assert.equal(fs.existsSync(receipt), false);
       assert.ok(fs.existsSync(intent));
+      if (!replacement) {
+        const entry = await fsp.lstat(target, { bigint: true });
+        assert.deepEqual(JSON.parse(await fsp.readFile(intent, 'utf8')).identity,
+          { dev: String(entry.dev), ino: String(entry.ino) });
+      }
       for (const cold of [false, true]) {
         if (cold) { await h.reopen(); await h.migrate(); }
         const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename);
@@ -1416,17 +1421,22 @@ for (const replacement of [false, true]) {
           assert.ok(fs.existsSync(intent));
           assert.equal(fs.existsSync(receipt), false);
         }
-        const readFile = fsp.readFile;
+        const open = fsp.open;
         let completedDuringRead = false;
-        const readMock = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
-          const bytes = await readFile(...args);
+        const readMock = t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+          const handle = await open(...args);
           if (args[0] === target && !completedDuringRead) {
-            completedDuringRead = true;
-            await fsp.writeFile(target, content);
-            await h.migrate();
-            assert.equal(fs.existsSync(intent), false);
+            const read = handle.readFile.bind(handle);
+            t.mock.method(handle, 'readFile', async () => {
+              const bytes = await read();
+              completedDuringRead = true;
+              await fsp.writeFile(target, content);
+              await h.migrate();
+              assert.equal(fs.existsSync(intent), false);
+              return bytes;
+            });
           }
-          return bytes;
+          return handle;
         });
         try {
           const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename);
@@ -1453,9 +1463,95 @@ for (const replacement of [false, true]) {
     });
 }
 
+test('memory reads protect a pending shard changed after directory enumeration', async t => {
+  const h = await fixture(t);
+  await h.addBot(bot, true);
+  const legacy = await writePreviousHostMemory(h, h.legacyHostCwd);
+  const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
+  await fsp.mkdir(project, { recursive: true });
+  const target = path.join(project, legacy.filename);
+  const alias = legacy.filename.replace(/^[^.]+/, name => name.toUpperCase());
+  const aliasPath = path.join(project, alias);
+  const content = await fsp.readFile(path.join(legacy.directory, legacy.filename));
+  const partial = content.subarray(0, content.length - 5);
+  const journal = path.join(h.root, '.cindy-legacy-file-publication-v1');
+  await fsp.mkdir(journal);
+  const intent = path.join(journal, createHash('sha256').update(target).digest('hex') + '.json');
+  await fsp.writeFile(intent, JSON.stringify({ target, size: content.length,
+    sha256: createHash('sha256').update(content).digest('hex'), stage: '.cindy.migration-00000000-0000-0000-0000-000000000000' }));
+  await fsp.writeFile(target, partial);
+  const actions = fs.existsSync(aliasPath) ? ['rename', 'delete'] : ['delete'];
+  for (const action of actions) {
+    if (action === 'rename') await fsp.rename(target, aliasPath);
+    const from = action === 'rename' ? aliasPath : target;
+    const requested = path.basename(from);
+    const readdir = fsp.readdir;
+    let changedAfterEnumeration = false;
+    const hook = t.mock.method(fsp, 'readdir', async (...args: Parameters<typeof fsp.readdir>) => {
+      const entries = await readdir(...args);
+      if (!changedAfterEnumeration && args[0] === project && entries.some((entry: unknown) => entry === requested)) {
+        changedAfterEnumeration = true;
+        if (action === 'rename') await fsp.rename(from, target);
+        else await fsp.unlink(from);
+      }
+      return entries;
+    });
+    try {
+      const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, requested);
+      assert.equal(changedAfterEnumeration, true);
+      assert.ok(fs.existsSync(intent));
+      assert.equal(detail.body, seedMemory.body, action + ' must not expose partial memory');
+    } finally { hook.mock.restore(); }
+  }
+  await fsp.writeFile(target, partial);
+  const entry = await fsp.lstat(target, { bigint: true });
+  const recorded = JSON.parse(await fsp.readFile(intent, 'utf8'));
+  await fsp.writeFile(intent, JSON.stringify({ ...recorded, identity: { dev: String(entry.dev), ino: String(entry.ino) } }));
+  const moved = 'Renamed.md';
+  await fsp.rename(target, path.join(project, moved));
+  await assert.rejects(h.invoke('memory:read', bot, moved), { code: 'NOT_FOUND' });
+  await assert.rejects(h.invoke('memory:delete', { botId: bot, filename: moved, expectedUpdatedAt: new Date().toISOString() }),
+    { code: 'PRECONDITION_FAILED' });
+  const fallback = await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename);
+  assert.equal(fallback.body, seedMemory.body);
+  assert.deepEqual(await fsp.readFile(path.join(project, moved)), partial);
+  assert.ok(fs.existsSync(intent));
+});
+
+test('Host accepts Unicode aliases resolved by the filesystem', async t => {
+  const h = await fixture(t);
+  await h.addBot(projectBot, true);
+  const directory = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, projectBot));
+  await fsp.mkdir(directory, { recursive: true });
+  await fsp.writeFile(path.join(directory, 'Σ.md'), '# Alias\n\nRetained body\n');
+  const normal = await h.invoke<BotMemoryDetail>('memory:read', projectBot, 'Σ.md');
+  const aliasPath = path.join(directory, 'ς.md');
+  if (!fs.existsSync(aliasPath)) {
+    await assert.rejects(h.invoke('memory:read', projectBot, 'ς.md'), { code: 'NOT_FOUND' });
+    return;
+  }
+  assert.equal((await fsp.stat(aliasPath, { bigint: true })).ino,
+    (await fsp.stat(path.join(directory, 'Σ.md'), { bigint: true })).ino);
+  const alias = await h.invoke<BotMemoryDetail>('memory:read', projectBot, 'ς.md');
+  assert.equal(alias.body, normal.body);
+  const updated = await h.invoke<BotMemoryDetail>('memory:update', { botId: projectBot, filename: 'ς.md', title: alias.title,
+    body: 'Edited through a Unicode alias', expectedUpdatedAt: alias.updatedAt });
+  assert.equal(updated.filename, 'Σ.md');
+  const target = path.join(directory, 'Σ.md');
+  const journal = path.join(h.root, '.cindy-legacy-file-publication-v1');
+  await fsp.mkdir(journal, { recursive: true });
+  const intent = path.join(journal, createHash('sha256').update(target).digest('hex') + '.json');
+  await fsp.writeFile(intent, JSON.stringify({ target, size: 1024, sha256: '0'.repeat(64),
+    stage: '.cindy.migration-00000000-0000-0000-0000-000000000000' }));
+  const revision = { botId: projectBot, filename: 'ς.md', expectedUpdatedAt: updated.updatedAt };
+  await assert.rejects(h.invoke('memory:delete', revision), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.invoke('memory:update', { ...revision, title: updated.title, body: 'Must not replace pending bytes' }),
+    { code: 'PRECONDITION_FAILED' });
+});
+
 test('case-sensitive memory lookup keeps case-distinct names independent', async t => {
   const directory = path.resolve('case-sensitive-memory-fixture');
-  let names = ['Notes.md', 'notes.md'];
+  const names = ['Notes.md', 'notes.md'];
   const readdir = t.mock.method(fsp, 'readdir', async (dir: string) => {
     assert.equal(dir, directory);
     return names;
@@ -1468,10 +1564,7 @@ test('case-sensitive memory lookup keeps case-distinct names independent', async
     assert.equal(await resolveExistingMemoryFilename(directory, 'Notes.md'), 'Notes.md');
     assert.equal(await resolveExistingMemoryFilename(directory, 'notes.md'), 'notes.md');
     assert.equal(await resolveExistingMemoryFilename(directory, 'NOTES.md'), undefined);
-    assert.equal(lstat.mock.callCount(), 0, 'ambiguous non-exact matches are not probed');
-    names = ['Notes.md'];
-    assert.equal(await resolveExistingMemoryFilename(directory, 'NOTES.md'), undefined);
-    assert.equal(lstat.mock.callCount(), 1, 'a folded match alone cannot prove the volume resolves aliases');
+    assert.equal(lstat.mock.callCount(), 1, 'only the filesystem can confirm the requested spelling');
   } finally { lstat.mock.restore(); readdir.mock.restore(); }
 });
 

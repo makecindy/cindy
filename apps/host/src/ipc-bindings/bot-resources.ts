@@ -16,7 +16,7 @@ import { botProfileDir, migrateHostBotSkillHome, migrateLegacyBotProfileFolder, 
 import { isBotSkillTouched } from '../../../desktop/src/main/maker-ipc/botSkillMigrationState.js';
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { migrateHostTeammateProjectMemory, teammateMemoryDirs, teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
-import { validateLegacyMemoryRead } from '../../../desktop/src/main/maker-ipc/legacyBotFilePublication.js';
+import { hasPendingLegacyMemoryPublication, validateLegacyMemoryRead } from '../../../desktop/src/main/maker-ipc/legacyBotFilePublication.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { BotMemoryDeleteInput, BotMemoryDetail, BotMemorySummary, BotMemoryUpdateInput } from '../../../desktop/src/shared/botMemory.js';
@@ -176,7 +176,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       bot.assertWorkspaceCurrent?.();
       for (const dir of dirs) assertResourceDirectory(scope, bot, dir);
       return manager.readStore(scopeKey, bot.projectMode ? dirs : undefined, previous,
-        file => validateLegacyMemoryRead(scope.root, file));
+        (file, opened) => validateLegacyMemoryRead(scope.root, file, opened));
     },
     async requestRefresh(id) { ports.refreshRuntime(id); },
   }, 'immediate');
@@ -198,11 +198,10 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       let unresolved = pending.has(name) || pending.has(mutation.filename);
       for (const key of pending.keys()) {
         if (unresolved || !existing) break;
-        if (key.toLowerCase() === existing.toLowerCase()) {
-          unresolved = await resolveExistingMemoryFilename(directory, key) === existing;
-        }
+        unresolved = await resolveExistingMemoryFilename(directory, key) === existing;
       }
-      if (unresolved) {
+      bot.assertWritable();
+      if (unresolved || (existing && hasPendingLegacyMemoryPublication(scope.root, path.join(directory, existing)))) {
         throwIpcError('PRECONDITION_FAILED', 'Legacy memory could not be safely imported; check the destination and retry');
       }
       if (!existing && bot.projectMode && isSafeMemoryMarkdownFilename(mutation.filename, { allowIndex: true })) {
