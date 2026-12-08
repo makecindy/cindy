@@ -6,6 +6,7 @@ import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { registerLocalDirectory } from '../opHandlers/registerLocalDirectory.js';
 import { tx } from '../opHandlers/tx.js';
 
 let root: string;
@@ -137,4 +138,22 @@ it('leaves an independent directory unconfirmed when first seen after the rename
   expect(register(newPath)).toContain('worktree');
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   await expect(verifyRelocatedTaskWorkdir('worktree', independent, client)).rejects.toThrow('身份无法确认');
+});
+
+it('matches Windows worktree separators independently of case folding', () => {
+  const source = String.raw`Q:\Projects\Original`;
+  const destination = 'Q:/Projects/Renamed';
+  const cwd = source + String.raw`\.cindy-worktrees\branch`;
+  db.prepare('UPDATE recent_workdirs SET path = ? WHERE path = ?').run(source, oldPath);
+  db.prepare("UPDATE sessions SET working_dir = ? WHERE id = 'worktree'").run(cwd);
+  const stat = lstatSync(oldPath, { bigint: true });
+  const relocated = registerLocalDirectory(db, {
+    path: destination, identity: [stat.dev, stat.ino, stat.birthtimeNs].join(':'), lastUsedAt: 124, foldCase: false,
+  }, candidate => {
+    if (candidate === destination) return stat;
+    throw Object.assign(new Error('Missing original directory'), { code: 'ENOENT' });
+  }, candidate => candidate, ['.cindy-worktrees']);
+  expect(relocated).toEqual(['worktree']);
+  expect(projectFor('worktree')).toBe(destination);
+  expect(db.prepare("SELECT working_dir FROM sessions WHERE id = 'worktree'").pluck().get()).toBe(cwd);
 });

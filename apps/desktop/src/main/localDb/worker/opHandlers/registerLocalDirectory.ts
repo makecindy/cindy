@@ -18,7 +18,11 @@ export function registerLocalDirectory(
   worktreeContainers: readonly string[],
 ): string[] | null {
   const { path, identity, lastUsedAt, foldCase } = input;
-  const key = (value: string) => foldCase ? value.replaceAll('\\', '/').toLowerCase() : value;
+  const windowsPath = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\') || path.startsWith('//');
+  const key = (value: string) => {
+    const normalized = windowsPath ? value.replaceAll('\\', '/') : value;
+    return foldCase ? normalized.toLowerCase() : normalized;
+  };
   const matches = (left: string, right: string) => key(left) === key(right);
   const transaction = db.transaction(() => {
     const rows = db.prepare('SELECT path, directory_identity AS identity FROM recent_workdirs').all() as
