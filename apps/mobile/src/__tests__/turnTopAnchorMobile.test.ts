@@ -1315,5 +1315,10 @@ function productionHarness(options: {
       });
       expect(overflows).toBe(true);
     });
+    it('preserves markdown link destinations inside fenced code blocks', () => {
+      const codeBlock = '```markdown\n[example](https://example.com/' + 'a'.repeat(5000) + ')\n```';
+      const visible = visibleMarkdownTextForHeightEstimate(codeBlock);
+      expect(visible.length).toBeGreaterThan(5000);
+    });
   });
 });

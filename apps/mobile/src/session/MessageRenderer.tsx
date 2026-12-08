@@ -2834,6 +2834,16 @@ export function MessageRenderer({
       scheduleHistoryAnchorRestore(transaction.generation);
     }
     if (queuedLoadEarlierRef.current) scheduleQueuedLoadEarlierFlush();
+    const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+      ? checkTurnTopAnchorRef.current
+      : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
+    if (typeof anchorChecker === 'function') {
+      const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
+      if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+        acknowledgeCompanionReadRef.current();
+        return;
+      }
+    }
     getTailFollower().reconcile();
   }, [historyPositioning, getTailFollower, clearProgrammaticScroll,
     scheduleHistoryPrependUserHandoffSettle, scheduleHistoryAnchorRestore, scheduleQueuedLoadEarlierFlush]);
