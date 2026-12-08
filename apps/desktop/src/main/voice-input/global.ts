@@ -53,6 +53,7 @@ import {
   createVoiceOverlayPreferredLocaleArgument,
   isLinuxX11GlobalVoiceSupported,
   isVoiceInputBareFunctionKeyShortcut,
+  supportsFocusedVoiceInputShortcut,
   supportsGlobalVoiceShortcut,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
@@ -871,6 +872,9 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
       return queueShortcutMutation(async () => {
         const nextShortcut = shortcut ?? null;
         if (process.platform === 'linux' && !supportsGlobalVoiceShortcut(process.platform, process.env)) {
+          if (nextShortcut && !supportsFocusedVoiceInputShortcut(nextShortcut)) {
+            return { ok: false, error: 'Choose a key combination or a function key for dictation in a Cindy input field.' };
+          }
           return { ok: true, settings: voiceInputDataStore.updateSettings({ shortcut: nextShortcut }) };
         }
         const registration = await setVoiceInputGlobalShortcut(nextShortcut);

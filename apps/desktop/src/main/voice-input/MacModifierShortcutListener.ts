@@ -52,6 +52,7 @@ export type MacInputMonitoringPermissionSnapshot =
 type ListenerPayload = {
   type?: unknown;
   down?: unknown;
+  cancelled?: unknown;
   message?: unknown;
   code?: unknown;
   keys?: unknown;
@@ -359,7 +360,8 @@ export class MacModifierShortcutListener {
     }
 
     if (payload.type === 'hotkey' && this.options.registeredHotKey && this.child === child && typeof payload.down === 'boolean') {
-      this.functionKeyPhaseController.setPressed(payload.down);
+      if (payload.cancelled === true) this.functionKeyPhaseController.releaseIfPressed();
+      else this.functionKeyPhaseController.setPressed(payload.down);
       return;
     }
     if (payload.type === 'keys' && this.child === child) {

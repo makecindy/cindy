@@ -19,6 +19,7 @@ import type { RecordingSamplesRef } from './ComposerRecordingBars';
 import { isVoiceInputEventScopeActive } from './eventScope';
 import {
   formatVoiceInputShortcut,
+  isVoiceInputShortcutKey,
   isVoiceInputShortcutMatch,
   isVoiceInputShortcutRelease,
   type VoiceInputShortcut,
@@ -419,6 +420,12 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
         event.stopPropagation();
         clearPress();
         void cancel();
+        return;
+      }
+
+      if (press && !isVoiceInputShortcutKey(event, press.shortcut)) {
+        clearPress();
+        void stop();
         return;
       }
 

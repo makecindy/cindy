@@ -2370,6 +2370,23 @@ describe('voice input global shortcut registration', () => {
       expect(mocks.registeredShortcuts.size).toBe(0);
     });
 
+    it.each([
+      { ...ctrlShiftSpace, trigger: 'modifier' as const, code: 'AltRight', key: 'Alt' },
+      { ...ctrlShiftSpace, modifiers: { ...ctrlShiftSpace.modifiers, fn: true } },
+    ])('preserves the Wayland shortcut when the input field cannot match $code', async (shortcut) => {
+      setPlatform('linux');
+      process.env.XDG_SESSION_TYPE = 'wayland';
+      mocks.setStoredShortcut(ctrlShiftSpace);
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+      const result = await mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, shortcut);
+
+      expect(result).toMatchObject({ ok: false });
+      expect(mocks.updateSettings).not.toHaveBeenCalled();
+      expect(mocks.registeredShortcuts.size).toBe(0);
+    });
+
     it('registers Electron globalShortcut on Linux X11 sessions', async () => {
       setPlatform('linux');
       process.env.DISPLAY = ':0';

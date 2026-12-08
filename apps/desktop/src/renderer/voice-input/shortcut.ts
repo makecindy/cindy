@@ -3,6 +3,7 @@ import {
   isVoiceInputMacNativeKeyboardShortcut,
   isVoiceInputModifierShortcut,
   isVoiceInputModifierShortcutCode,
+  supportsFocusedVoiceInputShortcut,
   voiceInputShortcutNeedsMacNativeListener,
   type VoiceInputShortcutTrigger,
 } from '../../shared/voiceInputData';
@@ -178,9 +179,7 @@ export function isVoiceInputShortcutMatch(
   event: KeyboardEvent,
   shortcut: VoiceInputShortcut | null,
 ): boolean {
-  if (!shortcut) return false;
-  if (isVoiceInputModifierShortcut(shortcut)) return false;
-  if (shortcut.modifiers.fn) return false;
+  if (!shortcut || !supportsFocusedVoiceInputShortcut(shortcut)) return false;
   return (
     event.code === shortcut.code &&
     event.metaKey === shortcut.modifiers.meta &&
@@ -190,18 +189,24 @@ export function isVoiceInputShortcutMatch(
   );
 }
 
-export function isVoiceInputShortcutRelease(
-  event: KeyboardEvent,
-  shortcut: VoiceInputShortcut,
-): boolean {
+const SHORTCUT_MODIFIER_BY_CODE: Readonly<Record<string, 'alt' | 'ctrl' | 'meta' | 'shift' | undefined>> = {
+  AltLeft: 'alt', AltRight: 'alt',
+  ControlLeft: 'ctrl', ControlRight: 'ctrl',
+  MetaLeft: 'meta', MetaRight: 'meta',
+  ShiftLeft: 'shift', ShiftRight: 'shift',
+};
+
+export function isVoiceInputShortcutKey(event: KeyboardEvent, shortcut: VoiceInputShortcut): boolean {
   if (isVoiceInputModifierShortcut(shortcut)) return event.code === shortcut.code;
   if (shortcut.modifiers.fn) return false;
-  if (event.code === shortcut.code) return true;
-  if (shortcut.modifiers.meta && (event.code === 'MetaLeft' || event.code === 'MetaRight')) return true;
-  if (shortcut.modifiers.ctrl && (event.code === 'ControlLeft' || event.code === 'ControlRight')) return true;
-  if (shortcut.modifiers.alt && (event.code === 'AltLeft' || event.code === 'AltRight')) return true;
-  if (shortcut.modifiers.shift && (event.code === 'ShiftLeft' || event.code === 'ShiftRight')) return true;
-  return false;
+  const modifier = SHORTCUT_MODIFIER_BY_CODE[event.code];
+  return event.code === shortcut.code || Boolean(modifier && shortcut.modifiers[modifier]);
+}
+
+export function isVoiceInputShortcutRelease(event: KeyboardEvent, shortcut: VoiceInputShortcut): boolean {
+  if (!isVoiceInputShortcutKey(event, shortcut)) return false;
+  const modifier = SHORTCUT_MODIFIER_BY_CODE[event.code];
+  return event.code === shortcut.code || !modifier || !event[`${modifier}Key`];
 }
 
 export function voiceInputShortcutHasModifier(shortcut: VoiceInputShortcut): boolean {

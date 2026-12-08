@@ -459,6 +459,10 @@ export function isVoiceInputModifierShortcutCode(code: string): code is VoiceInp
   return (VOICE_INPUT_MODIFIER_SHORTCUT_CODES as readonly string[]).includes(code);
 }
 
+export function supportsFocusedVoiceInputShortcut(shortcut: VoiceInputShortcut): boolean {
+  return shortcut.trigger !== 'modifier' && !shortcut.modifiers.fn;
+}
+
 export function isVoiceInputModifierShortcut(
   shortcut: VoiceInputShortcut | null | undefined,
 ): shortcut is VoiceInputShortcut & { trigger: 'modifier' } {

@@ -49,6 +49,7 @@ FileHandle.standardInput.readabilityHandler = { handle in
 enum RegisteredHotKey {
   static var keyDown = false
   static var active = false
+  static let shortcutModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
   static var requiredModifiers: NSEvent.ModifierFlags = []
   static var modifierTimer: Timer?
 
@@ -56,24 +57,29 @@ enum RegisteredHotKey {
     guard keyDown != next else { return }
     keyDown = next
     guard next else {
-      release()
+      release(cancelled: hasExtraModifiers)
       return
     }
     active = true
     emitJson(["type": "hotkey", "down": true])
     modifierTimer = Timer.scheduledTimer(withTimeInterval: 0.012, repeats: true) { _ in
-      if !NSEvent.modifierFlags.isSuperset(of: requiredModifiers) {
-        release()
+      let modifiers = NSEvent.modifierFlags.intersection(shortcutModifiers)
+      if modifiers != requiredModifiers {
+        release(cancelled: !modifiers.isSubset(of: requiredModifiers))
       }
     }
   }
 
-  static func release() {
+  static var hasExtraModifiers: Bool {
+    !NSEvent.modifierFlags.intersection(shortcutModifiers).isSubset(of: requiredModifiers)
+  }
+
+  static func release(cancelled: Bool) {
     guard active else { return }
     active = false
     modifierTimer?.invalidate()
     modifierTimer = nil
-    emitJson(["type": "hotkey", "down": false])
+    emitJson(["type": "hotkey", "down": false, "cancelled": cancelled])
   }
 
   static func run(code: UInt32, modifiers: UInt32) -> Never {

@@ -266,12 +266,37 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     const chord = { code: 'Space', key: ' ', ctrlKey: true, shiftKey: true };
     await act(async () => { expect(fireEvent.keyDown(field, chord)).toBe(false); });
     expect(fireEvent.keyDown(field, { ...chord, repeat: true })).toBe(false);
-    expect(fireEvent.keyDown(field, { code: 'KeyA', key: 'a', repeat: true })).toBe(true);
     await act(async () => { fireEvent.blur(window); });
     expect(voiceApi.start).toHaveBeenCalledTimes(1);
     expect(voiceApi.stop).toHaveBeenCalledTimes(1);
     expect((field as HTMLTextAreaElement).value).toBe('Hello world.');
   });
+
+  it.each([{ code: 'KeyA', key: 'a' }, { code: 'AltLeft', key: 'Alt', altKey: true }])(
+    'stops a short press when $code joins without consuming the extra key',
+    async (extra) => {
+      mocks.settings.shortcut = {
+        trigger: 'keyboard', code: 'Space', key: ' ',
+        modifiers: { ctrl: true, shift: true, alt: false, meta: false, fn: false },
+      };
+      const onSubmitted = vi.fn();
+      render(<Tooltip.Provider><FieldHarness id="keyboard" onSubmitted={onSubmitted} /></Tooltip.Provider>);
+      const field = screen.getByRole('textbox', { name: 'keyboard' });
+      field.focus();
+      const modifiers = { ctrlKey: true, shiftKey: true };
+      const chord = { code: 'Space', key: ' ', ...modifiers };
+      await act(async () => { fireEvent.keyDown(field, chord); });
+      fireEvent.keyDown(field, { code: 'ControlRight', key: 'Control', ...modifiers });
+      fireEvent.keyUp(field, { code: 'ControlRight', key: 'Control', ...modifiers });
+      expect(voiceApi.stop).not.toHaveBeenCalled();
+      await act(async () => { expect(fireEvent.keyDown(field, { ...modifiers, ...extra })).toBe(true); });
+      expect(voiceApi.stop).toHaveBeenCalledTimes(1);
+      expect(fireEvent.keyDown(field, { ...chord, repeat: true })).toBe(false);
+      fireEvent.keyUp(field, chord);
+      expect(voiceApi.start).toHaveBeenCalledTimes(1);
+      expect(onSubmitted).not.toHaveBeenCalled();
+    },
+  );
 
   it('arbitrates single active voice owner across mounted fields and returns finalized text on stop()', async () => {
     const onSubmittedA = vi.fn();
