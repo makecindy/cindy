@@ -635,6 +635,61 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
     }
   }, 30_000);
 
+  it('updates the resident context when the host pushes a renamed schedule', async () => {
+    if (!PYTHON) return;
+    writeFileSync(
+      path.join(tmp, 'context_resident.py'),
+      [
+        'import maker_client',
+        '',
+        'def handle(event):',
+        "    return {'summary': maker_client._client.context.get('scheduleName')}",
+        '',
+        'maker_client.run_events(handle)',
+      ].join('\n'),
+    );
+    const child = spawn(PYTHON!.executable, ['-S', 'context_resident.py'], {
+      cwd: tmp,
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONNOUSERSITE: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    try {
+      const frames: Record<string, unknown>[] = [];
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => {
+        for (const line of chunk.split('\n')) {
+          if (!line.trim()) continue;
+          try {
+            frames.push(JSON.parse(line) as Record<string, unknown>);
+          } catch {
+          }
+        }
+      });
+      child.stdin?.write(`${JSON.stringify({
+        protocol: 'cindy-script/1',
+        type: 'start',
+        context: { scheduleId: 's', scheduleName: '旧名字', runId: 'r', firedAt: 1, workingDir: tmp },
+        lifecycle: 'resident',
+        heartbeatIntervalMs: 1000,
+      })}\n`);
+      await waitFor(() => frames.some((f) => f.type === 'ready'));
+      child.stdin?.write(`${JSON.stringify({ protocol: 'cindy-script/1', type: 'context', context: { scheduleName: '新名字' } })}\n`);
+      child.stdin?.write(`${JSON.stringify({ protocol: 'cindy-script/1', type: 'event', seq: 1, event: { kind: 'fire' } })}\n`);
+      await waitFor(() => frames.some((f) => f.type === 'event_result'));
+      const replied = frames.find((f) => f.type === 'event_result') as Record<string, unknown>;
+      expect(replied.summary, JSON.stringify(frames)).toBe('新名字');
+      child.stdin?.end();
+      await Promise.race([
+        new Promise<void>((resolve) => child.once('exit', () => resolve())),
+        // real-wait: 等真实 Python 子进程在 EOF 后自行退出，8s 仅为超时兜底
+        new Promise<void>((resolve) => setTimeout(resolve, 8_000)),
+      ]);
+    } finally {
+      await disposeChild(child);
+    }
+  }, 30_000);
+
   it('suppresses late event results when host EOF arrives mid-event', async () => {
     if (!PYTHON) return;
     writeFileSync(

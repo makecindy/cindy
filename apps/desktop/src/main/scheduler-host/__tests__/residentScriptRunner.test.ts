@@ -206,6 +206,50 @@ function executor(command: string, overrides: Partial<ResidentExecutorOptions> =
 }
 
 describe('ResidentScriptExecutor (real child process)', () => {
+  it('pushes a renamed schedule into the running script context', async () => {
+    const out = join(tmpdir(), `cindy-resident-context-${Date.now()}-${Math.random()}.txt`);
+    const source = `
+const fs = require('node:fs');
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', line => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    process.stdout.write(JSON.stringify({ protocol: 'cindy-script/1', type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: frame.heartbeatIntervalMs }) + '\\n');
+  } else if (frame.type === 'context') {
+    fs.writeFileSync(${JSON.stringify(out.replace(/\\/g, '/'))}, String(frame.context && frame.context.scheduleName));
+  }
+});
+`;
+    const command = await fixtureCommand(source);
+    const instance = new ResidentScriptExecutor({
+      schedule: { id: 's1', name: '旧名字', scriptConfig: { command }, workingDir: null },
+      runId: 'run-1',
+      firedAt: Date.now(),
+      heartbeatIntervalMs: 1_000,
+      handleCall: async () => ({}),
+      onReady: vi.fn(),
+      onHeartbeat: vi.fn(),
+      onComplete: vi.fn(),
+      onViolation: vi.fn(),
+      onExit: vi.fn(),
+    });
+    children.push(instance);
+    instance.start();
+    await instance.waitForReady(5_000);
+    instance.updateScheduleName('新名字');
+    await vi.waitFor(
+      async () => {
+        expect(await readFile(out, 'utf8')).toBe('新名字');
+      },
+      { timeout: 10_000 },
+    );
+    await rm(out, { force: true });
+    instance.sendStop('release');
+    instance.finishLifecycle();
+    await instance.waitForExit(5_000);
+  });
+
   it('handshakes, answers an event and shuts down cleanly', async () => {
     const { instance, onReady, onComplete, onExit } = executor(await fixtureCommand(fixture));
     instance.start();

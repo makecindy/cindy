@@ -567,6 +567,9 @@ export class ResidentSupervisor {
 
   private async startInstance(inst: Instance, signal?: AbortSignal): Promise<void> {
     if (this.shuttingDown) throw new Error('resident supervisor is shutting down');
+    if (this.deps.isPassive?.()) {
+      throw codeError('RESIDENT_PASSIVE_INSTANCE', '后台实例不能接管常驻执行体');
+    }
     if (signal?.aborted) throw abortError();
     if (inst.starting) return inst.starting;
     const command = inst.schedule.scriptConfig?.command?.trim();

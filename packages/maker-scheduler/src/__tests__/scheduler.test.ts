@@ -6289,6 +6289,35 @@ describe('Scheduler passive mode', () => {
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
     await h.scheduler.stop();
   });
+  it('passive 实例不接管常驻执行体，runNow 直接报错，不触达 runner', async () => {
+    const storage = new InMemoryStorage();
+    let ensureCalls = 0;
+    const h = makeHarness({
+      storage,
+      passive: true,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+    });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      name: 'resident watch',
+      executionMode: 'script' as const,
+      workspaceKind: 'project' as const,
+      workingDir: '/repo',
+      scriptConfig: { command: 'node watch.js', capabilities: [] },
+      lifecycle: 'resident' as const,
+      residentConfig: { heartbeatIntervalMs: 10_000, heartbeatTimeoutMs: 60_000 },
+    });
+    await h.scheduler.start();
+    const { runId } = await h.scheduler.runNow(sch.id);
+    expect(ensureCalls).toBe(0);
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    const run = h.storage.runs.get(runId);
+    expect(run?.status).toBe('failed');
+    expect(run?.errorMsg).toContain('passive');
+    await h.scheduler.stop();
+  });
 });
 
 describe('Scheduler preRunHook results', () => {

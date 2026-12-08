@@ -641,6 +641,9 @@ export class Scheduler extends EventEmitter {
     outerSignal: AbortSignal,
     budgetMs?: number,
   ): Promise<void> {
+    if (this.passive) {
+      throw new Error('Resident schedules cannot run on a passive instance');
+    }
     if (!this.runner.ensureResidentExecutor) {
       throw new Error('Resident executor is not ready: runner does not implement ensureResidentExecutor');
     }

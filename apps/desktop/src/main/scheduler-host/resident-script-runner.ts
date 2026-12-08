@@ -140,6 +140,7 @@ export class ResidentScriptExecutor {
     const pid = this.child?.pid;
     if (pid == null) return;
     updateAgentProcessLabel(pid, name);
+    this.writeFrame({ type: 'context', context: { scheduleName: name } });
   }
 
   waitForReady(timeoutMs: number): Promise<ReadyFrame> {

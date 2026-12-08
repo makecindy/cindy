@@ -328,6 +328,11 @@ class DuplexClient:
                 if frame_type == "event":
                     self._event_queue.put(frame)
                     continue
+                if frame_type == "context":
+                    updates = frame.get("context")
+                    if isinstance(updates, dict):
+                        self.context = {**self.context, **updates}
+                    continue
                 if frame_type in ("call_result",):
                     continue
                 if frame_type == "start":

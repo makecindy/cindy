@@ -840,17 +840,21 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(inst.lastActivityAt).toBe(before);
   });
 
-  it('skips orphan sweeps entirely on a passive instance', async () => {
+  it('keeps a passive instance off resident leases and orphan sweeps', async () => {
     const { supervisor, leaseStore, fakes } = harness({ supervisor: { isPassive: () => true } });
     const list = vi.spyOn(leaseStore, 'list');
+    const takeover = vi.spyOn(leaseStore, 'takeover');
     const input = schedule();
-    await supervisor.ensure({
-      schedule: input,
-      config: input.residentConfig as Required<ScheduleResidentConfig>,
-      signal: signal(),
-    });
-    expect(list).not.toHaveBeenCalled();
-    expect(fakes).toHaveLength(1);
+    await expect(
+      supervisor.ensure({
+        schedule: input,
+        config: input.residentConfig as Required<ScheduleResidentConfig>,
+        signal: signal(),
+      }),
+    ).rejects.toThrow('后台实例不能接管常驻执行体');
+    expect(takeover).not.toHaveBeenCalled();
+    expect(fakes).toHaveLength(0);
+    expect(leaseStore.rows.size).toBe(0);
     expect(await supervisor.sweepOrphans()).toBe(0);
     expect(list).not.toHaveBeenCalled();
   });
