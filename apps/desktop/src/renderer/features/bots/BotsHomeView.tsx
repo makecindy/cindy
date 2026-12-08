@@ -119,6 +119,7 @@ export function BotSettings({
   const profiles = target.useRoster();
   // Same identity rule as creation and the host: NFKC, trimmed, case-insensitive.
   const nameTaken = !!name.trim() && profiles.some((other) => other.id !== bot.id && other.status !== 'archived'
+    && !other.shadowedForLocalNameCheck
     && normalizeBotName(other.name) === normalizeBotName(name));
   const [portraitRetryFailed, setPortraitRetryFailed] = useState(false);
   const [identitySource, setIdentitySource] = useState(bot.identitySource ?? '');
