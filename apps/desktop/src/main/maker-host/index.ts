@@ -58,7 +58,7 @@ import {
   type McpProvider,
 } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
-import { resolveRouteContextWindowBounds, clampManagedOllamaContextWindow } from '../../shared/sessionContextWindow';
+import { clampManagedOllamaModelContextWindow, resolveRouteContextWindowBounds, clampManagedOllamaContextWindow } from '../../shared/sessionContextWindow';
 import {
   getActiveCatalog,
   getActiveCatalogRevision,
@@ -1468,8 +1468,7 @@ export function getMaker(): Maker {
         if (!source) return null;
         const configured = readModelContextLimit('claude-code', source, modelId)
           ?? resolveModelDefaultContextWindow(catalog, 'claude-code', source, modelId);
-        const bounds = resolveRouteContextWindowBounds(catalog, 'claude-code', source, modelId);
-        return clampManagedOllamaContextWindow(source, configured, bounds?.maxWindow);
+        return clampManagedOllamaModelContextWindow(catalog, 'claude-code', source, modelId, configured);
       },
       resolveModelCompactionPct: (providerId, modelId) => {
         const source = resolveDesktopModelContextProviderId(getDesktopSelectableCatalog(), 'claude-code', providerId, modelId);
@@ -1816,10 +1815,9 @@ export function getMaker(): Maker {
         const catalog = getDesktopSelectableCatalog();
         const source = resolveDesktopModelContextProviderId(catalog, 'codex', providerId, modelId);
         const configured = source ? readModelContextLimit('codex', source, modelId) : null;
-        const bounds = source
-          ? resolveRouteContextWindowBounds(catalog, 'codex', source, modelId)
+        return source
+          ? clampManagedOllamaModelContextWindow(catalog, 'codex', source, modelId, configured)
           : null;
-        return clampManagedOllamaContextWindow(source ?? '', configured, bounds?.maxWindow);
       },
       resolveModelCompactionPct: (providerId, modelId) => {
         const source = resolveDesktopModelContextProviderId(getDesktopSelectableCatalog(), 'codex', providerId, modelId);
