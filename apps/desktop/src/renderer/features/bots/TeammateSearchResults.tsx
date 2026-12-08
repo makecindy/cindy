@@ -43,7 +43,7 @@ export function useTeammateSearchMatches(
   const rosterRemoteBots = useRemoteBots();
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const remoteBots = useMemo(() => cloudRemoteBots(cloud, rosterRemoteBots), [rosterRemoteBots, cloud]);
-  const { organization, buddyOrganizationKey, isRetainedLocalCloudBuddy } = useTeammateOrganization(
+  const { organization, buddyOrganizationKey, isRetainedCloudBuddy } = useTeammateOrganization(
     dataOwnerId, hasLoadedBotProfiles() ? singletonCindyKey(allBots, [...rosterRemoteBots, ...remoteBots]) : undefined,
   );
   const { groups } = useBotGroupList();
@@ -54,10 +54,10 @@ export function useTeammateSearchMatches(
     const includes = (...values: Array<string | null | undefined>) =>
       values.some((value) => Boolean(value) && value!.toLocaleLowerCase().includes(query));
     const visibleRemote = partitionRemoteBotRoster(remoteBots, new Set(readHiddenRemoteBotKeys(dataOwnerId))).visible;
-    const legacyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemote, isRetainedLocalCloudBuddy);
+    const legacyOptions = legacyCindyDeviceOptions(cloud, bots, visibleRemote, isRetainedCloudBuddy);
     const mergedKey = mergedCindyOrganizationKey(organization, legacyOptions.map(option => buddyOrganizationKey(option.bot)));
     const retainsAggregate = legacyOptions.length === 1 && hasTeammateOrganization(organization, LEGACY_CINDY_ORGANIZATION_KEY) &&
-      hasMultipleLegacyCindyDevices(cloud, bots, remoteBots, isRetainedLocalCloudBuddy);
+      hasMultipleLegacyCindyDevices(cloud, bots, remoteBots, isRetainedCloudBuddy);
     const mergedMembers = new Set(legacyOptions.length > 1 || retainsAggregate ? legacyOptions.map(option => option.bot) : []);
     const folderPathFor = (bot: (typeof bots)[number] | (typeof remoteBots)[number]) =>
       teammateFolderPath(organization.folders, organization.membership[mergedMembers.has(bot) ? mergedKey : buddyOrganizationKey(bot)])
@@ -96,7 +96,7 @@ export function useTeammateSearchMatches(
         avatar: group.avatarUrl ? group : group.members[0] ?? null,
       }));
     return [...local, ...remote, ...groupMatches];
-  }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t, organization, buddyOrganizationKey, isRetainedLocalCloudBuddy, cloud, dataOwnerId]);
+  }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t, organization, buddyOrganizationKey, isRetainedCloudBuddy, cloud, dataOwnerId]);
 }
 
 export function TeammateSearchResults({

@@ -554,6 +554,56 @@ describe('one Cindy entry across devices', () => {
     }
   });
 
+  it('keeps the verified remote Cindy separate from legacy Cindys during companion capability loss', async () => {
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const canonical = '["cloud","actor-cindy",null]';
+    const input = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human' };
+    const actor = { id: 'actor-cindy', kind: 'bot', externalId: 'cloud-cindy', name: 'Peer Cloud Cindy', homeDeviceId: 'peer' };
+    const available = companionSnapshot({ ...input, actors: [actor] });
+    const unavailable = companionSnapshot({ ...input, enabled: false, actors: [] });
+    const peer = { deviceId: 'peer', name: 'Peer', isSelf: false, controlEnabled: true, remoteControlEnabled: true };
+    mocks.devices = [peer];
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Local Legacy Cindy' })];
+    mocks.remoteBots = [remote('peer', 'Peer', { id: 'cloud-cindy', name: 'Peer Cloud Cindy', templateId: 'cindy' })];
+    mocks.cloud = available;
+    localStorage.setItem(key, JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }, { id: 'home', name: 'Home', parentId: null, collapsed: false }],
+      membership: { [canonical]: 'work', '[null,"cindy-default"]': 'home' }, pins: [canonical], legacyUnpinned: [],
+    }));
+    const view = await renderSidebar();
+    const pinned = () => screen.queryByRole('region', { name: 'bots.folders.pinned' });
+    const checkIndependent = () => {
+      expect.soft(pinned()?.textContent ?? '').toContain('Peer Cloud Cindy');
+      expect.soft(screen.queryByTestId('cindy-device-row')).toBeNull();
+    };
+    checkIndependent();
+    const before = localStorage.getItem(key);
+    mocks.cloud = unavailable;
+    view.rerender(<TeammatesSection />);
+    checkIndependent();
+    expect(localStorage.getItem(key)).toBe(before);
+    const replacement = { ...peer, deviceId: 'new-peer' };
+    mocks.devices = [replacement];
+    mocks.remoteBots = [remote('new-peer', 'New Peer', { id: 'cloud-cindy', name: 'Replacement Cindy', templateId: 'cindy' })];
+    view.rerender(<TeammatesSection />);
+    expect(pinned()).toBeNull();
+    expect(screen.queryByTestId('cindy-device-row')).toBeTruthy();
+
+    mocks.devices = [peer];
+    mocks.remoteBots = [remote('peer', 'Peer', { id: 'cloud-cindy', name: 'Peer Cloud Cindy', templateId: 'cindy' })];
+    mocks.cloud = available;
+    view.rerender(<TeammatesSection />);
+    checkIndependent();
+    mocks.verifiedCloud = unavailable;
+    mocks.dataOwnerId = 'other-owner';
+    act(() => setDataOwnerGeneration('other-owner'));
+    view.rerender(<TeammatesSection />);
+    expect(pinned()).toBeNull();
+    expect(screen.getByText('Peer Cloud Cindy').closest('[data-teammate-organization-key]')?.getAttribute('data-teammate-organization-key'))
+      .toBe('["peer","cloud-cindy"]');
+    expect(localStorage.getItem('sidebar.teammateOrganization.v1.owner.other-owner')).toBeNull();
+  });
+
   it.each([true, false])('keeps verified organization when a remote home disables cloud sync (pinned: %s)', async pinned => {
     const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     const canonical = '["cloud","actor-writer",null]';

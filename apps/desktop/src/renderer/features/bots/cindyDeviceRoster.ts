@@ -35,28 +35,30 @@ export function cindyDeviceKey(bot: { id: string; deviceId?: string }): string {
   return JSON.stringify([bot.deviceId ?? null, bot.id]);
 }
 
-function legacyRemoteBots(cloud: CompanionCloudSnapshot, remoteBots: readonly RemoteBot[]): RemoteBot[] {
+function legacyRemoteBots(
+  cloud: CompanionCloudSnapshot, remoteBots: readonly RemoteBot[], isRetainedCloudBuddy: (bot: CindyDeviceBot) => boolean,
+): RemoteBot[] {
   const disabledHomes = new Set(cloud.enabled ? cloud.disabledRemoteHomes?.map(home =>
     cindyDeviceKey({ id: home.botId, deviceId: home.deviceId })) : []);
-  return withoutCloudCompanions(remoteBots, cloud).filter(bot => !disabledHomes.has(cindyDeviceKey(bot)));
+  return withoutCloudCompanions(remoteBots, cloud).filter(bot => !disabledHomes.has(cindyDeviceKey(bot)) && !isRetainedCloudBuddy(bot));
 }
 
 function legacyLocalBots(
-  cloud: CompanionCloudSnapshot, bots: readonly BotProfile[], isRetainedLocalCloudBuddy: (botId: string) => boolean,
+  cloud: CompanionCloudSnapshot, bots: readonly BotProfile[], isRetainedCloudBuddy: (bot: CindyDeviceBot) => boolean,
 ): BotProfile[] {
-  return withoutCloudCompanions(bots, cloud).filter(bot => !isRetainedLocalCloudBuddy(bot.id));
+  return withoutCloudCompanions(bots, cloud).filter(bot => !isRetainedCloudBuddy(bot));
 }
 
 export function legacyCindyDeviceOptions(
   cloud: CompanionCloudSnapshot,
   bots: readonly BotProfile[],
   remoteBots: readonly RemoteBot[],
-  isRetainedLocalCloudBuddy: (botId: string) => boolean,
+  isRetainedCloudBuddy: (bot: CindyDeviceBot) => boolean,
   devices: Parameters<typeof cindyDeviceOptions>[2] = [],
   unreadByBotId: Readonly<Record<string, number>> = {},
   localLabel = '',
 ): CindyDeviceOption[] {
-  return cindyDeviceOptions(legacyLocalBots(cloud, bots, isRetainedLocalCloudBuddy), legacyRemoteBots(cloud, remoteBots),
+  return cindyDeviceOptions(legacyLocalBots(cloud, bots, isRetainedCloudBuddy), legacyRemoteBots(cloud, remoteBots, isRetainedCloudBuddy),
     devices, unreadByBotId, localLabel);
 }
 
@@ -64,11 +66,11 @@ export function hasMultipleLegacyCindyDevices(
   cloud: CompanionCloudSnapshot,
   bots: readonly BotProfile[],
   remoteBots: readonly RemoteBot[],
-  isRetainedLocalCloudBuddy: (botId: string) => boolean,
+  isRetainedCloudBuddy: (bot: CindyDeviceBot) => boolean,
 ): boolean {
-  const local = legacyLocalBots(cloud, bots, isRetainedLocalCloudBuddy).filter(bot =>
+  const local = legacyLocalBots(cloud, bots, isRetainedCloudBuddy).filter(bot =>
     isCindyDeviceBot(bot) && bot.status !== 'archived' && bot.status !== 'deleting');
-  const remote = legacyRemoteBots(cloud, remoteBots).filter(isCindyDeviceBot);
+  const remote = legacyRemoteBots(cloud, remoteBots, isRetainedCloudBuddy).filter(isCindyDeviceBot);
   return new Set([...local, ...remote].map(cindyDeviceKey)).size > 1;
 }
 
