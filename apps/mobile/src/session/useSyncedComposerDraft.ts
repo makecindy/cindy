@@ -763,7 +763,7 @@ export function useSyncedComposerDraft(
       const epoch = scopeEpochRef.current;
       textTimerRef.current = setTimeout(() => {
         textTimerRef.current = null;
-        if (!optionsRef.current.connected) return;
+        if (!optionsRef.current.connected || optionsRef.current.paused) return;
         const latest = pendingTextRef.current;
         if (!latest) return;
         void flushTextNow(targetDeviceId, targetSessionKey, latest.text, latest.updatedAt, epoch);
@@ -980,7 +980,7 @@ export function useSyncedComposerDraft(
     (reason: ComposerDraftClearReason = 'manual') => {
       const targetDeviceId = optionsRef.current.deviceId;
       const targetSessionKey = optionsRef.current.sessionKey;
-      if (!targetDeviceId || !targetSessionKey) return;
+      if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
       if (textTimerRef.current) {
         clearTimeout(textTimerRef.current);
         textTimerRef.current = null;

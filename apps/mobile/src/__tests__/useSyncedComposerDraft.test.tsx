@@ -43,6 +43,7 @@ import {
   hasSyncedComposerDraftSync,
   readSyncedComposerDraft,
   resetSyncedComposerDraftStoreForTest,
+  writeSyncedComposerDraft,
 } from '@/session/syncedComposerDraftStore';
 import {
   resetUseSyncedComposerDraftForTest,
@@ -1224,5 +1225,69 @@ describe('useSyncedComposerDraft', () => {
       { text: '', baseRevision: 1 },
       { text: 'initial text', baseRevision: 2 },
     ]);
+  });
+
+  it('does not clear or mutate the shared draft when paused (connected or offline)', async () => {
+    writeSyncedComposerDraft(
+      'mac-mini',
+      COMPOSER_DRAFT_NEW_SESSION_KEY,
+      {
+        deviceId: 'mac-mini',
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        text: 'desktop new-session draft',
+        attachments: [],
+        revision: 4,
+        updatedAt: 4000,
+      },
+      { immediate: true },
+    );
+
+    const invoke = vi.fn(async () => ({ applied: true, draft: null, revision: 5 }));
+    const hook = mountHook({
+      deviceId: 'mac-mini',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: true,
+      paused: true,
+      getCurrentText: () => 'suggested prompt',
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: () => {},
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => {},
+    });
+
+    await act(async () => {
+      hook.current.syncText('suggested prompt edited');
+      hook.current.clearSyncedDraft('sent');
+      vi.advanceTimersByTime(500);
+      await Promise.resolve();
+    });
+
+    expect(invoke).not.toHaveBeenCalled();
+    const cachedAfterConnectedClear = await readSyncedComposerDraft(
+      'mac-mini',
+      COMPOSER_DRAFT_NEW_SESSION_KEY,
+    );
+    expect(cachedAfterConnectedClear).toMatchObject({
+      text: 'desktop new-session draft',
+      revision: 4,
+    });
+    expect(cachedAfterConnectedClear?.pendingClear).toBeUndefined();
+
+    hook.rerender({ connected: false, paused: true });
+    await act(async () => {
+      hook.current.clearSyncedDraft('sent');
+      await Promise.resolve();
+    });
+
+    const cachedAfterOfflineClear = await readSyncedComposerDraft(
+      'mac-mini',
+      COMPOSER_DRAFT_NEW_SESSION_KEY,
+    );
+    expect(cachedAfterOfflineClear).toMatchObject({
+      text: 'desktop new-session draft',
+      revision: 4,
+    });
+    expect(cachedAfterOfflineClear?.pendingClear).toBeUndefined();
   });
 });

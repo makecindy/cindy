@@ -5512,7 +5512,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         setCollabDraft(null);
         voiceDictionaryLearningTrackerRef.current?.flush();
         composerAnnotationsRef.current?.forgetAllAttachments();
-        syncedComposerDraftRef.current?.clearSyncedDraft('sent');
+        if (!newSessionDraftSyncPaused) syncedComposerDraftRef.current?.clearSyncedDraft('sent');
         handedOff = true;
         creationLeases.durable?.();
         creationLeases.durable = null;
@@ -6018,7 +6018,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (!legacyPlan) mobileDebugLog('debug', 'new-session', 'creation handed off', {
         client: firstMessageClientId.slice(-8), elapsedMs: Date.now() - startedAt,
       });
-      if (!editingRecovery) syncedComposerDraftRef.current?.clearSyncedDraft('sent');
+      if (!editingRecovery && !newSessionDraftSyncPaused) {
+        syncedComposerDraftRef.current?.clearSyncedDraft('sent');
+      }
       if (navigation.isFocused()) {
         const destination = { pathname: '/sessions/[sessionId]' as const,
           params: { sessionId, deviceId: deviceIdSnapshot, deviceName: selectedDeviceName } };
@@ -6083,6 +6085,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     openLink,
     holdBackgroundConnection,
     navigation,
+    newSessionDraftSyncPaused,
     planModeCapability,
     planModeDraftOn,
     router,
