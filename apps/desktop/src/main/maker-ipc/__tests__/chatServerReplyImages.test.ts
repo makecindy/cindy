@@ -115,6 +115,18 @@ describe('generated reply image attachments', () => {
     expect(f.stat).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('redacts private Markdown image targets and shared definitions (uploads enabled: %s)', async allowUploads => {
+    const source = 'See ![Diagram](FiLe://fake-user:fake-pass@localhost/image.png), ![Draft][draft], '
+      + '![Share](//fake-server/share.png) and ![Web](https://example.test/ok.png).\n\n'
+      + '[Draft link][draft]\n\n[draft]: sandbox:/fake/private.png';
+    const result = await prepareChatReplyImages(source, 'lane', vi.fn(), [], undefined, [], allowUploads);
+    expect(result.text.trim()).toBe('See Diagram, Draft, Share and ![Web](https://example.test/ok.png).\n\nDraft link');
+    expect(result.attachments).toEqual([]);
+    expect(f.realpath).not.toHaveBeenCalled();
+    expect(f.stat).not.toHaveBeenCalled();
+    expect(f.canRead).not.toHaveBeenCalled();
+  });
+
   it('removes private component sources and keeps public images and surrounding text with uploads disabled', async () => {
     const web = 'https://example.test/ok.png';
     const privateSource = 'file://user:pass@localhost/image.png';

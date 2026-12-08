@@ -3571,18 +3571,20 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(16000); expect(deliveries()).toHaveLength(1); expect(deps.dispatch).toHaveBeenCalledOnce();
   });
 
-  it('strips private component sources even when file preparation falls back to the original reply', async () => {
+  it('strips private Markdown and component image sources when file preparation falls back to the original reply', async () => {
     replyFiles.prepare.mockRejectedValueOnce(new Error('ATTACHMENT_UNAVAILABLE'));
-    const resultText = 'Report ready\n```cindy-ui\n'
+    const resultText = 'Report ready. See ![Diagram](file://fake-user:fake-pass@localhost/image.png), '
+      + '![Draft](sandbox:/fake/private.png), ![Share](//fake-server/share.png) and ![Web](https://example.test/web.png).\n```cindy-ui\n'
       + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'image', kind: 'image',
-        props: { src: 'file://user:pass@localhost/image.png', alt: 'Diagram' } }) + '\n```';
+        props: { src: 'file:///fake/component.png', alt: 'Component' } }) + '\n```';
     await start();
     await service.settleLaneTurn({ ...terminal, resultText });
     expect(deliveries()).toHaveLength(1);
     const text = deliveries()[0][2].content[0].text;
-    expect(text).toContain('Report ready');
-    expect(text).toContain('Diagram');
+    expect(text).toContain('Report ready. See Diagram, Draft, Share and ![Web](https://example.test/web.png).');
+    expect(text).toContain('Component');
     expect(text).not.toContain('file:');
+    expect(text).not.toContain('fake-pass');
   });
 
   it('caps group delivery between rich operations and keeps truncated controls inactive', async () => {

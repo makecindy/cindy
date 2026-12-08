@@ -11,9 +11,8 @@ import { hasLocalTaskImages, localTaskImagePath, taskImageReferences, rewriteTas
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import type { getDbClient } from '../localDb/client/current.js';
 import { fileRefusedHere } from './chatServerErrors.js';
-import { isNetworkOrDevicePath, missingReplyFile, ReplyFileUnavailable, stripReplyComponentMediaSources } from './chatServerReplyAttachments.js';
+import { isNetworkOrDevicePath, missingReplyFile, ReplyFileUnavailable, replyImageLabel, stripReplyImageLinks } from './chatServerReplyAttachments.js';
 
-const imageLabel = (image: { alt: string }) => image.alt.replace(/[\\`*_{}[\]<>#!|]/g, '\\$&');
 const isManagedMediaUrl = (url: string) => /^(cindy-media|xdt-image):\/\//.test(url);
 
 type ReplyImageReference = { url: string; start: number; identifier?: string; video?: boolean };
@@ -80,15 +79,10 @@ export function createChatReplyImagePreparer(ports: {
     authorizedFiles: ChatUploadAttachment[] = [], beforeMediaRead?: () => Promise<void>,
     relativeImageUrls: string[] = [], allowLocalImages = true) {
     assertCurrent();
-    const { refs: media, invalidComponentCount } = replyImageReferences(text, ports.blobStore.parseBlobUrl);
     if (!allowLocalImages) {
-      const stripped = new Map(relativeImageUrls.map(url => [url, url]));
-      for (const ref of media) {
-        if (localTaskImagePath(ref.url) || isManagedMediaUrl(ref.url)) stripped.set(ref.url, ref.url);
-      }
-      return { attachments: [] as ChatUploadAttachment[],
-        text: stripReplyComponentMediaSources(rewriteTaskImageReferences(text, stripped, imageLabel)) };
+      return { attachments: [] as ChatUploadAttachment[], text: stripReplyImageLinks(text) };
     }
+    const { refs: media, invalidComponentCount } = replyImageReferences(text, ports.blobStore.parseBlobUrl);
     if (media.length && beforeMediaRead) {
       await beforeMediaRead();
       assertCurrent();
@@ -130,7 +124,7 @@ export function createChatReplyImagePreparer(ports: {
       }
       fileOnly.set(ref.url, ref.url);
     }
-    text = rewriteTaskImageReferences(text, fileOnly, imageLabel);
+    text = rewriteTaskImageReferences(text, fileOnly, replyImageLabel);
     let refs = originalImages.filter(ref => !fileOnly.has(ref.url));
     const imageMarkdown = imageReferenceMarkdown(refs);
     let replacements = new Map<string, string>();
@@ -211,7 +205,7 @@ export function createChatReplyImagePreparer(ports: {
     }
     return {
       attachments,
-      text: stripReplyComponentMediaSources(rewriteTaskImageReferences(text, stripped, imageLabel)),
+      text: stripReplyImageLinks(text, stripped),
       ...(unavailableImages ? { unavailableImages } : {}),
     };
   };

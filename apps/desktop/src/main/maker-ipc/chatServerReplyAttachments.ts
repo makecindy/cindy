@@ -1,4 +1,5 @@
 import { RichAnswerStream, richEvaluate, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
+import { rewriteTaskImageReferences, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
 import { fileRefusedHere } from './chatServerErrors.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 
@@ -20,12 +21,14 @@ function isPublicMediaSource(value: unknown): boolean {
   return !!url && (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
 }
 
+function isPrivateMediaLiteral(source: string): boolean {
+  return isNetworkOrDevicePath(source)
+    || /^(?:file:|sandbox:|xdt-(?:file|image|audio|video):|cindy-(?:remote-)?media:|[a-z]:[\\/])/i.test(source)
+    || (/^https?:\/\/[^/]/i.test(source) && !isPublicMediaSource(source));
+}
+
 function hasPrivateMediaLiteral(value: unknown): boolean {
-  if (typeof value === 'string') {
-    const source = value.trim();
-    return /^(?:file:|sandbox:|xdt-(?:file|image|audio|video):|cindy-(?:remote-)?media:|[a-z]:[\\/]|\\\\)/i.test(source)
-      || (/^https?:\/\/[^/]/i.test(source) && !isPublicMediaSource(source));
-  }
+  if (typeof value === 'string') return isPrivateMediaLiteral(value.trim());
   return value !== null && typeof value === 'object' && Object.values(value).some(hasPrivateMediaLiteral);
 }
 
@@ -78,7 +81,7 @@ function stripMediaFromRichBody(body: string): string {
   return edited.endsWith('\n') ? edited + '?\n' : edited + '\n?\n';
 }
 
-export function stripReplyComponentMediaSources(text: string): string {
+function stripReplyComponentMediaSources(text: string): string {
   const parts = splitRichAnswer(text);
   return parts.map((part, index) => {
     const end = parts[index + 1]?.key ?? text.length;
@@ -86,6 +89,18 @@ export function stripReplyComponentMediaSources(text: string): string {
     return text.slice(part.key, part.bodyStart) + stripMediaFromRichBody(part.source)
       + text.slice(part.bodyStart + part.source.length, end);
   }).join('');
+}
+
+export const replyImageLabel = (image: { alt: string }) => image.alt.replace(/[\\`*_{}[\]<>#!|]/g, '\\$&');
+
+export function stripReplyImageLinks(text: string, stripped = new Map<string, string>()): string {
+  for (const { url } of taskImageReferences(text)) {
+    const target = url.trim();
+    if (isPrivateMediaLiteral(target) || (target && !/^(?:[a-z][a-z0-9+.-]*:|[#?])/i.test(target))) {
+      stripped.set(url, url);
+    }
+  }
+  return stripReplyComponentMediaSources(rewriteTaskImageReferences(text, stripped, replyImageLabel));
 }
 
 export function trimGroupReplyText(text: string, limit: number): string {

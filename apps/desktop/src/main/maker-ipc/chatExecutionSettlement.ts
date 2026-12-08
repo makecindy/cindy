@@ -14,23 +14,8 @@ import {
 } from './chatServerErrors.js';
 import type { ChatUploadAttachment } from './chatServerMediaCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
-import { mergeChatReplyAttachments, stripReplyComponentMediaSources, trimGroupReplyText } from './chatServerReplyAttachments.js';
+import { mergeChatReplyAttachments, stripReplyImageLinks, trimGroupReplyText } from './chatServerReplyAttachments.js';
 import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
-import { localTaskImagePath, rewriteTaskImageReferences, taskImageReferences } from '../cindy-media/taskImageMarkdown.js';
-
-const fallbackImageLabel = (image: { alt: string }) => image.alt.replace(/[\\`*_{}[\]<>#!|]/g, '\\$&');
-
-function stripFallbackLocalMedia(text: string): string {
-  const unlinked = unlinkLocalFileLinks(text);
-  const refs = new Map<string, string>();
-  for (const ref of taskImageReferences(unlinked)) {
-    if (localTaskImagePath(ref.url) || /^(cindy-media|xdt-image):\/\//.test(ref.url)
-      || (!/^[a-z][a-z0-9+.-]*:/i.test(ref.url) && !/^(\/\/|[#?])/.test(ref.url))) {
-      refs.set(ref.url, ref.url);
-    }
-  }
-  return stripReplyComponentMediaSources(rewriteTaskImageReferences(unlinked, refs, fallbackImageLabel));
-}
 
 type SettlementPorts = Pick<ChatExecutionCorePorts, 'abortClaimedInput' | 'changed' | 'companion' | 'current' | 'disableTeammateMentions'
   | 'localBot' | 'media' | 'onStepSettled' | 'prepareReplyFiles' | 'prepareReplyImages' | 'quoteSnapshot' | 'request'
@@ -232,7 +217,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               executionId: run.execution.id,
               ...chatErrorDiagnostic(error),
             });
-            contentText = pending.reply?.text ?? stripFallbackLocalMedia(pending.fileReply?.text ?? text);
+            contentText = pending.reply?.text ?? stripReplyImageLinks(unlinkLocalFileLinks(pending.fileReply?.text ?? text));
             if (pending.fileReply?.omittedFiles) contentText = `${t('bots.groupChat.assistant.filesOutsideWorkingDir')}\n\n${contentText}`;
             if (run.modelNotice) contentText = `${run.modelNotice}\n\n${contentText}`;
             if (allowFileUploads) contentText = `${t('bots.groupChat.assistant.filesUnavailable')}\n\n${contentText}`;
