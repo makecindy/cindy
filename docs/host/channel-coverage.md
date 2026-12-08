@@ -203,17 +203,17 @@
 | `away-guard:preview` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/awayGuardService.ts` |
 | `away-guard:set-delay` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/awayGuardService.ts` |
 | `away-guard:set-enabled` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/awayGuardService.ts` |
-| `billing:cancel-current-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:cancel-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:cancel-current-subscription` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:cancel-plan-change` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:cancel-refund-request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:cancel-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:cancel-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:confirm-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:create-gift-card-order` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:cancel-topup` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:confirm-plan-change` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:create-gift-card-order` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:create-refund-request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:create-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:create-subscription` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:create-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:create-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:create-topup` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:get-balance` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:get-catalog` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:get-credit-usage` | invoke | contract | — | 0 | `billing/index.ts` |
@@ -226,13 +226,13 @@
 | `billing:open-payment-redirect` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `billing/index.ts` |
 | `billing:open-subscription-portal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `billing/index.ts` |
 | `billing:preview-gift-card` | invoke | contract | — | 0 | `billing/index.ts` |
-| `billing:quote-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:redeem-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:refresh-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:refresh-subscription-purchase` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:refresh-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:resume-current-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:retry-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:quote-plan-change` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:redeem-gift-card` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:refresh-plan-change` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:refresh-subscription-purchase` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:refresh-topup` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:resume-current-subscription` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:retry-topup` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:reveal-purchased-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:send-purchased-gift-card-email` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `binding:list-attached` | invoke | contract | — | 4 | `im/index.ts` |
@@ -342,6 +342,10 @@
 | `deep-link:take-pending` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 1 | `bootstrap-electron.ts` |
 | `desktop-cmd:run` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `commands/remoteCmdIpc.ts` |
 | `desktop:cc-prefs-changed` | event | A（伙伴与 IM） | — | 4 | `im/index.ts` |
+| `desktop:remote-outbox:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
+| `desktop:remote-outbox:remove` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
+| `desktop:remote-outbox:remove-session` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
+| `desktop:remote-outbox:upsert` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `dev:embedding:status` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `ipc/dev/embedding.ts` |
 | `dev:embedding:test-embed` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `ipc/dev/embedding.ts` |
 | `dev:sqlite-vec:status` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `localDb/ipc/dev/sqliteVec.ts` |
@@ -861,6 +865,9 @@
 | `maker:companion-cloud:transcript` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-live:read` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-payload-plugins` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:composer-draft:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
+| `maker:composer-draft:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
+| `maker:composer-draft:mutate` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `maker:computer:cancel-permission-grant` | invoke | B（图形能力，由窗口替 Agent 执行（平台 RPC）） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `maker-ipc/register.ts` |
 | `maker:computer:check-update` | invoke | B（图形能力，由窗口替 Agent 执行（平台 RPC）） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 1 | `maker-ipc/register.ts` |
 | `maker:computer:driver-icon` | invoke | B（图形能力，由窗口替 Agent 执行（平台 RPC）） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `maker-ipc/register.ts` |
@@ -1136,7 +1143,7 @@
 | `maker:remote-ssh:remove` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:review-host-key` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设备互联与远程执行，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:run-agent-one-shot` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:set-auto-connect` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:set-auto-connect` | invoke | contract | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:stat-remote-path` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:sync-codex-auth` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:uninstall-agent` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
