@@ -1,14 +1,3 @@
-/**
- * Device icons for the quota panel's devices page, resolved exactly as the app's `DeviceIcon` does:
- * the user's own icon first, then the Cindy mark for official cloud hosts, then the recognised model
- * or Linux distribution, then the system's mark.
- *
- * The user's choices live in the main window's per-account storage; the main window pushes them here
- * (`deviceIconsIpc.ts`) and they stay in memory for the account that pushed them. Until they arrive,
- * or for a device without a choice, the automatic icon applies. No Electron imports: the tray card's
- * UI fixture builds its devices page with this module.
- */
-
 import { isCloudDeviceId } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
@@ -24,7 +13,6 @@ import { parseMenubarDeviceIconPrefs } from '../../shared/menubarDeviceIcons.js'
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { MENUBAR_CINDY_LOGO } from './logos.js';
 
-/** The pushed choices of one account, read only while that account is the active one. */
 export interface MenubarDeviceIconPrefsState {
   readonly dataOwnerId: string;
   readonly ownerGeneration: number;
@@ -32,7 +20,6 @@ export interface MenubarDeviceIconPrefsState {
   readonly cloudIds: ReadonlySet<string>;
 }
 
-/** The active app session's owner boundary (`getActiveAppSession()`). */
 export interface MenubarDeviceIconOwner {
   dataOwnerId: string | null;
   generation: number;
@@ -40,13 +27,6 @@ export interface MenubarDeviceIconOwner {
 
 let prefs: MenubarDeviceIconPrefsState | null = null;
 
-/**
- * Validates and keeps a push. Returns whether the stored choices changed; a push for an account that
- * is no longer the active one is dropped, since its storage is not what the panel shows.
- *
- * `normalizeImage` decodes an uploaded picture and encodes it again before the panel draws it; a
- * picture it cannot read is left out, and that device keeps its automatic icon.
- */
 export function acceptMenubarDeviceIconPrefs(
   payload: unknown,
   owner: MenubarDeviceIconOwner,
@@ -81,7 +61,6 @@ function samePrefs(a: MenubarDeviceIconPrefsState, b: MenubarDeviceIconPrefsStat
   return true;
 }
 
-/** The active account's choices; null before its main window has pushed them. */
 export function menubarDeviceIconPrefs(owner: MenubarDeviceIconOwner): MenubarDeviceIconPrefsState | null {
   if (!prefs || prefs.dataOwnerId !== owner.dataOwnerId || prefs.ownerGeneration !== owner.generation) return null;
   return prefs;
@@ -91,7 +70,6 @@ export function resetMenubarDeviceIconPrefsForTests(): void {
   prefs = null;
 }
 
-/** What the directory says about a device, for the automatic icon. */
 export interface MenubarDeviceIconSource {
   deviceId: string;
   platform: string | null;
@@ -101,7 +79,6 @@ export interface MenubarDeviceIconSource {
   app?: string | null;
 }
 
-/** A device's icon: the key rows share, and what the panel draws for it. */
 export interface MenubarResolvedDeviceIcon {
   key: string;
   value: string;
@@ -119,10 +96,6 @@ function presetIcon(preset: DevicePresetIcon): MenubarResolvedDeviceIcon | null 
   return document ? { key: `preset:${preset}`, value: document } : null;
 }
 
-/**
- * The icon the app shows for this device. Hide personal information leaves out an uploaded picture,
- * which may be a photo, and uses the automatic icon instead; a chosen preset still shows.
- */
 export function resolveMenubarDeviceIcon(
   source: MenubarDeviceIconSource,
   choices: MenubarDeviceIconPrefsState | null,

@@ -1,7 +1,3 @@
-// Scenario-backed replacement for the preload bridge (`window.electronAPI`).
-// Unknown paths resolve to undefined, like a host without that capability, so optional
-// product calls stay inert; every such read is recorded so a failing page reports which
-// host data to add. Writes must be declared explicitly, normally with `forbid()`.
 import type { UiPageRuntime } from './types';
 
 type HostTree = Record<string, unknown>;
@@ -16,7 +12,6 @@ function isTree(value: unknown): value is HostTree {
 }
 
 function view(target: HostTree, path: string): HostTree {
-  // A preload namespace keeps its identity across React renders and host registrations.
   const children = new Map<string, { source: HostTree; proxy: HostTree }>();
   return new Proxy(target, {
     get(tree, key) {
@@ -59,12 +54,10 @@ export function installHost(owner: UiPageRuntime, base: HostTree): void {
   (window as unknown as { electronAPI: unknown }).electronAPI = view(backing, '');
 }
 
-/** Add scenario host APIs; nested namespaces merge with earlier registrations. */
 export function registerHost(api: HostTree): void {
   merge(backing, api);
 }
 
-/** A host write the scenario must never perform: recorded and rejected. */
 export function forbid(name: string) {
   return (..._args: unknown[]): never => {
     runtime.mutations.push(name);
@@ -72,7 +65,6 @@ export function forbid(name: string) {
   };
 }
 
-/** `onX(listener)` host subscription; a check pushes events with `ctx.emit(name, payload)`. */
 export function subscription(name: string) {
   return (listener: (payload: unknown) => void) => {
     (registry[name] ??= new Set()).add(listener);

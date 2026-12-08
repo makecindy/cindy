@@ -1,17 +1,3 @@
-/**
- * xdt-helper/list_workdirs.ts —— history 类工具 1/3。
- *
- * 列出本地 DB 里所有出现过的工作目录(基于 sessions.working_dir, group by + 聚合
- * MIN/MAX createdAt + count + agentKinds)。返回原始毫秒时间戳, 由调用方按需
- * 格式化。
- *
- * 设计:
- *  - 不复用 recent_workdirs 表 — 那只有 LRU 10 条; 用户用工具的目的就是"找全",
- *    要看到所有曾出现的 workdir。
- *  - 已经被软删 (status='deleted') 的 session 不计入聚合。
- *  - 游标分页, 单次硬上限 500, 调用方多次串联拉全量。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 

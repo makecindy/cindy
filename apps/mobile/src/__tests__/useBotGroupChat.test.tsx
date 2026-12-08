@@ -89,7 +89,6 @@ it('reads the group with the chat primitive and follows its change pushes', asyn
   await push({ collectionId: 'teammates' });
   await push({ collectionId: 'bot-groups' }, 'pc');
   expect(reads()).toHaveLength(1);
-  // A burst of pushes for this group is read once.
   await act(async () => {
     for (let index = 0; index < 3; index += 1) h.listeners.forEach((listener) => listener('mac', { collectionId: 'bot-groups', resourceRefs: [{ collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }] }));
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -98,8 +97,6 @@ it('reads the group with the chat primitive and follows its change pushes', asyn
   expect(result.state).toMatchObject({ kind: 'ready', group: { name: '新名字' } });
 });
 
-// G1 media stays on the authorized Chat Server path. A cached group or an offline link
-// cannot opt into that path, and opening a group alone must not fetch any attachment (unit).
 it('exposes server media only after a current read-only group detail is verified', async () => {
   let resolveRead!: (snapshot: unknown) => void;
   h.link.invoke.mockImplementation((_, channel) => channel === 'maker:remote-resources:get'
@@ -119,7 +116,6 @@ it('exposes server media only after a current read-only group detail is verified
   expect(result.media).toBeUndefined();
 });
 
-// #13127 (integration): the same computer and group supply the state after a switch change.
 it('reads back the group assistant after a remote write', async () => {
   let enabled = true;
   h.link.invoke.mockImplementation(async (device, channel, args) => {
@@ -140,8 +136,6 @@ it('reads back the group assistant after a remote write', async () => {
   expect(result.state).toMatchObject({ kind: 'ready', group: { assistantEnabled: false } });
 });
 
-// Integration tier: reopen the real hook with an unavailable host; the saved
-// conversation must render before the pending remote read can settle.
 it('reopens a saved legacy group while the computer read remains pending', async () => {
   await render();
   expect(result.state).toMatchObject({ kind: 'ready', group: { name: '官网' } });
@@ -153,8 +147,6 @@ it('reopens a saved legacy group while the computer read remains pending', async
   expect(result.verified).toBe(false);
 });
 
-// Unit regressions: warm group hydration could roll a newer in-memory view back to an
-// older disk snapshot; equal network refreshes also rebuilt the whole timeline.
 it('reuses the warm group without reading an older disk snapshot', async () => {
   await render();
   act(() => root?.unmount()); root = undefined;
@@ -223,7 +215,6 @@ it('treats a computer known to be offline as unavailable for actions and disting
   expect(result.online).toBe(false);
   expect(result.hostOffline).toBe(true);
 
-  // Phone network loss or relay reconnect keeps hostOffline false (optimistic).
   act(() => localNetworkStore.update({ type: 'NONE', isConnected: false }));
   await render();
   expect(result.online).toBe(false);
@@ -236,18 +227,43 @@ it('treats a computer known to be offline as unavailable for actions and disting
   expect(result.hostOffline).toBe(false);
 });
 
-it('forwards only the measured message to a read-capable host without a re-read loop', async () => {
+it.each([undefined, 200])('forwards the measured message and observed failure time %s without a re-read loop', async latestFailureAt => {
   const row = (id: string, sequence: number) => ({ id, sequence, kind: 'message', authorKind: 'user', isSelf: false, authorBotId: 'mimi',
     authorName: '咪咪', content: id, mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [], createdAt: sequence });
-  const data = { ...groupData('官网'), serverBacked: true, supportsReadReceipts: true, messages: [row('seen', 1), row('newer-unseen', 2)] };
+  const data = { ...groupData('官网'), serverBacked: true, supportsReadReceipts: true,
+    ...(latestFailureAt !== undefined ? { latestFailureAt } : {}), messages: [row('seen', 1), row('newer-unseen', 2)] };
   h.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => channel === 'maker:remote-resources:get'
     ? { ...resource('官网'), blocks: [{ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '', data }] } : { effects: [] });
   await render();
   expect(result.state).toMatchObject({ kind: 'ready', group: { messages: [expect.objectContaining({ isSelf: false }), expect.objectContaining({ isSelf: false })] } });
   await act(async () => { await result.markRead!(['seen']); });
   const request = h.link.invoke.mock.calls.find(call => call[1] === 'maker:remote-resources:invoke')!;
-  expect(request[2][0]).toMatchObject({ actionId: 'read', input: { messageId: 'seen' } });
+  expect(request[2][0].actionId).toBe('read');
+  expect(request[2][0].input).toEqual({ messageId: 'seen', ...(latestFailureAt !== undefined ? { failureReadAt: latestFailureAt } : {}) });
   expect(reads()).toHaveLength(1);
+});
+
+it.each([
+  { targets: [], deletedPrompt: false, anchor: 'prompt' },
+  { targets: ['deleted'], deletedPrompt: false, anchor: 'prompt' },
+  { targets: ['execution-failure:e1:1', 'reply', 'deleted'], deletedPrompt: false, anchor: 'prompt' },
+  { targets: ['execution-failure:e1:1', 'reply', 'deleted'], deletedPrompt: true, anchor: 'deleted' },
+])('acknowledges a remote failure with $anchor when supplied targets are $targets', async ({ targets, deletedPrompt, anchor }) => {
+  const own = { id: 'prompt', sequence: 1, kind: 'message', authorKind: 'user', isSelf: true,
+    authorName: 'Me', content: 'check', mentions: { all: false, botIds: [] }, files: [], attachments: [], createdAt: 100 };
+  const failure = { ...own, id: 'execution-failure:e1:1', sequence: 2, kind: 'notice', authorKind: 'system', runtimeFailureCode: 'AUTH_REQUIRED' };
+  const deleted = { ...own, id: 'deleted', sequence: 3, deleted: true, isSelf: false };
+  const reply = { ...own, id: 'reply', sequence: 4, threadRootId: own.id, isSelf: false };
+  const data = { ...groupData('官网'), serverBacked: true, supportsReadReceipts: true, latestFailureAt: 200,
+    messages: [{ ...own, deleted: deletedPrompt }, failure, deleted, reply] };
+  h.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => channel === 'maker:remote-resources:get'
+    ? { ...resource('官网'), blocks: [{ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '', data }] } : { effects: [] });
+  await render();
+  expect(result.state).toMatchObject({ kind: 'ready', group: { latestFailureAt: 200,
+    messages: [{ id: 'prompt' }, { id: failure.id }, { id: deleted.id, deleted: true }, { id: reply.id, threadRootId: own.id }] } });
+  await act(async () => { await result.markRead!(targets); });
+  const request = h.link.invoke.mock.calls.find(call => call[1] === 'maker:remote-resources:invoke')!;
+  expect(request[2][0]).toMatchObject({ actionId: 'read', input: { messageId: anchor, failureReadAt: 200 } });
 });
 
 async function pushRecovery() {
@@ -257,8 +273,6 @@ async function pushRecovery() {
   });
 }
 
-// #7099: existing push tests required another push after a failed read. Through the production
-// hook, a timeout after the last completion push must recover the displayed result (unit tier).
 it.each(['[REQUEST_TIMEOUT] timed out', '[SERVICE_ERROR] temporarily unavailable'])('recovers a failed refresh without another push: %s', async message => {
   vi.useFakeTimers();
   await render();

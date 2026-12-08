@@ -58,30 +58,12 @@ export function isPermanentLiveScreenError(error: unknown): boolean {
   return false;
 }
 
-/**
- * Computers confirmed to offer live screens, per connection. Every task page used to ask again on
- * open and after each reconnect; a new connection epoch asks once more. Transient network/timeout/
- * backpressure errors keep the remembered answer so weak links do not send two serial RPCs on the
- * next tick; only permanent/capability refusals clear it. Only a "yes" is shared: turning remote
- * desktop on keeps the connection, so a "no" stays with the page that heard it and the next task
- * page asks again. Bounded by the number of linked computers.
- */
 const liveScreenSupport = new Map<string, { epoch: number }>();
 
-/** Tests: start from no remembered answers. */
 export function resetTaskLiveScreenSupportForTests(): void {
   liveScreenSupport.clear();
 }
 
-/**
- * Plugin live screens (such as simulators) of this task on its computer, for
- * the task page's entries. Only computers advertising `liveScreens` are asked,
- * and only while the app is in the foreground (`AppState.currentState === "active"`).
- * Steady-state cadence is 15 s while screens are active and 30 s when idle; consecutive
- * failures back off exponentially (15 s -> 30 s -> 60 s -> 120 s) and reset on success,
- * connectionEpoch change, or foreground resume. An older computer, an unreachable one
- * or a failed read shows no entry.
- */
 export function useTaskLiveScreens(
   deviceId: string | undefined,
   sessionId: string | undefined,
@@ -185,10 +167,6 @@ export function useTaskLiveScreens(
             : LIVE_SCREEN_IDLE_REFRESH_MS;
       } catch (error) {
         if (!cancelled && appActive && isAppActive()) {
-          // Retain the remembered capability across transient timeout/offline/backpressure
-          // failures so weak links do not re-send serial capabilities + screens RPCs.
-          // Only permanent/capability refusals evict the shared entry, and a closed page
-          // never clobbers the answer another page relies on.
           if (isPermanentLiveScreenError(error)) {
             const existing = liveScreenSupport.get(deviceId);
             if (existing && (existing === known || existing.epoch <= connectionEpoch)) {

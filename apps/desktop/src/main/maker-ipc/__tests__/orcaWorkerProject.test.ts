@@ -21,7 +21,6 @@ import {
 } from '../orcaWorkerProject';
 import { createOrcaWorkerProjectHandlers } from '../orcaWorkerProjectHandlers';
 
-// CI #12846: unit probes must not start unbounded synchronous Git processes.
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   execFile: vi.fn(() => { throw new Error('Unexpected native process in Worker project unit test'); }),
@@ -49,8 +48,6 @@ vi.mock('../../worktree/WorktreeManager', () => ({
   getForSession: vi.fn(),
   awaitBackgroundCheckout: vi.fn(),
 }));
-// Explicit Git output keeps the production parser and filesystem checks real.
-// The real HEAD state matrix lives in orcaWorkerProject.git-integration.test.ts.
 vi.mock('../../worktree/gitExec', () => ({
   gitExec: vi.fn(async () => { throw new Error('Unconfigured Git output in unit fixture'); }),
 }));
@@ -58,10 +55,6 @@ vi.mock('../../worktree/gitExec', () => ({
 const directory = mkdtempSync(path.join(os.tmpdir(), 'cindy-worker-head-'));
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
-// N07/N09, CI #12846: exercise probeWorkerProject's public result, not a copy of
-// its parser. Unit tier: minimal porcelain-v2 output for each HEAD state; real
-// Git transitions have a separate lifecycle so they cannot outlive a unit case
-// and consume the filesystem-alias test's spy (the observed Windows failure).
 describe('Worker project HEAD probe', () => {
   const sha = 'a'.repeat(40);
   beforeAll(() => mkdirSync(path.join(directory, '.git')));
@@ -82,11 +75,6 @@ describe('Worker project HEAD probe', () => {
   });
 });
 
-// Unit: import the project extension parser used by both register.ts creation entries,
-// plus the actual project read handlers; use real device-link identity.
-// Both same-account control and local UI use the project parser; guests are still denied.
-// One new local field must fail parsing before a caller can reach lifecycle creation.
-// The existing makerSendToSessionOrdering guard protects lifecycle delegation in register.ts.
 const projectChannels = ['maker:worker:project-context', 'maker:worker:project-label'];
 const creationChannels = [MAKER_INVOKE.WORKER_CREATE, MAKER_INVOKE.SESSION_ENABLE_ORCA];
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
@@ -169,10 +157,6 @@ function ipcHarness(ssh = false) {
   };
 }
 
-// Released pre-project-picker clients: mobile formWireFields with default placement or an
-// execution device + selected directory, and Desktop's executionDeviceId + workingDir.
-// These are protocol samples, deliberately independent of current client serializers:
-// breaking them would reject old clients or create their Worker in the wrong directory.
 const legacyWireFields = {
   'mobile-default': { workerPermissionMode: 'auto' },
   'mobile-execution-dir': {
@@ -227,8 +211,6 @@ describe('Worker project IPC cross-device boundary', () => {
     },
   );
 
-  // Parsing exposes only the extension fields and a deferred success callback. It must
-  // not write history while validation/creation can still fail; register owns dispatch.
   it.each(creationChannels.flatMap(channel => [false, true].map(remote => ({ channel, remote }))))(
     'returns project fields and defers history until success through $channel (remote=$remote)',
     async ({ channel, remote }) => {
@@ -271,6 +253,24 @@ describe('Worker project IPC cross-device boundary', () => {
     await expect(missing.options({ worktree: { sourceBranch: 'main' } }, remote)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     expect(missing.readContext).not.toHaveBeenCalled();
   });
+  it.each(creationChannels.flatMap(channel => [false, true].map(remote => ({ channel, remote }))))('validates explicit dialogue on $channel (remote=$remote)', async ({ channel, remote }) => {
+    const h = ipcHarness();
+    const result = await h.options({ workerDialogue: true }, remote, channel);
+    expect(result.fields).toEqual({ workerDialogue: true });
+    await result.remember();
+    expect(h.remember).not.toHaveBeenCalled();
+    for (const extra of [{ workingDir: path.resolve('project') }, { projectPath: path.resolve('project') },
+      { worktree: { sourceBranch: 'main' } }, { executionDeviceId: 'elsewhere' }]) {
+      await expect(h.options({ workerDialogue: true, ...extra }, remote, channel)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    }
+    await expect(h.options({ workerDialogue: 'true' }, remote, channel)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+  it('refuses dialogue requests from shared guests and SSH Leads', async () => {
+    const shared = ipcHarness();
+    await expect(shared.options({ workerDialogue: true }, true, MAKER_INVOKE.WORKER_CREATE, true)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    const ssh = ipcHarness(true);
+    await expect(ssh.options({ workerDialogue: true }, true)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
   it('rejects remote project fields combined with another execution computer', async () => {
     const h = ipcHarness();
     await expect(h.options({ executionDeviceId: 'elsewhere', projectPath: path.resolve('project') })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
@@ -286,6 +286,12 @@ describe('Worker project IPC cross-device boundary', () => {
     h.getOwner.mockReturnValue(other);
     await project.remember();
     expect(h.remember).not.toHaveBeenCalled();
+  });
+  it('does not expose an independent dialogue workspace as a project badge', async () => {
+    const h = ipcHarness();
+    h.getSession.mockResolvedValueOnce({ ...h.worker, workspaceKind: 'dialogue', workingDir: '/dialogues/worker' });
+    await expect(h.invoke(projectChannels[1]!, ['worker-session'], false)).resolves.toBeNull();
+    expect(h.probe).not.toHaveBeenCalled();
   });
   it('rejects a local worker project label when its Lead is SSH', async () => {
     const h = ipcHarness(true);
@@ -317,8 +323,6 @@ describe('Worker project IPC cross-device boundary', () => {
   );
 });
 
-// Performance regression, unit: recent lists can contain hundreds of projects. Existing
-// HEAD/creation tests do not limit list-time Git work or selection-time list reloads.
 describe('Worker project read cost', () => {
   it('limits remote global recents to 50 while leaving local reads unchanged', async () => {
     const inherited = { directory: '/repo', baseRepo: null, branch: null, exists: true, dirty: false,
@@ -363,7 +367,6 @@ describe('Worker project read cost', () => {
       { id: 'lead', workingDir: inherited.directory },
       {
         inherit,
-        // Worker history precedes global recents; normalized aliases must not add rows.
         recentDirectories: async () => [
           recent[42]!,
           '/repo/.',
@@ -413,9 +416,6 @@ describe('Worker project read cost', () => {
   });
 });
 
-// P2 regression: lexical path normalization misses filesystem aliases (/var vs /private/var,
-// or a user-created symlink). Real filesystem identities must merge rows without invoking Git
-// or rewriting the selected path. Unit tier: tiny temp directories, no timers or Git processes.
 describe('Worker project filesystem aliases', () => {
   const base = path.join(directory, 'alias-fixture');
   const linked = path.join(directory, 'linked-projects');
@@ -425,7 +425,6 @@ describe('Worker project filesystem aliases', () => {
   const projectC = path.join(base, 'proj-c');
   const aliasB = path.join(linked, 'proj-b');
   const missing = path.join(linked, 'missing');
-  // The parent fixture's afterAll removes both the target and its link.
   beforeAll(() => {
     mkdirSync(checkout, { recursive: true });
     mkdirSync(projectB, { recursive: true });
@@ -456,7 +455,6 @@ describe('Worker project filesystem aliases', () => {
           path.join(linked, 'proj-a'),
           projectA,
           path.join(linked, 'proj-a/.cindy-worktrees/worker'),
-          // Worker history can retain both spellings; the list must show one row.
           aliasB,
           projectB,
           missing,
@@ -480,10 +478,6 @@ describe('Worker project filesystem aliases', () => {
   });
 });
 
-// Review P1: a subproject Worker must start beside its own rules, after checkout.
-// Unit orchestration with real filesystem and controlled Git output: a deferred checkout is the
-// smallest input exposing the race; root selections must keep asynchronous startup.
-// A source-branch symlink outside the checkout must not redirect the validated cwd.
 describe('Worker worktree subproject directory', () => {
   const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-worker-subproject-'));
   const repo = path.join(fixture, 'repo');
@@ -554,7 +548,6 @@ describe('Worker worktree subproject directory', () => {
           expect(awaitBackgroundCheckout).not.toHaveBeenCalled();
           return;
         }
-        // Await the actual checkout boundary (or an early result/failure).
         await Promise.race([checkoutStarted, result]);
         expect(awaitBackgroundCheckout).toHaveBeenCalledWith(sessionId);
         expect(settled).toBe(false);
@@ -576,8 +569,6 @@ describe('Worker worktree subproject directory', () => {
             { sessionId },
           );
       } finally {
-        // A failed assertion must not leave a task using the next case's mocks
-        // or the fixture after afterAll removes it.
         finishCheckout();
         await result.catch(() => {});
       }
@@ -585,14 +576,11 @@ describe('Worker worktree subproject directory', () => {
   );
 });
 
-// PR2 unit: validate the tool's optional source before any worktree side effect.
-// UI only supplied a revision; injected probe isolates HEAD states without new Git processes.
 describe('Worker worktree source resolution', () => {
   const target = {directory: '/repo', exists: true, baseRepo: '/repo', branch: 'main',
     headState: 'branch' as const, dirty: false, isWorktree: false, commonDir: '/repo/.git', checkoutRoot: '/repo', realDirectory: '/repo'};
   it.each([
     {headState: 'branch' as const, branch: 'feature', source: undefined, expected: 'feature'},
-    // #12391: omitting the source follows the attached local branch even when its name matches origin's default.
     {headState: 'branch' as const, branch: 'origin/main', source: undefined, expected: 'refs/heads/origin/main'},
     {headState: 'detached' as const, branch: 'a'.repeat(40), source: undefined, expected: 'a'.repeat(40)},
     {headState: 'branch' as const, branch: 'main', source: 'release', expected: 'release'},
@@ -609,17 +597,12 @@ describe('Worker worktree source resolution', () => {
   ])('rejects an unavailable target %j', async changes => {
     await expect(resolveWorkerWorktreeSource('/repo', undefined, async () => ({...target, ...changes}))).rejects.toThrow();
   });
-  // #6623 P2 (unit): explicit refs need commit verification, not a born current HEAD.
-  // The probe-only cases did not reject an absent ref before creating a worktree.
   it('rejects an explicit reference with no commit, including an empty repository', async () => {
     vi.mocked(gitExec).mockRejectedValueOnce(new Error('revision not found'));
     await expect(resolveWorkerWorktreeSource('/repo', 'missing', async () => ({
       ...target, headState: 'unborn', branch: null,
     }))).rejects.toThrow(ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing);
   });
-  // Exercise the core's actual errors and the same IPC mapping that the Worker
-  // creation handler uses. A change in the Main throw site must not silently
-  // lose its renderer category, even if all UI mocks use the shared constants.
   it.each([
     { exists: false, category: 'directory' },
     { exists: true, category: 'branch' },
@@ -641,10 +624,6 @@ describe('Worker worktree source resolution', () => {
     await expect(resolveWorkerWorktreeSource('/repo', source, probe)).rejects.toThrow('source_branch');
     expect(probe).not.toHaveBeenCalled();
   });
-  // Defaults parity: previous source tests did not read repository preferences.
-  // Real resolver, injected read/probe; invalid remembered refs must fall back, explicit refs must fail.
-  // PR #7933 P2 (unit): a different subdirectory/checkout of the same repo must keep its HEAD.
-  // Previously only identical directories bypassed the repository preference.
   it.each(['valid', 'local-origin-name', 'remote-default', 'missing', 'read-failed', 'same', 'same-subdir', 'same-worktree', 'same-main', 'explicit'])(
     'resolves remembered source: %s', async scenario => {
       const read = vi.fn(() => {
@@ -668,7 +647,6 @@ describe('Worker worktree source resolution', () => {
       }, async () => {
         const result = await resolveWorkerWorktreeSourceSelection(directory, scenario === 'explicit' ? 'picked' : undefined,
           probe, leadDirectory, read);
-        // #12391: short local preferences need namespacing; the saved remote ref is already full.
         const expected = scenario === 'local-origin-name' ? 'refs/heads/origin/main'
           : scenario === 'remote-default' ? 'refs/remotes/origin/main'
           : scenario === 'valid' ? 'release' : scenario === 'explicit' ? 'picked' : 'main';

@@ -31,10 +31,6 @@ const log = createLogger('app-shortcuts:store');
 
 export const APP_SHORTCUTS_FILE_NAME = 'app-shortcuts.v1.json';
 
-/**
- * setOverride 的失败原因 —— store 保持纯业务返回, IPC 层负责映射到
- * throwIpcError, 单测无需 electron。
- */
 export type AppShortcutOverrideRejection =
   | 'unknown-id'
   | 'not-rebindable'
@@ -48,23 +44,12 @@ export type AppShortcutOverrideRejection =
   | 'conflict';
 
 export interface AppShortcutStoreOptions {
-  /** override 落盘文件绝对路径 (生产: userData/app-shortcuts.v1.json)。 */
   getFilePath: () => string;
-  /** process.platform 注入, 便于单测按平台断言。 */
   platform: string;
   linuxX11?: boolean;
-  /** overrides 变化时通知 (广播到 renderer + main 内部菜单重建)。 */
   onChanged?: (overrides: AppShortcutOverrides) => void;
 }
 
-/**
- * 应用级快捷键用户 override 存储。
- *
- * 存储红线 (docs/dev-rules/configuration-and-overrides.md): 文件里永远只有用户显式
- * 改过的 id → combo, 默认值绝不落盘。生效值 = registry 默认 (随版本演进) +
- * override 合并; 恢复默认 = 删除 override key。load 时 normalize 会丢弃未知
- * id / 非法 combo, 版本升级删除某 id 后存量文件自动自愈。
- */
 export class AppShortcutStore {
   private overrides: AppShortcutOverrides | null = null;
   private readonly changeListeners = new Set<(overrides: AppShortcutOverrides) => void>();
@@ -73,7 +58,6 @@ export class AppShortcutStore {
 
   constructor(private readonly options: AppShortcutStoreOptions) {}
 
-  /** Reserve a new show-window key before saving it. The returned function undoes the reservation on write failure. */
   setShowShortcutReservation(reserve: typeof this.reserveShowShortcut): void {
     this.reserveShowShortcut = reserve;
   }
@@ -122,7 +106,7 @@ export class AppShortcutStore {
     const file = this.hostFile();
     let applicationFailed = false;
     let written = false;
-    // Publish before releasing the file lock so a later edit can't be overwritten by a stale snapshot.
+
     file.onChanged(() => {
       written = true;
       this.overrides = normalizeAppShortcutOverrides(file.read().overrides, this.options.platform);
@@ -146,13 +130,11 @@ export class AppShortcutStore {
     return { receipt, applicationFailed, written };
   }
 
-  /** main 内部订阅 (如菜单重建); 返回取消订阅函数。 */
   subscribe(listener: (overrides: AppShortcutOverrides) => void): () => void {
     this.changeListeners.add(listener);
     return () => this.changeListeners.delete(listener);
   }
 
-  /** Fresh disk evidence without updating runtime cache or registering shortcuts. */
   inspect() {
     return inspectSettingsJson(this.options.getFilePath(), (raw) => {
       if (raw.version !== undefined && raw.version !== 1) throw new Error('unknown version');
@@ -165,11 +147,8 @@ export class AppShortcutStore {
     return { ...this.load() };
   }
 
-  /** main 消费端 (菜单 accelerator / before-input-event) 实时取某 id 的生效组合。 */
   getEffectiveCombos(id: AppShortcutId): AppShortcutCombo[] {
     if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11)) return [];
-    // Same result as the settings page: deleted bindings, overrides, and keys
-    // that yield to other bindings (e.g. the Linux X11 region screenshot key).
     return this.getEffectiveMap().get(id) ?? [];
   }
 
@@ -185,17 +164,13 @@ export class AppShortcutStore {
     const old = previous['show-main-window'];
     const candidate = next['show-main-window'];
     if (old === candidate || (old && candidate && appShortcutCombosEqual(old, candidate))) return;
-    // Resolving the next snapshot also covers reset and lets an existing user binding keep its key.
+
     const effective = this.getEffectiveMap(undefined, next).get('show-main-window')?.[0];
     if (!effective) return;
     if (this.voiceCombo && appShortcutCombosEqual(this.voiceCombo, effective)) return false;
     return this.reserveShowShortcut(effective);
   }
 
-  /**
-   * 校验并写入单个 override; 失败返回 rejection 原因, 成功返回 null。
-   * combo 传 null = 删除绑定 (该快捷键禁用), 跳过组合键校验。
-   */
   setOverride(id: unknown, combo: unknown): AppShortcutOverrideRejection | null {
     const reason = this.validateOverride(id, combo, this.load());
     if (reason) return reason;
@@ -217,8 +192,6 @@ export class AppShortcutStore {
     if (isSystemReservedShortcut(normalized, platformFamily(this.options.platform))) {
       return 'system-reserved';
     }
-    // darwin 上菜单专属 id 的组合必须能表达为 Electron accelerator, 否则
-    // 菜单无 accelerator 且没有任何按键 fallback —— 绑定形同虚设。
     if (
       def.menuBacked &&
       this.options.platform === 'darwin' &&
@@ -229,15 +202,12 @@ export class AppShortcutStore {
     if (def.scope === 'global' && !isGlobalAppShortcutComboUsable(normalized, this.options.platform)) {
       return 'global-unusable';
     }
-    // 跨 id 冲突兜底 (renderer 已前置校验, 这里防多窗口并发 / 直调 IPC):
-    // 与重叠 scope 域内其它 id 的生效组合撞键则拒绝。
     if (findAppShortcutConflict(id, normalized, current, this.options.platform, this.options.linuxX11)) {
       return 'conflict';
     }
     return null;
   }
 
-  /** 恢复单项默认 = 删除该 id 的 override。id 未知时静默无操作 (幂等)。 */
   clearOverride(id: unknown): AppShortcutOverrideRejection | null {
     if (!isAppShortcutId(id)) return null;
     const current = this.load();
@@ -247,17 +217,12 @@ export class AppShortcutStore {
     return this.replaceOverrides(next);
   }
 
-  /** 恢复全部默认 = 清空 overrides。 */
   resetAll(): AppShortcutOverrideRejection | null {
     const current = this.load();
     if (Object.keys(current).length === 0) return null;
     return this.replaceOverrides({});
   }
 
-  /**
-   * New-computer setup (docs/product-rules/new-device-setup-migration.md):
-   * per-shortcut override handle, validated through this store's own platform & conflict rules.
-   */
   portableSettings(): PortableOverrideSettings {
     return {
       readCustomized: () => {
@@ -315,7 +280,7 @@ export class AppShortcutStore {
   }
 
   private replaceOverrides(next: AppShortcutOverrides): AppShortcutOverrideRejection | null {
-    // Commit the candidate only after the atomic file replacement succeeds.
+
     const rollbackReservation = this.reserveChangedShowShortcut(this.load(), next);
     if (rollbackReservation === false) return 'global-unavailable';
     try {
@@ -349,7 +314,6 @@ export class AppShortcutStore {
       try {
         fs.unlinkSync(tmp);
       } catch {
-        // Best effort cleanup; preserve the original write error.
       }
       throw error;
     }

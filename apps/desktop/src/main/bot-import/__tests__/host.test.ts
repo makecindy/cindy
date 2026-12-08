@@ -62,11 +62,9 @@ vi.mock('../runtime.js', () => ({ recoverCompanionEnvironmentRemovals: vi.fn(asy
 vi.mock('../memoryMedia.js', () => ({ importMemoryMedia: h.importMedia }));
 vi.mock('../imBotConnections.js', () => ({ connectImportedImBot: h.connectImBot }));
 vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: vi.fn() }));
-// Imported jobs become paused project automations of the teammate (one row per routine id here).
 vi.mock('../../maker-ipc/botRoutineAutomations.js', () => ({
   prepareTeammateRoutineProject: async () => ({ workingDir: '/fixture/project', route: null }),
   writeRoutineAutomations: async (_dir: string, routine: Routine, options: { paused?: boolean }) => {
-    // The handover binding is published before the job reaches the project.
     const binding = (await h.store.read(h.root, routine.botId, () => {}))?.automations?.[routine.id];
     if (h.native) expect(binding).toBeUndefined();
     else expect(binding?.handover).toBe(h.sourceEnabled ? 'pending' : 'ready');
@@ -125,14 +123,11 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); await fs.rm(h.root, { recursive: true, force: true }); });
 
-// SOUL receives the package identity text verbatim; the catalog entry does not expose it.
 const nativeIdentity = async (packageId: string) => (await readNativeBotPackage(path.resolve('resources/bot-packages'), packageId))
   .snapshot.items.find(item => item.role === 'identity')!.text;
 async function importFinished(result: Awaited<ReturnType<typeof startCompanionImport>>) {
-  // Join the admitted transfer's file writes and checkpoint cleanup before reading its result.
   if (result.status === 'running') {
     await withBotProfileLocks([result.botId], async () => {});
-    // The result reader may acquire the same lock for reconciliation.
     result = (await getCompanionImportResult(result.requestId))!;
   }
   expect(result.status).not.toBe('running');
@@ -156,7 +151,7 @@ it('invites a bundled native package through the original receipt and full file 
   expect(createMessage).not.toHaveBeenCalled();
   const receipt = JSON.parse(await fs.readFile(path.join(h.root, 'companion-imports', result.requestId + '.json'), 'utf8'));
   expect(receipt.nativePackage).toMatchObject({ packageId: entry.packageId, packageHash: entry.packageHash });
-  expect(receipt.copied).toHaveLength(5); // identity, three Skills (incl. onboarding), method reference
+  expect(receipt.copied).toHaveLength(5);
   expect(await fs.readFile(path.join(h.root, 'bots', result.botId, 'skills', 'nightly-audit-engineer-evidence', 'scripts', 'finding_keys.py'), 'utf8')).toContain('def ');
 });
 it('serializes concurrent package invitations from different windows onto one request and companion', async () => {
@@ -196,8 +191,6 @@ const olderInstall = async (requestId: string, packageVersion = '0.5.0') => {
   }
   return receipt.nativePackage;
 };
-// PR #8210: 0.5.1 receipts must resume after translated manifests change their hash.
-// Unit: exercise admission and durable checkpoint recovery, preserving identity and opening.
 it('resumes an unfinished 0.5.1 save from its stored checkpoint after a bundled package upgrade', async () => {
   h.native = true;
   h.importDocument.mockRejectedValueOnce(new Error('fixture disk failure'));
@@ -225,7 +218,6 @@ it('keeps an older installed version unchanged when it has no unfinished checkpo
 it('restarts an older install that never saved its checkpoint, as the same request and companion', async () => {
   h.native = true;
   const entry = (await listNativeBotPackages())[0]!;
-  // The request index is written before the checkpoint; a failure in between leaves a receipt with nothing created or copied.
   vi.spyOn(h.store, 'write').mockRejectedValueOnce(new Error('fixture failure before checkpoint'));
   await inviteNativeBotPackage(entry, 'renderer:1').catch(() => undefined);
   const indexes = await fs.readdir(path.join(h.root, 'companion-imports'));
@@ -238,8 +230,6 @@ it('restarts an older install that never saved its checkpoint, as the same reque
   expect(createBotProfile).toHaveBeenCalledTimes(1);
   expect(h.importDocument).toHaveBeenCalledTimes(1);
 });
-// PR #6520 discussion_r4358525338 (unit): inviteNativeBotPackage must persist the package actually installed.
-// Existing restart tests covered completion/name only; a pre-checkpoint failure followed by an upgrade left stale receipt metadata.
 it('restarts with current package metadata while preserving the original language and rejecting later hash drift', async () => {
   h.native = true;
   const entry = (await listNativeBotPackages())[0]!;
@@ -249,7 +239,6 @@ it('restarts with current package metadata while preserving the original languag
   expect(indexes).toHaveLength(1);
   const requestId = indexes[0]!.slice(0, -'.json'.length);
   await olderInstall(requestId);
-  // The profile name is part of the stored selection identity, so a language switched since then must not change it.
   const complete = await importFinished(await inviteNativeBotPackage({ ...entry, locale: 'en' }, 'renderer:2'));
   expect(complete.status).toBe('complete'); expect(complete.requestId).toBe(requestId);
   expect(createBotProfile).toHaveBeenCalledTimes(1);
@@ -262,7 +251,6 @@ it('restarts with current package metadata while preserving the original languag
       capabilities: ja.capabilities.map(capability => capability.label) } });
   expect(receipt.nativePackage.opening).toEqual(h.invitation.mock.calls[0]![3]);
   expect(receipt.result.requestId).toBe(requestId);
-  // Keep the catalog identity valid: only the saved hash differs, so this exercises the receipt's drift fence.
   receipt.nativePackage.packageHash = fingerprint('different content at the same version');
   await fs.writeFile(file, JSON.stringify(receipt));
   await expect(inviteNativeBotPackage({ ...entry, locale: 'en' }, 'renderer:3')).rejects.toMatchObject({ code: 'SELECTION_CHANGED' });
@@ -275,11 +263,9 @@ it('saves the teammate, opening and routine names in the language the invite was
   const ja = entry.locales!.ja!;
   expect(createBotProfile).toHaveBeenCalledWith(expect.objectContaining({ name: ja.name, description: ja.description, prepareInvitation: false }));
   expect(h.routines[0]).toMatchObject({ name: ja.routines[0]!.name, enabled: false });
-  // The opening (scripted fallback and model input) is Japanese too: greeting and starter choices of this package.
   expect(h.invitation).toHaveBeenCalledWith(result.botId, result.requestId, 'ja', expect.objectContaining({
     welcome: ja.welcome, capabilities: ja.capabilities.map(capability => capability.label),
     onboardingSkill: 'engineer-bot-getting-started', starterOptions: expect.arrayContaining([expect.stringMatching(/[぀-ヿ]/)]) }));
-  // The identity prompt stays the package's own, whatever language the invite was made in.
   expect(h.profile.identitySource).toBe(await nativeIdentity(entry.packageId));
 });
 it('respects the original memory switch without enabling it or importing identity as reference', async () => {
@@ -290,7 +276,6 @@ it('respects the original memory switch without enabling it or importing identit
   expect(result.checks).toContainEqual(expect.objectContaining({ message: 'MEMORY_DISABLED' }));
   expect(h.importDocument).not.toHaveBeenCalled(); expect(h.profile.config).toEqual({ memory: false });
   expect(h.profile.identitySource).toBe(await nativeIdentity(entry.packageId));
-  // Memory off is the user's choice: the teammate still opens the conversation.
   expect(h.invitation).toHaveBeenCalledWith(result.botId, result.requestId, undefined, expect.objectContaining({ onboardingSkill: expect.any(String) }));
 });
 it('still opens the conversation when only a disabled routine definition fails to save', async () => {
@@ -333,10 +318,7 @@ it('keeps an already installed teammate working after its package leaves the cat
   h.native = true;
   const entry = (await listNativeBotPackages()).find(entry => entry.packageId === 'cooper')!;
   const first = await importFinished(await inviteNativeBotPackage(entry, 'renderer:1'));
-  // The receipt of a package that is no longer bundled (a teammate retired from the catalog).
   const file = path.join(h.root, 'companion-imports', `${first.requestId}.json`);
-  // A complete result can precede checkpoint cleanup. Join its lifecycle lock so
-  // the trailing receipt save cannot overwrite this retired-package fixture.
   await withBotProfileLocks([first.botId], async () => {
     const receipt = JSON.parse(await fs.readFile(file, 'utf8'));
     receipt.nativePackage.packageId = 'retired-example';
@@ -369,7 +351,6 @@ it('compiles credential matching once for a large preview and preserves all entr
     construct(target, args) {
       if (String(args[0]).includes('fixture-compiled-secret-')) {
         compilations += 1;
-        // Fail before the regression can allocate thousands of large matchers.
         if (compilations > 1) throw new Error('Repeated preview credential matcher compilation');
       }
       return Reflect.construct(target, args);
@@ -398,7 +379,6 @@ it('bounds actual receipt writes with long entry names while retaining retryable
   const selection = { requestId: 'receipt-byte-budget-fixture', previewId: preview.id, name: 'Ada', entryIds: h.snapshot.items.map(item => item.view.id), takeover: false, deferSetup: true };
   const receiptPath = path.join(h.root, 'companion-imports', `${selection.requestId}.json`);
   let writtenBytes = 0;
-  // atomicWriteFileSync opens its temp file exclusively and writes through the descriptor.
   const receiptFds = new Set<number>();
   const open = fsSync.openSync;
   vi.spyOn(fsSync, 'openSync').mockImplementation((file, flags, mode) => {
@@ -455,10 +435,8 @@ it('rejects a simultaneous normalized-name conflict, removes only the loser chec
   const selections = ['Ada', 'Ａｄａ'].map((name, index) => ({ requestId: `name-race-request-${index}`, previewId: preview.id, name, entryIds: ['env'], takeover: false }));
   let settled = false;
   const pending = Promise.allSettled(selections.map(selection => startCompanionImport(selection, 'fixture'))).then(results => { settled = true; return results; });
-  // Checkpoint IO may exceed waitFor's 1s budget on Windows; wait for the actual creation boundary.
   await creationStarted;
   expect(createBotProfile).toHaveBeenCalledTimes(2);
-  // A durable checkpoint is not yet a created companion; do not acknowledge it.
   await new Promise(resolve => setTimeout(resolve, 60));
   expect(settled).toBe(false);
   release();
@@ -536,7 +514,6 @@ it('bounds background handover reconciliation and does not restart it on status 
   await getCompanionImportResult(selection.requestId);
   expect(h.pause).toHaveBeenCalledTimes(3);
   expect(h.sourceEnabled).toBe(true);
-  // A user retry can finish the original handover once its source is ready.
   h.pause.mockImplementation(() => {});
   await startCompanionImport(selection, 'fixture');
   await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
@@ -552,7 +529,6 @@ it.each(['handback', 'cleanup staging'])('retains paused automations and credent
   await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
   expect(h.sourceEnabled).toBe(false);
   expect(h.routines).toHaveLength(1);
-  // Deletion pauses the import's automations before the source task is given back.
   const routines = h.routines.map(row => ({ ...row, enabled: false }));
   h.lifecycle.mockClear();
   const staging = vi.spyOn(h.store, 'stageRemoval');
@@ -567,15 +543,12 @@ it.each(['handback', 'cleanup staging'])('retains paused automations and credent
   if (failure === 'handback') expect(staging).not.toHaveBeenCalled();
   await remove();
   expect(h.sourceEnabled).toBe(true);
-  // Preparation can succeed while the following profile transaction fails.
-  // Even on repeated preparation, only pause: definitions must survive until commit.
   expect(h.routines).toEqual(routines);
   expect(h.lifecycle.mock.calls).toEqual([[routines[0]!.id, false], [routines[0]!.id, false]]);
   const calls = h.pause.mock.calls.length;
   await remove();
   expect(h.pause).toHaveBeenCalledTimes(calls);
   expect(h.routines).toEqual(routines);
-  // Credentials remain available until the profile deletion commits.
   expect(await h.store.read(h.root, accepted.botId, () => {})).toBeDefined();
   await h.store.finishRemoval(h.root, accepted.botId, () => {});
 });
@@ -605,7 +578,6 @@ it.each(['', ' ', 'invalid-image'])('rejects avatar %j before persisting credent
   expect(writes).not.toHaveBeenCalled();
   expect(await getCompanionImportResult(selection.requestId)).toBeUndefined();
   expect(await fs.readdir(h.root)).toEqual([]);
-  // The omitted-avatar path still uses ordinary companion creation defaults.
   await startCompanionImport(selection, 'fixture');
   await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
   expect(h.created).toBe(true);
@@ -641,7 +613,6 @@ it('masks all known credentials in discovery and preview without choosing confli
   expect(h.snapshot).toEqual(original);
   expect(h.created).toBe(false);
   expect(await fs.readdir(h.root)).toEqual([]);
-  // A later explicit selection still imports the original usable credential.
   const requestId = 'preview-choice-12345';
   const result = await startCompanionImport({ requestId, previewId: preview.id, name: 'Ada', entryIds: ['work'], takeover: false }, 'mobile-controller');
   await vi.waitFor(async () => expect((await getCompanionImportResult(requestId))?.status).toBe('complete'));
@@ -732,7 +703,6 @@ it.each([false, true])('redacts all known credentials from profile/memory copies
   const stored = (await h.store.read(h.root, result.botId, () => {}))!;
   if (deselected) { expect(stored.env).toEqual({}); expect(stored.mcp).toEqual([]); expect(stored.credentials).toEqual([]); }
   else {
-    // The selected bot token reaches the companion's own connection resolved, same as the stored copy.
     expect(h.connectImBot).toHaveBeenCalledWith(result.botId, { format: 'telegram', value: { token: secrets[6], account: 'default' } });
     expect(stored.env.DATA_TOKEN).toBe(secrets[0]);
     expect(stored.mcp[0]?.env?.REFERENCED).toBe(secrets[0]);
@@ -775,7 +745,6 @@ it.each([false, true])('publishes command env/argv/stdin credentials safely (com
   const [source] = await listCompanionImportSources('fixture');
   const remote = await readRemoteCompanionImport(`preview:${source!.id}`, 'fixture', false);
   for (const value of [secret, nested, ...urlSecrets, ...literalSecrets]) expect(JSON.stringify(remote)).not.toContain(value);
-  // A remote controller that did not advertise the bots category gets the legacy projection; local previews get bots.
   expect(vi.mocked(inspectImportSource).mock.calls.at(-1)?.[3]).toEqual({ bots: false });
   const preview = await previewCompanionImport(source!.id, 'fixture');
   expect(vi.mocked(inspectImportSource).mock.calls.at(-1)?.[3]).toEqual({ bots: true });
@@ -834,7 +803,6 @@ it('persists redacted routine fields and retains identical publication masks acr
   expect(Object.values(checkpoint.publicationRedactions)).toContain(excludedSecret);
   expect(await fs.readFile(path.join(h.root, 'companion-imports', `${selection.requestId}.json`), 'utf8')).not.toContain(excludedSecret);
   h.verified = true;
-  // A different controller cannot access the original in-memory preview.
   await startCompanionImport(selection, 'after-restart');
   await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
   expect(h.routines).toHaveLength(1);
@@ -920,8 +888,6 @@ it('does not reintroduce a credential-bearing skill slug in the generated resour
   const preview = await previewCompanionImport(source!.id, 'fixture');
   const requestId = 'fixture-slug-12345';
   const result = await startCompanionImport({ requestId, previewId: preview.id, name: 'Ada', entryIds: ['skill', 'env'], takeover: false }, 'fixture');
-  // Acceptance may precede filesystem writes; join the import transaction before
-  // checking published content or letting teardown remove its directory.
   const completed = await withBotProfileLocks([result.botId], () => getCompanionImportResult(requestId));
   expect(completed?.status).toBe('complete');
   const directory = path.join(h.root, 'bots', result.botId, 'skills');
@@ -965,7 +931,6 @@ it('joins an in-flight credential write before deletion and durably blocks old-p
   await vi.waitFor(() => expect(writing).toBe(true));
   expect(h.created).toBe(true);
   let deleted = false;
-  // The real lifecycle service holds this same lock around preparation/DB deletion/cleanup.
   const deletion = withBotProfileLocks([accepted.botId], async () => {
     await cancelCompanionImportsForDeletion(accepted.botId);
     await h.store.stageRemoval(h.root, accepted.botId, () => {});
@@ -981,7 +946,6 @@ it('joins an in-flight credential write before deletion and durably blocks old-p
   await deletion;
   const count = writes.mock.calls.length;
   expect(await startCompanionImport(selection, 'fixture')).toMatchObject({ status: 'needs-attention', checks: expect.arrayContaining([{ entryId: 'import', status: 'needs-attention', message: 'IMPORT_CANCELLED' }]) });
-  // Even an old unfinished handover phase cannot restart a cancelled receipt.
   const receiptFile = path.join(h.root, 'companion-imports', `${selection.requestId}.json`);
   const receipt = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
   receipt.routines.old = { id: 'old', phase: 'source-paused' };
@@ -1007,18 +971,16 @@ it.each(['scan', 'same-request'] as const)('recovers an indexed checkpoint befor
   let release!: () => void; const pause = new Promise<void>(resolve => { release = resolve; });
   let checkpointWritten = false; let botId = ''; let acknowledged = false;
   vi.spyOn(h.store, 'write').mockImplementationOnce(async (...args) => {
-    // A restart can discover the request even before the checkpoint flag is saved.
     const index = await fs.readFile(receiptFile, 'utf8');
     expect(index).not.toContain('fake-selected-credential'); expect(index).not.toContain('fake-excluded-credential');
     expect(JSON.parse(index)).toMatchObject({ result: { requestId: selection.requestId, status: 'running', botId: args[1] } });
     expect(JSON.parse(index).checkpointSaved).not.toBe(true);
     await write(...args); botId = args[1]; checkpointWritten = true;
-    await pause; h.boundary = true; // Simulates stopping before the acknowledgement write.
+    await pause; h.boundary = true;
   });
   const pending = startCompanionImport(selection, 'fixture').then(value => { acknowledged = true; return value; }).catch(error => error);
   try {
     await vi.waitFor(() => expect(checkpointWritten).toBe(true));
-    // Several acknowledgement polling ticks must not accept the index alone.
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(acknowledged).toBe(false); expect(h.created).toBe(false);
     const stored = (await h.store.read(h.root, botId, () => {}))!.pendingImport!;
@@ -1027,7 +989,6 @@ it.each(['scan', 'same-request'] as const)('recovers an indexed checkpoint befor
   } finally { release(); }
   expect(await pending).toMatchObject({ code: 'OWNER_CHANGED' });
   h.boundary = false;
-  // A new controller cannot use the old in-memory preview; both paths use the checkpoint.
   if (recovery === 'scan') await recoverCompanionImports();
   else await startCompanionImport(selection, 'restarted-controller');
   await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
@@ -1048,18 +1009,15 @@ it('persists a failed handover, keeps the automations paused, and resumes them o
   expect(routine.enabled).toBe(false); expect(h.sourceEnabled).toBe(true); expect(h.pause).not.toHaveBeenCalled();
   expect(await handover()).toBe('pending');
   h.verified = true;
-  // An explicit retry verifies again and finishes the original handover.
   const retried = await importFinished(await startCompanionImport(selection, 'fixture'));
   expect(retried.status).toBe('complete');
   expect(h.routines).toHaveLength(1); expect(h.routines[0]?.enabled).toBe(true);
   expect(h.pause).toHaveBeenCalledExactlyOnceWith(false);
   expect(await handover()).toBe('ready');
-  // Status/startup reads do not decrypt the full environment for current receipts.
   const privateRead = vi.spyOn(h.store, 'read');
   await getCompanionImportResult(selection.requestId);
   await recoverCompanionImports();
   expect(privateRead).not.toHaveBeenCalled(); privateRead.mockRestore();
-  // Earlier successful receipts repair missing state once without rerunning a takeover.
   const legacyReceiptFile = path.join(h.root, 'companion-imports', `${selection.requestId}.json`);
   const legacyReceipt = JSON.parse(await fs.readFile(legacyReceiptFile, 'utf8'));
   delete legacyReceipt.handoverMarkers;
@@ -1068,7 +1026,6 @@ it('persists a failed handover, keeps the automations paused, and resumes them o
   await getCompanionImportResult(selection.requestId);
   expect(await handover()).toBe('ready');
   expect(h.pause).toHaveBeenCalledTimes(1);
-  // Simulate a crash after the ready marker but before the outer receipt save.
   await h.store.update(h.root, routine.botId, () => {}, env => { env.pendingImport = { selection, snapshotJson: JSON.stringify(h.snapshot) }; });
   const receiptFile = path.join(h.root, 'companion-imports', `${selection.requestId}.json`);
   const receipt = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
@@ -1081,8 +1038,6 @@ it('persists a failed handover, keeps the automations paused, and resumes them o
   expect(h.pause).toHaveBeenCalledTimes(1);
 });
 
-// Imported jobs are project automations (2026-11-08): one the owner changed in the project
-// meanwhile, or a one-time job whose time passed, is not started; its source gets the job back.
 it.each(['TARGET_AUTOMATION_CHANGED', 'AUTOMATION_TIME_PASSED'] as const)('gives the source back instead of resuming the automation (%s)', async code => {
   if (code === 'AUTOMATION_TIME_PASSED') h.snapshot.items[0]!.automation!.input!.triggers = [{ id: 'once', kind: 'once', at: Date.now() + 60_000 }];
   const [source] = await listCompanionImportSources('fixture');
@@ -1110,14 +1065,12 @@ it.each([false, true])('keeps a copied routine paused and only allows future ena
   await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
   const routine = h.routines[0]!;
   expect(routine.enabled).toBe(false); expect(h.pause).not.toHaveBeenCalled();
-  // Deletion gives back only a source this import paused: an active source never counts as handed over.
   const binding = (await h.store.read(h.root, routine.botId, () => {}))?.automations?.[routine.id];
   expect(binding?.handover).toBe(sourcePaused ? 'ready' : 'pending');
 });
 
 it('keeps the source paused when the ready marker write fails after activation, and records it on recovery', async () => {
   h.verified = true; h.failReadyWrite = true;
-  // The one-time deadline passes while the durable host recovery waits to retry.
   h.snapshot.items[0]!.automation!.input!.triggers = [{ id: 'once', kind: 'once', at: Date.now() + 1000 }];
   const [source] = await listCompanionImportSources('fixture');
   const preview = await previewCompanionImport(source!.id, 'fixture');
@@ -1132,9 +1085,6 @@ it('keeps the source paused when the ready marker write fails after activation, 
 }, 10000);
 
 
-// Unit: exercise start/status and the real Skill writer. The resource case
-// covers the reported 16 MiB rejection through checkpointing and final save,
-// beyond the reader-only coverage in files.test.ts.
 it.each(['count', 'entrypoint', 'projected-entrypoint', 'captured-entrypoint', 'captured-resource'])('imports skill %s beyond the old authoring and count quotas', async mode => {
   const count = mode === 'count' ? 142 : 1;
   h.snapshot.items = Array.from({ length: count }, (_, index) => ({
@@ -1158,8 +1108,6 @@ it.each(['count', 'entrypoint', 'projected-entrypoint', 'captured-entrypoint', '
   const preview = await previewCompanionImport(source!.id, 'fixture');
   const selection = { requestId: `fixture-skill-limit-${mode}`, previewId: preview.id, name: 'Ada', entryIds: h.snapshot.items.map(item => item.view.id), takeover: false };
   const accepted = await startCompanionImport(selection, 'fixture');
-  // Acceptance can precede the 142 real filesystem writes. Join the existing
-  // profile transaction instead of racing vi.waitFor's one-second deadline.
   const result = await withBotProfileLocks([accepted.botId], () => getCompanionImportResult(selection.requestId));
   expect(result?.status).toBe('complete');
   expect(result?.savedEntryIds).toEqual(expect.arrayContaining(selection.entryIds));
@@ -1202,7 +1150,6 @@ it.each(['unreadable', 'symlink'])('retains a failed %s skill for retry while sa
   expect(createBotProfile).toHaveBeenCalled();
   expect((await getCompanionImportResult(selection.requestId))?.checks).toContainEqual({ entryId: 'skill', status: 'needs-attention', message: mode === 'unreadable' ? 'IMPORT_PERMISSION_DENIED' : 'SOURCE_LINK_OUTSIDE_FOLDER' });
   expect(h.secretValues.size).toBeGreaterThan(0);
-  // A corrected resource can finish under the same request; no second companion is needed.
   deny = false;
   if (mode === 'symlink') await fs.rm(path.join(directory, 'linked'), { recursive: true });
   await startCompanionImport(selection, 'fixture');
@@ -1245,8 +1192,6 @@ it.each(['readback', 'binding'] as const)('cleans an unbound first checkpoint af
   const values = h.secretValues;
   const bindingFile = path.join(h.root, 'bots', botId, 'environment.json');
   const rename = fsSync.renameSync;
-  // Windows can recover replacing a directory through the atomic writer's
-  // EPERM backup path. Inject a definite I/O failure at the actual rename instead.
   const bindingFailure = failure === 'binding' ? vi.spyOn(fsSync, 'renameSync').mockImplementation((from, to) => {
     if (to === bindingFile) throw Object.assign(new Error('fixture binding write failed'), { code: 'EIO' });
     return rename(from, to);
@@ -1255,7 +1200,6 @@ it.each(['readback', 'binding'] as const)('cleans an unbound first checkpoint af
   h.store = createCompanionEnvironmentStore({
     read: key => { if (failure === 'readback' && failed) throw new Error('fixture readback failed'); return values.get(key) ?? null; },
     write: async (key, value) => {
-      // No credential write is possible before this non-secret recovery index.
       const index = await fs.readFile(path.join(h.root, 'companion-imports', `${selection.requestId}.json`), 'utf8');
       expect(JSON.parse(index)).toMatchObject({ result: { botId }, copied: [] });
       values.set(key, value); failed = true;
@@ -1268,11 +1212,8 @@ it.each(['readback', 'binding'] as const)('cleans an unbound first checkpoint af
   expect(h.created).toBe(false); expect(values.size).toBe(failure === 'binding' ? 2 : 1);
   await expect(fs.access(bindingFile)).rejects.toThrow();
   bindingFailure?.mockRestore();
-  // A new vault instance and the startup receipt scan must find and remove it,
-  // including when the first cleanup attempt also fails.
   const remove = vi.fn((key: string) => { values.delete(key); return true; }).mockReturnValueOnce(false);
   h.store = createCompanionEnvironmentStore({ read: key => values.get(key) ?? null, write: () => true, remove });
-  // A committed profile or an uncertain lookup must never lose its vault key.
   vi.mocked(getBotRemoteResourceSource).mockResolvedValueOnce({ canonicalSessionId: 'chat' } as never);
   await recoverCompanionImports();
   expect(values.size).toBe(failure === 'binding' ? 2 : 1); expect(remove).not.toHaveBeenCalled();
@@ -1387,8 +1328,6 @@ it.each(['directory', undefined] as const)('retries a repaired memory directory 
   const preview = await previewCompanionImport(source!.id, 'phone');
   const selection = { previewId: preview.id, requestId: 'retry-memory-directory', name: 'Ada', entryIds: ['healthy', brokenId], takeover: false, deferSetup: true };
   const first = await startCompanionImport(selection, 'phone');
-  // Force acceptance to happen before the real memory write finishes. The API
-  // deliberately returns running here, independently of filesystem speed.
   try { expect(first.status).toBe('running'); } finally { releaseMemoryWrite(); }
   const failed = await withBotProfileLocks([first.botId], () => getCompanionImportResult(selection.requestId));
   expect(failed?.status).toBe('needs-attention');
@@ -1413,8 +1352,6 @@ it.each(['directory', undefined] as const)('retries a repaired memory directory 
   expect(await storage.list()).toHaveLength(4);
 });
 
-// Unit, PR #14873: the renderer merges by handle across catalogue refresh.
-// Handles identify exports, not display names, and stay scoped to the caller.
 it('reuses a Grok source handle across discovery refresh without sharing it between callers', async () => {
   h.snapshot.source.kind = 'grok-bot';
   const [first] = await listCompanionImportSources('fixture');
@@ -1425,9 +1362,6 @@ it('reuses a Grok source handle across discovery refresh without sharing it betw
   await expect(previewCompanionImport(first!.id, 'other-caller')).rejects.toMatchObject({ code: 'PREVIEW_EXPIRED' });
 });
 
-// Unit, PR #14873: a deferred Grok import can retry from a selected-only
-// checkpoint. Ordinary setup fixtures don't have an editable review document
-// or a credential known only from an unselected connector.
 it('keeps the Grok review checkpoint redacted and preserves edits when setup retries', async () => {
   const { continueCompanionImport } = await import('../host.js');
   const secret = 'fixture-opaque-value';
@@ -1460,9 +1394,6 @@ it('keeps the Grok review checkpoint redacted and preserves edits when setup ret
   expect(await fs.readFile(filePath, 'utf8')).toBe(edited);
 });
 
-// Unit, PR #14873: the scheduler cannot save an oversized Grok prompt.
-// Ordinary disabled-Routine fixtures don't check that the full prompt
-// stays in the review while nothing truncated is published.
 it('keeps an oversized Grok routine in review rather than saving a truncated automation', async () => {
   const tail = 'Do not omit the final constraint.';
   const instruction = 'a'.repeat(100_000) + tail;
@@ -1491,8 +1422,6 @@ it('keeps an oversized Grok routine in review rather than saving a truncated aut
   }));
 });
 
-// Unit, PR #14873: a complete receipt can precede the file and notice. Recovery
-// uses the selected-only checkpoint to finish publication, without replaying import.
 it('recovers the Grok review after the complete receipt is persisted', async () => {
   const requestId = 'fixture-grok-review-complete-recovery';
   const memory = 'Keep this unselected memory for the review.';
@@ -1513,7 +1442,6 @@ it('recovers the Grok review after the complete receipt is persisted', async () 
   expect(environment.mcp[0]?.url).toBe(url);
   expect(JSON.stringify(environment.source)).not.toContain(token);
 
-  // Recreate the disk state after transfer completes and before publication.
   const receiptPath = path.join(h.root, 'companion-imports', `${requestId}.json`);
   const draftPath = path.join(h.root, 'bots', result.botId, 'workspace', 'grok-bot-migration-review.md');
   await fs.unlink(draftPath);
@@ -1543,7 +1471,6 @@ it.each([false, true])('publishes completion after deferred setup without duplic
   const requestId = 'fixture-setup-to-ready';
   const rows = new Map<string, string>();
   if (legacySetup) rows.set(`chat:companion-import:${requestId}`, t('bots.import.chatSetup'));
-  // Match createMessage's persisted (sessionId, clientId) uniqueness contract.
   vi.mocked(createMessage).mockImplementation(async (sessionId, body) => {
     const key = `${sessionId}:${body.clientId}`;
     if (typeof body.content !== 'string') throw new Error('Expected a text import notice');
@@ -1558,7 +1485,6 @@ it.each([false, true])('publishes completion after deferred setup without duplic
   await vi.waitFor(async () => expect((await getCompanionImportResult(requestId))?.status).toBe('needs-attention'));
   await vi.waitFor(() => expect(rows.size).toBe(1));
   const result = (await getCompanionImportResult(requestId))!;
-  // An unsuccessful setup retry must not spam another setup notice.
   await continueCompanionImport(result.botId, h.root, () => {});
   await vi.waitFor(async () => expect((await getCompanionImportResult(requestId))?.status).toBe('needs-attention'));
   expect(rows.size).toBe(1);
@@ -1594,7 +1520,6 @@ it.each([false, true])('keeps the original deferred setup choice across retries 
   await expect(startCompanionImport({ ...selection, deferSetup: false }, 'fixture')).rejects.toThrow('REQUEST_ALREADY_USED');
   expect(await fs.readFile(receiptFile, 'utf8')).toBe(saved);
   expect(h.pause).not.toHaveBeenCalled();
-  // A reconnected controller uses the checkpoint even after losing preview access.
   await expect(startCompanionImport({ ...selection, deferSetup: false }, 'reconnected')).rejects.toThrow('REQUEST_ALREADY_USED');
   await continueCompanionImport(result.botId, h.root, () => {});
   await vi.waitFor(async () => expect((await getCompanionImportResult(selection.requestId))?.status).toBe('complete'));
@@ -1604,8 +1529,6 @@ it.each([false, true])('keeps the original deferred setup choice across retries 
 
 it.each(['hermes', 'openclaw'] as const)('restores disabled %s skill metadata and private settings after an unreadable manifest is repaired', async kind => {
   const actual = await vi.importActual<typeof import('../sources.js')>('../sources.js');
-  // The repaired manifest supplies a new mask during validateItems, after the
-  // initial redactor was created; the source-wide scan need not know that mask.
   vi.mocked(createImportSourceReader).mockImplementation((...args) => ({ ...actual.createImportSourceReader(...args), readRedactions: async () => ({}) }));
   h.snapshot.source.kind = kind;
   const secret = 'fixture-repaired-skill-secret';
@@ -1625,9 +1548,6 @@ it.each(['hermes', 'openclaw'] as const)('restores disabled %s skill metadata an
   const [source] = await listCompanionImportSources('fixture');
   const preview = await previewCompanionImport(source!.id, 'fixture');
   const selection = { requestId: 'fixture-repair-manifest', previewId: preview.id, name: 'Ada', entryIds: [entryId, 'role'], takeover: false, deferSetup: true };
-  // PR #9671 Windows CI: admission can return before the transfer finishes.
-  // Join its existing write lock instead of racing real filesystem work against
-  // a polling deadline (and then removing the fixture while writes are active).
   const accepted = await startCompanionImport(selection, 'fixture');
   await withBotProfileLocks([accepted.botId], async () => {});
   const first = (await getCompanionImportResult(selection.requestId))!;
@@ -1666,13 +1586,9 @@ it.each(['short-legacy-document', `memory-${'a'.repeat(20)}-${'b'.repeat(20)}`])
   const preview = await previewCompanionImport(source!.id, 'phone');
   const selection = { previewId: preview.id, requestId: 'fixture-recovered-docs', name: 'Ada', entryIds: ['memory-original-entry'], takeover: false, deferSetup: true };
   const accepted = await startCompanionImport(selection, 'phone');
-  // CI on Windows can accept before real memory writes finish. Join the host's
-  // existing profile lock instead of polling under a fixed wall-clock budget;
-  // retain the partial-save and stable-ID assertions through the real import.
   await withBotProfileLocks([accepted.botId], async () => {});
   const result = (await getCompanionImportResult(selection.requestId))!;
   expect(result.status).toBe('needs-attention');
-  // Simulate the old durable checkpoint, without an available source tree.
   await h.store.update(h.root, result.botId, () => {}, environment => {
     const snapshot = JSON.parse(environment.pendingImport!.snapshotJson);
     snapshot.items[0].documents[0].id = originalId;
@@ -1883,7 +1799,6 @@ it('continues healthy recovered documents when a sibling attachment fails', asyn
   const checkpoint = await deserializeImportSnapshotAsync(pending!.pendingImport!.snapshotJson, () => {});
   const original = h.snapshot.items[0]!.files![0]!;
   expect(checkpoint.items[0]!.files![0]!.bytes).toEqual(original.bytes);
-  // An old failed import may already have mixed attachment bytes into files.
   await h.store.update(h.root, accepted.botId, () => {}, env => { env.files = { [original.name]: original.bytes.toString('base64') }; });
   await startCompanionImport(selection, 'fixture');
   const result = await withBotProfileLocks([accepted.botId], () => getCompanionImportResult(selection.requestId));
@@ -1930,7 +1845,6 @@ it('applies healthy recovered role text even while an attachment keeps failing',
   expect(h.profile.userContextSource).toContain('Healthy user preferences');
   expect(h.profile.userContextSource).toContain('Later user preferences');
   failEarlierRole = false;
-  // A later retry of the bad attachment must preserve edits to the applied profile.
   h.profile.userContextSource = 'User edited preferences';
   await startCompanionImport(selection, 'fixture');
   result = await withBotProfileLocks([accepted.botId], () => getCompanionImportResult(selection.requestId));
@@ -2081,7 +1995,6 @@ it.each((['identity', 'user', 'instructions'] as const).flatMap(role => [0, 1].m
   expect(stored.documents).toEqual({ healthy });
   const checkpoint = await deserializeImportSnapshotAsync(stored.pendingImport!.snapshotJson, () => {});
   expect(checkpoint.items.find(item => item.view.id === 'failed')?.text).toBe(failed);
-  // Retrying a failed original cannot treat its text as an already-applied baseline.
   h.profile[field] = 'User edited profile'; fail = false;
   await startCompanionImport(selection, 'reconnected');
   const conflict = await withBotProfileLocks([accepted.botId], () => getCompanionImportResult(selection.requestId));
@@ -2176,8 +2089,6 @@ it.each([false, true])('pages setup without vault reads after one-time legacy me
   const requestId = 'fixture-setup-paging-12345';
   const result = await startCompanionImport({ requestId, previewId: preview.id, name: 'Ada',
     entryIds: h.snapshot.items.map(item => item.view.id), takeover: true, deferSetup: true }, 'fixture');
-  // Acceptance precedes the 23 entries being saved. Join the existing write
-  // lock rather than imposing waitFor's 1s wall-clock limit on real filesystem IO.
   const settled = await withBotProfileLocks([result.botId], () => getCompanionImportResult(requestId));
   expect(settled?.status).toBe('needs-attention');
   const receiptFile = path.join(h.root, 'companion-imports', `${requestId}.json`);
@@ -2196,7 +2107,6 @@ it.each([false, true])('pages setup without vault reads after one-time legacy me
   expect(publicReceipt).not.toContain(secret);
   expect(publicReceipt).not.toContain(secret.slice(0, 10));
   expect(JSON.parse(publicReceipt).entryNames['job-22'].length).toBeLessThanOrEqual(200);
-  // Even a locked/unavailable vault must not be opened merely to paginate names.
   const vaultRead = vi.spyOn(h.store, 'read').mockRejectedValue(new Error('status must not open vault'));
   const config = createCompanionConnectionsProvider().toClaudeSdkConfig!({} as never) as { instance: McpServer };
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -2255,9 +2165,6 @@ it('bounds legacy source lists and saved results while preserving the chunk-capa
   expect(h.created).toBe(false);
 });
 
-// Unit #9583 review: failed captures must not become executable references, and
-// ordinary unredacted Skills need no private copy on every command. Previous
-// tests checked files but not the environment after a second failed capture.
 it('keeps failed recaptures and ordinary skills out of executable archives', async () => {
   const bad = path.join(h.root, 'bad-skill'), good = path.join(h.root, 'good-skill');
   for (const directory of [bad, good]) { await fs.mkdir(directory); await fs.writeFile(path.join(directory, 'SKILL.md'), '# Report'); }

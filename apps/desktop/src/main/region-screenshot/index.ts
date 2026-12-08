@@ -39,18 +39,6 @@ import { captureScreenshotDisplays, nativeScreenshotPrecheck } from './liveCaptu
 import { REGION_CAPTURE_CHANNEL as LIVE } from '../../shared/regionCapture';
 import { registerRecordingAudioIpc } from './recordingAudio';
 
-/**
- * 全局框选截图: 用户在「键盘快捷键」里可改的 region-screenshot 快捷键 →
- * 定格所有显示器 (同时拍下窗口列表) → 每块屏一个按需创建、隐藏复用的框选浮层 → 选区、标注后
- * 复制 / 保存 / 贴图, 或交给 Cindy 新任务 (问 / 翻译 / 解释 / 提取文字)、添加到输入框。
- * 主窗口输入框「+」菜单也能发起截图, 完成 (✓) 时除复制外还添加到发起的输入框。
- *
- * 快捷键仅在 macOS / Windows / Linux X11 启用; 输入框「+」入口只认 macOS / Windows
- * (Linux 没有窗口识别 helper, 该入口也未在 Linux 验证)。快捷键在设置页录制
- * 期间暂时注销, 让录制能收到当前组合; 注册失败 (多为被其它应用占用) 上报给
- * app-shortcuts, 设置页在该行提示。
- */
-
 const log = createLogger('region-screenshot');
 const CAPTURE_TIMEOUT_MS = 5000;
 
@@ -63,7 +51,6 @@ const editor = new ScreenshotEditor((result) => {
   lastRegions.set(result.display.id, result.selection);
   void runAction(result);
 });
-/** 每块显示器上一次截图的选区 (DIP), 供「重复上次区域」; 只在本次运行内记住。 */
 const lastRegions = new Map<number, RegionRect>();
 const disposers: Array<() => void> = [];
 
@@ -122,7 +109,6 @@ function registerIpc(): void {
   ipcMain.handle(LIVE.SAVE, (event, token: unknown, bytes: unknown, format: unknown) => active?.saveRecording(event.sender, event.senderFrame, token, bytes, format) ?? false);
   ipcMain.handle(LIVE.EDIT, (event, token: unknown, image: unknown) => active?.restoreEditor(event.sender, event.senderFrame, token, image) ?? false);
   ipcMain.handle(LIVE.HOLD, (event, token: unknown) => active?.holdCapture(event.sender, event.senderFrame, token));
-  // 所有通道都按 sender 反查浮层, 再由当前会话核对 token; 无会话或来源不符一律忽略。
   ipcMain.on(C.SHELL_READY, (event) => pool.markShellReady(event.sender, event.senderFrame));
   ipcMain.on(C.PAINTED, (event, token: unknown) =>
     active?.painted(event.sender, event.senderFrame, token),
@@ -180,7 +166,6 @@ export async function startRegionScreenshot(composerTarget: RegionScreenshotComp
   let abandoned = false;
   try {
     if (process.platform === 'darwin' && !(await ensureMacScreenRecordingPermission())) return;
-    // 首次开发编译不阻塞截图，本次降级为手动框选；不拿迟到的窗口列表匹配旧定格画面。
     const helperReady = SnapshotHelper.start(false).then((value) => {
       if (abandoned) value.dispose();
       else helper = value;
@@ -191,15 +176,7 @@ export async function startRegionScreenshot(composerTarget: RegionScreenshotComp
     const displays = screen.getAllDisplays();
     let releaseHelper!: () => void;
     const helperFree = new Promise<void>((resolve) => { releaseHelper = resolve; });
-    // Register the window queries first: when Electron capture is chosen up
-    // front, captureScreenshotDisplays reaches getSources' synchronous work
-    // without yielding, so a later-registered query would wait behind it.
     const snapshot = helperReady.then(async (h) => {
-      // Windows frames and window queries share one serial native helper. Do
-      // not let a slow optional query consume a queued frame's timeout (or kill
-      // its helper): finish every native frame first. Electron capture (macOS,
-      // unsupported colors, or after native frames fail) does not use the helper,
-      // so the queries stay parallel with it.
       if (!nativeScreenshotPrecheck(displays, h)) await helperFree;
       const result = await measureTraceOperation('region-screenshot:windows', async () => ({
         windows: await h.windows(),
@@ -250,7 +227,6 @@ export async function startRegionScreenshot(composerTarget: RegionScreenshotComp
       },
       onClosed: () => {
         if (active === session) active = null;
-        // export() 先结束会话再回传结果, 等这一轮同步代码走完再决定焦点去向。
         queueMicrotask(() => {
           const action = (result as RegionScreenshotResult | null)?.action ?? null;
           if (snap.frontmostPid !== null && !session.hasEditor && !takesFocus(action, composerTarget)) {
@@ -266,7 +242,6 @@ export async function startRegionScreenshot(composerTarget: RegionScreenshotComp
     const opened = await session.open();
     log.info('screenshot opened', {
       opened,
-      // Keeps its original meaning (frames + window queries) for comparable logs.
       captureMs: capturedAt - startedAt,
       frameMs: captureMs,
       snapshotMs,
@@ -285,7 +260,6 @@ export async function startRegionScreenshot(composerTarget: RegionScreenshotComp
   }
 }
 
-/** 这些动作之后焦点本该留在 Cindy (主窗口 / 保存框), 不还给截图前的应用。 */
 function takesFocus(action: RegionScreenshotAction | null, composerTarget: RegionScreenshotComposeTarget | null): boolean {
   return action === 'save' || isRegionScreenshotAiAction(action) || (action === 'copy' && !!composerTarget);
 }
@@ -294,7 +268,6 @@ async function runAction({ action, image, display, selection, ownerScope, transl
   try {
     if (action === 'copy') {
       clipboard.writeImage(image);
-      // 从输入框发起的截图: 完成时同时添加回该输入框。
       if (composerTarget) await handOffScreenshotToTask(image, 'attach', ownerScope, undefined, composerTarget);
     } else if (action === 'save') {
       await saveScreenshotImage(image);
@@ -313,10 +286,6 @@ async function runAction({ action, image, display, selection, ownerScope, transl
   }
 }
 
-/**
- * Give macOS a real capture request before offering Settings. Whether a prompt
- * appears or the application is already listed is up to the system.
- */
 async function ensureMacScreenRecordingPermission(): Promise<boolean> {
   if (systemPreferences.getMediaAccessStatus('screen') === 'granted') return true;
   await enumerateDesktopSources(

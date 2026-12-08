@@ -1,29 +1,3 @@
-/**
- * Tests for the pure-logic pieces of SshPiTransport / createRemotePiFileOps —
- * the shell-arg escaping and remote file-ops command building that get
- * exercised before any real SSH I/O.
- *
- * Why these tests matter:
- *   The end-to-end transport is hard to unit-test without a real SSH host
- *   (it bridges a remote pi --mode rpc process through ssh exec). But two
- *   pieces of the boot path are pure and their breakage would silently
- *   escape an attacker-controlled path through the shell:
- *
- *   - shellQuote: POSIX single-quote escape used to splice the pi binary
- *     path, workdir, and file paths into `bash -c`. A typo would let paths
- *     containing `'` break out of the quoted argument and run arbitrary
- *     commands on the remote. Cover the round-trip explicitly.
- *   - createRemotePiFileOps: the mkdirp / writeFile / stat / rm commands
- *     are built by string interpolation of remote paths. Assert the shell
- *     commands never interpolate a raw path (always through shellQuote),
- *     and that secrets (file content) never appear on the command line
- *     (writeFile passes content via stdin input, not argv).
- *
- * Post-python-retirement additions:
- *   - killRemotePiManagerSession must go through piManagerKill exclusively
- *     (no python daemon kill fallback).
- */
-
 import type { RemoteHost } from '@cindy/maker-remote-ssh';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
@@ -35,11 +9,6 @@ import {
 } from '../pi-remote-transport.js';
 import type { PiTransportCloseInfo } from '@cindy/maker-core';
 
-// ---------------------------------------------------------------------------
-// pi-manager exclusive path: mock pi-manager-client so we can verify
-// killRemotePiManagerSession goes through piManagerKill exclusively
-// (python daemon kill is fully retired).
-// ---------------------------------------------------------------------------
 const { mockPiManagerKill } = vi.hoisted(() => ({
   mockPiManagerKill: vi.fn(),
 }));
@@ -64,13 +33,10 @@ describe('pi remote transport shellQuote', () => {
   });
 
   it('escapes embedded single quotes (attacker-controlled path)', () => {
-    // `'` inside a path must be closed + escaped + reopened, never allowed
-    // to break out of the quoted argument.
     const evil = "/tmp/foo'; touch /tmp/pwned; echo '";
     const quoted = shellQuote(evil);
-    // The injection payload must never appear unquoted.
     expect(quoted).not.toMatch(/(^|[^']); touch/);
-    expect(quoted).toMatch(/'\''/); // the escape sequence is present
+    expect(quoted).toMatch(/'\''/);
   });
 
   it('round-trips a path with spaces and $ signs', () => {
@@ -116,18 +82,10 @@ describe('pi remote file ops command hygiene', () => {
     await ops.mkdirp(path);
     const cmd = calls[0].cmd;
     expect(cmd).toContain('mkdir -p');
-    // The injection payload must be inside the single-quoted argument —
-    // bash -c 'mkdir -p '\''...; rm -rf /...'\''' — i.e. the payload is
-    // never a live token. Assert the path is shellQuote'd (embedded `'`
-    // escaped) and the `; rm` payload is not a bare token in the command.
     const quotedPath = shellQuote(path);
     expect(cmd).toContain(quotedPath);
-    // If shellQuote is correct, the only `; rm -rf /` occurrence is inside
-    // the quoted arg — verify by stripping the quoted form and checking the
-    // remainder has no bare payload.
     const remainder = cmd.split(quotedPath).join('');
     expect(remainder).not.toContain('; rm -rf /');
-    // And the embedded single-quote escape is present (shellQuote('…'→'\'')).
     expect(cmd).toMatch(/\\''/);
   });
 
@@ -141,10 +99,7 @@ describe('pi remote file ops command hygiene', () => {
     expect(calls[0].cmd).toContain('cat >');
   });
 
-  // 轮 40-w4-t5 MEDIUM-3:writeFile 的安全属性(umask 077 / chmod / 失败传播)
-  // 必须被测试直接断言 —— 否则实现退回 `cat >` + 事后 chmod 测试仍通过。
   it('writeFile uses (umask 077 && cat >) for 0600-from-birth, optional chmod, and propagates failure', async () => {
-    // umask 077 分支(无 mode 参数)
     const host1 = makeHostExec();
     const ops1 = createRemotePiFileOps(host1.host);
     await ops1.writeFile('/tmp/x.json', 'content');
@@ -152,13 +107,11 @@ describe('pi remote file ops command hygiene', () => {
     expect(host1.calls[0].cmd).not.toMatch(/cat > "\$REMOTE_PATH"\)?\s*\n\s*chmod/);
     expect(host1.calls[0].cmd).not.toContain('chmod');
 
-    // 带 mode 参数 → 追加 chmod <octal>
     const host2 = makeHostExec();
     const ops2 = createRemotePiFileOps(host2.host);
     await ops2.writeFile('/tmp/y.json', 'c', 0o600);
     expect(host2.calls[0].cmd).toContain('chmod 600');
 
-    // 非零 exitCode → reject 且错误信息含截断 stderr
     const host3 = makeHostExec('', 1, 'boom');
     const ops3 = createRemotePiFileOps(host3.host);
     await expect(ops3.writeFile('/tmp/z.json', 'c')).rejects.toThrow(/remote write failed \(exit 1\)/);
@@ -236,7 +189,7 @@ describe('killRemotePiManagerSession — pi-manager exclusive path (post python 
     expect(mockPiManagerKill).toHaveBeenCalledTimes(1);
     expect(mockPiManagerKill).toHaveBeenCalledWith(
       host,
-      expect.anything(), // logger (remoteHostLogger fallback)
+      expect.anything(),
       'abc123-xyz_456',
     );
   });
@@ -258,7 +211,6 @@ describe('killRemotePiManagerSession — pi-manager exclusive path (post python 
       killRemotePiManagerSession(host, 'BAD/../PATH'),
     ).rejects.toThrow(/unsafe sessionId/);
 
-    // piManagerKill must NOT be called — validation failed synchronously
     expect(mockPiManagerKill).not.toHaveBeenCalled();
   });
 
@@ -266,8 +218,6 @@ describe('killRemotePiManagerSession — pi-manager exclusive path (post python 
     mockPiManagerKill.mockResolvedValue(undefined);
     const host = { id: 'test' } as unknown as RemoteHost;
 
-    // With mock active, a valid sessionId should pass validation and call
-    // piManagerKill.  The mock resolves, so no error is thrown.
     await killRemotePiManagerSession(host, 'abc123-xyz_456');
 
     expect(mockPiManagerKill).toHaveBeenCalledWith(
@@ -340,10 +290,6 @@ describe('killRemotePiManagerSession sessionId validation (sync rejection)', () 
   });
 });
 
-// ---------------------------------------------------------------------------
-// SSH stdout 分帧缓冲的 OOM 守卫 —— 远端输出无换行字节流超过 16MB 时丢掉当前
-// 行并resync, 不关 transport。合法 get_entries 带图历史可以超过该上限。
-// ---------------------------------------------------------------------------
 function fakeLogger() {
   const logger = {
     debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(),
@@ -447,7 +393,6 @@ describe('SSH stdout buffer overflow guard', () => {
     const closed: PiTransportCloseInfo[] = [];
     transport.onClose((info) => closed.push(info));
 
-    // 等 async IIFE 完成 channel 建立并注册 handlers。
     await vi.waitFor(() => expect(handlers.onStdoutBytes).toBeDefined());
 
     handlers.onStdoutBytes!(Buffer.alloc(16 * 1024 * 1024 + 1, 0x61));
@@ -460,10 +405,6 @@ describe('SSH stdout buffer overflow guard', () => {
     await expect(transport.writeLine('{"type":"request"}')).resolves.toBeUndefined();
   });
 
-  // 测试价值:stdout 分帧把无换行块延后拼接(大帧逐块重扫是 O(长度²))。锁住两点:
-  // 跨多块的帧与 close 时的未换行尾帧按原顺序产出;每块都远小于上限、只有累计
-  // 超限的未终止行仍触发超限丢弃并在下一个 \n 后恢复。上一条用例只发单个超大块,
-  // 覆盖不到累计计数。最小失败输入:257 个 64 KiB 无换行块;tier unit。
   it('frames lines spread over newline-free chunks and enforces the limit on their accumulated length', async () => {
     const execStream = vi.fn();
     const { handlers, handle } = fakeChannel();
@@ -513,7 +454,6 @@ describe('SSH stdout buffer overflow guard', () => {
 
     await vi.waitFor(() => expect(handlers.onStdoutBytes).toBeDefined());
 
-    // 多个带换行的大块(总字节超上限但每行都有 \n)不应触发关闭。
     const chunk = Buffer.concat([Buffer.alloc(1024 * 1024, 0x61), Buffer.from('{"type":"event","method":"x"}\n')]);
     for (let i = 0; i < 20; i += 1) handlers.onStdoutBytes!(chunk);
 
@@ -523,14 +463,9 @@ describe('SSH stdout buffer overflow guard', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 轮 40-w4 MEDIUM-1:写队列(pendingWrites)硬上限 —— SSH channel 建立阶段
-// (execStream 挂住)时 writeLine 只能排队, 无上限会无界增长闭包/内存。
-// 队列满 → 关闭 transport, 不继续累积。
-// ---------------------------------------------------------------------------
 describe('SSH write queue overflow guard', () => {
   it('closes transport and rejects writes beyond the cap when channel never establishes', async () => {
-    const execStream = vi.fn(() => new Promise(() => { /* never resolves — channel stuck */ }));
+    const execStream = vi.fn(() => new Promise(() => { }));
     const host = { id: 'test-host', execStream } as unknown as RemoteHost;
 
     const transport = createSshPiTransport({
@@ -544,37 +479,26 @@ describe('SSH write queue overflow guard', () => {
     const closed: PiTransportCloseInfo[] = [];
     transport.onClose((info) => closed.push(info));
 
-    // 256 条排队(都在等 channel)。
     const queued: Array<Promise<void>> = [];
     for (let i = 0; i < 256; i += 1) {
       queued.push(transport.writeLine(`{"type":"request","id":${i}}`));
     }
-    // 第 257 条触发上限:fireClose + reject。
     await expect(transport.writeLine('{"type":"request","id":999}')).rejects.toThrow(/queue overflow/);
     expect(closed).toHaveLength(1);
     expect(closed[0].reason).toMatch(/queue overflow/);
-    // 队列里已排队的写入也被 reject(fireClose 清理)——必须全部 settle,
-    // 否则未 await 的 rejection 在全量并发下被 vitest 记为 unhandled rejection
-    // (256 条只 await 1 条会让 desktop 套件被判定失败)。
     const settled = await Promise.allSettled(queued);
     for (const result of settled) {
       expect(result.status).toBe('rejected');
     }
-    // 关闭后写入一律 reject。
     await expect(transport.writeLine('{"type":"request"}')).rejects.toThrow(/closed/);
   });
 });
 
-// ---------------------------------------------------------------------------
-// 轮 40-w4-t3 CRITICAL:handshake timeout 必须覆盖 execStream 建立阶段 ——
-// SSH channel 卡住(execStream 永不返回)时 transport 也必须在超时后 fireClose,
-// 不能永久半连接。
-// ---------------------------------------------------------------------------
 describe('SSH handshake timeout covers execStream phase', () => {
   it('fires close when execStream never resolves (channel null) and writes are queued', async () => {
     vi.useFakeTimers();
     try {
-      const execStream = vi.fn(() => new Promise(() => { /* never resolves */ }));
+      const execStream = vi.fn(() => new Promise(() => { }));
       const host = { id: 'test-host', execStream } as unknown as RemoteHost;
 
       const transport = createSshPiTransport({
@@ -588,17 +512,12 @@ describe('SSH handshake timeout covers execStream phase', () => {
       const closed: PiTransportCloseInfo[] = [];
       transport.onClose((info) => closed.push(info));
 
-      // 有排队写入(等响应)才应触发超时 —— 空闲 transport 不误杀。
-      // 超时 fireClose 会 reject 这条 pending write, 必须持有引用并 settle,
-      // 否则未 await 的 rejection 在并发下被 vitest 记为 unhandled error。
       const pendingWrite = transport.writeLine('{"type":"request","id":1}');
-      // 推进 handshakeTimeoutMs(15s)。
       vi.advanceTimersByTime(15_000);
       await expect(pendingWrite).rejects.toThrow(/closed|timeout/);
 
       expect(closed).toHaveLength(1);
       expect(closed[0].reason).toMatch(/handshake timeout/);
-      // 关闭后写入 reject。
       await expect(transport.writeLine('{"type":"request","id":2}')).rejects.toThrow(/closed/);
     } finally {
       vi.useRealTimers();
@@ -608,7 +527,7 @@ describe('SSH handshake timeout covers execStream phase', () => {
   it('does not fire close for idle transport (no queued writes) even if execStream hangs', async () => {
     vi.useFakeTimers();
     try {
-      const execStream = vi.fn(() => new Promise(() => { /* never resolves */ }));
+      const execStream = vi.fn(() => new Promise(() => { }));
       const host = { id: 'test-host', execStream } as unknown as RemoteHost;
 
       const transport = createSshPiTransport({
@@ -622,7 +541,6 @@ describe('SSH handshake timeout covers execStream phase', () => {
       const closed: PiTransportCloseInfo[] = [];
       transport.onClose((info) => closed.push(info));
 
-      // 无排队写入 → 超时保持打开(R2 传输 Bug6 语义, 空闲 transport 不误杀)。
       vi.advanceTimersByTime(60_000);
       await Promise.resolve();
 

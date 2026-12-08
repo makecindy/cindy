@@ -26,11 +26,9 @@ export interface InteractionInspectionOptions {
   ownerRoot: string;
   ownerId: string;
   mode: 'local' | 'cloud';
-  /** Already verified in-memory hook account identity; never read authentication here. */
   officialAccountFingerprint?: string | null;
 }
 
-/** Content-bearing bindings are reduced before they enter the settings projection. */
 export function inspectHardwareAction(action: WorkLouderCodexAction | null) {
   if (action === null) return null;
   switch (action.type) {
@@ -42,11 +40,9 @@ export function inspectHardwareAction(action: WorkLouderCodexAction | null) {
 }
 const has = (raw: unknown, ...segments: (string | number)[]) => settingsHasPath(raw, segments);
 const keyCodes: ReadonlySet<string> = new Set(SETTINGS_READ_KEY_CODES);
-/** Explicit reader ownership; the shared auxiliary-chain reader owns voice.refinerChain. */
 export const INTERACTION_SETTINGS_FIELD_IDS = SETTINGS_READ_FIELD_IDS.filter(id =>
   id !== 'voice.refinerChain' && ['voice.', 'im.', 'shortcuts.', 'worklouder.', 'gamepad.', 'browser.', 'android.', 'computer.'].some(prefix => id.startsWith(prefix)));
 
-/** Fresh saved preferences only. No devices, provider runtime, secret getters or legacy claims. */
 export function inspectInteractionSettings(options: InteractionInspectionOptions): ReadonlySettingsInspection {
   const platform = options.platform ?? process.platform;
   const fields: ReadonlySettingsInspection['fields'] = {};
@@ -63,7 +59,6 @@ export function inspectInteractionSettings(options: InteractionInspectionOptions
     const keys = ['language', 'muteSystemAudio', 'playInteractionSound', 'fastActivationEnabled', 'composerLongPressEnabled', 'refinementEnabled', 'autoDictionaryEnabled'] as const;
     const ids = [...keys, 'microphoneDeviceIdConfigured', 'refinementInstructionsConfigured', 'dictionarySyncEnabled', 'shortcutConfigured'];
     if (state.status !== 'ready') { for (const key of ids) fields[`voice.${key}`] = state; return; }
-    // Existing voice files store full snapshots, not per-field intent.
     const source = (key: string): ReadonlySettingSource => has(state.raw, key) ? 'unknown' : 'default';
     for (const key of keys) put(`voice.${key}`, state.value[key], key === 'playInteractionSound' && has(state.raw, 'playStartSound') ? 'unknown' : source(key));
     const longPressOverride = state.raw.composerLongPressEnabledOverride;
@@ -140,7 +135,6 @@ export function inspectInteractionSettings(options: InteractionInspectionOptions
     const state = inspectXboxGamepadSettings(options.ownerRoot, family);
     const prefix = `gamepad.${family}`;
     if (state.status !== 'ready') { fail([`${prefix}.`], state.status); return; }
-    // Older gamepad writers saved complete layouts; a present default-valued leaf cannot prove intent.
     const source = (...keys: string[]): ReadonlySettingSource => has(state.raw, ...keys) ? keys.length > 1 ? 'unknown' : 'override' : 'default';
     put(`${prefix}.deviceEnabled`, state.value.deviceEnabled, source('deviceEnabled'));
     for (const button of XBOX_GAMEPAD_BUTTON_IDS) put(`${prefix}.layout.buttons.${button}`, inspectHardwareAction(state.value.layout.buttons[button]), source('layout', 'buttons', button));
@@ -183,7 +177,6 @@ export function inspectInteractionSettings(options: InteractionInspectionOptions
     for (const provider of ['telegram', 'x'] as const) put(`im.official.${provider}DefaultWorkspaceConfigured`, Boolean(state.value[`${provider}DefaultWorkspace`]), has(state.raw, 'account', provider, 'defaultWorkspace') ? 'unknown' : 'default');
     put('im.official.urlOverrideConfigured', Boolean(state.value.urlOverride), state.value.urlOverride ? 'override' : 'default');
   });
-  // This preference shares the encrypted credential plane; inspecting it would decrypt secrets.
   fields['im.wecom.notificationsEnabled'] = { status: 'private' };
   domain(['browser.', 'computer.', 'android.'], () => {
     const state = new SettingsReader({ userDataPath: options.ownerRoot, logger: { warn() {} } }).inspectGlobal(['browser', 'computer', 'android']);

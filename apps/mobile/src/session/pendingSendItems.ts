@@ -1,23 +1,6 @@
 import { insertUnsentInputs } from '@cindy/maker-shared/agent-input-projection';
 import type { UnsentInput } from '@cindy/device-link';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
-/**
- * 待发送消息 → 消息流渲染项。
- * ---------------------------------------------------------------------------
- * 为什么这些气泡必须进消息流(而不是继续挂在列表 footer):
- *
- * 排队 / 落定 / outbox 气泡原来渲染在 LegendList 的 ListFooterComponent 里,正式消息在
- * data 里。消息回流时气泡必须跨容器搬家 —— footer 里卸载、data 里挂载,位置也从「footer
- * 的落点」跳到「列表末项」。空会话时更明显:listData 为空会渲染撑满高度的居中「正在同步」
- * 占位,把 footer 顶到屏幕中间,于是用户看到「气泡在屏幕中间 → 消失 → 在底部重新出现」
- * (实测两张截图位置差约 18% 屏高)。key 统一、同帧提交都救不了跨容器搬家。
- *
- * 进了 data 之后:与正式消息同容器、同 key(`message-${clientId}`)、同一处位置,回流就是
- * 同一个列表位置上的内容替换 —— 原地变实,零跳动;listData 也不再为空,居中占位自然不出现。
- *
- * 未派发条目保持队列 / outbox 顺序。已派发气泡在分组前占据本地用户消息的位置，
- * 正式回流以同一个 clientId 原位替换，不比较控制端与主机的时钟。
- */
 import { isHiddenPendingQueueClientId, queueItemVisibleText, type QueueRowPresentation } from '@cindy/maker-shared/queue';
 import { syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
 import {
@@ -54,78 +37,51 @@ import {
 import { parseOrcaPersistedMessage, readOrcaPersistedSource } from '@/session/orcaCollab';
 
 export type MobilePendingSendPhase =
-  /** 已确认入队,等被控端派发。 */
   | 'queued'
-  /** enqueue RPC 在途,还没有「已入队」这个事实。 */
   | 'sending'
-  /** 已被派发出队,消息还没回流。 */
   | 'settling'
-  /** 电脑已持久接收；保留原位气泡等历史，不再显示发送进度。 */
   | 'accepted'
-  /** 本地 outbox:附件还在上传 / 等轮到队首。 */
   | 'uploading'
-  /** 本地 outbox:电脑离线,消息留在手机上,连上后自动发出(不算失败)。 */
   | 'waiting'
-  /** 上传或 enqueue 失败,气泡保留待用户重试 / 删除。 */
   | 'failed'
-  /** 正在底部 composer 里编辑这一条。 */
   | 'editing';
 
-/** 排队气泡上方的来源标签种类(对齐桌面排队面板:自动化 / 任务 / 伙伴 / Orca / 插件)。 */
 export type MobilePendingSendSourceKind = 'automation' | 'session' | 'teammate' | 'orca' | 'plugin';
 
 export interface MobilePendingSendSource {
   kind: MobilePendingSendSourceKind;
-  /** 已本地化的标签,同时用于无障碍播报。 */
   label: string;
-  /** 已本地化的来源 ID(长按显示,对齐已发送消息的来源标签);脱敏来源没有。 */
   idText?: string;
 }
 
-/** 队列操作的可用性与移动目标由共享队列规则计算。 */
 export type MobilePendingSendActions = QueueRowPresentation['actions'];
 
 export interface MobilePendingSendItem {
   type: 'pending_send';
-  /** 与回流后的正式消息项同 key —— 同一个列表位置,内容原地替换。 */
   key: string;
   clientId: string;
   text: string;
-  /** Structured quote / pasted-text / Slash atoms used by the optimistic renderer. */
   sentInlineTokens: SentInlineToken[];
   phase: MobilePendingSendPhase;
-  /** The task host owns this row. Its buttons act on exactly this retained generation. */
   unsentGeneration?: string;
   pendingDelivery?: boolean;
   historyConfirmation?: MobileOutboxDisplayItem['historyConfirmation'];
   waitingForRemoteAccount?: true;
-  /** 队列序号(从 1 起,用于无障碍播报);不在队列里的条目为 null。 */
   queueIndex: number | null;
   thumbs: MobileOutboxThumb[];
-  /** 非图片附件数(pdf / office 等,渲染「N 个文件」计数行)。 */
   fileCount: number;
   fileNames?: string[];
-  /** 附件总数与已上传数(uploading 阶段渲染「上传中 k/N」)。 */
   attachmentCount: number;
   uploadedCount: number;
   errorText: string | null;
-  /** Suppress duplicate inline failure status/actions when an outer ErrorNotice owns recovery. */
   hideFailureNotice?: boolean;
-  /** Local outbox may defer cancellation while the first-message creation task owns recovery. */
   canCancel?: boolean;
-  /** 可否轻点展开操作行:只有还在队列里的条目能取消 / 编辑 / 插队。 */
   actions: MobilePendingSendActions | null;
-  /** 展开后显示的提示(插队限制等)。 */
   hint: string | null;
-  /** 非本人手动输入的排队条目的来源标签;本人输入与本地 outbox 为 null。 */
   source?: MobilePendingSendSource | null;
-  /** 手机 / 另一台电脑发来的排队消息的设备来源(气泡按查看设备决定是否显示,与已发送消息同一规则)。 */
   sourceDevice?: MessageSourceDevice;
-  /** phase 为 waiting 时在等什么。 */
   waitingFor?: MobilePendingSendWaitingFor;
-  /** 本机发出的时刻(手机时钟),伙伴对话的时间分隔按它分组,回流后同 key 沿用。 */
   sentAt?: number;
-  /** 伙伴私聊的引用回复:乐观气泡同样先画出引用块,回流后原位不跳。 */
   replyQuote?: ChatReplyQuote;
 }
 
@@ -134,10 +90,6 @@ export interface MobileMessageListExtraData {
   shareSelectionActive: boolean;
 }
 
-/**
- * LegendList 的行外刷新信号。待发送气泡的展开态不改变 data，必须把选中项放进
- * extraData，才能让已复用的可见行重新计算操作区。
- */
 export function buildMobileMessageListExtraData(
   pendingSendSelectedClientId: string | null,
   shareSelectionActive: boolean,
@@ -145,7 +97,6 @@ export function buildMobileMessageListExtraData(
   return { pendingSendSelectedClientId, shareSelectionActive };
 }
 
-/** 待发送气泡是否处于展开态；生产渲染与状态转换测试共用同一判据。 */
 export function isPendingSendItemSelected(
   item: Pick<MobilePendingSendItem, 'actions' | 'canCancel' | 'clientId' | 'phase' | 'queueIndex'>,
   selectedClientId: string | null,
@@ -153,7 +104,6 @@ export function isPendingSendItemSelected(
   return isPendingSendItemInteractive(item) && selectedClientId === item.clientId;
 }
 
-/** Local outbox rows can be cancelled before desktop accepts them; settled rows cannot. */
 export function isPendingSendItemInteractive(
   item: Pick<MobilePendingSendItem, 'actions' | 'canCancel' | 'hideFailureNotice' | 'phase' | 'queueIndex'>,
 ): boolean {
@@ -169,11 +119,6 @@ export function pendingSendItemKey(clientId: string): string {
   return `message-${clientId}`;
 }
 
-/**
- * History and queue snapshots can arrive independently. Deduplicate against the
- * rows actually being rendered, even when the queue's hidden-id snapshot is stale.
- * Duplicate keys reserve two list positions while mounting only one bubble.
- */
 export function appendPendingSendItems<T extends { key: string }>(
   rendered: readonly T[],
   pending: readonly MobilePendingSendItem[],
@@ -184,7 +129,6 @@ export function appendPendingSendItems<T extends { key: string }>(
   return remaining.length === 0 ? rendered : [...rendered, ...remaining];
 }
 
-/** Keep durable echoes in place, with any still-unconfirmed delivery action below them. */
 export function mergePendingSendItems(
   rendered: readonly MobileMessageRenderItem[],
   pending: readonly MobilePendingSendItem[],
@@ -225,11 +169,6 @@ function readNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-/**
- * 排队条目给人看的正文(不含合成指令遮蔽)。Orca 条目的 `text` 是发给 Agent 的原文
- * (带「[From Orca …]」前缀),与桌面排队面板一样优先显示 origin.displayText,其次
- * 落库 JSON 里的正文;其余条目沿用共享判据 queueItemVisibleText。
- */
 function pendingSendAgentText(item: PendingSendTextSource): string {
   const origin = readRecord(item.origin);
   if (origin?.kind === 'orca') {
@@ -241,10 +180,6 @@ function pendingSendAgentText(item: PendingSendTextSource): string {
   return origin?.kind === 'session' ? forwardedRequestDisplayText(visible) : visible;
 }
 
-/**
- * 合成 UI 指令判定:以发给 Agent 的 `text` 为准(syntheticTrigger.ts 的唯一判据),
- * 可见正文也带前缀时同样遮蔽 —— 任一处命中,气泡只显示标签,绝不显示存储的原文。
- */
 function pendingSendSyntheticKind(
   item: PendingSendTextSource,
   visibleText: string,
@@ -252,12 +187,6 @@ function pendingSendSyntheticKind(
   return syntheticTriggerKind(item.text ?? '') ?? syntheticTriggerKind(visibleText);
 }
 
-/**
- * 气泡显示文本:合成 UI 指令行(桌面「失败后继续」等隐藏 prompt)用遮蔽标签替代原文
- * —— 裸英文指令不能给用户看(对齐桌面 PendingQueuePanel 的 i18n 遮蔽标签)。
- * 自动化 / 其他任务发来的条目显示落库可见正文(不带发给 Agent 的前缀或协议),
- * 与回流后的正式消息一致(queueItemVisibleText,与桌面排队面板同判据)。
- */
 export function pendingSendBubbleText(item: PendingSendTextSource): string {
   const agentText = pendingSendAgentText(item);
   const visibleText = item.chatMessage.quotesEncoded === true
@@ -269,25 +198,17 @@ export function pendingSendBubbleText(item: PendingSendTextSource): string {
   return visibleText;
 }
 
-/** 排队来源的 ID 文案:与已发送消息、桌面排队悬停共用 messageSourceIdEntries(插件优先、伙伴带伙伴 ID)。 */
 function idTextField(item: unknown): { idText?: string } {
   const idText = sourceIdText(item);
   return idText ? { idText } : {};
 }
 
-/**
- * 排队条目的来源标签(对齐桌面 pendingQueueRowPresentation):自动化、其他任务 / 伙伴、
- * Orca Lead / Worker、插件。只认主机盖章的 origin / sourcePlugin;本人输入返回 null。
- * 名字来自用户或插件,按不可信展示文本净化(去换行、限长)。
- */
 export function pendingSendSource(
   item: Partial<Pick<QueuedRemoteMessage, 'origin' | 'persistedContent'>> & { sourcePlugin?: unknown },
 ): MobilePendingSendSource | null {
   const origin = readRecord(item.origin);
-  // Hook 渠道消息复用 scheduler 形态,不是自动化;与历史消息一致,不出自动化标签。
   if (isHookSchedulerOrigin(origin)) return null;
   if (origin?.kind === 'scheduler') {
-    // 共享任务访客拿到的来源可能已脱敏(无 scheduleId):不显示名字。
     const scheduleId = readNonEmptyString(origin.scheduleId);
     const scheduleName = scheduleId ? sanitizeSourceName(origin.scheduleName) : undefined;
     return {
@@ -296,7 +217,6 @@ export function pendingSendSource(
       ...idTextField(item),
     };
   }
-  // 插件优先(与 messageSourceSenderFromMeta 同序):插件在某任务里派发时同时带来源任务 origin。
   const plugin = origin?.kind === 'orca' ? undefined : readMessageSourcePlugin(item);
   if (plugin) {
     return {
@@ -337,8 +257,6 @@ function buildPendingSentInlineTokens(input: {
   const visibleText = input.quotesEncoded === true
     ? stripChatQuoteMarkerLines(input.text)
     : input.text;
-  // 合成 UI 指令(「失败后继续」等)在正式消息流里会被隐藏。即使发送链路意外
-  // 给它带了 Slash range，乐观气泡也不能把裸指令重新泄露出来。
   if (syntheticTriggerKind(visibleText)) return [];
   const segments = quoteSegments.length > 0
     ? quoteSegments
@@ -351,10 +269,6 @@ function buildPendingSentInlineTokens(input: {
   );
 }
 
-/**
- * 排队 / 落定气泡的图片缩略数据:消息 files 里的图片附件此刻仍是 `cindy-oss-attach://`
- * 中转引用,本地渲染靠 sentAttachmentThumbStore 的兜底映射。非图片附件走计数行。
- */
 function queuedAttachmentThumbs(
   item: Pick<QueuedRemoteMessage, 'clientId' | 'files'>,
   previewByOssRef?: ReadonlyMap<string, string>,
@@ -370,13 +284,7 @@ function queuedAttachmentThumbs(
     const ossRef = file.url ?? file.path;
     const preview = getImagePreview?.(item.clientId, thumbs.length, file.name, file.id);
     thumbs.push({
-      // URLs may settle for one attachment; editing the slot to another must reset its viewer state.
       key: preview?.galleryImageKey ?? sentImageGalleryKey(item.clientId, file.id),
-      // 发送时刻抓下的本地预览优先:sentAttachmentThumbStore 那条兜底链要等「上传落定 →
-      // 拷进自有目录 → AsyncStorage hydrate」全部完成才查得到,期间 getSentAttachmentThumbUri
-      // 一律返回 null,排队气泡只能画空占位格(实测:兜底文件已生成,气泡仍是空方块)。
-      // 乐观语义下图必须从第一帧就在,所以直接用手边的 file:// 预览,store 只作为
-      // 「重开会话 / 预览已失效」时的后备。
       uri: preview?.uri ?? ((ossRef && previewByOssRef?.get(ossRef)) || null),
       ...(preview ? { previewRef: preview.sourceRef } : {}),
       ossRef,
@@ -387,50 +295,26 @@ function queuedAttachmentThumbs(
 }
 
 export interface BuildPendingSendItemsInput {
-  /** 权威队列(projection.pendingQueue)。 */
   queue: readonly QueuedRemoteMessage[];
-  /** 已出队、等回流的落定条目。 */
   settling: readonly QueuedRemoteMessage[];
   unsent?: readonly UnsentInput<QueuedRemoteMessage>[];
-  /** 本地待发条目(附件上传中 / enqueue 在途或失败)。 */
   outbox: readonly MobileOutboxDisplayItem[];
-  /** 已回流进消息流的 clientId:正式消息已在流里,气泡不再渲染(避免双显)。 */
   hiddenClientIds: ReadonlySet<string>;
-  /** enqueue RPC 在途的 clientId(徽标转圈,不谎报「已入队」)。 */
   sendingClientIds: ReadonlySet<string>;
-  /** 正在 composer 里编辑的条目。 */
   editingClientId: string | null;
-  /** 插队发送中的 clientId(projection.steeringQueueClientIds)。 */
   steeringClientIds: ReadonlySet<string>;
-  /** 每个在队条目的操作可用性 + hint,由调用方用 buildQueueRowPresentation 算好。 */
   presentationByClientId: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null }>;
-  /**
-   * 发送时刻记下的「附件 ossRef → 本地预览 file://」。
-   * 排队气泡的图靠它即时显示,不等 sentAttachmentThumbStore 的拷贝 + hydrate 链。
-   */
   previewByOssRef?: ReadonlyMap<string, string>;
   getImagePreview?: GetSentMessageImagePreview;
-  /**
-   * 本地待发条目为什么暂时发不出去:手机没网、中转持续断开(经防闪延迟确认)或电脑离线 / 无响应。
-   * 同步中、短时重连这类几秒内就过去的状态不算,避免一闪而过的「等待」。
-   */
   outboxWaitingFor?: Exclude<MobilePendingSendWaitingFor, 'previous'> | null;
 }
 
 export type MobilePendingSendWaitingFor = 'network' | 'computer' | 'previous';
 
-/**
- * 组装消息流末尾的待发送气泡项。
- *
- * 落定中的条目也可能同时还在 queue 里(派发失败被塞回队首):按 clientId 去重,queue 优先
- * —— 它带着可用的队列操作。
- */
 export function buildPendingSendItems(input: BuildPendingSendItemsInput): MobilePendingSendItem[] {
   const items: MobilePendingSendItem[] = [];
   const seen = new Set<string>();
   const checkingHistory = new Set(input.outbox.filter((item) => item.historyConfirmation).map((item) => item.clientId));
-  // A durable ACK and queue/history pushes can arrive in either order. Carry
-  // ownership into whichever row currently reserves this message's position.
   const acceptedIds = new Set(input.outbox.filter((item) => item.deliveryAccepted
     && !item.failed && !item.historyConfirmation).map((item) => item.clientId));
 
@@ -444,7 +328,6 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       ? null
       : input.presentationByClientId.get(item.clientId) ?? null;
     const agentText = pendingSendAgentText(item);
-    // 合成指令只显示标签:结构化 atom 也不能从原文里重建出来。
     const synthetic = pendingSendSyntheticKind(item, agentText) !== null;
     const replyQuote = item.persistedContent ? queuedMessageReplyQuote({ persistedContent: item.persistedContent }) : undefined;
     items.push({
@@ -485,8 +368,6 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       || (input.hiddenClientIds.has(item.clientId) && !item.historyConfirmation)) return;
     seen.add(item.clientId);
     const uploadsPending = item.attachmentCount > 0 && item.uploadedCount < item.attachmentCount;
-    // 断开时整条投递(含附件上传)都停着:附件没传完也写「等连上」,图片不再转圈。
-    // 已交给电脑的条目不是在等着发,保持原有的交接 / 对账状态。
     const waitingFor = !item.failed && !item.dispatching && !item.deliveryAccepted
       ? item.waitingForPrevious ? 'previous' : input.outboxWaitingFor ?? null
       : null;
@@ -519,12 +400,6 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
   };
 
   for (const entry of input.unsent ?? []) pushQueued(entry.item, 'failed', null, entry);
-  // Already host-accepted sends that have drained from pendingQueue (awaiting history echo)
-  // were sent BEFORE messages still waiting in pendingQueue; emit them first so laggy history
-  // never reverses an earlier send behind a later queued message. Guard against the opposite
-  // race where a newer message's durable ACK arrives before projection includes it: never
-  // promote an outbox item that follows an already-projected outbox item, or whose sentAt
-  // is not strictly earlier than the earliest projected queue/settling item.
   const firstProjectedOutboxIndex = input.outbox.findIndex(
     (item) => queueClientIds.has(item.clientId) || settlingClientIds.has(item.clientId),
   );
@@ -551,7 +426,6 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
           && item.sentAt < earliestProjectedMs);
     if (confirmedEarlier) pushOutbox(item);
   });
-  // 落定中在前:它们已经离开队列、最先被派发。
   for (const item of input.settling) {
     if (input.queue.some((queued) => queued.clientId === item.clientId)) continue;
     pushQueued(item, 'settling', null);
@@ -568,19 +442,14 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
         : 'queued';
     pushQueued(item, phase, visibleQueueIndex);
   });
-  // 本地尚未交给主机的 outbox 条目恒在最后:它们是最晚发出的消息。
   for (const item of input.outbox) pushOutbox(item);
   return items;
 }
 
-/** 气泡徽标该不该转圈(未确认发出 / 已出队待回流 / 上传中)。 */
 export function pendingSendSpins(phase: MobilePendingSendPhase): boolean {
   return phase === 'sending' || phase === 'settling' || phase === 'uploading';
 }
 
-/** A durable receipt proves delivery, not that the Agent has started. Old
- * hosts without that receipt keep the existing caption. History replacement
- * also clears this hint when a host does not provide a separate running event. */
 export function pendingSendPreparationKey(
   items: readonly Pick<MobilePendingSendItem, 'phase'>[],
   status: {

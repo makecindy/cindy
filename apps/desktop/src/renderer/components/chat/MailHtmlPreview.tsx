@@ -30,8 +30,6 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
   current.current = { disabled, onChange, images, reading, sidebarTargetSessionId, t };
   const revision = model.current.revision;
   const previewDocument = onChange ? mailInlineDocument : mailReadingDocument;
-  // Keep the browsing context alive in both views. Other-view autosaves update
-  // its sanitized DOM before paint rather than navigating through a blank page.
   const [html] = useState(() => previewDocument(value, images, allowExternalImages));
   const ready = useRef(false);
   const serialize = useRef<ReturnType<typeof mailBodySerializer> | undefined>(undefined);
@@ -95,7 +93,6 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
     }); observer.observe(frame.current);
     return () => observer.disconnect();
   }, [enlarged, reading]);
-  // Hide only the initial load. Synchronized content never hides/remounts it.
   return <iframe ref={frame} title={t('chat.ghostCall.mailPreview')} sandbox="allow-same-origin"
     className="block w-full border-0" aria-busy="true"
     style={{ height: enlarged ? '100%' : 120, visibility: 'hidden', backgroundColor: 'transparent' }} srcDoc={html}
@@ -135,8 +132,6 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
       });
       doc.addEventListener('load', fit, true);
       refresh(); fit();
-      // The authored document can paint before iframe load. Reveal only after
-      // preview colors are adapted; autosave echoes keep this revision visible.
       frame.current!.style.visibility = 'visible';
       frame.current!.setAttribute('aria-busy', 'false');
     }} />;
@@ -153,7 +148,6 @@ export function MailHtmlPreview(props: PreviewProps) {
     {hasExternalImages && !allowExternalImages && <div className="mb-3">
       <Button variant="secondary" size="sm" onClick={() => setExternalImages({ source: props.value, allowed: true })}>{t('mailReader.showExternalImages')}</Button>
     </div>}
-    {/* A fresh document is required: removing a CSP meta cannot relax its policy. */}
     <PreviewFrame key={String(allowExternalImages)} {...props} allowExternalImages={allowExternalImages} />
   </>;
   return <div className="w-full min-w-0 py-2">

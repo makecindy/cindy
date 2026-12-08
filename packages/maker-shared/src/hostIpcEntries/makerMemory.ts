@@ -1,12 +1,3 @@
-/**
- * Registry entry for the Host Maker memory runtime read:
- * - `maker:memory:get`
- *
- * Reads the executing Host's per-agent memory status (enabled + optional usage
- * metadata). Memory settings are a separate contract and stay with the window in
- * this batch.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const MEMORY_STATS: HostIpcSchema = {

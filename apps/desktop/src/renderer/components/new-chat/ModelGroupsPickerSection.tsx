@@ -1,11 +1,3 @@
-/**
- * 模型选择器里的模型组：用户在设置里建的模式。新任务里选中后，第一条消息发出前由 Cindy 按这个模式的规则选一个
- * 具体模型；进行中的任务里选它，当场按规则换一次(model-groups.md §5)。之后都不会自己再换；手动选普通模型即取消。
- * 出现在「模型组」一格、「全部」(不搜索时整段、搜索时只列命中的)和「收藏」(只列收藏的模式)。
- * 行样式与模型行一致：18px 图标盒、名字 14/500、说明 12 次级色，选中整行底色；行尾 ☆ 收藏。
- * 本机选择器「其他电脑」那几段各有一格列那台电脑自己的模式(model-groups.md §6.3)：选中后由那台选来源，
- * 这些行不带 ☆(收藏只记本机的模式)，也没有管理入口(那台的模式在那台上改)。
- */
 import { useEffect, useRef, useState } from 'react';
 import { Settings2, Sparkles, Star } from 'lucide-react';
 import type { TFunction } from 'i18next';
@@ -44,62 +36,24 @@ export interface ModelGroupQuickEffortConfig {
 
 export interface ModelGroupsPickerProps {
   config: ModelGroupsConfig;
-  /** 当前选中的模式；null = 用普通模型(进行中的任务在处于持续托管时也会带上当前托管的路由)。 */
   active: ModelGroupSelection | null;
-  /**
-   * 选中某条智能路由。支持异步解析（如插件卡片/弹窗先预检或解析路由再提交）；
-   * 返回 `false` 或 reject 表示取消/失败，保持面板打开不触发 `onPicked`。
-   */
   onSelect(selection: ModelGroupSelection): void | boolean | Promise<void | boolean>;
-  /**
-   * 进行中的任务在待切换自定义路由（pendingSwitch）上清除已写入的待切换推理强度覆盖（deferredEffort），
-   * 恢复按路由默认或各来源独立设置生效。
-   */
   onResetDeferredEffort?(): void | boolean | Promise<void | boolean>;
-  /**
-   * 进行中的任务处于智能路由持续托管时的元信息：按钮显示实际运行的模型 + 路由标记，
-   * 选择器顶部显示当前托管路由并提供显式「解除托管」入口(2026-11-27)。
-   */
   managedMeta?: ModelGroupSessionBindingView | null;
-  /** 显式解除当前任务的智能路由持续托管，保留当前具体模型。 */
   onDetach?(): void | boolean;
   detachDisabled?: boolean;
-  /**
-   * 当前记着的选择是用户在某个供应商自己那一格里选的(「只用这一家」)：它已并进一条合并的供应商时，面板也不把它
-   * 显示成那条路由下的一行。不带 = 升级前存下的选择，照旧算作交给路由。
-   */
   memberPinned?: boolean;
-  /**
-   * 新任务草稿才传：选了供应商路由下的一个模型后，只记下「这次由这条路由决定用哪个成员」，不动刚选好的模型、
-   * 思考深度与 Fast。传了它，面板就把供应商路由当成普通供应商列出来(sourceRouteProviders.ts)。
-   */
   onAttach?(selection: ModelGroupSelection, taskEffort?: string): void;
-  /**
-   * 进行中的任务才传(与 onAttach 二选一)：面板同样把供应商路由当成普通供应商列出来，但选中其中一个模型时不先换到某个成员，
-   * 而是交给这里——按路由在任务所在的位置挑成员再换，带上用户在那一行选的思考深度与 Fast。
-   * 返回 false 表示取消 / 失败，不关闭面板也不记入「最近」。
-   */
   onPickMerged?(
     selection: ModelGroupSelection,
     context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
   ): void | boolean | Promise<void | boolean>;
-  /**
-   * 合并的供应商和它的成员都列出来(与 onPickMerged 一起用)：路由编辑器里选来源时，既能选整个合并的供应商的模型，
-   * 也能钉死某一个成员。
-   */
   listMembers?: boolean;
-  /** 打开设置里的「智能路由」（可选传入 routeId 直达该路由详情）。组属于另一台电脑时不传：这台电脑的设置管不到那边的组。 */
   onManage?(routeId?: string): void;
-  /** 另一台电脑自己的模式，每台一格；只列有模式的电脑。选中的 selection 带上那台的 deviceId。 */
   devices?: readonly ModelGroupsPickerDevice[];
-  /**
-   * 新任务草稿选中智能路由时，底栏拉杆只改这个任务的推理强度，不改路由本身(2026-11-29 用户裁决)。
-   * value null 表示使用路由设置，草稿显示路由默认档。发出后由主进程把手动覆盖记在任务的托管绑定上。
-   */
   taskEffort?: { value: string | null; onChange(effort: string | null): void };
 }
 
-/** 智能路由可选的推理强度档(设置页与底栏共用，定义见 shared/modelGroups.ts)。 */
 export { MODEL_GROUP_EFFORTS };
 
 export interface ModelGroupsPickerDevice {
@@ -115,14 +69,10 @@ export function isModelGroupSelected(active: ModelGroupSelection | null | undefi
 interface PickerRow {
   selection: ModelGroupSelection;
   name: string;
-  /** 用户写的用途说明（单行截断展示，也参与搜索匹配）。 */
   note?: string;
   hint: string;
-  /** 不含静态推理强度的副标题（来源数 · 选法），行尾显示实时强度按钮时避免副标题与之冲突。 */
   hintWithoutEffort: string;
-  /** 路由默认推理强度的显示名。 */
   effortLabel?: string;
-  /** 供应商路由在这个模型上的展开：列在那条供应商路由的名字下面。 */
   parent?: { id: string; name: string };
 }
 
@@ -131,9 +81,7 @@ export function useModelGroupPickerRows(config: ModelGroupsConfig, deviceId?: st
   return buildModelGroupPickerRows(config, t, deviceId);
 }
 
-/** 选择器里一个模式的一行：名字与「来源数 · 选法 · 推理强度」。 */
 export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunction, deviceId?: string): PickerRow[] {
-  // 隐藏了的供应商路由不列(设置页里能找回)；用户排的在前，供应商路由在后，与设置页同一顺序。
   return config.routes.filter((route) => !route.hidden).map((route) => {
     const effort = modelGroupRouteEffort(route);
     const effortLabel = effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : undefined;
@@ -159,18 +107,15 @@ function matches(rows: readonly PickerRow[], query: string): PickerRow[] {
   return needle ? rows.filter((row) => `${row.name} ${row.note ?? ''} ${row.hint}`.toLowerCase().includes(needle)) : [...rows];
 }
 
-/** 搜索命中了几行；面板用它判断搜索有没有结果。 */
 export function matchModelGroupRows(rows: readonly PickerRow[], query: string): number {
   return matches(rows, query).length;
 }
 
-/** 临时偏好覆写（如插件表单 / 选模弹窗内点星标只留在当前草稿，不写全局 localStorage）。 */
 export interface ModelGroupFavoritesOverride {
   items: readonly string[];
   toggle(id: string): void;
 }
 
-/** 「收藏」里有几个收藏的模式(已删除的模式不算)。 */
 export function useFavoriteModelGroupCount(
   config: ModelGroupsConfig,
   favoriteIds?: readonly string[],
@@ -180,10 +125,6 @@ export function useFavoriteModelGroupCount(
   return config.routes.filter((route) => favorites.includes(route.id)).length;
 }
 
-/**
- * 这一段放在哪里：rail = 「模型组」一格(含空态与管理入口)；all = 「全部」不搜索时整段列出；
- * search = 「全部」搜索时只列命中的；favorites = 「收藏」里只列收藏的模式。
- */
 export type ModelGroupsPickerVariant = 'rail' | 'all' | 'search' | 'favorites';
 
 export function ModelGroupIcon({ size }: { size: number }) {
@@ -205,14 +146,10 @@ export function ModelGroupsPickerSection({
   query: string;
   onPicked(): void;
   variant?: ModelGroupsPickerVariant;
-  /** 列另一台电脑的模式(picker.devices 里的那台)。 */
   deviceId?: string;
-  /** 在「自动」二级标签内单列自定义路由时隐藏重复的「智能路由」分组标题。 */
   hideSectionTitle?: boolean;
-  /** 当前选中自定义路由的行尾实时思考强度快捷菜单（草稿或进行中托管任务，交互与普通模型行一致）。 */
   activeEffort?: ModelGroupQuickEffortConfig | null;
   overlayClassName?: string;
-  /** 可选临时收藏存储；传入时星标只改当前草稿，不写全局 localStorage。 */
   favoritesOverride?: ModelGroupFavoritesOverride;
 }) {
   const { t } = useTranslation();
@@ -233,7 +170,6 @@ export function ModelGroupsPickerSection({
   const shown = variant === 'favorites'
     ? favorites.flatMap((id) => rows.filter((row) => row.selection.id === id))
     : matches(rows, query);
-  // 收藏按收藏顺序整段列；其余位置每条供应商路由单独一段：段名是它的名字，下面是它能用的模型，像一个合并后的供应商。
   const split = variant !== 'favorites';
   const title = device ? t('modelGroups.picker.deviceTitle', { device: device.name }) : t('modelGroups.title');
   const parents = split ? [...new Map(shown.flatMap((row) => (row.parent ? [[row.parent.id, row.parent] as const] : []))).values()] : [];
@@ -245,7 +181,6 @@ export function ModelGroupsPickerSection({
       rows: shown.filter((row) => row.parent?.id === parent.id),
     })),
   ].filter((group) => group.rows.length > 0);
-  // 只有「模型组」一格显示空态与管理入口；其余位置没有可列的就不占地方。
   const searchOnly = variant !== 'rail';
   const manage = () => {
     picker.onManage?.();
@@ -356,7 +291,6 @@ export function ModelGroupsPickerSection({
                   </span>
                   <span title={row.name} className="min-w-0 truncate font-medium leading-5">{row.name}</span>
                   <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                    {/* 与模型行的 ☆ 同一个样子：收藏后常亮，未收藏的悬停或键盘聚焦时出现。 */}
                     {starEnabled && <button
                       type="button"
                       data-model-group-favorite={row.selection.id}

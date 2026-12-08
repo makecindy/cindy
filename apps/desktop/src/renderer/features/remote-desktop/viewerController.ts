@@ -73,19 +73,13 @@ export interface ViewerSnapshot {
   credential: RemoteViewerCredentialState | null;
   credentialBusy: boolean;
   credentialNotice: string | null;
-  /** The picture was fitted to this window; restore and same-ratio sizes apply. */
   fittedDisplay: Size | null;
-  /** 代输入 window view: the one window shown (only it can be clicked or typed into). */
   window?: { app: string; title?: string } | null;
-  /** The latest paste shortcut in a 代输入 window view that did not paste: its error code, once per attempt. */
   pasteFailure?: { code: string; attempt: number } | null;
-  /** Device screen view: the plugin screen shown; clicks are touches on that device. */
   screen?: RemoteDesktopLeaseScreen | null;
-  /** Device screen view: the picture's upright size now (it changes as the device turns). */
   screenSize?: Size | null;
 }
 
-/** A device picture's upright size as a host reports it; anything else is ignored. */
 function liveScreenShape(value: unknown): Size | null {
   const shape = value as { width?: unknown; height?: unknown } | null;
   return shape &&
@@ -100,12 +94,8 @@ function liveScreenShape(value: unknown): Size | null {
 const sameAspect = (display: Size, width: number, height: number) =>
   width > 0 && height > 0 && Math.abs(display.width / display.height - width / height) < 0.003;
 
-/** macOS reports native fullscreen transitions as a brief hide/show; only a
- * viewer that stays hidden pauses the host's video. Showing resumes at once. */
 const HIDDEN_VIDEO_PAUSE_MS = 1500;
-/** A paste shortcut waits at most this long for the local clipboard to reach the computer. */
 const CLIPBOARD_PASTE_WAIT_MS = 1000;
-/** A copy shortcut pulls the computer's clipboard after it has had time to change. */
 const CLIPBOARD_COPY_DELAY_MS = 200;
 
 const ROUTE_CANDIDATE_TYPES = new Set(['host', 'srflx', 'prflx', 'relay']);
@@ -136,13 +126,9 @@ function parseRouteDiagnostic(value: unknown): {
 }
 
 function connectionBudget(caps: RemoteDesktopCapabilities | null): number {
-  // Match Mobile: system consent has its own two-minute host deadline.
   return (
     REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS +
     (caps?.displays.some((display) => display.id === 'wayland-portal') ? 120_000 : 0) +
-    // A device screen (its caps list no display) that is standing still: older
-    // computers send its first picture only when something on it changes, which
-    // a clock does within a minute. Waiting is right; the connection is fine.
     (caps?.liveScreens && caps.displays.length === 0 ? 60_000 : 0)
   );
 }
@@ -154,7 +140,6 @@ const CLIPBOARD_FAILURE_KEYS: Record<string, string> = {
   CLIPBOARD_TOO_LONG: 'remoteDesktop.viewer.clipboardTooLong',
 };
 
-/** Explains a failed manual clipboard transfer (decoded code); same wording as Mobile. */
 export function clipboardFailureKey(error: unknown, action: 'copy' | 'paste'): string {
   return (
     CLIPBOARD_FAILURE_KEYS[error instanceof Error ? error.message : ''] ??
@@ -164,9 +149,6 @@ export function clipboardFailureKey(error: unknown, action: 'copy' | 'paste'): s
   );
 }
 
-/** Desktop presentation adapter. Reuses the Mobile lease, browser media and
- * input queue; only window visibility and native clipboard live on Desktop.
- */
 export class DesktopViewerController {
   private state: ViewerSnapshot = {
     target: null,
@@ -212,9 +194,7 @@ export class DesktopViewerController {
   private clipboardQueue: Promise<void> = Promise.resolve();
   private clipboardQueued = 0;
   private clipboardRevision = 0;
-  /** The sync pass a paste shortcut is waiting on; later pastes share it. */
   private pasteSync: Promise<void> | null = null;
-  /** Serial of the latest paste wait: only it may open the picture's gate. */
   private pasteWait = 0;
   private pasteAttempt = 0;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -228,7 +208,6 @@ export class DesktopViewerController {
   private hidden = false;
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null;
   private hiddenBusy = false;
-  /** Counts host video streams; each new offer starts unpaused. */
   private videoStream = 0;
   private videoHidden = false;
   private unlockAttempted = false;
@@ -238,14 +217,9 @@ export class DesktopViewerController {
     string,
     { op: RemoteDesktopRequest['op']; settle(outcome: ChannelOutcome): void }
   >();
-  /** The computer's own mode at the start of a lease; choosing it again forgets the memory. */
   private hostMode: { lease: string; modeId?: string } | null = null;
-  /** The size last asked of a fitted display. A HiDPI host may report a smaller
-   * logical size; the list still shows the entry the user chose as current. */
   private fittedRequest: { lease: string; size: Size } | null = null;
-  /** The remembered display choice is reapplied once per lease. */
   private rememberedLease: string | null = null;
-  /** A remembered choice that failed is not retried in this window, so it cannot loop reconnects. */
   private rememberedGaveUp = false;
   private credentialRetry: {
     action: 'settings' | 'enable' | 'disable' | 'unlock' | 'biometric';
@@ -323,8 +297,6 @@ export class DesktopViewerController {
     const previousBudget = connectionBudget(this.state.caps);
     this.state = { ...this.state, ...patch };
     const budget = connectionBudget(this.state.caps);
-    // Capabilities arrive after the initial timer starts. Change its budget
-    // only when the backend changes, never on repeated caps or media retries.
     if (budget !== previousBudget && this.connectionTimer !== null) {
       clearTimeout(this.connectionTimer);
       this.connectionTimer = null;
@@ -339,16 +311,12 @@ export class DesktopViewerController {
       if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
       this.connectionTimer = null;
     } else if (this.connectionTimer === null) {
-      // Transient failures and media fallback must not renew the total budget.
       this.connectionTimer = setTimeout(() => {
         this.fail(new Error('DESKTOP_CONNECTION_TIMEOUT'), 'connection-timeout');
       }, budget);
     }
     if (!this.disposed) this.changed(this.state);
   }
-  /** Main decides and checks every request, then may hand small ones back to
-   * carry over this window's live media data channel: a direct peer skips the
-   * relay round trip. Anything not sent here goes back to Main for the relay. */
   private async forwardChannelRequest(message: RemoteViewerChannelRequest): Promise<void> {
     const { generation, id, request } = message ?? {};
     if (!this.api.channelReply || typeof id !== 'string' || id.length > 64) return;
@@ -366,11 +334,9 @@ export class DesktopViewerController {
         ? await this.sendOverChannel(id, request)
         : { kind: 'relay' };
     await this.api.channelReply(generation, id, outcome).catch(() => {
-      /* Main settles a retired or stale request itself. */
     });
   }
   private sendOverChannel(id: string, request: RemoteDesktopRequest): Promise<ChannelOutcome> {
-    // Main never reuses an id; a duplicate is not sent twice.
     if (this.channelRequests.has(id)) return Promise.resolve({ kind: 'relay' });
     return new Promise((resolve) => {
       const timer = setTimeout(
@@ -384,11 +350,9 @@ export class DesktopViewerController {
         resolve(outcome);
       };
       this.channelRequests.set(id, { op: request.op, settle });
-      // The viewer answers with channelRequestState / channelReply.
       this.runtime.receive({ type: 'channelRequest', id, request });
     });
   }
-  /** Requests ride the media peer. Once it is gone their outcome is unknown. */
   private abandonChannelRequests(): void {
     for (const pending of [...this.channelRequests.values()])
       pending.settle({ kind: 'error', code: 'INVOKE_TIMEOUT' });
@@ -464,7 +428,6 @@ export class DesktopViewerController {
               settings: { ...this.state.settings, audio: preferences.audio },
             });
         } catch {
-          /* Defaults preserve ordinary viewing if preference storage is unavailable. */
         }
         if (this.scope === scope && !this.disposed) void this.connect();
       })();
@@ -476,7 +439,6 @@ export class DesktopViewerController {
     this.lastRequestFailure = null;
     if (this.settingsTimer) clearTimeout(this.settingsTimer);
     this.settingsTimer = null;
-    // A paste waiting on the old session must not open the next session's gate.
     this.pasteSync = null;
     if (this.copyTimer) clearTimeout(this.copyTimer);
     this.copyTimer = null;
@@ -534,7 +496,6 @@ export class DesktopViewerController {
               },
             }
           : {}),
-        // Desktop always operates; a host with `autoControl` grants it with the lease.
         control: true,
         isCurrent: () => this.epoch === epoch && !this.disposed && this.scope.active,
         onCapabilities: (caps) => {
@@ -566,14 +527,10 @@ export class DesktopViewerController {
         trickleIce: caps.trickleIce === true,
         audio: caps.systemAudio && this.state.settings.audio,
         macKeyboard: typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin',
-        // Only the controlled computer's own copy/paste modifier is a clipboard shortcut.
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
-        // A 代输入 window view never syncs: its paste shortcut pushes this computer's clipboard and pastes there.
         pasteOnHost: !!this.scope.target?.handoff,
       });
       this.runtime.receive({ type: 'mode', mode: 'pointer' });
-      // On a device screen the mouse is a finger and typing goes to the device;
-      // a window reused for a computer afterwards gets its pointer back.
       this.runtime.receive(
         lease.screen
           ? {
@@ -616,7 +573,6 @@ export class DesktopViewerController {
       heartbeats: this.heartbeats.snapshot(),
       lastRequestFailure: this.lastRequestFailure,
     };
-    // Capture before cancel resets the session. Hashing never delays recovery.
     void (lease ? desktopDiagnosticId(lease) : Promise.resolve(null))
       .catch(() => null)
       .then((session) => log.debug('viewer failure', { ...diagnostic, session }))
@@ -662,17 +618,12 @@ export class DesktopViewerController {
       }
     }
   }
-  /** Buttons and actual keyboard/mouse forwarding use the same confirmed state.
-   * Menu focus only releases held keys; it does not revoke desktop control. */
   private syncControl(): void {
     const controlling =
       this.state.ready && !this.state.controlPending && this.session.lease?.controlling === true;
     if (controlling === this.state.controlling) return;
     this.clipboardRevision++;
     if (!controlling) {
-      // Main retires the sync of a lost control generation (a display switch
-      // with auto-control drops and regains control without a reconnect); a
-      // paste after control returns must start its own pass, not wait on it.
       this.pasteSync = null;
       if (this.copyTimer) clearTimeout(this.copyTimer);
       this.copyTimer = null;
@@ -681,27 +632,15 @@ export class DesktopViewerController {
     this.runtime.receive({ type: 'control', enabled: controlling });
     if (controlling) void this.applyRememberedResolution();
   }
-  /**
-   * Input for the shown device from the page that draws it (the plugin's own
-   * page): touches, the device's listed buttons and typing, already checked
-   * and in the picture's own terms. Returns whether it was taken.
-   */
   deviceInput(events: DesktopInput[]): boolean {
     if (!this.state.controlling || !this.session.lease?.screen) return false;
     this.runtime.receive({ type: 'events', events });
     return true;
   }
-  /** The picture being received, for a relay that hands it on undrawn. */
   videoTrack(): MediaStreamTrack | null {
     const stream = this.root.querySelector('video')?.srcObject;
     return stream instanceof MediaStream ? (stream.getVideoTracks()[0] ?? null) : null;
   }
-  /**
-   * Lays the picture out at the shape the device shows as it turns. The host
-   * answers once the shape differs from the one known here (or after a few
-   * seconds), so one request is always waiting. A host that cannot answer
-   * leaves the shape the lease started with.
-   */
   private async followScreenShape(lease: import('@cindy/device-link').RemoteDesktopLease) {
     let known: Size | null = null;
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -815,7 +754,6 @@ export class DesktopViewerController {
       const safety = await this.api.safety(this.scope.generation, retry);
       if (epoch === this.epoch && !this.disposed) this.publish({ safety });
     } catch {
-      /* Connection state owns disconnected/retired generations. */
     }
   }
   async close(): Promise<void> {
@@ -883,7 +821,6 @@ export class DesktopViewerController {
   private clearVideoQuality(): void {
     if (this.state.videoQuality) this.publish({ videoQuality: null });
   }
-  /** Hiding keeps the session but pauses the host's video; showing resumes it. */
   setHidden(hidden: boolean): void {
     if (hidden !== this.hidden) {
       this.runtime.receive({ type: 'statsVisibility', hidden });
@@ -925,16 +862,12 @@ export class DesktopViewerController {
       this.hiddenBusy = false;
     }
     if (stream === this.videoStream) {
-      // Even an unacknowledged request may have applied, so track it as applied:
-      // showing then always sends a resume. A resume that may not have applied
-      // must not leave the picture frozen: rebuild, since a new offer starts unpaused.
       this.videoHidden = hidden;
       if (failed && !hidden && this.session.lease === lease) {
         this.pendingSettings = true;
         this.applySettings();
       }
     }
-    // Terminates: after any outcome videoHidden equals the requested state.
     void this.syncHidden();
   }
   actualSize(): void {
@@ -942,7 +875,6 @@ export class DesktopViewerController {
     if (!lease || !this.state.ready) return;
     this.runtime.receive({ type: 'actualSize' });
     const toolbar = this.root.parentElement?.querySelector<HTMLElement>('.remote-viewer-toolbar');
-    // Leaving fullscreen drops the macOS system inset the revealed toolbar reserves.
     const inset = Number.parseFloat(
       toolbar?.style.getPropertyValue('--remote-viewer-system-inset') ?? '',
     );
@@ -956,7 +888,6 @@ export class DesktopViewerController {
         Math.ceil(lease.display.height + toolbarHeight),
       )
       .catch(() => {
-        /* A closed or replaced viewer must not resize its successor. */
       });
   }
   fit(): void {
@@ -985,8 +916,6 @@ export class DesktopViewerController {
     if (!this.state.controlling) throw new Error('DESKTOP_VIEW_ONLY');
     if (this.scope.target?.handoff) {
       if (action !== 'paste') throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
-      // The panel enters the same ordered input queue as the shortcut. Its
-      // asynchronous outcome is reported by clipboardIntent/pasteFailure.
       this.runtime.receive({ type: 'hostPaste' });
       return;
     }
@@ -1037,9 +966,6 @@ export class DesktopViewerController {
       this.hostMode = { lease: lease.lease, modeId: modes.find((mode) => mode.current)?.id };
     return modes;
   }
-  /** Choices for the resolution list. A picture fitted to this window offers
-   * sizes of the same ratio instead of the physical monitor's modes; those keep
-   * the monitor's own ratio so the picture is never letterboxed by the host. */
   async resolutionModes(): Promise<RemoteDesktopDisplayMode[]> {
     const lease = this.session.lease;
     if (!lease) return [];
@@ -1049,12 +975,9 @@ export class DesktopViewerController {
         this.fittedRequest?.lease === lease.lease ? this.fittedRequest.size : lease.display,
       );
     const modes = await this.displayModes();
-    // CoreGraphics modes keep their own orientation when Electron's display
-    // geometry is rotated. Compare modes in the enumeration's coordinate space.
     const reference = modes.find((mode) => mode.current) ?? lease.display;
     return modes.filter((mode) => sameAspect(mode, reference.width, reference.height));
   }
-  /** Applies an entry of the list just read; the host still rejects a stale mode. */
   async resolution(mode: RemoteDesktopDisplayMode): Promise<void> {
     if (!this.session.lease) return;
     const caps = this.state.caps;
@@ -1073,13 +996,11 @@ export class DesktopViewerController {
     }
     throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
   }
-  /** Returns from a fitted picture to the computer's own display and ratio. */
   async restoreDisplay(): Promise<void> {
     const fitted = this.state.fittedDisplay;
     if (!fitted || !this.state.caps?.viewerDisplayRestore) return;
     await this.fitDisplay(fitted.width, fitted.height, false, undefined, { restore: true });
   }
-  /** `ratio` names the picture shape chosen for the same-ratio size list. */
   async fitDisplay(
     width: number,
     height: number,
@@ -1107,8 +1028,6 @@ export class DesktopViewerController {
     const restore = Boolean(options.restore && fitted && caps?.viewerDisplayRestore);
     this.publish({ controlPending: true });
     this.syncControl();
-    // A host that can follow display changes keeps the running stream; only a
-    // response without `videoKept` falls back to rebuilding it.
     const keepVideo = caps?.liveDisplaySwitch === true;
     if (!keepVideo) this.media.retireAttempt();
     const sourceDisplayId = this.state.displayId;
@@ -1122,9 +1041,6 @@ export class DesktopViewerController {
         caps?.autoControl === true,
       );
       if (this.session.lease !== lease) return;
-      // The next connection reapplies this choice; restoring or choosing the
-      // computer's own mode again forgets it. A fit remembers the requested
-      // size: a HiDPI host may answer with a smaller mode of the same ratio.
       const ownMode = this.hostMode?.lease === lease.lease && this.hostMode.modeId === modeId;
       void this.rememberResolution(
         sourceDisplayId,
@@ -1136,14 +1052,8 @@ export class DesktopViewerController {
       );
       this.fittedRequest = modeId || restore ? null : { lease: lease.lease, size: { ...size } };
       this.publish({
-        // Keep the physical source as the reconnect target; the temporary
-        // display is only the current capture/input surface.
         displayId: sourceDisplayId,
-        // The temporary capture surface is lease state, never a reconnectable
-        // display choice in the selector.
         caps,
-        // Keep the chosen ratio rather than a rounded size, so same-ratio
-        // choices do not drift from one resolution change to the next.
         fittedDisplay:
           modeId || restore
             ? null
@@ -1192,11 +1102,8 @@ export class DesktopViewerController {
     try {
       await this.api.resolution?.(this.scope.generation, displayId, value);
     } catch {
-      /* Memory is a convenience; the change itself already applied. */
     }
   }
-  /** The host restores its own display when a viewer leaves. Reapply this
-   * window's last choice once per lease, after control and the first frame. */
   private async applyRememberedResolution(): Promise<void> {
     const lease = this.session.lease;
     const caps = this.state.caps;
@@ -1214,7 +1121,6 @@ export class DesktopViewerController {
     this.rememberedLease = lease.lease;
     const displayId = this.state.displayId;
     const { id, width, height } = lease.display;
-    // A display change the user made meanwhile wins over the remembered one.
     const unchanged = () =>
       this.session.lease === lease &&
       lease.display.id === id &&
@@ -1224,12 +1130,10 @@ export class DesktopViewerController {
     try {
       const remembered = await this.api.resolution(this.scope.generation, displayId);
       if (!remembered) return;
-      // A locked computer refuses display changes; let auto-unlock run first.
       await this.unlockAttempt;
       if (!unchanged()) return;
       if (remembered.kind === 'fit') {
         if (!caps.viewerDisplay) return;
-        // The ratio is a choice of its own now, not this window's shape.
         const size = { width: remembered.width, height: remembered.height };
         await this.fitDisplay(size.width, size.height, true, undefined, {
           ratio: size,
@@ -1242,7 +1146,6 @@ export class DesktopViewerController {
       if (!mode || mode.current || !unchanged()) return;
       await this.fitDisplay(mode.width, mode.height, true, mode.id, { remembered: true });
     } catch {
-      /* A failed reapply leaves the computer's own display in place. */
     }
   }
   private async heartbeat(): Promise<void> {
@@ -1262,7 +1165,6 @@ export class DesktopViewerController {
       sample.settledAt = Date.now();
       sample.result = result.controlling ? 'controlling' : 'view-only';
       if (epoch === this.epoch) {
-        // Hosts that cannot answer a shape request still report a turn here.
         const shape = lease.screen ? liveScreenShape(result.shape) : null;
         if (shape && this.session.lease === lease) this.applyScreenShape(lease, shape);
         if (!result.controlling && !this.opening && !this.state.controlPending)
@@ -1286,9 +1188,7 @@ export class DesktopViewerController {
       this.streaming ||
       this.frameBusy === lease.lease ||
       !this.scope.active ||
-      // A device screen has no still picture: its video is the only source.
       lease.screen ||
-      // Screenshot fallback stops polling while hidden, once it has shown a frame.
       (this.hiddenSettled() && this.state.ready)
     )
       return;
@@ -1321,8 +1221,6 @@ export class DesktopViewerController {
         });
       }
     } catch (error) {
-      // A screenshot timeout is obsolete once this lease is receiving video.
-      // Host revocation and other explicit failures still terminate normally.
       if (this.streaming && error instanceof Error && error.message === 'INVOKE_TIMEOUT') return;
       if (this.session.lease === lease) this.fail(error, 'frame');
     } finally {
@@ -1366,7 +1264,6 @@ export class DesktopViewerController {
         this.applySettings();
         break;
       case 'channelRequestState':
-        // The channel could not take it: nothing ran, use the relay.
         if (typeof message.id === 'string' && message.sent !== true)
           this.channelRequests.get(message.id)?.settle({ kind: 'relay' });
         break;
@@ -1377,7 +1274,6 @@ export class DesktopViewerController {
         if (reply.ok) pending.settle({ kind: 'result', value: reply.result });
         else
           pending.settle(
-            // Refused before running, or a read-only result that did not fit.
             reply.error === 'DESKTOP_CHANNEL_UNSUPPORTED' ||
               reply.error === 'DESKTOP_CHANNEL_BUSY' ||
               (reply.error === 'DESKTOP_REPLY_TOO_LARGE' &&
@@ -1393,8 +1289,6 @@ export class DesktopViewerController {
         break;
       case 'network': {
         const transport = message.transport;
-        // Only the presented video may supply its route/RTT. JPEG fallback
-        // must not inherit a previous video's route or latency.
         if (
           !this.streaming || this.hidden || this.state.status === 'reconnecting' ||
           (message.attemptId !== undefined && !this.media.matches(message.attemptId)) ||
@@ -1476,35 +1370,19 @@ export class DesktopViewerController {
         break;
     }
   }
-  /**
-   * A clipboard shortcut typed into the picture. Paste holds the keys (the
-   * picture gates its queue) until the local clipboard has been pushed, at
-   * most CLIPBOARD_PASTE_WAIT_MS; copy pulls the computer's clipboard shortly
-   * after. Neither waits for the regular poll. One push serves every paste
-   * made while it is in flight, and only the latest paste's wait opens the
-   * gate (the picture re-arms it per paste): an earlier paste's deadline must
-   * not open it, and a second request would only get the pending pass's
-   * snapshot from Main at once.
-   */
   private clipboardIntent(action: 'copy' | 'paste', pasteId?: unknown): void {
-    // A 代输入 window view: only a paste, done by the computer (the picture sent no V for it).
     if (this.scope.target?.handoff) {
       if (action !== 'paste' || !Number.isSafeInteger(pasteId)) return;
       const epoch = this.epoch;
       const attempt = ++this.pasteAttempt;
       if (this.state.pasteFailure) this.publish({ pasteFailure: null });
-      // The picture holds an ordered barrier; do not release its input queue.
-      // The host already releases its native keys before the injected chord.
       void this.transferClipboard('paste', false).catch((error: unknown) => {
         const code = error instanceof Error ? error.message : '';
         if (epoch !== this.epoch || this.disposed) return;
-        // A timeout is an unknown outcome, not proof the native paste is done.
-        // Retire this connection rather than replay inputs that could move focus.
         if (code === 'INVOKE_TIMEOUT') {
           this.fail(error, 'input');
           return;
         }
-        // A stopped connection shows its own state; only the latest paste reports.
         if (code !== 'DESKTOP_STOPPED' && attempt === this.pasteAttempt)
           this.publish({ pasteFailure: { code, attempt } });
       }).finally(() => {
@@ -1527,7 +1405,6 @@ export class DesktopViewerController {
     const epoch = this.epoch,
       wait = ++this.pasteWait;
     const release = () => {
-      // The picture resets its gate itself when a session ends or changes.
       if (!this.disposed && epoch === this.epoch && wait === this.pasteWait)
         this.runtime.receive({ type: 'inputGate' });
     };
@@ -1553,16 +1430,12 @@ export class DesktopViewerController {
       const safety = await this.api.clipboardSync(this.scope.generation);
       if (epoch === this.epoch && !this.disposed) this.publish({ safety });
     } catch {
-      /* Connection state owns disconnected/retired generations. */
     }
   }
   private present(status: string): void {
     if (status === 'live') this.mediaChanging = false;
     this.retryDelay = 1000;
     this.publish({ ready: true, status });
-    // Start auto-unlock before control can trigger the remembered display
-    // change, which waits for it: a locked computer refuses display changes.
-    // A device screen is not the computer: nothing there to unlock.
     if (
       !this.unlockAttempted &&
       !this.unlockAttempt &&

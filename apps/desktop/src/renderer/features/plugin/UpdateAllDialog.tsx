@@ -1,12 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * Batch plugin update dialog: rows stream through the unified Main install
- * transaction and only expose progress here.
- *
- * Inputs: live batch rows owned by the Plugin page runner plus row actions.
- * Outputs: progress presentation only; no IPC and no batch policy here.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
 
 import * as Dialog from '@radix-ui/react-dialog';
 import { Check, X } from 'lucide-react';
@@ -25,14 +17,11 @@ interface UpdateAllDialogProps {
   open: boolean;
   rows: readonly UpdateAllRow[];
   iconByGhostId: ReadonlyMap<string, string | undefined>;
-  /** 关弹窗;批量运行器继续在页面组件里跑(「后台继续」语义)。 */
   onClose: () => void;
 }
 
-/** 单行状态徽标(纯文字 + 图标,不用彩色圆点——绿色专职未读语义)。 */
 function RowStatus({ row, progress }: { row: UpdateAllRow; progress?: PluginInstallProgressState }) {
   const { t } = useTranslation();
-  // 正在更新或失败的这一行:圆环表示下了多少,文字写当前步骤或失败原因。
   if (progress && (row.status === 'installing' || row.status === 'failed')) {
     return (
       <PluginInstallRing

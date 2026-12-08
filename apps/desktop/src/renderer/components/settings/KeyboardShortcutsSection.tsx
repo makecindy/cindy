@@ -101,18 +101,10 @@ import {
 } from '../../../shared/xboxGamepad';
 import { XboxGamepadEntry, XboxGamepadSettings } from './XboxGamepadSettings';
 
-/**
- * KeyboardShortcutsSection — Settings「键盘快捷键」tab 的主区块。
- *
- * 按分组呈现当前平台可用快捷键（默认未绑定命令按组渐进折叠、可展开 1–9 槽位、
- * Windows 独立「伙伴直达」组），通过单一互斥 CaptureMode 状态机统一管控录键与按键查键。
- */
-
 const log = createLogger('settings:keyboard-shortcuts');
 const SWITCH_SESSION_SET = new Set<AppShortcutId>(SWITCH_SESSION_SHORTCUT_IDS);
 const DISPLAY_GROUPS: readonly DisplayGroupId[] = [...APP_SHORTCUT_GROUPS, 'companions'];
 
-/** 含非显而易见上下文语义的条目保留一行说明；其余标题自明条目走紧凑单行。 */
 const CONTEXTUAL_HINT_SHORTCUT_IDS = new Set<AppShortcutId>([
   'command-palette',
   'session-next-attention',
@@ -137,7 +129,6 @@ type HardwarePane = 'list' | 'accessories' | WorkLouderModel | GamepadFamily;
 type ShortcutFilterMode = 'all' | 'customized' | 'unset';
 type DisplayGroupId = AppShortcutGroup | 'companions';
 
-/** 互斥全局按键捕获状态机：按键查键与单行录键在类型层面不可能同时激活。 */
 type CaptureMode = null | { kind: 'search' } | { kind: 'record'; id: AppShortcutId };
 
 interface RecordingError {
@@ -307,7 +298,6 @@ export function KeyboardShortcutsSection({
     [t],
   );
 
-  /** 统一异步写入门面：强制绑定递增 requestId，杜绝旧请求失败覆盖新状态。 */
   const runMutation = useCallback(
     (task: () => Promise<unknown>, id?: AppShortcutId) => {
       const requestId = beginShortcutAction();
@@ -324,7 +314,6 @@ export function KeyboardShortcutsSection({
     [runMutation],
   );
 
-  /** 清除绑定：伙伴快捷走 clearOverride 释放记录，内置快捷置 null 禁用。 */
   const handleClearOne = useCallback(
     (id: AppShortcutId) => {
       setCaptureMode(null);
@@ -438,7 +427,6 @@ export function KeyboardShortcutsSection({
       if (selfDef.scope === 'global' && !isGlobalAppShortcutComboUsable(combo, platform)) {
         return { kind: 'error', message: t('settings.shortcuts.errors.globalUnusable') };
       }
-      // 必须实时读取语音输入快捷键，防止录键后用户改绑语音键却被允许覆盖。
       if (getVoiceShortcutCombos().some((voice) => appShortcutCombosEqual(voice, combo))) {
         return { kind: 'error', message: t('settings.shortcuts.errors.voiceConflict') };
       }
@@ -468,7 +456,6 @@ export function KeyboardShortcutsSection({
     [itemLabel, linuxX11, platform, t],
   );
 
-  // 单一全局按键捕获效果：统一管控录键与按键查键的双通道让路（body dataset + main setRecording）。
   useEffect(() => {
     if (!captureMode) {
       setLiveModifiers(EMPTY_MODIFIERS);
@@ -565,7 +552,6 @@ export function KeyboardShortcutsSection({
       try {
         await window.electronAPI.appShortcuts.setOverride(conflict.targetId, conflict.combo);
       } catch (err) {
-        // 写入新绑定失败时回滚原绑定，避免两边同时丢失。
         if (hadPrevOverride) {
           await window.electronAPI.appShortcuts
             .setOverride(conflict.conflictId, prevOverrideValue ?? null)
@@ -607,13 +593,17 @@ export function KeyboardShortcutsSection({
     (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
   );
   const matchedQuickSwitchDefs = quickSwitchDefs.filter(matchesDefFilter);
-  const showQuickSwitchRow =
-    matchedQuickSwitchDefs.length > 0 ||
-    (filterMode === 'all' &&
-      searchTerms.length > 0 &&
-      `${t('settings.shortcuts.quickSwitchRange.label')} ${t('settings.shortcuts.quickSwitchRange.description')}`
-        .toLowerCase()
-        .includes(normalizedSearch));
+  const matchesQuickSwitchRange =
+    filterMode === 'all' &&
+    searchTerms.length > 0 &&
+    `${t('settings.shortcuts.quickSwitchRange.label')} ${t('settings.shortcuts.quickSwitchRange.description')}`
+      .toLowerCase()
+      .includes(normalizedSearch);
+  const quickSwitchSlots =
+    matchedQuickSwitchDefs.length === 0 && matchesQuickSwitchRange
+      ? quickSwitchDefs
+      : matchedQuickSwitchDefs;
+  const showQuickSwitchRow = quickSwitchSlots.length > 0;
   const quickSwitchOpen = quickSwitchExpanded || (isFiltering && matchedQuickSwitchDefs.length > 0);
 
   const groupedSections = useMemo(() => {
@@ -1003,7 +993,6 @@ export function KeyboardShortcutsSection({
   const renderQuickSwitchRangeBlock = () => {
     const firstCombo = getAppShortcutCombos('switch-session-1')[0];
     const lastCombo = getAppShortcutCombos('switch-session-9')[0];
-    const slotsToRender = isFiltering ? matchedQuickSwitchDefs : quickSwitchDefs;
 
     return (
       <div
@@ -1050,7 +1039,7 @@ export function KeyboardShortcutsSection({
         {quickSwitchOpen && (
           <div className="mx-4 mb-3.5 rounded-lg border border-[var(--settings-theme-card-border)] bg-[var(--perm-code-bg)] p-2">
             <div className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-3">
-              {slotsToRender.map((slotDef) => {
+              {quickSwitchSlots.map((slotDef) => {
                 const slotNum =
                   (SWITCH_SESSION_SHORTCUT_IDS as readonly AppShortcutId[]).indexOf(slotDef.id) + 1;
                 const slotRecording = recordingId === slotDef.id;
@@ -1252,7 +1241,6 @@ export function KeyboardShortcutsSection({
         </SettingsSection>
       )}
 
-      {/* sentinel 与 sticky 同级以支持跨全页吸顶，且切换不透明背底防透底。 */}
       <div ref={toolbarSentinelRef} aria-hidden="true" className="-mb-9 h-px w-full" />
       <div
         data-settings-sticky-header

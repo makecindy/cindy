@@ -1,6 +1,3 @@
-/** Optional local composer enhancement. Uses the existing auxiliary chain directly,
- * without creating an agent turn or emitting agent status events (no recursion).
- */
 import { ipcMain } from 'electron';
 import { z } from 'zod';
 import type { Session } from '@cindy/maker-core';
@@ -19,10 +16,8 @@ import { WorkingStatusCopy, WORKING_STATUS_COPY_INSTRUCTIONS, workingStatusPromp
 
 const requestSchema = z.object({ sessionId: z.string().min(1).max(200), phase: z.enum(WORKING_PHASES), locale: z.enum(SUPPORTED_LOCALES) }).strict();
 type CopyEntry = { generation: number; scope: string; copy: WorkingStatusCopy; dispose: () => void };
-// Different controller languages share their own turn cache without cancelling one another.
 const copies = new WeakMap<Session, Map<string, CopyEntry>>();
 
-/** Shared read path. Remote callers must first bind the request to a visible teammate's active Session. */
 export async function getWorkingStatusCopy(raw: unknown): Promise<{ text: string | null }> {
     const { sessionId, phase, locale } = requestSchema.parse(raw);
     if (!hasPublicWorkingSubject(phase)) return { text: null };
@@ -49,7 +44,6 @@ export async function getWorkingStatusCopy(raw: unknown): Promise<{ text: string
         if (!eligible() || signal.aborted) return null;
         const result = await requestUtilityText(maker, workingStatusPrompt(current, locale, previous), {
           source: 'working-status', sessionId,
-          // Use the utility transport's existing timeout, cancellation and routing.
           maxTokens: 96,
           disableReasoning: true,
           reasoningEffort: 'minimal',

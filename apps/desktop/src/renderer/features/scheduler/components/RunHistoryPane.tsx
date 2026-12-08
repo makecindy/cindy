@@ -2,22 +2,6 @@ import { GithubAppCard } from '@/features/cc-agent/GithubAppCard';
 import { schedulePrTriggers, isGithubPrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../../shared/openPathResult';
-/**
- * RunHistoryPane — 右侧执行历史面板
- * ---------------------------------------------------------------------------
- * 右侧执行历史面板的视觉规格：
- *   - Pane header: 任务名 + 副行 'cron · agent · destination' + [Run now pill] + [Edit]
- *   - 'RECENT RUNS · count' 小灰标签
- *   - 滚动 run 卡片列表（最多 50 条）
- *
- * 设计稿没画 pause/delete 入口，但功能不能丢 ——
- * 在 [Edit] 旁边加一个 [⋯] 溢出菜单收纳这些动作（最小偏离设计的折中方案）。
- *
- * useRuns(s.id) 在切任务时**不清空**旧 runs，新数据落地再原子替换 ——
- * 父级也不再用 key={s.id} 强制 remount，避免空白帧闪烁。
- * 用 runsScheduleId === s.id 区分"展示的是当前任务的数据"还是"过渡期的旧数据"，
- * 只有匹配时才允许走 empty / error 分支（否则就是旧数据，自然继续显示）。
- */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -91,27 +75,18 @@ function formatShortTime(ts: number, locale: string): string {
 
 interface Props {
   schedule: Schedule;
-  /** null/undefined = 本机；非空 = 远程被控设备 ID。 */
   deviceId?: string | null;
   deviceName?: string | null;
   deviceOnline?: boolean;
   devicePlatform?: string | null;
-  /** 仅在「全部设备」聚合视图下传 true，在副标题展示设备归属，单设备下不重复。 */
   showDeviceInSubtitle?: boolean;
   onRunNow: (s: Schedule) => void | Promise<void>;
   onTogglePause: (s: Schedule) => void | Promise<void>;
   onEdit: (s: Schedule) => void;
   onDuplicate?: (s: Schedule) => void | Promise<void>;
   onDelete: (s: Schedule) => void | Promise<void>;
-  /**
-   * 页面级 runNow busy 守卫（由 SchedulerPage 传入）。
-   * true 表示同一 schedule 已在 TaskListCell 行按钮处触发了 runNow 且 IPC 未回执，
-   * 此时 detail pane 的 Run Now 按钮也应禁用，防止双发。
-   */
   runNowBusy?: boolean;
-  /** The editor owns connection setup while its modal covers this pane. */
   connectionSetupVisible?: boolean;
-  /** 本调度当前连续顺延时的运行期状态。 */
   deferral?: SchedulerDeferredSchedule;
 }
 
@@ -134,18 +109,12 @@ export function RunHistoryPane({
   const { t } = useTranslation();
   const isRemote = Boolean(deviceId);
   const actionsDisabledByOffline = isRemote && !deviceOnline;
-  // 插件引擎自动任务按引擎自己的名字显示(插件停用后用通用名称；另一台电脑时从该电脑目录读取)。
   const pluginEngineIdentity = usePluginEngineIdentity(
     s.agentKind === 'acp' ? s.providerId : null,
     (s.modelAgentDeviceId || s.agentDeviceId || deviceId) || undefined,
   );
   const pluginEngineName = s.agentKind === 'acp' ? pluginEngineIdentity.name : undefined;
   const projectLabel = useProjectLabel();
-  // 展示策略（避免切任务闪烁）：
-  // - hasLoaded=false（应用启动后第一次都没拉过）→ 整块 run 区域不挂载
-  // - hasLoaded=true 但 runsItemKey !== currentKey → 切任务过渡期，runs 还是上一个
-  //   schedule 的数据，照常展示（含 RECENT RUNS 计数和卡片），等新数据原子替换
-  // - runsItemKey === currentKey → 已经是当前任务的真数据，可以走 error / empty 分支
   const currentItemKey = scheduleItemKey(deviceId, s.id);
   const { runs, runsDeviceId, runsItemKey, hasLoaded, error } = useRuns(
     actionsDisabledByOffline ? null : s.id,
@@ -153,8 +122,6 @@ export function RunHistoryPane({
     deviceId,
   );
   const isCurrent = runsItemKey === currentItemKey;
-  // 跨设备切换任务过渡期（!isCurrent）仍保留上一条任务的 runs，
-  // 所有会话解析与卡片操作必须继续绑定到旧 runs 实际归属的 runsDeviceId，绝不能误发给新设备。
   const effectiveRunsDeviceId = isCurrent ? deviceId : runsDeviceId;
   const effectiveRunsDeviceName = isCurrent ? deviceName : null;
   const effectiveRunsDeviceOnline = isCurrent ? deviceOnline : false;
@@ -245,11 +212,6 @@ export function RunHistoryPane({
     ) : null;
   const { confirm } = useConfirmDialog();
 
-  // 历史 cell 上的 agent icon 应反映"这次 run 实际用的 agent"，而不是 schedule 当前选的。
-  // ScheduleRun 没存 agentKind，但每条 run 关联一个 session（run.sessionId），
-  // session 上有 agentKind。这里拉 'all' 桶（含 archived）建 sessionId → AgentKind 映射，
-  // session 已被删 / 桶未加载完 时 fallback 到 schedule 当前 agentKind。
-  // Session.agentKind 是 'cc'|'codex'，scheduler 侧是 'claude-code'|'codex'，需要映射。
   const { sessions: allSessions } = useCCSessions({ includeArchived: 'all' });
   const runSessionIds = useMemo(
     () => runs.flatMap((run) => (run.sessionId ? [run.sessionId] : [])),
@@ -357,10 +319,8 @@ export function RunHistoryPane({
 
   const jumpToRun = useCallback(
     (runId: string) => {
-      // 切任务过渡期（runs 仍属上一条任务）禁止基于旧 runs 做定位跳转。
       if (!isCurrent) return;
       setRunFilter('all');
-      // 如果目标 run 落在某个折叠的跳过分组或持久会话分组内，先展开它。
       const allGrouped =
         runFilter === 'all'
           ? displayEntries
@@ -395,16 +355,9 @@ export function RunHistoryPane({
       .map((r) => r.sessionId)
       .filter((id): id is string => typeof id === 'string' && id.length > 0);
     if (sessionIds.length === 0) return;
-    // 面板把每条 run 的成败状态展示给用户,done / awaiting 算已读。
-    // 但**不清 error**(passive,store 对 error 免疫):看到"这次 run 失败了"不等于
-    // 处置了会话里那条报错横幅 —— 红点跟随告警是否被处理,不跟随是否被看到
-    // (2026-07 统一)。run 自身的未读由 read_at 落库单独收敛,不受影响;要批量
-    // 消掉会话告警走自动化分组的「全部标为已读」(它会真正 dismiss 横幅)。
     clearSessionAttentionMany(sessionIds);
   }, [isCurrent, runs]);
 
-  // 删单条 run：二次确认 → IPC → 'changed' 事件触发 useRuns refresh，UI 自动同步。
-  // running 状态在 RunHistoryCard 已禁用按钮，这里不重复防御。
   const handleDeleteRun = useCallback(
     async (run: ScheduleRun) => {
       const ok = await confirm({
@@ -427,22 +380,15 @@ export function RunHistoryPane({
     [confirm, deviceId, t],
   );
 
-  // Restart 单条 run：仅对"sessionId 为空 + interrupted/aborted"的 run 可用
-  // （由 RunHistoryCard 内部判定后才回调）。语义上不是恢复旧 run，而是在父
-  // schedule 上 force-fire 一次新 run；旧的 interrupted 行不动，让用户保留
-  // 失败的现场记录。
   const handleRestartRun = useCallback(
     (run: ScheduleRun) => {
       if (run.scheduleId !== s.id) return;
-      // runNowBusy 为 true 表示 Run Now 派发窗口尚未完成，阻止 Restart 双发
       if (runNowBusy || actionsDisabledByOffline) return;
       void wrap(run.scheduleId, async () => {
         try {
           await runNowScheduleOnDevice(deviceId, s.id);
           toast.success(t('scheduler.toast.restarted'));
         } catch (e) {
-          // The restart may already be accepted; the run record decides whether
-          // it failed, so a cut-off call is reported as unknown.
           if (isUnknownRunNowOutcome(e)) {
             toast.info(t('scheduler.toast.runOutcomeUnknown'));
           } else {
@@ -474,14 +420,10 @@ export function RunHistoryPane({
   const isPaused = s.status === 'paused';
   const isExpired = s.status === 'expired';
   const isProjectSchedule = s.source === 'project';
-  // 用 summarizeConfig 复用创建对话框那套语义化摘要（"Daily at 09:00" / "Hourly" / "Weekly on Mon, Wed at 14:30" ...），
-  // 跟 chip 文案 100% 对齐；不再用 cronToHuman 的 "At 09:00" 风格。
-  // manual schedule 不参与 cron，cron 字段是占位 → header 显示 "Manual trigger"。
   const timingText = s.manual
     ? t('scheduler.detail.manualTrigger')
     : s.intervalMs ? formatIntervalDuration(s.intervalMs, appI18n.language) : summarizeConfig(cronToConfig(s.cronExpr), t);
   const rules = schedulePrTriggers(s);
-  // GitHub PR: owner/repo#N; GitLab MR: group/project!N.
   const prText = rules.map(rule => `${rule.url.replace(/^https:\/\/github\.com\//, '').replace('/pull/', '#')
     .replace(/^https:\/\/[^/]+\//, '').replace('/-/merge_requests/', '!')} · ${t(`scheduler.prTrigger.${rule.change}`)}`).join(', ');
   const eventTitle = t(s.webhookTrigger?.source?.preset === 'plugin' ? 'scheduler.webhook.pluginTitle' : 'scheduler.webhook.title');
@@ -499,7 +441,6 @@ export function RunHistoryPane({
     ? pluginEngineName ?? t('newChat.pluginEngines.genericName')
     : humanizeAgentKind(s.agentKind);
   const dest = describeDestination(s, t);
-  // title 兜底显示完整路径，悬浮即可看到 — basename 视觉简洁，hover/title 看全量
   const titleText = [
     isRemote && (deviceName || deviceId),
     cronText,
@@ -509,7 +450,6 @@ export function RunHistoryPane({
     .filter(Boolean)
     .join(' · ');
 
-  // 本机点击 workingDir → 系统文件管理器打开；远程任务改为复制路径，避免误在本机打开。
   const handleOpenWorkingDir = useCallback(async () => {
     if (!dest.workingDir) return;
     if (isRemote) {
@@ -538,8 +478,6 @@ export function RunHistoryPane({
   const hasPreRunCheck = Boolean(s.preRunHook?.command?.trim() || s.preRunPlugin?.pluginId);
   const hasBrief = briefContent.length > 0 || hasPreRunCheck;
 
-  // 单一渲染入口：强制所有卡片形态（平铺 / 跳过折叠 / 持续会话分组）共用同一套
-  // effectiveRunsDeviceId 与过渡期操作门控，杜绝跨设备切任务时漏传旧设备归属。
   const renderRunCard = (r: ScheduleRun) => (
     <RunHistoryCard
       run={r}
@@ -557,7 +495,6 @@ export function RunHistoryPane({
 
   return (
     <section className="flex min-w-0 flex-1 flex-col">
-      {/* Pane header */}
       <header className="flex shrink-0 flex-col gap-2.5 px-6 pt-5 pb-2">
         <div className="flex items-start justify-between gap-4">
           <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -618,7 +555,6 @@ export function RunHistoryPane({
                         : dest.workingDir
                     }
                     className={cn(
-                      // 无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记）
                       'rounded text-[var(--cmd-palette-item-meta)] underline-offset-2 transition-colors',
                       'hover:text-[var(--msg-assistant-text)] hover:underline',
                     )}
@@ -651,7 +587,6 @@ export function RunHistoryPane({
               </p>
             )}
           </div>
-          {/* 克制分层动作区：[▷ 立即运行] + [编辑] + [⋯]（暂停/启用、复制到其他设备、删除） */}
           <div className="flex shrink-0 items-center gap-1.5">
             <Button
               type="button"
@@ -740,7 +675,6 @@ export function RunHistoryPane({
           </div>
         </div>
 
-        {/* 轻量可折叠任务指令摘要条：默认单行，无需点开编辑弹窗即可了解指令与前置检查 */}
         {hasBrief && (
           <div className="overflow-hidden rounded-lg bg-[var(--chat-input-chip-bg)]/60">
             <button
@@ -840,7 +774,6 @@ export function RunHistoryPane({
         )}
       </header>
 
-      {/* 连接引导与执行结果一起滚动，较小窗口仍能看完密钥和测试步骤。 */}
       <div ref={runsScrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
         {rules.some(rule => isGithubPrTriggerUrl(rule.url)) && connectionSetupVisible && <GithubAppCard automation timedPrCheck={!s.manual}
           repositories={rules.filter(rule => isGithubPrTriggerUrl(rule.url)).map(rule => rule.url.split('/').slice(3, 5).join('/'))} />}
@@ -956,7 +889,6 @@ export function RunHistoryPane({
           </div>
         )}
 
-      {/* Run list 容器：始终挂载占位（保持滚动区高度），内容仅在 hasLoaded 后渲染 */}
         {hasLoaded &&
           (isCurrent && error ? (
             <p className="text-xs text-[var(--cmd-palette-item-meta)]">
@@ -992,9 +924,6 @@ export function RunHistoryPane({
               </button>
             </div>
           ) : runs.length > 0 ? (
-            // isCurrent=false 时这里仍渲染上一条 schedule 的 runs，等新数据到达原子替换。
-            // resolveRunAgent 用 sessionAgentMap fallback 当前 schedule.agentKind，过渡期
-            // 短暂不一致可忽略；新数据落地后立刻矫正。
             <ul className="flex flex-col gap-2.5">
               {displayEntries.map((entry) => {
                 if (entry.kind === 'run') {

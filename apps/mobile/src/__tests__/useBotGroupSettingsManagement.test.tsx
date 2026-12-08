@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Regression: cloud group settings used to require an online computer. Unit tier exercises
-// the production hook + HTTP client with no device-link provider, including account fences,
-// server role revocation, edit conflicts and uncertain write receipts. Existing tests covered hosts only.
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -61,7 +58,6 @@ beforeEach(() => {
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
 it('reads and saves cloud settings and offers offline companions without any host connection', async () => {
-  // The chat page knows where your teammate runs; the settings read alone does not.
   source = chatGroupView({ snapshot, messages: [], before: null }, id(2), [{ id: id(3), kind: 'bot', externalId: 'bot', name: 'Bot', avatar: null, homeDeviceId: 'pc' }]);
   await render();
   expect(result.editable).toBe(true);
@@ -84,7 +80,6 @@ it.each(['member', 'guest'] as const)('keeps %s read-only based on account membe
   expect(result.reason).toBe('permission');
   await expect(result.act('update', { name: 'Denied' })).rejects.toThrow('PERMISSION_DENIED');
   expect(writes()).toHaveLength(0);
-  // Your own nickname and teammates are written as yourself, never through a manager.
   await act(async () => { await result.act('nickname', { actorId: id(2), nickname: ' Nana ' }); await result.act('add-member', { actorId: id(4) }); });
   expect(writes().map(call => [call[0], call[2], call[3]])).toEqual([
     [`/conversations/${id(1)}/nickname`, { operationId: 'operation-1', actorId: id(2), nickname: 'Nana' }, undefined],
@@ -114,7 +109,6 @@ it('sets the execution computer for a phone-joined member without assuming a dev
 
 it('lets an ordinary member save notifications without a manager or online computer, and refreshes personal changes', async () => {
   snapshot.members[0].role = 'member';
-  // Unit regression for #13029: readback must distinguish inheriting from saving the same value.
   snapshot.room.default_notification_scope = 'mentions';
   snapshot.reads = [{ thread_key: 'main', read_seq: '7', muted: false, notification_scope: null }];
   const original = request.getMockImplementation()!;
@@ -142,8 +136,6 @@ it('lets an ordinary member save notifications without a manager or online compu
   expect(result.group?.notificationMode).toBe('none');
 });
 
-// Unit regression: ordinary members can withdraw only their own companion. Prior coverage
-// exercised manager removal, not the actor identity/body required by the existing leave API.
 it('withdraws an owned companion as that actor without granting removal of other companions', async () => {
   snapshot.members[0].role = 'member';
   snapshot.members.push({ ...snapshot.members[1], id: id(8), ownerActorId: id(9) });
@@ -153,17 +145,12 @@ it('withdraws an owned companion as that actor without granting removal of other
     { operationId: 'operation-1', actorId: id(3), action: 'leave' }, id(3)]]);
   await act(async () => { await expect(result.act('remove-member', { actorId: id(8) })).rejects.toThrow('PERMISSION_DENIED'); });
   expect(writes()).toHaveLength(1);
-  // Ownership revoked since the earlier snapshot must not be reused after refresh.
   snapshot.members[1].ownerActorId = id(9);
   await act(async () => { await result.refresh(); });
   await act(async () => { await expect(result.act('remove-member', { actorId: id(3) })).rejects.toThrow('PERMISSION_DENIED'); });
   expect(writes()).toHaveLength(1);
 });
 
-// Unit regression (#13127, direct path): the phone talking to the chat service had no 「群里的 Cindy」 switch.
-// As on Desktop it needs groupAssistant and a groupAssistantActorId Zod's uuid() accepts (the last
-// one has a valid shape but an invalid variant), and writes the same PATCH only as a manager.
-// Review on #13593: the value read back after your own write is the newest one, also offline.
 it('switches the group Cindy as a manager only on servers with groupAssistant', async () => {
   snapshot.room.assistant = false;
   let me: Record<string, unknown> = {};
@@ -191,20 +178,15 @@ it('switches the group Cindy as a manager only on servers with groupAssistant', 
   await act(async () => { await result.act('set-assistant', { assistant: true }); });
   expect(writes()).toEqual([[`/conversations/${id(1)}`, 'PATCH', { operationId: 'operation-1', expectedRevision: 4, assistant: true }, id(2)]]);
   expect(result.group).toMatchObject({ assistantEnabled: true, revision: 5 });
-  // A member is refused before any request, not only by a disabled switch.
   snapshot.members[0].role = 'member';
   await act(async () => { await result.refresh(); });
   await act(async () => { await expect(result.act('set-assistant', { assistant: false })).rejects.toThrow('PERMISSION_DENIED'); });
   expect(writes()).toHaveLength(1);
-  // Reopened offline over a chat page still at revision 4 (off): the read-back at revision 5 (on) is shown, read-only.
   source = { ...source, supportsGroupAssistant: true, assistantEnabled: false };
   h.enabled = false; await render();
   offline = true; h.enabled = true; await render();
   await act(async () => { await Promise.resolve(); });
   expect(result).toMatchObject({ group: undefined, editable: false, reason: 'unavailable', shown: { revision: 4, assistantEnabled: true } });
-  // Review on #13593: reopened online, the read's snapshot fails first and the sheet shows the known value; its /me then
-  // arrives late and no longer offers the switch. The open sheet drops the row by itself (nothing renders it again),
-  // although the chat page's older copy still carries the flag.
   let answer!: () => void;
   h.enabled = false; await render();
   offline = false; snapshotDown = true; me = {}; meGate = new Promise<void>(resolve => { answer = resolve; });
@@ -215,8 +197,6 @@ it('switches the group Cindy as a manager only on servers with groupAssistant', 
   expect(result.shown).toMatchObject({ supportsGroupAssistant: false });
 });
 
-// Review on #13593: the open sheet follows a newer 「群里的 Cindy」 value read elsewhere (another screen of the group)
-// without rendering again. Its own read is then behind what it shows, so it is not writable until it has read again.
 it('shows a newer group Cindy value read elsewhere on the open settings and reads again before writing', async () => {
   snapshot.room.assistant = false;
   let hold: Promise<void> | undefined;
@@ -228,7 +208,6 @@ it('shows a newer group Cindy value read elsewhere on the open settings and read
   });
   await render(); await act(async () => { await result.refresh(); });
   expect(result).toMatchObject({ editable: true, group: { revision: 4, assistantEnabled: false } });
-  // Someone turns it on; another screen reads revision 5 first, and this sheet's re-read waits.
   snapshot.room = { ...snapshot.room, revision: 5, assistant: true };
   let release!: () => void;
   hold = new Promise<void>(resolve => { release = resolve; });
@@ -318,8 +297,6 @@ it('discards account and closed-sheet read results and never revives their autho
   expect(writes()).toHaveLength(0);
 });
 
-// Unit regression for #8386: the real settings hook must publish the manager's invite
-// through the share service; the former deep-link expectation missed this contract.
 it('creates an invite link as the manager and rejects a malformed token', async () => {
   await render();
   const token = 'A'.repeat(43);
@@ -337,9 +314,6 @@ it('creates an invite link as the manager and rejects a malformed token', async 
   expect(shareFetch).toHaveBeenCalledTimes(1);
 });
 
-// #9459: a share acknowledgement can be lost after the invite was created.
-// Unit: the real settings hook/client must retry the original server receipt;
-// the earlier creation test covered only success and malformed invite responses.
 it('reuses an invitation receipt after a lost share response and clears it after success', async () => {
   await render();
   const invite = { token: 'A'.repeat(43), expiresAt: null, reusable: true };
@@ -356,7 +330,6 @@ it('reuses an invitation receipt after a lost share response and clears it after
   expect(writes().at(-1)?.[2].operationId).not.toBe(first[2].operationId);
 });
 
-// Unit: member invitation rights do not make the group's settings editable.
 it.each([false, true])('creates a friend link as a member only when enabled (%s)', async enabled => {
   snapshot.members.forEach(member => { member.role = 'member'; });
   snapshot.room.allow_member_invites = enabled;

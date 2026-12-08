@@ -1,6 +1,3 @@
-/**
- * 组设置与任务绑定的本机存储：坏形态清洗与容量淘汰；读写链路走真文件(临时目录)。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,8 +29,6 @@ afterEach(() => { scope.boundaryPending = false; activeOwner = 'owner-test'; vi.
 afterAll(async () => { await fs.promises.rm(tmpDir, { recursive: true, force: true }); });
 
 describe('provider group store', () => {
-  // File-backed unit: older files have only IDs. Private weights must survive
-  // reopening and a concurrent CAS conflict, without following a removed member.
   it('persists mixed allocation across reload, keeps remote slots and prunes removed overrides', async () => {
     const id = 'mixed-settings';
     const initial = (await store.writeProviderGroup(id, {
@@ -54,15 +49,12 @@ describe('provider group store', () => {
     expect(withLocalProviderGroupAccounts(reopened, id).members
       .filter(member => member.kind === 'local').map(({ paused, limit, limitSet }) => [paused, limit, limitSet]))
       .toEqual([[true, 1, true], [false, 2, true], [false, 4, undefined]]);
-    // 旧名字「weight」读取时换成统一选法里的「weighted」。
     expect(publicProviderGroupConfig(reopened)).toEqual({ ...publicProviderGroupConfig(initial), strategy: 'weighted' });
     const removed = (await store.writeProviderGroup(id, { ...reopened, localAccountIds: ['lab-key'] }, reopened))!;
     expect(removed.localAccountSettings).toEqual({ order: [id, 'lab-key'], weights: { [id]: 2 }, limits: { [id]: 2 } });
     const rejoined = (await store.writeProviderGroup(id, { ...removed, localAccountIds: ['lab-key', 'work-key'] }, removed))!;
     expect(withLocalProviderGroupAccounts(rejoined, id).members.at(-1)).toMatchObject({ providerId: 'work-key', weight: 1 });
   });
-  // Unit persistence regression (provider-groups.md §3): the prior fixture only had
-  // one connection per device. Save both independent IDs and reload the actual file.
   it('persists two independent subscription members on one device without merging their identities', async () => {
     const a = { kind: 'device', agentDeviceId: 'one-host', providerId: 'openai-sub-12345678', providerName: 'Codex A' };
     const b = { ...a, providerId: 'openai-sub-abcdef01', providerName: 'Codex B' };
@@ -81,7 +73,6 @@ describe('provider group store', () => {
   it.each(['save', 'delete'])('does not %s when teardown starts before the file lock is acquired', async (action) => {
     const initial = (await store.writeProviderGroup('boundary', { members: [{ kind: 'local' }] }))!;
     const pending = store.writeProviderGroup('boundary', action === 'delete' ? null : { ...initial, autoSwitch: false }, initial);
-    // updateAtomic 已开始等待写锁，但 owner key 尚未推进。
     scope.boundaryPending = true;
     await expect(pending).rejects.toThrow(/PRECONDITION_FAILED/);
     expect(store.readProviderGroup('boundary')).toEqual(initial);
@@ -125,7 +116,6 @@ describe('provider group store', () => {
       activeOwner = 'owner-test';
       scope.boundaryPending = false;
       expect(store.readProviderGroup(providerId)).toEqual(next);
-      // 模拟请求被账号边界拒绝，IPC 根本没有执行 pruneBindings；切回后先把成员加回来。
       await store.writeProviderGroup(providerId, initial);
       // reset-modules: verify binding cleanup survives a fresh process after the account boundary.
       vi.resetModules();
@@ -134,7 +124,6 @@ describe('provider group store', () => {
       expect(restarted.isProviderGroupReleased(sessionId, { providerId })).toBe(true);
       expect(restarted.listProviderGroupBindings()[sessionId]).toBeUndefined();
       expect(restarted.isProviderGroupReleased(`${sessionId}-kept`, { providerId })).toBe(action === 'delete');
-      // 新分配先完成旧清理，不能把新绑定吞掉；原任务只有显式重新分配才回到组里。
       await restarted.writeProviderGroupBinding(`${sessionId}-new`, { providerId, memberKey: removedKey }, 2);
       expect(restarted.readProviderGroupBinding(`${sessionId}-new`)).not.toBeNull();
       expect(restarted.isProviderGroupReleased(sessionId, { providerId })).toBe(true);
@@ -183,7 +172,6 @@ describe('provider group store', () => {
       .rejects.toThrow('[PROVIDER_GROUP_CHANGED]');
     await expect(store.writeProviderGroup('stale', null, initial)).rejects.toThrow('[PROVIDER_GROUP_CHANGED]');
     expect(store.readProviderGroup('stale')).toEqual(updated);
-    // 重新读取后由用户再次修改，保留另一台已添加的电脑和上限。
     const saved = await store.writeProviderGroup('stale', { ...updated, autoSwitch: false }, updated);
     expect(saved).toEqual({ ...updated, autoSwitch: false });
   });
@@ -218,7 +206,6 @@ describe('provider group store', () => {
     expect(token).toBeDefined();
     const file = path.join(tmpDir, 'provider-group-prefs.json');
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ reshareCleanups: { 'share:a1': token } });
-    // 重新创建存储实例，不复用缓存，证明清理来自磁盘。
     // reset-modules: reload the store to prove the cleanup token is restored from disk.
     vi.resetModules();
     const restarted = await import('../store.js');
@@ -381,7 +368,6 @@ describe('provider group store', () => {
         if (!queued) {
           const result = await withLock(...args);
           queued = true;
-          // 第一轮已解除旧绑定、尚未确认意图；另一写方此时仍可看到待清理快照。
           startingSecond = true;
           second = bindings.writeProviderGroupBinding('concurrent-pending-b', { providerId, memberKey: 'local' }, 3);
           startingSecond = false;
@@ -409,19 +395,12 @@ describe('provider group store', () => {
     await store.writeProviderGroup(providerId, null);
     await store.writeProviderGroup(providerId, config);
     await bindings.writeProviderGroupBinding('late-delete-new', { providerId, memberKey: 'local' }, 2);
-    // 之前的 delete 请求刚从 writeGroup 返回，此时不应再按旧的 null 快照解除新绑定。
     await bindings.pruneProviderGroupBindings(providerId, null, 3);
     expect(bindings.isProviderGroupReleased('late-delete-old', { providerId })).toBe(true);
     expect(bindings.readProviderGroupBinding('late-delete-new')).not.toBeNull();
   });
 });
 
-/*
- * 4G-6a 表征：组设置的「本机投影」从 store.ts 搬到零 Electron 的 storeViewCore.ts（6b 的 Host 复用）之前没有测试。
- * - 生产入口：store.ts 的 readProviderGroup / listProviderGroups / writeProviderGroup，读写真文件（临时目录）。
- * - 最小失败输入：已迁到账号池的组仍显示本机账号，或只有本机的组没有隐藏；按显示出的旧值保存时不再与显示值比对。
- * - 依据：同一份用例在搬移前的 main 上通过（batch4g6a/red/）。tier：单元，临时目录，不联网。
- */
 describe('provider group settings of an account group migrated to the account pool', () => {
   it('hides the local accounts, hides a local-only group, and guards saves against the shown settings', async () => {
     activeOwner = 'owner-view';
@@ -504,7 +483,6 @@ describe('provider group bindings', () => {
     const withLock = locks.withCrossProcessLock;
     vi.spyOn(locks, 'withCrossProcessLock').mockImplementationOnce(async (...args) => {
       const result = await withLock(...args);
-      // 落盘成功，但释放锁的异步收尾返回前切账号。
       activeOwner = 'new-owner';
       return result;
     });
@@ -514,7 +492,6 @@ describe('provider group bindings', () => {
     activeOwner = 'owner-test';
     expect(bindings.readProviderGroupBinding('scope-task')).toBeNull();
     expect(bindings.isProviderGroupReleased('scope-task', { providerId: 'anthropic' })).toBe(true);
-    // 切回原账号并重建运行时，解除记录仍须保留，不能把任务重新自动纳入。
     // reset-modules: account switch must be observed by a newly loaded bindings runtime.
     vi.resetModules();
     const restarted = await import('../bindings.desktop.js');
@@ -565,10 +542,8 @@ describe('provider group bindings', () => {
     await bindings.markProviderGroupReleased('x3', { providerId: 'anthropic', groupDeviceId: 'mini' }, 11);
     expect(bindings.isProviderGroupReleased('x3', { providerId: 'anthropic', groupDeviceId: 'mini' })).toBe(true);
     expect(bindings.isProviderGroupReleased('x3', { providerId: 'anthropic', groupDeviceId: null })).toBe(false);
-    // 单独一个文件：旧版本只读绑定文件，读不到也改写不到它。
     expect(fs.existsSync(path.join(tmpDir, 'provider-group-released.json'))).toBe(true);
 
-    // 由同一个组重新分配(例如清空后当作新任务)时作废；别的组的分配不影响。
     await bindings.writeProviderGroupBinding('x1', { providerId: 'openai', memberKey: 'local' }, 12);
     expect(bindings.isProviderGroupReleased('x1', { providerId: 'anthropic' })).toBe(true);
     await bindings.writeProviderGroupBinding('x1', { providerId: 'anthropic', memberKey: 'local' }, 13);
@@ -607,7 +582,6 @@ describe('provider group bindings', () => {
     await bindings.writeProviderGroupBinding('legacy-release', { providerId: 'legacy-group', memberKey: 'local' }, 1);
     await bindings.pruneProviderGroupBindings('legacy-group', null, 10);
     const { createOverrideSettingsFile } = await import('../../maker-host/override-settings-file.js');
-    // 旧版本只认识 sessions；共享存储基座仍须原样保留未知 released 根字段。
     const legacy = createOverrideSettingsFile<{ sessions: Record<string, unknown> }>({
       filePath: () => path.join(tmpDir, 'provider-group-bindings.json'),
       defaults: { sessions: {} },
@@ -642,15 +616,12 @@ describe('provider group bindings', () => {
   it('keeps bindings to a group on another computer in their own file, one group per task', async () => {
     await bindings.writeProviderGroupBinding('r1', { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini' }, 7);
     expect(bindings.readProviderGroupBinding('r1')).toEqual({ providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini', at: 7 });
-    // 本机的组只数本机那份：另一台电脑的组不进本机分配器的统计，也不被本机删组时清掉。
     expect(bindings.listProviderGroupBindings().r1).toBeUndefined();
     expect(bindings.listRemoteProviderGroupBindings().r1).toBeDefined();
     await bindings.pruneProviderGroupBindings('anthropic', null);
     expect(bindings.readProviderGroupBinding('r1')).not.toBeNull();
-    // 降级后的旧版本只读本机那份，读不到它。
     const localFile = JSON.parse(fs.readFileSync(path.join(tmpDir, 'provider-group-bindings.json'), 'utf8'));
     expect(localFile.sessions?.r1).toBeUndefined();
-    // 改归本机的组时另一份里的同一任务一并清掉。
     await bindings.writeProviderGroupBinding('r1', { providerId: 'anthropic', memberKey: 'local' }, 8);
     expect(bindings.readProviderGroupBinding('r1')).toEqual({ providerId: 'anthropic', memberKey: 'local', at: 8 });
     expect(bindings.listRemoteProviderGroupBindings().r1).toBeUndefined();
@@ -882,6 +853,106 @@ describe('provider group bindings', () => {
     expect(bindings.listProviderGroupBindings()).toEqual(expectedLocal);
   });
 
+  async function lateCleanupFailure(owner: string, action: 'move' | 'clear', { remoteAt = 1, now = 2 } = {}) {
+    const files = bindingFiles(owner);
+    const marker = { revision: 'kept' };
+    const remoteBinding = { ...files.remoteBinding, at: remoteAt };
+    const other = { ...files.remoteBinding, at: 1, futureBindingField: true };
+    fs.writeFileSync(files.remoteFile, JSON.stringify({ marker, sessions: { moving: remoteBinding, other } }));
+    const remoteBytes = fs.readFileSync(files.remoteFile);
+    const nextBinding = action === 'move' ? files.localBinding : null;
+    let published = 0;
+    const rename = onLocalBindingPublished(files.localFile, () => { published++; });
+    const originalOpen = fs.openSync;
+    const open = vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+      if (published && args[0] === files.remoteFile) throw Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
+      return originalOpen(...args);
+    });
+    let error: unknown;
+    try {
+      await bindings.writeProviderGroupBinding('moving', nextBinding, now).catch((caught: unknown) => { error = caught; });
+    } finally {
+      rename.mockRestore();
+      open.mockRestore();
+    }
+    expect(published).toBe(1);
+    expect(error).toBeInstanceOf(bindings.ProviderGroupCleanupIncompleteError);
+    expect(error).toMatchObject({ code: 'CLEANUP_INCOMPLETE', sessionId: 'moving', cause: { code: 'UNREADABLE' } });
+    return { ...files, marker, other, nextBinding, remoteBytes, error: error as Error };
+  }
+
+  async function settleStaleHandle(error: Error): Promise<'absent' | 'resolved' | 'rejected'> {
+    const retry = (error as Error & { retryCleanup?: () => Promise<void> }).retryCleanup;
+    if (!retry) return 'absent';
+    return retry.call(error).then(() => 'resolved' as const, () => 'rejected' as const);
+  }
+
+  it.each(['move', 'clear'] as const)('reports CLEANUP_INCOMPLETE after a late failure during %s and recovers by issuing the write again', async (action) => {
+    const f = await lateCleanupFailure('late-cleanup-' + action, action);
+    expect(f.error).not.toHaveProperty('retryCleanup');
+    expect(fs.readFileSync(f.remoteFile)).toEqual(f.remoteBytes);
+    await bindings.writeProviderGroupBinding('moving', f.nextBinding, 3);
+    expect(JSON.parse(fs.readFileSync(f.remoteFile, 'utf8'))).toEqual({ marker: f.marker, sessions: { other: f.other } });
+    expect(bindings.listProviderGroupBindings()).toEqual({
+      keep: f.keepLocal, ...(f.nextBinding ? { moving: { ...f.nextBinding, at: 3 } } : {}),
+    });
+  });
+
+  it.each([100, 99])('keeps a later remote assignment at %i after a cleanup failure at 100', async (at) => {
+    const f = await lateCleanupFailure('late-cleanup-reassigned-' + at, 'clear', { now: 100 });
+    const later = { providerId: 'openai', memberKey: 'local', groupDeviceId: 'new-desk' };
+    await bindings.writeProviderGroupBinding('moving', later, at);
+    await settleStaleHandle(f.error);
+    expect(bindings.readProviderGroupBinding('moving')).toEqual({ ...later, at });
+  });
+
+  it('keeps a remote assignment that is still holding the lock when the stale failure is handled', async () => {
+    const f = await lateCleanupFailure('late-cleanup-queued', 'clear', { now: 100 });
+    const later = { providerId: 'openai', memberKey: 'local', groupDeviceId: 'new-desk' };
+    let stale: Promise<unknown> | undefined;
+    const originalRename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      originalRename(source, destination);
+      if (!stale && destination === f.remoteFile) stale = settleStaleHandle(f.error);
+    });
+    await bindings.writeProviderGroupBinding('moving', later, 100);
+    expect(stale).toBeDefined();
+    await stale;
+    expect(bindings.readProviderGroupBinding('moving')).toEqual({ ...later, at: 100 });
+  });
+
+  it('never reports a finished cleanup while an original entry with a larger timestamp is still visible', async () => {
+    const f = await lateCleanupFailure('late-cleanup-future-dated', 'clear', { remoteAt: 200, now: 100 });
+    const settled = await settleStaleHandle(f.error);
+    expect(settled === 'resolved' ? bindings.readProviderGroupBinding('moving') : null).toBeNull();
+    await bindings.writeProviderGroupBinding('moving', null, 101);
+    expect(bindings.readProviderGroupBinding('moving')).toBeNull();
+  });
+
+  it.each([false, true])('keeps a later release mark (stale failure handled before the mark: %s)', async (handledFirst) => {
+    const f = await lateCleanupFailure('late-cleanup-release-' + handledFirst, 'move');
+    if (handledFirst) await settleStaleHandle(f.error);
+    await bindings.markProviderGroupReleased('moving', f.localBinding, 6);
+    const releaseFile = path.join(path.dirname(f.localFile), 'provider-group-released.json');
+    const releaseBytes = fs.readFileSync(releaseFile);
+    await settleStaleHandle(f.error);
+    expect(bindings.isProviderGroupReleased('moving', f.localBinding)).toBe(true);
+    expect(fs.readFileSync(releaseFile)).toEqual(releaseBytes);
+  });
+
+  it.each(['move', 'clear'] as const)('keeps the remote entry and reports nothing finished while the local file is unreadable after %s', async (action) => {
+    const f = await lateCleanupFailure('late-cleanup-unreadable-' + action, action);
+    const localBytes = fs.readFileSync(f.localFile);
+    fs.writeFileSync(f.localFile + '.next', '{unreadable');
+    fs.renameSync(f.localFile + '.next', f.localFile);
+    const settled = await settleStaleHandle(f.error);
+    expect(settled).not.toBe('resolved');
+    expect(fs.readFileSync(f.remoteFile)).toEqual(f.remoteBytes);
+    fs.writeFileSync(f.localFile, localBytes);
+    await bindings.writeProviderGroupBinding('moving', f.nextBinding, 3);
+    expect(JSON.parse(fs.readFileSync(f.remoteFile, 'utf8')).sessions).toEqual({ other: f.other });
+  });
+
   it.each([
     { action: 'move', boundary: 'owner change' },
     { action: 'move', boundary: 'teardown' },
@@ -916,9 +987,6 @@ describe('provider group bindings', () => {
     expect(fs.readFileSync(newOwner.remoteFile)).toEqual(newRemoteBytes);
   });
 
-  // Real-file regression (4G-6b r2 P1): reads re-check the remote file's identity, so a warmed
-  // file that is atomically replaced by a temporarily unreadable or damaged copy must stay on disk.
-  // Gap: previously only the local file preserved unreadable content; the remote read unlinked it.
   it('keeps a warmed remote binding file that is replaced by an unreadable or damaged copy', async () => {
     const file = path.join(tmpDir, 'provider-group-remote-bindings.json');
     await bindings.writeProviderGroupBinding('keep-a', { providerId: 'openai', memberKey: 'local', groupDeviceId: 'mini' }, 11);

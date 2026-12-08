@@ -67,8 +67,6 @@ function commitHostBinding(code: string) {
   }, { expectedRevision: before.revision });
 }
 
-// Unit: exercise the same IPC mutations and reads as the recorder with a real
-// preference file. The fake OS holds one callback per key, like Electron.
 describe('desktop global shortcuts', () => {
   const showMainWindow = vi.fn();
   const captureRegion = vi.fn();
@@ -130,8 +128,6 @@ describe('desktop global shortcuts', () => {
     const shortcut = { code: 'KeyC', key: 'c', modifiers: { meta: darwin, ctrl: !darwin, alt: true, shift: false, fn: false } };
     const voice = new VoiceInputDataStore();
     vi.spyOn(voiceInputDataStore, 'observeShortcut').mockImplementation(listener => voice.observeShortcut(listener));
-    // Older installations can contain a valid key beside an obsolete setting.
-    // Registration must use dictation's effective preference even when strict inspection rejects the file.
     fs.writeFileSync(path.join(native.directory, 'voice-input-data.v1.json'), JSON.stringify({ settings: { shortcut, language: 'obsolete' } }));
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
     expect(native.keys.has(accelerator)).toBe(false);

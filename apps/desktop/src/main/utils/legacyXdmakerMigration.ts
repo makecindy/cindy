@@ -1,19 +1,3 @@
-/**
- * `.xdmaker/` → `.cindy/` 目录约定的一次性搬迁（2026-07-20 品牌迁移收尾）。
- *
- * 语义：发现 rootDir 下还有旧 `.xdmaker/` 目录时，把它搬成 `.cindy/`；此后所有
- * 读写路径只认 `.cindy`，不做回落读取。幂等、可并发（rename 原子性天然兜底：
- * 并发第二个调用者撞 ENOENT 视为已被搬走）、任何失败只 warn 不抛错——调用方
- * 随后按 `.cindy` 缺失的语义继续（等同"该目录没有配置"）。
- *
- * 搬迁规则：
- * - `.xdmaker` 不存在（或不是目录）→ no-op；
- * - `.cindy` 不存在 → 整目录 rename；
- * - `.cindy` 已存在 → 逐个搬 `.xdmaker` 下在 `.cindy` 里缺失的子项，
- *   搬空后删掉旧空壳；仍非空（两边有同名子项）则保留旧目录并 warn，
- *   由用户自行合并处置——绝不覆盖 `.cindy` 侧已有内容。
- */
-
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
@@ -25,18 +9,9 @@ export const LEGACY_DIR_NAME = '.xdmaker';
 export const CINDY_DIR_NAME = '.cindy';
 
 export interface MigrationResult {
-  /** true = migration complete (or nothing to migrate); false = conflict/failure, .cindy may be incomplete */
   complete: boolean;
 }
 
-/**
- * 同一 root 只做一次（进程内），并发调用 await 同一个 Promise，
- * 确保迁移真正完成后后续读取才继续。
- *
- * Returns `{ complete: true }` when migration finished or was unnecessary.
- * Returns `{ complete: false }` when conflicts or failures leave `.xdmaker`
- * with unmerged content — callers should skip destructive reconcile.
- */
 const migrating = new Map<string, Promise<MigrationResult>>();
 
 export async function migrateLegacyXdmakerDir(rootDir: string): Promise<MigrationResult> {
@@ -110,7 +85,6 @@ async function doMigrate(key: string): Promise<MigrationResult> {
   }
 }
 
-/** 仅供测试：清掉进程内"已搬迁"标记。 */
 export function resetLegacyXdmakerMigrationCacheForTest(): void {
   migrating.clear();
 }

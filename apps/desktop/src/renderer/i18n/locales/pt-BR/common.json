@@ -268,9 +268,12 @@
     "retry": "Não foi possível carregar. Tentar novamente",
     "moved": "Tarefa movida",
     "failed": "Não foi possível mover a tarefa. Pare-a, verifique o diretório de destino e tente novamente.",
-    "menuItem": "Continuar em outro computador…",
     "otherComputers": "Continuar em outro computador",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Mover quando esta rodada terminar",
+      "description": "A tarefa pode ir para {{name}} quando esta rodada terminar. Você pode esperar ou parar agora."
+    },
     "dialog": {
       "title": "Continuar em outro computador",
       "description": "A tarefa vai para esse computador com a conversa e os arquivos do projeto e continua lá. Neste computador, ela fica somente leitura.",
@@ -1519,6 +1522,7 @@
     "openPermissionInNewWindow": "Abrir em outra janela"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "O limite de terminais em execução foi atingido. Feche um terminal em execução e tente novamente.",
     "taskActionSourceControlOff": "O controle remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nela.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está usando a conexão remota. Feche-a e esta instância assumirá automaticamente.",
     "DEVICE_LINK_NOT_CONNECTED": "A conexão remota não está pronta. Verifique sua rede e tente novamente.",
@@ -3065,7 +3069,8 @@
           "zoomOut": "Diminuir zoom",
           "exportFailed": "Não foi possível exportar o avatar ajustado"
         }
-      }
+      },
+      "myQrCode": "Meu código QR"
     },
     "contactChange": {
       "phone": {
@@ -4559,8 +4564,6 @@
           "apiKeyEditPlaceholder": "Inalterada (salva)",
           "apiKeyHelp": "Opcional. Deixe vazio se você gerencia a autenticação pelos cabeçalhos das requisições.",
           "apiKeySaved": "Salvo",
-          "models": "Modelos",
-          "modelIdPlaceholder": "model-id",
           "modelNamePlaceholder": "Nome de exibição",
           "modelContextWindowPlaceholder": "Contexto (tokens)",
           "modelType": "Tipo de modelo",
@@ -5086,7 +5089,6 @@
       "wizard": {
         "title": "Adicionar provedor",
         "titleWith": "Adicionar · {{name}}",
-        "closeAria": "Fechar",
         "stepPick": "Escolher provedor",
         "stepConnect": "Conectar",
         "stepModels": "Escolher modelos",
@@ -5100,14 +5102,12 @@
           "subscription": "Conta de assinatura"
         },
         "groupApiKey": "Mais provedores",
-        "groupCustom": "Personalizado",
         "metaOAuth": "Conta de assinatura",
         "metaApiKey": "Chave de API",
         "metaNoAuth": "Local / hospedagem própria · sem autenticação",
         "customAction": "Não está na lista? Adicionar personalizado",
         "oauthDesc": "Entre pelo navegador. Não é necessário ter uma chave de API.",
         "deviceOAuthDesc": "Autorize na página de verificação do provedor com um código de dispositivo de uso único",
-        "authorizeInBrowser": "Autorizar no navegador",
         "authorizeWithDeviceCode": "Usar código de dispositivo",
         "copilot": {
           "hostLabel": "Tipo de conta do GitHub",
@@ -7425,7 +7425,8 @@
         "allowInboundAria": "Alternar permissão para {{name}} controlar este dispositivo",
         "peerControlOff": "Controle remoto não ativado nesse dispositivo",
         "masterOffHint": "Primeiro, ative a opção principal acima",
-        "controllingThisMac": "Conectado ao Cindy"
+        "controllingThisMac": "Conectado ao Cindy",
+        "identityUntrustedHint": "Este dispositivo falhou na verificação de identidade do Agent-Net e as conexões foram bloqueadas por segurança. Entre novamente no Agent-Net em Conexão remota nesse dispositivo; se ainda for recusado, remova-o aqui primeiro e tente de novo."
       },
       "toast": {
         "revoked": "Acesso revogado para este dispositivo",
@@ -7800,7 +7801,8 @@
           "offline": "Offline"
         },
         "attention": {
-          "unresponsive": "Sem resposta, tentando de novo"
+          "unresponsive": "Sem resposta, tentando de novo",
+          "identityUntrusted": "Falha na verificação Agent-Net"
         },
         "relay": {
           "official": "Retransmissor Cindy"
@@ -8111,7 +8113,12 @@
           "agentNet": "Oferece criptografia de ponta a ponta (E2EE) e conexões diretas LAN/P2P com menor latência, além de topologia ao vivo, latência e atividade recente.",
           "deviceLink": "Encaminha todo o tráfego pelo servidor de retransmissão sem criptografia de ponta a ponta. Útil para diagnóstico de rede ou dispositivos antigos; sem visualização de topologia.",
           "interopNote": "Aplica-se apenas a este computador. Quando dois dispositivos usam protocolos diferentes, eles negociam automaticamente um protocolo em comum."
-        }
+        },
+        "refused": "A identidade Agent-Net deste dispositivo foi recusada e ele voltou para o Device Link. Outros dispositivos que usam Agent-Net não conseguirão se conectar a ele.",
+        "refusedNeedsApproval": "A identidade Agent-Net deste dispositivo não corresponde ao registro na nuvem e ele voltou para o Device Link. Tente entrar novamente abaixo ou remova primeiro este dispositivo em Meus dispositivos em outro dispositivo.",
+        "refusedRejoin": "Entrar novamente no Agent-Net",
+        "refusedRejoining": "Entrando novamente…",
+        "refusedRejoinRequiresRemoval": "Uma identidade Agent-Net anterior deste dispositivo ainda está ativa. Remova este dispositivo em Meus dispositivos em outro dispositivo primeiro e depois selecione Entrar novamente no Agent-Net aqui."
       },
       "sshAccess": {
         "title": "Permitir que meus outros dispositivos se conectem a este computador por SSH",
@@ -8384,7 +8391,35 @@
         "activityTasksAndBackground_other": "Há {{count}} tarefas em andamento e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão encerrados.",
         "activityBackgroundOnly": "Não há tarefas de conversa em andamento, mas há comandos, gerações ou execuções agendadas em segundo plano que serão encerrados ao reiniciar.",
         "activityTasksOnly_many": "Há {{count}} tarefas em andamento. Reiniciar para atualizar vai pausá-las temporariamente; você pode clicar em “Continuar tarefa” em cada tarefa após a atualização.",
-        "activityTasksAndBackground_many": "Há {{count}} tarefas em andamento e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão encerrados."
+        "activityTasksAndBackground_many": "Há {{count}} tarefas em andamento e trabalhos em segundo plano (comandos, geração ou agendamentos). As tarefas podem ser retomadas após atualizar, mas comandos em segundo plano e gerações em curso serão encerrados.",
+        "cloudHost": {
+          "statusUpdating": "Atualizando",
+          "statusBlocked": "Não é possível atualizar agora",
+          "availableNote": "É possível atualizar de {{current}} para {{target}}. A atualização reinicia o serviço em segundo plano do Cindy por cerca de 1–2 minutos.",
+          "availableNoteNoCurrent": "É possível atualizar para {{target}}. A atualização reinicia o serviço em segundo plano do Cindy por cerca de 1–2 minutos.",
+          "updatingNote": "Atualizando para {{version}}. O serviço em segundo plano do Cindy será reiniciado. Você pode fechar esta janela.",
+          "updatingNoteNoVersion": "Atualizando. O serviço em segundo plano do Cindy será reiniciado. Você pode fechar esta janela.",
+          "readFailed": "Não foi possível obter o status da atualização. Tente novamente mais tarde.",
+          "reasonNotRunning": "Ligue o computador na nuvem para atualizá-lo.",
+          "reasonNotDelivered": "Será possível atualizar quando o computador na nuvem for entregue.",
+          "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para atualizá-lo.",
+          "reasonReleaseUnavailable": "A nova versão não está disponível no momento. Tente novamente mais tarde.",
+          "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
+          "outcomeUpdated": "Atualizado para {{version}}.",
+          "outcomeAlreadyCurrent": "Já está atualizado.",
+          "outcomeBusy": "Havia uma tarefa em execução, então não foi atualizado.",
+          "outcomeNotChanged": "A atualização não foi concluída. A versão atual continua em execução.",
+          "outcomeRolledBack": "A nova versão não iniciou corretamente, então a versão anterior foi restaurada.",
+          "outcomeFailed": "A atualização falhou. Tente novamente mais tarde.",
+          "outcomeUnreachable": "Não foi possível conectar a este computador na nuvem. Verifique se ele está ligado e tente novamente.",
+          "forceUpdate": "Atualizar mesmo assim",
+          "confirmDescription": "Será atualizado de {{from}} para {{to}}. O serviço em segundo plano do Cindy reinicia por cerca de 1–2 minutos; não atualiza enquanto houver uma tarefa em execução.",
+          "confirmDescriptionNoCurrent": "Será atualizado para {{to}}. O serviço em segundo plano do Cindy reinicia por cerca de 1–2 minutos; não atualiza enquanto houver uma tarefa em execução.",
+          "forceConfirmDescription": "O serviço em segundo plano do Cindy será reiniciado imediatamente e as tarefas em execução serão interrompidas.",
+          "toastUnavailable": "Não é possível atualizar agora. Verifique novamente e tente outra vez.",
+          "toastResultUnknown": "A atualização pode já ter sido solicitada. Confira o resultado em instantes.",
+          "toastFailed": "Não foi possível solicitar a atualização. Tente novamente mais tarde."
+        }
       },
       "remotePowerControl": "Permitir suspensão e reinicialização remotas",
       "remotePowerControlHint": "Desativado por padrão para evitar interrupções acidentais. Quando ativado, outros dispositivos da sua conta podem solicitar a suspensão ou reinicialização deste computador após confirmação. O Wake-on-LAN funciona sem ativar esta opção.",
@@ -10210,6 +10245,8 @@
         "agentModelPreferencesDetail": "Pode ler os modelos favoritos e os usados recentemente neste computador, incluindo o esforço de raciocínio e Fast, e adicionar, alterar ou remover favoritos. As alterações também aparecem no seletor de modelo do Cindy. Os modelos escolhidos no plugin não são adicionados aos recentes. Não inclui modelos dos seus outros computadores nem compartilhados com você, e nenhuma credencial é compartilhada.",
         "harnesses": "Fornece mecanismos de execução: {{names}}",
         "harnessesDetail": "Nas suas tarefas, pode ler e gravar no diretório de trabalho, executar comandos e usar as mesmas ferramentas da Cindy que o Pi integrado.",
+        "byokModelRelay": "Usar modelos BYOK da empresa: {{names}}",
+        "byokModelRelayDetail": "Esses mecanismos de tarefas podem usar pelo Cindy os modelos BYOK que sua empresa configurou para você. O uso é registrado na tarefa atual. O plugin não recebe a chave.",
         "runtimeDefaultOn": "Ativado por padrão em todas as tarefas deste computador",
         "runtimeDefaultOnDetail": "Em todas as tarefas deste computador, pode ler e ajustar o que é enviado ao modelo, incluindo o prompt do sistema e o histórico da conversa. Em caso de erro ou tempo esgotado, a solicitação é enviada sem alterações. Ele deixa de ser aplicado quando você desativa ou desinstala o plugin.",
         "agentErrand": "Criar tarefas, executar trabalho e ler resultados",
@@ -12654,8 +12691,10 @@
       "processExited": "Processo encerrado (código {{code}})",
       "processKilled": "Processo finalizado (sinal {{signal}})",
       "restart": "Reiniciar",
+      "capacityReached": "O limite de terminais em execução foi atingido. Feche um terminal em execução e tente novamente.",
       "shellNotFound": "Shell não encontrado: {{detail}}",
       "spawnFailed": "Falha ao iniciar o terminal: {{detail}}",
+      "restoreFailed": "Não foi possível restaurar a saída do terminal.",
       "remoteUnavailableTitle": "Indisponível para sessões remotas",
       "remoteUnavailableDescription": "O terminal está disponível no momento apenas para sessões em execução neste dispositivo."
     },
@@ -15004,6 +15043,7 @@
       "switchDescription": "A partir de agora, {{name}} será executado em “{{device}}”, junto com o histórico de conversa. Diretórios de trabalho, conexões e arquivos locais permanecem nos computadores onde estão.",
       "switchAction": "Mover para “{{device}}”",
       "switched": "{{name}} agora funciona em “{{device}}”",
+      "operationResultUnknown": "Não foi possível confirmar o resultado. Atualize o status do parceiro antes de tentar novamente.",
       "switchConflict": "O computador principal de {{name}} já mudou, por isso a transferência não foi feita",
       "switchOffline": "Não foi possível conectar. O computador principal de {{name}} não mudou",
       "switchFailed": "Não foi possível transferir {{name}} para “{{device}}”",
@@ -15058,6 +15098,30 @@
         "backupFailed": "Não foi possível salvar uma cópia do perfil original. A correção não foi aplicada. Verifique o espaço livre e tente novamente.",
         "saveFailed": "O companheiro ainda não foi restaurado. Suas alterações continuam aqui; tente novamente.",
         "reload": "Recarregar"
+      },
+      "sync": {
+        "label": "Sincronização na nuvem",
+        "onHint": "Guarda uma cópia das conversas, do perfil e das memórias na nuvem para continuar em outro computador ou quando este estiver offline",
+        "offHint": "Funciona só neste computador. Conversas e perfil nunca passam pela nuvem",
+        "clearing": "Só neste computador · Apagando o que ficou na nuvem…",
+        "cleared": "Só neste computador · O que ficou na nuvem foi apagado",
+        "clearAction": "Apagar o que ficou na nuvem",
+        "offTitle": "Desativar a sincronização na nuvem de “{{name}}”?",
+        "offDescription": "{{name}} vai funcionar só neste computador. Conversas, perfil, memórias e habilidades deixam de ser enviados; seus outros dispositivos o acessam pela conexão entre dispositivos.",
+        "offDescriptionClear": "{{name}} vai funcionar só neste computador. Conversas, perfil, memórias e habilidades deixam de ser enviados; seus outros dispositivos o acessam pela conexão entre dispositivos. Os arquivos anexados às mensagens só serão removidos por completo quando o servidor permitir.",
+        "offLimits": "Enquanto estiver desativada, {{name}} não pode entrar em chats em grupo nem mudar de computador, e seus outros dispositivos não o veem quando este computador estiver offline.",
+        "offClear": "Apagar também as conversas e o perfil que já estão na nuvem",
+        "offConfirm": "Desativar",
+        "onTitle": "Ativar a sincronização na nuvem de “{{name}}”?",
+        "onDescription": "Perfil, memórias e habilidades são enviados de novo. Só as conversas a partir de agora são sincronizadas.",
+        "onConfirm": "Ativar",
+        "clearTitle": "Apagar o que a nuvem guardou de “{{name}}”?",
+        "clearDescription": "Apaga as conversas, o perfil, as memórias e as habilidades guardados na nuvem. Os registros deste computador continuam. Os arquivos anexados às mensagens só serão removidos por completo quando o servidor permitir.",
+        "clearConfirm": "Apagar",
+        "notHere": "A sincronização na nuvem só pode ser alterada no computador em que {{name}} funciona",
+        "offline": "Não foi possível conectar à nuvem. Tente novamente mais tarde",
+        "stillClearing": "Ainda apagando o que ficou na nuvem. Ative a sincronização de novo quando terminar",
+        "failed": "Não foi possível alterar a sincronização na nuvem de {{name}}. Tente novamente mais tarde"
       }
     },
     "market": {
@@ -16286,6 +16350,7 @@
         },
         "agent": {
           "completedNoText": "✅ Pronto (o Agent não disse nada neste turno)",
+          "deliveryUnconfirmed": "Não foi possível confirmar a entrega no Feishu. O resultado permanece nesta tarefa. Verifique a conversa original e o comprovante de recebimento antes de reenviar.",
           "runtimeError": "⚠️ O Agent teve um problema: {{error}}",
           "sendInternalError": "❌ Erro interno: {{error}}",
           "apiKeyMissing": "⚠️ A Cindy AI Key ainda não foi configurada~\nConecte o Cindy AI no app desktop, em Configurações → Provedores, e depois me chame de novo",
@@ -18336,6 +18401,7 @@
       "sharedTurnBusy": "A mensagem não foi enviada. O computador que executa o Agent ainda está processando a mensagem anterior. Tente novamente em instantes.",
       "sharedTurnStopped": "A mensagem não foi enviada. O computador que executa o Agent a interrompeu antes do envio.",
       "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
+      "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "Sua mensagem não foi enviada. Selecione “Tentar novamente” para enviá-la sem alterações. Uma nova mensagem substituirá a anterior.",
       "retryTitle": "Reenviar a última mensagem",
@@ -19580,6 +19646,14 @@
       "untitled": "Tarefa sem título",
       "startedOne": "Iniciada",
       "handedToOne": "Repassada a",
+      "orcaHandedTo": "Atribuído a",
+      "orcaSeparator": ", ",
+      "orcaAnd": " e ",
+      "orcaUnnamed_one": "{{count}} Worker sem nome",
+      "orcaUnnamed_many": "{{count}} Workers sem nome",
+      "orcaUnnamed_other": "{{count}} Workers sem nome",
+      "orcaMore": "{{count}} Workers no total",
+      "orcaCollapse": "Mostrar menos",
       "status": {
         "running": "Em execução",
         "needsAction": "Aguardando você",
@@ -19741,7 +19815,19 @@
       "costHint": "Uma janela maior comporta mais conteúdo e pode custar mais.",
       "technical": "Detalhes técnicos",
       "auto": "Compactação automática",
-      "autoHelp": "O Codex compacta o contexto automaticamente perto do limite de compactação."
+      "autoHelp": "O Codex compacta o contexto automaticamente perto do limite de compactação.",
+      "breakdownTitle": "Distribuição",
+      "breakdownEstimated": "Estimado",
+      "breakdownTopItems": "Principais itens",
+      "breakdownNote": "Os valores por categoria e os principais itens são estimados a partir do histórico local. O total de tokens é informado pelo runtime do modelo.",
+      "breakdownCategoryUser": "Usuário",
+      "breakdownCategoryAssistant": "Assistente",
+      "breakdownCategoryTools": "Ferramentas",
+      "breakdownCategoryMedia": "Mídia",
+      "breakdownCategoryUnattributed": "Não atribuído",
+      "breakdownTruncatedBadge": "Truncado",
+      "breakdownTruncatedNote": "Algumas saídas de ferramentas salvas foram truncadas e são estimadas parcialmente; o uso restante em execução é exibido em Não atribuído.",
+      "breakdownJumpHint": "Ir para a mensagem no chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Janela de contexto da tarefa",
@@ -19809,7 +19895,9 @@
         "version-mismatch": "A versão do protocolo não corresponde à do servidor — atualize o aplicativo e tente novamente",
         "unstable": "Este computador perde e restabelece a conexão repetidamente, então as ações remotas podem continuar excedendo o tempo limite — verifique a rede ou reinicie o Cindy e tente novamente",
         "agent-net-relay-down": "Este computador não consegue acessar o relay do Agent-Net e está reconectando. As ações remotas falham se o outro computador não estiver conectado diretamente"
-      }
+      },
+      "identityUntrusted": "Este dispositivo falhou na verificação de identidade do Agent-Net e a sincronização foi pausada — entre novamente no Agent-Net nesse dispositivo",
+      "openRemoteSettings": "Abrir configurações"
     },
     "common": {
       "openFolderFailed": "Falha ao abrir pasta",
@@ -20004,7 +20092,8 @@
         "menuTrigger": "Escopo da sessão",
         "selectedCount_one": "{{count}} dispositivo",
         "selectedCount_other": "{{count}} dispositivos",
-        "selectedCount_many": "{{count}} dispositivos"
+        "selectedCount_many": "{{count}} dispositivos",
+        "tasksIdentityUntrusted": "{{device}} falhou na verificação de identidade do Agent-Net e a conexão foi recusada. Entre novamente no Agent-Net em Conexão remota nesse dispositivo."
       },
       "pinned": "Fixadas",
       "pinnedToggleExpand": "Expandir fixados",
@@ -20423,7 +20512,6 @@
         "moveToProjectFailed": "Falha ao mover para o projeto",
         "moveToDialogueDone": "Movida para Conversa",
         "moveToDialogueFailed": "Falha ao mover para Conversa",
-        "moveToProjectRunningBlocked": "Esta sessão está em execução. Mova-a quando terminar.",
         "moveToProjectAttachedBlocked": "Esta sessão está sendo controlada remotamente. Mova-a quando o controle terminar.",
         "moveToProjectRemoteUnsupported": "Ainda não é possível mover sessões remotas",
         "moveToProjectWorktreeBlocked": "O diretório de trabalho desta sessão é um worktree, então ainda não é possível movê-la para outro projeto",
@@ -21242,6 +21330,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Desconhecido",
     "off": "Desativado",
     "minimal": "Mínimo",
     "low": "Baixo",
@@ -23783,7 +23872,8 @@
       "remoteDirLabel": "Pasta em {{device}}",
       "remoteDirChat": "Conversa",
       "remoteDirPath": "Especificar pasta",
-      "remoteDirChatHint": "Crie uma sessão de conversa em {{device}} sem vinculá-la a um projeto.",
+      "remoteDirChatHint": "O Worker usará um novo diretório próprio em {{device}}, sem alterar nenhum projeto.",
+      "remoteDirProjectHint": "O Worker fará alterações diretamente em {{project}} em {{device}}. Ainda não é possível criar uma nova worktree para o Worker em outro computador.",
       "remoteDirPathHint": "Verificado em {{device}}. Se não existir, a criação falhará; uma pasta neste computador nunca será usada no lugar.",
       "remoteDirInvalid": "Insira um caminho absoluto em {{device}}.",
       "errors": {
@@ -27223,7 +27313,32 @@
     "keepEditing": "Continuar editando",
     "discard": "Descartar",
     "colors": {
-      "default": "Padrão (seguir tema)"
+      "default": "Padrão (seguir tema)",
+      "soft": "Suaves",
+      "vivid": "Vivas",
+      "gradient": "Gradiente",
+      "peach": "Pêssego",
+      "apricot": "Damasco",
+      "butter": "Manteiga",
+      "lime": "Lima",
+      "mint": "Menta",
+      "aqua": "Água",
+      "sky": "Céu",
+      "periwinkle": "Pervinca",
+      "lilac": "Lilás",
+      "orchid": "Orquídea",
+      "sakura": "Sakura",
+      "rosy": "Rosado",
+      "gradient-sunset": "Pôr do sol",
+      "gradient-glow": "Crepúsculo",
+      "gradient-grape": "Uva",
+      "gradient-ocean": "Oceano",
+      "gradient-forest": "Floresta",
+      "gradient-lime": "Lima",
+      "gradient-rainbow": "Arco-íris",
+      "gradient-holo": "Holográfico",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Diretórios do projeto",
     "directoriesHint": "Aplica-se a todas as tarefas deste projeto a partir do próximo turno. Os diretórios específicos de cada tarefa são mantidos.",

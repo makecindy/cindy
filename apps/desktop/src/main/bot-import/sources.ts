@@ -56,8 +56,6 @@ async function config(root: string, file: string, budget = createImportBudget(),
     }
     catch (error) { if (error instanceof CompanionImportError) throw error; throw new CompanionImportError('SOURCE_CONFIG_INVALID'); }
   };
-  // Cache completed parses only: concurrent include branches must still walk
-  // their ancestry to reject cycles rather than await each other's promises.
   const values = await load();
   cache?.set(key, values);
   return values;
@@ -81,7 +79,6 @@ function agentRows(config: Record<string, unknown>): Record<string, unknown>[] {
   return [{ id: 'main', default: true }];
 }
 
-/** Only installed default roots are discovered. Custom locations require a host folder grant. */
 export async function discoverImportSources(deps: SourceReaderDeps, reader = createImportSourceReader(deps)): Promise<ImportSource[]> {
   const results: ImportSource[] = [];
   const hermesRoot = sourcePath(deps.home, deps.env.HERMES_HOME || path.join(deps.home, '.hermes'), deps.home);
@@ -97,7 +94,6 @@ export async function discoverImportSources(deps: SourceReaderDeps, reader = cre
   }
   const clawRoot = sourcePath(deps.home, deps.env.OPENCLAW_STATE_DIR || path.join(deps.home, '.openclaw'), deps.home);
   const configFile = sourcePath(deps.home, deps.env.OPENCLAW_CONFIG_PATH || path.join(clawRoot, 'openclaw.json'), clawRoot);
-  // An explicitly configured external config is itself a trusted discovery root, not a renderer path.
   if (await reader.readText(path.dirname(configFile), configFile) !== undefined) {
     const values = await reader.readConfig(path.dirname(configFile), configFile);
     const defaults = object(object(values.agents).defaults);
@@ -160,7 +156,6 @@ async function sourceEnvironment(source: ImportSource, values: Record<string, un
   return { ...dotenv, ...scalarEnv(envConfig), ...scalarEnv(envConfig.vars) };
 }
 
-/** `bots`: messaging bots become their own category for controllers that can show it; otherwise legacy connections. */
 async function connections(items: ImportItem[], source: ImportSource, values: Record<string, unknown>, deps: SourceReaderDeps, budget: ImportReadBudget, readText = optionalText, bots = false) {
   const env = await sourceEnvironment(source, values, budget, readText);
   for (const [name, value] of Object.entries(env)) {
@@ -168,9 +163,6 @@ async function connections(items: ImportItem[], source: ImportSource, values: Re
   }
   const servers = object(values.mcp_servers ?? values.mcpServers ?? object(values.mcp).servers);
   for (const [name, raw] of Object.entries(servers)) {
-    // References resolve only from source entries, never Cindy's process environment.
-    // Keep placeholders until selection is final. Otherwise deselecting an env item
-    // would still copy its expanded secret inside an independently selected MCP.
     const references = new Set<string>();
     JSON.stringify(raw).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, key: string) => { references.add(key); return ''; });
     const record = object(raw);
@@ -181,8 +173,6 @@ async function connections(items: ImportItem[], source: ImportSource, values: Re
       if (record.cwd !== undefined && (typeof record.cwd !== 'string' || !record.cwd.trim() || record.cwd.includes('\0')))
         throw new CompanionImportError('SOURCE_CONFIG_INVALID');
       const rawCwd = string(record.cwd) || source.workspace;
-      // Do not expand an unselected env value into the private connection. A
-      // leading reference may become absolute, so anchor it only after selection.
       cwd = rawCwd.includes('${')
         ? rawCwd.startsWith('~/') ? path.join(deps.home, rawCwd.slice(2)) : rawCwd
         : sourcePath(deps.home, rawCwd, source.workspace);
@@ -194,8 +184,6 @@ async function connections(items: ImportItem[], source: ImportSource, values: Re
   }
   if (bots) pushBotItems(items, await sourceBots(source, values, env, deps, budget, readText), env);
   else await legacyImBots(items, source, values, env, deps, budget, readText);
-  // Keep native auth metadata without exposing its contents or inventing a refresh protocol.
-  // API keys have a direct environment equivalent; provider OAuth needs its native refresh adapter.
   const authFiles = source.kind === 'hermes' ? ['auth.json'] : [`agents/${source.agentId}/agent/auth-profiles.json`];
   for (const name of authFiles) {
     const raw = await readText(source.root, path.join(source.root, name), budget);
@@ -216,7 +204,6 @@ async function connections(items: ImportItem[], source: ImportSource, values: Re
   }
 }
 
-/** Telegram / Discord as `connections` for controllers without the bots category; no source stop. */
 async function legacyImBots(items: ImportItem[], source: ImportSource, values: Record<string, unknown>, env: Record<string, string>, deps: SourceReaderDeps, budget: ImportReadBudget, readText = optionalText) {
   const channels = object(values.channels);
   const ownerAllowFrom = listOf(object(values.commands).ownerAllowFrom);
@@ -230,16 +217,12 @@ async function legacyImBots(items: ImportItem[], source: ImportSource, values: R
       const file = sourcePath(deps.home, settings.tokenFile, source.root);
       token = (await readText(path.dirname(file), file, budget))?.trim() ?? '';
     }
-    // Owner: Hermes TELEGRAM_ALLOWED_USERS; OpenClaw commands.ownerAllowFrom (telegram:<id>), then the
-    // account's effective allowFrom (an omitted account list inherits channels.telegram.allowFrom).
     const ownerUserId = source.kind === 'hermes'
       ? singleUserId(listOf(env.TELEGRAM_ALLOWED_USERS), [], TELEGRAM_USER_ID)
       : singleUserId(ownerAllowFrom.filter(entry => /^telegram:/i.test(String(entry))), ['telegram:'], TELEGRAM_USER_ID)
         ?? singleUserId(listOf(settings.allowFrom ?? telegram.allowFrom), ['telegram:', 'tg:'], TELEGRAM_USER_ID);
     if (token) items.push({ view: { id: entryId('telegram', account), name: `Telegram · ${account}`, category: 'connections', selected: true, dependsOn: references.map(key => entryId('env', key)) }, envDependencies: { names: references, entries: [] }, credential: { format: 'telegram', value: { token, account, ...(ownerUserId ? { ownerUserId } : {}) } } });
   }
-  // Discord: OpenClaw channels.discord[.accounts.*].token (plain string or env SecretRef; DISCORD_BOT_TOKEN
-  // is the default-account fallback once a channels.discord block exists); Hermes DISCORD_BOT_TOKEN.
   const discord = object(channels.discord);
   const discordAccounts = Object.keys(object(discord.accounts)).length ? object(discord.accounts) : { default: discord };
   for (const [account, raw] of Object.entries(discordAccounts)) {
@@ -249,8 +232,6 @@ async function legacyImBots(items: ImportItem[], source: ImportSource, values: R
       && (source.kind === 'hermes' || Object.hasOwn(channels, 'discord'))) token = '${DISCORD_BOT_TOKEN}';
     if (!token) continue;
     const references = [...token.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map(match => match[1]!);
-    // Owner: Hermes DISCORD_ALLOWED_USERS; OpenClaw commands.ownerAllowFrom (discord:<id>), then the
-    // first set of allowFrom / legacy dm.allowFrom on the account, then on channels.discord.
     const inherited = [settings.allowFrom, object(settings.dm).allowFrom, discord.allowFrom, object(discord.dm).allowFrom].find(value => value !== undefined);
     const ownerUserId = source.kind === 'hermes'
       ? singleUserId(listOf(env.DISCORD_ALLOWED_USERS), [], DISCORD_USER_ID)
@@ -263,14 +244,12 @@ async function legacyImBots(items: ImportItem[], source: ImportSource, values: R
 const TELEGRAM_USER_ID = /^\d{4,20}$/;
 const DISCORD_USER_ID = /^\d{17,20}$/;
 
-/** Allowlists are arrays in OpenClaw config and comma-separated strings in Hermes env. */
 function listOf(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
   if (typeof value === 'string') return value.split(',');
   return [];
 }
 
-/** Only a single explicit user ID is an owner. Wildcards, access groups and multi-user lists are not guessed. */
 function singleUserId(entries: unknown[], prefixes: string[], pattern: RegExp): string | undefined {
   const ids = new Set<string>();
   for (const entry of entries) {
@@ -282,7 +261,6 @@ function singleUserId(entries: unknown[], prefixes: string[], pattern: RegExp): 
   return ids.size === 1 ? [...ids][0] : undefined;
 }
 
-/** A plain token, or an OpenClaw env SecretRef kept as a source reference until selection. */
 function secretReference(value: unknown): string {
   if (typeof value === 'string') return value.trim();
   const ref = object(value);
@@ -301,19 +279,15 @@ interface SourceBot {
   platform: CompanionImportBotPlatform;
   account: string;
   name: string;
-  /** Platform credential fields; values may still be `${VAR}` source references. */
   credential: Record<string, string>;
   service?: 'feishu' | 'lark';
   enabled: boolean;
   enabledPath: string[];
   owner?: string;
-  /** Allowed users when no single owner is evident. */
   ownerCandidates?: string[];
-  /** Other agents also route through this bot: stopping it affects them, so it is not preselected. */
   shared?: boolean;
 }
 
-/** Distinct IDs only; wildcards, access groups and malformed entries are never owners. */
 function userIds(entries: unknown[], prefixes: string[], pattern: RegExp): string[] {
   const ids = new Set<string>();
   for (const entry of entries) {
@@ -325,7 +299,6 @@ function userIds(entries: unknown[], prefixes: string[], pattern: RegExp): strin
   return [...ids];
 }
 
-/** Single allowed user; else the allowed user that is the home chat; else the only allowed admin. */
 function inferOwner(allowed: string[], home = '', admins: string[] = []): Pick<SourceBot, 'owner' | 'ownerCandidates'> {
   if (allowed.length === 1) return { owner: allowed[0] };
   if (home && allowed.includes(home)) return { owner: home };
@@ -347,7 +320,6 @@ function sourceBotName(source: ImportSource, account: string, ...names: unknown[
 
 function hermesBots(source: ImportSource, values: Record<string, unknown>, env: Record<string, string>): SourceBot[] {
   const platforms = object(values.platforms);
-  // Env wins over platforms.<name>.extra, as in Hermes' own env bridge.
   const value = (variable: string, fallback: unknown) => env[variable] ? `\${${variable}}` : secretReference(fallback);
   const bots: SourceBot[] = [];
   for (const platform of ['telegram', 'discord', 'feishu', 'wecom', 'dingtalk'] as const) {
@@ -372,7 +344,6 @@ function hermesBots(source: ImportSource, values: Record<string, unknown>, env: 
         : { appKey: value('DINGTALK_CLIENT_ID', extra.client_id), appSecret: value('DINGTALK_CLIENT_SECRET', extra.client_secret) };
     if (Object.values(fields).some(field => !field)) continue;
     const domain = string(env.FEISHU_DOMAIN) || string(extra.domain);
-    // Feishu: open_id admins; WeCom / DingTalk: explicit allowed users.
     const owners = platform === 'feishu' ? userIds(listOf(extra.admins), [], /^ou_[A-Za-z0-9_-]{1,128}$/) : allowed(PLAIN_USER_ID);
     bots.push({ platform, account: 'default', name: sourceBotName(source, 'default', platform === 'feishu' ? env.FEISHU_BOT_NAME : '', extra.bot_name, block.name),
       credential: fields, ...(platform === 'feishu' ? { service: /lark/i.test(domain) ? 'lark' as const : 'feishu' as const } : {}),
@@ -381,7 +352,6 @@ function hermesBots(source: ImportSource, values: Record<string, unknown>, env: 
   return bots;
 }
 
-/** OpenClaw route bindings: the agent a bot account delivers to, and whether other agents share it. */
 function openclawRoute(values: Record<string, unknown>, platform: string, account: string, defaultAccount: string, groups: unknown): { agent: string; shared: boolean } {
   const rows = agentRows(values);
   const fallback = string((rows.find(row => row.default === true) ?? rows[0])?.id) || 'main';
@@ -389,7 +359,6 @@ function openclawRoute(values: Record<string, unknown>, platform: string, accoun
     .filter(binding => (binding.type ?? 'route') === 'route' && string(object(binding.match).channel).toLowerCase() === platform)
     .filter(binding => {
       const id = object(binding.match).accountId;
-      // An omitted accountId matches only the default account; "*" matches every account.
       return id === '*' || (id === undefined ? account === defaultAccount : String(id) === account);
     });
   const wide = bindings.filter(binding => Object.keys(object(binding.match)).every(key => key === 'channel' || key === 'accountId'));
@@ -411,7 +380,6 @@ async function openclawBots(source: ImportSource, values: Record<string, unknown
     const defaultAccount = string(channel.defaultAccount) || 'default';
     const { accounts: _accounts, defaultAccount: _default, ...base } = channel;
     for (const account of multi ? Object.keys(configured) : ['default']) {
-      // Same inheritance as OpenClaw: authored account fields override channel defaults.
       const own = multi ? object(configured[account]) : {};
       const merged = { ...base, ...own };
       const route = openclawRoute(values, platform, account, defaultAccount, merged.groups);
@@ -432,7 +400,6 @@ async function openclawBots(source: ImportSource, values: Record<string, unknown
         continue;
       }
       let token = platform === 'telegram' ? '' : secretReference(merged.token);
-      // Telegram: account tokenFile / botToken, then the channel's (OpenClaw's own resolution order).
       if (platform === 'telegram') for (const [tokenFile, value] of [[own.tokenFile, own.botToken], [channel.tokenFile, channel.botToken]]) {
         if (typeof tokenFile === 'string' && tokenFile.trim()) {
           const file = sourcePath(deps.home, tokenFile, source.root);
@@ -455,17 +422,10 @@ async function openclawBots(source: ImportSource, values: Record<string, unknown
   return bots;
 }
 
-/** WeCom / DingTalk on OpenClaw are external plugins with no published config shape; they are not guessed. */
 async function sourceBots(source: ImportSource, values: Record<string, unknown>, env: Record<string, string>, deps: SourceReaderDeps, budget: ImportReadBudget, readText = optionalText, allAgents = false): Promise<SourceBot[]> {
   return source.kind === 'hermes' ? hermesBots(source, values, env) : openclawBots(source, values, env, deps, budget, readText, allAgents);
 }
 
-/**
- * One entry per bot; an ambiguous owner offers up to five exclusive alternatives, none preselected.
- * Every platform needs a known owner: the companion would otherwise adopt whoever messages it first.
- * A bot carries its own credential: references the source environment defines are resolved here,
- * so importing the bot never also requires selecting its token under connections.
- */
 function pushBotItems(items: ImportItem[], bots: SourceBot[], env: Record<string, string> = {}) {
   for (const original of bots) {
     const credential = Object.fromEntries(Object.entries(original.credential).map(([field, value]) =>
@@ -492,13 +452,11 @@ function pushBotItems(items: ImportItem[], bots: SourceBot[], env: Record<string
 
 const BOT_IDENTITY_FIELDS = ['token', 'appId', 'wecomBotId', 'appKey'] as const;
 
-/** The platform identity (token / app ID / bot ID) of one bot credential. */
 export function importBotIdentity(credential: unknown): string {
   const value = object(credential);
   return BOT_IDENTITY_FIELDS.map(field => string(value[field])).find(Boolean) ?? '';
 }
 
-/** The bot's current identity in its source, re-read with the source's own environment; '' when it is gone or routed elsewhere. */
 export async function readImportSourceBotIdentity(source: ImportSource, bot: NonNullable<ImportItem['bot']>, deps: SourceReaderDeps): Promise<string> {
   const budget = createImportBudget();
   const values = await config(path.dirname(source.configFile), source.configFile, budget);
@@ -510,7 +468,6 @@ export async function readImportSourceBotIdentity(source: ImportSource, bot: Non
     [field, value.replace(REFERENCE, (match, name: string) => Object.hasOwn(env, name) ? env[name]! : match)])));
 }
 
-/** Current source switch for one imported bot, re-read from its native config. */
 export async function readImportSourceBot(source: ImportSource, bot: NonNullable<ImportItem['bot']>): Promise<{ enabled: boolean; present: boolean; value?: unknown }> {
   const values = await config(path.dirname(source.configFile), source.configFile, createImportBudget());
   let parent: Record<string, unknown> = values;
@@ -529,13 +486,10 @@ function sourceConfiguration(items: ImportItem[], source: ImportSource, values: 
   if (nativeModel) items.push({ view: { id: entryId('configuration', 'model'), name: 'model', category: 'connections', selected: true, issues: ['AUTOMATION_MODEL_NEEDS_MAPPING'] }, credential: { format: 'source-model', value: nativeModel } });
 }
 
-/** One discovery request shares a small metadata budget/cache. Never read cron,
- * memory, portraits or skill trees until the user chooses a source for preview. */
 export function createImportSourceReader(deps: SourceReaderDeps, budget = createImportBudget(4 * 1024 * 1024)) {
   const texts = new Map<string, Promise<string | undefined>>();
   const configs = new Map<string, Record<string, unknown>>();
   const readText: typeof optionalText = (root, file) => {
-    // Include the trust root: a cached read must not bypass a narrower root fence.
     const key = JSON.stringify([root, file]);
     let pending = texts.get(key);
     if (!pending) { pending = optionalText(root, file, budget); texts.set(key, pending); }
@@ -546,8 +500,6 @@ export function createImportSourceReader(deps: SourceReaderDeps, budget = create
     if (source.kind === 'grok-bot') return {};
     const values = await readConfig(path.dirname(source.configFile), source.configFile);
     const items: ImportItem[] = [];
-    // Skill credential settings live in config; no manifest/resource read is
-    // needed to recognize their values, including unselected skills/API keys.
     for (const [slug, raw] of Object.entries(object(object(values.skills).entries))) {
       const settings = object(raw);
       items.push({ view: { id: entryId('skill', slug), category: 'skills', name: slug, selected: false },
@@ -555,7 +507,6 @@ export function createImportSourceReader(deps: SourceReaderDeps, budget = create
           ? { credential: { format: 'source-tools', value: { apiKey: settings.apiKey } } } : {}) });
     }
     await connections(items, source, values, deps, budget, readText);
-    // Mask every bot credential, including bots routed to other agents and platforms the legacy path skips.
     const env = await sourceEnvironment(source, values, budget, readText);
     pushBotItems(items, await sourceBots(source, values, env, deps, budget, readText, true), env);
     sourceConfiguration(items, source, values);
@@ -564,15 +515,11 @@ export function createImportSourceReader(deps: SourceReaderDeps, budget = create
   return { readText: (root: string, file: string) => readText(root, file, budget), readConfig, readRedactions, readName: async (source: ImportSource) => redactEnvironmentValues(source.name, await readRedactions(source)) };
 }
 
-/** Snapshot immutable bytes once, then give the client only a safe selection projection. */
 export async function inspectImportSource(source: ImportSource, deps: SourceReaderDeps, budget = createImportBudget(), options: { bots?: boolean } = {}): Promise<ImportSnapshot> {
   if (source.kind === 'grok-bot') return inspectGrokBotSource(source, deps.env, budget);
   const values = await config(path.dirname(source.configFile), source.configFile, budget);
   const items: ImportItem[] = [];
   const workspace = source.workspace;
-  // A memory-tree symlink cannot grant access to arbitrary account files. Only
-  // the source's explicitly configured document vault supplies external roots;
-  // do not infer trust from filenames, all PATH-like env values or Cindy's env.
   const envConfig = object(values.env);
   const sourceEnv = { ...parseEnv(await optionalText(source.root, path.join(source.root, '.env'), budget) ?? ''), ...scalarEnv(envConfig), ...scalarEnv(envConfig.vars) };
   const sharedDocumentRoots: string[] = [];
@@ -580,21 +527,18 @@ export async function inspectImportSource(source: ImportSource, deps: SourceRead
     try {
       const vault = await fs.realpath(sourcePath(deps.home, sourceEnv.OBSIDIAN_VAULT_PATH, source.root));
       if ((await fs.stat(vault)).isDirectory()) sharedDocumentRoots.push(vault);
-    } catch { /* An unavailable vault does not grant a fallback to another root. */ }
+    } catch { }
   }
   let jobs: Record<string, unknown>[];
   if (source.kind === 'hermes') {
     await document(items, source.root, 'SOUL.md', 'identity', 'personality', budget);
     await document(items, source.root, 'USER.md', 'user', 'memory', budget);
-    // Hermes-specific context files take precedence, rather than concatenating conflicting files.
     for (const filename of ['.hermes.md', 'HERMES.md']) {
       const before = items.length;
       await document(items, workspace, filename, 'instructions', 'personality', budget);
       if (items.length !== before) break;
     }
     await memoryDocuments(items, source.root, 'memories', budget, sharedDocumentRoots);
-    // Some installations keep their own archive alongside Hermes' built-in memories.
-    // Keep distinct paths/IDs; this does not redefine the upstream layout.
     await memoryDocuments(items, source.root, 'memory', budget, sharedDocumentRoots);
     await document(items, source.root, 'MEMORY.md', undefined, 'memory', budget);
     const raw = await optionalText(source.root, path.join(source.root, 'cron', 'jobs.json'), budget);
@@ -615,7 +559,6 @@ export async function inspectImportSource(source: ImportSource, deps: SourceRead
     const database = path.join(source.root, 'state', 'openclaw.sqlite');
     try {
       await fs.access(database);
-      // If the current DB is unreadable, do not fall back to a stale JSON backup.
       jobs = await deps.readCronDatabase({ database, storeKey, agentId: source.agentId, defaultAgent });
       budget.reserve(Buffer.byteLength(JSON.stringify(jobs)));
     } catch (error) {
@@ -628,7 +571,6 @@ export async function inspectImportSource(source: ImportSource, deps: SourceRead
   }
   const usedSkills = new Set(jobs.flatMap(job => [string(job.skill), ...(Array.isArray(job.skills) ? job.skills.map(string) : [])]).filter(Boolean));
   items.push(...await discoverImportSkills(source, values, deps.home, deps.env, budget));
-  // Credential alternatives must not deselect the skill that owns them.
   for (const item of [...items]) if (item.view.category === 'skills' && item.env && Object.keys(item.env).length) {
     const id = entryId('skill-env', item.view.id);
     items.push({ view: { id, category: 'connections', name: item.view.name, selected: true }, env: item.env });
@@ -668,7 +610,6 @@ export async function inspectImportSource(source: ImportSource, deps: SourceRead
       if (bytes.length < 1_500_000 && (/\.(png|jpe?g|webp)$/i.test(file))) avatarImageBase64 = bytes.toString('base64');
     } catch (error) {
       if (error instanceof CompanionImportError && ['SOURCE_SNAPSHOT_TOO_LARGE', 'SOURCE_TOO_MANY_FILES'].includes(error.code)) throw error;
-      // A stale source portrait falls back to the existing portrait picker.
     }
   }
   markImportEnvironmentChoices(items);

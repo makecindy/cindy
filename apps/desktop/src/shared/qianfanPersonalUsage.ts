@@ -2,7 +2,6 @@ import type { RoutingDescriptor } from '@cindy/model-providers';
 
 export const QIANFAN_PERSONAL_DASHBOARD = 'https://console.bce.baidu.com/qianfan/resource/token-plan';
 
-/** The shared pay-as-you-go endpoint does not identify a personal subscription. */
 export function isQianfanPersonalUsageRoute(route: Pick<RoutingDescriptor, 'upstream' | 'disabled'> | undefined): boolean {
   if (!route || route.disabled) return false;
   const url = URL.parse(route.upstream);

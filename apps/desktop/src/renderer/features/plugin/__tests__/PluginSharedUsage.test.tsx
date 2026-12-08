@@ -23,7 +23,6 @@ const shared = {
   usageStatistics: { usageCount: '10', usageCountLast7Days: '5', asOf: '2026-10-13T00:00:00Z' },
 } as PluginMarketItem;
 
-// Contract §4.3: scores arrive in the list DTO, including the zero/absent distinction.
 it('shows a score and real count from one rating, but hides zero or missing statistics', () => {
   const view = render(<PluginSharedUsage detail={{ ...shared, ratingStatistics: { average: 4, count: 1 } }} variant="list" />);
   expect(screen.getByText('4.0')).toBeTruthy();

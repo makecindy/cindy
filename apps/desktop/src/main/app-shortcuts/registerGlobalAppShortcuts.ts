@@ -20,8 +20,6 @@ export function registerGlobalAppShortcuts(
     ['region-screenshot', handlers.captureRegion],
   ] as const;
   const store = getAppShortcutStore();
-  // Indexed by accelerator so the candidate and the previous key can both
-  // remain reserved until the settings file has been atomically replaced.
   const registered = new Map<string, () => void>();
 
   function release(accelerator: string): void {
@@ -54,8 +52,6 @@ export function registerGlobalAppShortcuts(
       if (desired.has(accelerator)) failures.push(id);
       else desired.set(accelerator, { id, perform });
     }
-    // A batch can exchange two keys already owned by Cindy. Keep the OS reservations
-    // and switch their callbacks only when the new settings have been published.
     for (const accelerator of registered.keys()) {
       const action = desired.get(accelerator);
       if (action) registered.set(accelerator, action.perform);

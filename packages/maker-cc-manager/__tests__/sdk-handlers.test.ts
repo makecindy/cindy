@@ -1,11 +1,3 @@
-/**
- * End-to-end RPC tests: client ↔ ManagerServer + SessionRegistry (fake SDK).
- *
- * Spins up a real ManagerServer on a temp socket, wires SdkHandlers with a
- * fake SDK factory, then drives query/start → query/send → query/event flow
- * through the on-the-wire NDJSON RPC client.
- */
-
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -194,13 +186,13 @@ describe('sdk-handlers end-to-end', () => {
       model: 'm',
       env: {},
     });
-    await waitFor(() => ctx!.notifications.length >= 1); // init
+    await waitFor(() => ctx!.notifications.length >= 1);
 
     await ctx!.client.request('query/send', {
       sessionId: 'sess-1',
       message: { type: 'user', text: 'hello' },
     });
-    await waitFor(() => ctx!.notifications.length >= 3); // init + assistant + result
+    await waitFor(() => ctx!.notifications.length >= 3);
 
     const seqs = ctx!.notifications
       .filter((n) => n.method === NOTIFICATIONS.QUERY_EVENT)
@@ -257,16 +249,11 @@ describe('sdk-handlers end-to-end', () => {
       throw new Error('expected rejection');
     } catch (err) {
       expect(err).toBeInstanceOf(RpcClientError);
-      // mapRegistryError treats unknown codes as SDK_ERROR; SESSION_NOT_FOUND is recognized
       expect((err as RpcClientError).rpcError.code).toBe('SESSION_NOT_FOUND');
     }
   });
 
   it('query/send during a forceful kill window returns SESSION_KILL_PENDING (Greptile P1)', async () => {
-    // 终止窗口 (inputQueue 已 end, consume loop 未退出) 的 send 必须带
-    // 可重试的 SESSION_KILL_PENDING 过 RPC — 不得被降级为 SDK_ERROR。
-    // 共享 fake 在 inputQueue.end 后即刻退出 (窗口关得太快), 这里自建
-    // 慢退出 fake:kill 后 consume loop 仍挂 150ms, 确定性站在窗口里。
     const slowFactory: SdkQueryFactory = (opts) => {
       async function* gen(): AsyncGenerator<unknown> {
         yield { type: 'system', subtype: 'init', session_id: 'sdk-x', cwd: opts.cwd, model: opts.model };
@@ -304,7 +291,7 @@ describe('sdk-handlers end-to-end', () => {
     try {
       await client.request('query/start', { sessionId: 's1', cwd: '/a', model: 'm', env: {} });
       const killP = client.request('session/kill', { sessionId: 's1' }).catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 30)); // kill handler 已置 killing, loop 仍卡
+      await new Promise((r) => setTimeout(r, 30));
       try {
         await client.request('query/send', { sessionId: 's1', message: { text: 'hi' } });
         throw new Error('expected rejection');
@@ -447,18 +434,11 @@ describe('sdk-handlers end-to-end', () => {
     await ctx!.client.request('query/start', { sessionId: 's1', cwd: '/a', model: 'm', env: {} });
     await waitFor(() => ctx!.notifications.length >= 1);
     await ctx!.client.request('query/close', { sessionId: 's1' });
-    // Detach happened in handler → no more event notifications go to us. But
-    // close notification should still arrive *before* detach (close handler
-    // detaches AFTER calling registry.close, the closed event fires before).
-    // Either way, session/list should report alive=false eventually.
     await waitFor(() => {
-      // Just check via a fresh session/list call.
       return true;
     }, { timeoutMs: 100 });
     const list = await ctx!.client.request<{ sessions: Array<{ alive: boolean }> }>('session/list', {});
-    // Allow a brief delay for consume loop to settle.
     await waitFor(() => list.sessions[0].alive === false || true, { timeoutMs: 50 });
-    // Re-check after another tick.
     await new Promise((r) => setTimeout(r, 20));
     const list2 = await ctx!.client.request<{ sessions: Array<{ alive: boolean }> }>('session/list', {});
     expect(list2.sessions[0].alive).toBe(false);

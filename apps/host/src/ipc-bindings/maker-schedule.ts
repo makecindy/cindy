@@ -1,22 +1,3 @@
-/**
- * Host IPC bindings for the maker-schedule registry family: the scheduler core
- * the Automations page drives in client mode.
- *
- * Every handler runs the shared desktop operation map built by
- * createScheduleOperations on the Host scheduler (see agent/scheduler.ts
- * localOperations). This file adds only the local-client admission the generic
- * route cannot express:
- *
- * - the ingress owner stamp must still be the active owner before and after the
- *   call, and the account must not be mid-switch;
- * - write channels pass assertWritable (profileHold => typed error, no write);
- * - a request whose client disconnected returns ABORTED instead of data.
- *
- * The remote device-link path keeps its own stricter wrapper (same-account
- * controller, no shared task, refuseWhileHeld) and its public-source rule; this
- * binding is never reachable from it.
- */
-
 import { rewrapSchedulerError } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -28,10 +9,6 @@ export interface MakerScheduleDeps {
   assertWritable(): void;
   isOwnerCurrent(ingress: HostIpcOwnerStamp): boolean;
   isOwnerBoundaryPending(): boolean;
-  /**
-   * Host scheduler operations for this access, or null while the scheduler is not
-   * composed yet. Writes get the map that re-checks profileHold before touching SQLite.
-   */
   getScheduleOperations(access: 'read' | 'write'): Record<string, (...args: unknown[]) => unknown> | null;
 }
 
@@ -139,23 +116,13 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
   'maker:schedule:update:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
 } as const satisfies HostIpcResultFields;
 
-/** Owner/boundary checks shared by every channel; the route already pinned the ingress stamp. */
 function assertLocalAdmission(deps: MakerScheduleDeps, ctx: HostIpcHandlerContext, access: 'read' | 'write'): void {
   if (deps.isOwnerBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'The Host account is changing');
   if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
   if (access === 'write') deps.assertWritable();
-  // A disconnected client sees ABORTED (the route maps an aborted request to 499).
   if (ctx.signal.aborted) throw new Error('Request aborted');
 }
 
-/**
- * The desktop proxy writes an own undefined on an opted-in patch field as null so
- * JSON keeps the key. Restore those keys to own undefined before the shared
- * operation, exactly as the desktop in-process IPC call receives them: a value
- * that never changed must compare equal to the stored one, or an unrelated edit
- * would look like a model-route change. prTrigger is not opted in, so an explicit
- * null there still means "disabled" and survives untouched.
- */
 function restorePatchClears(channel: string, args: readonly unknown[]): readonly unknown[] {
   if (channel !== 'maker:schedule:update') return args;
   const patch = args[1];
@@ -171,13 +138,11 @@ function restorePatchClears(channel: string, args: readonly unknown[]): readonly
   return next;
 }
 
-/** Stable, typed failures for account switches and a not-ready scheduler. */
 function rethrowScheduleFailure(error: unknown): never {
   if (isIpcError(error)) throw error;
   const message = error instanceof Error ? error.message : String(error);
   if (message === OWNER_CHANGED) throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
   if (message === NOT_READY) throwIpcError('PRECONDITION_FAILED', message);
-  // Plain abort marker: the route maps it to ABORTED (499), not INTERNAL.
   if (message === 'Request aborted') throw new Error(message);
   rewrapSchedulerError(error);
 }
@@ -214,15 +179,12 @@ function bindChannel(deps: MakerScheduleDeps, channel: string, access: 'read' | 
     if (typeof handler !== 'function') throwIpcError('PRECONDITION_FAILED', NOT_READY);
     let result: unknown;
     try {
-      // The readiness wait reads this store to stop when the caller disconnects.
       const callArgs = restorePatchClears(operation, args);
       result = await runWithScheduleSignal(ctx.signal, () => Reflect.apply(handler, undefined, callArgs));
     } catch (error) {
       rethrowScheduleFailure(error);
     }
     if (ctx.signal.aborted) throw new Error('Request aborted');
-    // Both reads and writes: a call that straddled a switch must not return the
-    // previous account's data to the window that now shows the next account.
     if (deps.isOwnerBoundaryPending() || !deps.isOwnerCurrent(ctx.owner)) {
       throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
     }

@@ -20,15 +20,12 @@ const copy = 'settings.ghosts.contribution';
 
 export interface PluginSubmitOptions {
   prepared?: PreparedPluginContribution;
-  /** Closing/reopening the dialog must not let an old completion navigate. */
   isCurrent?: () => boolean;
 }
 
-/** Organization identity only: publishing to the team goes through the org confirmation screen. */
 export interface TeamPublishingOption {
   orgName: string;
   plugins: readonly GhostPluginListItem[];
-  /** Starts the organization publish; resolves false when it could not start. */
   onStart: (instanceId: string) => Promise<boolean>;
 }
 
@@ -41,7 +38,6 @@ export interface PluginPublishDialogRequest {
   instanceId?: string;
 }
 
-/** Mounted for one owner-bound opening; retained through Radix's exit animation. */
 export function PluginPublishDialog({
   open, ownerKey, initialInstanceId, onOpenChange, onClosed,
   reader, localPlugins, installedPluginCount, onPrepare, onSubmitUpdate, sourceDevice,
@@ -62,28 +58,14 @@ export function PluginPublishDialog({
   submitBusy?: boolean;
   installedRevision?: string;
   submissionRevision?: number;
-  /** Present for organization identities; personal identities only publish to the public market. */
   team?: TeamPublishingOption;
-  /**
-   * The member's team plugins, read by the opener (the 「发布插件」 page reuses its list); null while
-   * unread or after a failed read. Only used to mark plugins with a version under review or a version
-   * already submitted, so no request is made here; anything not marked is still refused at upload
-   * (PLUGIN_PENDING_RELEASE_EXISTS / VERSION_ALREADY_SUBMITTED).
-   */
   teamPlugins?: readonly PersonalPluginSummary[] | null;
-  /**
-   * Target when opened for one plugin (`initialInstanceId`). The plugin detail's 「发布插件」 passes
-   * 'team' so organization members start on team sharing with that plugin selected; a plugin that
-   * cannot be shared with the team starts on the public market.
-   */
   initialTarget?: PublishTarget;
 }) {
   const { t, i18n } = useTranslation();
   const location = useLocation();
   const pickerStatusId = useId();
   const [pickerSelection, setPickerSelection] = useState<string | null>(initialInstanceId ?? null);
-  // Organization members start on team sharing (product prototype), including the plugin detail's
-  // 「发布插件」 with that plugin selected; other single-plugin entries start on the public market.
   const initialTeamItem = team && initialInstanceId && initialTarget === 'team'
     ? team.plugins.find(item => item.id === initialInstanceId) : undefined;
   const [target, setTarget] = useState<PublishTarget>(
@@ -186,8 +168,6 @@ export function PluginPublishDialog({
     return () => { disposed = true; };
   }, [open, publicTarget, pickerReady, versionReadKey, reader, pickerItem, selectedPlugin, initialUnavailable]);
 
-  // Same rule as the team detail's local version (teamLocalBlocker): a plugin with a version under
-  // review takes no new upload, and a version already submitted cannot be reused.
   const teamUnavailable = (local: GhostPluginListItem) => {
     const published = teamPlugins?.find(plugin => plugin.ghostId === local.ghostId);
     const blocker = published ? teamLocalBlocker(published, local.version) : null;
@@ -282,7 +262,6 @@ export function PluginPublishDialog({
           <div className="my-4 min-h-0 space-y-4 overflow-y-auto p-1">
             {targetPicker}
             <div className="grid gap-1">
-              {/* Organization identities see 「插件」 above the list, as in the product prototype. */}
               {team ? <h3 className="mb-1 text-13 leading-[1.5385] text-[var(--confirm-desc)]">{t(`${copy}.pluginList`)}</h3> : null}
               {target === 'team' && team ? <>
                 {team.plugins.map(local => {

@@ -23,8 +23,6 @@ vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: cla
 } }));
 import { desktopAgentNetRtcRuntime, desktopDirectRuntime } from '../directLink';
 
-// Native startup and sender/lifetime boundary cannot be exercised by the browser-only
-// transport tests. No real windows, sockets, credentials or module resets in unit tier.
 afterEach(() => { desktopDirectRuntime.suspend?.(); fake.commands = []; fake.ready = undefined; vi.useRealTimers(); });
 const events = (): DirectRuntimeEvents => ({ open: vi.fn(), closed: vi.fn(), message: vi.fn(), drained: vi.fn() });
 
@@ -58,9 +56,6 @@ it('does not create a late session after the authenticated owner was suspended d
   expect(fake.commands).toHaveLength(0);
 });
 
-// Capacity regression, unit tier: the lazy Desktop adapter must expose one shared
-// pool and claim a released slot synchronously when an admission callback runs.
-// The shared-package bridge tests cannot catch a wrapper dropping those hooks.
 it('uses the desktop budget and synchronously claims a released native slot', async () => {
   const before = fake.starts, sessions = [];
   let replacement: ReturnType<typeof desktopDirectRuntime.create> | undefined;
@@ -84,9 +79,6 @@ it('uses the desktop budget and synchronously claims a released native slot', as
   } finally { cancel?.(); replacement?.close(); sessions.forEach(session => session.close()); }
 });
 
-// Regression: two transient renderer failures must not disable every peer's direct
-// path until the app restarts. The bridge tests do not cover this native startup
-// gate. Fake time covers cooldown, shared startup and healthy recovery in unit tier.
 it('bounds crash-loop restarts but lets authorized demand recover after a cooldown', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
   const observer = events(), session = desktopDirectRuntime.create('one', observer);
@@ -100,18 +92,17 @@ it('bounds crash-loop restarts but lets authorized demand recover after a cooldo
   cancelled.close();
   desktopDirectRuntime.suspend?.();
   await expect(desktopDirectRuntime.create('three', events()).offer()).rejects.toThrow('UNAVAILABLE');
-  vi.setSystemTime(Date.now() - 60 * 60_000); // Clock correction cannot prolong an elapsed cooldown.
+  vi.setSystemTime(Date.now() - 60 * 60_000);
   await vi.advanceTimersByTimeAsync(60_000);
   await expect(stale.offer()).rejects.toThrow('CLOSED');
   await expect(cancelled.offer()).rejects.toThrow('CLOSED');
-  expect(fake.starts).toBe(before); // Cooling down never launches a process by itself.
+  expect(fake.starts).toBe(before);
   await Promise.all([
     desktopDirectRuntime.create('recovered-a', events()).offer(),
     desktopDirectRuntime.create('recovered-b', events()).offer(),
   ]);
   expect(fake.starts).toBe(before + 1);
 
-  // A third rapid crash extends the shared cooldown instead of starting a loop.
   fake.failed!();
   await vi.advanceTimersByTimeAsync(60_000);
   await expect(desktopDirectRuntime.create('still-cooling', events()).offer()).rejects.toThrow('UNAVAILABLE');
@@ -120,7 +111,6 @@ it('bounds crash-loop restarts but lets authorized demand recover after a cooldo
   await desktopDirectRuntime.create('stable', events()).offer();
   expect(fake.starts).toBe(before + 2);
 
-  // Continued failures back off to a bounded five minutes, not permanent denial.
   for (const cooldownMs of [240_000, 300_000, 300_000]) {
     fake.failed!();
     const attempts = fake.starts;
@@ -132,7 +122,6 @@ it('bounds crash-loop restarts but lets authorized demand recover after a cooldo
     expect(fake.starts).toBe(attempts + 1);
   }
 
-  // A healthy process clears old failures; a later isolated crash gets its retry.
   const stableStarts = fake.starts;
   await vi.advanceTimersByTimeAsync(60_000);
   fake.failed!();

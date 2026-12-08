@@ -43,8 +43,6 @@ describe('renderOrcaLeadSystemPrompt', () => {
   });
 
   it('forbids substituting an Orca Worker for a subagent or improvising one', () => {
-    // Orca Worker 是 session 级协同者，subagent 是 agent 内部的一次性执行体；
-    // 两者不可互换，也不允许自己起进程冒充任一执行通道。
     const prompt = renderOrcaLeadSystemPrompt(null);
 
     expect(prompt).toContain('An Orca Worker is NEVER a substitute for a subagent.');
@@ -100,8 +98,6 @@ describe('renderOrcaLeadSystemPrompt', () => {
     );
   });
 
-  // 规则：orca-team-architecture.md「消息派发与 auto-bridge」1d；用户已批准的最小 system prompt 调整。
-  // 合批必须由宿主批次头触发，避免把单个 Worker 正文里偶然出现的 --- / 多个前缀误判成批次。
   it('processes host-marked auto-bridge batches in one turn', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
     expect(prompt).toContain('When a worker message starts with [Auto-bridged batch: <n> worker reports]');
@@ -160,8 +156,6 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).not.toContain('Before any dispatch, call get_workspace_info');
   });
 
-  // Lead dispatch contract: a new Worker needs decisions and constraints it cannot infer,
-  // but a follow-up in an existing Worker conversation need not restate known context.
   it('allows short follow-ups and supplies missing context for complex assignments in one message', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
     expect(prompt).toContain('State the task and expected outcome in one message.');
@@ -194,7 +188,6 @@ describe('renderOrcaLeadSystemPrompt', () => {
   });
 
   it('describes the worker report prefix with role and worker_id', () => {
-    // 与 formatAgentMessage 的 worker 前缀同步：改了任一侧都要改另一侧。
     const prompt = renderOrcaLeadSystemPrompt(null);
 
     expect(prompt).toContain(
@@ -214,27 +207,19 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).toContain(
       'if that Worker cannot take it, say so and let the user decide whether to reassign, wait, or have you do it',
     );
-    // 2026-12-07 fmfsaisai：禁令只约束「用户已指定 Worker / 明确不要 Lead 接手」。
-    // 10-25 是用户先要求 Lead 直接改崩溃、事后才纠正「这条交给 art」，无条件
-    // 「一行也不行」会与用户自己的直接指示冲突。
     expect(prompt).not.toContain('not even one line');
     expect(prompt).not.toContain('even while the worker is busy, stopped');
-    // 2026-12-07 fmfsaisai：按单状态裁决没有 main 案例，别再回来。
     expect(prompt).not.toContain('waiting, blocked, or no settling report yet');
     expect(prompt).not.toContain('closed, and the report is its final word');
-    // 投递细节由既有修正/中断/队列规则说明，2a 不重复列举（篇幅预算）。
     const rule = prompt.slice(
       prompt.indexOf('2a. When the user named a Worker'),
       prompt.indexOf('3. State the task and expected outcome'),
     );
     expect(rule).not.toContain('interrupt_worker');
-    // codex P2（2026-12-07）：send_to_worker 回复列出 other_queued_messages 时，
-    // 收尾段必须允许先对账排队单再结束，否则过期排队单会先跑。
     expect(prompt).toContain(
       'one listing other_queued_messages this order replaces or supplements needs that reconciliation, before you end',
     );
     expect(rule).not.toContain('other_queued_messages');
-    // 布局：2a 落在 rule 2 与 rule 3 之间，rule 1-4 既有文本不动。
     expect(prompt).toContain('1. Ask about a missing decision only when it changes the assignment.');
     expect(prompt).toContain('3. State the task and expected outcome in one message.');
     expect(prompt).toContain('4. If a worker explicitly asks you to reply via send_to_worker, do so.');
@@ -257,7 +242,6 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).not.toContain('target_session_id=worker-1');
   });
 
-  // 2026-12-02 回归：Lead 系统提示词需指引其按用户意图优先查看 custom_routes 并通过 model_group 派活/换模型。
   it('guides the Lead to discover custom_routes via list_available_models and pass model_group', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
     expect(prompt).toContain('list_available_models');
