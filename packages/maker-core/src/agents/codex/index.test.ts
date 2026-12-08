@@ -2572,6 +2572,69 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
+  it('keeps the BYOK request identity when a usage frame has no turn origin', async () => {
+    const requestModel = 'byok-openai-codex/gpt-6.1-sol';
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, method => method === Method.TurnStart ? { turn: { id: 'turn-1' } } : undefined);
+    const handle = await agent.startSession({ sessionId: 'byok-before-origin', providerId: 'byok-openai-codex',
+      model: requestModel, workingDir: '/repo', resolveUsagePriceVariant: () => ({ priceVariant: 'priority', model: 'gpt-6.1-sol' }) });
+    const handlers = host.getThreadHandlers()!;
+    const events: AgentEvent[] = [];
+    void (async () => { for await (const event of handle.events()) events.push(event); })();
+    handlers.turnStarted!({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-without-origin', status: 'completed' } });
+    handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
+    handlers.tokenUsageUpdated!({ threadId: 'start-thread-id', turnId: 'turn-without-origin', tokenUsage: {
+      total: { totalTokens: 35, inputTokens: 30, outputTokens: 5, cachedInputTokens: 10 },
+      last: { totalTokens: 35, inputTokens: 30, outputTokens: 5, cachedInputTokens: 10 },
+    } });
+    await waitForExpectation(() => expect(events.some(e => e.type === 'account_usage' &&
+      (e.data as { type?: string }).type === 'codex/usage_receipt')).toBe(true));
+    const receipt = events.find(e => e.type === 'account_usage' &&
+      (e.data as { type?: string }).type === 'codex/usage_receipt');
+    expect((receipt?.data as { usage: { segments: unknown[] } }).usage.segments)
+      .toEqual([expect.objectContaining({ model: 'gpt-6.1-sol', requestModel, priceVariant: 'priority' })]);
+    await handle.close();
+  });
+
+  it.each([
+    { providerId: 'byok-openai-codex', expectedModel: 'served-model' },
+    { providerId: 'openai', expectedModel: 'served-model' },
+  ])('prices $providerId subagent usage with its selected model identity', async ({ providerId, expectedModel }) => {
+    const childModel = providerId === 'openai' ? 'gpt-6.1-sol' : 'byok-openai-codex/gpt-6.1-sol';
+    const observedSubagentIdentities = { 'child-usage': { model: childModel } };
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, method => method === Method.TurnStart ? { turn: { id: 'turn-1' } } : undefined,
+      { observedSubagentIdentities });
+    const handle = await agent.startSession({ sessionId: `child-usage-${providerId}`, providerId,
+      model: childModel, workingDir: '/repo', resolveUsagePriceVariant: () => ({ priceVariant: 'priority', model: 'served-model' }) });
+    const handlers = host.getThreadHandlers()!;
+    const events: AgentEvent[] = [];
+    void (async () => { for await (const event of handle.events()) events.push(event); })();
+    const sending = handle.send({ type: 'user', content: 'hello' });
+    await waitForExpectation(() => expect(host.request.mock.calls.some(([m]) => m === Method.TurnStart)).toBe(true));
+    handlers.turnStarted!({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.descendantThreadStarted!({ thread: { id: 'child-usage', parentThreadId: 'start-thread-id', model: childModel } });
+    handlers.descendantNotification!('child-usage', 'turn/started', {
+      threadId: 'child-usage', turn: { id: 'child-turn' },
+    });
+    handlers.descendantNotification!('child-usage', 'thread/tokenUsage/updated', {
+      threadId: 'child-usage', turnId: 'child-turn', tokenUsage: {
+        total: { totalTokens: 35, inputTokens: 30, outputTokens: 5, cachedInputTokens: 10 },
+        last: { totalTokens: 35, inputTokens: 30, outputTokens: 5, cachedInputTokens: 10 },
+      },
+    });
+    await waitForExpectation(() => expect(events.some(e => e.type === 'account_usage' &&
+      (e.data as { type?: string }).type === 'codex/usage_receipt')).toBe(true));
+    const receipt = events.find(e => e.type === 'account_usage' &&
+      (e.data as { type?: string }).type === 'codex/usage_receipt');
+    expect((receipt?.data as { usage: { segments: unknown[] } }).usage.segments)
+      .toEqual([expect.objectContaining({ model: expectedModel, requestModel: childModel, priceVariant: 'priority', modelConfirmed: true })]);
+    handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
+    await sending;
+    await handle.close();
+  });
+
   it.skipIf(process.platform !== 'win32')('rejects Windows Review runtimes without a disableable native image reader', async () => {
     const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-review-old-windows-'));
     tempRoots.push(workingDir);
@@ -7598,6 +7661,44 @@ describe('CodexAgent fast mode service tier', () => {
       .toEqual([expect.objectContaining({ inputTokens: 20, outputTokens: 5, cacheReadTokens: 10, priceVariant,
         model: reportedModel ?? 'xai/grok-4.7', modelConfirmed: Boolean(reportedModel) })]);
     expect(handle.getFastMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it.each([
+    { providerId: 'byok-openai-codex', requestModel: 'byok-openai-codex/gpt-6.1-sol', responseModel: 'gpt-6.1-sol', expectedModel: 'gpt-6.1-sol' },
+    { providerId: 'byok-openai-codex', requestModel: 'byok-openai-codex/gpt-6.1-sol', responseModel: 'gpt-6.1-sol-2026-12-01', expectedModel: 'gpt-6.1-sol-2026-12-01' },
+    { providerId: 'openai', requestModel: 'gpt-6.1-sol', responseModel: 'gpt-6.1-sol-2026-12-01', expectedModel: 'gpt-6.1-sol-2026-12-01' },
+    { providerId: 'xd', requestModel: 'gpt-6.1-sol', responseModel: 'served-model', expectedModel: 'served-model' },
+  ])('keeps request and response models separate for $providerId', async ({ providerId, requestModel, responseModel, expectedModel }) => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, method => method === Method.TurnStart ? { turn: { id: 'turn-1' } } : undefined);
+    const handle = await agent.startSession({ sessionId: `usage-${providerId}`, providerId,
+      model: requestModel, workingDir: '/repo', resolveUsagePriceVariant: () => ({ priceVariant: 'priority', model: responseModel }) });
+    const handlers = host.getThreadHandlers()!;
+    const events: AgentEvent[] = [];
+    void (async () => { for await (const event of handle.events()) events.push(event); })();
+    const sending = handle.send({ type: 'user', content: 'hello' });
+    await waitForExpectation(() => expect(host.request.mock.calls.some(([m]) => m === Method.TurnStart)).toBe(true));
+    handlers.turnStarted!({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.tokenUsageUpdated!({ threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
+      total: { totalTokens: 35, inputTokens: 30, outputTokens: 5, cachedInputTokens: 10 },
+      last: { totalTokens: 35, inputTokens: 30, outputTokens: 5, cachedInputTokens: 10 },
+    } });
+    handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
+    await sending;
+    await waitForExpectation(() => expect(events.some(e => e.type === 'done')).toBe(true));
+    expect((events.find(e => e.type === 'done')?.data as { usage: { segments: unknown[] } }).usage.segments)
+      .toEqual([expect.objectContaining({ model: expectedModel, requestModel, priceVariant: 'priority' })]);
+    handlers.tokenUsageUpdated!({ threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
+      total: { totalTokens: 70, inputTokens: 60, outputTokens: 10, cachedInputTokens: 20 },
+      last: { totalTokens: 35, inputTokens: 30, outputTokens: 5, cachedInputTokens: 10 },
+    } });
+    await waitForExpectation(() => expect(events.some(e => e.type === 'account_usage' &&
+      (e.data as { type?: string }).type === 'codex/usage_receipt')).toBe(true));
+    const receipt = events.find(e => e.type === 'account_usage' &&
+      (e.data as { type?: string }).type === 'codex/usage_receipt');
+    expect((receipt?.data as { usage: { segments: unknown[] } }).usage.segments)
+      .toEqual([expect.objectContaining({ model: expectedModel, requestModel, priceVariant: 'priority' })]);
     await handle.close();
   });
 

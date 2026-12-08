@@ -47,6 +47,7 @@ import { describeRelaunchTurns } from '../../desktop/src/main/relaunchTurnFacts.
 import { listActiveClaudeBackgroundActivitySessions } from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { hasActivePiSubagentRuns, hasActivePiSubagentRunsSync } from '@cindy/maker-core/pi-subagent-runs';
 import { createHostGroupEntry } from './agent/group-entry.js';
+import { readHostCompanionDirectory } from './agent/companion-directory.js';
 import { createHostGroupChatRequest } from './agent/group-chat-request.js';
 import { createHostProviderSync } from './agent/provider-sync.js';
 import { createAccountPreferenceChanges } from '../../desktop/src/main/account-preferences/accountPreferencesCore.js';
@@ -242,6 +243,7 @@ import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
+import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { hostClaudeOAuthPorts } from './ipc-bindings/maker-provider-auth.js';
@@ -701,7 +703,10 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       queue: { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), releaseDesktopHold: () => inputQueue.releaseDesktopHold() },
       hold: message => {
         if (holdHostCompanionProfile({ holdForDesktop: inputQueue.holdForDesktop, isHeldForDesktop: inputQueue.isHeldForDesktop },
-          message, stopCompanionRuntime)) {
+          message, () => {
+            groupEntry?.stopExecution();
+            companionAssembly?.hold();
+          })) {
           hostWorktreeProvisioning?.onOwnerChanged();
         }
       },
@@ -2870,16 +2875,27 @@ const hostProviderSettings = {
   },
 };
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
+const ownerLocations = { profileDir, homeDir: os.homedir(), appDataDir: getAppDataDir(), getAccountUser: () => projectAuthState().user };
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
+const companionCloudReads = createHostCompanionCloudReadPort({
+  runtime: () => companionAssembly?.cloudReads() ?? null,
+  readAuthority: () => companionAssembly?.readAuthority(),
+  captureWriteReplyScope: () => companionAssembly?.captureWriteReplyScope() ?? (() => false),
+  assertWritable: assertHostIpcWritable,
+  readOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
+  holdGeneration: taskWriteAdmission.profileHoldGeneration,
+});
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   canPublishSkillhub,
+  companionCloudReads: () => companionCloudReads,
   imBindings: {
     readOwner: readSessionOwnerStamp,
     readDisplayName: () => projectAuthState().user?.name ?? null,
     getImBindingWrites: () => telegram?.bindingWrites,
   },
   remoteSsh: { getSshRuntime: () => hostSsh },
+  ownerLocationResets: () => ({ ...ownerLocations, ...taskWriteAdmission }),
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
@@ -2940,6 +2956,7 @@ const hostAssemblyContext = createHostAssemblyContext({
       ? claudeStartupProbe.done : undefined,
   },
   agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
+  getGhostsIpcService: () => ghostsIpcService,
 });
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -2961,7 +2978,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       token: () => currentSessionToken,
       baseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
     },
-    ownerLocations: { profileDir, homeDir: os.homedir(), appDataDir: getAppDataDir(), getAccountUser: () => projectAuthState().user },
+    ownerLocations,
     readDesktopGroups: () => groupEntry?.listDesktopGroups(),
     readHarnessVersion: createHostHarnessVersionReader({
       binaries: harnessBinaries, isRuntimeReady: () => runtime.state === 'ready' && agentGraph !== null,
@@ -3002,7 +3019,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
-    getGhostsIpcService: () => ghostsIpcService,
     botDirectory,
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {
@@ -4920,6 +4936,14 @@ function startDeviceLink(): void {
     coordination: {
       listDevices: async () => await deviceLink?.listCompanionDevices() ?? [],
       receiveVersion: async id => await deviceLink?.getCompanionReceiveVersion(id) ?? 0,
+      homeLink: {
+        version: async id => await deviceLink?.companionHomeLink.version(id) ?? 0,
+        targets: async (id, botId) => {
+          const link = deviceLink?.companionHomeLink;
+          if (!link) throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
+          return link.targets(id, botId);
+        },
+      },
       async uploadAvatar(image, assertCurrent) {
         assertCurrent();
         const base = chatEndpoints(chatRealm()).ossApiBaseUrl;
@@ -4935,10 +4959,17 @@ function startDeviceLink(): void {
         return result.publicUrl;
       },
     },
+    handOver: (...args) => {
+      const link = deviceLink?.companionHomeLink;
+      if (!link) throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
+      return link.handOver(...args);
+    },
     supportsProjectAutomation: hostScheduler.supportsProjectAutomation,
     onProfileChanged: publishCompanionProfileChanged,
     changed() {
       eventHub.publish({ type: 'companion_roster_changed' });
+      eventHub.publish({ type: 'plugin_push', channel: 'maker:companion-cloud:changed',
+        payload: null, ownerStamp: getActiveDataOwnerPushStamp() });
       groupEntry?.refreshExecution();
     },
     accountPreferenceChanged: key => accountPreferenceChanges.notify(key),
@@ -5052,12 +5083,7 @@ function startDeviceLink(): void {
       receiveVersion: () => companionAssembly?.receiveVersion() ?? 0,
       active: access => companionAssembly?.runtime()?.control(access) ?? null,
       holdGeneration: inputQueue.profileHoldGeneration,
-      async directory() {
-        const response = await serverApi<{ devices?: DeviceView[] }>('/api/device-link/devices', {
-          baseUrl: endpoint, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true,
-        });
-        return Array.isArray(response?.devices) ? response.devices.filter(device => typeof device?.deviceId === 'string') : [];
-      },
+      directory: () => readHostCompanionDirectory(serverApi, endpoint),
     },
     sessionHandoff,
     telegram: {

@@ -110,7 +110,7 @@ import {
 } from '../im/shared/channelSessionLanes.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
-import { HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
+import { channelReplyRequestFor, scheduledChannelReplyRequest, HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
@@ -1998,7 +1998,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           onTurnReserved: channelTurnReservation(sess, so[HOST_WAKE_ROUTE] ?? channelTurnSourceFor(
             persistUserMessage?.origin,
             persistUserMessage?.botTaskCoordination !== undefined,
-          ), so.onVendorTurnReserved),
+          ), so.onVendorTurnReserved, channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin)),
           origin: so.origin ?? so[TELEGRAM_QUESTION_ORIGIN],
           ...(mainOwnedSendContext
             ? { [MAIN_OWNED_SEND_CONTEXT]: mainOwnedSendContext }

@@ -1,3 +1,4 @@
+import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn } from '../../../desktop/src/main/projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../../../desktop/src/main/usage/auxiliaryUsage.js';
 import { getDesktopClaudeReadOnlyAllowedTools, getDesktopMcpToolApprovalPolicy } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
@@ -527,10 +528,14 @@ export function createHostMakerLifecycleHooks(
   options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory'>,
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
-    beforeTurn: applyProjectDirectoriesForTurn,
+    beforeTurn: async session => {
+      if (!checkSshDispatch(session.id, session)) return applyProjectDirectoriesForTurn(session);
+    },
     prepareStartOptions: async (id, opts) => {
       const row = await options.readSessionForRun?.(id, { allowInactive: true });
-      if (row) assertHostTaskExecutionSupported(row, Boolean(options.orca), row.companionReady || row.groupReady,
+      const ssh = checkSshDispatch(id, opts);
+      if (row) assertHostTaskExecutionSupported(ssh && row.remoteHostId === ssh.remoteHostId
+        ? { ...row, remoteHostId: null } : row, Boolean(options.orca), row.companionReady || row.groupReady,
         Boolean(options.deviceLink) && isScheduledDeviceAgentTask(row) && row.agentDeviceId === opts.agentDeviceId);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);

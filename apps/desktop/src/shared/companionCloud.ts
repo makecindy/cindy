@@ -50,7 +50,7 @@ export const EMPTY_COMPANION_CLOUD_SNAPSHOT: CompanionCloudSnapshot = Object.fre
 }) as CompanionCloudSnapshot;
 
 export type CompanionCloudFailureCode =
-  | 'HOME_CONFLICT' | 'OFFLINE' | 'NOT_ENABLED' | 'FAILED' | 'TARGET_UNAVAILABLE' | 'BUSY'
+  | 'HOME_CONFLICT' | 'OFFLINE' | 'NOT_ENABLED' | 'FAILED' | 'TARGET_UNAVAILABLE' | 'BUSY' | 'REMOTE_RESULT_UNKNOWN'
   | 'LOCAL_CINDY_CONFLICT'
   | 'HOME_OUTDATED'
   | 'PAUSED'

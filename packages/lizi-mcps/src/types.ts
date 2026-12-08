@@ -109,7 +109,12 @@ export interface FeishuBotLaneScope {
   workingDir?: string;
 }
 
+export interface FeishuReplyFileScope {
+  sendFile(path: string, displayName?: string): Promise<{ ok: boolean; messageId?: string; reason?: string }>;
+}
+
 export interface FeishuBotMcpHostDeps {
+  readReplyFileScope?(session: FeishuBotHostSession): FeishuReplyFileScope | null;
   interactiveCard?(input: import('./feishuCardTool.js').FeishuCardToolInput, session: FeishuBotHostSession): Promise<unknown>;
   readLaneScope?(session: FeishuBotHostSession): FeishuBotLaneScope | null;
   sendFile(
@@ -241,6 +246,7 @@ export interface ProvisionedDedicatedScheduleSession {
 }
 
 export interface SchedulerMcpDeps {
+  withReplyOrigin?<T>(sessionId: string, work: () => Promise<T>): Promise<T>;
   getSessionProject?: (sessionId: string) => Promise<{ projectDir: string | null; remoteHostId: string | null }>;
   provisionDedicatedSession?: (
     request: DedicatedScheduleSessionRequest,

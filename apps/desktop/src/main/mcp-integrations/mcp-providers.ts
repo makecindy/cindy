@@ -129,7 +129,7 @@ import { discordIm, feishuIm, wechatIm } from '../im';
 import { directDeliveryFile, prepareDirectDelivery } from '../im/imessage/directDelivery';
 import { getBotFeishuTransport, getBotIMessageDirectTarget, getBotIMessageLaneTarget } from '../im/shared/botImConnectionRuntime';
 import { createFeishuTransportResolver } from './feishuTransportRouting';
-import { readChannelToolScope } from '../im/shared/channelToolScope';
+import { readChannelToolScope, readFeishuReplyFileScope } from '../im/shared/channelToolScope';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
 import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
@@ -220,6 +220,9 @@ import {
 } from './remoteChatHistory.js';
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
+import { withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
+import { channelReplyRequestFor } from '../maker-ipc/channelTurnSignal';
+import { captureSessionAgentRequest } from '../maker-ipc/register';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
 import { createRemoteSessionHandoff, type TaskMovedTo } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
@@ -647,6 +650,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         context?.agentKind === 'codex' || deps.pluginRegistry.isEnabled('computer'),
     }),
     feishuBot: {
+      readReplyFileScope: (session) => readFeishuReplyFileScope(session),
       interactiveCard: runFeishuCard,
       readLaneScope: (session) => {
         const scope = readFeishuTurnScope(session);
@@ -775,6 +779,14 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       logger: createLogger('mcp/cindy_slack'),
     },
     scheduler: {
+      withReplyOrigin: async (sessionId, work) => {
+        const lane = readChannelToolScope({ sessionId, sessionInstanceId: getTaskActionSession(sessionId)?.instanceId });
+        const topicInput = lane?.channel === 'feishu' && lane.threadId ? { clientId: lane.inputClientId } : undefined;
+        const captured = await captureSessionAgentRequest(sessionId, '', { sessionId });
+        const request = channelReplyRequestFor(captured.autoReviewUserText);
+        return withScheduleReplyOrigin({ targetSessionId: sessionId,
+          ...(request?.sessionId === sessionId ? { request } : {}) }, work, topicInput);
+      },
       getSessionProject: readCurrentSessionProject,
       provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
         captureOwner: () => {
@@ -1823,7 +1835,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         },
       },
       sendToSharedTask: createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent }),
+      supportsFileHandoff: true,
       sendToSession: async ({
+        filePaths,
         expiresAtMs,
         device,
         targetSessionId,
@@ -1914,6 +1928,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         }
         const moved = targetSessionId ? movedTaskRejection(targetSessionId) : null;
         if (moved) {
+          if (filePaths?.length) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+            message: 'File handoffs require an existing task on this computer; moved tasks are not supported.' };
           if (!moved.movedTo) return { ok: false, errorCode: moved.errorCode, message: moved.message };
           if (expiresAtMs !== undefined)
             return { ok: false, errorCode: moved.errorCode, message: `${moved.message} expires_at only applies to tasks on this computer.`,
@@ -1948,6 +1964,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             || fast !== undefined;
           const recordCreation = targetSessionId ? null : await captureBotCreatedTaskResponsibility(dispatcherSessionId);
           const result = await svc.sendToSession({
+            sourceFiles: filePaths,
             ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
             targetSessionId,
             message,

@@ -1,3 +1,4 @@
+import { createId } from '@paralleldrive/cuid2';
 import type { ImControlScope } from './im-control.js';
 import { createHostFeishuCompanionRoutes, type FeishuCompanionPorts } from './feishu-companion-routes.js';
 import { bindFeishuCardInput } from '../../desktop/src/main/im/feishu/taskCards.js';
@@ -360,6 +361,13 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
               ),
               log: { warn: () => log.warn('Feishu group context request failed') },
               contextFailureDetail: () => 'The platform request failed.',
+              reportDeliveryFailure: (id, text) => writeBehind(id, 'im-delivery-unconfirmed', async () => {
+                assertCurrent();
+                await ports.createMessage(id, {
+                  clientId: createId(), role: 'assistant', content: text,
+                  agentMeta: { imDelivery: { state: 'unconfirmed', channel: 'feishu' } },
+                }, { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
+              }),
               historyMediaToolsAvailable: false,
             },
             companionBotId: () => readPersonalChannelChoice('feishu', ports.ownerRoot).companionBotId,

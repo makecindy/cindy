@@ -90,6 +90,7 @@ export interface TaskMoveDividerMeta {
 }
 
 export interface CcMeta {
+  imDelivery?: { state: 'unconfirmed'; channel: 'feishu' };
   inputNotice?: 'oversized-input-skipped';
   pluginModelRoute?: PluginModelRouteNote;
   modelChange?: { fromModel: string; toModel: string; modelOnly: true };

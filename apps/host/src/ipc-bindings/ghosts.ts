@@ -182,9 +182,8 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
       service().readReadme(id as string, locale as string | null | undefined),
     'ghosts:reload': async ([id], ctx) =>
       service().reload(id as string, ctx.owner),
-    'ghosts:session-focused': async ([sessionId], ctx) => {
-      service().noteSessionFocused(sessionId as string | null | undefined, ctx.owner);
-    },
+    'ghosts:session-focused': ([sessionId], ctx) =>
+      service().noteSessionFocused(sessionId as string | null | undefined, ctx.owner, ctx.signal, ctx.callerDocument, ctx.focus),
     'ghosts:setup-status': async ([id], ctx) =>
       service().getSetupStatus(id as string, ctx.uiLocale),
     'ghosts:ui-prompts': async (_args, ctx) =>
