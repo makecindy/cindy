@@ -251,7 +251,7 @@ describe('shouldReconcileSessionPlan', () => {
     expect(shouldPersistSessionPlanSnapshot('codex')).toBe(true);
     expect(shouldPersistSessionPlanSnapshot('pi')).toBe(true);
     expect(shouldPersistSessionPlanSnapshot('cc')).toBe(true);
-    expect(shouldPersistSessionPlanSnapshot('acp')).toBe(false);
+    expect(shouldPersistSessionPlanSnapshot('acp')).toBe(true);
     expect(shouldPersistSessionPlanSnapshot(null)).toBe(false);
   });
 });

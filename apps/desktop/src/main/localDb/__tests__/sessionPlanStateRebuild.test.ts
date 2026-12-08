@@ -124,7 +124,7 @@ describe('rebuildSessionPlanStateFromLedger', () => {
   });
 
   it('全部计划行被挖掉后清空快照', async () => {
-    insertSession('s2');
+    insertSession('s2', null, 'pi');
     insertPlanRow({ sessionId: 's2', toolUseId: 'todo-1', toolName: 'TodoWrite', steps: [{ step: '唯一计划', status: 'in_progress' }], createdAt: 100 });
     await rebuildSessionPlanStateFromLedger('s2');
     expect(snapshotOf('s2')?.turnId).toBe('todo-1');
@@ -301,7 +301,7 @@ describe('rebuildSessionPlanStateFromLedger', () => {
   });
 
   it('已消费的 sealed 快照不被重建复活,新计划照常覆盖', async () => {
-    insertSession('s1');
+    insertSession('s1', null, 'pi');
     insertPlanRow({ sessionId: 's1', toolUseId: 'todo-1', toolName: 'TodoWrite', steps: [{ step: '已完成项', status: 'completed' }], createdAt: 100 });
     await rebuildSessionPlanStateFromLedger('s1');
     sqlite

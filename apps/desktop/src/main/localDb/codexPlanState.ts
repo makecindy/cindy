@@ -188,11 +188,11 @@ export async function readCodexPlanState(
 ): Promise<CodexPlanStateSnapshot | null> {
   const db = getDbClient().drizzle;
   const [row] = await db
-    .select({ planJson: sessions.codexPlanJson })
+    .select({ planJson: sessions.codexPlanJson, agentKind: sessions.agentKind })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
     .limit(1);
-  if (typeof row?.planJson !== 'string') {
+  if (row?.agentKind == null || typeof row.planJson !== 'string') {
     return null;
   }
   try {
@@ -363,7 +363,7 @@ export async function clearSealedCodexPlanState(
     );
 }
 
-const PLAN_SNAPSHOT_ENGINES = new Set(['codex', 'pi', 'cc']);
+const PLAN_SNAPSHOT_ENGINES = new Set(['codex', 'pi', 'cc', 'acp']);
 
 export function shouldPersistSessionPlanSnapshot(
   agentKind: 'cc' | 'codex' | 'pi' | 'acp' | null | undefined,
