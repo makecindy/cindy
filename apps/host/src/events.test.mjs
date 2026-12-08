@@ -51,7 +51,7 @@ test('versioned replay distinguishes complete history, restart, overflow and bad
   assert.deepEqual(hub.replay({ runtime, since: '1002' }).events, []);
 });
 
-test('versioned HTTP replay brackets events and keeps legacy subscribers unchanged', async t => {
+test('versioned HTTP replay brackets events and keeps legacy subscribers unchanged', { timeout: 5000 }, async t => {
   const hub = createEventHub();
   hub.publish({ type: 'message_created', sessionId: 's1' });
   const { runtime } = hub.replay({});
@@ -83,7 +83,7 @@ test('versioned HTTP replay brackets events and keeps legacy subscribers unchang
   }
 });
 
-test('/events SSE endpoint streams events with seq and replays on reconnect', async (t) => {
+test('/events SSE endpoint streams events with seq and replays on reconnect', { timeout: 5000 }, async (t) => {
   const hub = createEventHub();
   const server = createHostServer({
     token: TOKEN,
@@ -91,7 +91,7 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
     probe: () => ({ status: 'ok' }),
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
+  t.after(() => { server.closeAllConnections(); server.close(); });
   const { port } = server.address();
 
   hub.publish({ type: 'session_changed', sessionId: 's1', patch: { title: 'First Task' }, status: 'active' });
