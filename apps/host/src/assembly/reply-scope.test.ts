@@ -111,8 +111,12 @@ const REQUIRED_REPLY_CHANNELS = {
   'companion-cloud': [
     'maker:companion-cloud:attachment',
     'maker:companion-cloud:cindy-copies',
+    'maker:companion-cloud:dismiss-notices',
     'maker:companion-cloud:home-choices',
+    'maker:companion-cloud:repair-profile',
     'maker:companion-cloud:state',
+    'maker:companion-cloud:switch-home',
+    'maker:companion-cloud:take-over',
     'maker:companion-cloud:transcript',
   ],
   'ghosts': [
