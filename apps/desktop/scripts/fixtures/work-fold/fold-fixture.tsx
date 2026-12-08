@@ -33,6 +33,44 @@ const phases: ChatMessage[] = [
 const answer = say('answer', 92, '构建和测试都已通过。问题出在 `src/config.ts` 把 `timeoutMs` 写成了字符串，改回数字后类型检查通过，全部 214 个测试通过。',
   { assistantPhase: 'final_answer', turnCompleted: true });
 
+const thought = 'Checking tranche warmup\n\nCapturing diagnostic report';
+const replayStart = [
+  say('replay-ask', 0, 'Review the report', { role: 'user' }),
+  say('replay-prepare', 1, 'Preparing round research doc', { role: 'thinking' }),
+  call('replay-setup', 2, 'Bash', { command: 'echo Preparing the report' }),
+  result('replay-setup', 3, 'Process exited with code 0'),
+  say('replay-startup', 4, 'Confirming startup', { role: 'thinking' }),
+];
+const replayThought = say('replay-warmup', 5, thought, { role: 'thinking', isStreaming: true });
+const continuedThought = {
+  ...replayThought,
+  content: `${thought} and checking the output against **the previous run** before reporting the result now.`,
+};
+const captureCommand = call('replay-capture', 6, 'Bash', { command: 'echo Capturing the report' });
+const replaySteps = [
+  [...replayStart, replayThought],
+  [...replayStart, continuedThought],
+  [...replayStart, { ...continuedThought, isStreaming: false }, captureCommand],
+  [...replayStart, { ...continuedThought, isStreaming: false }, captureCommand,
+    result('replay-capture', 7, 'Process exited with code 0'),
+    say('replay-inspect', 8, 'Inspecting diagnostic report', { role: 'thinking', isStreaming: true })],
+];
+
+function ThinkingSheenFixture() {
+  const [step, setStep] = useState(0);
+  return (
+    <div className="flex h-screen w-full min-w-0 flex-col bg-[var(--surface)]" data-ui-page-subject>
+      <div data-ui-page-control>
+        <button type="button" onClick={() => setStep(step + 1)} disabled={step === replaySteps.length - 1}>
+          Advance work
+        </button>
+      </div>
+      <MessageStream workingDir="/repo" historyLoaded sessionId="thinking-sheen-fixture" messages={replaySteps[step]}
+        isSessionStreaming contentWidth={720} />
+    </div>
+  );
+}
+
 function rowsFor(scenario: string): ChatMessage[] {
   if (scenario === 'single') return phases.slice(0, 7).filter((row) => row.clientId !== 'note-1');
   if (scenario === 'completed') return [...phases, result('test', 90, 'Tests: 214 passed'), answer];
@@ -64,5 +102,5 @@ void mountPage({
     maker: { polishWorkingStatus: async () => null },
     onSelectionContextMenuAddToChat: subscription('selection'),
   }),
-  render: (ctx) => <WorkFoldFixture scenario={ctx.case} />,
+  render: (ctx) => ctx.case === 'thinking-sheen' ? <ThinkingSheenFixture /> : <WorkFoldFixture scenario={ctx.case} />,
 });
