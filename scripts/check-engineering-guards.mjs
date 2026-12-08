@@ -105,7 +105,6 @@ const STAT_FUNC_NAMES = new Set(['stat', 'lstat', 'fstat', 'statSync', 'lstatSyn
 const NATIVE_MESSAGE_BOX_ALLOWLIST = new Set([
   'apps/desktop/src/main/agent-island/archiveConfirmation.ts',
   'apps/desktop/src/main/agent-island/service.ts',
-  'apps/desktop/src/main/device-link/remoteControlConsentPrompt.ts',
   'apps/desktop/src/main/installCliCommand.ts',
   'apps/desktop/src/main/logSupport.ts',
   'apps/desktop/src/main/region-screenshot/index.ts',

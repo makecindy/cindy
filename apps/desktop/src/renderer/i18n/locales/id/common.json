@@ -23486,6 +23486,10 @@
       "remoteCodexNoSourceDescription": "Perangkat jarak jauh “{{device}}” belum terhubung ke sumber model untuk Codex, jadi tugas tidak bisa dibuat dan dijalankan di sini. Buka {{appName}} di perangkat itu, masuk ke OpenAI atau hubungkan sumber lain di “Pengaturan → Penyedia model”, lalu coba lagi.",
       "remoteCcNoSourceTitle": "Belum ada sumber Claude di perangkat jarak jauh",
       "remoteCcNoSourceDescription": "Perangkat jarak jauh “{{device}}” belum terhubung ke sumber model Claude yang tersedia, jadi tugas tidak bisa dibuat dan dijalankan di sini. Buka {{appName}} di perangkat itu, hubungkan sumber di “Pengaturan → Penyedia model”, lalu coba lagi.",
+      "remoteModelUnavailableTitle": "Model ini tidak dapat digunakan",
+      "remoteModelUnavailableDescription": "Model ini belum dapat dimuat. Coba lagi nanti, atau pilih model lain untuk melanjutkan.",
+      "remotePiNoSourceTitle": "Belum ada sumber Pi di perangkat jarak jauh",
+      "remotePiNoSourceDescription": "Perangkat jarak jauh “{{device}}” belum terhubung ke sumber model Pi yang tersedia, jadi tugas tidak bisa dibuat dan dijalankan di sini. Buka {{appName}} di perangkat itu, hubungkan sumber di “Pengaturan → Penyedia model”, lalu coba lagi.",
       "gotIt": "Mengerti"
     },
     "fileTypes": {
