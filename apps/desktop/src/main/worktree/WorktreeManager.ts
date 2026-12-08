@@ -80,7 +80,6 @@ import * as store from './worktreeStore.js';
 import { createLogger } from '../logger';
 import { getDbClient } from '../localDb/client/current';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { createReadOnlyGitBudget, readOnlyGitExec, readOnlyStatusArgs } from './readOnlyGit';
 import {
   getManagedWorktreeBasePath,
   MANAGED_WORKTREE_DIR_NAME,
@@ -2187,10 +2186,7 @@ async function removeWorktreeForSessionInner(
   };
 
   let useIncompleteCheckoutForce = false;
-  const inspection = assertWrite ? await inspectWorktreeStatus(worktreePath, undefined, async (_args, cwd) => {
-    const budget = createReadOnlyGitBudget();
-    return readOnlyGitExec([...(await readOnlyStatusArgs(cwd!, budget)), '--porcelain'], cwd, budget);
-  }) : undefined;
+  const inspection = assertWrite ? await inspectWorktreeStatus(worktreePath) : undefined;
   if (inspection?.status === 'error' || inspection?.status === 'timed-out') return 'dirty';
   if (inspection ? inspection.status !== 'clean' : await isWorktreeDirty(worktreePath)) {
     if (!meta.backgroundCheckoutPending || (await isIncompleteCheckoutWorktreeDirty(worktreePath, assertWrite))) {

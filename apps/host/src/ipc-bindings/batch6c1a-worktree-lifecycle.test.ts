@@ -316,6 +316,73 @@ test('Host creates one receipt and discards an unclaimed checkout by the origina
   assert.equal(await f.read('get-for-session', request.sessionId), null);
 });
 
+const RECLAIM_ASSET = 'expanded: fixture\n';
+const RECLAIM_PAYLOAD = 'payload kept outside the blob\n';
+
+function commitReclaimFixture(repo: string, filtered: boolean) {
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const tracked = ['asset.txt', 'payload.bin'];
+  if (filtered) {
+    git('config', 'filter.synthetic.clean', 'sed s/^expanded:/stored:/');
+    git('config', 'filter.synthetic.smudge', 'sed s/^stored:/expanded:/');
+    git('config', 'filter.pointer.clean', 'printf "oid %s\\n" "$(git hash-object -w --stdin)"');
+    git('config', 'filter.pointer.smudge', 'read -r _ oid && git cat-file blob "$oid"');
+    git('config', 'filter.pointer.required', 'true');
+    fs.writeFileSync(path.join(repo, '.gitattributes'), 'asset.txt filter=synthetic\npayload.bin filter=pointer -text\n');
+    tracked.push('.gitattributes');
+  }
+  fs.writeFileSync(path.join(repo, 'asset.txt'), RECLAIM_ASSET);
+  fs.writeFileSync(path.join(repo, 'payload.bin'), RECLAIM_PAYLOAD);
+  git('add', ...tracked);
+  git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-m', 'reclaim fixture');
+  if (filtered) {
+    assert.equal(git('cat-file', 'blob', 'HEAD:asset.txt'), 'stored: fixture\n');
+    assert.match(git('cat-file', 'blob', 'HEAD:payload.bin'), /^oid [0-9a-f]{40,64}\n$/);
+  }
+}
+
+for (const filtered of [true, false]) {
+  const kind = filtered ? 'a clean/smudge and pointer filtered' : 'an unfiltered';
+  test(`Host reclaims ${kind} precreated checkout by discard and cancel, and keeps a real edit`, { timeout: 60_000 }, async t => {
+    const f = await fixture(t);
+    commitReclaimFixture(f.repo, filtered);
+    for (const [index, channel] of (['discard-precreated', 'cancel-precreated'] as const).entries()) {
+      const create = async (label: string) => {
+        const request = { ...creation(f.repo, `${label}-${index}`),
+          sessionId: `precreated-${label}-${index}`, recoveryKey: `fixture-recovery-${label}-${index}` };
+        const created = await f.read('create', request);
+        assert.equal(created.ok, true, f.explain(created));
+        assert.notEqual(created.meta.backgroundCheckoutPending, true);
+        const checkout: string = created.meta.path;
+        assert.equal(checkedOutText(path.join(checkout, 'asset.txt')), RECLAIM_ASSET);
+        assert.equal(checkedOutText(path.join(checkout, 'payload.bin')), RECLAIM_PAYLOAD);
+        return { checkout, sessionId: request.sessionId, locator: { sessionId: request.sessionId, recoveryKey: request.recoveryKey } };
+      };
+      const reclaim = async (target: Awaited<ReturnType<typeof create>>) => {
+        const reply = await f.invoke('worktree:' + channel, [target.locator]);
+        assert.equal(reply.status, 200, f.explain(reply.body));
+        assert.deepEqual(reply.body.result, { discarded: true, branchDeleted: true });
+        assert.equal(fs.existsSync(target.checkout), false);
+        assert.equal(await f.read('get-for-session', target.sessionId), null);
+      };
+      await reclaim(await create('fresh'));
+      const edited = await create('edited');
+      const file = path.join(edited.checkout, index === 0 ? 'asset.txt' : 'payload.bin');
+      const original = fs.readFileSync(file);
+      fs.writeFileSync(file, 'edited by the user\n');
+      const refused = await f.invoke('worktree:' + channel, [edited.locator]);
+      assert.equal(refused.status, 409, f.explain(refused.body));
+      assert.match(refused.body.error.message, /WORKTREE_PRECREATED_PRESERVED:dirty/);
+      assert.equal(fs.readFileSync(file, 'utf8'), 'edited by the user\n');
+      assert.equal((await f.read('get-for-session', edited.sessionId)).path, edited.checkout);
+      fs.writeFileSync(file, original);
+      await reclaim(edited);
+    }
+  });
+}
+
 test('held and invalid Worktree mutations leave the profile, Git and DB unchanged', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   const before = fingerprint(f.root);
