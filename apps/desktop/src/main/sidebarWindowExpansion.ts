@@ -52,7 +52,7 @@ export class SidebarWindowExpansion {
 
   settle(win: BrowserWindow): void {
     const hadOwnedExpansion = this.expanded.delete(win);
-    if (hadOwnedExpansion) this.lastExpansionDelta.delete(win);
+    if (hadOwnedExpansion) this.lastExpandedWidth.delete(win);
   }
 
   update(win: BrowserWindow, requested: number, workArea: Rectangle, screenApi?: WorkAreaScreen): number {
