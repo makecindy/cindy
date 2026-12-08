@@ -787,6 +787,7 @@ export function MessageRenderer({
   loadEarlierProgressKey,
   focusedRequestKey,
   queueFooter,
+  hasPendingInteraction = false,
   scrollResetKey,
   isReadingPositionActive,
   onCompanionReadThrough,
@@ -823,6 +824,7 @@ export function MessageRenderer({
   emptyTestID?: string;
   emptyMessage?: string;
   queueFooter?: ReactNode;
+  hasPendingInteraction?: boolean;
   scrollResetKey?: string;
   syncingWhileEmpty?: boolean;
   testID?: string;
@@ -2088,8 +2090,8 @@ export function MessageRenderer({
     scrollToBottom();
   }, [listData, scrollToBottom]);
 
-  const queueFooterRef = useRef(queueFooter);
-  queueFooterRef.current = queueFooter;
+  const hasPendingInteractionRef = useRef(hasPendingInteraction);
+  hasPendingInteractionRef.current = hasPendingInteraction;
 
   const checkTurnTopAnchor = useCallback((contentHeight: number): 'anchor-reply-top' | 'hold-reply-top' | 'follow-bottom' => {
     if (!historyPositioningRef.current) return 'follow-bottom';
@@ -2126,7 +2128,7 @@ export function MessageRenderer({
     const hasTerminalError = currentItems.slice(Math.max(0, lastUserIndex)).some(
       (it) => it.type === 'message' && it.message?.role === 'error',
     );
-    const hasPendingQueueInteraction = typeof queueFooterRef !== 'undefined' && Boolean(queueFooterRef.current);
+    const hasPendingQueueInteraction = typeof hasPendingInteractionRef !== 'undefined' && hasPendingInteractionRef.current;
     if (hasTerminalError || hasPendingQueueInteraction) {
       if (typeof anchoredTurnTopKeyRef !== 'undefined' && anchoredTurnTopKeyRef.current !== null) {
         anchoredTurnTopKeyRef.current = null;

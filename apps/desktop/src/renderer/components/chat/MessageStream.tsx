@@ -3462,10 +3462,19 @@ export function MessageStream({
   bottomPaddingRef.current = bottomPadding;
   const allRenderItemsRef = useRef(allRenderItems);
   allRenderItemsRef.current = allRenderItems;
-  const hasTerminalError = useMemo(
-    () => allRenderItems.some((it) => it.type === 'message' && it.message.role === 'error'),
-    [allRenderItems],
-  );
+  const hasTerminalError = useMemo(() => {
+    let lastUserIdx = -1;
+    for (let i = allRenderItems.length - 1; i >= 0; i--) {
+      const it = allRenderItems[i];
+      if (it.type === 'message' && it.message.role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    return allRenderItems.slice(Math.max(0, lastUserIdx)).some(
+      (it) => it.type === 'message' && it.message.role === 'error',
+    );
+  }, [allRenderItems]);
   const latestTurnReplySpan = useMemo(
     () => selectLatestTurnReplySpanFromRenderItems(allRenderItems),
     [allRenderItems],
