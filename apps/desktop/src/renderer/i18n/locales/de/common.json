@@ -16861,6 +16861,7 @@
       "discovering": "Modelle werden abgerufen…",
       "remoteLoading": "Modelle werden vom entfernten Gerät geladen…",
       "remoteLoadFailed": "Modelle konnten nicht vom entfernten Gerät geladen werden. Prüfe die Verbindung und versuche es erneut.",
+      "remoteCatalogEmpty": "Modellliste vorübergehend nicht verfügbar",
       "remoteLoadFailedShort": "Modelle konnten nicht geladen werden",
       "retryRemoteModels": "Modelle neu laden",
       "remoteEmpty": "Auf diesem Gerät sind keine Modelle verfügbar",

@@ -17011,6 +17011,7 @@
       "discovering": "Récupération des modèles…",
       "remoteLoading": "Chargement des modèles depuis l'appareil distant…",
       "remoteLoadFailed": "Impossible de charger les modèles depuis l'appareil distant. Vérifiez la connexion et réessayez.",
+      "remoteCatalogEmpty": "Liste des modèles temporairement indisponible",
       "remoteLoadFailedShort": "Échec du chargement des modèles",
       "retryRemoteModels": "Recharger les modèles",
       "remoteEmpty": "Aucun modèle disponible sur cet appareil",

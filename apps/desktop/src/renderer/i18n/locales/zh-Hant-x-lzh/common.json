@@ -16782,6 +16782,7 @@
       "discovering": "方取模型…",
       "remoteLoading": "方自遠端裝置讀模型…",
       "remoteLoadFailed": "不能讀遠端裝置上之模型。請查連線後再試。",
+      "remoteCatalogEmpty": "模型之目暫不可用",
       "remoteLoadFailedShort": "模型讀取未成",
       "retryRemoteModels": "重讀模型",
       "remoteEmpty": "此裝置無可用模型",

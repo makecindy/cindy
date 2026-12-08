@@ -16783,6 +16783,7 @@
       "discovering": "モデルを取得中…",
       "remoteLoading": "リモートデバイスからモデルを読み込み中…",
       "remoteLoadFailed": "リモートデバイスのモデルを読み込めませんでした。接続を確認して再試行してください。",
+      "remoteCatalogEmpty": "モデル一覧は一時的に利用できません",
       "remoteLoadFailedShort": "モデルの読み込みに失敗",
       "retryRemoteModels": "モデルを再読み込み",
       "remoteEmpty": "このデバイスには利用可能なモデルがありません",

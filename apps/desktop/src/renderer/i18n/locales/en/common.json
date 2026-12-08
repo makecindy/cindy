@@ -16859,6 +16859,7 @@
       "discovering": "Fetching models…",
       "remoteLoading": "Loading models from the remote device…",
       "remoteLoadFailed": "Couldn't load models from the remote device. Check the connection and try again.",
+      "remoteCatalogEmpty": "Model list temporarily unavailable",
       "remoteLoadFailedShort": "Model loading failed",
       "retryRemoteModels": "Reload models",
       "remoteEmpty": "This device has no available models",

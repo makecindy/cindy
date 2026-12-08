@@ -16783,6 +16783,7 @@
       "discovering": "正在获取模型…",
       "remoteLoading": "正在从远程设备读取模型…",
       "remoteLoadFailed": "无法读取远程设备上的模型。请检查连接后重试。",
+      "remoteCatalogEmpty": "模型列表暂不可用",
       "remoteLoadFailedShort": "模型读取失败",
       "retryRemoteModels": "重新读取模型",
       "remoteEmpty": "这台设备没有可用模型",

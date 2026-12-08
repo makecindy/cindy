@@ -16844,6 +16844,7 @@
       "discovering": "Mengambil model…",
       "remoteLoading": "Memuat model dari perangkat jarak jauh…",
       "remoteLoadFailed": "Tidak bisa memuat model dari perangkat jarak jauh. Periksa koneksi lalu coba lagi.",
+      "remoteCatalogEmpty": "Daftar model sementara tidak tersedia",
       "remoteLoadFailedShort": "Gagal memuat model",
       "retryRemoteModels": "Muat ulang model",
       "remoteEmpty": "Perangkat ini tidak punya model yang tersedia",

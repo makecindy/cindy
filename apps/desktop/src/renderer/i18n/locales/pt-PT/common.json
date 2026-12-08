@@ -17011,6 +17011,7 @@
       "discovering": "A obter modelos…",
       "remoteLoading": "A carregar modelos do dispositivo remoto…",
       "remoteLoadFailed": "Não foi possível carregar os modelos do dispositivo remoto. Verifique a ligação e tente novamente.",
+      "remoteCatalogEmpty": "Lista de modelos temporariamente indisponível",
       "remoteLoadFailedShort": "Falha ao carregar modelos",
       "retryRemoteModels": "Recarregar modelos",
       "remoteEmpty": "Este dispositivo não tem modelos disponíveis",

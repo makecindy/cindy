@@ -1606,6 +1606,17 @@ function ModelSelectorContentView({
         && (!catalog || catalog.loading || catalog.error)) {
         return [{ deviceId: device.deviceId, providers: [], providerIds: [shareProviderIdOf(device.deviceId)], entries: [] }];
       }
+      if (catalog?.providers.length === 0 && isProviderShareAgentDeviceId(device.deviceId)) {
+        const share = receivedShares.find((entry) =>
+          entry.status === 'active' && providerShareAgentDeviceId(entry.shareId) === device.deviceId);
+        const providerId = share?.providerId;
+        if (providerId
+          && !remoteProviderGroups.hidden.has(remoteProviderEntryKey(device.deviceId, providerId))
+          && !remoteDisable.isDisabled(device.deviceId, providerId)
+          && !remoteDisable.isHidden(device.deviceId, providerId)) {
+          return [{ deviceId: device.deviceId, providers: [], providerIds: [providerId], entries: [] }];
+        }
+      }
       if (!catalog || shared.length === 0) return [];
       const entries = unifiedModelEntries({
         providers: shared,
@@ -1764,8 +1775,10 @@ function ModelSelectorContentView({
         ?.providers.find((entry) => entry.id === providerId);
       const groupMembers = remoteProviderGroups.groups.get(remoteProviderEntryKey(targetDeviceId, providerId))?.members;
       const groupSize = groupMembers ? providerGroupDeviceCount(groupMembers) : readProviderShareGroupSize(provider);
+      const sharedProviderLabel = receivedShares.find((share) =>
+        share.providerId === providerId && providerShareAgentDeviceId(share.shareId) === targetDeviceId)?.providerLabel;
       const values = {
-        provider: provider ? providerDisplayName(provider, t) : providerId,
+        provider: provider ? providerDisplayName(provider, t) : sharedProviderLabel || providerId,
         device: deviceDisplayName(targetDeviceId, device?.name),
       };
       return groupSize != null
@@ -1775,7 +1788,7 @@ function ModelSelectorContentView({
         })
         : t('newChat.modelSelector.unified.railRemoteProvider', values);
     },
-    [remoteAgentDevices, remoteAgentGroups, remoteProviderGroups, t],
+    [remoteAgentDevices, remoteAgentGroups, remoteProviderGroups, receivedShares, t],
   );
   const selfDeviceId = remoteAgent?.selfDeviceId ?? null;
   const providerGroupUsage = useCallback<ProviderGroupUsageOf>(
@@ -3153,12 +3166,19 @@ function ModelSelectorContentView({
   );
 
   if (unifiedPanel) {
+    const browsedGroup = remoteBrowse
+      ? remoteAgentGroups.find((group) => group.deviceId === remoteBrowse.deviceId)
+      : undefined;
     const remoteActiveProviderId = remoteBrowse
       ? (remoteBrowse.providerId ??
         (browsingSelectedCatalog ? activeSourceId : null) ??
-        remoteAgentGroups.find((group) => group.deviceId === remoteBrowse.deviceId)?.providerIds[0] ??
+        browsedGroup?.providerIds[0] ??
         null)
       : null;
+    const browsedShareCatalogEmpty = !!remoteBrowse && isProviderShareAgentDeviceId(remoteBrowse.deviceId)
+      && remoteModelListStatus === 'ready' && !remoteProviders.unsupported
+      && remoteActiveProviderId !== null && browsedGroup && browsedGroup.providerIds.includes(remoteActiveProviderId)
+      && !browsedGroup.entries.some((entry) => entry.providerId === remoteActiveProviderId);
     const browsedShareOffline = !!remoteBrowse && isProviderShareAgentDeviceId(remoteBrowse.deviceId)
       && receivedShares.some((share) => providerShareAgentDeviceId(share.shareId) === remoteBrowse.deviceId
         && providerSharePickerState(share) === 'offline');
@@ -3324,7 +3344,18 @@ function ModelSelectorContentView({
           >
           <UnifiedModelPanel
             onQueryChange={setQuery}
-            {...(browsedShareOffline && !query.trim() ? { emptyCatalogNotice: <></> } : {})}
+            {...(browsedShareCatalogEmpty
+              ? {
+                  emptyCatalogNotice: (
+                    <RemoteModelLoadNotice
+                      status="error"
+                      message={t('newChat.modelSelector.remoteCatalogEmpty')}
+                      onRetry={retryRemoteModels}
+                      compact
+                    />
+                  ),
+                }
+              : browsedShareOffline && !query.trim() ? { emptyCatalogNotice: <></> } : {})}
             {...(!deviceId && !providersOverride && localProviders.loading && !localProviders.error && providers.length === 0
               ? {
                   emptyCatalogNotice: (
