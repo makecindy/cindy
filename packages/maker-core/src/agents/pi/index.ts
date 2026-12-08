@@ -189,6 +189,7 @@ import { resolveMcpToolTarget } from '../shared/mcp-tool-target.js';
 import { scanRemotePiSkills } from '../shared/remote-skill-scanner.js';
 import {
   assertReviewMessageContentPaths,
+  confineReadOnlyMessageContent,
   buildReviewReadGrants } from '../shared/review-read-scope.js';
 import { resolveAgentCredentialMode } from '../credential-mode.js';
 import { PI_RPC_OVERSIZED_FRAME_ERROR, PiRpcProcess, type PiRpcEvent } from './rpc-client.js';
@@ -7012,6 +7013,11 @@ export class PiAgent extends BaseAgent {
           rejectIfCancelled(sendOpts, 'send');
           if (reviewMode) {
             await assertReviewMessageContentPaths(message.content, opts.workingDir, reviewReadGrants);
+          } else if (readOnlyTools) {
+            message = {
+              ...message,
+              content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+            };
           }
           let { text, images } = await buildPiPrompt(message, { remote });
           const pinnedSkill = sendOpts?.[PINNED_SKILL_INVOCATION];
@@ -7321,6 +7327,11 @@ export class PiAgent extends BaseAgent {
         }
         if (reviewMode) {
           await assertReviewMessageContentPaths(message.content, opts.workingDir, reviewReadGrants);
+        } else if (readOnlyTools) {
+          message = {
+            ...message,
+            content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+          };
         }
         let { text, images } = await buildPiPrompt(message, { remote });
         rejectIfCancelled(sendOpts, 'steer');

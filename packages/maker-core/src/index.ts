@@ -32,6 +32,7 @@ export { evaluatePiProjectTrust, piProjectKey } from './agents/pi/project-trust.
 export {
   assertReviewMessageContentPaths,
   buildReviewReadGrants,
+  confineReadOnlyMessageContent,
   pathIsWithinReviewGrant,
   reviewFileLinkLayoutIsSafe,
   resolveReviewReadPath,
