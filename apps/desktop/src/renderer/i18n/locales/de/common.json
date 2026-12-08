@@ -21080,6 +21080,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Unbekannt",
     "off": "Aus",
     "minimal": "Minimal",
     "low": "Niedrig",

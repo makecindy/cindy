@@ -1,4 +1,4 @@
-import { reportedActivityLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
+import { piThinkingLabel, reportedActivityLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
 import type { TFunction } from 'i18next';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { Fragment, memo, useEffect, useMemo, useCallback, useState } from 'react';
@@ -239,11 +239,12 @@ export const AgentTaskCard = memo(function AgentTaskCard({
         ? undefined
         : subagentModel ?? codexSpawnModel),
   );
-  const effortRaw = isPiDurableSubagent
-    ? update?.reasoningEffort ?? readInputString(toolCall?.toolInput, ['reasoningEffort', 'thinking'])
-    : readInputString(toolCall?.toolInput, ['reasoningEffort']);
-  const effortLabel =
-    effortRaw && EFFORT_BADGE_LEVELS.has(effortRaw) ? t(`effortLevels.${effortRaw}`) : undefined;
+  const isPiSubagent = isPiDurableSubagent || toolCall?.toolName === PI_SUBAGENT_TOOL_NAME
+    || update?.provider === 'pi' && update.observedThinking !== undefined;
+  const effortRaw = readInputString(toolCall?.toolInput, ['reasoningEffort']);
+  const effortLabel = isPiSubagent
+    ? piThinkingLabel(update?.observedThinking === undefined ? toolCall?.observedThinking : update.observedThinking, t)
+    : effortRaw && EFFORT_BADGE_LEVELS.has(effortRaw) ? t(`effortLevels.${effortRaw}`) : undefined;
   const chipLabel = [modelLabel, effortLabel].filter(Boolean).join(' · ');
   const { expanded, setExpanded } = useExpandedBlockMemory(blockId);
   const toggle = useCallback(() => setExpanded((v) => !v), [setExpanded]);

@@ -21044,6 +21044,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Tidak diketahui",
     "off": "Nonaktif",
     "minimal": "Minimal",
     "low": "Rendah",

@@ -1,3 +1,4 @@
+import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 
 import {
@@ -86,19 +87,26 @@ export function usageMetadata(
   return parts;
 }
 
-export function metadata(run: SubagentRun, t: TFunction): string[] {
+export function piThinkingLabel(value: string | null | undefined, t: TFunction): string {
+  const level = PI_SUBAGENT_THINKING_LEVELS.find(candidate => candidate === value);
+  return t(`effortLevels.${level ?? 'unknown'}`);
+}
+
+export function metadata(run: SubagentRun, t: TFunction, includeThinking = false): string[] {
   return [
     providerLabel(run.provider),
     ...(run.model ? [run.model] : []),
+    ...(includeThinking && run.provider === 'pi' ? [piThinkingLabel(run.observedThinking, t)] : []),
     ...usageMetadata(run.usage, t, { includeCost: run.provider === 'pi' }),
   ];
 }
 
-export function childMetadata(child: SubagentChildRun, t: TFunction): string[] {
+export function childMetadata(child: SubagentChildRun, provider: SubagentProvider, t: TFunction): string[] {
   return [
     child.role,
     ...(child.model ? [child.model] : []),
-    ...(child.reasoningEffort ? [child.reasoningEffort] : []),
+    ...(provider === 'pi' ? [piThinkingLabel(child.observedThinking, t)]
+      : child.reasoningEffort ? [child.reasoningEffort] : []),
     ...usageMetadata(child.usage, t, { includeCost: true }),
   ];
 }

@@ -20952,6 +20952,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "未知",
     "off": "关闭",
     "minimal": "最小",
     "low": "低",
