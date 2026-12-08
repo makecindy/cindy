@@ -1815,7 +1815,11 @@ function computeMerged(): Catalog {
             ?.find((m) => m.id === modelId)?.userModelConfig
         : undefined;
     const userMetadata = userModel ? runtimeUserModelMetadata(userModel) : undefined;
-    const localPatch = pickModelMetadata(localOverrides.patches[key]?.base);
+    const localPatchEntry = localOverrides.patches[key];
+    const localPatch = localPatchEntry?.agents
+      && (!mediaModel.sourceAgent || !localPatchEntry.agents.includes(mediaModel.sourceAgent))
+      ? undefined
+      : pickModelMetadata(localPatchEntry?.base);
     const publicPatch = identity ? pickModelMetadata(localOverrides.baseModels?.[identity]) : undefined;
     const metadataLayers = [localPatch, userMetadata, publicPatch, userModel];
     const supportsImageInput = localPatch?.supportsImageInput
