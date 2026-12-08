@@ -678,8 +678,8 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       {hasText ? <BotGroupMessageText authorKind={message.authorKind} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} readTail={hasReadMark && !hasAttachments && !showEdited} /> : null}
                       <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
                       {showEdited ? (
-                        <div className={cn('flex items-center justify-end', hasReadMark && 'pr-5')}>
-                          <span data-testid="bot-group-edited-mark" className="select-none text-11 leading-4 text-[var(--msg-user-text)] opacity-55">
+                        <div className={cn('flex items-center justify-end', hasReadMark && '-mt-1 h-6 pr-4')}>
+                          <span data-testid="bot-group-edited-mark" className="select-none text-11 leading-none text-[var(--msg-user-text)] opacity-55">
                             {t('bots.groupChat.server.edit.edited')}
                           </span>
                         </div>
