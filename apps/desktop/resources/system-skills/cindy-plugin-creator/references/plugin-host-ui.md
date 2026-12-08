@@ -451,6 +451,8 @@ await publish();
 
 在 `mcpApps.ui.resources[]` 声明 `"file":"ui/pages/board.html","assetRoot":"ui"`，页面即可用相对 URL 加载该子目录内的 JS 模块、CSS、字体、图片、JSON 和 WebAssembly 文件（`.wasm`，`application/wasm`）。目录必须是包含入口的包内子目录。入口和声明目录沿用清单路径规则。目录内的资源名也支持中文、带重音的字母和词间空格。请在 URL 中使用打包时的文件名拼写，以便在区分 Unicode 写法的文件系统上读取同一文件。只把准备公开给该页面的前端产物放进去。隐藏文件、链接、ghost.json 和 main.js 不供应。目录内每个文件限 4 MiB。每次打开页面累计供应上限为 32 MiB（含入口 HTML，重复请求静态文件也计入）。超限返回 HTTP 413。
 
+使用包内文件的单页应用请用 hash 路由（如 `#/settings`），更改入口 URL 的路径或查询参数后，读取包内文件会失败。
+
 依赖包内文件时，把 `minCindyVersion` 设为实际首个支持此能力的发行版本。手动安装仍可能发生在旧客户端上。多文件页面必须把能力检测脚本和升级提示直接写在入口 HTML 内。先显示可读的提示，等 SDK 连接并确认 `cindy/package-assets` 后，再加载本页的外部模块。例如，下面的 `board.js` 与入口同目录，导出的 `render` 负责替换提示并显示正文：
 
 ```html
