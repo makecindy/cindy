@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({ mode: 'dark' as 'dark' | 'light', selected: 'none'
   cacheRevision: 0, cacheListeners: new Set<() => void>(), unreadIds: new Set<string>(),
   stripRenders: [] as string[], avatarRenders: [] as string[], identityReads: 0 }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { subscribe: () => () => {}, getPendingInteractions: () => [], getSessionLiveActivity: () => null } }));
+vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('react-native', () => ({
   View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
@@ -26,6 +27,7 @@ vi.mock('react-native', () => ({
     }, children);
   },
   ActivityIndicator: () => el('i', { 'data-testid': 'spinner' }),
+  AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
   Keyboard: { dismiss: () => {} },
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
 }));
@@ -35,9 +37,9 @@ vi.mock('expo-router/react-navigation', () => ({
 vi.mock('expo-router', () => ({ useFocusEffect: () => {} }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('lucide-react-native', () => ({
-  Check: () => null, ChevronDown: () => null, ChevronRight: () => null, ChevronUp: () => null,
-  CircleUserRound: () => null, LayoutList: () => null,
-  Eye: () => null, Link2: () => null, Plus: () => null, RefreshCw: () => null, UserPlus: () => null, UsersRound: () => null,
+  AlertCircle: () => null, Check: () => null, ChevronDown: () => null, ChevronRight: () => null, ChevronUp: () => null,
+  Circle: () => null, CircleCheck: () => null, CircleUserRound: () => null, Clock: () => null, LayoutList: () => null,
+  MessageCircleQuestion: () => null, Eye: () => null, Link2: () => null, Plus: () => null, RefreshCw: () => null, UserPlus: () => null, UsersRound: () => null,
 }));
 vi.mock('@/chat/useChatServer', () => ({
   useChatClient: () => ({ owner: 'owner', enabled: true, current: () => true,
@@ -466,6 +468,11 @@ it('consistently claims visible teammate and group tasks even when collapsed or 
   expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
   await act(async () => byId('home.teammatesHeader')!.click());
   expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
+  const collapsedTasksToggle = byId('home.teammatesStripTasksToggle');
+  expect(collapsedTasksToggle).not.toBeNull();
+  expect(byId('home.teammatesStripTask.follow-up')).toBeNull();
+  await act(async () => collapsedTasksToggle!.click());
+  expect(byId('home.teammatesStripTask.follow-up')).not.toBeNull();
 });
 
 it('switches between list and avatar modes inside header options and gates collapsed avatars to list mode', async () => {

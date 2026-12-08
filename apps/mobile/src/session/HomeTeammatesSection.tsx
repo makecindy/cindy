@@ -166,6 +166,11 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     expanded: true,
   });
   const stripTasksExpanded = stripTasksState.owner === owner ? stripTasksState.expanded : true;
+  const [collapsedTasksState, setCollapsedTasksState] = useState<{ owner: string; expanded: boolean }>({
+    owner: '',
+    expanded: false,
+  });
+  const collapsedTasksExpanded = collapsedTasksState.owner === owner ? collapsedTasksState.expanded : false;
   const toggleTeammateTasks = useCallback((tmKey: string, currentExpanded: boolean) => {
     runDisclosure(() => {
       setNestedExpandState((prev) => ({
@@ -226,7 +231,13 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const toggleCollapsed = useCallback(() => {
     if (swipeRegistry?.closeOpenRow()) return;
     const next = !stored;
-    runDisclosure(() => { setLocal({ owner, collapsed: next }); if (next) setShowAll(false); });
+    runDisclosure(() => {
+      setLocal({ owner, collapsed: next });
+      if (next) {
+        setShowAll(false);
+        setCollapsedTasksState({ owner, expanded: false });
+      }
+    });
     void setTeammatesCollapsed(next);
   }, [stored, owner, runDisclosure, setTeammatesCollapsed, setShowAll, swipeRegistry]);
   const createTargets = useStableValue(roster.createTargets, sameHosts);
@@ -393,7 +404,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     shown && onOpenTask
       ? entries.flatMap(entry => {
           if (entry.kind === 'group') {
-            return (activeTasksByGroup?.get(entry.row.item.ref.id)?.sidebarTasks ?? [])
+            const summary = activeTasksByGroup?.get(entry.row.item.ref.id);
+            return [...(summary?.allTasks ?? []), ...(summary?.sidebarTasks ?? [])]
               .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
               .map(({ session }) => mobileSessionIdentityKey(session));
           }
@@ -406,6 +418,76 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         })
       : [],
   )].sort());
+  const stripTaskEntries = useMemo(() => {
+    if ((!activeTasksByTeammate && !activeTasksByGroup) || !onOpenTask) return [];
+    const next: MobileStripPartnerTaskEntry[] = [];
+    const seenKeys = new Set<string>();
+    for (const entry of entries) {
+      if (entry.kind === 'group') {
+        const groupId = entry.row.item.ref.id;
+        const groupKey = `group:${groupId}`;
+        if (seenKeys.has(groupKey)) continue;
+        seenKeys.add(groupKey);
+        const summary = activeTasksByGroup?.get(groupId);
+        if (!summary || summary.sidebarTasks.length === 0) continue;
+        const groupName = resolveRemoteText(entry.row.item.display.title, i18n.language);
+        const online = groups.isOnline(entry.row.host);
+        for (const item of summary.sidebarTasks) {
+          next.push({
+            teammateKey: groupKey,
+            teammateName: groupName,
+            deviceId: entry.row.host.deviceId,
+            avatar: entry.row.item.display.avatar,
+            online,
+            item,
+          });
+        }
+        continue;
+      }
+      const tmKey = teammateKeyForRow(entry.row);
+      if (seenKeys.has(tmKey)) continue;
+      seenKeys.add(tmKey);
+      const summary = activeTasksByTeammate?.get(tmKey);
+      if (!summary || summary.sidebarTasks.length === 0) continue;
+      const teammateName = resolveRemoteText(entry.row.item.display.title, i18n.language);
+      const online = roster.isOnline(entry.row.host);
+      for (const item of summary.sidebarTasks) {
+        next.push({
+          teammateKey: tmKey,
+          teammateName,
+          deviceId: entry.row.host.deviceId,
+          avatar: entry.row.item.display.avatar,
+          online,
+          item,
+        });
+      }
+    }
+    const rankOf = (item: MobileStripPartnerTaskEntry['item']) =>
+      item.status === 'error' ? 0 : item.status === 'awaiting' ? 1 : item.status === 'running' ? 2 : 3;
+    next.sort(
+      (a, b) => rankOf(a.item) - rankOf(b.item) || b.item.activityAtMs - a.item.activityAtMs,
+    );
+    return next;
+  }, [activeTasksByGroup, activeTasksByTeammate, entries, groups, i18n.language, onOpenTask, roster, teammateKeyForRow]);
+  const renderStripActiveTasks = (isCollapsedSection: boolean) =>
+    onOpenTask && stripTaskEntries.length > 0 ? (
+      <HomeTeammatesStripActiveTasks
+        entries={stripTaskEntries}
+        expanded={isCollapsedSection ? collapsedTasksExpanded : stripTasksExpanded}
+        onToggleExpand={() => runDisclosure(() => (
+          isCollapsedSection
+            ? setCollapsedTasksState((prev) => ({
+                owner,
+                expanded: !(prev.owner === owner ? prev.expanded : false),
+              }))
+            : setStripTasksState((prev) => ({
+                owner,
+                expanded: !(prev.owner === owner ? prev.expanded : true),
+              }))
+        ))}
+        onOpenTask={onOpenTask}
+      />
+    ) : null;
   useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(reachableTaskKeys) as string[]));
   }, [onNestedTaskKeys, reachableTaskKeys]);
@@ -443,7 +525,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         </HomeReadingRow>
       </View>
     </SwipeableSectionHeader>
-    {headerOnly ? null : !entries.length ? (canCreate ? <DisclosureItem exit>{create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
+    {headerOnly ? renderStripActiveTasks(true) : !entries.length ? (canCreate ? <DisclosureItem exit>{create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
       rowStyle={styles.addRow} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesAdd">
       <View style={[styles.addCircle, styles.addCircleRow]}><Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>
       <Text style={styles.addText} numberOfLines={1}>{t('devices.companions.createTeammate')}</Text>
@@ -466,66 +548,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             <View style={styles.cellNameSpace} />
           </HomeReadingRow>)}
         </ScrollView>
-        {!collapsed && (activeTasksByTeammate || activeTasksByGroup) && onOpenTask ? (() => {
-          const stripTaskEntries: MobileStripPartnerTaskEntry[] = [];
-          const seenKeys = new Set<string>();
-          for (const entry of entries) {
-            if (entry.kind === 'group') {
-              const groupId = entry.row.item.ref.id;
-              const groupKey = `group:${groupId}`;
-              if (seenKeys.has(groupKey)) continue;
-              seenKeys.add(groupKey);
-              const summary = activeTasksByGroup?.get(groupId);
-              if (!summary || summary.sidebarTasks.length === 0) continue;
-              const groupName = resolveRemoteText(entry.row.item.display.title, i18n.language);
-              const online = groups.isOnline(entry.row.host);
-              for (const item of summary.sidebarTasks) {
-                stripTaskEntries.push({
-                  teammateKey: groupKey,
-                  teammateName: groupName,
-                  deviceId: entry.row.host.deviceId,
-                  avatar: entry.row.item.display.avatar,
-                  online,
-                  item,
-                });
-              }
-              continue;
-            }
-            const tmKey = teammateKeyForRow(entry.row);
-            if (seenKeys.has(tmKey)) continue;
-            seenKeys.add(tmKey);
-            const summary = activeTasksByTeammate?.get(tmKey);
-            if (!summary || summary.sidebarTasks.length === 0) continue;
-            const teammateName = resolveRemoteText(entry.row.item.display.title, i18n.language);
-            const online = roster.isOnline(entry.row.host);
-            for (const item of summary.sidebarTasks) {
-              stripTaskEntries.push({
-                teammateKey: tmKey,
-                teammateName,
-                deviceId: entry.row.host.deviceId,
-                avatar: entry.row.item.display.avatar,
-                online,
-                item,
-              });
-            }
-          }
-          const rankOf = (item: MobileStripPartnerTaskEntry['item']) =>
-            item.status === 'error' ? 0 : item.status === 'awaiting' ? 1 : item.status === 'running' ? 2 : 3;
-          stripTaskEntries.sort(
-            (a, b) => rankOf(a.item) - rankOf(b.item) || b.item.activityAtMs - a.item.activityAtMs,
-          );
-          return (
-            <HomeTeammatesStripActiveTasks
-              entries={stripTaskEntries}
-              expanded={stripTasksExpanded}
-              onToggleExpand={() => runDisclosure(() => setStripTasksState((prev) => ({
-                owner,
-                expanded: !(prev.owner === owner ? prev.expanded : true),
-              })))}
-              onOpenTask={onOpenTask}
-            />
-          );
-        })() : null}
+        {renderStripActiveTasks(collapsed)}
       </DisclosureItem>
       : <DisclosureItem exit>
         {preview.map((entry, index) => renderRow(entry, !hasMore && index === preview.length - 1))}

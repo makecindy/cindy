@@ -234,6 +234,7 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
     if (next) {
       setShowAllChats(false);
       setKeepSelectedChat(Boolean(selectedChat && needsAttention(selectedChat)));
+      setCollapsedTasksExpanded(false);
     }
     writeTeammatesSectionCollapsed(dataOwnerId, next);
   };
@@ -540,6 +541,19 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
       return { ownerId: dataOwnerId, expanded: next };
     });
   };
+  const [collapsedTasksState, setCollapsedTasksState] = useState<{ ownerId: string | null; expanded: boolean }>({
+    ownerId: dataOwnerId,
+    expanded: false,
+  });
+  const collapsedTasksExpanded =
+    collapsedTasksState.ownerId === dataOwnerId ? collapsedTasksState.expanded : false;
+  const setCollapsedTasksExpanded = (updater: boolean | ((prev: boolean) => boolean)) => {
+    setCollapsedTasksState((prev) => {
+      const current = prev.ownerId === dataOwnerId ? prev.expanded : false;
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      return { ownerId: dataOwnerId, expanded: next };
+    });
+  };
   const toggleNestedExpand = (rowKey: string, currentExpanded: boolean) => {
     setNestedExpandState((prev) => ({
       ownerId: dataOwnerId,
@@ -641,6 +655,94 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
   const activeMainTaskId = matchPath('/cc-agent/:sessionId', pathname)?.params.sessionId ?? null;
   const isCloudHomeBot = (id: string) =>
     cloud.enabled && cloud.actors.some((actor) => actor.externalId === id && Boolean(actor.homeDeviceId));
+  const collectIconTaskEntries = (sourceChats: typeof visibleChats): IconStripPartnerTaskEntry[] => {
+    const entries: IconStripPartnerTaskEntry[] = [];
+    for (const entry of sourceChats) {
+      if (entry.kind === 'group') {
+        const summary = nestedTasksByGroup.get(entry.group.id);
+        if (!summary || summary.sidebarTasks.length === 0) continue;
+        const groupRoute = `/bots/groups/${encodeURIComponent(entry.group.id)}`;
+        for (const item of summary.sidebarTasks) {
+          entries.push({
+            partnerKey: `group:${entry.group.id}`,
+            bot: null,
+            groupName: entry.group.name,
+            partnerRoute: groupRoute,
+            partnerSelected: entry.group.id === selectedGroupId,
+            cloudHome: false,
+            item,
+          });
+        }
+        continue;
+      }
+      if (entry.kind === 'cindy') {
+        if (!currentCindy) continue;
+        const bot = currentCindy.bot;
+        const local = 'deviceId' in bot ? null : bot;
+        const summary = nestedTasksByPartner.get('cindy-devices');
+        if (!summary || summary.sidebarTasks.length === 0) continue;
+        const direct = local ? botOpenRoute(local) : { to: currentCindy.route };
+        const identity = {
+          id: bot.id,
+          name: bot.name,
+          templateId: bot.templateId,
+          deviceId: 'deviceId' in bot ? bot.deviceId : undefined,
+          deviceName: 'deviceId' in bot ? bot.deviceName : undefined,
+          sessionId: 'deviceId' in bot ? bot.sessionId : canonicalBotSessionId(bot) ?? null,
+          avatar: bot.avatar,
+          avatarColor: bot.avatarColor,
+        };
+        for (const item of summary.sidebarTasks) {
+          entries.push({
+            partnerKey: 'cindy-devices',
+            bot: identity,
+            partnerRoute: direct.to,
+            partnerRouteState: 'state' in direct ? direct.state : undefined,
+            partnerSelected: Boolean(routeCindy),
+            cloudHome: isCloudHomeBot(bot.id),
+            item,
+          });
+        }
+        continue;
+      }
+      const bot = entry.bot;
+      const rowKey = 'deviceId' in bot ? remoteBotKey(bot) : `local:${bot.id}`;
+      const summary = nestedTasksByPartner.get(rowKey);
+      if (!summary || summary.sidebarTasks.length === 0) continue;
+      const isRemote = 'deviceId' in bot;
+      const direct = isRemote ? { to: chatRoute(entry) ?? null } : botOpenRoute(bot);
+      const selected = isRemote
+        ? bot.id === botId && bot.deviceId === deviceId
+        : !deviceId && bot.id === botId;
+      const identity = {
+        id: bot.id,
+        name: isRemote ? bot.name : botRosterLabel(bot, bots),
+        templateId: bot.templateId,
+        deviceId: isRemote ? bot.deviceId : undefined,
+        deviceName: isRemote ? bot.deviceName : undefined,
+        sessionId: isRemote ? bot.sessionId ?? null : canonicalBotSessionId(bot) ?? null,
+        avatar: bot.avatar,
+        avatarColor: bot.avatarColor,
+      };
+      for (const item of summary.sidebarTasks) {
+        entries.push({
+          partnerKey: rowKey,
+          bot: identity,
+          partnerRoute: direct.to,
+          partnerRouteState: 'state' in direct ? direct.state : undefined,
+          partnerSelected: selected,
+          cloudHome: isCloudHomeBot(bot.id),
+          item,
+        });
+      }
+    }
+    const rankOf = (item: IconStripPartnerTaskEntry['item']) =>
+      item.status === 'error' ? 0 : item.status === 'awaiting' ? 1 : item.status === 'running' ? 2 : 3;
+    entries.sort(
+      (a, b) => rankOf(a.item) - rankOf(b.item) || b.item.activityAt - a.item.activityAt,
+    );
+    return entries;
+  };
   const isNestedExpanded = (rowKey: string) => nestedExpandOverrides[rowKey] ?? true;
   const hasActiveNestedTask = (rowKey: string, selected: boolean): boolean => {
     if (!selected || !activeGlanceTaskId || !isNestedExpanded(rowKey)) return false;
@@ -1249,7 +1351,6 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
       </div>
 
       {showIconStrip && iconChats.length > 0 ? (
-        <>
         <div ref={setAvatarRowElement} className={cn('flex items-center gap-1 py-1 pr-0 pl-[22px]', collapsed && !collapsedAvatars ? 'flex-wrap' : 'flex-nowrap overflow-hidden')}>
           {(() => {
             const entries = iconChats.map((entry) => {
@@ -1395,103 +1496,19 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
             );
           })()}
         </div>
-        {!collapsed ? (() => {
-          const iconTaskEntries: IconStripPartnerTaskEntry[] = [];
-          for (const entry of iconChats) {
-            if (entry.kind === 'group') {
-              const summary = nestedTasksByGroup.get(entry.group.id);
-              if (!summary || summary.sidebarTasks.length === 0) continue;
-              const groupRoute = `/bots/groups/${encodeURIComponent(entry.group.id)}`;
-              for (const item of summary.sidebarTasks) {
-                iconTaskEntries.push({
-                  partnerKey: `group:${entry.group.id}`,
-                  bot: null,
-                  groupName: entry.group.name,
-                  partnerRoute: groupRoute,
-                  partnerSelected: entry.group.id === selectedGroupId,
-                  cloudHome: false,
-                  item,
-                });
-              }
-              continue;
-            }
-            if (entry.kind === 'cindy') {
-              if (!currentCindy) continue;
-              const bot = currentCindy.bot;
-              const local = 'deviceId' in bot ? null : bot;
-              const summary = nestedTasksByPartner.get('cindy-devices');
-              if (!summary || summary.sidebarTasks.length === 0) continue;
-              const direct = local ? botOpenRoute(local) : { to: currentCindy.route };
-              const identity = {
-                id: bot.id,
-                name: bot.name,
-                templateId: bot.templateId,
-                deviceId: 'deviceId' in bot ? bot.deviceId : undefined,
-                deviceName: 'deviceId' in bot ? bot.deviceName : undefined,
-                sessionId: 'deviceId' in bot ? bot.sessionId : canonicalBotSessionId(bot) ?? null,
-                avatar: bot.avatar,
-                avatarColor: bot.avatarColor,
-              };
-              for (const item of summary.sidebarTasks) {
-                iconTaskEntries.push({
-                  partnerKey: 'cindy-devices',
-                  bot: identity,
-                  partnerRoute: direct.to,
-                  partnerRouteState: 'state' in direct ? direct.state : undefined,
-                  partnerSelected: Boolean(routeCindy),
-                  cloudHome: isCloudHomeBot(bot.id),
-                  item,
-                });
-              }
-              continue;
-            }
-            const bot = entry.bot;
-            const rowKey = 'deviceId' in bot ? remoteBotKey(bot) : `local:${bot.id}`;
-            const summary = nestedTasksByPartner.get(rowKey);
-            if (!summary || summary.sidebarTasks.length === 0) continue;
-            const isRemote = 'deviceId' in bot;
-            const direct = isRemote ? { to: chatRoute(entry) ?? null } : botOpenRoute(bot);
-            const selected = isRemote
-              ? bot.id === botId && bot.deviceId === deviceId
-              : !deviceId && bot.id === botId;
-            const identity = {
-              id: bot.id,
-              name: isRemote ? bot.name : botRosterLabel(bot, bots),
-              templateId: bot.templateId,
-              deviceId: isRemote ? bot.deviceId : undefined,
-              deviceName: isRemote ? bot.deviceName : undefined,
-              sessionId: isRemote ? bot.sessionId ?? null : canonicalBotSessionId(bot) ?? null,
-              avatar: bot.avatar,
-              avatarColor: bot.avatarColor,
-            };
-            for (const item of summary.sidebarTasks) {
-              iconTaskEntries.push({
-                partnerKey: rowKey,
-                bot: identity,
-                partnerRoute: direct.to,
-                partnerRouteState: 'state' in direct ? direct.state : undefined,
-                partnerSelected: selected,
-                cloudHome: isCloudHomeBot(bot.id),
-                item,
-              });
-            }
+      ) : null}
+      {showIconStrip ? (
+        <BotIconStripActiveTasks
+          entries={collectIconTaskEntries(visibleChats)}
+          expanded={collapsed ? collapsedTasksExpanded : iconTasksExpanded}
+          activeTaskId={activeGlanceTaskId ?? activeMainTaskId}
+          now={now}
+          onToggleExpand={() =>
+            collapsed
+              ? setCollapsedTasksExpanded((value) => !value)
+              : setIconTasksExpanded((value) => !value)
           }
-          const rankOf = (item: IconStripPartnerTaskEntry['item']) =>
-            item.status === 'error' ? 0 : item.status === 'awaiting' ? 1 : item.status === 'running' ? 2 : 3;
-          iconTaskEntries.sort(
-            (a, b) => rankOf(a.item) - rankOf(b.item) || b.item.activityAt - a.item.activityAt,
-          );
-          return (
-            <BotIconStripActiveTasks
-              entries={iconTaskEntries}
-              expanded={iconTasksExpanded}
-              activeTaskId={activeGlanceTaskId ?? activeMainTaskId}
-              now={now}
-              onToggleExpand={() => setIconTasksExpanded((value) => !value)}
-            />
-          );
-        })() : null}
-        </>
+        />
       ) : null}
 
       {showIconStrip && !collapsed && showHiddenSection && (showHiddenRows || iconChats.length === 0) ? (
@@ -1917,6 +1934,19 @@ export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (key
       </div>
       </div>
       </SectionCollapse>
+      {!showIconStrip && collapsed ? (() => {
+        const shownChatSet = new Set(displayedChats);
+        const hiddenActiveChats = visibleChats.filter((entry) => !shownChatSet.has(entry));
+        return (
+          <BotIconStripActiveTasks
+            entries={collectIconTaskEntries(hiddenActiveChats)}
+            expanded={collapsedTasksExpanded}
+            activeTaskId={activeGlanceTaskId ?? activeMainTaskId}
+            now={now}
+            onToggleExpand={() => setCollapsedTasksExpanded((value) => !value)}
+          />
+        );
+      })() : null}
       <BotDeleteDialog
         bot={deleteTarget}
         onOpenChange={(open) => {

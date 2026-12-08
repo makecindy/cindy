@@ -1684,3 +1684,50 @@ it('opens local Cindy directly to canonical chat from the merged device row', as
     state: { botDirectEntry: true },
   });
 });
+
+it('keeps a collapsed active partner tasks entry reachable when the teammates section is collapsed', async () => {
+  const runningTask = {
+    id: 'partner-active-1',
+    title: 'Build partner release',
+    status: 'active',
+    workingDir: '/tmp/app',
+    createdAt: '2026-12-08T00:00:00.000Z',
+    updatedAt: '2026-12-08T01:00:00.000Z',
+    lastActivityAt: '2026-12-08T01:00:00.000Z',
+    createdBySession: {
+      kind: 'session',
+      sessionId: 'quiet-bot-chat',
+      botId: 'quiet-bot',
+      botName: 'Quiet Bot',
+    },
+  };
+  (window.electronAPI.localDb as Record<string, unknown>).sessions = {
+    list: vi.fn(async () => [runningTask]),
+  };
+  mocks.running = new Map([['partner-active-1', { isRunning: true }]]);
+  mocks.profiles = [
+    bot({ id: 'unread-bot', name: 'Unread Bot' }),
+    bot({ id: 'quiet-bot', name: 'Quiet Bot' }),
+  ];
+  mocks.unread = { 'unread-bot': 2 };
+  writeTeammatesViewMode('fixture-owner', 'icons');
+  writeTeammatesSectionCollapsed('fixture-owner', true);
+
+  await renderSidebar();
+
+  const toggle = await screen.findByTestId('bot-icons-active-toggle');
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText('Build partner release')).toBeTruthy();
+
+  writeTeammatesViewMode('fixture-owner', 'list');
+  writeCollapsedTeammateAvatars('fixture-owner', false);
+  cleanup();
+  await renderSidebar();
+
+  const listCollapsedToggle = await screen.findByTestId('bot-icons-active-toggle');
+  expect(listCollapsedToggle.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(listCollapsedToggle);
+  expect(screen.getByText('Build partner release')).toBeTruthy();
+});
