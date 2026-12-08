@@ -3064,6 +3064,9 @@ interface ElectronAPI {
       modelGroup?: { type: 'route'; id: string } | null;
       /** 跨电脑插件引擎所在设备 ID（agent === 'acp' 时可选）。 */
       deviceId?: string;
+      /** 内置引擎模型所在的 Agent 设备 ID（其他设备写回「模型在别的设备上」的选择时携带）。 */
+      agentDeviceId?: string;
+      agentDeviceName?: string;
     }) => void,
   ) => () => void;
 
