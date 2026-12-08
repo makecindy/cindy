@@ -19,7 +19,7 @@ import type {
   SessionSendResult,
   TurnPermissionPolicy,
 } from '@cindy/maker-core';
-import { DiscordIM, type ChannelIM, type DiscordIMOptions, type IMHost, type IMMessageEvent } from '@cindy/im';
+import { DiscordIM, startFeishuTurnCarrier, type ChannelIM, type DiscordIMOptions, type FeishuIM, type IMHost, type IMMessageEvent } from '@cindy/im';
 import { setMainLocale } from '../../../i18n.desktop';
 import { desktopDiscordAdapterPorts } from '../../discord/adapter.desktop';
 import { buildDiscordAdapterCore } from '../../discord/adapterCore';
@@ -283,6 +283,7 @@ function createSessionHarness(
     id: sessionId,
     instanceId: 'instance-1',
     agentKind: 'claude-code',
+    getTurnGeneration: () => 7,
     capabilities: options.capabilities ?? ({} as Capabilities),
     send,
     isTurnRunning,
@@ -477,6 +478,7 @@ function setupSessionWithId(
 }
 
 interface TurnOverrides {
+  userId?: string;
   contextSnapshot?: { groupContext?: string; replyContext?: string };
   userMessageId?: string;
   text?: string;
@@ -501,7 +503,7 @@ async function runDefaultTurn(onTurnComplete = vi.fn(), overrides: TurnOverrides
 async function startDefaultTurn(onTurnComplete = vi.fn(), overrides: TurnOverrides = {}) {
   const turnPromise = getRunner().runAgentTurn({
     botContextId: 'cli_test_bot',
-    userId: 'ou_user',
+    userId: overrides.userId ?? 'ou_user',
     userMessageId: overrides.userMessageId ?? 'msg-user',
     text: overrides.text ?? 'PROMPT_SECRET full user message TOKEN_VALUE file body',
     ...(overrides.agentText ? { agentText: overrides.agentText } : {}),
@@ -647,6 +649,105 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     await runner?.disposeAllSessions();
     runner = null;
   });
+
+  const usageGroup = {
+    channel: 'feishu', im: mocks.feishuIm as unknown as FeishuIM, botId: 'cli_test_bot', laneUserId: 'g/oc_usage',
+    chatId: 'oc_usage', threadId: '', chatKind: 'group', requesterIsOwner: true, triggerMessageId: 'msg-user', companion: false,
+  } satisfies ChannelToolScope;
+
+  it.each([
+    ['Claude', 'claude-code', { type: 'result', is_error: false, usage: {
+      input_tokens: 16, output_tokens: 3, cache_read_input_tokens: 8, cache_creation_input_tokens: 2,
+    } }, 29],
+    ['Codex text fallback', 'codex', { type: 'codex/event/task_complete', raw: { status: 'completed' }, usage: {
+      promptTokens: 16, completionTokens: 3, cachedTokens: 8, cacheCreationTokens: 2, reasoningTokens: 2,
+    } }, 29],
+    ['Pi', 'pi', { type: 'pi/agent_settled', status: 'completed', usage: {
+      inputTokens: 16, outputTokens: 3, cacheReadTokens: 8, cacheCreationTokens: 2,
+    } }, 29],
+    ['ACP', undefined, { type: 'acp/prompt_end', status: 'completed', usage: {
+      inputTokens: 16, outputTokens: 3, cacheReadTokens: 8, cacheCreationTokens: 2,
+    } }, 29],
+    ['no receipt', 'claude-code', { type: 'result', is_error: false }, undefined],
+    ['incomplete receipt', 'claude-code', { type: 'result', is_error: false, usage: { input_tokens: 16 } }, undefined],
+    ['cancelled', 'codex', { type: 'codex/event/task_complete', raw: { status: 'interrupted' }, usage: {
+      promptTokens: 16, completionTokens: 3, cachedTokens: 8, cacheCreationTokens: 2,
+    } }, undefined],
+  ] as const)('shows only the final reported usage for %s', async (label, source, data, total) => {
+    const putFinalHead = vi.fn(async (_id: string | null, _card: unknown) => 'final-card');
+    const carrier = startFeishuTurnCarrier({
+      isCurrent: () => true,
+      createCard: async () => 'stream',
+      updateCard: async () => {},
+      putFinalHead,
+      sendFinalPart: async () => {},
+      recallEmpty: async () => {},
+      sendNotice: async () => {},
+      log: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+    const handle = { ...carrier, messageId: 'stream', append: vi.fn() };
+    const fallback = label === 'Codex text fallback';
+    if (fallback) mocks.feishuIm.startStreamingText.mockRejectedValueOnce(new Error('offline'));
+    else mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+    runner = createTurnRunner({
+      ...fakeAdapter,
+      replyUsage: {
+        help: () => undefined,
+        command: async () => undefined,
+        footer: (_bot, _user, tokens) => `Tokens: ${tokens}`,
+      },
+    }, fakeRepo, fakeCards);
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn(undefined, { userId: usageGroup.laneUserId, channelToolScope: { ...usageGroup } });
+    h.emit({ type: 'text', data: { text: 'Final answer', isFinal: true } });
+    await flushMicrotasks();
+    expect(putFinalHead).not.toHaveBeenCalled();
+    const completion = { type: 'done', source, data, turnOrigin: { kind: 'user', surface: 'im' },
+      sessionInstanceId: h.session.instanceId, sessionTurnGeneration: 7 } satisfies AgentEvent;
+    h.emit(completion);
+    const body = total === undefined ? 'Final answer' : `Final answer\n\nTokens: ${total}`;
+    await waitForAssertion(() => {
+      if (fallback) expect(mocks.feishuIm.sendText).toHaveBeenCalledWith(usageGroup.laneUserId, body, { threadTs: undefined });
+      else expect(putFinalHead).toHaveBeenCalledExactlyOnceWith(null, expect.objectContaining({
+        body: expect.objectContaining({ elements: expect.arrayContaining([
+          expect.objectContaining({ tag: 'markdown', content: body }),
+        ]) }),
+      }));
+    });
+  });
+
+  it.each(['older generation', 'other instance', 'desktop origin', 'direct chat', 'continuation', 'blank'] as const)(
+    'does not attach a token total to a %s reply', async condition => {
+      const handle = { messageId: 'stream', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+      mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+      const footer = vi.fn((_bot, _user, tokens: number) => `Tokens: ${tokens}`);
+      runner = createTurnRunner({
+        ...fakeAdapter,
+        replyUsage: { help: () => undefined, command: async () => undefined, footer },
+      }, fakeRepo, fakeCards);
+      const h = setupSession(async () => ({ accepted: true }));
+      await runDefaultTurn(undefined, condition === 'direct chat' ? {} : {
+        userId: usageGroup.laneUserId, channelToolScope: { ...usageGroup },
+      });
+      const completion: AgentEvent = {
+        type: 'done', source: 'pi', data: { type: 'pi/agent_settled', status: 'completed',
+          usage: { inputTokens: 16, outputTokens: 3, cacheReadTokens: 8, cacheCreationTokens: 2 } },
+        turnOrigin: condition === 'desktop origin' ? { kind: 'user' } : { kind: 'user', surface: 'im' },
+        sessionInstanceId: condition === 'other instance' ? 'previous-instance' : h.session.instanceId,
+        sessionTurnGeneration: condition === 'older generation' ? 6 : 7,
+      };
+      if (condition !== 'blank') {
+        h.emit({ type: 'text', data: { text: 'Final answer', isFinal: true } });
+        await flushMicrotasks();
+      }
+      if (condition === 'continuation') h.emit({ ...completion, turnContinuationId: 1 });
+      h.emit(completion);
+      if (condition !== 'blank') await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalledExactlyOnceWith('Final answer'));
+      else await flushMicrotasks();
+      expect(footer).not.toHaveBeenCalled();
+      expect(mocks.feishuIm.sendText).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps child events out of personal IM streaming, attachments and completion', async () => {
     const handle = { messageId: 'stream-parent', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };

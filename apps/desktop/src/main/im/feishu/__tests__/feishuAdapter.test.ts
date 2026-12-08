@@ -64,6 +64,11 @@ import { writeImChatSettings } from '../../shared/chatSettingsStore';
 import { withImChatOverrides } from '../../shared/chatOverrides';
 import { setImProjectPorts } from '../../shared/imProjectPorts';
 import fs from 'node:fs/promises';
+import { createMessageHandler } from '../../shared/messageHandler';
+import { createSlashHandlers } from '../../shared/slashCommands';
+import type { ImCardBuilders } from '../../shared/cardBuilders';
+import type { ImSessionRepo } from '../../shared/sessionRepo';
+import type { ImTurnRunner } from '../../shared/turnRunner';
 
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 import { readImDefaultSettings } from '../../defaultSettingsStore';
@@ -145,6 +150,54 @@ describe('feishu ImChannelAdapter characterization', () => {
   const adapter = buildFeishuAdapter(fakeIm, CONFIG);
   scopeMocks.root = path.join(os.tmpdir(), 'xdt-feishu-adapter-test');
   scopeMocks.join = path.join;
+
+  it('keeps the reply usage opt-in within the connected bot, group and local account', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'feishu-reply-usage-'));
+    const previous = { root: scopeMocks.root, owner: scopeMocks.owner };
+    scopeMocks.root = root;
+    let receive!: (event: IMMessageEvent) => Promise<void>;
+    const send = vi.fn(async (_lane: string, _text: string) => ({ messageId: 'om_usage' }));
+    const im = {
+      ...fakeIm,
+      sendMarkdownText: send,
+      onMessage(handler: typeof receive) {
+        receive = handler;
+        return () => {};
+      },
+    } as unknown as FeishuIM;
+    const connected = buildFeishuAdapter(im, CONFIG);
+    const turns = {} as ImTurnRunner;
+    const dispose = createMessageHandler(connected,
+      createSlashHandlers(connected, {} as ImSessionRepo, {} as ImCardBuilders, turns), turns)(im);
+    const footer = (lane = 'g/oc_chat1') => connected.replyUsage!.footer('cli_abc', lane, 1234);
+    try {
+      expect(footer()).toBeUndefined();
+      await receive(groupEvent({ text: '/help' }));
+      expect(send).toHaveBeenLastCalledWith('g/oc_chat1', expect.stringContaining('/usage on'));
+      await receive(groupEvent({ text: '/usage on', speaker: { id: 'ou_guest', name: '', isOwner: false } }));
+      expect(footer()).toBeUndefined();
+      await receive(groupEvent({ text: '/usage on' }));
+      expect(send).toHaveBeenLastCalledWith('g/oc_chat1', expect.stringContaining('已开启'));
+      expect(footer('g/oc_chat1/omt_topic')).toMatch(/本轮已上报的 Token 用量：1.?234/);
+      expect(footer('g/oc_chat2')).toBeUndefined();
+      expect(footer('ou_owner')).toBeUndefined();
+      getBotAppId.mockReturnValueOnce('cli_other');
+      expect(footer()).toBeUndefined();
+      getService.mockReturnValueOnce('lark');
+      expect(footer()).toBeUndefined();
+      scopeMocks.owner = 'cloud-b';
+      expect(footer()).toBeUndefined();
+      scopeMocks.owner = previous.owner;
+      expect(footer()).toContain('Token 用量');
+      await receive(groupEvent({ text: '/usage off', senderId: 'g/oc_chat1/omt_topic' }));
+      expect(send).toHaveBeenLastCalledWith('g/oc_chat1/omt_topic', expect.stringContaining('已关闭'));
+      expect(footer()).toBeUndefined();
+    } finally {
+      dispose();
+      Object.assign(scopeMocks, previous);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('restores only the bound companion group or topic on the connected bot', () => {
     const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
