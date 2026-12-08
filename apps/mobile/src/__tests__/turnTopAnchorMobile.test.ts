@@ -192,8 +192,8 @@ describe('turnTopAnchorMobile', () => {
       expect(result).toEqual({
         key: 'a2',
         index: 4,
-        textLength: 'reply 2 part 1'.length,
-        lineCount: 1,
+        textLength: 'reply 2 part 1'.length + 'reply 2 part 2'.length,
+        lineCount: 2,
       });
     });
 
@@ -207,6 +207,82 @@ describe('turnTopAnchorMobile', () => {
         key: 'a0',
         index: 0,
         textLength: body.length,
+        lineCount: 1,
+      });
+    });
+
+    it('aggregates multiple consecutive split assistant paragraphs into textLength and lineCount', () => {
+      const p1 = 'First paragraph of the answer.\nLine 2 of first paragraph.';
+      const p2 = 'Second paragraph with more detail.';
+      const p3 = 'Third concluding paragraph.';
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'Explain topic'),
+        makeMessageItem('a1', 'assistant', p1),
+        makeMessageItem('a2', 'assistant', p2),
+        makeMessageItem('a3', 'assistant', p3),
+      ];
+      const result = findMobileLatestTurnReply(items);
+      expect(result).toEqual({
+        key: 'a1',
+        index: 1,
+        textLength: p1.length + p2.length + p3.length,
+        lineCount: 2 + 1 + 1,
+      });
+    });
+
+    it('preserves synthetic continuation triggers as turn boundaries and selects latest turn reply', () => {
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'First question'),
+        makeMessageItem('a1', 'assistant', 'First answer', { turnCompleted: true }),
+        makeMessageItem('a2', 'assistant', 'Second continued answer', {
+          isSynthetic: true,
+        } as any),
+      ];
+      const result = findMobileLatestTurnReply(items);
+      expect(result).toEqual({
+        key: 'a2',
+        index: 2,
+        textLength: 'Second continued answer'.length,
+        lineCount: 1,
+      });
+    });
+
+    it('treats intervening todo and plan items as work boundaries', () => {
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'Task request'),
+        makeMessageItem('a-progress', 'assistant', 'Starting plan...'),
+        {
+          type: 'todo',
+          key: 'todo-item-1',
+          todo: { id: 't1', title: 'Task item', status: 'pending' },
+        } as any,
+        makeMessageItem('a-final', 'assistant', 'Task completed successfully!'),
+      ];
+      const result = findMobileLatestTurnReply(items);
+      expect(result).toEqual({
+        key: 'a-final',
+        index: 3,
+        textLength: 'Task completed successfully!'.length,
+        lineCount: 1,
+      });
+    });
+
+    it('does not treat turn-end tool_media as work boundary that overwrites reply', () => {
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'Generate image'),
+        makeToolGroupItem('tg1'),
+        makeMessageItem('a-reply', 'assistant', 'Here is the generated image:'),
+        {
+          type: 'tool_media',
+          key: 'turn-end-media-call-1',
+          tools: [],
+        } as any,
+      ];
+      const result = findMobileLatestTurnReply(items);
+      expect(result).toEqual({
+        key: 'a-reply',
+        index: 2,
+        textLength: 'Here is the generated image:'.length,
         lineCount: 1,
       });
     });
@@ -363,6 +439,17 @@ describe('turnTopAnchorMobile', () => {
       });
 
       expect(overflows).toBe(false);
+    });
+
+    it('does not overflow for unchanged 1-line reply even when list growth delta is large due to footer', () => {
+      const result = doesMobileReplyOverflowViewport({
+        textLength: 12,
+        lineCount: 1,
+        viewportHeight: 800,
+        contentHeight: 3000,
+        replyGrowthDeltaPx: 750,
+      });
+      expect(result).toBe(false);
     });
 
     it('respects measuredReplyHeightPx overriding character estimate cleanly', () => {
@@ -717,6 +804,9 @@ function productionHarness(options: {
     anchoredTurnTopKeyRef,
     explicitBottomOverrideKeyRef,
     replyBaselineContentHeightRef,
+    isDraggingRef,
+    isMomentumScrollingRef,
+    historyTouchStartYRef,
     mockTailFollower,
     mockListRef,
     setIsAwayFromBottom,
@@ -844,6 +934,30 @@ function productionHarness(options: {
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
       expect(h.nearBottomRef.current).toBe(true);
       expect(h.mockTailFollower.contentChanged).toHaveBeenCalled();
+    });
+
+    it('defers top anchoring while user owns scrolling and anchors only after scroll release', () => {
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+      const longBody = Array.from({ length: 40 }, (_, i) => `Guide paragraph ${i + 1}`).join('\n');
+
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', 'Please write a comprehensive guide.'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      h.scrollMetricsRef.current.contentHeight = 900;
+      h.scrollMetricsRef.current.offsetY = 100;
+
+      h.isDraggingRef.current = true;
+      const draggingAction = h.callbacks.checkTurnTopAnchor(1500);
+      expect(draggingAction).toBe('follow-bottom');
+      expect(h.anchoredTurnTopKeyRef.current).toBeNull();
+      expect(h.mockListRef.current.scrollToIndex).not.toHaveBeenCalled();
+
+      h.isDraggingRef.current = false;
+      const releasedAction = h.callbacks.checkTurnTopAnchor(1500);
+      expect(releasedAction).toBe('anchor-reply-top');
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalled();
     });
   });
 });

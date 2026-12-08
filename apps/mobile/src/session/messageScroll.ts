@@ -370,10 +370,45 @@ function mobileMessageClientId(message: NormalizedRemoteMessage): string {
 
 export type MobileTurnReplyLike = MobileMessageRenderItem;
 
+function extractMessageBody(item: MobileMessageRenderItem): string {
+  if (item.type !== 'message' || !item.message) return '';
+  if (typeof item.message.body === 'string') return item.message.body;
+  const content = (item.message as unknown as { content?: unknown })?.content;
+  if (typeof content === 'string') return content;
+  if (content && typeof content === 'object' && typeof (content as { text?: unknown }).text === 'string') {
+    return (content as { text: string }).text;
+  }
+  return '';
+}
+
+function isMessageSyntheticTrigger(message: NormalizedRemoteMessage | undefined): boolean {
+  if (!message) return false;
+  if (message.isSyntheticTrigger === true) return true;
+  const role = message.role ?? message.kind;
+  if (role === 'user') {
+    if ((message as any).isSynthetic === true || (message.source as any)?.synthetic === true) return true;
+    if ((message.source as any)?.agentMeta?.synthetic === true || (message as any).agentMeta?.synthetic === true) return true;
+  }
+  const text = typeof message.body === 'string' ? message.body : typeof (message as any).content === 'string' ? (message as any).content : '';
+  if (typeof text === 'string' && (text.startsWith('[UI_ACTION_TRIGGER]') || text.startsWith('remote-exec-bg:'))) return true;
+  return false;
+}
+
+function isNewTurnAssistant(message: NormalizedRemoteMessage | undefined, previousCompleted: boolean): boolean {
+  if (!message) return false;
+  if (previousCompleted) return true;
+  if ((message as any).isSynthetic === true || (message.source as any)?.synthetic === true) return true;
+  if ((message.source as any)?.agentMeta?.synthetic === true || (message as any).agentMeta?.synthetic === true) return true;
+  return false;
+}
+
 export function findMobileLatestTurnReply(
   items: readonly MobileMessageRenderItem[],
 ): { key: string; index: number; textLength: number; lineCount: number } | null {
   const candidates: TurnReplyCandidate[] = [];
+  let hasSeenAssistantInTurn = false;
+  let previousAssistantWasCompleted = false;
+
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : String(i);
@@ -381,20 +416,38 @@ export function findMobileLatestTurnReply(
     let hasContent = false;
     if (item.type === 'pending_send') {
       kind = 'user';
+      hasSeenAssistantInTurn = false;
+      previousAssistantWasCompleted = false;
     } else if (
       item.type === 'work_group'
       || item.type === 'tool_group'
       || item.type === 'subagent_group'
       || item.type === 'agent_task'
-      || item.type === 'tool_media'
       || item.type === 'thinking'
+      || (item as any).type === 'todo'
+      || (item as any).type === 'todo_card'
+      || (item as any).type === 'agent_plan'
+      || (item as any).type === 'plan'
     ) {
       kind = 'work';
+      hasSeenAssistantInTurn = false;
+      previousAssistantWasCompleted = false;
+    } else if (item.type === 'tool_media') {
+      if (hasSeenAssistantInTurn || item.key?.startsWith('turn-end-media-')) {
+        kind = 'other';
+      } else {
+        kind = 'work';
+        hasSeenAssistantInTurn = false;
+        previousAssistantWasCompleted = false;
+      }
     } else if (item.type === 'message') {
       const role = item.message?.role;
       const messageKind = item.message?.kind;
-      if (role === 'user' || messageKind === 'user') {
+      const isSynthetic = isMessageSyntheticTrigger(item.message);
+      if (role === 'user' || messageKind === 'user' || isSynthetic) {
         kind = 'user';
+        hasSeenAssistantInTurn = false;
+        previousAssistantWasCompleted = false;
       } else if (
         role === 'tool_use'
         || role === 'tool_result'
@@ -403,19 +456,23 @@ export function findMobileLatestTurnReply(
         || messageKind === 'thinking'
       ) {
         kind = 'work';
+        hasSeenAssistantInTurn = false;
+        previousAssistantWasCompleted = false;
       } else if (
         (role === 'assistant' || messageKind === 'assistant')
         && !item.message?.systemCardType
       ) {
-        const body =
-          typeof item.message?.body === 'string'
-            ? item.message.body
-            : typeof (item.message as unknown as { content?: unknown })?.content === 'string'
-              ? ((item.message as unknown as { content: string }).content)
-              : '';
+        const body = extractMessageBody(item);
         if (body.trim().length > 0) {
+          if (isNewTurnAssistant(item.message, previousAssistantWasCompleted)) {
+            candidates.push({ key: `synthetic-turn-boundary-${key}`, kind: 'user', hasContent: false });
+          }
           kind = 'assistant';
           hasContent = true;
+          hasSeenAssistantInTurn = true;
+          previousAssistantWasCompleted = Boolean(
+            item.message?.turnCompleted === true || item.message?.isTurnFinalAssistant === true,
+          );
         }
       }
     }
@@ -425,21 +482,38 @@ export function findMobileLatestTurnReply(
   const replyKey = findLatestTurnReplyKey(candidates);
   if (!replyKey) return null;
 
-  const index = candidates.findIndex((c) => c.key === replyKey);
+  const index = items.findIndex((it, i) => (typeof it.key === 'string' && it.key.length > 0 ? it.key : String(i)) === replyKey);
   if (index < 0) return null;
 
-  const item = items[index];
-  const body =
-    item.type === 'message'
-      ? typeof item.message?.body === 'string'
-        ? item.message.body
-        : typeof (item.message as unknown as { content?: unknown })?.content === 'string'
-          ? ((item.message as unknown as { content: string }).content)
-          : ''
-      : '';
-  const visibleText = visibleMarkdownTextForHeightEstimate(body);
-  const textLength = visibleText.length;
-  const lineCount = visibleText ? visibleText.split('\n').length : 0;
+  let textLength = 0;
+  let lineCount = 0;
+  for (let j = index; j < items.length; j += 1) {
+    const cur = items[j];
+    if (j > index) {
+      if (cur.type !== 'message' || !cur.message) break;
+      const role = cur.message.role ?? cur.message.kind;
+      if (role !== 'assistant' || cur.message.systemCardType) break;
+      const prev = items[j - 1];
+      if (
+        prev.type === 'message'
+        && prev.message
+        && (prev.message.turnCompleted === true || prev.message.isTurnFinalAssistant === true)
+      ) {
+        break;
+      }
+      if (
+        (cur.message as any).isSynthetic === true
+        || (cur.message.source as any)?.synthetic === true
+        || (cur.message.source as any)?.agentMeta?.synthetic === true
+      ) {
+        break;
+      }
+    }
+    const body = extractMessageBody(cur);
+    const visibleText = visibleMarkdownTextForHeightEstimate(body);
+    textLength += visibleText.length;
+    lineCount += visibleText ? visibleText.split('\n').length : 0;
+  }
 
   return {
     key: replyKey,
@@ -485,14 +559,22 @@ export function doesMobileReplyOverflowViewport(input: {
     return input.measuredReplyHeightPx > threshold;
   }
 
+  const estimatedLines = Math.max(input.lineCount, Math.ceil(input.textLength / 22));
+  const estimatedHeight = estimatedLines * 22;
+
+  if (estimatedHeight > threshold) {
+    return true;
+  }
+
+  const hasSubstantialText = input.lineCount > 1 || input.textLength > 40 || input.viewportHeight <= 150;
   if (
-    typeof input.replyGrowthDeltaPx === 'number'
+    hasSubstantialText
+    && typeof input.replyGrowthDeltaPx === 'number'
     && Number.isFinite(input.replyGrowthDeltaPx)
     && input.replyGrowthDeltaPx > threshold
   ) {
     return true;
   }
-  const estimatedLines = Math.max(input.lineCount, Math.ceil(input.textLength / 22));
-  const estimatedHeight = estimatedLines * 22;
-  return estimatedHeight > threshold;
+
+  return false;
 }

@@ -8,27 +8,59 @@ import {
   isAssistantAnswerCandidate,
 } from './messageWorkGroups';
 
+function isTurnEndGhostCardItem(item: RenderItem): boolean {
+  if (item.type !== 'ghost_card') return false;
+  const anyItem = item as any;
+  if (anyItem.placement === 'turn-end' || anyItem.dataGhostPlacement === 'turn-end') return true;
+  if (typeof anyItem.html === 'string' && anyItem.html.includes('data-ghost-placement="turn-end"')) return true;
+  if (typeof anyItem.toolCall?.content === 'string' && anyItem.toolCall.content.includes('data-ghost-placement="turn-end"')) return true;
+  return false;
+}
+
 export function selectLatestTurnReplyKeyFromRenderItems(
   renderItems: readonly RenderItem[],
 ): string | null {
+  let hasSeenAssistantInTurn = false;
   const candidates: TurnReplyCandidate[] = renderItems.map((item) => {
     let kind: TurnReplyItemKind = 'other';
     if (item.type === 'message') {
       if (item.message.role === 'user') {
         kind = 'user';
-      } else if (item.message.role === 'thinking' || item.message.failedSamplingAttempt === true) {
+        hasSeenAssistantInTurn = false;
+      } else if (
+        item.message.role === 'thinking' ||
+        item.message.failedSamplingAttempt === true ||
+        item.message.assistantPhase === 'commentary'
+      ) {
         kind = 'work';
-      } else if (isAssistantAnswerCandidate(item)) {
+        hasSeenAssistantInTurn = false;
+      } else if (
+        isAssistantAnswerCandidate(item) &&
+        item.message.assistantPhase !== 'commentary'
+      ) {
         kind = 'assistant';
+        hasSeenAssistantInTurn = true;
       }
     } else if (
       item.type === 'work_group' ||
       item.type === 'tool_segment' ||
       item.type === 'agent_task' ||
-      item.type === 'tool_media' ||
-      item.type === 'ghost_card'
+      item.type === 'agent_plan'
     ) {
       kind = 'work';
+      hasSeenAssistantInTurn = false;
+    } else if (item.type === 'ghost_card') {
+      if (hasSeenAssistantInTurn || isTurnEndGhostCardItem(item)) {
+        kind = 'other';
+      } else {
+        kind = 'work';
+      }
+    } else if (item.type === 'tool_media') {
+      if (hasSeenAssistantInTurn || item.key.startsWith('turn-end-media-')) {
+        kind = 'other';
+      } else {
+        kind = 'work';
+      }
     }
     return {
       key: item.key,
@@ -47,7 +79,11 @@ export function selectLatestTurnReplySpanFromRenderItems(
   const startIdx = renderItems.findIndex((item) => item.key === startKey);
   if (startIdx < 0) return null;
   let endIdx = startIdx;
-  while (endIdx + 1 < renderItems.length && isAssistantAnswerCandidate(renderItems[endIdx + 1])) {
+  while (
+    endIdx + 1 < renderItems.length &&
+    isAssistantAnswerCandidate(renderItems[endIdx + 1]) &&
+    (renderItems[endIdx + 1].type !== 'message' || (renderItems[endIdx + 1] as any).message?.assistantPhase !== 'commentary')
+  ) {
     endIdx += 1;
   }
   return {

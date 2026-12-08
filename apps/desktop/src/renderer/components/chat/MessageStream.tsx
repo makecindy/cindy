@@ -3789,6 +3789,12 @@ export function MessageStream({
     restoringRef.current = false;
     isNearBottomRef.current = false;
     setIsNearBottom(false);
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
@@ -5826,6 +5832,12 @@ export function MessageStream({
       restoringRef.current = false;
       isNearBottomRef.current = false;
       setIsNearBottom(false);
+      if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+        turnTopAnchoredKeyRef.current = null;
+      }
+      if (typeof setIsTurnTopAnchored !== 'undefined') {
+        setIsTurnTopAnchored(false);
+      }
       railJumpSeqRef.current += 1;
       setRailJumpRequest({ id: clientId, seq: railJumpSeqRef.current });
     },
@@ -5841,6 +5853,12 @@ export function MessageStream({
       return;
     }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+      if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+        turnTopAnchoredKeyRef.current = null;
+      }
+      if (typeof setIsTurnTopAnchored !== 'undefined') {
+        setIsTurnTopAnchored(false);
+      }
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
       return;
@@ -5852,6 +5870,12 @@ export function MessageStream({
     ) as HTMLElement | null;
     if (!el) return;
     lastAppliedRailJumpRef.current = railJumpRequest.seq;
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     beginChipJump({
       clientId: railJumpRequest.id,
       selector: 'message',

@@ -2083,6 +2083,13 @@ export function MessageRenderer({
   }, [listData, scrollToBottom]);
 
   const checkTurnTopAnchor = useCallback((contentHeight: number): 'anchor-reply-top' | 'hold-reply-top' | 'follow-bottom' => {
+    if (
+      (typeof isDraggingRef !== 'undefined' && isDraggingRef.current)
+      || (typeof isMomentumScrollingRef !== 'undefined' && isMomentumScrollingRef.current)
+      || (typeof historyTouchStartYRef !== 'undefined' && historyTouchStartYRef.current !== null)
+    ) {
+      return 'follow-bottom';
+    }
     if (!nearBottomRef.current && !anchoredTurnTopKeyRef.current) return 'follow-bottom';
     const currentItems = typeof listDataRef !== 'undefined'
       ? listDataRef.current

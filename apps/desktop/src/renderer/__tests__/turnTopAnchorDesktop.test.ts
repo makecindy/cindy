@@ -160,6 +160,92 @@ describe('turnTopAnchorDesktop', () => {
       expect(key).toBe('valid-assistant');
     });
 
+    it('picks assistant reply across turn-end presentation cards', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'Create a PR' }),
+        createToolSegmentItem('tool-seg-1'),
+        createMessageItem('assistant-final', {
+          role: 'assistant',
+          content: 'I created the pull request for you.',
+        }),
+        {
+          type: 'ghost_card',
+          key: 'ghostcard-pr-card',
+          callId: 'call-1',
+          ghostId: 'github-ghost',
+          tool: 'create_pr',
+          toolCall: {
+            id: 'tc-1',
+            clientId: 'cid-tc-1',
+            role: 'assistant',
+            content: '<div data-ghost-placement="turn-end">PR details</div>',
+            createdAt: '2026-03-30T00:00:00Z',
+          },
+          settled: true,
+        },
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-final');
+    });
+
+    it('classifies agent_plan as work boundary and skips prior progress assistant', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'Implement new feature' }),
+        createMessageItem('assistant-progress', {
+          role: 'assistant',
+          content: 'Planning next steps...',
+        }),
+        {
+          type: 'agent_plan',
+          key: 'plan-1',
+          sourceClientIds: ['cid-plan-1'],
+          todos: [{ id: 's1', content: 'Step 1', completed: true }] as any,
+          createdAt: '2026-03-30T00:00:00Z',
+        },
+        createMessageItem('assistant-final', {
+          role: 'assistant',
+          content: 'Here is the completed implementation.',
+        }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-final');
+    });
+
+    it('excludes commentary assistant message from answer candidates and treats it as work', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'What is this bug?' }),
+        createMessageItem('assistant-commentary', {
+          role: 'assistant',
+          content: 'Let me look into the code.',
+          assistantPhase: 'commentary',
+        }),
+        createToolSegmentItem('tool-seg-1'),
+        createMessageItem('assistant-final', {
+          role: 'assistant',
+          content: 'The bug was caused by an invalid state transition.',
+        }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-final');
+    });
+
+    it('returns null when turn only contains commentary assistant without final answer', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'What is this bug?' }),
+        createMessageItem('assistant-commentary', {
+          role: 'assistant',
+          content: 'Analyzing...',
+          assistantPhase: 'commentary',
+        }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBeNull();
+    });
+
     it('returns null when turn only contains empty or systemCard assistant messages', () => {
       const items: RenderItem[] = [
         createMessageItem('user-1', { role: 'user', content: 'Start compact' }),
