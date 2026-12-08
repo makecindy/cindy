@@ -543,6 +543,7 @@ describe('navigationGestures payload parsers', () => {
       type: 'scroll-end',
       reason: 'fling',
     });
+    expect(parseGuestScrollLifecycleEvent({ type: 'interrupt' })).toEqual({ type: 'interrupt' });
     expect(parseGuestScrollLifecycleEvent({ type: 'scroll-end', reason: 'bogus' })).toBeNull();
     expect(
       parseGuestBrowserSwipeMessage({ type: 'progress', direction: 'forward', progress: 1.5, ready: true }),

@@ -9,20 +9,22 @@ export type NavigationGestureDirection = 'back' | 'forward';
 
 export type ScrollEndReason = 'end' | 'fling' | 'cancel';
 
+export type ScrollLifecycleEvent =
+  | { type: 'scroll-begin'; exact?: boolean }
+  | { type: 'scroll-end'; reason: ScrollEndReason; exact?: boolean }
+  | { type: 'momentum-end' };
+
 export type WindowNavigationGestureEvent =
   | {
       type: 'navigate';
       direction: NavigationGestureDirection;
       source: 'swipe' | 'app-command';
     }
-  | { type: 'scroll-begin'; exact?: boolean }
-  | { type: 'scroll-end'; reason: ScrollEndReason; exact?: boolean }
-  | { type: 'momentum-end' };
+  | ScrollLifecycleEvent;
 
 export type GuestScrollLifecycleEvent =
-  | { type: 'scroll-begin'; exact?: boolean }
-  | { type: 'scroll-end'; reason: ScrollEndReason; exact?: boolean }
-  | { type: 'momentum-end' };
+  | ScrollLifecycleEvent
+  | { type: 'interrupt' };
 
 export type GuestBrowserSwipeMessage =
   | {
@@ -101,6 +103,9 @@ export function parseGuestScrollLifecycleEvent(
   }
   if (record.type === 'momentum-end') {
     return { type: 'momentum-end' };
+  }
+  if (record.type === 'interrupt') {
+    return { type: 'interrupt' };
   }
   return null;
 }

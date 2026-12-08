@@ -90,6 +90,9 @@ export function installGuestSwipeNavigation(
       gesture.onScrollBegin(parsed.exact);
     } else if (parsed.type === 'momentum-end') {
       gesture.onMomentumEnd();
+    } else if (parsed.type === 'interrupt') {
+      cancelPendingExactEnd();
+      gesture.interrupt();
     } else {
       cancelPendingExactEnd();
       if (parsed.exact && parsed.reason === 'end' && typeof requestAnimationFrame === 'function') {

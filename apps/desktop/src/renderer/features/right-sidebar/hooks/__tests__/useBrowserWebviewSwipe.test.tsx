@@ -237,4 +237,54 @@ describe('useBrowserWebviewSwipe + guestSwipeNavigation', () => {
       dispose();
     }
   });
+
+  it('cancels an armed guest swipe on main-process interrupt so a shortcut back does not double-navigate on release', () => {
+    const fakeWebview = createFakeWebview();
+    const goBack = vi.fn();
+    const goForward = vi.fn();
+
+    ipcMocks.sendToHost.mockImplementation((channel: string, payload: GuestBrowserSwipeMessage) => {
+      fakeWebview.emitIpc(channel, payload);
+    });
+
+    const disposeGuest = installGuestSwipeNavigation({ platform: 'darwin' });
+
+    try {
+      render(
+        <BrowserSwipeHarness
+          webview={fakeWebview as unknown as WebviewTag}
+          enabled
+          canGoBack
+          canGoForward
+          goBack={goBack}
+          goForward={goForward}
+        />,
+      );
+
+      act(() => {
+        ipcMocks.listeners.get(GUEST_SCROLL_LIFECYCLE_CHANNEL)?.({}, { type: 'scroll-begin', exact: true });
+        for (let i = 0; i < 4; i += 1) {
+          window.dispatchEvent(new WheelEvent('wheel', { deltaX: -28, deltaY: 0, bubbles: true }));
+          vi.advanceTimersByTime(16);
+        }
+      });
+
+      expect(screen.getByTestId('browser-swipe-navigation-indicator').getAttribute('data-ready')).toBe('true');
+
+      act(() => {
+        ipcMocks.listeners.get(GUEST_SCROLL_LIFECYCLE_CHANNEL)?.({}, { type: 'interrupt' });
+      });
+
+      expect(screen.queryByTestId('browser-swipe-navigation-indicator')).toBeNull();
+
+      act(() => {
+        ipcMocks.listeners.get(GUEST_SCROLL_LIFECYCLE_CHANNEL)?.({}, { type: 'scroll-end', reason: 'end', exact: true });
+        vi.advanceTimersByTime(32);
+      });
+
+      expect(goBack).not.toHaveBeenCalled();
+    } finally {
+      disposeGuest();
+    }
+  });
 });
