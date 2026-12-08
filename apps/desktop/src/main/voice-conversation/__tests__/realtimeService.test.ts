@@ -2147,7 +2147,7 @@ it('replays only the reconnect window into an already started subtitle sidecar',
   expect(socketAppends[1]).toHaveLength(3);
 });
 
-it('waits for a rebuilt subtitle sidecar before replaying the reconnect buffer', async () => {
+it.each([false, true])('keeps subtitle audio in capture order with a delayed sidecar (replace buffer: %s)', async (replaceBuffer) => {
   const tone = (bytes: number, amplitude: number): ArrayBuffer => {
     const samples = new Int16Array(bytes / 2);
     for (let i = 0; i < samples.length; i += 1) {
@@ -2224,6 +2224,7 @@ it('waits for a rebuilt subtitle sidecar before replaying the reconnect buffer',
     emit,
   });
   cleanups.push(async () => {
+    releaseStart();
     await service.end(1);
     for (const socket of server.clients) socket.terminate();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -2252,7 +2253,12 @@ it('waits for a rebuilt subtitle sidecar before replaying the reconnect buffer',
   });
   peers[0]!.close(1001, 'Going away');
   await reconnectDialed;
-  service.audio(1, 'sidecar-wait-call', tone(200_000, 2_000), undefined, 0);
+  let inputGeneration = 0;
+  if (replaceBuffer) {
+    await service.setInputMuted(1, 'sidecar-wait-call', true);
+    ({ inputGeneration } = await service.setInputMuted(1, 'sidecar-wait-call', false));
+  }
+  service.audio(1, 'sidecar-wait-call', tone(200_000, 2_000), undefined, inputGeneration);
   sessionUpdateGate.release?.();
   await vi.waitFor(() =>
     expect(emit).toHaveBeenCalledWith(
@@ -2260,12 +2266,12 @@ it('waits for a rebuilt subtitle sidecar before replaying the reconnect buffer',
       expect.objectContaining({ event: { type: 'realtime-reconnected' } }),
     ),
   );
-  expect(
-    appendAudio.mock.calls.every((call) => call[0].byteLength === 1_280),
-  ).toBe(true);
+  service.audio(1, 'sidecar-wait-call', tone(1_280, 3_000), undefined, inputGeneration);
   expect(appendAudio).toHaveBeenCalledTimes(1);
   releaseStart();
-  await vi.waitFor(() => expect(appendAudio).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(appendAudio).toHaveBeenCalledTimes(3));
   expect(appendAudio.mock.calls[1]![0].byteLength).toBe(200_000);
-  expect(new Int16Array(appendAudio.mock.calls[1]![0])[0]).toBe(2_000);
+  expect(appendAudio.mock.calls.map(([pcm]) => new Int16Array(pcm)[0])).toEqual([
+    1_000, 2_000, 3_000,
+  ]);
 });
