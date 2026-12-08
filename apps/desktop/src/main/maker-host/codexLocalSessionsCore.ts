@@ -24,7 +24,7 @@ import {
   measureRolloutLiveTailStats,
 } from '@cindy/maker-core';
 
-import { getDbClient } from '../localDb/client/current.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
 import { createBetterSqliteDatabase } from '../localDb/betterSqliteFactory.js';
 import { createLogger } from '../logger.js';
 
@@ -404,6 +404,84 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const dbPath = findLatestStateDb(storage.sqliteHome);
     const file = dbPath && readThreadRolloutPath(dbPath, childId);
     if (file && readPrivateRolloutPathState(storage.historyHome, file) === 'non-empty-file') return { rolloutPath: file };
+  }
+
+  async function locateDamagedCodexIndex(threadId: string, ownerId: string, accountsDir: string) {
+    if (!isLikelyThreadId(threadId)) return;
+    const ownerDb = getCurrentDbClientSnapshot();
+    if (!ownerDb || ownerDb.userId !== ownerId) return;
+    const anchors = await ownerDb.client.query<{ turnId: string | null }>(
+      `SELECT (SELECT CASE WHEN json_valid(m.agent_meta) AND json_extract(m.agent_meta, '$.turnCompleted') = 1
+        AND json_extract(m.agent_meta, '$.nativeForkAnchor.sdkSessionId') = s.sdk_session_id
+        AND json_extract(m.agent_meta, '$.nativeForkAnchor.kind') = 'turn'
+        AND json_extract(m.agent_meta, '$.nativeForkAnchor.agentKind') = 'codex'
+        THEN json_extract(m.agent_meta, '$.nativeForkAnchor.id') END FROM messages m
+        WHERE m.session_id = s.id AND m.role = 'assistant'
+        ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS turnId
+       FROM sessions s WHERE s.agent_kind = 'codex' AND s.sdk_session_id = ? AND s.remote_host_id IS NULL LIMIT 2`,
+      [threadId],
+    );
+    const turnId = anchors.length === 1 && anchors[0]?.turnId;
+    if (!turnId) return;
+    const sharedHome = getDesktopCodexHome();
+    const accountEntries = await fsp.readdir(accountsDir, { withFileTypes: true });
+    if (accountEntries.some(entry => entry.isSymbolicLink())) return;
+    const homes = accountEntries.filter(entry => entry.isDirectory() && entry.name !== 'thread-index')
+      .map(entry => path.join(accountsDir, entry.name));
+    homes.push(sharedHome);
+    let candidate: { threadId: string; path: string; sqliteHome: string } | undefined;
+    for (const home of homes) {
+      let entries: fs.Dirent[];
+      try { entries = await fsp.readdir(home, { withFileTypes: true }); }
+      catch (error) {
+        if (home === sharedHome && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      const states = entries.filter(entry => /^state_\d+\.sqlite$/.test(entry.name))
+        .sort((a, b) => b.name.localeCompare(a.name, 'en', { numeric: true }));
+      if (!states.length) continue;
+      if (!states[0]!.isFile() || (await fsp.realpath(home)) !== home) return;
+      const db = openReadonlyDb(path.join(home, states[0]!.name));
+      let row;
+      try {
+        row = db.prepare('SELECT rollout_path FROM threads WHERE id = ?').get(threadId) as
+          { rollout_path: string } | undefined;
+      } finally { db.close(); }
+      if (!row) continue;
+      const file = normalizeCodexWindowsPath(row.rollout_path);
+      if (candidate || !path.isAbsolute(file) || !isCanonicalCodexRolloutPath(file, threadId)) return;
+      const historyHome = historyHomeForRollout(file);
+      if (!homes.includes(historyHome) || readPrivateRolloutPathState(historyHome, file) !== 'non-empty-file'
+        || await fsp.realpath(file) !== file) return;
+      const meta: unknown = JSON.parse(readFirstLineSync(file) ?? 'null');
+      if (!isRecord(meta) || meta.type !== 'session_meta' || !isRecord(meta.payload) || meta.payload.id !== threadId) return;
+      if (!await matchesCompletedCodexTurn(file, turnId)) return;
+      candidate = { threadId, path: file, sqliteHome: home };
+    }
+    if (ownerDb === getCurrentDbClientSnapshot()) return candidate;
+  }
+
+  async function matchesCompletedCodexTurn(file: string, turnId: string): Promise<boolean> {
+    const handle = await fsp.open(file, 'r');
+    try {
+      const { size } = await handle.stat();
+      const length = Math.min(size, 2 * 1024 * 1024);
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, size - length);
+      if (bytesRead !== length) return false;
+      const lines = buffer.toString('utf8').trimEnd().split('\n');
+      if (length < size) lines.shift();
+      for (const line of lines.reverse()) {
+        const entry: unknown = JSON.parse(line);
+        if (!isRecord(entry) || !isRecord(entry.payload)) continue;
+        if (entry.type === 'turn_context') return false;
+        if (entry.type === 'event_msg') {
+          if (entry.payload.type === 'task_complete') return entry.payload.turn_id === turnId;
+          if (entry.payload.type === 'task_started' || entry.payload.type === 'turn_aborted') return false;
+        }
+      }
+      return false;
+    } finally { await handle.close(); }
   }
 
   function archiveStorageForThread(thread: CodexThreadSummary | null): {
@@ -4990,6 +5068,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   return {
     readCodexThreadStorageForArchive,
+    locateDamagedCodexIndex,
     readCodexThreadStorageForArchiveAsync,
     locateChildRollout,
     prepareExternalCodexSessionForResume,
