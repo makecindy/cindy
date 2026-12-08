@@ -18,7 +18,7 @@ export interface AgentModelSource {
   permissionModes: Array<{ id: string; displayName: string }>;
 }
 
-type WorkspaceSnapshot = Pick<QueryResponsePayload, 'companion'> & { workspaces: string[] };
+type WorkspaceSnapshot = Pick<QueryResponsePayload, 'replyTarget'> & { workspaces: string[] };
 
 export interface QueryResponderDeps {
   listWorkspaces: () => WorkspaceSnapshot | Promise<WorkspaceSnapshot>;

@@ -4343,7 +4343,7 @@ describe('refreshHello(工作目录变更在线重报, 不重建连接)', () => 
 });
 
 describe('内置 chat 伪目录的清单注入', () => {
-  it('workspaces 只在 Slack 当前交给伙伴时携带 companion，不改变目录清单', async () => {
+  it('workspaces 只在 Slack 当前交给伙伴时携带 replyTarget，不改变目录清单', async () => {
     const store = memoryStore({ url: 'wss://slack.test', telegramEnabled: true, workspaces: WORKSPACES });
     const transports: HookTransportOpts[] = [];
     const manager = makeManager(store, {
@@ -4378,7 +4378,7 @@ describe('内置 chat 伪目录的清单注入', () => {
 
     store.setCompanionBotId('slack', 'bot-slack');
     const assigned = await query(slack, 'assigned');
-    expect(assigned.payload).toEqual({ ...expected, queryId: 'assigned', companion: true });
+    expect(assigned.payload).toEqual({ ...expected, queryId: 'assigned', replyTarget: 'companion' });
     expect((await query(telegram, 'other-channel')).payload).toEqual({ ...expected, queryId: 'other-channel' });
 
     store.setCompanionBotId('slack', null);

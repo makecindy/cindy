@@ -158,7 +158,7 @@ describe('v2 新帧 round-trip', () => {
         ok: true,
         error: null,
         workspaces: ['chat', 'cindy'],
-        companion: true,
+        replyTarget: 'companion',
       }),
     );
     roundTrip(makeQueryResponse(MODELS_RESPONSE));
