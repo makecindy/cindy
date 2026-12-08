@@ -10,7 +10,6 @@ const PROBE_MAX_BUFFER_BYTES = 1024 * 1024;
 
 export const EXTERNAL_REMOTE_CONFIRM_SAMPLES = 2;
 export const EXTERNAL_REMOTE_SETTLE_MS = 3_000;
-export const EXTERNAL_REMOTE_INPUT_SLACK_MS = 1_000;
 
 export interface TcpSocketEntry {
   proto: string;
@@ -181,12 +180,16 @@ export interface ExternalRemoteWatcherDeps {
   log(event: string, detail?: Record<string, unknown>): void;
   confirmSamples?: number;
   settleMs?: number;
-  inputSlackMs?: number;
 }
 
 interface PendingDisconnect {
   detectedAt: number;
+  lastObservedSince: number | null;
   providers: readonly ExternalRemoteProviderId[];
+}
+
+function readFiniteIdleMs(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 export class ExternalRemoteSessionWatcher {
@@ -235,7 +238,6 @@ export class ExternalRemoteSessionWatcher {
   private async evaluate(): Promise<void> {
     const confirmSamples = this.deps.confirmSamples ?? EXTERNAL_REMOTE_CONFIRM_SAMPLES;
     const settleMs = this.deps.settleMs ?? EXTERNAL_REMOTE_SETTLE_MS;
-    const inputSlackMs = this.deps.inputSlackMs ?? EXTERNAL_REMOTE_INPUT_SLACK_MS;
 
     let providers: readonly ExternalRemoteProviderId[];
     try {
@@ -296,6 +298,7 @@ export class ExternalRemoteSessionWatcher {
       }
       this.pendingDisconnect = {
         detectedAt: now,
+        lastObservedSince: readFiniteIdleMs(this.deps.msSinceOwnerInput()),
         providers: disconnectedProviders,
       };
       this.deps.log('external remote session disconnected', {
@@ -315,23 +318,32 @@ export class ExternalRemoteSessionWatcher {
       this.deps.log('external remote cover skipped', { reason: 'cindy-remote-active' });
       return;
     }
+
+    const sinceInput = readFiniteIdleMs(this.deps.msSinceOwnerInput());
+    if (sinceInput !== null) {
+      const elapsedWholeSecondsMs =
+        Math.floor(Math.max(0, now - this.pendingDisconnect.detectedAt) / 1000) * 1000;
+      const idleDropped =
+        this.pendingDisconnect.lastObservedSince !== null &&
+        sinceInput < this.pendingDisconnect.lastObservedSince;
+      const inputAfterDisconnect =
+        elapsedWholeSecondsMs > 0 && sinceInput < elapsedWholeSecondsMs;
+      if (idleDropped || inputAfterDisconnect) {
+        const skippedProviders = this.pendingDisconnect.providers;
+        this.pendingDisconnect = null;
+        this.deps.log('external remote cover skipped', {
+          reason: 'local-input-active',
+          providers: skippedProviders,
+        });
+        return;
+      }
+      this.pendingDisconnect.lastObservedSince = sinceInput;
+    }
+
     if (now - this.pendingDisconnect.detectedAt < settleMs) return;
 
     const pending = this.pendingDisconnect;
     this.pendingDisconnect = null;
-
-    const sinceInput = this.deps.msSinceOwnerInput();
-    if (
-      sinceInput !== null &&
-      Number.isFinite(sinceInput) &&
-      now - sinceInput > pending.detectedAt + inputSlackMs
-    ) {
-      this.deps.log('external remote cover skipped', {
-        reason: 'local-input-active',
-        providers: pending.providers,
-      });
-      return;
-    }
 
     try {
       await this.deps.cover();

@@ -368,6 +368,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       restoreWindow = BrowserWindow.getFocusedWindow();
       try {
         await masks.set(true, () => current === generation);
+        lastExternalFailure = undefined;
       } catch (error) {
         restoreFront();
         throw error;
@@ -408,7 +409,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         msSinceOwnerInput: deps.msSinceOwnerInput,
         probe: deps.probeExternalRemote ?? probeMacExternalRemoteSessions,
         cover: async () => {
-          if (!controller || controller.inputShielded) return;
+          if (!controller) return;
           await controller.coverRemoteExit();
           lastExternalFailure = undefined;
         },

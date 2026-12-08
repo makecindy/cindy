@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   EXTERNAL_REMOTE_CONFIRM_SAMPLES,
-  EXTERNAL_REMOTE_INPUT_SLACK_MS,
   EXTERNAL_REMOTE_SETTLE_MS,
   ExternalRemoteSessionWatcher,
   appleScreenSharingProbe,
@@ -260,22 +259,46 @@ describe('ExternalRemoteSessionWatcher', () => {
     expect(cover).toHaveBeenCalledTimes(1);
   });
 
-  it('skips cover when local input occurs after disconnect, while allowing remote input before disconnect', async () => {
-    const { state, cover, step, confirmActive } = setup();
-    await confirmActive(['apple-screen-sharing']);
+  it('skips cover on local input within the first second after disconnect or idle drop, while covering after pre-disconnect remote input', async () => {
+    const firstSecondCase = setup();
+    await firstSecondCase.confirmActive(['apple-screen-sharing']);
+    firstSecondCase.state.providers = [];
+    firstSecondCase.state.sinceOwner = 0;
+    await firstSecondCase.step(2_000);
+    firstSecondCase.state.sinceOwner = 1_000;
+    await firstSecondCase.step(2_000);
+    firstSecondCase.state.sinceOwner = 3_000;
+    await firstSecondCase.step(2_000);
+    expect(firstSecondCase.cover).not.toHaveBeenCalled();
 
-    state.providers = [];
-    await step(2_000);
-    state.sinceOwner = 500;
-    await step(EXTERNAL_REMOTE_SETTLE_MS);
-    expect(cover).not.toHaveBeenCalled();
+    const singleSettleClickCase = setup();
+    await singleSettleClickCase.confirmActive(['apple-screen-sharing']);
+    singleSettleClickCase.state.providers = [];
+    singleSettleClickCase.state.sinceOwner = 0;
+    await singleSettleClickCase.step(2_000);
+    singleSettleClickCase.state.sinceOwner = 2_000;
+    await singleSettleClickCase.step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(singleSettleClickCase.cover).not.toHaveBeenCalled();
 
-    await confirmActive(['rustdesk']);
-    state.providers = [];
-    await step(2_000);
-    state.sinceOwner = EXTERNAL_REMOTE_SETTLE_MS - EXTERNAL_REMOTE_INPUT_SLACK_MS;
-    await step(EXTERNAL_REMOTE_SETTLE_MS);
-    expect(cover).toHaveBeenCalledTimes(1);
+    const idleDropCase = setup();
+    await idleDropCase.confirmActive(['rustdesk']);
+    idleDropCase.state.providers = [];
+    idleDropCase.state.sinceOwner = 8_000;
+    await idleDropCase.step(2_000);
+    idleDropCase.state.sinceOwner = 4_000;
+    await idleDropCase.step(EXTERNAL_REMOTE_SETTLE_MS);
+    expect(idleDropCase.cover).not.toHaveBeenCalled();
+
+    const preDisconnectRemoteInputCase = setup();
+    await preDisconnectRemoteInputCase.confirmActive(['rustdesk']);
+    preDisconnectRemoteInputCase.state.providers = [];
+    preDisconnectRemoteInputCase.state.sinceOwner = 0;
+    await preDisconnectRemoteInputCase.step(2_000);
+    preDisconnectRemoteInputCase.state.sinceOwner = 2_000;
+    await preDisconnectRemoteInputCase.step(2_000);
+    preDisconnectRemoteInputCase.state.sinceOwner = 4_000;
+    await preDisconnectRemoteInputCase.step(2_000);
+    expect(preDisconnectRemoteInputCase.cover).toHaveBeenCalledTimes(1);
   });
 
   it('still covers when owner idle time cannot be read (null)', async () => {

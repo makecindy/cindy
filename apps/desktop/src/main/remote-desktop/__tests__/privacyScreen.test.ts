@@ -142,6 +142,7 @@ import {
   AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL,
   type ExternalRemoteProviderId,
 } from '../../../shared/awayGuard';
+import { AWAY_GUARD_PREVIEW_MS } from '../awayGuard';
 import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
@@ -879,6 +880,38 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     expect(state.windows.at(-1)?.destroyed).toBe(false);
     powerMonitor.emit('lock-screen');
     powerMonitor.emit('unlock-screen');
+
+    const previewDuringRemote = preview(event);
+    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
+    await expect(previewDuringRemote).resolves.toEqual({ ok: true });
+    const promotedMask = state.windows.at(-1);
+    externalProviders = ['apple-screen-sharing'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(6_000);
+    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_MS + 4_000);
+    expect(promotedMask?.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+
+    state.createFails = true;
+    externalProviders = ['rustdesk'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(6_000);
+    await expect(readState(event)).resolves.toMatchObject({
+      backgroundFailure: 'unavailable',
+    });
+    state.createFails = false;
+    const recoveryPreview = preview(event);
+    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
+    await expect(recoveryPreview).resolves.toEqual({ ok: true });
+    await expect(readState(event)).resolves.toMatchObject({
+      backgroundFailure: undefined,
+    });
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+
     await expect(setExternalRemote(event, false)).resolves.toMatchObject({
       externalRemoteEnabled: false,
     });
