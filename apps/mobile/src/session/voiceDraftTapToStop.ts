@@ -10,15 +10,21 @@ type TouchPoint = {
 
 type TouchEvent = {
   nativeEvent: TouchPoint & {
-    changedTouches?: readonly TouchPoint[];
-    targetTouches?: readonly TouchPoint[];
-    touches?: readonly TouchPoint[];
+    changedTouches?: ArrayLike<TouchPoint>;
+    targetTouches?: ArrayLike<TouchPoint>;
+    touches?: ArrayLike<TouchPoint>;
+    pointerType?: string;
+    sourceCapabilities?: { firesTouchEvents: boolean } | null;
   };
 };
 
+function touchPoints(points: ArrayLike<TouchPoint>): readonly TouchPoint[] {
+  return Array.isArray(points) ? points : Array.from(points);
+}
+
 function changedPoints(event: TouchEvent): readonly TouchPoint[] {
   const { nativeEvent } = event;
-  if (nativeEvent.changedTouches?.length) return nativeEvent.changedTouches;
+  if (nativeEvent.changedTouches?.length) return touchPoints(nativeEvent.changedTouches);
   return nativeEvent.identifier != null || nativeEvent.pageX != null || nativeEvent.pageY != null
     ? [nativeEvent]
     : [];
@@ -31,9 +37,11 @@ function finitePosition(point: TouchPoint): point is TouchPoint & { pageX: numbe
 export function createVoiceDraftTapTracker(onTap: () => void) {
   const origins = new Map<number | string, TouchPoint>();
   let suppressTap = false;
+  let endedTrackedTouch = false;
   function reset() {
     origins.clear();
     suppressTap = false;
+    endedTrackedTouch = false;
   }
   function activate() {
     reset();
@@ -62,11 +70,13 @@ export function createVoiceDraftTapTracker(onTap: () => void) {
   return {
     reset,
     onTouchStart(event: TouchEvent) {
+      endedTrackedTouch = false;
       const changed = changedPoints(event);
-      const targets = event.nativeEvent.targetTouches;
+      const { targetTouches, touches } = event.nativeEvent;
+      const targets = targetTouches && touchPoints(targetTouches);
       const started = targets ? changed.filter((point) =>
         targets.some(({ identifier }) => identifier === point.identifier)) : changed;
-      const continuing = event.nativeEvent.touches?.some(({ identifier }) =>
+      const continuing = touches && touchPoints(touches).some(({ identifier }) =>
         identifier != null && origins.has(identifier) && !started.some((point) => point.identifier === identifier));
       if (!continuing) reset();
       for (const point of started) {
@@ -76,16 +86,24 @@ export function createVoiceDraftTapTracker(onTap: () => void) {
       }
     },
     onTouchMove: inspectTouch,
-    onTouchEnd: inspectTouch,
+    onTouchEnd(event: TouchEvent) {
+      endedTrackedTouch = inspect(changedPoints(event));
+    },
     onTouchCancel: reset,
     onAccessibilityTap: activate,
     onPress(event: TouchEvent) {
-      const points = changedPoints(event);
-      if (points.length === 0) {
-        activate();
+      const { identifier, changedTouches, targetTouches, touches, pointerType, sourceCapabilities } = event.nativeEvent;
+      if (identifier == null && changedTouches == null && targetTouches == null && touches == null) {
+        if (pointerType !== 'touch' && !sourceCapabilities?.firesTouchEvents) {
+          activate();
+        } else {
+          const isTap = endedTrackedTouch && !suppressTap;
+          reset();
+          if (isTap) onTap();
+        }
         return;
       }
-      const isTap = inspect(points) && !suppressTap;
+      const isTap = inspect(changedPoints(event)) && !suppressTap;
       reset();
       if (isTap) onTap();
     },

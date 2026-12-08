@@ -9,6 +9,14 @@ const touch = (changed: ReturnType<typeof point>, touches = [changed]) => ({
   nativeEvent: { ...changed, changedTouches: [changed], touches },
 });
 const activation = { nativeEvent: {} };
+const touchList = (...points: ReturnType<typeof point>[]): ArrayLike<ReturnType<typeof point>> => ({
+  ...Object.fromEntries(points.entries()), length: points.length,
+});
+const webTouch = (
+  changed: ReturnType<typeof point>, targetTouches = [changed], touches = targetTouches,
+) => ({
+  nativeEvent: { changedTouches: touchList(changed), targetTouches: touchList(...targetTouches), touches: touchList(...touches) },
+});
 
 function setup() {
   const onTap = vi.fn();
@@ -68,6 +76,56 @@ describe('useVoiceDraftTapToStop', () => {
     handlers.onTouchMove(touch(point(2, 60), [a, outside]));
     handlers.onPress(touch(a, [outside]));
     expect(onTap).toHaveBeenCalledTimes(1);
+  });
+
+  it('tracks a drag and a subsequent tap from DOM-style touch lists', () => {
+    const { onTap, handlers } = setup();
+    const b = point(2, 123);
+    const moved = point(2, 106);
+    handlers.onTouchStart(webTouch(a));
+    handlers.onTouchStart(webTouch(b, [a, b]));
+    handlers.onTouchMove(webTouch(moved, [a, moved]));
+    handlers.onTouchEnd(webTouch(moved, [a]));
+    handlers.onPress(webTouch(a, []));
+    expect(onTap).not.toHaveBeenCalled();
+    handlers.onTouchStart(webTouch(a));
+    handlers.onPress(webTouch(a, []));
+    expect(onTap).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['mouse', 100], ['keyboard', 0]] as const)(
+    'accepts a %s click carrying coordinates but no touch identity', (_input, clientX) => {
+      const { onTap, handlers } = setup();
+      handlers.onTouchStart(touch(a));
+      handlers.onTouchMove(touch(point(1, 115)));
+      handlers.onPress({ nativeEvent: new MouseEvent('click', { clientX }) });
+      expect(onTap).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['pointerType', 'sourceCapabilities'] as const)(
+    'uses the tracked release for a touch-generated click identified by %s', (signal) => {
+      const { onTap, handlers } = setup();
+      const click = { nativeEvent: { pageX: 100, pageY: 100, ...(signal === 'pointerType'
+        ? { pointerType: 'touch' } : { sourceCapabilities: { firesTouchEvents: true } }) } };
+      handlers.onPress(click);
+      expect(onTap).not.toHaveBeenCalled();
+      handlers.onTouchStart(webTouch(a));
+      handlers.onTouchEnd(webTouch(point(1, 115), []));
+      handlers.onPress(click);
+      expect(onTap).not.toHaveBeenCalled();
+      handlers.onTouchStart(webTouch(a));
+      handlers.onTouchEnd(webTouch(a, []));
+      handlers.onPress(click);
+      handlers.onPress(click);
+      expect(onTap).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not treat an empty touch payload as a non-touch activation', () => {
+    const { onTap, handlers } = setup();
+    handlers.onPress({ nativeEvent: { changedTouches: [], touches: [] } });
+    expect(onTap).not.toHaveBeenCalled();
   });
 
   it.each([undefined, NaN, Infinity])('does not accept a drag with invalid start coordinate %s', (pageX) => {
