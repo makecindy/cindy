@@ -304,7 +304,6 @@ describe('AppShellCover', () => {
       });
       expect(hook.result.current.startupTarget).toBe('route-error');
       expect(hook.result.current.coverHeld).toBe(false);
-      // Repeated calls to the same disposer must not release another active fallback.
       act(() => {
         releaseFirst();
         releaseFirst();

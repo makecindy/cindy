@@ -12,7 +12,6 @@ export interface AppShellCoverContextValue {
   startupTarget: StartupTarget;
   localDbGateStatus: LocalDbGateStatus;
   reportLocalDbGate: (status: LocalDbGateStatus) => void;
-  /** Fullscreen RouteErrorFallback claims the viewport so unmounting LocalDbGate cannot re-cover it with splash. */
   enterRouteErrorFallback: () => () => void;
 }
 
