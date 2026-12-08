@@ -911,6 +911,12 @@ const fanOutDeviceLinkControlledState = createIpcFanOut('device-link:controlled-
 const fanOutDeviceLinkAccessRevoked = createIpcFanOut('device-link:access-revoked');
 const fanOutDeviceLinkControlTargetChanged = createIpcFanOut('device-link:control-target-changed');
 const fanOutDeviceLinkControlEnabledChanged = createIpcFanOut('device-link:control-enabled-changed');
+const fanOutDeviceLinkRemoteControlConsentRequest = createIpcFanOut(
+  DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_REQUEST,
+);
+const fanOutDeviceLinkRemoteControlConsentDismissed = createIpcFanOut(
+  DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED,
+);
 const fanOutDeviceLinkRemoteTerminalEnabledChanged = createIpcFanOut('device-link:remote-terminal-enabled-changed');
 const fanOutDeviceLinkKeepAwakeChanged = createIpcFanOut('device-link:keep-awake-changed');
 const fanOutDeviceLinkRemotePowerControlChanged = createIpcFanOut('device-link:remote-power-control-changed');
@@ -5328,6 +5334,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onKeepAwakeChanged: fanOutDeviceLinkKeepAwakeChanged,
     onRemotePowerControlChanged: fanOutDeviceLinkRemotePowerControlChanged,
     onControlEnabledChanged: fanOutDeviceLinkControlEnabledChanged,
+    onRemoteControlConsentRequest: fanOutDeviceLinkRemoteControlConsentRequest,
+    onRemoteControlConsentDismissed: fanOutDeviceLinkRemoteControlConsentDismissed,
+    answerRemoteControlConsent: (requestId: string, confirmed: boolean): Promise<boolean> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_ANSWER, requestId, confirmed),
     onRemoteTerminalEnabledChanged: fanOutDeviceLinkRemoteTerminalEnabledChanged,
     onOwnershipChanged: fanOutDeviceLinkOwnershipChanged,
     onIdentityConflict: fanOutDeviceLinkIdentityConflict,
@@ -6772,6 +6782,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:chat-server:manage', input),
       ownedBots: (): ReturnType<import('../shared/botGroupChat').ChatServerApi['ownedBots']> =>
         ipcRenderer.invoke('maker:chat-server:ownedBots'),
+      hiddenGroups: (action: Parameters<NonNullable<import('../shared/botGroupChat').ChatServerApi['hiddenGroups']>>[0]):
+        ReturnType<NonNullable<import('../shared/botGroupChat').ChatServerApi['hiddenGroups']>> =>
+        ipcRenderer.invoke('maker:chat-server:hiddenGroups', action),
       refreshProfile: (): ReturnType<import('../shared/botGroupChat').ChatServerApi['refreshProfile']> =>
         ipcRenderer.invoke('maker:chat-server:refreshProfile'),
       status: (): ReturnType<import('../shared/botGroupChat').ChatServerApi['status']> =>

@@ -14520,6 +14520,9 @@
         "dissolve": "解散群议",
         "dissolveNote": "解散之后不可复原。全体成员将不能遣讯，进行中之役将止，邀请皆失效。成员仍可览原有权访问之旧讯。",
         "hide": "自我列表移除",
+        "hiddenGroups": "已隐群聊",
+        "hiddenGroupsEmpty": "并无已隐群聊",
+        "unhide": "复显",
         "hideNote": "自君所有设备之列表移除此群议。不改成员之属，不删旧讯、不止进行中之役，亦不涉他成员。",
         "leave": "退出群议",
         "leaveNote": "君与君之同伴将退出此群议，不复收新讯，亦不能览群中旧录。",
@@ -23393,6 +23396,10 @@
       "remoteCodexNoSourceDescription": "远程设备「{{device}}」尚未连 Codex 可用之模型来源，无从于此新开差事而行之。请于该设备开 {{appName}}，于「规制 → 模型供方」登录 OpenAI 或连他源，再试之。",
       "remoteCcNoSourceTitle": "远方之机 Claude 暂无可用之源",
       "remoteCcNoSourceDescription": "远程设备「{{device}}」尚未连可用之 Claude 模型来源，无从于此新开差事而行之。请于该设备开 {{appName}}，于「规制 → 模型供方」连源，再试之。",
+      "remoteModelUnavailableTitle": "此模型暂不可用",
+      "remoteModelUnavailableDescription": "今未能读取此模型。请稍后再试，或另择模型以续。",
+      "remotePiNoSourceTitle": "远方之机 Pi 暂无可用之源",
+      "remotePiNoSourceDescription": "远程设备「{{device}}」尚未连可用之 Pi 模型来源，无从于此新开差事而行之。请于该设备开 {{appName}}，于「规制 → 模型供方」连源，再试之。",
       "gotIt": "知矣"
     },
     "fileTypes": {

@@ -16,14 +16,11 @@ export interface AgentHandoffConsumedPorts {
   ): Promise<unknown>;
 }
 
-export async function findPendingAgentHandoff(sessionId: string): Promise<string | null> {
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const clearedAt = sessRow?.clearedAt ?? null;
+async function findLatestAgentHandoffBoundary(
+  sessionId: string,
+  clearedAt: number | null,
+  db = getDbClient().drizzle,
+) {
   const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
   const [boundary] = await db
     .select({
@@ -45,6 +42,28 @@ export async function findPendingAgentHandoff(sessionId: string): Promise<string
     )
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
+  return boundary;
+}
+
+export async function hasPendingMessageRewind(sessionId: string, clearedAt: number | null): Promise<boolean> {
+  const boundary = await findLatestAgentHandoffBoundary(sessionId, clearedAt);
+  if (boundary?.role !== 'context_rebuild') return false;
+  try {
+    const marker = JSON.parse(boundary.content) as { reason?: unknown; consumed?: unknown } | null;
+    return marker?.reason === 'message-rewind' && marker.consumed === false;
+  } catch {
+    return false;
+  }
+}
+
+export async function findPendingAgentHandoff(sessionId: string): Promise<string | null> {
+  const db = getDbClient().drizzle;
+  const [sessRow] = await db
+    .select({ clearedAt: sessions.clearedAt })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  const boundary = await findLatestAgentHandoffBoundary(sessionId, sessRow?.clearedAt ?? null, db);
   if (!boundary) return null;
   let parsed: { handoff?: unknown; consumed?: unknown };
   try {
