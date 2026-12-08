@@ -700,6 +700,7 @@ import {
   findParkedEngineSession,
   getMessageDeletionTarget,
   listMessagesForAgentHandoff,
+  readAgentHandoffHistoryPage,
   readAutoReviewHistoryPage,
   findLatestUserMessageForRebuild,
   patchMessageAgentMeta,
@@ -10414,9 +10415,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const boundaryCreatedAt = Math.max(Date.now(), (clearBoundary ?? 0) + 1);
             const relocationDeps = unsentClientId ? {
               ...agentSwitchDeps,
-              listMessagesForHandoff: async (id: string) =>
-                (await listMessagesForAgentHandoff(id, 2000, undefined, 'replay'))
-                  .filter(message => message.clientId !== unsentClientId),
+              listMessagesForHandoff: async (id: string) => {
+                const page = await readAgentHandoffHistoryPage(id, { limit: 2000, role: 'replay', detectTruncation: true });
+                return {
+                  messages: page.messages.filter(message => message.clientId !== unsentClientId),
+                  truncated: !page.complete,
+                };
+              },
               insertBoundaryMessage: createAgentSwitchBoundaryInsert((id, body) =>
                 createDbMessage(id, { ...body, createdAt: boundaryCreatedAt }, {
                   beforePublish: async () => {
@@ -12621,9 +12626,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSessionRow: readAgentSwitchSessionRow,
     resolveBuiltinPermissionMode,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
+    hasCindyHelper: (sessionId, target) => {
+      if (target.agentKind !== 'acp') return undefined;
+      const live = maker.getSession(sessionId);
+      if (live?.agentKind === 'acp' && getSessionProvider(sessionId) === target.providerId) {
+        return live.hasAcceptedMcpServer('cindy_helper');
+      }
+      return undefined;
+    },
     closeSession: (sessionId) => maker.closeSession(sessionId, 'agent-switch'),
-    listMessagesForHandoff: (sessionId, after, visibleProgressOnly) =>
-      listMessagesForAgentHandoff(sessionId, 2000, after, visibleProgressOnly ? 'visible-progress' : 'replay'),
+    listMessagesForHandoff: async (sessionId, after) => {
+      const page = await readAgentHandoffHistoryPage(sessionId, {
+        limit: 2000,
+        after,
+        role: 'replay',
+        detectTruncation: true,
+      });
+      return { messages: page.messages, truncated: !page.complete };
+    },
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId),
     applyAgentSwitchToDb: createAgentSwitchDbApply(applyAgentSwitchToSessionRow, resolveConfiguredContextWindow),
@@ -22367,6 +22387,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     setPendingHandoff: (sessionId, handoff, expectedGeneration) =>
       agentHandoffPending.set(sessionId, handoff, expectedGeneration),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
+    hasPendingUnconsumedHandoff: async (sessionId) => Boolean(await agentHandoffPending.peek(sessionId)),
     onRebuilt: sessionId => contextRecoveryRebuilt({
       getCoordinator: () => agentInputCoordinatorHolder,
       resetWireNotes: id => wireNoteMemory.reset(id),

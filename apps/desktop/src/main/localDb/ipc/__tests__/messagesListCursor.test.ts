@@ -110,6 +110,7 @@ import {
   findParkedEngineSession,
   findPendingAgentHandoff,
   listMessagesForAgentHandoff,
+  readAgentHandoffHistoryPage,
   readAutoReviewHistoryPage,
   findForkParentSessionId,
   findPendingForkOrigin,
@@ -401,48 +402,47 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  it.each([2000, null])('pairs a decision across 2001 tool rows (window %s)', async limit => {
+  it.each([2000, null])('pairs a decision across 2001 tool rows and reports truncation accurately (window %s)', async limit => {
     const sqlite = createDb();
     try {
       const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      const opts = { visibleProgressOnly: true, fromLabel: 'A', toLabel: 'B' };
+      const opts = { fromLabel: 'A', toLabel: 'B' };
       const card = { status: 'answered', requestId: 'colors', question: 'Sort colors?', reply: 'Alphabetically.' };
       const delivery = 'question-reply:answered:colors:';
       sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1'), ('other')").run();
       add.run('other-card', 'card', 'other', 'ask_user', JSON.stringify({ ...card, reply: 'foreign answer' }), 1);
       add.run('card', 'card', 's1', 'ask_user', JSON.stringify(card), 1);
       add.run('old', 'old', 's1', 'assistant', '"Earlier progress"', 2);
-      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"private tool"', i + 3);
+      add.run('think', 'think', 's1', 'thinking', JSON.stringify({ text: 'internal reasoning' }), 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"tool output"', i + 3);
       add.run('first', delivery + 'a', 's1', 'user', 'private delivery', 2020);
       add.run('duplicate', delivery + 'b', 's1', 'user', 'private duplicate', 2021);
-      const legacy = await listMessagesForAgentHandoff('s1', limit, undefined, 'replay');
-      expect(legacy.length).toBe(limit ?? 2005);
-      expect(buildHandoffText(legacy, opts).includes('Alphabetically.')).toBe(limit === null);
-      const read = () => listMessagesForAgentHandoff('s1', limit, undefined, 'visible-progress');
-      const rows = await read();
-      expect(rows.map(r => r.role)).not.toContain('tool_result');
-      expect(rows.filter(r => r.role === 'user').map(r => r.content)).toEqual(['', '']);
+      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay', detectTruncation: true });
+      const page = await read();
+      const rows = page.messages;
+      expect(page.complete).toBe(limit === null);
+      expect(rows.map(r => r.role)).not.toContain('thinking');
       expect(rows.some(r => r.clientId === 'old')).toBe(limit === null);
       const deltaAt = (time: number) => buildHandoffText(rows.filter(r => r.createdAt > time), {
         ...opts, mode: 'delta', deltaWatermarkCreatedAt: time, workStateMessages: rows,
       });
       for (const text of [buildHandoffText(rows, opts), deltaAt(2019)]) {
         expect(text.match(/Alphabetically[.]/g)).toHaveLength(1);
-        expect(text).not.toMatch(/private|foreign answer/);
+        expect(text).not.toMatch(/private delivery|private duplicate|foreign answer|internal reasoning/);
       }
       expect(deltaAt(2020)).not.toContain('Alphabetically.');
       sqlite.prepare("UPDATE messages SET rewind_at = 3000 WHERE id = 'card'").run();
-      expect(buildHandoffText(await read(), opts)).not.toMatch(/Alphabetically|foreign answer|private/);
+      expect(buildHandoffText((await read()).messages, opts)).not.toMatch(/Alphabetically|foreign answer|private delivery/);
       sqlite.prepare("UPDATE messages SET rewind_at = NULL WHERE id = 'card'").run();
       sqlite.prepare("UPDATE sessions SET cleared_at = 1 WHERE id = 's1'").run();
-      expect(buildHandoffText(await read(), opts)).not.toMatch(/Alphabetically|foreign answer|private/);
+      expect(buildHandoffText((await read()).messages, opts)).not.toMatch(/Alphabetically|foreign answer|private delivery/);
       sqlite.prepare("UPDATE sessions SET cleared_at = NULL WHERE id = 's1'").run();
       add.run('stop', 'stop', 's1', 'error', '{"reason":"provider-safety-refusal"}', 2);
       add.run('new-card', 'new-card', 's1', 'ask_user', JSON.stringify({
         ...card, requestId: 'new-colors', reply: 'Keep original order.',
       }), 2022);
       add.run('new-delivery', delivery.replace('colors:', 'new-colors:') + 'a', 's1', 'user', 'private copy', 2023);
-      const afterStop = await read();
+      const afterStop = (await read()).messages;
       for (const text of [
         buildHandoffText(afterStop, opts),
         buildHandoffText(afterStop.filter(row => row.createdAt > 2019), {
@@ -450,7 +450,7 @@ describe('local-db:messages:list cursor', () => {
         }),
       ]) {
         expect(text.match(/Keep original order[.]/g)).toHaveLength(1);
-        expect(text).not.toMatch(/Alphabetically|foreign answer|private/);
+        expect(text).not.toMatch(/Alphabetically|foreign answer|private copy/);
       }
     } finally {
       sqlite.close();
@@ -1406,7 +1406,13 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
     await expect(findPendingAgentHandoff('s1')).resolves.toBe(handoff);
     await markLatestAgentHandoffConsumed('s1');
     expect(sends[0]?.args[1]).toMatchObject({ message: { content: { ...content, consumed: true } } });
-    expect(stored()).toEqual({ handoff, handoffCoverage: 'complete', consumed: true });
+    expect(stored()).toMatchObject({
+      handoff: content?.handoff,
+      handoffCoverage: 'complete',
+      handoffChars: handoff.length,
+      consumed: true,
+    });
+    expect((stored() as { handoffTokens?: number }).handoffTokens).toBeGreaterThan(0);
   });
 
   it('keeps the owner of the moment it was called: after an owner change the row is written but not shown', async () => {

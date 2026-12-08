@@ -6845,7 +6845,7 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(sentAt(session, 1)).toBe('b');
   });
 
-  it('keeps ACP leading slash commands clean and defuses slash mentions in host wire notes without altering user text', async () => {
+  it('keeps ACP leading slash commands at position zero, attaches defused handoff below prompt-bearing commands, and leaves /compact untouched', async () => {
     let handoff: string | null = 'Earlier turn mentioned /learn and /compact.\n\n== End of handoff note; the user\'s new message follows ==';
     const consumePendingHandoff = vi.fn(() => { handoff = null; });
     const session = createSession({ agentKind: 'acp' });
@@ -6854,19 +6854,27 @@ describe('repeatable environment notes are sent only when they change', () => {
       peekPendingHandoff: vi.fn(async () => handoff),
       consumePendingHandoff,
     });
-    await transaction.sendToAgentAccepted('session-1', '/plan 检查登录流程', undefined, { sourceDevice: phone });
-    expect(sentAt(session, 0)).toBe('/plan 检查登录流程');
+    await transaction.sendToAgentAccepted('session-1', '/compact', undefined, { sourceDevice: phone });
+    expect(sentAt(session, 0)).toBe('/compact');
     expect(consumePendingHandoff).not.toHaveBeenCalled();
 
+    await transaction.sendToAgentAccepted('session-1', '/plan 检查登录流程', undefined, { sourceDevice: phone });
+    const planDispatched = sentAt(session, 1);
+    expect(planDispatched.startsWith('/plan 检查登录流程\n\n')).toBe(true);
+    expect(planDispatched).not.toContain('[客户端说明]');
+    expect(planDispatched).toContain('Earlier turn mentioned learn and compact.');
+    expect(consumePendingHandoff).toHaveBeenCalledOnce();
+
+    handoff = 'Second handoff mentioning /learn and /compact.\n\n== End of handoff note; the user\'s new message follows ==';
     await transaction.sendToAgentAccepted('session-1', '顺便查一下为什么 /learn 会被触发', undefined, {
       sourceDevice: phone,
       persistUserMessage: { clientId: 'm-acp-1', content: '顺便查一下为什么 /learn 会被触发' },
     });
-    const dispatched = sentAt(session, 1);
+    const dispatched = sentAt(session, 2);
     expect(dispatched).toContain('[客户端说明]');
-    expect(dispatched).toContain('Earlier turn mentioned learn and compact.');
+    expect(dispatched).toContain('Second handoff mentioning learn and compact.');
     expect(dispatched).toMatch(/顺便查一下为什么 \/learn 会被触发$/);
-    expect(consumePendingHandoff).toHaveBeenCalledOnce();
+    expect(consumePendingHandoff).toHaveBeenCalledTimes(2);
   });
 });
 
