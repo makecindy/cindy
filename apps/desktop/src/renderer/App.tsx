@@ -90,6 +90,7 @@ import {
   patchVendorPrefsPreservingModelChoice,
 } from '@/state/newMakerDraft';
 import {
+  applyAgentDeviceModelPreference,
   applyAppDefaultModelSelectionAndSyncMemory,
   buildNewMakerDraftMirrorPayload,
 } from '@/state/appDefaultModelMirror';
@@ -327,6 +328,8 @@ export function App() {
         appDefaultSelection,
         modelGroup,
         deviceId,
+        agentDeviceId,
+        agentDeviceName,
       }) => {
         if (appDefaultSelection) {
           if (applyAppDefaultModelSelectionAndSyncMemory(appDefaultSelection)) {
@@ -362,6 +365,19 @@ export function App() {
           return;
         }
         if (!resolvedModelId) return;
+        if (agentDeviceId !== undefined) {
+          applyAgentDeviceModelPreference({
+            agentDeviceId,
+            agentDeviceName,
+            agent,
+            providerId: resolvedProviderId,
+            modelId: resolvedModelId,
+            effort,
+            fast,
+            markModelChoice: active && markModelChoice !== false,
+          });
+          return;
+        }
         const vendor = agentKindToVendor(agent);
         if (active && taskProviderId && markModelChoice !== false) {
           patchVendorPrefsFromTaskModelSwitch(

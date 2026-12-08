@@ -18,6 +18,7 @@ export type { TaskMovedReceipt } from "./_taskMoved.js";
 export type SendToSessionCallback = (params: {
   expiresAtMs?: number;
   targetSessionId?: string;
+  filePaths?: string[];
   device?: string;
   message: string;
   dispatcherSessionId?: string;
@@ -118,6 +119,7 @@ export interface SendToSessionDeps {
   supportsExpiry?: boolean;
   getSessionContext: () => LiziMcpSessionContext;
   sendToSession: SendToSessionCallback;
+  supportsFileHandoff?: boolean;
   sendToRemoteSession?: SendToRemoteSessionCallback;
   sessionUrl?: (sessionId: string) => string;
   sendToSharedTask?: (params: {
@@ -337,6 +339,7 @@ export function registerSendToSessionTool(
       ...(deps.sendToSharedTask ? { delivery_id: z.string().min(1).max(256).optional().describe(
         '仅共享任务：先前投递回执的 delivery_id。提供时只查询该消息是否排队/已接受，绝不再次发送；结果不明时保留原 ID。首次发送省略。',
       ) } : {}),
+      file_paths: z.array(z.string().min(1).max(4096)).min(1).max(4).optional().describe('仅本机已有任务：移交来源任务工作目录内的授权产物绝对路径。宿主保存快照并随消息持久入队；不授予目标读取来源目录的权限。旧宿主明确拒绝。'),
       message: z
         .string()
         .min(1)
@@ -426,6 +429,7 @@ export function registerSendToSessionTool(
     handler: async ({
       target_session_id,
       delivery_id,
+      file_paths,
       expires_at,
       device,
       provider_device_id,
@@ -468,6 +472,7 @@ export function registerSendToSessionTool(
         return errorPayload("INVALID_ARGS", "expires_at 需要从当前任务发往本机既有任务。");
       }
       if (sharedTarget) {
+        if (file_paths) return errorPayload('UNSUPPORTED_CAPABILITY', '附件移交仅支持本机已有任务；未发送消息或附件。');
         if (silent === true) {
           return errorPayload('UNSUPPORTED_CAPABILITY', '共享任务暂不支持 silent=true 静默投递。');
         }
@@ -482,6 +487,8 @@ export function registerSendToSessionTool(
       }
       if (delivery_id !== undefined) return errorPayload('INVALID_ARGS', 'delivery_id 只能用于共享任务对账。');
       const qualified = parseQualifiedSessionId(target_session_id);
+      if (file_paths && (!deps.supportsFileHandoff || !ctx.sessionId || !target_session_id || (qualified && qualified.deviceId !== 'local')))
+        return errorPayload('UNSUPPORTED_CAPABILITY', '附件移交需要支持此功能的本机宿主、来源任务和本机已有目标任务。未发送消息或附件。');
       const localTargetId = qualified?.deviceId === "local" ? qualified.sessionId : target_session_id;
       if (qualified && qualified.deviceId !== "local") {
         if (!deps.sendToRemoteSession) {
@@ -515,6 +522,7 @@ export function registerSendToSessionTool(
       }
       const result = await deps.sendToSession({
         targetSessionId: localTargetId,
+        ...(file_paths ? { filePaths: file_paths } : {}),
         ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
         ...(device !== undefined ? { device } : {}),
         message,

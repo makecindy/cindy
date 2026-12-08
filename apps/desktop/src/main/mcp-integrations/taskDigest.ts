@@ -28,6 +28,7 @@ export interface TaskDigestSessionFacts {
 
 export interface TaskDigestActivity {
   phase: string;
+  currentTurnActive?: boolean;
   source?: string;
   interactionKind?: string | null;
   startedAtMs?: number | null;
@@ -79,6 +80,7 @@ export interface TaskDigestDeps {
 }
 
 export function fallbackDigestPhase(activity: TaskDigestActivity | null): TaskDigestPhase {
+  if (activity?.currentTurnActive === true && activity.phase !== 'needs-interaction') return 'running';
   switch (activity?.phase) {
     case 'provisioning':
       return 'provisioning';

@@ -83,6 +83,7 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
     })),
     sendToWorker: vi.fn(async () => ({
       ok: true as const,
+      workerId: 'worker-1', workerSessionId: 'worker-session-1',
       agentKind: 'codex' as const,
       wakeKind: 'already-active' as const,
       targetTitle: null,
@@ -90,6 +91,7 @@ function createOrcaDeps(overrides: Partial<OrcaMcpDeps> = {}): OrcaMcpDeps {
     })),
     interruptWorker: vi.fn(async () => ({
       ok: true as const,
+      workerId: 'worker-1', workerSessionId: 'worker-session-1',
       agentKind: 'codex' as const,
       queuedMessageId: 'queued-interrupt-1',
       stopOutcome: 'requested' as const,
@@ -351,6 +353,7 @@ describe('dynamic lizi MCP session context', () => {
     const sendToWorker = vi.fn<OrcaMcpDeps['sendToWorker']>()
       .mockResolvedValueOnce({
         ok: true,
+        workerId: 'worker-1', workerSessionId: 'worker-session-1',
         agentKind: 'codex',
         wakeKind: 'steered',
         targetTitle: null,
@@ -358,6 +361,7 @@ describe('dynamic lizi MCP session context', () => {
       })
       .mockResolvedValueOnce({
         ok: true,
+        workerId: 'worker-1', workerSessionId: 'worker-session-1',
         agentKind: 'codex',
         wakeKind: 'queued',
         targetTitle: null,
@@ -406,7 +410,7 @@ describe('dynamic lizi MCP session context', () => {
   it('lists the Lead\'s own unread messages in a queued send_to_worker receipt', async () => {
     const deps = createOrcaDeps({
       sendToWorker: vi.fn<OrcaMcpDeps['sendToWorker']>(async () => ({
-        ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null,
+        ok: true, workerId: 'worker-1', workerSessionId: 'worker-session-1', agentKind: 'codex', wakeKind: 'queued', targetTitle: null,
         targetLastUserSendAt: null, queuedMessageId: 'queued-2',
       })),
       listWorkerQueuedMessages: vi.fn<OrcaMcpDeps['listWorkerQueuedMessages']>(async () => ({
@@ -669,6 +673,27 @@ describe('dynamic lizi MCP session context', () => {
     expect(tools(server).interrupt_worker.description).toContain(
       'This ends the unfinished turn. Do not use it for additional context, progress requests, or independent follow-up work; use send_to_worker instead.',
     );
+  });
+
+  it('reports when idle_worker kept a cross-computer Worker runtime loaded', async () => {
+    const idleWorker = vi.fn(async () => ({ ok: true as const, workerId: 'worker-1', remoteRuntimeRetained: true as const }));
+    const deps = createOrcaDeps({ idleWorker });
+    const server = createOrcaMcpServer(deps, {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'lead-1',
+      vendorOptions: { orcaRole: 'lead' },
+    });
+
+    const remote = parse(await tools(server).idle_worker.handler({ worker_id: 'worker-1' }) as never);
+    expect(remote).toMatchObject({ ok: true, worker_id: 'worker-1', remote_runtime_released: false });
+    expect(remote.instruction).toContain('archive_worker');
+    expect(remote.instruction).not.toContain('内存已释放');
+
+    idleWorker.mockResolvedValueOnce({ ok: true, workerId: 'worker-1' } as never);
+    const local = parse(await tools(server).idle_worker.handler({ worker_id: 'worker-1' }) as never);
+    expect(local).not.toHaveProperty('remote_runtime_released');
+    expect(local.instruction).toBe('Worker is now idle. SDK 进程已关闭, 内存已释放。');
   });
 
   it('returns worker flow status and the complete visible queue', async () => {

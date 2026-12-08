@@ -983,21 +983,25 @@ export function createGhostSessionFocusTracker(
 }
 
 export function createGhostPrimarySessionFocusTracker(
-  resolve: (sessionId: string) => Promise<string | null>,
+  resolve: (sessionId: string, isCurrent: () => boolean) => Promise<string | null>,
   notify: (
     sessionId: string,
-    claim: () => Promise<boolean>,
+    claim: (deliver?: () => boolean) => Promise<boolean>,
     releaseRaw: (resetPrimary?: boolean) => void,
-  ) => void,
-): { note(sessionId: string | null): void } {
-  let lastRawSessionId: string | null = null;
+    isCurrent: () => boolean,
+  ) => void | Promise<void>,
+): { note(sessionId: string | null, signal?: AbortSignal,
+  deferDelivery?: (commit: (signal: AbortSignal) => Promise<boolean>) => void): Promise<void> } {
+  let lastRawSessionId: string | null | undefined = null;
   let lastPrimarySessionId: string | null = null;
   let generation = 0;
+  let lastSignal: AbortSignal | undefined;
 
   return {
-    note(sessionId) {
-      if (sessionId === lastRawSessionId) return;
+    async note(sessionId, signal, deferDelivery) {
+      if (signal?.aborted || (!deferDelivery && sessionId === lastRawSessionId && !lastSignal?.aborted)) return;
       lastRawSessionId = sessionId;
+      lastSignal = signal;
       const currentGeneration = ++generation;
 
       if (sessionId === null) {
@@ -1005,39 +1009,50 @@ export function createGhostPrimarySessionFocusTracker(
         return;
       }
 
-      void resolve(sessionId)
+      const isCurrent = () => currentGeneration === generation && !signal?.aborted;
+      await resolve(sessionId, isCurrent)
         .then((primarySessionId) => {
-          if (currentGeneration !== generation) return;
+          if (!isCurrent()) return;
           if (primarySessionId === null) {
-            lastRawSessionId = null;
+            lastRawSessionId = undefined;
             return;
           }
-          notify(primarySessionId, async () => {
-            if (currentGeneration !== generation) return false;
-            let recheckedPrimarySessionId: string | null;
-            try {
-              recheckedPrimarySessionId = await resolve(sessionId);
-            } catch {
-              if (currentGeneration === generation) lastRawSessionId = null;
-              return false;
-            }
-            if (recheckedPrimarySessionId !== primarySessionId) {
-              if (currentGeneration === generation) lastRawSessionId = null;
-              return false;
-            }
-            if (currentGeneration !== generation) return false;
-            if (primarySessionId === lastPrimarySessionId) return false;
-            lastPrimarySessionId = primarySessionId;
-            return true;
+          return notify(primarySessionId, async (deliver) => {
+            const commit = async (commitSignal?: AbortSignal) => {
+              const mayCommit = () => isCurrent() && !commitSignal?.aborted;
+              if (!mayCommit()) return false;
+              let recheckedPrimarySessionId: string | null;
+              try {
+                recheckedPrimarySessionId = await resolve(sessionId, mayCommit);
+              } catch {
+                if (currentGeneration === generation) lastRawSessionId = undefined;
+                return false;
+              }
+              if (recheckedPrimarySessionId !== primarySessionId) {
+                if (currentGeneration === generation) lastRawSessionId = undefined;
+                return false;
+              }
+              if (!mayCommit()) return false;
+              if (primarySessionId === lastPrimarySessionId) return false;
+              if (deliver && !deliver()) return false;
+              lastRawSessionId = sessionId;
+              lastPrimarySessionId = primarySessionId;
+              return true;
+            };
+            if (!deferDelivery || !deliver || primarySessionId === lastPrimarySessionId) return commit();
+            if (!isCurrent()) return false;
+            lastRawSessionId = undefined;
+            deferDelivery(commit);
+            return false;
           }, (resetPrimary = false) => {
-            if (currentGeneration !== generation) return;
-            lastRawSessionId = null;
+            if (!isCurrent()) return;
+            lastRawSessionId = undefined;
             if (resetPrimary) lastPrimarySessionId = null;
-          });
+          }, isCurrent);
         })
         .catch(() => {
           if (currentGeneration === generation) {
-            lastRawSessionId = null;
+            lastRawSessionId = undefined;
           }
         });
     },
