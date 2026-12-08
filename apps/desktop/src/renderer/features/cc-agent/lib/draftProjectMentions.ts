@@ -1,5 +1,5 @@
 import type { JSONContent } from '@tiptap/core';
-import { getDraft, saveDraft } from '@/lib/composerDraftStore';
+import { flushDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
 
 export function stripLocalMentionChips(node: JSONContent | null, deviceChanged = false): JSONContent | null {
   if (!node) return null;
@@ -15,6 +15,7 @@ export function stripLocalMentionChips(node: JSONContent | null, deviceChanged =
 }
 
 export function stripDraftProjectMentions(composerKey: string, deviceChanged = false): void {
+  flushDraft(composerKey);
   const composerDraft = getDraft(composerKey);
   if (!composerDraft?.text) return;
   saveDraft(composerKey, {
