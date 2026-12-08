@@ -69,7 +69,6 @@ describe('contextBreakdown service & IPC', () => {
 
     const result = await handler({}, 'session-123');
     expect(result).toBeNull();
-    // Security check should not even be called when device link is detected
     expect(h.trusted).not.toHaveBeenCalled();
   });
 
@@ -84,18 +83,15 @@ describe('contextBreakdown service & IPC', () => {
     const handler = h.handlers.get(MAKER_INVOKE.GET_CONTEXT_BREAKDOWN)!;
     const fakeEvent = { senderFrame: {} };
 
-    // Missing sessionId throws INVALID_PARAMS
     await expect(handler(fakeEvent, '')).rejects.toThrow();
     expect(h.trusted).toHaveBeenCalledWith(fakeEvent);
   });
 
   it('returns null when database client is not ready or session is not found', async () => {
-    // DB not ready
     h.dbReady = false;
     const resNotReady = await readSessionContextBreakdown('session-missing');
     expect(resNotReady).toBeNull();
 
-    // Session not found in DB
     h.dbReady = true;
     h.mockDb.queryOne.mockResolvedValueOnce(undefined);
     const resNotFound = await readSessionContextBreakdown('session-missing');
@@ -137,7 +133,6 @@ describe('contextBreakdown service & IPC', () => {
     expect(result!.messageCount).toBe(2);
     expect(result!.topItems).toHaveLength(2);
 
-    // Verify SQL query had no cleared_at condition when clearedAt is null
     const [sql] = h.mockDb.query.mock.calls[0];
     expect(sql).toContain('WHERE session_id = ? AND (rewind_at IS NULL OR role = \'context_rebuild\')');
     expect(sql).not.toContain('created_at > ?');

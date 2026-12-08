@@ -1,10 +1,3 @@
-/**
- * Context Breakdown Inspector shared wire contract.
- *
- * Provides JSON-serializable types for token attribution across context categories
- * (user, assistant, tools, media, system) and the highest-consumption items.
- */
-
 export type ContextBreakdownCategoryKey = 'user' | 'assistant' | 'tools' | 'media' | 'unattributed';
 
 export interface ContextBreakdownCategory {

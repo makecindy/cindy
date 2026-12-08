@@ -56,13 +56,11 @@ export function ContextBreakdownSection({
   const [breakdown, setBreakdown] = useState<ContextBreakdownResult | null>(null);
   const reqSeqRef = useRef(0);
 
-  // Reset breakdown immediately on session switch to prevent displaying cross-session data
   useEffect(() => {
     setBreakdown(null);
   }, [sessionId]);
 
   useEffect(() => {
-    // Only inspect local session when inspection is actively requested
     if (deviceId || remoteHostId || !sessionId || inspectTrigger <= 0) {
       return;
     }
@@ -84,7 +82,6 @@ export function ContextBreakdownSection({
         setBreakdown(result ?? null);
       } catch {
         if (!active || seq !== reqSeqRef.current) return;
-        // Graceful silent degradation on query failure
       }
     };
 
@@ -95,7 +92,6 @@ export function ContextBreakdownSection({
     };
   }, [sessionId, deviceId, remoteHostId, contextTokens, contextWindow, inspectTrigger]);
 
-  // Render nothing until valid breakdown data arrives (zero loading spinner / flicker)
   if (
     deviceId ||
     remoteHostId ||
@@ -113,7 +109,6 @@ export function ContextBreakdownSection({
       className="space-y-3 border-t border-[var(--border-default)] pt-3"
       data-testid="context-breakdown-section"
     >
-      {/* Header row: title and estimated badge */}
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-12 font-medium text-[var(--text-primary)]">
           {t('ccAgent.contextRingPanel.breakdownTitle')}
@@ -123,7 +118,6 @@ export function ContextBreakdownSection({
         </span>
       </div>
 
-      {/* Segmented horizontal bar */}
       {activeCategories.length > 0 && (
         <div
           role="figure"
@@ -151,7 +145,6 @@ export function ContextBreakdownSection({
         </div>
       )}
 
-      {/* 2-column legend */}
       {activeCategories.length > 0 && (
         <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-11">
           {activeCategories.map((cat) => {
@@ -181,7 +174,6 @@ export function ContextBreakdownSection({
         </div>
       )}
 
-      {/* Top context items */}
       {breakdown.topItems.length > 0 && (
         <div className="space-y-1.5 pt-1">
           <div className="text-11 font-medium text-[var(--text-tertiary)]">
@@ -238,14 +230,12 @@ export function ContextBreakdownSection({
         </div>
       )}
 
-      {/* Partial-estimate note when tool outputs were truncated */}
       {breakdown.hasTruncatedToolResults && (
         <p className="text-11 leading-relaxed text-[var(--text-tertiary)]">
           {t('ccAgent.contextRingPanel.breakdownTruncatedNote')}
         </p>
       )}
 
-      {/* Local estimate footer note */}
       <p className="text-11 leading-relaxed text-[var(--text-tertiary)]">
         {t('ccAgent.contextRingPanel.breakdownNote')}
       </p>

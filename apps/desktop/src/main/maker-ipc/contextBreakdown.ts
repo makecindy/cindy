@@ -1,10 +1,3 @@
-/**
- * Session Context Breakdown IPC & query service.
- *
- * Provides breakdown of context window usage across categories (user, assistant,
- * tools, media, system) and identifies the largest contributors.
- */
-
 import { tryGetDbClient, isDbClientNotReadyError } from '../localDb/client/current.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
@@ -21,10 +14,6 @@ export interface ReadSessionContextBreakdownOptions {
   reportedContextWindow?: number;
 }
 
-/**
- * Reads session context breakdown from local SQLite database.
- * Returns null if the session is not found or the database is not ready.
- */
 export async function readSessionContextBreakdown(
   sessionId: string,
   opts?: ReadSessionContextBreakdownOptions,
@@ -79,19 +68,14 @@ export async function readSessionContextBreakdown(
   }
 }
 
-/**
- * Registers `maker:get-context-breakdown` IPC handler on ipcMain.
- */
 export function registerContextBreakdownIpc(ipcMain: {
   handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => Promise<unknown>) => void;
 }): void {
   ipcMain.handle(
     MAKER_INVOKE.GET_CONTEXT_BREAKDOWN,
     async (event, sessionId: unknown, opts?: unknown): Promise<ContextBreakdownResult | null> => {
-      // Reject remote device-link invokes cleanly
       if (isDeviceLinkInvoke()) return null;
 
-      // Verify that caller is the trusted app renderer
       assertTrustedAppRendererEvent(event as never);
 
       const validSessionId = requireString(sessionId, 'sessionId');

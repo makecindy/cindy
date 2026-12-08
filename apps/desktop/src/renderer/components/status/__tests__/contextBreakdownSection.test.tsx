@@ -91,7 +91,6 @@ describe('ContextBreakdownSection', () => {
     expect(mockGetContextBreakdown).not.toHaveBeenCalled();
     expect(container.firstChild).toBeNull();
 
-    // With deviceId set (device-link remote session): should gracefully degrade and not invoke local IPC
     rerender(
       <ContextBreakdownSection
         sessionId="session-123"
@@ -105,7 +104,6 @@ describe('ContextBreakdownSection', () => {
     expect(mockGetContextBreakdown).not.toHaveBeenCalled();
     expect(container.firstChild).toBeNull();
 
-    // With remoteHostId set (SSH remote session): should gracefully degrade and not invoke local IPC
     rerender(
       <ContextBreakdownSection
         sessionId="session-123"
@@ -145,25 +143,20 @@ describe('ContextBreakdownSection', () => {
     const section = await waitFor(() => getByTestId('context-breakdown-section'));
     expect(section).toBeDefined();
 
-    // Renders title and estimated badge
     expect(screen.getByText('ccAgent.contextRingPanel.breakdownTitle')).toBeDefined();
     expect(screen.getByText('ccAgent.contextRingPanel.breakdownEstimated')).toBeDefined();
 
-    // Renders active categories in legend (user, assistant, tools, unattributed)
     expect(screen.getAllByText('ccAgent.contextRingPanel.breakdownCategoryUser').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('ccAgent.contextRingPanel.breakdownCategoryAssistant')).toBeDefined();
     expect(screen.getByText('ccAgent.contextRingPanel.breakdownCategoryTools')).toBeDefined();
     expect(screen.getByText('ccAgent.contextRingPanel.breakdownCategoryUnattributed')).toBeDefined();
-    // Media with 0 estimatedTokens should not be in the active legend
     expect(queryByText('ccAgent.contextRingPanel.breakdownCategoryMedia')).toBeNull();
 
-    // Top items
     expect(screen.getByText('Bash')).toBeDefined();
     expect(screen.getByText('pnpm test:run')).toBeDefined();
     expect(screen.getByText('Analyze this screenshot and logs')).toBeDefined();
     expect(screen.getByText('(3)')).toBeDefined();
 
-    // Click Top item
     const toolButton = screen.getByText('Bash').closest('button');
     expect(toolButton).not.toBeNull();
     fireEvent.click(toolButton!);
@@ -224,7 +217,6 @@ describe('ContextBreakdownSection', () => {
     });
     expect(container.firstChild).toBeNull();
 
-    // Empty tokens and empty top items
     mockGetContextBreakdown.mockResolvedValueOnce({
       ...sampleBreakdown,
       totalBasisTokens: 0,
@@ -283,10 +275,8 @@ describe('ContextBreakdownSection', () => {
     );
 
     expect(mockGetContextBreakdown).toHaveBeenCalledWith('session-123', expect.anything());
-    // Initial request still pending, container renders null
     expect(container.firstChild).toBeNull();
 
-    // Session changes before first request resolves
     rerender(
       <ContextBreakdownSection
         sessionId="session-456"
@@ -296,17 +286,14 @@ describe('ContextBreakdownSection', () => {
       />,
     );
 
-    // Second session resolves
     await waitFor(() => {
       expect(screen.getByText('Second session response')).toBeDefined();
     });
 
-    // Now resolve the stale first session request
     await act(async () => {
       resolveFirstSession?.(sampleBreakdown);
     });
 
-    // Must still display session-456, not overwritten by stale session-123
     expect(screen.getByText('Second session response')).toBeDefined();
     expect(screen.queryByText('pnpm test:run')).toBeNull();
   });

@@ -1,11 +1,3 @@
-/**
- * Context Breakdown Inspector pure analysis core.
- *
- * Deterministic, zero-Electron, zero-DB engine that computes context token
- * attribution across categories (user, assistant, tools, media, system) and
- * extracts top context-consuming items.
- */
-
 import { readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../shared/toolResultPersistCap.js';
 import type {
@@ -34,36 +26,18 @@ export interface ComputeContextBreakdownInput {
   now?: number;
 }
 
-/**
- * CJK character regex covering:
- * - \u3400-\u9FFF: CJK Unified Ideographs & Extension A
- * - \uF900-\uFAFF: CJK Compatibility Ideographs
- * - \u3040-\u30FF: Hiragana & Katakana
- * - \uAC00-\uD7AF: Hangul Syllables
- */
 const CJK_REGEX = /[\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/g;
 
-/** Inline base64 image data URI pattern. */
 const DATA_IMAGE_REGEX = /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g;
 
-/** High-resolution vision tile token baseline per image reference. */
 export const TOKENS_PER_IMAGE = 1600;
 
-/** Baseline tokens per file attachment reference when size is missing. */
 export const TOKENS_PER_FILE_BASELINE = 500;
 
-/** Upper bound for estimated file attachment tokens. */
 export const MAX_FILE_ESTIMATED_TOKENS = 20_000;
 
-/** Upper bound for compacted tool result original bytes estimate. */
 export const MAX_COMPACTED_TOOL_TOKENS = 100_000;
 
-/**
- * Deterministic token estimation helper.
- * - CJK characters: ~1.5 chars per token (Math.ceil(cjkCount / 1.5))
- * - Other characters: ~4 chars per token (Math.ceil(otherCount / 4))
- * - Never returns NaN or negative numbers.
- */
 export function estimateTextTokens(text: string): number {
   if (!text || typeof text !== 'string') return 0;
   const cjkMatches = text.match(CJK_REGEX);
@@ -75,13 +49,6 @@ export function estimateTextTokens(text: string): number {
   return Number.isFinite(total) && total > 0 ? total : 0;
 }
 
-/**
- * Cleans single-line preview string (max 72 chars):
- * - Strips composer quote marker lines (`> <!-- cindy-composer-quote -->` or `<!-- cindy-composer-quote -->`)
- * - Replaces inline base64 image data with `[Image]`
- * - Collapses consecutive whitespace characters into a single space
- * - Truncates to maxChars
- */
 export function cleanSingleLinePreview(text: string, maxChars = 72): string {
   if (!text || typeof text !== 'string') return '';
   const noSuffix = text.replace(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX, '');
@@ -92,7 +59,6 @@ export function cleanSingleLinePreview(text: string, maxChars = 72): string {
   return collapsed.length > maxChars ? collapsed.slice(0, maxChars) : collapsed;
 }
 
-/** Format display label for tool calls and paired tool results. */
 export function formatToolLabel(toolName: string): string {
   if (!toolName || typeof toolName !== 'string') return 'Tool';
   const trimmed = toolName.trim();
@@ -106,7 +72,6 @@ export function formatToolLabel(toolName: string): string {
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
-/** Safely parse potential JSON string without throwing on malformed inputs. */
 function safeParseJson(raw: unknown): unknown {
   if (typeof raw !== 'string') return raw;
   const trimmed = raw.trim();
@@ -120,7 +85,6 @@ function safeParseJson(raw: unknown): unknown {
   }
 }
 
-/** Safe stringification for arbitrary values. */
 function safeStringify(value: unknown): string {
   if (typeof value === 'string') return value;
   try {
@@ -287,7 +251,6 @@ function extractToolResultMeta(
       return { toolUseId, isCompacted: false, isTruncated, text: rawText, imageCount: 0 };
     }
 
-    // Array of blocks
     const textParts: string[] = [];
     let imageCount = 0;
     for (const b of parsed) {
@@ -312,13 +275,9 @@ function extractToolResultMeta(
   };
 }
 
-/**
- * Pure, deterministic context breakdown computation.
- */
 export function computeContextBreakdown(input: ComputeContextBreakdownInput): ContextBreakdownResult {
   const { sessionId, reportedContextTokens, reportedContextWindow, messages } = input;
 
-  // Boundary check: find the latest context_rebuild marker
   let lastRebuildIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'context_rebuild') {
@@ -348,9 +307,6 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
 
   const activeMessages = hasContextRebuild ? messages.slice(lastRebuildIndex + 1) : messages;
 
-  // Pass 1: Map toolUseId -> { toolName, clientId } from tool_use messages for accurate pairing.
-  // MessageStream renders tool_result merged into its paired tool_use card (data-message-client-id
-  // uses the tool_use clientId), so pairing lets click-to-jump land on the rendered tool card.
   const toolUseByToolUseId = new Map<string, { toolName?: string; clientId?: string }>();
   for (const msg of activeMessages) {
     if (msg.role === 'tool_use') {
@@ -393,11 +349,9 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
 
   const topCandidates: CandidateTopItem[] = [];
 
-  // Pass 2: Attribute tokens per visible message in the active timeline
   for (const msg of activeMessages) {
     const role = msg.role;
 
-    // Ignore tombstone, context_rebuild, agent_switch, error from visible context attribution
     if (
       role === 'message_tombstone' ||
       role === 'context_rebuild' ||
@@ -415,7 +369,6 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
     if (role === 'user') {
       const { text, imageCount: rawImageCount, files } = extractUserContent(parsed);
 
-      // Check for inline base64 images in user text
       const inlineMatches = text.match(DATA_IMAGE_REGEX);
       const inlineImageCount = inlineMatches ? inlineMatches.length : 0;
       const sanitizedText = inlineImageCount > 0 ? text.replace(DATA_IMAGE_REGEX, ' ') : text;
@@ -611,7 +564,6 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
         });
       }
     } else {
-      // Fallback for other context roles (e.g. ask_user, plan_review)
       const text = typeof parsed === 'string' ? parsed : safeStringify(parsed);
       const thisTokens = estimateTextTokens(text);
       assistantTokens += thisTokens;
@@ -633,7 +585,6 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
 
   const estimatedVisibleTokens = userTokens + assistantTokens + toolsTokens + mediaTokens;
 
-  // Unattributed & runtime overhead calculation (system prompt, truncation delta, handoff)
   const runtimeDelta =
     reportedContextTokens > 0 ? Math.max(0, reportedContextTokens - estimatedVisibleTokens) : 0;
   const unattributedTokens = Math.max(handoffTokens, runtimeDelta);
@@ -679,7 +630,6 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
     },
   ];
 
-  // Sort top candidates: descending by estimatedTokens, tie-break by createdAt desc
   topCandidates.sort((a, b) => {
     if (b.estimatedTokens !== a.estimatedTokens) {
       return b.estimatedTokens - a.estimatedTokens;

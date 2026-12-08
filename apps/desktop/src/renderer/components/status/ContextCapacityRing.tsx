@@ -57,7 +57,6 @@ export function ContextCapacityRing({
   reportedOnly?: boolean;
   verifiedContextWindow?: number | null;
   deviceId?: string;
-  /** SSH 远程会话所属 hostId(本机会话 undefined / null)。 */
   remoteHostId?: string | null;
   onCompact?: () => void;
   providers?: ComponentProps<typeof ContextWindowBudgetChip>['providers'];
