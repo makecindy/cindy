@@ -323,6 +323,17 @@ describe('turnTopAnchorMobile', () => {
       const result = findMobileLatestTurnReply(items);
       expect(result).toBeNull();
     });
+
+    it('treats answered interaction rows as reply boundaries in mobile', () => {
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'Do you want to proceed?'),
+        makeMessageItem('a-preamble', 'assistant', 'Let me ask you first.'),
+        makeMessageItem('ask1', 'ask_user' as any, '{"question":"Proceed?"}'),
+        makeMessageItem('a-final', 'assistant', 'Thank you for answering, here is the full explanation.'),
+      ];
+      const result = findMobileLatestTurnReply(items);
+      expect(result?.key).toBe('a-final');
+    });
   });
 
   describe('visibleMarkdownTextForHeightEstimate', () => {

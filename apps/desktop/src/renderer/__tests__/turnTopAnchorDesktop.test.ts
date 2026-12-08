@@ -160,6 +160,27 @@ describe('turnTopAnchorDesktop', () => {
       expect(key).toBe('valid-assistant');
     });
 
+    it('treats answered interaction rows as reply boundaries', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-1', { role: 'user', content: 'Do you want to proceed?' }),
+        createMessageItem('assistant-preamble', {
+          role: 'assistant',
+          content: 'Let me ask you a question first.',
+        }),
+        createMessageItem('interaction-ask', {
+          role: 'ask_user',
+          content: '{"question":"Confirm?"}',
+        }),
+        createMessageItem('assistant-final', {
+          role: 'assistant',
+          content: 'Thank you for confirming, here is the full plan and long explanation.',
+        }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-final');
+    });
+
     it('picks assistant reply across turn-end presentation cards', () => {
       const items: RenderItem[] = [
         createMessageItem('user-1', { role: 'user', content: 'Create a PR' }),

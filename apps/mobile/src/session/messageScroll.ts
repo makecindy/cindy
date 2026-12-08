@@ -428,6 +428,9 @@ export function findMobileLatestTurnReply(
       || (item as any).type === 'todo_card'
       || (item as any).type === 'agent_plan'
       || (item as any).type === 'plan'
+      || (item as any).type === 'interaction'
+      || (item as any).type === 'ask_user'
+      || (item as any).type === 'plan_review'
     ) {
       kind = 'work';
       hasSeenAssistantInTurn = false;
@@ -456,8 +459,12 @@ export function findMobileLatestTurnReply(
         role === 'tool_use'
         || role === 'tool_result'
         || role === 'thinking'
+        || role === 'ask_user'
+        || role === 'plan_review'
         || messageKind === 'tool'
         || messageKind === 'thinking'
+        || messageKind === 'ask_user'
+        || messageKind === 'plan_review'
         || isCommentary
       ) {
         kind = 'work';

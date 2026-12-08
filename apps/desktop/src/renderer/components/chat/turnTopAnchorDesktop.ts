@@ -68,6 +68,8 @@ export function selectLatestTurnReplyKeyFromRenderItems(
         previousAssistantWasCompleted = false;
       } else if (
         item.message.role === 'thinking' ||
+        item.message.role === 'ask_user' ||
+        item.message.role === 'plan_review' ||
         item.message.failedSamplingAttempt === true ||
         item.message.assistantPhase === 'commentary'
       ) {
@@ -92,7 +94,10 @@ export function selectLatestTurnReplyKeyFromRenderItems(
       item.type === 'work_group' ||
       item.type === 'tool_segment' ||
       item.type === 'agent_task' ||
-      item.type === 'agent_plan'
+      item.type === 'agent_plan' ||
+      (item as any).type === 'interaction' ||
+      (item as any).type === 'ask_user' ||
+      (item as any).type === 'plan_review'
     ) {
       kind = 'work';
       previousAssistantWasCompleted = false;
