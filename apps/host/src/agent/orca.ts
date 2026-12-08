@@ -913,17 +913,21 @@ export function createHostOrca(ports: HostOrcaPorts) {
       });
     }
   }
+  async function reloadWorkerPermissionMode(assertCurrent = captureAuthority()) {
+    const override = await permissions.read();
+    assertCurrent();
+    permissionMode = resolveOrcaWorkerPermissionMode(override);
+  }
   async function seedWorkerPermissionMode(mode: unknown) {
     if (mode !== 'auto') return false;
     const assertCurrent = captureAuthority();
     const seeded = await permissions.createIfMissing(mode, assertCurrent);
-    assertCurrent();
-    if (seeded) permissionMode = mode;
+    await reloadWorkerPermissionMode(assertCurrent);
     return seeded;
   }
   return {
     initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
-    remoteWorkers, seedWorkerPermissionMode,
+    remoteWorkers, seedWorkerPermissionMode, reloadWorkerPermissionMode,
     selfDeviceId: ports.selfDeviceId,
     startRemoteWorkers: () => remoteWorkers.start(),
     bindRemoteWorkerBridge(invokeTool: Parameters<typeof createOrcaRemoteWorkerBridge>[0]['invokeTool']) {
@@ -1053,6 +1057,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       closed = true;
       remoteWorkers.stop();
       await Promise.allSettled(workerCreations);
+      await permissions.idle();
     },
   };
 }

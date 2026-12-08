@@ -967,6 +967,43 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   runtime.terminal(runtime.maker.getSession('lead'), 'previous report settled');
   await until(() => !runtime.input.isTurnRunning('lead'));
 
+  await t.test('a profile hold that lands while the seed publishes still leaves this Host on auto after release', async () => {
+    const publishers = { link: fs.link, rename: fs.rename };
+    for (const resume of ['reseed', 'release']) {
+      const published = Promise.withResolvers();
+      const proceed = Promise.withResolvers();
+      const latches = Object.entries(publishers).map(([name, publish]) => t.mock.method(fs, name, async (from, to) => {
+        await publish(from, to);
+        if (to !== preferencePath) return;
+        published.resolve();
+        await proceed.promise;
+      }));
+      const seeding = runtime.orca.seedWorkerPermissionMode('auto');
+      await published.promise;
+      runtime.input.holdForDesktop('Fixture desktop took the profile while the seed published');
+      proceed.resolve();
+      await assert.rejects(seeding, { code: 'PRECONDITION_FAILED' });
+      for (const latch of latches) latch.mock.restore();
+      assert.equal(await runtime.input.releaseDesktopHold(), true);
+      if (resume === 'release') await runtime.orca.reloadWorkerPermissionMode();
+      else assert.equal(await runtime.orca.seedWorkerPermissionMode('auto'), false);
+      assert.equal(await fs.readFile(preferencePath, 'utf8'), '"auto"\n');
+      const lead = `held-seed-lead-${resume}`;
+      await insert(lead);
+      const started = await fromAgent(runtime.mcp, lead, 'start_team', {});
+      assert.equal(started.worker_permission_mode, 'auto', JSON.stringify(started));
+      const worker = await fromAgent(runtime.mcp, lead, 'create_worker', {
+        role: 'developer', label: `held-${resume}`, agent: 'codex', model: model.id, provider_id: provider.id,
+      });
+      assert.equal(worker.ok, true, JSON.stringify(worker));
+      assert.equal(sql.prepare('SELECT permission_mode FROM sessions WHERE id = ?').get(worker.worker_session_id).permission_mode, 'auto');
+      await until(() => !runtime.input.isTurnRunning(worker.worker_session_id));
+      assert.equal((await call(desktop, MAKER_INVOKE.SESSION_DISABLE_ORCA, lead)).ok, true);
+      await call(desktop, preferenceChannel, resetPreference);
+      await assert.rejects(fs.stat(preferencePath), { code: 'ENOENT' });
+    }
+  });
+
   const tablet = await open('tablet', ['session:lead']);
   const desktopWorker = { sessionId: null, input: null, openCount: 0, enqueueCount: 0, inTurn: false, released: false, runtimeClosed: false };
   let completeCatalogNotifications = false;
