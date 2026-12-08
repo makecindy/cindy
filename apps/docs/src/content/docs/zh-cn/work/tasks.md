@@ -14,9 +14,10 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
-verified: 2026-12-05
-verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
+verified: 2026-12-08
+verifiedRevision: 1351187bc4f7504e559abf190ada2130982a1a9c
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -24,6 +25,12 @@ verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
 
 需要几项工作并行时，可以要求 Cindy 创建 Worker，分别给出工作范围。在各个 Worker 的任务中查看进度或补充要求。涉及代码评审的项目，可以在安装并连接 GitHub 或 GitLab 插件后，要求 Cindy 跟进指定 PR 或 MR。
+
+## 用键盘听写消息
+
+在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
+
+桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
 
 ## 查看消息从哪里发出
 

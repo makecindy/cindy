@@ -14,9 +14,10 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
-verified: 2026-12-05
-verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
+verified: 2026-12-08
+verifiedRevision: 1351187bc4f7504e559abf190ada2130982a1a9c
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -24,6 +25,12 @@ verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
+
+## Dictate a message
+
+Focus the message field in a new or existing task. Press **Option+Space** on macOS or **Ctrl+Shift+Space** on Windows, Linux X11, or a phone or tablet with an external keyboard. Hold for at least 450 ms while speaking, then release any key in the combination to finish. To record hands-free, tap once to start and again to finish. Review the transcript in the message field before sending.
+
+On desktop, you can choose a different shortcut in **Settings > Voice Input**. On Wayland, choose a shortcut there first and use it with a Cindy input field focused.
 
 ## See where a message came from
 
