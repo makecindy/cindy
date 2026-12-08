@@ -98,18 +98,22 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
       .then(
         (latest) => {
           if (!mounted.current) return;
-          const failed = latest.latestCheckFailed;
-          setState((prev) => ({
-            ...prev,
-            loading: false,
-            version: latest.version,
-            error: latest.error,
-            latestVersion: failed ? prev.latestVersion : latest.latestVersion,
-            updateAvailable: failed ? false : latest.updateAvailable,
-            checkFailed: failed,
-            checkedAt: failed ? prev.checkedAt : Date.now(),
-            checking: false,
-          }));
+          const probeFailed = !latest.version && latest.error !== 'binary_not_ready';
+          const failed = latest.latestCheckFailed || probeFailed;
+          setState((prev) => {
+            const keepPreviousVersion = probeFailed && Boolean(prev.version);
+            return {
+              ...prev,
+              loading: false,
+              version: keepPreviousVersion ? prev.version : latest.version,
+              error: keepPreviousVersion ? prev.error : latest.error,
+              latestVersion: failed ? prev.latestVersion : latest.latestVersion,
+              updateAvailable: failed ? false : latest.updateAvailable,
+              checkFailed: failed,
+              checkedAt: failed ? prev.checkedAt : Date.now(),
+              checking: false,
+            };
+          });
         },
         () => {
           if (mounted.current) {

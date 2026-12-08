@@ -322,6 +322,57 @@ describe('AboutSection agent binary versions', () => {
     await waitFor(() => expect(relaunchForHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', '1.1.0'));
   });
 
+  it('preserves a previously known version when a later checkLatest re-probe fails transiently', async () => {
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      if (kind === 'claude-code' && options?.checkLatest) {
+        return Promise.resolve({
+          kind,
+          binaryPath: '/claude-code',
+          version: null,
+          error: '/claude-code --version timed out after 20000ms (SIGTERM)',
+          latestVersion: '2.2.0',
+          updateAvailable: false,
+          latestCheckFailed: false,
+        });
+      }
+      return Promise.resolve({
+        ...versionResult(kind, options, null),
+        version: kind === 'claude-code' ? '2.1.337 (Claude Code)' : 'codex-cli 0.174.0',
+      });
+    });
+
+    renderRows();
+
+    await screen.findByText('settings.about.harnessCheckFailed');
+    expect(screen.getByText('2.1.337')).toBeTruthy();
+    expect(screen.queryByText('settings.about.version.unknown')).toBeNull();
+  });
+
+  it('transitions to notReady when checkLatest reports binary_not_ready', async () => {
+    getBinaryVersion.mockImplementation((kind: 'claude-code' | 'codex', options?: { checkLatest?: boolean }) => {
+      if (kind === 'claude-code' && options?.checkLatest) {
+        return Promise.resolve({
+          kind,
+          binaryPath: null,
+          version: null,
+          error: 'binary_not_ready',
+          latestVersion: null,
+          updateAvailable: false,
+          latestCheckFailed: false,
+        });
+      }
+      return Promise.resolve({
+        ...versionResult(kind, options, null),
+        version: kind === 'claude-code' ? '2.1.337 (Claude Code)' : 'codex-cli 0.174.0',
+      });
+    });
+
+    renderRows();
+
+    await screen.findByText('settings.about.version.notReady');
+    expect(screen.queryByText('2.1.337')).toBeNull();
+  });
+
   it('does not relaunch when the busy probe fails and the interruption warning is declined', async () => {
     mockOnline({ codex: CODEX_UPDATE });
     anyActivityBlockingRelaunch.mockRejectedValue(new Error('ipc channel closed'));
