@@ -3435,22 +3435,42 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           if (!current() && rerun !== 'restarted') rerun = 'skipped';
           return rerun;
         };
+        const mergeEditCache = async (
+          seq: string,
+          content: Message['content'],
+          revision: number,
+          deleted = false,
+        ) => {
+          const cached = history()?.cachedMessages<Message>(room).find(m => m.id === i.messageId);
+          if (!deleted && cached && (cached.deleted || (typeof cached.revision === 'number' && cached.revision >= revision))) {
+            return;
+          }
+          const patch: Pick<Message, 'id' | 'seq' | 'content' | 'revision'> & { deleted?: boolean } = {
+            id: i.messageId,
+            seq,
+            content,
+            revision,
+            ...(deleted ? { deleted: true } : {}),
+          };
+          await history()?.mergeMessage(room, patch).catch(() => undefined);
+        };
         const source = await api<Message>(`/conversations/${room}/messages/${i.messageId}`);
+        const sourceRevision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision > 0
+          ? source.revision : 1;
         if (source.deleted) {
           retirePendingEditReruns(room, i.messageId);
-          await history()?.mergeMessage(room, source).catch(() => undefined);
+          await mergeEditCache(source.seq, source.content, sourceRevision, true);
           invalidateMessage(i.messageId, source.threadRootId, true);
           changed(room);
           return { ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true };
         }
         if (source.origin === 'system') return { ok: false, errorCode: 'SYSTEM_MESSAGE_READ_ONLY' };
         if (source.authorId !== selfId) return { ok: false, errorCode: 'AUTHOR_REQUIRED' };
-        const currentRevision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision > 0
-          ? source.revision : 1;
+        const currentRevision = sourceRevision;
         observeEditRevision(room, i.messageId, currentRevision, undefined, source.content);
         const built = buildEditedBotGroupContent(source.content, i.text);
         if (currentRevision !== i.expectedRevision) {
-          await history()?.mergeMessage(room, source).catch(() => undefined);
+          await mergeEditCache(source.seq, source.content, currentRevision, false);
           invalidateMessage(i.messageId, source.threadRootId, false);
           changed(room);
           if (currentRevision > i.expectedRevision && built.ok && built.unchanged) {
@@ -3484,9 +3504,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                   return { ok: true, revision: currentRevision, unchanged: true };
                 }
                 const msgExecs = executions.filter(e => e.source_message_id === i.messageId && !e.plan_id);
-                const fulfilledRemotely = msgExecs.some(
-                  e => !pending.knownExecutionIds!.has(e.id) && e.status !== 'stopping' && e.status !== 'cancelled',
-                );
+                const fulfilledRemotely = msgExecs.some(e => !pending.knownExecutionIds!.has(e.id));
                 if (fulfilledRemotely) {
                   if (pendingEditReruns.get(rerunKey)?.continueOpId === pending.continueOpId) {
                     pendingEditReruns.delete(rerunKey);
@@ -3648,16 +3666,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           observeEditRevision(room, i.messageId, patched.revision, continueOpId ? rerunKey : '');
           settlePatchFlight();
           if (!alreadySuperseded) {
-            const cached = history()?.cachedMessages<Message>(room).find(m => m.id === i.messageId);
-            if (!cached || (!cached.deleted && (typeof cached.revision !== 'number' || cached.revision < patched.revision))) {
-              const patch: Pick<Message, 'id' | 'seq' | 'content' | 'revision'> = {
-                id: i.messageId,
-                seq: source.seq,
-                content: built.content,
-                revision: patched.revision,
-              };
-              await history()?.mergeMessage(room, patch).catch(() => undefined);
-            }
+            await mergeEditCache(source.seq, built.content, patched.revision, false);
           }
           if (!connected || !rooms.has(room)) history()?.invalidate(room);
           invalidateMessage(i.messageId, source.threadRootId, false);
@@ -3690,16 +3699,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             settlePatchFlight();
             const fresh = await api<Message>(`/conversations/${room}/messages/${i.messageId}`).catch(() => undefined);
             if (fresh) {
+              const freshRevision = typeof fresh.revision === 'number' && Number.isSafeInteger(fresh.revision) && fresh.revision > 0 ? fresh.revision : 1;
               if (fresh.deleted) retirePendingEditReruns(room, i.messageId);
-              else observeEditRevision(room, i.messageId, fresh.revision, undefined, fresh.content);
-              await history()?.mergeMessage(room, fresh).catch(() => undefined);
+              else observeEditRevision(room, i.messageId, freshRevision, undefined, fresh.content);
+              await mergeEditCache(fresh.seq, fresh.content, freshRevision, fresh.deleted);
               invalidateMessage(i.messageId, fresh.threadRootId, fresh.deleted);
               changed(room);
               if (fresh.deleted) return { ok: false, errorCode: 'MESSAGE_DELETED', latestDeleted: true };
               return {
                 ok: false,
                 errorCode: 'REVISION_CONFLICT',
-                latestRevision: typeof fresh.revision === 'number' && Number.isSafeInteger(fresh.revision) && fresh.revision > 0 ? fresh.revision : 1,
+                latestRevision: freshRevision,
                 latestText: displayText(fresh),
               };
             }
