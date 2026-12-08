@@ -78,6 +78,10 @@ export interface ModelRequestPayloadRunnerDeps {
   tokenSecret?: Buffer | string;
 }
 
+function isModelRequestSelectionChanged(error: unknown): boolean {
+  return error instanceof RuntimePluginControlError && error.failure && error.reason === 'selection-changed';
+}
+
 export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerDeps) {
   const retention = deps.retention ?? getToolResultRetention();
   const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
@@ -253,6 +257,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       request: pluginRequest,
       ...(retainedForPlugin?.length ? { retained: retainedForPlugin } : {}),
     };
+    const { onCompanionRewrite } = input;
     const pending = deps.control().run<GhostModelPayloadPointData>(
       'will-model-request',
       input.sessionId,
@@ -267,7 +272,18 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       input.signal,
       inputError,
       budget,
-      { companionPayloadTargets, onCompanionRewrite: input.onCompanionRewrite, explicitTaskSelection: input.explicitTaskSelection },
+      {
+        companionPayloadTargets,
+        explicitTaskSelection: input.explicitTaskSelection,
+        onCompanionRewrite: onCompanionRewrite && (check => onCompanionRewrite(async () => {
+          try {
+            return await check();
+          } catch (error) {
+            if (isModelRequestSelectionChanged(error)) return false;
+            throw error;
+          }
+        })),
+      },
     );
 
     if (!pending) return { kind: 'unchanged' };
@@ -276,8 +292,8 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
     try {
       finalData = await pending;
     } catch (error) {
+      if (isModelRequestSelectionChanged(error)) return { kind: 'unchanged' };
       if (error instanceof RuntimePluginControlError) {
-        if (error.failure && error.reason === 'selection-changed') return { kind: 'unchanged' };
         if (error.action === 'skip-optimization') return { kind: 'degraded' };
         if (error.action === 'skip') return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
         if (error.action === 'block') return { kind: 'block', reason: error.reason || 'Plugin blocked model request', failure: error.failure, pluginId: error.pluginId };

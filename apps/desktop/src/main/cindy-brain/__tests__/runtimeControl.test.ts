@@ -770,6 +770,36 @@ describe('task runtime plugin control', () => {
     if (outcome.kind === 'transformed') expect(await outcome.isCurrent?.()).toBe(false);
   });
 
+  it.each(['allow', 'skip-optimization'] as const)('discards a final managed rewrite after a task selection with %s is revoked', async onFailure => {
+    let settings: RuntimePluginSettings | undefined = { 'will-model-request': [{ pluginId: 'task-plugin', onFailure }] };
+    const request = { model: 'm1', input: 'original' };
+    const rewritten = { model: 'm1', input: 'folded' };
+    const onApplied = vi.fn();
+    const control = createRuntimePluginControl({
+      readSettings: () => settings, readTaskSettings: () => settings, captureOwner: () => () => true, onApplied,
+      screen: async (_point, _data, target) => target.pluginId === 'folder'
+        ? { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: rewritten }
+        : { action: 'allow' },
+    });
+    const policy = createRuntimeModelRequestProxyPolicy({
+      control: () => control, readSettings: () => settings, readTaskSettings: () => settings,
+      hasCompanionPayloadPlugins: () => true,
+      readCompanionPayloadTargets: async () => [{
+        pluginId: 'folder', onFailure: 'allow',
+        payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => true },
+      }],
+    });
+    const outcome = await policy.prepareManagedModelRequest({
+      sessionId: 'task', harnessId: 'sample:engine', providerId: 'fixture', companionEligible: () => true,
+    }, request, new AbortController().signal);
+
+    expect(outcome.kind).toBe('transformed');
+    if (outcome.kind !== 'transformed') throw new Error('Expected rewritten model request');
+    settings = undefined;
+    await expect(outcome.isCurrent?.()).resolves.toBe(false);
+    expect(onApplied).not.toHaveBeenCalled();
+  });
+
   it.each(['unused grant', 'contributor grant', 'contributor installation'] as const)(
     'keeps only authorized contributors in a compressed request after losing the %s',
     async revoked => {

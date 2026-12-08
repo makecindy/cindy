@@ -112,6 +112,44 @@ describe('pluginHarnessModelProxy', () => {
     }
   });
 
+  it.each([true, false])('rejects upstream revocation during the final rewrite check (current: %s)', async current => {
+    const outboundFetch = vi.fn(async () => new Response('{}'));
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<boolean>();
+    let authorized = true;
+    const proxy = await openPluginHarnessModelProxy({
+      providerId: 'provider', protocol: 'openai-responses',
+      upstreamBaseUrl: 'https://example.test/v1', upstreamModelId: 'allowed-model',
+      assertAuthorized: () => {
+        if (!authorized) throw new Error('Provider was revoked');
+      },
+      resolveUpstreamHeaders: async () => ({ authorization: 'Bearer fixture' }),
+    }, {
+      outboundFetch,
+      prepareModelRequest: async () => ({
+        kind: 'transformed', request: { input: 'folded' },
+        isCurrent: () => {
+          started.resolve();
+          return finish.promise;
+        },
+      }),
+    });
+    try {
+      const pending = fetch(`${proxy.url}/responses`, {
+        method: 'POST', headers: { authorization: `Bearer ${proxy.token}` },
+        body: JSON.stringify({ input: 'original' }),
+      });
+      await Promise.race([started.promise, pending.then(() => { throw new Error('Request bypassed the rewrite check'); })]);
+      authorized = false;
+      finish.resolve(current);
+      expect((await pending).status).toBe(403);
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve(false);
+      await proxy.close();
+    }
+  });
+
   it('enforces ephemeral bearer auth, pins model id, injects live credentials, and streams SSE', async () => {
     const forwarded: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
     let authorized = true;

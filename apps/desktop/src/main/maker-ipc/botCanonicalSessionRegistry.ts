@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
 
 import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 
@@ -48,6 +48,7 @@ export function captureLocalCompanionDelegation(sessionId: string) {
         .innerJoin(sessions, eq(sessions.id, botDelegations.childSessionId))
         .innerJoin(botProfiles, eq(botProfiles.id, botDelegations.requestingBotId))
         .where(and(eq(botDelegations.childSessionId, sessionId), eq(botProfiles.status, 'active'),
+          inArray(botDelegations.status, ['queued', 'running', 'waiting']),
           eq(sessions.status, 'active'), isNull(sessions.remoteHostId),
           or(isNull(sessions.orcaRole), eq(sessions.orcaRole, 'lead'))))
         .limit(1);
@@ -66,9 +67,12 @@ export function captureLocalCompanionDelegation(sessionId: string) {
         .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
         .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
         .where(and(eq(botSessionLinks.sessionId, creator.sessionId), eq(botSessionLinks.botId, creator.botId),
-          inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine']),
+          eq(botSessionLinks.role, 'canonical'),
           isNull(botSessionLinks.archivedAt), eq(botProfiles.status, 'active'), eq(sessions.status, 'active'),
-          eq(sessions.source, 'bot'), isNull(sessions.remoteHostId)))
+          eq(sessions.source, 'bot'), isNull(sessions.remoteHostId),
+          or(isNull(sessions.orcaRole), eq(sessions.orcaRole, 'lead')),
+          notExists(db.client.drizzle.select({ id: botDelegations.id }).from(botDelegations)
+            .where(eq(botDelegations.childSessionId, sessionId)))))
         .limit(1);
       return ownerCurrent() ? link : undefined;
     } catch {

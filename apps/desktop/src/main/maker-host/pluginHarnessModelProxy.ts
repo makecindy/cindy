@@ -413,7 +413,10 @@ export async function openPluginHarnessModelProxy(
       const upstreamUrl = resolveUpstreamEndpointUrl(route, inferencePath, resolvedBaseUrl);
       const prepared = ports.prepareModelRequest ? await ports.prepareModelRequest(parsed, controller.signal) : undefined;
       if (controller.signal.aborted || closed) throw new RequestBodyAbortedError();
+      const forwarded = prepared?.kind === 'transformed' && (!prepared.isCurrent || await prepared.isCurrent())
+        ? prepared.request : parsed;
       if (prepared && !(await enforceAuthorized(res))) return;
+      if (controller.signal.aborted || closed) throw new RequestBodyAbortedError();
       if (prepared?.kind === 'skip' || prepared?.kind === 'block') {
         sendJson(res, 422, { type: 'error', error: {
           type: prepared.kind === 'skip' ? 'plugin_request_skipped' : 'plugin_request_blocked',
@@ -421,9 +424,6 @@ export async function openPluginHarnessModelProxy(
         } });
         return;
       }
-      const forwarded = prepared?.kind === 'transformed' && (!prepared.isCurrent || await prepared.isCurrent())
-        ? prepared.request : parsed;
-      if (controller.signal.aborted || closed) throw new RequestBodyAbortedError();
       const outboundBody = { ...forwarded, model: route.upstreamModelId };
       if (gemini) Reflect.deleteProperty(outboundBody, 'model');
       const upstreamRes = await ports.outboundFetch(upstreamUrl, {
