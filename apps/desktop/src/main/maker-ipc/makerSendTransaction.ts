@@ -269,6 +269,7 @@ export interface MakerSendTransactionSession {
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
   readonly sendToSessionHint?: AgentSendToSessionHint;
+  readSendToSessionHint?(): Promise<AgentSendToSessionHint | undefined>;
   readonly sessionReadHint?: AgentSessionReadHint;
   hostStartupPreferences?: CreateOpts['hostStartupPreferences'];
   id: string;
@@ -1393,8 +1394,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let outgoingSendOpts: unknown = requestedSendOpts;
       const projectQueuedMessage = requestedSendOpts[QUEUED_MESSAGE_PROJECTION];
       if (projectQueuedMessage) {
+        const sendToSessionHint = requestedSendOpts.toolsDisabled ? undefined
+          : sess.readSendToSessionHint ? await sess.readSendToSessionHint() : sess.sendToSessionHint;
+        if (sess.readSendToSessionHint && deps.getSession(sessionId) !== sess)
+          throwIpcError('PRECONDITION_FAILED', 'Task runtime changed while reading message delivery capability');
         const projected = projectQueuedMessage({
-          sendToSession: requestedSendOpts.toolsDisabled ? undefined : sess.sendToSessionHint,
+          sendToSession: sendToSessionHint,
           sessionRead: requestedSendOpts.toolsDisabled ? undefined : sess.sessionReadHint,
         });
         outgoingMessage = projected.message;

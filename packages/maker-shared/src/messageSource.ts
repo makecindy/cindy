@@ -200,7 +200,7 @@ export type MessageSourceSender =
   | { kind: 'shared-member'; memberId: string; name?: string };
 
 export interface MessageSourceSendToSessionHint {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   supportsRemote: boolean;
 }
 
