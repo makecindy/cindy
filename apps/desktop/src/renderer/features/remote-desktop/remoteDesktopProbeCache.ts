@@ -110,11 +110,10 @@ export interface RemoteDesktopProbeHub {
     fingerprint: string,
     options?: { force?: boolean },
   ): Promise<CachedRemoteDesktopCapabilities>;
-  markCapabilitiesUnavailable(deviceId: string, fingerprint: string, error: unknown): void;
+  markCapabilitiesUnavailable(expected: CachedRemoteDesktopCapabilities, error: unknown): void;
   invalidateDevice(deviceId: string): void;
   getCachedScreens(deviceId: string, maxAgeMs: number): CachedRemoteDesktopScreens | null;
   readScreens(deviceId: string, options?: { maxAgeMs?: number }): Promise<unknown>;
-  invalidateScreens(deviceId: string): void;
 }
 
 const hubsByOwner = new WeakMap<DataOwnerGeneration, WeakMap<object, RemoteDesktopProbeHub>>();
@@ -145,6 +144,17 @@ function createProbeHub(
 
   const currentEpoch = (deviceId: string): number =>
     globalEpoch + (deviceEpochs.get(deviceId) ?? 0);
+
+  const settleProbe = <Pending extends { promise: Promise<unknown>; epoch: number }>(
+    requests: Map<string, Pending>,
+    deviceId: string,
+    promise: Promise<unknown>,
+  ): boolean => {
+    const pending = requests.get(deviceId);
+    if (!pending || pending.promise !== promise) return false;
+    requests.delete(deviceId);
+    return isDataOwnerGenerationCurrent(owner) && currentEpoch(deviceId) === pending.epoch;
+  };
 
   const notify = (): void => {
     for (const listener of subscribers) listener();
@@ -260,9 +270,7 @@ function createProbeHub(
         reason: remoteDesktopAvailabilityError(error),
       }))
       .then((result) => {
-        const currentPending = capabilityInFlight.get(deviceId);
-        if (currentPending?.promise === promise) capabilityInFlight.delete(deviceId);
-        if (isDataOwnerGenerationCurrent(owner) && currentEpoch(deviceId) === requestEpoch) {
+        if (settleProbe(capabilityInFlight, deviceId, promise)) {
           capabilitiesByDevice.set(deviceId, result);
           trimMap(capabilitiesByDevice, MAX_CACHED_DEVICES);
           notify();
@@ -291,15 +299,14 @@ function createProbeHub(
     const promise = api
       .invoke(deviceId, REMOTE_DESKTOP_CHANNEL, [{ op: 'screens' }])
       .then((raw) => {
-        if (screensInFlight.get(deviceId)?.promise === promise) screensInFlight.delete(deviceId);
-        if (isDataOwnerGenerationCurrent(owner) && currentEpoch(deviceId) === epoch) {
+        if (settleProbe(screensInFlight, deviceId, promise)) {
           screensByDevice.set(deviceId, { raw, fetchedAt: Date.now() });
           trimMap(screensByDevice, MAX_CACHED_DEVICES);
         }
         return raw;
       })
       .catch((error: unknown) => {
-        if (screensInFlight.get(deviceId)?.promise === promise) screensInFlight.delete(deviceId);
+        if (settleProbe(screensInFlight, deviceId, promise)) screensByDevice.delete(deviceId);
         throw error;
       });
     screensInFlight.set(deviceId, { epoch, promise });
@@ -325,16 +332,18 @@ function createProbeHub(
       return capabilitiesByDevice.get(deviceId) ?? null;
     },
     probeCapabilities,
-    markCapabilitiesUnavailable(deviceId, fingerprint, error) {
-      if (!isDataOwnerGenerationCurrent(owner)) return;
+    markCapabilitiesUnavailable(expected, error) {
+      const { deviceId } = expected;
+      if (
+        !isDataOwnerGenerationCurrent(owner) ||
+        capabilitiesByDevice.get(deviceId) !== expected ||
+        capabilityInFlight.has(deviceId)
+      ) return;
       const next: CachedRemoteDesktopCapabilities = {
-        deviceId,
-        fingerprint,
-        resetEpoch: currentEpoch(deviceId),
+        ...expected,
         capabilities: null,
         reason: remoteDesktopAvailabilityError(error),
       };
-      capabilityInFlight.delete(deviceId);
       capabilitiesByDevice.set(deviceId, next);
       trimMap(capabilitiesByDevice, MAX_CACHED_DEVICES);
       notify();
@@ -347,10 +356,6 @@ function createProbeHub(
       return cached;
     },
     readScreens,
-    invalidateScreens(deviceId) {
-      screensByDevice.delete(deviceId);
-      screensInFlight.delete(deviceId);
-    },
   };
 }
 

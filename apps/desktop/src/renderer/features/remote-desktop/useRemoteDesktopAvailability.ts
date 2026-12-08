@@ -141,8 +141,8 @@ export function useRemoteDesktopAvailability(deviceId: string) {
       RETRYABLE_PROBE_REASONS.has(matchedChecked.reason ?? ''),
     retry,
     markUnavailable: (error: unknown) => {
-      if (!hub || !fingerprint) return;
-      hub.markCapabilitiesUnavailable(deviceId, fingerprint, error);
+      if (!hub || !matchedChecked) return;
+      hub.markCapabilitiesUnavailable(matchedChecked, error);
     },
   };
 }

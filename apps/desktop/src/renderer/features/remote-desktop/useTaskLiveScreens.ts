@@ -118,7 +118,6 @@ export function useTaskLiveScreens(
         readAt = Date.now();
         publish(taskLiveScreens(await hub.readScreens(deviceId), sessionId));
       } catch {
-        hub.invalidateScreens(deviceId);
         publish(NONE, false);
       } finally {
         busy = false;

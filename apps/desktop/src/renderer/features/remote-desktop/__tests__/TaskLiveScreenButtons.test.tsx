@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import i18n from '@/i18n';
@@ -13,6 +13,7 @@ import {
   useAutoOpenTaskLiveScreens,
 } from '../TaskLiveScreenButtons';
 import { useTaskLiveScreens } from '../useTaskLiveScreens';
+import { getRemoteDesktopProbeHub } from '../remoteDesktopProbeCache';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 
 const fixture = vi.hoisted(() => ({ devices: [] as DeviceLinkDeviceView[] }));
@@ -499,4 +500,30 @@ it('reuses cached capabilities and fresh screens when switching tasks on the sam
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('keeps a new screen list when a read from before the device reset fails', async () => {
+  const oldRead = Promise.withResolvers<unknown>();
+  const readScreens = vi.fn().mockResolvedValue({
+    screens: [listed('sim', 'iPhone Air', ['old-task', 'new-task', 'next-task'])],
+  }).mockReturnValueOnce(oldRead.promise);
+  invoke.mockImplementation((_device, _channel, [request]) =>
+    request.op === 'screens' ? readScreens() : Promise.resolve({ version: 1, enabled: true, liveScreens: true }),
+  );
+  const first = renderHook(() => useTaskLiveScreens('remote', 'old-task'));
+  await settle();
+  expect(readScreens).toHaveBeenCalledOnce();
+
+  act(() => getRemoteDesktopProbeHub(window.electronAPI.deviceLink)?.invalidateDevice('remote'));
+  const second = renderHook(() => useTaskLiveScreens('remote', 'new-task'));
+  await settle();
+  expect(second.result.current.screens).toHaveLength(1);
+  expect(readScreens).toHaveBeenCalledTimes(2);
+  first.unmount();
+
+  await act(async () => oldRead.reject(new Error('PEER_OFFLINE')));
+  const third = renderHook(() => useTaskLiveScreens('remote', 'next-task'));
+  await settle();
+  expect(third.result.current.screens).toHaveLength(1);
+  expect(readScreens).toHaveBeenCalledTimes(2);
 });
