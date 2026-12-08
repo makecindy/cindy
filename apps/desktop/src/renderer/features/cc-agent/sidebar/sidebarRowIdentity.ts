@@ -13,6 +13,7 @@ export interface SidebarRowIdentity {
   showAutomation: boolean;
   showTeammate: boolean;
   showRemoteIcon: boolean;
+  showDeviceName: boolean;
   showTaskOriginMark: boolean;
 }
 
@@ -22,6 +23,7 @@ export function resolveSidebarRowIdentity(input: {
   inboxMode: boolean;
   sourceLabel?: string;
   hideRemoteIcon?: boolean;
+  showDeviceName?: boolean;
   isAttached?: boolean;
   remoteIconKind: 'device-link' | 'ssh' | null;
   remoteIconConnectionStatus: DeviceLinkConnectionStatus | null;
@@ -32,6 +34,7 @@ export function resolveSidebarRowIdentity(input: {
     inboxMode,
     sourceLabel,
     hideRemoteIcon = false,
+    showDeviceName: wantsDeviceName = false,
     isAttached = false,
     remoteIconKind,
     remoteIconConnectionStatus,
@@ -80,7 +83,9 @@ export function resolveSidebarRowIdentity(input: {
   const isRemoteUnavailable =
     remoteIconKind === 'device-link' &&
     (remoteIconConnectionStatus === 'disconnected' || remoteIconConnectionStatus === 'connecting');
+  const showDeviceName = wantsDeviceName && remoteIconKind === 'device-link' && !hideRemoteIcon;
   const showRemoteIcon =
+    !showDeviceName &&
     remoteIconKind !== null &&
     !hideRemoteIcon &&
     (showRemote || isRemoteUnavailable);
@@ -101,6 +106,7 @@ export function resolveSidebarRowIdentity(input: {
     showAutomation,
     showTeammate,
     showRemoteIcon,
+    showDeviceName,
     showTaskOriginMark,
   };
 }

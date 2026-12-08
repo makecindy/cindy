@@ -1,4 +1,9 @@
 import { sidebarPinnedEntryComparisonKey } from '../../../../shared/sidebarSettings';
+import {
+  MACHINE_ALL,
+  MACHINE_LOCAL,
+  type MachineSelection,
+} from '@/features/device-link/selectedMachineStore';
 import type { Session } from '@/lib/ccAgent.types';
 import type { PinnedSortBy } from '../hooks/helpers/sidebarFilterCore';
 import { sessionActivityMs } from './dateSessionGrouping';
@@ -12,6 +17,28 @@ export type PinnedSidebarEntry =
       project: ProjectNode;
       displaySessions: ProjectNode['sessions'];
     };
+
+export function isPinnedEntryInMachineScope(
+  entry: PinnedSidebarEntry,
+  selection: MachineSelection,
+): boolean {
+  if (selection === MACHINE_ALL) return true;
+  const deviceId =
+    entry.kind === 'session' ? entry.session.deviceLinkDeviceId : entry.project.deviceLinkDeviceId;
+  return selection.includes(deviceId || MACHINE_LOCAL);
+}
+
+export function withPinnedFromOtherScopes<
+  T extends Pick<Session, 'id' | 'pinnedAt' | 'deviceLinkDeviceId'>,
+>(scoped: T[], allDevices: readonly T[]): T[] {
+  if (scoped === allDevices) return scoped;
+  const key = (session: T) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
+  const inScope = new Set(scoped.map(key));
+  const outOfScopePinned = allDevices.filter(
+    (session) => session.pinnedAt != null && !inScope.has(key(session)),
+  );
+  return outOfScopePinned.length > 0 ? [...scoped, ...outOfScopePinned] : scoped;
+}
 
 export function sortPinnedSidebarEntries(
   entries: readonly PinnedSidebarEntry[],

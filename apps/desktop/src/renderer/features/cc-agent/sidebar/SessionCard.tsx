@@ -65,6 +65,7 @@ import { SessionRenameInput } from '../SessionRenameInput';
 import { isNestedSessionRowAction, SidebarTitleMarquee, type SessionItemProps } from './SessionItem';
 import { SessionTooltip } from './SessionTooltip';
 import { RemoteProjectIcon } from './RemoteProjectIcon';
+import { SidebarDeviceNameMark } from './SidebarDeviceNameMark';
 import { resolveSidebarRowIdentity } from './sidebarRowIdentity';
 import { SessionOriginMark } from './SessionOriginMark';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
@@ -157,6 +158,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   matchIndices,
   sourceLabel,
   hideRemoteIcon = false,
+  showDeviceName: wantsDeviceName = false,
   insideAutomationGroup = false,
   variant = 'card',
   isFirst = false,
@@ -247,6 +249,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     inboxMode,
     sourceLabel,
     hideRemoteIcon,
+    showDeviceName: wantsDeviceName,
     isAttached,
     remoteIconKind,
     remoteIconConnectionStatus,
@@ -262,8 +265,18 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     showAutomation,
     showTeammate,
     showRemoteIcon,
+    showDeviceName,
     showTaskOriginMark,
   } = rowIdentity;
+  const deviceNameMark =
+    showDeviceName && session.deviceLinkDeviceId ? (
+      <SidebarDeviceNameMark
+        deviceId={session.deviceLinkDeviceId}
+        fallbackName={session.deviceLinkDeviceName}
+        connectionStatus={remoteIconConnectionStatus}
+        isActive={isActive}
+      />
+    ) : null;
   const showScheduleBindingBadge = showAutomation && boundSchedules.length > 0;
   const showAutomationTimer = showAutomation && !showScheduleBindingBadge && isAutomationGenerated;
   const displayTitle = getSessionDisplayTitle(
@@ -908,6 +921,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                       }
                     />
                   )}
+                  {deviceNameMark}
                   {showInlineProjectIcon || showInlineProjectName ? (
                     <span
                       title={sourceLabel}
@@ -1212,6 +1226,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 }
               />
             )}
+            {deviceNameMark}
             <SessionInfoMeta
               pieces={cardInfoPieces}
               prRef={cardInfoPrRef}

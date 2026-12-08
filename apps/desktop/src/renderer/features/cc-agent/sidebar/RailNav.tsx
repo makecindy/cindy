@@ -40,6 +40,7 @@ const PREVIEW_WIDTH = 208;
 export interface RailNavProps {
   navigate: ReturnType<typeof useNavigate>;
   sessions: Session[];
+  pinnedSourceSessions?: Session[];
   activeSessionId: string | undefined;
   manualPinnedOrder: readonly string[];
   pinnedSortBy: PinnedSortBy;
@@ -137,6 +138,7 @@ function SessionPreviewCard({ preview }: { preview: PreviewState }) {
 export function RailNav({
   navigate,
   sessions,
+  pinnedSourceSessions = sessions,
   activeSessionId,
   manualPinnedOrder,
   pinnedSortBy,
@@ -152,7 +154,7 @@ export function RailNav({
   const panelState = useSyncExternalStore(railPanelStore.subscribe, railPanelStore.getSnapshot);
 
   const pinnedSessions = useMemo(() => {
-    const base = sessions.filter(
+    const base = pinnedSourceSessions.filter(
       (s) => s.pinnedAt != null && s.status !== 'archived' && !isOrcaWorkerSession(s),
     );
     const rank = new Map<string, number>();
@@ -167,7 +169,7 @@ export function RailNav({
       manual.map((session) => ({ kind: 'session', id: session.id, session })),
       pinnedSortBy,
     ).flatMap((entry) => entry.kind === 'session' ? [entry.session] : []);
-  }, [sessions, manualPinnedOrder, pinnedSortBy]);
+  }, [pinnedSourceSessions, manualPinnedOrder, pinnedSortBy]);
 
   const dialogueLampSessions = useMemo(
     () =>
@@ -220,7 +222,7 @@ export function RailNav({
     async (id: string, modifiers?: SidebarClickModifiers) => {
       setPreview(null);
       railPanelStore.closeAll();
-      const target = sessions.find((s) => s.id === id);
+      const target = pinnedSessions.find((s) => s.id === id) ?? sessions.find((s) => s.id === id);
       if (modifiers && isSidebarNewWindowActivation(modifiers)) {
         if (target && isRemoteSessionWriteBlocked(target)) {
           toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
@@ -232,7 +234,7 @@ export function RailNav({
       if (id === activeSessionId) return;
       navigate(await resolveSessionRoute(id, target));
     },
-    [activeSessionId, navigate, sessions, t],
+    [activeSessionId, navigate, pinnedSessions, sessions, t],
   );
 
   const openSectionAt = useCallback(

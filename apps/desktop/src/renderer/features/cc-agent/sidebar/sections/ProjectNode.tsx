@@ -47,6 +47,7 @@ import type { FilterStatus } from '../../hooks/useSidebarFilter';
 import { HideProjectMenuItem } from '../HideProjectMenuItem';
 import { MENU_ITEM_CLASS } from '../menuStyles';
 import { RemoteProjectIcon } from '../RemoteProjectIcon';
+import { SidebarDeviceNameMark } from '../SidebarDeviceNameMark';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
 import { isDeviceLinkWriteBlocked } from '../../lib/remoteSessionWriteGuard';
 import { projectBulkArchiveActionForStatus } from '../../lib/projectBulkArchiveAction';
@@ -80,6 +81,7 @@ export interface ProjectNodeProps {
   selectedSessionIds?: ReadonlySet<string>;
   disableSessionCollapse: boolean;
   hideRemoteMachineLabel?: boolean;
+  showDeviceName?: boolean;
   lamp?: SessionLampAggregate;
   foldExemptSessionIds?: ReadonlySet<string>;
   onToggle: (projectKey: string) => void;
@@ -117,6 +119,7 @@ export const ProjectNode = memo(function ProjectNode({
   selectedSessionIds,
   disableSessionCollapse,
   hideRemoteMachineLabel = false,
+  showDeviceName = false,
   lamp,
   foldExemptSessionIds,
   onToggle,
@@ -147,6 +150,7 @@ export const ProjectNode = memo(function ProjectNode({
         isCollapsed={isCollapsed}
         collapsedAttentionTone={collapsedAttentionTone}
         hideRemoteMachineLabel={hideRemoteMachineLabel}
+        showDeviceName={showDeviceName}
         lamp={lamp}
         sessionVariant={sessionVariant}
         onToggle={onToggle}
@@ -199,6 +203,7 @@ type ProjectHeaderProps = Pick<
   | 'isCollapsed'
   | 'collapsedAttentionTone'
   | 'hideRemoteMachineLabel'
+  | 'showDeviceName'
   | 'lamp'
   | 'sessionVariant'
   | 'onToggle'
@@ -218,6 +223,7 @@ const ProjectHeader = memo(function ProjectHeader({
   isCollapsed,
   collapsedAttentionTone = null,
   hideRemoteMachineLabel = false,
+  showDeviceName = false,
   sessionVariant = 'text',
   onToggle,
   onSettings,
@@ -369,7 +375,13 @@ const ProjectHeader = memo(function ProjectHeader({
           ) : (
             <span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
           )}
-          {!isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
+          {!isEditingName && isDeviceLink && showDeviceName && project.deviceLinkDeviceId ? (
+            <SidebarDeviceNameMark
+              deviceId={project.deviceLinkDeviceId}
+              fallbackName={project.deviceLinkDeviceName}
+              connectionStatus={project.deviceLinkConnectionStatus}
+            />
+          ) : !isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
             <RemoteProjectIcon
               kind="device-link"
               deviceId={project.deviceLinkDeviceId}

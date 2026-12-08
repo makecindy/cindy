@@ -3,11 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   activePinnedSidebarEntryIds,
   buildPinnedSidebarRank,
+  isPinnedEntryInMachineScope,
   isPinnedProjectEntryId,
   pinnedProjectEntryId,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
   sortPinnedSidebarEntries,
+  withPinnedFromOtherScopes,
   type PinnedSidebarEntry,
 } from '@/features/cc-agent/lib/pinnedSidebarOrder';
 import type { Session } from '@/lib/ccAgent.types';
@@ -118,5 +120,50 @@ describe('pinned sidebar mixed project/conversation order', () => {
       'visible-conversation',
       projectA,
     ]);
+  });
+
+  it('tells whether a pinned entry belongs to the selected machines', () => {
+    const local: PinnedSidebarEntry = {
+      kind: 'session',
+      id: 'local-task',
+      session: { id: 'local-task', deviceLinkDeviceId: null } as unknown as Session,
+    };
+    const remote: PinnedSidebarEntry = {
+      kind: 'session',
+      id: 'remote-task',
+      session: { id: 'remote-task', deviceLinkDeviceId: 'device-a' } as unknown as Session,
+    };
+    const remoteProject = {
+      kind: 'project',
+      id: 'project:device:device-b:/repo',
+      project: { deviceLinkDeviceId: 'device-b', sessions: [] },
+      displaySessions: [],
+    } as unknown as PinnedSidebarEntry;
+
+    for (const entry of [local, remote, remoteProject]) {
+      expect(isPinnedEntryInMachineScope(entry, 'all')).toBe(true);
+    }
+    expect(isPinnedEntryInMachineScope(local, ['local'])).toBe(true);
+    expect(isPinnedEntryInMachineScope(remote, ['local'])).toBe(false);
+    expect(isPinnedEntryInMachineScope(remoteProject, ['local'])).toBe(false);
+    expect(isPinnedEntryInMachineScope(local, ['device-a'])).toBe(false);
+    expect(isPinnedEntryInMachineScope(remote, ['device-a'])).toBe(true);
+    expect(isPinnedEntryInMachineScope(remoteProject, ['local', 'device-b'])).toBe(true);
+  });
+
+  it('adds only out-of-scope pinned sessions, keyed by device and id', () => {
+    type Row = Pick<Session, 'id' | 'pinnedAt' | 'deviceLinkDeviceId'>;
+    const row = (id: string, pinned: boolean, deviceLinkDeviceId?: string): Row =>
+      ({ id, pinnedAt: pinned ? '2026-12-07T00:00:00Z' : null, deviceLinkDeviceId }) as Row;
+    const local = row('a', false);
+    const remotePinned = row('b', true, 'device-a');
+    const remotePlain = row('c', false, 'device-a');
+    const sameIdRemotePinned = row('a', true, 'device-b');
+    const scoped = [local];
+
+    const merged = withPinnedFromOtherScopes(scoped, [local, remotePinned, remotePlain, sameIdRemotePinned]);
+    expect(merged).toEqual([local, remotePinned, sameIdRemotePinned]);
+    expect(withPinnedFromOtherScopes(scoped, scoped)).toBe(scoped);
+    expect(withPinnedFromOtherScopes(scoped, [local, remotePlain])).toBe(scoped);
   });
 });

@@ -23,6 +23,7 @@ import { consumePendingProjectFocus, requestProjectFocus } from '@/state/pending
 
 const view = vi.hoisted(() => ({ mode: 'text' }));
 const renderedRowFlags = vi.hoisted(() => [] as Array<{ component: string; id: string; inboxMode?: boolean; hideInboxActions?: boolean }>);
+const renderedDeviceNameFlags = vi.hoisted(() => [] as Array<{ component: string; id: string; showDeviceName?: boolean }>);
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t: (key: string) => key }),
@@ -32,14 +33,16 @@ vi.mock('@/hooks/useSidebarCardMode', () => ({
   useSidebarCardMode: () => ({ mode: view.mode, setMode: vi.fn() }),
 }));
 vi.mock('../SessionItem', () => ({
-  SessionItem: ({ session, inboxMode, hideInboxActions }: { session: Session; inboxMode?: boolean; hideInboxActions?: boolean }) => {
+  SessionItem: ({ session, inboxMode, hideInboxActions, showDeviceName }: { session: Session; inboxMode?: boolean; hideInboxActions?: boolean; showDeviceName?: boolean }) => {
     renderedRowFlags.push({ component: 'SessionItem', id: session.id, inboxMode, hideInboxActions });
+    renderedDeviceNameFlags.push({ component: 'SessionItem', id: session.id, showDeviceName });
     return <span>{session.id}</span>;
   },
 }));
 vi.mock('../SessionCard', () => ({
-  SessionCard: ({ session, variant, inboxMode, hideInboxActions }: { session: Session; variant?: string; inboxMode?: boolean; hideInboxActions?: boolean }) => {
+  SessionCard: ({ session, variant, inboxMode, hideInboxActions, showDeviceName }: { session: Session; variant?: string; inboxMode?: boolean; hideInboxActions?: boolean; showDeviceName?: boolean }) => {
     renderedRowFlags.push({ component: `SessionCard:${variant}`, id: session.id, inboxMode, hideInboxActions });
+    renderedDeviceNameFlags.push({ component: `SessionCard:${variant}`, id: session.id, showDeviceName });
     return <span>{session.id}</span>;
   },
 }));
@@ -82,6 +85,7 @@ const props = (entries: PinnedSidebarEntry[], running: string[] = []): PinnedSec
 afterEach(() => {
   cleanup();
   renderedRowFlags.length = 0;
+  renderedDeviceNameFlags.length = 0;
   clearRemoteSessionActivity();
   resetSessionStartingStoreForTests();
   remoteProjectsStore.__resetPinnedOriginsForTest();
@@ -205,6 +209,23 @@ it.each([
     inboxMode: false,
     hideInboxActions: false,
   });
+});
+
+it.each([
+  ['text', 'SessionItem'],
+  ['list', 'SessionCard:list'],
+  ['card', 'SessionCard:card'],
+] as const)('asks pinned task rows to name their device in %s mode', (mode, component) => {
+  view.mode = mode;
+  render(
+    <PinnedSection {...props([entry(session('local-pin')), entry(session('remote-pin', 'device-a'))])} />,
+  );
+  expect(renderedDeviceNameFlags).toEqual(
+    expect.arrayContaining([
+      { component, id: 'local-pin', showDeviceName: true },
+      { component, id: 'remote-pin', showDeviceName: true },
+    ]),
+  );
 });
 
 it('reveals a collapsed pinned section for a locate request', () => {
