@@ -92,7 +92,7 @@ export interface RunModelGroupBeforeSendPorts {
   ): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
   settleAppliedChoice?(sessionId: string): Promise<void>;
-  resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
+  resolveDeferredSelection?(request: ModelGroupResolveRequest, limits?: { readOnlyLocal?: boolean }): Promise<ModelGroupResolveResult>;
   commitDeferredSelection?(decisionId: string): void;
   applySameEngineRoute(params: {
     modelChoiceCommit?: SessionModelChoiceCommit;
@@ -250,7 +250,7 @@ export async function runModelGroupBeforeSend(
       const resolved = await ports.resolveDeferredSelection({
         selection: deferred.selection,
         ...(row.remoteHostId ? { sshHostId: row.remoteHostId } : {}),
-        ...(row.readOnlyLocal ? { location: { agentDeviceId: null } } : deferred.options.location ? { location: deferred.options.location } : {}),
+        ...(deferred.options.location ? { location: deferred.options.location } : {}),
         context: {
           effort: effectiveDeferredEffort,
           ...(useTaskEffort ? { taskEffort: true } : {}),
@@ -258,7 +258,7 @@ export async function runModelGroupBeforeSend(
           ...(options.hasImages ? { hasImages: true } : {}),
           ...(options.scheduled ? { scheduled: true } : {}),
         },
-      });
+      }, row.readOnlyLocal ? { readOnlyLocal: true } : undefined);
       options.signal?.throwIfAborted();
       if (resolved.outcome === 'missing' && !isExpandedModelGroupId(deferred.selection.id)) {
         if (!await ports.clearDeferredChoice?.(sessionId, stored.raw)) {

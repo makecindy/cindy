@@ -20084,9 +20084,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await modelChoiceStore.commit(sid, commit);
           await broadcastSessionRuntimeProjection(sid);
         },
-        resolveDeferredSelection: async (request) => {
+        resolveDeferredSelection: async (request, limits) => {
           await refreshAutoModelGroupRoutes({ waitRemote: true });
-          return desktopModelGroupRuntime.resolver.resolve(request);
+          return desktopModelGroupRuntime.resolver.resolve(request, limits);
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readSessionBoundSubscriptionAccount,

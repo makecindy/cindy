@@ -958,6 +958,53 @@ describe('model group session bindings', () => {
     },
   );
 
+  it.each([
+    { readOnlyLocal: false, agentDeviceId: null },
+    { readOnlyLocal: true, agentDeviceId: null },
+    { readOnlyLocal: true, agentDeviceId: 'other-computer' },
+  ])('applies a deferred model group (readOnlyLocal=$readOnlyLocal, location=$agentDeviceId)', async ({ readOnlyLocal, agentDeviceId }) => {
+    const store = testModelChoiceStore(() => 'owner');
+    const sessionId = 'saved-local-route';
+    const selection = { type: 'route', id: 'r1' } as const;
+    const plugin = { agentKind: 'acp', providerId: 'acp-plugin:echo:echo', model: 'default' } as const;
+    const native = { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' } as const;
+    await store.write(sessionId, { kind: 'route', selection, options: { location: { agentDeviceId } } });
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [{ ...route('order'), candidates: [plugin, native] }] }),
+      views: async () => [{
+        id: native.providerId, name: 'B', source: 'user', connected: true, agents: ['codex'],
+        routing: { codex: { enabled: true } },
+        models: { codex: [{ id: native.model, name: 'GPT', efforts: [] }] },
+      } as unknown as ProviderView],
+      agents: () => ['codex'], harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+      pluginEngines: () => [{
+        key: 'echo:echo', providerId: plugin.providerId, ghostId: 'echo', harnessId: 'echo', name: 'Echo',
+        availability: { state: 'available' }, models: [{ id: plugin.model, displayName: 'Echo' }],
+        permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+      }],
+    });
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({ ...ROW, source: readOnlyLocal ? 'bot' : 'desktop', readOnlyLocal }),
+      readDeferredChoice: store.read,
+      resolveDeferredSelection: resolver.resolve,
+      applySameEngineRoute, performCrossSwitch, evaluateTurnRouting: vi.fn(),
+    }, sessionId);
+    expect(result).toMatchObject({
+      switched: true,
+      decision: { target: { ...(readOnlyLocal ? native : plugin), agentDeviceId: null } },
+    });
+    if (readOnlyLocal) {
+      expect(applySameEngineRoute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerId: native.providerId }));
+      expect(performCrossSwitch).not.toHaveBeenCalled();
+    } else {
+      expect(performCrossSwitch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetAgentKind: 'acp', providerId: plugin.providerId }));
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['missing', 'unavailable'] as const)('handles a saved route resolving to %s', async outcome => {
     const store = testModelChoiceStore(() => 'owner');
     const id = 'saved-route';
@@ -1298,7 +1345,7 @@ describe('model group session bindings', () => {
     expect(resolveDeferredSelection).toHaveBeenCalledWith(expect.objectContaining({
       context: expect.objectContaining({ effort: undefined, fastMode: true }),
       location: { agentDeviceId: null },
-    }));
+    }), undefined);
     expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
       effort: 'high',
       fastMode: true,
