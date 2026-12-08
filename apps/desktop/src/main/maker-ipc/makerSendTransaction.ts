@@ -70,7 +70,7 @@ import {
   prependNoteToWireUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import type { MessageSourceDevice, MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
+import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlugins.js';
 import {
@@ -211,6 +211,7 @@ type MakerSendOptions = {
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
     silentInput?: unknown;
     sourcePlugin?: unknown;
+    voiceDictation?: unknown;
     clientId?: unknown;
     content?: unknown;
     agentFacingWireContent?: unknown;
@@ -498,6 +499,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
   silentInput?: true;
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
+  voiceDictation?: true;
   clientId: string;
   content: unknown;
   agentFacingWireContent?: IpcUserMessage;
@@ -524,6 +526,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
     ...(persist.sharedTaskAuthor ? { sharedTaskAuthor: persist.sharedTaskAuthor } : {}),
     ...(persist.silentInput === true ? { silentInput: true as const } : {}),
     ...(sourcePlugin ? { sourcePlugin } : {}),
+    ...(persist.voiceDictation === true ? { voiceDictation: true as const } : {}),
     clientId: persist.clientId,
     content: persist.content,
     ...(persist.agentFacingWireContent && typeof persist.agentFacingWireContent === 'object'
@@ -1601,9 +1604,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? (deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: attachedHandoff.attached }) ?? null)
         : null;
       const plannedNotes = wireNotePlan?.notes ?? repeatableNotes;
-      const withMobileNote = plannedNotes['client-environment']
-        ? prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, plannedNotes['client-environment'])
+      const voiceDictationNote = allowsEnvironmentNotes
+        ? buildVoiceDictationInputNote(so.persistUserMessage?.voiceDictation)
+        : null;
+      const withVoiceDictationNote = voiceDictationNote
+        ? prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, voiceDictationNote)
         : withSourceNote;
+      const withMobileNote = plannedNotes['client-environment']
+        ? prependNoteToWireUserMessage(withVoiceDictationNote as HandoffWireMessage, plannedNotes['client-environment'])
+        : withVoiceDictationNote;
       const withCindyMakeNote = plannedNotes['cindy-make']
         ? prependNoteToWireUserMessage(withMobileNote as HandoffWireMessage, plannedNotes['cindy-make'])
         : withMobileNote;
@@ -1996,6 +2005,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
                         ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
+                        ...(allowsEnvironmentNotes && persistUserMessage.voiceDictation === true
+                          ? { voiceDictation: true }
+                          : {}),
                         ...(sourceDevice ? { sourceDevice } : {}),
                         ...(persistUserMessage.sourcePlugin ? { sourcePlugin: persistUserMessage.sourcePlugin } : {}),
                         ...(additionalPersistRows.includes(row) ? {} : { uuid: so.messageUuid }),
