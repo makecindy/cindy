@@ -109,12 +109,15 @@ export interface UnhandledRejectionTarget {
 export function installUnhandledRejectionCapture(
   target: UnhandledRejectionTarget = globalThis as UnhandledRejectionTarget,
   record: (kind: JsErrorKind, error: unknown) => void = recordJsError,
+  options?: { isDev?: boolean },
 ): () => void {
   let active = true;
   const disposers: Array<() => void> = [];
+  const isDev = options?.isDev ?? (typeof __DEV__ === "boolean" ? __DEV__ : false);
 
   const hermesTracker = target.HermesInternal?.enablePromiseRejectionTracker;
   const hermesReady =
+    !isDev &&
     typeof hermesTracker === "function" &&
     (typeof target.HermesInternal?.hasPromise !== "function" ||
       target.HermesInternal.hasPromise() === true);

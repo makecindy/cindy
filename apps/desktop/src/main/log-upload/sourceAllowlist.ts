@@ -27,13 +27,10 @@ const ALLOWED_ROOT_SCOPES: readonly string[] = [
   'manifestService',
   'serverApiClient',
   'heartbeat',
-  'outbound-proxy',
-  'outbound-fetch',
 
   'DbClient',
   'db-worker',
   'db-rpc',
-  'migrate',
   'schema-drift-detector',
   'schema-drift-repair',
 

@@ -1273,7 +1273,7 @@ export class GhostNodeRuntimeBroker {
         b64: Buffer.from(chunk).toString('base64'),
       });
     });
-    proc.on('exit', (code) => this.handleChildExit(entry, child, code));
+    proc.on('exit', (code, signal) => this.handleChildExit(entry, child, code, signal));
     proc.on('error', () => this.stopChild(entry, child, false));
     this.deps.log?.info('ghost node child spawned', {
       ghostId,
@@ -1290,7 +1290,12 @@ export class GhostNodeRuntimeBroker {
     });
   }
 
-  private handleChildExit(entry: WorkerEntry, child: ChildProcEntry, code: number | null): void {
+  private handleChildExit(
+    entry: WorkerEntry,
+    child: ChildProcEntry,
+    code: number | null,
+    signal: string | null = null,
+  ): void {
     if (entry.children.get(child.childId) !== child) return;
     entry.children.delete(child.childId);
     if (child.hardKillTimer) {
@@ -1298,13 +1303,16 @@ export class GhostNodeRuntimeBroker {
       child.hardKillTimer = null;
     }
     if (!entry.stopping) {
-      if (code !== null && code !== 0) {
+      if (!child.stopping && ((code !== null && code !== 0) || signal !== null)) {
         reportDiagnosticError({
           domain: 'plugin',
           code: 'PLUGIN_CHILD_EXIT',
           severity: 'warn',
           component: 'node-runtime-broker',
-          context: { exitCode: code },
+          context: {
+            ...(code !== null ? { exitCode: code } : {}),
+            ...(signal ? { signal } : {}),
+          },
         });
       }
       this.replyToWorker(entry, { type: 'child-exit', childId: child.childId, code });

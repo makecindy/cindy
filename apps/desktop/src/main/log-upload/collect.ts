@@ -105,7 +105,7 @@ const MAX_AUXILIARY_BYTES = 64 * 1024;
 const MAX_AUXILIARY_LINES = 100;
 const FUTURE_TS_SKEW_MS = 5 * 60 * 1000;
 const UNIX_DATE_RE =
-  /^[A-Za-z]{3}\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+[A-Za-z0-9_+-]{2,6}\s+(\d{4})$/;
+  /^[A-Za-z]{3}\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+([A-Za-z0-9_+-]{2,6})\s+(\d{4})$/;
 const WINDOWS_UPDATER_LINE_RE =
   /^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{3})?)\]\s+\[(INFO|WARN|ERROR)\]\s+(\[(?:cindy-updater|installer|pid_wait|command|logger)\].*)$/;
 const UNIX_UPDATER_LINE_RE = /^\[([^\]]+)\]\s+(.+)$/;
@@ -115,12 +115,19 @@ const DIAG_ERROR_AUX_LINE_RE =
   /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:?\d{2}))\s+diag-error\s+(\{.*\})$/;
 
 function parseAuxTimestamp(raw: string): number | null {
-  const direct = Date.parse(raw);
-  if (Number.isFinite(direct)) return direct;
-  const unix = UNIX_DATE_RE.exec(raw.trim());
-  if (!unix) return null;
-  const local = Date.parse(`${unix[1]} ${unix[2]} ${unix[6]} ${unix[3]}:${unix[4]}:${unix[5]}`);
-  return Number.isFinite(local) ? local : null;
+  const trimmed = raw.trim();
+  const unix = UNIX_DATE_RE.exec(trimmed);
+  if (unix) {
+    const tz = unix[6].toUpperCase();
+    if (tz === 'UTC' || tz === 'GMT') {
+      const utc = Date.parse(`${unix[1]} ${unix[2]} ${unix[7]} ${unix[3]}:${unix[4]}:${unix[5]} UTC`);
+      return Number.isFinite(utc) ? utc : null;
+    }
+    const local = Date.parse(`${unix[1]} ${unix[2]} ${unix[7]} ${unix[3]}:${unix[4]}:${unix[5]}`);
+    return Number.isFinite(local) ? local : null;
+  }
+  const direct = Date.parse(trimmed);
+  return Number.isFinite(direct) ? direct : null;
 }
 
 function classifyUpdateScriptLevel(body: string): 'info' | 'warn' | 'error' {

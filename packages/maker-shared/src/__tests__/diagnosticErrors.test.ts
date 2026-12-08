@@ -113,6 +113,23 @@ describe('diagnosticErrors', () => {
     expect(classified.errorName).toBe('Error');
     expect(JSON.stringify(classified)).not.toContain('sk-proj');
     expect(JSON.stringify(classified)).not.toContain('aigw:');
+
+    const ctxSanitized = sanitizeDiagnosticError({
+      domain: 'auth',
+      code: 'AUTH_ERR',
+      stackFrames: [
+        'at loadScript (https://cdn.example.com/ghp_1234567890abcdefghij/bundle.js:12:4)',
+      ],
+      context: {
+        stage: 'ghp_1234567890abcdefghij',
+        region: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
+        ok: true,
+      },
+    });
+    expect(ctxSanitized?.context).toEqual({ ok: true });
+    expect(ctxSanitized?.stackFrames).toEqual(['loadScript@redacted/bundle.js:12:4']);
+    expect(JSON.stringify(ctxSanitized)).not.toContain('ghp_');
+    expect(JSON.stringify(ctxSanitized)).not.toContain('eyJhbGci');
   });
 
   it('never parses V8 error header lines or multiline message text as stack frames', () => {

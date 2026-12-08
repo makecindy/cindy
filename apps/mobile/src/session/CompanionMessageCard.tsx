@@ -46,6 +46,7 @@ import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 const TRACE_AVATAR_SIZE = 20;
 const TRACE_HIT_SLOP = { top: 6, bottom: 6 } as const;
 const AUX_HIT_SLOP = { top: 6, bottom: 6 } as const;
+import { recordJsError } from '../debug/jsErrorGuard';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { prStatusVisual } from './prStatusVisual';
 import { useCompanionTaskSession } from './useCompanionTaskSession';
@@ -57,6 +58,9 @@ class CompanionRenderBoundary extends Component<
   state = { failed: false, resetKey: this.props.resetKey };
   static getDerivedStateFromError() {
     return { failed: true };
+  }
+  componentDidCatch(error: unknown) {
+    recordJsError('render', error);
   }
   static getDerivedStateFromProps(
     props: { resetKey: string },

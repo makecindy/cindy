@@ -180,6 +180,19 @@ describe('字段白名单：名单外的键没有出口', () => {
     expect(blockOut).not.toContain('private.internal');
     expect(blockOut).not.toContain('status=500');
   });
+
+  it('块格式中携带凭证形状的 errorType 或 upstreamBase 被拒绝带出', () => {
+    const msg = [
+      '◀ upstream response',
+      '  reqId        : 12',
+      '  errorType    : sk-ant-secret1234567890abcdef',
+      '  upstreamBase : https://api.example.com/ghp_1234567890abcdefghij',
+    ].join('\n');
+    const out = parse([ndjson({ level: 'warn', scope: 'cc-proxy', msg })]).records[0].msg;
+    expect(out).toBe('◀ upstream response reqId=12');
+    expect(out).not.toContain('sk-ant-');
+    expect(out).not.toContain('ghp_');
+  });
 });
 
 describe('rebuildProxyMsg', () => {

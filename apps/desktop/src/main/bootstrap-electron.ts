@@ -1583,8 +1583,7 @@ function projectWindowOwnerStamp() {
   return { dataOwnerId, ownerGeneration };
 }
 if (hostClientMode) {
-  const hostDataDir = process.env.CINDY_HOST_DATA_DIR?.trim() || app.getPath('userData');
-  registerBoundHostLogDir(path.join(path.resolve(hostDataDir), 'logs'));
+  registerBoundHostLogDir(path.join(path.resolve(app.getPath('userData')), 'logs'));
   console.log('[bootstrap-electron] client mode requested at startup');
 }
 

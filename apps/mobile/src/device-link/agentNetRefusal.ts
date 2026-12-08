@@ -29,10 +29,15 @@ export function recordMobileAgentNetRefusal(reason: string): boolean {
   if (!current) return false;
   if (refused?.scope !== current) {
     mobileDebugLog('warn', 'device-link', 'agent-net refused this phone; running on Device Link', { reason });
+    const normalizedStage = reason
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_.-]+/g, '_')
+      .slice(0, 32);
     reportMobileDiagnosticError({
       domain: 'agent-net',
       code: 'AGENT_NET_REFUSED',
-      stage: reason,
+      ...(normalizedStage ? { stage: normalizedStage } : {}),
     });
   }
   refused = { scope: current, reason };

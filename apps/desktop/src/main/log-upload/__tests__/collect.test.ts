@@ -471,21 +471,33 @@ describe('扩展采集：更新脚本日志、Host 主日志与 Remote Daemon �
   it('cindy-update.log 只采集白名单更新行，过滤未识别输出/超窗旧行/无时间戳行，且绝不采集 cindy-relaunch.log', async () => {
     const logDir = path.join('/tmp', 'cindy-logs');
     const today = dayKey(NOW);
+    const formatUnixLocalDate = (tsMs: number, tzLabel: string): string => {
+      const d = new Date(tsMs);
+      const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${days[d.getDay()]} ${months[d.getMonth()]} ${String(d.getDate()).padStart(2, ' ')} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${tzLabel} ${d.getFullYear()}`;
+    };
+    const formatWinLocalDate = (tsMs: number): string => {
+      const d = new Date(tsMs);
+      const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+    };
     const { deps } = harness({
       [path.join(logDir, `main-${today}.log`)]: [
         SENTINEL,
         mainLine(NOW - 10_000, 'INFO ', 'updateService', 'launched updater'),
       ].join('\n'),
       [path.join(logDir, 'cindy-update.log')]: [
-        '[Tue Aug  4 11:59:50 UTC 2026] Extracting: ditto -x -k "/Users/tester/Library/Caches/cindy.zip" "/tmp/out"',
-        '[Tue Aug  4 11:59:55 UTC 2026] FATAL: APP MISSING at "/Applications/Cindy.app" after mv',
-        '[2026-08-04 11:59:56.120] [WARN] [installer] retryable copy error',
+        `[${formatUnixLocalDate(NOW - 9_000, 'CST')}] Extracting: ditto -x -k "/Users/tester/Library/Caches/cindy.zip" "/tmp/out"`,
+        `[${formatUnixLocalDate(NOW - 5_000, 'CST')}] FATAL: APP MISSING at "/Applications/Cindy.app" after mv`,
+        `[${formatWinLocalDate(NOW - 4_000)}] [WARN] [installer] retryable copy error`,
         '[2020-01-01 00:00:00.000] [ERROR] [installer] stale entry outside lookback',
         'undated arbitrary child stdout with private prompt',
-        '[Tue Aug  4 11:59:57 UTC 2026] arbitrary unrecognized tool stderr line',
+        `[${formatUnixLocalDate(NOW - 3_000, 'CST')}] arbitrary unrecognized tool stderr line`,
       ].join('\n'),
       [path.join(logDir, 'cindy-relaunch.log')]: [
-        '[Tue Aug  4 11:59:58 UTC 2026] relaunched app raw stdout secret',
+        `[${formatUnixLocalDate(NOW - 2_000, 'CST')}] relaunched app raw stdout secret`,
       ].join('\n'),
     });
 

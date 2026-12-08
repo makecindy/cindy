@@ -132,7 +132,13 @@ function rebuildProxyMsg(msg: string, homeDir?: string): string {
     if (!rawVal) continue;
     const m = pattern.exec(rawVal);
     const val = m?.[1] ?? m?.[2];
-    if (val) fields.push(`${key}=${val}`);
+    if (!val) continue;
+    const redacted = redact(val, homeDir);
+    if (redacted !== val) continue;
+    if (/^(?:sk-|pk-|rk-|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|eyJ[A-Za-z0-9_-]{8,}|aigw:)/i.test(val)) {
+      continue;
+    }
+    fields.push(`${key}=${redacted}`);
   }
   return fields.length > 0 ? `${marker} ${fields.join(' ')}`.trim() : marker;
 }

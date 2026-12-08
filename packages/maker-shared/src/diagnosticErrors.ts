@@ -120,6 +120,15 @@ function sanitizeStatus(raw: unknown): number | undefined {
   return raw;
 }
 
+function isSensitiveValue(raw: string): boolean {
+  return SECRET_TOKEN_RE.test(raw) || redactSensitiveText(raw) !== raw;
+}
+
+function scrubSegment(segment: string): string {
+  if (isSensitiveValue(segment)) return 'redacted';
+  return segment.replace(/[^A-Za-z0-9_.:@-]/g, '_') || 'unknown';
+}
+
 function extractSafeFileName(rawLocation: string): string {
   const withoutQuery = rawLocation.split(/[?#]/, 1)[0] ?? '';
   const cleaned = withoutQuery
@@ -128,14 +137,19 @@ function extractSafeFileName(rawLocation: string): string {
     .replace(/^node:/i, 'node:');
   const segments = cleaned.split(/[/\\]/).filter((segment) => segment.length > 0);
   if (segments.length === 0) return 'unknown';
-  const tail = segments.length >= 2 ? `${segments[segments.length - 2]}/${segments[segments.length - 1]}` : segments[0];
-  const scrubbed = tail.replace(/[^A-Za-z0-9_.:@/-]/g, '_');
-  return scrubbed.slice(0, 64) || 'unknown';
+  const retained =
+    segments.length >= 2
+      ? [scrubSegment(segments[segments.length - 2]), scrubSegment(segments[segments.length - 1])]
+      : [scrubSegment(segments[0])];
+  return retained.join('/').slice(0, 64) || 'unknown';
 }
 
 function formatSafeFrame(fnName: string | undefined, location: string, line: string, col: string): string {
   const safeFile = extractSafeFileName(location);
-  const safeFn = fnName ? fnName.replace(/[^A-Za-z0-9_$.-]/g, '_').slice(0, 40) : '';
+  const safeFn =
+    fnName && !isSensitiveValue(fnName)
+      ? fnName.replace(/[^A-Za-z0-9_$.-]/g, '_').slice(0, 40)
+      : '';
   const prefix = safeFn ? `${safeFn}@` : '';
   return `${prefix}${safeFile}:${line}:${col}`.slice(0, MAX_FRAME_LEN);
 }
@@ -209,8 +223,7 @@ function sanitizeContext(
       const trimmed = value.trim();
       if (!trimmed || trimmed.length > MAX_CONTEXT_VALUE_LEN) continue;
       if (URL_OR_PATH_RE.test(trimmed)) continue;
-      const redacted = redactSensitiveText(trimmed);
-      if (redacted !== trimmed) continue;
+      if (isSensitiveValue(trimmed)) continue;
       if (!SAFE_CONTEXT_STRING_RE.test(trimmed)) continue;
       out[key] = trimmed;
       count += 1;

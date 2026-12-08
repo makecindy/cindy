@@ -97,6 +97,12 @@ export async function runCli(argv: string[]): Promise<number> {
     daemon.attachEdgeManager(edgeManager);
 
     const endpoint = await daemon.start({ requireMedia: !synthetic }).catch(async (error) => {
+      recordRemoteDaemonError(paths.logsDir, {
+        code: 'DAEMON_START_FAILED',
+        severity: 'fatal',
+        component: 'daemon',
+        error,
+      });
       await daemon.close().catch(() => {});
       throw error;
     });

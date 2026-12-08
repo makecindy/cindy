@@ -16,6 +16,16 @@ test('errorBoundaryReportsDiagnostics enforces structured diagnostic emission in
   );
   assert.equal(bad.filter((h) => h.rule === 'errorBoundaryReportsDiagnostics').length, 1);
 
+  const badDerivedOnly = scanFileSource(
+    'apps/mobile/src/session/DerivedOnlyBoundary.tsx',
+    `class DerivedOnlyBoundary {
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+}`,
+  );
+  assert.equal(badDerivedOnly.filter((h) => h.rule === 'errorBoundaryReportsDiagnostics').length, 1);
+
   const goodDesktop = scanFileSource(
     'apps/desktop/src/renderer/components/error/CustomBoundary.tsx',
     `class CustomBoundary {

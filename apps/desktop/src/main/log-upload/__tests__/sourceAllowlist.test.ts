@@ -271,20 +271,20 @@ describe('结构化错误与新增低风险基础设施白名单', () => {
     expect(isAllowedScope('r:render-watchdog')).toBe(false);
   });
 
-  it('放行已审计的低风险基础设施根 scope', () => {
+  it('放行已审计的低风险基础设施根 scope，拒绝含目标域名或本地路径的 outbound 与 migrate', () => {
     for (const scope of [
       'log-upload',
       'log-support',
       'db-rpc',
-      'migrate',
       'agent-binaries',
       'agent-binaries/download-cache',
       'managed-tools',
-      'outbound-proxy',
-      'outbound-fetch',
       'remote-daemon-bridge',
     ]) {
       expect(isAllowedScope(scope)).toBe(true);
+    }
+    for (const denied of ['outbound-proxy', 'outbound-fetch', 'migrate']) {
+      expect(isAllowedScope(denied)).toBe(false);
     }
   });
 

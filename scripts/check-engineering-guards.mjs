@@ -803,21 +803,38 @@ export function scanFileSource(relPath, code) {
 
     if (
       (inDesktopRenderer || rel.startsWith('apps/mobile/src/')) &&
-      ts.isMethodDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.name.text === 'componentDidCatch' &&
-      node.body
+      (ts.isClassDeclaration(node) || ts.isClassExpression(node))
     ) {
-      const bodyText = node.body.getText(sf);
-      if (
-        !/\b(?:reportRendererUnknownError|reportRendererDiagnosticError|recordJsError|reportMobileDiagnosticError)\s*\(/.test(
-          bodyText,
-        )
-      ) {
+      const catchMethod = node.members.find(
+        (m) =>
+          ts.isMethodDeclaration(m) &&
+          ts.isIdentifier(m.name) &&
+          m.name.text === 'componentDidCatch',
+      );
+      const derivedMethod = node.members.find(
+        (m) =>
+          ts.isMethodDeclaration(m) &&
+          ts.isIdentifier(m.name) &&
+          m.name.text === 'getDerivedStateFromError',
+      );
+      if (catchMethod && ts.isMethodDeclaration(catchMethod) && catchMethod.body) {
+        const bodyText = catchMethod.body.getText(sf);
+        if (
+          !/\b(?:reportRendererUnknownError|reportRendererDiagnosticError|recordJsError|reportMobileDiagnosticError)\s*\(/.test(
+            bodyText,
+          )
+        ) {
+          add(
+            'errorBoundaryReportsDiagnostics',
+            lineOf(sf, catchMethod),
+            'React ErrorBoundary componentDidCatch must emit structured diagnostics (reportRendererUnknownError / reportRendererDiagnosticError / recordJsError / reportMobileDiagnosticError)',
+          );
+        }
+      } else if (derivedMethod) {
         add(
           'errorBoundaryReportsDiagnostics',
-          lineOf(sf, node),
-          'React ErrorBoundary componentDidCatch must emit structured diagnostics (reportRendererUnknownError / reportRendererDiagnosticError / recordJsError / reportMobileDiagnosticError)',
+          lineOf(sf, derivedMethod),
+          'React ErrorBoundary with getDerivedStateFromError must also implement componentDidCatch emitting structured diagnostics',
         );
       }
     }
