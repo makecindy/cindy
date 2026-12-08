@@ -252,6 +252,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const clearEpochByKey = new Map<string, number>();
   const inFlightLocalClearsByKey = new Map<string, number>();
   const localClearRevisionByKey = new Map<string, number>();
+  const inFlightTextByKey = new Set<string>();
+  const queuedLocalTextByKey = new Map<string, JSONContent | null>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentIds = new Set<string>();
@@ -949,20 +951,31 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (unsupportedRemoteDevices.has(target.deviceId)) {
         return;
       }
-      if (pendingRemoteClearsByKey.has(key)) {
+      if (inFlightTextByKey.has(key)) {
+        return;
+      }
+    } else {
+      if (inFlightTextByKey.has(key)) {
+        queuedLocalTextByKey.set(key, textDoc);
+        return;
+      }
+      if (
+        lastSyncedTextByKey.get(key) === plain &&
+        lastSyncedRichByKey.get(key) === richKey
+      ) {
+        return;
+      }
+    }
+
+    inFlightTextByKey.add(key);
+    const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
+    try {
+      if (target.kind === 'remote' && pendingRemoteClearsByKey.has(key)) {
         const cleared = await flushPendingClearForKey(key, ownerAtStart, generation);
         if (!cleared || !isOwnerGenerationCurrent(ownerAtStart, generation)) return;
       }
-    } else if (
-      lastSyncedTextByKey.get(key) === plain &&
-      lastSyncedRichByKey.get(key) === richKey
-    ) {
-      return;
-    }
-
-    const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
-    const baseRevision = lastRevisionByKey.get(revKey);
-    try {
+      const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
+      const baseRevision = lastRevisionByKey.get(revKey);
       const res = await invokeMutate(target, {
         op: 'setText',
         sessionKey: target.sessionKey,
@@ -972,6 +985,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         updatedAt,
       });
       if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
+      if ((clearEpochByKey.get(key) ?? 0) !== clearEpochAtStart) return;
       if (!res) return;
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied) {
@@ -1007,6 +1021,28 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     } catch (err) {
       log.debug('pushText failed', { localKey, error: String(err) });
+    } finally {
+      inFlightTextByKey.delete(key);
+      if (isOwnerGenerationCurrent(ownerAtStart, generation)) {
+        if (target.kind === 'remote') {
+          const nextDirty = dirtyRemoteTextByKey.get(key);
+          if (
+            nextDirty &&
+            (nextDirty.plain !== plain || nextDirty.richKey !== richKey) &&
+            !unsupportedRemoteDevices.has(target.deviceId)
+          ) {
+            void pushText(localKey, nextDirty.textDoc);
+          }
+        } else if (queuedLocalTextByKey.has(key)) {
+          const nextLocal = queuedLocalTextByKey.get(key) ?? null;
+          queuedLocalTextByKey.delete(key);
+          const nextPlain = composerDocumentToPlainText(nextLocal);
+          const nextRichKey = JSON.stringify(nextLocal ?? null);
+          if (nextPlain !== plain || nextRichKey !== richKey) {
+            void pushText(localKey, nextLocal);
+          }
+        }
+      }
     }
   }
 
@@ -1211,6 +1247,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     lastSyncedRichByKey.delete(key);
     syncedAttachmentIdsByKey.delete(key);
     dirtyRemoteTextByKey.delete(key);
+    queuedLocalTextByKey.delete(key);
     pendingRemoteRemovedByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
     cancelledAddIdsByKey.delete(key);
@@ -1343,6 +1380,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     clearEpochByKey.clear();
     inFlightLocalClearsByKey.clear();
     localClearRevisionByKey.clear();
+    inFlightTextByKey.clear();
+    queuedLocalTextByKey.clear();
     inFlightAddIdsByKey.clear();
     cancelledAddIdsByKey.clear();
     inFlightAttachmentIds.clear();

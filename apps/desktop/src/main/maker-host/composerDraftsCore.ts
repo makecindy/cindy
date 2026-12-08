@@ -90,12 +90,14 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function normalizePersistedFile(raw: unknown, nowMs: number): {
   state: PersistedDraftFile;
   dirty: boolean;
+  evictedAttachments: ComposerDraftAttachment[];
 } {
   if (!isPlainObject(raw) || raw.version !== 1) {
-    return { state: emptyFile(), dirty: false };
+    return { state: emptyFile(), dirty: false, evictedAttachments: [] };
   }
   let dirty = false;
   let maxSeenRevision = 0;
+  const evictedAttachments: ComposerDraftAttachment[] = [];
   const rawDrafts = isPlainObject(raw.drafts) ? raw.drafts : {};
   const liveEntries: Array<[string, ComposerDraftRecord]> = [];
   for (const [key, value] of Object.entries(rawDrafts)) {
@@ -105,6 +107,7 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
       continue;
     }
     if (nowMs - parsed.updatedAt > COMPOSER_DRAFT_TTL_MS) {
+      evictedAttachments.push(...parsed.attachments);
       dirty = true;
       continue;
     }
@@ -117,6 +120,9 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
   }
   liveEntries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
   if (liveEntries.length > COMPOSER_DRAFT_MAX_ENTRIES) {
+    for (const [, evicted] of liveEntries.slice(COMPOSER_DRAFT_MAX_ENTRIES)) {
+      evictedAttachments.push(...evicted.attachments);
+    }
     liveEntries.length = COMPOSER_DRAFT_MAX_ENTRIES;
     dirty = true;
   }
@@ -177,15 +183,21 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
       clearedRevision,
     },
     dirty,
+    evictedAttachments,
   };
 }
 
-function pruneInPlace(state: PersistedDraftFile, nowMs: number): boolean {
+function pruneInPlace(state: PersistedDraftFile, nowMs: number): {
+  dirty: boolean;
+  evictedAttachments: ComposerDraftAttachment[];
+} {
   let dirty = false;
+  const evictedAttachments: ComposerDraftAttachment[] = [];
   const entries = Object.entries(state.drafts);
   const live: Array<[string, ComposerDraftRecord]> = [];
   for (const [key, draft] of entries) {
     if (nowMs - draft.updatedAt > COMPOSER_DRAFT_TTL_MS) {
+      evictedAttachments.push(...draft.attachments);
       dirty = true;
       continue;
     }
@@ -193,6 +205,9 @@ function pruneInPlace(state: PersistedDraftFile, nowMs: number): boolean {
   }
   if (live.length > COMPOSER_DRAFT_MAX_ENTRIES) {
     live.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+    for (const [, evicted] of live.slice(COMPOSER_DRAFT_MAX_ENTRIES)) {
+      evictedAttachments.push(...evicted.attachments);
+    }
     live.length = COMPOSER_DRAFT_MAX_ENTRIES;
     dirty = true;
   }
@@ -225,7 +240,7 @@ function pruneInPlace(state: PersistedDraftFile, nowMs: number): boolean {
     state.clearedRevision = nextClearedRev;
     dirty = true;
   }
-  return dirty;
+  return { dirty, evictedAttachments };
 }
 
 function cloneRecord(record: ComposerDraftRecord): ComposerDraftRecord {
@@ -255,6 +270,10 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   let cached: { scope: string; filePath: string; state: PersistedDraftFile } | null = null;
   let serialChain: Promise<unknown> = Promise.resolve();
   const clearEpochByScopeSession = new Map<string, number>();
+  const lastSourceUpdatedAtByScopeSession = new Map<
+    string,
+    { sourceKey: string; updatedAt: number }
+  >();
 
   function clearEpochKey(scope: string, sessionKey: string): string {
     return `${scope}\u0000${sessionKey}`;
@@ -263,6 +282,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   function bumpClearEpoch(scope: string, sessionKey: string): void {
     const key = clearEpochKey(scope, sessionKey);
     clearEpochByScopeSession.set(key, (clearEpochByScopeSession.get(key) ?? 0) + 1);
+    lastSourceUpdatedAtByScopeSession.delete(key);
   }
 
   async function cleanupSupersededMaterialized(
@@ -275,6 +295,27 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       deps.log?.warn('failed to cleanup superseded materialized draft attachment', {
         error: err instanceof Error ? err.message : String(err),
       });
+    }
+  }
+
+  async function reclaimUnreferencedAttachments(
+    state: PersistedDraftFile,
+    candidates: readonly ComposerDraftAttachment[],
+  ): Promise<void> {
+    if (candidates.length === 0 || !deps.cleanupMaterializedAttachment) return;
+    const activeStagedPaths = new Set<string>();
+    for (const draft of Object.values(state.drafts)) {
+      for (const att of draft.attachments) {
+        if (att.stagedPath) activeStagedPaths.add(att.stagedPath);
+      }
+    }
+    const seen = new Set<string>();
+    for (const att of candidates) {
+      if (!att.stagedPath || activeStagedPaths.has(att.stagedPath) || seen.has(att.stagedPath)) {
+        continue;
+      }
+      seen.add(att.stagedPath);
+      await cleanupSupersededMaterialized(att);
     }
   }
 
@@ -298,12 +339,17 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   async function loadLocked(target: { scope: string; filePath: string }): Promise<PersistedDraftFile> {
     if (cached && cached.scope === target.scope && cached.filePath === target.filePath) {
       const pruned = pruneInPlace(cached.state, now());
-      if (pruned) {
+      if (pruned.dirty) {
+        let persisted = true;
         await atomicWriteJson(target.filePath, cached.state).catch((err) => {
+          persisted = false;
           deps.log?.warn('failed to persist pruned composer drafts', {
             error: err instanceof Error ? err.message : String(err),
           });
         });
+        if (persisted) {
+          await reclaimUnreferencedAttachments(cached.state, pruned.evictedAttachments);
+        }
       }
       return cached.state;
     }
@@ -318,14 +364,19 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         });
       }
     }
-    const { state, dirty } = normalizePersistedFile(parsedRaw, now());
+    const { state, dirty, evictedAttachments } = normalizePersistedFile(parsedRaw, now());
     cached = { scope: target.scope, filePath: target.filePath, state };
     if (dirty) {
+      let persisted = true;
       await atomicWriteJson(target.filePath, state).catch((err) => {
+        persisted = false;
         deps.log?.warn('failed to rewrite normalized composer drafts', {
           error: err instanceof Error ? err.message : String(err),
         });
       });
+      if (persisted) {
+        await reclaimUnreferencedAttachments(state, evictedAttachments);
+      }
     }
     return state;
   }
@@ -522,8 +573,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           changed = true;
         }
         if (changed) {
-          pruneInPlace(state, currentNow);
+          const pruned = pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
+          await reclaimUnreferencedAttachments(state, pruned.evictedAttachments);
         }
         return {
           applied: changed,
@@ -542,17 +594,28 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         if (utf16ByteLength(parsed.text) > COMPOSER_DRAFT_MAX_TEXT_BYTES) {
           throwIpcError('INVALID_PARAMS', 'draft text exceeds size limit');
         }
+        const sourceKey = effectiveSourceDeviceId ?? '__local__';
+        const scopeSessionKey = clearEpochKey(target.scope, sessionKey);
         if (
           existing &&
           parsed.baseRevision !== undefined &&
-          parsed.baseRevision < existing.revision &&
-          opUpdatedAt < existing.updatedAt
+          parsed.baseRevision < existing.revision
         ) {
-          return {
-            applied: false,
-            draft: cloneRecord(existing),
-            revision: existing.revision,
-          };
+          const sameSource = (existing.sourceDeviceId ?? '__local__') === sourceKey;
+          const lastSourceTs = lastSourceUpdatedAtByScopeSession.get(scopeSessionKey);
+          const staleTimestamp =
+            sameSource &&
+            parsed.updatedAt !== undefined &&
+            lastSourceTs?.sourceKey === sourceKey
+              ? parsed.updatedAt < lastSourceTs.updatedAt
+              : opUpdatedAt < existing.updatedAt;
+          if (staleTimestamp) {
+            return {
+              applied: false,
+              draft: cloneRecord(existing),
+              revision: existing.revision,
+            };
+          }
         }
         if (!existing && existingClearedAt !== undefined) {
           const supersededByClear =
@@ -584,8 +647,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
           state.clearedRevision[sessionKey] = revision;
           bumpClearEpoch(target.scope, sessionKey);
-          pruneInPlace(state, currentNow);
+          const pruned = pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
+          await reclaimUnreferencedAttachments(state, pruned.evictedAttachments);
           emittedEvent = {
             sessionKey,
             op: 'clear',
@@ -638,8 +702,17 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         state.drafts[sessionKey] = nextRecord;
         delete state.clearedAt[sessionKey];
         delete state.clearedRevision[sessionKey];
-        pruneInPlace(state, currentNow);
+        if (parsed.updatedAt !== undefined) {
+          lastSourceUpdatedAtByScopeSession.set(scopeSessionKey, {
+            sourceKey,
+            updatedAt: parsed.updatedAt,
+          });
+        } else {
+          lastSourceUpdatedAtByScopeSession.delete(scopeSessionKey);
+        }
+        const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
+        await reclaimUnreferencedAttachments(state, pruned.evictedAttachments);
         const snapshot = cloneRecord(nextRecord);
         emittedEvent = {
           sessionKey,
@@ -685,6 +758,8 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           await cleanupSupersededMaterialized(attachment);
           throwIpcError('INVALID_PARAMS', 'draft attachment limit reached');
         }
+        const replacedAttachments =
+          existingIndex >= 0 ? [existingAttachments[existingIndex]] : [];
         const nextAttachments =
           existingIndex >= 0
             ? existingAttachments.map((item, idx) => (idx === existingIndex ? attachment : { ...item }))
@@ -705,8 +780,12 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         state.drafts[sessionKey] = nextRecord;
         delete state.clearedAt[sessionKey];
         delete state.clearedRevision[sessionKey];
-        pruneInPlace(state, currentNow);
+        const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
+        await reclaimUnreferencedAttachments(state, [
+          ...replacedAttachments,
+          ...pruned.evictedAttachments,
+        ]);
         const snapshot = cloneRecord(nextRecord);
         emittedEvent = {
           sessionKey,
@@ -733,6 +812,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
           };
         }
+        const removedAttachments = existing.attachments.filter(
+          (item) => item.id === parsed.attachmentId,
+        );
         const nextAttachments = existing.attachments.filter((item) => item.id !== parsed.attachmentId);
         if (nextAttachments.length === existing.attachments.length) {
           return {
@@ -747,8 +829,12 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
           state.clearedRevision[sessionKey] = revision;
           bumpClearEpoch(target.scope, sessionKey);
-          pruneInPlace(state, currentNow);
+          const pruned = pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
+          await reclaimUnreferencedAttachments(state, [
+            ...removedAttachments,
+            ...pruned.evictedAttachments,
+          ]);
           emittedEvent = {
             sessionKey,
             op: 'removeAttachment',
@@ -777,8 +863,12 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
         };
         state.drafts[sessionKey] = nextRecord;
-        pruneInPlace(state, currentNow);
+        const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
+        await reclaimUnreferencedAttachments(state, [
+          ...removedAttachments,
+          ...pruned.evictedAttachments,
+        ]);
         const snapshot = cloneRecord(nextRecord);
         emittedEvent = {
           sessionKey,
@@ -809,6 +899,8 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           revision: existing.revision,
         };
       }
+      const removedAttachments =
+        clearReason !== 'sent' && existing ? existing.attachments : [];
       const clearTimestamp = Math.max(currentNow, opUpdatedAt, (existingClearedAt ?? 0) + 1);
       const hadExisting = existing !== null;
       const revision = state.nextRevision++;
@@ -816,8 +908,12 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       state.clearedAt[sessionKey] = clearTimestamp;
       state.clearedRevision[sessionKey] = revision;
       bumpClearEpoch(target.scope, sessionKey);
-      pruneInPlace(state, currentNow);
+      const pruned = pruneInPlace(state, currentNow);
       await atomicWriteJson(target.filePath, state);
+      await reclaimUnreferencedAttachments(state, [
+        ...removedAttachments,
+        ...pruned.evictedAttachments,
+      ]);
       emittedEvent = {
         sessionKey,
         op: 'clear',
@@ -901,6 +997,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   function resetCache(): void {
     cached = null;
     clearEpochByScopeSession.clear();
+    lastSourceUpdatedAtByScopeSession.clear();
   }
 
   return {

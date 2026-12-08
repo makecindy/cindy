@@ -416,4 +416,180 @@ describe('composerDraftsCore', () => {
     expect(afterClearBehindClock.applied).toBe(true);
     expect(afterClearBehindClock.draft?.text).toBe('new draft after acked clear');
   });
+
+  it('preserves newer overlapping setText edits from the same controller even when host receipt time is ahead of client timestamps', async () => {
+    const store = makeStore();
+    const clientBaseTime = clock - 500;
+    const first = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-overlap',
+        text: 'A',
+        baseRevision: 0,
+        updatedAt: clientBaseTime,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(first.applied).toBe(true);
+    expect(first.draft?.updatedAt).toBe(clock);
+
+    const newerOverlap = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-overlap',
+        text: 'AB',
+        baseRevision: 0,
+        updatedAt: clientBaseTime + 50,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(newerOverlap.applied).toBe(true);
+    expect(newerOverlap.draft?.text).toBe('AB');
+
+    const olderFromSameDevice = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-overlap',
+        text: 'stale',
+        baseRevision: 0,
+        updatedAt: clientBaseTime + 10,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(olderFromSameDevice.applied).toBe(false);
+    expect(olderFromSameDevice.draft?.text).toBe('AB');
+  });
+
+  it('reclaims materialized staged files on removal, replacement, unsent clear, and TTL eviction, but preserves sent clear files', async () => {
+    const cleanedPaths: string[] = [];
+    let fileSeq = 0;
+    const store = makeStore({
+      materializeAttachment: async () => {
+        fileSeq += 1;
+        return {
+          stagedPath: `/tmp/drafts/file-${fileSeq}.pdf`,
+          mimeType: 'application/pdf',
+        };
+      },
+      cleanupMaterializedAttachment: async (att) => {
+        if (att.stagedPath) cleanedPaths.push(att.stagedPath);
+      },
+    });
+
+    const makePdfRef = (name: string) =>
+      buildAttachmentOssRef({
+        ossKey: `cindy/device-link/att/${name}`,
+        mimeType: 'application/pdf',
+        originalName: name,
+        size: 256,
+        sha256: 'c'.repeat(64),
+      });
+
+    const add1 = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-reclaim',
+        attachment: {
+          id: 'att-1',
+          name: 'one.pdf',
+          mimeType: 'application/pdf',
+          size: 256,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makePdfRef('one.pdf'),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(add1.attachment?.stagedPath).toBe('/tmp/drafts/file-1.pdf');
+
+    const replace1 = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-reclaim',
+        attachment: {
+          id: 'att-1',
+          name: 'one-v2.pdf',
+          mimeType: 'application/pdf',
+          size: 256,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makePdfRef('one-v2.pdf'),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(replace1.attachment?.stagedPath).toBe('/tmp/drafts/file-2.pdf');
+    expect(cleanedPaths).toEqual(['/tmp/drafts/file-1.pdf']);
+
+    await store.mutate(
+      { op: 'removeAttachment', sessionKey: 'sess-reclaim', attachmentId: 'att-1' },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(cleanedPaths).toEqual(['/tmp/drafts/file-1.pdf', '/tmp/drafts/file-2.pdf']);
+
+    await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-manual-clear',
+        attachment: {
+          id: 'att-2',
+          name: 'two.pdf',
+          mimeType: 'application/pdf',
+          size: 256,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makePdfRef('two.pdf'),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    await store.mutate(
+      { op: 'clear', sessionKey: 'sess-manual-clear', reason: 'manual' },
+      { caller: 'local' },
+    );
+    expect(cleanedPaths).toContain('/tmp/drafts/file-3.pdf');
+
+    await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-sent-clear',
+        attachment: {
+          id: 'att-3',
+          name: 'three.pdf',
+          mimeType: 'application/pdf',
+          size: 256,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makePdfRef('three.pdf'),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    await store.mutate(
+      { op: 'clear', sessionKey: 'sess-sent-clear', reason: 'sent' },
+      { caller: 'local' },
+    );
+    expect(cleanedPaths).not.toContain('/tmp/drafts/file-4.pdf');
+
+    await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-ttl',
+        attachment: {
+          id: 'att-4',
+          name: 'four.pdf',
+          mimeType: 'application/pdf',
+          size: 256,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: makePdfRef('four.pdf'),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    clock += COMPOSER_DRAFT_TTL_MS + 1000;
+    await store.list();
+    expect(cleanedPaths).toContain('/tmp/drafts/file-5.pdf');
+  });
 });
