@@ -758,10 +758,10 @@ describe('server group feature parity', () => {
       origin: 'user',
     };
     const continueOps: string[] = [];
-    let executionStatus: 'running' | 'stopping' | 'succeeded' = 'running';
+    let executionStatus: 'running' | 'stopping' | 'succeeded' | 'cancelled' = 'running';
     let holdNextPatch = false;
     let releaseHeldPatch: (() => void) | null = null;
-    let holdNextContinue = false;
+    let holdNextContinue: 'ok' | '503' | null = null;
     let releaseHeldContinue: (() => void) | null = null;
     let moveExecutionToStoppingOnPatch = false;
     let firstContinueReturnsActive = false;
@@ -819,10 +819,15 @@ describe('server group feature parity', () => {
         const opId = String((body as { operationId?: string } | undefined)?.operationId ?? '');
         continueOps.push(opId);
         if (holdNextContinue) {
-          holdNextContinue = false;
-          executionStatus = 'succeeded';
-          return new Promise<{ body: { round: number } }>((resolve) => {
-            releaseHeldContinue = () => resolve({ body: { round: 2 } });
+          const outcome = holdNextContinue;
+          holdNextContinue = null;
+          executionStatus = outcome === 'ok' ? 'succeeded' : 'cancelled';
+          return new Promise<{ status?: number; body: Record<string, unknown> }>((resolve) => {
+            releaseHeldContinue = () => resolve(
+              outcome === 'ok'
+                ? { body: { round: 2 } }
+                : { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } },
+            );
           }) as unknown as { status?: number; body?: unknown };
         }
         if (firstContinueReturnsActive) {
@@ -931,7 +936,7 @@ describe('server group feature parity', () => {
 
     releaseHeldContinue = null;
     executionStatus = 'running';
-    holdNextContinue = true;
+    holdNextContinue = 'ok';
     const delayedContinueFirstPromise = service.chatServer!.editMessage!({
       groupId: roomId, messageId: msgId, text: 'v13 continue finishes before response', expectedRevision: 12, clientId: 'edit-continue-delay-1',
     });
@@ -947,6 +952,26 @@ describe('server group feature parity', () => {
     const delayedContinueFirst = await delayedContinueFirstPromise;
     expect(delayedContinueFirst).toEqual({ ok: true, revision: 13, rerun: 'restarted' });
     expect(continueOps).toHaveLength(6);
+
+    releaseHeldContinue = null;
+    executionStatus = 'running';
+    holdNextContinue = '503';
+    const delayedContinue503Promise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v15 continue returns 503', expectedRevision: 14, clientId: 'edit-continue-503-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldContinue).not.toBeNull());
+    expect(executionStatus).toBe('cancelled');
+    expect(continueOps).toHaveLength(7);
+    const editWhileContinueInFlight = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v16 edit while continue in flight', expectedRevision: 15, clientId: 'edit-continue-503-2',
+    });
+    expect(editWhileContinueInFlight).toEqual({ ok: true, revision: 16 });
+    expect(continueOps).toHaveLength(7);
+    releaseHeldContinue!();
+    await vi.advanceTimersByTimeAsync(200);
+    const delayedContinue503 = await delayedContinue503Promise;
+    expect(delayedContinue503).toEqual({ ok: true, revision: 15, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(8);
   });
 
   it('retries dispatch when interrupted by lock-wait SessionRestartInProgressError', async () => {

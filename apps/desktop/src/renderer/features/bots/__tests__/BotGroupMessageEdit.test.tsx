@@ -575,4 +575,27 @@ describe('BotGroupMessageEdit', () => {
       fireEvent.click(screen.getByTestId('set-enter-shortcut'));
     }
   });
+
+  it('ignores Escape during IME composition so unsaved edits are not discarded', async () => {
+    render(<Harness messages={[makeMessage({ content: 'Original', revision: 1 })]} />);
+    fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
+    const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Unsaved pinyin draft' } });
+
+    const composingEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true });
+    input.dispatchEvent(composingEscape);
+    expect(screen.getByTestId('bot-group-edit-input')).toBeTruthy();
+    expect(input.value).toBe('Unsaved pinyin draft');
+
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect(screen.getByTestId('bot-group-edit-input')).toBeTruthy();
+
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.getByTestId('bot-group-edit-input')).toBeTruthy();
+    fireEvent.compositionEnd(input);
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('bot-group-edit-box')).toBeNull());
+  });
 });

@@ -3140,17 +3140,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         }
         const runPendingEditRerun = async (
           continueOpId: string,
-          targetRev: number,
+          initialTargetRev: number,
           stopGen: { room: number; message: number },
         ) => {
           const isRerunSuperseded = () => {
             if ((roomEditStopGenerations.get(room) ?? 0) !== stopGen.room) return true;
             if ((messageEditStopGenerations.get(msgKey) ?? 0) !== stopGen.message) return true;
-            if ((latestObservedEditRevisions.get(msgKey) ?? 0) > targetRev) return true;
             const entry = pendingEditReruns.get(rerunKey);
-            if (!entry || entry.continueOpId !== continueOpId || entry.targetRevision !== targetRev) return true;
+            if (!entry || entry.continueOpId !== continueOpId) return true;
+            const effectiveTargetRev = Math.max(initialTargetRev, entry.targetRevision);
+            if ((latestObservedEditRevisions.get(msgKey) ?? 0) > effectiveTargetRev) return true;
             const cached = history()?.cachedMessages<Message>(room).find(m => m.id === i.messageId);
-            if (cached && (cached.deleted || (typeof cached.revision === 'number' && cached.revision > targetRev))) {
+            if (cached && (cached.deleted || (typeof cached.revision === 'number' && cached.revision > effectiveTargetRev))) {
               return true;
             }
             return false;
@@ -3274,6 +3275,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             ))
             .catch(() => executionCore.hasActiveSource(room, i.messageId))
         ) && !stoppedSinceCheck();
+        const delegatedContinueOpIds = !shouldRerun && i.rerunIfActive !== false && hasInFlightContinue
+          ? new Set(matchingPending.filter(entry => entry.phase === 'continuing').map(entry => entry.continueOpId))
+          : null;
         const targetRevision = currentRevision + 1;
         const existingPending = pendingEditReruns.get(rerunKey);
         const continueOpId = shouldRerun
@@ -3301,6 +3305,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             }),
           );
           const alreadySuperseded = (latestObservedEditRevisions.get(msgKey) ?? 0) > patched.revision;
+          if (delegatedContinueOpIds && !alreadySuperseded && !stoppedSinceCheck()) {
+            for (const entry of pendingEditReruns.values()) {
+              if (
+                entry.room === room
+                && entry.messageId === i.messageId
+                && delegatedContinueOpIds.has(entry.continueOpId)
+                && entry.targetRevision < patched.revision
+              ) {
+                entry.targetRevision = patched.revision;
+              }
+            }
+          }
           observeEditRevision(room, i.messageId, patched.revision);
           if (!alreadySuperseded) {
             const updated: Message = { ...source, content: built.content, revision: patched.revision };

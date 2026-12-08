@@ -29,6 +29,7 @@ export function BotGroupMessageEditBox({
   const [text, setText] = useState(() => edit.getDraftText?.() ?? edit.loadText);
   const [stoppingVoice, setStoppingVoice] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composingRef = useRef(false);
   const lastLoadNonceRef = useRef(edit.loadNonce);
   const { preference: sendShortcut } = useComposerSendShortcutPreference();
 
@@ -116,6 +117,7 @@ export function BotGroupMessageEditBox({
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229 || composingRef.current) return;
       if (event.key === 'Escape') {
         if (voice.isBusy) return;
         event.preventDefault();
@@ -165,6 +167,8 @@ export function BotGroupMessageEditBox({
         readOnly={voice.isBusy}
         onChange={(event) => updateText(event.target.value)}
         onKeyDown={handleKeyDown}
+        onCompositionStart={() => { composingRef.current = true; }}
+        onCompositionEnd={() => { composingRef.current = false; }}
         disabled={edit.saving}
         spellCheck={false}
         rows={1}
