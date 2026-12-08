@@ -159,9 +159,13 @@ vi.mock('expo-file-system', () => {
       return Buffer.from(h.fsFiles.get(this.uri) ?? new Uint8Array(0)).toString('base64');
     }
     open() {
+      const uri = this.uri;
       const chunks: Uint8Array[] = [];
       return {
         offset: 0,
+        readBytes: async function (length: number) {
+          return (h.fsFiles.get(uri) ?? new Uint8Array(0)).slice(this.offset, this.offset + length);
+        },
         writeBytesSync: (bytes: Uint8Array) => {
           chunks.push(bytes.slice());
           const total = chunks.reduce((sum, c) => sum + c.length, 0);
@@ -379,6 +383,34 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
       expect(peer.opens).toHaveLength(4);
     } finally {
       reopenedAgain.releaseAll();
+    }
+  });
+
+  it.each(['modern', 'legacy'] as const)('keeps live workspace image files on repeated reads from a %s desktop', async (mode) => {
+    const peer = installDesktopPeerMock(mode);
+    const url = 'xdt-file://open?path=%2Fworkspace%2Flive-image.png';
+    const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+    const mediaQueue = createCachedRemoteMediaQueue(() => ({
+      fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+    }));
+    const original = { kind: 'image' as const, url };
+    const thumbnail = { ...original, thumbnail: true };
+    const thumbnailBytes = mode === 'modern' ? WEBP_PREVIEW_BYTES : PNG_BYTES;
+    try {
+      const firstThumb = await mediaQueue.queue.request(thumbnail);
+      const firstOriginal = await mediaQueue.queue.request(original);
+      const opensBeforeRepeat = peer.opens.length;
+      expect(h.fsFiles.get(firstThumb.url)).toEqual(thumbnailBytes);
+      expect(h.fsFiles.get(firstOriginal.url)).toEqual(PNG_BYTES);
+      expect((await mediaQueue.queue.request(thumbnail)).url).toBe(firstThumb.url);
+      expect((await mediaQueue.queue.request(original)).url).toBe(firstOriginal.url);
+      expect(h.fsFiles.get(firstThumb.url)).toEqual(thumbnailBytes);
+      expect(h.fsFiles.get(firstOriginal.url)).toEqual(PNG_BYTES);
+      expect(peer.opens).toHaveLength(opensBeforeRepeat);
+    } finally {
+      mediaQueue.releaseAll();
     }
   });
 
