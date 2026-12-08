@@ -94,6 +94,12 @@ export interface FeishuLocalConnectRequest {
 }
 
 type ConfirmationPayload = Record<string, string>;
+type SetCellImageResult = FeishuLocalResult<{
+  preview?: { cell: string; row_range: string; image_ref: string };
+  confirmation_token?: string;
+  verified?: boolean;
+  target_device: string;
+}>;
 
 class OperationOwnerChangedError extends Error {}
 
@@ -362,26 +368,38 @@ export class FeishuLocalRunner {
     }
   }
 
-  async setCellImage(input: FeishuLocalSetCellImageInput): Promise<FeishuLocalResult<{
-    preview?: { cell: string; row_range: string; image_ref: string };
-    confirmation_token?: string;
-    verified?: boolean;
-    target_device: string;
-  }>> {
+  async setCellImage(input: FeishuLocalSetCellImageInput): Promise<SetCellImageResult> {
     let target: TargetInfo | undefined;
-    let handoff: FeishuLocalImageHandoff | undefined;
     try {
       const operation = this.operationBinding();
       target = await this.guarded(operation, () => this.target(input.device_id));
-      const ready = await this.guarded(operation, () => this.ensureReady(target!, operation));
+      try {
+        return await this.setCellImageForTarget(input, target, operation);
+      } finally {
+        this.assertOperation(operation);
+      }
+    } catch (cause) {
+      if (cause instanceof OperationOwnerChangedError) return this.ownerError(target?.target_device);
+      throw cause;
+    }
+  }
+
+  private async setCellImageForTarget(
+    input: FeishuLocalSetCellImageInput,
+    target: TargetInfo,
+    operation: FeishuLocalOperationBinding,
+  ): Promise<SetCellImageResult> {
+    let handoff: FeishuLocalImageHandoff | undefined;
+    try {
+      const ready = await this.guarded(operation, () => this.ensureReady(target, operation));
       if (ready) return ready;
       if (!isValidImageRef(input.image_ref)) {
-        return error('PATH_HANDOFF_REJECTED', 'image_ref must be a managed Cindy media reference.', target!.target_device);
+        return error('PATH_HANDOFF_REJECTED', 'image_ref must be a managed Cindy media reference.', target.target_device);
       }
       const rowBounds = parseA1Range(input.row_range);
       const cellBounds = parseA1Cell(input.cell);
       if (!rowBounds || !cellBounds || !a1RangeCovers(rowBounds, cellBounds)) {
-        return error('INVALID_ARGS', 'row_range must cover the target cell; re-read the whole containing range.', target!.target_device);
+        return error('INVALID_ARGS', 'row_range must cover the target cell; re-read the whole containing range.', target.target_device);
       }
       try {
         this.assertOperation(operation);
@@ -389,16 +407,17 @@ export class FeishuLocalRunner {
         this.assertOperation(operation);
       } catch (cause) {
         if (cause instanceof OperationOwnerChangedError) throw cause;
-        return error('PATH_HANDOFF_REJECTED', 'The managed image reference could not be handed off.', target!.target_device);
+        return error('PATH_HANDOFF_REJECTED', 'The managed image reference could not be handed off.', target.target_device);
       }
+      const { cwd, relativePath } = handoff;
       const row = await this.guarded(operation, () => this.readValues({
         spreadsheet: input.spreadsheet,
         sheet: input.sheet,
         range: input.row_range,
-      }, target!.target_device, operation, cellBounds));
+      }, target.target_device, operation, cellBounds));
       if (!row.ok) return row;
       if (row.row_hash !== input.expected_row_hash) {
-        return error('ROW_CHANGED', 'The target row changed after the preview.', target!.target_device);
+        return error('ROW_CHANGED', 'The target row changed after the preview.', target.target_device);
       }
       const payload: ConfirmationPayload = {
         spreadsheet: input.spreadsheet,
@@ -409,7 +428,7 @@ export class FeishuLocalRunner {
         expected_row_hash: input.expected_row_hash,
         image_ref: input.image_ref,
         display_name: input.display_name ?? '',
-        device_id: target!.device_id,
+        device_id: target.device_id,
         owner_key: operation.ownerKey,
       };
       const purpose = 'set_cell_image';
@@ -418,20 +437,19 @@ export class FeishuLocalRunner {
         spreadsheet: input.spreadsheet,
         sheet: input.sheet,
         cell: input.cell,
-        imagePath: handoff.relativePath,
+        imagePath: relativePath,
         ...(input.display_name ? { displayName: input.display_name } : {}),
         dryRun,
       });
       if (dryRun) {
-        const preview = await this.guarded(operation, () => this.port.runCli({ argv, cwd: handoff!.cwd, withCredential: true, operation }));
-        if (!preview.ok) return this.cliError(preview, target!.target_device);
-        this.assertOperation(operation);
+        const preview = await this.guarded(operation, () => this.port.runCli({ argv, cwd, withCredential: true, operation }));
+        if (!preview.ok) return this.cliError(preview, target.target_device);
         return {
           ok: true,
           reason_code: 'OK',
           preview: { cell: input.cell, row_range: input.row_range, image_ref: input.image_ref },
           confirmation_token: encodeConfirmationToken(purpose, payload),
-          target_device: target!.target_device,
+          target_device: target.target_device,
         };
       }
       const tokenPayload = input.confirmation_token
@@ -439,28 +457,24 @@ export class FeishuLocalRunner {
           (value): value is ConfirmationPayload => !!value && typeof value === 'object' && !Array.isArray(value))
         : null;
       if (!samePayload(tokenPayload, payload)) {
-        return error('CONFIRMATION_REQUIRED', 'A matching dry-run confirmation token is required.', target!.target_device);
+        return error('CONFIRMATION_REQUIRED', 'A matching dry-run confirmation token is required.', target.target_device);
       }
-      const write = await this.guarded(operation, () => this.port.runCli({ argv, cwd: handoff!.cwd, withCredential: true, operation }));
-      if (!write.ok) return this.cliError(write, target!.target_device);
+      const write = await this.guarded(operation, () => this.port.runCli({ argv, cwd, withCredential: true, operation }));
+      if (!write.ok) return this.cliError(write, target.target_device);
       let verified = false;
       if (input.verify !== false) {
         const readback = await this.guarded(operation, () => this.readValues({
           spreadsheet: input.spreadsheet,
           sheet: input.sheet,
           range: input.cell,
-        }, target!.target_device, operation));
+        }, target.target_device, operation));
         if (!readback.ok) return readback;
         if (!hasEmbeddedImage(readback.values)) {
-          return error('VERIFY_FAILED', 'The target cell did not contain an embedded image after the write.', target!.target_device);
+          return error('VERIFY_FAILED', 'The target cell did not contain an embedded image after the write.', target.target_device);
         }
         verified = true;
       }
-      this.assertOperation(operation);
-      return { ok: true, reason_code: 'OK', verified, target_device: target!.target_device };
-    } catch (error) {
-      if (error instanceof OperationOwnerChangedError) return this.ownerError(target?.target_device);
-      throw error;
+      return { ok: true, reason_code: 'OK', verified, target_device: target.target_device };
     } finally {
       if (handoff) await handoff.cleanup();
     }

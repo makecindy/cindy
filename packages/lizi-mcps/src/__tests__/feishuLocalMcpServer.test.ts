@@ -899,6 +899,35 @@ describe('cindy_feishu_local MCP server', () => {
       expect(state.calls.some(call => call.argv.includes('+cells-set-image'))).toBe(false);
     });
 
+    it.each(['preview', 'write'] as const)('checks the operation binding after cleanup before returning the %s result', async (mode) => {
+      const { port, state } = makeFakePort();
+      const input = mode === 'preview' ? setImageBase : {
+        ...setImageBase,
+        dry_run: false,
+        confirmation_token: (await callTool(port, 'set_cell_image', setImageBase)).confirmation_token,
+      };
+      const lifecycle: string[] = [];
+      const binding = port.bindOperation?.();
+      if (!binding) throw new Error('missing fixture binding');
+      port.bindOperation = () => ({
+        ...binding,
+        assertCurrent: () => {
+          binding.assertCurrent();
+          lifecycle.push('owner check');
+        },
+      });
+      state.cleanup.mockClear().mockImplementation(async () => {
+        await Promise.resolve();
+        lifecycle.push('cleanup complete');
+      });
+
+      const result = await callTool(port, 'set_cell_image', input);
+
+      expect(result.ok).toBe(true);
+      expect(state.cleanup).toHaveBeenCalledTimes(1);
+      expect(lifecycle.slice(-2)).toEqual(['cleanup complete', 'owner check']);
+    });
+
     it('accepts a style-inclusive row fingerprint for both write guards', async () => {
       const { port, state } = makeFakePort();
       state.styleProjection = true;
