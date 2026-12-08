@@ -1608,7 +1608,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     });
     return handlers;
   } });
-  setFilePeerStreamTransport((peer) => !isScopedPeer(peer) && outboundOnSession(routedClient, sessionLinks, peer));
+  setFilePeerStreamTransport(
+    (peer) => !isScopedPeer(peer) && outboundOnSession(routedClient, sessionLinks, peer),
+    (peer) => agentNetPeerRoute(peer).path,
+  );
   setLinkedShareControlTransport((peer) => parseProviderSharePeer(peer)?.role === 'host'
     ? outboundOnSession(routedClient, sessionLinks, peer) : sessionLinks.ownsInbound(peer));
   setAgentNetPendingScopedSocket({

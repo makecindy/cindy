@@ -1522,7 +1522,7 @@ describe('Webhook 触发需要可用的接收方', () => {
 });
 
 describe('schedule_create — bindToCurrentSession', () => {
-  function setup(sessionId?: string) {
+  function setup(sessionId?: string, withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin']) {
     const created: { input?: { targetSessionId?: string } } = {};
     const fakeScheduler = {
       create: (input: { targetSessionId?: string }) => {
@@ -1538,7 +1538,7 @@ describe('schedule_create — bindToCurrentSession', () => {
     };
     registerScheduleCreateTool(
       registry,
-      { getScheduler: () => fakeScheduler as never },
+      { getScheduler: () => fakeScheduler as never, withReplyOrigin },
       () => sessionCtx,
     );
     return { created, registry };
@@ -1570,6 +1570,17 @@ describe('schedule_create — bindToCurrentSession', () => {
     });
     expect(env.ok).toBe(true);
     expect(created.input?.targetSessionId).toBe('sess-current');
+  });
+
+  it('requires host provenance admission for the current task without stamping another task', async () => {
+    const gate = vi.fn(async () => { throw new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE'); });
+    const { created, registry } = setup('sess-current', gate);
+    expect((await callCreate(registry, { bindToCurrentSession: true })).ok).toBe(false);
+    expect(created.input).toBeUndefined();
+    expect(gate).toHaveBeenCalledWith('sess-current', expect.any(Function));
+    gate.mockClear();
+    expect((await callCreate(registry, { targetSessionId: 'another-task' })).ok).toBe(true);
+    expect(gate).not.toHaveBeenCalled();
   });
 
   it('bindToCurrentSession=true + 无 ctx sessionId → INVALID_PARAMS,不创建', async () => {
@@ -1736,7 +1747,7 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
 });
 
 describe('schedule_update — bindToCurrentSession', () => {
-  function setup(sessionId?: string) {
+  function setup(sessionId?: string, withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin']) {
     const updated: { id?: string; patch?: { targetSessionId?: string } } = {};
     const fakeScheduler = {
       update: (id: string, patch: { targetSessionId?: string }) => {
@@ -1757,7 +1768,7 @@ describe('schedule_update — bindToCurrentSession', () => {
     };
     registerScheduleUpdateTool(
       registry,
-      { getScheduler: () => fakeScheduler as never },
+      { getScheduler: () => fakeScheduler as never, withReplyOrigin },
       () => sessionCtx,
     );
     return { updated, registry };
@@ -1785,6 +1796,14 @@ describe('schedule_update — bindToCurrentSession', () => {
     expect(env.ok).toBe(false);
     expect(env.code).toBe('INVALID_PARAMS');
     expect(updated.patch).toBeUndefined();
+  });
+
+  it('leaves the schedule unchanged when host provenance admission fails', async () => {
+    const gate = vi.fn(async () => { throw new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE'); });
+    const { updated, registry } = setup('sess-current', gate);
+    expect((await callUpdate(registry, { bindToCurrentSession: true })).ok).toBe(false);
+    expect(updated.patch).toBeUndefined();
+    expect(gate).toHaveBeenCalledWith('sess-current', expect.any(Function));
   });
 });
 

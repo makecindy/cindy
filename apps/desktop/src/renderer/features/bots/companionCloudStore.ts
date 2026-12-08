@@ -1,3 +1,4 @@
+import { extractIpcError } from '../../../shared/ipcError';
 import { useEffect, useSyncExternalStore } from 'react';
 
 import {
@@ -145,4 +146,9 @@ export function resetCompanionCloudStoreForTests(next: CompanionCloudSnapshot = 
   pushes++;
   flight = undefined;
   apply(next);
+}
+
+export function isCompanionOutcomeUnknown(error: unknown): boolean {
+  const code = extractIpcError(error)?.code;
+  return code === 'RESULT_UNKNOWN' || code === 'REMOTE_RESULT_UNKNOWN';
 }
