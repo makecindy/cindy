@@ -63,7 +63,13 @@
       "auto": "An AI model approves actions, which may take extra time; you confirm when needed.",
       "bypass": "Routine actions are allowed directly, including files outside the workspace and network commands.",
       "plan": "Analyzes and plans without changing files."
-    }
+    },
+    "trustShareTitle": "Trust {{name}}",
+    "trustShareTitleWithProvider": "Trust {{name}} ({{provider}})",
+    "trustShareScope": "Applies to this share on the task’s computer so future prompts are skipped.",
+    "trustShareAction": "Trust & allow",
+    "trustShareConfirm": "Tap again to trust & allow",
+    "trustShareAccessibility": "Trust this share from {{name}} and allow"
   },
   "planMode": {
     "label": "Plan mode",

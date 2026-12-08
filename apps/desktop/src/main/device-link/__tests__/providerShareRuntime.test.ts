@@ -93,7 +93,7 @@ vi.mock('../providerShareCrossRegion.js', async (importOriginal) => ({
 }));
 
 import { providerShareApi } from '../providerShareApi';
-import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from '../providerShareListContinuity';
+import { ProviderShareListContinuity, ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from '../providerShareListContinuity';
 import { crossRegionLeave } from '../providerShareCrossRegion';
 import {
   admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations,
@@ -154,7 +154,9 @@ import {
   findReceivedShare,
   findReceivedShareForExecution,
   providerShareAccessEpoch,
+  receivedShareCredentialTrustInfo,
   skipsReceivedShareCredentialConsent,
+  trustReceivedShareCredentialConsent,
 } from '../providerShareGuest';
 import { captureProviderMetadataContinuityScope } from '../providerMetadataContinuity';
 import {
@@ -1451,6 +1453,69 @@ describe('provider share guest routing', () => {
     } finally { stopProviderShareGuest(); list.mockRestore(); vi.useRealTimers(); }
   });
 
+  it('charges slow retained Guest refreshes once and expires only the failed source at its original deadline', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const rows = [received('active'), { ...received('active'), shareId: 'healthy-share', memberId: 'healthy' }];
+    const initialWall = Date.now();
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockResolvedValue(Object.assign([...rows], {
+      shareBudgets: rows.map(row => ({ shareId: row.shareId, remainingMs: 120_000 })), authoritySource: (id: string) => id,
+    }));
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }); await refreshReceivedShares('initial');
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await vi.advanceTimersByTimeAsync(20_000);
+        const remainingMs = 120_000 - (Date.now() - initialWall);
+        const pending = Promise.withResolvers<ProviderShareReceived[]>();
+        list.mockImplementationOnce(() => pending.promise);
+        const refreshing = refreshReceivedShares('slow-source');
+        await vi.advanceTimersByTimeAsync(5_000);
+        publishProviderShareAuthorityObservation({ received: true, incomplete: false, shareIds: new Set(), isCurrent: () => true,
+          receivedList: { sourceKey: 'healthy-share', previousShareIds: new Set(['healthy-share']), shares: [rows[1]],
+            confirmedAt: { wall: Date.now(), mono: performance.now() } } });
+        await vi.advanceTimersByTimeAsync(5_000);
+        pending.resolve(Object.assign([...rows], { authorityIncomplete: true as const, retainedShareIds: ['share-1'],
+          shareBudgets: [{ shareId: 'share-1', remainingMs }, { shareId: 'healthy-share', remainingMs: 120_000 }],
+          authoritySource: (id: string) => id }));
+        await refreshing;
+        expect(findReceivedShare('share-1')).not.toBeNull();
+        expect(findReceivedShare('healthy-share')).not.toBeNull();
+      }
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(findReceivedShare('share-1')).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(findReceivedShare('share-1')).toBeNull();
+      expect(findReceivedShare('healthy-share')).not.toBeNull();
+      expect(list).toHaveBeenCalledTimes(4);
+    } finally { stopProviderShareGuest(); list.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it.each(['wall', 'mono'] as const)('bounds retained budgets across slow refreshes and independent %s clock changes', clock => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const continuity = new ProviderShareListContinuity(vi.fn());
+    const initialWall = Date.now(), initialMono = performance.now();
+    const listing = (remainingMs: number, retained = false) => Object.assign([], {
+      shareBudgets: [{ shareId: 'share-1', remainingMs }], ...(retained ? { retainedShareIds: ['share-1'] } : {}),
+    });
+    const mono = vi.spyOn(performance, 'now');
+    const at = (elapsed: number) => {
+      vi.setSystemTime(initialWall + (clock === 'wall' ? elapsed : -elapsed));
+      mono.mockReturnValue(initialMono + (clock === 'mono' ? elapsed : 0));
+    };
+    try {
+      continuity.update(listing(120_000), initialWall, initialMono);
+      at(60_000);
+      const requested = { wall: Date.now(), mono: performance.now() };
+      at(90_000);
+      continuity.update(listing(60_000, true), requested.wall, requested.mono);
+      expect(continuity.isUnavailable('share-1')).toBe(false);
+      at(120_000);
+      expect(continuity.isUnavailable('share-1')).toBe(true);
+      at(0);
+      continuity.update(listing(120_000, true), initialWall, initialMono);
+      expect(continuity.isUnavailable('share-1')).toBe(true);
+    } finally { continuity.stop(); mono.mockRestore(); vi.useRealTimers(); }
+  });
+
   it('keeps a mixed-source metadata projection on the oldest usable confirmation', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const rows = [received('active'), { ...received('active'), shareId: 'healthy-share', memberId: 'healthy' }];
@@ -1603,6 +1668,31 @@ describe('provider share guest routing', () => {
         retainedShareIds: new Set(['share-1']), isCurrent: () => true });
       expect(findReceivedShareForExecution('share-1')).not.toBeNull();
       expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+      expect(receivedShareCredentialTrustInfo('share:share-1')).toBeNull();
+      await expect(trustReceivedShareCredentialConsent('share:share-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
+    it('exposes verified trust metadata and persists share trust only while the share is active and confirmed', async () => {
+      state.received = [received('active')];
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('test');
+
+      expect(receivedShareCredentialTrustInfo('share:share-1')).toEqual({
+        ownerName: 'Magi',
+        providerLabel: 'Anthropic',
+      });
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+
+      await trustReceivedShareCredentialConsent('share:share-1');
+      await flushProviderShareGuestPrefs();
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(true);
+      expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);
+
+      state.received = [received('paused')];
+      await refreshReceivedShares('paused');
+      expect(receivedShareCredentialTrustInfo('share:share-1')).toBeNull();
+      await expect(trustReceivedShareCredentialConsent('share:share-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(trustReceivedShareCredentialConsent('not-a-share')).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
 
     it('survives a failed refresh and a pause, and goes away once the owner removed the share', async () => {

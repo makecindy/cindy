@@ -16,6 +16,7 @@ function harness(overrides = {}) {
   return { row, resume, load, close, changeOwner: () => { owner++; },
     prepare: createSessionActionRuntime({ getLive: () => live, load,
       ownerGeneration: () => owner, resume, close,
+      hasPendingMessageRewind: async () => false,
       holdsPendingRewind: (stored) => stored.agentKind === 'cc' }) };
 }
 
@@ -37,6 +38,8 @@ describe('history action runtime preparation', () => {
     await expect(h.prepare('s', 'rewind')).resolves.toBeNull();
     expect(h.resume).not.toHaveBeenCalled();
     await expect(harness({ agentKind: 'pi', sdkSessionId: null }).prepare('p', 'pi-history'))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(harness({ agentKind: 'pi', sdkSessionId: null }).prepare('p', 'rewind'))
       .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   });
   it('restores Pi for tree/export/compact and leaves unsupported engines alone', async () => {

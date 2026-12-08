@@ -5,8 +5,16 @@ import {
 } from '../../../desktop/src/main/account-preferences/accountPreferencesCore.js';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
+import { createLocalProviderReader, type LocalProviderSources } from '../../../desktop/src/main/provider-sync/localProviderFacts.js';
 import { createProviderSync, type ProviderSync } from '../../../desktop/src/main/provider-sync/providerSyncCore.js';
-import { createProviderSyncFileStorage, providerSyncFileName } from '../../../desktop/src/main/provider-sync/providerSyncStorage.js';
+import {
+  createProviderSyncFileStorage,
+  createProviderUseRecordFileStorage,
+  providerSyncFileName,
+  providerUseRecordFileName,
+} from '../../../desktop/src/main/provider-sync/providerSyncStorage.js';
+import { createProviderUse } from '../../../desktop/src/main/provider-sync/providerUseCore.js';
+import { createProviderUseRecorder } from '../../../desktop/src/main/provider-sync/providerUseRecorderCore.js';
 
 type ChatRequest = (
   baseUrl: string,
@@ -47,6 +55,11 @@ export interface HostProviderSyncFacts {
   endpoint: string | null | undefined;
   signedIn: boolean;
   deviceId: string | null;
+  appVersion: string;
+}
+
+function hostAccount(facts: HostProviderSyncFacts): string | null {
+  return facts.signedIn && facts.endpoint ? JSON.stringify([facts.owner, facts.realm, facts.endpoint]) : null;
 }
 
 export function createHostProviderSync(ports: {
@@ -56,10 +69,7 @@ export function createHostProviderSync(ports: {
   log: Log;
 }): ProviderSync {
   const endpoint = () => ports.facts().endpoint || null;
-  const account = () => {
-    const facts = ports.facts();
-    return facts.signedIn && facts.endpoint ? JSON.stringify([facts.owner, facts.realm, facts.endpoint]) : null;
-  };
+  const account = () => hostAccount(ports.facts());
   return createProviderSync({
     preferences: createAccountPreferences({
       request: createHostAccountPreferenceRequest({ endpoint, request: (...args) => ports.request(...args) }),
@@ -76,7 +86,60 @@ export function createHostProviderSync(ports: {
       const facts = ports.facts();
       return facts.signedIn ? facts.deviceId : null;
     },
+    appVersion: () => ports.facts().appVersion,
     now: () => Date.now(),
     log: ports.log,
   });
+}
+
+export interface HostProviderUse {
+  start(): void;
+  stop(): void;
+  resumed(missed: boolean): void;
+}
+
+export function createHostProviderUse(ports: {
+  sync: ProviderSync;
+  facts(): HostProviderSyncFacts;
+  assertWritable(): void;
+  deviceName(): string;
+  localProviders: LocalProviderSources;
+  onLocalChange(listener: () => void): () => void;
+  log: Log;
+}): HostProviderUse {
+  const account = () => hostAccount(ports.facts());
+  const recorder = createProviderUseRecorder({
+    sync: ports.sync,
+    storage: createProviderUseRecordFileStorage({
+      account,
+      filePath: () => ownerScopedPath('provider-sync', providerUseRecordFileName(ports.facts().endpoint || null)),
+      assertWritable: () => ports.assertWritable(),
+      log: ports.log,
+    }),
+    account,
+    deviceId: () => {
+      const facts = ports.facts();
+      return facts.signedIn ? facts.deviceId : null;
+    },
+    device: () => ({ name: ports.deviceName(), platform: process.platform }),
+    readLocalProviders: createLocalProviderReader(ports.localProviders, ports.log),
+    log: ports.log,
+    now: () => Date.now(),
+  });
+  const use = createProviderUse({
+    sync: ports.sync,
+    recorder,
+    onLocalChange: listener => ports.onLocalChange(listener),
+  });
+  return {
+    start: () => use.start(),
+    stop: () => use.stop(),
+    resumed(missed) {
+      try {
+        use.resumed(missed);
+      } catch {
+        ports.log.warn('provider use could not resume');
+      }
+    },
+  };
 }

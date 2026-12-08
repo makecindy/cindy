@@ -101,3 +101,45 @@ it('returns immediately from ensureSynced while a forced refresh is in flight, a
   expect(request).toHaveBeenCalledTimes(3);
   expect(list.hidden(id)).toBe(true);
 });
+
+const hiddenRoom = { id, name: 'Project group', kind: 'group', state: 'joined', archived: false, list_hidden: true, list_revision: 2 };
+const recoveryPath = '/conversations?limit=100&includeHidden=true';
+
+it('only lists currently joined, active, personally hidden groups and skips a stale hidden projection', async () => {
+  const list = createConversationListState();
+  const nextId = (n: number) => id.slice(0, -1) + n;
+  const request = vi.fn().mockResolvedValue([
+    hiddenRoom,
+    { ...hiddenRoom, id: nextId(2), state: 'invited' },
+    { ...hiddenRoom, id: nextId(3), kind: 'direct' },
+    { ...hiddenRoom, id: nextId(4), archived: true },
+    { ...hiddenRoom, id: nextId(5), dissolved_at: '2026-12-08T00:00:00Z' },
+    { ...hiddenRoom, id: nextId(6) },
+  ]);
+  list.merge({ conversationId: nextId(6), hidden: false, revision: 3 });
+  expect(await list.listHiddenGroups(request)).toEqual([{ id, name: 'Project group', revision: 2 }]);
+  expect(request).toHaveBeenCalledExactlyOnceWith(recoveryPath);
+  expect(list.hidden(nextId(6))).toBe(false);
+});
+
+it('refreshes membership and rejects a stale visibility revision before submitting restoration', async () => {
+  const list = createConversationListState();
+  const request = vi.fn()
+    .mockResolvedValueOnce([{ ...hiddenRoom, state: 'left' }])
+    .mockResolvedValueOnce([{ ...hiddenRoom, list_revision: 4 }])
+    .mockResolvedValueOnce([{ ...hiddenRoom, list_revision: 4 }])
+    .mockRejectedValueOnce(new Error('REVISION_CONFLICT'))
+    .mockResolvedValueOnce([{ ...hiddenRoom, list_revision: 6 }])
+    .mockResolvedValueOnce({ conversationId: id, hidden: false, revision: 7 });
+  await expect(list.restoreHiddenGroup(request, id, 2, 'left-group')).rejects.toThrow('CONVERSATION_NOT_FOUND');
+  await expect(list.restoreHiddenGroup(request, id, 2, 'stale-entry')).rejects.toThrow('REVISION_CONFLICT');
+  expect(request.mock.calls).toEqual([[recoveryPath], [recoveryPath]]);
+  await expect(list.restoreHiddenGroup(request, id, 4, 'conflict')).rejects.toThrow('REVISION_CONFLICT');
+  expect(list.hidden(id)).toBe(true);
+  await list.restoreHiddenGroup(request, id, 6, 'retry');
+  expect(request).toHaveBeenLastCalledWith('/conversations/' + id + '/list-state', 'POST', {
+    operationId: 'retry', hidden: false, expectedRevision: 6,
+  });
+  list.merge({ conversationId: id, hidden: true, revision: 6 });
+  expect(list.hidden(id)).toBe(false);
+});

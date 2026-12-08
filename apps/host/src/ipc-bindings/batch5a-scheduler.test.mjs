@@ -17,7 +17,7 @@ import {
   hostIpcFingerprint,
   HOST_IPC_FAMILIES,
 } from '@cindy/maker-shared/host-ipc-registry';
-import { Scheduler } from '@cindy/maker-scheduler';
+import { BUILTIN_TEMPLATES, Scheduler } from '@cindy/maker-scheduler';
 import { createScheduleOperations, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.ts';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.ts';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.ts';
@@ -694,6 +694,17 @@ async function settleUntil(predicate, tries = 50) {
     await new Promise(resolve => setImmediate(resolve));
   }
 }
+
+test('maker-schedule: the production scheduler lists built-in templates under hold and refuses after stop', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  production.setHeld(true);
+  production.clearPreparedSql();
+  const list = production.runtime.localOperations['maker:schedule:list-templates'];
+  assert.deepEqual(await list(), BUILTIN_TEMPLATES);
+  assert.deepEqual(production.preparedSql(), []);
+  await production.runtime.stop();
+  await assert.rejects(list(), /Host scheduler is not ready/);
+});
 
 test('maker-schedule: production localWriteOperations stops a delete that crosses a profileHold', { timeout: TEST_TIMEOUT_MS }, async t => {
   const production = await createProductionSchedulerHarness(t);

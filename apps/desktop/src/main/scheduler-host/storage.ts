@@ -1,4 +1,5 @@
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
+import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 
 import { asc, eq, gte, lt, desc, and, isNull, isNotNull, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
@@ -430,6 +431,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     private readonly broadcastSessionPatched: typeof BroadcastSessionPatched,
     readonly withReplanRequestLimit?: ScheduleStorage['withReplanRequestLimit'],
     private readonly assertWrite?: () => void,
+    private readonly replyOrigins?: ScheduleReplyOriginPersistence,
   ) {}
 
   protected admitWrite(): void {
@@ -543,9 +545,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async insert(s: Schedule): Promise<Schedule> {
     const db = this.getDb();
+    const commitReplyOrigin = await this.replyOrigins?.prepare(s.id, s.targetSessionId);
     const row = scheduleCreateToRow(s);
     this.admitWrite();
     await db.insert(schedules).values(row);
+    await commitReplyOrigin?.();
     const inserted = await this.get(s.id);
     if (!inserted) {
       throw new Error(`DrizzleScheduleStorage: insert verify failed for id=${s.id}`);
@@ -558,6 +562,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const db = this.getDb();
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
+    const commitReplyOrigin = await this.replyOrigins?.prepare(id, patch.targetSessionId, Object.hasOwn(patch, 'targetSessionId'));
     const setObj = {
       ...schedulePatchToRow(patch),
       ...(changesScheduling && mode !== 'replan' ? {
@@ -604,6 +609,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const [updated] = await db.update(schedules).set(setObj).where(where).returning();
     if (!updated) return null;
     this.bumpSidebarIndexCache();
+    await commitReplyOrigin?.();
     return scheduleToCamel(updated);
   }
 

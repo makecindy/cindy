@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Animated, Easing, Modal, Pressable, StyleSheet } from "react-native";
+import { Animated, Easing, Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { GestureHandlerRootView } from "@/platform/gestureHandler";
@@ -12,6 +12,7 @@ export interface SessionActionSheetFrameProps {
   onClose(): void;
   onClosed?(): void;
   children: ReactNode;
+  scrollContent?: boolean;
 }
 
 export function SessionActionSheetFrame({
@@ -19,9 +20,11 @@ export function SessionActionSheetFrame({
   onClose,
   onClosed,
   children,
+  scrollContent = false,
 }: SessionActionSheetFrameProps) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const [mounted, setMounted] = useState(visible);
   const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
   const animate = useReduceMotionEnabled() === false;
@@ -102,7 +105,11 @@ export function SessionActionSheetFrame({
           ]}
           testID="home.sessionActions"
         >
-          {children}
+          {scrollContent ? (
+            <ScrollView style={{ maxHeight: height * 0.8 }} keyboardShouldPersistTaps="handled">
+              {children}
+            </ScrollView>
+          ) : children}
         </Animated.View>
       </GestureHandlerRootView>
     </Modal>

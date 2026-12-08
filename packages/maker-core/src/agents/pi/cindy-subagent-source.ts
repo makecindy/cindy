@@ -1,3 +1,4 @@
+import { commonObservedThinking, PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { PI_GLOBAL_CONTEXT_FILE_NAMES } from './global-context.js';
 
 export { PI_SUBAGENT_RUNTIME_TOOL_NAME as CINDY_SUBAGENT_TOOL_NAME } from '@cindy/maker-shared/agent-task';
@@ -101,7 +102,8 @@ const RENAME_RETRY_MAX_MS = 100;
 // tools 同时是 --tools 白名单。只读角色永不拿写工具；worker/custom-write 的 Ask/Auto
 // 审批通过 child RPC → durable runner → Cindy 审批 UI 往返，未获明确 allow 就 fail-closed。
 const WRITE_TOOLS = 'read,grep,find,ls,edit,write,bash';
-const THINKING_LEVELS = 'off|minimal|low|medium|high|xhigh|max';
+const THINKING_LEVELS = '${PI_SUBAGENT_THINKING_LEVELS.join('|')}';
+const commonObservedThinking = ${commonObservedThinking.toString()};
 const RUNNER_CONTROL_TITLE = 'cindy:pi-subagent-runner';
 const LAUNCH_RECEIPT = 'Cindy subagent launched. The agent is working in the background.';
 let controlWriteSequence = 0;
@@ -1572,6 +1574,7 @@ export default async function cindySubagent(pi: any) {
         return { toolUses: 0, tokens: 0, usage: emptyUsage(), usageSegments: [] as any[] };
       });
 
+      let observedThinking: string | null = null;
       const report = function (status: string, summary?: string) {
         if (typeof onUpdate !== 'function') return;
         const details: Record<string, unknown> = {
@@ -1596,6 +1599,7 @@ export default async function cindySubagent(pi: any) {
             return Object.assign({}, segment);
           }),
         };
+        details.observedThinking = observedThinking;
         details[MARKER] = 1;
         if (summary) details.summary = summary;
         // 前台(非 async)卡片的 model 只由这些进度帧喂,所以这里必须报子任务实际模型。
@@ -1684,6 +1688,7 @@ export default async function cindySubagent(pi: any) {
 
       const durableStatus = await waitForDurableRun(launched, signal, ctx, function (status) {
         if (!Array.isArray(status.tasks)) return;
+        observedThinking = commonObservedThinking(status.tasks);
         status.tasks.forEach(function (task, index) {
           perTask[index] = {
             toolUses: Number(task.toolUses || 0),
@@ -1700,6 +1705,7 @@ export default async function cindySubagent(pi: any) {
         recompute();
         report('running');
       });
+      observedThinking = commonObservedThinking(durableStatus.tasks);
       const results: any[] = durableStatus.tasks.map(function (task) {
         return {
           text: (task.error ? 'Error: ' + task.error + '\n' : '') + (task.output || '(no result)'),

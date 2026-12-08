@@ -1,6 +1,6 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
-import { companionWallpaperKey, useWallpaper, wallpaperReadingSurface } from '@/theme/wallpaper';
+import { companionWallpaperKey, isWallpaperActive, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
@@ -61,8 +61,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, true));
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
-  const { selected, appearance } = useWallpaper();
-  const readingSurface = wallpaperReadingSurface(selected, colors.surface, mode, appearance);
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const { width, barEdge } = useAdaptiveWindow();
   const nativeHeader = Platform.OS === 'ios' && barEdge === 'none';
   const nativeHeaderHeight = useHeaderHeight();
@@ -270,7 +269,11 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
             onResolveRemoteMedia={noRemoteMedia} resolveServerMedia={room.media} previewServerImages={false} /> : null;
         if (!message.fromCompanion) return <View key={message.id} style={styles.userRow} testID="cloudCompanion.message.user">
           <View style={styles.userColumn}>
-            {message.text ? <View style={[styles.userBubble, userBubbleColors && { backgroundColor: userBubbleColors.background, borderColor: userBubbleColors.border }]}>
+            {message.text ? <View style={[
+              styles.userBubble,
+              isWallpaperActive(wallpaper, paperAppearance) && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance) },
+              userBubbleColors && { backgroundColor: userBubbleColors.background, borderColor: userBubbleColors.border },
+            ]}>
               <BotGroupUserText content={message.text} mentionLabels={NO_MENTIONS} />
             </View> : null}
             {attachments}
@@ -279,7 +282,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
         const continued = index > 0 && messages[index - 1]!.fromCompanion;
         return <View key={message.id} style={[styles.replyRow, continued && styles.replyRowContinued]} testID="cloudCompanion.message.companion">
           {continued ? <View style={styles.avatarSpacer} /> : <View style={styles.avatarSlot}>{avatar(BOT_GROUP_MESSAGE_AVATAR_SIZE)}</View>}
-          <View style={[styles.replyColumn, readingSurface]}>
+          <View style={styles.replyColumn}>
             {!message.text ? null : hasRichAnswer(message.text)
               ? <MarkdownBody renderRichAnswers markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable onOpenPayload={openPayload} />
               : <BotGroupMarkdownText content={message.text} />}
