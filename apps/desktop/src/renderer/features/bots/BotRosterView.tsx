@@ -16,6 +16,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { normalizeBotName } from '../../../shared/botCreation';
 import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from './BotPortraitPicker';
+import { isLiveBlackCatAvatar, LIVE_BLACK_CAT_AVATAR } from './botAvatarIdentity';
 import { addBotProfileAndWait, BotModelSelectionRequiredError, getEffectiveBotModelChain, subscribeBotGlobalModel, useBotProfiles, type BotProfile } from './botStore';
 import { useProviders } from '@/hooks/useProviders';
 import { BotModelChainEditor } from './BotModelChainEditor';
@@ -96,7 +97,8 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     let sent = false;
     try {
       if (target) {
-        const base64 = portrait.split(',')[1];
+        const effectivePortrait = isLiveBlackCatAvatar(portrait) ? await galleryPortrait(0) : portrait;
+        const base64 = effectivePortrait.split(',')[1];
         const input = pending ?? {
           name: name.trim(), requestId: crypto.randomUUID(),
           avatarImageBase64: base64.length <= 60_000 ? base64 : await toRemoteAvatar(base64),
@@ -118,7 +120,8 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
       }
       const bot = await addBotProfileAndWait({ name: name.trim(), description: '',
         ...(modelOverride ? { capabilities: { ...modelOverride[0], modelChain: modelOverride, modelChainOverride: modelOverride } } : {}),
-        avatarImageBase64: portrait.split(',')[1], prepareInvitation: true });
+        ...(isLiveBlackCatAvatar(portrait) ? { avatar: LIVE_BLACK_CAT_AVATAR } : { avatarImageBase64: portrait.split(',')[1] }),
+        prepareInvitation: true });
       if (!alive.current) return;
       if (onCreated) onCreated(bot); else navigate(`/bots/${bot.id}`);
       onClose?.();
@@ -166,7 +169,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     </div>
     {importing ? <BotImportForm key={dataOwnerId} initialSourceId={deepLinkSourceId} onBusy={setCreating} onBack={() => setImporting(false)} onCreated={botId => { const bot = bots.find(bot => bot.id === botId); if (onCreated && bot) onCreated(bot); else navigate(`/bots/${botId}`); onClose?.(); }} /> : <form onSubmit={event => { event.preventDefault(); void create(); }}>
       <div className="flex items-center gap-5">
-        <BotPortraitPicker value={portrait} disabled={creating || !!pending} onChange={setPortrait} />
+        <BotPortraitPicker value={portrait} allowLiveAvatar={!target} disabled={creating || !!pending} onChange={setPortrait} />
         <label className="min-w-0 flex-1 text-13 text-[var(--text-secondary)]">
           {t('bots.creationName')}
           <input autoFocus value={name} maxLength={200} disabled={creating || !!pending} onChange={event => setName(event.target.value)}

@@ -63,6 +63,14 @@ import { BotConnectionStatus } from './BotConnectionStatus';
 import { CindyDeviceRow } from './CindyDeviceRow';
 import { cindyDeviceKey, cindyDeviceOptions } from './cindyDeviceRoster';
 import { BotAvatar } from './BotAvatar';
+import { resolveCompanionCatState } from './companionCatState';
+import { companionPresenceKey } from './companionSidebarVisibility';
+import {
+  isCompanionTypingActive,
+  isCompanionVoiceActive,
+  useCompanionTypingActiveIds,
+  useCompanionVoiceActiveIds,
+} from './companionVoiceActivity';
 import { BotCreateMenu } from './BotCreateMenu';
 import { BotDeleteDialog } from './BotDeleteDialog';
 import { BotGroupSidebarRow } from './BotGroupSidebarRow';
@@ -341,6 +349,8 @@ export function TeammatesSection() {
   };
 
   const islandActivity = useAgentIslandActivityMap();
+  const voiceActiveIds = useCompanionVoiceActiveIds();
+  const typingActiveIds = useCompanionTypingActiveIds();
   const botRunningActivity = (bot: BotProfile) => {
     const canonicalSessionId = canonicalBotSessionId(bot);
     const canonicalActivity = canonicalSessionId ? islandActivity.get(canonicalSessionId) : undefined;
@@ -1091,9 +1101,32 @@ export function TeammatesSection() {
                       <span data-teammate-selected={selected || undefined} className={cn('relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full', selected && 'ring-1 ring-[var(--text-tertiary)] ring-offset-2 ring-offset-sidebar')}>
                         {entry.kind === 'group' ? (
                           <BotGroupSidebarAvatar members={entry.group.members} group={entry.group} compact />
-                        ) : (entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) ? (
-                          <BotAvatar bot={(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot)!} size="strip" />
-                        ) : null}
+                        ) : (() => {
+                          const stripBot = entry.kind === 'cindy' ? currentCindy?.bot : entry.bot;
+                          if (!stripBot) return null;
+                          const stripActivity = !('deviceId' in stripBot) ? botRunningActivity(stripBot) : stripBot.teammateActivity;
+                          const stripWorking = !('deviceId' in stripBot)
+                            ? botRunningActivity(stripBot)?.workingPhase
+                            : stripBot.generation?.phase;
+                          const stripSessionId = !('deviceId' in stripBot) ? canonicalBotSessionId(stripBot) : stripBot.sessionId;
+                          const stripOnline = 'deviceId' in stripBot ? stripBot.online : true;
+                          return (
+                            <BotAvatar
+                              bot={stripBot}
+                              size="strip"
+                              livePriority={selected ? 'high' : 'normal'}
+                              sidebarPresenceKey={companionPresenceKey(stripBot.id, 'deviceId' in stripBot ? stripBot.deviceId : undefined)}
+                              liveState={resolveCompanionCatState({
+                                status,
+                                activity: stripActivity,
+                                workingPhase: stripWorking,
+                                online: stripOnline,
+                                voiceActive: isCompanionVoiceActive(voiceActiveIds, stripSessionId, stripBot.id),
+                                typingActive: isCompanionTypingActive(typingActiveIds, stripSessionId),
+                              })}
+                            />
+                          );
+                        })()}
                         <TeammateStatusDot status={status} mentioned={mentioned} group={entry.kind === 'group'} />
                       </span>
                     </button>
@@ -1175,8 +1208,22 @@ export function TeammatesSection() {
                       remote={'deviceId' in otherBot ? { deviceId: otherBot.deviceId, botId: otherBot.id } : undefined}
                     /></>
                   : botListSubtitleText(bot, t('bots.list.startChat'));
+                const cindyRowStatus = cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus;
+                const cindySessionId = local ? canonicalBotSessionId(local) : ('deviceId' in bot ? bot.sessionId : null);
+                const cindyCatState = resolveCompanionCatState({
+                  status: cindyRowStatus,
+                  activity: activity ?? otherActivity ?? ('deviceId' in bot ? bot.teammateActivity : undefined),
+                  workingPhase:
+                    activity?.workingPhase ??
+                    otherActivity?.workingPhase ??
+                    ('deviceId' in bot ? bot.generation?.phase : undefined) ??
+                    otherGeneration?.phase,
+                  online: !('deviceId' in bot) || bot.online,
+                  voiceActive: isCompanionVoiceActive(voiceActiveIds, cindySessionId, bot.id),
+                  typingActive: isCompanionTypingActive(typingActiveIds, cindySessionId),
+                });
                 return <CindyDeviceRow key="cindy-devices" current={currentCindy} options={cindyOptions}
-                  status={cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus} selected={selected} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
+                  status={cindyRowStatus} catState={cindyCatState} selected={selected} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
                   timestamp={formatBotListTimestamp(local
                     ? botListTimestampAt({ lastMessageAt: local.lastMessageAt, working: Boolean(activity) }, now)
                     : 'activityAt' in bot ? bot.activityAt : 0, now, t)}
@@ -1246,7 +1293,23 @@ export function TeammatesSection() {
                       if (route) void openTargetInNewWindow(route);
                     }}
                     className={cn('relative flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS, selected ? SIDEBAR_LIST_ROW_ACTIVE_CLASS : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover')}>
-                    <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>
+                    <span className="relative flex shrink-0">
+                      <BotAvatar
+                        bot={bot}
+                        size="row"
+                        livePriority={selected ? 'high' : 'normal'}
+                        sidebarPresenceKey={companionPresenceKey(bot.id, bot.deviceId)}
+                        liveState={resolveCompanionCatState({
+                          status,
+                          activity: bot.teammateActivity,
+                          workingPhase: bot.generation?.phase,
+                          online: bot.online,
+                          voiceActive: isCompanionVoiceActive(voiceActiveIds, bot.sessionId, bot.id),
+                          typingActive: isCompanionTypingActive(typingActiveIds, bot.sessionId),
+                        })}
+                        interactive
+                      />
+                    </span>
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex min-w-0 items-baseline gap-2">
                         <span className="min-w-0 truncate text-14 leading-5" title={bot.name}>{bot.name}</span>
@@ -1323,7 +1386,21 @@ export function TeammatesSection() {
                     }}
                     className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
                   >
-                    <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>
+                    <span className="relative flex shrink-0">
+                      <BotAvatar
+                        bot={bot}
+                        size="row"
+                        livePriority={selected ? 'high' : 'normal'}
+                        sidebarPresenceKey={companionPresenceKey(bot.id)}
+                        liveState={resolveCompanionCatState({
+                          status,
+                          activity,
+                          voiceActive: isCompanionVoiceActive(voiceActiveIds, canonicalBotSessionId(bot), bot.id),
+                          typingActive: isCompanionTypingActive(typingActiveIds, canonicalBotSessionId(bot)),
+                        })}
+                        interactive
+                      />
+                    </span>
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="flex items-baseline gap-2">
                         {bot.pinnedAt ? (

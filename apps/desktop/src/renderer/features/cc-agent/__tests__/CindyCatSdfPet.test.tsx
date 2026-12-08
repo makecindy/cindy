@@ -1,0 +1,264 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { publicToolPhase } from '../../../../shared/workingStatus';
+import { BotAvatar, LIVE_BLACK_CAT_AVATAR } from '@/features/bots/BotAvatar';
+import {
+  companionPresenceKey,
+  resetSidebarCompanionVisibilityForTest,
+  setSidebarCompanionVisibleForTest,
+  useIsCompanionVisibleInSidebar,
+} from '@/features/bots/companionSidebarVisibility';
+import { companionDragProps } from '@/features/bots/companionDragProps';
+import { resolveCompanionCatState } from '@/features/bots/companionCatState';
+import {
+  clearComposerTypingActive,
+  isCompanionTypingActive,
+  isCompanionVoiceActive,
+  pulseComposerTypingActive,
+  setComposerVoiceInputActive,
+  setMessageReadAloudVoiceActive,
+  useCompanionTypingActiveIds,
+  useCompanionVoiceActiveIds,
+} from '@/features/bots/companionVoiceActivity';
+import {
+  CindyCatSdfPet,
+  createCompanionDwellTracker,
+  makeSpring,
+  MAX_WEBGL_INSTANCES,
+  resolveCompanionDwellState,
+  stepSpring,
+} from '../CindyCatSdfPet';
+
+afterEach(() => {
+  cleanup();
+  resetSidebarCompanionVisibilityForTest();
+});
+
+describe('resolveCompanionCatState & MCP/plugin tool classification', () => {
+  it('maps companion roster status, workingPhase, tool processing, and online state accurately', () => {
+    expect(resolveCompanionCatState({ status: 'idle', online: false })).toBe('offline');
+    expect(resolveCompanionCatState({ status: 'awaiting' })).toBe('awaiting');
+    expect(resolveCompanionCatState({ activity: { phase: 'needs-interaction' } })).toBe('awaiting');
+    expect(resolveCompanionCatState({ status: 'error' })).toBe('error');
+    expect(resolveCompanionCatState({ activity: { phase: 'error' } })).toBe('error');
+    expect(resolveCompanionCatState({ status: 'running', workingPhase: 'thinking' })).toBe('thinking');
+    expect(resolveCompanionCatState({ status: 'running', workingPhase: 'replying' })).toBe('replying');
+    expect(resolveCompanionCatState({ status: 'running', workingPhase: 'replying', voiceActive: false })).toBe('replying');
+    expect(resolveCompanionCatState({ status: 'idle', voiceActive: true })).toBe('voice');
+    expect(resolveCompanionCatState({ status: 'running', workingPhase: 'replying', voiceActive: true })).toBe('voice');
+    expect(resolveCompanionCatState({ status: 'running', workingPhase: 'searching' })).toBe('searching');
+    expect(resolveCompanionCatState({ status: 'running', workingPhase: 'reading-file' })).toBe('searching');
+    expect(resolveCompanionCatState({ status: 'running', workingPhase: 'saving-file' })).toBe('working');
+    expect(resolveCompanionCatState({ status: 'running', workingPhase: 'testing' })).toBe('working');
+    // Unclassified tool/command execution maps to working (or searching when detail indicates lookup) instead of thinking
+    expect(resolveCompanionCatState({ status: 'running', workingPhase: 'processing' })).toBe('working');
+    expect(
+      resolveCompanionCatState({
+        status: 'running',
+        workingPhase: 'processing',
+        activity: { phase: 'running', detail: '搜索飞书文档', detailSource: 'tool' },
+      }),
+    ).toBe('searching');
+    expect(
+      resolveCompanionCatState({
+        status: 'running',
+        workingPhase: 'processing',
+        activity: { phase: 'running', detail: '运行构建命令', detailSource: 'tool' },
+      }),
+    ).toBe('working');
+    expect(resolveCompanionCatState({ status: 'idle', typingActive: true })).toBe('listening');
+    expect(resolveCompanionCatState({ status: 'done', typingActive: true })).toBe('listening');
+    expect(resolveCompanionCatState({ status: 'running', workingPhase: 'thinking', typingActive: true })).toBe('thinking');
+    expect(resolveCompanionCatState({ status: 'unread' })).toBe('unread');
+    expect(resolveCompanionCatState({ status: 'done' })).toBe('done');
+    expect(resolveCompanionCatState({ status: 'idle' })).toBe('idle');
+  });
+
+  it('classifies MCP/plugin read-search and write-check tools without breaking exec/memory contracts', () => {
+    expect(publicToolPhase('mcp__cindy_docs__run_tool', { name: 'search_docs' })).toBe('searching');
+    expect(publicToolPhase('mcp__cindy_feishu_bot__run_tool', { name: 'list_messages' })).toBe('searching-files');
+    expect(publicToolPhase('mcp__cindy_exec__Write', { file_path: '/tmp/a.ts' })).toBe('saving-file');
+    expect(publicToolPhase('mcp__cindy_exec__Edit', { file_path: '/tmp/a.ts' })).toBe('saving-file');
+    expect(publicToolPhase('mcp__cindy_browser__call_tool', { name: 'navigate' })).toBe('reading-web');
+    expect(publicToolPhase('mcp__cindy_ghost__ghost_call', { tool: 'findMessages' })).toBe('searching-files');
+    expect(publicToolPhase('mcp__cindy_helper__call_tool', { name: 'get_settings_link' })).toBe('searching-files');
+    expect(publicToolPhase('mcp__cindy_plugin__send_message', {})).toBe('processing');
+    expect(publicToolPhase('mcp__cindy_plugin__typecheck', {})).toBe('checking');
+    // Security contract preserved
+    expect(publicToolPhase('exec', { command: 'memory_write' })).toBe('processing');
+    expect(publicToolPhase('untrusted_memory_write', {})).toBe('processing');
+  });
+
+  it('tracks real composer dictation, typing listening, and TTS read-aloud without false positives', () => {
+    let activeIds: ReadonlySet<string> = new Set();
+    let typingIds: ReadonlySet<string> = new Set();
+    function Probe() {
+      activeIds = useCompanionVoiceActiveIds();
+      typingIds = useCompanionTypingActiveIds();
+      return null;
+    }
+    render(<Probe />);
+    expect(isCompanionVoiceActive(activeIds, 'sess-1', 'bot-1')).toBe(false);
+    expect(isCompanionTypingActive(typingIds, 'sess-1')).toBe(false);
+
+    act(() => setComposerVoiceInputActive('sess-1', true));
+    expect(isCompanionVoiceActive(activeIds, 'sess-1', 'bot-1')).toBe(true);
+    expect(isCompanionVoiceActive(activeIds, 'sess-2', 'bot-2')).toBe(false);
+    act(() => setComposerVoiceInputActive('sess-1', false));
+    expect(isCompanionVoiceActive(activeIds, 'sess-1', 'bot-1')).toBe(false);
+
+    act(() => setMessageReadAloudVoiceActive('sess-1', 'bot-1', true));
+    expect(isCompanionVoiceActive(activeIds, 'sess-1', 'bot-1')).toBe(true);
+    act(() => setMessageReadAloudVoiceActive('sess-1', 'bot-1', false));
+    expect(isCompanionVoiceActive(activeIds, 'sess-1', 'bot-1')).toBe(false);
+
+    act(() => pulseComposerTypingActive('sess-1'));
+    expect(isCompanionTypingActive(typingIds, 'sess-1')).toBe(true);
+    act(() => clearComposerTypingActive('sess-1'));
+    expect(isCompanionTypingActive(typingIds, 'sess-1')).toBe(false);
+  });
+});
+
+describe('minimum dwell, read-safe completion celebration, and low-FPS spring stability', () => {
+  it('holds short working/searching states long enough to be seen, preempts immediately on urgent states, and celebrates done even when read', () => {
+    const tracker = createCompanionDwellTracker('idle', 0);
+    expect(resolveCompanionDwellState(tracker, 'working', 100)).toBe('working');
+    // Premature downgrade back to thinking at +300ms stays held in working
+    expect(resolveCompanionDwellState(tracker, 'thinking', 400)).toBe('working');
+    // After 1600ms dwell completes, transitioning to idle (already-read chat!) plays 2.8s done celebration
+    expect(resolveCompanionDwellState(tracker, 'idle', 1800)).toBe('done');
+    expect(resolveCompanionDwellState(tracker, 'idle', 3200)).toBe('done');
+    // After 2.8s celebration expires, settles peacefully into idle
+    expect(resolveCompanionDwellState(tracker, 'idle', 4700)).toBe('idle');
+
+    // Urgent states always preempt immediately even mid-dwell
+    expect(resolveCompanionDwellState(tracker, 'working', 5000)).toBe('working');
+    expect(resolveCompanionDwellState(tracker, 'voice', 5100)).toBe('voice');
+    expect(resolveCompanionDwellState(tracker, 'awaiting', 5150)).toBe('awaiting');
+    expect(resolveCompanionDwellState(tracker, 'error', 5200)).toBe('error');
+  });
+
+  it('integrates stiff eyelid springs smoothly at 15fps and 30fps without numerical blow-up or jitter', () => {
+    for (const dt of [1 / 60, 1 / 30, 1 / 15]) {
+      const sp = makeSpring(1.0, 24.0, 0.96);
+      sp.t = 0.05;
+      let maxVal = -Infinity;
+      let minVal = Infinity;
+      for (let i = 0; i < 40; i++) {
+        const x = stepSpring(sp, dt);
+        expect(Number.isFinite(x)).toBe(true);
+        maxVal = Math.max(maxVal, x);
+        minVal = Math.min(minVal, x);
+      }
+      expect(maxVal).toBeLessThanOrEqual(1.05);
+      expect(minVal).toBeGreaterThanOrEqual(0.0);
+      expect(Math.abs(sp.x - 0.05)).toBeLessThan(0.02);
+    }
+  });
+});
+
+describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolation', () => {
+  it('gracefully falls back to the black-cat SVG silhouette in companion mode when WebGL2 is unavailable', () => {
+    const { getByTestId, rerender } = render(
+      <CindyCatSdfPet size={44} companionState="idle" testId="companion-cat" />,
+    );
+    expect(getByTestId('companion-cat').querySelector('svg')).not.toBeNull();
+
+    rerender(<CindyCatSdfPet size={44} companionState="working" testId="companion-cat" />);
+    expect(getByTestId('companion-cat').querySelector('svg')).not.toBeNull();
+
+    rerender(<CindyCatSdfPet size={44} companionState="listening" testId="companion-cat" />);
+    expect(getByTestId('companion-cat').querySelector('svg')).not.toBeNull();
+
+    rerender(<CindyCatSdfPet size={44} companionState="error" testId="companion-cat" />);
+    expect(getByTestId('companion-cat').querySelector('svg')).not.toBeNull();
+  });
+
+  it('reserves scarce WebGL slots for visible high-priority cats and restores a waiting avatar', () => {
+    const context = {
+      createShader: () => ({}), createProgram: () => ({}), getShaderParameter: () => true,
+      getProgramParameter: () => true, getParameter: () => '', getExtension: () => null,
+      shaderSource: vi.fn(), compileShader: vi.fn(), attachShader: vi.fn(), linkProgram: vi.fn(),
+      deleteShader: vi.fn(), useProgram: vi.fn(), createVertexArray: () => ({}), bindVertexArray: vi.fn(),
+      getUniformLocation: () => null, viewport: vi.fn(), deleteVertexArray: vi.fn(), deleteProgram: vi.fn(),
+      clearColor: vi.fn(), clear: vi.fn(), uniform2f: vi.fn(), uniform1f: vi.fn(), uniform1i: vi.fn(), drawArrays: vi.fn(),
+    };
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockImplementation(() => context as unknown as WebGL2RenderingContext);
+    const avatars = (high: boolean) => <>
+      {Array.from({ length: MAX_WEBGL_INSTANCES + 1 }, (_, i) =>
+        <CindyCatSdfPet key={i} testId={`normal-${i}`} />)}
+      {high && <CindyCatSdfPet key="selected" priority="high" testId="selected" />}
+    </>;
+    try {
+      const { container, getByTestId, rerender } = render(avatars(false));
+      expect(container.querySelectorAll('canvas')).toHaveLength(MAX_WEBGL_INSTANCES);
+      expect(getByTestId(`normal-${MAX_WEBGL_INSTANCES}`).querySelector('svg')).toBeTruthy();
+      rerender(avatars(true));
+      expect(getByTestId('selected').tagName).toBe('CANVAS');
+      expect(container.querySelectorAll('canvas')).toHaveLength(MAX_WEBGL_INSTANCES);
+      rerender(avatars(false));
+      expect(getByTestId(`normal-${MAX_WEBGL_INSTANCES}`).tagName).toBe('CANVAS');
+      expect(container.querySelectorAll('canvas')).toHaveLength(MAX_WEBGL_INSTANCES);
+    } finally {
+      cleanup();
+      getContext.mockRestore();
+    }
+  });
+
+  it('renders live black cat ONLY for companions who picked LIVE_BLACK_CAT_AVATAR by default, keeping other avatars intact', () => {
+    const { container, rerender } = render(
+      <BotAvatar bot={{ name: 'BlackCat', avatar: LIVE_BLACK_CAT_AVATAR, avatarColor: 'violet' }} size="row" liveState="working" interactive />,
+    );
+    const liveWrap = container.querySelector('[data-companion-live-cat="working"]');
+    expect(liveWrap).not.toBeNull();
+    expect(liveWrap?.getAttribute('data-companion-cat-interactive')).toBe('true');
+
+    // Incidental BotAvatar without liveState renders lightweight static cat SVG (zero WebGL2 canvas)
+    rerender(<BotAvatar bot={{ name: 'BlackCat', avatar: LIVE_BLACK_CAT_AVATAR, avatarColor: 'violet' }} size="sm" />);
+    expect(container.querySelector('[data-companion-live-cat]')).toBeNull();
+    expect(container.querySelector('[data-companion-static-cat="true"]')).not.toBeNull();
+    expect(container.querySelector('canvas')).toBeNull();
+    expect(container.querySelector('svg')).not.toBeNull();
+
+    // Other companions keep their original emoji/image avatar without forced overwrite
+    rerender(<BotAvatar bot={{ name: 'NormalBot', avatar: '🐱', avatarColor: 'violet' }} size="row" liveState="working" />);
+    expect(container.querySelector('[data-companion-live-cat]')).toBeNull();
+    expect(container.textContent).toBe('🐱');
+  });
+
+  it('blocks native HTML5 sidebar row drag when drag originates on an interactive live cat avatar', () => {
+    const dragProps = companionDragProps('/bots/bot-1', 'BlackCat');
+    const { container } = render(
+      <button type="button" {...dragProps}>
+        <BotAvatar bot={{ name: 'BlackCat', avatar: LIVE_BLACK_CAT_AVATAR }} size="row" liveState="idle" interactive />
+      </button>,
+    );
+    const catWrap = container.querySelector('[data-companion-cat-interactive="true"]')!;
+    const dragEvent = new Event('dragstart', { bubbles: true, cancelable: true });
+    Object.defineProperty(dragEvent, 'dataTransfer', {
+      value: { setData: vi.fn(), effectAllowed: 'none' },
+    });
+    fireEvent(catWrap, dragEvent);
+    expect(dragEvent.defaultPrevented).toBe(true);
+  });
+
+  it('tracks sidebar companion visibility reactively so header only mounts one live cat when sidebar hides or scrolls past it', () => {
+    const key = companionPresenceKey('bot-live');
+    let visible = false;
+    function Probe() {
+      visible = useIsCompanionVisibleInSidebar(key);
+      return null;
+    }
+    render(<Probe />);
+    expect(visible).toBe(false);
+
+    act(() => setSidebarCompanionVisibleForTest(key, true));
+    expect(visible).toBe(true);
+
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(visible).toBe(false);
+  });
+});

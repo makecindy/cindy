@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
+import {
+  companionPresenceKey,
+  resetSidebarCompanionVisibilityForTest,
+  setSidebarCompanionVisibleForTest,
+} from '../companionSidebarVisibility';
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 beforeAll(() => { HTMLElement.prototype.scrollIntoView = vi.fn(); });
@@ -166,5 +172,46 @@ describe('BotSessionContentHeader', () => {
     expect(screen.getByRole('button', { name: 'bots.glance.open' }).dataset.cloudHome).toBe('true');
     expect(screen.queryByRole('combobox', { name: 'bots.devicePicker.switchDevice' })).toBeNull();
     expect(screen.queryByText('Cloud')).toBeNull();
+  });
+
+  it('hides the duplicate header live black cat when visible in sidebar and reveals it smoothly when sidebar hides or scrolls past it', () => {
+    const liveCatBot = { ...bot, avatar: LIVE_BLACK_CAT_AVATAR };
+    const key = companionPresenceKey(liveCatBot.id);
+    setSidebarCompanionVisibleForTest(key, true);
+    render(<BotSessionContentHeader bot={liveCatBot} />);
+
+    // Sidebar cat visible -> header slot collapsed & no duplicate live cat mounted
+    const slot = screen.getByTestId('header-live-cat-slot');
+    expect(slot.getAttribute('data-visible')).toBe('false');
+    expect(screen.queryByTestId('bot-avatar')).toBeNull();
+
+    // Sidebar collapses or scrolls past -> header live cat appears smoothly
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(slot.getAttribute('data-visible')).toBe('true');
+    expect(screen.getByTestId('bot-avatar')).toBeTruthy();
+
+    resetSidebarCompanionVisibilityForTest();
+  });
+
+  it('overlays live roster avatar onto stale route identity so header immediately switches to live black cat and hands off cleanly from sidebar', () => {
+    const staleRouteBot = { ...bot, avatar: '🤖' };
+    deviceData.local = [
+      { ...localCindy, id: bot.id, name: '能工智人', avatar: LIVE_BLACK_CAT_AVATAR },
+    ];
+    const key = companionPresenceKey(bot.id);
+    setSidebarCompanionVisibleForTest(key, true);
+    render(<BotSessionContentHeader bot={staleRouteBot} />);
+
+    // Live roster profile overrides stale prop -> uses live cat slot (hidden while sidebar row is visible)
+    const slot = screen.getByTestId('header-live-cat-slot');
+    expect(slot.getAttribute('data-visible')).toBe('false');
+    expect(screen.queryByTestId('bot-avatar')).toBeNull();
+
+    // When sidebar scrolls past the companion row -> live cat glides into header
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(slot.getAttribute('data-visible')).toBe('true');
+    expect(screen.getByTestId('bot-avatar')).toBeTruthy();
+
+    resetSidebarCompanionVisibilityForTest();
   });
 });

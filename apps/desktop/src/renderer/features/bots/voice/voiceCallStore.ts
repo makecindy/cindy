@@ -67,7 +67,7 @@ function applyRemote(update: VoiceCallStatusUpdate): void {
   else if (status) setStatus({ ...status, state: { ...status.state, level: update.level } });
 }
 
-function subscribeStatus(listener: () => void): () => void {
+export function subscribeVoiceCallStatus(listener: () => void): () => void {
   statusListeners.add(listener);
   if (!removeRemote) {
     const api = window.electronAPI?.voiceConversation;
@@ -110,11 +110,11 @@ export function getVoiceCallStatus(): VoiceCallStatus | null {
 }
 
 export function useVoiceCallStatus(): VoiceCallStatus | null {
-  return useSyncExternalStore(subscribeStatus, () => status);
+  return useSyncExternalStore(subscribeVoiceCallStatus, () => status);
 }
 
 export function useVoiceCallSummary(): VoiceCallSummary {
-  return useSyncExternalStore(subscribeStatus, () => summary);
+  return useSyncExternalStore(subscribeVoiceCallStatus, () => summary);
 }
 
 function subscribeSlots(listener: () => void): () => void {
