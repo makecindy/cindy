@@ -64,32 +64,28 @@ export class PushStagePacer {
   onEnqueueWithWritable(canWrite: boolean): void {
     if (this.disposed || !this.hasPending()) return;
     if (canWrite) {
-      this.parkedOnStall = false;
-      this.consecutiveStalls = 0;
-      if (this.draining) {
-        this.nudgedWhileDraining = true;
-        return;
-      }
-      this.scheduleAtMost(this.baseDelayMs);
+      this.wakeWritable();
       return;
     }
     if (this.parkedOnStall) {
-      if (this.canParkOnStall()) return;
+      if (this.canParkOnStall() || this.disposed || !this.hasPending()) return;
       this.parkedOnStall = false;
     }
-    this.schedule(this.nextDelayMs());
+    if (!this.draining) this.schedule(this.nextDelayMs());
   }
 
   nudge(): void {
     if (this.disposed || !this.hasPending()) return;
-    if (!this.writable() || this.disposed) return;
-    this.parkedOnStall = false;
-    this.consecutiveStalls = 0;
-    if (this.draining) {
-      this.nudgedWhileDraining = true;
+    const canWrite = this.writable();
+    if (this.disposed || !this.hasPending()) return;
+    if (canWrite) {
+      this.wakeWritable();
       return;
     }
-    this.scheduleAtMost(this.baseDelayMs);
+    if (!this.parkedOnStall) return;
+    if (this.canParkOnStall() || this.disposed || !this.hasPending()) return;
+    this.parkedOnStall = false;
+    if (!this.draining) this.schedule(this.nextDelayMs());
   }
 
   onEmpty(): void {
@@ -123,8 +119,10 @@ export class PushStagePacer {
       if (this.disposed) return;
       this.consecutiveStalls += 1;
       if (this.consecutiveStalls >= STALL_MAX_PROBES && this.canParkOnStall()) {
+        if (this.disposed || !this.hasPending()) return;
         this.parkedOnStall = true;
       } else {
+        if (this.disposed) return;
         this.schedule(this.nextDelayMs());
       }
     }
@@ -136,6 +134,16 @@ export class PushStagePacer {
     this.nudgedWhileDraining = false;
     this.consecutiveStalls = 0;
     this.parkedOnStall = false;
+  }
+
+  private wakeWritable(): void {
+    this.parkedOnStall = false;
+    this.consecutiveStalls = 0;
+    if (this.draining) {
+      this.nudgedWhileDraining = true;
+      return;
+    }
+    this.scheduleAtMost(this.baseDelayMs);
   }
 
   private nextDelayMs(): number {

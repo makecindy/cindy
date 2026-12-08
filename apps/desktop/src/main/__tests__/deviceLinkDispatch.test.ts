@@ -3230,6 +3230,84 @@ describe('被控端订阅 registry + topic 转发', () => {
         }
       },
     );
+
+    it('驻停队列在 link-open 切到无进度回调传输且发送窗暂满时恢复有界轮询，窗口静默排空后自动送达', async () => {
+      vi.useFakeTimers();
+      diagnosticLog.warn.mockClear();
+      let hasProgress = true;
+      let queueDepth = 32;
+      const pushed: Array<{ dst: string; channel: string; payload: unknown }> = [];
+      let frameHandler: ((env: Envelope) => unknown | Promise<unknown>) | null = null;
+      const client = {
+        getStatus: () => 'online' as const,
+        onFrame: (cb: (env: Envelope) => unknown | Promise<unknown>) => {
+          frameHandler = cb;
+          return () => {};
+        },
+        onInboundPeerReleased: () => () => {},
+        onPeerSendProgress: () => () => {},
+        sendLinkAccept: vi.fn(),
+        closeLink: vi.fn(),
+        canSendPush: () => true,
+        hasReliableSendProgress: () => hasProgress,
+        getReliableSendQueueDepth: () => queueDepth,
+        sendPush: (dst: string, channel: string, payload: unknown) => {
+          pushed.push({ dst, channel, payload });
+        },
+        sendInvokeResult: vi.fn(),
+      };
+      const unbind = wireInboundDispatch(client as never);
+      const feed = (env: Envelope) => frameHandler?.(env);
+      try {
+        remoteControlEnabled = true;
+        feed(subFrame('ctrl-handoff', SUB, ['sessions'], 'HandoffPeer'));
+        pushed.length = 0;
+
+        tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-ho', phase: 'completed', compactDetail: 'done' });
+        tapWindowBroadcast('local-db:sessions:patched', { sessionId: 's-ho', patch: { title: 'handoff-title' } });
+
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(pushed).toEqual([]);
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-handoff')).toBe(1);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-handoff')).toBe(1);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-handoff')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-handoff')).toBe(false);
+
+        hasProgress = false;
+        feed({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id: 'open-agent-net-handoff',
+          src: 'ctrl-handoff',
+          payload: { controllerName: 'HandoffPeer', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0' },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pushed).toEqual([]);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-handoff')).toBe(true);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-handoff')).toBe(true);
+
+        queueDepth = 0;
+        await vi.advanceTimersByTimeAsync(5_500);
+        expect(pushed).toContainEqual({
+          dst: 'ctrl-handoff',
+          channel: SESSION_ACTIVITY_CHANNEL,
+          payload: { sessionId: 's-ho', phase: 'completed', compactDetail: 'done' },
+        });
+        expect(pushed).toContainEqual({
+          dst: 'ctrl-handoff',
+          channel: 'local-db:sessions:patched',
+          payload: { sessionId: 's-ho', patch: { title: 'handoff-title' } },
+        });
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-handoff')).toBe(0);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-handoff')).toBe(0);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-handoff')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-handoff')).toBe(false);
+        expect(diagnosticLog.warn).not.toHaveBeenCalled();
+      } finally {
+        unbind();
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('订阅 session:<id> → heavy 事件转发 + 横幅亮;纯 sessions 不亮横幅', () => {

@@ -179,4 +179,92 @@ describe('session patch backpressure', () => {
     expect(stalled.stage.take('only')).toEqual({ sessionId: 'only', patch: { title: 'taken' } });
     expect(stalled.stage.hasActiveTimer).toBe(false);
   });
+
+  it('resumes bounded polling on nudge when stall-parking eligibility is lost while still unwritable, then drains silently once writable', async () => {
+    let writable = false;
+    let canPark = true;
+    const send = vi.fn(async (_item: SessionPatch, _current: () => boolean) => {});
+    const stage = new SessionPatchStage(undefined, () => writable, send, vi.fn(), () => canPark);
+    stages.push(stage);
+
+    stage.enqueue({ sessionId: 'a', patch: { title: 'handoff' } });
+    expect(stage.hasActiveTimer).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(send).not.toHaveBeenCalled();
+    expect(stage.size).toBe(1);
+    expect(stage.hasActiveTimer).toBe(false);
+
+    stage.nudge();
+    expect(stage.hasActiveTimer).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(send).not.toHaveBeenCalled();
+    expect(stage.size).toBe(1);
+    expect(stage.hasActiveTimer).toBe(false);
+
+    canPark = false;
+    stage.nudge();
+    expect(stage.hasActiveTimer).toBe(true);
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(send).not.toHaveBeenCalled();
+    expect(stage.size).toBe(1);
+    expect(stage.hasActiveTimer).toBe(true);
+
+    writable = true;
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(send).toHaveBeenCalledExactlyOnceWith({ sessionId: 'a', patch: { title: 'handoff' } }, expect.any(Function));
+    expect(stage.size).toBe(0);
+    expect(stage.hasActiveTimer).toBe(false);
+  });
+
+  it('does not schedule timers when writable or canParkOnStall disposes a parked stage during nudge', async () => {
+    let disposeInWritable = false;
+    let disposeInCanPark = false;
+    const sendA = vi.fn(async (_item: SessionPatch, _current: () => boolean) => {});
+    let stageA!: SessionPatchStage;
+    stageA = new SessionPatchStage(
+      undefined,
+      () => {
+        if (disposeInWritable) stageA.dispose();
+        return false;
+      },
+      sendA,
+      vi.fn(),
+      () => true,
+    );
+    stages.push(stageA);
+    stageA.enqueue({ sessionId: 'a', patch: { title: 'gone-in-writable' } });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(stageA.hasActiveTimer).toBe(false);
+    disposeInWritable = true;
+    stageA.nudge();
+    expect(stageA.hasActiveTimer).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sendA).not.toHaveBeenCalled();
+
+    const sendB = vi.fn(async (_item: SessionPatch, _current: () => boolean) => {});
+    let stageB!: SessionPatchStage;
+    stageB = new SessionPatchStage(
+      undefined,
+      () => false,
+      sendB,
+      vi.fn(),
+      () => {
+        if (disposeInCanPark) {
+          stageB.dispose();
+          return false;
+        }
+        return true;
+      },
+    );
+    stages.push(stageB);
+    stageB.enqueue({ sessionId: 'b', patch: { title: 'gone-in-can-park' } });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(stageB.hasActiveTimer).toBe(false);
+    disposeInCanPark = true;
+    stageB.nudge();
+    expect(stageB.hasActiveTimer).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sendB).not.toHaveBeenCalled();
+  });
 });
