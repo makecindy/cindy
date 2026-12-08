@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { eq } from 'drizzle-orm';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -80,6 +81,13 @@ function manualTimers() {
         handle.fn();
       }
     },
+    flushDispatchTimeouts() {
+      for (const handle of [...due]) {
+        if (handle.delayMs < 120_000) continue;
+        due.delete(handle);
+        handle.fn();
+      }
+    },
   };
 }
 
@@ -88,6 +96,8 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
   const control = {
     online: true,
     unreadable: new Set<string>(),
+    ineligible: new Set<string>(),
+    onReceipt: (_sessionId: string) => {},
     outcomes: new Map<string, StartupResumeOutcome | 'lost-reply'>(),
     probeGate: null as Promise<void> | null,
     resumeGate: null as { entered: PromiseWithResolvers<void>; release: Promise<void> } | null,
@@ -107,9 +117,10 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
     async receipt(sessionId) {
       calls.receipt += 1;
       if (control.unreadable.has(sessionId)) throw new Error('receipt store unavailable');
+      control.onReceipt(sessionId);
       return store.get(sessionId) ?? null;
     },
-    async isEligible() { return true; },
+    async isEligible(sessionId) { return !control.ineligible.has(sessionId); },
     async isStopped() { return false; },
     async probeConnectivity() {
       calls.probe += 1;
@@ -138,12 +149,13 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
   const state = {
     scope: 'owner-a:1', held: false, holdGeneration: 0,
     heldSeen: Promise.withResolvers<void>(), patchSeen: Promise.withResolvers<void>(),
+    unreadableInterruption: new Set<string>(), publishFaults: new Set<string>(),
   };
   const timers = manualTimers();
   const patches: Array<{ sessionId: string; patch: Record<string, unknown> }> = [];
   const { dispatcher, calls, control } = testDispatcher(store);
-  const create = () => createStartupResumeCore({
-    ...hostStartupResumePorts({
+  const create = () => {
+    const ports = hostStartupResumePorts({
       dispatcher: null,
       profileDir: root,
       isHeld: () => {
@@ -152,16 +164,24 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
       },
       holdGeneration: () => state.holdGeneration,
       publish: (event) => {
+        if (state.publishFaults.has(event.sessionId)) throw new Error('session patch publish failed');
         patches.push(event);
         state.patchSeen.resolve();
       },
       log: quiet,
-    }),
-    dispatcher,
-    scope: () => state.scope,
-    setTimer: timers.setTimer,
-    clearTimer: timers.clearTimer,
-  });
+    });
+    return createStartupResumeCore({
+      ...ports,
+      readInterruption: async (sessionId) => {
+        if (state.unreadableInterruption.has(sessionId)) throw new Error('interruption row unreadable');
+        return ports.readInterruption(sessionId);
+      },
+      dispatcher,
+      scope: () => state.scope,
+      setTimer: timers.setTimer,
+      clearTimer: timers.clearTimer,
+    });
+  };
   return { state, timers, patches, calls, control, create };
 }
 
@@ -389,4 +409,78 @@ test('an unreadable receipt keeps the task hidden and undispatched until a later
   assert.deepEqual(await restarted.candidates(), []);
   assert.deepEqual(h.calls.resume, []);
   assert.equal(h.calls.models, 0);
+});
+
+test('a restored continuation whose interruption ends before its marker is read leaves no lasting pending marker', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'cleared-task', 1_000);
+  seed(client, 'kept-task', 2_000);
+  const store = new Map<string, StartupResumeReceipt>([
+    ['cleared-task', { kind: 'queued', id: 'queued-cleared' }],
+    ['kept-task', { kind: 'queued', id: 'queued-kept' }],
+  ]);
+  const h = harness(root, store);
+  h.control.onReceipt = (sessionId) => {
+    if (sessionId === 'cleared-task') client.drizzle.update(sessions).set({ lastTurnEndedAt: 1_000 }).where(eq(sessions.id, sessionId)).run();
+  };
+  const core = h.create();
+  core.start();
+
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+  assert.equal(core.receiptId('cleared-task'), 'queued-cleared');
+  assert.equal(core.isAutoContinuePending('cleared-task', 5_000), false);
+  assert.equal(core.isAutoContinuePending('kept-task', 2_000), true);
+  h.timers.flushDispatchTimeouts();
+  await h.state.patchSeen.promise;
+  assert.equal(core.isAutoContinuePending('kept-task', 2_000), false);
+  assert.deepEqual(h.patches, [{ type: 'session_changed', sessionId: 'kept-task', patch: { interruptedTurnStartedAt: 2_000, autoContinuePending: false } }]);
+  assert.deepEqual(h.calls.resume, []);
+});
+
+test('an unreadable interruption on one restored continuation leaves the others and the manual candidates intact', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'unreadable-marker-task', 1_000);
+  seed(client, 'restored-task', 2_000);
+  seed(client, 'manual-task', 3_000);
+  const store = new Map<string, StartupResumeReceipt>([
+    ['unreadable-marker-task', { kind: 'queued', id: 'queued-unreadable' }],
+    ['restored-task', { kind: 'queued', id: 'queued-restored' }],
+  ]);
+  const h = harness(root, store);
+  h.state.unreadableInterruption.add('unreadable-marker-task');
+  h.control.ineligible.add('manual-task');
+  const core = h.create();
+  core.start();
+
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+  assert.deepEqual(await core.candidates(), (await mainCandidates()).filter(row => row.sessionId === 'manual-task'));
+  assert.equal(core.receiptId('unreadable-marker-task'), 'queued-unreadable');
+  assert.equal(core.isAutoContinuePending('unreadable-marker-task', 1_000), false);
+  assert.equal(core.isAutoContinuePending('restored-task', 2_000), true);
+  h.timers.flushStagger();
+  await core.settled();
+  assert.deepEqual(h.calls.resume, []);
+});
+
+test('a failed session patch while restored markers settle still ends the decision', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'restored-task', 2_000);
+  seed(client, 'manual-task', 3_000);
+  const h = harness(root, new Map([['restored-task', { kind: 'queued', id: 'queued-restored' }]]));
+  h.state.publishFaults.add('manual-task');
+  h.control.ineligible.add('manual-task');
+  const core = h.create();
+  core.start();
+  assert.equal(core.isAutoContinuePending('manual-task', 3_000), true);
+
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  assert.deepEqual(await core.candidates(), (await mainCandidates()).filter(row => row.sessionId === 'manual-task'));
+  assert.equal(core.isAutoContinuePending('manual-task', 3_000), false);
+  assert.equal(core.isAutoContinuePending('restored-task', 2_000), true);
+  h.timers.flushDispatchTimeouts();
+  await h.state.patchSeen.promise;
+  assert.equal(core.isAutoContinuePending('restored-task', 2_000), false);
 });
