@@ -217,7 +217,8 @@ function markdownLinkLabels(source) {
       const tokenStart = i++;
       while (/[A-Za-z0-9_$]/.test(source[i] ?? '')) i++;
       const word = source.slice(tokenStart, i);
-      setToken(REGEX_PREFIX_KEYWORDS.has(word) ? 'keyword' : 'value', word);
+      const isMemberName = previousToken?.kind === 'member-access';
+      setToken(REGEX_PREFIX_KEYWORDS.has(word) && !isMemberName ? 'keyword' : 'value', word);
       continue;
     }
 
@@ -235,8 +236,13 @@ function markdownLinkLabels(source) {
       continue;
     }
 
-    if (ch === ')' || ch === ']' || ch === '}' || ch === '.') {
+    if (ch === ')' || ch === ']' || ch === '}') {
       setToken('value');
+      i++;
+      continue;
+    }
+    if (ch === '.') {
+      setToken('member-access');
       i++;
       continue;
     }
@@ -311,6 +317,11 @@ export function findBareColors(text) {
   const isWholeSource = (start, end) => start === firstContent && end === lastContent;
   const beforeContext = (index) => declarationContext(source, index);
   const afterContext = (index) => source.slice(index, Math.min(source.length, index + CONTEXT_WINDOW));
+  const followsCssSelectorBlock = (index) => {
+    let cursor = index;
+    while (/\s/.test(source[cursor] ?? '')) cursor++;
+    return source[cursor] === '{';
+  };
   const add = (value, index, end = index + value.length) => hits.push({ value, index, end });
   const linkLabels = markdownLinkLabels(source);
   let labelCursor = 0;
@@ -327,7 +338,7 @@ export function findBareColors(text) {
     // Prose PR numbers, URLs, HTML entities and CSS ID selectors are not colours.
     if (/(?:\bPR|\bissue|\bpull)\s*$/i.test(before)) continue;
     if (inMarkdownLinkLabel(match.index)) continue;
-    if (/^\s*\{/.test(after) || /(?:href|url)\s*[=(]\s*["']?$/i.test(before)) continue;
+    if (followsCssSelectorBlock(match.index + value.length) || /(?:href|url)\s*[=(]\s*["']?$/i.test(before)) continue;
     const literalStart = /["'`:=\[]\s*$/.test(before);
     const declaration = /\b(?:[\w-]*color|background(?:-[\w-]+)?|border(?:-[\w-]+)?|fill|stroke|(?:box|text)-shadow|boxShadow|textShadow|outline)\s*:\s*[^;{}\n]*$/i.test(before);
     const cssFunction = /\b(?:var|(?:repeating-)?(?:linear|radial|conic)-gradient|color-mix|(?:rgb|hsl)a?|drop-shadow)\([^;{}\n]*$/i.test(before);
@@ -365,4 +376,5 @@ export function findBareColors(text) {
 export function matchBareColors(text) {
   return findBareColors(text).map((hit) => hit.value);
 }
+
 
