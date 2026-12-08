@@ -1274,8 +1274,13 @@ export class AcpSession {
         this.logger?.warn('acp: agent advertised steering but does not handle it; later messages wait for the next turn');
         this.steeringOffered = false;
         this.refreshCapabilities();
+        throw error;
       }
-      throw error;
+      rollbackSteerIntent();
+      this.logger?.warn('acp: agent refused the steered message; it stays undelivered and waits for the next turn', {
+        code: error.code,
+      });
+      throw new Error(`${NO_ACTIVE_TURN_TO_STEER}: ${error.message}`);
     }
     switch (result.outcome) {
       case 'injected':

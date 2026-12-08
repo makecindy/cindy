@@ -1314,6 +1314,30 @@ describe('AcpSession same-turn steering', () => {
     await expect(session.steer({ type: 'user', content: 'hold on' })).resolves.toBeUndefined();
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
   });
+
+  it('hands a refused steer back for the next turn instead of failing the turn', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: steeringInit,
+        '_session/steering': () => {
+          throw Object.assign(new Error("Can't add this prompt to session sess-1: the running prompt is waiting for a permission or question answer"), { code: -32603 });
+        },
+      },
+    });
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const failure = await session.steer({ type: 'user', content: 'two' }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toMatch(/no active turn/i);
+    expect((failure as Error).message).toMatch(/waiting for a permission or question answer/);
+    expect(session.capabilities.sameTurnSteer.supported).toBe(true);
+    expect(agent.prompts).toHaveLength(1);
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+  });
 });
 
 describe('AcpSession native compaction (the agent\'s own /compact)', () => {
