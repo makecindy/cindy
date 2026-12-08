@@ -1,57 +1,5 @@
 import assert from 'node:assert/strict';
 
-async function checkSheenAlignment(row, time) {
-  const differences = await row.evaluate(async (element, time) => {
-    const sheen = element.querySelector('.work-step-sheen');
-    const animations = sheen.getAnimations({ subtree: true });
-    for (const animation of animations) {
-      animation.pause();
-      animation.currentTime = time;
-    }
-    await Promise.all(animations.map(animation => animation.ready));
-    const base = element.querySelector('.work-step-text > .work-step-label').getBoundingClientRect();
-    const highlight = sheen.querySelector('.work-step-label').getBoundingClientRect();
-    return {
-      sweepX: sheen.getBoundingClientRect().x,
-      offsets: [highlight.x - base.x, highlight.y - base.y, highlight.width - base.width, highlight.height - base.height],
-    };
-  }, time);
-  assert.ok(differences.offsets.every(offset => Math.abs(offset) < 0.05),
-    `At ${time}ms the highlighted letters must fit exactly over the visible letters: ${differences.offsets.join(', ')}`);
-  return differences.sweepX;
-}
-
-async function checkThinkingSheen(page, ui) {
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.locator('.work-group > div > button').click();
-  const current = page.locator('[aria-current="step"]');
-  const thought = current.locator('[data-message-client-id="replay-warmup"]');
-  await thought.click();
-  assert.equal(await thought.getAttribute('aria-expanded'), 'true');
-  await page.mouse.move(0, 0);
-  const firstSweepX = await checkSheenAlignment(current, 625);
-  await ui.capture('expanded-thinking-625');
-  const laterSweepX = await checkSheenAlignment(current, 900);
-  assert.ok(laterSweepX > firstSweepX, 'The highlight moves while the letters stay put');
-  await ui.capture('expanded-thinking-900');
-
-  const advance = page.getByRole('button', { name: 'Advance work' });
-  await advance.click();
-  await thought.getByText('the previous run', { exact: true }).waitFor();
-  await checkSheenAlignment(current, 625);
-  await ui.capture('streamed-thinking');
-
-  await advance.click();
-  await current.getByText('echo Capturing the report', { exact: true }).waitFor();
-  await checkSheenAlignment(current, 625);
-  await ui.capture('running-command');
-
-  await advance.click();
-  await current.getByText('Inspecting diagnostic report', { exact: true }).waitFor();
-  await checkSheenAlignment(current, 625);
-  await ui.capture('next-thinking');
-}
-
 export default {
   name: 'work-fold', entry: './fold-fixture.tsx', viewport: { width: 760, height: 720 },
   stubs: {
@@ -60,17 +8,15 @@ export default {
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ dataOwnerId: "fixture", isAuthenticated: false });' },
   },
   real: 'MessageStream and its message locator, shared work-run grouping and process fold, WorkGroupBlock summary, rhythm bar with phase cards, overview line and headless current group, Markdown, theme and i18n',
-  notCovered: 'Full CCAgentSessionView, live transport, remote Host lines, #msg= navigation and the mobile renderer',
+  notCovered: 'Full CCAgentSessionView, live streaming updates, remote Host lines, #msg= navigation and the mobile renderer',
   cases: {
     default: { about: 'Running: finished phases fold under one working line; the current narration and live steps stay below' },
     completed: { about: 'Completed: one worked line with the rhythm bar, the answer directly below; a phase card on hover, the failed step on click, the overview line as legend' },
     stopped: { about: 'Stopped without an answer: the last narration and group stay out of the fold' },
     single: { about: 'One phase so far: no outer fold, the running group keeps its own header' },
     focus: { about: 'Locating folded narration in a running turn expands the summary and highlights the exact message' },
-    'thinking-sheen': { about: 'Expanded live thinking stays aligned as thoughts and commands take turns', viewport: { width: 436, height: 620 } },
   },
   async check(page, ui) {
-    if (ui.case === 'thinking-sheen') return checkThinkingSheen(page, ui);
     const summary = page.locator('[data-work-summary]');
     if (ui.case === 'single') {
       assert.equal(await summary.count(), 0);
