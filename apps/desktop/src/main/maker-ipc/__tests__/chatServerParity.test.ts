@@ -758,20 +758,26 @@ describe('server group feature parity', () => {
       origin: 'user',
     };
     const continueOps: string[] = [];
+    let executionStatus: 'running' | 'stopping' = 'running';
     let holdNextPatch = false;
     let releaseHeldPatch: (() => void) | null = null;
+    let moveExecutionToStoppingOnPatch = false;
     let firstContinueReturnsActive = false;
     let firstContinueStarted: (() => void) | null = null;
     const base = fixture.handle.getMockImplementation()!;
     fixture.handle.mockImplementation((route, method, body) => {
       if (route === `/conversations/${roomId}/executions` && method === 'GET') {
-        return { body: [{ id: '90000000-0000-4000-8000-000000000099', source_message_id: msgId, status: 'running', plan_id: null }] };
+        return { body: [{ id: '90000000-0000-4000-8000-000000000099', source_message_id: msgId, status: executionStatus, plan_id: null }] };
       }
       if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'GET') {
         return { body: storedMessage };
       }
       if (route === `/conversations/${roomId}/messages/${msgId}` && method === 'PATCH') {
         storedMessage = { ...storedMessage, revision: storedMessage.revision + 1, content: (body as { content: typeof storedMessage.content }).content };
+        if (moveExecutionToStoppingOnPatch) {
+          moveExecutionToStoppingOnPatch = false;
+          executionStatus = 'stopping';
+        }
         const rev = storedMessage.revision;
         if (holdNextPatch) {
           holdNextPatch = false;
@@ -836,6 +842,43 @@ describe('server group feature parity', () => {
     const waitingEdit = await waitingEditPromise;
     expect(waitingEdit).toEqual({ ok: true, revision: 6, rerun: 'skipped' });
     expect(continueOps).toHaveLength(4);
+
+    releaseHeldPatch = null;
+    executionStatus = 'running';
+    holdNextPatch = true;
+    moveExecutionToStoppingOnPatch = true;
+    const delayedStoppingFirstPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v8 stopping transfer first', expectedRevision: 7, clientId: 'edit-transfer-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
+    expect(executionStatus).toBe('stopping');
+    const supersedingInheritsRerun = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v9 stopping transfer second', expectedRevision: 8, clientId: 'edit-transfer-2',
+    });
+    expect(supersedingInheritsRerun).toEqual({ ok: true, revision: 9, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(5);
+    releaseHeldPatch!();
+    const delayedStoppingFirst = await delayedStoppingFirstPromise;
+    expect(delayedStoppingFirst).toEqual({ ok: true, revision: 8, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(5);
+
+    releaseHeldPatch = null;
+    executionStatus = 'running';
+    holdNextPatch = true;
+    moveExecutionToStoppingOnPatch = true;
+    const delayedVetoFirstPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v10 veto first', expectedRevision: 9, clientId: 'edit-veto-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
+    const supersedingVeto = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v11 veto second', expectedRevision: 10, clientId: 'edit-veto-2', rerunIfActive: false,
+    });
+    expect(supersedingVeto).toEqual({ ok: true, revision: 11 });
+    expect(continueOps).toHaveLength(5);
+    releaseHeldPatch!();
+    const delayedVetoFirst = await delayedVetoFirstPromise;
+    expect(delayedVetoFirst).toEqual({ ok: true, revision: 10, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(5);
   });
 
   it('retries dispatch when interrupted by lock-wait SessionRestartInProgressError', async () => {

@@ -3208,8 +3208,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (!built.ok) return { ok: false, errorCode: built.errorCode };
         if (built.unchanged) return { ok: true, revision: currentRevision, unchanged: true };
         const hasLocalPlanning = planning.get(room)?.sourceMessageId === i.messageId;
+        const hasPendingMessageRerun = Array.from(pendingEditReruns.values()).some(
+          entry => entry.room === room && entry.messageId === i.messageId && entry.targetRevision === currentRevision,
+        );
         const shouldRerun = i.rerunIfActive !== false && (
           hasLocalPlanning
+          || hasPendingMessageRerun
           || await api<Execution[]>(`/conversations/${room}/executions`)
             .then(list => list.some(e => e.source_message_id === i.messageId && !e.plan_id && ['queued', 'running'].includes(e.status)))
             .catch(() => executionCore.hasActiveSource(room, i.messageId))
