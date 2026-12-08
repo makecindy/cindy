@@ -46,7 +46,14 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
   let held = false;
   let holdGeneration = 0;
   let authEpoch = 1;
-  let projectionWrites = 0;
+  let projectionRevision = 0;
+  const projectedNames: string[] = [];
+  let readback: ReturnType<typeof latch> | undefined;
+  const applyProfile = (value: typeof profile) => {
+    projectionRevision++;
+    projectedNames.push(value.name);
+    profile = value;
+  };
   let remoteName = profile.name;
   let remoteEmail: string | null = null;
   let stalledResponse: { method: string; headers: ReturnType<typeof Promise.withResolvers<void>>;
@@ -97,8 +104,15 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
       return;
     }
     if (method === 'GET' && url === '/api/me') {
+      const snapshot = membership();
+      const pending = readback;
+      if (pending) {
+        readback = undefined;
+        pending.reached.resolve();
+        await pending.release.promise;
+      }
       if (unavailableReadback) res.writeHead(503).end('{}');
-      else res.end(JSON.stringify({ membership: membership() }));
+      else res.end(JSON.stringify({ membership: snapshot }));
       return;
     }
     if (method === 'PATCH' && url === '/api/me/profile') {
@@ -133,7 +147,7 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
     if (held) throwIpcError('PRECONDITION_FAILED', 'Fixture profile is held');
   };
   const service = createHostProfile({
-    account: () => ({ ...profile, authEpoch, token: 'synthetic-profile-account',
+    account: () => ({ ...profile, authEpoch, profileRevision: projectionRevision, token: 'synthetic-profile-account',
       authBaseUrl: upstream, ossBaseUrl: upstream }),
     readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
     profileHoldGeneration: () => holdGeneration, assertWritable: gate,
@@ -146,10 +160,7 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
       if (init.method === 'PATCH') dispatched.push(JSON.parse(String(init.body)).displayName);
       return fetch(url, init);
     },
-    applyProfile(value: typeof profile) {
-      projectionWrites++;
-      profile = value;
-    },
+    applyProfile,
     invalidateAccount() { authEpoch++; },
   });
   const ctx = testAssemblyContext({ assertWritable: gate, profile: service });
@@ -219,7 +230,14 @@ async function fixture(t: TestContext, options: { loseReply?: boolean } = {}) {
     },
     setRemoteName(name: string, email: string | null = null) { remoteName = name; remoteEmail = email; },
     get: () => proxy.invoke(findHostIpcEntry('profile:get-state')!, []),
-    post, url, calls, puts, status: () => status, writes: () => projectionWrites,
+    post, url, calls, puts, status: () => status, writes: () => projectionRevision,
+    pauseReadback: () => readback = pause(),
+    async refreshProjection() {
+      const response = await fetch(upstream + '/api/me');
+      const { membership } = await response.json();
+      applyProfile({ id: membership.id, name: membership.displayName, avatar: membership.avatarUrl });
+    },
+    projectedNames,
     hold() { held = true; holdGeneration++; },
     unhold() { held = false; holdGeneration++; },
     switchAwayAndBack() {
@@ -474,6 +492,27 @@ test('readback after a disconnected PATCH reports the current server value', asy
   assert.deepEqual(await f.update(rename('Third')), { ok: true });
   assert.equal(f.remoteName(), 'Third');
   assert.deepEqual(f.calls, ['PATCH', 'GET', 'PATCH']);
+});
+
+test('an older profile read cannot replace or clear a newer auth projection', async t => {
+  const f = await fixture(t);
+  f.rejectPatchOnce();
+  await assert.rejects(f.update(rename('Unknown')), { code: 'RESULT_UNKNOWN' });
+
+  const old = f.pauseReadback();
+  const pending = f.get();
+  await old.reached.promise;
+  f.setRemoteName('Fresh');
+  await f.refreshProjection();
+  old.release.resolve();
+  assert.deepEqual(await pending, { name: 'Fresh', avatarUrl: null });
+  assert.deepEqual(f.projectedNames, ['Fresh']);
+
+  assert.deepEqual(await f.update(rename('Fresh')), { ok: true });
+  assert.deepEqual(await f.update(rename('Original')), { ok: true });
+  assert.deepEqual(f.dispatched, ['Unknown', 'Fresh', 'Original']);
+  assert.deepEqual(f.calls, ['PATCH', 'GET', 'GET', 'PATCH', 'PATCH']);
+  assert.equal(f.remoteName(), 'Original');
 });
 
 for (const email of ['account@example.invalid', null]) {

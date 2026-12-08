@@ -61,7 +61,8 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
   const savingRef = useRef(false);
   const exportingRef = useRef(false);
   const choosingRef = useRef(false);
-  const chooseGenerationRef = useRef(0);
+  const dialogGenerationRef = useRef(0);
+  const saveAttemptRef = useRef(0);
   const openRef = useRef(open);
   openRef.current = open;
   const draftRef = useRef<AvatarDraft>(avatarDraft);
@@ -121,7 +122,7 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
 
   useEffect(() => {
     if (!open) {
-      chooseGenerationRef.current += 1;
+      dialogGenerationRef.current += 1;
       choosingRef.current = false;
       releaseAll();
       return;
@@ -144,7 +145,7 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
 
   useEffect(
     () => () => {
-      chooseGenerationRef.current += 1;
+      dialogGenerationRef.current += 1;
       releaseAll();
     },
     [releaseAll],
@@ -163,9 +164,9 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
   const handleChooseAvatar = useCallback(async () => {
     if (choosingRef.current) return;
     choosingRef.current = true;
-    const generation = chooseGenerationRef.current;
+    const generation = dialogGenerationRef.current;
     const owner = getDataOwnerGeneration();
-    const isCurrent = () => generation === chooseGenerationRef.current && openRef.current
+    const isCurrent = () => generation === dialogGenerationRef.current && openRef.current
       && isDataOwnerGenerationCurrent(owner);
     try {
       const result = await window.electronAPI.profileChooseAvatar({
@@ -182,7 +183,7 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
     } catch {
       if (isCurrent()) toast.error(t('settings.userProfile.edit.avatarInvalid'));
     } finally {
-      if (generation === chooseGenerationRef.current) choosingRef.current = false;
+      if (generation === dialogGenerationRef.current) choosingRef.current = false;
     }
   }, [startCropSession, t]);
 
@@ -225,6 +226,10 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
     savingRef.current = true;
     setSaving(true);
     const owner = getDataOwnerGeneration();
+    const generation = dialogGenerationRef.current;
+    const attempt = ++saveAttemptRef.current;
+    const isCurrent = () => openRef.current && generation === dialogGenerationRef.current
+      && attempt === saveAttemptRef.current && isDataOwnerGenerationCurrent(owner);
     const trimmed = name.trim();
     const draft = draftRef.current;
     const avatar = draft.type === 'set'
@@ -233,14 +238,14 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
     try {
       if (avatarEditor) await avatarEditor.save(avatar);
       else await window.electronAPI.profileUpdate({ name: trimmed === '' ? null : trimmed, avatar });
-      if (isDataOwnerGenerationCurrent(owner)) onOpenChange(false);
+      if (isCurrent()) onOpenChange(false);
     } catch (error) {
-      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!isCurrent()) return;
       if (!avatarEditor && extractIpcError(error)?.code === 'RESULT_UNKNOWN') {
-        const current = await window.electronAPI.profileGetState().catch(() => null);
-        if (!isDataOwnerGenerationCurrent(owner) || !openRef.current) return;
-        if (current) setState(current);
         toast.error(t('settings.ghosts.remote.settingsWriteUnconfirmed'));
+        void window.electronAPI.profileGetState().then(current => {
+          if (isCurrent()) setState(current);
+        }).catch(() => undefined);
         return;
       }
       toast.error(t('settings.userProfile.edit.saveFailed'));
@@ -262,6 +267,7 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
       if (!exportingRef.current) leaveCrop();
       return;
     }
+    dialogGenerationRef.current += 1;
     onOpenChange(false);
   };
 

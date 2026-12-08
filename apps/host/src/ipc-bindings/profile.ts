@@ -12,6 +12,7 @@ import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields } from 
 
 type Account = {
   authEpoch: number;
+  profileRevision: number;
   id: string;
   name: string;
   avatar: string | null;
@@ -131,14 +132,17 @@ export function createHostProfile(ports: HostProfilePorts) {
       const latest = current();
       signal.throwIfAborted();
       if (!pendingReadback.has(account.id)) return latest;
-      const check = () => { signal.throwIfAborted(); current(); };
+      let revisionAtRead = latest.profileRevision;
       let membership: AuthMembership | undefined;
       try {
         const response = await fetchProfile(latest.authBaseUrl + '/api/me', {
           method: 'GET',
           headers: { Authorization: 'Bearer ' + latest.token },
           cache: 'no-store',
-        }, signal, check);
+        }, signal, () => {
+          signal.throwIfAborted();
+          revisionAtRead = current().profileRevision;
+        });
         if (response.ok) {
           const body = await response.json();
           const parsed = membershipSchema.safeParse(body?.membership);
@@ -146,8 +150,9 @@ export function createHostProfile(ports: HostProfilePorts) {
         }
       } catch {
       }
-      check();
-      if (!membership) return current();
+      signal.throwIfAborted();
+      const projection = current();
+      if (!membership || projection.profileRevision !== revisionAtRead) return projection;
       ports.applyProfile(mapMembershipToAuthUser(membership));
       pendingReadback.delete(account.id);
       return current();

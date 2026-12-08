@@ -62,7 +62,7 @@ test('owner storage closes only after retained auxiliary usage has settled', asy
 });
 const functions = [];
 function visit(node) {
-  if (ts.isFunctionDeclaration(node) && ['ensureRuntime', 'resolveAccountUser'].includes(node.name?.text)) {
+  if (ts.isFunctionDeclaration(node) && ['ensureRuntime', 'resolveAccountUser', 'setAccountUser'].includes(node.name?.text)) {
     functions.push(node.getText(source).replaceAll('import.meta.url', "'file:///test/main.ts'"));
   } else if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'validateTaskConfig') {
     functions.push(`const validatePluginTaskConfig = ${node.initializer.getText(source)};`);
@@ -72,6 +72,7 @@ visit(source);
 const compiled = ts.transpileModule(`
 let activeOwner = null, runtimeLease = null, currentSessionToken = null, accountUser = null, currentDeviceId = null, remoteIdentityReady = false;
 let closeStorage = null, sessionStorage = null;
+let accountProfileRevision = 0;
 let account = { authenticated: false, realm: 'global' };
 const runtime = { owner: null };
 ${functions.join('\n')}
@@ -406,7 +407,7 @@ test('startup refuses an unknown identity before sleeping past the retry budget'
 });
 
 const renewalSource = ['refreshAuthSession', 'clearAuthRefreshTimer', 'scheduleAuthRefresh', 'deferAuthRefresh',
-  'armAuthRefreshTimer', 'performAuthRefresh', 'endAuthRefreshes', 'resolveAccountUser'];
+  'armAuthRefreshTimer', 'performAuthRefresh', 'endAuthRefreshes', 'resolveAccountUser', 'setAccountUser'];
 const renewalConstants = ['MAX_TIMER_DELAY_MS', 'DUE_ACCESS_TOKEN_RENEWAL_DELAY_MS'];
 const renewalParts = [];
 (function visitRenewal(node) {
@@ -418,6 +419,7 @@ const renewalParts = [];
 if (renewalParts.length !== renewalSource.length + renewalConstants.length) throw new Error('a renewal function is missing from main.ts');
 const renewalCompiled = ts.transpileModule(`
 let currentSessionToken = null, accountUser = null, currentDeviceId = null, remoteIdentityReady = false;
+let accountProfileRevision = 0;
 let account = { authenticated: true, realm: 'global' };
 const runtime = { owner: null };
 let refreshTimer = null, authClosed = false, authRefreshFlight = null, authRefreshEpoch = 0;

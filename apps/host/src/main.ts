@@ -750,6 +750,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
 async function resolveAccountUser(
   expectedOwner: string | null = runtime.owner,
   expectedRefreshEpoch?: number,
+  beforeGetMe?: () => void,
 ): Promise<AccountUser | null> {
   const isStaleEpoch = () => expectedRefreshEpoch !== undefined && (authClosed || expectedRefreshEpoch !== authRefreshEpoch);
   const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
@@ -774,6 +775,7 @@ async function resolveAccountUser(
     buildRegion: hostPackageRegion(),
   });
   if (isStaleEpoch()) return null;
+  beforeGetMe?.();
   const me = await client.getMe(sessionToken);
   if (isStaleEpoch()) return null;
   const membership = me?.membership;
@@ -798,6 +800,12 @@ async function resolveAccountUser(
 }
 
 let accountUser: AccountUser | null = null;
+let accountProfileRevision = 0;
+
+function setAccountUser(user: AccountUser | null): void {
+  accountUser = user;
+  accountProfileRevision++;
+}
 let currentSessionToken: string | null = null;
 let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
@@ -975,14 +983,16 @@ function armAuthRefreshTimer(epoch: number, delay: number): void {
 }
 async function performAuthRefresh(): Promise<boolean> {
   const epoch = authRefreshEpoch;
-  const profileAtStart = accountUser;
+  let profileRevisionAtRead = accountProfileRevision;
   try {
-    const user = await resolveAccountUser(runtime.owner, epoch);
+    const user = await resolveAccountUser(runtime.owner, epoch, () => {
+      profileRevisionAtRead = accountProfileRevision;
+    });
     if (authClosed || epoch !== authRefreshEpoch) return false;
     if (user) {
-      accountUser = accountUser?.id === user.id && accountUser !== profileAtStart
+      setAccountUser(accountUser?.id === user.id && accountProfileRevision !== profileRevisionAtRead
         ? { ...user, name: accountUser.name, avatar: accountUser.avatar }
-        : user;
+        : user);
       account = { authenticated: true, realm: account.realm ?? resolveHostRegion() };
       eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
       scheduleAuthRefresh(epoch);
@@ -1201,7 +1211,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     if (state.authenticated) {
       const user = await resolveAccountUser(ownerId);
       if (!user) throw new Error('Unable to verify the signed-in Host account');
-      accountUser = user;
+      setAccountUser(user);
       account = { authenticated: true, realm: state.realm };
     }
   }
@@ -2875,13 +2885,14 @@ const hostProfile = createHostProfile({
   account() {
     if (!account.authenticated || !accountUser || !currentSessionToken || authClosed || shuttingDown) return null;
     const endpoints = readAuthEndpoints(account.realm === 'cn' ? 'cn' : account.realm === 'global' ? 'global' : resolveHostRegion());
-    return { authEpoch: authRefreshEpoch, id: accountUser.id, name: accountUser.name, avatar: accountUser.avatar,
+    return { authEpoch: authRefreshEpoch, profileRevision: accountProfileRevision,
+      id: accountUser.id, name: accountUser.name, avatar: accountUser.avatar,
       token: currentSessionToken, authBaseUrl: endpoints.authApiBaseUrl, ossBaseUrl: endpoints.ossApiBaseUrl };
   },
   fetch: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
   applyProfile({ id, name, avatar }) {
     if (!accountUser || accountUser.id !== id) return;
-    accountUser = { ...accountUser, name, avatar };
+    setAccountUser({ ...accountUser, name, avatar });
     eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
   },
   invalidateAccount: () => { void invalidateHostSession('account-unavailable'); },
@@ -4033,7 +4044,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     closeStorage = null;
     sessionStorage = null;
     activeOwner = null;
-    accountUser = null;
+    setAccountUser(null);
     currentSessionToken = null;
     currentDeviceId = null;
     claudeState = null;
@@ -4170,7 +4181,7 @@ const accountSwitcher = createHostAccountSwitcher({
     currentSessionToken = pair.accessToken;
     currentDeviceId = getOrCreateHostDeviceId(resolveHostDataDir());
     remoteIdentityReady = true;
-    accountUser = { ...mapMembershipToAuthUser(pair.membership), orgSlug: decodeAccessTokenOrgSlug(pair.accessToken) };
+    setAccountUser({ ...mapMembershipToAuthUser(pair.membership), orgSlug: decodeAccessTokenOrgSlug(pair.accessToken) });
     account = { authenticated: true, realm };
     await ensureRuntime(ownerId);
     startDeviceLink();
@@ -5305,7 +5316,7 @@ server.listen(PORT, '127.0.0.1', () => {
     }
     owner = resolved.ownerId;
     if (resolved.mode === 'session') {
-      accountUser = resolved.user;
+      setAccountUser(resolved.user);
       account = { authenticated: true, realm: resolved.realm };
     }
     await ensureRuntime(owner);

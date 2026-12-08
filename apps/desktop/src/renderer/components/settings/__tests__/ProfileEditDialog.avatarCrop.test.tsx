@@ -247,6 +247,41 @@ describe('ProfileEditDialog 头像调整', () => {
     expect(api.profileUpdate).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['close', 'save'])('allows %s while a readback is pending and ignores the old response', async action => {
+    const { onOpenChange, rerender } = renderDialog();
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Draft' } });
+    const read = Promise.withResolvers<{ name: string; avatarUrl: string }>();
+    api.profileUpdate.mockRejectedValueOnce(new Error('[RESULT_UNKNOWN] no receipt'));
+    api.profileGetState.mockReturnValueOnce(read.promise);
+    const save = screen.getByRole('button', { name: 'settings.userProfile.edit.save' });
+    fireEvent.click(save);
+    await waitFor(() => expect(api.profileGetState).toHaveBeenCalledTimes(2));
+
+    const secondSave = Promise.withResolvers<{ ok: true }>();
+    try {
+      if (action === 'close') {
+        fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.cancel' }));
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+        rerender(<ProfileEditDialog open={false} onOpenChange={onOpenChange} />);
+        api.profileGetState.mockResolvedValueOnce({ name: 'Reopened', avatarUrl: 'https://cdn.example/fresh.png' });
+        rerender(<ProfileEditDialog open onOpenChange={onOpenChange} />);
+        await waitFor(() => expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Reopened'));
+      } else {
+        api.profileUpdate.mockReturnValueOnce(secondSave.promise);
+        fireEvent.click(save);
+        expect(api.profileUpdate).toHaveBeenCalledTimes(2);
+      }
+      await act(async () => { read.resolve({ name: 'Old', avatarUrl: 'https://cdn.example/stale.png' }); });
+      expect(screen.getByRole('img').getAttribute('src')).toBe(action === 'close'
+        ? 'https://cdn.example/fresh.png' : 'https://cdn.example/old.png');
+    } finally {
+      await act(async () => {
+        read.resolve({ name: 'Old', avatarUrl: 'https://cdn.example/stale.png' });
+        secondSave.resolve({ ok: true });
+      });
+    }
+  });
+
   it('保存失败保留调整结果,可继续调整(沿用上次构图)或直接重试', async () => {
     const { onOpenChange } = renderDialog();
     const stage = await chooseImage();
