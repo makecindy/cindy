@@ -42,6 +42,7 @@ type Request = {
   github: GithubTokenReadResult;
   gitlab: ReadonlyMap<string, GlabTokenResult>;
   gitlabChecks: ReadonlyMap<string, () => boolean>;
+  gitlabPluginDigests: ReadonlyMap<string, string>;
   cacheKey: string;
   refresh: boolean;
 };
@@ -78,35 +79,75 @@ export function createHostPullRequestReader(deps: {
     request.scope.check();
     return request;
   }
-  const gitlabTokens = createGitlabTokenChain({
-    glab: createGlabCliTokenSource(),
-    pluginToken: () => null,
-  });
+  type GitlabTokenEntry = {
+    chain: ReturnType<typeof createGitlabTokenChain>;
+    rejectedPluginDigest: string | null;
+  };
+  const gitlabChains = new Map<string, GitlabTokenEntry>();
+  const gitlabChainKey = (scopeKey: string, host: string) => digest([scopeKey, host.toLowerCase()]);
+  function gitlabChain(scopeKey: string, host: string): GitlabTokenEntry {
+    const key = gitlabChainKey(scopeKey, host);
+    const entry = gitlabChains.get(key) ?? {
+      chain: createGitlabTokenChain({
+        glab: createGlabCliTokenSource(),
+        pluginToken: () => null,
+      }),
+      rejectedPluginDigest: null,
+    };
+    gitlabChains.delete(key);
+    gitlabChains.set(key, entry);
+    if (gitlabChains.size > 64) gitlabChains.delete(gitlabChains.keys().next().value!);
+    return entry;
+  }
   const transport = new GithubReadTransport((url, init) => active().scope.fetchGithub(url, init));
   const transportScope = (token: string) => digest([active().scope.key, token]);
   async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>) {
     const scope = deps.capture(ctx, github);
     const gitlabChecks = new Map<string, () => boolean>();
+    const gitlabPluginDigests = new Map<string, string>();
     let reader: GitlabCredentialReader | null | undefined;
-    const readPluginToken = (host: string) => {
+    const readPluginCredential = (host: string): { raw: string; token: string; isCurrent: () => boolean } | null => {
       if (reader === undefined) reader = deps.captureGitlabCredentialReader?.() ?? null;
       const credential = reader?.(host);
-      const token = credential?.token ?? deps.readGitlabToken?.(host);
-      if (!token?.trim()) return null;
-      const isCurrent = credential?.isCurrent ?? (() => deps.readGitlabToken?.(host) === token);
-      gitlabChecks.set(host, isCurrent);
-      addHostIpcReplyCheck(ctx, isCurrent);
-      return token;
+      const raw = credential?.token ?? deps.readGitlabToken?.(host);
+      const token = raw?.trim();
+      if (!raw || !token) return null;
+      const isCurrent = credential?.isCurrent ?? (() => deps.readGitlabToken?.(host) === raw);
+      return { raw, token, isCurrent };
     };
     const [token, gitlab] = await Promise.all([
       github ? scope.readToken() : noGithubToken,
-      Promise.all(hosts.map(async host => [host, await gitlabTokens.readTokenDetailed(host, readPluginToken)] as const)),
+      Promise.all(hosts.map(async host => {
+        const normalizedHost = host.toLowerCase();
+        const entry = gitlabChain(scope.key, normalizedHost);
+        const credential = readPluginCredential(host);
+        const credentialDigest = credential ? digest(credential.token) : null;
+        if (refresh || (entry.rejectedPluginDigest !== null && credentialDigest !== entry.rejectedPluginDigest)) {
+          entry.rejectedPluginDigest = null;
+          entry.chain.invalidateNegativeCache();
+        }
+        let usedPlugin = false;
+        const result = await entry.chain.readTokenDetailed(host, () => {
+          if (!credential) return null;
+          usedPlugin = true;
+          gitlabChecks.set(host, credential.isCurrent);
+          addHostIpcReplyCheck(ctx, credential.isCurrent);
+          return credential.raw;
+        });
+        if (usedPlugin && credentialDigest && result.ok) {
+          gitlabPluginDigests.set(normalizedHost, credentialDigest);
+        }
+        return [host, result] as const;
+      })),
     ]);
     ctx.signal.throwIfAborted();
     scope.checkGithub();
     const cacheKey = digest([scope.key, token.ok ? token.token : token.reason,
       gitlab.map(([host, read]) => [host, read.ok ? read.token : read.reason])]);
-    const result = await requests.run({ scope, github: token, gitlab: new Map(gitlab), gitlabChecks, cacheKey, refresh }, work);
+    const result = await requests.run(
+      { scope, github: token, gitlab: new Map(gitlab), gitlabChecks, gitlabPluginDigests, cacheKey, refresh },
+      work,
+    );
     ctx.signal.throwIfAborted();
     scope.checkGithub();
     if ([...gitlabChecks.values()].some(isCurrent => !isCurrent())) throw new HostIpcOwnerScopeChangedError();
@@ -137,7 +178,15 @@ export function createHostPullRequestReader(deps: {
     const service = statusServices.get(cacheKey) ?? new PrStatusService({
       readToken: async () => active().github,
       readGitlabToken: async host => active().gitlab.get(host) ?? noGitlabToken,
-      rejectGitlabToken: host => { active(); gitlabTokens.rejectToken(host); },
+      rejectGitlabToken: host => {
+        const request = active();
+        const normalizedHost = host.toLowerCase();
+        const entry = gitlabChains.get(gitlabChainKey(request.scope.key, normalizedHost));
+        if (!entry) return;
+        entry.chain.rejectToken(normalizedHost);
+        const pluginDigest = request.gitlabPluginDigests.get(normalizedHost);
+        if (pluginDigest) entry.rejectedPluginDigest = pluginDigest;
+      },
       fetchGitlab: (token, q, signal) => {
         const { scope, gitlabChecks } = active();
         return fetchGitlabMrStatus(token, q, scope.fetchGitlab(`https://${q.host}`, signal, gitlabChecks.get(q.host!)));
