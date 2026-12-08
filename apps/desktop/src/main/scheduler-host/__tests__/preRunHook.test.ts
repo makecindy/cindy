@@ -38,6 +38,7 @@ import {
   executePreRunHook,
   findShellSyntaxError,
   formatPreRunHookFailure,
+  resolveHookNodeEnv,
   resolvePreRunHookTimeoutMs,
   type PreRunHookStdinPayload,
 } from '../pre-run-hook';
@@ -428,6 +429,56 @@ describe('resolveHookCommand(xdt-node 前缀解析)', () => {
       });
       expect(result.decision).toBe('skip');
       expect(result.exitCode).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('CINDY_NEXT_CHECK_AT, CINDY_PR_WEBHOOK_HEALTHY and fallback Node PATH', () => {
+  it('parses CINDY_NEXT_CHECK_AT on skip (clamped to 24h) and injects CINDY_PR_WEBHOOK_HEALTHY=1', async () => {
+    const targetTs = Date.now() + 3 * 3_600_000;
+    const result = await executePreRunHook({
+      command: `node -e "const fs=require('fs'); const s=JSON.parse(fs.readFileSync(0,'utf8')); if (process.env.CINDY_PR_WEBHOOK_HEALTHY==='1' && s.webhookHealthy===true) { console.log('CINDY_NEXT_CHECK_AT=${targetTs}'); console.log('CINDY_PRECHECK_OK'); process.exit(2); } process.exit(1);"`,
+      stdinPayload: { ...payload, webhookHealthy: true },
+    });
+    expect(result.decision).toBe('skip');
+    expect(result.checkSucceeded).toBe(true);
+    expect(result.nextCheckAt).toBe(targetTs);
+
+    const farFuture = Date.now() + 96 * 3_600_000;
+    const clamped = await executePreRunHook({
+      command: `node -e "console.log('CINDY_NEXT_CHECK_AT=${farFuture}'); process.exit(2);"`,
+      stdinPayload: payload,
+    });
+    expect(clamped.decision).toBe('skip');
+    expect(clamped.nextCheckAt).toBeDefined();
+    expect(clamped.nextCheckAt!).toBeLessThanOrEqual(Date.now() + 24 * 3_600_000 + 5_000);
+  });
+
+  it('resolveHookNodeEnv appends fallback Node dir to PATH only when node is absent from PATH', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'hook-node-fallback-'));
+    try {
+      const binName = process.platform === 'win32' ? 'node.exe' : 'node';
+      writeFileSync(path.join(dir, binName), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const missingEnv: NodeJS.ProcessEnv = { PATH: '/nonexistent-dir-cindy-test' };
+      const resolved = await resolveHookNodeEnv(missingEnv, {
+        fallbackDirs: [dir],
+        webhookHealthy: true,
+        skipCache: true,
+      });
+      expect(resolved.executable).toBe(path.join(dir, binName));
+      expect(resolved.env.PATH).toBe(`/nonexistent-dir-cindy-test${path.delimiter}${dir}`);
+      expect(resolved.env.CINDY_PR_WEBHOOK_HEALTHY).toBe('1');
+
+      const existingEnv: NodeJS.ProcessEnv = { PATH: dir };
+      const preserved = await resolveHookNodeEnv(existingEnv, {
+        fallbackDirs: ['/should-not-be-used'],
+        skipCache: true,
+      });
+      expect(preserved.executable).toBe(path.join(dir, binName));
+      expect(preserved.env.PATH).toBe(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

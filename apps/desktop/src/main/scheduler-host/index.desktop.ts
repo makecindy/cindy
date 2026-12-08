@@ -76,10 +76,10 @@ import {
   readScheduledTargetStatus,
 } from './quietRunArchive.desktop.js';
 import { createLogger } from '../logger';
-import type { ScheduleRunner } from '@cindy/maker-scheduler';
+import { isGithubPrTriggerUrl, schedulePrTriggers, type Schedule, type ScheduleRunner } from '@cindy/maker-scheduler';
 import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
 import { companionHomes } from '../companion-cloud/homes.js';
-import { startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
+import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
 import { QUIT_RESWEEP_BUDGET_MS } from '../quit-budget.js';
@@ -93,6 +93,13 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
 const quietRunLog = createLogger('scheduler-host');
 
 let residentSupervisor: ResidentSupervisor | null = null;
+function isSchedulePrWebhookHealthy(schedule: Schedule): boolean {
+  const triggers = schedulePrTriggers(schedule).filter((rule) => isGithubPrTriggerUrl(rule.url));
+  if (triggers.length === 0) return false;
+  const webhookHost = getScheduleWebhookHost();
+  if (!webhookHost) return false;
+  return triggers.every((rule) => webhookHost.githubEventsHealthy(rule.url));
+}
 
 const desktop = createSchedulerHost<StartSchedulerDeps>({
   createStorage: getDb => new DrizzleScheduleStorage(getDb),
@@ -123,6 +130,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       logger: deps.logger,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
       resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
+      isPrWebhookHealthy: isSchedulePrWebhookHealthy,
       beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
       readAutoReviewHistory: async (sessionId) => {
         await drainPersistQueue();
@@ -225,6 +233,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       getDb: deps.getDb,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
       resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
+      isPrWebhookHealthy: isSchedulePrWebhookHealthy,
     });
     return { notifier, promptRunner, scriptRunner };
   },

@@ -39,6 +39,7 @@ export interface FireContext {
   onPreRunHookCompleted?: (
     result: PreRunHookRunResult,
   ) => Promise<PreRunHookCompletionOutcome | void> | PreRunHookCompletionOutcome | void;
+  acquireExecutionSlot?: () => boolean;
   onQueueWaitStart?: () => void;
   endQueueWait?: (reclaimSlot: boolean) => boolean;
   onRunnerNotified?: (kind: 'success' | 'failure') => void;
@@ -55,6 +56,7 @@ export interface FireResult {
   deferReason?: string;
   skipped?: boolean;
   quiet?: boolean;
+  nextCheckAt?: number;
 }
 
 export interface ResidentExecutorEnsureInput {
