@@ -12867,7 +12867,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   primary label={t('session.screen.retry')} onPress={() => retryStoredOutboxItem(clientId)}
                   testID="session.creationFailure.retry" /> : null;
                 if (dismissedCancellation === clientId) return retry;
-                return <ErrorNotice message={t(cancellingCreation.creation?.worktree ? 'session.new.worktreeCleanupPending' : 'session.screen.deleteUnconfirmed')}
+                const message = t(cancellingCreation.creation?.worktree ? 'session.new.worktreeCleanupPending' : 'session.screen.deleteUnconfirmed');
+                const reason = cancellingCreation.state === 'failed' ? humanizeOutboxFailureError(cancellingCreation.error, deviceName) : null;
+                return <ErrorNotice message={message} description={reason && reason !== message ? reason : undefined}
                   dismissLabel={t('session.tail.dismissNotice')} onDismiss={() => setDismissedCancellation(clientId)}
                   testID="session.creationCancellationPending" actions={retry} />;
               })()}

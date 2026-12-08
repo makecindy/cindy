@@ -30,8 +30,10 @@ export function classifyError(input: ClassifyInput): WorktreeError {
   const stderr = input.stderr ?? '';
   const errno = getErrno(input.cause);
 
-  if (errno?.code === 'EEXIST' && errno.syscall === 'mkdir' && errno.path
-    && path.basename(errno.path) === MANAGED_WORKTREE_DIR_NAME) {
+  if (typeof errno?.path === 'string' && (
+    (errno.code === 'EEXIST' && errno.syscall === 'mkdir' && path.basename(errno.path) === MANAGED_WORKTREE_DIR_NAME)
+    || (errno.code === 'ENOTDIR' && errno.syscall === 'realpath' && path.basename(path.dirname(errno.path)) === MANAGED_WORKTREE_DIR_NAME)
+  )) {
     return { kind: 'unknown', message: `项目中的 ${MANAGED_WORKTREE_DIR_NAME} 已被占用，无法创建工作树目录` };
   }
 
