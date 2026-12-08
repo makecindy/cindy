@@ -696,6 +696,10 @@ export function ErrorBanner({
             ? 'chat.errorBanner.networkUnreachable'
             : 'chat.errorBanner.networkUnreachableNoRetry',
         );
+  } else if (errorReasonI18nKey === 'chat.errorBanner.upstreamServerError') {
+    displayError = externalProviderName
+      ? t('chat.errorBanner.upstreamServerErrorWithProvider', { provider: externalProviderName })
+      : t('chat.errorBanner.upstreamServerError');
   } else if (upstreamStatusError) {
     displayError = externalProviderName
       ? t('chat.errorBanner.upstreamStatusErrorWithProvider', {
