@@ -1,5 +1,5 @@
 export type ComposerVoiceShortcutEvent =
-  | { phase: 'down' | 'cancel' }
+  | { phase: 'down' | 'cancel' | 'interrupt' }
   | { phase: 'up'; duration: number };
 
 export interface ComposerKeyboardVoiceActions {
@@ -54,9 +54,9 @@ export function createComposerKeyboardVoice() {
         stopWhenReady = false;
         owned = false;
       });
-    } else if (held && event.phase === 'up') {
+    } else if (held && (event.phase === 'up' || event.phase === 'interrupt')) {
       held = false;
-      if (owned && event.duration >= 450) stop(actions);
+      if (owned && (event.phase === 'interrupt' || event.duration >= 450)) stop(actions);
       else owned = false;
     }
   };

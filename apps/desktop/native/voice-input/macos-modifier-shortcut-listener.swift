@@ -51,21 +51,28 @@ enum RegisteredHotKey {
   static var active = false
   static let shortcutModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
   static var requiredModifiers: NSEvent.ModifierFlags = []
-  static var modifierTimer: Timer?
+  static var keyDownCountAtPress: UInt32 = 0
+  static var shortcutTimer: Timer?
+
+  static var keyDownCount: UInt32 {
+    CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+  }
 
   static func update(down next: Bool) {
     guard keyDown != next else { return }
     keyDown = next
     guard next else {
-      release(cancelled: hasExtraModifiers)
+      release(cancelled: keyDownCount != keyDownCountAtPress || hasExtraModifiers)
       return
     }
+    keyDownCountAtPress = keyDownCount
     active = true
     emitJson(["type": "hotkey", "down": true])
-    modifierTimer = Timer.scheduledTimer(withTimeInterval: 0.012, repeats: true) { _ in
+    shortcutTimer = Timer.scheduledTimer(withTimeInterval: 0.012, repeats: true) { _ in
       let modifiers = NSEvent.modifierFlags.intersection(shortcutModifiers)
-      if modifiers != requiredModifiers {
-        release(cancelled: !modifiers.isSubset(of: requiredModifiers))
+      let extraKeyDown = keyDownCount != keyDownCountAtPress
+      if extraKeyDown || modifiers != requiredModifiers {
+        release(cancelled: extraKeyDown || !modifiers.isSubset(of: requiredModifiers))
       }
     }
   }
@@ -77,8 +84,8 @@ enum RegisteredHotKey {
   static func release(cancelled: Bool) {
     guard active else { return }
     active = false
-    modifierTimer?.invalidate()
-    modifierTimer = nil
+    shortcutTimer?.invalidate()
+    shortcutTimer = nil
     emitJson(["type": "hotkey", "down": false, "cancelled": cancelled])
   }
 

@@ -19,6 +19,7 @@ function recorder() {
     actions, ready: async () => { finishStartup(); await Promise.resolve(); },
     down: () => handle({ phase: 'down' }, actions),
     up: (duration: number) => handle({ phase: 'up', duration }, actions),
+    interrupt: () => handle({ phase: 'interrupt' }, actions),
     cancel: () => handle({ phase: 'cancel' }, actions),
   };
 }
@@ -56,6 +57,19 @@ describe('external composer keyboard voice', () => {
     voice.up(500);
     await voice.ready();
     expect(voice.actions.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('finishes once on an extra key even before the hold threshold (ready=%s)', async ready => {
+    const voice = recorder();
+    voice.down();
+    if (ready) await voice.ready();
+    voice.interrupt();
+    voice.up(25);
+    if (!ready) await voice.ready();
+    expect(voice.actions.start).toHaveBeenCalledTimes(1);
+    expect(voice.actions.stop).toHaveBeenCalledTimes(1);
+    expect(voice.actions.cancel).not.toHaveBeenCalled();
+    expect(voice.actions.active()).toBe(false);
   });
 
   it('stops an active hold immediately and cancels a pending start on focus loss', async () => {

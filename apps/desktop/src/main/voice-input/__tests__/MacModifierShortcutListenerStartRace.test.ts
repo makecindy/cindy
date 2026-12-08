@@ -290,7 +290,11 @@ describe('MacModifierShortcutListener start race', () => {
       vi.advanceTimersByTime(450);
       emit({ type: 'hotkey', down: true });
       emit({ type: 'hotkey', down: false });
-      expect(onTrigger.mock.calls.flat()).toEqual(['start', 'tap', 'start', 'end', 'start', 'end']);
+      emit({ type: 'hotkey', down: true });
+      vi.advanceTimersByTime(500);
+      emit({ type: 'hotkey', down: false, cancelled: true });
+      emit({ type: 'hotkey', down: false });
+      expect(onTrigger.mock.calls.flat()).toEqual(['start', 'tap', 'start', 'end', 'start', 'end', 'start', 'end']);
     } finally {
       listener.stop();
       vi.useRealTimers();

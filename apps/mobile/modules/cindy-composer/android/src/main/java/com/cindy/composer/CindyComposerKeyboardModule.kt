@@ -25,6 +25,7 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
   private val onVoiceShortcut by EventDispatcher()
   private var startedAt: Long? = null
   private var spaceDevice: Int? = null
+  private val extraKeys = mutableSetOf<Pair<Int, Int>>()
   var shortcutEnabled = false
     set(value) {
       field = value
@@ -35,6 +36,7 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
     override fun onInputDeviceAdded(deviceId: Int) {}
     override fun onInputDeviceChanged(deviceId: Int) {}
     override fun onInputDeviceRemoved(deviceId: Int) {
+      extraKeys.removeAll { it.first == deviceId }
       if (spaceDevice == deviceId) cancelShortcut()
     }
   }
@@ -43,6 +45,7 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
   }
 
   private fun cancelShortcut() {
+    extraKeys.clear()
     if (startedAt != null) onVoiceShortcut(mapOf("phase" to "cancel"))
     startedAt = null
     spaceDevice = null
@@ -68,6 +71,25 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     val space = event.keyCode == KeyEvent.KEYCODE_SPACE
+    val modifier = when (event.keyCode) {
+      KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT,
+      KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> true
+      else -> false
+    }
+    val physicalKeyboard = event.isFromSource(InputDevice.SOURCE_KEYBOARD) && event.device?.isVirtual == false
+    if (shortcutEnabled && hasFocus() && physicalKeyboard && !space && !modifier) {
+      val key = event.deviceId to event.keyCode
+      when (event.action) {
+        KeyEvent.ACTION_DOWN -> {
+          extraKeys.add(key)
+          if (startedAt != null) {
+            startedAt = null
+            onVoiceShortcut(mapOf("phase" to "interrupt"))
+          }
+        }
+        KeyEvent.ACTION_UP -> extraKeys.remove(key)
+      }
+    }
     if (spaceDevice == event.deviceId) {
       val releasedModifier = when (event.keyCode) {
         KeyEvent.KEYCODE_CTRL_LEFT -> event.metaState and KeyEvent.META_CTRL_RIGHT_ON == 0
@@ -85,9 +107,9 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
       }
       if (space) return true
     }
-    if (shortcutEnabled && hasFocus() && space && spaceDevice == null && event.action == KeyEvent.ACTION_DOWN &&
+    if (shortcutEnabled && hasFocus() && space && spaceDevice == null && extraKeys.isEmpty() && event.action == KeyEvent.ACTION_DOWN &&
       event.repeatCount == 0 && event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON) &&
-      event.isFromSource(InputDevice.SOURCE_KEYBOARD) && event.device?.isVirtual == false) {
+      physicalKeyboard) {
       startedAt = event.eventTime
       spaceDevice = event.deviceId
       onVoiceShortcut(mapOf("phase" to "down"))
