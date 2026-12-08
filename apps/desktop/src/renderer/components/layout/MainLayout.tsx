@@ -1234,6 +1234,7 @@ export function MainLayout() {
         markTerminalPtyDetached: markPtyDetached,
         ensurePersistedExpanded: (sessionId) => writeCollapsedFor(sessionId, false),
         exitMaximize: () => setIsRightSidebarMaximized(false),
+        releaseUserToggle: () => setRightTabsUserToggle(false),
         collapseSidebarVisually: () => {
           setIsRightSidebarCollapsed(true);
         },
