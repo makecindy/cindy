@@ -19553,6 +19553,17 @@
         "needsAction": "Wartet auf dich",
         "error": "Fehler",
         "idle": "Inaktiv"
+      },
+      "replyAccess": {
+        "offSent": "Nachricht gesendet, aber dieser Computer erlaubt keine Steuerung durch Geräte mit demselben Konto, daher können keine Antworten zurückkommen.",
+        "offNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie nur empfangen, wenn dieser Computer die Steuerung durch Geräte mit demselben Konto erlaubt.",
+        "revokedSent": "Nachricht gesendet, aber du hast diesem Computer die Steuerung entzogen, daher können keine Antworten zurückkommen.",
+        "revokedNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie erst empfangen, wenn du seine Steuerung dieses Computers wiederherstellst.",
+        "allow": "Steuerung erlauben",
+        "restore": "Steuerung wiederherstellen",
+        "grantedSent": "Erlaubt. Antworten können jetzt hier ankommen.",
+        "grantedNotSent": "Erlaubt. Bitte diese Aufgabe, es erneut zu senden.",
+        "failed": "Die Einstellung konnte nicht geändert werden. Versuche es später erneut."
       }
     },
     "botTaskLetter": {
@@ -21226,6 +21237,9 @@
     "remotePiNotFoundHint": "Die Pi-Sitzung auf dem ausgewählten Remotecomputer hat diesen Fehler während des Durchlaufs gemeldet. Prüfe dort die Pi-Protokolle und die Modellverbindung.",
     "billingWait": "Guthaben oder Abonnement noch nicht wieder verfügbar. Sende nach der Wiederherstellung über diese Verbindung eine Nachricht, damit geplante Aufgaben fortgesetzt werden.",
     "prTrigger": {
+      "githubReviewHint": "Review-Aktivität umfasst keine gewöhnlichen Kommentare in der PR-Unterhaltung. Ohne GitHub-App-Ereignisse können auch Antworten in bestehenden Review-Diskussionen fehlen.",
+      "githubHookTimedHint": "Geplante Prüfungen lesen nur den PR-Status. Das Prüfskript läuft bei der gewählten Änderung. Wähle Aktivität, um es bei jeder geplanten Prüfung auszuführen.",
+      "githubHookEventHint": "Das Prüfskript läuft nur bei der gewählten Änderung. Wähle Aktivität, damit das Skript PR-Ereignisse filtert, und aktiviere geplante Prüfungen für regelmäßige Durchläufe.",
       "fallback": "Ohne GitHub-App-Benachrichtigungen wird weiterhin regelmäßig geprüft.",
       "label": "PR / MR",
       "url": "PR- oder MR-URL",
@@ -21467,6 +21481,7 @@
       "boundPluginEngineTaskLocationRecovery": "Die Automatisierung kann am Standort der Plug-in-Engine der verknüpften Aufgabe nicht ausgeführt werden. Verschiebe die Engine der Aufgabe auf einen unterstützten Computer oder verknüpfe eine kompatible Aufgabe.",
       "boundPluginEngineModelRecovery": "Die Modelleinstellungen der Automatisierung passen nicht zur Plug-in-Engine der verknüpften Aufgabe. Stelle die Automatisierung so ein, dass sie das Modell der Aufgabe verwendet.",
       "queueWaitTimeoutRecovery": "Die Wartezeit ist abgelaufen, bevor die Eingabe gesendet wurde. Sobald die Zielsitzung frei ist, wähle {{action}}, um sie auszuführen.",
+      "prHookStatusOnlyRecovery": "In diesem Durchlauf wurde nur der PR-Status geprüft; das Prüfskript wurde nicht ausgeführt. Es läuft bei der gewählten Änderung. Wähle Aktivität als Auslöser, um es in jedem Durchlauf auszuführen.",
       "automationHost": {
         "notSelected": "Für dieses Plugin wurde noch kein Automatisierungsrechner ausgewählt.",
         "mismatch": "Dieser Rechner ist nicht der ausgewählte Automatisierungsrechner.",
@@ -23722,10 +23737,10 @@
         "dirUnavailable": "Der Ordner auf {{device}} ist vorübergehend nicht verfügbar. Prüfe die Verbindung oder das Netzlaufwerk und versuche es erneut. Der Worker wurde nicht erstellt."
       },
       "memberLabel": "Mitglied",
-      "temporaryWorker": "Temporärer Worker",
+      "plainWorker": "Worker",
       "companionHint": "Nutzt Modell, Speicher, Skills und Fähigkeiten dieses Partners.",
       "enableBotCollabTitle": "Zusammenarbeit mit {{name}} starten",
-      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder temporären Worker.",
+      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder Worker.",
       "companionLeadDefaultTitle": "{{name}} · Zusammenarbeit",
       "companionGoalLabel": "Woran wollt ihr gemeinsam arbeiten?",
       "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",

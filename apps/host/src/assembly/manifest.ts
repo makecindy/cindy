@@ -2,6 +2,7 @@ import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { BUILTIN_API_KEY_REPLY_SCOPE } from '../ipc-bindings/builtin-api-key.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
+import { billingFamily } from './billing.js';
 import { botResourcesFamily } from './bot-resources.js';
 import { companionCloudAssembly } from './companion-cloud.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
@@ -24,6 +25,7 @@ import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
 
 const families = [
+  billingFamily,
   botResourcesFamily,
   companionCloudAssembly,
   ghostsFamily,
