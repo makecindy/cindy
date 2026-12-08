@@ -20,13 +20,30 @@ function closeParen(source, open) {
   return -1;
 }
 
-/** A slash begins a RegExp literal only where JavaScript can start an expression. */
-function startsRegexLiteral(source, index) {
-  const before = source.slice(0, index).trimEnd();
-  if (!before) return true;
-  const previous = before.at(-1);
-  return /[({[,:;=!?&|+*%^~<>-]/.test(previous)
-    || /(?:^|[^\w$])(?:return|throw|case|delete|void|typeof|instanceof|in|of|yield|await|else|do)\s*$/.test(before);
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof', 'instanceof',
+  'in', 'of', 'yield', 'await', 'else', 'do',
+]);
+
+/** A slash begins a RegExp literal only after a token that can start an expression.
+ * The caller tracks tokens while scanning, so this stays O(1) per slash instead
+ * of copying and rechecking the whole source prefix. */
+function startsRegexLiteral(previousToken) {
+  return previousToken === null
+    || previousToken.kind === 'operator'
+    || (previousToken.kind === 'keyword' && REGEX_PREFIX_KEYWORDS.has(previousToken.text));
+}
+
+function skipJsxClosingTag(source, start) {
+  if (source[start] !== '<' || source[start + 1] !== '/') return -1;
+  let cursor = start + 2;
+  if (source[cursor] === '>') return cursor + 1; // JSX fragment </>
+
+  if (!/[A-Za-z_$]/.test(source[cursor] ?? '')) return -1;
+  cursor++;
+  while (/[A-Za-z0-9_$:.-]/.test(source[cursor] ?? '')) cursor++;
+  while (/\s/.test(source[cursor] ?? '')) cursor++;
+  return source[cursor] === '>' ? cursor + 1 : -1;
 }
 
 /** Skip a JavaScript RegExp literal, including escaped slashes and character classes. */
@@ -76,95 +93,157 @@ const MAX_DECLARATION_CONTEXT = 65536;
 function markdownLinkLabels(source) {
   const ranges = [];
   let i = 0;
+  let previousToken = null;
+
+  const setToken = (kind, text) => {
+    previousToken = { kind, text };
+  };
 
   while (i < source.length) {
-    if (source[i] === '/' && startsRegexLiteral(source, i)) {
-      i = skipRegexLiteral(source, i);
-      continue;
-    }
-    const quote = source[i];
-    if (quote !== '"' && quote !== "'" && quote !== '`') {
+    const ch = source[i];
+    if (/\s/.test(ch)) {
       i++;
       continue;
     }
 
-    // Parse each source literal independently. A quote of another kind inside
-    // the literal is ordinary text, and neither labels nor destinations can
-    // cross its closing quote.
-    const contentStart = i + 1;
-    let contentEnd = contentStart;
-    while (contentEnd < source.length) {
-      const ch = source[contentEnd];
-      if (ch === '\\') {
-        contentEnd += 2;
+    // JSX/HTML closing tags contain a slash immediately after "<". Consume
+    // the whole closing tag before RegExp detection so a later slash cannot
+    // make the scanner skip intervening string attributes.
+    if (ch === '<') {
+      const tagEnd = skipJsxClosingTag(source, i);
+      if (tagEnd >= 0) {
+        i = tagEnd;
+        setToken('value');
         continue;
       }
-      // Template literals may contain line breaks; only ordinary quoted
-      // strings terminate at a newline.
-      if (ch === quote || (quote !== '`' && (ch === '\n' || ch === '\r'))) break;
-      contentEnd++;
     }
 
-    // Interpolated template literals mix user-facing prose with executable
-    // JavaScript. Without parsing interpolation syntax, treating the whole
-    // literal as a Markdown label could exempt style code such as `{ color:
-    // '#fff' }`. Fail closed for label exemptions in that template.
-    const interpolatedTemplate = quote === '`' && source.slice(contentStart, contentEnd).includes('${');
-    const opens = [];
-    let cursor = contentStart;
-    while (!interpolatedTemplate && cursor < contentEnd) {
-      const ch = source[cursor];
-      if (ch === '\\') {
-        cursor += 2;
-        continue;
-      }
-      if (ch === '\n' || ch === '\r') {
-        opens.length = 0;
-        cursor++;
-        continue;
-      }
-      if (ch === '[') {
-        opens.push(cursor++);
-        continue;
-      }
-      if (ch !== ']' || source[cursor + 1] !== '(') {
-        cursor++;
-        continue;
-      }
+    if (ch === '/' && startsRegexLiteral(previousToken)) {
+      i = skipRegexLiteral(source, i);
+      setToken('value');
+      continue;
+    }
 
-      const open = opens.pop();
-      if (open === undefined || open + 1 === cursor || /[\w$.\]]/.test(source[open - 1] ?? '')) {
-        cursor++;
-        continue;
-      }
-
-      // Match a balanced destination entirely within this literal. Brackets
-      // inside URLs are data and must not become label openings.
-      let depth = 1;
-      let destinationEnd = cursor + 2;
-      while (destinationEnd < contentEnd && depth > 0) {
-        const targetChar = source[destinationEnd];
-        if (targetChar === '\\') {
-          destinationEnd += 2;
+    const quote = ch;
+    if (quote === '"' || quote === "'" || quote === '`') {
+      // Parse each source literal independently. A quote of another kind inside
+      // the literal is ordinary text, and neither labels nor destinations can
+      // cross its closing quote.
+      const contentStart = i + 1;
+      let contentEnd = contentStart;
+      while (contentEnd < source.length) {
+        const contentChar = source[contentEnd];
+        if (contentChar === '\\') {
+          contentEnd += 2;
           continue;
         }
-        if (targetChar === '(') depth++;
-        else if (targetChar === ')') depth--;
-        destinationEnd++;
+        // Template literals may contain line breaks; only ordinary quoted
+        // strings terminate at a newline.
+        if (contentChar === quote || (quote !== '`' && (contentChar === '\n' || contentChar === '\r'))) break;
+        contentEnd++;
       }
-      if (depth === 0) {
-        ranges.push([open + 1, cursor]);
-        cursor = destinationEnd;
-      } else {
-        cursor++;
+
+      // Interpolated template literals mix user-facing prose with executable
+      // JavaScript. Without parsing interpolation syntax, treating the whole
+      // literal as a Markdown label could exempt style code such as "{ color:
+      // '#fff' }". Fail closed for label exemptions in that template.
+      const interpolatedTemplate = quote === '`' && source.slice(contentStart, contentEnd).includes('${');
+      const opens = [];
+      let cursor = contentStart;
+      while (!interpolatedTemplate && cursor < contentEnd) {
+        const contentChar = source[cursor];
+        if (contentChar === '\\') {
+          cursor += 2;
+          continue;
+        }
+        if (contentChar === '\n' || contentChar === '\r') {
+          opens.length = 0;
+          cursor++;
+          continue;
+        }
+        if (contentChar === '[') {
+          opens.push(cursor++);
+          continue;
+        }
+        if (contentChar !== ']' || source[cursor + 1] !== '(') {
+          cursor++;
+          continue;
+        }
+
+        const open = opens.pop();
+        if (open === undefined || open + 1 === cursor || /[\w$.\]]/.test(source[open - 1] ?? '')) {
+          cursor++;
+          continue;
+        }
+
+        // Match a balanced destination entirely within this literal. Brackets
+        // inside URLs are data and must not become label openings.
+        let depth = 1;
+        let destinationEnd = cursor + 2;
+        while (destinationEnd < contentEnd && depth > 0) {
+          const targetChar = source[destinationEnd];
+          if (targetChar === '\\') {
+            destinationEnd += 2;
+            continue;
+          }
+          if (targetChar === '(') depth++;
+          else if (targetChar === ')') depth--;
+          destinationEnd++;
+        }
+        if (depth === 0) {
+          ranges.push([open + 1, cursor]);
+          cursor = destinationEnd;
+        } else {
+          cursor++;
+        }
       }
+
+      // A template's interpolation code is deliberately not scanned as a link
+      // label, but the entire literal is one expression token for slash parsing.
+      i = contentEnd < source.length && source[contentEnd] === quote
+        ? contentEnd + 1
+        : source.length;
+      setToken('value');
+      continue;
     }
 
-    // Skip to the end of the literal; on unterminated strings, the rest of the
-    // source cannot contain a separate literal to pair with this one.
-    i = contentEnd < source.length && source[contentEnd] === quote
-      ? contentEnd + 1
-      : source.length;
+    if (/[A-Za-z_$]/.test(ch)) {
+      const tokenStart = i++;
+      while (/[A-Za-z0-9_$]/.test(source[i] ?? '')) i++;
+      const word = source.slice(tokenStart, i);
+      setToken(REGEX_PREFIX_KEYWORDS.has(word) ? 'keyword' : 'value', word);
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      i++;
+      while (/[A-Za-z0-9_.]/.test(source[i] ?? '')) i++;
+      setToken('value');
+      continue;
+    }
+
+    if (ch === '/') {
+      // A non-prefix slash is division (or a similar operator), not a RegExp.
+      i++;
+      setToken('operator');
+      continue;
+    }
+
+    if (ch === ')' || ch === ']' || ch === '}' || ch === '.') {
+      setToken('value');
+      i++;
+      continue;
+    }
+
+    if ((ch === '+' || ch === '-') && source[i + 1] === ch) {
+      setToken('value');
+      i += 2;
+      continue;
+    }
+
+    // Punctuation that can precede a new expression permits a RegExp literal.
+    setToken('operator');
+    i++;
   }
 
   ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
