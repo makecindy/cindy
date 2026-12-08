@@ -349,7 +349,9 @@ it.each([
   expect(hasVoiceConversationLease()).toBe(false);
 });
 
-it('auto-reconnects a dropped realtime call in place with call context, muted state, and pending task results', async () => {
+it.each([false, true])(
+  'auto-reconnects a dropped realtime call in place with call context, muted state, and pending task results (DashScope: %s)',
+  async (gatewayNative) => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const address = server.address();
@@ -418,7 +420,8 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
       return dialogue as unknown as CompanionCallDialogue;
     },
     realtimeConnection: () => ({
-      protocol: 'openai-realtime',
+      protocol: gatewayNative ? 'qwen-audio-realtime' : 'openai-realtime',
+      ...(gatewayNative ? { gatewayNative: true } : {}),
       url: `ws://127.0.0.1:${address.port}`,
       headers: {},
       diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_MODEL_ID, credentialSource: 'gateway' },
@@ -455,7 +458,8 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
   const attempt2Dialed = new Promise<void>((resolve) => {
     holdNextSessionUpdate = resolve;
   });
-  peers[0].terminate();
+  if (gatewayNative) peers[0].close(1011);
+  else peers[0].terminate();
   await attempt2Dialed;
   await service.setInputMuted(1, 'reconnect-call', true);
   expect(emit).toHaveBeenCalledWith(
@@ -498,8 +502,23 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
   expect(sessionUpdates).toHaveLength(2);
   expect(handshakeLocales).toEqual([controllerLocale, controllerLocale, controllerLocale]);
   expect(sessionUpdates[0].session.instructions).toBe(nativeVoiceCallInstructions(dialogue.nativeContext()));
-  expect(sessionUpdates[1].session.instructions).toBe(nativeVoiceCallInstructions(dialogue.nativeReconnectContext()));
-  expect(sessionUpdates[1].session.instructions).toContain('查一下这周的 PR');
+  if (gatewayNative) {
+    expect(sessionUpdates[1].session.instructions).not.toContain('查一下这周的 PR');
+    const secondSetup = received.indexOf(sessionUpdates[1]);
+    expect(received.slice(secondSetup + 1, secondSetup + 3).map((e) => e.item)).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '查一下这周的 PR' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '好，我让后台去查一下。' }] },
+    ]);
+    const resultIdx = received.findIndex((e) => e.item?.content?.[0]?.text?.includes('本周合并了 3 个 PR'));
+    expect(resultIdx).toBeGreaterThan(secondSetup + 2);
+    expect(received[resultIdx + 1]?.item?.role).toBe('user');
+    expect(String(received[resultIdx + 1]?.item?.id).startsWith('qt_')).toBe(true);
+    expect(received[resultIdx + 1]?.item?.content?.[0]?.text).toContain('taskResult');
+    expect(received[resultIdx + 2]?.type).toBe('response.create');
+  } else {
+    expect(sessionUpdates[1].session.instructions).toBe(nativeVoiceCallInstructions(dialogue.nativeReconnectContext()));
+    expect(sessionUpdates[1].session.instructions).toContain('查一下这周的 PR');
+  }
   const deliveredResult = received.find((e) => e.item?.content?.[0]?.text?.includes('本周合并了 3 个 PR'));
   expect(deliveredResult).toBeTruthy();
   const beforeAudio = received.filter((e) => e.type === 'input_audio_buffer.append').length;
@@ -1590,4 +1609,108 @@ it('returns false from nativeChatSync while reconnecting and invokes requestChat
     ),
   );
   expect(requestChatSync).toHaveBeenCalledTimes(2);
+});
+
+it('ends a DashScope gateway call cleanly on native idle timeout and drops late audio after service.end', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  const peers: WebSocket[] = [];
+  const received: any[] = [];
+  server.on('connection', (socket) => {
+    peers.push(socket);
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      received.push(e);
+      if (e.type === 'session.update') {
+        socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      }
+    });
+  });
+
+  const dialogue = {
+    start: vi.fn(async () => {}),
+    end: vi.fn(async () => {}),
+    nativeContext: () => ({ companionName: 'Cindy', locale: 'zh-CN', identity: 'Cindy' }),
+    nativeReconnectContext: () => ({ companionName: 'Cindy', locale: 'zh-CN', identity: 'Cindy' }),
+    beginNativeTurn: vi.fn(),
+    nativeTurn: vi.fn(() => true),
+    nativeHandoff: vi.fn(async () => true),
+    nativeInterrupt: vi.fn(),
+  };
+  const emit = vi.fn();
+  const service = new VoiceConversationService({
+    owner: () => 'owner-a',
+    hasDictation: () => false,
+    assertCompanion: async () => {},
+    models: () => [],
+    createDialogue: () => dialogue as unknown as CompanionCallDialogue,
+    realtimeConnection: () => ({
+      protocol: 'qwen-audio-realtime',
+      gatewayNative: true,
+      url: `ws://127.0.0.1:${address.port}`,
+      headers: {},
+      diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_MODEL_ID, credentialSource: 'gateway' },
+    }),
+    createProvider: vi.fn(async (): Promise<never> => {
+      throw new Error('no sidecar');
+    }),
+    connection: vi.fn((): never => {
+      throw new Error('no tts');
+    }),
+    fetch: vi.fn(),
+    emit,
+  });
+  cleanups.push(async () => {
+    await service.end(1);
+    for (const s of server.clients) s.terminate();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  const selection = {
+    mode: 'realtime' as const,
+    providerId: 'xd',
+    modelId: 'cindy/realtime',
+    protocol: 'openai-realtime' as const,
+    voice: 'Cherry',
+    botId: 'buddy',
+    sessionId: 'canonical',
+    callId: 'dashscope-idle-call',
+  };
+  await service.start(1, selection, { locale: 'zh-CN' });
+  peers[0]!.send(
+    JSON.stringify({
+      type: 'error',
+      error: { type: 'invalid_request_error', code: 'response_idle_timeout' },
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        callId: 'dashscope-idle-call',
+        event: { type: 'ended' },
+      }),
+    ),
+  );
+  expect(emit).toHaveBeenCalledWith(
+    1,
+    expect.objectContaining({
+      callId: 'dashscope-idle-call',
+      event: { type: 'realtime-idle-ended' },
+    }),
+  );
+  expect(hasVoiceConversationLease()).toBe(false);
+
+  await service.start(1, { ...selection, callId: 'dashscope-hangup-call' }, { locale: 'zh-CN' });
+  const peerClose = once(peers[1]!, 'close');
+  const beforeEndAppends = received.filter((e) => e.type === 'input_audio_buffer.append').length;
+  const ending = service.end(1, 'dashscope-hangup-call');
+  expect(() => service.audio(1, 'dashscope-hangup-call', new ArrayBuffer(640), undefined, 0)).toThrow(
+    'call_ended',
+  );
+  await ending;
+  await expect(peerClose).resolves.toEqual([1000, expect.any(Buffer)]);
+  expect(received.filter((e) => e.type === 'input_audio_buffer.append').length).toBe(beforeEndAppends);
 });

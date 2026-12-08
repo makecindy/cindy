@@ -63,7 +63,7 @@ const until = async (check, reason, timeoutMs = 5000) => {
 
 const INSTALL_FIXTURE_TIMEOUT_MS = 30_000;
 
-export async function exerciseHostCompanion(t, ready) {
+export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   const home = await mkdtemp(path.join(os.tmpdir(), 'cindy-companion-runtime-'));
   const owner = 'companion-start-fixture';
   configureAppDataDir(home);
@@ -446,7 +446,7 @@ export async function exerciseHostCompanion(t, ready) {
     openSocket: async url => openSocket(url),
     local: () => ({
       profileDir: home, listMcpServers: async () => [],
-      readEffectiveBotModelChain: async () => [{ harness: 'pi', providerId: 'fixture-provider', model: 'fixture-model' }],
+      readEffectiveBotModelChain: async () => [{ harness, providerId: 'fixture-provider', model: 'fixture-model' }],
       validateTaskModel: async () => true, memory: () => null, remoteControlEnabled: () => true,
       insertHistory: persistMessage, onSessionCreated() {},
       deleteProjectSchedules: scheduler.deleteCompanionProjectSchedules,

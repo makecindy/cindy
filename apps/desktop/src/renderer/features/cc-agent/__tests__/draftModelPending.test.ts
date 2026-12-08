@@ -17,6 +17,7 @@ function baseInput(overrides: Partial<DraftModelPendingInput> = {}): DraftModelP
     capabilitiesLoading: false,
     deviceProvidersLoading: false,
     deviceProvidersUnsupported: false,
+    controlledLeadAgentPending: false,
     controlledPluginEnginePending: false,
     controlledModelGroupPending: false,
     localPluginEnginePending: false,
@@ -90,11 +91,44 @@ describe('resolveDraftModelPending', () => {
     }))).toBe(false);
   });
 
+  it('holds the pill pending while the controlled computer leads to another Agent device, unless a plugin engine or model group is active', () => {
+    expect(resolveDraftModelPending(baseInput({
+      isDeviceLinkDraft: true,
+      controlledLeadAgentPending: true,
+    }))).toBe(true);
+
+    expect(resolveDraftModelPending(baseInput({
+      isDeviceLinkDraft: true,
+      hasDlSel: true,
+      controlledLeadAgentPending: true,
+    }))).toBe(true);
+
+    expect(resolveDraftModelPending(baseInput({
+      isDeviceLinkDraft: true,
+      hasDlSel: true,
+      hasActivePluginEngine: true,
+      controlledLeadAgentPending: true,
+    }))).toBe(false);
+
+    expect(resolveDraftModelPending(baseInput({
+      isDeviceLinkDraft: true,
+      hasDlSel: true,
+      hasActiveModelGroup: true,
+      controlledLeadAgentPending: true,
+    }))).toBe(false);
+
+    expect(resolveDraftModelPending(baseInput({
+      isDeviceLinkDraft: false,
+      controlledLeadAgentPending: true,
+    }))).toBe(false);
+  });
+
   it('never hangs on controlled draft or model list errors', () => {
     expect(resolveDraftModelPending(baseInput({
       isDeviceLinkDraft: true,
       remoteDraftStatus: 'error',
       remoteEngineFollowPending: true,
+      controlledLeadAgentPending: true,
       controlledPluginEnginePending: true,
       deviceDraftDefaultsReady: false,
     }))).toBe(false);

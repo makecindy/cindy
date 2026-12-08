@@ -426,6 +426,7 @@
     "discardQueueEdit": "キュー内メッセージの編集を破棄",
     "savingHint": "変更を保存中です。完了してから操作してください。",
     "composerPlaceholder": "リモートメッセージを入力",
+    "holdToTalkPlaceholder": "続きを入力、または長押しで話す",
     "openSessionMenu": "セッションメニューを開く",
     "searchTitle": "このセッションを検索",
     "searchPlaceholder": "このセッションのメッセージを検索",
@@ -476,6 +477,7 @@
     "workspaceProject": "プロジェクト",
     "selectProject": "プロジェクトを選択",
     "composerPlaceholder": "今日は何をしましょうか〜",
+    "holdToTalkPlaceholder": "今日は何をしましょう？長押しで話すこともできます",
     "voiceSelectDeviceFirst": "デバイスを選択してから音声入力を使用してください。",
     "creatingSession": "セッションを作成中",
     "slowSend": {
@@ -707,6 +709,7 @@
     "readableHistoryRecoveryDescription": "チャット履歴を引き継ぎ、元のセッションも残します。新しいセッションで直前のメッセージを再送してください。",
     "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
     "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
+    "companionModelRequired": "仲間のメインコンピューターに利用できるモデルがありません。そのコンピューターの「設定 → モデルプロバイダー → スマートルーティング → 仲間のモデル」で有効なモデルを選び、元のメッセージをもう一度送信してください。",
     "replyFailed": "返信を完了できませんでした",
     "usageLimitReached": "モデルのアカウントは利用上限に達しました",
     "showErrorDetails": "エラーの詳細",

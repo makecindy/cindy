@@ -428,6 +428,7 @@
     "discardQueueEdit": "Descartar edição da mensagem na fila",
     "savingHint": "Salvando alterações; aguarde a conclusão.",
     "composerPlaceholder": "Digite uma mensagem remota",
+    "holdToTalkPlaceholder": "Continue a conversa ou segure para falar",
     "openSessionMenu": "Abrir menu da sessão",
     "searchTitle": "Pesquisar nesta sessão",
     "searchPlaceholder": "Pesquisar mensagens nesta sessão",
@@ -479,6 +480,7 @@
     "workspaceProject": "Projeto",
     "selectProject": "Selecione um projeto",
     "composerPlaceholder": "No que vamos trabalhar hoje?",
+    "holdToTalkPlaceholder": "No que vamos trabalhar hoje? Ou segure para falar",
     "voiceSelectDeviceFirst": "Selecione um dispositivo antes de usar a entrada por voz.",
     "creatingSession": "Criando sessão",
     "slowSend": {
@@ -712,6 +714,7 @@
     "readableHistoryRecoveryDescription": "Mantenha seu histórico de conversa e a sessão original. Reenvie sua última mensagem na nova sessão.",
     "requestFormatError": "O aplicativo enviou uma solicitação inválida, por isso não foi possível concluir esta resposta.",
     "acpPluginUpdateInterrupted": "O plugin do mecanismo foi interrompido para uma atualização, interrompendo esta resposta. Você pode continuar nesta tarefa após a reinicialização.",
+    "companionModelRequired": "Não há um modelo disponível para este amigo no computador principal. Nesse computador, selecione um modelo ativado em Configurações → Provedores de modelos → Roteamento inteligente → Modelos dos amigos e tente enviar a mensagem original de novo.",
     "replyFailed": "Não foi possível concluir a resposta",
     "usageLimitReached": "A conta do modelo atingiu o limite de uso",
     "showErrorDetails": "Detalhes do erro",

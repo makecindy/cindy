@@ -47,6 +47,17 @@ function baseInput(patch: Partial<ResolveSessionTailBannerInput> = {}): ResolveS
 }
 
 describe('resolveSessionTailBanner — error-tail', () => {
+  it.each(['', '[IPC_ERROR] '])('guides a buddy without a usable model to settings on its main computer (%s)', (prefix) => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      message: `${prefix}[PRECONDITION_FAILED] 请先选择已开启的伙伴模型`,
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: '伙伴的主力电脑上没有可用的伙伴模型。请在那台电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」中选一个已开启的模型，再重试原消息。',
+      retryable: false,
+    });
+  });
+
   it.each([true, false])('localizes only the Host-confirmed update in the visible tail (%s)', (update) => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
       reason: 'acp-agent-exited', message: update

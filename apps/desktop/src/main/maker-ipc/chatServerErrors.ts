@@ -25,6 +25,20 @@ export function fileRefusedHere(error: unknown): boolean {
   return typeof syscall === 'string' && typeof code === 'string' && !TRANSIENT_FS_CODES.has(code);
 }
 
+export function isPermanentAttachmentUploadError(error: unknown): boolean {
+  if (fileRefusedHere(error)) return true;
+  const { code, status } = chatErrorDiagnostic(error);
+  if (['INVALID_MEDIA_URL', 'ERR_INVALID_URL'].includes(code)) return true;
+  if (error instanceof ChatResponseError) {
+    if (retryableResponse(error)) return false;
+    if (['AUTH_REQUIRED', 'PERMISSION_DENIED', 'NOT_FOUND', 'GROUP_DISSOLVED', 'GROUP_ARCHIVED']
+      .includes(chatGroupFailure(error).errorCode)) return false;
+    return !['STALE_EXECUTOR', 'STALE_EXECUTION', 'EXECUTION_EXPIRED', 'OPERATION_CONFLICT'].includes(code);
+  }
+  return code === 'MEDIA_UPLOAD_FAILED' && status !== undefined
+    && status >= 400 && status < 500 && ![408, 429].includes(status);
+}
+
 export function chatErrorDiagnostic(error: unknown): { code: string; status?: number } {
   const value = error as { code?: unknown; message?: unknown; status?: unknown; name?: unknown } | null;
   const candidate = typeof value?.code === 'string' ? value.code : value?.message;

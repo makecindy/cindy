@@ -51,7 +51,7 @@ import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-li
 import { canBrowseMobileHomeDevice } from '@/session/mobileHome';
 import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import { useHandheldVoiceKey } from '@/handheld/handheldMode';
-import { createContext, useContext, Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { createContext, useContext, Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -306,6 +306,7 @@ import {
   indexActiveOrcaWorkersByLead,
   orcaLeadSessionKey,
 } from '@cindy/maker-shared/orca-team';
+import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from '@/session/orcaLeadRunning';
 import {
   createProjectOrderFetchFence,
   isHostProjectOrderReachable,
@@ -385,6 +386,7 @@ import {
   isCurrentSessionScheduleIndex,
   loadDeviceSessionScheduleIndex,
   replaceSessionScheduleIndexEntries,
+  scheduleIndexSessionIdsForDevice,
 } from '@/session/scheduleIndex';
 import { createScheduleIndexDeferRegistry } from '@/session/scheduleIndexDefer';
 import {
@@ -414,6 +416,15 @@ import { normalizeScheduleList } from '@/scheduler/scheduleModel';
 import { isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
 import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
+import {
+  clearMobilePendingRemoteReadsForDevice,
+  filterMobileScheduleIndexWithOptimisticReads,
+  getAllOptimisticallyReadMobileRunIds,
+  getMobileRemoteReadReplayVersion,
+  reconcileMobileScheduleUnreadRuns,
+  subscribeMobileRemoteReadReplay,
+  subscribeMobileReplayedScheduleReads,
+} from '@/session/remoteReadReplay';
 import type { OfflineInboxReplayRejectReason } from '@cindy/maker-shared/offline-inbox-intent';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { useModalFadeLifecycle } from '@/session/useModalFadeLifecycle';
@@ -560,6 +571,7 @@ export interface MobileHomeProps {
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
 }
 const ActiveHomeSession = createContext<string | undefined>(undefined);
+const OrcaLeadRunningSessions = createContext<ReadonlySet<string>>(new Set());
 export const HomeListViewportContext = createContext<{
   scrollY: SharedValue<number>;
   viewportHeight: number;
@@ -879,6 +891,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onMarkedRead: (sessionId, runIds) => {
       setScheduleIndex((prev) => clearConfirmedScheduleRunReads(prev, sessionId, runIds));
     },
+    getCachedUnreadRunIds: (sessionId) => scheduleIndexRef.current.get(sessionId)?.unreadRunIds ?? [],
   });
   const [headerHeight, setHeaderHeight] = useState<number | null>(null);
   const [headerFrosted, setHeaderFrosted] = useState(false);
@@ -1333,6 +1346,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         if (!isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)) return;
         if (!isCurrentSessionScheduleIndex(deviceId, nextIndex)) return;
         const timings = remoteScheduleEventStore.getSnapshot(deviceId).scheduleTimings;
+        reconcileMobileScheduleUnreadRuns(deviceId, nextIndex);
         setScheduleIndex((current) => replaceSessionScheduleIndexEntries(
           current,
           sessionIds,
@@ -1719,6 +1733,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           remoteScheduleEventStore.clearDevice(item.device.deviceId);
           remoteScheduleEventStore.clearDeviceMirrorInvalidation(item.device.deviceId);
           remoteSessionStore.removeDevice(item.device.deviceId);
+          clearMobilePendingRemoteReadsForDevice(item.device.deviceId);
           void clearMobileOfflineInboxIntentsForDevice(homeCacheUserId, item.device.deviceId);
         }
       }
@@ -1735,6 +1750,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           remoteScheduleEventStore.clearDevice(deviceId);
           remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
           remoteSessionStore.removeDevice(deviceId);
+          clearMobilePendingRemoteReadsForDevice(deviceId);
           void clearMobileOfflineInboxIntentsForDevice(homeCacheUserId, deviceId);
         }
       }
@@ -2032,9 +2048,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (version === (scheduleEventVersionsRef.current.get(deviceId) ?? 0)) continue;
       scheduleEventVersionsRef.current.set(deviceId, version);
       const projection = snapshot.lastProjection;
-      const sessionIds = remoteSessionStore.getSessions()
-        .filter((session) => session.deviceLinkDeviceId === deviceId)
-        .map((session) => session.id);
+      const sessionIds = scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), deviceId);
       if (snapshot.scheduleTimings.size > 0 && sessionIds.length > 0) {
         const deviceSessionSet = new Set(sessionIds);
         setScheduleIndex((current) => applyRemoteScheduleTimingsToIndex(
@@ -2058,13 +2072,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
   }), [refreshDeviceScheduleIndex]);
 
+  useEffect(() => subscribeMobileReplayedScheduleReads(deviceId => {
+    const sessionIds = scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), deviceId);
+    if (sessionIds.length === 0) return;
+    refreshDeviceScheduleIndex(deviceId, sessionIds);
+  }), [refreshDeviceScheduleIndex]);
+
   const refreshHomeScheduleIndexes = useCallback((onlyDeviceIds?: ReadonlySet<string>) => {
     for (const device of devicesRef.current) {
       if (!homeSyncTargetDeviceIdsRef.current.has(device.deviceId)) continue;
       if (onlyDeviceIds && !onlyDeviceIds.has(device.deviceId)) continue;
-      const sessionIds = remoteSessionStore.getSessions()
-        .filter((session) => session.deviceLinkDeviceId === device.deviceId)
-        .map((session) => session.id);
+      const sessionIds = scheduleIndexSessionIdsForDevice(remoteSessionStore.getSessions(), device.deviceId);
       if (sessionIds.length === 0) continue;
       refreshDeviceScheduleIndex(device.deviceId, sessionIds);
     }
@@ -2756,6 +2774,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     lastPluginInvalidationSignatureRef.current = pluginInvalidationSignature;
     return runHomePluginIconPrefetch(true);
   }, [homeIconsVisible, runHomePluginIconPrefetch, pluginInvalidationSignature]);
+  const remoteReadReplayVersion = useSyncExternalStore(
+    subscribeMobileRemoteReadReplay,
+    getMobileRemoteReadReplayVersion,
+  );
+  const effectiveScheduleIndex = useMemo(() => {
+    void remoteReadReplayVersion;
+    return filterMobileScheduleIndexWithOptimisticReads(
+      scheduleIndex,
+      getAllOptimisticallyReadMobileRunIds(),
+    );
+  }, [scheduleIndex, remoteReadReplayVersion]);
   const home = useMemo(
     () => buildMobileHomePresentation({
       projectAliases,
@@ -2763,23 +2792,23 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       liveActivityIndex,
       messagePreviewIndex,
       pendingInteractionIndex,
-      scheduleIndex,
+      scheduleIndex: effectiveScheduleIndex,
       searchQuery,
       selectedDeviceId,
       sessions: homeSessions,
       statusFilter,
       unnamedLabel: t('session.menu.unnamedTitle'),
     }),
-    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, scheduleIndex, searchQuery, selectedDeviceId, homeSessions, statusFilter, t, projectAliases],
+    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, effectiveScheduleIndex, searchQuery, selectedDeviceId, homeSessions, statusFilter, t, projectAliases],
   );
   const inboxHome = useMemo(
     () => taskListMode === 'inbox' ? buildMobileHomePresentation({
       inboxMode: true,
       projectAliases, devices: deviceModels, liveActivityIndex, messagePreviewIndex,
-      pendingInteractionIndex, scheduleIndex, searchQuery, selectedDeviceId,
+      pendingInteractionIndex, scheduleIndex: effectiveScheduleIndex, searchQuery, selectedDeviceId,
       sessions: homeSessions, statusFilter: 'all', unnamedLabel: t('session.menu.unnamedTitle'),
     }) : null,
-    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, scheduleIndex,
+    [deviceModels, liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, effectiveScheduleIndex,
       searchQuery, selectedDeviceId, homeSessions, t, projectAliases, taskListMode],
   );
   const projectFilterUniverse = useMemo(
@@ -2816,6 +2845,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [visibleDevices, network, status, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, revokedDevices]);
+  const orcaLeadRunningIdsRaw = useMemo(
+    () => collectOrcaLeadsWithRunningWorkers(sessions, createOrcaWorkerRunningReader(
+      remoteSessionStore,
+      (sessionId) => scheduleIndex.get(sessionId)?.running === true,
+    )),
+    [sessions, homeStatusVersion, scheduleIndex],
+  );
+  const orcaLeadRunningIds = useStableValue(
+    orcaLeadRunningIdsRaw,
+    (a, b) => a.size === b.size && [...a].every((id) => b.has(id)),
+  );
   const runningSessionIdsRaw = useMemo(() => {
     const ids = new Set<string>();
     for (const session of homeSessions) {
@@ -2825,8 +2865,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [homeSessions, homeStatusVersion, liveActivityIndex, scheduleIndex]);
+  const hasOwnRunningTasks = runningSessionIdsRaw.size > 0;
+  const displayRunningSessionIdsRaw = useMemo(() => {
+    if (orcaLeadRunningIds.size === 0) return runningSessionIdsRaw;
+    const ids = new Set(runningSessionIdsRaw);
+    for (const session of homeSessions) {
+      if (orcaLeadRunningIds.has(session.id)) ids.add(session.id);
+    }
+    return ids;
+  }, [homeSessions, orcaLeadRunningIds, runningSessionIdsRaw]);
   const runningSessionIds = useStableValue(
-    runningSessionIdsRaw,
+    displayRunningSessionIdsRaw,
     (a, b) => a.size === b.size && [...a].every((id) => b.has(id)),
   );
   const homePriorityItems = useMemo(
@@ -4547,7 +4596,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const homeListNode = (
     <WallpaperContext.Provider value={listWallpaper}>
-      <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+      <OrcaLeadRunningSessions.Provider value={orcaLeadRunningIds}>
+        <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+      </OrcaLeadRunningSessions.Provider>
     </WallpaperContext.Provider>
   );
   const homeListOverlays = (<>
@@ -4843,13 +4894,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           setChromeMenuOpen(false);
           guardedPush('/settings');
         }}
-        hasRunningTasks={runningSessionIds.size > 0}
+        hasRunningTasks={hasOwnRunningTasks}
         onLogout={() => void logout()}
         open={chromeMenuOpen}
         user={user}
       />}</MountOnFirstOpen>
       <MountOnFirstOpen open={accountSwitcherOpen}>{() => <AccountSwitcherSheet
-        hasRunningTasks={runningSessionIds.size > 0}
+        hasRunningTasks={hasOwnRunningTasks}
         onAddAccount={() => {
           pendingAccountSwitcherActionRef.current = () => {
             void auth.beginAddAccount();
@@ -5527,12 +5578,14 @@ function ProjectRow({
       isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
     },
   );
+  const orcaLeadRunningIds = useContext(OrcaLeadRunningSessions);
   const collapsedStatus = useMemo(() => {
     const raw = collapsed
-      ? resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) => remoteSessionStore.isSessionRunning(sessionId))
+      ? resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) =>
+          remoteSessionStore.isSessionRunning(sessionId) || orcaLeadRunningIds.has(sessionId))
       : null;
     return raw && projectMuted && raw.dot === 'done' ? { ...raw, dot: null } : raw;
-  }, [collapsed, homeStatusVersion, project.sessions, projectMuted]);
+  }, [collapsed, homeStatusVersion, orcaLeadRunningIds, project.sessions, projectMuted]);
   const groupIconColor = collapsedStatus?.running ? colors.statusAccent : colors.textSecondary;
   const collapsedStatusA11y = [
     collapsedStatus?.running ? t('devices.list.a11y.running') : null,
@@ -6203,7 +6256,8 @@ function HomeSessionRowInner({
   const sourceLabel = [pluginName, extraLabel ?? (rowIdentity.showInlineProjectName ? projectLabel : undefined)]
     .filter(Boolean)
     .join(' · ');
-  const sessionIsRunning = useSessionRunning(latestItem.session.id);
+  const orcaWorkerRunning = useContext(OrcaLeadRunningSessions).has(latestItem.session.id);
+  const sessionIsRunning = useSessionRunning(latestItem.session.id) || orcaWorkerRunning;
   const loadedMessagePreview = useRemoteSessionMessagePreview(item.session.id);
   const running = sessionIsRunning || !!latestItem.scheduleInfo?.running
     || (latestItem.session.source === 'plugin-page' && latestItem.liveActivity?.phase === 'running');

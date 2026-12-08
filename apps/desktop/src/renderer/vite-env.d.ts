@@ -1849,6 +1849,7 @@ interface ElectronAPI {
         ghostId: string;
         ghostName: string;
         iconDataUrl?: string;
+        title?: string;
         body: string;
         confirmText: string | null;
         cancelText: string | null;
@@ -2639,7 +2640,7 @@ interface ElectronAPI {
     name: string;
     avatarUrl: string | null;
   }>;
-  profileChooseAvatar: () => Promise<{
+  profileChooseAvatar: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => Promise<{
     canceled: boolean;
     previewDataUrl?: string;
   }>;
@@ -3066,6 +3067,9 @@ interface ElectronAPI {
       modelGroup?: { type: 'route'; id: string } | null;
       /** 跨电脑插件引擎所在设备 ID（agent === 'acp' 时可选）。 */
       deviceId?: string;
+      /** 内置引擎模型所在的 Agent 设备 ID（其他设备写回「模型在别的设备上」的选择时携带）。 */
+      agentDeviceId?: string;
+      agentDeviceName?: string;
     }) => void,
   ) => () => void;
 
@@ -4753,7 +4757,7 @@ interface ElectronAPI {
   };
   subscriptionAccounts: {
     existingLogins?(request: import('../shared/subscriptionAccounts').ExistingLoginRequest): Promise<import('../shared/subscriptionAccounts').ExistingLoginResult>;
-    onChanged(cb: (event: { providerId: import('../shared/subscriptionAccounts').SubscriptionProvider; resetAccountId?: string }) => void): () => void;
+    onChanged(cb: (event: { providerId: import('../shared/subscriptionAccounts').SubscriptionProvider; resetAccountId?: string; change?: 'usage' | 'load' }) => void): () => void;
     command(command: import('../shared/subscriptionAccounts').SubscriptionAccountCommand): Promise<import('../shared/subscriptionAccounts').SubscriptionPoolView>;
     /** Validate the reply with parseSubscriptionSessionAccountView. */
     sessionAccount?(query: import('../shared/subscriptionAccounts').SubscriptionSessionAccountQuery): Promise<unknown>;
@@ -4773,6 +4777,12 @@ interface ElectronAPI {
     cloudComputerReconnect(
       computerId: string,
     ): Promise<import('../shared/cloudComputer').CloudComputerReconnectResult>;
+    cloudComputerHostUpdateStatus(
+      computerId: string,
+    ): Promise<import('../shared/cloudComputer').CloudHostUpdateStatusResult>;
+    cloudComputerHostUpdate(
+      request: import('../shared/cloudComputer').CloudHostUpdateRequest,
+    ): Promise<import('../shared/cloudComputer').CloudHostUpdateResult>;
     confirmSkillMutation: (deviceId: string, operationId: string) => Promise<import('../shared/remoteSkills').RemoteSkillReceipt>;
     pickPluginPackage: (deviceId: string) => Promise<{ attachment: string } | null>;
     taskMigration: (deviceId: string | null, request: import('@cindy/device-link').TaskMigrationRequest) => Promise<import('@cindy/device-link').TaskMigrationView>;
@@ -6498,6 +6508,11 @@ interface ElectronAPI {
     switchCompanionHome: (botId: string, targetDeviceId: string, options?: import('../shared/companionCloud').CompanionSwitchOptions) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     getCompanionTranscript: (botId: string, before?: string) => Promise<import('../shared/companionCloud').CompanionTranscriptPage>;
     getCompanionHomeChoices: (botId: string) => Promise<import('../shared/companionCloud').CompanionHomeChoices>;
+    setCompanionCloudSync: (
+      botId: string,
+      enabled: boolean,
+      options?: import('../shared/companionCloud').CompanionCloudSyncOptions,
+    ) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     listCindyCopies: () => Promise<import('../shared/companionCloud').CompanionCindyCopy[]>;
     mergeCindy: (keepBotId: string, fromBotIds: string[]) => Promise<import('../shared/companionCloud').CompanionMergeResult>;
     getCompanionAttachment: (botId: string, mediaId: string) => Promise<import('../shared/botGroupChat').BotGroupAttachment>;
@@ -6505,7 +6520,7 @@ interface ElectronAPI {
     resolveCompanionAvatar: (request: { avatar: string; deviceId?: string | null; fetch?: boolean }) => Promise<string | null>;
     onCompanionCloudChanged: (
       cb: (
-        payload: import('../shared/companionCloud').CompanionCloudSnapshot,
+        payload: import('../shared/companionCloud').CompanionCloudSnapshot | null,
         ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
       ) => void,
     ) => () => void;
@@ -7186,6 +7201,7 @@ interface ElectronAPI {
         workingDir?: string;
         worktree?: import('../shared/orca-worker-project').WorkerWorktreeRequest;
         projectPath?: string;
+        workerDialogue?: true;
         /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 任务所在电脑，缺省 = 跟 Lead。 */
         agentDeviceId?: string | null;
         /** 可选：首个 Worker 绑定的已有伙伴 id。 */
@@ -7297,6 +7313,11 @@ interface ElectronAPI {
         resumeSessionId?: string;
       },
     ) => Promise<import('@cindy/maker-core').ContextUsageData>;
+
+    getContextBreakdown: (
+      sessionId: string,
+      opts?: { reportedContextTokens?: number; reportedContextWindow?: number },
+    ) => Promise<import('../shared/contextBreakdown').ContextBreakdownResult | null>;
 
     /** main 侧权威运行态回填(#4513):该会话是否真的在 turn 中(tracker + live isTurnRunning)。 */
     getSessionTurnActive: (sessionId: string) => Promise<{ inTurn: boolean }>;

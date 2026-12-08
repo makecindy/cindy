@@ -163,15 +163,57 @@ describe('GhostInstallConsentHost', () => {
       onConfirmDismissed: () => () => {},
       resolveConfirm,
     });
-    mocks.confirm.mockResolvedValue(true);
+    mocks.confirm.mockResolvedValueOnce(true);
     render(<GhostConfirmDialogHost />);
     const body = 'Authorization link: https://open.feishu.cn/verify?user_code=ABC';
-    await act(async () => request?.({ requestId: 'authorization', ghostId: 'feishu-local-cli',
-      ghostName: 'Feishu Local CLI', body, confirmText: null, cancelText: null, danger: false,
-      contentSelectable: true }));
+    await act(async () => request?.({
+      requestId: 'authorization',
+      ghostId: 'feishu-local-cli',
+      ghostName: 'Feishu Local CLI',
+      body,
+      confirmText: null,
+      cancelText: null,
+      danger: false,
+      contentSelectable: true,
+    }));
     expect(mocks.confirm).toHaveBeenCalledTimes(1);
     expect(mocks.confirm.mock.calls[0][0]).toMatchObject({ description: body, contentSelectable: true });
     await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('authorization', true));
+  });
+
+  it('renders custom host confirm title, multiline body spacing, and destructive button variant', async () => {
+    let request: Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0] | undefined;
+    const resolveConfirm = vi.fn(async () => ({ handled: true }));
+    Object.assign(window.electronAPI.ghosts, {
+      onConfirmRequest: (callback: typeof request) => { request = callback; return () => {}; },
+      onConfirmDismissed: () => () => {},
+      resolveConfirm,
+    });
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<GhostConfirmDialogHost />);
+    await act(async () => request?.({
+      requestId: 'library-reattach',
+      ghostId: 'xd-feishu',
+      ghostName: 'XD Feishu',
+      title: '接回以前的作品数据？',
+      body: '第一段说明\n\n未知来源提醒',
+      confirmText: '接回',
+      cancelText: '取消',
+      danger: true,
+    }));
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '接回以前的作品数据？',
+        description: '第一段说明\n\n未知来源提醒',
+        textClassName: 'whitespace-pre-line',
+        confirmText: '接回',
+        cancelText: '取消',
+        confirmVariant: 'destructive',
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(mocks.confirm.mock.calls[0][0]).not.toHaveProperty('contentSelectable');
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('library-reattach', true));
   });
 
   it.each(['operation', 'permission'] as const)('cancels browser %s dialogs on disconnect without retaining idle observers', async kind => {

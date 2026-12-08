@@ -866,7 +866,10 @@ describe('registerHostIpcProxies event entries and main-shell sender admission',
         calls.push({ channel: entry.channel, args });
         return { ok: true };
       }),
-      captureEvent: (entry: HostIpcEntry, args: readonly unknown[]) => async () => { await proxy.invoke(entry, args); },
+      captureEvent: (entry: HostIpcEntry, args: readonly unknown[], document?: Parameters<ReturnType<typeof createHostIpcProxy>['captureEvent']>[2]) => async () => {
+        const invoke = () => proxy.invoke(entry, args);
+        await (document?.focus ? document.focus.withLegacyOrder(invoke) : invoke());
+      },
       invalidate: vi.fn(),
     };
     const handles = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();

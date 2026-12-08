@@ -638,6 +638,14 @@ it('derives transcription language without emitting echo-prone keyword prompts, 
     { role: 'user', content: '看看这周合并了哪些 PR' },
     { role: 'assistant', content: '好，我让后台去查一下这周的合并记录。' },
   ]);
+
+  call.beginNativeTurn('a2');
+  call.nativeTurn('a2', 'assistant', '这条回复中途被打断了。', true);
+  call.nativeInterrupt('a2', true);
+  expect(call.nativeReconnectContext().callResumeTurns).toEqual([
+    { role: 'user', content: '看看这周合并了哪些 PR' },
+    { role: 'assistant', content: '好，我让后台去查一下这周的合并记录。' },
+  ]);
 });
 
 it('emits throttled taskProgress milestones for long handoffs and retries if voice is busy', async () => {

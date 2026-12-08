@@ -1796,7 +1796,7 @@ function CCAgentSessionContent({
       wd,
       {
         contextReady: !!session,
-        skipAgentSkills: isRemoteSession || (pluginEngineCommands && !!session?.agentDeviceId),
+        skipAgentSkills: isRemoteSession,
         ...(pluginEngineCommands ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
         sessionId: session?.id,
       },
@@ -3223,7 +3223,7 @@ function CCAgentSessionContent({
         agentKind,
         session?.workingDir,
         {
-          skipAgentSkills: isRemoteSession || (pluginEngineCommands && !!session?.agentDeviceId),
+          skipAgentSkills: isRemoteSession,
           ...(pluginEngineCommands ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
           sessionId: session?.id,
           ...(forceReload ? { forceReload } : {}),
@@ -3617,6 +3617,7 @@ function CCAgentSessionContent({
           ...(form.workingDir !== undefined ? {workingDir: form.workingDir} : {}),
           ...(form.worktree ? {worktree: form.worktree} : {}),
           ...(form.projectPath ? {projectPath: form.projectPath} : {}),
+          ...(form.workerDialogue === true ? { workerDialogue: true as const } : {}),
           ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
         };
         if (launchingFromBotChat && botChatIdentity) {
@@ -6891,6 +6892,7 @@ function CCAgentSessionContent({
                   userId={sessionBinding.identity?.userId ?? null}
                   displayName={sessionBinding.displayName}
                   unavailable={sessionBinding.unavailable}
+                  onAlreadyDetached={sessionBinding.refresh}
                 />
               ) : remoteMakeCards.blocked ? (
                 <SessionResourceCards state={remoteMakeCards} />
@@ -7283,6 +7285,7 @@ function CCAgentSessionContent({
                         },
                       )}
                       deviceId={remoteDeviceId}
+                      remoteHostId={session?.remoteHostId ?? null}
                       onCompact={
                         !readOnly &&
                         compactChannel !== null &&
