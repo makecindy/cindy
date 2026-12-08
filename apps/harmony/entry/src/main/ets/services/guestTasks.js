@@ -39,7 +39,6 @@ const invitationFeedback = {
   'sharedTask.invitationRenew': 'guest_invite_renew',
 };
 
-// A guest transport is never entered into the physical directory or the home-peer pool.
 export class GuestTasks {
   constructor(app) {
     this.app = app;
@@ -73,7 +72,6 @@ export class GuestTasks {
     const current = () => this.app.client === client && this.app.authEpoch === epoch && this.app.session?.id === owner;
     const listed = await this.api.list(),
       items = [];
-    // Only old relays omit source. Bound those probes and never inspect the physical host for a guest.
     for (let i = 0; i < listed.length && current(); i += 3) {
       items.push(
         ...(await filterCindyMakeSharedTasks(listed.slice(i, i + 3), {
@@ -116,7 +114,6 @@ export class GuestTasks {
       const joined = await this.api.join(receipt.invitation, sharedTaskAccountName(this.app.session?.name));
       return joined.sharedTaskId;
     } catch (error) {
-      // Some relays return a bare 404/410 for a retired invitation.
       const failure = !error?.code && [404, 410].includes(error?.httpStatus) ? { code: 'NOT_FOUND' } : error;
       const key = invitationFeedback[sharedTaskErrorKey(failure, 'join')];
       if (!key) throw error;

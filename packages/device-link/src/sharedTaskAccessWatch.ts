@@ -7,7 +7,6 @@ export interface SharedTaskAccessWatchOptions {
   onRevoked(): void;
 }
 
-/** Reconcile an open guest view when the relay can no longer route its revoke frame. */
 export function startSharedTaskAccessWatch(options: SharedTaskAccessWatchOptions): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -26,7 +25,6 @@ export function startSharedTaskAccessWatch(options: SharedTaskAccessWatchOptions
     } catch (error) {
       if (options.isGone(error)) revoke();
     } finally {
-      // Schedule after the preceding read settles, including on slow connections.
       if (current()) timer = setTimeout(() => void check(), 5_000);
     }
   };

@@ -33,7 +33,7 @@ export function approvalKey(request) {
 function body(content) {
   if (typeof content === 'string') {
     if (/^\s*[[{]/.test(content)) {
-      try { return body(JSON.parse(content)) || content; } catch { /* A literal user message. */ }
+      try { return body(JSON.parse(content)) || content; } catch { }
     }
     return content;
   }
@@ -54,7 +54,6 @@ function emptyTextContent(content) {
     (content.kind === 'thinking' || Object.keys(content).length === 1);
 }
 
-// Empty records still carry the Host's cursor and may receive content on the next read.
 export function hasMessageContent(row) {
   if (row.role === 'user' && isAnsweredAsyncQuestionClientId(row.clientId)) return false;
   return !!(row.title || row.voiceCall || row.media?.length || row.quote);
@@ -132,7 +131,6 @@ function messageMetadata(row, content, text, hasMedia) {
     usage: parts?.length ? parts : hasTokens ? [{ value: formatCompactTokens(tokens) + ' tokens', estimated: false }] : undefined };
 }
 
-// Resolve turn boundaries after merging pages so loading older history cannot manufacture a footer.
 export function messageActionRows(history, running, forkAllowed, editAllowed = false, pendingQuestions, originId) {
   const rows = history.filter(row => hasMessageContent(row) && (row.id === originId || !row.questionHistory?.pending ||
     (pendingQuestions && !pendingQuestions.has(row.questionHistory.requestId))));
@@ -183,7 +181,6 @@ export function taskPage(rows, task, viewer = {}) {
     }
     if (row.role === 'ask_user' || (row.role === 'user' && isAnsweredAsyncQuestionClientId(row.clientId))) {
       const receipt = row.role === 'ask_user' ? questionReceipt(decode(row.content)) : undefined;
-      // Preserve even a hidden record's id as the raw Host pagination cursor.
       page.push({ id: row.id, clientId: row.clientId || '', role: row.role, createdAt: messageTimestamp(row.createdAt),
         title: receipt ? receipt.items.flatMap(item => [item.label, ...item.answers]).join('\n') : '',
         ...(receipt ? { questionHistory: receipt } : {}) });
@@ -192,7 +189,7 @@ export function taskPage(rows, task, viewer = {}) {
     let title, detail;
     if (row.role === 'permission' || row.role === 'tool_use' || row.role === 'tool_result') {
       let data = row.content;
-      if (typeof data === 'string') { try { data = JSON.parse(data); } catch { /* Plain tool output. */ } }
+      if (typeof data === 'string') { try { data = JSON.parse(data); } catch { } }
       if (row.role === 'permission') title = data?.title || data?.toolName || '操作审批';
       if (row.role === 'tool_use') {
         title = data?.toolName || data?.name || row.toolName || '调用';
@@ -204,7 +201,6 @@ export function taskPage(rows, task, viewer = {}) {
     }
     const content = decode(row.content);
     const toolKey = row.toolUseId || content?.toolUseId || content?.tool_use_id || content?.id;
-    // Keep only the fields the shared plan projector reads. Other tool payloads can be very large.
     const planSource = row.role === 'tool_use' && isAgentPlanToolName(title) ? {
       role: 'tool_use', toolUseId: toolKey, toolName: title, toolInput: row.toolInput ?? content?.input,
       clientId: row.clientId || row.id, createdAt: messageTimestamp(row.createdAt),
@@ -259,8 +255,6 @@ export function taskPage(rows, task, viewer = {}) {
   return page.reverse();
 }
 
-// Host pages are ordered by (createdAt, rowid). Keep that order even when
-// timestamps tie. A missing overlap means the next older page must be read anew.
 export function mergePage(current, page, older, full) {
   if (older) {
     const ids = new Set(current.map(r => r.id));
@@ -315,7 +309,6 @@ export function presentCards(entries, edits, revisions) {
 export function questionAnswer(request, edits, key, value, select) {
   const q = normalizeAskQuestions(request.questions).find(q => answerKey(q) === key);
   if (!q) return;
-  // An explicit Skip is distinct from a question the user has not visited.
   if (value === null) {
     if (!askAnswerError(q, '')) edits.set(key, null);
     return;
@@ -358,7 +351,6 @@ export function decisionFor(request, edits, choice) {
   throw new Error('请在电脑上处理此请求');
 }
 
-// Preserve fenced text verbatim and keep links inert until explicitly opened.
 export function messageBlocks(text, components = false) {
   if (components && text.includes('cindy-ui')) {
     return splitRichAnswer(text).flatMap(part => part.kind === 'rich' ? [{kind:'rich',text:part.source,complete:part.complete,key:part.key}] : messageBlocks(part.source));

@@ -13,7 +13,6 @@ export function getControllerAppVersion() {
   return currentAppVersion;
 }
 
-// Physical and scoped guest peers negotiate the same mobile controller contract.
 export function openControllerLink(client, peer, appVersion = currentAppVersion) {
   const version = typeof appVersion === 'string' && appVersion.trim() ? appVersion.trim() : currentAppVersion;
   return client.openLink(peer, {

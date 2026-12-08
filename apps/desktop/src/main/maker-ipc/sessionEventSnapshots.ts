@@ -8,9 +8,6 @@ import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 export function recordSessionEventSnapshots(session: Session, prepared: PreparedSessionEvent) {
   const { pendingContextSnapshot, pendingCodexAccountUsageSnapshot } = prepared;
   if (pendingContextSnapshot) {
-    // Harness translators already normalize the applied runtime budget. Replacing
-    // it with the current catalog here corrupts persistence and the later UI push,
-    // even when the live status event initially displayed the correct window.
     recordSessionContextSnapshot(
       session.id,
       pendingContextSnapshot.contextTokens,

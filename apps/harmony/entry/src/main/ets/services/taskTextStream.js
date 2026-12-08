@@ -3,9 +3,6 @@ import { readRemoteTextSnapshot, reconcileRemoteText } from './protocol.generate
 function rowKey(row) { return row.clientId || row.id.replace(/^history-live:/, ''); }
 function provisional(row) { return row.streaming || row.id.startsWith('history-live:'); }
 
-// maker:event and the Host history view are independent deliveries of the same
-// assistant block. Own only the unsaved text here. The workspace keeps the Host
-// rows intact for paging, message actions and offline storage.
 export class TaskTextStream {
   constructor() {
     this.pending = new Map();
@@ -29,8 +26,6 @@ export class TaskTextStream {
       if (row.id !== key) this.history.set(row.id, row);
     }
     if (duplicates) rows = rows.filter(row => row.role !== 'assistant' || this.history.get(rowKey(row)) === row);
-    // Opening a work range can be the first time its stored commentary arrives.
-    // The same row must supersede the tail even when the range is closed again.
     for (const group of rows) {
       for (const row of group.rangeRows || []) {
         if (row.role !== 'assistant') continue;
@@ -45,8 +40,6 @@ export class TaskTextStream {
     for (const [key, block] of this.pending) {
       let match = this.history.get(block.id);
       if (!block.id) {
-        // Older Hosts can omit persistId. Match only new rows after the
-        // stream's original tail, within the same user turn.
         const anchor = block.anchor;
         const start = anchor ? rows.findIndex(row => rowKey(row) === anchor) : -1;
         if (!anchor || start >= 0) {
@@ -84,7 +77,6 @@ export class TaskTextStream {
 
   retire(id) {
     this.retired.add(id);
-    // A Host refresh can subsequently fold the stored row into a work range.
     if (this.retired.size > 128) this.retired.delete(this.retired.values().next().value);
   }
 
@@ -109,7 +101,6 @@ export class TaskTextStream {
     }
     const active = this.pending.get(this.current);
     let key = id || this.current;
-    // A final or repair can be the first packet to identify a legacy stream.
     if (id && active && !active.id && data.isFullText && data.text.startsWith(active.text)) key = this.current;
     const existing = this.pending.get(key) || (id && [...this.pending.values()].find(b => b.id === id));
     if (existing) key = existing.key;
@@ -122,7 +113,6 @@ export class TaskTextStream {
         block.text.startsWith(data.text) ? block.text : block.text + data.text;
       block.final = true;
     } else {
-      // Older senders can mark full text without a separate isFinal flag.
       block.text = reconcileRemoteText(block.text, data.text, { snapshot: data.isFullText === true, durable: false });
       if (row?.title && row.title.startsWith(block.text)) block.text = row.title;
     }

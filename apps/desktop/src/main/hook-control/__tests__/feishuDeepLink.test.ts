@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果: feishuDeepLink 的三个公开函数 —— 官方飞书 / Lark 绑定链接
- *   进入 renderer 可见快照前的校验(parseFeishuConnectUrl, manager 的 pending 归一)
- *   与交给 shell.openExternal 前的校验(validateFeishuExternalUrl / feishuBotUrlOrNull)。
- * - 规则依据: docs/dev-rules/electron-security-and-process-boundaries.md §6「外链」——
- *   shell.openExternal 只接受经 URL 解析与白名单验证的目标; 服务端下发的链接不可信,
- *   主机白名单必须精确。与 xDeepLink / telegramDeepLink 同构但不共用。
- * - 现有覆盖缺口: 新模块, 无既有覆盖。
- * - 最小失败输入: 见下方拒绝矩阵(主机仿冒、端口、凭证、fragment、参数走私等)。
- * - tier: unit(纯函数, node 环境)。
- * - 实测耗时: vitest 单文件约 0.25s。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -30,7 +17,6 @@ describe('parseFeishuConnectUrl', () => {
     ['Feishu authorize page', VALID_AUTHORIZE],
     ['Lark authorize page', VALID_AUTHORIZE.replace('accounts.feishu.cn', 'accounts.larksuite.com')],
     ['optional scope', `${VALID_AUTHORIZE}&scope=contact%3Auser.base%3Areadonly`],
-    // feishu-hook-server issues the documented response_type=code right after client_id.
     [
       'server-issued response_type=code',
       VALID_AUTHORIZE.replace('client_id=cli_a1b2c3d4e5f67890&', 'client_id=cli_a1b2c3d4e5f67890&response_type=code&'),
@@ -107,7 +93,6 @@ describe('Feishu bot AppLink', () => {
     }
     expect(feishuBotUrlOrNull(null, 'cli_a1b2c3d4e5f67890')).toBeNull();
     expect(feishuBotUrlOrNull(VALID_BOT, 'cli_a1b2c3d4e5f67890')).toBe(VALID_BOT);
-    // 多个组织共用服务: 别家应用的机器人链接、或不知道绑定的是哪个应用时都不给。
     expect(feishuBotUrlOrNull(VALID_BOT, 'cli_a1b2c3d4e5f67891')).toBeNull();
     expect(feishuBotUrlOrNull(VALID_BOT, null)).toBeNull();
   });

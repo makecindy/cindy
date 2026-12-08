@@ -1,8 +1,6 @@
 import { applyCodexPlanSnapshotOnDone, isAgentPlanToolName } from './protocol.generated';
 import { taskPage } from './taskModel';
 
-// Host push and history may deliver the same plan in either order. Overlay only
-// the open task's unconfirmed updates; pagination and offline cache keep Host rows.
 export class TaskPlanStream {
   constructor() { this.pending = new Map(); }
 
@@ -60,7 +58,6 @@ export class TaskPlanStream {
         parentToolUseId: saved?.parentToolUseId ?? live.parentToolUseId, agentMeta: saved?.agentMeta ?? live.agentMeta } };
     });
     for (const update of this.pending.values()) {
-      // Without a persisted identity, wait for the Host to supply the position.
       if (!update.anchored && update.canAppend) projected.push(update.row);
     }
     return projected;

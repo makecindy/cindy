@@ -123,7 +123,6 @@ export class TaskActions extends TaskInputActions {
     if (!this.sideAllowed()) throw unavailable();
     const list = await this.call('maker:side-chat:list:v1', [this.parent]);
     const children = [];
-    // List returns identities on older hosts. Bound concurrent detail reads to four.
     const ids = [...new Set(rowsOf(list).map(row => row.id).filter(Boolean))];
     for (let at = 0; at < ids.length; at += 4) {
       children.push(...await Promise.all(ids.slice(at,at + 4).map(id => this.call('local-db:sessions:get',[id]))));
@@ -528,7 +527,6 @@ export class TaskActions extends TaskInputActions {
           await this.call('maker:worker:create',[{leadSessionId:this.task,agent:workerAgent,...fields,...(delegateTask ? {initialTask:delegateTask} : {})}]);
         } else await this.call('maker:session:enable-orca',[this.task,options]);
       } catch (error) {
-        // A lost acknowledgement can follow a successful remote creation. Never repeat the write.
         if (!/timeout|timed out|disconnect/i.test(String(error?.code)+' '+error?.message)) throw error;
         const current = parseOrcaTeamWorkers(await this.call('local-db:orca-workflows:list-workers-by-lead',[this.task]));
         if (!current.some(w => w.label === options.label && !this.workers.some(old => old.workerId === w.workerId) &&

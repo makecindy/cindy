@@ -32,7 +32,6 @@ export function messageAttachments(row, room = false) {
     const source = file.previewPath || file.path || file.url || '';
     const mime = (file.mimeType || '').split(';')[0].trim().toLowerCase();
     const svg = mime === 'image/svg+xml' || /\.svg$/i.test(file.name);
-    // Only promote SVGs with an existing media reference. A name alone does not authorize a host path.
     const referenced = !source ? !!file.id : /^(https:\/\/|data:image\/)/i.test(source) ||
       isPayloadDesktopLocalMediaUrl(source) || !!parseAttachmentOssRef(source);
     const desktopOnly = room && !source && (!!file.category || !file.id);
@@ -55,7 +54,6 @@ export function galleryItems(rows, room = false) {
   return rows.flatMap(row => messageAttachments(row, room).filter(file => file.image));
 }
 
-// Keep the measured frame across list recycling without retaining data URLs or signed download URLs.
 export class AttachmentSizes {
   constructor() { this.frames = new Map(); }
   key(file) { return JSON.stringify([file.messageId, file.slot, file.id || file.name]); }

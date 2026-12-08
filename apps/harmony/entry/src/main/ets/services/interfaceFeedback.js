@@ -1,4 +1,3 @@
-// The JS services also run without an Ability in contract tests. Use the same base catalog there.
 import base from '../../resources/base/element/feedback.json';
 
 const defaults = new Map(base.string.map(({ name, value }) => [name, value]));

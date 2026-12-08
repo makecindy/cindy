@@ -8,14 +8,11 @@ export function chatMessageMentions(message: { mentionAudience?: 'humans' | 'bot
     botIds: message.mentions ?? [] };
 }
 
-// Sent text keeps its original locale and wording across product renames.
-// Share historical labels with segmentation so a shorter member name cannot split them.
 export const LEGACY_BOT_GROUP_ALL_BOTS_LABELS = [
   'All teammates', '모든 동료', 'Alle Teammitglieder', 'Tous les coéquipiers',
   'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚',
 ] as const;
 
-// Same display and identity rules as Desktop BotGroupMentionCard / TimelineModel.
 export function botGroupMentionDisplayName(member: BotGroupMemberView): string {
   if (member.actorKind === 'human') return chatGroupHumanDisplayName(member);
   const name = member.name.trim();
@@ -43,7 +40,6 @@ export function botGroupMemberMentionLabels(member: BotGroupMemberView) {
 type MentionRange = { start: number; end: number };
 const overlaps = (a: MentionRange, b: MentionRange) => a.start < b.end && b.start < a.end;
 
-/** Collapse one recipient's nested aliases at the same `@` (e.g. `Alice` and `Alice · Acme`) to the longest span. */
 function mergeNestedAliases(ranges: readonly MentionRange[]): MentionRange[] {
   const longestByStart = new Map<number, MentionRange>();
   for (const range of ranges) {
@@ -53,8 +49,6 @@ function mergeNestedAliases(ranges: readonly MentionRange[]): MentionRange[] {
   return [...longestByStart.values()];
 }
 
-/** Each saved recipient must occur somewhere. Highlight only a unique occurrence
- * with no competing possible range. Broadcasts also occupy their known spans. */
 function confirmedMobileMentionRanges(text: string, context: BotGroupMentionContext): MentionRange[] {
   const { members, mentions, allLabels, allBotsLabels } = context;
   const rangesFor = (labels: readonly string[]) => [...new Set(labels.map(label => label.trim()))]
@@ -72,12 +66,7 @@ function confirmedMobileMentionRanges(text: string, context: BotGroupMentionCont
         .filter(range => !fixedBroadcasts.some(broadcast => overlaps(range, broadcast)))
       : [];
   });
-  // Replies and shares can have implicit recipients. A missing range for one
-  // recipient doesn't remove another recipient's independently matched range.
   const candidates = groups.flat();
-  // An isolated occurrence of an unambiguous typed name would address that
-  // member even without a pick. Check all labels, including unaddressed names,
-  // so a longer match cannot explain away this occurrence.
   const roster = groups.some(ranges => ranges.length > 1) ? chatGroupMentionRoster(members) : [];
   const typedLabels = roster.flatMap(member => [member.name, member.nickname || member.displayName || member.name, ...(member.aliases ?? [])]);
   const possibleRanges = roster.length ? rangesFor([...context.labels, ...typedLabels, ...allLabels, ...allBotsLabels]) : [];

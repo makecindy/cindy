@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 「+」面板「添加目录」二级页：经真实组件入口验证最近目录列表的去留、返回主面板的键盘约定，
- * 以及 Main 拒绝授权时留在本页并提示(不能静默失败或把面板关掉)。
- * Tier: unit(jsdom，最近目录数据源以 hook mock 注入)。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -69,7 +64,6 @@ describe('AddDirectoryPanel', () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  // PR #8602 review：Tab 聚焦某行后按方向键，真实焦点要跟着高亮走，回车才加高亮的那一行。
   it('moves real focus with the arrow keys once a row has focus', () => {
     h.options = [dir('ai-gateway'), dir('work-docs')];
     renderPanel();
@@ -94,10 +88,6 @@ describe('AddDirectoryPanel', () => {
     expect(onBack).not.toHaveBeenCalled();
   });
 
-  // #9536 / #9573：目录很多时，外壳不滚，列表必须接过外壳的确定高度，否则底部被裁掉。
-  // 生产入口：AddDirectoryPanel 嵌进 MorphPopover。旧断言只看 class 字面量，裁切也会过。
-  // 最小输入：外壳上限 240，内容自然高 400。外壳 overflow 为 hidden，内滚根高度等于 240，
-  // 目录列表是内滚根里唯一的滚动区，标题和「选择其他文件夹」不在这个滚动区里。Tier: unit。
   it('目录很多时外壳不滚，列表接过外壳的确定高度', async () => {
     h.options = Array.from({ length: 20 }, (_, index) => dir(`dir-${index}`));
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);

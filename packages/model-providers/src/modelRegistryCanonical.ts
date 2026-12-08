@@ -11,10 +11,6 @@ function sortKeysDeep(value: unknown): unknown {
   return value;
 }
 
-/**
- * Deterministic Registry serialization for immutable-revision checks. Object
- * key order is normalized; array order remains part of the snapshot contract.
- */
 export function modelRegistryCanonicalJson(registry: ModelRegistry): string {
   return JSON.stringify(sortKeysDeep(registry));
 }

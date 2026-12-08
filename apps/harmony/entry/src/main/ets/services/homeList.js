@@ -48,12 +48,10 @@ export function buddySidebarTime(timestamp, localize) {
   });
 }
 
-// Existing mirrors stored the scheduler prefix in the display title. Normalize it on read as well.
 export function cachedHomeTitle(row) {
   return row.title?.startsWith('[Schedule] ') ? remoteSessionDisplayTitle({ ...row, source: 'scheduler' }) : row.title;
 }
 
-// Keep standalone tasks interleaved with projects in the user's chosen sort order.
 export function groupHomeRows(rows, groupProjects, flat, searching, deviceOrder = [], collapsed = []) {
   const groups = [], projects = new Map();
   const pinned = [];
@@ -167,7 +165,6 @@ export function inboxGroups(rows, now) {
   }
   return result;
 }
-// Sort project slots within their device section. Standalone tasks and pinned sections keep their positions.
 export function orderHomeGroups(groups, manual) {
   if (!manual.length) return groups;
   const order = new Map(manual.map((key, i) => [key, i]));

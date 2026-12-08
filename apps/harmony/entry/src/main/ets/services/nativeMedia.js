@@ -30,7 +30,6 @@ export function newShareImagePath(ctx) {
 function previewAsset(path) {
   return { path, url: fileUri.getUriFromPath(path), dispose: () => fs.unlink(path).catch(() => {}) };
 }
-// Small inline media must be seekable for the native audio/video player.
 export async function readPreviewBytes(path, limit) {
   const file=await fs.open(path,fs.OpenMode.READ_ONLY);
   try {
@@ -64,8 +63,6 @@ export async function stageFilePreview(ctx, name, base64) {
     throw error;
   }
 }
-// Native document readers need a private, seekable file. Stream signed, task-scoped
-// media to disk and cancel the transfer when its preview is left.
 export async function downloadFilePreview(ctx, name, url, expectedSize, onCancel) {
   const path = previewPath(ctx, name);
   const session = rcp.createSession();
@@ -90,7 +87,6 @@ function shareRemainingMs(stat, nowMs, retentionMs) {
   if (retentionMs <= 0) return 0;
   const mtime = stat?.mtime;
   if (!Number.isFinite(mtime) || mtime <= 0) return 0;
-  // @ohos.file.fs Stat.mtime is in seconds since Unix epoch.
   const ageMs = Math.max(0, nowMs - mtime * 1000);
   return ageMs >= retentionMs ? 0 : retentionMs - ageMs + 1000;
 }
@@ -121,7 +117,6 @@ export function scheduleShareCleanup(ctx, retentionMs = SHARE_RETENTION_MS) {
   armShareCleanup(ctx, Math.max(0, retentionMs) + 1000, retentionMs);
 }
 
-// Keep recent share copies readable while the target app opens its URI grant, then sweep expired files.
 export async function cleanExpiredShares(ctx, now = Date.now(), retentionMs = SHARE_RETENTION_MS) {
   const dir = directory(ctx);
   if (!fs.accessSync(dir)) {
@@ -194,7 +189,7 @@ export async function uploadFile(ctx, uri, token, transfer, existing, chatApi, d
       try {
         const type = utd.getUniformDataTypeByFilenameExtension(ext);
         mimeType = utd.getTypeDescriptor(type)?.mimeTypes?.find(m => m.includes('/') && !m.includes('*')) || mimeType;
-      } catch { /* The file picker also supports files with unregistered extensions. */ }
+      } catch { }
     }
     if (chatApi) {
       const ticket = await chatApi('/media', { operationId: 'media:' + util.generateRandomUUID(true), name, type: mimeType, size });
@@ -223,7 +218,6 @@ export async function uploadFile(ctx, uri, token, transfer, existing, chatApi, d
       check();
       if (typeof target.key !== 'string' || !target.key || !/^https:\/\//i.test(target.putUrl) ||
           !Number.isFinite(Date.parse(target.expiresAt))) throw new Error('附件服务返回了无效地址');
-      // Repeating a PUT after an ambiguous response replaces the same private object.
       if (transfer.tickets.size >= 20) transfer.tickets.delete(transfer.tickets.keys().next().value);
       transfer.tickets.set(fingerprint, target);
     }

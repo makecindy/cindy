@@ -1,4 +1,3 @@
-// Bundle the client contracts and the mobile login geometry used by ArkUI.
 import { build } from 'esbuild';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -7,7 +6,6 @@ import { legalFiles } from './distribution-files.mjs';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-// Ship just the Android directory labels used by the native pages, including status/relative time.
 const managementMessages = {};
 for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','ko','pt-BR','pt-PT']) {
   const directory = resolve(root, 'apps/mobile/src/i18n/locales', locale);
@@ -194,20 +192,16 @@ const bundle = await build({
       export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl } from './config/endpoint.json';
     `,
   },
-  // ArkTS supplies URL through a native module. The portable invitation parser also
-  // runs in the JS service layer, outside the WebView's browser globals.
   banner: { js: "import systemDateTime from '@ohos.systemDateTime'; import harmonyUrl from '@ohos.url'; " +
     "const harmonyNow = () => systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE); " +
     "const harmonyURL = harmonyUrl.URL; const harmonySearchParams = harmonyUrl.URLParams;" },
   define: { 'performance.now': 'harmonyNow', URL: 'harmonyURL', URLSearchParams: 'harmonySearchParams', '__DEV__': 'false' },
-  metafile: true, bundle: true, format: 'esm', target: 'es2021',
+  metafile: true, bundle: true, format: 'esm', target: 'es2021', minifyWhitespace: true, legalComments: 'none',
   nodePaths: [fileURLToPath(new URL('node_modules', import.meta.url))],
   outfile: 'apps/harmony/entry/src/main/ets/services/protocol.generated.js',
   plugins: [{
     name: 'cindy-workspace',
     setup(b) {
-      // The controller only needs the platform-neutral wire constants. The native
-      // app has its own diagnostics and audio ports, and does not ship React Native.
       b.onResolve({filter:/^@cindy\/device-link$/}, ({importer}) =>
         importer.endsWith('/agent-net/src/portableBytes.ts') ? {path:resolve(root,'packages/device-link/src/selfHostedRelayAuth.ts')} : undefined);
       b.onResolve({filter:/^@cindy\/plugin-protocol$/}, ({importer})=>
@@ -238,7 +232,6 @@ const bundle = await build({
   }]
 });
 
-// Package the same offline diagram and formula engines shipped on Android.
 const rawDir = resolve(root, 'apps/harmony/entry/src/main/resources/rawfile');
 mkdirSync(rawDir, { recursive: true });
 const source = readFileSync(resolve(root, 'apps/mobile/src/session/richContentAssets.generated.ts'), 'utf8').replace(/\r\n/g, '\n');

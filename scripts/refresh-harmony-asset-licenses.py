@@ -40,8 +40,6 @@ def mapped_packages(sourcemap):
 def diagram_packages():
     mermaid = json.loads((MODULES / 'mermaid/dist/mermaid.min.js.map').read_text())
     packages = set(mapped_packages(mermaid))
-    # The published Mermaid bundle contains prebuilt chunks of the sibling parser.
-    # Match the actual embedded bytes before using that chunk's own source map.
     if len(mermaid['sources']) != len(mermaid['sourcesContent']):
         raise ValueError('Incomplete Mermaid source map')
     for source, content in zip(mermaid['sources'], mermaid['sourcesContent']):
@@ -52,8 +50,6 @@ def diagram_packages():
             packages.update(mapped_packages(json.loads(Path(str(chunk) + '.map').read_text())))
         elif '/.pnpm/' not in source and not source.startswith('../src/'):
             raise ValueError(f'Unreviewed diagram source: {source}')
-    # rough.esm.js is itself prebundled without a map. Versions come from roughjs
-    # 4.6.6 package-lock.json at 56a2762171b1294d643501e8d14f120db6b27bd7.
     if ('roughjs', '4.6.6') not in packages:
         raise ValueError('Review the dependency versions embedded in the new rough.js bundle')
     packages.update([('hachure-fill', '0.5.2'), ('path-data-parser', '0.1.0'),
@@ -92,7 +88,6 @@ def package_notice(identity):
 def font_licenses():
     notices = set()
     for font in sorted((MODULES / 'katex/dist/fonts').glob('*.woff2')):
-        # The TTF and WOFF2 variants originate from the same named font.
         raw = font.with_suffix('.ttf').read_bytes()
         table_count, = struct.unpack_from('>H', raw, 4)
         offset = next(struct.unpack_from('>I', raw, i + 8)[0] for i in range(12, 12 + 16 * table_count, 16)
@@ -114,9 +109,7 @@ def font_licenses():
 
 def main():
     packages = diagram_packages()
-    # The native mention picker reuses the mobile pronunciation dictionary.
     packages.add(('pinyin-pro', manifest('pinyin-pro')['version']))
-    # These are paths copied out of an icon set, not the entire native RN package.
     icons = [('lucide-react-native', '0.468.0'), ('simple-icons', '16.27.0')]
     with ThreadPoolExecutor(max_workers=6) as pool:
         runtime = list(pool.map(package_notice, sorted(packages)))

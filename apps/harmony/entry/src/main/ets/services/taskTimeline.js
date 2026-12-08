@@ -1,8 +1,6 @@
 import { historyAfter, HistoryViewController, historyViewLeaves, isHistoryViewUnavailable } from './protocol.generated';
 import { taskPage } from './taskModel';
 
-// Keep the Host cursor separate from source message ids. Source ranges remain folded
-// until the user opens them. The same controller owns paging and detail revisions on Android.
 export class TaskTimeline {
   constructor(workspace, version, task) {
     this.version = version;
@@ -15,8 +13,6 @@ export class TaskTimeline {
     const owner = workspace.session?.id;
     const interest = refs => {
       if (refs.length || !this.disposed) return call('local-db:messages:view-intent', [task, refs]);
-      // The navigation generation has changed. Release only this old subscription,
-      // never a replacement for the same host and task or a different account.
       const guard = () => {
         if (workspace.session?.id !== owner || workspace.client !== client ||
             (workspace.timeline && workspace.timeline !== this && workspace.timeline.task === task && workspace.state.device === host)) {

@@ -4,7 +4,6 @@ import { askAnswerError, buildAskUserFollowUpIndex, findAskQuestionContextTarget
   formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement } from './protocol.generated';
 import { questionAnswer, questionField } from './taskModel';
 
-// Typing in a question changes the form, not its source in the loaded history window.
 const historyWindows = new WeakMap();
 function questionWindow(rows) {
   const cached = historyWindows.get(rows);

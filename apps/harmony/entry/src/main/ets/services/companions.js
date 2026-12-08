@@ -1,5 +1,3 @@
-// Host rows open the canonical bot session. Cloud-only rows expose the account's
-// read-only direct room, even when its home computer has never connected here.
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import util from '@ohos.util';
 import { CompanionAvatars, portraitFields, publicAvatar } from './companionAvatar';
@@ -13,8 +11,6 @@ import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudM
 const rowKey = (host, bot) => JSON.stringify([host, bot]);
 const collection = 'teammates';
 const descriptor = locale => ({ protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-link', 'status'], locale });
-// Chat Server's companion-direct namespace is stable across devices. A derived ID is
-// only a join key for rooms actually returned by the account's authorized directory.
 function directRoomKey(self, actor) {
   const hash = cryptoFramework.createMd('SHA256');
   hash.updateSync({ data: new util.TextEncoder().encodeInto('companion-direct:' + self + ':' + actor) });
@@ -166,11 +162,10 @@ export class Companions {
       const entries = Array.isArray(stored) ? stored.slice(0, 100).filter(r => chatId(r?.id) && chatCursor(r.head) && Number.isFinite(r.updated)) : [];
       this.savedGroupOrder ??= JSON.stringify(entries);
       for (const row of entries) activity.set(row.id, row);
-    } catch { /* Local ordering is optional. */ }
+    } catch { }
   }
   async saveGroupActivity(key) {
     if (!this.app.cache || this.groups.error) return;
-    // Keep the most recent groups only. Names, content and permissions come from the live account.
     const entries = this.app.state.companions.filter(r => r.group && !r.host && chatCursor(r.head) && r.updated > 0)
       .slice(0, 100).map(({ id, head, revision, updated }) => ({ id, head, revision, updated }));
     const signature = JSON.stringify(entries);
@@ -178,7 +173,7 @@ export class Companions {
     try {
       await this.app.cache.write(key, entries);
       this.savedGroupOrder = signature;
-    } catch { /* The roster remains usable if the local ordering hint cannot be saved. */ }
+    } catch { }
   }
   async readRoster() {
     const app = this.app;
@@ -224,8 +219,6 @@ export class Companions {
         const sameHead = head !== undefined && previous && previous.head === head;
         if (sameHead && !previous.before) { next.set(actor.id, previous); continue; }
         try {
-          // A long run of system events must not hold all other previews behind this room.
-          // Continue on the next refresh, restarting at the head when new messages arrive.
           let before = sameHead ? previous.before : '';
           let anchor = sameHead ? previous.anchor : '';
           let preview = '', updated = 0;
@@ -251,8 +244,6 @@ export class Companions {
   }
   groupFailure(error) {
     if (lostRoom(error)) { this.groups.rows.clear(); this.direct.clear(); }
-    // Older deployments may have no Chat service. Online computer collections
-    // still authorize their own rows independently.
     this.groups.ready = error.httpStatus === 404 || (!lostRoom(error) && this.groups.ready);
     this.groups.error = error.httpStatus !== 404;
   }
@@ -289,7 +280,6 @@ export class Companions {
     this.app.show({ creationHosts, companions: rows, ...(selected?.group ? { cloudCompanion: selected } : {}),
       cloudProfile: this.groupProfile(this.open), companionError: !!(this.error || this.groups.error) ||
       [...this.app.home.peers.values()].some(peer => peer.bots?.error || peer.groups?.error) });
-    // The cloud directory may arrive before Device Link confirms this same buddy on its host.
     if (room?.waitingForHost && selected && !selected.actor && !selected.group && !room.moving && this.app.available(selected.host)) {
       room.waitingForHost = false;
       this.app.openCompanion(selected.key, room).catch(error => { if (this.open === room) this.app.report(error); });
@@ -371,8 +361,6 @@ export class Companions {
       (row.host === host || (kind === 'group' && !row.host)))?.key || '';
     const key = findCreated();
     if (key || kind !== 'group') return key;
-    // The Host may have created a Chat Server group before it appears in the Host collection.
-    // The write already succeeded. Re-read the authorized directory without repeating the action.
     await this.refresh();
     return app.companions === this ? findCreated() : '';
   }
@@ -400,7 +388,7 @@ export class Companions {
           latest.mentioned = hasUnreadMention(latest);
           this.publish();
         }
-      } catch { /* A later visible row can retry; an unconfirmed read stays unread. */ }
+      } catch { }
       finally {
         room.reading = false;
         if (room.seen && this.open === room) room.readTimer = setTimeout(ack,250);
@@ -455,8 +443,6 @@ export class Companions {
       if (!Array.isArray(page)) throw feedbackError('room_history_invalid');
       const before = page.length === 100 ? page[99]?.seq : null;
       if (before !== null && (!chatCursor(before) || (older && BigInt(before) >= BigInt(room.before)))) throw feedbackError('room_history_invalid');
-      // Preserve rows below the refreshed sequence window. If a full new window arrived
-      // while away, the older button fills the gap before continuing from the previous cursor.
       const retain = !older && room.loadedOlder && before;
       const overlaps = retain && page.some(m => room.messages.has(m.id));
       const reachedGap = older && room.gap && page.some(m => chatCursor(m?.seq) && BigInt(m.seq) <= room.gap.previousHead);

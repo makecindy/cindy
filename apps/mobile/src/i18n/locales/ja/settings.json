@@ -73,6 +73,8 @@
       "saveFailed": "壁紙の設定を保存できませんでした。",
       "static": "静止画",
       "dynamic": "動画",
+      "visibilityLabel": "壁紙の表示濃度",
+      "blurLabel": "壁紙のぼかし",
       "motionLabel": "表示方法",
       "options": {
         "none": "なし",

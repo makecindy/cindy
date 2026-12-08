@@ -17,8 +17,6 @@ import { ControlledBanner } from '../../../src/renderer/features/remote-device/C
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 import { applyRemoteSessionActivity } from '../../../src/renderer/features/device-link/remoteSessionActivityStore';
 
-// The fixture's custom origin lacks secure-context randomUUID. Only correlation
-// IDs in this isolated renderer use these tokens; production crypto is unchanged.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -27,14 +25,12 @@ if (!crypto.randomUUID) {
 interface GroupData {
   topicPreview?: boolean;
   noAssistantComputers?: boolean;
-  /** #9398: message-only push, then an explicitly released full plan read. */
   planRead?: 'talk' | 'work' | 'missing';
   processRecord?: boolean;
   processVariant?: 'empty' | 'late';
   processEmpty?: boolean;
   processUnavailable?: boolean;
   processOtherOwner?: boolean;
-  /** Controlled receipts for the real renderer send/settle layout regression. */
   sendStatus?: boolean;
   sharePending?: boolean;
   workState?: 'thinking' | 'reading-file' | 'testing' | 'waiting' | 'stopping' | 'unknown' | 'queued';
@@ -55,34 +51,23 @@ interface GroupData {
   entryReadSequence?: string;
   unreadBacklog?: boolean;
   sidebar: boolean;
-  /** A server group with teammates' bubbles: quote, reactions, thread entry and a task card. */
   bubbles?: boolean;
   wrappedReactions?: boolean;
   reactionMotion?: boolean;
   reactionRecents?: boolean;
   replyComposer?: boolean;
-  /** A single-speaker server group: nobody was named, so everyone answers in turn (bot-group-chat.md §4.0/§7.0). */
   arrangement?: Queue;
-  /** A preserved work plan whose ordinary messages must stay quiet. */
   workMentioned?: boolean;
-  /** A 分工 you started (bot-group-chat.md §7.4): stopped after step 1 waiting for 继续, or going on by itself. */
   division?: Division;
-  /** Open the group settings drawer as its owner. */
   settings?: boolean;
-  /** Server read state: unread thread entries and the in-chat 话题 hint. */
   threadUnread?: boolean;
-  /** The Thread panel answers reads and keeps the reader's follow switch. */
   threadPanel?: boolean;
   threadRowHit?: boolean;
   threadWork?: boolean;
   threadWorkTall?: boolean;
-  /** A server group that reports who has read a message: own messages with one or two checks and the read list. */
   readReceipts?: boolean;
-  /** Many one-paragraph messages of growing length, to catch a last line that is just full. */
   readReceiptsFill?: boolean;
-  /** My messages sent in 面具模式 (a teammate replied in my name): still mine, with the mask avatar beside the bubble. */
   readReceiptsMask?: boolean;
-  /** A group of me and two teammates: a teammate reads a message when its computer takes the execution up. */
   readReceiptsTeammates?: boolean;
 }
 
@@ -101,7 +86,6 @@ const message = (fields: Record<string, unknown>) => ({
   ...fields,
 });
 
-/** One of each piece a teammate's bubble carries, in a conversation order. */
 function bodyMessages() {
   const component = '```cindy-ui\n' + [
     { seq: 1, version: 1, op: 'create', id: 'title', kind: 'heading', props: { text: '发布前检查' } },
@@ -120,11 +104,9 @@ function bodyMessages() {
   ];
 }
 
-/** My messages in a group of people: sent, read, one line, many lines, quote, attachment, reaction (bot-group-chat.md「消息已读」). */
 function readReceiptMessages(fill = false) {
   const mine = (id: string, sequence: number, content: string, readByOthers: boolean, extra: Record<string, unknown> = {}) =>
     message({ id, sequence, isSelf: true, content, readByOthers, serverSequence: String(sequence), createdAt: T0 + sequence * MINUTE, ...extra });
-  // One message per length: whichever lands with its last line just full wraps the check onto a row of its own.
   if (fill) return Array.from({ length: 30 }, (_, index) => mine(`rr-fill-${index}`, index + 1, '一二三四五六七八九十'.repeat(9).slice(0, 50 + index * 2) + '。', index % 2 === 0));
   return [
     message({ id: 'rr-peer', sequence: 1, authorKind: 'user', isSelf: false, authorBotId: 'g', authorName: 'Ada', content: '周四的发版说明谁来写？', serverSequence: '1', createdAt: T0 }),
@@ -147,7 +129,6 @@ function readReceiptMessages(fill = false) {
   ];
 }
 
-/** 面具模式: a teammate answers in my name. The server stores them as mine (my author id, human), plus the attribution. */
 function maskReceiptMessages() {
   const attribution = { self: { id: 'me', name: 'You', avatarUrl: null }, companion: { id: 'a', name: 'Aster', avatarUrl: null }, sourceMessageId: 'mk-peer' };
   const mask = (id: string, sequence: number, content: string, readByOthers: boolean) =>
@@ -161,7 +142,6 @@ function maskReceiptMessages() {
   ];
 }
 
-/** My messages in a group of only teammates: the first has been taken up by both of them, the second by none yet. */
 function teammateReadMessages() {
   const mine = (id: string, sequence: number, content: string, readByOthers: boolean) =>
     message({ id, sequence, isSelf: true, content, readByOthers, serverSequence: String(sequence), createdAt: T0 + sequence * MINUTE });
@@ -252,13 +232,10 @@ const QUEUE_ANSWERS = [
   '队列卡别太长，折起来就行。',
   '我没什么补充，按这个做。',
 ];
-/** Who a queue lines up: the two-teammate group, or seven teammates for a long queue. */
 const QUEUE_CROWD = ['Aster', 'Nova', 'Mira', 'Orin', 'Pax', 'Quill', 'Rhea'].map((name, i) => ({ botId: 'abcdefg'[i]!, name }));
 const queueMembers = (state: Queue) => QUEUE_CROWD.slice(0, state === 'long' ? 7 : 2);
-/** How many turns have answered: Nova still speaking, everyone, or the five that run by themselves. */
 const queueAnswered = (state: Queue) => (state === 'running' ? 1 : state === 'done' ? 2 : 5);
 
-/** Nobody named: the queue card, then each teammate's own answer in turn. */
 function arrangementMessages(state: Queue) {
   const ask = '群聊改成每条只有一位回答，大家讨论下？';
   return [
@@ -275,7 +252,6 @@ function arrangementPlan(state: Queue) {
   return {
     id: 'p1', status: state === 'done' ? 'done' : state === 'long' ? 'waiting' : 'running', organizerBotId: 'a', organizerName: 'Aster',
     currentStep: state === 'long' ? answered - 1 : state === 'done' ? 1 : answered,
-    // A running turn is timed from the plan's last change: keep it recent so the clock reads sensibly.
     kind: 'talk', canManage: true, canStop: true, workDir: null, branch: null, createdAt: T0, updatedAt: state === 'running' ? Date.now() - 30_000 : T0 + answered * MINUTE,
     steps: members.map((member, position) => ({ canStop: true,
       position, botId: member.botId, botName: member.name, task: '',
@@ -286,7 +262,6 @@ function arrangementPlan(state: Queue) {
 }
 type Division = 'waiting' | 'auto';
 const DIVISION_ASK = '把发版说明整理好：先列出这周合进去的改动，再写成给用户看的说明';
-/** Your request, the organizer's card and Aster's finished first step. */
 function divisionMessages() {
   return [
     message({ id: 'q1', sequence: 1, isSelf: true, content: DIVISION_ASK, createdAt: T0 }),
@@ -308,10 +283,6 @@ function divisionPlan(state: Division) {
   };
 }
 
-/**
- * Two Threads name the reader, one they follow is unread without naming them, one is read
- * (bot-group-chat.md §10「话题未读与提示」).
- */
 const UNREAD = { a1: { count: 2, mentioned: true }, q3: { count: 1, mentioned: true }, q2: { count: 1, mentioned: false } } as Record<string, { count: number; mentioned: boolean }>;
 const FOLLOWED = new Set(['q2']);
 function threadSummaries() {
@@ -348,7 +319,6 @@ function groupFrom(data: GroupData) {
     organizerBotId: data.members[0]?.botId ?? null,
     projectDir: null,
     lastMessage: data.topicPreview ? { messageId: '40000000-0000-4000-8000-000000000002',
-      // Hosts quote only main-chat messages (bot-group-chat.md「群里显示什么」); a task card reads as its title.
       threadRootId: null, authorKind: 'bot', authorName: 'Cindy', task: true,
       preview: '核对登录页跳转并补充测试结果，详细说明放在任务话题里', createdAt: Date.now() } : null,
     speakingBotIds: data.workState ? data.workParallel ? ['a', 'b'] : ['a'] : [],
@@ -366,7 +336,6 @@ function groupFrom(data: GroupData) {
       singleSpeaker: true } : {}),
     ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign ? { serverBacked: true } : {}),
     ...(data.entryReadSequence ? { serverBacked: true, readSequence: data.entryReadSequence } : {}),
-    // The requester's own group-Cindy requests held until they choose a computer (bot-group-chat.md 第 9 节).
     ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null, assistantSelfDeviceId: 'mac',
       assistantComputers: data.noAssistantComputers ? [] : [{ id: 'mac', name: 'MacBook Pro' }, { id: 'studio', name: 'Studio · A very long computer name for layout verification' }],
       assistantDeviceWaits: Array.from({ length: data.assistantDeviceWaits }, (_, i) => ({ executionId: `wait-${i}`, sourceMessageId: `m${i}`,
@@ -461,7 +430,6 @@ void mountPage({
         id: reply.id, sequence: 100 + index, threadRootId: input.rootId, authorKind: reply.authorKind, authorBotId: reply.authorBotId,
         authorName: reply.authorName, isSelf: reply.isSelf, content: reply.text, createdAt: reply.createdAt,
       }));
-      // Reading is per Thread: the first reply has been read by another member, the second not yet.
       const receipts = (data as GroupData).readReceipts;
       const marked = receipts ? replies.map((reply, index) => ({ ...reply, readByOthers: index === 0, serverSequence: String(100 + index) })) : replies;
       return { ok: true, root: receipts ? { ...root, readByOthers: true } : root, replies: marked, hasMore: false, following };
@@ -477,7 +445,6 @@ void mountPage({
         start: forbid('voiceInput.start'),
       },
       agentIsland: { onSessionActivity: subscription('sessionActivity') },
-      // The missing-card scenario follows the real history/interaction hydration path.
       localDb: {
         sessions: { get: async (id: string) => ({ id, agentKind: 'claude', sdkSessionId: null }) },
         messages: { list: async () => [] },
@@ -519,11 +486,8 @@ void mountPage({
         chatServer: {
           reactors: async () => ({ ok: true, reactors: [{ actorId: 'me', isSelf: true, name: 'You', formerMember: false }] }),
           readers: async (input: { messageId: string }) => {
-            // A very large group: the server gives only the counts.
-            // Teammates read with no time (the server knows only that its computer took the execution up).
             if (input.messageId === 'tr-read') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 2, readCount: 2, listed: true,
               readers: [{ actorId: 'a', name: 'Aster', readAt: null, formerMember: false }, { actorId: 'b', name: 'Nova', readAt: null, formerMember: false }] } };
-            // A person and a teammate in one list, in the server's order.
             if (input.messageId === 'tr-mixed') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 3, readCount: 2, listed: true,
               readers: [{ actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false }, { actorId: 'a', name: 'Aster', readAt: null, formerMember: false }] } };
             if (input.messageId === 'tr-sent') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 2, readCount: 0, listed: true, readers: [] } };
@@ -602,11 +566,8 @@ void mountPage({
   },
 });
 
-/** The drawer is route-owned: open it the way the header button does. */
 function OpenSettings() {
   const [, setSearchParams] = useSearchParams();
-  // The drawer reads the shared group list, which the sidebar normally loads. Open it once:
-  // setSearchParams changes with every page the drawer opens.
   const opened = useRef(false);
   useEffect(() => {
     if (opened.current) return;
@@ -617,10 +578,8 @@ function OpenSettings() {
   return <BotGroupSettingsDrawer />;
 }
 
-// Input events only; the real store and process renderer produce the journal.
 function SeedProcessNotes() {
   useEffect(() => {
-    // The HTTP-only screenshot harness lacks secure-context randomUUID.
     let id = 0;
     if (!crypto.randomUUID) Object.defineProperty(crypto, 'randomUUID', { configurable: true,
       value: () => `00000000-0000-4000-8000-${String(++id).padStart(12, '0')}` });

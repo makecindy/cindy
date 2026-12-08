@@ -1,14 +1,3 @@
-/**
- * MobileDeviceIcon —— 移动端统一设备图标组件（对齐桌面 DeviceIcon）。
- * ---------------------------------------------------------------------------
- * 优先级：
- *   1. 用户本地自定义图标（48×48 PNG 图片，或 39 套精选预设图标）；
- *   2. 官方云主机（isCloudHost 或 isCloudDeviceId）→ Cindy 标志；
- *   3. 自动识别硬件形态与 Linux 发行版（Mac Studio / MacBook / Mac mini / iMac /
- *      Mac Pro / 迷你主机 / 掌机 / NAS / 树莓派 / Docker / Ubuntu / Arch 等）；
- *   4. 回退 OS 平台标志（Apple / Windows / Tux / Android / Monitor）。
- */
-
 import type { ComponentType } from 'react';
 import { Image, View } from 'react-native';
 import Svg, { G, Path } from 'react-native-svg';
@@ -194,7 +183,6 @@ export function renderMobileDevicePresetGlyph(
   return <Monitor size={size} strokeWidth={iconStroke.thin} color={color} />;
 }
 
-/** 供 Android 下拉菜单使用的 LucideIcon 映射。 */
 export function resolveMobileDeviceLucideIcon(input: {
   deviceId?: string | null;
   platform?: string | null;
@@ -338,7 +326,6 @@ export function MobileDeviceIcon({
   return renderPlatformFallback(platform, mobile, size, color);
 }
 
-/** 按 deviceId 从实时设备元数据缓存读取图标参数并渲染，确保同一台电脑在全 App 处处同款图标。 */
 export function LinkedMobileDeviceIcon({
   deviceId,
   platform,

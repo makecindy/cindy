@@ -42,8 +42,6 @@ export function runMetricsText(info, now) {
   return usage ? elapsed + ' · ' + usage : elapsed;
 }
 
-// Only a foreground-observed completion can spend a prediction. Opening history
-// or reconnecting to an ambiguous outcome only reads that revision's host cache.
 export class TaskPrompt {
   constructor(ws, scope, memory) {
     this.ws = ws;
@@ -113,7 +111,7 @@ export class TaskPrompt {
           this.prompt = result.prompt.trim();
           this.ws.show({});
         } else if (!paid && retry < 3) this.timer = setTimeout(read, [1000, 3000, 5000][retry++]);
-      } catch { /* Only a later link generation may retry an ambiguous request. */ }
+      } catch { }
     };
     this.timer = setTimeout(read, 500);
     return '';

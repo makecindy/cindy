@@ -1,6 +1,3 @@
-// M1a integration regression. Mobile's transport tests do not exercise the Harmony
-// page controller. A missing enqueue reply followed by reconnect must yield one
-// durable input, and a fresh app instance must re-read that same Host history.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
@@ -33,10 +30,6 @@ const bundled = await build({
     }
   }]
 });
-// Tier 2: a call, its late receipt and an interleaved thought used to render as
-// three generic message cards. Exercise the actual history projection and disclosure.
-// Tier 2. The task history used to discard saved answers and show their delivery as another user bubble.
-// Exercise both a live request and its later persisted replacement through the page the user sees.
 test('task question history shows each answer once and waits for the pending request list', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -99,8 +92,6 @@ test('task question history shows each answer once and waits for the pending req
   assert.deepEqual(decision, { kind: 'ask_user_question', answers: {} });
 });
 
-// Tier 2. The history card and outbox must agree on the source and the canonical send id.
-// One partial question and a lost enqueue reply used to leave the phone unable to finish the answer.
 test('jump from a historical question and supplement only unanswered items through the task outbox', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -226,7 +217,7 @@ test('expanded task work pairs receipts and keeps individual disclosures through
   assert.match(steps()[0].title, /sample.txt/);
   assert.equal(view.messages.some(row => row.id === 'done'), false);
   ws.toggleWork('cmd');
-  records.find(row => row.id === 'cmd').id = 'stored-cmd'; // Host replaces the live id, retaining the client id.
+  records.find(row => row.id === 'cmd').id = 'stored-cmd';
   add('error', 'tool_result', 'Error: sample is missing', 'cmd-id');
   publish(true);
   assert.equal(steps()[2].status, 'error');
@@ -243,8 +234,6 @@ test('expanded task work pairs receipts and keeps individual disclosures through
   assert.ok(view.messages.some(row => row.id === 'final' && row.actions));
 });
 
-// Integration: login can replace visible roster rows while two avatar reads are in flight.
-// Skipping two retired views must leave both download slots available for the visible row.
 test('roster changes during login do not stall the companion avatar queue', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -457,7 +446,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
                 count++;
                 assert.equal(args[0],host.id);
                 rows.push({id:args[1].clientId,sessionId:'task',content:args[1].persistedContent});
-                socket.close(); // accepted by host, response lost
+                socket.close();
                 return;
               default: assert.fail('Unexpected invoke ' + channel);
             }
@@ -496,7 +485,6 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   assert.equal(state.messages.find(m => m.id === 'guest-message').ownBubble, false);
   rows.splice(-2);
   await app.history(app.version);
-  // The legacy history page also supersedes a live prefix by clientId.
   socket.push('maker:event',{sessionId:'task',persistId:'older-block',event:{type:'text',data:{text:'Read',isFinal:false}}});
   rows.push({id:'stored-block', clientId:'older-block', sessionId:'task', role:'assistant', content:'Reading files'});
   await app.history(app.version);
@@ -514,8 +502,6 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   assert.equal(subscriptions,2);
   assert.equal(count,1);
   app.client.stop();
-  // A newer activity push must survive a delayed list snapshot, and a later read
-  // acknowledgement must clear the terminal dot without another list request.
   host.pinnedAt = '2026-01-02T00:00:00Z';
   homeSnapshotRace = true;
   app = new Workspace(s => { state = s; }, true);
@@ -538,11 +524,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   assert.equal(state.messages.at(-1).title,'finished while offline');
   assert.equal(count,1);
 
-  // Tier 1: a bot's canonical session can be outside the bounded task list.
-  // Same-name hosted/cloud rows must open their own history; a rebind fences sends.
   await app.back();
-  // Production companion entry, integration tier: duplicate names/host copies, hidden membership, page older and late responses.
-  // The old roster only returned bots; two extra mixed rows must be independently readable.
   await app.refreshCompanions();
   assert.equal(state.companions.length, 4);
   const group = state.companions[0];
@@ -553,11 +535,9 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   assert.equal(state.companions.filter(row => row.id === groupId).length, 1);
   assert.ok(!state.companions.some(row => row.id === hiddenId));
   const localGroup = state.companions.find(row => row.id === 'legacy');
-  // Integration: the home row used to discard both the portrait members and the last message.
   assert.equal(group.preview, 'Latest group post');
   assert.equal(group.updated, Date.parse(groupPost.createdAt));
   assert.equal(mainPageReads, 0);
-  // A topic-only snapshot must keep the public post and its timestamp without fetching a page on each update.
   groupMessages = [topicReply];
   groupRoom.head = '54';
   mainPageUnavailable = true;
@@ -591,7 +571,6 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   await app.openCompanion(localGroup.key);
   assert.equal(state.cloudMessages[0].title, 'local history');
   assert.equal(state.cloudMessages[0].createdAt, new Date(23).toISOString());
-  // A device-backed group has its own computer and no selected task. Its image must resolve through that peer.
   assert.equal(state.cloudMessages[1].title, '');
   assert.equal(await app.roomThumbnail('local-photo-row', 'photo', () => true), 'data:image/png;base64,' + png.toString('base64'));
   assert.equal((await app.roomFile('local-photo-row','photo')).url, 'data:image/png;base64,' + png.toString('base64'));
@@ -606,8 +585,6 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   await assert.rejects(app.sendRoom('', [], [{ id: 'unsupported', name: 'image' }], ''), /附件/);
   app.closeCloudCompanion();
   await app.openCompanion(group.key);
-  // The composite portrait shows five people. The profile must include every joined identity,
-  // even when display names repeat, and allow its visible sixth member's photo.
   assert.equal(group.faces.length, 5);
   assert.equal(state.cloudProfile.topic, 'Topic');
   assert.equal(state.cloudProfile.description, 'About the group');
@@ -642,16 +619,12 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   const hosted = state.companions.find(row => row.host === 'host' && !row.group);
   const cloud = state.companions.find(row => row.actor === actor);
   assert.equal(hosted.title, cloud.title);
-  // A hosted custom portrait and an offline buddy's public photo must both
-  // reach the native image view. A bad CDN response must not pollute its cache.
   const visible = () => true, image = 'data:image/png;base64,' + png.toString('base64');
   assert.equal(await app.companionAvatar(hosted, () => false), '');
   assert.deepEqual(await Promise.all([app.companionAvatar(hosted, visible), app.companionAvatar(hosted, visible)]), [image, image]);
   assert.equal(await app.companionAvatar(hosted, visible), image);
   assert.equal(avatarFetches, 1);
   assert.equal(await app.companionAvatar(cloud, visible), '');
-  // A visible portrait must recover from a transient first fetch without scrolling.
-  // Concurrent views share each read, and a hidden consumer must not receive it.
   await t.test('recover visible portraits after login', async sub => {
     sub.mock.timers.enable({ apis: ['setTimeout'] });
     photoTimeout = true;
@@ -669,15 +642,12 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   assert.equal(await app.companionAvatar(cloud, visible), image);
   assert.equal(publicFetches, 3);
   assert.ok(!state.tasks.some(row => row.id === canonical));
-  // The host stores call transcripts in metadata with an empty assistant body.
-  // Exercise the actual companion entry (integration), including an empty call.
   const call = { version: 1, callId: 'call', startedAt: 1000, endedAt: 62000, turns: [], handoffs: [] };
   const callRow = { id: 'empty-call', sessionId: canonical, role: 'assistant', content: '', agentMeta: { voiceCall: call } };
   rows.push(callRow, { ...callRow, id: 'spoken-call', agentMeta: { voiceCall: { ...call,
     turns: [{ id: 'u', role: 'user', text: 'fixture question', complete: true, createdAt: 1001 },
       { id: 'a', role: 'assistant', text: 'fixture reply', complete: true, createdAt: 1002 }],
     handoffs: [{ id: 'task', inputId: 'u', state: 'accepted', text: 'fixture question' }] } } });
-  // An empty assistant marker after the call must not displace the voice preview on the homepage.
   rows.push({ id: 'blank-after-call', sessionId: canonical, role: 'assistant', content: '' });
   await app.loadCompanionCall(hosted.key);
   assert.equal(state.companions.find(row => row.key === hosted.key).recentCall, true);
@@ -714,7 +684,6 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   await refreshCloud;
   assert.deepEqual(state.cloudMessages, []);
   assert.equal(state.cloudCompanion, undefined);
-  // On cold launch the cloud roster can reach the phone before the online computer's list.
   const hostBots = app.home.peers.get(hosted.host).bots;
   const onlineRows = hostBots.rows;
   hostBots.rows = [];
@@ -736,7 +705,6 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   assert.equal(state.accountEmail, '');
   assert.equal(state.accountAvatar, '');
 
-  // Cold-start callback: same native launch event and a newly created page owner.
   app = new Workspace(s => { state = s; });
   await app.init({ startAbility: async want => { authorizeUrl = new URL(want.uri); } });
   app.setLocale('en-US');
@@ -760,11 +728,6 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   await app.logout();
 });
 
-// Integration: only the native home opens this preference store. Two accounts with
-// the same display name must independently retain disclosure and avatar visibility on relaunch.
-// Tier 2, task-page controller and shared Host transport. Android's pure history
-// tests cannot catch Harmony eagerly reading long ranges or offering a paid
-// recommendation just because the reader reopened a completed task.
 test('open a long task, expand its Host range on demand and accept a recommendation into the draft', async t => {
   t.mock.timers.enable({ apis:['setTimeout'] });
   globalThis.harmonyPorts = {};
@@ -811,8 +774,6 @@ test('open a long task, expand its Host range on demand and accept a recommendat
   t.after(() => { app.resetTask(); app.cancelDraftTimer(); });
   const reads = ch => requests.filter(r => r.channel === ch);
   await app.openTask('task');
-  // Tier 2. On this Host the session has an explicit provider, but capability
-  // options only carry displayName and a model id, without the provider id.
   await Promise.all([app.loadComposerModel(), app.loadComposerModel()]);
   assert.equal(reads('maker:provider:list').length, 1);
   assert.equal(view.modelInfo.title, 'Fixture Model');
@@ -868,8 +829,6 @@ test('open a long task, expand its Host range on demand and accept a recommendat
   delayedBody(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(view.messages.some(m => m.id === two.id), false);
 
-  // Tier 2. The session view can deliver a stored commentary before its shorter
-  // text replay. Both reach the same screen via independent production channels.
   const commentary = message('comment', 'assistant', 'Checking both devices', Date.now());
   const textEvent = (id, text, flags = {}) => app.push('maker:event', { sessionId:'task', persistId:id,
     event:{type:'text', data:{text, isFinal:false, ...flags}} });
@@ -897,7 +856,6 @@ test('open a long task, expand its Host range on demand and accept a recommendat
   app.push('maker:event', {event:{type:'done'}});
   textEvent('c-second', 'Checking', {isFullText:true});
   assert.equal(view.running, false);
-  // A legacy sender can start a new block with the very same prefix.
   textEvent(undefined, 'Checking');
   assert.equal(copies().length, 3);
   tail = [...tail, {...commentary, id:'third', clientId:'c-third', content:'Checking after reconnect'}];
@@ -917,8 +875,6 @@ test('open a long task, expand its Host range on demand and accept a recommendat
   assert.equal(view.messages.some(row => row.title.startsWith('Inside')), false);
 });
 
-// Tier 2. A released desktop lease may still have an input behind a slow device-link
-// dispatch. Exercise the viewer returned by the task toolbar, including its send guard.
 test('a task desktop drops queued input after release and retires its original lease on navigation', async () => {
   globalThis.harmonyPorts = {};
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#desktop-input');
@@ -986,8 +942,6 @@ test('a task desktop drops queued input after release and retires its original l
     await assert.rejects(nextViewer.clipboard('copy'), /VIEW_ONLY/);
     await nextViewer.stop();
 
-    // The device information page has no selected task. Opening it must use the
-    // named computer and queued controls must stop when the page or access is lost.
     app.show({relay:'online',device:'other-computer',task:'',linked:false,taskTools:false,devices:[{id:'host',title:'Computer'}]});
     let shown=true, ready=false, opens=0;
     app.client.isLinkReady=id=>id==='host'&&ready;
@@ -1004,7 +958,6 @@ test('a task desktop drops queued input after release and retires its original l
     await assert.rejects(managed.frame(),/VIDEO_STOPPED/);
     await managed.stop();assert.equal(ops.at(-1),'stop');
 
-    // A newly opened link may finish after the owner has switched accounts.
     let finishOpen;
     ready=false;
     app.client.openLink=()=>new Promise(resolve=>{finishOpen=resolve;});
@@ -1016,8 +969,6 @@ test('a task desktop drops queued input after release and retires its original l
   } finally { delete globalThis.harmonyPorts; }
 });
 
-// Tier 2. A file-format or picker test cannot catch a late native preview handed
-// back to a different task, or queued content searches scanning an abandoned folder.
 test('the task file browser reuses its name index, supersedes queued scans and disposes a retired preview', async () => {
   globalThis.harmonyPorts = {};
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#task-files');
@@ -1115,8 +1066,6 @@ test('restore companion display choices independently per account on the task ho
   assert.deepEqual(app.state.homeDisplay, options);
 });
 
-// Tier 1: two computers can contain identical task IDs and project paths. Run the
-// home controller against distinct peers, including a cancelled archive preflight.
 test('group home tasks by computer and apply row actions only to their owning peer', async () => {
   const directory = ['a', 'b'].map(deviceId => ({ deviceId, name: deviceId, remoteControlEnabled: true, online: true }));
   directory.push({ deviceId: 'disabled', name: '', remoteControlEnabled: false, online: true });
@@ -1201,8 +1150,6 @@ test('group home tasks by computer and apply row actions only to their owning pe
   assert.deepEqual([result.title, result.status, result.pinnedAt], ['Changed', 'active', '']);
   assert.deepEqual(peers.get('b')[0], { id: 'same', title: 'b', workingDir: '/work', status: 'active' });
   assert.deepEqual(writes, ['a', 'a', 'a', 'a']);
-  // Tier 1: a full window of newer archives previously hid every active task,
-  // and a separate activity timeout discarded even a successful list.
   const archived = Array.from({ length: 40 }, (_, i) => ({ id: 'old-' + i, title: 'Archived ' + i, status: 'archived' }));
   peers.get('b').unshift(...archived);
   activityError = Object.assign(new Error('activity timeout'), { code: 'INVOKE_TIMEOUT' });
@@ -1214,8 +1161,6 @@ test('group home tasks by computer and apply row actions only to their owning pe
   await app.setHomeStatus('all');
   assert.equal(app.state.homeIndex.filter(r => r.host === 'b').length, 42);
   await app.setHomeStatus('active');
-  // An older active task can move into a full list through a patch alone.
-  // Only its owning computer needs an authoritative refill.
   const backlog = Array.from({ length: 205 }, (_, i) => ({ id: 'backlog-' + i, title: 'Older task ' + i, status: 'active' }));
   peers.get('b').push(...backlog);
   await app.refreshHome();
@@ -1247,9 +1192,6 @@ test('group home tasks by computer and apply row actions only to their owning pe
   delete globalThis.harmonyPorts;
 });
 
-// Tier 1: Home used to keep an online computer's old rows after its link timed
-// out, and never acquired a computer that came online after the initial roster.
-// Exercise the page's actual Device Link frames and its account directory.
 test('home resumes just the affected computer and never opens a peer from presence alone', async t => {
   const titles = { a: 'First', b: 'Second', c: 'Third' };
   const directory = [{ deviceId: 'a', name: 'A', online: true, platform: 'darwin', remoteControlEnabled: true }];
@@ -1330,8 +1272,6 @@ test('home resumes just the affected computer and never opens a peer from presen
   presence('b');
   receive('push', { channel: 'local-db:sessions:patched', payload: { sessionId: 'task', patch: { title: 'A is still live' } } }, 'a');
   await until(() => title('a') === 'A is still live');
-  // The roster still lists B after its explicit denial. While the next roster
-  // is in flight, C goes online; only C can be opened from that shared read.
   directory.push({ ...directory[0], deviceId: 'c', name: 'C', online: false });
   pendingDirectory = {};
   const reading = app.devices(false);
@@ -1352,9 +1292,6 @@ test('home resumes just the affected computer and never opens a peer from presen
   assert.equal(title('a'), 'Before sleep');
 });
 
-// M2 regression through the page controller, replacing only native storage and
-// the peer transport. A lost create reply, same-timestamp history and a racing
-// dismissal previously had no Harmony coverage.
 test('recover creation, reconcile pages and decisions, isolate offline drafts and revoke access', async () => {
   globalThis.harmonyPorts = { deviceIdentity: async () => 'phone', readSession: async () => null, saveSession: async () => {},
     request: async () => { throw Object.assign(new Error('directory denied'), {httpStatus:403}); } };
@@ -1445,8 +1382,6 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
   await assert.rejects(app.applyPreference('model','unlisted'), /重新选择/);
   await app.applyPreference('model','other');
   assert.equal(app.state.model,'other');
-  // Integration: resolve final answers across the 40-row Host page boundary, including
-  // an active tail, subagent output, two sealed answers and older hosts without a seal.
   const message = (id, role, content, agentMeta) => ({ id, clientId: 'c-' + id, sessionId: task,
     createdAt: '2026-02-03T04:05:06.000Z', role, content, agentMeta });
   history = [message('initial','user','question'), message('middle','assistant','working'),
@@ -1468,8 +1403,6 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
   assert.match(app.messageLink(task,'settled'), /message=c-settled/);
   await assert.rejects(app.forkMessage(task,'worker'));
   await assert.rejects(app.forkMessage(task,'initial'));
-  // Production workspace projection: a completed turn retains its answer, while opening
-  // its work exposes tools. A new running turn cannot reopen the older group. Tier: unit.
   const previousHistory = history;
   const timed = (id, role, content, seconds, meta) => ({ ...message(id,role,content,meta), createdAt: new Date(seconds * 1000).toISOString() });
   history = [timed('asked','user','question',100),timed('read','tool_use',{name:'Read',input:{file_path:'demo.txt'}},104),
@@ -1505,7 +1438,6 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
   assert.equal(view.draft,'original draft');
   app.editDraft('');
   app.show({running:false});
-  // A whole page of empty calls still leads to the older visible conversation.
   const emptyRecord = { version: 1, callId: 'empty', startedAt: 1000, turns: [], handoffs: [] };
   history = [{ id: 'older-text', sessionId: task, role: 'user', content: 'before calls' },
     ...Array.from({ length: 40 }, (_, i) => ({ id: 'call-' + i, sessionId: task, role: 'assistant',
@@ -1521,7 +1453,6 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
   assert.equal(view.messages[1].voiceCall.lines[0].text, 'late transcript');
   history = Array.from({length:85},(_,i)=>({id:'m'+i,sessionId:task,createdAt:20,role:'user',content:'行 '+i}));
   history[80] = {...history[80],role:'future',content:{}};
-  // The destination Host keeps blank assistant and thinking records as real pagination anchors.
   history[45] = { ...history[45], role: 'assistant', content: '' };
   history[46] = { ...history[46], role: 'thinking', content: { kind: 'thinking', text: '  ', durationMs: 90, isRedacted: false } };
   history[47] = { ...history[47], role: 'assistant', content: { text: '', files: [{ name: 'result.txt' }] } };
@@ -1576,7 +1507,6 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
   lostDecision = true; cards = [permission]; await app.refreshCards(app.version);
   await assert.rejects(app.decide('p','allow'),/已结束/); assert.deepEqual(app.state.cards,[]);
 
-  // A second tap must still refer to the command currently authorized by the Host.
   refuse = false; lostDecision = false;
   const risk = {request:{requestId:'risk',kind:'permission',toolName:'Bash',input:{command:'git push --dry-run'}}};
   cards = [risk]; await app.refreshCards(app.version);
@@ -1597,16 +1527,12 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
   assert.equal(created, 2);
   assert.equal(sessions.get(app.state.task).agentKind, 'codex');
   assert.equal(sessions.get(app.state.task).model, 'other');
-  // The first-message toolbar runs before a task exists. A lost create reply must
-  // preserve its file and selections, and using the share target must never enqueue.
   await app.back();
   app.beginNew();
   await app.configureNew();
   assert.equal(app.state.legacyPicker, false);
   assert.deepEqual(await app.preferences('model'), []);
 
-  // Two sources can offer the same model ID. Artwork follows catalog metadata
-  // while selection still addresses the chosen provider/model pair.
   const provider = (id, name, models) => ({
     id, name, agents:['pi'], connected:true, routing:{pi:{}}, models:{pi:models}
   });
@@ -1655,10 +1581,8 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
   loseCreation = true;
   const firstTaps = [app.create('', '/fixture'), app.create('', '/fixture')].map(promise => assert.rejects(promise, /reply lost/));
   assert.equal(created, createdBefore);
-  // Waiting to create freezes removal even if an accessibility action reaches the controller.
   app.removeUpload(app.state.pendingUploads[0].id);
   assert.equal(app.state.pendingUploads.length, 1);
-  // Back opens once; upload completion while the dialog is up cannot dispatch create.
   let answer;
   const leave = app.leaveNew(() => new Promise(resolve => { answer = resolve; }));
   assert.equal(await app.leaveNew(() => assert.fail('second dialog')), false);
@@ -1741,11 +1665,6 @@ test('recover creation, reconcile pages and decisions, isolate offline drafts an
   delete globalThis.harmonyPorts;
 });
 
-// Tier 1. Harmony page entry points. A picked file may finish after navigation,
-// and an accepted attachment-only enqueue may lose its reply. Assert what the
-// next task and the Host actually receive, including a cold task restore.
-// Regression (integration): an edit must never append before the latest-user rewind is confirmed,
-// even across a lost Host reply. The mobile tests do not exercise the Harmony draft/outbox handoff.
 test('edit only the latest user turn and recover its replacement across a lost rewind reply', async t => {
   globalThis.harmonyPorts = { deviceIdentity: async () => 'phone', readSession: async () => null };
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#edit');
@@ -1858,7 +1777,6 @@ test('edit only the latest user turn and recover its replacement across a lost r
   await app.history(app.version);
   assert.deepEqual(entries(), []);
 
-  // Another controller appends after the local footer was drawn but before commit.
   history.push(msg('race','user','editable'));
   await app.history(app.version);
   await app.beginMessageEdit(task.id,'race');
@@ -1886,7 +1804,6 @@ test('route a notification, accept a share and recover one attachment-only messa
   const entries = new Map();
   app.cache = { read: async k => entries.get(JSON.stringify(k)),
     write: async (k,v) => { entries.set(JSON.stringify(k),v); } };
-  // Desktop history omits size for managed images. Read the thumbnail and original through the task's own host.
   const imageUrl = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
   const mediaCalls = [];
   app.session = {id:'owner'}; app.context = {};
@@ -1955,7 +1872,6 @@ test('route a notification, accept a share and recover one attachment-only messa
   assert.deepEqual(previews, ['fixture-key']);
   const historyRow = app.state.messages.find(row => row.id === 'image-message');
   const historyPhoto = historyRow.media[0];
-  // Mixed and duplicate attachments must open from their displayed slot, including when the URL repeats in another row.
   const doc = {image:false,name:'notes.txt',path:'doc'};
   const svg = {image:false,name:'plot.SVG',path:'cindy-media://blobs/' + 'b'.repeat(64) + '.svg'};
   const mixed = {id:'mixed',media:[doc, svg, historyPhoto, historyPhoto]};
@@ -2010,8 +1926,6 @@ test('route a notification, accept a share and recover one attachment-only messa
   await app.addFile('image'); assert.equal(app.state.attachments.length,1); assert.equal(sent.length,0);
   app.startVoice();app.cancelVoice();assert.equal(app.state.draft,'');
   app.startVoice();app.finishVoice();assert.equal(app.state.draft,'验收');app.editDraft('');
-  // The composer previews successive partials at the original selection. Only
-  // the accepted final result is added to the draft, before the file picker opens.
   let partial;
   app.native.dictation = (_, update, cb) => {
     partial = text => update('录音中', text);
@@ -2020,8 +1934,6 @@ test('route a notification, accept a share and recover one attachment-only messa
     return {finish(){}, cancel(){}};
   };
   app.editDraft('左旧右');
-  // Mate 90 Pro regression: a failed take left its banner over the next
-  // successful transcript. Exercise the real composer with only ASR replaced.
   app.startVoice(1, 2);
   complete('', '没有识别到语音');
   assert.equal(app.state.error, '没有识别到语音');
@@ -2055,7 +1967,6 @@ test('route a notification, accept a share and recover one attachment-only messa
   assert.equal(app.state.voiceCaret, 2);
   app.native.pickFile = previousPicker;
   app.editDraft('');
-  // A late recognition after cancelling the send gesture cannot send or replace the draft.
   app.native.dictation = (_, update, cb) => {
     complete = cb;
     update('录音中');
@@ -2126,14 +2037,11 @@ test('route a notification, accept a share and recover one attachment-only messa
   await Promise.all([oldSend, switched.promise]);
   assert.equal(sent.length, beforeUpload + 1);
   assert.deepEqual(app.state.attachments, []);
-  // Tier 1: a second gallery selection while the first is in flight sees reserved slots.
-  // A middle upload failure cannot send a partial message or change selection order on retry.
   const selected = [['a.png','b.png'], ['c.png','overflow.png']];
   const limits = [], calls = [];
   const existing = Array.from({length:17}, (_, i) => ({id:'existing'+i,name:'existing'+i,path:'existing'+i}));
   await app.setAttachments(existing);
   app.native.pickFile = async (_, image, slots) => { assert.ok(image); limits.push(slots); return selected.shift(); };
-  // Hold actual adapter completions separately; the order of network replies is user-independent.
   const flights = new Map();
   app.native.uploadFile = (_, uri, token, active) => new Promise((resolve, reject) => {
     calls.push(uri);
@@ -2176,7 +2084,6 @@ test('route a notification, accept a share and recover one attachment-only messa
   await app.send('');
   assert.equal(sent.length, beforeBatch + 1);
   assert.deepEqual(sent.at(-1).files.map(f => f.id), [...existing.map(f=>f.id),'a.png','b.png','c.png']);
-  // Removing one in-flight item after Send cancels only its transfer and cannot dispatch a subset.
   app.native.pickFile = async () => ['a.png','removed.mp4'];
   const cancellation = app.addFile('image');
   await until(() => flights.size === 2);
@@ -2191,8 +2098,6 @@ test('route a notification, accept a share and recover one attachment-only messa
   app.startVoice();await app.back();complete('迟到的语音','');assert.equal(app.state.draft,'');
 });
 
-// Integration tier. Drive the same roster, history, composer and handoff entry points as ArkUI.
-// Stub the network and native boundaries so no message or device setting escapes the fixture.
 async function roomFixture(tag, request) {
   globalThis.harmonyPorts = { request };
   const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + tag);
@@ -2212,8 +2117,6 @@ function roomMessage(n, authorId, minutes, content) {
     authorId, author: { kind: 'bot', name: 'Writer' }, content: content || [{ type: 'text', text: 'turn ' + n }] };
 }
 
-// Integration tier. The Android range tests do not read a Harmony history page. Losing the saved
-// recipient here turned a real @ into plain text or opened the wrong member with the same name.
 test('sent group mentions keep their identity and styles across Chat Server and computer history', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -2254,8 +2157,6 @@ test('sent group mentions keep their identity and styles across Chat Server and 
   assert.equal(roomMessageBlocks(serverMessage(roomMessage(13, 'helper', 0), { actor: 'helper' }, 'self'), members, true), undefined);
 });
 
-// Integration tier. Drive the picker and the final composer identity resolution with the same draft.
-// An unfiltered roster and an append-only insertion used to select the wrong namesake mid-sentence.
 test('room mention picker groups eligible members, filters at the caret and keeps the selected identity', async () => {
   const app = await roomFixture('mention-picker', () => { throw new Error('Picker must be local'); });
   const { RoomMentionPicker } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#mention-picker');
@@ -2300,8 +2201,6 @@ test('room mention picker groups eligible members, filters at the caret and keep
   assert.deepEqual(new RoomMentionPicker({ ...profile, members: [] }, 'en').options(''), []);
 });
 
-// Integration: the old cold-start path withheld every row behind one slow snapshot.
-// Open a directory-only row mid-refresh; a newer membership denial must beat the pending snapshot.
 test('cold home shows authorized companions before group details and honors revocation while opening one', async t => {
   t.after(() => { delete globalThis.harmonyPorts; });
   const self = roomUuid(10);
@@ -2355,8 +2254,6 @@ test('cold home shows authorized companions before group details and honors revo
   assert.deepEqual(await app.cache.read(cacheKey), [{ id: group.id, head: '1', revision: 1, updated: Date.parse('2026-01-01') }]);
 });
 
-// Integration: verify the opposite arrival order. A pending actor request and a slow local cache
-// must neither hold up an authorized group nor repopulate the page after account teardown.
 test('cold group appears while actors and local order are pending, and late results respect account switching', async t => {
   t.after(() => { delete globalThis.harmonyPorts; });
   const group = { id: roomUuid(16), kind: 'group', state: 'joined', name: 'Group', head: '1' };
@@ -2385,8 +2282,6 @@ test('cold group appears while actors and local order are pending, and late resu
   assert.deepEqual(writes, []);
 });
 
-// Integration: two pages of skipped system events used to make a single home refresh
-// keep fetching. A later refresh must reach the last human-visible message, including on older servers.
 test('direct preview paging yields between home refreshes and restarts when the head changes', async t => {
   t.after(() => { delete globalThis.harmonyPorts; });
   const self = roomUuid(21), id = roomUuid(22), actor = roomUuid(23);
@@ -2416,7 +2311,7 @@ test('direct preview paging yields between home refreshes and restarts when the 
     assert.deepEqual(requests, withHead ? [2] : [53, 2]);
     assert.equal(app.state.companions[0].preview, 'turn 1');
     newest = 53;
-    await app.refreshCompanions(); // Another full page, with a continuation outstanding.
+    await app.refreshCompanions();
     newest = 54;
     requests = [];
     await app.refreshCompanions();
@@ -2492,14 +2387,12 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
   const picked = [{ botId: bot, label: 'Editor', start: 0 }];
   assert.deepEqual(app.roomMentionIds('@Editor', picked), [bot]);
   assert.deepEqual(app.roomMentionIds('@Edith', []), []);
-  // Integration: even one unrelated member used to be read on every keystroke in a large group.
   let labelsRead = 0;
   peers.push({ id: roomUuid(808), get title() { labelsRead++; return 'Unrelated'; } });
   assert.deepEqual(app.roomEditedMentions('a', 'ab', []), []);
   assert.deepEqual(app.roomEditedMentions('@Editor ', 'after @Editor ', picked).map(m => m.start), [6]);
   assert.deepEqual(app.roomEditedMentions('@Editor ', 'plain', picked), []);
   assert.equal(labelsRead, 0);
-  // These inputs used to return one URI, and silently discard earlier uploads on error.
   let pickerArgs;
   app.native={pickFile:async(...args)=>{pickerArgs=args;return ['one','one','two'];},uploadFile:async(_ctx,uri)=>{
     if(uri==='two')throw Error('second upload failed');
@@ -2614,7 +2507,6 @@ test('offline companion retains older history, previews cloud media and hands of
   let readTarget = 0, opened = '';
   const hosted = { id: 'buddy', host: 'target', key: JSON.stringify(['target','buddy']), title: 'Writer' };
   app.home.peers.set('target', { id: 'target', loaded: true, bots: { rows: [], refresh: async () => { readTarget++; } } });
-  // Advance the wait policy against an online computer whose fresh collection is still empty.
   const now = Date.now;
   let firstClock = true;
   Date.now = () => { if (firstClock) { firstClock = false; return now() - 100000; } return now(); };
@@ -2627,7 +2519,6 @@ test('offline companion retains older history, previews cloud media and hands of
   const bots = app.home.peers.get('target').bots;
   bots.refresh = async () => { readTarget++; bots.rows = [hosted]; };
   c.refresh = async () => { c.actors[0].homeDeviceId = 'target'; };
-  // The normal bound-session open is covered by the integration above. Record the selected key here.
   app.openCompanion = async key => { opened = key; c.close(); };
   await app.moveRoom('target',true);
   await until(() => opened !== '');
@@ -2638,8 +2529,6 @@ test('offline companion retains older history, previews cloud media and hands of
 });
 
 test('expand a completed round, search hidden details and open an anchored project link', async t => {
-  // Tier 2. One completed group has prose between two deferred tool ranges. Opening the
-  // outer disclosure must preserve both inner controls and only subscribe to the one selected.
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace,messageSpans,messageFileTarget} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#nested');
@@ -2671,8 +2560,6 @@ test('expand a completed round, search hidden details and open an anchored proje
   assert.deepEqual(messageSpans('Check src/app.ts:5 and `src/view.ts:7`.',true).filter(x=>x.url).map(x=>x.url),['src/app.ts:5','src/view.ts:7']);
 });
 
-// Tier 2. Two existing screenshots in a sibling checkout were rendered as Retry buttons.
-// Exercise the card model and the thumbnail/original requests used by the two tap targets.
 test('answer images keep outside files explicit and scope automatic thumbnails to the task', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -2713,8 +2600,6 @@ test('answer images keep outside files explicit and scope automatic thumbnails t
 });
 
 test('render bounded answer controls and send only the exact tapped text independently',async t=>{
-  // Tier 2. A computed reference and a literal plugin token in a card must stay inert
-  // during rendering, rerenders and input changes, and keep an identically worded draft.
   globalThis.harmonyPorts={};
   t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace,messageBlocks}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#answer');
@@ -2775,8 +2660,6 @@ test('render bounded answer controls and send only the exact tapped text indepen
 });
 
 test('gate task sharing and rewind mutations behind the selected session and confirmed preview',async t=>{
-  // Tier 2. Reading an inactive share or a conversation-only rewind is side-effect free.
-  // Navigating between preview and confirmation must not mutate either host task.
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#task-actions');
   const ws=new Workspace(()=>{}),calls=[];
@@ -2810,8 +2693,6 @@ test('gate task sharing and rewind mutations behind the selected session and con
 });
 
 test('share usage reads between a task menu and its detail page without reusing another task', async t => {
-  // Tier 2. Opening two native surfaces for one task must issue one estimate request.
-  // A second task on the same device must receive its own estimate.
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#menu-usage');
@@ -2844,7 +2725,6 @@ test('share usage reads between a task menu and its detail page without reusing 
   assert.notEqual((await ws.taskActions().usage()).cost, menu.cost);
   assert.deepEqual(estimates, ['first','first','second']);
 
-  // The Host's opaque model ID needs the visible name to select its own plugin quota group.
   const plugin = { id: 'plugin-task', agentKind: 'acp', providerId: 'acp-plugin:demo:engine', model: 'opaque-slot' };
   ws.show({ task: plugin.id, agent: plugin.agentKind, provider: plugin.providerId, model: plugin.model });
   ws.invoke = async (channel, args) => {
@@ -2865,8 +2745,6 @@ test('share usage reads between a task menu and its detail page without reusing 
   assert.deepEqual((await ws.taskActions().usage()).limits.map(row => row.value), ['80%', '95%']);
 });
 
-// Tier 2. Work folds alone cannot show plan progress. Drive a live plan through
-// Workspace and reopen the same four steps through each supported Host history API.
 test('keep the four-step task plan visible during updates and on history replay', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -2906,7 +2784,7 @@ test('keep the four-step task plan visible during updates and on history replay'
   assert.ok(cards()[0].expanded && cards()[0].running);
   ws.toggleWork(cardId);
   push(ws, 1);
-  await ws.history(ws.version); // stale Host page while the newer plan is live
+  await ws.history(ws.version);
   assert.equal(cards().length, 1);
   assert.equal(cards()[0].id, cardId);
   assert.equal(cards()[0].expanded, false);
@@ -2914,7 +2792,6 @@ test('keep the four-step task plan visible during updates and on history replay'
   ws.toggleWork(cardId);
   assert.deepEqual(cards()[0].todos.map(step => [step.content, step.status]),
     input(1).plan.map(step => [step.step, step.status]));
-  // Reopening an interrupted round must preserve the reported statuses, even with a new round running.
   history = [history[0], history[1], plan(1), row('receipt', 'tool_result', 'Plan updated', 4, 'plan:turn'),
     row('answer', 'assistant', '暂停于第二步', 5), row('next', 'user', '下一轮', 6),
     row('nested', 'tool_use', { toolName: 'TodoWrite', input: { todos: [{ content: 'child only', status: 'pending' }] } }, 7, 'child-plan')];
@@ -2930,7 +2807,6 @@ test('keep the four-step task plan visible during updates and on history replay'
     assert.ok(lastView.messages.findIndex(r => r.id === cardId) < lastView.messages.findIndex(r => r.id === 'answer'));
     assert.ok(!lastView.messages.some(r => r.title === 'Plan updated'));
   }
-  // First push can beat its insert, and terminal data can follow the idle status.
   history = [history[0]];
   const live = open(false);
   t.after(() => clearTimeout(live.timer));
@@ -2955,8 +2831,6 @@ test('keep the four-step task plan visible during updates and on history replay'
   assert.deepEqual(cards().map(card => card.title), ['1/4 · 补齐卡片', '0/4 · 核对清单']);
 });
 
-// Tier 2. Android keeps child logs behind their own header. A real Host may supply the
-// children later than the header and interleave peers with the same tool name.
 test('open nested Agent history without exposing sibling logs or repeating the paired result', async t => {
   globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace,taskPage,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#agent-scope');
@@ -2990,7 +2864,6 @@ test('open nested Agent history without exposing sibling logs or repeating the p
   ws.show({messages:legacy});ws.toggleWork('agent:old');
   assert.equal(view.messages.filter(r=>r.role==='agent-result' && r.title==='Old result').length,1);
 
-  // A current Host serves the Agent header first and exposes its child source range only on demand.
   const hostRow = (id,role,content,key,parent) => ({id,clientId:id,sessionId:'task',role,content,toolUseId:key,
     agentMeta:{parentUuid:parent},createdAt:'2026-01-01T00:00:00Z'});
   const header=hostRow('parent','tool_use',{toolName:'Agent',input:{description:'Lazy children'}},'host-agent');
@@ -3018,8 +2891,6 @@ test('open nested Agent history without exposing sibling logs or repeating the p
   assert.ok(!view.messages.some(r=>r.id===log.id));
 });
 
-// Tier 2. Same-account management uses the captured task, requires an explicit mutation,
-// and sends the worker's chosen model and provider without changing the lead configuration.
 test('scope goal limits, worker choices, title suggestions and PR changes to the open task',async t => {
   globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#task-menu-controls');
@@ -3080,8 +2951,6 @@ test('scope goal limits, worker choices, title suggestions and PR changes to the
   const late=actions.suggestTitle();ws.version++;pendingTitle({title:'Late'});await assert.rejects(late);
 });
 
-// Tier 2. Re-editing a full draft replaces only the selected attachment, even across a
-// failed upload. Pixels and editable source data have different wire lifetimes.
 test('replace an annotated image in a full draft and retain its original across retry',async t=>{
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace,messageMedia}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#ink-draft');
@@ -3108,8 +2977,6 @@ test('replace an annotated image in a full draft and retain its original across 
 });
 
 test('preserve queued attachments and the composer draft while respecting host locks and late projections',async t => {
-  // Tier 2. Queue actions used to have only a count. One locked synthetic input plus an editable
-  // PNG distinguishes real host restrictions and draft isolation from a purely local queue list.
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#queue-controls');
   const ws=new Workspace(()=>{});ws.session={id:'account'};ws.taskRow={id:'t',workingDir:'/project'};
@@ -3141,8 +3008,6 @@ test('preserve queued attachments and the composer draft while respecting host l
 });
 
 test('freeze the shared task identity and the Codex offer before confirming changes',async t=>{
-  // Tier 2. Previous sharing tests cover read-only state. A re-created share with the same reader,
-  // or a provider change while the dialog is open, must not transfer the earlier authorization.
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#confirmed-scope');
   const ws=new Workspace(()=>{});ws.session={id:'user'};ws.taskRow={id:'t',agentKind:'codex',model:'gpt-5.2'};
@@ -3169,8 +3034,6 @@ test('freeze the shared task identity and the Codex offer before confirming chan
 });
 
 test('scope slash, resource and plugin completion to the active task without per-character scans',async t=>{
-  // Tier 2. Menu plugin insertion did not exercise inline completion. A skill named goal
-  // and a project path with spaces exercise command precedence and the shared wire escaping.
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#inline-palette');
   const ws=new Workspace(()=>{});ws.session={id:'user'};ws.taskRow={id:'t',workingDir:'/project'};
@@ -3193,8 +3056,6 @@ test('scope slash, resource and plugin completion to the active task without per
   ws.version++;await assert.rejects(actions.palette('/'));
 });
 
-// Tier 1. The simulator can open the creation forms, but writing to its live account would
-// create permanent buddies. Run both owning Host actions and a visible group read through Workspace.
 test('home actions use the advertised owner and acknowledge only visible group messages', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -3247,8 +3108,6 @@ test('home actions use the advertised owner and acknowledge only visible group m
   assert.deepEqual(group.unreadByThread.get('side'), ['9']);
 });
 
-// Tier 1. Cross-device project names can collide and a pinned task must appear only once when
-// the same filtered directory switches into inbox mode. Android's model tests don't cover this adapter.
 test('compose home filters and keep pinned tasks and teammate-owned work in their inbox sections', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -3270,8 +3129,6 @@ test('compose home filters and keep pinned tasks and teammate-owned work in thei
   assert.deepEqual(sections.flatMap(section => section.rows.map(row => row.id)), ['one', 'waiting', 'running']);
 });
 
-// Tier 1. Scope the on-demand settings read and cached fallback to the account and computer.
-// A response arriving after an account switch must never write the previous dictionary or show its words.
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -3304,8 +3161,6 @@ test('read the voice dictionary from its Host and reject a late reply after swit
   assert.equal(saved.size,1);
 });
 
-// Tier 2. A guest invite must use the shared peer from admission through history and
-// sends. A generic session test would permit sending this message to the physical computer.
 test('admit an invited guest, read and send on its scoped link, then clear access on revocation', async t => {
   t.after(()=>{ delete globalThis.harmonyPorts; });
   const token='a'.repeat(43), log=[], messages=[];
@@ -3321,7 +3176,6 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
     return {sharedTasks:[entry]};
   });
   const opened=[],closed=[],inputs=[];let denied=false;
-  // The real Desktop rejects a scoped link with "revoked" when only the relay hello advertised sharing.
   app.client={hasServerCapability:()=>true,openLink:async (p,hello)=>{
       assert.ok(hello.protocolVersion);assert.ok(hello.controllerName);
       assert.ok(hello.capabilities.includes('shared-task-v2'),'guest link must advertise shared tasks');
@@ -3342,7 +3196,6 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
         return {ok:true,result:messages.slice(start,start+args[1].limit)};
       }
       assert.equal(channel,'maker:input:enqueue');assert.equal(args[0],entry.sessionId);
-      // Desktop validates the enqueue envelope before stamping its own trusted runtime settings.
       assert.deepEqual(args[1].createOpts,{agentKind:'codex'});
       inputs.push(args[1]);
       messages.unshift({id:args[1].clientId,clientId:args[1].clientId,sessionId:entry.sessionId,content:JSON.parse(args[1].persistedContent),role:'user',createdAt:new Date().toISOString()});
@@ -3355,8 +3208,6 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   const nativeUrl='https://fixture.invalid/api/agent-net/shared-task/join#an2.'+Buffer.from(JSON.stringify(nativeOnly)).toString('base64url');
   await assert.rejects(guest.join(nativeUrl), error=>error.feedbackKey==='guest_agent_net');
   assert.equal(log.length,0);
-  // A real closed invitation returned HTTP 404 with no actionable message. A service
-  // outage must remain distinguishable from an invitation the owner needs to replace.
   for (const [failure, expected] of [
     [{ httpStatus: 404 }, 'guest_invite_unavailable'],
     [{ httpStatus: 403, code: 'PERMISSION_DENIED' }, 'guest_invite_renew'],
@@ -3395,8 +3246,6 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   await assert.rejects(guest.send('late'));
   await assert.rejects(guest.followUp(entry.sharedTaskId,'shared-question',answer));
 
-  // A relay may drop the revoke frame. With the guest idle on the open page,
-  // only a current, authoritative membership read may dismiss that page.
   denied=false;
   const checks=[];
   guest.api.get=id=>new Promise((resolve,reject)=>{
@@ -3421,9 +3270,6 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   await assert.rejects(guest.send('after removal'));
 });
 
-// Tier 2. A row and its settings share a model ID across sources. Inspecting or
-// editing the inactive row must not switch a task. Selecting it must carry its
-// own parameters to the real create/set-model request, including on older hosts.
 test('select models and configure a separate row in new and existing tasks', async t => {
   t.after(() => { delete globalThis.harmonyPorts; });
   const app = await roomFixture('model-row-actions', async () => assert.fail());
@@ -3524,8 +3370,6 @@ test('select models and configure a separate row in new and existing tasks', asy
   assert.equal(session.providerId, 'two');
 });
 
-// Tier 2. Choosing a non-default branch and losing create's acknowledgement used
-// to let the follow-up create use the original project or silently replace the tree.
 test('new task uses the selected worktree branch and only cleans an uncertain reservation after confirmation',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
   const app=await roomFixture('new-tree-parity',async()=>assert.fail());
@@ -3564,8 +3408,6 @@ test('new task uses the selected worktree branch and only cleans an uncertain re
   assert.equal(ops.filter(c=>c==='worktree:cancel-precreated').length,1);
 });
 
-// Tier 2. Exercise the actual group management controller with separate human
-// and actor IDs. A list of visible buttons cannot detect a wrong acting identity.
 test('group invitations, roles and reactions stay bound to the current group identity', async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
   const id=roomUuid(911), self=roomUuid(912), moderator=roomUuid(913), target=roomUuid(914);
@@ -3598,8 +3440,6 @@ test('group invitations, roles and reactions stay bound to the current group ide
   assert.throws(()=>c.actions.groupChoices(room));
 });
 
-// Tier 2. Online call setup must wire native audio to precisely the selected bot,
-// and a permission denial or an ended call must not capture another buffer.
 test('an online companion call honors microphone permission, mute, owner scope and hangup',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
   const app=await roomFixture('companion-call-parity',async()=>assert.fail());
@@ -3623,8 +3463,6 @@ test('an online companion call honors microphone permission, mute, owner scope a
   app.ready=false;await assert.rejects(app.beginCompanionCall());
 });
 
-// Tier 2. Backgrounding must pause an active companion call, stop native audio and notify the host,
-// and block any backgrounded or in-flight startup from opening the microphone.
 test('backgrounding pauses a companion call and aborts in-flight audio startup',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
   const app=await roomFixture('companion-call-background',async()=>assert.fail());
@@ -3654,7 +3492,6 @@ test('backgrounding pauses a companion call and aborts in-flight audio startup',
     return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:1,modelName:'fixture',voice:'fixture'}:{}};
   }};
 
-  // 1. Active call paused on background: releases mic/speaker, notifies host, blocks restart while backgrounded.
   await app.beginCompanionCall();
   assert.equal(app.state.callPhase,'listening');assert.equal(opened,1);assert.equal(lastCanStart(),true);
   const pausedEnd=nextEnd();
@@ -3668,7 +3505,6 @@ test('backgrounding pauses a companion call and aborts in-flight audio startup',
   assert.equal(app.state.callPhase,'');assert.equal(stopped,1);
   assert.equal(operations.filter(op=>op.op==='end').length,1);
 
-  // 2. Backgrounding immediately after beginCompanionCall (before permission runs) aborts without prompting or opening mic.
   const opsBeforeEarly=operations.length, permBeforeEarly=permCalls;
   const earlyStart=app.beginCompanionCall();
   app.background();
@@ -3677,7 +3513,6 @@ test('backgrounding pauses a companion call and aborts in-flight audio startup',
   assert.equal(opened,1);assert.equal(operations.length,opsBeforeEarly);
   app.foreground();await app.endCompanionCall();
 
-  // 3. Backgrounding during OS mic permission prompt never starts remote call or opens mic.
   let enteredPerm, releasePerm;
   const permGate=new Promise(r=>{enteredPerm=r;});
   const permRelease=new Promise(r=>{releasePerm=r;});
@@ -3692,7 +3527,6 @@ test('backgrounding pauses a companion call and aborts in-flight audio startup',
   assert.equal(app.state.callPhase,'paused');assert.equal(opened,1);assert.equal(operations.length,opsBeforePerm);
   app.foreground();await app.endCompanionCall();
 
-  // 4. Backgrounding while remote start RPC is in flight sends end to host and never opens mic.
   let enteredStart, releaseStart;
   const startGate=new Promise(r=>{enteredStart=r;});
   const startRelease=new Promise(r=>{releaseStart=r;});
@@ -3707,7 +3541,6 @@ test('backgrounding pauses a companion call and aborts in-flight audio startup',
   assert.equal(app.state.callPhase,'paused');assert.equal(opened,1);assert.equal(operations.at(-1).op,'end');
   app.foreground();await app.endCompanionCall();
 
-  // 5. Backgrounding while native callAudio is opening flips canStart to false and stops the late handle.
   let enteredAudio, releaseAudio;
   const audioGate=new Promise(r=>{enteredAudio=r;});
   const audioRelease=new Promise(r=>{releaseAudio=r;});
@@ -3725,8 +3558,6 @@ test('backgrounding pauses a companion call and aborts in-flight audio startup',
   app.foreground();await app.endCompanionCall();
 });
 
-// Tier 2. The active credential shares the native store with parked accounts.
-// Selecting an expired account must not destroy the active identity or either draft.
 test('park accounts and restore across restarts without exposing tokens or deleting another account’s drafts',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
   const vault=new Map(), refreshes=[], invalid=new Set();
@@ -3754,12 +3585,8 @@ test('park accounts and restore across restarts without exposing tokens or delet
   assert.equal(vault.get('active').refresh,'Arx');
 });
 
-// Tier 2. UI-driven resource actions must respect host placement, option values,
-// confirmations and the active connection, including deleting a fixture schedule.
 test('manage devices, usage, automations and advertised resources using the confirmed owner and computer',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
-  // Four offline computers, an online computer with the same name, and two registered phones.
-  // A phone must remain manageable without displacing a computer in the recent-offline preview.
   const devices=[
     {deviceId:'phone',name:'Phone',platform:'harmonyos',isSelf:true},
     {deviceId:'host',name:'Computer',platform:'darwin',online:true,remoteControlEnabled:true,deviceInfo:{modelLabel:'Fixture model'}},
@@ -3835,8 +3662,6 @@ test('manage devices, usage, automations and advertised resources using the conf
   const count=ops.length;app.authEpoch++;await assert.rejects(resources.act('','label',{choice:'a'}));assert.equal(ops.length,count);
 });
 
-// Tier 2. Opening a project HTML file used to show its source or lose its CSS
-// and scripts. Requests must remain in the opened folder even after leaving the task.
 test('a project HTML page gets guarded local assets and drops requests after navigation',async t=>{
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace,HtmlPreview}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#html-assets');
@@ -3858,8 +3683,6 @@ test('a project HTML page gets guarded local assets and drops requests after nav
   app.version++;await assert.rejects(preview.read(preview.origin+'/page.js','GET'));preview.close();
 });
 
-// Tier 2. Verify the actual service error and the locale catalogs. Previously,
-// a malformed group response always exposed a hardcoded Chinese message in English.
 test('group history failures use the selected language, including after a language change',async t=>{
   globalThis.harmonyPorts={request:async()=>({})};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace,Companions,setFeedbackResources}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#localized-group');
@@ -3880,9 +3703,6 @@ test('group history failures use the selected language, including after a langua
   assert.notEqual(catalogs.en_US.feedback_room_actor_invalid,catalogs.base.feedback_room_actor_invalid);
 });
 
-// Tier 2, in-memory peers. Management-page tests read a computer chosen by the user.
-// The drawer reads automatically: two available computers, a real badge, and a late
-// reply after switching accounts must yield one report and no previous owner's data.
 test('home drawer reads one usage snapshot, tracks real plugin badges and isolates accounts', async t => {
   globalThis.harmonyPorts = { saveSession: async () => {} };
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -3952,8 +3772,6 @@ test('home drawer reads one usage snapshot, tracks real plugin badges and isolat
   assert.deepEqual(await drawer.usage(open),{kind:'waiting'});assert.equal(await drawer.unread(open),false);
 });
 
-// Tier 2: home-row snooze/delete/move/tags, task compact fallback, Pi tree navigation and extraDirs
-// must go through Workspace and TaskActions while scoping mutations to the owning host and task.
 test('home row actions, snooze, compact fallback, Pi session tree and extra dirs stay scoped', async t => {
   globalThis.harmonyPorts = { saveSession: async () => {}, accountUrl: 'https://account.example.invalid' };
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -4045,11 +3863,9 @@ test('home row actions, snooze, compact fallback, Pi session tree and extra dirs
 
   const actions = app.taskActions();
   assert.equal(actions.canEditExtraDirs(), false);
-  // Pi compact calls maker:compact-session directly.
   await actions.compact('keep decisions');
   assert.ok(calls.some(([, ch, a]) => ch === 'maker:compact-session' && a[0] === taskId));
 
-  // Pi session tree parses branches and restores draft on navigate.
   const tree = await actions.sessionTree();
   assert.equal(tree.leafId, 'n2');
   assert.equal(tree.roots.length, 1);
@@ -4058,7 +3874,6 @@ test('home row actions, snooze, compact fallback, Pi session tree and extra dirs
   assert.equal(nav.leafId, 'n3');
   assert.equal(app.state.draft, 'Restored draft');
 
-  // Extra dirs editing and compact fallback on claude-code tasks.
   const ccRow = { id: 'task-cc-1', host, title: 'CC Work', agentKind: 'claude-code', workingDir: '/repo', extraDirs: ['/lib'] };
   app.taskRow = ccRow;
   app.show({ task: ccRow.id, agent: 'claude-code', taskDirectory: '/repo', extraDirs: ['/lib'], tasks: [row, ccRow], homeIndex: [row, ccRow] });
@@ -4071,7 +3886,6 @@ test('home row actions, snooze, compact fallback, Pi session tree and extra dirs
   await ccActions.compact();
   assert.ok(calls.some(([, ch, a]) => ch === 'maker:input:compact' && a[0] === ccRow.id));
 
-  // Home-row snooze / unsnooze / link / delete from home screen
   app.show({ task: '' });
   assert.ok(app.homeTaskLink(host, taskId).includes(taskId));
   await app.changeHomeTask(host, taskId, 'snooze', '2099-01-01T00:00:00.000Z');
@@ -4082,8 +3896,6 @@ test('home row actions, snooze, compact fallback, Pi session tree and extra dirs
   assert.equal(app.state.homeIndex.some(r => r.id === taskId), false);
 });
 
-// Tier 2: shared guest task secondary page operations (detail, approvals, attachment upload/send, leave)
-// must stay scoped to the active shared peer and close cleanly on leave.
 test('shared guest task detail, approvals, attachments and leave stay scoped', async t => {
   const apiCalls = [];
   globalThis.harmonyPorts = {
@@ -4155,8 +3967,6 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
   assert.ok(apiCalls.some(([m, u]) => m === 'POST' && u.endsWith('/st-1/leave')));
 });
 
-// Tier 2: Settings secondary pages (account deletion, gift cards, voice dictionary CRUD, provider shares)
-// must invoke the exact auth/device-link endpoints and sign out after confirmed account deletion.
 test('settings service handles voice dictionary CRUD, provider shares, gift cards and account deletion', async t => {
   const httpCalls = [];
   const peerCalls = [];
@@ -4216,13 +4026,11 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
     },
   };
 
-  // Voice dictionary CRUD
   const dict = await app.settings.mutateVoiceDictionary('mac-1', { action: 'add', text: 'Cindy', aliases: ['辛迪', '辛迪'] });
   assert.equal(dict.rows[0].text, 'Cindy');
   const dictCall = peerCalls.find(([, ch]) => ch === 'device-link:voice:dictionary:mutate');
   assert.deepEqual(dictCall[2][0].aliases, ['辛迪']);
 
-  // Provider shares list / pick / create link / approve request / pause member
   const shareGroups = await app.settings.listProviderShares();
   assert.equal(shareGroups.length, 1);
   assert.equal(shareGroups[0].shares[0].shareId, 'sh-1');
@@ -4233,13 +4041,11 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   await app.settings.decideProviderShareRequest('mac-1', 'req-1', 'approve');
   await app.settings.updateProviderShareMember('mac-1', 'sh-1', 'mem-1', 'pause-member');
 
-  // Gift card preview & redeem
   const preview = await app.settings.previewGiftCard('GIFT-123');
   assert.equal(preview.amountLabel, '$20');
   const redeemed = await app.settings.redeemGiftCard('GIFT-123');
   assert.equal(redeemed.ok, true);
 
-  // Account deletion flow logs out on confirm
   const avail = await app.settings.accountDeletionAvailability();
   assert.equal(avail.available, true);
   const chal = await app.settings.requestAccountDeletionChallenge();
@@ -4249,8 +4055,6 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   assert.ok(httpCalls.some(([m, u]) => m === 'POST' && u.endsWith('/api/auth/account/deletion/confirm')));
 });
 
-// Tier 2: device peer update, machine status, session import and schedule workspace/model/run detail
-// must flow through ManagementView using the exact device-link channels.
 test('management view supports peer update, machine status, session import and schedule run details', async t => {
   const peerCalls = [];
   globalThis.harmonyPorts = { saveSession: async () => {} };
@@ -4324,8 +4128,6 @@ test('management view supports peer update, machine status, session import and s
   schView.close();
 });
 
-// Tier 2: group profile management actions (topic, description, assistant toggle, avatar, invite revoke)
-// must send the exact chat server PATCH/POST payloads with expectedRevision and actor headers.
 test('group profile management updates topic, description, assistant, avatar and revokes invites', async t => {
   globalThis.harmonyPorts = { saveSession: async () => {} };
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -4372,8 +4174,6 @@ test('group profile management updates topic, description, assistant, avatar and
   assert.equal(room.lastInviteToken, undefined);
 });
 
-// Tier 2: plugin detail, README, dynamic setup actions and task-level plugin listings
-// must read from remote resources and task plugin channels without widening scope.
 test('plugin detail, readme, setup action and task plugin listing work end to end', async t => {
   globalThis.harmonyPorts = { saveSession: async () => {} };
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -4445,9 +4245,6 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   assert.equal(taskPlugins[0].toolCount, 1);
 });
 
-// Tier: unit — covers Batch 7 CompanionDetailsService (companion profile, memory list/detail/edit,
-// companion import preview/execute, and voice call settings get/set) through Workspace.companionDetails.
-// Minimum failing input: malformed remote-resource blocks or missing op payload on device-link:voice:call.
 test('companion details handles profile, memories, import flow and voice call settings', async () => {
   globalThis.harmonyPorts = {};
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#companion-details');
@@ -4586,11 +4383,6 @@ test('companion details handles profile, memories, import flow and voice call se
   assert.equal(vc1.hasOverride, true);
 });
 
-// Tier 1. Harmony's HomeDevices adapter previously collapsed buildSessionScheduleIndex into a
-// boolean (putting finished recurring cron runs into Working and dropping unread schedule failures),
-// dropped inboxHandledAt/archivedAt/projectMuted/turnInboxPolicy, and leaked Orca workers into homeIndex.
-// Minimal failing input: one recurring cron run, one failed schedule run, bound follow-ups (handled vs
-// unhandled), Orca worker + lead, muted project, silent turn, pinned rows, and archivedAt ordering.
 test('home inbox parity: schedule follow-up, failed run status, worker filtering, muted/silent turns and archivedAt sort', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -4664,20 +4456,16 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
     return cron?.rightStatus === 'error' && muted?.projectMuted === true && lead?.followingSchedule === true;
   });
 
-  // Push a silent completion for silent-turn and verify idle clear does not leave stale signals.
   app.home.push(host, 'local-db:sessions:activity', { sessionId: 'silent-turn', phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
 
   const byId = id => app.state.homeIndex.find(r => r.id === id);
-  // Orca workers, detail-only bot/side-chat rows and Cindy Make sessions never leak into homeIndex.
   assert.equal(byId('orca-worker-follow'), undefined);
   assert.equal(byId('orca-worker-archived'), undefined);
   assert.equal(byId('make-row'), undefined);
   assert.equal(byId('feishu-dm'), undefined);
   assert.equal(byId('side-chat-row'), undefined);
-  // Recurring cron historical run is scheduled, NOT an active bound follow-up.
   assert.equal(byId('cron-run').scheduled, true);
   assert.equal(byId('cron-run').followingSchedule, false);
-  // Unread failed schedule run gets red error rightStatus.
   assert.equal(byId('cron-failed').rightStatus, 'error');
   assert.equal(byId('cron-failed').scheduleHasUnreadFailedRun, true);
   assert.equal(byId('cron-failed').followingSchedule, false);

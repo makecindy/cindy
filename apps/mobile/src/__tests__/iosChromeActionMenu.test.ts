@@ -128,7 +128,6 @@ describe("iOS chrome presenters stay on the system menu path", () => {
     expect(iosTitle).toContain("{title}");
     expect(iosTitle).not.toContain("eyebrow");
     expect(iosTitle).not.toContain("subtitle");
-    // Android 自绘 ScreenHeader 跟随 iOS:同样不显示 eyebrow / subtitle。
     expect(simpleHeader).not.toContain("eyebrow={eyebrow}");
     expect(simpleHeader).not.toContain("subtitle={subtitle}");
   });
@@ -201,14 +200,12 @@ describe("iOS chrome presenters stay on the system menu path", () => {
     expect(readTextLf(resolve(process.cwd(), "app/settings/notifications.tsx"), "utf8")).toContain(
       "accessibilityLabel={t('settings.notifications.taskDone')}",
     );
-    // Beta 渠道开关在二级页「开发者」。
     expect(readTextLf(resolve(process.cwd(), "app/settings/developer.tsx"), "utf8")).toContain(
       "accessibilityLabel={t('settings.betaChannel.title')}",
     );
     expect(readTextLf(resolve(process.cwd(), "app/settings/about.tsx"), "utf8")).toContain(
       "accessibilityLabel={t('settings.legal.analytics')}",
     );
-    // Second-level settings pages share one frame with the same header anchors.
     expect(readTextLf(resolve(process.cwd(), "src/settings/SettingsSubpage.tsx"), "utf8"))
       .toContain("backTestID={`${testID}.backButton`}");
   });

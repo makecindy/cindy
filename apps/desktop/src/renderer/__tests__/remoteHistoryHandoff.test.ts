@@ -19,9 +19,6 @@ const row = (clientId: string, isStreaming = false): HistoryChatMessage => ({
   createdAt: clientId === 'user' ? '2026-09-08T00:00:01Z' : '2026-09-08T00:00:00Z',
 });
 
-// Regression: filtering the raw list in CCAgentSessionView did not cover the
-// independently loaded history snapshot, so a saved seven-second empty call
-// reappeared after reopening the task. Exercise the production render boundary.
 it.each(['raw', 'render-cache', 'history', 'cache', 'older-page'] as const)(
   'omits empty/live call cards from %s without removing saved content or handoffs',
   async (source) => {
@@ -85,7 +82,6 @@ it.each(['raw', 'render-cache', 'history', 'cache', 'older-page'] as const)(
       const visible = render('live');
       expect(visible.map(message => message.clientId)).toEqual(['spoken', 'failed', 'interrupted', 'handoff']);
       expect([...collectBotMessageTimeGroups(visible).keys()]).toEqual(['spoken', 'failed', 'interrupted', 'handoff']);
-      // Ending a nonempty call reveals its existing card, without a new row.
       expect(render(null).map(message => message.clientId)).toEqual(['spoken', 'failed', 'interrupted', 'handoff', 'live']);
       expect(rows).toEqual(saved);
     } finally {
@@ -148,8 +144,6 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     expect(render([received]).state.pending.size).toBe(0);
   });
 
-  // Unit: reproduce the list-receipt/history timestamp disagreement through the
-  // Desktop renderer; the already received answer must never disappear on entry.
   it('keeps a received answer whose timestamp is earlier than the cached page tail', async () => {
     const { view, render, setSource } = fixture();
     const later = row('user');
@@ -169,7 +163,6 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     view.setActive(false);
   });
 
-  // Same-ID body updates must survive cache restore and yield to a later Host read.
   it('renders a later list receipt instead of the old cached body', async () => {
     const { view, render, setSource } = fixture();
     const old = { ...row('reply'), content: 'old cached body' };
@@ -198,7 +191,6 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
       createdAt: '2026-09-08T00:00:02Z' };
     const raw = [previous, sent, boundary];
     const ids = () => render(raw).items.filter((item) => item.type === 'message').map((item) => item.message.clientId);
-    // Local Desktop sends have no explicit reservation until their DB echo.
     const { localSendPrecedingClientIds: _reservation, ...localPending } = sent;
     expect(projectRemoteUsers([previous, localPending, boundary]).map((message) => message.clientId))
       .toEqual(['user', 'switch', 'sent']);
@@ -229,7 +221,6 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     const previous = row('user');
     const firstSwitch = { ...row('switch-first'), systemCardType: 'agent-switch' as const };
     const secondSwitch = { ...row('switch-next'), systemCardType: 'agent-switch' as const };
-    // The first DB echo has arrived, but history has not retired its reservation.
     const first = reserveRemoteUser({ ...row('first'), role: 'user' as const }, [previous]);
     const next = reserveRemoteUser({ ...row('next'), role: 'user' as const,
       isPendingPersist: !echoed }, [previous, firstSwitch, first]);
@@ -269,7 +260,7 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     const reply = { ...row('reply', true), content: 'current answer',
       turnUsageDetails: buildTurnUsageDetails({ inputTokens: 3, outputTokens: 1 })! };
     const raw = [row('user'), reply, sent];
-    render(raw); // Observe the live reply before the Host owns either row.
+    render(raw);
     const { localSendPrecedingClientIds: _reservation, ...hostUser } = sent;
     setSource([row('user'), hostUser]);
     await view.refresh();
@@ -291,7 +282,6 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     const secondReply = row('second-reply', true);
     expect(projectRemoteUsers([...confirmed, secondReply, second], historyIds)
       .map((message) => message.clientId)).toEqual(['user', 'sent', 'reply', 'second', 'second-reply']);
-    // Empty history (including the legacy path) provides no ordering evidence.
     expect(projectRemoteUsers(confirmed)).toEqual(confirmed);
     setSource([]);
     await view.refresh();
@@ -320,7 +310,6 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     expect(planSessionBelongsToLatestUserTurn(display, ['reply'])).toBe(false);
     expect(deriveNavRailEntries(visible).map((entry) => entry.answerExcerpt)).toEqual(['old answer', 'current answer', 'second answer']);
     expect(collectAssistantTurnUsageDetails(display, finals).get('reply')?.totalTokens).toBe(11);
-    // Pin the component's inputs too: pure helpers alone cannot catch a raw-order caller.
     const source = readFileSync(new URL('../components/chat/MessageStream.tsx', import.meta.url), 'utf8');
     expect(source).toContain('selectVisibleMessages(displayMessages)');
     expect(source).toContain('planSessionBelongsToLatestUserTurn(displayMessages,');
@@ -370,7 +359,6 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     await view.refresh();
     const pending = reserveRemoteUser({ ...row('sent'), role: 'user' as const, createdAt }, [row('user')]);
     const answer = row('answer', true);
-    // Raw store may have sorted the host reply ahead of the controller's user row.
     const result = render([row('user'), answer, pending]);
     expect(result.items.filter((item) => item.type === 'message').map((item) => item.message.clientId)).toEqual(['user', 'sent', 'answer']);
     const second = reserveRemoteUser({ ...row('second'), role: 'user' as const }, [row('user'), pending, answer]);
@@ -383,8 +371,6 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     expect(render([row('answer', true)]).text).toContain('visible answer');
     expect(render([row('answer')]).text).toContain('visible answer');
     await view.refresh();
-    // The provisional timestamp is older than the history tail; it still belongs
-    // to this displayed stream, unlike an arbitrary durable cache row.
     expect(render([row('answer')]).text).toContain('visible answer');
     expect(render([{ ...row('answer'), id: 'persisted-id', rowid: 42 }]).text).toContain('visible answer');
     await view.refresh();
@@ -431,8 +417,6 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
   });
 });
 
-// Unit: exercise the projection used by MessageStream, including the lazy raw
-// fallback. Existing handoff cases call renderHistoryView below that boundary.
 it.each([false, true])('builds the displayed source and retains tool results (ready=%s)', async ready => {
   const historyRows: HistoryChatMessage[] = [row('user'),
     { ...row('call'), role: 'tool_use', toolName: 'Read', toolUseId: 'tool', toolInput: {} },
@@ -463,9 +447,6 @@ it.each([false, true])('builds the displayed source and retains tool results (re
   view.setActive(false);
 });
 
-// Unit regression (Desktop MessageStream async Q/A placement & sync post-answer work duration):
-// Root cause: async ask_user stayed before proposal prose while its reply row was hidden, and
-// boundaryTs used ask_user's T_ask (counting human wait time into post-answer work).
 it.each([true, false])('places desktop async ask_user at its reply slot and excludes human wait from post-answer work (ready=%s)', async (ready) => {
   const base = Date.parse('2026-09-08T00:00:00Z');
   const at = (sec: number) => new Date(base + sec * 1000).toISOString();

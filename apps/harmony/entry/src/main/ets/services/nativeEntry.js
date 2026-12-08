@@ -94,7 +94,6 @@ export function installInputs(workspace) {
     async disablePush(owner, access) {
       const stored = await readSession(setting(owner));
       if (!stored) return;
-      // Invalidate this app token on the device even when the account token expired.
       let removed = false;
       if (access && stored.token) {
         try { const receipt = await request(pushUrl, { token: stored.token }, access, 'DELETE'); removed = receipt.deleted === true; } catch {}

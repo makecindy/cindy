@@ -2,7 +2,7 @@ import { HOOK_CONTROL_INVOKE } from '../../shared/hookControlIpc.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import type { HostClient } from '../host-delegation.js';
 import { isHostClientMode } from '../host-client-mode.js';
-import { HOST_IM_LIST_BINDINGS, type ImBindingSnapshotRow } from '../../shared/imClientControl.js';
+import { HOST_IM_LIST_BINDINGS, isHostImProvider, type ImBindingSnapshotRow } from '../../shared/imClientControl.js';
 
 type Provider = 'telegram' | 'feishu' | 'discord';
 type Owner = { dataOwnerId: string | null; ownerGeneration: number };
@@ -26,9 +26,7 @@ const actions: Readonly<Partial<Record<string, string>>> = {
   'discordBot:set-channel-access': 'set-channel-access',
 };
 
-export function isHostImProvider(provider: unknown): provider is Provider {
-  return provider === 'telegram' || provider === 'feishu' || provider === 'discord';
-}
+export { isHostImProvider };
 
 export function rejectDesktopImChange(): never {
   throw createIpcError('UNSUPPORTED_CAPABILITY', 'IM transport settings are managed by the Host in client mode');
@@ -136,7 +134,6 @@ const stateChannels = {
   feishu: 'feishuBot:get-state',
 } satisfies Record<Provider, string>;
 
-/** Coalesce the provider's invalidations while a single authoritative read is in flight. */
 export function createClientImStatusRelay(
   read: ReturnType<typeof createClientImControl>,
   readOwner: () => Owner | null,
@@ -198,7 +195,6 @@ export function configureClientImControl(next: typeof control): void {
   control = next;
 }
 
-/** Keep both native and remote settings registrations on the same authority. */
 export function routePersonalImCall<T>(channel: string, local: (payload: unknown) => T) {
   const prefix = channel.split(':', 1)[0];
   const provider = prefix?.endsWith('Bot') ? prefix.slice(0, -3) : null;

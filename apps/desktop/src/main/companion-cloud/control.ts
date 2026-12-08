@@ -10,6 +10,16 @@ interface Registry { handle(channel: string, handler: (event: unknown, ...args: 
 export type CompanionCloudControl = Pick<CompanionCloudRuntime, 'transferTargets' | 'transfer' | 'flushHere'>
   & Partial<Pick<CompanionCloudRuntime, 'mergeCindyHere'>>;
 
+export const COMPANION_FAILURE_CODES = new Set<import('../../shared/companionCloud.js').CompanionCloudFailureCode>([
+  'HOME_CONFLICT', 'OFFLINE', 'NOT_ENABLED', 'FAILED', 'TARGET_UNAVAILABLE', 'BUSY', 'LOCAL_CINDY_CONFLICT',
+  'HOME_OUTDATED', 'PAUSED', 'TARGET_OUTDATED', 'SKILL_TARGET_OUTDATED', 'PROFILE_SNAPSHOT_MISSING', 'REMOTE_RESULT_UNKNOWN',
+]);
+
+export function companionFailureCode(code: string): import('../../shared/companionCloud.js').CompanionCloudFailureCode {
+  const candidate = code as import('../../shared/companionCloud.js').CompanionCloudFailureCode;
+  return COMPANION_FAILURE_CODES.has(candidate) ? candidate : 'FAILED';
+}
+
 export function companionMergeIds(keepBotId: unknown, fromBotIds: unknown): { keep: string; from: string[] } {
   if (typeof keepBotId !== 'string' || !keepBotId || keepBotId.length > 200) throwIpcError('INVALID_PARAMS', 'keepBotId required');
   if (!Array.isArray(fromBotIds) || !fromBotIds.length || fromBotIds.length > 20
@@ -17,7 +27,6 @@ export function companionMergeIds(keepBotId: unknown, fromBotIds: unknown): { ke
   return { keep: keepBotId, from: [...new Set(fromBotIds as string[])].filter(id => id !== keepBotId) };
 }
 
-/** Invalid busy options use the existing default: return BUSY. */
 export function companionSwitchOptions(value: unknown): CompanionSwitchOptions | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const record = value as { whenBusy?: unknown; allowMissingProfile?: unknown };
@@ -26,7 +35,6 @@ export function companionSwitchOptions(value: unknown): CompanionSwitchOptions |
   return whenBusy || allowMissingProfile ? { ...(whenBusy ? { whenBusy } : {}), ...(allowMissingProfile ? { allowMissingProfile } : {}) } : undefined;
 }
 
-/** Shared wire validation and result vocabulary. Node and Desktop supply their own transport admission. */
 export function registerCompanionCloudControl(registry: Registry, ports: {
   caps(): CompanionCloudCaps;
   control(): CompanionCloudControl | null | undefined;

@@ -4,7 +4,6 @@ import { managementText } from './homeManagement';
 import { roomMemberView } from './roomMentions';
 import { messageBlocks, messageSpans } from './taskModel';
 
-// Historical messages retain the sender's language, including the previous names for all buddies.
 const allLabels = [...new Set(Object.values(managementMessages).map(strings => strings.mentions.all))];
 const allBotsLabels = [...new Set([...LEGACY_BOT_GROUP_ALL_BOTS_LABELS, ...Object.values(managementMessages).map(strings => strings.mentions.allBots)])];
 const emptyMembers = [];
@@ -21,8 +20,6 @@ function displayRoster(members = emptyMembers) {
   return roster;
 }
 
-// Resolve the whole visible paragraph before splitting it back into native styled runs.
-// A name can span a bold boundary. Code and links retain their own meaning and interaction.
 function mentionSpans(runs, context) {
   const text = runs.map(run => run.text).join('');
   if (!text.includes('@')) return runs;
@@ -55,7 +52,6 @@ export function roomMessageBlocks(row, members, serverBacked) {
   const hasMention = row.title.includes('@');
   if (!own && !hasMention) return undefined;
   const context = hasMention ? { ...displayRoster(members), serverBacked, mentions: row.mentions } : undefined;
-  // Android renders the sender's own bubble verbatim, including Markdown punctuation.
   if (own) {
     const plain = [{ text: row.title }];
     return [{ kind: 'text', text: row.title, spans: context ? mentionSpans(plain, context) : plain }];

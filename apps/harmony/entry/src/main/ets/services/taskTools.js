@@ -25,8 +25,6 @@ export function desktopViewer(workspace, host = workspace.state.device, devicePa
   const task = workspace.state.task;
   const current = () => workspace.client === client && workspace.session?.id === owner && (devicePageCurrent ? devicePageCurrent() :
     workspace.version === version && workspace.state.device === host && workspace.state.task === task && workspace.state.linked);
-  // Keep the issuing transport for teardown. A start receipt arriving after navigation
-  // still belongs to this viewer and must reach the shared lease cleanup.
   const request = async (operation, beforeSend) => {
     const guard = () => {
       if (workspace.session?.id !== owner || (operation.op !== 'stop' && !current())) throw new Error('DESKTOP_VIDEO_STOPPED');
@@ -85,7 +83,6 @@ export function desktopViewer(workspace, host = workspace.state.device, devicePa
         check();
         try { await request({ op: 'input', lease: lease.lease, sequence: ++sequence, events }, check); }
         catch (error) {
-          // A lost input receipt is ambiguous. Never replay the click or keystroke.
           if (epoch === controlEpoch) cancelInput();
           throw error;
         }
@@ -154,8 +151,6 @@ export class TaskFileSearch {
     query = query.trim();
     if (content) {
       if (query.length < 2) return [];
-      // A large directory may still be scanning when the next query settles.
-      // Finish that read and dispatch only the newest visible query behind it.
       const revision = ++this.revision;
       const read = async () => revision === this.revision
         ? this.invoke('file-browser:remote-op', [{ op: 'searchCollect', workdir: this.workdir, query, maxMatches: 200 }])
@@ -167,7 +162,6 @@ export class TaskFileSearch {
       return res.matches.map(m => ({ relPath: m.relPath, name: m.relPath.split('/').pop(), type: 'file', line: m.lineNumber, excerpt: m.lineText }));
     }
     if (!query) return [];
-    // One index per open browser. Typing never rescans the host on every keystroke.
     this.index ??= this.invoke('file-browser:remote-op', [{ op: 'listAllFiles', workdir: this.workdir, cap: 20000 }])
       .then(res => { if (!Array.isArray(res?.files)) throw new Error('SEARCH_FAILED'); return res.files; })
       .catch(error => { this.index = undefined; throw error; });
@@ -181,7 +175,6 @@ export async function taskMedia(ws, workdir, relPath, kind, isVisible, onCancel,
     ws.guard(version);
     if (!isVisible() || !workdir || !ws.state.task || !ws.state.linked || !ws.state.taskTools || ws.state.taskDirectory !== workdir) throw new Error('PREVIEW_CLOSED');
   };
-  // Recheck the same file ownership and navigation generation before every transfer step.
   const invoke = async (ch, args) => { guard(); const value = await ws.invoke(ch, args, version); guard(); return value; };
   const op = args => invoke('file-browser:remote-op', [args]);
   const readDir = preview?.directory || workdir;

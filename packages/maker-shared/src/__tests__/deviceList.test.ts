@@ -27,8 +27,6 @@ function device(patch: Partial<DeviceListDeviceLike> = {}): DeviceListDeviceLike
 }
 
 describe('shared device list presentation model', () => {
-  // Agent-Net app routing: platform alone incorrectly offered Friend/unknown Apps
-  // as computers. Unit: real list entry points; missing app preserves old Cindy.
   it.each([undefined, 'cindy', 'cindy-friend', 'other-app'])('routes app=%s without offering other Apps as controllable computers', (app) => {
     const peer = device({ app });
     const cindy = app === undefined || app === 'cindy';
@@ -66,8 +64,6 @@ describe('shared device list presentation model', () => {
     expect(deviceAccessState(device({ isSelf: true }))).toBe('self');
   });
 
-  // Regression: the singular projection must reuse controllability so ready mobile clients cannot be opened.
-  // Minimal unit inputs: online, remote-enabled iOS/Android; desktop ready/busy retain their existing projection.
   it('keeps ready mobile clients closed while preserving desktop ready and busy projections', () => {
     expect(toDeviceListItem(device({ platform: 'ios' }))).toMatchObject({ state: 'ready', canOpen: false });
     expect(toDeviceListItem(device({ platform: 'android' }))).toMatchObject({ state: 'ready', canOpen: false });
@@ -82,7 +78,6 @@ describe('shared device list presentation model', () => {
       device({ deviceId: 'self', isSelf: true }),
       device({ deviceId: 'phone', platform: 'ios' }),
       device({ deviceId: 'tablet', platform: 'android' }),
-      // A Harmony phone advertises remoteControlEnabled=false but must not appear as a disabled computer.
       device({ deviceId: 'harmony-phone', platform: 'harmonyos', remoteControlEnabled: false }),
       device({ deviceId: 'disabled', name: 'Charlie', remoteControlEnabled: false }),
       device({ deviceId: 'busy', name: 'Alpha', busy: true }),
@@ -223,7 +218,6 @@ describe('shared device list presentation model', () => {
   });
 });
 
-// Regression: full device fingerprints crowded teammate/project labels, including cached ID-as-name values.
 describe('device display names', () => {
   it('recovers missing or cached ID names from the roster, otherwise uses localized copy', () => {
     const id = 'eb2ad08b24c63a9e818609e29057ca8d1a4';
@@ -240,7 +234,6 @@ describe('device display names', () => {
   });
 });
 
-// Pilot menu, unit: an allowed reply for another membership must never expose its cloud computer.
 it('shows the cloud computer action only for the authorized owner and a current provisioning state', () => {
   const url = 'https://auth.example.test/console/orgs/org-a/personal/cloud';
   const allowed = {enabled:true, membershipId:'member-a', organizationId:'org-a', url, computer:null};

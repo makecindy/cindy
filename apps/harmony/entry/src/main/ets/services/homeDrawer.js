@@ -1,5 +1,3 @@
-// Drawer reads share outstanding requests, including a quick close and reopen. The
-// reporting computer supplies one complete snapshot; adding several would double-count.
 const reuseMs = 30_000;
 const positive = value => Number.isFinite(value) && value > 0 ? value : 0;
 const sum = values => values.reduce((n, value) => n + positive(value), 0);
@@ -139,7 +137,6 @@ export class HomeDrawerReads {
     const hosts = this.scope();
     const app = this.management.app, owner = this.owner, epoch = this.epoch, client = this.client;
     const current = () => visible() && app.session?.id === owner && app.authEpoch === epoch && app.client === client;
-    // Reading the plugin collection neither opens a panel nor acknowledges its badge.
     for (let i = 0; i < hosts.length && current(); i += 3) {
       const group = hosts.slice(i, i + 3);
       const entries = group.map(host => this.read('plugins', host.id));

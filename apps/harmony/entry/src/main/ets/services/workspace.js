@@ -43,7 +43,6 @@ const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], si
 const companionDisplayDefaults = { companionsCollapsed: false, showCollapsedCompanionAvatars: true };
 const hostView = { ...taskView, device: '', tasks: [], linked: false, moreTasks: false };
 
-// One instance owns one visible account. Only the native page can initiate a send.
 function displayName(uri, limit = 80) {
   try { return decodeURIComponent(uri.split(/[?#]/)[0].split('/').pop()).replace(/[\u0000-\u001f]/g, '').slice(0, limit); }
   catch { return ''; }
@@ -154,7 +153,6 @@ export class Workspace {
       if (this.state.taskCompanion) this.visibleMessages = conversationRows(this.visibleMessages, this.locale, true, true);
       else this.visibleMessages = taskWorkRows(this.visibleMessages, running, this.openWork, this.locale, this.state.hasOlder);
     }
-    // A streamed reply can move an open question out of context before either row is re-read from the Host.
     if (refreshActions || this.questionStreamBlock !== this.textStream.current || this.questionStreamCount !== this.textStream.pending.size) {
       this.questionStreamBlock = this.textStream.current;
       this.questionStreamCount = this.textStream.pending.size;
@@ -179,8 +177,6 @@ export class Workspace {
     if (this.directoryReady && this.home && previousFilter !== this.home.listStatus) this.home.sync();
   }
   runningMetrics() {
-    // Opening a running task may deliver the activity snapshot before its history.
-    // Keep samples intact when the host subsequently supplies the actual turn start.
     this.metrics ??= new TaskRunMetrics(this.turnStart || Date.now());
     const start = this.turnStart || this.visibleMessages?.find(row => row.role === 'work' && row.running)?.startedAt;
     if (start > 0 && start <= Date.now()) this.metrics.start = start;
@@ -757,7 +753,6 @@ export class Workspace {
     const online = snapshot.online === true && snapshot.remoteControlEnabled !== false;
     this.directoryFlight?.presence.set(id, online);
     if (!device) {
-      // Presence is a discovery hint. Only the authenticated roster can admit a computer.
       if (!online) { this.homePresence.delete(id); this.discovery?.ids.delete(id); }
       else if (this.home && snapshot.remoteControlEnabled === true && !this.suppressedPeers.has(id) && !this.homePresence.get(id)) {
         this.homePresence.set(id, true);
@@ -838,8 +833,6 @@ export class Workspace {
   }
   async devices(syncHome = true) {
     const client = this.client;
-    // An explicit directory refresh may retry access through the normal handshake.
-    // Passive presence scans and foreground refreshes keep a received denial.
     if (syncHome) this.suppressedPeers?.clear();
     let flight = this.directoryFlight;
     if (!flight || flight.client !== client) {
@@ -892,8 +885,6 @@ export class Workspace {
       await this.publishSelfName(self.name);
       if (!current()) return false;
     }
-    // Only a row from the account directory grants access. Within that set, a
-    // presence transition received during this HTTP read is fresher than the snapshot.
     const online = device => presence.get(device.deviceId) ?? device.online;
     const listed = result.devices.filter(d => !d.isSelf && d.deviceId !== this.id && !isMobilePlatform(d.platform) && d.remoteControlEnabled && (online(d) || known.some(old => old.id === d.deviceId)))
       .map(d => ({ id: d.deviceId, title: d.name, platform: d.platform, appVersion: d.appVersion || '', offline: !online(d) }));
@@ -1201,7 +1192,6 @@ export class Workspace {
       await this.sendSession(task, version);
       await this.reconcile(version);
       guard();
-      // Journal the replacement before the Host can remove the old turn. This phase can never enqueue.
       this.pending = candidate;
       await this.cache.write(outboxKey, candidate);
       guard();
@@ -1255,7 +1245,6 @@ export class Workspace {
   async recoverMessageEdit() {
     const pending = this.pending, version = this.version;
     if (!pending?.awaitingRewind || this.state.editSubmitting) return;
-    // No enqueue was ever issued in this phase. Bring the text back for explicit user review.
     await this.history(version, false, true);
     this.guard(version);
     const row = this.visibleMessages?.find(item => item.clientId === pending.editTarget && item.editPlacement);
@@ -1271,7 +1260,6 @@ export class Workspace {
       this.editing.metadata = pending.metadata;
       this.show({ draft: pending.text, attachments: pending.attachments });
     } else {
-      // Preserve the normal draft, including identical attachment IDs, across recovery.
       const draft = this.state.draft;
       const text = pending.text;
       if (text && draft !== text && !draft.startsWith(text + '\n\n')) this.editDraft([text, draft].filter(Boolean).join('\n\n'));
@@ -1328,7 +1316,6 @@ export class Workspace {
     const [name] = ambiguousBotGroupMentionLabels(text, input);
     if (name) throw new Error(managementText(this.locale, 'mentions.ambiguous', { name }));
     const resolved = resolveBotGroupMentions(text, input);
-    // Keep the same audience markers as picked broadcasts and retried room drafts.
     const ids = new Set(resolved.botIds);
     if (resolved.all) ids.add('@all');
     if (resolved.allBots) ids.add('@bots');
@@ -1336,15 +1323,12 @@ export class Workspace {
   }
   roomEditedMentions(previous, text, tracked, editStart, editEnd) {
     if (!tracked.length) return tracked;
-    // Editing only shifts or removes picked ranges. Resolve against current members when sending.
     return retainBotGroupTrackedMentions(previous, text, { tracked, members: [], allLabels: [], editStart, editEnd });
   }
   saveRoomDraft(key, thread, draft) {
     const room = this.companions?.open;
     if (!room || room.key !== key || (room.thread || '') !== thread) return;
     room.draft = draft;
-    // Screen refreshes re-publish the restored draft. Keep it current without
-    // replacing the immutable payload of a send whose receipt is still pending.
     if (this.state.cloudPending && !this.state.cloudPending.signature) this.state.cloudPending = draft;
   }
   groupChoices(member) { const c=this.companions; return c?.open ? c.actions.groupChoices(c.open,member) : []; }
@@ -1672,11 +1656,7 @@ export class Workspace {
     let messages = mergePage(older ? this.state.messages : previous, page, older, more);
     let hasOlder = older ? more && messages.length > previous.length :
       (messages.length > page.length ? this.state.hasOlder : more);
-    // A cold/reconnected peer may have cleared or rewound the task offline.
-    // Revalidate only the already-loaded window, preserving authoritative order.
     const restoreSize = reset ? Math.min(240, Math.max(this.cachedCount, this.state.messages.length)) : 0;
-    // A single long run can fill the first raw page. On opening a task, read enough
-    // context to recover its user boundary, within the existing restoration budget.
     let additionalPages = 0;
     const needsTurnStart = () => reset && additionalPages < 3 && !this.state.taskCompanion && messages.length < 240 &&
       !messages.some(row => row.realUser) && messages.some(row => row.role === 'tool_use' || row.role === 'thinking');
@@ -1839,7 +1819,6 @@ export class Workspace {
     if (connecting) await connecting;
     this.guard(v);
     if (host !== this.state.device || !this.state.linked) throw new Error('请连接任务所在的电脑');
-    // A cached row from another computer may have changed since it was displayed.
     const current = await this.invoke('local-db:sessions:get', [id], v);
     this.guard(v);
     if (current?.id !== id || current.status === 'deleted' || current.hiddenAt) throw new Error('任务已不可用');
@@ -2038,7 +2017,6 @@ export class Workspace {
   }
 
   async pickerCapabilities(list) {
-    // A sheet may inspect several models. The engine capability is shared by those rows.
     list.capabilities ??= this.invoke('maker:get-capabilities', [list.agent], list.v).catch(error => {
       if (missingPickerChannel(error)) return {};
       delete list.capabilities;
@@ -2170,7 +2148,6 @@ export class Workspace {
       branches:[...new Set([choice.sourceBranch,...(Array.isArray(branches)?branches.filter(branch=>typeof branch==='string' && branch):[])])]};
   }
   async canCreateWithModel(agent, providerId, modelId, isHostDefault, version) {
-    // Legacy model lists omit sources. Only the fresh host default confirms a model/source pair.
     if (this.state.legacyPicker) return isHostDefault;
     let catalog;
     try {
@@ -2229,7 +2206,6 @@ export class Workspace {
       if (!model) throw new Error('请先在这台电脑上选择新任务的默认模型');
       const defaultModel = model === defaults.model && (!intent.options?.model || (intent.options.provider || '') === (defaults.providerId || ''));
       if (intent.options?.provider && !await this.canCreateWithModel(agentKind, intent.options.provider, model, defaultModel, version)) {
-        // No create was dispatched. Release this intent so the user can pick a current route.
         await this.cache.write(key, null);
         throw new Error('所选模型或来源已变更，请重新选择');
       }
@@ -2241,8 +2217,6 @@ export class Workspace {
           throw feedbackError('action_unavailable');
         }
         if (intent.treeRequest) {
-          // The first reply may have been lost. The Host only discards an unbound
-          // reservation with the matching key. Never replay create against an unknown directory.
           if (cleanupKey !== intent.treeRequest.recoveryKey) throw feedbackError('worktree_pending');
           const ack=await this.invoke('worktree:cancel-precreated',[{sessionId:intent.id,recoveryKey:intent.treeRequest.recoveryKey}],version);
           if (ack?.discarded!==true) throw feedbackError('action_unavailable');
@@ -2347,7 +2321,6 @@ export class Workspace {
       } catch { this.guard(version); }
     }
     if (pending.editTarget || pending.independent) {
-      // Editing stashed the ordinary composer. Even equal text or attachment IDs belong to that draft.
       await this.cache.write(key, null);
       if (this.pending === pending) {
         this.pending = null;
@@ -2681,7 +2654,6 @@ export class Workspace {
       const local = !refresh && this.localPreview(path);
       if (local) return local;
       if (refresh) this.historyThumbnails.delete(path);
-      // Legacy object references point directly to the original; only auto-load small ones.
       const ref = typeof path === 'string' && parseAttachmentOssRef(path);
       if (ref && !(file.size > 0 && file.size <= 2 * 1024 * 1024)) return '';
       const cached = this.cachedThumbnail(path);
@@ -2792,7 +2764,6 @@ export class Workspace {
     for (const item of batch.items) {
       if (active.length >= 2) break;
       if (item.fileId || item.error || item.removed || item.active) continue;
-      // Identically named selections must see their predecessor's hash/receipt before presigning.
       if (active.some(other => other.name === item.name)) continue;
       item.active = { tickets: this.uploadTickets, cancelled: false };
       active.push(item);
@@ -2811,7 +2782,6 @@ export class Workspace {
       const uploaded = await this.native.uploadFile(this.context, item.uri, () => this.token(), item.active, this.state.attachments, undefined, item.prepared?.name);
       const result = item.prepared?.annotated ? { ...uploaded, annotated: true, ...(item.prepared.regions?.length ? {annotationRegions:item.prepared.regions} : {}) } : uploaded;
       const file = item.prepared?.annotation ? {...result,annotation:item.prepared.annotation} : result;
-      // Serialize draft writes, so a failed cache transaction rolls back before the next snapshot.
       const publish = async () => {
         if (this.uploadBatch !== batch || item.removed) return;
         const before = this.state.attachments;
@@ -2992,8 +2962,6 @@ export class Workspace {
     const from = Math.max(0, Math.min(start, end, original.length));
     const to = Math.max(from, Math.min(Math.max(start, end), original.length));
     let partial = '';
-    // Offsets belong to this draft. Preserve an intervening edit if the host
-    // reconciles an older send while the recognizer is still delivering text.
     const insert = text => {
       const current = this.state.draft;
       if (!text) return { voicePreview: current, voiceCaret: current === original ? to : current.length };

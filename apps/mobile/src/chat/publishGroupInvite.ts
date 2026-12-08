@@ -1,4 +1,3 @@
-/** The public page must refer to the same share service and room invitation. */
 export async function publishGroupInvite(
   groupId: string,
   token: string,

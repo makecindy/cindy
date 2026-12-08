@@ -32,8 +32,6 @@ const denied = () => {
   throw Error('PREVIEW_CLOSED');
 };
 
-// ArkWeb receives only the guarded document and assets from its original directory.
-// Each open gets an isolated origin. The page has no native bridge or account credentials.
 export class HtmlPreview {
   constructor(ws, path, entry, visible) {
     const parts = path.split('/');

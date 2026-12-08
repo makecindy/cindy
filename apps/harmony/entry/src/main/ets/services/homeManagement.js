@@ -374,7 +374,6 @@ class ManagementView {
       return this.peer('maker:schedule:update', [id, patch]);
     }
     if (this.unconfirmedCreate) {
-      // The Host allocates the ID. Reconcile a lost receipt before proposing another create.
       const { previous, request } = this.unconfirmedCreate;
       const matches = (await this.list()).filter((r) => !previous.has(r.id) && r.title === request.name);
       if (matches.length === 1) {
@@ -516,7 +515,7 @@ class ManagementView {
           resourceDetail = (res.blocks || []).map((b) => b.fallbackMarkdown).filter(Boolean).join('\n');
           hasReadme = res.capabilities?.readme === true || (res.actions || []).some((a) => a.id === 'readme:get');
         }
-      } catch { /* Older host may not expose remote resource detail for plugins. */ }
+      } catch { }
       return {
         id,
         pluginId,

@@ -68,7 +68,6 @@ describe("shared full-client showcase data", () => {
       expect(richLabel(report.nodes.get("improvement")!, values)).toBe("+24");
       const plan = documentFor(`ui-mock-showcase-plan-${locale}`);
       for (const doc of [report, plan]) {
-        // DESIGN §3: both clients render the same supported title size and weight.
         expect(richVisualStyle(doc.nodes.get("heading")!)).toMatchObject({
           fontSize: 24,
           fontWeight: "600",

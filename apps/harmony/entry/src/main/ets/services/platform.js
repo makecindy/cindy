@@ -32,7 +32,7 @@ export async function request(url, body, token, method, chatActor) {
         const code = body?.error?.code ?? body?.code;
         if (code === 'HOME_DEVICE_CONFLICT') error.homeDeviceId = body?.error?.details?.homeDeviceId ?? body?.details?.homeDeviceId;
         if (typeof code === 'string' && /^[A-Z_]{1,64}$/.test(code)) error.code = code;
-      } catch { /* Some gateways return plain text. */ }
+      } catch { }
       throw error;
     }
     return response.result ? JSON.parse(response.result) : {};
@@ -41,7 +41,6 @@ export async function request(url, body, token, method, chatActor) {
   }
 }
 
-// CDN / signed media requests never carry the signed-in account's credentials.
 export async function downloadAvatarBytes(address) {
   const client = http.createHttp();
   try {
@@ -82,7 +81,6 @@ export async function saveSession(value, key = 'cn.session') {
   await asset.add(query);
 }
 
-// The native HTTP module added PATCH in API 26. RCP also supports it on our API 12 minimum.
 export async function patchSelfName(deviceId, name, token) {
   const session = rcp.createSession();
   try {

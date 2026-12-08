@@ -1,7 +1,5 @@
 import relationalStore from '@ohos.data.relationalStore';
 
-// Keep reads, writes and revocation in issue order. Small UTF-16 slices keep
-// large message pages below a native ResultSet row's size limit.
 export async function openCache(context) {
   const db = await relationalStore.getRdbStore(context, {
     name: 'task_history.db', securityLevel: relationalStore.SecurityLevel.S3, encrypt: true
@@ -48,8 +46,6 @@ export async function openCache(context) {
             offset = end;
           }
           if (key[3] === 'companion-avatar' && json) {
-            // 2,048 chunks of at most 16,000 ASCII bytes keep photos under 32 MiB.
-            // Count indexed chunks without scanning image bytes or evicting task data.
             await db.executeSql(`DELETE FROM entries WHERE name='companion-avatar' AND (account,host,task) IN (
               SELECT account,host,task FROM (
                 SELECT account,host,task, SUM(COUNT(*)) OVER (ORDER BY MAX(rowid) DESC) AS cumulative

@@ -1,20 +1,3 @@
-/**
- * markdownMathRendering.test.ts
- * ---------------------------------------------------------------------------
- * LaTeX 数学公式渲染的两层回归:
- *
- * 1. 管线级真实渲染:normalizeMathDelimiters → ReactMarkdown(remark-math +
- *    rehype-katex),用 renderToStaticMarkup 验证四种定界符
- *    (`$...$` / `$$...$$` / `\(...\)` / `\[...\]`)都产出 KaTeX HTML,
- *    且 code block 内的定界符不被渲染。插件组合与 MarkdownRenderer 中
- *    REMARK/REHYPE_PLUGINS 的 math 相关部分一致(完整组件依赖 Electron
- *    上下文,无法在 node env 挂载,故此处只镜像 math 链路)。
- *
- * 2. source-contract 锚定:grep MarkdownRenderer 源码,确保 remarkMath /
- *    rehypeKatex / normalizeMathDelimiters / katex CSS 四个接线点不被
- *    静默移除(任一缺失都是 silent regression:公式退回原文显示)。
- */
-
 import { describe, it, expect } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -182,12 +165,10 @@ $$`);
     const extraDollars = '$$$$\n$$$x$$$';
     expect(normalizeDisplayMathFences(extraDollars)).toBe(extraDollars);
 
-    // 流式未闭合行首 $$I_n = \begin{cases} 拆出开围栏，避免首行被 mathFlow 当 meta 吞掉
     expect(normalizeDisplayMathFences('$$I_n = \\begin{cases}\na')).toBe(
       '$$\nI_n = \\begin{cases}\na',
     );
 
-    // 容器边界保护: 引用块 / 列表项内未闭合 $$ 不得跨越容器边界吞并外部公式
     const quoteBoundary = '> $$\n> x = 1\n\n正文 $$y$$';
     expect(normalizeDisplayMathFences(quoteBoundary)).toBe(quoteBoundary);
     const quoteHtml = renderMath(quoteBoundary);
@@ -197,12 +178,10 @@ $$`);
     const listBoundary = '- $$\n  x = 1\n\n正文 $$y$$';
     expect(normalizeDisplayMathFences(listBoundary)).toBe(listBoundary);
 
-    // 容器内代码围栏保护: 引用块 / 列表内的 ~~~ 与 ``` 代码块保持原样
     const containerCode = '> ~~~tex\n> $$x$$\n> ~~~\n\n- ```tex\n  $$y$$\n  ```';
     expect(normalizeDisplayMathFences(containerCode)).toBe(containerCode);
     expect(renderMath(containerCode)).not.toContain('class="katex"');
 
-    // 对抗性未闭合反引号长度序列(k 种长度各一次)必须保持 O(n) 线性完成
     const adversarialTicks = Array.from({ length: 400 }, (_, i) => '`'.repeat(i + 1)).join('a');
     const adversarial = `$$x$$\n${adversarialTicks}`;
     const started = Date.now();
@@ -210,9 +189,6 @@ $$`);
     expect(Date.now() - started).toBeLessThan(500);
   });
 
-  // 截图同形回归: 表格与有序列表中的转义方括号链接(`[\[Schedule\] ...](cindy://...)`)
-  // 曾触发 `\[...\]` → display math 截断表格与列表, 进而使 5~8 项合并为同一段落,
-  // 再触发 remark-math + 事后降级吞掉 `$11,629.25` 与 `NZ$5M` 之间的行内代码和链接。
   it('截图同形回归: 含转义方括号链接的表格/有序列表与货币混排不炸版、不吞格式', () => {
     const md = [
       '| 类别 | 数量 | 说明与代表项 |',
@@ -245,8 +221,6 @@ $$`);
     expect((html.match(/<li>/g) ?? []).length).toBe(4);
   });
 
-  // 独立根因回归: 词法层严格单 `$` 规则确保同段两个货币 `$` 不吞掉中间的行内代码、
-  // 链接、加粗, 也不抢走同行后方真实 `$x+1$` 公式的开定界符。
   it('同段货币 $ 之间保留行内代码、链接与加粗, 且不影响同行后续真实公式', () => {
     const withCodeAndLink = renderMath(
       '核对 GST（$11,629.25）入账，并将付款码更新为 `GST31032027`。\n查看 [码头泊位](https://example.com/berth) 的 **NZ$5M** 保单。',
@@ -311,9 +285,6 @@ describe('MarkdownRenderer — math 接线 source contract', () => {
   });
 
   it('normalizeMathDelimiters 在渲染前调用且 emitSourceLines 走保行数模式', () => {
-    // 输入是流式修复层的输出(repairStreamingMarkdown,跟随 streamFade 总开关:
-    // 关闭动效 / reduced-motion / 非流式时 repairedContent === throttledContent
-    // 原引用,与动效引入前的渲染路径逐位一致)。
     expect(source).toContain('normalizeMarkdownRendererContent(repairedContent, emitSourceLines)');
     expect(source).toContain('normalizeMathDelimiters(content, { preserveLineCount })');
     expect(source).toContain('preserveLineCount ? normalized : normalizeDisplayMathFences(normalized)');

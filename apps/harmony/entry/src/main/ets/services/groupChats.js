@@ -1,6 +1,4 @@
 import { feedbackError } from './interfaceFeedback';
-// Read-only group directory and history. Server rooms belong to the signed-in
-// account. A compatibility row belongs to the authenticated computer that listed it.
 import { REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES, botGroupResourceRef, resolveRemoteText,
   hasBotGroupCollection, botGroupMemberLinks, botGroupChatDataFromResource, botGroupMessageSummaryText, readBotGroupTaskCard,
   createConversationListState, botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName, chatGroupOwnerName, BOT_GROUP_ASSISTANT_AVATAR } from './protocol.generated';
@@ -75,7 +73,6 @@ function lastGroupPost(messages) {
     && message.content.every(block => block && typeof block === 'object')));
 }
 
-// Keep only unread sequence numbers, grouped by thread. The content stays with the conversation.
 export function unreadSequences(snapshot, self) {
   if (!Array.isArray(snapshot.reads)) return;
   const reads = new Map(snapshot.reads.map(read => [read.thread_key, read]));
@@ -108,8 +105,6 @@ export class ServerGroups {
     this.personal = createConversationListState();
     this.ready = false;
   }
-  // Keep IDs after leaving or hiding a group. A connected computer can still
-  // be advertising an old copy. No transcripts are retained by the directory.
   async read(api, me, { publishInitial, savedActivity } = {}) {
     if (!chatId(me?.actor?.id) || me.actor.kind !== 'human') throw feedbackError('room_actor_invalid');
     this.self = me.actor.id;
@@ -146,8 +141,6 @@ export class ServerGroups {
         updated: updated || botGroupActivityAt({ createdAt: Date.parse(room.created_at) }),
         ...previous, title: room.name, external: room.external ?? previous?.external ?? false });
     }
-    // Publish only after personal visibility and every directory page have been checked.
-    // Newly listed rows have no member data or write permissions until their snapshot arrives.
     if (initial && next.size) {
       this.rows = next;
       publishInitial?.();
@@ -174,7 +167,6 @@ export class ServerGroups {
             const snapshotPost = lastGroupPost(snapshot.messages);
             const needsMainPage = !snapshotPost && snapshot.messages.length > 0;
             let previewReady = true;
-            // Topic traffic can fill the whole snapshot. Reuse the main-page preview until a group post returns.
             if (!needsMainPage || !previous?.previewFromMainPage) {
               try {
                 const last = needsMainPage
@@ -184,7 +176,6 @@ export class ServerGroups {
                 row.updated = botGroupActivityAt({ createdAt: Date.parse(room.created_at), lastMessage: last ? { createdAt: Date.parse(last.createdAt) } : null });
               } catch (error) {
                 if (lostRoom(error)) throw error;
-                // Keep the roster and let the next refresh retry even if the room head stays the same.
                 previewReady = false;
                 partial = true;
               }
@@ -227,7 +218,6 @@ export class ServerGroups {
             partial = true;
           }
         }
-        // Opening an early row may independently discover that access was revoked.
         if (next.has(room.id) && (!previous || previousRows.has(room.id))) {
           next.set(room.id, row);
           if (initial && room === ordered[0] && ordered.length > 1) publishInitial?.();

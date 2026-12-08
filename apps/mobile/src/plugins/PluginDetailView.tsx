@@ -36,7 +36,6 @@ export interface PluginDetailViewProps {
   row: HostedRemoteCollectionItem;
   enabled: boolean;
   busy: boolean;
-  /** Navigation/read recovery may remain available during a pending management transaction. */
   statusRecoveryBusy?: boolean;
   online: boolean;
   model: PluginDetailModel;
@@ -45,22 +44,15 @@ export interface PluginDetailViewProps {
   settingsContent?: ReactNode;
   managementNotice?: PluginNoticeProps;
   uiApprovalNotice?: PluginNoticeProps;
-  /**
-   * iOS: the page's notice of unfinished plugin operations, as the first row of this native list (dispatcher M-1): rows
-   * here get the navigation bar and search field insets, so the notice is never under the search field at any text
-   * size. Android shows it above the panes instead.
-   */
   pageNotice?: PluginNoticeProps;
   onEnabledChange(enabled: boolean): void;
   onOpen(surface: PluginPageSurface): void;
-  /** Opens the detailed introduction; omitted when the Host declared none. */
   onOpenReadme?(): void;
   onNewTask(): void;
   onChooseTask(): void;
   onResolveStatus(): void;
 }
 
-/** Android "Show all / Show less" beside the Tools heading; shared by the installed and market details. */
 export function PluginToolsDisclosure({ expanded, onPress, testID }: { expanded: boolean; onPress(): void; testID?: string }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -79,7 +71,6 @@ export function PluginToolsDisclosure({ expanded, onPress, testID }: { expanded:
   );
 }
 
-/** Android shares the page hierarchy and Host facts, with its platform Switch. */
 export function PluginDetailView(p: PluginDetailViewProps) {
   const { t, i18n } = useTranslation(),
     { colors } = useTheme();

@@ -75,8 +75,6 @@ function unpack(children) {
   return children.flatMap(child => child.rangeKey ? child.rangeRows || [] : [child]);
 }
 
-// Raw input is only needed for projecting freshly loaded command actions. The
-// offline window already retains bounded labels and the user-visible detail.
 export function cachedWorkRow(row) {
   if (row.rangeKey) return { ...row, rangeRows: undefined, rangeReady: false, rangeError: false };
   if (row.workInput === undefined) return row;
@@ -119,7 +117,6 @@ function expandedActivities(children, open, running, locale, depth) {
       const descriptor = describeToolUse(toolName, toolInput);
       if (descriptor.kind === 'command' && activity.intentOverride) descriptor.intent = activity.intentOverride;
       const text = formatToolRowText(descriptor, wording);
-      // A cached legacy call can have multiple preformatted command actions.
       const labels = row.workInput === undefined && row.workLabels?.length ?
         row.workLabels.map(label => wording ? label.en : label.zh) : [text.label || row.title];
       const receipt = receiptsByKey.get(row.toolKey) || (rows[index + 1]?.role === 'tool_result' ? rows[index + 1] : undefined);
@@ -136,8 +133,6 @@ function expandedActivities(children, open, running, locale, depth) {
   });
 }
 
-// Only completed rounds with intermediate prose have a second disclosure level.
-// A single uninterrupted tool run still opens its details in one tap.
 function expandedRound(children, open, running, locale) {
   if (running || !children.some(answer)) return expandedActivities(children, open, running, locale, 1);
   const rows = [];
@@ -163,13 +158,11 @@ function expandedRound(children, open, running, locale) {
   return rows;
 }
 
-// SDK parent_tool_use_id is stored as parentUuid, including in lazily hydrated Host ranges.
 function agentCards(rows, running) {
   if (rows.some(row => row.agentRange && row.rangeRows?.length)) {
     const explicit = new Set(rows.map(row => row.id));
     rows = rows.flatMap(row => row.agentRange ? [row,...(row.rangeRows || []).filter(item => !explicit.has(item.id))] : [row]);
   }
-  // Old Claude history can omit both tool IDs. Only pair an immediately adjacent, unclaimed result.
   if (rows.some(row => row.agentCall && !row.toolKey)) {
     rows = rows.map((row,index) => {
       if (row.agentCall && !row.toolKey) return {...row,toolKey:'legacy-agent:'+row.id};
@@ -186,7 +179,6 @@ function agentCards(rows, running) {
   for (const row of rows) {
     let owner = row.role === 'tool_result' && agents.has(row.toolKey) ? row.toolKey : row.parentTool;
     if (!agents.has(owner)) { roots.push(row); continue; }
-    // Broken or cyclic ancestry stays visible at this level.
     const path = new Set(row.agentCall ? [row.toolKey] : []);
     for (let parent = owner; agents.has(parent); parent = agents.get(parent).parentTool) {
       if (path.has(parent) || path.size >= 5) { owner = null; break; }
@@ -222,8 +214,6 @@ function revealAgent(row, open, depth = row.depth || 0) {
     revealAgent({...item, depth:depth+1, actions:false}, open, depth+1)) : [])];
 }
 
-// Project across the whole loaded window so paging, a reopened turn and repeated
-// tool snapshots use Android's ownership boundaries and stable card identity.
 function taskPlanRows(rows, toggled) {
   if (!rows.some(row => row.planSource)) return rows;
   const planTools = new Set();

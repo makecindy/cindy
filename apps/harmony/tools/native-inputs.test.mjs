@@ -1,13 +1,8 @@
-// Tier 1. Exercise EntryAbility's production adapter with a native API substitute.
-// The simulator rejects this bundle's Push Kit identity, so it cannot exercise
-// the token rotation and authenticated unregister paths itself.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 
-// Tier 1. The drawer consumes window-local avoid rectangles from WindowKit. The portrait
-// handset alone cannot exercise an inset side cutout or a navigation strip on the right.
 test('drawer content avoids the innermost edge of overlapping window obstructions at display density', async () => {
   const source = new URL('../entry/src/main/ets/pages/homeDrawerInsets.ts', import.meta.url);
   const bundle = await build({ entryPoints: [fileURLToPath(source)], write: false, format: 'esm' });
@@ -22,8 +17,6 @@ test('drawer content avoids the innermost edge of overlapping window obstruction
   assert.deepEqual(homeDrawerInsets([system, clear, clear], 720, 400, 2), { left: 0, top: 24, right: 0, bottom: 0 });
 });
 
-// Tier 1. The shared controller tests inject playback events directly. On a Mate 90 Pro
-// the real adapter played PCM without emitting the event that changes the label to Speaking.
 test('report companion playback when AudioKit renders PCM, and retire its progress on flush', async t => {
   const callbacks = new Map();
   const device = {
@@ -56,7 +49,7 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
     onPlaybackFinished: event => events.push({ type: 'finished', ...event }),
   });
   t.after(() => call.stop());
-  const samples = new Int16Array(240).fill(8192); // 10 ms of mono PCM16.
+  const samples = new Int16Array(240).fill(8192);
   const encoded = Buffer.from(samples.buffer).toString('base64');
   const output = new Int16Array(480);
   const render = () => callbacks.get('writeData')(output.buffer);
@@ -155,8 +148,6 @@ test('register, rotate and unbind one device and import only granted share URIs'
   } finally {delete globalThis.nativeInputTest;}
 });
 
-// Tier 1. A lost response to a completed raw PUT must reuse the same signed
-// object on manual retry. The private endpoint must never receive a bearer token.
 test('retry an ambiguous PUT against one private object and release staging files', async () => {
   const routes = {
     '@ohos.file.fs': 'export default globalThis.mediaTest.fs;',
@@ -189,7 +180,6 @@ test('retry an ambiguous PUT against one private object and release staging file
       assert.deepEqual(req.headers,{'Content-Type':'text/plain','x-oss-object-acl':'private'});
       if (++attempts===1) throw new Error('lost reply');return {statusCode:200};
     }})}};
-  // The native picker must receive the remaining capacity and return every chosen URI.
   globalThis.mediaTest.photos = {
     PhotoViewMIMETypes: {IMAGE_VIDEO_TYPE:'*/*'}, PhotoViewPicker: class {
       async select(options) {
@@ -207,7 +197,6 @@ test('retry an ambiguous PUT against one private object and release staging file
     const file=await pick([]);await pick([file]);
     assert.equal(presigns,1);assert.equal(attempts,2);assert.equal(closed,3);assert.equal(copies.size,0);
 
-    // Group uploads use the Chat media reservation and seal, with no device-link token on the PUT.
     const id = 'aa000000-0000-4000-8000-000000000098', calls = [];
     const transfer = { tickets: new Map() };
     const api = async (path, body) => {
@@ -234,8 +223,6 @@ test('retry an ambiguous PUT against one private object and release staging file
   } finally {delete globalThis.mediaTest;}
 });
 
-// Tier 1. A visible last item can be taller than the viewport. Browsing its top must
-// expose the jump button before a new message arrives, and a keyboard resize must keep the reading position.
 test('browse the last tall message, distinguish incoming messages from history, and jump back to the tail', async () => {
   const files = await build({
     entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/pages/MessageScroll.ets', import.meta.url))],
@@ -291,10 +278,6 @@ test('browse the last tall message, distinguish incoming messages from history, 
   assert.equal(viewport.unread, true);
 });
 
-// Tier 1 (unit). Tests ShareMessage.ets (sharePixels) + nativeMedia.js (cleanExpiredShares, cleanStaging).
-// Basis: issue #15639 & docs/dev-rules/harmony-development.md (temporary share copies must expire on schedule).
-// Gap: existing tests did not cover share screenshot staging filenames or retention-based sweeping.
-// Minimal failing input: a share PNG written as <UUID>.png or share-<UUID>.png surviving past SHARE_RETENTION_MS.
 test('share message screenshot stays readable within retention window and is cleaned after expiry or failure', async () => {
   const routes = {
     '@kit.AbilityKit': 'export {};',
@@ -401,7 +384,6 @@ test('share message screenshot stays readable within retention window and is cle
     cleanExpiredShares = mod.cleanExpiredShares;
     const { sharePixels, cleanStaging, SHARE_RETENTION_MS } = mod;
 
-    // Seed pre-existing staging files: an upload temp, a preview temp, an expired legacy <UUID>.png, and an unrelated file.
     const uploadPath = `${dir}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
     const previewPath = `${dir}/preview-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.pdf`;
     const legacySharePath = `${dir}/cccccccc-cccc-4ccc-8ccc-cccccccccccc.png`;
@@ -411,14 +393,12 @@ test('share message screenshot stays readable within retention window and is cle
     files.set(legacySharePath, { mtime: Math.floor((clockMs - SHARE_RETENTION_MS - 5000) / 1000), bytes: 'legacy' });
     files.set(unrelatedPath, { mtime: Math.floor((clockMs - SHARE_RETENTION_MS * 2) / 1000), bytes: 'k' });
 
-    // 1. Sharing a fictional message screenshot sweeps the expired legacy PNG and writes share-<UUID>.png.
     await sharePixels(ui, fakePixels());
     assert.equal(files.has(legacySharePath), false, 'expired legacy <UUID>.png must be swept');
     const sharedPath = `${dir}/share-11111111-1111-4111-8111-000000000001.png`;
     assert.equal(files.get(sharedPath)?.bytes, 'PNG_MOCK_BYTES');
     assert.deepEqual(showCalls, ['file://org.test.cindy' + sharedPath]);
 
-    // 2. Within the retention window, neither foreground cleanup nor restart staging cleanup deletes the fresh share copy.
     const freshSweep = await cleanExpiredShares(ctx, clockMs + SHARE_RETENTION_MS - 10_000);
     assert.equal(freshSweep.removed, 0);
     assert.ok(freshSweep.nextDelayMs > 0);
@@ -430,13 +410,11 @@ test('share message screenshot stays readable within retention window and is cle
     assert.equal(files.has(sharedPath), true, 'fresh share copy must survive quick restart during hand-off');
     assert.equal(files.has(unrelatedPath), true, 'unrelated files must not be touched');
 
-    // 3. Once retention expires, cleanExpiredShares removes the share copy and clears pending timers.
     const expiredSweep = await cleanExpiredShares(ctx, clockMs + SHARE_RETENTION_MS + 1000);
     assert.equal(expiredSweep.removed, 1);
     assert.equal(expiredSweep.nextDelayMs, 0);
     assert.equal(files.has(sharedPath), false, 'expired share copy must be removed');
 
-    // 4. Cancelled share, pack failure, and show failure must unlink immediately without leaving copies behind.
     await sharePixels(ui, fakePixels(), () => false);
     assert.equal(files.has(`${dir}/share-11111111-1111-4111-8111-000000000002.png`), false);
 
@@ -450,7 +428,6 @@ test('share message screenshot stays readable within retention window and is cle
     assert.equal(files.has(`${dir}/share-11111111-1111-4111-8111-000000000004.png`), false);
     failShow = false;
 
-    // 5. Logout / account-clear immediate sweep (retentionMs = 0) deletes even a fresh share copy.
     await sharePixels(ui, fakePixels());
     const freshAfterLogoutPath = `${dir}/share-11111111-1111-4111-8111-000000000005.png`;
     assert.equal(files.has(freshAfterLogoutPath), true);

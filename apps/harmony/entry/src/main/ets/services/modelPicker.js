@@ -18,8 +18,6 @@ export function modelControls(model) {
   };
 }
 
-// Saved parameters belong to a particular engine, connection and model. A catalog
-// update can remove an effort or speed that was available when it was saved.
 export function modelParameters(option, saved, current) {
   const efforts = option.efforts || [];
   const allowsEffort = value => !!value && efforts.includes(value);

@@ -119,7 +119,7 @@ it('corrects a late native offset before releasing search ownership', () => {
   f.settle();f.frame();
   expect(f.root.scrollTop).toBe(1000);
   expect(f.finishProgrammaticScroll).not.toHaveBeenCalled();
-  f.root.scrollTop = 1800; // Native correction arrives after the first alignment.
+  f.root.scrollTop = 1800;
   f.frame();
   expect(f.root.scrollTop).toBe(1000);
   f.frame();f.frame();

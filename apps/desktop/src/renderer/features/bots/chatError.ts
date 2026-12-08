@@ -11,17 +11,14 @@ const NON_RETRYABLE_CHAT_AUTH_ERROR_CODES = new Set([
   'TOKEN_EXPIRED',
 ]);
 
-/** Error codes where timed background retries cannot succeed until auth or permissions change. */
 export function isNonRetryableChatAuthErrorCode(code: string | undefined | null): boolean {
   return typeof code === 'string' && NON_RETRYABLE_CHAT_AUTH_ERROR_CODES.has(code);
 }
 
-/** Whether a halted auth failure can recover automatically once cloud auth is restored for the same owner. */
 export function isRecoverableOnAuthStateChange(code: string | undefined | null): boolean {
   return code === 'AUTH_REQUIRED' || code === 'ACCOUNT_REAUTH_REQUIRED' || code === 'INVALID_TOKEN' || code === 'TOKEN_EXPIRED';
 }
 
-/** Extract a non-retryable chat auth/permission error code from an IPC rejection or coded Error. */
 export function nonRetryableChatAuthErrorCode(error: unknown): string | undefined {
   const ipcCode = extractIpcError(error)?.code;
   if (isNonRetryableChatAuthErrorCode(ipcCode)) return ipcCode;
@@ -31,7 +28,6 @@ export function nonRetryableChatAuthErrorCode(error: unknown): string | undefine
   return undefined;
 }
 
-/** True only when an auth state push reports authenticated for the caller's active owner generation. */
 export function isSameOwnerAuthenticatedState(
   state: { isAuthenticated?: unknown; dataOwnerId?: unknown; ownerGeneration?: unknown } | null | undefined,
   owner: { readonly dataOwnerId: string | null; readonly generation: number },

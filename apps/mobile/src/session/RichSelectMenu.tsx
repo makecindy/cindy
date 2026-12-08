@@ -5,8 +5,6 @@ import { Text } from "@/components/AppText";
 import { NativePullDownMenu, usesNativePullDownMenu } from "@/platform/chrome/NativePullDownMenu";
 import { iconSize, iconStroke, radius, spacing, useTheme, useThemedStyles, type ThemeColors } from "@/theme";
 
-/** An answer's select as a compact menu, like the desktop dropdown. Loaded only when an
- * answer has a select; installs without the native menu show `fallback` (option chips). */
 export function RichSelectMenu({ label, placeholder, options, value, onChange, textStyle, buttonTextStyle, fallback }: {
   label: string;
   placeholder: string;

@@ -4,12 +4,10 @@ export const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
 // eslint-disable-next-line no-control-regex
 const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
 
-/** `(<ghostId>:<harnessId>, <hostProviderId>)` → `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>`. */
 export function pluginEngineHostRoutedProviderId(key: string, hostProviderId: string): string {
   return `${PLUGIN_ENGINE_PROVIDER_PREFIX}${key}@${hostProviderId}`;
 }
 
-/** `acp-plugin:<ghostId>:<harnessId>` (or `…@<hostProviderId>`) → `<ghostId>:<harnessId>`, else null. */
 export function pluginEngineKeyFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
   const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
@@ -28,7 +26,6 @@ export function pluginEngineKeyFromProviderId(providerId: string | null | undefi
   return raw;
 }
 
-/** `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` → `<hostProviderId>`, else null. */
 export function pluginEngineHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
   const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
@@ -43,12 +40,10 @@ export function pluginEngineHostProviderIdFromProviderId(providerId: string | nu
   return harness.includes('~') ? null : hostProvider;
 }
 
-/** `acp-plugin:<插件>:<引擎>` (含 `@<hostProviderId>`) 才是插件引擎标识。 */
 export function isPluginEngineProviderId(providerId: unknown): providerId is string {
   return typeof providerId === 'string' && pluginEngineKeyFromProviderId(providerId) !== null;
 }
 
-/** sessions.agent_kind 是否为插件引擎任务(RemoteSession.agentKind 的类型只列内置值，运行时可能是 'acp')。 */
 export function isPluginEngineSessionKind(agentKind: unknown): boolean {
   return agentKind === PLUGIN_ENGINE_AGENT_KIND;
 }

@@ -75,14 +75,6 @@ function responseCompleted(id: string): unknown {
   };
 }
 
-/**
- * Real Responses upstreams validate an item's id prefix against its type: a `function_call*`
- * item must carry an id beginning with `fc`. Codex >=0.152 stamps its own `<kind>_<uuid7>` id on
- * every replayed item, so a dialect adapter that rewrites `type` without rewriting the prefix
- * emits requests that providers reject with 400. A fake upstream that accepts anything cannot
- * catch that — which is how it reached users once already — so this one enforces the invariant
- * against the pinned binary, and a future Codex prefix change turns this e2e red on the bump.
- */
 function idPrefixViolation(item: unknown, index: number): string | null {
   if (typeof item !== 'object' || item === null) return null;
   const { type, id } = item as { type?: unknown; id?: unknown };
@@ -316,8 +308,6 @@ stream_max_retries = 0
     });
     let subscription: ThreadSubscription | undefined;
     cleanups.push(async () => {
-      // This test owns the host. Shut it down before releasing the thread so a
-      // slow thread/unsubscribe cannot consume most of Vitest's hook budget.
       await host.shutdown();
       await subscription?.release();
     });
@@ -366,8 +356,6 @@ stream_max_retries = 0
     );
     await withTimeout(turnCompleted, 30_000, 'turn/completed');
 
-    // Assert this first: it names the exact wire defect, while the assertions below only show
-    // its symptoms once the upstream has already rejected the adapted request.
     expect(idPrefixViolations).toEqual([]);
     expect(providerRequests).toHaveLength(2);
     const firstTools = providerRequests[0]?.tools as Array<Record<string, unknown>>;
@@ -379,8 +367,6 @@ stream_max_retries = 0
       expect.objectContaining({ type: 'custom', name: 'exec' }),
     );
 
-    // Inspect the native replay BEFORE outbound adaptation can hide a response-side mismatch.
-    // This is the same custom-tool history a native compact endpoint would validate.
     const nativeInput = codexRequests[1]?.input as Array<Record<string, unknown>>;
     expect(nativeInput).toContainEqual(expect.objectContaining({
       type: 'custom_tool_call', id: 'ctc_exec_call_1', call_id: 'exec-call-1',

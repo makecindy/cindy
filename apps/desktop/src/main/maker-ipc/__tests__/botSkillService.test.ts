@@ -1,17 +1,8 @@
-/**
- * 会话绑定层的单测:归属拒绝口径 + 「一个伙伴写的技能只落在自己名下」。
- *
- * 归属解析(`resolveBotId`)与 userData 根都由 deps 注入,所以这里不碰 localDb、
- * 不碰 Electron 真 userData —— 数据库那半由 botDurableNoteService 的同款判据覆盖。
- */
-
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// 归属解析与项目模式在本单测全部经 deps 注入，不触碰 localDb；桩掉重型 DB 图避免
-// collect 阶段在 Linux 并发 shard 下把整套 drizzle / localDb 拉进共享 Vite transform。
 vi.mock('drizzle-orm', () => ({
   and: () => ({}),
   eq: () => ({}),
@@ -41,7 +32,6 @@ import {
   saveBotSkillForSession,
 } from '../botSkillService';
 
-// 文件级 temp 根 + 每例独立子目录：保持完整用例隔离，消除 15 轮 per-test mkdtemp / rm -rf hook I/O。
 let suiteRoot = '';
 let caseIndex = 0;
 let userDataDir = '';
@@ -109,7 +99,6 @@ describe('saveBotSkillForSession', () => {
     expect(result).toMatchObject({
       ok: true,
       created: true,
-      // harness 的技能面在 spawn 时冻结 —— 不说清楚模型会转头去调一个还没挂上的技能。
       effective: 'next-session',
       skill: { slug: 'weekly-report', name: 'weekly-report' },
     });
@@ -191,7 +180,6 @@ describe('设置页与会话挂载读的是同一份磁盘事实', () => {
     expect(cindy.baseline.skill.name).toBe('teammate-guide');
     expect(cindy.baseline.pluginRoot).not.toContain('bot-cindy');
     const source = await fs.readFile(fresh.baseline.skill.filePath, 'utf8');
-    // The mounted core mirrors the preloaded one: orchestration plus the read_teammate_skill index.
     for (const tool of ['send_to_session', 'get_app_default_model', 'update_teammate_profile', 'set_teammate_capability', 'ghost_list', 'read_teammate_skill'])
       expect(source).toContain(tool);
     expect(source).not.toContain('routine_list');
@@ -209,9 +197,7 @@ describe('设置页与会话挂载读的是同一份磁盘事实', () => {
     expect(mounts.skills[0].path).toBe(
       path.join(userDataDir, 'bots', 'bot-1', 'skills', 'weekly-report'),
     );
-    // 技能住在伙伴自己的家里,与 SOUL.md、config.json 同一个目录。
     expect(mounts.pluginRoot).toBe(path.join(userDataDir, 'bots', 'bot-1'));
-    // plugin 根必须真的带清单,否则 Claude Code 不会把它当 local plugin 挂上。
     await expect(
       fs.stat(path.join(mounts.pluginRoot, '.claude-plugin', 'plugin.json')),
     ).resolves.toBeTruthy();
@@ -226,26 +212,22 @@ describe('设置页与会话挂载读的是同一份磁盘事实', () => {
   });
 
   it('mounts a V2 teammate\'s project Skills, never its old copies, and follows later project edits', async () => {
-    // The V1 copy stays in the teammate's old folder after the upgrade.
     await saveBotSkillForSession({ ...SAVE, body: 'OLD COPY' }, { ...depsFor('bot-2'), readProjectMode: async () => false });
     const v2 = { ...depsFor('bot-2'), readProjectMode: async () => true };
     const projectSkills = path.join(userDataDir, 'bots', 'bot-2', 'workspace', '.agents', 'skills');
     await saveBotSkillForSession(SAVE, v2);
 
     const mounts = await collectBotOwnSkillMounts('bot-2', v2);
-    // A Claude Code plugin root of the old folder would load `skills/` (the V1 copies).
     expect(mounts.pluginRoot).not.toBe(path.join(userDataDir, 'bots', 'bot-2'));
     const catalog = await fs.readFile(path.join(mounts.pluginRoot, 'catalog.jsonl'), 'utf8');
     expect(catalog).toContain(JSON.stringify(path.join(projectSkills, 'weekly-report', 'SKILL.md')).slice(1, -1));
     expect(catalog).not.toContain(JSON.stringify(path.join(userDataDir, 'bots', 'bot-2', 'skills')).slice(1, -1));
 
-    // The teammate edits its own project directly, without the save tool.
     await fs.mkdir(path.join(projectSkills, 'standup'));
     await fs.writeFile(path.join(projectSkills, 'standup', 'SKILL.md'), '---\nname: standup\ndescription: Daily standup notes\n---\nSteps');
     const later = await fs.readFile(path.join((await collectBotOwnSkillMounts('bot-2', v2)).pluginRoot, 'catalog.jsonl'), 'utf8');
     expect(later).toContain(JSON.stringify(path.join(projectSkills, 'standup', 'SKILL.md')).slice(1, -1));
 
-    // Updating a Skill through the save tool refreshes what the next turn mounts right away.
     await saveBotSkillForSession({ ...SAVE, description: 'Updated weekly report steps' }, v2);
     const updated = await fs.readFile(path.join((await collectBotOwnSkillMounts('bot-2', v2)).pluginRoot, 'catalog.jsonl'), 'utf8');
     expect(updated).toContain('Updated weekly report steps');

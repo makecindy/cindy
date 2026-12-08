@@ -1,20 +1,3 @@
-/*
- * Test value (release table row 28, 28c; reviewer 2026-11-18)
- * - Production entry: the Host's outbound proxy resolver (resolveHostOutboundProxy, outbound-proxy.ts, which every
- *   Host outbound request goes through) with the system proxy session main.ts sets (macOS: static settings plus the
- *   Chromium proxy helper; Windows: the helper), and the helper's Host side (createChromiumProxyHelper) on a
- *   stand-in helper process speaking the same line protocol. The real Electron helper is exercised by
- *   scripts/chromium-proxy-worker.e2e.mjs.
- * - Rules: never an answer before the helper is ready (a premature DIRECT would send a proxied request direct);
- *   started on demand only (not with proxy environment variables; on macOS not for static settings); every wait
- *   bounded, with a backoff restart; the fallback while it has no answer (macOS: the static reading, 28b; Windows:
- *   direct, recorded unknown); stopped by its handle; the helper gets the URL without user info or query, and an
- *   environment without any XDT_ / CINDY_ variable.
- * - Gap: nothing ran PAC or auto-discovery on the Host before 28c.
- * - Minimal failing input: a helper that answers DIRECT before it is ready; HTTPS_PROXY set; a helper that never
- *   becomes ready.
- * - Tier: unit with a process stand-in and mocked timers. The startup login case also uses a loopback HTTP proxy.
- */
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFile, spawn } from 'node:child_process';
@@ -50,10 +33,6 @@ test.after(() => {
   fs.rmSync(profileDir, { recursive: true, force: true });
 });
 
-/**
- * A stand-in for the helper process: records what the Host writes; `behaviour` decides its answers. Like the real
- * helper it quits when its stdin closes, unless `ignoreStdinEnd`.
- */
 function standIn(behaviour = {}) {
   const spawned = [];
   const spawnImpl = (binary, args, options) => {
@@ -109,7 +88,6 @@ fs.writeFileSync(ipcWorker, `
 `);
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
 
-/** Starts a resolution and reports whether it settled, and how, without awaiting it. */
 function track(promise) {
   const state = { settled: false, value: undefined, error: undefined };
   promise.then(value => { state.settled = true; state.value = value; }, error => { state.settled = true; state.error = error; });
@@ -117,7 +95,6 @@ function track(promise) {
 }
 
 test('never an answer before the helper is ready: the resolution waits, within its limit, then gets Chromium\'s', async () => {
-  // A helper that would answer DIRECT at once; only the Host's wait for `ready` keeps that answer out.
   const { spawned, spawnImpl } = standIn({ onRequest: answer('DIRECT') });
   const helper = helperFor(spawnImpl);
   const early = track(helper.resolveProxy('https://user:secret@api.example.test/v1?token=t#frag'));
@@ -138,9 +115,6 @@ test('never an answer before the helper is ready: the resolution waits, within i
   assert.equal(helper.state(), 'ready');
 });
 
-// Rule: stdout outside the JSON protocol cannot interrupt proxy resolution. Gap: the Windows
-// acceptance run saw an empty line before a reply. Minimal input: CRLF and a non-JSON line before
-// ready and before a reply. Tier: unit through the production client's child stream.
 test('the proxy helper client ignores unrelated stdout before ready and a reply', async () => {
   const noise = child => child.stdout.write('\r\nChromium startup output\r\n');
   const { spawnImpl } = standIn({
@@ -155,10 +129,6 @@ test('the proxy helper client ignores unrelated stdout before ready and a reply'
   }
 });
 
-// Entry: the production helper and Host resolver. Rule: an early exit releases readiness and uses
-// the Windows fallback without starting another worker during backoff. Gap: the current crash test
-// exits after ready. Minimal input: one code-zero exit before ready, then requests bracketing retry.
-// Tier: unit with the child and clock injected.
 test('a clean exit before ready falls back immediately and retries only after backoff', async () => {
   const { spawned, spawnImpl } = standIn();
   const helper = helperFor(spawnImpl);
@@ -193,10 +163,6 @@ test('a clean exit before ready falls back immediately and retries only after ba
   }
 });
 
-// Entry: createChromiumProxyHelper with a real Node subprocess in place of Electron.
-// Rule: Windows IPC carries unchanged JSON and pairs replies by id. Gap: stream-only stand-ins
-// miss IPC wiring. Minimal input: two concurrent requests, replied to in reverse. Tier: unit with
-// a local IPC fixture, exercising the parent transport without system proxy settings.
 test('the Windows transport pairs out-of-order replies over Node IPC', { timeout: 5000 }, async t => {
   let child;
   const helper = createChromiumProxyHelper({ profileDir, platform: 'win32',
@@ -206,15 +172,10 @@ test('the Windows transport pairs out-of-order replies over Node IPC', { timeout
   const first = 'https://ipc-first.example.test/path';
   const second = 'https://ipc-second.example.test/other';
   const replies = Promise.all([helper.resolveProxy(first), helper.resolveProxy(second)]);
-  // The helper's deadlines use the mock clock, so keep the real fixture referenced until it exits.
   child.ref();
   assert.deepEqual(await replies, [first, second]);
 });
 
-// Entry: a short-lived Node Host calls the real helper's warmUp and optional close. Rule: an idle
-// Windows IPC channel must not keep login alive. Gap: mocks cannot detect a referenced OS handle.
-// Minimal input: a ready IPC worker, with and without explicit close. Tier: unit with a subprocess
-// fixture and real IPC, isolated from Electron and system settings.
 test('the Windows IPC channel allows a short Host to exit after warmup or close', { timeout: 32_000 }, async () => {
   const source = `
     import { createChromiumProxyHelper } from ${JSON.stringify(new URL('./chromium-proxy.ts', import.meta.url).href)};
@@ -234,8 +195,6 @@ test('the Windows IPC channel allows a short Host to exit after warmup or close'
       '--input-type=module', '-e', source, ipcWorker, profileDir, action],
     { signal: AbortSignal.any([AbortSignal.timeout(15_000), exit.signal]) });
 
-    // Start the liveness check when the short Host reports its final state. Loading its
-    // TypeScript dependencies under the parallel Host suite has a separate deadline.
     let exitDeadline;
     const abort = () => exit.abort(new Error(`${action}: the short Host reported its final state but did not exit`));
     result.child.stdout.once('data', () => {
@@ -287,8 +246,6 @@ test('started on demand: not with proxy environment variables, not for static ma
   await helper.close();
 });
 
-// Startup regression (row 28c): exercise the startup gate followed by the actual auth transport.
-// The PAC answer is delayed past the normal 1.8 s deadline. Only the loopback proxy receives the POST.
 test('the first login reaches the PAC proxy after a three-second cold start', async t => {
   const seen = [];
   const proxy = createServer((req, res) => {
@@ -322,12 +279,8 @@ test('the first login reaches the PAC proxy after a three-second cold start', as
   assert.deepEqual(seen, [['POST', url]]);
 });
 
-// Row 28c, integration: run main's command preparation and listen/startup callback together, as
-// startup-account.test.mjs runs the real startup functions. Substitute profile/account storage;
-// exercise the real loopback /health handler, proxy helper protocol and login transport.
 function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn }) {
   const server = createHostServer({ token: 'fixture-token' });
-  // Let early rejections surface before the listener's startup callback runs.
   const listen = server.listen.bind(server);
   server.listen = (port, host, onListening) => listen(port, host, () => setImmediate(() => {
     if (server.listening) onListening();
@@ -396,7 +349,6 @@ test('serve answers health before the cold PAC is ready and sends its first logi
   assert.deepEqual(seen, [loginUrl]);
 });
 
-// Row 28c: a helper factory can throw before startup awaits warmup (for example, a bad profile path).
 test('serve keeps listening and continues startup after proxy warmup rejects', async t => {
   const warnings = [];
   let loginRoute;
@@ -420,7 +372,6 @@ test('serve keeps listening and continues startup after proxy warmup rejects', a
   assert.deepEqual(warnings, [['[host] system proxy warmup failed:', 'TypeError']]);
 });
 
-// Removing the 8 s bound leaves startup blocked until the independent 15 s watchdog.
 test('startup continues at the warmup deadline with the first route unknown', async t => {
   const { spawnImpl, spawned } = standIn();
   const helper = helperFor(spawnImpl);
@@ -504,13 +455,10 @@ test('while the helper has no answer: macOS falls back to the static reading, Wi
   await settle();
   assert.equal(helper.state(), 'backoff');
 
-  // Within the backoff (no time passes); each upstream below is new to the resolver's cache.
-  // Windows: no system answer, so direct, and the path says the verdict is unknown rather than direct.
   assert.equal(await resolveHostOutboundProxy('https://windows-crash.example.test/'), null);
   const { at: _at, ...snapshot } = getHostOutboundPathSnapshotFor(['https://windows-crash.example.test']);
   assert.deepEqual(snapshot, { source: 'system', kind: 'unknown', reason: 'resolve_failed', upstream: 'https://windows-crash.example.test' });
 
-  // macOS with auto-discovery and a manual proxy: the static reading (28b) answers meanwhile.
   useHostSystemProxySettings(async () => '<dictionary> {\n  ProxyAutoDiscoveryEnable : 1\n  HTTPSEnable : 1\n  HTTPSProxy : 10.0.0.2\n  HTTPSPort : 3129\n}\n', helper);
   assert.equal(await resolveHostOutboundProxy('https://mac-crash.example.test/'), 'http://10.0.0.2:3129');
   await helper.close();
@@ -532,9 +480,6 @@ test('closed by its handle: stdin first, then SIGTERM, then SIGKILL; nothing sta
   assert.equal(spawned.length, 1);
 });
 
-// Entry: the real helper's close. Rule: Host shutdown finishes even when neither a signal nor
-// closing the transport yields an exit event. Gap: the existing close test supplies exit.
-// Minimal input: a ready worker that ignores close and both signals. Tier: unit with a mock clock.
 test('close finishes at its deadline when the worker emits neither exit nor error', async () => {
   const { spawned, spawnImpl } = standIn({ onSpawn: ready, ignoreStdinEnd: true });
   const helper = helperFor(spawnImpl);

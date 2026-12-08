@@ -33,29 +33,21 @@ export interface AppPreferenceRequest {
   expiresAt: number;
   operation: 'get' | 'update' | 'reset' | 'model-visibility' | 'refresh-themes' | 'model-engine' | 'user-prompt' | 'model-effort';
   modelVisibility?: { target: { providerId: string; agent: 'claude-code' | 'codex' | 'pi'; modelId: string }; visible: boolean | null; defaultEnabled?: boolean };
-  /** With operation `model-engine`: the engine to remember for a model, or null to follow the recommendation again; omitted to only read. */
   modelEngine?: { providerId: string; modelId: string; agent: 'cc' | 'codex' | 'pi' | null };
-  /** With operation `user-prompt`: the custom instructions to save (empty clears them); omitted to only read. */
   userPrompt?: string;
-  /** With operation `model-effort`: a model's remembered reasoning effort, or null to follow its default; omitted to only read. */
   modelEffort?: { agent: 'claude-code' | 'codex' | 'pi'; providerId: string; modelId: string; effort: string | null };
   patch?: AppPreferencePatch;
-  /** With operation `update`: the values the change was read from; the window applies nothing if one has changed since. */
   expected?: AppPreferencePatch;
 }
 export interface AppPreferenceReply {
   requestId: string;
   ok: boolean;
-  /** Why nothing was applied, when the window can tell. */
   code?: 'CONFLICT';
   state?: Required<AppPreferencePatch>;
   themeFamilies?: string[];
   modelVisibility?: { visible: boolean; customized: boolean };
-  /** Remembered engines by `providerId:modelId`. */
   modelEngines?: Record<string, 'cc' | 'codex' | 'pi'>;
-  /** The saved custom instructions. */
   userPrompt?: string;
-  /** Remembered reasoning effort by memory slot (`agent:providerId`, `agent:*`) and model. */
   modelEfforts?: Record<string, Record<string, string>>;
 }
 export interface AppPreferenceControlBridge {

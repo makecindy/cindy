@@ -1,6 +1,5 @@
 import { readAgentInputReferences, readChatReplyQuote, readSentPastedTextRanges, readSentSlashCommandRanges } from './protocol.generated';
 
-// Draft sources keep the original wire text. A history display label is never input to a rewind.
 export function editSource(content, media) {
   if (typeof content === 'string') return { text: content };
   if (Array.isArray(content)) {
@@ -10,7 +9,6 @@ export function editSource(content, media) {
     return;
   }
   if (!content || (typeof content.text !== 'string' && !media.length)) return;
-  // The plain Harmony composer cannot recreate the trusted context for these rich references.
   if (content.sessionReferences?.length) return;
   const images = content.images ?? [], files = content.files ?? [];
   if (!Array.isArray(images) || !Array.isArray(files) || images.length + files.length !== media.length || media.some(file => !file.path)) return;
@@ -33,7 +31,6 @@ export function editSource(content, media) {
   return { text: content.text || '', metadata };
 }
 
-// TextArea reports the full new string. Move ranges outside the edit and drop a range only if touched.
 export function updateEditRanges(metadata, before, after) {
   if (before === after || (!metadata?.pastedTextRanges?.length && !metadata?.slashCommandRanges?.length && !metadata?.agentReferences?.length)) return metadata;
   let start = 0, end = before.length, nextEnd = after.length;

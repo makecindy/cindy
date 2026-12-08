@@ -16,8 +16,6 @@ export async function callPermission(context) {
   return result.authResults?.[0] === 0 ? 'granted' : 'denied';
 }
 
-// Capture and playback remain in memory. The voice-communication stream lets
-// AudioKit choose the device's native echo-cancellation path.
 export async function callAudio(options) {
   let microphone,
     speaker,
@@ -110,7 +108,6 @@ export async function callAudio(options) {
           queue.shift();
           if (first.done) {
             const receipt = { itemId: playId, playedMs: Math.round(played) };
-            // Keep the reply active while AudioKit consumes this last output buffer.
             if (offset > 0 && (offset === dest.length || queue.length === 0)) pendingFinish = receipt;
             else options.onPlaybackFinished(receipt);
           }

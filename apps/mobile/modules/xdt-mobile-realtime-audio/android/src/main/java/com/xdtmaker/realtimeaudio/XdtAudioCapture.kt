@@ -22,17 +22,6 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-/**
- * Lock-free ring-buffered Android AudioRecord capture with hardware timestamps.
- *
- * Mirrors iOS XdtAudioCapture:
- * - Pre-allocates 256 x 4096-sample slots (~2 MiB) so the urgent-priority
- *   reader thread performs zero heap allocations per read.
- * - Anchors AudioRecord.getTimestamp(TIMEBASE_MONOTONIC) to wall clock time so
- *   stopAndDrain() can trim accurately to the user's stop gesture time.
- * - Packetizes to 10ms for the first chunk and 40ms thereafter, resampling
- *   continuously if the hardware HAL rejects the requested sample rate.
- */
 internal class XdtAudioCapture {
   private class AudioSlot {
     val samples = ShortArray(MAX_FRAMES)
@@ -234,7 +223,6 @@ internal class XdtAudioCapture {
           pending.write(sample and 0xff)
           pending.write((sample ushr 8) and 0xff)
 
-          // First packet 10ms, subsequent packets 40ms (matching iOS XdtAudioCapture.m).
           val framesPerPacket = (outRate * if (chunkIndex == 0) 0.010 else 0.040).roundToLong().coerceAtLeast(1L)
           if (pending.size() / 2L >= framesPerPacket) {
             packets.add(takePending())
@@ -332,7 +320,6 @@ internal class XdtAudioCapture {
       return fallbackNs
     }
     val candidateNs = timestamp.nanoTime + ((slotStartFrame - timestamp.framePosition) * nsPerFrame).roundToLong()
-    // Guard against OEM HALs returning bogus/uninitialized monotonic epochs.
     return if (abs(candidateNs - fallbackNs) <= MAX_TIMESTAMP_DRIFT_NS) candidateNs else fallbackNs
   }
 

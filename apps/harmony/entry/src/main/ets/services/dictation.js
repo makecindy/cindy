@@ -3,7 +3,6 @@ import access from '@ohos.abilityAccessCtrl';
 import util from '@ohos.util';
 import speechRecognizer from '@hms.ai.speechRecognizer';
 
-// Recording and recognition run on the device. No audio file is created.
 export function dictation(ctx, update, complete) {
   const id = util.generateRandomUUID(true);
   let engine, mic, ended = false, finishing = false, partial = '', finalText = '';

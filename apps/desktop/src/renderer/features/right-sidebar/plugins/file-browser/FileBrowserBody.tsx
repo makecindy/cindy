@@ -2,36 +2,6 @@ import { Tip } from '@/components/ui/tooltip';
 import { useDocumentVisible } from '@/hooks/useWindowVisible';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { Button } from '@/components/ui/button';
-/**
- * FileBrowserBody — file-browser plugin 的 TabBody 实现。
- *
- * 中间展示当前目录或文件。项目树可单独收起；窄栏展开时排在内容上方。
- * 宽栏展开后的布局:
- *   ┌─────────────────────────────────┬───────────┐
- *   │  Body                           │  Tree     │
- *   │ (flex-1, FileBodyView)          │ (resizable) │
- *   └─────────────────────────────────┴───────────┘
- *
- * 中间分割线可拖拽 + 双击复位(useSessionScopedTreeWidth 走 per-session 持久化,
- * 树在 handle 右边、invert=true 让指针左移=树变宽)。树宽 **per-session** 持久化
- * (每个 session 单独记自己的宽度),同一 session 内多个 file-browser tab 共享同
- * 一个 per-session 偏好;首次没值时继承全局 `:last` fallback,再没值落 200px 默认。
- * 详见 `useSessionScopedTreeWidth.ts`。
- *
- * 数据驱动:
- *   - `useFileTree({ workdir, hideMetaFiles: true })` 拉文件树(internal lazy expand)。
- *   - `useFileContent(workdir, selectedFilePath)` 拉选中文件内容(text/binary/error/loading)。
- *   - 选中 / 新增 / 重命名等可变操作 v1 不引入 —— 嵌入式版只支持"看",不支持"改文件结构"。
- *     用户需要管理文件请走 doc 模式(顶部右键 → "在 doc 模式打开" 之类)。
- *
- * Workdir 缺失兜底:remote session / 尚未解析 → workdir = '',不挂底层 hooks(否则
- * useFileTree 会按空字符串去打 IPC、把 main 端炸出 invalid path 错误),直接渲染
- * "未关联本地目录" 占位。
- *
- * Dirty 切换:用户在文件编辑态有 unsaved 改动时,onSelectFile 走 `useConfirmSwitchAwayIfDirty`
- * 弹三选一(保存 / 不保存 / 取消)。底层 hook 走 module-level activeFileBodyHandle
- * singleton 拿当前 dirty 状态,跟 doc 模式行为一致。
- */
 
 import { isHtmlFilePath, openHtmlFileByPreference } from '@/components/chat/messageLinkActions';
 import { resolveSessionFileOrigin } from '@/lib/sessionFileOrigin';
@@ -91,26 +61,19 @@ import {
   type ExternalFileSelection,
 } from './dropExternalFile';
 
-/** 项目级 ripgrep 搜索硬上限,跟 doc 模式 sidebar 同值。 */
 const SEARCH_MAX_MATCHES = 1000;
 
 type TreeMode = 'tree' | 'search';
 
-// CodeMirror padding / max-width override —— 让嵌入式版 FileBodyView 在窄栏里
-// 内容真正贴边,不被 doc 模式那套阅读舒适 padding(72px + max-w 920px)挤到中间。
 import './FileBrowserBody.css';
 import { InlineHtmlPreview } from './InlineHtmlPreview';
 import { DirectoryContents } from './DirectoryContents';
 
-/** body 至少要留给 FileBodyView 的最小可视宽度。tree 在 DOM 末尾、容器 overflow-hidden,
- *  RSB 缩小后如不给 body 留底,tree 会被从右边缘切掉(2026-07-01 用户实测 bug:
- *  左栏展开 → RSB pixel 宽按 fraction 缩 → tree 被切看着像"自动折叠")。 */
 const BODY_MIN_RESERVE = 280;
 
 interface FileBrowserBodyProps {
   state: FileBrowserState;
   ctx: TabKindHostContext;
-  /** 宿主标签页激活时恢复树的滚动位置。可见的 HTML 预览同时接收刷新和快捷键。 */
   active?: boolean;
   shellVisible?: boolean;
 }
@@ -126,11 +89,6 @@ export function FileBrowserBody(props: FileBrowserBodyProps) {
   );
 }
 
-/**
- * 拆出"workdir 非空"分支以保证 hooks 顺序稳定 —— useFileTree / useFileContent
- * 不应在 workdir 空字符串时挂载(IPC 路径校验会炸),React 又禁止条件 hook,所以
- * 把"是否挂"上提到 component 级条件渲染。
- */
 function FileBrowserBodyWithWorkdir({
   state,
   ctx,
@@ -139,11 +97,6 @@ function FileBrowserBodyWithWorkdir({
   shellVisible,
 }: FileBrowserBodyProps & { workdir: string }) {
   const { t } = useTranslation();
-  // 会话归属三路:local / SSH(remoteHostId)/ device-link(deviceId)。
-  // deviceId 从 sessionId→deviceId 注册表取(useSyncExternalStore:注册可能晚于
-  // 首渲染,见 useRemoteMediaUrl 同款处理);嵌套(device-link 会话自带
-  // remoteHostId)时 deviceId 优先——SSH 二跳由被控端 device-op 处理,控制端
-  // 不能把被控端的 hostId 发给自己的 main。
   const registeredDeviceId = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     ctx.sessionId ? getSessionDeviceId(ctx.sessionId) ?? null : null,
   );
@@ -154,9 +107,6 @@ function FileBrowserBodyWithWorkdir({
   const [windowHidden, setWindowHidden] = useState(isWindowHidden);
   useEffect(() => window.electronAPI?.onWindowHiddenChange?.(setWindowHidden), []);
   const visible = active !== false && shellVisible !== false && documentVisible && !windowHidden;
-  // 设置页「显示被忽略的目录」开关(默认关)。进 useFileTree 的 store key →
-  // 切换开关会换一份 store,listDir 与 watcher 都用新 matcher 重建,
-  // 目录列表立即重新拉取(不需要用户手动刷新)。
   const { showIgnoredDirs } = useFileBrowserPreference();
   const directory = state.currentDirectory ?? dirname(state.selectedFilePath ?? '');
   const tree = useFileTree({
@@ -176,21 +126,10 @@ function FileBrowserBodyWithWorkdir({
   const fileDragDepthRef = useRef(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
-  // 文件树 / 搜索 双模式 —— 跟 doc 模式 sidebar 同 ergonomics(参考 WorkdirBrowseSidebar
-  // L124 的 mode state)。mode 不持久化,关 tab 重开默认 tree(合理预期:用户切到
-  // 新 tab 期望"看文件",不是"接着上次的搜索状态")。
   const [mode, setMode] = useState<TreeMode>('tree');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
-  // 文件名筛选 query —— tree 模式下用,独立于内容搜索。空 query 显示文件树,有
-  // 内容显示筛选结果列表。不持久化(关 tab 重开默认空)。
   const [filterQuery, setFilterQuery] = useState('');
-  // 项目级文件名扁平列表(走 ripgrep --files honor .gitignore),给文件名筛选用。
-  // 缓存 30 秒,跨 tab 共享同 workdir 索引;tree.refresh 时同步 invalidate。
-  // remote:daemon 内跑远端 rg;远端没有 rg 时返回空 + error,走"未索引"占位。
-  // enabled 惰性拉取:query 为空(FilterResultList 不显示)时不扫描 —— 切会话
-  // 不再为用不上的索引付 rg + IPC + 建索引的主线程成本。trim 与 filterFiles
-  // 的匹配语义对齐:纯空格 query 结果必为空,不值得为它扫描。
   const projectFiles = useProjectFileList(workdir, remoteHostId, deviceId, {
     enabled: visible && filterQuery.trim() !== '',
   });
@@ -207,10 +146,6 @@ function FileBrowserBodyWithWorkdir({
     maxMatches: SEARCH_MAX_MATCHES,
   });
 
-  // 容器宽度 ResizeObserver —— 给 tree max 做动态钳制。
-  // RSB 总宽 = fraction × (窗口宽 − 左栏宽),左栏展开 / 折叠会让 RSB pixel 宽按比例缩放。
-  // 不监听容器宽 → tree max 写死 500 / tree 当前宽是固定 px → RSB 缩到不够时 tree 在
-  // DOM 末尾被 `overflow-hidden` 从右切掉,视觉上像"自动折叠消失"(2026-07-01 用户实测)。
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   useEffect(() => {
@@ -222,18 +157,11 @@ function FileBrowserBodyWithWorkdir({
     return () => ro.disconnect();
   }, []);
 
-  // 动态 tree max:留给 body 至少 BODY_MIN_RESERVE 像素;首帧 containerWidth=0 时
-  // 退回静态 TREE_MAX_WIDTH(此时 hook 还没读到容器宽,不要把 max 算成负值)。
-  // useHorizontalResize 的 L230-236 effect 会在 max 收缩时把当前 width 自动 clamp,
-  // 持久值不动 —— 用户拖宽过的 tree 在 RSB 恢复后能拖回原样。
   const dynamicTreeMax =
     containerWidth > 0
       ? Math.max(TREE_MIN_WIDTH, Math.min(TREE_MAX_WIDTH, containerWidth - 1 - BODY_MIN_RESERVE))
       : TREE_MAX_WIDTH;
 
-  // 树宽度可拖拽 + per-session 持久化。invert=true:handle 在树左边,指针左移(delta<0)
-  // 树变宽,跟 RightSidebar 自身 resize handle 的方向语义一致。双击 handle 自动复位到默认 200,
-  // 同时把 200 写进全局 `:last`(影响后续新 session 的初值)。详见 useSessionScopedTreeWidth.ts。
   const {
     width: treeWidth,
     isDragging: isTreeDragging,
@@ -246,7 +174,6 @@ function FileBrowserBodyWithWorkdir({
 
   const handleSelectFile = useCallback(
     async (relPath: string) => {
-      // 切到同一文件 / 当前没有 active dirty editor → 直接放行;否则弹三选一。
       const ok = await confirmSwitchAway(state.selectedFilePath, isHtmlFilePath(relPath) ? null : relPath);
       if (!ok) return;
       setExternalFile(null);
@@ -256,11 +183,6 @@ function FileBrowserBodyWithWorkdir({
     [confirmSwitchAway, ctx, directory, state.selectedFilePath],
   );
 
-  // 搜索结果点击 → 切回 tree 模式 + 选中该文件。
-  // RSB 版 plugin state 暂时只持有 selectedFilePath,没有 jumpLine / jumpQuery 字段
-  // (doc 模式靠 URL ?line= 跳行号、?search= 高亮命中),所以这里 lineNumber 暂时丢弃,
-  // 用户能定位到文件已经满足"项目级搜索 → 打开命中文件"主流程。
-  // Phase 后续如果有诉求,可扩展 FileBrowserState 持 jumpLine 字段。
   const handleOpenMatch = useCallback(
     async (relPath: string) => {
       const ok = await confirmSwitchAway(state.selectedFilePath, relPath);
@@ -272,12 +194,9 @@ function FileBrowserBodyWithWorkdir({
     [confirmSwitchAway, ctx, directory, state.selectedFilePath],
   );
 
-  // FileTreeView 的 imperative ref —— useRevealFileInTree 通过它调 scrollToPath。
   const fileTreeRef = useRef<FileTreeViewHandle>(null);
   const revealFileInTree = useRevealFileInTree(tree, fileTreeRef);
 
-  // 从消息进入目录时立即展示这一层的内容；目录读取在原位呈现加载与错误状态。
-  // nonce 进依赖:同一目录重复点击也重新触发。
   const revealDirPath = state.revealDirPath ?? null;
   const revealDirNonce = state.revealDirNonce ?? 0;
   useEffect(() => {
@@ -299,12 +218,8 @@ function FileBrowserBodyWithWorkdir({
     return () => {
       cancelled = true;
     };
-    // tree/ctx 引用变化不该重放已消费的请求。
   }, [visible, revealDirPath, revealDirNonce]);
 
-  // 聊天文件 chip → openFileInSidebarFileBrowser 写入的一次性定位请求:
-  // 选中文件,切回 tree 视图,展开父目录并把文件行滚到视口中部。切换前仍走
-  // dirty guard,避免用户在当前 RSB 文件里有未保存编辑时被外部右键菜单直接切走。
   const revealFilePath = state.revealFilePath ?? null;
   const revealFileNonce = state.revealFileNonce ?? 0;
   useEffect(() => {
@@ -328,10 +243,8 @@ function FileBrowserBodyWithWorkdir({
     return () => {
       cancelled = true;
     };
-    // state/ctx/tree 引用变化不该重放已消费的请求。
   }, [visible, revealFilePath, revealFileNonce]);
 
-  // refresh 按钮:文件树 + 项目文件索引一起 invalidate。
   const handleRefresh = useCallback(() => {
     void tree.refresh();
     projectFiles.refresh();
@@ -459,9 +372,6 @@ function FileBrowserBodyWithWorkdir({
     [confirmSwitchAway, ctx, directory, isRemote, revealFileInTree, state.selectedFilePath, t, workdir],
   );
 
-  // 聊天文件 chip 的“在侧边栏文件浏览器中打开”可把 workdir 外本地文件写成
-  // 一次性请求。这里直接复用上面的原生拖入处理，确保格式限制、dirty guard、
-  // 只读预览和“仓内路径仍定位文件树”的行为只有一份实现。
   const externalFilePath = state.externalFilePath ?? null;
   const externalFileNonce = state.externalFileNonce ?? 0;
   useEffect(() => {
@@ -476,7 +386,6 @@ function FileBrowserBodyWithWorkdir({
     return () => {
       cancelled = true;
     };
-    // ctx / handler 引用变化不应重放已消费的请求；path / nonce 更新会取消旧请求。
   }, [visible, externalFilePath, externalFileNonce]);
 
   const handleDrop = useCallback(
@@ -487,8 +396,6 @@ function FileBrowserBodyWithWorkdir({
       fileDragDepthRef.current = 0;
       setIsDraggingFile(false);
 
-      // .cindy / .cshare 已被窗口级 capture 接管(装入 / 导入链路),
-      // 只清理拖拽 UI 状态,不进文件预览。
       if (isGlobalDropIntercepted(event.nativeEvent)) return;
 
       if (countFileDragItems(event.dataTransfer) > 1) {
@@ -571,9 +478,6 @@ function FileBrowserBodyWithWorkdir({
   const activeRelPath = externalFile?.relPath ?? state.selectedFilePath;
   const activeContent = externalFile ? externalFileContent.content : fileContent.content;
 
-  // remote 会话的 watch 事件经远端 daemon 推回(P4),正常路径下与本地同等实时;
-  // 但 SSH 断链重连的间隙里 daemon 换代、事件会漏,窗口重新聚焦时静默刷新
-  // 文件树 + 当前文件作为兜底,保证"断链期间远端改了文件 → 用户切回来能看到"。
   useEffect(() => {
     if (!visible || !isRemote) return;
     const onFocus = () => {
@@ -611,8 +515,6 @@ function FileBrowserBodyWithWorkdir({
       ref={containerRef}
       className={cn(
         'relative flex h-full min-h-0 w-full flex-col overflow-hidden',
-        // 拖拽中全局禁用文本选中 + 强制 col-resize 光标(防止经过文件树/编辑器时
-        // 光标跳变)。
         isTreeDragging && 'cursor-col-resize select-none',
       )}
       onDragEnter={handleFileDragEnter}
@@ -680,7 +582,6 @@ function FileBrowserBodyWithWorkdir({
               workdir={activeWorkdir}
               remoteHostId={externalFile ? null : remoteHostId}
               deviceId={externalFile ? null : deviceId}
-              // 外部文件(externalFile)不属于会话,图片"发送到对话/标注"不适用。
               sessionId={externalFile ? undefined : ctx.sessionId}
               relPath={activeRelPath}
               content={activeContent}
@@ -689,9 +590,6 @@ function FileBrowserBodyWithWorkdir({
             />}
           </div>
         )}
-        {/* 中间分割线 + resize handle —— 4px 命中宽度,内部 1px 实线;hover 高亮提示
-            可拖。双击复位到默认 200px。pointer-events 仅在 handle 上,不挡邻接 pane。
-            (语义对齐 RightSidebar 主壳 resize handle 的样式) */}
         <div
           className={cn("relative h-full w-px shrink-0 cursor-col-resize bg-[var(--border-default)]", (!treeOpen || stackedTree) && "hidden")}
           onPointerDown={handleTreeDragStart}
@@ -700,7 +598,6 @@ function FileBrowserBodyWithWorkdir({
           aria-orientation="vertical"
         >
           <div className="absolute -left-1 top-0 h-full w-1 group/handle">
-            {/* hover 高亮:整条 1px 分割线变成 sidebar-action-icon 色调,跟主壳的 handle 视觉一致。 */}
             <div
               className={cn(
                 'absolute left-1 top-0 h-full w-px transition-colors',
@@ -711,11 +608,6 @@ function FileBrowserBodyWithWorkdir({
             />
           </div>
         </div>
-        {/* 右 pane:文件树 / 搜索 双模式 —— 拖拽宽度,跨 tab 共享持久化。
-            v1 不接 onNewFile / onDelete / onRename 等右键能力,只支持选中文件 —— RSB
-            这种狭窄面板里弹"新建文件 / 重命名"对话框体验差,doc 模式更合适。
-            tree / search 切换跟 doc 模式 sidebar 同 ergonomics:tree 模式显示文件树,
-            search 模式显示 SearchPanel(ripgrep 项目级搜索)。 */}
         <div
           className={cn('rsb-fbody-tree-pane flex min-h-0 shrink-0 flex-col overflow-hidden',
             stackedTree && 'order-first border-b border-[var(--border-default)]', !treeOpen && 'hidden')}
@@ -730,18 +622,12 @@ function FileBrowserBodyWithWorkdir({
             onRefresh={handleRefresh}
             ignoredDirsUnsupported={tree.showIgnoredDirsSupported === false}
           />
-          {/* tree 模式:常驻文件名筛选输入框 + (筛选结果列表 / 文件树)。
-              注:className 必须**只在隐藏时**加 `hidden`,**不能**同时写 `block` ——
-              Tailwind 的 `block` 是 display:block,会覆盖 `flex`,容器不再是 flex 容器,
-              内部 `min-h-0 flex-1` 拿不到明确高度,FileTreeView 的 overflow-y-auto
-              就滚不动了(2026-06-30 用户实测 bug)。 */}
           <div className={cn('flex min-h-0 flex-1 flex-col', mode !== 'tree' && 'hidden')}>
             <FileFilterInput value={filterQuery} onChange={setFilterQuery} />
             {filterQuery ? (
               <FilterResultList
                 files={filteredFiles}
                 truncated={
-                  // ripgrep cap 截断,或者前端展示上限截断(命中超过 FILTER_RESULT_LIMIT)
                   projectFiles.truncated || filteredFiles.length >= FILTER_RESULT_LIMIT
                 }
                 isLoading={projectFiles.isLoading}
@@ -775,7 +661,6 @@ function FileBrowserBodyWithWorkdir({
               </div>
             )}
           </div>
-          {/* search 模式:整个 body 替换为 ripgrep 内容搜索面板 */}
           <div className={cn('min-h-0 flex-1', mode === 'search' ? 'block' : 'hidden')}>
             <SearchPanel
               query={searchQuery}
@@ -811,19 +696,6 @@ function FileBrowserBodyWithWorkdir({
   );
 }
 
-/**
- * 文件树顶部 chrome —— 对标 doc 模式 WorkdirBrowseSidebar 顶部那行(标题 + 工具按钮)。
- *
- * 内容:
- *  - 左:workdir basename(项目名,从 workdir 路径末段提取)
- *  - 右(tree 模式):search / collapse-all / refresh 三个 icon 按钮
- *  - 右(search 模式):X 退出搜索(替代 search 按钮位置)
- *
- * 视觉对齐 doc 模式 WorkdirBrowseSidebar(参考 L570-678):
- *   - 整行 pt-2 pb-1 pl-3 pr-2(窄栏比 doc 模式 pl-6 pr-3 紧)
- *   - 标题 text-sm font-semibold text-foreground
- *   - icon 按钮共用 FileTreeHeaderActions（DESIGN.md §5 控件框 pill 档）
- */
 function TreeHeader({
   workdir,
   onOpenRoot,
@@ -839,11 +711,8 @@ function TreeHeader({
   onToggleSearch: () => void;
   onCollapseAll: () => void;
   onRefresh: () => void;
-  /** 被控端不支持「显示被忽略的目录」(老 Desktop):开关渲染成不可用 + 说明原因。 */
   ignoredDirsUnsupported: boolean;
 }) {
-  // workdir basename:POSIX 用最后一段(/Users/sam/Documents/Cindy → Cindy);
-  // Windows 'C:\\Users\\sam\\Cindy' 也按 / 和 \ 切。空值兜底空串。
   const displayName = workdir.split(/[/\\]/).filter(Boolean).pop() ?? '';
 
   return (
@@ -854,8 +723,6 @@ function TreeHeader({
       </button>
       </Tip>
       <div className="flex shrink-0 items-center gap-1.5">
-        {/* 搜索 / 显示被忽略的目录 / 收起 / 刷新（搜索态只剩退出搜索）——
-            与 doc 模式侧栏共用 FileTreeHeaderActions，不再各维护一份。 */}
         <FileTreeHeaderActions
           mode={mode}
           onToggleSearch={onToggleSearch}
@@ -868,10 +735,6 @@ function TreeHeader({
   );
 }
 
-/**
- * 文件树 root 加载失败占位。device-too-old = 对方设备版本过旧(老被控端没有
- * remote-op channel,能力全有全无),提示升级;其余给通用失败 + 重试。
- */
 function TreeLoadErrorPlaceholder({
   kind,
   onRetry,

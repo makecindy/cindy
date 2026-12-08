@@ -33,7 +33,6 @@ export class AnnotationInk {
   get length() { return this.strokes.length; }
 }
 
-// Replay the shared two-pass pen geometry into the same oriented image pixels used by ArkUI.
 function mark(bitmap, strokes, width, height) {
   const canvas = new drawing.Canvas(bitmap);
   const pen = new drawing.Pen();
@@ -75,7 +74,6 @@ export async function preparePicture(ctx, asset, file, ink) {
       return {uri:staged.url, name, annotated:file.annotated === true, dispose:staged.dispose};
     }
     let path = file.path;
-    // A signed HTTPS URL can expire before a saved draft is reopened. Keep these originals in the scoped private draft.
     if (!path || /^https?:/i.test(path) || /^file:/i.test(path)) {
       const blob = new Uint8Array((await fs.stat(input.fd)).size);
       let offset = 0;

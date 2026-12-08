@@ -1,7 +1,5 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
 import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
-// The homepage can read several peers. Navigation and every mutation still use
-// Workspace's selected peer and version. Each subscription owns its own rows.
 import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './protocol.generated';
 import { hostGroups, hostGroupHistory } from './groupChats';
 import { hostCompanions } from './companions';
@@ -10,8 +8,6 @@ import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDicti
 import { ProjectSettings } from './taskActions';
 import { homeTask } from './homeList';
 
-// A task can be the schedule's explicit target or the session of a particular run.
-// The shared index resolves the latest binding and multiple active/paused schedules.
 function scheduleIndex(bindings, snapshot) {
   const schedules = new Map(normalizeScheduleList(bindings).map(row => [row.id, row]));
   const runs = new Map();
@@ -104,8 +100,6 @@ export class HomeDevices {
     }
     if (peer.flight) {
       if (peer.reading === status && !refresh) return peer.flight;
-      // A foreground return may follow a missed push while an older list is
-      // still in flight. Keep one trailing read for the final filter.
       peer.forceNext ||= refresh;
       peer.detailsNext ||= details;
       peer.nextRead ??= peer.flight.catch(() => {}).then(() => {
@@ -136,8 +130,6 @@ export class HomeDevices {
       peer.deltas = new Map();
       if (!peer.opened) {
         const accepted = await openControllerLink(peer.client, id);
-        // A scope change can overtake the handshake. A replacement reader owns
-        // its link, otherwise release the late handshake immediately.
         if (this.peers.get(id) !== peer && !this.peers.has(id)) peer.client.closeLink(id, 'user');
         guard();
         peer.capabilities = accepted?.capabilities || [];
@@ -189,8 +181,6 @@ export class HomeDevices {
         peer.call = call;
         peer.bots ??= this.collectionReader(peer, guard, () => hostCompanions(call, id, app.locale));
         peer.groups ??= this.collectionReader(peer, guard, () => hostGroups(call, peer, app.locale));
-        // The host text preview skips empty-body voice records. Only an on-screen
-        // buddy reads a short window of its bound session, via the shared queue.
         peer.recentCall = async sessionId => {
           const rows = await call('local-db:messages:list', [sessionId, { limit: 8 }]);
           const visible = rows.filter(row => row?.sessionId === sessionId && !row.rewindAt && !row.agentMeta?.autoResume &&
@@ -274,8 +264,6 @@ export class HomeDevices {
     return list;
   }
   readSchedules(peer, optional, guard) {
-    // Never make opening a task wait for optional schedule channels. Use the same
-    // device work pool and coalesce changes received while a snapshot is in flight.
     peer.refreshSchedules = () => this.readSchedules(peer, optional, guard);
     if (peer.scheduleFlight) { peer.scheduleDirty = true; return; }
     peer.scheduleFlight = this.pool.run(async () => {
@@ -361,8 +349,6 @@ export class HomeDevices {
       const patch = payload.patch;
       this.metadata(host, id, patch);
       if (row) this.cacheSoon(peer);
-      // An unseen active task can move into the window. Removing a visible row
-      // from a full window can expose the next one even without a creation event.
       const mayEnter = !row && !patch.hiddenAt && patch.status !== 'deleted' && patch.orcaRole !== 'worker' &&
         !isDetailOnlyRow(patch) && (CINDY_MAKE_ENABLED || !isCindyMakeSource(patch.source)) &&
         (!patch.status || this.listStatus === 'all' || this.listStatus === patch.status) &&
@@ -527,8 +513,6 @@ export class HomeDevices {
   flushRowCache(peer) {
     clearTimeout(peer.cacheTimer);
     peer.cacheTimer = null;
-    // The account cache serializes operations. Queue the last edit before an
-    // offline read or a revocation purge can run.
     const tasks = this.app.state.homeIndex.filter(row => row.host === peer.id);
     this.app.cache.write([peer.owner, peer.id, '', 'tasks'], tasks).catch(error => {
       if (this.peers.get(peer.id) === peer) this.app.report(error);

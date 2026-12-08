@@ -11,8 +11,6 @@ function occupied(rect: window.Rect): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
-// WindowKit returns window-local pixels. A cutout can start a few pixels in
-// from an edge, and the system bar and cutout can cover the same space.
 export function homeDrawerInsets(areas: window.AvoidArea[], width: number, height: number, pixelsPerVp: number): DrawerInsets {
   let left = 0, top = 0, right = 0, bottom = 0;
   for (const area of areas) {

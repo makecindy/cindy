@@ -1,4 +1,3 @@
-// Source paths are relative to the checkout. Targets are relative to HAP rawfile/legal.
 export const legalFiles = {
   'license.txt': 'LICENSE',
   'notice.txt': 'NOTICE',

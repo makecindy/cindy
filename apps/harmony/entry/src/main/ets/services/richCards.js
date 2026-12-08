@@ -26,7 +26,6 @@ function answerImageFile(src, name, origin, key) {
   } else if (!/^http:\/\//i.test(src)) {
     const {workdir, ssh, task} = origin;
     previewPath = mobileMarkdownManagedImagePreviewUrl(src, workdir, key, ssh, task);
-    // Keep the scoped URL for both sizes. An outside file only has an explicit-open URL.
     path = previewPath || mobileMarkdownImageUrlForWorkdir(src, workdir, key, ssh, task);
   }
   if (path) return { name, path, previewPath: previewPath || undefined, image: true, mimeType: 'image/*' };

@@ -2,7 +2,6 @@ import { botGroupMentionOptions, chatGroupMentionRoster, createRoomMemberSearch,
   insertBotGroupMention, isActiveBotGroupMember, retainBotGroupTrackedMentions, sortBotGroupMentionCandidates } from './protocol.generated';
 import { managementText } from './homeManagement';
 
-// Both the picker and send-time resolution use the same names, ownership and room assistant setting.
 export function roomMemberView(member) {
   return {
     botId: member.id, name: member.title, displayName: member.displayName, nickname: member.nickname,

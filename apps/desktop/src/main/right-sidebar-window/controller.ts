@@ -1,23 +1,3 @@
-/**
- * RsbWindowController —— 右侧栏独立子窗口的状态机(main 侧单例,依赖注入可测)。
- *
- * 三态模型(与偏好 detached / 运行时窗口开闭正交组合):
- *   A. detached=false            —— 现状:侧边栏内嵌在主窗
- *   B. detached=true, 窗口关闭   —— 偏好开着但用户收起了(隐藏子窗口)
- *   C. detached=true, 窗口打开   —— 侧边栏活在子窗口里
- *
- * 生命周期基线对齐 PR #2434 的 ResourceUsageWindowController 与
- * docs/dev-rules/electron-security-and-process-boundaries.md §3.1:
- *   - 后台预热：创建隐藏窗口 + renderer 挂载 + 首份 context 就绪
- *   - 双阶段就绪握手（renderer-ready → presentation-ready），超时展示 Loading 壳
- *   - 隐藏复用：普通关窗只 hide，setDetached(false) 才真正 dispose
- *   - 崩溃恢复有界
- *   - 隐藏时暂停后台重活、重置瞬时交互态
- *
- * 不直接 import electron —— BrowserWindow 的创建 / 主窗引用 / 广播全部由
- * bootstrap-electron 注入,单测用 mock deps 直接驱动状态机。
- */
-
 import type { BrowserWindow, WebContents } from 'electron';
 
 import type {
@@ -45,7 +25,6 @@ export function broadcastRsbWindowState(windows: BrowserWindow[], state: Paramet
     try {
       sendToLiveWindow(win, RSB_WINDOW_STATE_CHANGED_CHANNEL, state);
     } catch {
-      // A closing window must not interrupt delivery to the remaining windows.
     }
   }
 }
@@ -61,46 +40,28 @@ export interface RsbWindowControllerDeps {
     read(): RsbWindowSettings;
     writePatch(patch: Partial<RsbWindowSettings>): void;
   };
-  /**
-   * 创建子窗口(不负责挂 closed 钩子,controller 自己挂)。
-   * 窗口以 show:false 创建,由 controller 的 presentation-ready 握手决定展示时机。
-   */
   createWindow: () => BrowserWindow;
   getMainWindow: () => BrowserWindow | null;
-  /** 状态变化广播(所有窗口)。bootstrap 注入 getAllWindows 遍历实现。 */
   broadcastState: (state: {
     detached: boolean;
     open: boolean;
     hostSessionId?: string;
     userClose?: boolean;
   }) => void;
-  /** 向裁决后的 renderer host 推送 context / command；窗口有效性由 controller 保证。 */
   sendToWindow: (win: BrowserWindow, channel: string, payload: unknown) => void;
-  /**
-   * 主窗没上报过该 session 时，从权威会话来源补齐 workdir / 远程归属。
-   * 不要在 controller 里把远程会话捏成本机空上下文。
-   */
   resolveHostContext?: (
     sessionId: string,
   ) => RsbWindowContext | null | Promise<RsbWindowContext | null>;
-  /**
-   * 缓存窗口每次重新显示前的 Host 同步钩子。调用时窗口仍标记为 hidden，
-   * capability 同步必须以该精确 WebContents 为目标；原生 show 前完成。
-   */
   onWindowWillShow?: (win: BrowserWindow) => void;
-  /** 缓存窗口隐藏后立即暂停 Host 侧交互能力，但保留 renderer 与分桶状态。 */
   onWindowHidden?: (win: BrowserWindow) => void;
   contextChannel: string;
   commandChannel: string;
-  /** main → renderer host；用于内嵌 / 分离宿主之间交接内存态 tab。 */
   tabHandoffChannel?: string;
   isQuitting: () => boolean;
-  /** Popup WindowProxy depends on the ordinary webview opener staying alive. */
   canCloseWindow?: () => boolean;
   log: ControllerLogger;
 }
 
-/** ensureOpenForAutomation 等 renderer ready 握手的超时。 */
 const READY_TIMEOUT_MS = 8000;
 const DEFAULT_OPEN_TIMEOUT_MS = 5000;
 const DEFAULT_PREWARM_TIMEOUT_MS = 10_000;
@@ -111,30 +72,13 @@ const MAX_KNOWN_CONTEXTS = 32;
 const MAX_ADOPT_RESOLVE_RETRIES = 5;
 const ADOPT_RESOLVE_RETRY_MS = 400;
 const ADOPT_RESOLVE_SLOW_RETRY_MS = 2_000;
-/**
- * 单会话 deferred 队列上限。正常路径远达不到(passive 命令种类有限且有合并
- * 规则);达到时丢最旧一条并记 warn —— 不能静默,登记类命令被丢意味着这次
- * 登记在窗口打开前不再有落点(#2409 的溢出策略要求)。
- */
 const MAX_DEFERRED_COMMANDS_PER_SESSION = 32;
 
-/**
- * command 的宿主桶 session —— 裁决可见性与 deferred 排队都以它为准。
- * open-turn-review 可跨会话(协同面板审查 worker 轮次:sessionId 是取数目标
- * worker,tab 落在 lead 的桶),其余命令宿主即自身 sessionId。
- */
 function commandHostSessionId(cmd: RsbWindowCommand): string {
-  // Global commands are delivered directly, without a task bucket or adoption.
   if (cmd.type === 'open-plugin-view') return '';
   return cmd.type === 'open-turn-review' ? (cmd.hostSessionId ?? cmd.sessionId) : cmd.sessionId;
 }
 
-/**
- * 队列里最近一条 close-orca-workers-tab **之后**的段。ensure 合并判定只能在
- * 这个段里做:close 是语义屏障,[显式 ensure, close, generic ensure] 里最后的
- * generic ensure 是「close 之后重新打开」的最新意图,匹配屏障前的历史 ensure
- * 会让 flush 终态停在 close、丢掉重开。
- */
 function segmentAfterLastOrcaClose(queue: readonly RsbWindowCommand[]): readonly RsbWindowCommand[] {
   for (let i = queue.length - 1; i >= 0; i -= 1) {
     if (queue[i].type === 'close-orca-workers-tab') return queue.slice(i + 1);
@@ -169,43 +113,20 @@ export class RsbWindowController {
   private recoveryStabilityTimeout: NodeJS.Timeout | null = null;
   private automaticRecoveryAttempts = 0;
   private lastContext: RsbWindowContext | null = null;
-  /** 主窗最近一次上报的焦点上下文；pin 期间 lastContext 可能仍是侧栏宿主。 */
   private lastReportedContext: RsbWindowContext | null = null;
-  /**
-   * Agent / 跨 session 呼起把子窗口钉在发起方 session 上。
-   * 钉住期间主窗 setContext 的焦点切换不能把展示抢回台前 session；
-   * 用户切到被 pin 的 session、离开聊天视图或关掉子窗口时解除。
-   */
   private pinnedSessionId: string | null = null;
   private lastHostSessionId: string | null = null;
   private adoptRetryTimer: NodeJS.Timeout | null = null;
   private adoptRetryAttempts = 0;
-  /** 主窗曾上报、或权威来源解析过的完整宿主上下文，按 session 复用。 */
   private knownContexts = new Map<string, RsbWindowContext>();
-  /** 冷启动分离窗尚未 presentation-ready 时暂存主窗交来的内存态 tab。 */
   private pendingDetachedTabHandoff: RsbWindowTabHandoff | null = null;
-  /**
-   * allowOpen=false 时按宿主 session 保序排队的 deferred 命令。
-   *
-   * 每会话保留**一组有序 intent** 而不是一条(#2409):此前同会话后到的
-   * passive 命令直接覆盖先到的,登记类命令(如历史挂载的 subagent 页签静默
-   * 登记)会被随后的 Orca ensure/close intent 顶掉,窗口再打开时这次登记
-   * 没有落点——renderer 侧按设计只在 attached 结果下写本地 store,队列是
-   * queued 命令唯一的交付路径。语义不同的命令保序全量下发;完全等价的重复
-   * 帧与「generic ensure 不得顶掉更具体的 Orca intent」在 enqueue 时合并。
-   */
   private deferredCommands = new Map<string, RsbWindowCommand[]>();
   private locale: SupportedLocale | null = null;
 
   constructor(private readonly deps: RsbWindowControllerDeps) {}
 
-  // ══════════════════════════════════════════════════════════════════════
-  // 公共接口
-  // ══════════════════════════════════════════════════════════════════════
-
   getState(): RsbWindowState {
     const s = this.deps.settings.read();
-    // pendingOpen:窗口已创建但等待 presentation-ready,外部视为 open。
     return {
       detached: s.detached,
       lastOpen: s.lastOpen,
@@ -214,7 +135,6 @@ export class RsbWindowController {
     };
   }
 
-  /** 后台预热：主窗口首帧后创建隐藏窗口并挂载 renderer。不改变用户焦点。 */
   prewarm(): void {
     if (this.disposed) return;
     this.ensureWindow();
@@ -226,14 +146,9 @@ export class RsbWindowController {
     try {
       this.winRef.webContents.send(RSB_WINDOW_LOCALE_CHANGED_CHANNEL, locale);
     } catch {
-      // Window may be tearing down.
     }
   }
 
-  /**
-   * 幂等打开:热窗口(presentationReady)立即显示；冷窗口等待首份业务内容，
-   * 超时按 Loading 壳兜底。
-   */
   open(opts: { userInitiated?: boolean; sessionId?: string } = {}): void {
     if (this.disposed) return;
     const userInitiated = opts.userInitiated !== false;
@@ -250,7 +165,6 @@ export class RsbWindowController {
       (userInitiated === false || this.lastContext?.sessionId !== revealSessionId)
     ) {
       void this.waitForHostSession(revealSessionId).catch(() => {
-        // waiter 超时或离开聊天会放掉 pin；open 是 fire-and-forget。
       });
     }
 
@@ -270,7 +184,6 @@ export class RsbWindowController {
         this.showWindow(this.winRef, userInitiated);
         return;
       }
-      // 窗口存在但渲染尚未完成，等待 presentation-ready 或超时
       this.winRef.webContents.setBackgroundThrottling(false);
       this.pendingOpenShouldFocus = this.pendingOpen
         ? this.pendingOpenShouldFocus || userInitiated
@@ -297,7 +210,6 @@ export class RsbWindowController {
     this.broadcast();
   }
 
-  /** 普通关窗只隐藏(保留 renderer + context，供下次瞬时恢复)。 */
   close(opts: { userClose?: boolean } = {}): void {
     if (this.winRef && !this.winRef.isDestroyed()) {
       this.hideWindow(this.winRef, opts);
@@ -309,7 +221,6 @@ export class RsbWindowController {
     }
   }
 
-  /** The ready detached renderer owns the tab snapshot for its current task. */
   getHandoffWindowForSession(sessionId: string): BrowserWindow | null {
     if (this.disposed || !this.rendererReady || !(this.isOpen() || this.pendingOpen)) return null;
     const activeSessionId = this.lastContext?.available ? this.lastContext.sessionId : null;
@@ -322,7 +233,6 @@ export class RsbWindowController {
     return true;
   }
 
-  /** 写偏好;true 附带开窗,false 附带真正销毁窗口 + 恢复主窗内嵌侧栏。 */
   setDetached(next: boolean, handoff?: RsbWindowTabHandoff): RsbWindowState {
     this.deps.settings.writePatch({ detached: next });
     if (next) {
@@ -337,9 +247,6 @@ export class RsbWindowController {
     return this.getState();
   }
 
-  // ── 双阶段就绪握手 ─────────────────────────────────────────────────
-
-  /** renderer 根组件已挂载；用于确认超时兜底至少有 React 壳可展示。 */
   markRendererReady(sender: WebContents): boolean {
     const win = this.winRef;
     if (!win || win.isDestroyed() || sender !== win.webContents) return false;
@@ -348,19 +255,15 @@ export class RsbWindowController {
       try {
         sender.send(RSB_WINDOW_LOCALE_CHANGED_CHANNEL, this.locale);
       } catch {
-        // Renderer may be tearing down.
       }
     }
     return true;
   }
 
-  /** 首份业务内容已提交；隐藏预热到此结束。 */
   markPresentationReady(sender: WebContents): boolean {
     const win = this.winRef;
     if (!win || win.isDestroyed() || sender !== win.webContents) return false;
     this.presentationReady = true;
-    // 预热期间临时保持 renderer 可调度，避免 show:false 窗口的 React effect / IPC
-    // 被后台节流拖到点击路径。壳首帧提交后立即恢复 Electron 默认节流策略。
     sender.setBackgroundThrottling(true);
     this.scheduleRecoveryStabilityReset();
     this.clearPrewarmTimeout();
@@ -369,15 +272,10 @@ export class RsbWindowController {
       clearTimeout(w.timeout);
       w.resolve();
     }
-    // 冷窗口的主窗快照必须先进入子 renderer store，再允许 show + context
-    // hydrate；否则不可持久化会话会先以空 bucket 提交首帧。
     this.flushTabHandoffToDetachedHost();
     if (this.pendingOpen) {
       this.showWindow(win, this.pendingOpenShouldFocus);
     }
-    // 无论是纯预热还是用户点击打开，presentation-ready 都是 deferred
-    // command 可以安全交付的统一边界。不能在 showWindow 后提前返回，否则
-    // 点击路径会永久留下此前排队的 passive intent。
     this.flushDeferredCommandsToDetachedHost();
     if (this.pinnedSessionId && this.lastContext?.sessionId !== this.pinnedSessionId) {
       this.pokeAdoptRetry(this.pinnedSessionId);
@@ -385,20 +283,14 @@ export class RsbWindowController {
     return true;
   }
 
-  /** 子窗口请求刷新 context（从 main 缓存拉最新值推回）。 */
   refreshContext(sender: WebContents): void {
     const win = this.winRef;
     if (!win || win.isDestroyed() || sender !== win.webContents) return;
-    // 隐藏预热/复用窗口只保留已挂载的标签主体，不接收新的会话上下文。
-    // 显示时 renderer 会重新请求最新快照，再恢复交互。
     if (!this.visible) return;
     if (!this.lastContext) return;
     this.deps.sendToWindow(win, this.deps.contextChannel, this.lastContext);
   }
 
-  // ── 生命周期 ────────────────────────────────────────────────────────
-
-  /** 主窗口真实销毁时回收其子窗口；controller 仍可随下一扇主窗口重新预热。 */
   destroyWindow(): void {
     this.clearOpenTimeout();
     this.clearPrewarmTimeout();
@@ -410,7 +302,6 @@ export class RsbWindowController {
     this.destroyCachedWindow();
   }
 
-  /** 应用退出时永久停止该 controller，并同步销毁缓存窗口。 */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -418,11 +309,6 @@ export class RsbWindowController {
     this.destroyWindow();
   }
 
-  // ── ensureOpen / context / routeCommand ─────────────────────────────
-
-  /**
-   * agent tab-op(浏览器自动化)前置:detached 且窗口未就绪时先开窗并等 ready 握手。
-   */
   async ensureOpenForAutomation(opts: { userInitiated?: boolean; sessionId?: string } = {}): Promise<void> {
     if (!this.deps.settings.read().detached) return;
     this.open({
@@ -443,7 +329,6 @@ export class RsbWindowController {
     if (opts.sessionId) await this.waitForHostSession(opts.sessionId);
   }
 
-  /** 主窗上报渲染上下文:缓存 + 窗口活跃就转发。 */
   setContext(ctx: RsbWindowContext): void {
     this.rememberContext(ctx);
     this.lastReportedContext = ctx;
@@ -451,7 +336,6 @@ export class RsbWindowController {
       if (ctx.available && ctx.sessionId === this.pinnedSessionId) {
         this.clearPinnedSession();
       } else if (ctx.available && ctx.sessionId) {
-        // 钉住中: 主窗切到别的焦点 session 不能把子窗口抢走。
         this.pokeAdoptRetry(this.pinnedSessionId);
         return;
       } else {
@@ -477,18 +361,13 @@ export class RsbWindowController {
   }
 
   getContext(): RsbWindowContext | null {
-    // 隐藏预热只准备 renderer 壳，不注入当前任务上下文。真实显示后由
-    // visibility-changed → refreshContext 交付最新缓存，避免后台 hydrate 会话面板。
     return this.visible ? this.lastContext : null;
   }
 
-  /** main 原子裁决 command ownership；renderer 只在 attached 结果下写本地 store。 */
   async routeCommand(
     request: RsbWindowCommandRouteRequest,
   ): Promise<RsbWindowCommandRouteResult> {
     const { allowOpen } = request;
-    // 子窗口执行开页时也需要原点击来源。只从既有路由信封派生一次，
-    // 与 command 一起经过现有排队/交接路径；不信任 command 内自报的来源。
     const command: RsbWindowCommand = request.command.type === 'open-plugin-task'
       ? { ...request.command, userInitiated: request.userInitiated === true }
       : request.command;
@@ -532,7 +411,6 @@ export class RsbWindowController {
           });
         } else {
           void this.waitForHostSession(hostSessionId).catch(() => {
-            // 窗口已可见时不会再走 open()；同样用有界 waiter 释放失败 pin。
           });
         }
       }
@@ -574,10 +452,6 @@ export class RsbWindowController {
     return 'routed';
   }
 
-  // ══════════════════════════════════════════════════════════════════════
-  // 窗口生命周期
-  // ══════════════════════════════════════════════════════════════════════
-
   getHostWebContents(): WebContents | null {
     if (
       this.deps.settings.read().detached &&
@@ -591,27 +465,30 @@ export class RsbWindowController {
     return main && !main.isDestroyed() ? main.webContents : null;
   }
 
-  /** IPC 层校验 sender 用。 */
+  getReadOnlyHostWebContents(): WebContents | null {
+    if (
+      this.deps.settings.read().detached &&
+      this.rendererReady &&
+      this.winRef &&
+      !this.winRef.isDestroyed()
+    ) {
+      return this.winRef.webContents;
+    }
+    return this.getHostWebContents();
+  }
+
   getSidebarWebContents(): WebContents | null {
     return this.winRef && !this.winRef.isDestroyed()
       ? this.winRef.webContents
       : null;
   }
 
-  /**
-   * Return the detached sidebar renderer only while it is visible.
-   *
-   * The cached hidden renderer remains a valid IPC sender (for lifecycle
-   * handshakes and preload event guards), but it must not stay in capability
-   * target lists while the user cannot see or interact with it.
-   */
   getVisibleSidebarWebContents(): WebContents | null {
     return this.visible && this.winRef && !this.winRef.isDestroyed()
       ? this.winRef.webContents
       : null;
   }
 
-  /** 窗口存在 + 可见(隐藏复用模型中隐藏不算 open)。 */
   isOpen(): boolean {
     return (
       this.winRef !== null &&
@@ -619,10 +496,6 @@ export class RsbWindowController {
       this.visible
     );
   }
-
-  // ══════════════════════════════════════════════════════════════════════
-  // 内部实现
-  // ══════════════════════════════════════════════════════════════════════
 
   private ensureWindow(): BrowserWindow | null {
     if (this.winRef && !this.winRef.isDestroyed()) return this.winRef;
@@ -641,8 +514,6 @@ export class RsbWindowController {
     this.presentationReady = false;
     this.visible = false;
     this.destroyingWindow = false;
-    // 只覆盖隐藏预热的短暂初始化阶段。presentation-ready 后会恢复为 true，
-    // 因此长期隐藏复用仍按 Electron 默认策略节流，不增加持续后台开销。
     win.webContents.setBackgroundThrottling(false);
 
     win.on('close', (event) => {
@@ -655,9 +526,6 @@ export class RsbWindowController {
       this.hideWindow(win);
     });
     win.on('closed', () => this.onClosed(win));
-    // 原生最小化不会触发 controller.close()，但对主窗口来说同样需要一个
-    // 可恢复入口。把 minimized 映射为 open:false，同时保留 lastOpen 和
-    // renderer；用户点击入口时 open() 会 restore + focus 同一个热窗口。
     win.on('show', () => this.onNativeVisibilityChanged(win, true));
     win.on('restore', () => this.onNativeVisibilityChanged(win, true));
     win.on('hide', () => this.onNativeVisibilityChanged(win, false));
@@ -692,8 +560,6 @@ export class RsbWindowController {
     this.clearPrewarmTimeout();
     this.pendingOpen = false;
     this.pendingOpenShouldFocus = shouldFocus;
-    // 先同步 Host capability，再真正展示 renderer；保持 hidden 状态可确保同步
-    // 失败时只 fail-close 该缓存子窗口，不会误清当前主窗口 family。
     this.deps.onWindowWillShow?.(win);
     this.visible = true;
     if (win.isMinimized()) win.restore();
@@ -704,10 +570,7 @@ export class RsbWindowController {
     } else {
       win.showInactive();
     }
-    // lastOpen 由 open() 在外层写，这里只负责展示
     this.deps.sendToWindow(win, RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL, { visible: true });
-    // 隐藏复用期间的 passive 命令不能在用户看不见时改动子窗口 store；
-    // 窗口重新显示后按原顺序统一交付。
     this.flushDeferredCommandsToDetachedHost();
     if (this.lastContext) this.rememberLastHostSession(this.lastContext);
     this.broadcast();
@@ -724,7 +587,6 @@ export class RsbWindowController {
     try {
       this.deps.sendToWindow(win, RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL, { visible: false });
     } catch {
-      // 窗口可能在 isVisible 检查与 send 之间被系统销毁
     }
     this.deps.settings.writePatch({ lastOpen: false });
     this.clearPinnedSession();
@@ -735,9 +597,6 @@ export class RsbWindowController {
   private onNativeVisibilityChanged(win: BrowserWindow, visible: boolean): void {
     if (win !== this.winRef || win.isDestroyed() || this.destroyingWindow || this.disposed) return;
     if (this.visible === visible && !this.pendingOpen) return;
-    // 原生 show / restore 可能绕过 showWindow；仍需在 renderer 收到 visible=true
-    // 之前完成同一轮 Host capability 同步。恢复时保持 hidden 到同步结束，失败
-    // 回退才只会清理该精确 WebContents；隐藏时则先退出可见 family 再暂停能力。
     if (visible) {
       this.deps.onWindowWillShow?.(win);
       this.visible = true;
@@ -751,7 +610,6 @@ export class RsbWindowController {
     try {
       this.deps.sendToWindow(win, RSB_WINDOW_VISIBILITY_CHANGED_CHANNEL, { visible });
     } catch {
-      // Native visibility can change while the renderer is tearing down.
     }
     this.broadcast();
   }
@@ -764,8 +622,6 @@ export class RsbWindowController {
   private resetWindowState(): void {
     this.clearOpenTimeout();
     this.clearPrewarmTimeout();
-    // 注意:不清理 recoveryStabilityTimeout — 它跟踪的是 controller 级别的
-    // 自动恢复额度,不跟随单个窗口实例的销毁而去。
     this.winRef = null;
     this.rendererReady = false;
     this.presentationReady = false;
@@ -789,24 +645,13 @@ export class RsbWindowController {
     this.deps.log.info('right-sidebar window closed');
   }
 
-  // ── 超时与恢复 ────────────────────────────────────────────────────
-
   private scheduleOpenFallback(win: BrowserWindow, resetExtension = true): void {
     this.clearOpenTimeout();
-    // 顺延是自我 re-arm,不得重置标志;外部重新打开(reload、新 open 周期)则给新一轮
-    // 一次顺延机会,晚到的自动化等待器仍能等满自身期限。
     if (resetExtension) this.openFallbackExtended = false;
     this.openTimeout = setTimeout(() => {
       this.openTimeout = null;
       if (win !== this.winRef || win.isDestroyed() || !this.pendingOpen) return;
-      // 窗口规则 §3.1:超时只能展示已挂载的 Loading 壳。shell(rendererReady)未就绪
-      // 时展示可能是空白窗口;按资源用量窗口基线作废缓存并走有界恢复(重建重开),
-      // 恢复额度耗尽才放弃。仅 shell 就绪、内容未到时仍展示 Loading 壳。
       if (!this.rendererReady) {
-        // 自动化/宿主 waiter(ready 握手、宿主会话)各自有界等待并假定窗口存活:
-        // 超时若有 waiter 在场则顺延一个周期再失效,避免提前拆窗把有界等待拒成
-        // 'closed before ready';每次外部重新打开可重置一次,持续有 waiter 时窗口
-        // 存活期仍以最长 waiter 期限为界,不会无限顺延。
         if (
           !this.openFallbackExtended
           && (this.readyWaiters.length > 0 || this.hostWaiters.length > 0)
@@ -863,8 +708,6 @@ export class RsbWindowController {
     this.recoveryStabilityTimeout = null;
   }
 
-  // ── 崩溃恢复 ─────────────────────────────────────────────────────
-
   private onRendererReloadStarted(win: BrowserWindow): void {
     if (win !== this.winRef || win.isDestroyed()) return;
     const shouldRestore = this.visible || this.pendingOpen;
@@ -909,8 +752,6 @@ export class RsbWindowController {
     this.scheduleOpenFallback(replacement);
   }
 
-  // ── 销毁 ─────────────────────────────────────────────────────────
-
   private destroyCachedWindow(): void {
     const win = this.winRef;
     if (!win || win.isDestroyed()) {
@@ -935,8 +776,6 @@ export class RsbWindowController {
   private sendTabHandoffToAttachedHost(handoff?: RsbWindowTabHandoff): void {
     const channel = this.deps.tabHandoffChannel;
     const main = this.deps.getMainWindow();
-    // The detached renderer is the authoritative owner for this merge
-    // snapshot, even if main has already advanced to another session.
     const filtered = this.filterTabHandoffForCurrentContext(handoff, true);
     if (!channel || !main || main.isDestroyed() || !filtered) return;
     this.deps.sendToWindow(main, channel, filtered);
@@ -964,11 +803,6 @@ export class RsbWindowController {
   ): RsbWindowTabHandoff | null {
     if (!handoff) return null;
 
-    // The sender is already validated by the IPC boundary. During merge-back,
-    // keep the detached renderer's previous-session snapshot even when main
-    // has already advanced to another context. During detach, still require
-    // the main-owned snapshot to match main's current context. Never use a
-    // persistable snapshot as a DB replacement.
     const currentSessionId = this.lastContext?.available ? this.lastContext.sessionId : null;
     const snapshots = handoff.snapshots.filter(
       (snapshot) =>
@@ -978,13 +812,9 @@ export class RsbWindowController {
     return snapshots.length > 0 ? { snapshots } : null;
   }
 
-  // ── 命令路由辅助 ─────────────────────────────────────────────────
-
   private adoptHostSession(sessionId: string, retrying = false): void | Promise<void> {
     if (!sessionId) return;
     if (!retrying && this.lastContext?.available && this.lastContext.sessionId === sessionId) {
-      // 已经在目标宿主上。再钉一次会挡住之后的 setContext。
-      // 若 pin 还钉着别人，当前宿主的新请求要先把它拆掉。
       if (this.pinnedSessionId && this.pinnedSessionId !== sessionId) {
         this.replacePinnedSession(null);
       } else if (this.pinnedSessionId === sessionId) {
@@ -994,9 +824,6 @@ export class RsbWindowController {
     }
     if (this.pinnedSessionId !== sessionId) this.replacePinnedSession(sessionId);
     const cached = this.knownContexts.get(sessionId);
-    // Bot ownership can change while this session is not focused. In particular,
-    // a cached canonical session may have become history, and a null owner may
-    // have been sent before the renderer's Bot profiles finished loading.
     const needsFreshBotOwner = cached?.botOwner !== undefined && !!this.deps.resolveHostContext;
     if (cached && !needsFreshBotOwner) {
       this.applyAdoptedContext(cached);
@@ -1034,8 +861,6 @@ export class RsbWindowController {
   ): void {
     if (!resolved) {
       if (cached) {
-        // Draft sessions may not be in the DB yet. Keep their usable host
-        // context, but never publish an unverified cached Bot owner.
         this.applyAdoptedContext({ ...cached, botOwner: undefined });
         if (retryOnFailure) this.scheduleAdoptRetry(sessionId);
         else this.resetAdoptRetry();
@@ -1236,10 +1061,6 @@ export class RsbWindowController {
   private enqueueDeferredCommand(command: RsbWindowCommand): void {
     const hostSessionId = commandHostSessionId(command);
     const queue = this.deferredCommands.get(hostSessionId);
-    // Orca 既有优先规则:队列里已有 ensure-orca intent(带定位与否都算)时,
-    // 后到的**无定位** generic ensure 忽略 —— 它既是重复帧去重,也保护更具体
-    // 的旧 intent(focusWorkerSessionId / searchJump)不被稀释。判定止于最近的
-    // close 屏障(segmentAfterLastOrcaClose),不匹配屏障前的历史 ensure。
     if (
       command.type === 'ensure-orca-workers-tab' &&
       command.focusWorkerSessionId === undefined &&
@@ -1251,9 +1072,6 @@ export class RsbWindowController {
     ) {
       return;
     }
-    // 完全等价的重复登记只做**相邻**合并(幂等帧,如同一挂载路径的重复静默
-    // 登记必然连续到达)。隔着其他命令的等价帧不合并 —— 中间命令(如 close)
-    // 可能已改变重放语义。
     const serialized = JSON.stringify(command);
     if (queue && queue.length > 0 && JSON.stringify(queue[queue.length - 1]) === serialized) {
       return;
@@ -1263,10 +1081,6 @@ export class RsbWindowController {
       if (oldest) this.deferredCommands.delete(oldest);
     }
     let next = queue ?? [];
-    // open-turn-review 是同目标 last-write-wins 的载荷帧(同 session 的 review
-    // tab 是单例):同目标旧帧被新帧**取代**而不是并存 —— flush 后 renderer 对
-    // 命令是并发处理的,两帧同时在途时完成顺序不保证,旧载荷可能覆盖新载荷;
-    // 队列里同目标只留最新一帧,竞态源头即消失。
     if (command.type === 'open-turn-review') {
       next = next.filter(
         (queued) =>
@@ -1283,11 +1097,6 @@ export class RsbWindowController {
     this.deferredCommands.set(hostSessionId, next);
   }
 
-  /**
-   * 按入队顺序全量下发当前 context 会话的 deferred 队列。`isHostAlive` 逐条
-   * 复查目标存活:批量下发中途窗口可能被销毁,剩余命令放回队列头等待下一个
-   * host ready,不发往死窗口也不静默丢弃。
-   */
   private flushDeferredCommands(
     isHostAlive: () => boolean,
     send: (command: RsbWindowCommand) => void,
@@ -1349,7 +1158,6 @@ export class RsbWindowController {
 
   private broadcast(opts: { userClose?: boolean } = {}): void {
     const s = this.deps.settings.read();
-    // pendingOpen:窗口已创建但等待 presentation-ready,从调用方视角视为 open。
     this.deps.broadcastState({
       detached: s.detached,
       open: this.isOpen() || this.pendingOpen,

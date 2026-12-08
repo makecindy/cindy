@@ -1,5 +1,3 @@
-// A host-owned blob is readable only through the computer that listed it.
-// Cloud identities can instead supply a public photo that survives a host disconnect.
 import util from '@ohos.util';
 import url from '@ohos.url';
 import { BOT_AVATAR_MAX_BYTES, DEVICE_LINK_MEDIA_FETCH_CHANNEL, HomeDeviceSyncLimiter,
@@ -28,7 +26,6 @@ function imageData(bytes) {
   return 'data:' + mime + ';base64,' + new util.Base64Helper().encodeToStringSync(bytes);
 }
 
-// HTTP transport errors from NetworkKit and a peer link that is still opening.
 const transientAvatarErrors = new Set([2300006, 2300007, 2300018, 2300028, 2300052, 2300055, 2300056,
   'LINK_NOT_OPEN', 'INVOKE_TIMEOUT']);
 
@@ -72,11 +69,9 @@ export class CompanionAvatars {
     return '';
   }
   async readVisible(key, check, consumers) {
-    // Keep backoff outside the two download slots. Other visible photos can load meanwhile.
     for (const delay of [0, 1000, 3000]) {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
       try {
-        // The limiter releases its slot when the promise settles, including an offscreen skip.
         return await this.pool.run(async () => {
           if (![...consumers].some(onScreen => onScreen())) return '';
           return this.read(key, check);
