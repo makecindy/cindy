@@ -28,24 +28,40 @@ export default {
     await page.evaluate(() => document.fonts.ready);
     const trigger = page.locator('[data-perf-trigger] button').first();
     if (ui.case === 'opening-click') {
-      await trigger.click();
-      const target = page.locator('[role="option"][data-unified-anchor="model::openai::openai-model-1"]');
-      const point = await target.evaluate(row => {
-        const panel = row.closest('[data-morph-side]');
-        const transitions = panel.getAnimations({ subtree: true }).filter(a => a instanceof CSSTransition);
-        const fade = transitions.find(a => a.effect.target === panel && a.transitionProperty === 'opacity');
-        if (!fade) throw new Error('Expected an active opening transition');
-        for (const animation of transitions) {
-          animation.pause();
-          animation.currentTime = 85;
-        }
-        const rect = row.getBoundingClientRect();
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
-        if (!row.contains(document.elementFromPoint(x, y))) throw new Error('Model row is outside the visible menu');
-        for (const animation of transitions) animation.currentTime = 145;
-        return { x, y };
-      });
+      const point = await trigger.evaluate(button => new Promise((resolve, reject) => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => {
+          controller.abort();
+          reject(new Error('Model panel did not start its opening fade'));
+        }, 5000);
+        document.addEventListener('transitionrun', event => {
+          const panel = event.target;
+          if (!panel.matches('[data-morph-side][data-state="open"]') || event.propertyName !== 'opacity') return;
+          controller.abort();
+          clearTimeout(timeout);
+          try {
+            const transitions = panel.getAnimations({ subtree: true }).filter(a => a instanceof CSSTransition);
+            if (!transitions.some(a => a.effect.target === panel && a.transitionProperty === 'opacity')) {
+              throw new Error('Expected the opening fade to be active');
+            }
+            for (const animation of transitions) {
+              animation.pause();
+              animation.currentTime = 85;
+            }
+            const row = panel.querySelector('[role="option"][data-unified-anchor="model::openai::openai-model-1"]');
+            const rect = row.getBoundingClientRect();
+            const x = rect.left + rect.width / 2;
+            const y = rect.top + rect.height / 2;
+            if (!row.contains(document.elementFromPoint(x, y))) throw new Error('Model row is outside the visible menu');
+            for (const animation of transitions) animation.currentTime = 145;
+            if (!row.contains(document.elementFromPoint(x, y))) throw new Error('Model row moved away from the click');
+            resolve({ x, y });
+          } catch (error) {
+            reject(error);
+          }
+        }, { signal: controller.signal });
+        button.click();
+      }));
       await page.mouse.click(point.x, point.y);
       await trigger.getByText('GPT Model 1 Coding', { exact: true }).waitFor();
       await page.getByRole('listbox').waitFor({ state: 'hidden' });
