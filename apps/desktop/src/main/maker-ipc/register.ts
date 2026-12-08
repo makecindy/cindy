@@ -1,4 +1,5 @@
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { withScheduledModelDispatch } from '../remote-agent/controller/scheduledModelDispatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
@@ -1514,6 +1515,8 @@ import { verifyTaskActionReceiptRemotely } from './remoteTaskActionReceipt.js';
 import {
   installLocalAgentVisibleSessionHost,
   hasLocalAgentVisibleRuntime,
+  localAppToolPolicy,
+  localAgentPermissionMode,
   takeOverLocalAgentVisibleSession,
 } from '../local-agent/visibleSessions.js';
 import { resolveLocalAgentClaudeSessionId } from '../local-agent/runtime.js';
@@ -1941,6 +1944,7 @@ import {
 } from './uiLanguageErrorNote.js';
 import {
   assertResolveInteractionOrigin,
+  completeSharedProviderTrustDecision,
   isPluginSetupInteractionDecision,
 } from './interactionResolveOrigin.js';
 import {
@@ -8804,16 +8808,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const win = BrowserWindow.fromWebContents((event as IpcMainInvokeEvent).sender);
       if (!win || win.isDestroyed()) return false;
       const url = new URL(destination);
-      const result = await dialog.showMessageBox(win, {
-        type: 'question',
-        message: t('settings.providers.import.local.confirmDestination'),
+      const message = t('settings.providers.import.local.confirmDestination');
+      return confirmInWindow(win, {
+        title: message,
+        message,
         detail: url.pathname === '/' ? url.origin : `${url.origin}\n\n${url.href}`,
-        buttons: [t('commonUi.confirmDialog.cancel'), t('settings.providers.import.local.useSavedCredential')],
-        cancelId: 0,
-        defaultId: 0,
-        noLink: true,
+        confirmText: t('settings.providers.import.local.useSavedCredential'),
+        cancelText: t('commonUi.confirmDialog.cancel'),
       });
-      return result.response === 1;
     },
     assertTrustedSender: (event) => {
       if (!isCloudManagementInvocation(event)) assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
@@ -9752,12 +9754,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await takeOverLocalAgentVisibleSession(sessionId);
   }
 
-  async function assertReviewSettingsUnlocked(sessionId: string, sendLockHeld = false): Promise<void> {
+  async function assertTaskSettingsEditable(sessionId: string): Promise<void> {
     const source = await readSessionSource(sessionId);
     if (source === 'plugin-page') throwIpcError('UNSUPPORTED_CAPABILITY', 'Page tasks do not have Agent settings');
     if (source === 'review') {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
     }
+  }
+
+  async function assertPermissionSettingsEditable(sessionId: string): Promise<void> {
+    await assertTaskSettingsEditable(sessionId);
+    if (hasLocalAgentVisibleRuntime(sessionId)) throwIpcError('PRECONDITION_FAILED', t('localAgent.permissionsManaged'));
+  }
+
+  async function assertReviewSettingsUnlocked(sessionId: string, sendLockHeld = false): Promise<void> {
+    await assertTaskSettingsEditable(sessionId);
     await takeOverLocalAgentVisibleSession(sessionId, sendLockHeld);
   }
 
@@ -10617,6 +10628,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throwIpcError('PRECONDITION_FAILED', t('localAgent.authorizationRequired'));
     };
     return {
+      released: (id) => {
+        if (localAppOwner === activeOwnerScopeKey()) broadcastSessionPatched(id, { localAppToolPolicy: null });
+      },
       open: (opts) =>
         withSendToSessionLock(opts.id!, async () => {
           assertLocalAppOwner();
@@ -17337,18 +17351,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : mode === 'auto'
               ? { title: 'pluginTaskWriteAccess.autoTitle', message: 'pluginTaskWriteAccess.autoMessage', detail: cfg ? 'pluginTaskWriteAccess.autoDetail' : 'pluginTaskWriteAccess.autoTaskDetail' }
               : { title: 'pluginTaskWriteAccess.title', message: 'pluginTaskWriteAccess.message', detail: cfg ? 'pluginTaskWriteAccess.detail' : 'pluginTaskWriteAccess.taskDetail' };
-          const result = request.mobilePageId ? { response: await showMobilePluginTaskPermission(pluginId, request.mobilePageId, {
-            title: t(copy.title),
-            message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
-            detail: `${task.title}\n\n${t(copy.detail)}`,
-            allow: t('pluginTaskWriteAccess.allow'), cancel: t('pluginTaskWriteAccess.cancel'),
-          }) ? 0 : 1 } : await dialog.showMessageBox({
-            type: mode === 'bypassPermissions' ? 'warning' : 'question', title: t(copy.title),
-            message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
-            detail: t(copy.detail),
-            buttons: [t('pluginTaskWriteAccess.allow'), t('pluginTaskWriteAccess.cancel')], defaultId: 1, cancelId: 1,
-          });
-          if (result.response !== 0) return { granted: false };
+          const approved = request.mobilePageId
+            ? await showMobilePluginTaskPermission(pluginId, request.mobilePageId, {
+                title: t(copy.title),
+                message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
+                detail: `${task.title}\n\n${t(copy.detail)}`,
+                allow: t('pluginTaskWriteAccess.allow'),
+                cancel: t('pluginTaskWriteAccess.cancel'),
+              })
+            : await confirmInWindow(getDeepLinkMainWindow(), {
+                title: t(copy.title),
+                message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
+                detail: t(copy.detail),
+                confirmText: t('pluginTaskWriteAccess.allow'),
+                cancelText: t('pluginTaskWriteAccess.cancel'),
+                confirmVariant: mode === 'bypassPermissions' ? 'destructive' : 'default',
+                bringToFront: true,
+              });
+          if (!approved) return { granted: false };
           return await withBotPermissionChange(task.taskId, () => withSessionPermissionChange(task.taskId, () => service.completeOperation(() => withSessionRestartLock(task.taskId, async () => {
             assertRequestCurrent();
             if (snapshot !== getCurrentDbClientSnapshot() || before !== JSON.stringify(getPluginTaskDefaults(pluginId))) throw new PluginTaskError('PERMISSION_DENIED', 'Account or permission settings changed');
@@ -17545,10 +17565,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (request.mobilePageId) {
             allowed = await showMobilePluginTaskPermission(pluginId, request.mobilePageId, presentation);
           } else {
-            const window = getDeepLinkMainWindow();
-            const options = { type: 'question' as const, title: presentation.title, message: presentation.message,
-              detail: presentation.detail, buttons: [presentation.allow, presentation.cancel], defaultId: 1, cancelId: 1 };
-            allowed = (window && !window.isDestroyed() ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options)).response === 0;
+            allowed = await confirmInWindow(getDeepLinkMainWindow(), {
+              title: presentation.title,
+              message: presentation.message,
+              detail: presentation.detail,
+              confirmText: presentation.allow,
+              cancelText: presentation.cancel,
+              bringToFront: true,
+            });
           }
           if (!allowed) return { granted: false };
           assertRequestCurrent();
@@ -17659,22 +17683,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     resolve: (requestId, decision) => resolvePendingInteraction(requestId, decision as InteractionDecision),
     confirmAllow: async ({ ghostId, companion, detail }) => {
       if (!detail.allowHere) return false;
-      const window = getDeepLinkMainWindow();
       const plugin = getInstalledGhostName(ghostId) ?? ghostId;
       const fill = (key: string, values: Record<string, string>) =>
         Object.entries(values).reduce((value, [name, replacement]) => value.replaceAll(`{{${name}}}`, replacement), t(key));
       const body = detail.kind === 'plan' ? detail.plan : detail.preview;
-      const options = {
-        type: 'question' as const,
+      return confirmInWindow(getDeepLinkMainWindow(), {
         title: t('pluginCompanionAnswer.title'),
         message: detail.kind === 'plan'
           ? fill('pluginCompanionAnswer.planMessage', { companion })
           : fill(`pluginCompanionAnswer.permissionMessage.${detail.action}`, { companion, tool: detail.subject ?? detail.tool }),
         detail: `${body}\n\n${fill('pluginCompanionAnswer.source', { plugin })}`,
-        buttons: [t('pluginCompanionAnswer.allow'), t('pluginCompanionAnswer.cancel')], defaultId: 1, cancelId: 1,
-      };
-      const result = window && !window.isDestroyed() ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
-      return result.response === 0;
+        confirmText: t('pluginCompanionAnswer.allow'),
+        cancelText: t('pluginCompanionAnswer.cancel'),
+        bringToFront: true,
+      });
     },
     remote: {
       devices: () => {
@@ -20422,9 +20444,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : readProviderGroupBinding(sessionId)
           ? 'provider-group'
           : null;
+      const toolPolicy = localAppToolPolicy(sessionId);
       return {
         ...activity,
-        permissionMode: meta?.permissionMode,
+        permissionMode: toolPolicy ? localAgentPermissionMode : meta?.permissionMode,
+        ...(toolPolicy && { localAppToolPolicy: toolPolicy }),
         turnGeneration: turnControl?.turnGeneration ?? null,
         gracefulStopState: turnControl?.gracefulStopState ?? 'none',
         runtimeGeneration: profiles.control.generation,
@@ -25701,6 +25725,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (pendingInteractionResolvers.get(requestId) !== pendingQuestion) return { accepted: false };
         if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, decision]);
       }
+      if (
+        !(await completeSharedProviderTrustDecision({
+          requestId,
+          decision: normalizedDecision,
+          sharedTask: Boolean(sharedTask),
+          assertTrustedLocalRenderer: () => assertTrustedAppRendererEvent(event),
+          getPending: () => pendingInteractionResolvers.get(requestId),
+          isExecutionPaused: (sessionId) => agentInputCoordinatorHolder?.isExecutionPaused(sessionId) === true,
+        }))
+      ) {
+        return { accepted: false };
+      }
       if (resolvePendingInteraction(requestId, normalizedDecision as InteractionDecision)) {
         return { accepted: true };
       }
@@ -26096,7 +26132,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function commitSessionPermissionMode(sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) {
     return commitSessionPermissionModeWith({
-      maker, assertReviewSettingsUnlocked, broadcastSessionPatched, syncBotLinkedLanePermissions,
+      maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
       markRemoteSettingPersistedInsideHandler, log,
     }, sessionId, mode, remote, beforeMutation);
   }
@@ -26113,7 +26149,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   );
 
   const handleSetSessionPlanMode = createSetSessionPlanMode({
-    maker, assertReviewSettingsUnlocked, persistSessionFields, markRemoteSettingPersistedInsideHandler, log,
+    maker, assertPermissionSettingsEditable, persistSessionFields, markRemoteSettingPersistedInsideHandler, log,
   });
   ipcMain.handle(
     MAKER_INVOKE.SET_PLAN_MODE,
