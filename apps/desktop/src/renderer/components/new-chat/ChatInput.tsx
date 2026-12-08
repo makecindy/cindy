@@ -5039,7 +5039,7 @@ export function ChatInput({
             historyIndexRef.current = -1;
             hydratedHistoryDocumentRef.current = null;
             draftRef.current = null;
-            if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+            if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
             if (makeResult.kind === 'preflight') {
               const {
                 agentKind,
@@ -5116,7 +5116,7 @@ export function ChatInput({
                 { silent: true },
               );
             } else {
-              clearComposerDraft(sourceStorageKey);
+              clearComposerDraft(sourceStorageKey, { reason: 'sent' });
             }
           }
           return;
@@ -5275,11 +5275,11 @@ export function ChatInput({
                 hydratedHistoryDocumentRef.current = null;
                 draftRef.current = null;
               }
-              if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+              if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
               return;
             }
             if (!options?.preserveNewerContent || !sourceStorageKey) {
-              if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+              if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
               return;
             }
             const currentDraft = getComposerDraft(sourceStorageKey);
@@ -5382,7 +5382,7 @@ export function ChatInput({
           historyIndexRef.current = -1;
           hydratedHistoryDocumentRef.current = null;
           draftRef.current = null;
-          if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+          if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
         };
         let optimisticComposerRestored = false;
         const immediateRestoreClientId =

@@ -3986,7 +3986,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             attachments: rehomedAttachments ?? [],
             browserComments: rehomedComments,
           });
-          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
           attachmentState.clearFiles();
         }
         setAlternateModel(null);
@@ -5492,7 +5492,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 if (followup) saveComposerDraft(recoveredKey, followup);
                 restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
                 if (!remoteDeviceId) setDraftPermissionOverride(recoveredKey, enginePermissionMode);
-                clearComposerDraftAndNotify(presetSessionId);
+                clearComposerDraftAndNotify(presetSessionId, { reason: 'sent' });
                 patchDraft({
                   workingDir: targetDraft.workingDir,
                   explicitNoProject: targetDraft.explicitNoProject,
@@ -5528,7 +5528,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             const stillOnSubmittingPage =
               submittingPage !== null && activeDraftPage.current === submittingPage;
             if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
             }
             if (stillOnSubmittingPage) {
               attachmentState.clearFiles();
@@ -5863,7 +5863,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 if (followup) saveComposerDraft(recoveredKey, followup);
                 restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
                 setDraftPermissionOverride(recoveredKey, enginePermissionMode);
-                clearComposerDraftAndNotify(sessionId);
+                clearComposerDraftAndNotify(sessionId, { reason: 'sent' });
                 patchDraft({
                   workingDir: targetDraft.workingDir,
                   explicitNoProject: targetDraft.explicitNoProject,
@@ -5901,7 +5901,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             const stillOnSubmittingPage =
               submittingPage !== null && activeDraftPage.current === submittingPage;
             if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
             }
             if (stillOnSubmittingPage) {
               attachmentState.clearFiles();
@@ -6016,7 +6016,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             clearSessionStarting(newSession.id);
           };
           const handOffAndNavigate = () => {
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
             attachmentState.clearFiles();
             setAlternateModel(null);
             resetDraftWorkspaceAfterSend();
@@ -6650,7 +6650,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 const followup = getComposerDraft(presetSessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
                 restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
-                clearComposerDraftAndNotify(presetSessionId);
+                clearComposerDraftAndNotify(presetSessionId, { reason: 'sent' });
                 patchDraft({
                   workingDir: targetDraft.workingDir, explicitNoProject: targetDraft.explicitNoProject,
                   deviceLinkDeviceId: targetDraft.deviceLinkDeviceId, deviceLinkDeviceName: targetDraft.deviceLinkDeviceName,
@@ -6672,7 +6672,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             };
             const stillOnSubmittingPage = submittingPage !== null && activeDraftPage.current === submittingPage;
             if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
             }
             if (stillOnSubmittingPage) {
               attachmentState.clearFiles();
@@ -7017,7 +7017,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
             const preNavBrowserComments = preNavDraft?.browserComments ?? [];
             navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
             attachmentState.clearFiles();
             setAlternateModel(null);
             resetDraftWorkspaceAfterSend();
@@ -7348,7 +7348,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 const followup = getComposerDraft(sessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
                 restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
-                clearComposerDraftAndNotify(sessionId);
+                clearComposerDraftAndNotify(sessionId, { reason: 'sent' });
                 patchDraft({
                   workingDir: targetDraft.workingDir,
                   explicitNoProject: targetDraft.explicitNoProject,
@@ -7390,7 +7390,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             const stillOnSubmittingPage =
               submittingPage !== null && activeDraftPage.current === submittingPage;
             if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
             }
             if (stillOnSubmittingPage) {
               attachmentState.clearFiles();
@@ -7585,7 +7585,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             });
           };
           const handOffDraftToSession = () => {
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
             attachmentState.clearFiles();
             setAlternateModel(null);
             resetDraftWorkspaceAfterSend();
@@ -8312,7 +8312,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             } catch {
             }
           })();
-          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
           setAlternateModel(null);
           resetDraftWorkspaceAfterSend();
           navigate(`/cc-agent/${remoteSessionId}`, { replace: true });
@@ -8471,7 +8471,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           throw err;
         }
         makerChatStore.autoNameSession(newSession.id, objective, capabilityAgentKind);
-        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY);
+        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
         setAlternateModel(null);
         resetDraftWorkspaceAfterSend();
         navigate(`/cc-agent/${newSession.id}`, {

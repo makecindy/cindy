@@ -3116,7 +3116,7 @@ describe('local plugin engine worktree submission', () => {
       created.id, 'Read marker.txt', syntheticPluginEngine.modelId, '', 'default',
       '/fixture/repo/.cindy-worktrees/creator', [], [], expect.any(Object),
     );
-    expect(result.clearDraft).toHaveBeenCalledOnce();
+    expect(result.clearDraft).toHaveBeenCalledExactlyOnceWith('fixture', { reason: 'sent' });
     expect(result.environment.rememberCreatedWorkspace).toHaveBeenCalledOnce();
     expect(result.environment.navigate).toHaveBeenCalledWith(`/cc-agent/${created.id}`, expect.any(Object));
   });

@@ -3614,7 +3614,7 @@ function CCAgentSessionContent({
             throw enableErr;
           }
           if (composerDraftKey && companionLaunchContext?.initialDraft) {
-            clearComposerDraftAndNotify(composerDraftKey);
+            clearComposerDraftAndNotify(composerDraftKey, { reason: 'sent' });
           }
           void sessionsStore.forceRefresh('active');
           if (!isCompactRail) {
@@ -4251,7 +4251,7 @@ function CCAgentSessionContent({
           return false;
         }
         updateSucceeded = true;
-        clearComposerDraftAndNotify(edit.draftKey);
+        clearComposerDraftAndNotify(edit.draftKey, { reason: 'sent' });
         if (!isCurrentQueueComposerEdit(edit)) return true;
         attachmentState.clearFiles();
         queueComposerEditRef.current = null;

@@ -533,7 +533,7 @@ export async function resumePersistedRemoteCreation(
         attachments: files ?? [],
         browserComments: [],
       });
-      clearDraftAndNotify(record.sessionId);
+      clearDraftAndNotify(record.sessionId, { reason: 'sent' });
       const restoreWorkingDir = record.worktree?.workingDir ?? effectiveCreateArgs.workingDir ?? '';
       if (record.worktree?.enabled && restoreWorkingDir) {
         setProjectWorktreePreference(restoreWorkingDir, true);

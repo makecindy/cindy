@@ -188,7 +188,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     if (!childId) {
       const currentPending = cancelPendingSideChat(ctx.tabId);
       if (currentPending) {
-        if (currentPending.hasTransferredAttachments) clearDraft(currentPending.draftKey);
+        if (currentPending.hasTransferredAttachments) clearDraft(currentPending.draftKey, { reason: 'sent' });
         else discardDraft(currentPending.draftKey);
         removePendingSideChat(ctx.tabId);
       }
