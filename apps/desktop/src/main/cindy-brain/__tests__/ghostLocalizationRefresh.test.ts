@@ -7,6 +7,7 @@ import { hasPluginHostToolGroupApproval } from '../taskCapability.js';
 import {
   ghostAppContextLanguages,
   ghostAppContextOrganization,
+  ghostAppContextSessionUser,
   ghostInstallApprovalToken,
   type GhostAppContextOrganization,
   type InstalledGhost,
@@ -147,7 +148,7 @@ function appContextFor(options: {
   const user = options.user === undefined ? ORG_USER : options.user;
   return appContextCallbacks({
     CURRENT_CINDY_REGION: 'global', getResolvedMainLocale: () => 'en',
-    ghostAppContextLanguages, ghostAppContextOrganization,
+    ghostAppContextLanguages, ghostAppContextOrganization, ghostAppContextSessionUser,
     isAppSessionBoundaryPending: () => options.boundaryPending ?? false,
     getAuthState: () => ({ isAuthenticated: options.isAuthenticated ?? true, user }),
     getActiveAppSession: () => options.session ?? { mode: 'cloud', dataOwnerId: 'membership-org' },

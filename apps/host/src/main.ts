@@ -317,7 +317,7 @@ import { createHostMcpDuplicateChoices } from './agent/mcp-duplicate-choices.js'
 import { toolAutoReviewAction } from '@cindy/maker-core';
 import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { getGhostCard, listGhostCardsBySession } from '../../desktop/src/main/cindy-brain/cardStoreDb.js';
-import { ghostAppContextLocale, ghostAppContextOrganization } from '../../desktop/src/shared/ghost.js';
+import { ghostAppContextLocale, ghostAppContextOrganization, ghostAppContextSessionUser } from '../../desktop/src/shared/ghost.js';
 import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { listActiveSessions, listRunningSessions } from './sessions.mjs';
 import {
@@ -829,7 +829,11 @@ function adoptAccountRead({ authEpoch: epoch, sequence, ...user }: HostAccountRe
 let accountUser: AccountUser | null = null;
 
 function hostAppContextUser(): AccountUser | null {
-  return !isAppSessionBoundaryPending() && account.authenticated ? accountUser : null;
+  return ghostAppContextSessionUser({
+    user: account.authenticated ? accountUser : null,
+    boundaryPending: isAppSessionBoundaryPending(),
+    session: getActiveAppSession(),
+  });
 }
 
 let currentSessionToken: string | null = null;

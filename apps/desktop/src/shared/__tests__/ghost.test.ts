@@ -120,6 +120,7 @@ import {
   ghostAppContextLocale,
   ghostAppContextLanguages,
   ghostAppContextOrganization,
+  ghostAppContextSessionUser,
   ghostContentKeys,
   getApprovedGhostHostUi,
   ghostRequiresCindyAccount,
@@ -795,6 +796,21 @@ describe('ghost · 清单校验', () => {
     ['组织 id 超长', { membershipKind: 'org', orgId: 'o'.repeat(129) }],
   ] as const)('app-context 在%s时不带 organization', (_label, user) => {
     expect(ghostAppContextOrganization(user)).toEqual({});
+  });
+
+  it('app-context 的身份只在登录态与当前数据归属一致的云端会话下成立', () => {
+    const user = { id: 'membership-org', membershipKind: 'org', orgId: 'org-1' };
+    const owned = { mode: 'cloud', dataOwnerId: 'membership-org' };
+    expect(ghostAppContextSessionUser({ user, boundaryPending: false, session: owned })).toBe(user);
+    for (const [label, input] of [
+      ['未登录', { user: null, boundaryPending: false, session: owned }],
+      ['账号切换未落定', { user, boundaryPending: true, session: owned }],
+      ['会话已退出但登录态还留着旧用户', { user, boundaryPending: false, session: { mode: 'signed-out', dataOwnerId: null } }],
+      ['本地模式', { user, boundaryPending: false, session: { mode: 'local', dataOwnerId: 'membership-org' } }],
+      ['数据仍归属上一个身份', { user, boundaryPending: false, session: { mode: 'cloud', dataOwnerId: 'membership-personal' } }],
+    ] as const) {
+      expect([label, ghostAppContextSessionUser(input)]).toEqual([label, null]);
+    }
   });
 
   it('locale 资源按稳定 tool name 合并;翻译可部分提供、缺译回退原文,错位仍拒', () => {

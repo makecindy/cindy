@@ -2753,6 +2753,15 @@ export function ghostAppContextOrganization(
   return { organization: { id } };
 }
 
+export function ghostAppContextSessionUser<T extends { id: string }>(input: {
+  user: T | null | undefined;
+  boundaryPending: boolean;
+  session: { mode: string; dataOwnerId: string | null };
+}): T | null {
+  if (input.boundaryPending || !input.user) return null;
+  return input.session.mode === 'cloud' && input.session.dataOwnerId === input.user.id ? input.user : null;
+}
+
 export function withGhostResolvedLocale(
   manifest: GhostManifest,
   locale: string | undefined | null,

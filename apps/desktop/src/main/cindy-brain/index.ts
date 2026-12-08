@@ -360,6 +360,7 @@ import {
   isGhostInstallApprovalToken,
   ghostAppContextLanguages,
   ghostAppContextOrganization,
+  ghostAppContextSessionUser,
   unreviewedGhostPermissionItems,
   ghostWebviewEntryPaths,
   ghostRequiresCindyAccount,
@@ -1075,12 +1076,12 @@ function sendGhostTrustedWindowPush(
 }
 
 function currentGhostAppContextUser() {
-  if (isAppSessionBoundaryPending()) return null;
   const state = getAuthState();
-  const user = state.isAuthenticated ? state.user : null;
-  if (!user) return null;
-  const session = getActiveAppSession();
-  return session.mode === 'cloud' && session.dataOwnerId === user.id ? user : null;
+  return ghostAppContextSessionUser({
+    user: state.isAuthenticated ? state.user : null,
+    boundaryPending: isAppSessionBoundaryPending(),
+    session: getActiveAppSession(),
+  });
 }
 
 function currentGhostAppContext() {
