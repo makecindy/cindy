@@ -94,7 +94,13 @@ function normalizeCollectionRows(collectionId: string, rawRows: unknown): Hosted
   return out;
 }
 
-function normalizeChatRoster(raw: unknown): ChatRoster | null {
+export function clearCoveredChatFailure(row: HostedRemoteCollectionItem, through: number): HostedRemoteCollectionItem {
+  if (row.item.display.teammateActivity?.phase !== 'error' || !row.failureAt || row.failureAt > through) return row;
+  const { failureAt: _failureAt, ...cleared } = row;
+  return { ...cleared, item: { ...row.item, display: { ...row.item.display, teammateActivity: { phase: 'idle' } } } };
+}
+
+function normalizeChatRoster(raw: unknown, errorRead?: Record<string, number>): ChatRoster | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const roster = raw as Partial<ChatRoster>;
   if (!Array.isArray(roster.items) || !Array.isArray(roster.ids)) return null;
@@ -108,13 +114,16 @@ function normalizeChatRoster(raw: unknown): ChatRoster | null {
         ...(typeof member.avatarUrl === 'string' && member.avatarUrl.startsWith('https://') ? { avatarUrl: member.avatarUrl.slice(0, 8192) } : {}),
         avatarColor: typeof member.avatarColor === 'string' ? member.avatarColor.slice(0, 64) : '' }];
     }) : undefined;
-    return [{ key: `chat:${item.ref.id}`, host: { deviceId: '', deviceName: '' }, item, groupMembers,
+    return [clearCoveredChatFailure({ key: `chat:${item.ref.id}`, host: { deviceId: '', deviceName: '' }, item, groupMembers,
+      ...(item.display.teammateActivity?.phase === 'error' && Number.isSafeInteger(row.failureAt) && row.failureAt! > 0
+        ? { failureAt: row.failureAt } : {}),
       ...(row.chatUnread && Number.isInteger(row.chatUnread.count) && row.chatUnread.count >= 0
         && typeof row.chatUnread.mentioned === 'boolean' && Number.isInteger(row.chatUnread.threadCount)
         && row.chatUnread.threadCount >= 0 && row.chatUnread.threadCount <= row.chatUnread.count
         && typeof row.chatUnread.threadMentioned === 'boolean'
         ? { chatUnread: { count: Math.min(row.chatUnread.count, 999), mentioned: row.chatUnread.mentioned, threadCount: Math.min(row.chatUnread.threadCount, 999), threadMentioned: row.chatUnread.threadMentioned } } : {}),
-      ...(validSequence(row.lastReplySequence) ? { lastReplySequence: row.lastReplySequence } : {}) }];
+      ...(validSequence(row.lastReplySequence) ? { lastReplySequence: row.lastReplySequence } : {}) },
+    errorRead?.[remoteResourceReadKey('', item.ref.id)] ?? 0)];
   });
   return { items, ids: [...new Set(roster.ids.filter(id => typeof id === 'string' && id.length <= 160))].slice(-2000) };
 }
@@ -177,7 +186,7 @@ function normalize(raw: unknown): Snapshot {
     if (key.length <= 600 && typeof at === 'number' && Number.isFinite(at) && at > 0) out.errorRead![key] = Math.floor(at);
   }
   if (value.chatRosters && typeof value.chatRosters === 'object') for (const realm of ['cn', 'global']) {
-    const roster = normalizeChatRoster(value.chatRosters[realm]);
+    const roster = normalizeChatRoster(value.chatRosters[realm], out.errorRead);
     if (roster) (out.chatRosters ??= {})[realm] = roster;
   }
   return out;
@@ -458,7 +467,7 @@ export const readCachedChatRoster = async (userId: string, realm: string): Promi
   (await readRemoteResourceSnapshot(userId)).chatRosters?.[realm] ?? null;
 export const cacheChatRoster = (userId: string, realm: string, items: HostedRemoteCollectionItem[], ids: Iterable<string>) => update(userId, s => {
   if (realm !== 'cn' && realm !== 'global') return false;
-  const next = normalizeChatRoster({ items, ids: [...ids] });
+  const next = normalizeChatRoster({ items, ids: [...ids] }, s.errorRead);
   if (!next) return false;
   const prev = s.chatRosters?.[realm];
   if (prev && jsonValuesEqual(prev, next)) return false;
@@ -549,9 +558,10 @@ export const markRemoteResourceErrorRead = (userId: string, deviceId: string, re
     for (const [realm, roster] of Object.entries(s.chatRosters)) {
       let updated = false;
       const items = roster.items.map(row => {
-        if (row.item.ref.id !== resourceId || row.item.display.teammateActivity?.phase !== 'error') return row;
-        updated = true;
-        return { ...row, item: { ...row.item, display: { ...row.item.display, teammateActivity: { phase: 'idle' } } } };
+        if (row.item.ref.id !== resourceId) return row;
+        const next = clearCoveredChatFailure(row, nextAt);
+        updated ||= next !== row;
+        return next;
       });
       if (updated) {
         s.chatRosters[realm] = { ...roster, items };
@@ -563,6 +573,9 @@ export const markRemoteResourceErrorRead = (userId: string, deviceId: string, re
 });
 export function peekRemoteResourceErrorReadAt(userId: string, deviceId: string, resourceId: string): number {
   return snapshots.get(userId)?.errorRead?.[remoteResourceReadKey(deviceId, resourceId)] ?? 0;
+}
+export function peekRemoteResourceReadSequence(userId: string, deviceId: string, resourceId: string): string {
+  return snapshots.get(userId)?.readSequences?.[remoteResourceReadKey(deviceId, resourceId)] ?? '0';
 }
 export function peekRemoteResourceReadAt(userId: string, deviceId: string, resourceId: string): number | null | undefined {
   const snapshot = snapshots.get(userId);

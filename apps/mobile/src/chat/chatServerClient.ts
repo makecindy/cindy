@@ -285,7 +285,9 @@ function chatRowPreview(last: ChatMessage, room: ChatRoom, members: ChatMember[]
   return { fallback: line(DEFAULT_LOCALE), translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, line(lng)])) };
 }
 
-export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfId?: string, activity?: TeammateActivity, mainChat?: readonly ChatMessage[]): HostedRemoteCollectionItem {
+export type ChatRosterActivity = TeammateActivity & { failureAt?: number };
+
+export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfId?: string, activity?: ChatRosterActivity, mainChat?: readonly ChatMessage[]): HostedRemoteCollectionItem {
   const snapshot = serverSnapshot && selfId ? chatShownSnapshot(serverSnapshot, selfId) : serverSnapshot;
   const members = snapshot?.members.filter(member => member.state === 'joined') ?? [];
   const last = botGroupListMessage(snapshot?.messages ?? [])
@@ -299,13 +301,14 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
     translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })])),
   } : 'External') : undefined;
   return { key: `chat:${room.id}`, host: { deviceId: '', deviceName: '' },
+    ...(activity?.failureAt ? { failureAt: activity.failureAt } : {}),
     lastReplySequence: snapshot && selfId ? chatLastReplySequence(snapshot.messages, selfId) : undefined,
     chatUnread: snapshot?.reads && selfId ? chatUnread(snapshot, selfId) : undefined,
     groupMembers: snapshot ? members.map(member => chatMemberIdentity(member, ownerMembers, selfId)) : undefined, item: {
     ref: { collectionId: 'bot-groups', kind: 'bot-group', id: room.id },
     revision: String(room.head ?? room.revision), display: { title: room.name,
       subtitle,
-      ...(activity ? { teammateActivity: activity } : {}),
+      ...(activity ? { teammateActivity: { phase: activity.phase } } : {}),
       ...(snapshot ? { preview } : {}),
       ...(externalBadge ? { badges: [{ tone: 'external', label: externalBadge, accessibilityLabel: externalBadge }] } : {}),
       timestamp: botGroupActivityAt({ createdAt: Date.parse(room.created_at), lastMessage: last ? { createdAt: Date.parse(last.createdAt) } : null }),
@@ -834,7 +837,6 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   }
   const threadFailures = new Map<string, { attempts: number; at: number }>();
   const rowMainChats = new Map<string, Promise<ChatMessage[]>>();
-  const latestFailures = new Map<string, number>();
   const retryDelays = [30_000, 60_000, 120_000, 240_000, 480_000];
   let historyCache: Promise<ChatHistory> | undefined;
   const cache = () => openHistory ? historyCache ??= identity().then(openHistory).catch(error => { historyCache = undefined; throw error; }) : undefined;
@@ -1249,10 +1251,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       return entry;
     },
-    latestFailureAt(roomId: string): number {
-      return latestFailures.get(chatId(roomId)) ?? 0;
-    },
-    async rosterActivity(roomId: string, snapshot: ChatSnapshot, selfId?: string, errorReadAt?: number): Promise<TeammateActivity | undefined> {
+    async rosterActivity(roomId: string, snapshot: ChatSnapshot, selfId?: string, errorReadAt?: number): Promise<ChatRosterActivity | undefined> {
       const room = chatId(roomId);
       const results = await Promise.allSettled([
         request<ChatExecution[]>(`/conversations/${room}/executions`),
@@ -1281,12 +1280,9 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           { isSelfRequested: Boolean(self) && requesterId === self, maskOwnerId, selfId: self },
         );
       };
-      const latestFailureAt = snapshot.room.archived ? 0 : latestRelevantBotGroupFailureAt({
-        executions: answerable, plans, lastMessageAt, isOwnFailure,
-      });
-      if (latestFailureAt > 0) latestFailures.set(room, latestFailureAt);
-      else latestFailures.delete(room);
-      return teammateChatActivity({ executions: answerable, plans, archived: snapshot.room.archived, lastMessageAt, lastReadAt: errorReadAt, isOwnFailure });
+      const input = { executions: answerable, plans, archived: snapshot.room.archived, lastMessageAt, lastReadAt: errorReadAt, isOwnFailure };
+      const activity = teammateChatActivity(input);
+      return activity.phase === 'error' ? { ...activity, failureAt: latestRelevantBotGroupFailureAt(input) } : activity;
     },
     async snapshot(roomId: string, metadata = false): Promise<ChatSnapshot> {
       const stored = await cache();

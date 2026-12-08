@@ -205,6 +205,51 @@ describe('opening a group the account already knows', () => {
     expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(Date.parse(updatedAt));
     expect(activity()).toBe('idle');
   });
+  it('keeps a newer group failure unread when the delayed local read echoes after returning to the roster', async () => {
+    const socket = sockets();
+    const firstFailureAt = '2026-10-10T00:00:00Z';
+    const secondFailureAt = '2026-10-10T00:00:10Z';
+    const message = { id: self, seq: '2', authorId: id, author: { kind: 'human', name: 'Other' },
+      content: [{ type: 'text', text: 'hello' }], createdAt: '2026-10-09T10:00:00Z', deleted: false, threadRootId: null };
+    let failureAt = firstFailureAt;
+    let readSequence = '1';
+    const started = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.endsWith('/executions')) return [{ id, source_message_id: self, bot_id: id, requester_id: self,
+        status: 'failed', updated_at: failureAt }];
+      if (path.endsWith('/read')) {
+        started.resolve();
+        await released.promise;
+        return { readSeq: options.body.readSeq, following: false, muted: false };
+      }
+      if (path.includes('/messages?')) return [message];
+      const result = await original(path, options);
+      return path.endsWith('/snapshot') ? { ...result, messages: [message], reads: [{ thread_key: 'main', read_seq: readSequence }] } : result;
+    });
+    showChat = true;
+    await render();
+    let pending: Promise<void> | undefined;
+    try {
+      await act(async () => { pending = chat.markRead!([message.id]); await started.promise; });
+      expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(Date.parse(firstFailureAt));
+      failureAt = secondFailureAt;
+      showChat = false;
+      await render();
+      await socket.frame({ type: 'ready', actorId: self });
+      const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+      expect(activity()).toBe('error');
+      readSequence = '2';
+      await socket.frame({ type: 'changes', scope: `actor:${self}`, cursor: '2',
+        changes: [{ type: 'read.changed', entityId: id, data: { readSeq: '2', threadRootId: null, following: false, muted: false } }] });
+      expect(peekRemoteResourceErrorReadAt('owner', '', id)).toBe(Date.parse(firstFailureAt));
+      expect(activity()).toBe('error');
+    } finally {
+      released.resolve();
+      await act(async () => { await pending; });
+    }
+  });
   it('keeps participation and refreshes links after editing a reply found only by backfill', async () => {
     const socket = sockets();
     const rootId = '00000000-0000-4000-8000-000000000017';

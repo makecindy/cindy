@@ -281,7 +281,7 @@ describe('group list activity', () => {
     expect(await client.rosterActivity(id(1), snapshot(), id(11))).toEqual({ phase: 'idle' });
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/plans?ids=${id(40)}`);
     executions = [failed, { ...failed, plan_id: id(41) }];
-    expect(await client.rosterActivity(id(1), snapshot(), id(11))).toEqual({ phase: 'error' });
+    expect(await client.rosterActivity(id(1), snapshot(), id(11))).toMatchObject({ phase: 'error', failureAt: expect.any(Number) });
     planStatus = 'waiting';
     expect(await client.rosterActivity(id(1), snapshot(), id(11))).toEqual({ phase: 'needs-interaction' });
   });
@@ -305,19 +305,17 @@ describe('group list activity', () => {
     const client = createChatServerClient(request);
 
     expect(await client.rosterActivity(value.room.id, value, id(11))).toEqual({ phase: 'idle' });
-    expect(client.latestFailureAt(value.room.id)).toBe(0);
 
     executions = [{ status: 'failed', bot_id: id(21), requester_id: id(12), updated_at: firstAt }];
     expect(await client.rosterActivity(value.room.id, value)).toEqual({ phase: 'idle' });
-    expect(await client.rosterActivity(value.room.id, value, id(11))).toEqual({ phase: 'error' });
-    expect(client.latestFailureAt(value.room.id)).toBe(Date.parse(firstAt));
+    expect(await client.rosterActivity(value.room.id, value, id(11))).toEqual({ phase: 'error', failureAt: Date.parse(firstAt) });
     expect(await client.rosterActivity(value.room.id, value, id(11), Date.parse(firstAt))).toEqual({ phase: 'idle' });
 
     executions = [
       ...executions,
       { status: 'failed', bot_id: id(20), requester_id: id(11), updated_at: secondAt },
     ];
-    expect(await client.rosterActivity(value.room.id, value, id(11), Date.parse(firstAt))).toEqual({ phase: 'error' });
+    expect(await client.rosterActivity(value.room.id, value, id(11), Date.parse(firstAt))).toEqual({ phase: 'error', failureAt: Date.parse(secondAt) });
     expect(await client.rosterActivity(value.room.id, value, id(11), Date.parse(secondAt))).toEqual({ phase: 'idle' });
   });
 

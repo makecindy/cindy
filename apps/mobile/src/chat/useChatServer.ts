@@ -12,11 +12,11 @@ import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
-import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceErrorRead, markRemoteResourceRead, peekCachedChatRoster, peekRemoteResourceErrorReadAt, readCachedChatRoster } from '@/device-link/remoteResourceCache';
+import { cacheChatRoster, clearCoveredChatFailure, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceErrorRead, markRemoteResourceRead, peekCachedChatRoster, peekRemoteResourceErrorReadAt, peekRemoteResourceReadSequence, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import type { BotGroupChatState } from '@/session/useBotGroupChat';
 import { chatAccessLost, chatCursor, chatFailureAt, chatGroupAssistantChanged, chatGroupView, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
-import type { TeammateActivity } from '@cindy/maker-shared/teammate-status';
+import type { ChatRosterActivity } from './chatServerClient';
 import { subscribeChatServer, type ChatChangesFrame } from './chatServerSubscription';
 import { createChatHistory, mainChatReadAdvanced, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createMobileChatHistoryStore, mobileChatHistoryStoreEpoch } from './chatHistoryStore';
@@ -139,10 +139,10 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   accountSession = session;
   return session;
 }
-function ordinaryRead(path: string, room: string, body: unknown): body is { threadRootId?: string } {
+function ordinaryRead(path: string, room: string, body: unknown): body is { readSeq: string; threadRootId?: string } {
   if (path !== `/conversations/${room}/read` || !body || typeof body !== 'object') return false;
   const read = body as Record<string, unknown>;
-  return ['following', 'muted', 'markedUnread', 'notificationMode'].every(field => read[field] === undefined);
+  return typeof read.readSeq === 'string' && ['following', 'muted', 'markedUnread', 'notificationMode'].every(field => read[field] === undefined);
 }
 
 export function useChatClient() {
@@ -162,12 +162,17 @@ export function useChatClient() {
     const endpoint = async () => { check(); const url = await session.endpoint(); check(); return url; };
     const request: ChatRequest = async <T,>(path: string, method: 'GET' | 'POST' | 'PATCH' = 'GET', body?: unknown, actorId?: string, signal?: AbortSignal) => {
       check();
+      const room = method !== 'GET' ? path.match(/^\/conversations\/([^/]+)/)?.[1] : undefined;
+      const read = room && ordinaryRead(path, room, body) ? body : undefined;
+      if (room && read && !read.threadRootId) {
+        await markRemoteResourceRead(deps.current.user?.id ?? '', '', room, 0, read.readSeq);
+        check();
+      }
       const result = await session.request<T>(path, method, body, actorId, signal);
       check();
-      if (method !== 'GET') {
-        const room = path.match(/^\/conversations\/([^/]+)/)?.[1];
-        if (room && ordinaryRead(path, room, body)) await client.acceptRead(room, result, body.threadRootId, true).catch(() => client.invalidateHistory(room, true));
-        else if (room) client.invalidateHistory(room, path.endsWith('/read'));
+      if (room) {
+        if (read) await client.acceptRead(room, result, read.threadRootId, true).catch(() => client.invalidateHistory(room, true));
+        else client.invalidateHistory(room, path.endsWith('/read'));
       }
       return result;
     };
@@ -213,7 +218,7 @@ export function useChatServerRoster(enabled: boolean) {
   const known = useRef({ owner: api.owner, ids: new Set(saved?.ids) });
   if (known.current.owner !== api.owner) known.current = { owner: api.owner, ids: new Set(saved?.ids) };
   for (const id of api.client.personalList.ids()) known.current.ids.add(id);
-  const snapshots = useRef(new Map<string, { owner: string; head: string | undefined; value: ChatSnapshot; activity: TeammateActivity | undefined; errorReadAt?: number; mainChat?: ChatMessage[]; at: number }>());
+  const snapshots = useRef(new Map<string, { owner: string; head: string | undefined; value: ChatSnapshot; activity: ChatRosterActivity | undefined; mainChat?: ChatMessage[]; at: number }>());
   const lastFullSync = useRef({ owner: api.owner, at: 0 });
   const [state, setState] = useState(() => ({ owner: api.owner,
     rooms: saved?.items.filter(row => !api.client.personalList.hidden(row.item.ref.id)) ?? [] as ReturnType<typeof chatRoomRow>[],
@@ -235,7 +240,7 @@ export function useChatServerRoster(enabled: boolean) {
       await api.client.syncListState(!connectedOnly && run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason)));
       const [rooms, self] = await Promise.all([api.client.list(), api.client.me()]);
       const rows: ReturnType<typeof chatRoomRow>[] = [];
-      const fresh = new Map<string, { owner: string; head: string | undefined; value: ChatSnapshot; activity: TeammateActivity | undefined; errorReadAt?: number; mainChat?: ChatMessage[]; at: number }>();
+      const fresh = new Map<string, { owner: string; head: string | undefined; value: ChatSnapshot; activity: ChatRosterActivity | undefined; mainChat?: ChatMessage[]; at: number }>();
       const visibleRooms = rooms.filter(room => !room.archived);
       let partial = false;
       const now = Date.now();
@@ -256,11 +261,8 @@ export function useChatServerRoster(enabled: boolean) {
           if (!explicitRefresh && api.rateLimitRemainingMs() > 0 && (sameOwner || cached.items.some(row => row.item.ref.id === room.id))) {
             partial = true;
             if (sameOwner) {
-              const errorReadAt = peekRemoteResourceErrorReadAt(api.userId, '', room.id);
-              const activity = prev.activity?.phase === 'error' && errorReadAt > (prev.errorReadAt ?? 0)
-                ? { phase: 'idle' } : prev.activity;
-              fresh.set(room.id, { ...prev, activity, errorReadAt });
-              if (!prev.value.room.archived) rows.push(chatRoomRow(room, prev.value, self, activity, prev.mainChat));
+              fresh.set(room.id, prev);
+              if (!prev.value.room.archived) rows.push(chatRoomRow(room, prev.value, self, prev.activity, prev.mainChat));
             } else {
               rows.push(fallbackRow(room));
             }
@@ -273,11 +275,11 @@ export function useChatServerRoster(enabled: boolean) {
               ? prev!.value
               : await api.client.snapshot(room.id, room.head === undefined
                 || run.reasons.some(reason => ['focus', 'connected', 'visible'].includes(reason)));
-            let activity: TeammateActivity | undefined;
+            let activity: ChatRosterActivity | undefined;
             let mainChat: ChatMessage[] | undefined;
             const errorReadAt = peekRemoteResourceErrorReadAt(api.userId, '', room.id);
             if (!value.room.archived) {
-              const errorAcked = prev?.activity?.phase === 'error' && errorReadAt > (prev.errorReadAt ?? 0);
+              const errorAcked = prev?.activity?.failureAt !== undefined && errorReadAt >= prev.activity.failureAt;
               const reuseActivity = !errorAcked && (reuseRecentConnected
                 || (reuseSnapshot && !prev!.activity && now - prev!.at < FULL_READ_REUSE_MS)
                 || (!explicitRefresh && api.rateLimitRemainingMs() > 0 && sameOwner));
@@ -286,7 +288,7 @@ export function useChatServerRoster(enabled: boolean) {
               mainChat = await api.client.rowMainChat(room.id, value).catch(() => undefined);
               rows.push(chatRoomRow(room, value, self, activity, mainChat));
             }
-            fresh.set(room.id, { owner: api.owner, head: room.head, value, activity, errorReadAt, mainChat, at: reuseSnapshot ? prev!.at : Date.now() });
+            fresh.set(room.id, { owner: api.owner, head: room.head, value, activity, mainChat, at: reuseSnapshot ? prev!.at : Date.now() });
           } catch (error) {
             if (chatAccessLost(error)) {
               forgetChatServerMediaRoom(room.id);
@@ -309,7 +311,8 @@ export function useChatServerRoster(enabled: boolean) {
         if (!partial) lastFullSync.current = { owner: api.owner, at: Date.now() };
         for (const room of rooms) known.current.ids.add(room.id);
         for (const id of api.client.personalList.ids()) known.current.ids.add(id);
-        const visible = rows.filter(row => !api.client.personalList.hidden(row.item.ref.id));
+        const visible = rows.filter(row => !api.client.personalList.hidden(row.item.ref.id))
+          .map(row => clearCoveredChatFailure(row, peekRemoteResourceErrorReadAt(api.userId, '', row.item.ref.id)));
         setState({ owner: api.owner, rooms: visible, loading: false, refreshing: false, error: partial ? 'CHAT_LIST_FAILED' : null });
         await cacheChatRoster(api.userId, api.realm, visible, known.current.ids);
       }
@@ -357,10 +360,12 @@ export function useChatServerRoster(enabled: boolean) {
             if (change.type === 'conversation.list.changed') api.client.personalList.merge(change.data);
             if ((change.type === 'read.changed' || change.type === 'membership.changed') && typeof change.entityId === 'string') {
               const previous = snapshots.current.get(change.entityId);
-              if (change.type === 'read.changed' && previous?.owner === api.owner
+              const failureAt = previous?.activity?.failureAt;
+              if (change.type === 'read.changed' && previous?.owner === api.owner && failureAt
                 && mainChatReadAdvanced(previous.value.reads, [change.data])) {
-                const failureAt = api.client.latestFailureAt(change.entityId);
-                if (failureAt > 0) acknowledgments.set(change.entityId, failureAt);
+                const localSequence = peekRemoteResourceReadSequence(api.userId, '', change.entityId);
+                if (mainChatReadAdvanced([{ thread_key: 'main', read_seq: localSequence }], [change.data]))
+                  acknowledgments.set(change.entityId, failureAt);
               }
               invalidated.add(change.entityId);
             }
@@ -1292,17 +1297,10 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const seen = new Set(messageIds);
     const messages = latest.page.messages.filter(message => seen.has(message.id));
     if (!threadRootId) {
+      const failureAt = chatFailureAt(latest.page.snapshot, latest.page.executions ?? [], latest.page.plans ?? [], latest.self);
       await markRemoteResourceRead(api.userId, '', groupId, chatLastReplyAt(messages, latest.self), chatLastReplySequence(messages, latest.self));
-      const failureAt = Math.max(
-        chatFailureAt(latest.page.snapshot, latest.page.executions ?? [], latest.page.plans ?? [], latest.self),
-        api.client.latestFailureAt(groupId),
-      );
-      const messageAt = latest.page.messages.reduce((max, message) => {
-        const at = Date.parse(message.createdAt);
-        return Number.isFinite(at) ? Math.max(max, at) : max;
-      }, 0);
-      const errorAt = Math.max(failureAt, messageAt);
-      if (errorAt > 0) await markRemoteResourceErrorRead(api.userId, '', groupId, errorAt);
+      if (api.current() && active.current === identity && failureAt > 0)
+        await markRemoteResourceErrorRead(api.userId, '', groupId, failureAt);
     }
     if (!api.current() || active.current !== identity) return;
     try { await api.client.markRead(groupId, latest.page, messageIds); }

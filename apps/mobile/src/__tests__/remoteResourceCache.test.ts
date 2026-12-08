@@ -316,7 +316,7 @@ it('persists group error read watermarks, clears cached roster error phase, and 
     { id: 'group-1', kind: 'group', name: 'Team', archived: false, revision: 1, head: '1', created_at: '2026-10-10T00:00:00Z', updated_at: '2026-10-10T00:00:00Z', response_mode: 'all', speaking_mode: 'auto' },
     undefined,
     'self',
-    { phase: 'error' },
+    { phase: 'error', failureAt: 5_000 },
   );
   await cacheChatRoster('alice', 'cn', [row], ['group-1']);
   await markRemoteResourceErrorRead('alice', '', 'group-1', 5_000);
@@ -325,11 +325,21 @@ it('persists group error read watermarks, clears cached roster error phase, and 
   await markRemoteResourceErrorRead('alice', '', 'group-1', 3_000);
   expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(5_000);
 
+  await cacheChatRoster('alice', 'cn', [row], ['group-1']);
+  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'idle' });
+  await cacheChatRoster('alice', 'cn', [{ ...row, failureAt: 8_000 }], ['group-1']);
+  await markRemoteResourceErrorRead('alice', '', 'group-1', 5_000);
+  await markRemoteResourceErrorRead('alice', '', 'group-1', 6_000);
+  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'error' });
+
   const saved = disk.get('cindy.remoteResources.v1.alice')!;
   await clearRemoteResourceCache();
   disk.set('cindy.remoteResources.v1.alice', saved);
   await readRemoteResourceSnapshot('alice');
-  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(5_000);
+  expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(6_000);
+  expect((await readCachedChatRoster('alice', 'cn'))?.items[0]).toMatchObject({ failureAt: 8_000, item: { display: { teammateActivity: { phase: 'error' } } } });
+  await markRemoteResourceErrorRead('alice', '', 'group-1', 8_000);
+  expect((await readCachedChatRoster('alice', 'cn'))?.items[0].item.display.teammateActivity).toEqual({ phase: 'idle' });
   await forgetRemoteResource('alice', 'group-1');
   expect(peekRemoteResourceErrorReadAt('alice', '', 'group-1')).toBe(0);
 });
