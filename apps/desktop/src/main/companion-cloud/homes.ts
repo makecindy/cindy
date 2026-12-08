@@ -3,6 +3,7 @@ import {
   EMPTY_COMPANION_CLOUD_SNAPSHOT,
   type CompanionCloudActor,
   type CompanionCloudSnapshot,
+  type CompanionLocalOnly,
 } from '../../shared/companionCloud.js';
 import { chatRejection, errorCode, type CompanionApi, type CompanionLog } from './types.js';
 
@@ -112,6 +113,7 @@ export function companionSnapshot(input: {
   demotedBotIds?: string[];
   profileFailure?: (botId: string) => CompanionCloudActor['profileFailure'];
   needsModelSetup?: (botId: string) => boolean;
+  localOnly?: CompanionLocalOnly[];
 }): CompanionCloudSnapshot {
   const actors: CompanionCloudActor[] = input.actors.filter(a => a.kind === 'bot' && !a.disabled).map(a => ({
     id: a.id, externalId: a.externalId, name: a.name, avatar: a.avatar ?? null, homeDeviceId: a.homeDeviceId ?? null,
@@ -119,5 +121,6 @@ export function companionSnapshot(input: {
     ...(input.needsModelSetup?.(a.externalId) ? { needsModelSetup: true } : {}),
   }));
   return { enabled: input.enabled, selfDeviceId: input.selfDeviceId, humanActorId: input.humanActorId, actors,
-    demotedBotIds: [...(input.demotedBotIds ?? [])].sort() };
+    demotedBotIds: [...(input.demotedBotIds ?? [])].sort(),
+    ...(input.localOnly?.length ? { localOnly: [...input.localOnly].sort((a, b) => a.botId.localeCompare(b.botId)) } : {}) };
 }

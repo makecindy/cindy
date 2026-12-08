@@ -6896,6 +6896,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:companion-cloud:transcript', botId, before),
     getCompanionHomeChoices: (botId: string): Promise<import('../shared/companionCloud').CompanionHomeChoices> =>
       ipcRenderer.invoke('maker:companion-cloud:home-choices', botId),
+    setCompanionCloudSync: (
+      botId: string,
+      enabled: boolean,
+      options?: import('../shared/companionCloud').CompanionCloudSyncOptions,
+    ): Promise<import('../shared/companionCloud').CompanionCloudActionResult> =>
+      ipcRenderer.invoke('maker:companion-cloud:set-sync', botId, enabled, options),
     listCindyCopies: (): Promise<import('../shared/companionCloud').CompanionCindyCopy[]> =>
       ipcRenderer.invoke('maker:companion-cloud:cindy-copies'),
     mergeCindy: (keepBotId: string, fromBotIds: string[]): Promise<import('../shared/companionCloud').CompanionMergeResult> =>

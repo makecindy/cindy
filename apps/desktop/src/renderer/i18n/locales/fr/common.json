@@ -15092,6 +15092,30 @@
         "backupFailed": "Impossible de sauvegarder le profil d’origine ; la correction n’a pas été appliquée. Vérifiez l’espace disque disponible et réessayez.",
         "saveFailed": "Le compagnon n’est pas encore restauré. Vos modifications sont conservées ici ; réessayez.",
         "reload": "Recharger"
+      },
+      "sync": {
+        "label": "Synchronisation cloud",
+        "onHint": "Garde une copie des conversations, du profil et des souvenirs dans le cloud pour continuer depuis un autre ordinateur ou quand celui-ci est hors ligne",
+        "offHint": "Fonctionne uniquement sur cet ordinateur. Les conversations et le profil ne passent jamais par le cloud",
+        "clearing": "Uniquement sur cet ordinateur · Suppression du contenu dans le cloud…",
+        "cleared": "Uniquement sur cet ordinateur · Le contenu dans le cloud a été supprimé",
+        "clearAction": "Supprimer le contenu dans le cloud",
+        "offTitle": "Désactiver la synchronisation cloud de « {{name}} » ?",
+        "offDescription": "{{name}} fonctionnera uniquement sur cet ordinateur. Les conversations, le profil, les souvenirs et les compétences ne seront plus envoyés ; vos autres appareils le joindront via la liaison entre appareils.",
+        "offDescriptionClear": "{{name}} fonctionnera uniquement sur cet ordinateur. Les conversations, le profil, les souvenirs et les compétences ne seront plus envoyés ; vos autres appareils le joindront via la liaison entre appareils. Les fichiers joints aux messages ne seront entièrement supprimés que lorsque le serveur le permettra.",
+        "offLimits": "Tant que la synchronisation est désactivée, {{name}} ne peut pas rejoindre de discussions de groupe ni changer d’ordinateur, et vos autres appareils ne le voient pas quand cet ordinateur est hors ligne.",
+        "offClear": "Supprimer aussi les conversations et le profil déjà dans le cloud",
+        "offConfirm": "Désactiver",
+        "onTitle": "Activer la synchronisation cloud de « {{name}} » ?",
+        "onDescription": "Le profil, les souvenirs et les compétences sont envoyés à nouveau. Seules les conversations à partir de maintenant sont synchronisées.",
+        "onConfirm": "Activer",
+        "clearTitle": "Supprimer le contenu de « {{name}} » dans le cloud ?",
+        "clearDescription": "Supprime les conversations, le profil, les souvenirs et les compétences conservés dans le cloud. Les données de cet ordinateur restent. Les fichiers joints aux messages ne seront entièrement supprimés que lorsque le serveur le permettra.",
+        "clearConfirm": "Supprimer",
+        "notHere": "La synchronisation cloud ne peut être modifiée que sur l’ordinateur où fonctionne {{name}}",
+        "offline": "Impossible de joindre le cloud. Réessayez plus tard",
+        "stillClearing": "Le contenu du cloud est encore en cours de suppression. Réactivez la synchronisation une fois terminé",
+        "failed": "Impossible de modifier la synchronisation cloud de {{name}}. Réessayez plus tard"
       }
     },
     "market": {
