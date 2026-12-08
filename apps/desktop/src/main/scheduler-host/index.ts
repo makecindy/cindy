@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, eq, or } from 'drizzle-orm';
 import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type SchedulerOptions, type Notifier } from '@cindy/maker-scheduler';
-import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
+import { isGitlabMrTriggerUrl, isGithubPrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
 import type { DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
@@ -163,7 +163,12 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             }
             ctx.assertFireContext?.();
           }
-          if (reconciliation) return { sessionId: '', skipped: true };
+          if (reconciliation) return {
+            sessionId: '', skipped: true,
+            ...(isGithubPrTriggerUrl(trigger.url) && trigger.change !== 'any' && schedule.preRunHook?.command.trim()
+              ? { resultText: '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.' }
+              : {}),
+          };
           const stopped = deps.screenControlPoint
             ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx,
               (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg), deps.onPluginControlApplied)

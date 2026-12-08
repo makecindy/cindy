@@ -1396,6 +1396,7 @@ import {
   updatePersistedWindowZoom,
 } from './appearance-settings-ipc.js';
 import { applyDockIcon } from './app-icon.js';
+import { admitBillingMainWindowFrame } from './billing/admission.js';
 import { registerBillingIpc } from './billing/index.js';
 import {
   initModelAccess,
@@ -1877,6 +1878,7 @@ function installHostClientMode(): boolean {
           throwIpcError('PERMISSION_DENIED', 'Use the main window to choose a browser plugin');
         }
       },
+      'trusted-main-window-main-frame': admitBillingMainWindowFrame(() => mainWindowRef),
     },
   });
   claimProxiedChannels(ipcMain, (channel) => {

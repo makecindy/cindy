@@ -213,18 +213,18 @@
 | `billing:create-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-balance` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-catalog` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-credit-usage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-current-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-gift-card-purchase-policy` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:get-order` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:list-orders` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:list-payment-history` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `billing:list-purchased-gift-cards` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:get-balance` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-catalog` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-credit-usage` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-current-subscription` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-gift-card-purchase-policy` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:get-order` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:list-orders` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:list-payment-history` | invoke | contract | — | 0 | `billing/index.ts` |
+| `billing:list-purchased-gift-cards` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:open-payment-redirect` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `billing/index.ts` |
 | `billing:open-subscription-portal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `billing/index.ts` |
-| `billing:preview-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:preview-gift-card` | invoke | contract | — | 0 | `billing/index.ts` |
 | `billing:quote-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:redeem-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:refresh-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
