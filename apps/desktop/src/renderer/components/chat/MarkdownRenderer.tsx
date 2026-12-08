@@ -22,7 +22,7 @@ import { remarkGroupMessageLines } from './remarkGroupMessageLines';
 import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
-import { rehypeHighlightShared } from './rehypeHighlightShared';
+import { DEFER_STREAMING_CODE_LENGTH, rehypeHighlightShared, rehypeHighlightStreaming } from './rehypeHighlightShared';
 import rehypeKatex from 'rehype-katex';
 import rehypeSlug from 'rehype-slug';
 import 'katex/dist/katex.min.css';
@@ -47,7 +47,7 @@ import {
   getOrCreateWordFadeState,
   releaseWordFadeState,
 } from './rehypeStreamWordFade';
-import { repairStreamingMarkdown } from './repairStreamingMarkdown';
+import { endsWithLongOpenFence, repairStreamingMarkdown } from './repairStreamingMarkdown';
 import { StreamingMarkdownChunk } from './StreamingMarkdownChunk';
 import { splitStreamingMarkdownChunks } from './streamingMarkdownChunks';
 import { assignStreamingHeadingIds, rehypeMarkHeadingSlugText } from './streamingHeadingIds';
@@ -220,8 +220,12 @@ const REHYPE_PLUGINS: PluggableList = [
   rehypeFencedCodeMarker,
 ];
 
-const STREAMING_REHYPE_PLUGINS: PluggableList = REHYPE_PLUGINS.map((plugin) =>
-  plugin === rehypeSlug ? rehypeMarkHeadingSlugText : plugin,
+const STREAMING_REHYPE_PLUGINS: PluggableList = REHYPE_PLUGINS.map((plugin) => {
+  if (plugin === rehypeSlug) return rehypeMarkHeadingSlugText;
+  return plugin === rehypeHighlightShared ? rehypeHighlightStreaming : plugin;
+});
+const REPAIRED_FENCE_PLUGINS: PluggableList = STREAMING_REHYPE_PLUGINS.map((plugin) =>
+  plugin === rehypeHighlightStreaming ? [rehypeHighlightStreaming, { syntheticCloser: true }] : plugin,
 );
 
 export function normalizeMarkdownRendererContent(
@@ -1504,6 +1508,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
     () => normalizeMarkdownRendererContent(repairedContent, emitSourceLines),
     [repairedContent, emitSourceLines],
   );
+  const syntheticCloser = repairedContent.length > throttledContent.length &&
+    /^\n?(?:`{3,}|~{3,})$/.test(repairedContent.slice(throttledContent.length));
   const streamingChunks = useMemo(
     () =>
       isStreaming && !emitSourceLines
@@ -1836,13 +1842,14 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   return (
     <div ref={markdownRootRef} className="msg-markdown select-text">
       {isStreaming ? (
-        streamingChunks.map((chunk) => (
+        streamingChunks.map((chunk, index) => (
           <StreamingMarkdownChunk
             key={chunk.start}
             sourceKey={String(chunk.start)}
             content={chunk.content}
             remarkPlugins={remarkPlugins}
-            rehypePlugins={STREAMING_REHYPE_PLUGINS}
+            rehypePlugins={syntheticCloser && index === streamingChunks.length - 1
+              ? REPAIRED_FENCE_PLUGINS : STREAMING_REHYPE_PLUGINS}
             components={components}
             urlTransform={urlTransform}
             wordFadeState={wordFadeState}
@@ -1894,7 +1901,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
   const streaming = incoming.isStreaming ?? false;
   const reducedMotion = useReducedMotion();
   const streamFadeEnabled = useStreamFadeEnabled();
-  const reveal = useStreamingReveal(incoming.content, streaming, !reducedMotion && streamFadeEnabled);
+  const reveal = useStreamingReveal(incoming.content, streaming, !reducedMotion && streamFadeEnabled,
+    content => endsWithLongOpenFence(content, DEFER_STREAMING_CODE_LENGTH));
   const source = reveal.text;
   const props = useMemo(
     () => (reveal.draining ? { ...incoming, isStreaming: true } : incoming),

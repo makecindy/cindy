@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import type { Element, Root } from 'hast';
 import type { Plugin, PluggableList } from 'unified';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -23,6 +23,44 @@ import {
 } from '../streamingMarkdownChunks';
 
 afterEach(cleanup);
+
+it.each(['closure', 'stop without a closer'])('keeps code layout and restores tokens on %s', async (finish) => {
+  const prefix = '~~~ts\nconst short = 1;\n~~~\n\n';
+  const raw = 'const value = "' + 'x'.repeat(9000) + '";';
+  const open = prefix + '~~~~ts\n' + raw + '\n~~~';
+  const { container, rerender } = render(<MarkdownRenderer content={open} isStreaming workingDir="" />);
+  const blocks = () => container.querySelectorAll('pre code');
+  expect(blocks()[0].querySelector('.hljs-keyword')).not.toBeNull();
+  const code = blocks()[1];
+  const pre = code.closest('pre')!;
+  const layout = { pre: pre.className, code: code.className, text: code.textContent };
+  expect([...pre.classList]).toEqual(expect.arrayContaining([
+    'font-mono', 'text-[length:var(--app-code-font-size)]', 'leading-normal',
+    'p-4', 'pt-10', 'whitespace-pre-wrap', 'break-all',
+  ]));
+  expect(code.classList.contains('hljs')).toBe(true);
+  expect(code.querySelector('span')).toBeNull();
+  expect(code.textContent?.trimEnd()).toBe(raw + '\n~~~');
+  const content = finish === 'closure' ? open + '\n~~~~~  ' : open;
+  rerender(<MarkdownRenderer content={content} isStreaming={finish === 'closure'} workingDir="" />);
+  if (finish === 'closure') await waitFor(() => expect(blocks()[1].querySelector('.hljs-keyword')).not.toBeNull());
+  expect(blocks()[1].querySelector('.hljs-keyword')).not.toBeNull();
+  expect({ pre: blocks()[1].closest('pre')?.className, code: blocks()[1].className, text: blocks()[1].textContent }).toEqual(layout);
+  const finished = render(<MarkdownRenderer content={content} workingDir="" />);
+  expect(blocks()[1].closest('pre')?.outerHTML).toBe(finished.container.querySelectorAll('pre')[1].outerHTML);
+});
+
+it('highlights the entire unfinished fence on stop before a pending reveal frame', () => {
+  const open = '~~~js\nconst first = "' + 'x'.repeat(9000) + '";';
+  const content = open + '\nconst last = true;';
+  const reply = (source: string, isStreaming: boolean) => <MarkdownRenderer workingDir="" content={source} isStreaming={isStreaming} />;
+  const view = render(reply(open, true));
+  view.rerender(reply(content, true));
+  expect(view.container.querySelector('pre code')?.textContent).not.toContain('last');
+  view.rerender(reply(content, false));
+  expect(view.container.querySelector('pre code')?.textContent).toBe(content.slice(6) + '\n');
+  expect(view.container.querySelectorAll('pre code .hljs-keyword')).toHaveLength(2);
+});
 
 it.each([false, true])('renders pasted mixed list markers in a quote (streaming: %s)', (isStreaming) => {
   const content = [
