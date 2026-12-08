@@ -19553,6 +19553,17 @@
         "needsAction": "Wartet auf dich",
         "error": "Fehler",
         "idle": "Inaktiv"
+      },
+      "replyAccess": {
+        "offSent": "Nachricht gesendet, aber dieser Computer erlaubt keine Steuerung durch Geräte mit demselben Konto, daher können keine Antworten zurückkommen.",
+        "offNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie nur empfangen, wenn dieser Computer die Steuerung durch Geräte mit demselben Konto erlaubt.",
+        "revokedSent": "Nachricht gesendet, aber du hast diesem Computer die Steuerung entzogen, daher können keine Antworten zurückkommen.",
+        "revokedNotSent": "Nicht gesendet. Der andere Computer nutzt eine ältere Version und kann sie erst empfangen, wenn du seine Steuerung dieses Computers wiederherstellst.",
+        "allow": "Steuerung erlauben",
+        "restore": "Steuerung wiederherstellen",
+        "grantedSent": "Erlaubt. Antworten können jetzt hier ankommen.",
+        "grantedNotSent": "Erlaubt. Bitte diese Aufgabe, es erneut zu senden.",
+        "failed": "Die Einstellung konnte nicht geändert werden. Versuche es später erneut."
       }
     },
     "botTaskLetter": {

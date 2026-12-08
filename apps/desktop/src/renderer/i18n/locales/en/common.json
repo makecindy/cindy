@@ -19551,6 +19551,17 @@
         "needsAction": "Waiting for you",
         "error": "Error",
         "idle": "Idle"
+      },
+      "replyAccess": {
+        "offSent": "Message sent, but this computer doesn't allow control from devices on the same account, so replies can't come back.",
+        "offNotSent": "Not sent. The other computer runs an older version and can only receive it if this computer allows control from devices on the same account.",
+        "revokedSent": "Message sent, but you revoked that computer's control of this one, so replies can't come back.",
+        "revokedNotSent": "Not sent. The other computer runs an older version and can only receive it after you restore its control of this computer.",
+        "allow": "Allow control",
+        "restore": "Restore control",
+        "grantedSent": "Allowed. Replies can now come back here.",
+        "grantedNotSent": "Allowed. Ask this task to send it again.",
+        "failed": "Couldn't change the setting. Try again later."
       }
     },
     "botTaskLetter": {

@@ -20742,6 +20742,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   ...(remoteSender.senderMessageClientId ? { senderMessageClientId: remoteSender.senderMessageClientId } : {}),
                   displayText: message,
                   ...(remoteSender.senderSessionTitle ? { senderSessionTitle: remoteSender.senderSessionTitle } : {}),
+                  ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}),
                 },
               }),
           meta,

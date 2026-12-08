@@ -19443,6 +19443,17 @@
         "needsAction": "候君示下",
         "error": "有誤",
         "idle": "閑"
+      },
+      "replyAccess": {
+        "offSent": "書已發，然此機未許同名籍裝置控之，彼之回書不得返。",
+        "offNotSent": "書未發：彼機版本舊，須此機先許同名籍裝置控之。",
+        "revokedSent": "書已發，然汝嘗撤彼機控此機之權，彼之回書不得返。",
+        "revokedNotSent": "書未發：彼機版本舊，須先復其控此機之權。",
+        "allow": "許控此機",
+        "restore": "復其控權",
+        "grantedSent": "已許，彼後之回書可返矣。",
+        "grantedNotSent": "已許，可令此差事再發之。",
+        "failed": "設置未改，稍後再試。"
       }
     },
     "botTaskLetter": {
