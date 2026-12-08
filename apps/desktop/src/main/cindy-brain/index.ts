@@ -4603,25 +4603,61 @@ function ensureForgeOidcInstallConfirmBridge() {
   );
 }
 
+export function getGhostConfirmSlot(): GhostConfirmSlot {
+  if (!confirmSlotSingleton) {
+    const bridge = ensureGhostConfirmDialogBridge();
+    confirmSlotSingleton = new GhostConfirmSlot({
+      getGhost: findGhostForInstanceId,
+      showConfirm: (params) => params.mobilePageId
+        ? (mobilePluginPages?.confirm(params.mobilePageId, params) ?? Promise.reject(new Error('PLUGIN_PAGE_UNAVAILABLE')))
+        : bridge.request({
+          ghostId: params.ghostId,
+          ghostName: params.ghostName,
+          ...(params.iconDataUrl ? { iconDataUrl: params.iconDataUrl } : {}),
+          body: params.body,
+          confirmText: params.confirmText,
+          cancelText: params.cancelText,
+          danger: params.danger,
+        }),
+      log,
+    });
+  }
+  return confirmSlotSingleton;
+}
+
+function isGhostConfirmHostWindowUrl(rawUrl: string): boolean {
+  if (isMainShellWindowUrl(rawUrl)) return true;
+  if (!rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.searchParams.get('secondaryWindow') !== '1') return false;
+    parsed.searchParams.delete('secondaryWindow');
+    return isMainShellWindowUrl(parsed.toString());
+  } catch {
+    return false;
+  }
+}
+
 function selectGhostConfirmWindow(targetWebContentsId?: number): BrowserWindow | null {
-  const shells = mainShellWindows();
+  const hostWindows = BrowserWindow.getAllWindows().filter(
+    (window) =>
+      !window.isDestroyed() &&
+      isTrustedAppRendererWindow(window) &&
+      isGhostConfirmHostWindowUrl(window.webContents.getURL()),
+  );
   if (targetWebContentsId !== undefined) {
-    const exactShell = shells.find((window) => window.webContents.id === targetWebContentsId);
-    if (exactShell) return exactShell;
+    const exact = hostWindows.find((window) => window.webContents.id === targetWebContentsId);
+    if (exact) return exact;
   }
   const focused = BrowserWindow.getFocusedWindow();
-  if (focused && !focused.isDestroyed() && shells.includes(focused)) return focused;
+  if (focused && hostWindows.includes(focused)) return focused;
+  const shells = mainShellWindows();
   const visibleShell = shells.find((window) => window.isVisible() && !window.isMinimized());
   if (visibleShell) return visibleShell;
   if (shells[0]) return shells[0];
-  if (targetWebContentsId !== undefined) {
-    const exact = BrowserWindow.getAllWindows().find(
-      (window) => !window.isDestroyed() && window.webContents.id === targetWebContentsId,
-    );
-    if (exact && isTrustedAppRendererWindow(exact)) return exact;
-  }
-  const fallback = focused ?? BrowserWindow.getAllWindows().find((window) => !window.isDestroyed());
-  return fallback && !fallback.isDestroyed() && isTrustedAppRendererWindow(fallback) ? fallback : null;
+  const visibleHost = hostWindows.find((window) => window.isVisible() && !window.isMinimized());
+  if (visibleHost) return visibleHost;
+  return hostWindows[0] ?? null;
 }
 
 function ensureGhostConfirmDialogBridge(): GhostConfirmDialogBridge {
@@ -4667,28 +4703,6 @@ function requestHostGhostConfirm(
   targetWebContentsId?: number,
 ): Promise<boolean> {
   return ensureGhostConfirmDialogBridge().request(params, targetWebContentsId);
-}
-
-export function getGhostConfirmSlot(): GhostConfirmSlot {
-  if (!confirmSlotSingleton) {
-    const bridge = ensureGhostConfirmDialogBridge();
-    confirmSlotSingleton = new GhostConfirmSlot({
-      getGhost: findGhostForInstanceId,
-      showConfirm: (params) => params.mobilePageId
-        ? (mobilePluginPages?.confirm(params.mobilePageId, params) ?? Promise.reject(new Error('PLUGIN_PAGE_UNAVAILABLE')))
-        : bridge.request({
-          ghostId: params.ghostId,
-          ghostName: params.ghostName,
-          ...(params.iconDataUrl ? { iconDataUrl: params.iconDataUrl } : {}),
-          body: params.body,
-          confirmText: params.confirmText,
-          cancelText: params.cancelText,
-          danger: params.danger,
-        }),
-      log,
-    });
-  }
-  return confirmSlotSingleton;
 }
 
 let formSlotSingleton: GhostFormSlot | null = null;

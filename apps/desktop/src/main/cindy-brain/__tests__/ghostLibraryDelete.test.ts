@@ -15,6 +15,7 @@ import {
 import { GhostManager } from '../GhostManager.js';
 import { GhostMutationCoordinator } from '../ghostMutationCoordinator.js';
 import { assertLibraryMetaOwner, LibraryBindingStore, relocateLibraryMetaOwner } from '../libraryBinding.js';
+import { isMainShellWindowUrl } from '../scheduleSlot.js';
 import { trashGhostLibrary } from '../libraryTrash.js';
 
 function deferred<Value>() {
@@ -248,12 +249,13 @@ const loadReattachDialogs = createGhostProductionCallbacks<{
     name: string;
     iconDataUrl?: string;
   }) => Promise<boolean>;
+  selectGhostConfirmWindow: (targetWebContentsId?: number) => unknown;
   reattachHandler: (
     event: { sender: { id: number } },
     id: string,
   ) => Promise<{ ok: boolean; cancelled?: boolean; message?: string }>;
 }>({
-  functions: ['confirmLegacyLibraryReattach'],
+  functions: ['confirmLegacyLibraryReattach', 'isGhostConfirmHostWindowUrl', 'selectGhostConfirmWindow'],
   callbacks: { reattachHandler: ['ipcMain.handle', 'ghosts:library-reattach-legacy'] },
 });
 
@@ -361,5 +363,40 @@ describe('Library legacy reattach Cindy dialogs', () => {
       ok: true,
     });
     expect(reattachLegacyLibraryForActiveOwner).toHaveBeenCalledTimes(1);
+  });
+
+  it('targets a trusted secondary session window before falling back to main shell windows and ignores sidebar windows', () => {
+    const mainShell = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      webContents: { id: 10, getURL: () => 'http://localhost:5176/#/settings' },
+    };
+    const secondarySession = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      webContents: { id: 25, getURL: () => 'http://localhost:5176/?secondaryWindow=1#/settings' },
+    };
+    const sidebarWindow = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      webContents: { id: 30, getURL: () => 'http://localhost:5176/?sidebarWindow=1#/sidebar-window' },
+    };
+    const api = loadReattachDialogs({
+      isMainShellWindowUrl,
+      mainShellWindows: () => [mainShell],
+      BrowserWindow: {
+        getAllWindows: () => [mainShell, secondarySession, sidebarWindow],
+        getFocusedWindow: () => mainShell,
+      },
+      isTrustedAppRendererWindow: (window: unknown) =>
+        window === mainShell || window === secondarySession || window === sidebarWindow,
+    });
+
+    expect(api.selectGhostConfirmWindow(25)).toBe(secondarySession);
+    expect(api.selectGhostConfirmWindow(30)).toBe(mainShell);
+    expect(api.selectGhostConfirmWindow()).toBe(mainShell);
   });
 });
