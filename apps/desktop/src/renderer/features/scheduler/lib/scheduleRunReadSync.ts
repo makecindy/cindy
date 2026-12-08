@@ -42,12 +42,16 @@ export interface MarkScheduleRunsReadResult {
   refreshResult?: RemoteScheduleRefreshFailure;
 }
 
+const REMOTE_SCHEDULE_REVOKED_ERROR_RE = /\b(?:DEVICE_LINK_ACCESS_REVOKED|ACCESS_REVOKED)\b/;
+const REMOTE_SCHEDULE_UNREACHABLE_ERROR_RE =
+  /\b(?:DEVICE_UNRESPONSIVE|DEVICE_LINK_DEVICE_UNRESPONSIVE|DEVICE_LINK_TIMEOUT|INVOKE_TIMEOUT|DEVICE_LINK_DEVICE_OFFLINE|DEVICE_OFFLINE|DEVICE_LINK_NOT_CONNECTED|NOT_CONNECTED|LINK_NOT_OPEN|PEER_RESET|DEVICE_LINK_BUSY|BACKPRESSURE)\b/;
+
 function parseRemoteScheduleRefreshFailure(error: string | undefined): RemoteScheduleRefreshFailure | undefined {
   if (!error) return undefined;
   const match = /^Remote schedule refresh: (superseded|gave-up|revoked)$/.exec(error);
   if (match) return match[1] as RemoteScheduleRefreshFailure;
-  if (error.includes('DEVICE_LINK_ACCESS_REVOKED')) return 'revoked';
-  if (error.includes('DEVICE_UNRESPONSIVE')) return 'gave-up';
+  if (REMOTE_SCHEDULE_REVOKED_ERROR_RE.test(error)) return 'revoked';
+  if (REMOTE_SCHEDULE_UNREACHABLE_ERROR_RE.test(error)) return 'gave-up';
   return undefined;
 }
 

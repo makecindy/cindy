@@ -180,6 +180,25 @@ it('maps internal remote schedule refresh results to localized reasons', () => {
   expect(formatScheduleReadSyncError(t, { failed: [], firstError: '[DEVICE_LINK_ACCESS_REVOKED]' })).toBe(
     'ccAgent.layout.markAllReadRefreshReason.revoked',
   );
+  expect(formatScheduleReadSyncError(t, { failed: [], firstError: 'ACCESS_REVOKED' })).toBe(
+    'ccAgent.layout.markAllReadRefreshReason.revoked',
+  );
+  for (const error of [
+    '[DEVICE_LINK_TIMEOUT] Invoke timed out',
+    "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_DEVICE_OFFLINE] Device offline",
+    '[DEVICE_LINK_NOT_CONNECTED] Not connected',
+    '[DEVICE_LINK_DEVICE_UNRESPONSIVE] Device unresponsive',
+    '[DEVICE_LINK_BUSY] Device busy',
+    'INVOKE_TIMEOUT',
+    'DEVICE_OFFLINE',
+    'LINK_NOT_OPEN',
+    'PEER_RESET',
+    'BACKPRESSURE',
+  ]) {
+    expect(formatScheduleReadSyncError(t, { failed: ['run-1'], firstError: error })).toBe(
+      'ccAgent.layout.markAllReadRefreshReason.gaveUp',
+    );
+  }
   expect(formatScheduleReadSyncError(t, { failed: ['run-1'], firstError: 'db locked' })).toBe('db locked');
 });
 
