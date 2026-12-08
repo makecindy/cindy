@@ -998,6 +998,38 @@ it('compensates the config write when provider reread fails before saving the im
   } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
 });
 
+it('compensates when provider reread succeeds without the saved provider', async () => {
+  const update = vi.fn(async (..._args: unknown[]) => ({ ok: true }))
+    .mockResolvedValueOnce({ ok: true })
+    .mockResolvedValueOnce({ ok: true });
+  const previous = window.electronAPI;
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    updateCustomProvider: update,
+    // Catalog reload failures can be caught internally and surfaced as an empty list.
+    listProviders: vi.fn(async () => ({ providers: [] })),
+  } } });
+  try {
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: 'https://chat.example.invalid/v1', models: [
+        { id: 'glm-5.3', name: 'GLM-5.3', supportsImageInput: false },
+      ] } } }), connected: true } as ProviderView;
+    render(<ModelAdvancedDrawer provider={source} row={{ id: 'glm-5.3', name: 'GLM-5.3', avail: ['pi'],
+      byAgent: { pi: source.models.pi![0] } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+
+    const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.supported' }));
+
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    const attempted = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+    const restored = update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0];
+    expect(attempted.runtimes.pi!.models[0]!.supportsImageInput).toBe(true);
+    expect(restored.runtimes.pi!.models[0]!.supportsImageInput).toBe(false);
+    expect(mocks.imageSet).not.toHaveBeenCalled();
+  } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+});
+
 it('keeps built-in providers\' image input read-only', () => {
   draw();
   expect(screen.queryByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' })).toBeNull();
