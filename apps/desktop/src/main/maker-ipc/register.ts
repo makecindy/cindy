@@ -876,6 +876,7 @@ import { t } from '../i18n.desktop.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createSessionActionRuntime, type SessionRuntimeAction } from './sessionActionRuntime.js';
+import { hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
 import {
   desktopClaudeAuthAdapter,
   desktopCodexAuthAdapter,
@@ -26293,6 +26294,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const getOrResumeSessionForHistory = createSessionActionRuntime({
     getLive: (sessionId) => maker.getSession(sessionId),
     ownerGeneration: () => getActiveAppSession().generation,
+    hasPendingMessageRewind,
     load: async (sessionId) => {
       const [row] = await getDbClient().drizzle.select().from(sessions)
         .where(eq(sessions.id, sessionId)).limit(1);
