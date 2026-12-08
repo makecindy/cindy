@@ -260,25 +260,39 @@ const loadReattachDialogs = createGhostProductionCallbacks<{
 });
 
 describe('Library legacy reattach Cindy dialogs', () => {
-  it('asks via Cindy host confirm dialog on market install reattach and returns false when no visible shell exists', async () => {
+  it('asks via Cindy host confirm dialog on market install reattach, restoring a minimized hidden shell and returning false when no host window exists', async () => {
     const requestHostGhostConfirm = vi.fn(async () => true);
-    const focusedWindow = {
-      isVisible: () => true,
-      isMinimized: () => false,
-      webContents: { id: 18 },
+    const restore = vi.fn();
+    const show = vi.fn();
+    const focus = vi.fn();
+    let minimized = false;
+    let visible = true;
+    const hostWindow = {
+      isDestroyed: () => false,
+      isVisible: () => visible,
+      isMinimized: () => minimized,
+      restore,
+      show,
+      focus,
+      webContents: { id: 18, getURL: () => 'http://localhost:5176/#/' },
     };
-    let shells = [focusedWindow];
+    let allWindows = [hostWindow];
     const userPath = (...parts: string[]) => path.join(directory, 'owner', ...parts);
     fs.mkdirSync(userPath('libraries', 'xd-feishu'), { recursive: true });
     const api = loadReattachDialogs({
       fs,
       isValidGhostId: () => true,
+      isMainShellWindowUrl,
       getGhostManager: () => ({ canOfferBareReclaim: () => true }),
       getNamespaceMigrationHost: () => ({ canReclaimLegacyBareInstance: () => false }),
       ownerScopedUserDataPath: userPath,
       getGhostLibraryBindingStore: () => ({ getBinding: async () => null }),
-      mainShellWindows: () => shells,
-      BrowserWindow: { getFocusedWindow: () => focusedWindow },
+      mainShellWindows: () => allWindows,
+      BrowserWindow: {
+        getAllWindows: () => allWindows,
+        getFocusedWindow: () => (visible && !minimized ? hostWindow : null),
+      },
+      isTrustedAppRendererWindow: (window: unknown) => window === hostWindow,
       requestHostGhostConfirm,
       t: (key: string) => key,
     });
@@ -303,8 +317,27 @@ describe('Library legacy reattach Cindy dialogs', () => {
       },
       18,
     );
+    expect(restore).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
+    expect(focus).toHaveBeenCalledTimes(1);
 
-    shells = [];
+    minimized = true;
+    visible = false;
+    requestHostGhostConfirm.mockClear();
+    await expect(
+      api.confirmLegacyLibraryReattach({
+        ghostId: 'xd-feishu',
+        namespace: 'xd',
+        pluginId: 'plugin-feishu',
+        name: 'XD Feishu',
+      }),
+    ).resolves.toBe(true);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(requestHostGhostConfirm).toHaveBeenCalledTimes(1);
+
+    allWindows = [];
     requestHostGhostConfirm.mockClear();
     await expect(
       api.confirmLegacyLibraryReattach({

@@ -8456,10 +8456,11 @@ export async function confirmLegacyLibraryReattach(plugin: {
   const leftover = fs.existsSync(ownerScopedUserDataPath('libraries', ghostId)) ||
     (await getGhostLibraryBindingStore().getBinding(ghostId)) !== null;
   if (!leftover) return false;
-  const visibleShells = mainShellWindows().filter((window) => window.isVisible() && !window.isMinimized());
-  const focused = BrowserWindow.getFocusedWindow();
-  const target = (focused && visibleShells.includes(focused) ? focused : visibleShells[0]) ?? null;
+  const target = selectGhostConfirmWindow();
   if (!target) return false;
+  if (target.isMinimized()) target.restore();
+  if (!target.isVisible()) target.show();
+  target.focus();
   return requestHostGhostConfirm(
     {
       ghostId,
