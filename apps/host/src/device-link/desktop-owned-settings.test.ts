@@ -17,6 +17,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
 import { createHostServer } from '../server.mjs';
+import { captureDirIdentity } from './fsDomainKey.ts';
 
 const OWNER = 'synthetic-settings-owner';
 const SETTINGS = 'device-link-settings.json';
@@ -49,7 +50,7 @@ async function seedWithDesktopWriter(profile: string) {
   await desktop.setDeviceControlEnabled('share:s1', false);
 }
 
-async function fixture(t: TestContext, settingsAuthority?: 'host' | 'desktop', seed: 'desktop' | 'none' | string = 'desktop') {
+async function fixture(t: TestContext, settingsAuthority?: 'host' | 'desktop', seed: 'desktop' | 'none' | string = 'desktop', prepareProfile?: (profile: string) => void) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-desktop-owned-settings-'));
   configureHostOwner({ userDataDir: profile, ownerId: OWNER });
   if (seed === 'desktop') await seedWithDesktopWriter(profile);
@@ -61,6 +62,7 @@ async function fixture(t: TestContext, settingsAuthority?: 'host' | 'desktop', s
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(wss, 'listening');
   wss.on('connection', socket => { effects.push('connect'); socket.on('message', () => effects.push('frame')); });
+  prepareProfile?.(profile);
   const host = createHostDeviceLink({
     settingsAuthority,
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'fixture', sessionInTurn: () => false,
@@ -150,20 +152,28 @@ test('Desktop-owned settings check the Host account before refusing', { timeout:
   assert.deepEqual(f.effects, []);
 });
 
-test('committed Desktop settings close an off target and leave an on target unknown', { timeout: 10_000 }, async t => {
+test('committed Desktop settings require a trusted profile to close an off target', { timeout: 10_000 }, async t => {
   const f = await fixture(t, 'desktop');
   const revocation = f.host.settingsRevocation!;
   const before = fingerprint(f.profile);
-  assert.deepEqual(revocation.capture(['device', 'desk']), { state: 'closed', target: ['device', 'desk'], closedBy: ['device', 'desk'] });
-  assert.deepEqual(revocation.capture(['share-peer', 's1', 'mini']), { state: 'closed', target: ['share-peer', 's1', 'mini'], closedBy: ['share', 's1'] });
+  const trusted = captureDirIdentity(f.profile, { followSymlink: true }).kind === 'directory';
+  const device = ['device', 'desk'] as const;
+  const peer = ['share-peer', 's1', 'mini'] as const;
+  assert.deepEqual(revocation.capture(device), trusted
+    ? { state: 'closed', target: device, closedBy: device }
+    : { state: 'unknown', target: device, reason: 'settings-unavailable' });
+  assert.deepEqual(revocation.capture(peer), trusted
+    ? { state: 'closed', target: peer, closedBy: ['share', 's1'] }
+    : { state: 'unknown', target: peer, reason: 'settings-unavailable' });
   const on = revocation.capture(['device', 'mini']);
-  assert.deepEqual(on, { state: 'unknown', target: ['device', 'mini'], reason: 'evidence-unavailable' });
+  assert.deepEqual(on, { state: 'unknown', target: ['device', 'mini'], reason: trusted ? 'evidence-unavailable' : 'settings-unavailable' });
   assert.throws(() => revocation.assertCurrent(on), (error: unknown) =>
     error instanceof DeviceLinkRevocationError && error.message === 'DEVICE_LINK_REVOCATION_UNKNOWN');
+  const afterOwnerChange = { state: 'unknown', target: device, reason: trusted ? 'owner-changed' : 'settings-unavailable' };
   configureHostOwner({ userDataDir: f.profile, ownerId: 'synthetic-next-owner' });
-  assert.deepEqual(revocation.capture(['device', 'desk']), { state: 'unknown', target: ['device', 'desk'], reason: 'owner-changed' });
+  assert.deepEqual(revocation.capture(device), afterOwnerChange);
   configureHostOwner({ userDataDir: f.profile, ownerId: OWNER });
-  assert.deepEqual(revocation.capture(['device', 'desk']), { state: 'unknown', target: ['device', 'desk'], reason: 'owner-changed' });
+  assert.deepEqual(revocation.capture(device), afterOwnerChange);
   assert.equal(fingerprint(f.profile), before);
   assert.deepEqual(f.effects, []);
 });
@@ -171,12 +181,35 @@ test('committed Desktop settings close an off target and leave an on target unkn
 test('a replaced profile directory reads as unknown even with the same settings bytes', { timeout: 10_000 }, async t => {
   const f = await fixture(t, 'desktop');
   const revocation = f.host.settingsRevocation!;
-  assert.equal(revocation.capture(['device', 'desk']).state, 'closed');
+  const trusted = captureDirIdentity(f.profile, { followSymlink: true }).kind === 'directory';
+  const target = ['device', 'desk'] as const;
+  assert.deepEqual(revocation.capture(target), trusted
+    ? { state: 'closed', target, closedBy: target }
+    : { state: 'unknown', target, reason: 'settings-unavailable' });
   fs.renameSync(f.profile, f.profile + '-replaced');
   fs.mkdirSync(f.profile);
   fs.copyFileSync(path.join(f.profile + '-replaced', SETTINGS), f.file);
-  assert.deepEqual(revocation.capture(['device', 'desk']), { state: 'unknown', target: ['device', 'desk'], reason: 'profile-changed' });
+  assert.deepEqual(revocation.capture(target), { state: 'unknown', target, reason: trusted ? 'profile-changed' : 'settings-unavailable' });
   assert.deepEqual(f.effects, []);
+});
+
+test('an untrusted profile keeps committed settings unknown and refuses writes', { timeout: 10_000 }, async t => {
+  const f = await fixture(t, 'desktop', 'desktop', profile => {
+    const physicalProfile = fs.realpathSync.native(profile);
+    const realStatfs = fs.statfsSync;
+    t.mock.method(fs, 'statfsSync', (...args: Parameters<typeof fs.statfsSync>) => {
+      const stats = realStatfs(...args);
+      return args[0] === physicalProfile ? { ...stats, type: args[1]?.bigint ? 0n : 0 } : stats;
+    });
+  });
+  const before = fingerprint(f.profile);
+  assert.deepEqual(f.settings().disabledControlDeviceIds, ['desk', 'share:s1']);
+  assert.deepEqual(f.host.settingsRevocation!.capture(['device', 'desk']), { state: 'unknown', target: ['device', 'desk'], reason: 'settings-unavailable' });
+  for (const [action, body] of WRITES) {
+    assert.deepEqual(await f.remote(action, body), { status: 409, body: REFUSED }, action);
+    assert.equal(fingerprint(f.profile), before, action);
+    assert.deepEqual(f.effects, [], action);
+  }
 });
 
 test('Desktop-owned settings never create, repair or remove the settings file', { timeout: 10_000 }, async t => {
