@@ -1273,6 +1273,47 @@ describe('AcpSession same-turn steering', () => {
     await Promise.resolve();
     expect(agent.prompts).toHaveLength(1);
   });
+
+  it('refuses a steer while the agent waits for a permission answer, then accepts one after the answer without restarting the turn', async () => {
+    const agent = createFakeAgent({ handlers: { initialize: steeringInit, '_session/steering': () => ({ outcome: 'injected' }) } });
+    const { session, events } = await open(agent);
+    session.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow' }));
+    await session.send({ type: 'user', content: 'deploy' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const pending = agent.requestPermission({ toolCall: { toolCallId: 't1', title: 'Deploy', kind: 'execute' }, options: PERMISSION_OPTIONS });
+    await expect(session.steer({ type: 'user', content: 'use staging instead' })).rejects.toThrow(/no active turn/i);
+    expect(agent.methods()).not.toContain('_session/steering');
+
+    expect(await pending).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    await expect(session.steer({ type: 'user', content: 'use staging instead' })).resolves.toBeUndefined();
+    expect(agent.methods()).toContain('_session/steering');
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    expect(agent.prompts).toHaveLength(1);
+  });
+
+  it('also refuses a steer while the agent waits for an elicitation answer', async () => {
+    const agent = createFakeAgent({ handlers: { initialize: steeringInit, '_session/steering': () => ({ outcome: 'injected' }) } });
+    const { session } = await open(agent);
+    const holding = deferred<InteractionDecision>();
+    session.setInteractionResolver(() => holding.promise);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const pending = agent.requestElicitation({
+      mode: 'form',
+      requestedSchema: { type: 'object', properties: { confirm: { type: 'boolean', title: 'Proceed?' } } },
+    });
+    await expect(session.steer({ type: 'user', content: 'hold on' })).rejects.toThrow(/no active turn/i);
+    expect(agent.methods()).not.toContain('_session/steering');
+
+    holding.resolve({ kind: 'ask_user_question', answers: {} });
+    await pending;
+    await expect(session.steer({ type: 'user', content: 'hold on' })).resolves.toBeUndefined();
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+  });
 });
 
 describe('AcpSession native compaction (the agent\'s own /compact)', () => {

@@ -890,6 +890,7 @@ export class AcpSession {
   private sendChain: Promise<void> = Promise.resolve();
   private stopGeneration = 0;
   private readonly interactionControllers = new Set<AbortController>();
+  private waitingForInteractionAnswer = 0;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
   private configOptions: AcpConfigOption[];
   private reportedContextWindow: number | undefined;
@@ -1214,7 +1215,8 @@ export class AcpSession {
     const gate = this.turnGate(opts);
     const turn = this.turn;
     if (this.ended || this.closing) throw new Error('ACP session is closed');
-    if (!turn || turn.cancelTimer || turn.verification || turn.compaction) throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    if (!turn || turn.cancelTimer || turn.verification || turn.compaction
+      || this.waitingForInteractionAnswer > 0) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (gate && !turn.gate && !this.reviewMode) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (this.reviewMode) {
       await assertReviewMessageContentPaths(message.content, this.cwd, this.reviewReadGrants);
@@ -1222,7 +1224,9 @@ export class AcpSession {
     const prompt = await this.toPrompt(message);
     if (prompt.length === 0) throw new Error('Cannot send an empty message');
     if (this.ended || this.closing || this.connection.closed) throw new Error('ACP session is closed');
-    if (this.turn !== turn || turn.cancelTimer || turn.verification) throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    if (this.turn !== turn || turn.cancelTimer || turn.verification || this.waitingForInteractionAnswer > 0) {
+      throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    }
     if (this.readRoleBriefing?.() || requiredOrcaMcpServers(this.getOrcaRole?.()).some(name => !this.acceptedMcpServers.includes(name))) {
       throw new Error(NO_ACTIVE_TURN_TO_STEER);
     }
@@ -1883,11 +1887,21 @@ export class AcpSession {
       if (this.hostToolsOnly && (this.closing || !this.isApplicationToolCall(params.toolCall, true))) {
         return { outcome: selected(firstOfKind(normalizePermissionOptions(params.options), ['reject_once'])) };
       }
-      return { outcome: await this.decidePermission(params, signal) };
+      this.waitingForInteractionAnswer += 1;
+      try {
+        return { outcome: await this.decidePermission(params, signal) };
+      } finally {
+        this.waitingForInteractionAnswer -= 1;
+      }
     }
     if (!this.hostToolsOnly && method === ACP_ELICITATION_CREATE_METHOD
       && (params.sessionId === undefined || params.sessionId === this.id || this.subagents.get(params.sessionId))) {
-      return this.handleElicitation(params, signal);
+      this.waitingForInteractionAnswer += 1;
+      try {
+        return await this.handleElicitation(params, signal);
+      } finally {
+        this.waitingForInteractionAnswer -= 1;
+      }
     }
     throw methodNotFound(method);
   }
