@@ -8974,7 +8974,20 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       received.push({ body: JSON.parse(Buffer.concat(chunks).toString()), auth: req.headers.authorization,
         account: req.headers['chatgpt-account-id'] });
-      res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+      const event = {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: {
+          id: 'fc_wire',
+          type: 'function_call',
+          status: 'completed',
+          call_id: 'call_wire',
+          name: 'multi_agent_v1__spawn_agent',
+          arguments: '{}',
+        },
+      };
+      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+      res.end(`event: ${event.type}\\ndata: ${JSON.stringify(event)}\\n\\n`);
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const host = await freshCodexProxyHost();
@@ -9015,14 +9028,24 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
       const namespace = `/_cindy/custom-provider/${route.routeId}/responses`;
       const body = { model: 'xai/grok-4.7', input: [], instructions: 'synthetic instructions',
         reasoning: { effort: 'low' }, tools: [{ type: 'namespace', name: 'multi_agent_v1', tools: [] }] };
+      let lastResponseBody = '';
       const post = async (url: string, payload = body, thread = 'wire-child', parentThread = 'wire-root') => {
         const response = await fetch(proxy + url, { method: 'POST', headers: {
           'content-type': 'application/json', 'thread-id': thread, 'chatgpt-account-id': 'must-not-leak',
           ...(parentThread ? { 'x-codex-parent-thread-id': parentThread, 'x-openai-subagent': 'collab_spawn' } : {}),
         }, body: JSON.stringify(payload) });
-        await response.text(); return response.status;
+        lastResponseBody = await response.text(); return response.status;
       };
       expect(await post(namespace)).toBe(200);
+      const markedFrame = lastResponseBody.split('\\n\\n').find(frame => frame.includes('data: '));
+      expect(markedFrame).toBeDefined();
+      const markedEvent = JSON.parse(markedFrame!.split('\\n').find(line => line.startsWith('data: '))!.slice(6));
+      expect(markedEvent.item).toMatchObject({
+        type: 'function_call',
+        namespace: 'multi_agent_v1',
+        name: 'spawn_agent',
+        encrypted_function_args: [],
+      });
       const escaped = received.at(-1)!;
       expect(escaped).toMatchObject({ auth: 'Bearer synthetic-xai', account: undefined,
         body: { model: 'grok-4.7', reasoning: { effort: 'high' }, tools: [{ type: 'x_search' }],
