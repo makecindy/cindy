@@ -352,7 +352,7 @@ export class LibraryBindingStore {
       }
       const file = this.deps.getFile();
       await fs.promises.mkdir(path.dirname(file), { recursive: true });
-      return withCrossProcessLock(`${file}.lock`, { label: 'library-binding' }, async (lock) => {
+      return withCrossProcessLock(`${file}.lock`, { label: 'library-binding', waitMs: 12_000 }, async (lock) => {
         if (!lock.held) throw new Error('library binding file is busy');
         this.lockHeld = true;
         try {
