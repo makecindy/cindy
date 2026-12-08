@@ -14,9 +14,7 @@ function block(source: string, opens: string[], closes: (line: string, previous:
 }
 
 function ordered(keys: string[], label: string, problems: string[]) {
-  keys.forEach((key, i) => {
-    if (i > 0 && keys[i - 1] >= key) problems.push(`${label} ${key} is out of order or repeated`);
-  });
+  keys.forEach((key, i) => i > 0 && keys[i - 1] >= key && problems.push(`${label} ${key} is out of order or repeated`));
 }
 
 function usedTwice(source: string, names: Iterable<string>, problems: string[]) {
@@ -190,7 +188,6 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
   };
 }
 `;
-
 const edit = (source: string, from: string, to: string) => (assert.ok(source.includes(from), `fixture anchor missing: ${from}`), source.replace(from, to));
 
 test('the live registry, assembly manifest and inline binding table give each family one sorted line', () => {
@@ -213,6 +210,10 @@ test('the scan reports reordering, split lines, stray uses and single-family log
     ['registry', s => edit(s, 'BETA_EXTRA_IPC, BETA_IPC', 'BETA_IPC, BETA_EXTRA_IPC'), /constant BETA_EXTRA_IPC is out of order/],
     ['registry', s => edit(s, 'export const HOST_IPC_FAMILIES', `${alpha.replace('import', 'export')}export const HOST_IPC_FAMILIES`), /outside the re-export block/],
     ['registry', s => `${s}export { ALPHA_IPC };\n`, /re-export of ALPHA_IPC must name its module/],
+    ['registry', s => edit(s, 'export { GAMMA_IPC', "export { HOOK_LIMIT } from './hostIpcEntries/hook.js';\nexport { GAMMA_IPC"), /family re-export gamma is out of order/],
+    ['registry', s => edit(s, "import { ALPHA_IPC } from './hostIpcEntries/alpha.js';", 'import { ALPHA_IPC } from "./hostIpcEntries/alpha.js";'), /unexpected family module reference: import \{ ALPHA_IPC \} from "/],
+    ['registry', s => edit(edit(s, "import { HOOK_IPC } from './hostIpcEntries/hook.js';\n", ''), 'export const HOST_IPC_FAMILIES', "import { HOOK_IPC } from './hostIpcEntries/hook.js';\nexport const HOST_IPC_FAMILIES"), /family import hook is outside the import block/],
+    ['registry', s => edit(s, 'export const HOST_IPC_FAMILIES: Readonly<', 'export const HOST_IPC_FAMILIES: Partial<'), /missing list export const HOST_IPC_FAMILIES: Readonly</],
     ['registry', s => edit(s, "  'alpha': ALPHA_IPC,", '  alpha: ALPHA_IPC,'), /not a single quoted family registration/],
     ['registry', s => edit(s, "  'alpha': ALPHA_IPC,\n  'beta': BETA_IPC,", "  'beta': BETA_IPC,\n  'alpha': ALPHA_IPC,"), /entry alpha is out of order/],
     ['registry', s => edit(s, "  'gamma': GAMMA_IPC,", "  'gamma': HOOK_IPC,"), /registers HOOK_IPC under gamma/],
@@ -228,6 +229,8 @@ test('the scan reports reordering, split lines, stray uses and single-family log
     ['index', s => edit(s, '  & BetaDeps\n', '  & BetaDeps\n\n'), /HostIpcBindingsDeps has a line that is not a single family registration: $/m],
     ['index', s => edit(s, "    'hook': hookIpcBindings(),", "    'hook': { ...hookIpcBindings() },"), /not a single family registration/],
     ['index', s => edit(s, "    'hook': hookIpcBindings(),\n", ''), /binds beta,beta-extra, expected beta,beta-extra,hook/],
+    ['index', s => edit(s, "from './hook.js';", 'from "./hook.js";'), /inline family imports \(beta,beta-extra\) differ from the inline families \(beta,beta-extra,hook\)/],
+    ['index', s => edit(s, 'export function createHostIpcFamilyBindings(', 'const probe = betaIpcBindings;\nexport function createHostIpcFamilyBindings('), /betaIpcBindings appears 3 times/],
     ['index', s => edit(s, 'export function createHostIpcFamilyBindings(', "const probe = 'alpha';\nexport function createHostIpcFamilyBindings("), /'alpha' is named outside/],
   ];
   for (const [file, mutate, expected] of cases) {
