@@ -1341,6 +1341,40 @@ describe('server group feature parity', () => {
     });
     expect(permanentRerunFailure).toEqual({ ok: true, revision: 38, rerun: 'failed' });
     expect(continueOps).toHaveLength(22);
+
+    executionStatus = 'running';
+    failNextPatchBeforeCommit = true;
+    const losingTimedOutEdit = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v39 local losing text', expectedRevision: 38, clientId: 'edit-losing-remote-win-1',
+    });
+    expect(losingTimedOutEdit.ok).toBe(false);
+    expect(storedMessage.revision).toBe(38);
+    storedMessage = {
+      ...storedMessage,
+      revision: 39,
+      content: [{ type: 'text', text: 'v39 remote winning text' }],
+    };
+    executionStatus = 'succeeded';
+    const editAfterRemoteWonSameRevision = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v40 ordinary edit after remote won', expectedRevision: 39, clientId: 'edit-after-remote-win-1',
+    });
+    expect(editAfterRemoteWonSameRevision).toEqual({ ok: true, revision: 40 });
+    expect(continueOps).toHaveLength(22);
+
+    executionId = '90000000-0000-4000-8000-000000000109';
+    executionStatus = 'running';
+    failNextPatchAfterCommit = true;
+    const preEditFinishedBeforeRetry = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v41 pre-edit execution finished before retry', expectedRevision: 40, clientId: 'edit-pre-edit-terminal-1',
+    });
+    expect(preEditFinishedBeforeRetry.ok).toBe(false);
+    expect(storedMessage.revision).toBe(41);
+    executionStatus = 'succeeded';
+    const retryAfterPreEditSucceeded = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v41 pre-edit execution finished before retry', expectedRevision: 40, clientId: 'edit-pre-edit-terminal-1',
+    });
+    expect(retryAfterPreEditSucceeded).toEqual({ ok: true, revision: 41, unchanged: true, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(23);
   });
 
   it('keeps another message pending edit rerun when manual continue resumes a different source', async () => {

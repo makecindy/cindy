@@ -808,6 +808,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     phase: 'patching' | 'waiting_stop' | 'continuing';
     patchInFlight?: boolean;
     inFlightPatch?: Promise<void>;
+    expectedText?: string;
     knownExecutionIds?: Set<string>;
     inFlightContinue?: Promise<void>;
     createdAt: number;
@@ -824,11 +825,23 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     messageId: string,
     minRevision = Number.POSITIVE_INFINITY,
     winningKey?: string,
+    observedContent?: Message['content'],
   ) => {
     for (const [key, entry] of pendingEditReruns) {
       if (entry.room !== roomId || entry.messageId !== messageId) continue;
       if (entry.targetRevision < minRevision || (winningKey !== undefined && entry.targetRevision === minRevision && key !== winningKey)) {
         pendingEditReruns.delete(key);
+        continue;
+      }
+      if (
+        observedContent
+        && entry.targetRevision === minRevision
+        && entry.phase === 'patching'
+        && entry.patchInFlight !== true
+        && entry.expectedText !== undefined
+      ) {
+        const check = buildEditedBotGroupContent(observedContent, entry.expectedText);
+        if (!check.ok || !check.unchanged) pendingEditReruns.delete(key);
       }
     }
   };
@@ -843,12 +856,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     messageEditStopGenerations.set(key, (messageEditStopGenerations.get(key) ?? 0) + 1);
     retirePendingEditReruns(roomId, messageId);
   };
-  const observeEditRevision = (roomId: string, messageId: string, revision: unknown, winningKey?: string) => {
+  const observeEditRevision = (
+    roomId: string,
+    messageId: string,
+    revision: unknown,
+    winningKey?: string,
+    observedContent?: Message['content'],
+  ) => {
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision <= 0) return;
     const key = messageEditKey(roomId, messageId);
     const prev = latestObservedEditRevisions.get(key) ?? 0;
     if (revision > prev) latestObservedEditRevisions.set(key, revision);
-    retirePendingEditReruns(roomId, messageId, revision, winningKey);
+    retirePendingEditReruns(roomId, messageId, revision, winningKey, observedContent);
   };
   const forgetRoomThreadIndex = (roomId: string) => {
     threads.forgetRoom(roomId);
@@ -1431,9 +1450,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                   if (typeof change.entityId === 'string') {
                     const entityId = change.entityId;
                     failureSourceCache.delete(`${roomId}\0${entityId}`);
-                    const data = (change as { data?: { threadRootId?: string | null; revision?: unknown; message?: { threadRootId?: string | null; revision?: unknown } } }).data;
+                    const data = (change as { data?: { threadRootId?: string | null; revision?: unknown; message?: { threadRootId?: string | null; revision?: unknown; content?: Message['content'] } } }).data;
                     if (change.type === 'message.deleted') retirePendingEditReruns(roomId, entityId);
-                    else observeEditRevision(roomId, entityId, data?.revision ?? data?.message?.revision);
+                    else observeEditRevision(
+                      roomId,
+                      entityId,
+                      data?.revision ?? data?.message?.revision,
+                      undefined,
+                      Array.isArray(data?.message?.content) ? data.message.content : undefined,
+                    );
                     const targetRootId = (typeof data?.threadRootId === 'string' && data.threadRootId)
                       || (typeof data?.message?.threadRootId === 'string' && data.message.threadRootId)
                       || (backfilledThreadMessages.get(roomId)?.get(entityId) ?? mentionThreadMessages.get(roomId)?.get(entityId)
@@ -3406,7 +3431,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (source.authorId !== selfId) return { ok: false, errorCode: 'AUTHOR_REQUIRED' };
         const currentRevision = typeof source.revision === 'number' && Number.isSafeInteger(source.revision) && source.revision > 0
           ? source.revision : 1;
-        observeEditRevision(room, i.messageId, currentRevision);
+        observeEditRevision(room, i.messageId, currentRevision, undefined, source.content);
         const built = buildEditedBotGroupContent(source.content, i.text);
         if (currentRevision !== i.expectedRevision) {
           await history()?.mergeMessage(room, source).catch(() => undefined);
@@ -3445,9 +3470,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 const msgExecs = executions.filter(e => e.source_message_id === i.messageId && !e.plan_id);
                 const fulfilledRemotely = msgExecs.some(
                   e => !pending.knownExecutionIds!.has(e.id) && e.status !== 'stopping' && e.status !== 'cancelled',
-                ) || (
-                  msgExecs.length > 0
-                  && msgExecs.every(e => ['succeeded', 'needs_input', 'failed'].includes(e.status))
                 );
                 if (fulfilledRemotely) {
                   if (pendingEditReruns.get(rerunKey)?.continueOpId === pending.continueOpId) {
@@ -3583,6 +3605,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             phase: 'patching',
             patchInFlight: true,
             inFlightPatch: patchDone,
+            expectedText: i.text,
             knownExecutionIds,
             createdAt: Date.now(),
           });
@@ -3656,7 +3679,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             const fresh = await api<Message>(`/conversations/${room}/messages/${i.messageId}`).catch(() => undefined);
             if (fresh) {
               if (fresh.deleted) retirePendingEditReruns(room, i.messageId);
-              else observeEditRevision(room, i.messageId, fresh.revision);
+              else observeEditRevision(room, i.messageId, fresh.revision, undefined, fresh.content);
               await history()?.mergeMessage(room, fresh).catch(() => undefined);
               invalidateMessage(i.messageId, fresh.threadRootId, fresh.deleted);
               changed(room);

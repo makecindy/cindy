@@ -381,6 +381,36 @@ describe('BotGroupMessageEdit', () => {
     expect(screen.queryByTestId('bot-group-edit-conflict')).toBeNull();
   });
 
+  it('overwrites latest revision with a fresh clientId when remote content differs after a failed save', async () => {
+    mocks.editMessage
+      .mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_TIMEOUT' })
+      .mockResolvedValueOnce({ ok: true, revision: 3 });
+    const { rerender } = render(<Harness messages={[makeMessage({ content: 'V1', revision: 1 })]} />);
+
+    fireEvent.click(screen.getByTestId(`trigger-edit-${MSG_ID}`));
+    const editInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    fireEvent.change(editInput, { target: { value: 'Local draft' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledTimes(1));
+    const failedClientId = mocks.editMessage.mock.calls[0]![0].clientId;
+    expect(mocks.editMessage.mock.calls[0]![0]).toMatchObject({
+      expectedRevision: 1,
+      text: 'Local draft',
+    });
+
+    rerender(<Harness messages={[makeMessage({ content: 'Different remote edit', revision: 2, edited: true })]} />);
+    await waitFor(() => expect(screen.getByTestId('bot-group-edit-conflict')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.overwrite' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledTimes(2));
+    expect(mocks.editMessage.mock.calls[1]![0]).toMatchObject({
+      expectedRevision: 2,
+      text: 'Local draft',
+    });
+    expect(mocks.editMessage.mock.calls[1]![0].clientId).not.toBe(failedClientId);
+    await waitFor(() => expect(screen.queryByTestId('bot-group-edit-box')).toBeNull());
+  });
+
   it('shows edited marker on self and peer bubbles without breaking read receipt layout', () => {
     const SelfAndPeer = () => {
       const [editedSelf] = useState(() => makeMessage({ edited: true, revision: 2, readByOthers: true }));

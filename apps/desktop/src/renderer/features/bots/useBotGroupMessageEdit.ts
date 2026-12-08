@@ -221,7 +221,9 @@ export function useBotGroupMessageEdit(options: {
       && current.attempt.rerunIfActive !== false
       && current.attempt.text === trimmed
       && typeof current.conflict?.latestRevision === 'number'
-      && current.conflict.latestRevision > current.attempt.expectedRevision,
+      && current.conflict.latestRevision > current.attempt.expectedRevision
+      && typeof current.conflict?.latestText === 'string'
+      && current.conflict.latestText.trim() === trimmed,
     );
     const targetRevision = retryPendingAttempt
       ? current.attempt!.expectedRevision
