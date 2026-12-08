@@ -28,6 +28,9 @@ export interface CompanionMergeSummary {
   renamed: string[];
 }
 
+type SourceSyncResult = Extract<CompanionCloudActionResult, { ok: false }>
+  | { ok: true; sync: 'local' | 'flushed' | 'cloud-snapshot' };
+
 export async function flushCompanionMergeSource(input: {
   homeDeviceId?: string | null;
   selfDeviceId?: string;
@@ -38,16 +41,24 @@ export async function flushCompanionMergeSource(input: {
     failure(error: unknown): CompanionCloudActionResult;
   };
   assertCurrent?(): void;
-}): Promise<CompanionCloudActionResult> {
+}): Promise<SourceSyncResult> {
   const { homeDeviceId: home, remote } = input;
-  if (!home) return { ok: true };
-  if (home === input.selfDeviceId) return input.flushLocal();
-  if (!remote) return { ok: true };
+  if (!home) return { ok: true, sync: 'cloud-snapshot' };
+  if (home === input.selfDeviceId) {
+    const result = await input.flushLocal();
+    return result.ok ? { ok: true, sync: 'local' } : result;
+  }
+  if (!remote) return { ok: true, sync: 'cloud-snapshot' };
   const version = await remote.version(home).catch(() => 0);
   input.assertCurrent?.();
-  if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: true };
-  try { return await remote.flush(home); }
-  catch (error) { return remote.failure(error); }
+  if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: true, sync: 'cloud-snapshot' };
+  try {
+    const result = await remote.flush(home);
+    return result.ok ? { ok: true, sync: 'flushed' } : result;
+  } catch (error) {
+    const result = remote.failure(error);
+    return result.ok ? { ok: false, code: 'FAILED' } : result;
+  }
 }
 
 type PrefRow = { key: string; value: unknown; revision: number };

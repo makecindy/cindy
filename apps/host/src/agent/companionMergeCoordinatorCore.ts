@@ -37,6 +37,7 @@ const unknown = (operationId: string): MergeAnswer => ({ ok: false, code: 'RESUL
 export function createCompanionMergeCoordinator(ports: {
   ledger: Ledger;
   selfDeviceId: string;
+  isHeld(): boolean;
   assertReadable(request: MergeCoordinationRequest): void;
   captureExecution(request: MergeCoordinationRequest): Execution;
   readCopy: ReadCopy;
@@ -93,6 +94,8 @@ export function createCompanionMergeCoordinator(ports: {
       const { operationId } = request;
       if (!claim.created) return recorded(operationId, progress);
       const save = () => ledger.saveCoordination(operationId, progress, admission);
+      const authorizeReceipt = () => ports.assertReadable(request);
+      let flushUncertain = false;
       let importing = false;
       let importComplete = false;
 
@@ -106,16 +109,26 @@ export function createCompanionMergeCoordinator(ports: {
         return copy;
       }
 
-      async function flushAll(sources: readonly Copy[]) {
+      async function flushAll(sources: readonly Copy[], phase: 'initial' | 'recheck') {
         for (let i = 0; i < sources.length; i++) {
           const source = await activeCopy(request.sources[i], sources[i].homeDeviceId ?? null);
-          execution.assertCopyCurrent(source);
+          const checkSource = () => { assertCurrent(); execution.assertCopyCurrent(source); };
+          const sync = execution.sourceSync(source, fence);
+          const remote = sync.remote;
+          const markSent = () => { checkSource(); flushUncertain = true; };
           const result = await flushCompanionMergeSource({
-            ...execution.sourceSync(source, fence), homeDeviceId: source.homeDeviceId, selfDeviceId: ports.selfDeviceId,
-            assertCurrent: () => { assertCurrent(); execution.assertCopyCurrent(source); },
+            homeDeviceId: source.homeDeviceId, selfDeviceId: ports.selfDeviceId, assertCurrent: checkSource,
+            flushLocal: () => { markSent(); return sync.flushLocal(); },
+            ...(remote ? { remote: {
+              ...remote, flush: (deviceId: string) => { markSent(); return remote.flush(deviceId); },
+            } } : {}),
           });
+          if (result.ok || (result.code !== 'REMOTE_RESULT_UNKNOWN' && result.code !== 'OFFLINE')) flushUncertain = false;
           if (!result.ok) throw new Error(result.code);
           assertCurrent();
+          const item = progress.sources[i];
+          item.sync = { ...item.sync, [phase]: result.sync };
+          save();
         }
       }
 
@@ -124,7 +137,7 @@ export function createCompanionMergeCoordinator(ports: {
         target = keep;
         const sources: Copy[] = [];
         for (const source of request.sources) sources.push(await activeCopy(source));
-        await flushAll(sources);
+        await flushAll(sources, 'initial');
         importing = true;
         await mergeCompanionsInto({
           ...execution.mergeInputs(keep, sources, fence, admission), keep, from: sources, fence,
@@ -133,7 +146,7 @@ export function createCompanionMergeCoordinator(ports: {
             importComplete = true;
             progress.imported = { messages, memories, skills, renamed };
             save();
-            await flushAll(sources);
+            await flushAll(sources, 'recheck');
           },
           retireSource: async source => {
             const current = progress.sources.find(item => item.source.actorId === source.id)!;
@@ -154,15 +167,14 @@ export function createCompanionMergeCoordinator(ports: {
             } catch (error) {
               const status = (error as { status?: number } | null)?.status;
               if (dispatched && (status === 400 || status === 401 || status === 403 || status === 404 || status === 409)) {
+                ledger.settleRetirement(operationId, current.source, 'rejected', authorizeReceipt);
                 current.request = 'rejected';
-                assertCurrent();
-                save();
               }
               throw error;
             }
+            ledger.settleRetirement(operationId, current.source, 'accepted', authorizeReceipt);
             current.request = 'accepted';
             assertCurrent();
-            save();
             const observed = await execution.readCopy(source.id).catch(() => undefined);
             assertCurrent();
             if (sameInstallation(observed, current.source)) {
@@ -176,10 +188,9 @@ export function createCompanionMergeCoordinator(ports: {
         progress.outcome = 'completed';
         save();
       } catch {
-        const uncertain = (importing && !importComplete) || progress.sources.some(item => item.request === 'RESULT_UNKNOWN');
-        if (!uncertain) {
-          try { assertCurrent(); progress.outcome = 'stopped'; save(); } catch { }
-        }
+        const uncertain = flushUncertain || (importing && !importComplete)
+          || progress.sources.some(item => item.request === 'RESULT_UNKNOWN');
+        if (!uncertain) ledger.stopCoordination(operationId, authorizeReceipt, ports.isHeld());
       }
       const saved = readRecorded(operationId);
       return saved ? recorded(operationId, saved.progress) : unknown(operationId);
@@ -214,6 +225,7 @@ export function createCompanionMergePeer(ports: {
   async function read(request: MergeCoordinationRequest): Promise<MergeAnswer> {
     const access = ports.captureAccess(request);
     access.read();
+    if (ledger.readCoordination(request.operationId)?.progress.refusal === 'BUSY') return { ok: false, code: 'BUSY' };
     let reply: MergeAnswer;
     try {
       const caps = await ports.caps(request.homeDeviceId, access.read);
@@ -247,6 +259,9 @@ export function createCompanionMergePeer(ports: {
       } catch { reply = unknown(request.operationId); }
       access.read();
       ledger.readCoordination(request.operationId);
+      if (!reply.ok && reply.code === 'BUSY' && (reply.operationId === undefined || reply.operationId === request.operationId)) {
+        ledger.rememberBusy(request.operationId, access.read);
+      }
       return reply;
     },
     read(operationId: string): Promise<MergeAnswer> {

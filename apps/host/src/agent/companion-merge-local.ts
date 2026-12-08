@@ -30,11 +30,13 @@ export interface MergeRetirementProgress {
   request: 'not-dispatched' | 'accepted' | 'rejected' | 'RESULT_UNKNOWN';
   observed: 'not-checked' | 'enabled' | 'disabled';
   attribution: 'unproven';
+  sync?: Partial<Record<'initial' | 'recheck', 'local' | 'flushed' | 'cloud-snapshot'>>;
 }
 export interface MergeCoordinationProgress {
   outcome: 'RESULT_UNKNOWN' | 'stopped' | 'completed';
   sources: MergeRetirementProgress[];
   imported?: Omit<import('../../../desktop/src/main/companion-cloud/merge.js').CompanionMergeSummary, 'merged'>;
+  refusal?: 'BUSY';
 }
 type CoordinationRole = 'caller' | 'executor';
 interface CoordinationRow extends OperationRow {
@@ -146,8 +148,12 @@ function normalize(selection: Selection) {
     if (seen.has(actorId)) fail('INVALID_MERGE_SOURCES');
     seen.add(actorId);
     return { actorId, installationId: identifier(source.installationId) };
-  }).sort((a, b) => a.actorId < b.actorId ? -1 : a.actorId > b.actorId ? 1 : 0);
+  });
   return { keep, sources };
+}
+
+function selectionKey({ keep, sources }: Selection) {
+  return JSON.stringify({ keep, sources: sources.toSorted((a, b) => a.actorId < b.actorId ? -1 : a.actorId > b.actorId ? 1 : 0) });
 }
 
 function prepareBatch(entries: readonly Entry[]) {
@@ -199,8 +205,7 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
     ports.assertWritable();
   }
   const admittedHold = (admission: object) => admissions.get(admission) ?? fail('MERGE_ADMISSION_REQUIRED');
-  function write<T>(hold: number, run: () => T): T {
-    const check = () => checkWritable(hold);
+  function transaction<T>(check: () => void, run: () => T): T {
     check();
     if (database.inTransaction) fail('MERGE_NESTED_TRANSACTION');
     if (database.pragma('busy_timeout', { simple: true }) !== 0) fail('INVALID_MERGE_DATABASE_TIMEOUT');
@@ -210,6 +215,11 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       check();
       return result;
     }).immediate();
+  }
+  const write = <T>(hold: number, run: () => T) => transaction(() => checkWritable(hold), run);
+  function receiptCheck(authorize: () => void) {
+    checkOwner();
+    authorize();
   }
   function ensureOwner() {
     if (database.pragma('application_id', { simple: true }) !== APPLICATION_ID) fail('INVALID_MERGE_DATABASE');
@@ -239,15 +249,25 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
     JOIN merge_local_operations AS o ON o.id = c.id WHERE c.id = ?
   `).get(id);
   function coordinationView(row: CoordinationRow) {
-    const request: MergeCoordinationRequest = {
-      ...JSON.parse(row.selection) as Selection, intentId: row.intentId, homeDeviceId: row.home, operationId: row.id,
-    };
     const progress: MergeCoordinationProgress = JSON.parse(row.progress);
+    const request: MergeCoordinationRequest = {
+      keep: (JSON.parse(row.selection) as Selection).keep, sources: progress.sources.map(item => item.source),
+      intentId: row.intentId, homeDeviceId: row.home, operationId: row.id,
+    };
     return { request, progress, role: row.role };
+  }
+  function updateCoordination(id: string, role: CoordinationRole, update: (progress: MergeCoordinationProgress) => number) {
+    ensureOwner();
+    const row = coordination(identifier(id));
+    if (!row || row.role !== role) return fail('MERGE_OPERATION_MISSING');
+    const { progress } = coordinationView(row);
+    const active = update(progress);
+    database.prepare('UPDATE merge_local_coordination SET progress = ?, active = ? WHERE id = ?')
+      .run(JSON.stringify(progress), active, id);
   }
   function coordinationClaim(start: MergeCoordinationIntent, role: CoordinationRole) {
     const selection = normalize(start);
-    const key = JSON.stringify(selection);
+    const key = selectionKey(selection);
     const intent = identifier(start.intentId);
     const home = identifier(start.homeDeviceId);
     const inputId = start.operationId === undefined ? undefined : identifier(start.operationId);
@@ -310,7 +330,7 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
     },
     begin(start: Start): string {
       const hold = checkOwner().holdGeneration;
-      const selection = JSON.stringify(normalize(start));
+      const selection = selectionKey(normalize(start));
       const intent = identifier(start.intentId);
       return write(hold, () => {
         ensureOwner();
@@ -325,7 +345,7 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
       });
     },
     find(selection: Selection) {
-      const key = JSON.stringify(normalize(selection));
+      const key = selectionKey(normalize(selection));
       return read(() => database.prepare<[string], Pick<OperationRow, 'id' | 'intentId'>>(
         'SELECT id, intentId FROM merge_local_operations WHERE selection = ? ORDER BY rowid',
       ).all(key));
@@ -396,9 +416,12 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
         const { id, home, selection, intent, key, stored, previous } = coordinationClaim(start, role);
         if (previous) return { created: false, ...coordinationView(previous) };
         const target = installationKey(selection.keep);
-        if (role === 'executor' && database.prepare(
-          "SELECT 1 FROM merge_local_coordination WHERE target = ? AND active = 1 AND role = 'executor'",
-        ).get(target)) fail('MERGE_TARGET_BUSY');
+        if (role === 'executor') {
+          database.prepare(`UPDATE merge_local_coordination SET active = 0
+            WHERE target = ? AND active = 1 AND role = 'executor' AND json_extract(progress, '$.outcome') = 'stopped'`).run(target);
+          if (database.prepare("SELECT 1 FROM merge_local_coordination WHERE target = ? AND active = 1 AND role = 'executor'")
+            .get(target)) fail('MERGE_TARGET_BUSY');
+        }
         if (!stored) insertOperation(id, intent, key);
         const initial: MergeCoordinationProgress = {
           outcome: 'RESULT_UNKNOWN', sources: selection.sources.map(source => ({
@@ -417,6 +440,33 @@ export function createIsolatedCompanionMergeStore(ports: Ports) {
           .run(JSON.stringify(progress), progress.outcome === 'RESULT_UNKNOWN' ? 1 : 0, identifier(operationId));
         if (!changed.changes) fail('MERGE_OPERATION_MISSING');
       });
+    },
+    stopCoordination(operationId: string, authorize: () => void, deferRelease: boolean) {
+      const hold = checkOwner().holdGeneration;
+      transaction(() => {
+        receiptCheck(authorize);
+        if (!deferRelease) checkWritable(hold);
+      }, () => updateCoordination(operationId, 'executor', progress => {
+        if (progress.outcome !== 'RESULT_UNKNOWN' || progress.sources.some(item => item.request === 'RESULT_UNKNOWN')) {
+          fail('MERGE_OPERATION_NOT_STOPPABLE');
+        }
+        progress.outcome = 'stopped';
+        return deferRelease ? 1 : 0;
+      }));
+    },
+    settleRetirement(operationId: string, source: Installation, result: 'accepted' | 'rejected', authorize: () => void) {
+      transaction(() => receiptCheck(authorize), () => updateCoordination(operationId, 'executor', progress => {
+        const item = progress.sources.find(item => installationKey(item.source) === installationKey(source));
+        if (progress.outcome !== 'RESULT_UNKNOWN' || item?.request !== 'RESULT_UNKNOWN') return fail('MERGE_RETIREMENT_NOT_PENDING');
+        item.request = result;
+        return 1;
+      }));
+    },
+    rememberBusy(operationId: string, authorize: () => void) {
+      transaction(() => receiptCheck(authorize), () => updateCoordination(operationId, 'caller', progress => {
+        progress.refusal = 'BUSY';
+        return 0;
+      }));
     },
     rememberUnknown(step: Step, admission: object) {
       return writeStep(step, admission, null, () => ({ status: 'RESULT_UNKNOWN' }));

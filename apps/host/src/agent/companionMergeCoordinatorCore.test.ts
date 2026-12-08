@@ -11,6 +11,7 @@ import {
   COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_MERGE_LEDGER_CHANNEL,
 } from '@cindy/device-link';
 import { registerCompanionCloudControl } from '../../../desktop/src/main/companion-cloud/control.js';
+import { COMPANION_MEMORY_PREFIX } from '../../../desktop/src/main/companion-cloud/uploader.js';
 import { createIsolatedCompanionMergeStore, type MergeCoordinationIntent } from './companion-merge-local.js';
 import {
   createCompanionMergeCoordinator, createCompanionMergePeer, registerCompanionMergeLedgerControl,
@@ -37,6 +38,8 @@ async function fixture(t: TestContext) {
   let beforePatch: ((id: string) => void) | undefined;
   let afterArchive: (() => Promise<void>) | undefined;
   const sourceVersions = new Map<string, number>();
+  const memory = new Map<string, string>();
+  let conflictingMemory = false;
   let interruptedFlush: string | undefined;
   const handles = new Set<Database.Database>();
   const roster = new Map(['keep', 'a', 'b', 'c'].map(id => [id, {
@@ -103,7 +106,8 @@ async function fixture(t: TestContext) {
       } else if (route.startsWith('/preferences/')) {
         const actor = route.slice('/preferences/'.length);
         calls.push('mark:' + actor);
-        res.end(JSON.stringify([{ key: 'profile', value: null, revision: marks[actor] ?? 1 }]));
+        res.end(JSON.stringify([{ key: 'profile', value: null, revision: marks[actor] ?? 1 },
+          ...(conflictingMemory ? [{ key: COMPANION_MEMORY_PREFIX + 'facts.md', value: { content: actor }, revision: 1 }] : [])]));
       } else if (route.includes('/messages')) {
         res.end('[]');
       } else {
@@ -135,7 +139,7 @@ async function fixture(t: TestContext) {
   const readCopy = async (actor: string) => await api<NonNullable<ReturnType<typeof roster.get>> | null>('/actors/' + actor) ?? undefined;
   function makeCoordinator(ledger = executor.ledger) {
     return createCompanionMergeCoordinator({
-      ledger, selfDeviceId: intent.homeDeviceId, readCopy,
+      ledger, selfDeviceId: intent.homeDeviceId, readCopy, isHeld: () => held,
       assertReadable(input) {
         if (!authorized || input.homeDeviceId !== intent.homeDeviceId || input.keep.installationId !== intent.keep.installationId) {
           throw new Error('REVOKED');
@@ -166,7 +170,10 @@ async function fixture(t: TestContext) {
             return {
               api, roomOf: async actor => actor.id, humanActorId: 'human',
               host: {
-                readMemory: async () => null, restoreMemory: async () => {},
+                readMemory: async (_target, name) => memory.get(name) ?? null,
+                restoreMemory: async (_target, name, content, writeFence) => {
+                  writeFence.assertCurrent(); memory.set(name, content);
+                },
                 readSkill: async () => null, saveSkill: async () => {},
               },
               async importHistory() {
@@ -214,14 +221,15 @@ async function fixture(t: TestContext) {
     return coordinator;
   });
   return {
-    root, drain, calls, patches, actorReads, roster, requests, scope, makePeer, open,
+    root, drain, calls, patches, actorReads, roster, requests, scope, makePeer, open, memory,
     readRecord: (id: string) => executor.ledger.readCoordination(id),
+    active: (id: string) => executor.database.prepare('SELECT active FROM merge_local_coordination WHERE id = ?').pluck().get(id),
     readImport: (id: string) => executor.ledger.readOperation(id),
     start: (input = request) => coordinator.start(input),
     read: (id: string) => coordinator.read(id),
-    reopen() {
+    reopen(readonly = true) {
       executor.database.close(); caller.database.close();
-      executor = open('executor', true); caller = open('caller', true);
+      executor = open('executor', readonly); caller = open('caller', readonly);
       coordinator = makeCoordinator();
     },
     setCaps(value: unknown) { requesterCaps = value; },
@@ -238,6 +246,7 @@ async function fixture(t: TestContext) {
     changeMarkAfterImport() { changeAfterImport = true; },
     setSourceVersion(id: string, version: number) { sourceVersions.set(id, version); },
     loseFlush(id: string) { interruptedFlush = id; },
+    seedConflictingMemory() { conflictingMemory = true; },
   };
 }
 
@@ -306,7 +315,8 @@ test('old sources can use cloud snapshots but a sent flush without a receipt sto
   f.loseFlush('b');
   const answer = await f.start();
   assert.ok(answer.ok);
-  assert.equal(answer.progress.outcome, 'stopped');
+  assert.equal(answer.progress.outcome, 'RESULT_UNKNOWN');
+  assert.deepEqual(await f.start({ ...request, operationId: 'other', intentId: 'other' }), { ok: false, code: 'BUSY' });
   assert.deepEqual(f.calls, ['flush:b']);
   assert.deepEqual(f.patches, []);
 });
@@ -371,3 +381,158 @@ for (const change of ['hold', 'home', 'owner', 'db', 'authorization'] as const) 
     assert.equal(fs.existsSync(f.root), false);
   });
 }
+
+test('review: caller selection order survives an interrupted retirement', async t => {
+  const f = await fixture(t);
+  f.losePatch('b');
+  f.seedConflictingMemory();
+  const input = { ...request, sources: [...request.sources].reverse() };
+  const answer = await f.start(input);
+  assert.ok(answer.ok);
+  const routes = f.patches.map(p => p.route);
+  t.diagnostic(JSON.stringify(routes));
+  assert.deepEqual(routes, ['/actors/c', '/actors/b']);
+  assert.deepEqual(f.calls.filter(call => call.startsWith('flush:')), ['flush:c', 'flush:b', 'flush:a', 'flush:c', 'flush:b', 'flush:a']);
+  assert.equal(f.memory.get('facts.md'), 'c');
+  assert.equal(f.memory.get('facts-b.md'), 'b');
+  assert.equal(f.memory.get('facts-a.md'), 'a');
+  f.reopen();
+  const found = await f.start(request);
+  assert.ok(found.ok);
+  assert.deepEqual(found.progress.sources.map(item => [item.source.actorId, item.request]), [
+    ['c', 'accepted'], ['b', 'RESULT_UNKNOWN'], ['a', 'not-dispatched'],
+  ]);
+  assert.equal(f.patches.length, 2);
+});
+
+test('review: a completed hold cycle before any side effect releases a stopped claim', async t => {
+  const f = await fixture(t);
+  const read = globalThis.fetch;
+  let first = true;
+  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof read>) => {
+    const answer = await read(...args);
+    if (first && String(args[0]).endsWith('/actors/keep')) {
+      first = false; f.setHeld(true); f.setHeld(false);
+    }
+    return answer;
+  });
+  const old = await f.start();
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.patches, []);
+  const next = await f.start({ ...request, operationId: 'fresh-operation', intentId: 'fresh-intent' });
+  t.diagnostic(JSON.stringify({ old, next, calls: f.calls, patches: f.patches }));
+  assert.ok(old.ok && old.progress.outcome === 'stopped');
+  assert.ok(next.ok);
+});
+
+test('a preflight exit recorded during hold is reclaimed under new admission after reopening', async t => {
+  const f = await fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const fetch = globalThis.fetch;
+  let first = true;
+  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+    const answer = await fetch(...args);
+    if (first && String(args[0]).endsWith('/actors/keep')) {
+      first = false;
+      entered.resolve();
+      await resume.promise;
+    }
+    return answer;
+  });
+  const running = f.start();
+  try {
+    await Promise.race([entered.promise, running.then(() => assert.fail('preflight did not reach latch'))]);
+    f.setHeld(true);
+  } finally { resume.resolve(); }
+  const stopped = await running;
+  assert.ok(stopped.ok && stopped.progress.outcome === 'stopped');
+  assert.equal(f.active(request.operationId), 1);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.patches, []);
+  f.reopen();
+  assert.deepEqual(await f.read(request.operationId), stopped);
+  f.setHeld(false);
+  f.reopen(false);
+  const next = await f.start({ ...request, operationId: 'reopen-operation', intentId: 'reopen-intent' });
+  assert.ok(next.ok && next.progress.outcome === 'completed');
+  assert.equal(f.active(request.operationId), 0);
+  await f.drain();
+  assert.equal(fs.existsSync(f.root), false);
+});
+
+test('review: authoritative PATCH success arriving in same-owner hold stays accepted', async t => {
+  const f = await fixture(t);
+  const read = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof read>) => {
+    const answer = await read(...args);
+    if (String(args[0]).endsWith('/actors/a') && args[1]?.method === 'PATCH') {
+      assert.equal(answer.status, 200); f.setHeld(true);
+    }
+    return answer;
+  });
+  const reply = await f.start();
+  const found = await f.read(request.operationId);
+  t.diagnostic(JSON.stringify({reply, found, patches:f.patches}));
+  assert.ok(reply.ok && found.ok);
+  assert.deepEqual(reply.progress.sources.map(item => item.request), ['accepted', 'not-dispatched', 'not-dispatched']);
+  assert.equal(found.progress.sources[0].request, 'accepted');
+  assert.equal(found.progress.sources[0].attribution, 'unproven');
+  assert.equal(f.patches.length, 1);
+  f.reopen();
+  assert.deepEqual(await f.read(request.operationId), found);
+});
+
+test('review: a definite busy response remains distinguishable from a lost response', async t => {
+  const f = await fixture(t);
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  f.latchPatch(async () => { entered.resolve(); await resume.promise; });
+  const first = f.start();
+  const waiting = {...intent, operationId: 'second-id', intentId: 'second-intent' };
+  const peer = f.makePeer();
+  let busy;
+  try {
+    await entered.promise;
+    busy = await peer.start(waiting);
+    assert.ok(!busy.ok && busy.code === 'BUSY');
+  } finally { resume.resolve(); await first; }
+  f.reopen();
+  const reopened = await f.makePeer().read(waiting.operationId);
+  t.diagnostic(JSON.stringify({busy, reopened, calls:f.requests}));
+  assert.ok(!reopened.ok && reopened.code === 'BUSY');
+  assert.deepEqual(await f.makePeer().start(waiting), reopened);
+  assert.deepEqual(f.requests, [COMPANION_CLOUD_CAPS_CHANNEL, 'start']);
+});
+
+test('a PATCH reply loses settlement authority if the peer is revoked during hold', async t => {
+  const f = await fixture(t);
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+    const answer = await fetch(...args);
+    if (String(args[0]).endsWith('/actors/a') && args[1]?.method === 'PATCH') {
+      assert.equal(answer.status, 200);
+      f.setHeld(true);
+      f.revoke();
+    }
+    return answer;
+  });
+  await assert.rejects(f.start(), /REVOKED/);
+  assert.equal(f.readRecord(request.operationId)?.progress.sources[0].request, 'RESULT_UNKNOWN');
+  assert.equal(f.patches.length, 1);
+});
+
+test('review: recovery distinguishes a legacy cloud snapshot from a successful flush', async t => {
+  const f = await fixture(t);
+  f.setSourceVersion('a', 1);
+  const answer = await f.start();
+  assert.ok(answer.ok);
+  const saved = f.readRecord(request.operationId)!;
+  t.diagnostic(JSON.stringify({events:f.calls.filter(s => s.startsWith('flush:')), sourceA:saved.progress.sources[0]}));
+  assert.deepEqual(saved.progress.sources.map(item => item.sync), [
+    { initial: 'cloud-snapshot', recheck: 'cloud-snapshot' },
+    { initial: 'flushed', recheck: 'flushed' },
+    { initial: 'flushed', recheck: 'flushed' },
+  ]);
+  f.reopen();
+  assert.deepEqual(await f.read(request.operationId), answer);
+});
