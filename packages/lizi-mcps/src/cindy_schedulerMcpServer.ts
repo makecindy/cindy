@@ -181,6 +181,22 @@ function createSchedulerCore(
 
   const registry = new SchedulerToolRegistry(new InvalidArgsFeedback(sessionCtx ? getSessionContext : undefined));
 
+  registerSchedulerTools(registry, deps, getSessionContext);
+
+  const call = createSchedulerCallHandler(
+    registry,
+    deps.withAccountDataAccess,
+    getSessionContext,
+    deps.authorizeCall,
+  );
+  return { registry, getSessionContext, call };
+}
+
+export function registerSchedulerTools(
+  registry: SchedulerToolRegistry,
+  deps: SchedulerMcpDeps,
+  getSessionContext: () => LiziMcpSessionContext,
+): void {
   registerScheduleListTool(registry, deps);
   registerScheduleGetTool(registry, deps);
   registerScheduleWebhookTools(registry, deps);
@@ -197,14 +213,6 @@ function createSchedulerCore(
   registerScheduleSilenceCurrentRunTool(registry, deps, getSessionContext);
   registerScheduleNotifyCurrentRunTool(registry, deps, getSessionContext);
   registerScheduleDeleteTool(registry, deps, getSessionContext);
-
-  const call = createSchedulerCallHandler(
-    registry,
-    deps.withAccountDataAccess,
-    getSessionContext,
-    deps.authorizeCall,
-  );
-  return { registry, getSessionContext, call };
 }
 
 function buildSchedulerHostTools(

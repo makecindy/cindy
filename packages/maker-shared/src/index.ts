@@ -75,6 +75,7 @@ export * from './externalLink.js';
 export * from './taskTags';
 
 export * from './workingStatus.js';
+export * from './schedulerTaskTools.js';
 export * from './runningTokenRateHistory.js';
 export * from './generationTrace.js';
 export * from './userBubbleAppearance.js';

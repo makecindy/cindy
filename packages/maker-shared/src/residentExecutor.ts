@@ -46,6 +46,11 @@ const VISIBLE_STATE: Record<string, ResidentExecutorState> = {
   stopped: 'stopped',
   completed: 'ended',
   failed: 'unresponsive',
+  running: 'running',
+  restarting: 'restarting',
+  unresponsive: 'unresponsive',
+  ended: 'ended',
+  unknown: 'unknown',
 };
 
 export function projectResidentExecutorStatus(

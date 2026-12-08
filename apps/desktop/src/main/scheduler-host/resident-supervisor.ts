@@ -268,14 +268,10 @@ export class ResidentSupervisor {
     inst.hardCircuit = false;
     inst.circuitUntil = null;
     inst.attempt = 0;
+    inst.desired = false;
+    inst.stopping = true;
+    await this.stopInstance(inst, new AbortController().signal, inst.config.stopGraceMs);
     this.clearBackoff(inst);
-    if (inst.executor && !inst.executor.hasExited) {
-      inst.desired = false;
-      const executor = inst.executor;
-      executor.kill();
-      await executor.waitForExit(inst.config.stopGraceMs);
-      this.clearBackoff(inst);
-    }
     if (this.shuttingDown || inst.stopEpoch !== stopEpoch) return;
     inst.desired = true;
     inst.stopping = false;

@@ -202,7 +202,8 @@ describe('ScriptScheduleRunner', () => {
     });
     const deliver = vi.fn(async () => ({ sessionId: '', resultText: 'delivered' }));
     const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ status: 'active' }] }) }) }) };
-    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+    const notifier = { notify: vi.fn(async () => undefined) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {}, notifier,
       getDb: () => db as never, scheduler: { pause: vi.fn() } as never,
       residentSupervisor: { deliver } });
     try {
@@ -215,6 +216,7 @@ describe('ScriptScheduleRunner', () => {
     }
     expect(executePreRunHookMock).toHaveBeenCalledTimes(1);
     expect(deliver).not.toHaveBeenCalled();
+    expect(notifier.notify).not.toHaveBeenCalled();
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
@@ -997,6 +999,45 @@ describe('ScriptScheduleRunner', () => {
       expect.anything(),
       expect.objectContaining({ status: 'failed' }),
     );
+  });
+
+  it('notifies exactly once for a resident success, with the executor summary as the result text', async () => {
+    const deliver = vi.fn(async () => ({ sessionId: '', resultText: '扫描完成：3 个新文件' }));
+    const notifier = { notify: vi.fn(async () => undefined) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {}, notifier,
+      residentSupervisor: { deliver } });
+
+    const result = await runner.fire({ ...schedule(), lifecycle: 'resident' as const },
+      { runId: 'run-1', firedAt: 1, signal: new AbortController().signal });
+
+    expect(result).toMatchObject({ resultText: '扫描完成：3 个新文件' });
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'success', resultText: '扫描完成：3 个新文件', sessionId: undefined }),
+    );
+  });
+
+  it('keeps a quiet resident result out of the notifier', async () => {
+    const deliver = vi.fn(async () => ({ sessionId: '', resultText: '无变化', quiet: true }));
+    const notifier = { notify: vi.fn(async () => undefined) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {}, notifier,
+      residentSupervisor: { deliver } });
+
+    await expect(runner.fire({ ...schedule(), lifecycle: 'resident' as const },
+      { runId: 'run-1', firedAt: 1, signal: new AbortController().signal }))
+      .resolves.toMatchObject({ quiet: true });
+    expect(notifier.notify).not.toHaveBeenCalled();
+  });
+
+  it('keeps per-path execution branches free of direct notifier calls', async () => {
+    const source = await fs.readFile(new URL('../script-runner.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('private async fireInner(');
+    const end = source.indexOf('\n  private ', start + 1);
+
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    expect(source.slice(start, end)).not.toContain('notifier.notify(');
   });
 
   it('reports the end of stderr when debug output exceeds the collection limit', async () => {

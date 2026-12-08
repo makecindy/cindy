@@ -176,11 +176,17 @@ export function assertCronAndTimezoneValid(cronExpr?: string, timezone?: string)
 }
 
 export function buildResidentView(
-  schedule: Pick<import('@cindy/maker-scheduler').Schedule, 'id' | 'lifecycle'>,
+  schedule: Pick<import('@cindy/maker-scheduler').Schedule, 'id' | 'lifecycle'> & {
+    residentExecutor?: import('@cindy/maker-shared/resident-executor').ResidentExecutorStatusInput | null;
+  },
   deps: SchedulerMcpDeps,
+  options: { local?: boolean } = {},
 ): Record<string, unknown> | null {
   if (schedule.lifecycle !== 'resident') return null;
-  const raw = deps.residentExecutor?.statusFor(schedule.id);
+  const local = options.local ?? true;
+  const raw = (local ? deps.residentExecutor?.statusFor(schedule.id) : null)
+    ?? schedule.residentExecutor
+    ?? null;
   if (!raw) {
     return {
       state: 'unknown',

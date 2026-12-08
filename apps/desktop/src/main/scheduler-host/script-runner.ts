@@ -157,7 +157,11 @@ export class ScriptScheduleRunner {
       preRunHookResult?: ScheduleRun['preRunHookResult'];
     } = {};
     try {
-      return await this.fireInner(schedule, ctx, hookState);
+      const result = await this.fireInner(schedule, ctx, hookState);
+      if (!ctx.signal.aborted && !result.skipped && !result.deferred && !result.quiet) {
+        await this.notifySuccess(schedule, ctx, result);
+      }
+      return result;
     } catch (error) {
       if (!ctx.signal.aborted && !hookState.quietFailure) {
         await this.notifyFailure(
@@ -642,27 +646,28 @@ export class ScriptScheduleRunner {
       durationMs: Date.now() - startedAt,
       stderr: stderr.slice(0, 500),
     });
-    const result: FireResult = {
+    return {
       sessionId: primarySessionId,
       resultText: finished.resultText?.slice(0, SCRIPT_RESULT_CAP),
     };
-    if (this.deps.notifier) {
-      const finalRun: ScheduleRun = {
-        id: ctx.runId,
-        scheduleId: schedule.id,
-        sessionId: result.sessionId || undefined,
-        firedAt: ctx.firedAt,
-        finishedAt: Date.now(),
-        status: 'success',
-        resultText: result.resultText,
-      };
-      try {
-        await this.deps.notifier.notify(schedule, finalRun);
-      } catch (err) {
-        this.deps.logger.warn?.('script notifier.notify threw (should not happen)', err);
-      }
+  }
+
+  private async notifySuccess(schedule: Schedule, ctx: FireContext, result: FireResult): Promise<void> {
+    if (!this.deps.notifier) return;
+    const finalRun: ScheduleRun = {
+      id: ctx.runId,
+      scheduleId: schedule.id,
+      sessionId: result.sessionId || undefined,
+      firedAt: ctx.firedAt,
+      finishedAt: Date.now(),
+      status: 'success',
+      resultText: result.resultText,
+    };
+    try {
+      await this.deps.notifier.notify(schedule, finalRun);
+    } catch (err) {
+      this.deps.logger.warn?.('script notifier.notify threw (should not happen)', err);
     }
-    return result;
   }
 
   private async notifyFailure(

@@ -61,6 +61,7 @@ const COMPACT_SCHEDULE_KEYS = [
   'executionMode',
   'lifecycle',
   'residentConfig',
+  'residentExecutor',
   'recurring',
   'cronExpr',
   'intervalMs',
@@ -146,6 +147,7 @@ export function registerScheduleListTool(
           op: 'list',
           args: [status ? { status } : undefined],
           map: (rows, deviceIds) => {
+            const local = deviceIds.includes('local');
             const byTarget = filterSchedulesByTargetSession(rows, targetSessionId, deviceIds);
             const filtered = filterSchedulesByText(byTarget, query);
             const shaped = compact ? compactSchedules(filtered) : filtered;
@@ -153,8 +155,9 @@ export function registerScheduleListTool(
             return shaped.map((row) => {
               if (!row || typeof row !== 'object') return row;
               const resident = buildResidentView(
-                row as Pick<import('@cindy/maker-scheduler').Schedule, 'id' | 'lifecycle'>,
+                row as unknown as Parameters<typeof buildResidentView>[0],
                 deps,
+                { local },
               );
               return resident ? { ...(row as object), resident } : row;
             });

@@ -706,14 +706,34 @@ describe('ResidentSupervisor lifecycle', () => {
     });
 
     const restarting = supervisor.restart(input);
-    await supervisor.release({
+    const releasing = supervisor.release({
       schedule: { ...input, status: 'paused' },
       signal: signal(),
     });
-    await restarting;
+    await vi.advanceTimersByTimeAsync(50);
+    await Promise.all([restarting, releasing]);
 
     expect(fakes).toHaveLength(1);
     expect(supervisor.statusFor(input.id).state).toBe('stopped');
+  });
+
+  it('lets the running process release its record before a manual restart replaces it', async () => {
+    const { supervisor, fakes } = harness({ fake: { ready: true } });
+    const input = schedule();
+    await supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+
+    const restarting = supervisor.restart(input);
+    await vi.advanceTimersByTimeAsync(50);
+    await restarting;
+
+    expect(fakes[0]!.state.stopCalls).toBe(1);
+    expect(fakes[0]!.state.killCalls).toBe(0);
+    expect(fakes).toHaveLength(2);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
   });
 
   it('refuses a manual restart for an automation that is not active', async () => {
