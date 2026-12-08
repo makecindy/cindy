@@ -644,7 +644,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             if (latest && latest.plain === dirty.plain && latest.richKey === dirty.richKey) {
               dirtyRemoteTextByKey.delete(key);
             }
-            persistRemoteSnapshot(key, localKey, deviceId, sessionKey, dirty.textDoc, dirty.updatedAt);
+            const remaining = dirtyRemoteTextByKey.get(key);
+            persistRemoteSnapshot(
+              key,
+              localKey,
+              deviceId,
+              sessionKey,
+              remaining ? remaining.textDoc : dirty.textDoc,
+              remaining ? remaining.updatedAt : dirty.updatedAt,
+            );
           } else if (res.draft) {
             const latest = dirtyRemoteTextByKey.get(key);
             if (latest && latest.plain === dirty.plain && latest.richKey === dirty.richKey) {
@@ -874,7 +882,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (latest && latest.plain === plain && latest.richKey === richKey) {
             dirtyRemoteTextByKey.delete(key);
           }
-          persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, textDoc, updatedAt);
+          const remaining = dirtyRemoteTextByKey.get(key);
+          persistRemoteSnapshot(
+            key,
+            localKey,
+            target.deviceId,
+            target.sessionKey,
+            remaining ? remaining.textDoc : textDoc,
+            remaining ? remaining.updatedAt : updatedAt,
+          );
         }
       } else if (res.draft) {
         if (target.kind === 'remote') {

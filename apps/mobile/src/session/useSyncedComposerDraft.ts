@@ -419,17 +419,20 @@ export function useSyncedComposerDraft(
           if (stillMatching) {
             pendingTextRef.current = null;
           }
+          const remainingPending = pendingTextRef.current;
           persistLocalSnapshot(
             targetDeviceId,
             targetSessionKey,
-            stillMatching ? text : (pendingTextRef.current?.text ?? text),
+            remainingPending ? remainingPending.text : text,
             res.draft?.attachments ?? cachedHostAttachmentsRef.current,
             revisionRef.current,
-            res.draft?.updatedAt ?? updatedAt,
-            { dirtyText: !stillMatching && pendingTextRef.current !== null },
+            remainingPending ? remainingPending.updatedAt : (res.draft?.updatedAt ?? updatedAt),
+            { dirtyText: remainingPending !== null },
           );
         } else if (res.draft) {
-          pendingTextRef.current = null;
+          if (pendingTextRef.current?.text === text) {
+            pendingTextRef.current = null;
+          }
           applyRecord(targetDeviceId, targetSessionKey, res.draft, 'setText');
         }
       } catch {

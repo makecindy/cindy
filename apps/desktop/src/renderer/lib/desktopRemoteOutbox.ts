@@ -18,7 +18,7 @@ export interface DesktopRemoteOutboxHandlers {
 
 const pendingCreations = new Map<string, DesktopRemoteOutboxCreationRecord>();
 const creationWaiters = new Map<string, Set<() => void>>();
-const persistedMessageIdsBySession = new Map<string, Set<string>>();
+const persistedMessagesById = new Map<string, DesktopRemoteOutboxMessageRecord>();
 let handlers: DesktopRemoteOutboxHandlers = {};
 let nextLocalSeq = 1;
 let hydratedOwnerId: string | null | undefined;
@@ -326,15 +326,16 @@ export function persistRemoteOutboxMessage(input: {
   if (!isRemoteOutboxPersistenceAvailable()) return;
   const now = Date.now();
   const id = messageRecordId(input.clientId);
+  const existing = persistedMessagesById.get(id);
   const record: DesktopRemoteOutboxMessageRecord = {
     kind: 'message',
     id,
     deviceId: input.deviceId,
     sessionId: input.sessionId,
     clientId: input.clientId,
-    createdAt: now,
+    createdAt: existing?.createdAt ?? now,
     updatedAt: now,
-    localSeq: allocSeq(),
+    localSeq: existing?.localSeq ?? allocSeq(),
     deliveryMode: input.deliveryMode,
     state: 'queued',
     queued: input.queued,
@@ -342,21 +343,44 @@ export function persistRemoteOutboxMessage(input: {
       ? { expectedClearBoundaryMs: input.expectedClearBoundaryMs }
       : {}),
   };
-  let ids = persistedMessageIdsBySession.get(input.sessionId);
-  if (!ids) {
-    ids = new Set();
-    persistedMessageIdsBySession.set(input.sessionId, ids);
-  }
-  ids.add(id);
+  persistedMessagesById.set(id, record);
   void window.electronAPI!.remoteOutbox!.upsert(record).catch((err) => {
     log.warn('remote outbox upsert message failed', err);
   });
 }
 
+export function updateRemoteOutboxMessageAttachments(
+  sessionId: string,
+  clientId: string,
+  files?: readonly AttachedFile[],
+): void {
+  const id = messageRecordId(clientId);
+  const existing = persistedMessagesById.get(id);
+  if (!existing || existing.sessionId !== sessionId) return;
+  const attachments = toOutboxAttachments(files);
+  const nextQueued: DesktopRemoteOutboxMessagePayload = {
+    ...existing.queued,
+  };
+  if (attachments) {
+    nextQueued.attachments = attachments;
+  } else {
+    delete nextQueued.attachments;
+  }
+  const updated: DesktopRemoteOutboxMessageRecord = {
+    ...existing,
+    updatedAt: Date.now(),
+    queued: nextQueued,
+  };
+  persistedMessagesById.set(id, updated);
+  if (!isRemoteOutboxPersistenceAvailable()) return;
+  void window.electronAPI!.remoteOutbox!.upsert(updated).catch((err) => {
+    log.warn('remote outbox update message attachments failed', err);
+  });
+}
+
 export function removeRemoteOutboxMessage(sessionId: string, clientId: string): void {
   const id = messageRecordId(clientId);
-  const ids = persistedMessageIdsBySession.get(sessionId);
-  if (ids?.delete(id) && ids.size === 0) persistedMessageIdsBySession.delete(sessionId);
+  persistedMessagesById.delete(id);
   if (!isRemoteOutboxPersistenceAvailable()) return;
   void window.electronAPI!.remoteOutbox!
     .remove({ sessionId, clientId, kind: 'message' })
@@ -368,7 +392,9 @@ export function removeRemoteOutboxMessage(sessionId: string, clientId: string): 
 export function removeRemoteOutboxSession(sessionId: string): void {
   pendingCreations.delete(sessionId);
   wakeWaitersForSession(sessionId);
-  persistedMessageIdsBySession.delete(sessionId);
+  for (const [id, rec] of persistedMessagesById) {
+    if (rec.sessionId === sessionId) persistedMessagesById.delete(id);
+  }
   if (!isRemoteOutboxPersistenceAvailable()) return;
   void window.electronAPI!.remoteOutbox!.removeSession(sessionId).catch((err) => {
     log.warn('remote outbox remove session failed', err);
@@ -391,7 +417,7 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
   if (hydratedOwnerId === ownerId) return;
   hydratedOwnerId = ownerId;
   pendingCreations.clear();
-  persistedMessageIdsBySession.clear();
+  persistedMessagesById.clear();
   try {
     const listed = await window.electronAPI!.remoteOutbox!.list();
     if (hydratedOwnerId !== ownerId) return;
@@ -411,12 +437,7 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
       handlers.onRehydrateCreation?.(creation);
     }
     for (const msg of messages) {
-      let ids = persistedMessageIdsBySession.get(msg.sessionId);
-      if (!ids) {
-        ids = new Set();
-        persistedMessageIdsBySession.set(msg.sessionId, ids);
-      }
-      ids.add(msg.id);
+      persistedMessagesById.set(msg.id, msg);
       handlers.onRehydrateMessage?.(msg);
     }
   } catch (err) {
@@ -429,7 +450,7 @@ export function clearDesktopRemoteOutboxRuntimeState(): void {
     pendingCreations.delete(sessionId);
     wakeWaitersForSession(sessionId);
   }
-  persistedMessageIdsBySession.clear();
+  persistedMessagesById.clear();
   hydratedOwnerId = undefined;
 }
 

@@ -379,4 +379,41 @@ describe('composerDraftsCore', () => {
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect((await store.get('sess-stale')).draft).toBeNull();
   });
+
+  it('accepts post-clear setText when baseRevision acknowledges clear even if client clock is behind host', async () => {
+    const store = makeStore();
+    await store.mutate({ op: 'setText', sessionKey: 'sess-skew', text: 'first' }, { caller: 'local' });
+    clock += 1000;
+    const cleared = await store.mutate(
+      { op: 'clear', sessionKey: 'sess-skew', reason: 'sent', updatedAt: clock },
+      { caller: 'local' },
+    );
+    expect(cleared.applied).toBe(true);
+
+    const staleBeforeClear = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-skew',
+        text: 'stale before clear',
+        baseRevision: cleared.revision - 1,
+        updatedAt: clock + 5000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-fast-clock' },
+    );
+    expect(staleBeforeClear.applied).toBe(false);
+    expect(staleBeforeClear.draft).toBeNull();
+
+    const afterClearBehindClock = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-skew',
+        text: 'new draft after acked clear',
+        baseRevision: cleared.revision,
+        updatedAt: clock - 2000,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-slow-clock' },
+    );
+    expect(afterClearBehindClock.applied).toBe(true);
+    expect(afterClearBehindClock.draft?.text).toBe('new draft after acked clear');
+  });
 });

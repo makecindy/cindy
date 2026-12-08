@@ -71,6 +71,9 @@ vi.mock('@/lib/composerDraftStore', () => ({
 }));
 
 import { makerChatStore, type QueuedMessage } from '@/lib/makerChatStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { resetDesktopRemoteOutboxForTest } from '@/lib/desktopRemoteOutbox';
+import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { AnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../main/maker-ipc/agent-input-coordinator';
@@ -1508,5 +1511,168 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     });
     expect(input.enqueue).toHaveBeenCalledTimes(1);
     expect(warningToast).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists planModeAtSend on remote outbox messages and restores createOpts.planMode after restart', async () => {
+    setDataOwnerGeneration('owner-plan');
+    resetDesktopRemoteOutboxForTest();
+    const persisted = new Map<string, DesktopRemoteOutboxMessageRecord>();
+    const w = globalThis as unknown as {
+      window: { electronAPI: Record<string, unknown> };
+    };
+    w.window.electronAPI.remoteOutbox = {
+      list: vi.fn(async () => [...persisted.values()]),
+      upsert: vi.fn(async (rec: DesktopRemoteOutboxMessageRecord) => {
+        persisted.set(rec.id, rec);
+      }),
+      remove: vi.fn(async () => {}),
+      removeSession: vi.fn(async () => {}),
+    };
+
+    const sid = `remote-plan-outbox-${Math.random().toString(36).slice(2, 8)}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    makerChatStore.setSessionRuntime(sid, { planModeEnabled: true });
+    remoteInvoke.mockRejectedValue(new Error('[NOT_CONNECTED] offline'));
+
+    await makerChatStore.sendMessage(sid, 'plan only change', MODEL, EFFORT, PERM, WD);
+    await flushPromises();
+
+    const saved = [...persisted.values()].find((r) => r.sessionId === sid);
+    expect(saved?.queued.planModeAtSend).toBe(true);
+
+    const recoveredSid = `${sid}-restarted`;
+    const recoveredRecord: DesktopRemoteOutboxMessageRecord = {
+      ...saved!,
+      id: `message:${saved!.clientId}-restarted`,
+      sessionId: recoveredSid,
+      clientId: `${saved!.clientId}-restarted`,
+      queued: {
+        ...saved!.queued,
+        clientId: `${saved!.clientId}-restarted`,
+      },
+    };
+    remoteProjectsStore.pinSessionOrigin('mac-mini', recoveredSid);
+    const dispatchedCreateOpts: Array<{ planMode?: boolean }> = [];
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        const item = args[1] as AgentInputQueuedMessage;
+        dispatchedCreateOpts.push({ planMode: item.createOpts?.planMode });
+        return projection(recoveredSid, { pendingQueue: [item] });
+      }
+      return undefined;
+    });
+
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(recoveredRecord);
+    await vi.waitFor(() => {
+      expect(dispatchedCreateOpts).toHaveLength(1);
+    });
+    expect(dispatchedCreateOpts[0]?.planMode).toBe(true);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('persists burned annotations on materialization completion and rematerializes unburned outbox annotations on replay', async () => {
+    setDataOwnerGeneration('owner-ann');
+    resetDesktopRemoteOutboxForTest();
+    const persisted = new Map<string, DesktopRemoteOutboxMessageRecord>();
+    const w = globalThis as unknown as {
+      window: { electronAPI: Record<string, unknown> };
+    };
+    w.window.electronAPI.remoteOutbox = {
+      list: vi.fn(async () => [...persisted.values()]),
+      upsert: vi.fn(async (rec: DesktopRemoteOutboxMessageRecord) => {
+        persisted.set(rec.id, rec);
+      }),
+      remove: vi.fn(async () => {}),
+      removeSession: vi.fn(async () => {}),
+    };
+
+    const burnedUrl = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+    annotationBurnInMocks.materialize.mockImplementation(async (files) =>
+      files?.map((f) => ({
+        ...f,
+        url: burnedUrl,
+        path: burnedUrl,
+        annotated: true,
+        annotationStrokes: undefined,
+      })),
+    );
+
+    const sid = `remote-ann-outbox-${Math.random().toString(36).slice(2, 8)}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    remoteInvoke.mockRejectedValue(new Error('[NOT_CONNECTED] offline'));
+
+    const unburnedFile: AttachedFile = {
+      id: 'ann-img-1',
+      name: 'shot.png',
+      path: '/tmp/shot.png',
+      ext: '.png',
+      size: 100,
+      category: 'image',
+      mimeType: 'image/png',
+      url: `cindy-media://blobs/${'1'.repeat(64)}.png`,
+      annotationStrokes: strokes,
+    };
+
+    await makerChatStore.sendMessage(sid, 'annotated offline', MODEL, EFFORT, PERM, WD, [unburnedFile]);
+    await vi.waitFor(() => {
+      const saved = [...persisted.values()].find((r) => r.sessionId === sid);
+      expect(saved?.queued.attachments?.[0]?.url).toBe(burnedUrl);
+      expect(saved?.queued.attachments?.[0]?.annotated).toBe(true);
+    });
+
+    const replaySid = `${sid}-replay`;
+    const dispatchedUrls: string[] = [];
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        const item = args[1] as AgentInputQueuedMessage;
+        dispatchedUrls.push(item.files?.[0]?.url ?? '');
+        return projection(replaySid, { pendingQueue: [item] });
+      }
+      return undefined;
+    });
+
+    annotationBurnInMocks.materialize.mockClear();
+    const unburnedRecord: DesktopRemoteOutboxMessageRecord = {
+      kind: 'message',
+      id: 'message:unburned-replay-1',
+      deviceId: 'mac-mini',
+      sessionId: replaySid,
+      clientId: 'unburned-replay-1',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'unburned-replay-1',
+        content: 'needs burn on restart',
+        createdAt: '2026-12-09T00:00:00.000Z',
+        model: MODEL,
+        effort: EFFORT,
+        workingDir: WD,
+        permissionModeAtSend: PERM,
+        planModeAtSend: true,
+        attachments: [
+          {
+            id: 'ann-img-2',
+            name: 'shot2.png',
+            path: '/tmp/shot2.png',
+            ext: '.png',
+            size: 100,
+            category: 'image',
+            mimeType: 'image/png',
+            url: `cindy-media://blobs/${'2'.repeat(64)}.png`,
+            annotationStrokes: strokes,
+          },
+        ],
+      },
+    };
+
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(unburnedRecord);
+    await vi.waitFor(() => {
+      expect(dispatchedUrls).toEqual([burnedUrl]);
+    });
+    expect(annotationBurnInMocks.materialize).toHaveBeenCalledTimes(1);
+    resetDesktopRemoteOutboxForTest();
   });
 });

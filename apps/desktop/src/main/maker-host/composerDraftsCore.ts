@@ -554,18 +554,19 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             revision: existing.revision,
           };
         }
-        if (
-          !existing &&
-          existingClearedAt !== undefined &&
-          parsed.baseRevision !== undefined &&
-          opUpdatedAt <= existingClearedAt
-        ) {
-          return {
-            applied: false,
-            draft: null,
-            revision: existingClearedRevision ?? Math.max(0, state.nextRevision - 1),
-            clearedAt: existingClearedAt,
-          };
+        if (!existing && existingClearedAt !== undefined) {
+          const supersededByClear =
+            parsed.baseRevision !== undefined && existingClearedRevision !== undefined
+              ? parsed.baseRevision < existingClearedRevision
+              : parsed.updatedAt !== undefined && parsed.updatedAt <= existingClearedAt;
+          if (supersededByClear) {
+            return {
+              applied: false,
+              draft: null,
+              revision: existingClearedRevision ?? Math.max(0, state.nextRevision - 1),
+              clearedAt: existingClearedAt,
+            };
+          }
         }
         const trimmedEmpty = parsed.text.trim().length === 0;
         const attachments = existing ? existing.attachments : [];
@@ -663,11 +664,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         const supersededByTombstone =
           existingClearedAt !== undefined &&
           (clearedWhileMaterializing ||
-            (parsed.baseRevision !== undefined &&
-              existingClearedRevision !== undefined &&
-              parsed.baseRevision < existingClearedRevision) ||
-            (parsed.baseRevision === undefined && opUpdatedAt <= existingClearedAt) ||
-            (existingClearedRevision === undefined && opUpdatedAt <= existingClearedAt));
+            (parsed.baseRevision !== undefined && existingClearedRevision !== undefined
+              ? parsed.baseRevision < existingClearedRevision
+              : parsed.updatedAt !== undefined && parsed.updatedAt <= existingClearedAt));
         if (clearedWhileMaterializing || supersededByTombstone) {
           await cleanupSupersededMaterialized(attachment);
           return {

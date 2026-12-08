@@ -711,4 +711,77 @@ describe('composerDraftSyncBridge', () => {
     });
     expect(taggedCalls).toHaveLength(0);
   });
+
+  it('keeps newer dirty text in persisted snapshot when acknowledging an older overlapping setText', async () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    let resolveFirst!: (value: unknown) => void;
+    let rejectSecond!: (err: unknown) => void;
+    let setTextCalls = 0;
+    remoteInvoke.mockImplementation((_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; text?: string };
+        if (mut.op === 'setText') {
+          setTextCalls += 1;
+          if (setTextCalls === 1) {
+            return new Promise((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          return new Promise((_resolve, reject) => {
+            rejectSecond = reject;
+          });
+        }
+      }
+      return Promise.resolve({ draft: null, revision: 1 });
+    });
+
+    const p1 = bridge.pushText(key, plainTextToComposerDocument('A'));
+    const p2 = bridge.pushText(key, plainTextToComposerDocument('AB'));
+
+    resolveFirst({
+      applied: true,
+      revision: 1,
+      draft: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        text: 'A',
+        attachments: [],
+        revision: 1,
+        updatedAt: 1000,
+      },
+    });
+    await p1;
+
+    rejectSecond(new Error('[NOT_CONNECTED] offline'));
+    await p2;
+
+    const flushedAfterRestart: string[] = [];
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; text?: string };
+        if (mut.op === 'setText' && mut.text) {
+          flushedAfterRestart.push(mut.text);
+          return {
+            applied: true,
+            revision: 2,
+            draft: {
+              sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+              text: mut.text,
+              attachments: [],
+              revision: 2,
+              updatedAt: 2000,
+            },
+          };
+        }
+      }
+      return { draft: null, revision: 2 };
+    });
+
+    const restarted = createBridge();
+    await restarted.hydrateOwner(ownerId, currentOwnerPrefix());
+    await restarted.markRemoteDeviceReconnected('mac-mini');
+    expect(flushedAfterRestart).toEqual(['AB']);
+  });
 });

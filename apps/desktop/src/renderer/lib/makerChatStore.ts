@@ -232,6 +232,7 @@ import {
   removeRemoteOutboxMessage,
   removeRemoteOutboxSession,
   toOutboxAttachments,
+  updateRemoteOutboxMessageAttachments,
 } from '@/lib/desktopRemoteOutbox';
 import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
@@ -1440,6 +1441,9 @@ function registerRemoteOptimisticSend(
           ? { slashCommandRanges: queued.chatMessage.slashCommandRanges }
           : {}),
         permissionModeAtSend: queued.permissionMode,
+        ...(typeof queued.createOpts.planMode === 'boolean'
+          ? { planModeAtSend: queued.createOpts.planMode }
+          : {}),
       },
     });
   }
@@ -11063,6 +11067,21 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   if (remoteOptimisticSendRecords(sessionId)?.has(record.clientId)) return;
   remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
   const files = fromOutboxAttachments(record.queued.attachments);
+  const queuedOpts = {
+    ...(record.queued.quotesEncoded ? { quotesEncoded: true } : {}),
+    ...(record.queued.agentReferences
+      ? { agentReferences: record.queued.agentReferences as AgentInputReference[] }
+      : {}),
+    ...(record.queued.pastedTextRanges
+      ? { pastedTextRanges: record.queued.pastedTextRanges as PastedTextRange[] }
+      : {}),
+    ...(record.queued.slashCommandRanges !== undefined
+      ? { slashCommandRanges: record.queued.slashCommandRanges as SlashCommandRange[] }
+      : {}),
+    ...(typeof record.queued.planModeAtSend === 'boolean'
+      ? { planMode: record.queued.planModeAtSend }
+      : {}),
+  };
   const queued = buildQueuedMessage(
     sessionId,
     record.queued.content,
@@ -11072,20 +11091,10 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     record.queued.workingDir ?? '',
     files,
     record.queued.mentions as MentionedResource[] | undefined,
-    {
-      ...(record.queued.quotesEncoded ? { quotesEncoded: true } : {}),
-      ...(record.queued.agentReferences
-        ? { agentReferences: record.queued.agentReferences as AgentInputReference[] }
-        : {}),
-      ...(record.queued.pastedTextRanges
-        ? { pastedTextRanges: record.queued.pastedTextRanges as PastedTextRange[] }
-        : {}),
-      ...(record.queued.slashCommandRanges !== undefined
-        ? { slashCommandRanges: record.queued.slashCommandRanges as SlashCommandRange[] }
-        : {}),
-    },
+    queuedOpts,
     { clientId: record.queued.clientId, createdAt: record.queued.createdAt },
   );
+  const needsMaterialize = needsAnnotationMaterialize(files);
   markLocalSentUserMessage(sessionId, queued.clientId);
   const remoteRecord = registerRemoteOptimisticSend(
     sessionId,
@@ -11097,7 +11106,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     record.expectedClearBoundaryMs,
     undefined,
     files,
-    false,
+    needsMaterialize,
     true,
   );
   const current = getOrCreateState(sessionId);
@@ -11122,6 +11131,44 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
             ],
           },
     );
+  }
+  if (needsMaterialize && files) {
+    const stripAnnotationMeta = isRemoteMediaSession(sessionId);
+    let fellBack = false;
+    void materializeAnnotatedAttachmentsForSend(files, sessionId, {
+      stripAnnotationMeta,
+      onFallback: () => {
+        fellBack = true;
+      },
+    })
+      .then((prepared) => {
+        const handedOff = completeRemoteOptimisticMaterialization(
+          sessionId,
+          queued.clientId,
+          () =>
+            buildQueuedMessage(
+              sessionId,
+              record.queued.content,
+              record.queued.model ?? '',
+              record.queued.effort ?? '',
+              record.queued.permissionModeAtSend ?? 'default',
+              record.queued.workingDir ?? '',
+              prepared,
+              record.queued.mentions as MentionedResource[] | undefined,
+              queuedOpts,
+              { clientId: record.queued.clientId, createdAt: record.queued.createdAt },
+            ),
+          prepared,
+        );
+        if (handedOff && fellBack) notifyAnnotationBurnFallback();
+      })
+      .catch((error) => {
+        const active = remoteOptimisticSendRecords(sessionId)?.get(queued.clientId);
+        if (active?.materializationPending) {
+          settleRemoteOptimisticFailure(sessionId, queued.clientId, error);
+        }
+      });
+    return;
   }
   pumpRemoteOptimisticSendsAfterCurrent(sessionId);
 }
@@ -13035,6 +13082,7 @@ function buildQueuedMessage(
     };
     bypassGhostHooks?: boolean;
     replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
+    planMode?: boolean;
   },
   identity?: { clientId: string; createdAt: string },
 ): QueuedMessage {
@@ -13114,6 +13162,7 @@ function completeRemoteOptimisticMaterialization(
   sessionId: string,
   clientId: string,
   buildMaterializedQueued: () => QueuedMessage,
+  preparedFiles?: readonly AttachedFile[],
 ): boolean {
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (
@@ -13136,6 +13185,11 @@ function completeRemoteOptimisticMaterialization(
   record.attachmentUrls = [
     ...new Set([...record.attachmentUrls, ...collectRemoteOptimisticAttachmentUrls(queued.files)]),
   ];
+  updateRemoteOutboxMessageAttachments(
+    sessionId,
+    clientId,
+    preparedFiles ?? queued.chatMessage.retryFiles,
+  );
   syncRemoteOptimisticAttachmentUrls();
 
   setState(sessionId, (state) => {
@@ -13189,7 +13243,7 @@ export function buildCreateOptsForCurrentSession(
   effort: string,
   permissionMode: string,
   workingDir: string,
-  opts?: { vendorOptions?: Record<string, unknown> },
+  opts?: { vendorOptions?: Record<string, unknown>; planMode?: boolean },
 ): AgentInputCreateOpts {
   const current = getOrCreateState(sessionId);
   const deviceLinkRemote = isRemoteSessionSticky(sessionId);
@@ -13201,7 +13255,7 @@ export function buildCreateOptsForCurrentSession(
     effort,
     permissionMode,
     fastMode: current.fastMode,
-    planMode: current.planModeEnabled,
+    planMode: opts?.planMode ?? current.planModeEnabled,
     displayReasoning: 'summarized',
     userPrompt: getUserPrompt(),
     ...(deviceLinkRemote ? {} : { makerMemoryEnabled: getMakerMemoryEnabled() }),
@@ -14037,6 +14091,7 @@ function sendMessage(
                       opts,
                       identity,
                     ),
+                  prepared,
                 );
                 if (handedOff && fellBack) notifyAnnotationBurnFallback();
               })
@@ -14431,6 +14486,7 @@ function steerMessage(
                       opts,
                       identity,
                     ),
+                  prepared,
                 );
                 if (handedOff && fellBack) notifyAnnotationBurnFallback();
               })
