@@ -11,8 +11,8 @@ const MAX_TARGET_FIELD_CHARS = 256;
 const MAX_READ_ENTRIES = 2000;
 type ChatRoster = { items: HostedRemoteCollectionItem[]; ids: string[] };
 export type CachedCloudHome = { cindyIds?: string[]; supported: boolean; actors: ChatActor[]; deviceNames: Array<[string, string]> };
-type Snapshot = { home: RemoteHomeCollection[]; items: Record<string, HostedRemoteCollectionItem[]>; read: Record<string, number>; readSequences?: Record<string, string>; chatRosters?: Record<string, ChatRoster>; cloudHomes?: Record<string, CachedCloudHome> };
-const empty = (): Snapshot => ({ home: [], items: {}, read: {}, readSequences: {} });
+type Snapshot = { home: RemoteHomeCollection[]; items: Record<string, HostedRemoteCollectionItem[]>; read: Record<string, number>; readSequences?: Record<string, string>; errorRead?: Record<string, number>; chatRosters?: Record<string, ChatRoster>; cloudHomes?: Record<string, CachedCloudHome> };
+const empty = (): Snapshot => ({ home: [], items: {}, read: {}, readSequences: {}, errorRead: {} });
 const validSequence = (value: unknown): value is string => typeof value === 'string' && /^\d{1,30}$/.test(value);
 let epoch = 0;
 type PendingWrite = { expected: number; change: (snapshot: Snapshot) => boolean; resolve: () => void };
@@ -172,6 +172,9 @@ function normalize(raw: unknown): Snapshot {
   }
   if (value.readSequences && typeof value.readSequences === 'object') for (const [key, sequence] of Object.entries(value.readSequences).slice(-MAX_READ_ENTRIES)) {
     if (key.length <= 600 && validSequence(sequence)) out.readSequences![key] = sequence;
+  }
+  if (value.errorRead && typeof value.errorRead === 'object') for (const [key, at] of Object.entries(value.errorRead).slice(-MAX_READ_ENTRIES)) {
+    if (key.length <= 600 && typeof at === 'number' && Number.isFinite(at) && at > 0) out.errorRead![key] = Math.floor(at);
   }
   if (value.chatRosters && typeof value.chatRosters === 'object') for (const realm of ['cn', 'global']) {
     const roster = normalizeChatRoster(value.chatRosters[realm]);
@@ -529,6 +532,37 @@ export const markRemoteResourceRead = (userId: string, deviceId: string, resourc
   }
   return changed;
 });
+export const markRemoteResourceErrorRead = (userId: string, deviceId: string, resourceId: string, at: number) => update(userId, (s) => {
+  const key = remoteResourceReadKey(deviceId, resourceId);
+  if (key.length > 600 || !Number.isFinite(at) || at <= 0) return false;
+  const errorRead = s.errorRead ??= {};
+  const prev = errorRead[key] ?? 0;
+  const nextAt = Math.max(prev, Math.floor(at));
+  let changed = false;
+  if (nextAt > prev) {
+    errorRead[key] = nextAt;
+    pruneRecord(errorRead, MAX_READ_ENTRIES);
+    changed = true;
+  }
+  if (!deviceId && s.chatRosters) {
+    for (const [realm, roster] of Object.entries(s.chatRosters)) {
+      let updated = false;
+      const items = roster.items.map(row => {
+        if (row.item.ref.id !== resourceId || row.item.display.teammateActivity?.phase !== 'error') return row;
+        updated = true;
+        return { ...row, item: { ...row.item, display: { ...row.item.display, teammateActivity: { phase: 'idle' } } } };
+      });
+      if (updated) {
+        s.chatRosters[realm] = { ...roster, items };
+        changed = true;
+      }
+    }
+  }
+  return changed;
+});
+export function peekRemoteResourceErrorReadAt(userId: string, deviceId: string, resourceId: string): number {
+  return snapshots.get(userId)?.errorRead?.[remoteResourceReadKey(deviceId, resourceId)] ?? 0;
+}
 export function peekRemoteResourceReadAt(userId: string, deviceId: string, resourceId: string): number | null | undefined {
   const snapshot = snapshots.get(userId);
   return snapshot && (snapshot.read[remoteResourceReadKey(deviceId, resourceId)] ?? null);
@@ -597,7 +631,7 @@ export const forgetRemoteResource = (userId: string, resourceId: string) => upda
       changed = true;
     }
   }
-  for (const map of [s.read, s.readSequences ?? {}]) for (const key of Object.keys(map)) {
+  for (const map of [s.read, s.readSequences ?? {}, s.errorRead ?? {}]) for (const key of Object.keys(map)) {
     try {
       if (JSON.parse(key)[1] === resourceId) {
         delete map[key];

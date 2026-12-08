@@ -4823,6 +4823,52 @@ it('acknowledges a Bot’s plan card at the tail, the same range the unread badg
   } finally { focus.mockRestore(); resetBotReadStateForTests(); view.unmount(); }
 });
 
+it('acknowledges an active server group error on read and re-acknowledges only when a newer failure arrives', async () => {
+  resetBotReadStateForTests();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const manage = vi.fn().mockResolvedValue({ ok: true });
+  window.electronAPI.maker.chatServer.manage = manage;
+  const prompt = msg({ id: 'm1', sequence: 1, authorKind: 'user', isSelf: true, content: '@Cindy check', createdAt: 100 });
+  const base = detail({
+    serverBacked: true,
+    serverUnread: { count: 0, mentioned: false },
+    readSequence: '1',
+    teammateActivity: { phase: 'error' },
+    executionFailures: [{ executionId: 'e1', epoch: 1, sourceMessageId: 'm1', botId: 'mimi', botName: '咪咪', code: 'RUNTIME_ERROR', planId: null, updatedAt: 200 }],
+    messages: [prompt],
+  });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: base });
+  const view = renderView();
+  try {
+    await screen.findByText('@Cindy check');
+    const scroller = screen.getByTestId('bot-group-timeline');
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, get: () => 200 },
+      clientHeight: { configurable: true, get: () => 200 },
+      scrollTop: { configurable: true, get: () => 0, set: () => {} },
+    });
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1' } });
+
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...base, teammateActivity: { phase: 'idle' } } });
+    await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).toHaveBeenCalledTimes(1);
+
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: {
+        ...base,
+        teammateActivity: { phase: 'error' },
+        executionFailures: [{ executionId: 'e2', epoch: 2, sourceMessageId: 'm1', botId: 'mimi', botName: '咪咪', code: 'RUNTIME_ERROR', planId: null, updatedAt: 500 }],
+      },
+    });
+    await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).toHaveBeenCalledTimes(2);
+  } finally { view.unmount(); focus.mockRestore(); resetBotReadStateForTests(); }
+});
+
 describe('Telegram / Slack-grade timeline', () => {
   function deferred<T>() {
     let resolve!: (value: T) => void;

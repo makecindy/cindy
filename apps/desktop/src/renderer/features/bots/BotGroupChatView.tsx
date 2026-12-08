@@ -1016,8 +1016,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     [rows, unreadBoundary, cachedReadSequence, latestSequence, start],
   );
   const messageNavigationVisible = !sharing && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
-  const readRequest = useRef<string | null>(null);
+  const readRequest = useRef<{ groupId: string; messageId: string; hadError: boolean; failureAt: number } | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
+  const latestFailureAt = useMemo(
+    () => (state.kind === 'ready'
+      ? (state.group.executionFailures ?? []).reduce((max, failure) => Math.max(max, failure.updatedAt ?? 0), 0)
+      : 0),
+    [state],
+  );
+  const hasGroupError = state.kind === 'ready' && state.group.teammateActivity?.phase === 'error';
   const acknowledge = useCallback(() => {
     if (separate || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const element = scrollRef.current;
@@ -1029,12 +1036,31 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (!direct && current.kind === 'ready') {
       acknowledgeVisibleGroupTaskResults(current.group, readMessages.current, element);
     }
-    const latest = readMessages.current.at(-1);
-    if (current.kind === 'ready' && current.group.serverUnread && latest && readRequest.current !== latest.id) {
-      readRequest.current = latest.id;
+    let latest: BotGroupMessageView | undefined;
+    for (let index = readMessages.current.length - 1; index >= 0; index -= 1) {
+      const candidate = readMessages.current[index];
+      if (candidate && !candidate.runtimeFailureCode && !candidate.id.startsWith('execution-failure:')) {
+        latest = candidate;
+        break;
+      }
+    }
+    const currentError = current.kind === 'ready' && current.group.teammateActivity?.phase === 'error';
+    const currentFailureAt = current.kind === 'ready'
+      ? (current.group.executionFailures ?? []).reduce((max, failure) => Math.max(max, failure.updatedAt ?? 0), 0)
+      : 0;
+    const previous = readRequest.current;
+    const needsRead = Boolean(latest) && (
+      !previous
+      || previous.groupId !== groupId
+      || previous.messageId !== latest!.id
+      || (currentError && (!previous.hadError || currentFailureAt > previous.failureAt))
+    );
+    if (current.kind === 'ready' && (current.group.serverUnread || (current.group.serverBacked && currentError)) && latest && needsRead) {
+      const next = { groupId, messageId: latest.id, hadError: currentError, failureAt: currentFailureAt };
+      readRequest.current = next;
       void window.electronAPI.maker.chatServer.manage({ groupId, action: { type: 'read', messageId: latest.id, ...(direct ? { conversationKind: 'direct' as const } : {}) } })
-        .then(result => { if (!result.ok && readRequest.current === latest.id) readRequest.current = null; })
-        .catch(() => { if (readRequest.current === latest.id) readRequest.current = null; });
+        .then(result => { if (!result.ok && readRequest.current === next) readRequest.current = null; })
+        .catch(() => { if (readRequest.current === next) readRequest.current = null; });
     }
   }, [groupId, direct, waitingForServerRead, separate]);
   const lastAcknowledgeRef = useRef(0);
@@ -1059,7 +1085,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     window.addEventListener('focus', acknowledge);
     document.addEventListener('visibilitychange', acknowledge);
     return () => { cancelAnimationFrame(frame); window.removeEventListener('focus', acknowledge); document.removeEventListener('visibilitychange', acknowledge); };
-  }, [acknowledge, latestIncomingAt, latestSequence]);
+  }, [acknowledge, latestIncomingAt, latestSequence, latestFailureAt, hasGroupError]);
 
   const plans = useMemo(
     () => (state.kind === 'ready' ? mergeBotGroupPlans([...page.plans, ...state.olderPlans], state.group.plans) : []),

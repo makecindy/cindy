@@ -447,6 +447,60 @@ describe('Chat Server result delivery and refresh', () => {
     expect(newerFailure.ok && newerFailure.group.teammateActivity?.phase).toBe('error');
   });
 
+  it('filters unrelated peer failures and clears own failure activity after reading the group', async () => {
+    const peerId = '30000000-0000-4000-8000-000000000099';
+    const peerBotId = '20000000-0000-4000-8000-000000000099';
+    const cindyId = '20000000-0000-4000-8000-000000000088';
+    const sourceMessageId = execution.source_message_id;
+    const members = [
+      { id: selfId, kind: 'human', name: 'Self', state: 'joined', ownerActorId: selfId, ownerName: 'Self', role: 'owner' },
+      { id: peerId, kind: 'human', name: 'Peer', state: 'joined', ownerActorId: peerId, ownerName: 'Peer', role: 'member' },
+      { id: botId, kind: 'bot', name: 'MyBot', state: 'joined', ownerActorId: selfId, ownerName: 'Self', role: 'member' },
+      { id: peerBotId, kind: 'bot', name: 'PeerBot', state: 'joined', ownerActorId: peerId, ownerName: 'Peer', role: 'member' },
+      { id: cindyId, kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', ownerActorId: '', ownerName: '', role: 'member' },
+    ];
+    const message = { id: sourceMessageId, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Self' },
+      content: [{ type: 'text', text: 'check status' }], createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null };
+    let executions: Array<Record<string, unknown>> = [
+      { ...execution, id: '40000000-0000-4000-8000-000000000011', bot_id: peerBotId, requester_id: peerId, status: 'failed', updated_at: '2026-10-03T00:00:05Z' },
+      { ...execution, id: '40000000-0000-4000-8000-000000000012', bot_id: cindyId, requester_id: peerId, status: 'failed', updated_at: '2026-10-03T00:00:06Z' },
+    ];
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupAssistant: 1 }, groupAssistantActorId: cindyId } };
+      if (route.endsWith('/plans')) return { body: [] };
+      if (route.endsWith('/executions')) return { body: executions };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [message], cursor: '1', reads: [{ thread_key: 'main', read_seq: '1' }] } };
+      if (route.includes('/messages')) return { body: [message] };
+      if (route.endsWith('/read') && method === 'POST') return { body: { readSeq: '1' } };
+      return response(route);
+    });
+
+    const peerOnly = await service.getGroup(roomId);
+    expect(peerOnly.ok && peerOnly.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [
+      ...executions,
+      { ...execution, id: '40000000-0000-4000-8000-000000000013', bot_id: botId, requester_id: peerId, status: 'failed', updated_at: '2026-10-03T00:00:10Z' },
+    ];
+    const ownBotFailed = await service.getGroup(roomId);
+    expect(ownBotFailed.ok && ownBotFailed.group.teammateActivity?.phase).toBe('error');
+
+    expect((await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: sourceMessageId } })).ok).toBe(true);
+    const afterRead = await service.getGroup(roomId);
+    expect(afterRead.ok && afterRead.group.teammateActivity?.phase).toBe('idle');
+
+    executions = [
+      ...executions,
+      { ...execution, id: '40000000-0000-4000-8000-000000000014', bot_id: cindyId, requester_id: selfId, status: 'failed', updated_at: '2026-10-03T00:00:20Z' },
+    ];
+    const newerSelfRequestFailed = await service.getGroup(roomId);
+    expect(newerSelfRequestFailed.ok && newerSelfRequestFailed.group.teammateActivity?.phase).toBe('error');
+
+    expect((await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: sourceMessageId } })).ok).toBe(true);
+    const clearedAgain = await service.getGroup(roomId);
+    expect(clearedAgain.ok && clearedAgain.group.teammateActivity?.phase).toBe('idle');
+  });
+
   it('keeps the displayed talk execution identity across a refreshed plan revision', async () => {
     const planId = '60000000-0000-4000-8000-000000000001';
     const plan = { id: planId, revision: 4, kind: 'talk', source_message_id: execution.source_message_id,
