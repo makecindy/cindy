@@ -415,13 +415,11 @@ export class DesktopInputHost {
         const secureDesktop = support === 'missing' && lockState !== 'unlocked';
         if (support !== 'missing' || secureDesktop) {
           const attempts = support === 'unavailable' ? 2 : 1;
-          const budget =
-            support === 'ready' ? REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS : NATIVE_INPUT_RETRY_WINDOW_MS;
+          const retryDeadline = performance.now() + NATIVE_INPUT_RETRY_WINDOW_MS;
           let failure: unknown;
-          let late = false;
           for (let attempt = 0; attempt < attempts; attempt += 1) {
             if (attempt) {
-              if (performance.now() - startedAt >= budget) break;
+              if (performance.now() >= retryDeadline) break;
               await new Promise((resolve) => setTimeout(resolve, 400));
             }
             if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -431,10 +429,9 @@ export class DesktopInputHost {
                 connection.close();
                 throw new Error('DESKTOP_LEASE_EXPIRED');
               }
-              if (performance.now() - startedAt > budget) {
+              if (performance.now() >= channelDeadline) {
                 connection.close();
                 failure = new Error('DESKTOP_INPUT_UNAVAILABLE');
-                late = true;
                 break;
               }
               this.windows = connection;
@@ -447,7 +444,6 @@ export class DesktopInputHost {
               failure = error;
             }
           }
-          if (late) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
           if (performance.now() >= channelDeadline) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
           if (secureDesktop && (await readDesktopLockState()) !== 'unlocked') {
             log.warn('Windows lock-screen input needs the system service', failure);

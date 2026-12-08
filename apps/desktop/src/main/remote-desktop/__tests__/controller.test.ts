@@ -2110,6 +2110,34 @@ it('refuses a control start that waited through a revoke instead of switching co
   expect(h.controller.state?.controlling).toBe(false);
 });
 
+it('rejects a queued control start whose caller already gave up waiting', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let now = 1_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  let fail!: (error: Error) => void;
+  h.deps.startInput = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      }),
+  );
+  h.deps.videoBackground = vi.fn();
+  try {
+    const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await Promise.resolve();
+    const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await Promise.resolve();
+    now = 1_000 + 8_001;
+    fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+    await expect(starting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    await expect(waiting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 describe('automatic control (autoControl)', () => {
   function viewerDisplay(h: ReturnType<typeof harness>) {
     h.deps.createViewerDisplay = vi.fn(async () => ({

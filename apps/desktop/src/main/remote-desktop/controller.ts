@@ -5,6 +5,7 @@ import { DesktopHeartbeatHistory } from '../../shared/remoteDesktopDiagnostics';
 import type { ViewerDisplayHandle } from './viewerDisplay';
 import {
   parseRemoteDesktopRequest,
+  REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
   REMOTE_DESKTOP_LEASE_MS,
   REMOTE_DESKTOP_MAX_FRAME_BYTES,
   type DesktopInput,
@@ -740,6 +741,7 @@ export class RemoteDesktopController {
     if (this.locking) throw new Error('DESKTOP_BUSY');
     const inFlight = this.inputStarting;
     if (inFlight) {
+      const queuedAt = performance.now();
       const awaited = this.controlGeneration;
       await inFlight.catch(() => {});
       if (this.active !== active) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -755,6 +757,8 @@ export class RemoteDesktopController {
         return;
       }
       if (this.inputStarting) throw new Error('DESKTOP_INPUT_BUSY');
+      if (performance.now() - queuedAt >= REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS)
+        throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     }
     if (!recovering) this.inputRecoveryUsed = false;
     this.setBackgroundViewing(active, false);

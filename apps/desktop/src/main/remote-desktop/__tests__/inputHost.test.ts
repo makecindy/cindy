@@ -248,6 +248,42 @@ describe('native input lifecycle', () => {
       await host.release();
     }
   });
+  it('keeps a service input channel that arrives after a slow probe but inside the channel budget', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const { readWindowsDesktopSupport } = await import('../windowsHost');
+    vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('missing');
+    let now = 1_000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const connection = { request: vi.fn(async () => 'ok\n'), close: vi.fn(), pointer: vi.fn(), text: vi.fn(), key: vi.fn(), button: vi.fn(), scroll: vi.fn() };
+    vi.mocked(openWindowsDesktopConnection).mockImplementationOnce(async () => {
+      now = 3_500;
+      return connection as unknown as Awaited<ReturnType<typeof openWindowsDesktopConnection>>;
+    });
+    Object.defineProperty(process, 'resourcesPath', {
+      value: 'C:\\Cindy\\resources',
+      configurable: true,
+    });
+    probe.mockImplementationOnce(async () => {
+      now = 2_500;
+      return { stdout: 'locked' };
+    });
+    const spawn = vi.fn();
+    const host = new DesktopInputHost(vi.fn(), {
+      resolveBinary: async () => '/test/helper',
+      spawn,
+    });
+    try {
+      await expect(host.start('1')).resolves.toBeUndefined();
+      expect(connection.close).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+      vi.mocked(openWindowsDesktopConnection).mockReset();
+      Object.defineProperty(process, 'resourcesPath', { value: undefined, configurable: true });
+      host.stop();
+      await host.release();
+    }
+  });
   it('closes a service input channel that arrives after the caller gave up', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     let now = 1_000;
