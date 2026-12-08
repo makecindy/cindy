@@ -200,6 +200,8 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'worktree:workspace-clutter-summary', params: [object({ baseRepo: absolutePath })], result: clutterSummary },
 ];
 
+const createdWorktreeMeta = object({ ...worktreeMeta.properties, multiboxWarnings: optional(array(text)) });
+
 export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'worktree:cancel-precreated', params: [precreatedLocator], result: discardResult },
   { ...write, channel: 'worktree:create', params: [object({
@@ -207,16 +209,12 @@ export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
     name: { type: 'string', maxLength: 20 }, sourceBranch: bounded(1024),
     recoveryKey: optional(bounded(256)), ephemeral: optional(boolean),
   })], result: { type: 'oneOf', variants: [
-    object({
-      ok: yes,
-      meta: object({ ...worktreeMeta.properties, multiboxWarnings: optional(array(text)) }),
-      temporaryLocation: optional(yes),
-    }),
+    object({ ok: yes, meta: createdWorktreeMeta, temporaryLocation: optional(yes) }),
     object({ ok: no, error: object({
       kind: choice('permission-denied', 'git-crypt-locked', 'dubious-ownership', 'lfs-error',
         'not-a-git-repo', 'git-not-installed', 'unknown'),
       message: text, hint: optional(text),
-    }), recoverable: optional(yes) }),
+    }), recoverable: optional(yes), meta: optional(createdWorktreeMeta) }),
   ] } },
   { ...write, channel: 'worktree:discard-precreated', params: [precreatedLocator], result: discardResult },
 ];

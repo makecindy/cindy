@@ -23,20 +23,27 @@ export interface HostWorktreeWritePorts extends HostTaskWriteAdmissionDeps {
 
 const discardResult = { result: { discarded: 'required', branchDeleted: 'optional' } } as const;
 
+const worktreeMetaFields = {
+  sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
+  sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
+  quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', multibox: 'optional',
+  multiboxEnv: 'optional', multiboxWarnings: 'optional', pendingSessionTransfer: 'optional', ownerStamp: 'optional',
+} as const satisfies ResultFields<WorktreeMeta>;
+const pendingSessionTransferFields = { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' } as const;
+const ownerStampFields = { dataOwnerId: 'required' } as const;
+
 export const WORKTREE_LIFECYCLE_RESULT_FIELDS = {
   'worktree:create': {
     'result|0': { ok: 'required', meta: 'required', temporaryLocation: 'optional' } satisfies
       ResultFields<Extract<CreateWorktreeResp, { ok: true }>>,
-    'result|0.meta': {
-      sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
-      sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
-      quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', multibox: 'optional',
-      multiboxEnv: 'optional', multiboxWarnings: 'optional', pendingSessionTransfer: 'optional', ownerStamp: 'optional',
-    } satisfies ResultFields<WorktreeMeta>,
-    'result|0.meta.pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
-    'result|0.meta.ownerStamp': { dataOwnerId: 'required' },
-    'result|1': { ok: 'required', error: 'required', recoverable: 'optional' } satisfies
+    'result|0.meta': worktreeMetaFields,
+    'result|0.meta.pendingSessionTransfer': pendingSessionTransferFields,
+    'result|0.meta.ownerStamp': ownerStampFields,
+    'result|1': { ok: 'required', error: 'required', recoverable: 'optional', meta: 'optional' } satisfies
       ResultFields<Extract<CreateWorktreeResp, { ok: false }>>,
+    'result|1.meta': worktreeMetaFields,
+    'result|1.meta.pendingSessionTransfer': pendingSessionTransferFields,
+    'result|1.meta.ownerStamp': ownerStampFields,
     'result|1.error': { kind: 'required', message: 'required', hint: 'optional' } satisfies
       ResultFields<Omit<WorktreeError, 'rawStderr'>>,
   },
@@ -117,7 +124,7 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         });
         if (!result.ok) {
           const { rawStderr: _raw, ...error } = result.error;
-          return { ok: false, error, ...(result.recoverable ? { recoverable: true } : {}) };
+          return { ok: false, error, ...(result.recoverable ? { recoverable: true, meta: result.meta } : {}) };
         }
         return await isInSystemTemporaryDirectory(repo.root) ? { ...result, temporaryLocation: true } : result;
       }, { allowRegisteredProjects: true });

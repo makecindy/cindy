@@ -92,6 +92,7 @@ interface RemotePrecreatedWorktreeLedgerApi {
 }
 
 let ledgerApiOverride: RemotePrecreatedWorktreeLedgerApi | null = null;
+let createResultParserOverride: typeof parseRemoteWorktreeCreateResult | null = null;
 
 const abandonedSessionCreates = new Set<string>();
 
@@ -433,8 +434,10 @@ export function parseRemoteWorktreeCreateResult(
 ): ConfirmedRemoteWorktreeCreateResult | null {
   if (!isRecord(value)) return null;
   if (value.ok === false) {
-    if (value.meta !== undefined || !isRecord(value.error)
-      || (value.recoverable !== undefined && value.recoverable !== true)) return null;
+    const keptReceipt = value.recoverable === true && isRecord(value.meta)
+      && value.meta.sessionId === request.sessionId && value.meta.recoveryKey === request.recoveryKey;
+    if (!isRecord(value.error)
+      || (value.recoverable === undefined ? value.meta !== undefined : !keptReceipt)) return null;
     const error = value.error;
     if (
       typeof error.kind !== 'string'
@@ -829,6 +832,9 @@ export const __testing = {
   setLedgerApi: (api: RemotePrecreatedWorktreeLedgerApi | null): void => {
     ledgerApiOverride = api;
   },
+  setCreateResultParser: (parse: typeof parseRemoteWorktreeCreateResult | null): void => {
+    createResultParserOverride = parse;
+  },
 };
 
 export interface PrecreateRemoteDraftWorktreeInput {
@@ -905,7 +911,8 @@ export async function precreateRemoteDraftWorktree(
       sourceBranch: input.sourceBranch.trim() || 'HEAD',
       recoveryKey,
     };
-    const resp = parseRemoteWorktreeCreateResult(await invoke('worktree:create', [createRequest]), createRequest);
+    const parse = createResultParserOverride ?? parseRemoteWorktreeCreateResult;
+    const resp = parse(await invoke('worktree:create', [createRequest]), createRequest);
     if (!resp) {
       await recordFailureDiagnostic(reservation, { kind: 'unknown' }, isCurrent);
       throw new RemotePrecreatedWorktreeCleanupPendingError({

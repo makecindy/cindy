@@ -805,6 +805,8 @@ describe('worktree 名与 create 入参', () => {
       {},
       { ok: false, error: { kind: 'CONFLICT' } },
       { ok: false, error: { kind: 'CONFLICT', message: 'exists' }, meta: success.meta },
+      { ok: false, error: { kind: 'unknown', message: 'checkout failed' }, recoverable: true,
+        meta: { ...success.meta, generation: 'kept', backgroundCheckoutPending: true } },
       { ok: true, meta: success.meta, error: { kind: 'CONFLICT', message: 'exists' } },
       { ...success, meta: { ...success.meta, path: '' } },
       { ...success, meta: { ...success.meta, sessionId: 'other' } },

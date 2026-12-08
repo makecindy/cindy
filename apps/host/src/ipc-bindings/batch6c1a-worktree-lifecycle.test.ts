@@ -34,6 +34,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { gitWorktreeIpcBindings } from './git-worktree.ts';
+import { parseReleasedRemoteWorktreeCreateResult } from '../../../desktop/src/renderer/features/cc-agent/__tests__/releasedRemoteWorktreeCreateParser.ts';
 
 function fingerprint(root: string) {
   return fs.readdirSync(root, { recursive: true }).map(String).sort().map(file => {
@@ -643,6 +644,30 @@ function claimTask(f: Awaited<ReturnType<typeof fixture>>, sessionId: string) {
     .run(sessionId, f.repo, f.repo);
 }
 
+async function failWhileClearing(t: TestContext, f: Awaited<ReturnType<typeof fixture>>,
+  broken: ReturnType<typeof breakableCheckout>, request: ReturnType<typeof creation> | Omit<ReturnType<typeof creation>, 'recoveryKey'>,
+  change: 'hold' | 'owner') {
+  const target = path.join(f.repo, '.cindy-worktrees', request.name);
+  const lockPath = path.join(os.tmpdir(), `cindy-worktree-registry-${process.getuid?.() ?? 0}.lock`);
+  let armed = false;
+  const open = fsp.open;
+  t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+    if (!armed && args[0] === lockPath && fs.existsSync(broken.invoked) && !fs.existsSync(target)) {
+      armed = true;
+      if (change === 'hold') f.setHeld(true);
+      else f.switchOwner();
+    }
+    return open(...args);
+  });
+  broken.fail();
+  const refusal = await f.invoke('worktree:create', [request]);
+  assert.equal(armed, true, f.explain(refusal.body));
+  assert.equal(refusal.status, 409, f.explain(refusal.body));
+  assert.equal(fs.existsSync(target), false);
+  broken.fix();
+  return target;
+}
+
 for (const claimed of [true, false]) {
   test(`a ${claimed ? 'claimed task' : 'precreated checkout'} whose checkout failed clears its own receipt and branch, then retries`, { timeout: 30_000 }, async t => {
     const f = await fixture(t);
@@ -683,11 +708,18 @@ for (const claimed of [true, false]) {
     const receipt = await f.read('get-for-session', request.sessionId);
     assert.equal(receipt.backgroundCheckoutPending, true);
     assert.equal(receipt.path, target);
+    assert.deepEqual(failure.meta, receipt);
     assert.ok(fs.existsSync(path.join(target, 'stray.txt')));
     broken.fix();
     const retry = await f.read('create', request);
     assert.equal(retry.ok, false, f.explain(retry));
     assert.match(retry.error.message, /already has a receipt/);
+    assert.deepEqual([retry.recoverable, retry.meta], claimed ? [undefined, undefined] : [true, receipt], f.explain(retry));
+    if (!claimed) {
+      for (const reply of [failure, retry]) {
+        assert.equal(parseReleasedRemoteWorktreeCreateResult(reply, request as ReturnType<typeof creation>), null);
+      }
+    }
     if (claimed) {
       const cancel = await f.invoke('worktree:cancel-precreated', [{ sessionId: request.sessionId, path: target }]);
       assert.equal(cancel.status, 409, f.explain(cancel.body));
@@ -711,24 +743,7 @@ for (const change of ['hold', 'owner'] as const) {
       const { recoveryKey, ...base } = creation(f.repo, `${change}-${claimed ? 'claimed' : 'precreated'}`);
       const request = claimed ? base : { ...base, recoveryKey };
       if (claimed) claimTask(f, request.sessionId);
-      const target = path.join(f.repo, '.cindy-worktrees', request.name);
-      const lockPath = path.join(os.tmpdir(), `cindy-worktree-registry-${process.getuid?.() ?? 0}.lock`);
-      let armed = false;
-      const open = fsp.open;
-      t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
-        if (!armed && args[0] === lockPath && fs.existsSync(broken.invoked) && !fs.existsSync(target)) {
-          armed = true;
-          if (change === 'hold') f.setHeld(true);
-          else f.switchOwner();
-        }
-        return open(...args);
-      });
-      broken.fail();
-      const refusal = await f.invoke('worktree:create', [request]);
-      assert.equal(armed, true, f.explain(refusal.body));
-      assert.equal(refusal.status, 409, f.explain(refusal.body));
-      assert.equal(fs.existsSync(target), false);
-      broken.fix();
+      const target = await failWhileClearing(t, f, broken, request, change);
       if (change === 'owner') {
         const foreign = await f.read('create', request);
         assert.equal(foreign.ok, false, f.explain(foreign));
@@ -761,6 +776,36 @@ for (const change of ['hold', 'owner'] as const) {
       assert.notEqual(retry.meta.generation, receipt.generation);
       assert.equal((await f.read('get-for-session', request.sessionId)).generation, retry.meta.generation);
       assert.equal(fs.readFileSync(path.join(retry.meta.path, 'break.txt'), 'utf8'), 'fixture\n');
+    });
+  }
+}
+
+for (const reuse of ['recreated', 'checked out elsewhere'] as const) {
+  for (const claimed of [true, false]) {
+    test(`reclaiming a failed ${claimed ? 'claimed task' : 'precreated checkout'} keeps a same-name branch ${reuse}`, { timeout: 30_000 }, async t => {
+      const f = await fixture(t);
+      const broken = breakableCheckout(f);
+      const { recoveryKey, ...base } = creation(f.repo, `${reuse === 'recreated' ? 'renewed' : 'borrowed'}-${claimed ? 'claimed' : 'precreated'}`);
+      const request = claimed ? base : { ...base, recoveryKey };
+      if (claimed) claimTask(f, request.sessionId);
+      const target = await failWhileClearing(t, f, broken, request, 'hold');
+      f.setHeld(false);
+      const branch = `cindy/${request.name}`;
+      const git = (...args: string[]) => execFileSync('git', ['-C', f.repo, ...args], { encoding: 'utf8' }).trim();
+      if (broken.branches(request.name)) git('branch', '-D', branch);
+      const elsewhere = path.join(f.root, 'elsewhere');
+      if (reuse === 'recreated') git('branch', branch, 'main');
+      else git('worktree', 'add', '-b', branch, elsewhere, 'main');
+      const tip = git('rev-parse', `refs/heads/${branch}`);
+      const reclaimed = await f.read('cancel-precreated', claimed
+        ? { sessionId: request.sessionId, path: target } : { sessionId: request.sessionId, recoveryKey });
+      assert.deepEqual(reclaimed, { discarded: true, branchDeleted: false }, f.explain(reclaimed));
+      assert.equal(await f.read('get-for-session', request.sessionId), null);
+      assert.equal(git('rev-parse', `refs/heads/${branch}`), tip);
+      if (reuse === 'checked out elsewhere') {
+        assert.equal(git('-C', elsewhere, 'symbolic-ref', 'HEAD'), `refs/heads/${branch}`);
+        assert.equal(fs.readFileSync(path.join(elsewhere, 'tracked.txt'), 'utf8'), 'fixture\n');
+      }
     });
   }
 }

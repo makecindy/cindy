@@ -93,6 +93,7 @@ import type {
   CreateWorktreeReq,
   CreateWorktreeResp,
   ListBranchesResp,
+  WorktreeError,
   WorktreeMeta,
 } from './types';
 
@@ -799,7 +800,8 @@ async function settleFailedCreate(
       error instanceof Error ? error.message : String(error),
     );
   }
-  return { ...failure, recoverable: true };
+  const kept = store.getForRead(receipt.sessionId);
+  return kept?.generation === receipt.generation ? { ...failure, recoverable: true, meta: kept } : failure;
 }
 
 async function failedCreateResidueGeneration(
@@ -1248,9 +1250,11 @@ async function createWorktreeInner(
       replacedResidue = previous && owner.dataOwnerId
         ? await failedCreateResidueGeneration(previous, owner.dataOwnerId, recoveryKey ?? undefined)
         : null;
-      if (previous && replacedResidue === null && (previous.ownerStamp?.dataOwnerId !== owner.dataOwnerId || !recoveryKey
-        || previous.recoveryKey !== recoveryKey || previous.backgroundCheckoutPending)) {
-        return { ok: false, error: { kind: 'unknown', message: 'Worktree creation already has a receipt for this task' } };
+      const sameOwner = previous?.ownerStamp?.dataOwnerId === owner.dataOwnerId;
+      const sameRequest = sameOwner && Boolean(recoveryKey) && previous?.recoveryKey === recoveryKey;
+      if (previous && replacedResidue === null && (!sameRequest || previous.backgroundCheckoutPending)) {
+        const error: WorktreeError = { kind: 'unknown', message: 'Worktree creation already has a receipt for this task' };
+        return sameRequest ? { ok: false, error, recoverable: true, meta: previous } : { ok: false, error };
       }
     }
 
@@ -1778,6 +1782,7 @@ export interface RemoveWorktreeOptions {
   isSessionRuntimeAlive?: (sessionId: string) => boolean | undefined;
   preserveDirty?: boolean;
   reclaimOrphanedRuntimeLeases?: boolean;
+  onMissingCheckoutPruned?: () => void;
 }
 
 type PrecreatedRemoveOptions = Pick<
@@ -1954,6 +1959,7 @@ async function removeWorktreeForSessionInner(
       if (!assertWrite) await gitExec(['worktree', 'prune'], meta.baseRepo).catch(() => undefined);
       if (!assertWrite) await removeWorktreeSafeDirectory(meta.baseRepo, meta.path, meta.quarantinePath);
       await store.del(sessionId, meta, assertWrite);
+      options.onMissingCheckoutPruned?.();
       log.info(`[worktree] pruned stale metadata for missing pre-created worktree at ${worktreePath}`);
       return null;
     }
@@ -2313,9 +2319,11 @@ export async function discardPrecreatedWorktree(
     }
   }
 
+  let checkoutMissing = false;
   const preserveReason = await removePrecreatedWorktreeWithReason(sessionId, {
     ...options,
     preserveDirty: true,
+    onMissingCheckoutPruned: () => { checkoutMissing = true; },
   });
   if (readAfterWait(sessionId, options)) {
     return {
@@ -2324,11 +2332,7 @@ export async function discardPrecreatedWorktree(
     };
   }
 
-  return { status: 'discarded', branchDeleted: await deleteUnusedManagedBranch(meta) };
-}
-
-async function deleteUnusedManagedBranch(meta: WorktreeMeta): Promise<boolean> {
-  const isGeneratedBranch = isManagedWorktreeBranchForName(meta.branch, meta.name);
+  const isGeneratedBranch = !checkoutMissing && isManagedWorktreeBranchForName(meta.branch, meta.name);
   let branchTipToDelete: string | null = null;
   if (isGeneratedBranch) {
     try {
@@ -2364,7 +2368,7 @@ async function deleteUnusedManagedBranch(meta: WorktreeMeta): Promise<boolean> {
       );
     }
   }
-  return branchDeleted;
+  return { status: 'discarded', branchDeleted };
 }
 
 export async function reclaimFailedCreateResidue(
@@ -2390,7 +2394,7 @@ export async function reclaimFailedCreateResidue(
       await store.del(sessionId, meta, options.assertWriteAllowed);
       if (store.getForRead(sessionId)?.generation === generation) return null;
       clearBackgroundCheckoutFailure(sessionId);
-      return { status: 'discarded', branchDeleted: await deleteUnusedManagedBranch(meta) };
+      return { status: 'discarded', branchDeleted: false };
     }, undefined, options.assertWriteAllowed);
   }, {
     waitMs: PRECREATED_QUEUE_WAIT_MS,
