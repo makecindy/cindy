@@ -144,6 +144,8 @@ function createServiceFixture(group: (typeof serviceGroups)[number], root: strin
   return factories[group];
 }
 
+const unsupportedToolCodes = new Set(['UNSUPPORTED_CAPABILITY', 'RESIDENT_UNSUPPORTED']);
+
 const pointer = { pid: 1, window_id: 2, x: 1, y: 2 };
 const serviceSamples: Record<string, Record<string, unknown>> = {
   browser: { action: 'status' },
@@ -151,6 +153,7 @@ const serviceSamples: Record<string, Record<string, unknown>> = {
   schedule_set_pre_run_hook: { script: 'process.exit(0)' },
   schedule_silence_current_run: { runId: 'fixture-run' },
   schedule_notify_current_run: { runId: 'fixture-run' },
+  schedule_restart: { id: 'fixture-schedule' },
   ssh_update_host: { user: 'fixture' },
   click: pointer, double_click: pointer, right_click: pointer, scroll: pointer,
   drag: { pid: 1, window_id: 2, from_x: 1, from_y: 2, to_x: 3, to_y: 4 },
@@ -219,7 +222,7 @@ it.each(serviceGroups)('enforces declared %s group admission and executes every 
     if (name === representative) {
       expect(snapshot).toMatchObject({ caller, tool: name, server, argsJson: JSON.stringify(args) });
     }
-    if (result.ok !== true && (result.errorCode ?? result.code) !== 'UNSUPPORTED_CAPABILITY') {
+    if (result.ok !== true && !unsupportedToolCodes.has(String(result.errorCode ?? result.code))) {
       const reason = result.data?.validation_errors ?? result.data?.hint ?? result.data?.message ?? result.message;
       failures.push(`${name}: ${result.errorCode ?? result.code} ${JSON.stringify(reason)}`);
     }

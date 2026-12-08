@@ -352,7 +352,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
 
       const missing = await caller('schedule_restart', { id: 'sch_missing' });
       expect(missing.isError).toBe(true);
-      expect(missing.envelope).toMatchObject({ ok: false, error: { code: 'SCHEDULE_NOT_FOUND' } });
+      expect(missing.envelope).toMatchObject({ ok: false, code: 'SCHEDULE_NOT_FOUND' });
       expect(restart).toHaveBeenCalledTimes(1);
     } finally { await h.cleanup(); }
   });

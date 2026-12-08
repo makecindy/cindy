@@ -26,7 +26,7 @@ export function registerScheduleRestartResidentTool(
       const residentExecutor = deps.residentExecutor;
       if (!residentExecutor) {
         return buildJsonResult(
-          { ok: false, error: { code: 'RESIDENT_UNSUPPORTED', message: NO_EXECUTOR } },
+          { ok: false, code: 'RESIDENT_UNSUPPORTED', message: NO_EXECUTOR },
           true,
         );
       }
@@ -34,13 +34,13 @@ export function registerScheduleRestartResidentTool(
         const schedule = await deps.getScheduler().get(id);
         if (!schedule) {
           return buildJsonResult(
-            { ok: false, error: { code: 'SCHEDULE_NOT_FOUND', message: `找不到定时任务 ${id}。` } },
+            { ok: false, code: 'SCHEDULE_NOT_FOUND', message: `找不到定时任务 ${id}。` },
             true,
           );
         }
         if (schedule.lifecycle !== 'resident') {
           return buildJsonResult(
-            { ok: false, error: { code: 'NOT_RESIDENT', message: NOT_RESIDENT } },
+            { ok: false, code: 'NOT_RESIDENT', message: NOT_RESIDENT },
             true,
           );
         }
@@ -54,7 +54,7 @@ export function registerScheduleRestartResidentTool(
         });
       } catch (err) {
         const { code, message } = classifySchedulerError(err);
-        return buildJsonResult({ ok: false, error: { code, message } }, true);
+        return buildJsonResult({ ok: false, code, message }, true);
       }
     },
   });
