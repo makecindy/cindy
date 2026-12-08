@@ -157,6 +157,9 @@
     }
   },
   "localAgent": {
+    "nativePermissions": "Local app · Full Access",
+    "clientPermissions": "Local app · App tools only",
+    "permissionsManaged": "The local app controls permissions for this task.",
     "createVisibleSessions": "Create visible sessions in Cindy",
     "createVisibleSessionsHint": "Applies to sessions this app opens from now on. Messages are saved in Cindy; existing sessions are kept when turned off.",
     "saveFailed": "Could not save this setting. Try again.",
@@ -8031,7 +8034,26 @@
         "refusedNeedsApproval": "This device's Agent-Net identity doesn't match the cloud record, so it fell back to Device Link and other Agent-Net devices can't connect to it. Try rejoining below, or remove this device from My Devices on another device first, then rejoin here.",
         "refusedRejoin": "Rejoin Agent-Net",
         "refusedRejoining": "Rejoining…",
-        "refusedRejoinRequiresRemoval": "An older Agent-Net identity for this device is still active. Remove this device from My Devices on another device first, then select Rejoin Agent-Net here."
+        "refusedRejoinRequiresRemoval": "An older Agent-Net identity for this device is still active. Remove this device from My Devices on another device first, then select Rejoin Agent-Net here.",
+        "unreadableCredentials": {
+          "bannerMessage": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Regular shared providers continue over Device Link, while encrypted Agent-Net features are paused.",
+          "bannerMessageOnlyEncrypted": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Encrypted-only connections and sharing are paused until local credentials are reset.",
+          "bannerAction": "Back up & reset",
+          "bannerDismiss": "Dismiss notice",
+          "cardHint": "This computer’s local encrypted Agent-Net credential files can’t be decrypted by system secure storage (for example, after a Windows credential change). Regular Device Link connections and shared providers keep working; back up and reset local credentials to restore Agent-Net.",
+          "cardHintOnlyEncrypted": "This computer’s local encrypted Agent-Net credential files can’t be decrypted by system secure storage. Because encrypted-only mode is enabled, connections and sharing stay paused until you back up and reset local credentials.",
+          "cardAction": "Back up & reset local credentials",
+          "dialogTitle": "Back up & reset local Agent-Net credentials",
+          "dialogIntro": "System secure storage can’t decrypt the local encrypted Agent-Net files on this computer.",
+          "dialogStepBackup": "Unreadable encrypted files are renamed as .bak backups on this computer and won’t be deleted.",
+          "dialogStepRegenerate": "Cindy generates new local Agent-Net credentials and reconnects this device automatically.",
+          "dialogStepReshare": "Private encrypted shares previously joined on this device may need to be joined again; regular shared providers keep working.",
+          "dialogOnlyEncryptedNote": "Encrypted-only mode stays enforced until local credentials are reset.",
+          "confirmAction": "Back up & reset credentials",
+          "resetting": "Resetting…",
+          "resetDone": "Backed up unreadable credentials and started reconnecting",
+          "resetFailed": "Couldn’t reset local Agent-Net credentials"
+        }
       },
       "sshAccess": {
         "title": "Allow my other devices to connect to this computer over SSH",
@@ -14613,6 +14635,15 @@
           "release": "Release",
           "repo": "Repository"
         }
+      },
+      "failureHint": {
+        "title": "Buddy failed to reply",
+        "one": "{{name}} couldn’t reply",
+        "oneAnonymous": "Buddy couldn’t reply",
+        "many_one": "{{count}} failed reply",
+        "many_other": "{{count}} failed replies",
+        "inlineMany": "{{names}} and {{count}} buddies failed to reply",
+        "dismissAll": "Clear all"
       }
     },
     "joined": {
@@ -14668,6 +14699,7 @@
       "unavailableHint": "Unavailable on this computer or execution target. Configure its connection or system access first.",
       "notOnThisComputer": "Not available on this computer",
       "empty_toolset": "No built-in tools are available on this execution target.",
+      "mcpLoadFailed": "Couldn’t load the MCP server list.",
       "empty_mcp": "No custom MCP servers have been added.",
       "empty_skill": "No skills are available to select.",
       "inputHandoff": {
@@ -17432,7 +17464,13 @@
       "saveEdit": "Save Text"
     },
     "sharedProviderCredential": {
-      "description": "This task uses a shared provider, so what the Agent reads passes through the sharer’s computer or another computer they arrange. This step may involve credentials (such as keys or .env) and needs your confirmation. “Always allow for this session” skips further shared-provider credential confirmations in this task. Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again."
+      "description": "This task uses a shared provider, so what the Agent reads passes through the sharer’s computer or another computer they arrange. This step may involve credentials (such as keys or .env) and needs your confirmation. “Always allow for this session” skips further shared-provider credential confirmations in this task. Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again.",
+      "descriptionWithOwner": "This task uses a provider shared by {{name}}, so what the Agent reads passes through their computer or another computer they arrange. This step may involve credentials (such as keys or .env) and needs your confirmation.",
+      "sessionApprovalHint": "Skips further credential confirmations in this task. Changing permission mode or Plan mode, or quitting Cindy, requires confirmation again.",
+      "trustHint": "Trust {{name}} to skip future prompts",
+      "trustHintWithProvider": "Trust {{name}} ({{provider}}) to skip future prompts",
+      "trustScope": "Applies to this share on this computer only. You can turn it off anytime in Settings → Providers.",
+      "trustAction": "Trust & allow"
     },
     "mediaDownload": {
       "title": "Download the generated media?",
@@ -18259,6 +18297,7 @@
       "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new task.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
+      "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
       "messageNotSent": "Your message was not sent.",
       "sharedTurnBusy": "Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.",
@@ -18359,6 +18398,7 @@
       "overloadBusyNoRetryWithProvider": "{{provider}} is temporarily busy and has no available capacity. Try again later or switch to another model.",
       "streamInterruptedWithProvider": "The reply stream from {{provider}} was interrupted mid-response. Click Retry to try again.",
       "streamInterruptedNoRetryWithProvider": "The reply stream from {{provider}} was interrupted mid-response. Try again later.",
+      "upstreamServerErrorWithProvider": "{{provider}} returned an error (server_error). This reply did not complete.",
       "upstreamStatusErrorWithProvider": "{{provider}} returned an error (HTTP {{status}}). This reply did not complete.",
       "modelAccessDeniedWithProvider": "Your {{provider}} account does not have access to this model. Switch models or verify model access.",
       "providerQuotaExhaustedWithProvider": "Your {{provider}} account has insufficient quota or balance. Check your account.",

@@ -1,4 +1,5 @@
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { resolveDefaultInstallSubject } from '../plugin-market/defaultInstallSubject.js';
@@ -2723,9 +2724,13 @@ async function accessPluginAutomationHost(
         if (confirm && parent) {
           const message = t(choice.useThisDevice ? 'settings.ghosts.detail.automationHostSelect' : 'settings.ghosts.detail.automationHostClear')
             .replaceAll('{{name}}', () => ghost.manifest.name);
-          const answer = await dialog.showMessageBox(parent, { type: 'question', message,
-            buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')], defaultId: 1, cancelId: 1, noLink: true });
-          if (answer.response !== 0) return { ok: false, errorCode: 'CANCELLED' };
+          const confirmed = await confirmInWindow(parent, {
+            title: message,
+            message,
+            confirmText: t('commonUi.confirmDialog.confirm'),
+            cancelText: t('commonUi.confirmDialog.cancel'),
+          });
+          if (!confirmed) return { ok: false, errorCode: 'CANCELLED' };
         }
         if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
         try { role = await account.select(choice.revision, choice.useThisDevice); }
@@ -5088,16 +5093,18 @@ export function getGhostBrowserExtensionSlot(): GhostBrowserExtensionSlot {
         const owner = activeOwnerScopeKey();
         const instanceId = installedGhostStoragePart(ghost);
         const approval = ghostInstallApprovalToken(ghost.approval);
-        const decision = await dialog.showMessageBox(parent, {
-          type: 'question', title: t('settings.ghosts.detail.browserSwitchTitle'),
+        const confirmed = await confirmInWindow(parent, {
+          title: t('settings.ghosts.detail.browserSwitchTitle'),
           message: t('settings.ghosts.detail.browserSwitchMessage').replaceAll('{{name}}', () => ghost.manifest.name),
           detail: t('settings.ghosts.detail.browserSwitchDetail')
             .replaceAll('{{instance}}', () => instanceId)
             .replaceAll('{{host}}', () => ghost.manifest.browserExtension!.nativeHost!.name),
-          buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')], defaultId: 1, cancelId: 1, noLink: true,
+          confirmText: t('commonUi.confirmDialog.confirm'),
+          cancelText: t('commonUi.confirmDialog.cancel'),
+          bringToFront: true,
         });
         const current = findGhostForInstanceId(instanceId);
-        return decision.response === 0 && activeOwnerScopeKey() === owner && current?.enabled === true &&
+        return confirmed && activeOwnerScopeKey() === owner && current?.enabled === true &&
           ghostInstallApprovalToken(current.approval) === approval;
       },
       policyDir: () => ownerScopedUserDataPath('browser-extension'),
@@ -6663,14 +6670,17 @@ function getGhostOauthAccountManager(): GhostOauthAccountManager {
           const parent = getDeepLinkMainWindow();
           const ghost = findGhostForInstanceId(instanceId);
           if (!current() || !parent || parent.isDestroyed() || !isTrustedAppRendererWindow(parent) || !ghost) return false;
-          const decision = await dialog.showMessageBox(parent, {
-            type: 'warning', title: t('settings.ghosts.detail.portReclaimTitle'),
+          const confirmed = await confirmInWindow(parent, {
+            title: t('settings.ghosts.detail.portReclaimTitle'),
             message: t('settings.ghosts.detail.portReclaimMessage')
               .replaceAll('{{name}}', () => ghost.manifest.name).replaceAll('{{port}}', () => String(port)),
             detail: owners.map(process => `${process.name} (PID ${process.pid})`).join('\n') + '\n\n' + t('settings.ghosts.detail.portReclaimDetail'),
-            buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')], defaultId: 1, cancelId: 1, noLink: true,
+            confirmText: t('commonUi.confirmDialog.confirm'),
+            cancelText: t('commonUi.confirmDialog.cancel'),
+            confirmVariant: 'destructive',
+            bringToFront: true,
           });
-          return decision.response === 0 && current();
+          return confirmed && current();
         }, current);
       },
       onAccountConnected: ({ ghostId, label }) => {
@@ -9797,21 +9807,16 @@ export function registerGhostIpc(
       confirmAddHost: async (declLabel, host) => {
         if (confirmConnection) return confirmConnection(declLabel, host);
         const ghostName = (findGhostForInstanceId(ghostId))?.manifest.name ?? ghostId;
-        const { response } = await dialog.showMessageBox({
-          type: 'question',
+        return confirmInWindow(getDeepLinkMainWindow(), {
           title: t('settings.ghosts.connections.confirmTitle'),
           message: t('settings.ghosts.connections.confirmMessage')
             .replaceAll('{{name}}', ghostName)
             .replaceAll('{{host}}', host),
           detail: t('settings.ghosts.connections.confirmDetail').replaceAll('{{label}}', declLabel),
-          buttons: [
-            t('settings.ghosts.connections.confirmAllow'),
-            t('settings.ghosts.connections.confirmCancel'),
-          ],
-          defaultId: 1,
-          cancelId: 1,
+          confirmText: t('settings.ghosts.connections.confirmAllow'),
+          cancelText: t('settings.ghosts.connections.confirmCancel'),
+          bringToFront: true,
         });
-        return response === 0;
       },
       onChanged: (declKey) => {
         getGhostSetupChangeBus().emit(ghostId, { source: 'connection', ref: declKey });
@@ -11877,7 +11882,7 @@ export function handleGhostExternalLinkNavigation(
     {
       gate: getGhostExternalLinkGate(),
       resolveOwner: (contents) => BrowserWindow.fromWebContents(contents),
-      showMessageBox: (owner, options) => dialog.showMessageBox(owner, options),
+      confirmInWindow: (owner, options) => confirmInWindow(owner, options),
       openExternal: (targetUrl) => shell.openExternal(targetUrl),
       translate: t,
       logger: log,

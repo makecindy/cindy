@@ -1,6 +1,7 @@
-import { BrowserWindow, dialog, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { t } from './i18n.desktop.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from './appSessionState.js';
+import { confirmInWindow } from './mainConfirmation.js';
 import {
   projectRendererAuthorization,
   type ProjectConfirmation,
@@ -43,18 +44,20 @@ export async function confirmProjectAction(
               display(d.path),
           ),
         ];
-  const { response } = await dialog.showMessageBox(parent, {
+  const title = text(repo ? 'confirmImportTitle' : 'confirmSshTitle');
+  const confirmed = await confirmInWindow(
+    parent,
+    {
+      title,
+      message: title,
+      detail: detail.join('\n\n'),
+      confirmText: text(repo ? 'confirmImport' : 'confirmAccess'),
+      cancelText: text('cancel'),
+    },
     signal,
-    type: 'question',
-    message: text(repo ? 'confirmImportTitle' : 'confirmSshTitle'),
-    detail: detail.join('\n\n'),
-    buttons: [text('cancel'), text(repo ? 'confirmImport' : 'confirmAccess')],
-    cancelId: 0,
-    defaultId: 0,
-    noLink: true,
-  });
+  );
   assertTrustedAppRendererEvent(event);
-  if (response !== 1) throwIpcError('MUTATION_CANCELLED', 'Project action cancelled');
+  if (!confirmed) throwIpcError('MUTATION_CANCELLED', 'Project action cancelled');
 }
 
 export function rendererProjectRequest(

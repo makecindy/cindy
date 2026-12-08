@@ -263,6 +263,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   relocateNativeHistory?(input: {
     sessionId: string; kind: 'claude-code' | 'codex' | 'pi'; nativeId: string; workingDir: string;
     fromDevice: string | null; toDevice: string | null; assertCurrent(): void;
+    onProgress?: () => void;
   }): Promise<string | null>;
   closeSession(sessionId: string): Promise<void>;
   listMessagesForHandoff(
@@ -846,6 +847,7 @@ export async function performSessionAgentSwitch(
     skipBootstrap?: boolean;
     applyNow?: boolean;
     signal?: AbortSignal;
+    onNativeHistoryProgress?: () => void;
     runtimeSource?: 'agent';
     configStaged?: boolean;
     assertSelectionCurrent?: () => void;
@@ -1392,10 +1394,11 @@ export async function performSessionAgentSwitch(
       sourceNativeId = fresh.sdkSessionId;
       if (fresh.sdkSessionId && fresh.workingDir) {
         try {
-          relocatedNativeId = await deps.relocateNativeHistory({
+          relocatedNativeId = await readBeforeAgentSwitch(deps.relocateNativeHistory({
             sessionId, kind: builtinTarget, nativeId: fresh.sdkSessionId, workingDir: fresh.workingDir,
             fromDevice: currentAgentDeviceId, toDevice: targetAgentDeviceId, assertCurrent: assertTransferCurrent,
-          });
+            onProgress: params.onNativeHistoryProgress,
+          }), signal);
         } catch (error) {
           assertTransferCurrent();
           deps.log.warn('agent-switch: native history unavailable; using handoff replay', {
@@ -1826,7 +1829,7 @@ export function applyPendingAgentSwitchIfIdle(
     if (live?.isTurnRunning()) return;
     const preparation = new AbortController();
     const preparationTimer = setTimeout(() => preparation.abort(createIpcError('HARNESS_SWITCH_NOT_READY',
-      'Model switch preparation timed out after 120 seconds')), 120_000);
+      'Model switch preparation timed out after 120 seconds without progress')), 120_000);
     const signal = opts?.signal ? AbortSignal.any([opts.signal, preparation.signal]) : preparation.signal;
     const publishPreparation = (preparation: PendingAgentSwitchIntent['preparation'], error?: unknown) => {
       if (deps.pendingSwitches?.get(sessionId) !== intent) return;
@@ -1939,6 +1942,7 @@ export function applyPendingAgentSwitchIfIdle(
         ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
         applyNow: true,
         signal,
+        onNativeHistoryProgress: () => preparationTimer.refresh(),
         assertSelectionCurrent,
       });
       if (result.retryPending && intent.runtimeSource === 'agent') {

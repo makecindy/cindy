@@ -90,7 +90,7 @@ import {
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
-import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeConfirmedCreationCancellation, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
@@ -1840,6 +1840,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => taskOutboxRecords.find((r) => r.state === 'failed' && hasUncreatedHostSession(r) && !isDurableCreationDraft(r)) ?? null,
     [taskOutboxRecords],
   );
+  const cancellingCreation = taskOutboxRecords.find((r) => r.cancelRequested && hasUncreatedHostSession(r));
+  const [dismissedCancellation, setDismissedCancellation] = useState<string | null>(null);
   const outboxItems = useMemo(() => taskOutboxRecords.map(durableOutboxDisplayItem), [taskOutboxRecords]);
   const outboxRef = useRef<readonly MobileOutboxItem[]>(outboxItems);
   outboxRef.current = outboxItems;
@@ -6024,11 +6026,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || getNewSessionCreationTask(sessionId) !== null
     );
   };
-  const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem } = usePendingOutboxActions({
+  const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem, deleteConfirmedSession } = usePendingOutboxActions({
     deviceId, deviceName, sessionId, router, outboxSessionAliveRef,
     setError, setQueueSelectedClientId, t,
-    onDeletedUncreatedSession: deferredGoBackOneLevel,
+    onDeletedUncreatedSession: () => { if (navigation.isFocused()) deferredGoBackOneLevel(); },
   });
+  useEffect(() => observeConfirmedCreationCancellation(mobileDurableOutbox, outboxOwner.accountKey, deviceId, sessionId, () => {
+    if (isMobileAuthOwnerCurrent(outboxOwner) && outboxSessionAliveRef.current === sessionId
+      && deviceIdRef.current === deviceId && navigation.isFocused()) {
+      deferredGoBackOneLevel();
+    }
+  }), [outboxOwner, deviceId, sessionId, navigation, deferredGoBackOneLevel]);
   const retryOutboxItem = useCallback((clientId: string) => {
     const task = getNewSessionCreationTask(sessionId);
     if (task?.enteredWithAttachments && task.deviceId === deviceId && task.firstMessageClientId === clientId) {
@@ -7475,6 +7483,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!composerShowSendButton) sendButtonFrameRef.current = null;
   const renderSessionPermissionButton = () => {
     if (isSharedTaskPeer(deviceId)) return null;
+    if (currentSession?.localAppToolPolicy) {
+      const label = t(currentSession.localAppToolPolicy === 'native' ? 'models.picker.nativePermissions' : 'models.picker.clientPermissions');
+      return (
+        <Text accessibilityLabel={label} numberOfLines={1} ellipsizeMode="tail"
+          style={[styles.composerActivityMetaText, styles.appPermissionLabel]} testID="session.permissionIndicator">
+          {label}
+        </Text>
+      );
+    }
     const presentation = permissionPresentation(displayPermissionMode, displayPermissionLabel);
     const accent = presentation.accent !== 'neutral'
       ? permissionAccentColor(presentation.accent, colors)
@@ -8850,7 +8867,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ?? displayPermissionMode;
   const selectSessionPermissionMode = useCallback((mode: string) => {
     void (async () => {
-      if (!currentSession) return;
+      if (!currentSession || currentSession.localAppToolPolicy) return;
       await runControlAction(
         () => maker.setPermissionMode(sessionId, mode),
         { permissionMode: mode },
@@ -11767,7 +11784,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }}
             onClose={() => setSettingsOpen(false)}
             onClosed={handleSessionMenuClosed}
-            onDelete={() => patchSessionMeta({ status: 'deleted' })}
+            onDelete={() => {
+              if (!isMobileAuthOwnerCurrent(outboxOwner) || outboxSessionAliveRef.current !== sessionId || deviceIdRef.current !== deviceId) return;
+              const creation = failedCreationRecord ?? cancellingCreation;
+              setDismissedCancellation(null);
+              deleteConfirmedSession(creation?.item.clientId, () => patchSessionMeta({ status: 'deleted' }));
+            }}
             onLoadExtraDirPath={(path) => void loadExtraDirBrowsePath(path)}
             onRefreshAccountUsage={() => void refreshAccountUsage()}
             onResetCodexRateLimits={() => void resetCodexRateLimits()}
@@ -12414,7 +12436,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ) : null}</MountOnFirstOpen>
         {currentSession && runtimeOptions ? (
           <NativePermissionSheet
-            visible={permissionSheetOpen && canUseRemoteSessionControls}
+            visible={permissionSheetOpen && canUseRemoteSessionControls && !currentSession.localAppToolPolicy}
             onClose={() => setPermissionSheetOpen(false)}
             activeMode={displayPermissionMode}
             disabled={controlBusy || !canUseRemoteSessionControls}
@@ -12922,30 +12944,41 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   }} />
                 </>} />
               )}
-              {!creationTask?.enteredWithAttachments && failedCreationRecord && (() => {
+              {cancellingCreation && (() => {
+                const clientId = cancellingCreation.item.clientId;
+                const retry = cancellingCreation.state === 'failed' ? <ErrorNoticeAction
+                  primary label={t('session.screen.retry')} onPress={() => retryStoredOutboxItem(clientId)}
+                  testID="session.creationFailure.retry" /> : null;
+                if (dismissedCancellation === clientId) return retry;
+                const message = t(cancellingCreation.creation?.worktree ? 'session.new.worktreeCleanupPending' : 'session.screen.deleteUnconfirmed');
+                const reason = cancellingCreation.state === 'failed' ? humanizeOutboxFailureError(cancellingCreation.error, deviceName) : null;
+                return <ErrorNotice message={message} description={reason && reason !== message ? reason : undefined}
+                  dismissLabel={t('session.tail.dismissNotice')} onDismiss={() => setDismissedCancellation(clientId)}
+                  testID="session.creationCancellationPending" actions={retry} />;
+              })()}
+              {!creationTask?.enteredWithAttachments && failedCreationRecord && !failedCreationRecord.cancelRequested && (() => {
                 const failureKind = failedCreationRecord.creation?.failureKind
                   ?? classifyOutboxCreationFailure(failedCreationRecord.error ?? '');
                 const canFallbackToProjectFolder = Boolean(
                   failedCreationRecord.creation?.worktree && !failedCreationRecord.creation.worktree.fallbackToBaseDir,
                 );
-                const message = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
+                const reason = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
                   || t('session.screen.createFailedDefault');
+                const message = failureKind === 'worktree' ? t('session.new.worktreeCreateFailed', { message: reason }) : reason;
                 const deleteAction = <ErrorNoticeAction
                   label={t('session.common.delete')}
                   onPress={() => removeOutboxItem(failedCreationRecord.item.clientId)}
                   testID="session.creationFailure.delete"
                 />;
-                if (failedCreationRecord.cancelRequested || isReturningOutboxCreationToEdit(failedCreationRecord)) {
-                  const returningToEdit = !failedCreationRecord.cancelRequested;
+                if (isReturningOutboxCreationToEdit(failedCreationRecord)) {
                   return <ErrorNotice message={message} testID="session.creationFailureNotice" actions={<>
                     <ErrorNoticeAction
                       primary
-                      label={t(returningToEdit ? 'session.screen.backToEdit' : 'session.screen.retry')}
-                      onPress={returningToEdit ? () => void returnFailedOutboxCreationToEdit()
-                        : () => retryStoredOutboxItem(failedCreationRecord.item.clientId)}
+                      label={t('session.screen.backToEdit')}
+                      onPress={() => void returnFailedOutboxCreationToEdit()}
                       testID="session.creationFailure.retry"
                     />
-                    {returningToEdit && deleteAction}
+                    {deleteAction}
                   </>} />;
                 }
                 return (
@@ -15784,6 +15817,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: 4,
     minWidth: 0,
   },
+  appPermissionLabel: { flexShrink: 1, minWidth: 0 },
   composerActivityMetaText: {
     color: colors.textSecondary,
     fontSize: typeScale.caption,

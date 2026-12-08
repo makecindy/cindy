@@ -32,6 +32,7 @@ import { createLogger } from '../../logger.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTaskRecovery.js';
+import type { SharedProviderCredentialTrustInfo } from '../../../shared/providerShareCredentialConsent.js';
 import { findReceivedShare, findReceivedShareForExecution, parseProviderShareAgentDeviceId, providerShareAccessEpoch,
   onProviderShareReceivedChanged } from '../../device-link/providerShareGuest.js';
 import { hasLinkedProviderShareGuest, noteLinkedProviderShareExecutor } from '../../device-link/agentNetLinkedShares.js';
@@ -96,8 +97,10 @@ export interface DeviceAgentServiceDeps {
   };
   isSharedProviderDevice?(deviceId: string): boolean;
   skipSharedProviderCredentialConsent?(deviceId: string): boolean;
+  sharedProviderCredentialTrustInfo?(deviceId: string): SharedProviderCredentialTrustInfo | null;
+  trustSharedProviderCredentialConsent?(deviceId: string): Promise<void>;
   webFetch?: GuardedFetch;
-  sharedProviderCredentialNotice?(): string;
+  sharedProviderCredentialNotice?(ownerName?: string): string;
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
@@ -111,6 +114,12 @@ const SHARED_PROVIDER_CREDENTIAL_NOTICE =
   + 'This may involve credentials, so it needs your confirmation. '
   + 'Always allow for this session skips further shared-provider credential confirmations in this task. '
   + 'Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again.';
+
+function sharedProviderCredentialFallbackNotice(ownerName?: string): string {
+  if (!ownerName) return SHARED_PROVIDER_CREDENTIAL_NOTICE;
+  return `This task uses a provider shared by ${ownerName}, so what the agent reads passes through their computer or another computer they arrange. `
+    + 'This step may involve credentials (such as keys or .env files) and needs your confirmation to continue.';
+}
 
 const sharedPollers = new WeakMap<DeviceAgentServiceDeps['remoteInvoke'], Map<string, RemoteAgentPoller>>();
 
@@ -797,8 +806,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       ...(shared
         ? {
             credentialConsent: {
-              description: deps.sharedProviderCredentialNotice?.() ?? SHARED_PROVIDER_CREDENTIAL_NOTICE,
+              description: (ownerName?: string) =>
+                deps.sharedProviderCredentialNotice?.(ownerName) ?? sharedProviderCredentialFallbackNotice(ownerName),
               skip: () => deps.skipSharedProviderCredentialConsent?.(input.deviceId) === true,
+              ...(deps.sharedProviderCredentialTrustInfo
+                ? { trustInfo: () => deps.sharedProviderCredentialTrustInfo?.(input.deviceId) ?? null }
+                : {}),
+              ...(deps.trustSharedProviderCredentialConsent
+                ? { trust: () => deps.trustSharedProviderCredentialConsent!(input.deviceId) }
+                : {}),
               ...(sessionId ? { grant: credentialGrantFor(sessionId, input.deviceId) } : {}),
             },
           }
