@@ -444,4 +444,47 @@ describe('repoAccountResolver', () => {
     expect(await resolver.recover(PR, 'active-token')).toEqual({ ok: true, token: 'work-token' });
     expect(readTokenForLogin.mock.calls).toEqual([['work']]);
   });
+
+  it('在途的旧 404 不删掉同仓库更新的账号选择', async () => {
+    // Codex P2 on #12767:旧请求带着 A 的 403/404 回包时，同仓库的另一次读已经把选择换成 B。
+    // 无条件删掉选择会让下一次读取重新枚举探测 B，B 那次瞬时失败就把这条读变成 fetch-failed。
+    let releaseStale!: (values: boolean) => void;
+    const staleGate = new Promise<boolean>((resolve) => {
+      releaseStale = resolve;
+    });
+    let workReadable = true;
+    const readTokenForLogin = vi.fn(async (login: string) => {
+      if (login === 'me') return 'active-token';
+      if (login === 'other') return 'other-token';
+      return workReadable ? 'work-token' : null;
+    });
+    const repoAccess = vi.fn(async (token: string) => {
+      if (token === 'stale-token') return staleGate;
+      if (token === 'work-token') return workReadable;
+      return token === 'other-token';
+    });
+    const resolver = createRepoAccountResolver(
+      deps({
+        listLogins: async () => ({ logins: ['me', 'work', 'other'], complete: true }),
+        readTokenForLogin,
+        repoAccess,
+      }),
+    );
+
+    expect(await resolver.recover(PR)).toEqual({ ok: true, token: 'work-token' });
+
+    const staleRecovery = resolver.recover({ ...PR, prNumber: 2 }, 'stale-token');
+    await vi.waitFor(() => expect(repoAccess).toHaveBeenCalledWith('stale-token', expect.anything()));
+
+    workReadable = false;
+    expect(await resolver.recover({ ...PR, prNumber: 3 }, 'work-token'))
+      .toEqual({ ok: true, token: 'other-token' });
+    const probesBefore = repoAccess.mock.calls.length;
+
+    releaseStale(false);
+
+    expect(await staleRecovery).toEqual({ ok: true, token: 'other-token' });
+    expect(await resolver.tokenFor(PR)).toEqual({ ok: true, token: 'other-token' });
+    expect(repoAccess.mock.calls.length).toBe(probesBefore);
+  });
 });

@@ -195,6 +195,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       const pendingKey = `${k}\u0000${failedToken ?? ''}`;
       const inflight = pending.get(pendingKey);
       if (inflight) return inflight;
+      const choiceAtStart = chosen.get(k);
       // 同一仓库的多条 PR 共用一次探测。
       const p = (async () => {
         // 这个仓库刚在 10 分钟内确认过「本机没有账号能读」:结论还没过期,不必为了它再发
@@ -213,7 +214,9 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
         if (gen !== generation) return UNKNOWN_RECOVERY;
         // 能走到这一步就是因为这个 token 被拒了,而它可能就是记住的选择。
         // 不先丢掉,find() 会把同一个 token 原样取回来,后面的账号探测一次都不跑。
-        chosen.delete(k);
+        // 但只丢掉本次恢复开始时的那次选择:探测期间同仓库另一次 recover 已经换成别的账号时,
+        // 那个新选择不是这次 404 的对象,删掉只会让下一次读取重新枚举探测(审查 P2)。
+        if (chosen.get(k) === choiceAtStart) chosen.delete(k);
         return find(pr, failedToken, gen);
       })()
         .catch(() => UNKNOWN_RECOVERY)

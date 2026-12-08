@@ -470,6 +470,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   gitlabSetupSubscriptions.push(
     onAppSessionInvalidated(() => {
       prStatusService?.invalidate();
+      repoAccounts.reset();
       githubTransport.invalidate();
     }),
     onSessionDispatchIdle((sessionId) => {
