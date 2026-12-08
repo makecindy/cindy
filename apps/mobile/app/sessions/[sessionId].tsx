@@ -491,6 +491,8 @@ import { useComposerPressFallback } from '@/session/composerPressFallback';
 import { useComposerDock } from '@/session/composerMorph';
 import { DockKeyboardLift, DockKeyboardViewportSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
+import { canHoldToTalk } from '@/session/composerHoldToTalk';
+import { useComposerHoldToTalk, type ComposerHoldToTalkOptions } from '@/session/useComposerHoldToTalk';
 import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
@@ -3392,6 +3394,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setComposerDraft(next);
     prewarmAgentOnTyping();
   }, [prewarmAgentOnTyping, setComposerDraft]);
+  const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
+    setTypedComposerDraft(action.text);
+    if (action.type === 'send') {
+      void sendLatestRef.current?.({ draftOverride: action.text });
+      return;
+    }
+    if (action.type !== 'edit') return;
+    const input = composerInputRef.current;
+    requestAnimationFrame(() => {
+      if (input && composerInputRef.current === input) {
+        input.applyDocumentAndFocusSelection(composerDocumentRef.current, action.text.length);
+      }
+    });
+  }, [setTypedComposerDraft]);
 
   const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (update: ComposerVoiceDraftUpdate) => {
     applyRichComposerChange(reconcileComposerVoiceDraft(composerDocumentRef.current, update));
@@ -13326,6 +13342,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onInputTopLayout={handleComposerInputTopLayout}
                 composerPullThrough={composerPullThrough}
                 renderControls={renderComposerControls}
+                onHoldToTalkAction={handleHoldToTalkAction}
                   />
                 </>
                         ) : null}
@@ -14211,6 +14228,7 @@ interface SessionComposerInputProps {
   onInputTopLayout: (event: LayoutChangeEvent) => void;
   composerPullThrough: ComposerPullThroughBridge;
   renderControls: (state: SessionComposerControlState) => SessionComposerControls;
+  onHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
 }
 
 function SessionComposerInput({
@@ -14220,7 +14238,7 @@ function SessionComposerInput({
   onDismissPromptRecommendation,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkAction,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t, i18n: i18nInstance } = useTranslation();
@@ -14308,8 +14326,27 @@ function SessionComposerInput({
   });
   const composerEffectiveContentHeight = composerInputContentHeight;
   const voiceDraftShowsListeningPrompt = voiceIsListening && draft.length === 0;
-  const voiceStatusText = voiceError ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
-  const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);
+  const holdToTalk = useComposerHoldToTalk({
+    enabled: canHoldToTalk({
+      editable: canUseComposer && !composerLayout.input.disabled,
+      draftEmpty: draft.length === 0 && composerQuoteCount === 0,
+      voiceBusy: voiceIsBusy,
+      voiceStartPending,
+      sending,
+    }),
+    onAction: onHoldToTalkAction,
+    testID: 'session.holdToTalk',
+  });
+  const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
+    ? t('session.screen.holdToTalkPlaceholder')
+    : composerLayout.input.placeholder;
+  const voiceSettingsActionVisible = holdToTalk.notice
+    ? holdToTalk.notice === 'micDenied'
+    : canOpenVoiceSettings;
+  const voiceStatusText = holdToTalk.noticeText
+    ?? voiceError
+    ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
+  const voiceStatusVisible = (voiceUiAvailable || holdToTalk.notice != null) && Boolean(voiceStatusText);
 
   const composerVoiceHoldActive = resolveComposerVoiceHoldActive({
     armed: composerVoiceHoldArmed,
@@ -14530,7 +14567,7 @@ function SessionComposerInput({
                     <Text style={styles.voiceStatusText} testID="session.voiceStatus">
                       {voiceStatusText}
                     </Text>
-                    {canOpenVoiceSettings ? (
+                    {voiceSettingsActionVisible ? (
                       <RouteActionButton
                         accessibilityLabel={t('session.common.openMicPermission')}
                         hitSlop={COMPOSER_CONTROL_HIT_SLOP}
@@ -14540,7 +14577,7 @@ function SessionComposerInput({
                       >
                         <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
                       </RouteActionButton>
-                    ) : canRetryVoice && voiceError && !voiceIsBusy && !voiceStartPending ? (
+                    ) : canRetryVoice && voiceError && !holdToTalk.notice && !voiceIsBusy && !voiceStartPending ? (
                       <Pressable
                         accessibilityLabel={t('composer.voice.retryRecognition')}
                         accessibilityRole="button"
@@ -14619,7 +14656,7 @@ function SessionComposerInput({
                         onHeightChange={handleComposerRichInputHeight}
                         onScrollEdgeChange={composerResize.setTextScrollEdge}
                         {...composerImagePasteHandlers}
-                        placeholder={voiceIsListening ? '' : composerLayout.input.placeholder}
+                        placeholder={voiceIsListening ? '' : composerPlaceholder}
                         resolveSessionLinkLabel={resolvePastedSessionLinkLabel}
                         testID="session.composerRichInput"
                         theme={{
@@ -14634,6 +14671,7 @@ function SessionComposerInput({
                       />
               }
                     inputOverlay={renderComposerInputOverlay()}
+                    holdToTalk={holdToTalk.element}
                     inputStyle={voiceIsListening ? styles.inputVoiceHidden : undefined}
                     inputTestID="session.composerInput"
                     leading={controls.leading}
@@ -14651,7 +14689,7 @@ function SessionComposerInput({
                     }}
                     {...composerImagePasteHandlers}
                     onPressIn={handleComposerInputPressIn}
-                    placeholder={voiceIsListening ? '' : composerLayout.input.placeholder}
+                    placeholder={voiceIsListening ? '' : composerPlaceholder}
                     placeholderTextColor={colors.textPlaceholder}
                     pullThrough={composerPullThrough}
                     grabberTestID="session.composerResizeGrabber"
