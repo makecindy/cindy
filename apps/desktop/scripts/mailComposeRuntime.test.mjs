@@ -181,7 +181,7 @@ function fixture({
           return { ok: true, draft };
         }
         cards.push(copy(card));
-        return { ok: acceptCard || !card.statusOnly?.pendingSend };
+        return { ok: acceptCard || !(card.statusOnly?.pendingSend || card.draft?.pendingSend) };
       },
       agent: {
         async run(event) {
@@ -433,7 +433,7 @@ test('a newly requested missing quote is saved and verified before the shared se
   assert.ok((await f.tool('send')).ok);
   assert.deepEqual(f.writes.map(w => w.send), [false, true]);
   assert.equal(f.writes.at(-1).fields.quote, original.quote);
-  assert.ok(f.cards.some(c => c.statusOnly?.pendingSend));
+  assert.ok(f.cards.some(c => c.draft?.pendingSend || c.statusOnly?.pendingSend));
 });
 
 for (const losesAgain of [false, true]) test('a confirmed save that drops the quote is repaired only once: ' + losesAgain, async () => {
@@ -449,7 +449,7 @@ for (const losesAgain of [false, true]) test('a confirmed save that drops the qu
   assert.equal(result.ok, !losesAgain);
   assert.equal(f.writes.filter(w => !w.send).length, 2);
   assert.equal(f.writes.filter(w => w.send).length, losesAgain ? 0 : 1);
-  assert.equal(f.cards.some(c => c.statusOnly?.pendingSend), !losesAgain);
+  assert.equal(f.cards.some(c => Boolean(c.draft?.pendingSend || c.statusOnly?.pendingSend)), !losesAgain);
 });
 
 test('a provider that keeps reintroducing intentionally removed history cannot send it', async () => {
@@ -461,7 +461,7 @@ test('a provider that keeps reintroducing intentionally removed history cannot s
   await f.card('change', { ...f.values(), quote: '', quoteHtml: '' });
   assert.equal((await f.tool('send')).ok, false);
   assert.deepEqual(f.writes.map(w => w.send), [false, false]);
-  assert.ok(!f.cards.some(c => c.statusOnly?.pendingSend));
+  assert.ok(!f.cards.some(c => c.draft?.pendingSend || c.statusOnly?.pendingSend));
 });
 
 test('an adapter can return a custom quote inside the verified body without duplicating it on send', async () => {
@@ -1078,7 +1078,9 @@ for (const action of ['cancel', 'now']) test(`stale countdown ${action} restores
   await f.present();
   void f.tool('send');
   await f.waitCountdown();
-  assert.equal(f.cards.at(-1).statusOnly.state, 'sending');
+  const latest = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(latest.state, 'sending');
+  assert.ok(latest.pendingSend);
   f.restart();
   await f.card(action, undefined, { formValues: undefined });
   assert.equal(f.reads.length, 1);
@@ -1246,7 +1248,7 @@ test('clicking Send during rich-text sync shows cancellable preparing state imme
   assert.equal(f.writes.filter(w => w.send).length, 0);
   const transitions = f.cards.slice(beforeRelease);
   assert.equal(transitions.some(c => (c.draft?.state || c.statusOnly?.state) === 'draft'), false);
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  assert.ok(f.cards.at(-1).draft?.pendingSend || f.cards.at(-1).statusOnly?.pendingSend);
 
   await f.advance(10000);
   await Promise.all([firstSend, secondSend]);
@@ -1282,7 +1284,7 @@ test('cancelling a preparing send during an in-flight sync cancels sending while
   assert.equal(f.cards.at(-1).draft.state, 'draft');
   assert.equal(f.current().editor.body, 'Keep saving');
   assert.equal(f.writes.filter(w => w.send).length, 0);
-  assert.equal(f.cards.some(c => c.statusOnly?.pendingSend), false);
+  assert.equal(f.cards.some(c => Boolean(c.draft?.pendingSend || c.statusOnly?.pendingSend)), false);
 });
 
 test('a slower change event never clobbers an immediate Send, and Send retries transient not_executed save errors', async () => {
@@ -1307,8 +1309,9 @@ test('a slower change event never clobbers an immediate Send, and Send retries t
   const retry = f.card('send', edited);
   await f.waitCountdown();
   assert.equal(f.writes.filter(w => !w.send).length, 2);
-  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  const retryCountdown = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(retryCountdown?.state, 'sending');
+  assert.ok(retryCountdown?.pendingSend);
   await f.advance(10000);
   await retry;
   assert.equal(f.writes.filter(w => w.send).length, 1);
@@ -1338,8 +1341,9 @@ test('prepare() restores a retryable error state when runMailDraft fails early a
   const retry = f.card('send', edited);
   await f.waitCountdown();
   assert.equal(f.writes.filter(w => !w.send).length, 1);
-  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  const recoverCountdown = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(recoverCountdown?.state, 'sending');
+  assert.ok(recoverCountdown?.pendingSend);
   await f.advance(10000);
   await retry;
   assert.equal(f.writes.filter(w => w.send).length, 1);
@@ -1412,43 +1416,41 @@ test('delayed mailCopy inside showMailDraft never overwrites a live send countdo
 
   const sendPromise = f.card('send', edited);
   await f.waitCountdown();
-  const countdownUpdate = f.cards.at(-1);
-  assert.equal(countdownUpdate.statusOnly?.state, 'sending');
-  assert.ok(countdownUpdate.statusOnly?.pendingSend);
+  const countdownUpdate = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(countdownUpdate?.state, 'sending');
+  assert.ok(countdownUpdate?.pendingSend);
 
   heldContexts.shift()();
   await changePromise;
-  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  const afterStaleChange = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(afterStaleChange?.state, 'sending');
+  assert.ok(afterStaleChange?.pendingSend);
 
   await f.card('cancel');
   await sendPromise;
   assert.equal(f.cards.at(-1).draft?.state, 'draft');
 
   let selectCount = 0;
+  const heldSelects = [];
   const f2 = fixture({
     autoSend: false,
     selectAccount: async () => {
       selectCount++;
-      if (selectCount === 2) holdAfter = 1;
+      if (selectCount === 1) {
+        await new Promise((resolve) => heldSelects.push(resolve));
+      }
       return undefined;
-    },
-    appContext: async () => {
-      if (holdAfter < 0) return;
-      if (holdAfter > 0) { holdAfter--; return; }
-      holdAfter = -1;
-      await new Promise((resolve) => heldContexts.push(resolve));
     },
   });
   await f2.present();
   const send2 = f2.card('send', f2.values());
-  while (heldContexts.length === 0) await new Promise((r) => setImmediate(r));
+  while (heldSelects.length === 0) await new Promise((r) => setImmediate(r));
 
   await f2.card('cancel');
   assert.equal(f2.cards.at(-1).draft?.state, 'draft');
   const countAfterCancel = f2.cards.length;
 
-  heldContexts.shift()();
+  heldSelects.shift()();
   await send2;
   assert.equal(f2.cards.length, countAfterCancel);
   assert.equal(f2.cards.at(-1).draft?.state, 'draft');
@@ -1657,4 +1659,98 @@ test('a missing baseline preserves local content and blocks writes across repeat
     assert.equal(read.data.readBack.headers.subject, 'Remote subject');
     assert.equal(f.writes.length, 0);
   }
+});
+
+test('clean Send enters countdown atomically without intermediate flash, and Send Now never flashes back to draft', async () => {
+  let selectCalls = 0;
+  const f = fixture({
+    autoSend: false,
+    selectAccount: async () => { selectCalls++; return undefined; },
+  });
+  await f.present();
+  const beforeSend = f.cards.length;
+  selectCalls = 0;
+
+  const sendPromise = f.card('send', f.values());
+  await f.waitCountdown();
+  const sendTransitions = f.cards.slice(beforeSend);
+  assert.equal(sendTransitions.length, 1);
+  assert.equal(selectCalls, 1);
+  assert.equal(sendTransitions[0].draft?.state, 'sending');
+  assert.ok(sendTransitions[0].draft?.pendingSend);
+
+  const beforeNow = f.cards.length;
+  await f.card('now', undefined, { formValues: undefined });
+  await sendPromise;
+  const nowTransitions = f.cards.slice(beforeNow);
+  assert.equal(nowTransitions.some(c => (c.draft?.state || c.statusOnly?.state) === 'draft'), false);
+  assert.equal(nowTransitions[0].draft?.state, 'sending');
+  assert.equal(nowTransitions[0].draft?.pendingSend, undefined);
+  assert.equal(nowTransitions[0].draft?.status, '正在发送…');
+  assert.equal(f.writes.filter(w => w.send).length, 1);
+});
+
+test('cold-plugin Send shows cancellable preparingSend before slow readDraft, supports cancel, and recovers on failure', async () => {
+  let releaseRead;
+  let readStarted;
+  const onReadStart = () => new Promise((resolve) => { readStarted = resolve; });
+  let failRead = false;
+  const f = fixture({
+    autoSend: false,
+    read: async () => {
+      readStarted?.();
+      await new Promise((resolve) => { releaseRead = resolve; });
+      if (failRead) return { ok: false, message: 'Mailbox timeout' };
+      return undefined;
+    },
+  });
+  await f.present();
+
+  f.restart();
+  let readGate = onReadStart();
+  const sendCancelled = f.card('send', f.values());
+  await readGate;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
+  assert.equal(f.cards.at(-1).statusOnly?.cancelLabel, '撤销');
+  const cancelPromise = f.card('cancel', undefined, { formValues: undefined });
+  releaseRead();
+  await Promise.all([sendCancelled, cancelPromise]);
+  assert.equal(f.cards.at(-1).draft?.state, 'draft');
+  assert.equal(f.writes.length, 0);
+
+  f.restart();
+  failRead = true;
+  readGate = onReadStart();
+  const sendFailed = f.card('send', f.values());
+  await readGate;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
+  releaseRead();
+  await sendFailed;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'error');
+  assert.equal(f.writes.length, 0);
+});
+
+test('account failure during Send Now recovers card to retryable error state', async () => {
+  let rejectAccount = false;
+  const f = fixture({
+    autoSend: false,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: '账号授权已过期' } : undefined),
+  });
+  await f.present();
+  const sendPromise = f.card('send', f.values());
+  await f.waitCountdown();
+
+  rejectAccount = true;
+  await f.card('now', undefined, { formValues: undefined });
+  await sendPromise;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'error');
+  assert.equal(f.cards.at(-1).statusOnly?.status, '账号授权已过期');
+  assert.equal(f.writes.length, 0);
+
+  rejectAccount = false;
+  const retry = f.card('send', f.values());
+  await f.waitCountdown();
+  await f.card('now', undefined, { formValues: undefined });
+  await retry;
+  assert.equal(f.writes.filter(w => w.send).length, 1);
 });

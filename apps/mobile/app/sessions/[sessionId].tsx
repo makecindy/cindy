@@ -229,7 +229,11 @@ import {
   runSessionProjectionSnapshotSingleFlight,
 } from '@/device-link/sessionSnapshotSingleFlight';
 import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
-import { isExplicitRemoteNotFoundError, probeExactRemoteSessionClaim } from '@/session/newSessionWorktree';
+import {
+  isExplicitRemoteNotFoundError,
+  isWorktreeChannelNotAllowedError,
+  probeExactRemoteSessionClaim,
+} from '@/session/newSessionWorktree';
 import { shouldClearOperationErrorAfterSync, type SessionOperationError } from '@/session/sessionSyncErrorRecovery';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
@@ -487,6 +491,8 @@ import { useComposerPressFallback } from '@/session/composerPressFallback';
 import { useComposerDock } from '@/session/composerMorph';
 import { DockKeyboardLift, DockKeyboardViewportSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
+import { canHoldToTalk } from '@/session/composerHoldToTalk';
+import { useComposerHoldToTalk, type ComposerHoldToTalkOptions } from '@/session/useComposerHoldToTalk';
 import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
@@ -823,6 +829,14 @@ import { useTaskAutoArchive } from '@/session/useTaskAutoArchive';
 import { taskAutoArchive } from '@/plugins/taskAutoArchive';
 import { useSessionListActions } from '@/session/useSessionListActions';
 import { markSessionScheduleRunsRead, unreadRunIdFromProjection } from '@/session/scheduleRunRead';
+import {
+  clearMobileRemoteAttentionReplay,
+  confirmMobileScheduleRunRead,
+  enqueueMobileRemoteAttentionReplay,
+  isMobileRemoteAttentionReceiptCurrent,
+  markMobileScheduleRunsReadOptimistically,
+  revertMobileScheduleRunRead,
+} from '@/session/remoteReadReplay';
 import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents';
 import { buildSessionNativeShellLayout } from '@/session/mobileNativeShellLayout';
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
@@ -2409,6 +2423,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     false,
   );
   const lastAckKeyRef = useRef<string | null>(null);
+  const permanentReadFailureRef = useRef<{ owner: ReturnType<typeof getMobileAuthOwner>; key: string; epoch: number } | null>(null);
   const sessionResourceCards = useSessionResourceCards(
     deviceId, deviceName, sessionId, currentSession?.source, remoteSessionRunning,
   );
@@ -2428,41 +2443,86 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, []);
   useFocusEffect(useCallback(() => {
     if (!appStateActive || !deviceId || !sessionId || !remoteHistoryAvailable) return;
+    const owner = getMobileAuthOwner();
     let active = true;
-    const isActive = () => active && messageScreenFocusedRef.current && messageAppActiveRef.current;
+    const isActive = () => active && isMobileAuthOwnerCurrent(owner) && messageScreenFocusedRef.current && messageAppActiveRef.current;
     const cancel = deferScheduleIndexHydration(() => {
       if (!sessionMayHaveScheduleRuns(deviceId, sessionId, sessionSourceForSchedule, sessionArchivedForSchedule)) return;
       void withTransientRemoteRetry(() => markSessionScheduleRunsRead(maker, sessionId, deviceId, isActive, {
         archived: sessionArchivedForSchedule,
         onIndex: (index) => setScheduleFailure({ source: scheduleNoticeSource, run: index.get(sessionId)?.latestFailedRun }),
-      })).catch(() => undefined);
+      })).catch((err) => {
+        if (isActive() && isTransientRemoteError(err)) {
+          const incomingEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0;
+          markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [], {
+            pendingReplay: true,
+            needsIndexScan: true,
+            incomingEpoch,
+          });
+        }
+      });
     });
     return () => { active = false; cancel(); };
   }, [appStateActive, connectionEpoch, deviceId, invoke, maker, remoteHistoryAvailable, scheduleEventSnapshot.sessionIndexVersion, scheduleNoticeSource, sessionArchivedForSchedule, sessionId, sessionSourceForSchedule]));
   useFocusEffect(useCallback(() => {
-    if (!appStateActive || !remoteHistoryAvailable || !completedRunId) return;
-    void maker.schedule.markRunRead(completedRunId).catch(() => undefined);
-  }, [appStateActive, completedRunId, maker, remoteHistoryAvailable]));
+    if (!appStateActive || !remoteHistoryAvailable || !completedRunId || !deviceId || !sessionId) return;
+    const owner = getMobileAuthOwner();
+    markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [completedRunId]);
+    void maker.schedule.markRunRead(completedRunId)
+      .then(() => {
+        if (isMobileAuthOwnerCurrent(owner)) confirmMobileScheduleRunRead(deviceId, completedRunId);
+      })
+      .catch((err) => {
+        if (!isMobileAuthOwnerCurrent(owner)) return;
+        if (isTransientRemoteError(err)) {
+          markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [completedRunId], { pendingReplay: true });
+        } else {
+          revertMobileScheduleRunRead(deviceId, completedRunId);
+        }
+      });
+  }, [appStateActive, completedRunId, deviceId, maker, remoteHistoryAvailable, sessionId]));
   useFocusEffect(
     useCallback(() => {
       if (!appStateActive || !deviceId || !sessionId || !hasRenderedMessages) return undefined;
       if (readAckSyncedKey !== `${sessionId}:${connectionEpoch}`) return undefined;
       const ackKey = `${deviceId}:${sessionId}:${connectionEpoch}`;
       if (!liveAttention && lastAckKeyRef.current === ackKey) return undefined;
+      const owner = getMobileAuthOwner();
+      const incomingEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0;
+      const permanent = permanentReadFailureRef.current;
+      if (permanent?.key === ackKey && permanent.epoch === incomingEpoch && isMobileAuthOwnerCurrent(permanent.owner)) return undefined;
       const timer = setTimeout(() => {
+        if (!isMobileAuthOwnerCurrent(owner)) return;
         const gateGenAtFire = readAckGateGenRef.current;
+        lastAckKeyRef.current = ackKey;
+        const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(sessionId, 'explicit')
+          ?? { cleared: false, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0, receiptVersion: undefined };
+        const { incomingEpoch, receiptVersion } = optimistic;
+        const isCurrent = () => isMobileAuthOwnerCurrent(owner)
+          && isMobileRemoteAttentionReceiptCurrent(sessionId, incomingEpoch, receiptVersion);
         void withTransientRemoteRetry(() => {
-          if (readAckGateGenRef.current !== gateGenAtFire) {
-            throw new Error('RECEIPT_SUPERSEDED');
-          }
+          if (!isCurrent()) throw new Error('RECEIPT_SUPERSEDED');
           return maker.clearSessionAttention(sessionId, 'explicit');
         })
           .then(() => {
-            if (readAckGateGenRef.current === gateGenAtFire) lastAckKeyRef.current = ackKey;
+            if (!isCurrent()) return;
+            clearMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', incomingEpoch, receiptVersion);
+            remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, incomingEpoch, receiptVersion);
           })
           .catch((err) => {
-            if (String(err).includes('RECEIPT_SUPERSEDED')) return;
-            if (!isTransientRemoteError(err)) lastAckKeyRef.current = ackKey;
+            if (!isCurrent()) return;
+            if (isTransientRemoteError(err)) {
+              enqueueMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', incomingEpoch, receiptVersion);
+              return;
+            }
+            if (readAckGateGenRef.current === gateGenAtFire) {
+              permanentReadFailureRef.current = { owner, key: ackKey, epoch: incomingEpoch };
+            }
+            if (isWorktreeChannelNotAllowedError(err)) {
+              remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(sessionId, incomingEpoch, receiptVersion);
+            } else if (optimistic.cleared) {
+              remoteSessionStore.revertOptimisticSessionAttention?.(sessionId, incomingEpoch, receiptVersion);
+            }
           });
       }, SESSION_READ_ACK_DWELL_MS);
       return () => clearTimeout(timer);
@@ -3334,6 +3394,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setComposerDraft(next);
     prewarmAgentOnTyping();
   }, [prewarmAgentOnTyping, setComposerDraft]);
+  const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
+    setTypedComposerDraft(action.text);
+    if (action.type === 'send') {
+      void sendLatestRef.current?.({ draftOverride: action.text });
+      return;
+    }
+    if (action.type !== 'edit') return;
+    const input = composerInputRef.current;
+    requestAnimationFrame(() => {
+      if (input && composerInputRef.current === input) {
+        input.applyDocumentAndFocusSelection(composerDocumentRef.current, action.text.length);
+      }
+    });
+  }, [setTypedComposerDraft]);
 
   const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (update: ComposerVoiceDraftUpdate) => {
     applyRichComposerChange(reconcileComposerVoiceDraft(composerDocumentRef.current, update));
@@ -11162,6 +11236,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
   }, [collab.team.workers, deviceId, deviceName, router, sessionId]);
 
+  const openOrcaWorker = useCallback((workerSessionId: string) => {
+    const worker = collab.team.workers.find(item => item.sessionId === workerSessionId);
+    if (worker) collab.openWorker(worker);
+    else openOriginSession(workerSessionId);
+  }, [collab.team.workers, collab.openWorker, openOriginSession]);
+
   const openSourceGroup = useCallback((group: { groupId: string; messageId?: string; threadRootId?: string }) => {
     if (isSharedTaskPeer(deviceId)) return;
     const id = group.groupId.trim();
@@ -12451,6 +12531,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onRetryImageDelivery={isSharedTaskPeer(deviceId) ? undefined : retryImageDelivery}
                     onOpenForkOrigin={forkOrigin ? openForkOrigin : undefined}
                     onOpenOriginSession={isSharedTaskPeer(deviceId) ? undefined : openOriginSession}
+                    orcaWorkers={collab.team.workers}
+                    onOpenOrcaWorker={isSharedTaskPeer(deviceId) ? undefined : openOrcaWorker}
                     onOpenSourceGroup={isSharedTaskPeer(deviceId) ? undefined : openSourceGroup}
                     viewerDeviceId={auth.deviceId}
                     onOpenSourceDevice={openSourceDevice}
@@ -13260,6 +13342,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onInputTopLayout={handleComposerInputTopLayout}
                 composerPullThrough={composerPullThrough}
                 renderControls={renderComposerControls}
+                onHoldToTalkAction={handleHoldToTalkAction}
                   />
                 </>
                         ) : null}
@@ -14145,6 +14228,7 @@ interface SessionComposerInputProps {
   onInputTopLayout: (event: LayoutChangeEvent) => void;
   composerPullThrough: ComposerPullThroughBridge;
   renderControls: (state: SessionComposerControlState) => SessionComposerControls;
+  onHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
 }
 
 function SessionComposerInput({
@@ -14154,7 +14238,7 @@ function SessionComposerInput({
   onDismissPromptRecommendation,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkAction,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t, i18n: i18nInstance } = useTranslation();
@@ -14242,8 +14326,27 @@ function SessionComposerInput({
   });
   const composerEffectiveContentHeight = composerInputContentHeight;
   const voiceDraftShowsListeningPrompt = voiceIsListening && draft.length === 0;
-  const voiceStatusText = voiceError ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
-  const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);
+  const holdToTalk = useComposerHoldToTalk({
+    enabled: canHoldToTalk({
+      editable: canUseComposer && !composerLayout.input.disabled,
+      draftEmpty: draft.length === 0 && composerQuoteCount === 0,
+      voiceBusy: voiceIsBusy,
+      voiceStartPending,
+      sending,
+    }),
+    onAction: onHoldToTalkAction,
+    testID: 'session.holdToTalk',
+  });
+  const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
+    ? t('session.screen.holdToTalkPlaceholder')
+    : composerLayout.input.placeholder;
+  const voiceSettingsActionVisible = holdToTalk.notice
+    ? holdToTalk.notice === 'micDenied'
+    : canOpenVoiceSettings;
+  const voiceStatusText = holdToTalk.noticeText
+    ?? voiceError
+    ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
+  const voiceStatusVisible = (voiceUiAvailable || holdToTalk.notice != null) && Boolean(voiceStatusText);
 
   const composerVoiceHoldActive = resolveComposerVoiceHoldActive({
     armed: composerVoiceHoldArmed,
@@ -14464,7 +14567,7 @@ function SessionComposerInput({
                     <Text style={styles.voiceStatusText} testID="session.voiceStatus">
                       {voiceStatusText}
                     </Text>
-                    {canOpenVoiceSettings ? (
+                    {voiceSettingsActionVisible ? (
                       <RouteActionButton
                         accessibilityLabel={t('session.common.openMicPermission')}
                         hitSlop={COMPOSER_CONTROL_HIT_SLOP}
@@ -14474,7 +14577,7 @@ function SessionComposerInput({
                       >
                         <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
                       </RouteActionButton>
-                    ) : canRetryVoice && voiceError && !voiceIsBusy && !voiceStartPending ? (
+                    ) : canRetryVoice && voiceError && !holdToTalk.notice && !voiceIsBusy && !voiceStartPending ? (
                       <Pressable
                         accessibilityLabel={t('composer.voice.retryRecognition')}
                         accessibilityRole="button"
@@ -14553,7 +14656,7 @@ function SessionComposerInput({
                         onHeightChange={handleComposerRichInputHeight}
                         onScrollEdgeChange={composerResize.setTextScrollEdge}
                         {...composerImagePasteHandlers}
-                        placeholder={voiceIsListening ? '' : composerLayout.input.placeholder}
+                        placeholder={voiceIsListening ? '' : composerPlaceholder}
                         resolveSessionLinkLabel={resolvePastedSessionLinkLabel}
                         testID="session.composerRichInput"
                         theme={{
@@ -14568,6 +14671,7 @@ function SessionComposerInput({
                       />
               }
                     inputOverlay={renderComposerInputOverlay()}
+                    holdToTalk={holdToTalk.element}
                     inputStyle={voiceIsListening ? styles.inputVoiceHidden : undefined}
                     inputTestID="session.composerInput"
                     leading={controls.leading}
@@ -14585,7 +14689,7 @@ function SessionComposerInput({
                     }}
                     {...composerImagePasteHandlers}
                     onPressIn={handleComposerInputPressIn}
-                    placeholder={voiceIsListening ? '' : composerLayout.input.placeholder}
+                    placeholder={voiceIsListening ? '' : composerPlaceholder}
                     placeholderTextColor={colors.textPlaceholder}
                     pullThrough={composerPullThrough}
                     grabberTestID="session.composerResizeGrabber"

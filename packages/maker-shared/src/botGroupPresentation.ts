@@ -427,6 +427,18 @@ function isAfterBotGroupUnreadBoundary(
   return Number.isFinite(boundary.at) && Number.isFinite(message.createdAt) && message.createdAt > boundary.at;
 }
 
+export function latestBotGroupMainReadMessage(
+  messages: readonly BotGroupMessageView[],
+  matches?: (message: BotGroupMessageView) => boolean,
+): BotGroupMessageView | undefined {
+  let latest: BotGroupMessageView | undefined;
+  for (const message of messages) {
+    if (message.threadRootId || message.runtimeFailureCode || message.id.startsWith('execution-failure:') || (matches && !matches(message))) continue;
+    if (!latest || message.sequence >= latest.sequence) latest = message;
+  }
+  return latest;
+}
+
 export function hasUnreadBotGroupMessages(
   messages: readonly (BotGroupMessageView & { pending?: boolean })[],
   boundary: BotGroupUnreadBoundary | null | undefined,
@@ -598,7 +610,7 @@ export function projectBotGroupExecutionFailures(
     id: `execution-failure:${failure.executionId}:${failure.epoch}`, sequence: source.sequence,
     kind: 'notice', authorKind: 'system', authorBotId: failure.botId, authorName: failure.botName,
     content: '', noticeCode: failure.code === 'RUNTIME_TIMEOUT' ? 'member-timeout' : 'member-failed',
-    runtimeFailureCode: failure.code, mentions: { all: false, botIds: [] }, planId: failure.planId,
+    runtimeFailureCode: failure.code, failureSourceMessageId: source.id, mentions: { all: false, botIds: [] }, planId: failure.planId,
     ...(readBotGroupRuntimeFailureReason(failure.code, failure.reason) ? { runtimeFailureReason: failure.reason } : {}),
     ...(failure.localDiagnostic ? { runtimeFailureDiagnostic: failure.localDiagnostic } : {}),
     threadRootId: source.threadRootId ?? null, files: [], attachments: [], createdAt: failure.updatedAt ?? source.createdAt,

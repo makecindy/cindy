@@ -1,29 +1,11 @@
-import path from 'node:path';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from './appSessionState.js';
-import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
 import { createLogger } from './logger.js';
+import { createProjectsRootStore, PROJECTS_ROOT_SETTINGS_FILE, writeProjectsRoot } from './ownerDirectorySettingsCore.js';
 
-interface Settings {
-  directory: string | null;
-}
-
-function validDirectory(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 32768 && !value.includes('\0') && path.isAbsolute(value);
-}
-
-const store = createOverrideSettingsFile<Settings>({
-  filePath: () => ownerScopedUserDataPath('projects-root-settings.json'),
-  defaults: { directory: null },
-  normalize: (raw) => {
-    const value = raw as Partial<Settings>;
-    return { directory: validDirectory(value.directory) ? path.normalize(value.directory) : null };
-  },
+const store = createProjectsRootStore({
+  filePath: () => ownerScopedUserDataPath(PROJECTS_ROOT_SETTINGS_FILE),
   scopeKey: () => activeOwnerScopeKey(),
-  preserveUnreadableFile: true,
-  logLoadedValue: false,
-  maxBytes: 1024 * 1024,
   log: createLogger('projects-root-settings'),
-  label: 'projects-root',
 });
 
 export function readProjectsRootDirectory(): string | null {
@@ -32,6 +14,5 @@ export function readProjectsRootDirectory(): string | null {
 }
 
 export async function writeProjectsRootDirectory(directory: string | null): Promise<void> {
-  if (directory !== null && !validDirectory(directory)) throw new Error('Invalid projects root directory');
-  await store.updateAtomic(() => ({ directory }));
+  await writeProjectsRoot(store, directory);
 }

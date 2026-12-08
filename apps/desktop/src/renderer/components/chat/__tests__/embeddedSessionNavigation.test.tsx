@@ -35,6 +35,17 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+const { workerProjection, hostSwitchFocus, refreshProjection } = vi.hoisted(() => ({
+  hostSwitchFocus: vi.fn(),
+  refreshProjection: vi.fn(),
+  workerProjection: { workers: [] as { workerId: string; sessionId: string; role: string; label: string | null; focused?: boolean; status?: string }[] },
+}));
+vi.mock('@/features/cc-agent/hooks/workerProjectionStore', async (original) => ({
+  ...await original<object>(),
+  useWorkerProjection: () => workerProjection,
+  revalidateWorkersProjection: refreshProjection,
+}));
+
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
   return { ...actual, useNavigate: () => mocks.navigate };
@@ -59,7 +70,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     addSessionDetail: mocks.merge,
   },
 }));
-vi.mock('@/lib/makerTransport', async (original) => ({ ...await original<typeof import('@/lib/makerTransport')>(), getSessionOnDevice: mocks.readOnDevice }));
+vi.mock('@/lib/makerTransport', async (original) => ({ ...await original<typeof import('@/lib/makerTransport')>(), getSessionOnDevice: mocks.readOnDevice, orcaWorkflowsFor: () => ({ switchFocus: hostSwitchFocus }) }));
 vi.mock('@/lib/sessionService', () => ({ get: mocks.getSession, list: mocks.listSessions,
   resolveReferences: async ([sessionId]: string[]) => [{ sessionId, state: 'missing' }] }));
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, success: vi.fn() } }));
@@ -73,7 +84,8 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
 vi.mock('@/lib/sessionMessageText', () => ({
   resolveSessionMessageText: mocks.resolveSessionMessageText,
 }));
-vi.mock('@/lib/orcaSessionIdentity', () => ({
+vi.mock('@/lib/orcaSessionIdentity', async (original) => ({
+  ...await original<object>(),
   resolveSessionRoute: mocks.resolveSessionRoute,
   getSessionRouteOwnerId: (route: string) => /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ?? null,
 }));
@@ -193,6 +205,93 @@ describe('sidebar-embedded session navigation boundary', () => {
       expect(status()).toBe('error');
     } finally {
       act(() => { clearSessionAttention(sessionId, { intent: 'explicit' }); makerChatStore.purgeSession(sessionId); });
+    }
+  });
+
+  it('renders a compact Orca sentence, switches host focus, and expands to the remaining names', async () => {
+    workerProjection.workers = [
+      { workerId: 'old-focus', sessionId: 'old-session', role: 'test', label: 'old', focused: true },
+      { workerId: 'worker-id', sessionId: 'worker-session', role: 'test', label: 'tester', focused: false },
+    ];
+    let hostFocus = 'old-focus';
+    hostSwitchFocus.mockImplementation(async ({ workerIdOrLabel }) => {
+      hostFocus = workerIdOrLabel;
+      return { ok: true, workerId: hostFocus };
+    });
+    refreshProjection.mockImplementation(async () => {
+      workerProjection.workers = workerProjection.workers.map(worker => ({ ...worker, focused: worker.workerId === hostFocus }));
+      return { status: 'applied', workers: workerProjection.workers };
+    });
+    const long = 'a-very-long-developer-name-that-should-be-shortened';
+    const named = [
+      { sessionId: 'worker-id', title: 'old name', created: false, orcaDispatch: true, orcaWorkerRef: true },
+      { sessionId: 'developer-session', title: long, created: true, orcaDispatch: true },
+      { sessionId: 'unresolved', title: 'reviewer', created: false, orcaDispatch: true, orcaWorkerRef: true },
+    ] as const;
+    const extra = [
+      { sessionId: 'design-session', title: 'designer', created: true, orcaDispatch: true },
+      { sessionId: 'private-unresolved-id', title: null, created: false, orcaDispatch: true, orcaWorkerRef: true },
+    ] as const;
+    try {
+      const footer = (many: boolean) => <BotStartedTasksFooter tasks={many ? [...named, ...extra] : named}
+        hostSessionId="receipt-lead" messageClientId="receipt-message" />;
+      const view = render(footer(false));
+      const line = screen.getByTestId('orca-dispatch-line');
+      expect(line.querySelectorAll('button')).toHaveLength(1);
+      expect(screen.getByText('reviewer').closest('button')).toBeNull();
+      expect(screen.getByTitle(long).textContent).toBe(long.slice(0, 24) + '…');
+      fireEvent.click(screen.getByText('tester'));
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/receipt-lead', {
+        state: { orcaWorkersReveal: { leadSessionId: 'receipt-lead', focusWorkerSessionId: null } },
+      }));
+      expect(hostSwitchFocus).toHaveBeenCalledWith({ leadSessionId: 'receipt-lead', workerIdOrLabel: 'worker-id' });
+      expect(hostFocus).toBe('worker-id');
+      expect(refreshProjection).toHaveBeenCalledWith('receipt-lead');
+      expect(workerProjection.workers.find(worker => worker.focused)?.workerId).toBe('worker-id');
+      expect(screen.queryByTestId('bot-started-task-status')).toBeNull();
+
+      view.rerender(<BotStartedTasksFooter tasks={[...named, extra[1]]} hostSessionId="receipt-lead" messageClientId="receipt-message" />);
+      expect(line.textContent).toContain('chat.botStartedTasks.orcaUnnamed');
+      expect(line.querySelector('[aria-expanded]')).toBeNull();
+
+      view.rerender(footer(true));
+      expect(line.textContent).not.toContain('private-unresolved-id');
+      expect(line.textContent).not.toContain('chat.botStartedTasks.orcaUnnamed');
+      const toggle = line.querySelector<HTMLButtonElement>('[aria-expanded]')!;
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('designer')).toBeNull();
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('designer')).toBeTruthy();
+      expect(line.textContent).toContain('chat.botStartedTasks.orcaUnnamed');
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('designer')).toBeNull();
+    } finally {
+      workerProjection.workers = [];
+    }
+  });
+
+  it('renders archived and missing Workers as text without changing team focus or navigating', async () => {
+    workerProjection.workers = [{ workerId: 'current-a', sessionId: 'session-a', role: 'test', label: 'A', focused: true }];
+    mocks.listSessions.mockResolvedValueOnce([{ id: 'archived-b', title: 'B', status: 'archived', source: 'desktop', orcaRole: 'worker' }]);
+    await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
+    try {
+      render(<BotStartedTasksFooter hostSessionId="receipt-lead" tasks={[
+        { sessionId: 'archived-b', title: 'B', created: true, orcaDispatch: true },
+        { sessionId: 'missing-c', title: 'C', created: true, orcaDispatch: true },
+      ]} />);
+      expect(screen.getByText('B').closest('button')).toBeNull();
+      expect(screen.getByText('C').closest('button')).toBeNull();
+      fireEvent.click(screen.getByText('B'));
+      fireEvent.click(screen.getByText('C'));
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(hostSwitchFocus).not.toHaveBeenCalled();
+      expect(refreshProjection).not.toHaveBeenCalled();
+      expect(mocks.getSession).not.toHaveBeenCalled();
+    } finally {
+      workerProjection.workers = [];
+      act(() => sessionsStore.reset());
     }
   });
 

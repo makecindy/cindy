@@ -178,6 +178,7 @@ var cindyMail = (function () {
                 ? "正在同步草稿，随后发送…"
                 : "正在保存本地草稿，随后发送…",
             waiting: "修改已保留，等待同步",
+            sending: "正在发送…",
             sent: "邮件已发送",
             busy: "正在处理…",
             failed: "未能完成，请先核对邮箱中的草稿和已发送邮件。",
@@ -236,6 +237,7 @@ var cindyMail = (function () {
                 ? "Syncing draft before sending…"
                 : "Saving local draft before sending…",
             waiting: "Changes retained, waiting to sync",
+            sending: "Sending…",
             sent: "Message sent",
             busy: "Working…",
             failed:
@@ -321,6 +323,7 @@ var cindyMail = (function () {
         },
       );
     }
+    const restoringSends = new Map();
     function findEditByCallId(callId) {
       for (const edit of mailEdits.values()) if (edit.callId === callId) return edit;
     }
@@ -336,7 +339,10 @@ var cindyMail = (function () {
         statusOnly: { status: text, state: resolvedState, pendingSend,
           ...(cancelLabel ? { cancelLabel } : {}),
           ...(action ? { continueLabel: action } : {}) } });
-      if (shown?.ok && targetEdit) targetEdit.preparingCard = preparingOwner;
+      if (shown?.ok && targetEdit) {
+        targetEdit.preparingCard = preparingOwner;
+        targetEdit.restoredPreparing = undefined;
+      }
       return shown;
     }
     function isLiveDraft(key, edit) {
@@ -412,35 +418,73 @@ var cindyMail = (function () {
       return { ok: false, execution: 'not_executed', stale: true, conflicts,
         message: copy.recoveryConflict.replace('{fields}', labels.join(' / ')) };
     }
-    async function restoreMailDraft(key, callId, sourceCallId) {
+    async function restoreMailDraft(key, callId, sourceCallId, options) {
+      const restoreSend = options?.forSend
+        ? restoringSends.get(key) || { cancelled: false, published: false }
+        : undefined;
+      if (restoreSend) restoringSends.set(key, restoreSend);
       return navigator.locks.request('mail-restore:' + key, async function () {
-        if (mailEdits.has(key)) return true;
-        const record = (await mailRecords())[key];
-        if (!record || record.callId !== callId || record.state !== 'draft') return false;
-        const saved = await cindy.send({ type: 'mail-draft-read', callId, ...(sourceCallId ? { sourceCallId } : {}) });
-        const card = saved?.ok && saved.draft;
-        if (!card || card.key !== key || card.accountId !== record.account || card.draftId !== record.draftId) return false;
-        const account = await adapter.selectAccount(record.account);
-        if (!account.ok) throw new Error('Mail account unavailable');
-        const result = await adapter.readDraft({ record: { ...record }, sourceCallId });
-        const readBack = result?.ok && result.data?.readBack;
-        if (!readBack || readBack.status !== 'read_back' || readBack.draftId !== record.draftId || !readBack.editor) throw new Error('Mail draft unavailable');
-        const remote = draftValues(readBack);
-        const local = { ...remote, ...Object.fromEntries(card.fields.map(f => [f.name, f.value])) };
-        const base = card.baseValues;
-        const merged = mergeFields(base, local, remote);
-        const active = await mailRecords(records => {
-          const current = records[key];
-          if (!current || current.callId !== callId || current.state !== 'draft' || current.fingerprint !== record.fingerprint) return false;
-          current.locator = readBack.locator;
-          current.fingerprint = readBack.fingerprint;
-          return true;
-        }, key);
-        if (!active) return false;
-        mailEdits.set(key, { fields: merged.fields, revision: sameFields(merged.fields, remote) ? 0 : 1,
-          savedRevision: 0, callId, readBack, error: await conflictError(merged.conflicts),
-          inputFields: local, conflictBase: merged.conflicts.length ? base : undefined });
-        return true;
+        try {
+          if (mailEdits.has(key)) return restoreSend?.cancelled ? 'cancelled' : true;
+          const record = (await mailRecords())[key];
+          if (!record || record.callId !== callId || record.state !== 'draft') return false;
+          const saved = await cindy.send({ type: 'mail-draft-read', callId, ...(sourceCallId ? { sourceCallId } : {}) });
+          const card = saved?.ok && saved.draft;
+          if (!card || card.key !== key || card.accountId !== record.account || card.draftId !== record.draftId) return false;
+          let restoreCopy;
+          if (restoreSend && !restoreSend.cancelled) {
+            restoreCopy = await mailCopy();
+            if (!restoreSend.cancelled) {
+              const shown = await mailStatus(callId, restoreCopy.preparingSend, "", true, sourceCallId, "sending", undefined, restoreCopy.cancel);
+              if (shown?.ok) restoreSend.published = true;
+            }
+          }
+          let account, result;
+          try {
+            account = await adapter.selectAccount(record.account);
+            if (!account.ok) throw new Error('Mail account unavailable');
+            result = await adapter.readDraft({ record: { ...record }, sourceCallId });
+          } catch (error) {
+            if (restoreSend?.published) {
+              const copy = restoreCopy || await mailCopy();
+              await mailStatus(callId, copy.failed, "", false, sourceCallId, "error");
+            }
+            throw error;
+          }
+          const readBack = result?.ok && result.data?.readBack;
+          if (!readBack || readBack.status !== 'read_back' || readBack.draftId !== record.draftId || !readBack.editor) {
+            if (restoreSend?.published) {
+              const copy = restoreCopy || await mailCopy();
+              await mailStatus(callId, copy.failed, "", false, sourceCallId, "error");
+            }
+            throw new Error('Mail draft unavailable');
+          }
+          const remote = draftValues(readBack);
+          const local = { ...remote, ...Object.fromEntries(card.fields.map(f => [f.name, f.value])) };
+          const base = card.baseValues;
+          const merged = mergeFields(base, local, remote);
+          const active = await mailRecords(records => {
+            const current = records[key];
+            if (!current || current.callId !== callId || current.state !== 'draft' || current.fingerprint !== record.fingerprint) return false;
+            current.locator = readBack.locator;
+            current.fingerprint = readBack.fingerprint;
+            return true;
+          }, key);
+          if (!active) {
+            if (restoreSend?.published) {
+              const copy = restoreCopy || await mailCopy();
+              await mailStatus(callId, copy.failed, "", false, sourceCallId, "error");
+            }
+            return false;
+          }
+          mailEdits.set(key, { fields: merged.fields, revision: sameFields(merged.fields, remote) ? 0 : 1,
+            savedRevision: 0, callId, readBack, error: await conflictError(merged.conflicts),
+            inputFields: local, conflictBase: merged.conflicts.length ? base : undefined,
+            ...(restoreSend?.published && !restoreSend.cancelled ? { restoredPreparing: true } : {}) });
+          return restoreSend?.cancelled ? 'cancelled' : true;
+        } finally {
+          if (restoreSend && restoringSends.get(key) === restoreSend) restoringSends.delete(key);
+        }
       });
     }
     async function showMailDraft(
@@ -454,8 +498,9 @@ var cindyMail = (function () {
       unconfirmed,
       sendView,
       canPublish,
+      resolvedCopy,
     ) {
-      var copy = await mailCopy();
+      var copy = resolvedCopy || await mailCopy();
       if (canPublish && !canPublish()) return false;
       if (!readBack || readBack.status !== "read_back") return false;
       var editor = readBack.editor;
@@ -590,7 +635,10 @@ var cindyMail = (function () {
           : undefined;
       const presented = await cindy.send({ type: "mail-draft-update", callId: message.callId,
         ...(message.sourceCallId ? { sourceCallId: message.sourceCallId } : {}), draft });
-      if (presented?.ok && renderOnly && activeEdit) activeEdit.preparingCard = preparingOwner;
+      if (presented?.ok && renderOnly && activeEdit) {
+        activeEdit.preparingCard = preparingOwner;
+        activeEdit.restoredPreparing = undefined;
+      }
       const created = !renderOnly && mailEdits.get(key);
       if (presented?.ok && created && !created.error && created.revision !== created.savedRevision)
         scheduleMailSave(key, message.callId, copy.failed);
@@ -651,7 +699,7 @@ var cindyMail = (function () {
         .catch(() => (isLiveDraft(key, edit) ? mailStatus(callId, failureMessage) : undefined)), 2000);
       edit.timer = timer;
     }
-    async function runMailDraft(key, send, sourceCallId, autosaveTimer, pendingSend) {
+    async function runMailDraft(key, send, sourceCallId, autosaveTimer, pendingSend, runContext, resolvedCopy) {
       return navigator.locks.request("mail-compose:" + key, async function () {
         var record = (await mailRecords())[key];
         if (!record)
@@ -680,12 +728,23 @@ var cindyMail = (function () {
             message: "之前操作的结果尚未确认，请先检查邮箱，未再次发送。",
           };
         var selected = await adapter.selectAccount(record.account);
-        if (!selected.ok)
+        if (!selected.ok) {
+          if (send) {
+            const currentEdit = mailEdits.get(key);
+            if (currentEdit) currentEdit.sending = false;
+            const copy = resolvedCopy || await mailCopy();
+            await mailStatus(record.callId, selected.message || copy.failed, "", false, sourceCallId, "error");
+          }
           return {
             ok: false,
             execution: "not_executed",
             message: selected.message,
           };
+        }
+        if (runContext) {
+          runContext.record = record;
+          runContext.account = selected;
+        }
         var edit = mailEdits.get(key);
         if (!edit)
           return {
@@ -710,9 +769,10 @@ var cindyMail = (function () {
             const formatted = formatMailFields(edit.fields, edit.additions, edit.readBack.editor.format);
             if (!sameFields(formatted.fields, edit.fields)) { edit.fields = formatted.fields; edit.revision++; }
             if (formatted.issue) {
-              const err = { ok: false, execution: 'not_executed', format: true, message: (await mailCopy())[formatted.issue] };
+              const copy = resolvedCopy || await mailCopy();
+              const err = { ok: false, execution: 'not_executed', format: true, message: copy[formatted.issue] };
               edit.error = err;
-              await showMailDraft({ callId: record.callId, sourceCallId }, selected, edit.readBack, err.message, key, edit.fields, true, false, undefined, () => canPublishActive() && edit.error === err);
+              await showMailDraft({ callId: record.callId, sourceCallId }, selected, edit.readBack, err.message, key, edit.fields, true, false, undefined, () => canPublishActive() && edit.error === err, copy);
               return err;
             }
           }
@@ -732,16 +792,22 @@ var cindyMail = (function () {
             records[key] = record;
           }, key);
           if (sending) {
-            await showMailDraft({ callId: record.callId, sourceCallId }, selected, edit.readBack, undefined, key, fields, true, false, undefined, () => canPublishActive() && edit.sending);
-            await mailStatus(
-              record.callId,
-              (await mailCopy()).busy,
-              "",
+            const copy = resolvedCopy || await mailCopy();
+            await showMailDraft(
+              { callId: record.callId, sourceCallId },
+              selected,
+              edit.readBack,
+              undefined,
+              key,
+              fields,
               true,
-              sourceCallId,
+              false,
+              { state: "sending", status: copy.sending },
+              () => canPublishActive() && edit.sending,
+              copy,
             );
           } else {
-            const copy = await mailCopy();
+            const copy = resolvedCopy || await mailCopy();
             const preparingPending = edit.pendingSend?.phase === "preparing" ? edit.pendingSend : undefined;
             const preparing = Boolean(preparingPending);
             await showMailDraft({ callId: record.callId, sourceCallId }, selected,
@@ -749,7 +815,8 @@ var cindyMail = (function () {
               preparing ? { state: "sending", status: copy.preparingSend, cancelLabel: copy.cancel } : undefined,
               preparing
                 ? () => canPublishActive() && edit.pendingSend === preparingPending && preparingPending.phase === "preparing"
-                : () => isLiveDraft(key, edit) && edit.revision === revision);
+                : () => isLiveDraft(key, edit) && edit.revision === revision,
+              copy);
           }
           var response = undefined;
           try {
@@ -914,6 +981,10 @@ var cindyMail = (function () {
           record.fingerprint = edit.readBack.fingerprint;
           record.locator = edit.readBack.locator;
           record.state = "draft";
+          if (runContext) {
+            runContext.record = record;
+            runContext.account = selected;
+          }
           await mailRecords(function (records) {
             records[key] = record;
           }, key);
@@ -1015,37 +1086,39 @@ var cindyMail = (function () {
         message: "用户已撤销发送，草稿已保留。不要自动重试发送，等待用户新的指示。" });
       return true;
     }
-    function requestMailSend(key, sourceCallId) {
+    function requestMailSend(key, sourceCallId, initialCopy) {
       const edit = mailEdits.get(key);
-      if (!edit || edit.sent) return runMailDraft(key, true, sourceCallId);
+      if (!edit || edit.sent) return runMailDraft(key, true, sourceCallId, undefined, undefined, undefined, initialCopy);
       if (edit.pendingSend) return edit.pendingSend.promise.then(result =>
         result.ok && result.data?.sent ? { ...result, data: { ...result.data, alreadySent: true } } : result);
       let resolve;
       const promise = new Promise(done => { resolve = done; });
       const pending = { promise, resolve, phase: "preparing", sourceCallId };
       edit.pendingSend = pending;
-      pending.finish = async function () {
+      pending.finish = async function (finishCopy) {
         if (edit.pendingSend !== pending || pending.phase !== "waiting") return;
         pending.phase = "sending";
         edit.sending = true;
         clearTimeout(pending.timer);
         try {
-          const result = await runMailDraft(key, true, sourceCallId);
+          const result = await runMailDraft(key, true, sourceCallId, undefined, undefined, undefined, finishCopy);
           if (result.restartCountdown) {
             edit.sending = false;
             pending.phase = 'preparing';
-            await prepare();
+            await prepare(finishCopy);
             return;
           }
+          if (!result.ok) edit.sending = false;
           resolve(result);
         }
         catch (_) {
+          edit.sending = false;
           resolve({ ok: false, execution: "unknown", message: "无法确认发送结果，请核对邮箱，不要重复发送。" });
         } finally {
           if (edit.pendingSend === pending && pending.phase === 'sending') edit.pendingSend = undefined;
         }
       };
-      async function prepare() {
+      async function prepare(copyOverride) {
         const canPublishPreparing = () =>
           mailEdits.get(key) === edit &&
           edit.pendingSend === pending &&
@@ -1053,22 +1126,24 @@ var cindyMail = (function () {
           !edit.sent &&
           !edit.deleting;
         try {
-          const needsSync = !edit.error && (edit.syncing || edit.revision !== edit.savedRevision);
-          if (needsSync) {
-            const copy = await mailCopy();
-            if (!canPublishPreparing()) return;
-            if (!edit.error) {
-              await mailStatus(edit.callId, copy.preparingSend, "", true, sourceCallId, "sending", undefined, copy.cancel);
-              if (!canPublishPreparing()) return;
-            }
+          if (edit.restoredPreparing) {
+            edit.preparingCard = pending;
+            edit.restoredPreparing = undefined;
           }
-          const saved = await runMailDraft(key, false, sourceCallId, undefined, pending);
+          const copy = copyOverride || initialCopy || await mailCopy();
+          if (!canPublishPreparing()) return;
+          const needsSync = !edit.error && (edit.syncing || edit.revision !== edit.savedRevision);
+          if (needsSync && !edit.error && edit.preparingCard !== pending) {
+            await mailStatus(edit.callId, copy.preparingSend, "", true, sourceCallId, "sending", undefined, copy.cancel);
+            if (!canPublishPreparing()) return;
+          }
+          const runContext = {};
+          const saved = await runMailDraft(key, false, sourceCallId, undefined, pending, runContext, copy);
           if (edit.pendingSend !== pending) return;
           if (!saved.ok || saved.data?.sent) {
             const wasPreparingCard = edit.preparingCard === pending;
             edit.pendingSend = undefined;
             if (wasPreparingCard) {
-              const copy = await mailCopy();
               if (edit.preparingCard === pending && !edit.pendingSend && !edit.deleting) {
                 if (saved.data?.sent) {
                   await mailStatus(edit.callId, copy.sent, "", false, sourceCallId, "sent");
@@ -1081,11 +1156,11 @@ var cindyMail = (function () {
             resolve(saved);
             return;
           }
-          const record = (await mailRecords())[key];
-          const account = record && await adapter.selectAccount(record.account);
-          const copy = await mailCopy();
+          const record = runContext.record || (await mailRecords())[key];
+          const account = runContext.account || (record && await adapter.selectAccount(record.account));
           if (edit.pendingSend !== pending) return;
-          const previewed = account?.ok && await showMailDraft(
+          const deadline = Date.now() + 10000;
+          const shown = account?.ok && await showMailDraft(
             { callId: edit.callId, sourceCallId },
             account,
             edit.readBack,
@@ -1094,16 +1169,16 @@ var cindyMail = (function () {
             edit.fields,
             true,
             false,
-            { state: "sending", status: needsSync ? copy.preparingSend : copy.busy, cancelLabel: copy.cancel },
+            {
+              state: "sending",
+              status: copy.countdown.replace("{seconds}", "10"),
+              pendingSend: { deadline, label: copy.countdown, cancelLabel: copy.cancel, sendNowLabel: copy.sendNow },
+            },
             canPublishPreparing,
+            copy,
           );
           if (edit.pendingSend !== pending) return;
-          if (!previewed) throw new Error('Draft preview unavailable');
-          const deadline = Date.now() + 10000;
-          const shown = await mailStatus(edit.callId, copy.countdown.replace("{seconds}", "10"), "", true,
-            sourceCallId, "sending", { deadline, label: copy.countdown, cancelLabel: copy.cancel, sendNowLabel: copy.sendNow });
-          if (edit.pendingSend !== pending) return;
-          if (!shown?.ok) throw new Error("Countdown card unavailable");
+          if (!shown) throw new Error("Countdown card unavailable");
           pending.phase = "waiting";
           pending.timer = setTimeout(pending.finish, 10000);
         } catch (_) {
@@ -1128,8 +1203,12 @@ var cindyMail = (function () {
         return;
       var key = match[2];
       var edit = mailEdits.get(key);
+      if (!edit && match[1] === 'cancel' && restoringSends.has(key)) {
+        restoringSends.get(key).cancelled = true;
+      }
       if (!edit && ['change', 'send', 'attach', 'image', 'quote', 'cancel', 'now'].includes(match[1])) {
-        await restoreMailDraft(key, message.callId);
+        const restored = await restoreMailDraft(key, message.callId, undefined, { forSend: match[1] === 'send' });
+        if (restored === 'cancelled' && match[1] === 'send') return;
         edit = mailEdits.get(key);
       }
       if (edit?.deleting && match[1] !== "delete") return;
@@ -1193,11 +1272,11 @@ var cindyMail = (function () {
         edit.revision++;
       }
       let actionRevision = edit?.revision;
-      var record = (await mailRecords())[key];
+      const [records, copy] = await Promise.all([mailRecords(), mailCopy()]);
+      var record = records[key];
       if (!record || record.callId !== message.callId) return;
       if (match[1] === "delete") { await deleteMailDraft(key); return; }
       if (record.state === "deleted") return;
-      var copy = await mailCopy();
       if (match[1] === "continue" && record.state === "sent") {
         await continueMailTask(message, record, copy, key);
         return;
@@ -1222,11 +1301,11 @@ var cindyMail = (function () {
         if (match[1] === "now") {
           if (record.state !== "draft") return;
           if (edit.pendingSend) {
-            await edit.pendingSend.finish();
+            await edit.pendingSend.finish(copy);
           } else {
             const selected = await adapter.selectAccount(record.account);
             if (selected.ok) await showMailDraft({ callId: record.callId },
-              selected, edit.readBack, undefined, key, edit.fields, true, false, undefined, () => isLiveDraft(key, edit) && edit.revision === actionRevision);
+              selected, edit.readBack, undefined, key, edit.fields, true, false, undefined, () => isLiveDraft(key, edit) && edit.revision === actionRevision, copy);
           }
           return;
         }
@@ -1243,7 +1322,8 @@ var cindyMail = (function () {
           if (selected.ok) {
             await showMailDraft({ callId: record.callId },
               selected, edit.readBack, note, key, edit.fields, true, false, undefined,
-              () => isLiveDraft(key, edit) && edit.syncing === cancelSyncing && edit.revision === cancelRevision && edit.savedRevision === cancelSavedRevision && edit.error === cancelError);
+              () => isLiveDraft(key, edit) && edit.syncing === cancelSyncing && edit.revision === cancelRevision && edit.savedRevision === cancelSavedRevision && edit.error === cancelError,
+              copy);
           } else {
             await mailStatus(record.callId, selected.message || copy.failed, "", false, undefined, "error");
           }
@@ -1311,7 +1391,7 @@ var cindyMail = (function () {
       if (edit.error?.execution === 'not_executed' && !edit.error.stale && !edit.error.format && !edit.error.quote) {
         edit.error = undefined;
       }
-      var result = await requestMailSend(key);
+      var result = await requestMailSend(key, undefined, copy);
       if (result.ok && result.data.sent && !result.data.alreadySent) {
         record = { ...record, state: "sent", receipt: result.data.receipt, continuePending: true };
         await continueMailTask(message, record, copy, key);

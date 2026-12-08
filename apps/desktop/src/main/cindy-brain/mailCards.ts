@@ -150,8 +150,6 @@ export class MailCardService {
     if (priorMail && ['sent', 'deleted'].includes(priorMail.state) && mail.state !== priorMail.state) {
       return reject('terminal-state', { callId: p.callId, priorState: priorMail.state, nextState: mail.state });
     }
-    const rows = await this.deps.list(info.sessionId);
-    if (!current()) return reject('stale-owner', { callId: p.callId });
     const html = renderMailCard(mail);
     const htmlBytes = Buffer.byteLength(html);
     if (htmlBytes > MAIL_CARD_MAX_BYTES) return reject('html-too-large', { callId: p.callId, bytes: htmlBytes });
@@ -161,14 +159,18 @@ export class MailCardService {
     }, true);
     if (!result.accepted) return reject('card-service-rejected', { callId: p.callId, cardReason: result.reason });
     await this.deps.cards.flushWrites();
-    for (const row of rows) {
+    if (!priorMail) {
+      const rows = await this.deps.list(info.sessionId);
       if (!current()) return reject('stale-owner', { callId: p.callId });
-      if (row.callId === p.callId || row.ghostId !== sender) continue;
-      const old = readMailCard(row.html);
-      if (!old || old.accountId !== mail.accountId || old.draftId !== mail.draftId) continue;
-      const html = renderMailCard({ ...old, supersededBy: p.callId });
-      await this.deps.persist({ ...row, html, updatedAt: Date.now() });
-      if (current()) this.deps.broadcast({ ...row, html, toolUseId: null, animatedHtml: null, state: 'done' });
+      for (const row of rows) {
+        if (!current()) return reject('stale-owner', { callId: p.callId });
+        if (row.callId === p.callId || row.ghostId !== sender) continue;
+        const old = readMailCard(row.html);
+        if (!old || old.accountId !== mail.accountId || old.draftId !== mail.draftId) continue;
+        const oldHtml = renderMailCard({ ...old, supersededBy: p.callId });
+        await this.deps.persist({ ...row, html: oldHtml, updatedAt: Date.now() });
+        if (current()) this.deps.broadcast({ ...row, html: oldHtml, toolUseId: null, animatedHtml: null, state: 'done' });
+      }
     }
     if (!current()) return reject('stale-owner', { callId: p.callId });
     return { ok: true };
