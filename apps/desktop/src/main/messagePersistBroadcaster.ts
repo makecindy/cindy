@@ -3225,10 +3225,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   };
 }
 
-if (tryGetDbClient() !== null) {
-  void warmPlanSnapshotSet().catch(() => undefined);
-} else {
-  onCurrentDbClientInstalled(() => {
+try {
+  if (tryGetDbClient() !== null) {
     void warmPlanSnapshotSet().catch(() => undefined);
-  });
+  } else {
+    onCurrentDbClientInstalled(() => {
+      void warmPlanSnapshotSet().catch(() => undefined);
+    });
+  }
+} catch {
+  void 0;
 }
