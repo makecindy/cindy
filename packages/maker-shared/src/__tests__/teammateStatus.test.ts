@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aggregateTeammateStatus, isRelevantBotGroupFailure, resolveTeammateStatus, teammateGroupActivity, teammateChatActivity } from '../teammateStatus';
+import { aggregateTeammateStatus, isRelevantBotGroupFailure, resolveTeammateStatus, selectActiveOwnGroupFailures, teammateGroupActivity, teammateChatActivity } from '../teammateStatus';
 
 describe('teammate avatar status', () => {
   it('keeps a pending decision visible over concurrent work, errors and unread, even after reading', () => {
@@ -152,5 +152,25 @@ describe('group failure relevance and read acknowledgement', () => {
       ],
       isAcknowledgedFailure: (row, at) => row.id === 'seen' && at <= Date.parse(second),
     }).phase).toBe('error');
+  });
+
+  it('supersedes retried failures and retains buried own failures sorted newest-first', () => {
+    const t1 = '2026-10-29T01:00:00Z';
+    const t2 = '2026-10-29T01:02:00Z';
+    const t3 = '2026-10-29T01:05:00Z';
+    const executions = [
+      { id: 'f-retried', source_message_id: 'm1', bot_id: 'my-bot', requester_id: 'self', status: 'failed', updated_at: t1 },
+      { id: 's-retry', source_message_id: 'm1', bot_id: 'my-bot', requester_id: 'self', status: 'succeeded', updated_at: t2 },
+      { id: 'f-peer', source_message_id: 'm2', bot_id: 'peer-bot', requester_id: 'peer', status: 'failed', updated_at: t3 },
+      { id: 'f-buried', source_message_id: 'm3', bot_id: 'cindy', requester_id: 'self', status: 'failed', updated_at: t1 },
+      { id: 'f-owned', source_message_id: 'm4', bot_id: 'my-bot', requester_id: 'peer', status: 'failed', updated_at: t3 },
+    ];
+    const active = selectActiveOwnGroupFailures({ executions, plans: [], isRelevantFailure: relevant });
+    expect(active.map(entry => entry.execution.id)).toEqual(['f-owned', 'f-buried']);
+    expect(selectActiveOwnGroupFailures({
+      executions: executions.slice(0, 2),
+      plans: [],
+      isRelevantFailure: relevant,
+    })).toEqual([]);
   });
 });

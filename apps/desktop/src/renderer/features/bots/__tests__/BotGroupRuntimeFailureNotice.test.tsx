@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { acknowledgeGroupFailure } from '../botReadState';
 import { BotGroupCapabilityNotice } from '../BotGroupCapabilityNotice';
-import { BotGroupRuntimeFailureNotice } from '../BotGroupRuntimeFailureNotice';
+import { BotGroupInlineFailureNote, BotGroupRuntimeFailureNotice } from '../BotGroupRuntimeFailureNotice';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
 vi.mock('../botReadState', () => ({ acknowledgeGroupFailure: vi.fn(async () => true) }));
@@ -12,8 +12,9 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, para
   const values = key.includes('.capability.') ? zhCN.bots.groupChat.notice.capability
     : key.includes('.runtimeFailureReason.') ? zhCN.bots.groupChat.notice.runtimeFailureReason
     : key.includes('.runtimeFailureDiagnostic.') ? zhCN.bots.groupChat.notice.runtimeFailureDiagnostic
+    : key.includes('.failureHint.') ? zhCN.bots.groupChat.failureHint
     : zhCN.bots.groupChat.notice.runtimeFailure;
-  return (values[code as keyof typeof values] as string).replace('{{name}}', params?.name ?? '');
+  return String(values[code as keyof typeof values] ?? key).replace('{{name}}', params?.name ?? '');
 } }) }));
 afterEach(cleanup);
 
@@ -47,6 +48,31 @@ describe('group failure notice', () => {
     view.rerender(renderNotice());
     observe([{ isIntersecting: true, intersectionRatio: 1 }]);
     expect(report).toHaveBeenCalledTimes(1);
+  });
+
+  it('acknowledges visible inline failure notes for sidebar red-dot clearing', async () => {
+    const report = vi.mocked(acknowledgeGroupFailure).mockReset().mockResolvedValue(true);
+    let observe!: (entries: Partial<IntersectionObserverEntry>[]) => void;
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: typeof observe) { observe = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    onTestFinished(() => { focus.mockRestore(); vi.unstubAllGlobals(); });
+    render(<BotGroupInlineFailureNote groupId="g1" failures={[{
+      executionId: 'e9',
+      epoch: 3,
+      sourceMessageId: 'm1',
+      botId: 'b1',
+      botName: 'Nova',
+      code: 'RUNTIME_TIMEOUT',
+      planId: null,
+      updatedAt: 450,
+    }]} />);
+    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
+    await Promise.resolve();
+    expect(report).toHaveBeenCalledExactlyOnceWith('thread:failure.g1.e9.3', 450);
   });
 
   it('explains an unclaimed attempt without claiming the computer is offline or suggesting another model', () => {
