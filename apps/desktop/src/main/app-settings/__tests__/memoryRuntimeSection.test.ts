@@ -1,4 +1,8 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it, vi } from 'vitest';
+
+import { createXdtHelperMcpServer } from '@cindy/mcps';
 
 import { createAppSettingsService } from '../service.js';
 import { runtimeSettingsSections } from '../runtime.js';
@@ -59,4 +63,63 @@ describe('production memory runtime settings registration', () => {
     expect(writeNative).toHaveBeenCalledOnce();
     expect(writeMaker).not.toHaveBeenCalled();
   });
+  
+  // Test value
+  // - Production entry and observable result: real memory runtime section → runtime registry → Desktop app-settings service → MCP tool response.
+  // - Bug/rule: #9007; memory conflicts must reach MCP callers with actionable fields and without writes.
+  // - Existing coverage gap: package-level callback tests cannot prove Desktop's registered production section survives the MCP error adapter.
+  // - Minimal failure: maker=true plus a Claude/Codex patch; response must expose MEMORY_SETTINGS_CONFLICT and skip writers.
+  // - Tier: integration; in-memory runtime stores and writer spies isolate side effects.
+  it('preserves the registered memory conflict through the Desktop MCP composition', async () => {
+    const value = { maker: true, claudeCode: false, codex: false, pi: false };
+    const updateMaker = vi.fn(async () => ({ saved: true }));
+    const updateNative = vi.fn(async () => {});
+    registerMemoryRuntimeSettingsSection({
+      maker: { makerMemory: { isEnabled: () => value.maker } },
+      readSettings: () => ({ value }),
+      readWire: () => ({ ...value }),
+      updateMaker,
+      updateNative,
+      reset: async () => ({ ...value }),
+    });
+    const service = createAppSettingsService(runtimeSettingsSections(), async () => {});
+    const settings = vi.fn(async (input: Parameters<typeof service>[0]) => service(input, async () => {}));
+    const server = createXdtHelperMcpServer({ appSettings: { call: settings } },
+      { agentKind: 'codex', workingDir: '/fixture', sessionId: 'memory-settings-owner' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'memory-conflict-test', version: '1' });
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const wire = await client.callTool({ name: 'call_tool', arguments: {
+        name: 'update_app_settings', args: { section: 'memory', patch: { maker: true, claudeCode: true, codex: true } },
+      } });
+      expect(wire.isError).toBe(true);
+      const payload = parsePayload(wire);
+      expect(payload).toMatchObject({
+        ok: false,
+        errorCode: 'MEMORY_SETTINGS_CONFLICT',
+        data: {
+          result: {
+            conflictingFields: ['claudeCode', 'codex'],
+            requires: { maker: false },
+          },
+          hint: expect.stringContaining('maker'),
+        },
+      });
+      expect(settings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        operation: 'update', section: 'memory',
+        patch: { maker: true, claudeCode: true, codex: true },
+      }));
+      expect(updateNative).not.toHaveBeenCalled();
+      expect(updateMaker).not.toHaveBeenCalled();
+    } finally { await client.close(); await server.close(); }
+  });
 });
+
+
+function parsePayload(result: unknown): Record<string, unknown> {
+  const content = (result as { content?: Array<{ type: string; text?: string }> }).content;
+  const first = content?.[0];
+  if (!first || first.type !== 'text' || !first.text) throw new Error('tool result has no text content');
+  return JSON.parse(first.text) as Record<string, unknown>;
+}
