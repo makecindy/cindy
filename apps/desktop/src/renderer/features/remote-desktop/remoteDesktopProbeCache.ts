@@ -212,6 +212,7 @@ function createProbeHub(
       offPeerReset?.();
       offPresence?.();
       detachListeners = null;
+      invalidateAll();
     };
   };
 
@@ -311,7 +312,11 @@ function createProbeHub(
       ensureListeners();
       return () => {
         subscribers.delete(listener);
-        if (subscribers.size === 0) detachListeners?.();
+        if (subscribers.size !== 0) return;
+        const detach = detachListeners;
+        queueMicrotask(() => {
+          if (subscribers.size === 0 && detachListeners === detach) detach?.();
+        });
       };
     },
     getResetEpoch: currentEpoch,

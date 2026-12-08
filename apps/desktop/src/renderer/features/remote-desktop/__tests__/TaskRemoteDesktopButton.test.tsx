@@ -376,3 +376,44 @@ it('shares a single capabilities probe across concurrent buttons and task-switch
   await act(async () => {});
   expect(invoke).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  { ...capabilities, permissions: { screenRecording: 'missing', accessibility: 'granted' } },
+  { ...capabilities, displays: [] },
+])('rechecks an unavailable desktop after the last subscriber leaves: %j', async (result) => {
+  const stopListening = vi.fn();
+  const onPeerLinkReset = vi.fn(() => stopListening);
+  window.electronAPI.deviceLink.onPeerLinkReset = onPeerLinkReset;
+  invoke.mockResolvedValueOnce(result);
+  const first = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(screen.getByRole('button', { name: /^Remote desktop unavailable:/ })).toBeTruthy();
+
+  first.unmount();
+  await act(async () => {});
+  expect(stopListening).toHaveBeenCalledOnce();
+  render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+});
+
+it('ignores a probe result from before the listeners were detached', async () => {
+  let finishOldProbe!: (result: unknown) => void;
+  invoke.mockReturnValueOnce(new Promise((resolve) => {
+    finishOldProbe = resolve;
+  }));
+  const first = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledOnce();
+
+  first.unmount();
+  await act(async () => {});
+  render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+
+  await act(async () => finishOldProbe({ ...capabilities, displays: [] }));
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+});
