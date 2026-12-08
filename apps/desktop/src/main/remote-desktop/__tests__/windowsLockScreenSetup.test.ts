@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const execFile = vi.hoisted(() => vi.fn());
+const desktopOpen = vi.hoisted(() => vi.fn());
 const electronApp = vi.hoisted(() => ({
   isPackaged: true,
   getAppPath: vi.fn(),
@@ -12,6 +13,17 @@ vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   execFile,
 }));
+vi.mock('node:module', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:module')>();
+  const realRequire = actual.createRequire(import.meta.url);
+  return {
+    ...actual,
+    createRequire: () => (id: string) =>
+      id.endsWith('cindy-windows-desktop-host.node')
+        ? { DesktopConnection: { open: desktopOpen } }
+        : realRequire(id),
+  };
+});
 vi.mock('electron', () => ({ app: electronApp }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({
@@ -48,6 +60,8 @@ afterEach(() => {
   electronApp.getAppPath.mockReset();
   electronApp.getPath.mockReset();
   execFile.mockReset();
+  desktopOpen.mockReset();
+  desktopOpen.mockImplementation(async () => ({ request: vi.fn(), close: vi.fn() }));
   resetWindowsDesktopSupportCache();
 });
 Object.defineProperty(process, 'resourcesPath', {
@@ -121,5 +135,35 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
     helperPrints('missing');
     expect(await readWindowsDesktopSupport()).toBe('missing');
     expect(execFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('forgets a ready answer once a setup run finishes', async () => {
+    helperPrints('ready');
+    expect(await readWindowsDesktopSupport()).toBe('ready');
+    expect(await readWindowsDesktopSupport()).toBe('ready');
+    expect(execFile).toHaveBeenCalledTimes(1);
+    await configureWindowsDesktopSupport(true);
+    helperPrints('missing');
+    expect(await readWindowsDesktopSupport()).toBe('missing');
+    expect(execFile).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not cache a probe that started before the cache was reset', async () => {
+    const answers: Array<(stdout: string) => void> = [];
+    execFile.mockImplementation((_binary, _args, _options, callback) => {
+      answers.push((stdout) => callback(null, { stdout, stderr: '' }));
+    });
+    const stale = readWindowsDesktopSupport();
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    resetWindowsDesktopSupportCache();
+    const fresh = readWindowsDesktopSupport();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[0]('ready');
+    answers[1]('missing');
+    expect(await stale).toBe('ready');
+    expect(await fresh).toBe('missing');
+    helperPrints('missing');
+    expect(await readWindowsDesktopSupport()).toBe('missing');
+    expect(execFile).toHaveBeenCalledTimes(3);
   });
 });

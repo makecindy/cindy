@@ -2084,6 +2084,31 @@ it('waits for an in-flight control start instead of refusing the next request as
   expect((reply as { controlling: boolean }).controlling).toBe(true);
   expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
 });
+it('refuses a control start that waited through a revoke instead of switching control back on', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let started!: () => void;
+  h.deps.startInput = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        started = resolve;
+      }),
+  );
+  h.deps.videoBackground = vi.fn();
+  const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  await Promise.resolve();
+  const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  await h.controller.request('phone', { op: 'control', lease, enabled: false });
+  const failing = Promise.all([
+    expect(starting).rejects.toThrow('DESKTOP_LEASE_EXPIRED'),
+    expect(waiting).rejects.toThrow('DESKTOP_LEASE_EXPIRED'),
+  ]);
+  started();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+  await failing;
+  expect(h.controller.state?.controlling).toBe(false);
+});
 
 describe('automatic control (autoControl)', () => {
   function viewerDisplay(h: ReturnType<typeof harness>) {

@@ -204,13 +204,12 @@ export class WindowsDesktopSetupError extends Error {
 const SUPPORT_READY_TTL_MS = 30_000;
 const PROBE_ATTEMPTS = 2;
 const PROBE_RETRY_MS = 300;
+let supportEpoch = 0;
 let supportReadyUntil = 0;
 let supportReading: Promise<WindowsDesktopSupport | undefined> | null = null;
 
-// A ready answer is reused briefly so one connection attempt does not run the
-// status helper repeatedly; anything else is re-read, so a recovered service is
-// picked up on the next attempt.
 export function resetWindowsDesktopSupportCache(): void {
+  supportEpoch += 1;
   supportReadyUntil = 0;
   supportReading = null;
 }
@@ -259,9 +258,11 @@ export function readWindowsDesktopSupport(): Promise<WindowsDesktopSupport | und
   if (process.platform !== 'win32') return Promise.resolve(undefined);
   if (performance.now() < supportReadyUntil) return Promise.resolve('ready');
   if (supportReading) return supportReading;
+  const epoch = supportEpoch;
   const reading = probeWindowsDesktopSupport()
     .then((support) => {
-      if (support === 'ready') supportReadyUntil = performance.now() + SUPPORT_READY_TTL_MS;
+      if (epoch === supportEpoch && support === 'ready')
+        supportReadyUntil = performance.now() + SUPPORT_READY_TTL_MS;
       return support;
     })
     .finally(() => {
@@ -281,17 +282,20 @@ export async function configureWindowsDesktopSupport(enabled: boolean): Promise<
       ? ['--elevate-install', String(process.pid), ...(app.isPackaged ? [] : ['--development'])]
       : ['--elevate-uninstall'];
     await exec(binary, args, { timeout: 130_000, maxBuffer: 1024, windowsHide: true });
+    if (enabled) {
+      const support = await readWindowsDesktopSupport();
+      if (support !== 'ready') {
+        log.warn('lock-screen setup finished but the service reports', support);
+        throw new WindowsDesktopSetupError();
+      }
+    }
   } catch (error) {
+    if (error instanceof WindowsDesktopSetupError) throw error;
     const detail = readWindowsDesktopDetail((error as { stdout?: unknown })?.stdout);
     log.warn('lock-screen setup failed:', detail ?? error);
     throw new WindowsDesktopSetupError(detail);
-  }
-  if (enabled) {
-    const support = await readWindowsDesktopSupport();
-    if (support !== 'ready') {
-      log.warn('lock-screen setup finished but the service reports', support);
-      throw new WindowsDesktopSetupError();
-    }
+  } finally {
+    resetWindowsDesktopSupportCache();
   }
   log.info('lock-screen service', enabled ? 'installed' : 'removed');
 }

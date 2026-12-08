@@ -407,9 +407,6 @@ export class DesktopInputHost {
       if (platform === 'win32' && !this.runtime.platform) {
         const support = await readWindowsDesktopSupport();
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-        // A missing service usually means the unelevated helper is the only option, but
-        // that helper can never reach the Windows lock screen: keep trying the service
-        // there instead of silently degrading to a path that is certain to fail.
         const secureDesktop =
           support === 'missing' && (await readDesktopLockState()) === 'locked';
         if (support !== 'missing' || secureDesktop) {

@@ -740,8 +740,15 @@ export class RemoteDesktopController {
     if (this.locking) throw new Error('DESKTOP_BUSY');
     const inFlight = this.inputStarting;
     if (inFlight) {
+      const awaited = this.controlGeneration;
       await inFlight.catch(() => {});
       if (this.active !== active) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (awaited !== this.controlGeneration)
+        throw new Error(
+          this.userStopped.get(peer) === active.lease
+            ? 'DESKTOP_STOPPED'
+            : 'DESKTOP_LEASE_EXPIRED',
+        );
       if (active.controlling) {
         this.require(peer, active.lease);
         this.deps.changed();
