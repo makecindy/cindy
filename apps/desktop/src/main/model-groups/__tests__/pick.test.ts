@@ -463,15 +463,17 @@ describe('createModelGroupResolver', () => {
     });
   });
 
-  it('advances the scheduler by the adopted account, not the one the route picked', async () => {
-    const resolver = make();
+  it.each([
+    ['rotate', 'a'],
+    ['drain', 'b'],
+  ] as const)('%s advances from the adopted account, not the one the route picked', async (strategy, next) => {
+    const resolver = make({ routes: [route(strategy)] });
     const first = await resolver.resolve({ selection: { type: 'route', id: 'r1' } });
     expect(first).toMatchObject({ outcome: 'routed', route: { providerId: 'a' } });
     if (first.outcome !== 'routed') return;
-    const adopted = { ...first, route: { ...first.route, providerId: 'b' } };
-    expect(resolver.commit(first.decisionId!, adopted)).toBe(true);
+    expect(resolver.commit(first.decisionId!, { ...first, route: { ...first.route, providerId: 'b' } })).toBe(true);
     expect(await resolver.resolve({ selection: { type: 'route', id: 'r1' } })).toMatchObject({
-      outcome: 'routed', route: { providerId: 'a' },
+      outcome: 'routed', route: { providerId: next },
     });
   });
 

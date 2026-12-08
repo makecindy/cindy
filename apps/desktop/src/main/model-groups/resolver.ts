@@ -261,10 +261,11 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const config = deps.config();
       const routeNow = config.routes.find((route) => route.id === routeId);
       const expanded = routeNow ? expandMergedSources(routeNow, config) : null;
-      const adopted = expanded && item.result.outcome === 'routed' && modelGroupCandidateKey(item.result.route) !== sourceKey
-        ? expanded.candidates.find((candidate) => modelGroupCandidateKey(candidate) === sourceKey)
+      const moved = item.result.outcome === 'routed' && modelGroupCandidateKey(item.result.route) !== sourceKey;
+      const adoptedRow = moved
+        ? expanded?.candidates.find((candidate) => modelGroupCandidateKey(candidate) === sourceKey)
         : undefined;
-      const rowKey = adopted ? modelGroupCandidateRowKey(adopted) : pickedRowKey;
+      const rowKey = moved ? (adoptedRow ? modelGroupCandidateRowKey(adoptedRow) : sourceKey) : pickedRowKey;
       lastPicked.set(key, { sourceKey, rowKey });
       deps.onCommitPick?.(result.route);
       const weightStep = pickedStep && rowKey !== pickedRowKey
