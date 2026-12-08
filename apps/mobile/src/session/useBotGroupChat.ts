@@ -230,13 +230,12 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   const sentFailureReads = useRef({ identity, ids: new Set<string>() });
   const recordMobileFailureRead = server.markFailureRead;
   const markFailureRead = useCallback((noticeId: string, at: number, sourceMessageId?: string) => {
+    recordMobileFailureRead(noticeId, at);
     if (sentFailureReads.current.identity !== identity) sentFailureReads.current = { identity, ids: new Set() };
     const { ids } = sentFailureReads.current;
     if (ids.has(noticeId)) return;
     ids.add(noticeId);
-    void act('read', { failureNoticeId: noticeId, ...(sourceMessageId ? { sourceMessageId } : {}) })
-      .then(() => { if (identityRef.current === identity) recordMobileFailureRead(noticeId, at); })
-      .catch(() => { ids.delete(noticeId); });
+    void act('read', { failureNoticeId: noticeId, ...(sourceMessageId ? { sourceMessageId } : {}) }).catch(() => { ids.delete(noticeId); });
   }, [act, identity, recordMobileFailureRead]);
   const hostOffline = network !== 'unavailable'
     && status === 'online'

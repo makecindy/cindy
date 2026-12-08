@@ -275,15 +275,32 @@ it('negotiates an exact failure read with a connected computer', async () => {
   await act(async () => { result.reload(); });
   h.link.openLink.mockRejectedValueOnce(new Error('disconnected'));
   await act(async () => { result.markFailureRead!('execution-failure:run:1', 10, 'source'); });
-  expect(h.markFailureRead).not.toHaveBeenCalled();
+  expect(h.markFailureRead).toHaveBeenCalledExactlyOnceWith('execution-failure:run:1', 10);
   await act(async () => {
     result.markFailureRead!('execution-failure:run:1', 10, 'source');
     result.markFailureRead!('execution-failure:run:1', 10, 'source');
   });
   const calls = h.link.invoke.mock.calls.filter(call => call[1] === 'maker:remote-resources:invoke');
-  expect(h.markFailureRead.mock.calls).toEqual([['execution-failure:run:1', 10]]);
+  expect(h.markFailureRead).toHaveBeenCalledTimes(3);
+  expect(h.markFailureRead).toHaveBeenLastCalledWith('execution-failure:run:1', 10);
   expect(calls).toHaveLength(1);
   expect(calls[0]![2][0]).toMatchObject({ actionId: 'read', input: { failureNoticeId: 'execution-failure:run:1', sourceMessageId: 'source' } });
+});
+
+it.each([false, true])('records a viewed failure before leaving while the computer receipt is pending, account switched=%s', async switchAccount => {
+  const data = { ...groupData('官网'), serverBacked: true, supportsFailureNoticeRead: true };
+  let finish!: (value: { effects: never[] }) => void;
+  h.link.invoke.mockImplementation((_deviceId: string, channel: string) => channel === 'maker:remote-resources:get'
+    ? Promise.resolve({ ...resource('官网'), blocks: [{ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '', data }] })
+    : new Promise(resolve => { finish = resolve; }));
+  await render();
+  await act(async () => { result.markFailureRead!('execution-failure:run:1', 10, 'source'); });
+  expect(h.markFailureRead).toHaveBeenCalledExactlyOnceWith('execution-failure:run:1', 10);
+  act(() => root!.unmount());
+  root = undefined;
+  if (switchAccount) h.accountGeneration++;
+  await act(async () => { finish({ effects: [] }); });
+  expect(h.markFailureRead).toHaveBeenCalledTimes(1);
 });
 
 async function pushRecovery() {

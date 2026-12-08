@@ -116,7 +116,7 @@ it('keeps another topic execution in the real group hook for group-wide settings
   expect(group.state.group.round.speakers).toMatchObject([{ botId, executionId, threadRootId: rootId }]);
 });
 
-it.each([1, 2])('restores online acknowledgements for %i of two group failures on an offline roster remount', async seen => {
+it.each([1, 2])('restores acknowledgements for %i of two group failures after immediately leaving the chat', async seen => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => texts.global })));
   await (await import('@/config/clientEndpointStartup')).runStartupEndpointResolve();
   const request = h.auth.apiFetch.getMockImplementation()!;
@@ -132,11 +132,18 @@ it.each([1, 2])('restores online acknowledgements for %i of two group failures o
   expect(phase()).toBe('error');
   await act(async () => {
     for (const id of ids.slice(0, seen)) group.markFailureRead(`execution-failure:${id}:1`, Date.parse(at));
+    root!.unmount();
   });
   const expected = seen === ids.length ? 'idle' : 'error';
-  expect(phase()).toBe(expected);
+  root = undefined;
+  h.auth.user = { id: 'another-phone-owner' };
+  h.auth.accountGeneration++;
+  await render();
+  expect(phase()).toBe('error');
   act(() => root!.unmount());
   root = undefined;
+  h.auth.user = { id: 'phone-owner' };
+  h.auth.accountGeneration++;
   h.auth.apiFetch.mockRejectedValue(new Error('Offline'));
   await render();
   expect(roster.error).toBeTruthy();

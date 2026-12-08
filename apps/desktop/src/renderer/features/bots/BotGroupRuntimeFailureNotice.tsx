@@ -51,7 +51,7 @@ export function BotGroupRuntimeFailureNotice({
       if (active && visible && !reported && !element.closest('[aria-hidden="true"], [inert]')
         && document.visibilityState === 'visible' && document.hasFocus() && isDataOwnerGenerationCurrent(owner)) {
         reported = true;
-        acknowledgeGroupFailure(key, updatedAt);
+        void acknowledgeGroupFailure(key, updatedAt).then(persisted => { reported = persisted; });
       }
     };
     const observer = new IntersectionObserver(([entry]) => {

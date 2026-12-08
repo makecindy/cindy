@@ -6,8 +6,9 @@ import { startBotReadStateSync as startLocalReadSync, getBotReadStateSyncStatus 
 export { getBotReadStateSyncStatus };
 
 
-export function acknowledgeGroupFailure(key: string, at: number): void {
-  reportToHost({ mark: { [key]: at } });
+export async function acknowledgeGroupFailure(key: string, at: number): Promise<boolean> {
+  const state = await reportToHost({ mark: { [key]: at } });
+  return ((state?.acknowledgedPositions ?? state?.positions)?.[key] ?? 0) >= at;
 }
 
 type HostReadState = { ownerId: string | null; positions: Record<string, number>; acknowledgedPositions?: Record<string, number> };
@@ -25,12 +26,17 @@ function applyHostState(state: HostReadState | undefined): void {
     if (Number.isSafeInteger(at) && at > 0) botReadStateProjection.ack(localBotReadIdentity(key), at);
   }
 }
-function reportToHost(body: { mark?: Record<string, number>; seed?: Record<string, number> }): void {
+async function reportToHost(body: { mark?: Record<string, number>; seed?: Record<string, number> }): Promise<HostReadState | undefined> {
   const api = hostApi(); const requestOwner = getDataOwnerGeneration();
   if (!api || !requestOwner.dataOwnerId) return;
-  void api.update({ ownerId: requestOwner.dataOwnerId, ...body }).then(state => {
-    if (isDataOwnerGenerationCurrent(requestOwner)) applyHostState(state);
-  }, () => undefined);
+  try {
+    const state = await api.update({ ownerId: requestOwner.dataOwnerId, ...body });
+    if (!isDataOwnerGenerationCurrent(requestOwner) || state?.ownerId !== requestOwner.dataOwnerId) return;
+    applyHostState(state);
+    return state;
+  } catch {
+    return undefined;
+  }
 }
 function reportSeedsToHost(ids: readonly string[]): void {
   if (getBotReadStateSyncStatus().phase !== 'ready') return;

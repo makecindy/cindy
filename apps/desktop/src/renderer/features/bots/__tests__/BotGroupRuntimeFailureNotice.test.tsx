@@ -6,7 +6,7 @@ import { BotGroupCapabilityNotice } from '../BotGroupCapabilityNotice';
 import { BotGroupRuntimeFailureNotice } from '../BotGroupRuntimeFailureNotice';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
-vi.mock('../botReadState', () => ({ acknowledgeGroupFailure: vi.fn() }));
+vi.mock('../botReadState', () => ({ acknowledgeGroupFailure: vi.fn(async () => true) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, params?: { name?: string }) => {
   const code = key.split('.').at(-1)!;
   const values = key.includes('.capability.') ? zhCN.bots.groupChat.notice.capability
@@ -56,6 +56,35 @@ describe('group failure notice', () => {
     expect(container.textContent).toContain('伙伴的所属成员');
     expect(container.textContent).toContain('网络是否连接');
     expect(container.textContent).not.toMatch(/已离线|已关机|其他可用模型/);
+  });
+  it('retries a failed read on the next viewing and coalesces pending and completed writes', async () => {
+    const report = vi.mocked(acknowledgeGroupFailure).mockReset().mockResolvedValue(true).mockResolvedValueOnce(false);
+    let observe!: (entries: Partial<IntersectionObserverEntry>[]) => void;
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: typeof observe) { observe = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    onTestFinished(() => { focus.mockRestore(); vi.unstubAllGlobals(); });
+    const view = render(<BotGroupRuntimeFailureNotice name="Nova" code="RUNTIME_TIMEOUT"
+      groupId="g1" noticeId="execution-failure:e1:2" updatedAt={300} />);
+    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
+    fireEvent.focus(window);
+    expect(report).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    observe([{ isIntersecting: false, intersectionRatio: 0 }]);
+    fireEvent.focus(window);
+    expect(report).toHaveBeenCalledTimes(1);
+    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(report).toHaveBeenLastCalledWith('thread:failure.g1.e1.2', 300);
+    await Promise.resolve();
+    fireEvent.focus(window);
+    expect(report).toHaveBeenCalledTimes(2);
+    view.unmount();
+    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
+    expect(report).toHaveBeenCalledTimes(2);
   });
   it.each([undefined, 'future-reason'])('keeps the generic timeout for older or unknown reasons: %s', reason => {
     const { container } = render(<BotGroupRuntimeFailureNotice name="A" code="RUNTIME_TIMEOUT" reason={reason} />);
