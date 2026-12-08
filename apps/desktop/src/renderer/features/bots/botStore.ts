@@ -598,6 +598,7 @@ export function normalizeDbProfile(value: unknown): BotProfile | null {
         ? []
         : legacyTools;
   return {
+    ...(item.shadowedForLocalNameCheck === true ? { shadowedForLocalNameCheck: true } : {}),
     invitation: botInvitationProgress(item.invitation),
     id: item.id,
     name: item.name,

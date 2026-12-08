@@ -7,6 +7,7 @@ import {
   BotModelSelectionRequiredError,
   duplicateBotProfile,
   getBotProfiles,
+  normalizeDbProfile,
   removeBotProfile,
   setCanonicalBotSession,
   setBotHidden,
@@ -119,6 +120,22 @@ describe('bot profile store', () => {
 
   afterEach(() => {
     for (const id of createdIds.splice(0)) removeBotProfile(id);
+  });
+
+  it('preserves the local shadow marker used by name preflight', () => {
+    const shadowed = normalizeDbProfile({
+      id: 'shadowed-profile',
+      name: 'Shared name',
+      shadowedForLocalNameCheck: true,
+    });
+    const ordinary = normalizeDbProfile({
+      id: 'ordinary-profile',
+      name: 'Shared name',
+      shadowedForLocalNameCheck: false,
+    });
+
+    expect(shadowed?.shadowedForLocalNameCheck).toBe(true);
+    expect(ordinary?.shadowedForLocalNameCheck).toBeUndefined();
   });
 
   it('creates a Bot profile without a fake Session projection', () => {
