@@ -1503,6 +1503,7 @@
     "openPermissionInNewWindow": "In neuem Fenster öffnen"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Die Höchstzahl gleichzeitig laufender Terminals ist erreicht. Schließe ein laufendes Terminal und versuche es erneut.",
     "taskActionSourceControlOff": "Die Fernsteuerung ist auf dem Computer deaktiviert, auf dem diese Aktion gestartet wurde. Öffne die Zielaufgabe und führe die Aktion dort aus.",
     "DEVICE_LINK_STANDBY": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
     "DEVICE_LINK_NOT_CONNECTED": "Die Remote-Verbindung ist nicht bereit. Prüfe dein Netzwerk und versuche es erneut.",
@@ -12583,6 +12584,7 @@
       "processExited": "Prozess beendet (Code {{code}})",
       "processKilled": "Prozess abgebrochen (Signal {{signal}})",
       "restart": "Neu starten",
+      "capacityReached": "Das Limit für gleichzeitig laufende Terminals ist erreicht. Schließe ein laufendes Terminal und versuche es erneut.",
       "shellNotFound": "Shell nicht gefunden: {{detail}}",
       "spawnFailed": "Terminal konnte nicht gestartet werden: {{detail}}",
       "restoreFailed": "Terminalausgabe konnte nicht wiederhergestellt werden.",
@@ -19606,7 +19608,19 @@
       "costHint": "Ein größeres Fenster fasst mehr Inhalt und kann mehr kosten.",
       "technical": "Technische Details",
       "auto": "Automatische Komprimierung",
-      "autoHelp": "Codex komprimiert den Kontext automatisch, wenn die Komprimierungsschwelle fast erreicht ist."
+      "autoHelp": "Codex komprimiert den Kontext automatisch, wenn die Komprimierungsschwelle fast erreicht ist.",
+      "breakdownTitle": "Aufschlüsselung",
+      "breakdownEstimated": "Geschätzt",
+      "breakdownTopItems": "Hauptbestandteile",
+      "breakdownNote": "Kategoriewerte und Top-Einträge werden anhand des lokalen Verlaufs geschätzt. Die Gesamttokenanzahl wird von der Modell-Laufzeit gemeldet.",
+      "breakdownCategoryUser": "Benutzer",
+      "breakdownCategoryAssistant": "Assistent",
+      "breakdownCategoryTools": "Werkzeuge",
+      "breakdownCategoryMedia": "Medien",
+      "breakdownCategoryUnattributed": "Nicht zugeordnet",
+      "breakdownTruncatedBadge": "Gekürzt",
+      "breakdownTruncatedNote": "Einige gespeicherte Tool-Ausgaben wurden gekürzt und sind teilweise geschätzt; die verbleibende Laufzeitnutzung wird unter Nicht zugeordnet aufgeführt.",
+      "breakdownJumpHint": "Zur Nachricht im Chat springen"
     },
     "contextWindowBudget": {
       "menuTitle": "Kontextfenster der Aufgabe",

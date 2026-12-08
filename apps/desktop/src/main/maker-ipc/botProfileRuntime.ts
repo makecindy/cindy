@@ -1,4 +1,5 @@
 import {
+  effectiveBotLanePermissionMode,
   groupLaneGuestPolicy,
   groupLaneUsesChatWorkspace,
   isReadOnlyProjectGroupLane,
@@ -527,6 +528,7 @@ export async function hydrateBotProfileRuntime(
     toolCapabilityVersion: 1, memory: false, userContextSource: '', skills: [], skillMode: 'allowlist',
     mcpServers: [], mcpMode: 'allowlist', toolsets: [], toolsetMode: 'allowlist',
   } : rawCapabilities);
+  opts.permissionMode = effectiveBotLanePermissionMode(opts.permissionMode, row.role, row.routeKey);
   if (chatOnly) {
     opts.extraDirs = [];
     opts.writableDirs = [];
@@ -534,13 +536,10 @@ export async function hydrateBotProfileRuntime(
     opts.makerMemoryScopeKey = undefined;
   } else if (readOnlyProject) {
     opts.readOnlyTools = true;
-    opts.permissionMode = 'ask';
     opts.extraDirs = [];
     opts.writableDirs = [];
     opts.makerMemoryIndexSnapshot = '';
     opts.makerMemoryScopeKey = undefined;
-  } else if (guestPolicy === 'auto' && opts.permissionMode === 'bypassPermissions') {
-    opts.permissionMode = 'auto';
   }
   const configuredSkills = Array.isArray(config.skills)
     ? config.skills.filter((item): item is string => typeof item === 'string')

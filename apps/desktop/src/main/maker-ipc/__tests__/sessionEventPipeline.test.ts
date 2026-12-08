@@ -2915,6 +2915,44 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
+  it('persists quoted ACP usage as the task estimate without counting unquoted prompts as spend', async () => {
+    const h = harness(undefined, 'acp');
+    const usage = { inputTokens: 10_000, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
+    const receipt = event('done', {
+      type: 'acp/prompt_end',
+      usage: { ...usage, inputTokens: 30_000 },
+      usageParts: [
+        { usage, usageModel: 'unquoted' },
+        { usage, usageModel: 'gemini-4-neon', usagePrice: { currency: 'USD', inputPerMtok: 2 } },
+        { usage, usageModel: 'second', usagePrice: { currency: 'CNY', inputPerMtok: 7 } },
+      ],
+    }, { sessionTurnGeneration: 1 });
+    try {
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-assistant-row');
+      h.emit(receipt);
+      h.emit(receipt);
+      await microtasks();
+
+      const usd = expect.objectContaining({ amount: 0.02, currency: 'USD', kind: 'value-estimate' });
+      const cny = expect.objectContaining({ amount: expect.closeTo(0.07), currency: 'CNY', kind: 'value-estimate' });
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'task',
+        clientId: 'acp-assistant-row',
+        money: usd,
+        estimatedAmounts: [usd, cny],
+        requireMessage: true,
+        turnUsageDetails: expect.objectContaining({ inputTokens: 30_000, totalTokens: 30_000 }),
+      }));
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(3);
+      expect(effects.fn('recordSessionTurnSpend')).not.toHaveBeenCalled();
+      expect(effects.fn('recordTurnUsageOnMessage')).not.toHaveBeenCalledWith(expect.objectContaining({
+        turnUsageDetails: expect.objectContaining({ totalTokens: 30_000 }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
   const tokens = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 };
   const segment = { ...tokens, model: 'test-model', priceVariant: 'standard' };
   function usage(source: 'codex' | 'pi') {
@@ -5202,4 +5240,19 @@ describe('fallback turn-start git snapshots', () => {
       await h.dispose();
     }
   });
+});
+
+it('reports only a top-level product safety refusal to the teammate receipt handler', async () => {
+  const h = harness(undefined, 'acp');
+  const notify = vi.fn(async () => {});
+  Object.assign(h.dependencies, { onTeammateTaskRefused: notify });
+  const data = { reason: 'provider-safety-refusal', message: 'Synthetic stop', isTerminal: true };
+  try {
+    h.emit(event('error', { ...data, reason: 'turn-failed' }));
+    h.emit(event('error', { ...data, isTerminal: false }));
+    h.emit(event('error', data, { turnScope: 'background' }));
+    expect(notify).not.toHaveBeenCalled();
+    h.emit(event('error', data));
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({sessionId:'task', instanceId:h.session.instanceId}));
+  } finally { await h.dispose(); }
 });

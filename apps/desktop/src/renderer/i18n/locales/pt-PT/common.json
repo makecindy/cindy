@@ -1522,6 +1522,7 @@
     "openPermissionInNewWindow": "Abrir noutra janela"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Foi atingido o limite de terminais em execução. Feche um terminal em execução e tente novamente.",
     "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
     "DEVICE_LINK_NOT_CONNECTED": "A ligação remota não está pronta. Verifique a sua rede e tente novamente.",
@@ -12686,6 +12687,7 @@
       "processExited": "O processo terminou (código {{code}})",
       "processKilled": "O processo foi terminado (sinal {{signal}})",
       "restart": "Reiniciar",
+      "capacityReached": "Foi atingido o limite de terminais em execução. Feche um terminal em execução e tente novamente.",
       "shellNotFound": "Shell não encontrada: {{detail}}",
       "spawnFailed": "Falha ao iniciar o terminal: {{detail}}",
       "restoreFailed": "Não foi possível restaurar a saída do terminal.",
@@ -19809,7 +19811,19 @@
       "costHint": "Uma janela maior contém mais conteúdo e pode custar mais.",
       "technical": "Detalhes técnicos",
       "auto": "Compactação automática",
-      "autoHelp": "O Codex compacta automaticamente o contexto perto do limiar de compactação."
+      "autoHelp": "O Codex compacta automaticamente o contexto perto do limiar de compactação.",
+      "breakdownTitle": "Distribuição",
+      "breakdownEstimated": "Estimado",
+      "breakdownTopItems": "Principais itens",
+      "breakdownNote": "Os valores por categoria e os principais itens são estimados a partir do histórico local. O total de tokens é comunicado pelo runtime do modelo.",
+      "breakdownCategoryUser": "Utilizador",
+      "breakdownCategoryAssistant": "Assistente",
+      "breakdownCategoryTools": "Ferramentas",
+      "breakdownCategoryMedia": "Multimédia",
+      "breakdownCategoryUnattributed": "Não atribuído",
+      "breakdownTruncatedBadge": "Truncado",
+      "breakdownTruncatedNote": "Algumas saídas de ferramentas guardadas foram truncadas e são estimadas parcialmente; o uso restante em execução é apresentado em Não atribuído.",
+      "breakdownJumpHint": "Ir para a mensagem no chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Janela de contexto da tarefa",

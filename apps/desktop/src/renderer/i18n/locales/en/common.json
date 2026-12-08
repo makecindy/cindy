@@ -1503,6 +1503,7 @@
     "openPermissionInNewWindow": "Open in a new window"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "The limit for running terminals has been reached. Close a running terminal and try again.",
     "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
     "DEVICE_LINK_STANDBY": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
     "DEVICE_LINK_NOT_CONNECTED": "Remote connection is not ready. Check your network and try again.",
@@ -12582,6 +12583,7 @@
       "processExited": "Process exited (code {{code}})",
       "processKilled": "Process killed (signal {{signal}})",
       "restart": "Restart",
+      "capacityReached": "The limit for running terminals has been reached. Close one running terminal and try again.",
       "shellNotFound": "Shell not found: {{detail}}",
       "spawnFailed": "Failed to start terminal: {{detail}}",
       "restoreFailed": "Couldn’t restore terminal output.",
@@ -19604,7 +19606,19 @@
       "costHint": "A larger window holds more content and may cost more.",
       "technical": "Technical details",
       "auto": "Automatic compaction",
-      "autoHelp": "Codex automatically compacts context near its compaction threshold."
+      "autoHelp": "Codex automatically compacts context near its compaction threshold.",
+      "breakdownTitle": "Breakdown",
+      "breakdownEstimated": "Estimated",
+      "breakdownTopItems": "Top Items",
+      "breakdownNote": "Categories and top items are estimated from local history. Total tokens are reported by the model runtime.",
+      "breakdownCategoryUser": "User",
+      "breakdownCategoryAssistant": "Assistant",
+      "breakdownCategoryTools": "Tools",
+      "breakdownCategoryMedia": "Media",
+      "breakdownCategoryUnattributed": "Unattributed",
+      "breakdownTruncatedBadge": "Truncated",
+      "breakdownTruncatedNote": "Some persisted tool outputs were truncated and are partially estimated; remaining runtime usage is shown under Unattributed.",
+      "breakdownJumpHint": "Jump to message in chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Task context window",

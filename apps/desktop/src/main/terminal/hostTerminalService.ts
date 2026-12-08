@@ -49,7 +49,7 @@ interface ScopeEntry {
 const MAX_CONCURRENT_JOBS_PER_OWNER = 10;
 const MAX_SETTLED_JOBS_PER_OWNER = 100;
 
-class TerminalJobLimitError extends Error {
+export class TerminalJobLimitError extends Error {
   readonly limit = MAX_CONCURRENT_JOBS_PER_OWNER;
   constructor(readonly current: number) { super('TERMINAL_JOB_LIMIT'); }
 }

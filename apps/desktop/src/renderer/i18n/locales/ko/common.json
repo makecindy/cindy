@@ -1490,6 +1490,7 @@
     "openPermissionInNewWindow": "새 윈도우에서 열기"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "동시에 실행할 수 있는 터미널 수에 도달했습니다. 실행 중인 터미널 하나를 닫고 다시 시도하세요.",
     "taskActionSourceControlOff": "이 작업을 시작한 컴퓨터에서 원격 제어가 꺼져 있습니다. 대상 작업을 열고 거기에서 직접 조작하세요.",
     "DEVICE_LINK_STANDBY": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
     "DEVICE_LINK_NOT_CONNECTED": "원격 연결이 아직 준비되지 않았습니다. 네트워크를 확인한 후 다시 시도해 주세요.",
@@ -12520,6 +12521,7 @@
       "processExited": "프로세스가 종료되었습니다 (코드 {{code}})",
       "processKilled": "프로세스가 강제 종료되었습니다 (신호 {{signal}})",
       "restart": "다시 시작",
+      "capacityReached": "실행 중인 터미널 수가 한도에 도달했습니다. 실행 중인 터미널을 하나 닫고 다시 시도하세요.",
       "shellNotFound": "셸을 찾을 수 없습니다: {{detail}}",
       "spawnFailed": "터미널을 시작할 수 없습니다: {{detail}}",
       "restoreFailed": "터미널 출력을 복원하지 못했습니다.",
@@ -19503,7 +19505,19 @@
       "costHint": "큰 창은 더 많은 내용을 담지만 비용이 늘어날 수 있습니다.",
       "technical": "상세 정보",
       "auto": "자동 압축",
-      "autoHelp": "Codex는 압축 임계값에 가까워지면 컨텍스트를 자동으로 정리합니다."
+      "autoHelp": "Codex는 압축 임계값에 가까워지면 컨텍스트를 자동으로 정리합니다.",
+      "breakdownTitle": "컨텍스트 구성",
+      "breakdownEstimated": "추정치",
+      "breakdownTopItems": "주요 항목",
+      "breakdownNote": "카테고리 및 상위 항목 수치는 로컬 대화 기록을 바탕으로 추정한 값이며, 전체 토큰 수는 모델 런타임 보고 기준입니다.",
+      "breakdownCategoryUser": "사용자",
+      "breakdownCategoryAssistant": "어시스턴트",
+      "breakdownCategoryTools": "도구",
+      "breakdownCategoryMedia": "미디어",
+      "breakdownCategoryUnattributed": "미분류",
+      "breakdownTruncatedBadge": "잘림",
+      "breakdownTruncatedNote": "일부 도구 출력이 저장 시 잘려 보존된 부분만으로 추정되었습니다. 미포함 사용량은 '미분류'에 반영됩니다.",
+      "breakdownJumpHint": "채팅 내 해당 메시지로 이동"
     },
     "contextWindowBudget": {
       "menuTitle": "이 작업의 컨텍스트 창",

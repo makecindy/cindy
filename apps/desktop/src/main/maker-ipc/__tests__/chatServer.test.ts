@@ -1,4 +1,5 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
+import { RichAnswerStream, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -3559,14 +3560,79 @@ describe('Chat Server result delivery and refresh', () => {
     ['upload', Object.assign(new Error('denied'), { code: 'EACCES', syscall: 'open' })],
     ['upload', new ChatResponseError('UPLOAD_QUOTA', 413)],
     ['upload', Object.assign(new Error('MEDIA_UPLOAD_FAILED'), { status: 400 })],
+    ['upload', Object.assign(new Error('MEDIA_UPLOAD_FAILED'), { status: 403 })],
     ['upload', Object.assign(new TypeError('invalid URL'), { code: 'ERR_INVALID_URL' })],
-  ] as const)('settles permanent image refusal at %s: %s', async (phase, error) => {
+  ] as const)('delivers completed text when a permanent image refusal occurs at %s: %s', async (phase, error) => {
     replyImages.mockResolvedValue({ text: 'image', attachments: [replyImage] });
     if (phase === 'prepare') replyImages.mockRejectedValue(error); else fixture.upload.mockRejectedValue(error);
-    await start(); await service.settleLaneTurn(terminal);
+    await start(); await service.settleLaneTurn({ ...terminal, resultText: 'Reply with ![image](cindy-media://blobs/a.png)' });
     const failures = () => fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
-    expect(failures()).toHaveLength(1); expect(deliveries()).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(16000); expect(failures()).toHaveLength(1); expect(deps.dispatch).toHaveBeenCalledOnce();
+    expect(failures()).toHaveLength(0); expect(deliveries()).toHaveLength(1);
+    expect(deliveries()[0][2].content[0].text).not.toContain('cindy-media://');
+    await vi.advanceTimersByTimeAsync(16000); expect(deliveries()).toHaveLength(1); expect(deps.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('strips private Markdown and component image sources when file preparation falls back to the original reply', async () => {
+    replyFiles.prepare.mockRejectedValueOnce(new Error('ATTACHMENT_UNAVAILABLE'));
+    const resultText = 'Report ready. See ![Diagram](file://fake-user:fake-pass@localhost/image.png), '
+      + '![Draft](sandbox:/fake/private.png), ![Share](//fake-server/share.png) and ![Web](https://example.test/web.png).\n```cindy-ui\n'
+      + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'image', kind: 'image',
+        props: { src: 'file:///fake/component.png', alt: 'Component' } }) + '\n```';
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    expect(deliveries()).toHaveLength(1);
+    const text = deliveries()[0][2].content[0].text;
+    expect(text).toContain('Report ready. See Diagram, Draft, Share and ![Web](https://example.test/web.png).');
+    expect(text).toContain('Component');
+    expect(text).not.toContain('file:');
+    expect(text).not.toContain('fake-pass');
+  });
+
+  it('caps group delivery between rich operations and keeps truncated controls inactive', async () => {
+    const first = JSON.stringify({ seq: 1, op: 'create', id: 'send', kind: 'button', props: { send: 'Confirm' } });
+    const last = JSON.stringify({ seq: 2, op: 'create', id: 'partial', kind: 'text', props: { text: 'ending'.repeat(500) } });
+    const leadingText = 'a'.repeat(15_500) + '\n';
+    const resultText = leadingText + '```cindy-ui\n' + first + '\n' + last + '\n```';
+    replyImages.mockResolvedValue({ text: resultText, attachments: [] });
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    const text = deliveries()[0][2].content[0].text;
+    expect(text).toBe(leadingText + '```cindy-ui\n' + first + '\n?');
+    const part = splitRichAnswer(text).find(part => part.kind === 'rich')!;
+    const doc = new RichAnswerStream().update(part.source, true);
+    expect(doc.issues).toBeGreaterThan(0);
+    expect([...doc.nodes.keys()]).toEqual(['send']);
+  });
+
+  it.each([
+    ['```cindy-ui ', ' ```', 1],
+    ['~~~cindy-ui\n', '\r\n~~~', 1],
+    ['```cindy-ui ', ' ```', 2],
+  ])('delivers the complete rich body when only its closing fence crosses the cap (%j, %j, seq %d)', async (startFence, endFence, seq) => {
+    const content = { text: '' };
+    const operation = { seq, op: 'create', id: 'answer', kind: 'text', props: content };
+    content.text = 'a'.repeat(16_000 - startFence.length - JSON.stringify(operation).length);
+    const completeBody = startFence + JSON.stringify(operation);
+    const resultText = completeBody + endFence + '\n';
+    replyImages.mockResolvedValue({ text: resultText, attachments: [] });
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    const text = deliveries()[0][2].content[0].text;
+    const part = splitRichAnswer(text).find(part => part.kind === 'rich')!;
+    const doc = new RichAnswerStream().update(part.source, true);
+    expect(text).toBe(completeBody);
+    expect(text).toHaveLength(16_000);
+    expect(doc.issues).toBe(seq - 1);
+    expect(doc.nodes.get('answer')?.props.text).toBe(content.text);
+  });
+
+  it('drops an inline operation when its JSON crosses the reply cap', async () => {
+    const leadingText = 'Here is the summary.\n';
+    const operation = { seq: 1, op: 'create', id: 'answer', kind: 'text', props: { text: 'a'.repeat(16_000) } };
+    const resultText = leadingText + '```cindy-ui ' + JSON.stringify(operation) + ' ```';
+    await start();
+    await service.settleLaneTurn({ ...terminal, resultText });
+    expect(deliveries()[0][2].content[0].text).toBe(leadingText);
   });
 
   it.each([undefined, 30_000, 120_000])('waits for PUT 429 cooldown %s before retrying the same reply', async delay => {
@@ -3704,17 +3770,25 @@ describe('Chat Server result delivery and refresh', () => {
     expect(received.size).toBe(bytes.length);
   });
 
-  it('keeps the relative image label and surrounding text in a chat-only lane', async () => {
+  it('delivers completed text with stripped file and image links in a chat-only lane without reading disk', async () => {
     replyScope.snapshot = null;
     vi.mocked(deps.ensureLane).mockResolvedValue({ ok: true, sessionId: 'lane', workingDir: os.tmpdir() });
-    replyFiles.prepare.mockImplementation((text, id, check, fallback, omit, dir) =>
-      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, omit, dir));
+    replyFiles.prepare.mockImplementation((text, id, check, fallback, allow, dir) =>
+      realReplyFiles.prepareChatReplyFiles(text, id!, check!, fallback, allow, dir));
     replyImages.mockImplementation((await vi.importActual<typeof import('../chatServerReplyImages.js')>('../chatServerReplyImages.js')).prepareChatReplyImages);
-    await start();
-    await service.settleLaneTurn({ ...terminal, resultText: 'Before ![picture](secret.jpg) after' });
-    const content = deliveries()[0]?.[2].content;
-    expect(content).toContainEqual({ type: 'text', text: 'Before picture after' });
-    expect(content).not.toContainEqual(expect.objectContaining({ type: 'media' }));
+    const open = vi.spyOn((await import('node:fs/promises')).default, 'open');
+    try {
+      await start();
+      await service.settleLaneTurn({
+        ...terminal,
+        resultText: 'Check [README.md](./README.md), [settlement](apps/desktop/src/main/maker-ipc/chatExecutionSettlement.ts#L183), and ![picture](secret.jpg) done.',
+      });
+      const content = deliveries()[0]?.[2].content;
+      expect(content).toContainEqual({ type: 'text', text: 'Check README.md, settlement, and picture done.' });
+      expect(content).not.toContainEqual(expect.objectContaining({ type: 'media' }));
+      expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
+      expect(open).not.toHaveBeenCalled();
+    } finally { open.mockRestore(); }
   });
 
   it.each(['component', 'file', 'revoked'] as const)('checks delivery of a playable MP4 (%s)', async form => {
@@ -3851,23 +3925,31 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deps.dispatch).toHaveBeenCalledOnce();
   });
 
-  it('refuses mixed attachments exceeding the shared twenty-file limit before upload', async () => {
-    replyFiles.prepare.mockResolvedValue({ text: 'Report', attachments: [{ id: 'pdf' }] });
+  it('caps mixed attachments at twenty and still delivers completed text with notice', async () => {
+    replyFiles.prepare.mockResolvedValue({ text: 'Report', attachments: [{ id: 'pdf', name: 'report.pdf' }] });
     replyImages.mockResolvedValue({ text: 'Images', attachments: Array.from({ length: 20 }, (_, i) => ({ ...replyImage, id: `image-${i}` })) });
+    fixture.upload.mockImplementation(async (_room, _source, attachments) =>
+      attachments.map(file => ({ type: 'media', mediaId: file.id })));
     await startFileReply();
     const uploads = fixture.upload.mock.calls.length;
     await service.settleLaneTurn({ ...terminal, resultText: 'Images and PDF' });
-    expect(fixture.upload.mock.calls.length).toBe(uploads);
-    expect(deliveries()).toHaveLength(0);
-    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(1);
+    expect(fixture.upload.mock.calls.length).toBe(uploads + 1);
+    expect(fixture.upload.mock.lastCall?.[2]).toHaveLength(20);
+    expect(deliveries()).toHaveLength(1);
+    expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesUnavailable'));
+    expect(deliveries()[0][2].content[0].text).toContain('Images');
+    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
   });
 
-  it('fails a refused reply file instead of publishing a successful local path', async () => {
+  it('delivers sanitized completed text instead of failing when reply file preparation refuses', async () => {
     replyFiles.prepare.mockRejectedValue(new Error('ATTACHMENT_UNAVAILABLE'));
     await startFileReply();
-    await service.settleLaneTurn({ ...terminal, resultText: '[Report](./report.pdf)' });
-    expect(deliveries()).toHaveLength(0);
-    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(1);
+    await service.settleLaneTurn({ ...terminal, resultText: 'See [Report](./report.pdf) now.' });
+    expect(deliveries()).toHaveLength(1);
+    expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesUnavailable'));
+    expect(deliveries()[0][2].content[0].text).toContain('See Report now.');
+    expect(deliveries()[0][2].content[0].text).not.toContain('./report.pdf');
+    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
   });
 
   it.each(['plain', 'mixed', 'persisted', 'thread', 'retry', 'revoked', 'owner-changed', 'expired'] as const)
@@ -3958,13 +4040,15 @@ describe('Chat Server result delivery and refresh', () => {
     }
   });
 
-  it.each([400, 413, 415, 422])('reports a file rejected by the media service (%s)', async status => {
+  it.each([400, 413, 415, 422])('delivers completed text when the media service permanently rejects a file (%s)', async status => {
     replyFiles.prepare.mockResolvedValue({ text: 'Report', attachments: [{ id: 'pdf', name: 'report.pdf' }] });
     fixture.upload.mockRejectedValueOnce(new ChatResponseError('FILE_REFUSED', status));
     await startFileReply();
     await service.settleLaneTurn({ ...terminal, resultText: '[Report](./report.pdf)' });
-    expect(deliveries()).toHaveLength(0);
-    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(1);
+    expect(deliveries()).toHaveLength(1);
+    expect(deliveries()[0][2].content[0].text).toContain(t('bots.groupChat.assistant.filesUnavailable'));
+    expect(deliveries()[0][2].content[0].text).toContain('Report');
+    expect(fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail')).toHaveLength(0);
   });
 
   it('retries a transient file upload without preparing files or running the Agent again', async () => {
@@ -4706,6 +4790,35 @@ describe('Chat Server result delivery and refresh', () => {
       const [delivery] = deliveries();
       expect(delivery[2].content).toEqual([{ type: 'text', text: 'My view.' }, processRecord]);
       expect(delivery[2]).not.toHaveProperty('continueDiscussion');
+    });
+
+    it('retains the rich fence after the prefix for a reply to several messages', async () => {
+      const planId = '80000000-0000-4000-8000-000000000001';
+      const source = message(execution.source_message_id, 'Write a report');
+      const noteId = '50000000-0000-4000-8000-000000000012';
+      const note = message(noteId, 'Add the conclusion', { seq: '2' });
+      const plan = { id: planId, revision: 1, source_message_id: source.id, organizer_id: botId,
+        creator_id: selfId, note_message_ids: [noteId], status: 'running', current_step: 0, kind: 'talk',
+        steps: [{ position: 0, botId, botName: 'Bot', task: 'report', status: 'running' }] };
+      singleSpeaker(route => {
+        if (route === '/executions/claim' && !claimed) {
+          claimed = true;
+          return { body: { execution: { ...execution, context_seq: '2', access_mode: 'owner', plan_id: planId, plan_step: 0 } } };
+        }
+        if (route.includes('/plans?ids=')) return { body: [plan] };
+        if (route.includes('/messages?all=true')) return { body: [note, source] };
+        if (route.endsWith('/messages/' + source.id)) return { body: source };
+        if (route.endsWith('/messages/' + note.id)) return { body: note };
+        return undefined;
+      });
+      const operation = JSON.stringify({ seq: 1, op: 'create', id: 'answer', kind: 'text', props: { text: 'Conclusion' } });
+      const resultText = '```cindy-ui ' + operation + ' ```';
+      await start();
+      await service.settleLaneTurn({ ...terminal, resultText });
+      const blocks = deliveries()[0][2].content;
+      expect(groupChatContract.readBotGroupQuote(blocks)?.messageId).toBe(noteId);
+      const text = blocks.find((block: { type: string }) => block.type === 'text').text;
+      expect(splitRichAnswer(text).find(part => part.kind === 'rich')?.source).toBe(operation);
     });
 
     it.each(['talk', 'work'] as const)('gives a %s step the context of its kind', async (kind) => {

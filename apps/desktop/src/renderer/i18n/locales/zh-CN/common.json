@@ -1490,6 +1490,7 @@
     "openPermissionInNewWindow": "在新窗口打开"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "同时运行的终端数已达上限。请关闭一个运行中的终端后重试。",
     "taskActionSourceControlOff": "发起操作的电脑关闭了远程控制。请打开目标任务，直接在任务里操作。",
     "DEVICE_LINK_STANDBY": "本机另一 Cindy 实例正在使用远程连接。关闭它后，本实例会自动接管。",
     "DEVICE_LINK_NOT_CONNECTED": "远程连接尚未就绪，请检查网络后重试。",
@@ -12520,6 +12521,7 @@
       "processExited": "进程已退出（退出码 {{code}}）",
       "processKilled": "进程已终止（信号 {{signal}}）",
       "restart": "重启",
+      "capacityReached": "正在运行的终端已达上限。关闭一个正在运行的终端后重试。",
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "无法启动终端：{{detail}}",
       "restoreFailed": "未能恢复终端输出。",
@@ -19503,7 +19505,19 @@
       "costHint": "更大的窗口能容纳更多内容，也可能增加费用。",
       "technical": "技术详情",
       "auto": "自动压缩",
-      "autoHelp": "Codex 会在接近压缩阈值时自动压缩上下文。"
+      "autoHelp": "Codex 会在接近压缩阈值时自动压缩上下文。",
+      "breakdownTitle": "上下文分布",
+      "breakdownEstimated": "估算值",
+      "breakdownTopItems": "主要占用项",
+      "breakdownNote": "分类与主要占用项用量由本地对话历史估算得出，总 Token 数以模型运行时返回为准。",
+      "breakdownCategoryUser": "用户",
+      "breakdownCategoryAssistant": "助手",
+      "breakdownCategoryTools": "工具",
+      "breakdownCategoryMedia": "媒体",
+      "breakdownCategoryUnattributed": "未归因",
+      "breakdownTruncatedBadge": "已截断",
+      "breakdownTruncatedNote": "部分工具输出在落库时已截断，仅按已保存片段估算；未计入部分归入「未归因」。",
+      "breakdownJumpHint": "定位到对话中的对应消息"
     },
     "contextWindowBudget": {
       "menuTitle": "任务上下文窗口",

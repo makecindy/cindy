@@ -1503,6 +1503,7 @@
     "openPermissionInNewWindow": "Buka di jendela baru"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "Jumlah terminal yang berjalan telah mencapai batas. Tutup salah satu terminal yang sedang berjalan, lalu coba lagi.",
     "taskActionSourceControlOff": "Kontrol jarak jauh mati di komputer yang memulai aksi ini. Untuk melanjutkan, buka tugas tujuan dan lakukan aksi di sana.",
     "DEVICE_LINK_STANDBY": "Instans Cindy lain di komputer ini sedang memakai koneksi jarak jauh. Tutup instans itu, lalu instans ini mengambil alih otomatis.",
     "DEVICE_LINK_NOT_CONNECTED": "Koneksi jarak jauh belum siap. Periksa jaringan Anda lalu coba lagi.",
@@ -12567,6 +12568,7 @@
       "processExited": "Proses berhenti (kode {{code}})",
       "processKilled": "Proses dihentikan (sinyal {{signal}})",
       "restart": "Mulai ulang",
+      "capacityReached": "Batas terminal yang berjalan telah tercapai. Tutup salah satu terminal yang berjalan, lalu coba lagi.",
       "shellNotFound": "Shell tidak ditemukan: {{detail}}",
       "spawnFailed": "Gagal memulai terminal: {{detail}}",
       "restoreFailed": "Tidak dapat memulihkan keluaran terminal.",
@@ -19589,7 +19591,19 @@
       "costHint": "Jendela yang lebih besar menampung lebih banyak isi, dan bisa menambah biaya.",
       "technical": "Detail teknis",
       "auto": "Pemadatan otomatis",
-      "autoHelp": "Codex memadatkan konteks otomatis saat mendekati ambang pemadatan."
+      "autoHelp": "Codex memadatkan konteks otomatis saat mendekati ambang pemadatan.",
+      "breakdownTitle": "Rincian konteks",
+      "breakdownEstimated": "Estimasi lokal",
+      "breakdownTopItems": "Item terbesar",
+      "breakdownNote": "Rincian kategori diestimasi dari riwayat percakapan lokal. Total token berasal dari runtime model.",
+      "breakdownCategoryUser": "Pengguna",
+      "breakdownCategoryAssistant": "Asisten",
+      "breakdownCategoryTools": "Alat",
+      "breakdownCategoryMedia": "Media",
+      "breakdownCategoryUnattributed": "Belum teratribusi",
+      "breakdownJumpHint": "Lompat ke pesan terkait dalam percakapan",
+      "breakdownTruncatedBadge": "Terpotong",
+      "breakdownTruncatedNote": "Sebagian output alat dipotong saat disimpan sehingga hanya diestimasi sebagian; selisih runtime lainnya masuk ke Belum teratribusi."
     },
     "contextWindowBudget": {
       "menuTitle": "Jendela konteks tugas",
