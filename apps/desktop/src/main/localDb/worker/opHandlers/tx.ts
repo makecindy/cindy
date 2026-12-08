@@ -2,7 +2,7 @@ import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../proje
 import { ACTIVE_REMOTE_WORKER_PROXY_SQL, activeRemoteWorkerArchiveError } from '../../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
 import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
-import { groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
+import { effectiveBotLanePermissionMode, groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
@@ -1083,18 +1083,6 @@ function botsArchiveLifecycle(db: Database.Database, args: unknown): { sessions:
 function tableColumns(db: Database.Database, table: string): Set<string> {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   return new Set(rows.map((row) => row.name));
-}
-
-function effectiveBotLanePermissionMode(
-  canonicalMode: string,
-  role: string,
-  routeKey: string | null | undefined,
-): string {
-  if (role !== 'group') return canonicalMode;
-  const policy = groupLaneGuestPolicy(routeKey);
-  if (policy === 'ro') return 'ask';
-  if (policy === 'auto' && canonicalMode === 'bypassPermissions') return 'auto';
-  return canonicalMode;
 }
 
 function botsPersistSessionPermission(

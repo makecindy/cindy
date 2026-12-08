@@ -127,5 +127,25 @@
     "noMatches": "無相合之去向",
     "clearSearch": "清除尋文",
     "loadingDevices": "方讀機錄…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "釋指 則發",
+    "releaseToCancel": "釋指 則棄",
+    "releaseToEdit": "釋指 則修",
+    "secondsLeft": "尚可言 {{seconds}} 秒",
+    "tapToSend": "言畢，點「發」",
+    "tapLimitReached": "已滿 {{seconds}} 秒，點「發」",
+    "cancel": "棄",
+    "edit": "修",
+    "send": "發",
+    "listening": "聆聽中",
+    "preparing": "正備語音之辨…",
+    "accessibilityAction": "按住而言",
+    "notice": {
+      "notHeard": "未聞其詳，請復言之",
+      "micDenied": "須先許用麥克風",
+      "unsupported": "此器暫不能於本機辨語音",
+      "failed": "未能始聽，請復按住"
+    }
   }
 }

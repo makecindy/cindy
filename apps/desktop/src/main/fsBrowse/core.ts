@@ -39,7 +39,7 @@ export function expandHome(
   input: string,
   options?: {
     homeDir?: string;
-    pathApi?: Pick<typeof path, 'resolve' | 'isAbsolute'>;
+    pathApi?: Pick<typeof path, 'resolve' | 'isAbsolute' | 'sep'>;
   },
 ): string {
   const pathApi = options?.pathApi ?? path;

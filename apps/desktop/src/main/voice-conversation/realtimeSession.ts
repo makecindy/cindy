@@ -55,9 +55,11 @@ type Output = {
   chunks: Buffer[];
   bytes: number;
   total: number;
+  playbackEndMs: number;
   done: boolean;
   discarded: boolean;
   localOnly?: boolean;
+  nativeInterruption?: { playedMs: number; repaired?: boolean };
   text: string;
   wake?: () => void;
 };
@@ -96,6 +98,16 @@ const MAX_SYNC_ROLLING_MESSAGES = 4;
 const MAX_BUFFER = 8 * 1024 * 1024;
 const LONG_TASK_RESULT_CHARS = 600;
 const MUTE_CLOSE_SILENCE_BYTES = 44_800;
+const PING_INTERVAL_MS = 25_000;
+const MUTE_KEEPALIVE_IDLE_MS = 20_000;
+const MUTE_KEEPALIVE_MAX_MS = 5 * 60_000;
+const MUTE_KEEPALIVE_EVENT_PREFIX = 'mute_keepalive_';
+const MUTE_KEEPALIVE_MODELS = new Set([
+  'gpt-realtime-2.1',
+  'gpt-realtime-2.1-mini',
+  'gpt-realtime-2',
+  'gpt-realtime-mini',
+]);
 const OPENING_GREETING_CACHE_MAX_ENTRIES = 8;
 const OPENING_GREETING_CACHE_MIN_BYTES = 4_800;
 const OPENING_GREETING_CACHE_MAX_BYTES = 512 * 1024;
@@ -238,6 +250,7 @@ const DIAGNOSTIC_CALL_ID =
 const HANDSHAKE_BODY_MAX_BYTES = 4_096;
 const HANDSHAKE_BODY_TIMEOUT_MS = 500;
 const NORMAL_CLOSE_TIMEOUT_MS = 1_000;
+const MAX_DISABLED_TURN_TOOL_REFUSALS = 2;
 export const MAX_REALTIME_RETRY_AFTER_MS = 10_000;
 const QUOTA_ERROR_CODES = new Set([
   'quota_exceeded',
@@ -517,6 +530,8 @@ export class RealtimeVoiceSession {
   private cancelHandshakeRead?: () => void;
   private startedAt = 0;
   private muted = false;
+  private mutedSince?: number;
+  private muteKeepalive?: { lastDataAt: number; rejected?: boolean };
   private inputAudioMs = 0;
   private acceptAudioAfterMs = 0;
   private question = false;
@@ -536,6 +551,7 @@ export class RealtimeVoiceSession {
   private pendingToolChainInputId: string | null = null;
   private awaitingToolChainInputId: string | null = null;
   private toolChainDepth = 0;
+  private disabledTurnToolRefusals = 0;
   private readonly runningTools = new Set<Tool>();
   private pendingChatSync: {
     sessionTitle?: string;
@@ -631,7 +647,7 @@ export class RealtimeVoiceSession {
         message?: string;
         position?: number;
       }): Promise<VoiceSessionQueueManageResult>;
-      interrupted(itemId: string): void;
+      interrupted(itemId: string, omitFromResume?: boolean): void;
       createAudioGate?(): AudioGate | undefined;
       connect?(connection: RealtimeConnection): Promise<WebSocket>;
       onDisconnect?(info: RealtimeDisconnectInfo): boolean | void;
@@ -672,12 +688,30 @@ export class RealtimeVoiceSession {
     return false;
   }
 
+  private hasFinishedPlayback(output: Output): boolean {
+    return output.done && output.bytes === 0 && this.now() >= output.playbackEndMs;
+  }
+
   async start(): Promise<void> {
     const connectStartedAt = this.now();
     this.startedAt = connectStartedAt;
     const binding = this.deps.connection();
-    this.adapter = new RealtimeProtocolAdapter(binding.protocol);
+    const { reference } = this.deps;
+    const locale = typeof reference === 'string' ? undefined : reference.locale;
+    this.adapter = new RealtimeProtocolAdapter(binding.protocol, {
+      gatewayNative: binding.gatewayNative,
+      locale,
+    });
     this.routeDiagnostics = binding.diagnostics;
+    if (
+      binding.diagnostics?.provider === 'xd' &&
+      binding.diagnostics.credentialSource === 'gateway' &&
+      ((this.adapter.isDashScope && this.adapter.gatewayNative) ||
+        (binding.protocol === 'openai-realtime' &&
+          MUTE_KEEPALIVE_MODELS.has(this.deps.selection.modelId)))
+    ) {
+      this.muteKeepalive = { lastDataAt: performance.now() };
+    }
     try {
       this.connectionOrigin = new URL(binding.url).origin;
     } catch {
@@ -693,11 +727,15 @@ export class RealtimeVoiceSession {
     let guide = await this.deps.loadGuide?.(false);
     this.deps.assertCurrent();
     if (this.stopped) throw new Error('call_ended');
-    const { reference } = this.deps;
-    const dialBinding = withRealtimeGatewayLocale(
-      binding,
-      typeof reference === 'string' ? undefined : reference.locale,
-    );
+    const resumeTurns =
+      this.adapter.isDashScope && typeof reference !== 'string'
+        ? reference.callResumeTurns
+        : undefined;
+    const promptReference =
+      typeof reference !== 'string' && resumeTurns?.length
+        ? { ...reference, callResumeTurns: undefined }
+        : reference;
+    const dialBinding = withRealtimeGatewayLocale(binding, locale);
     const socket = this.deps.connect
       ? await this.deps.connect(dialBinding)
       : await (await import('./realtimeSocket.js')).connectRealtimeSocket(
@@ -738,7 +776,7 @@ export class RealtimeVoiceSession {
           toolsSupported: guide?.tools.supported,
           ...(speed !== undefined ? { speed } : {}),
           ...(this.deps.thinkingLevel ? { thinkingLevel: this.deps.thinkingLevel } : {}),
-          instructions: nativeVoiceCallInstructions(reference),
+          instructions: nativeVoiceCallInstructions(promptReference),
           ...(this.deps.transcriptionPrompt?.trim()
             ? { transcriptionPrompt: this.deps.transcriptionPrompt.trim() }
             : {}),
@@ -826,11 +864,18 @@ export class RealtimeVoiceSession {
             ? reasonBuffer
             : '';
         const classified = classifyCloseReason(rawReason);
-        this.fail(classified.quotaExceeded ? 'quota_exceeded' : 'socket_close', {
-          closeCode: typeof code === 'number' ? code : undefined,
-          ...(classified.closeReasonToken ? { closeReasonToken: classified.closeReasonToken } : {}),
-          ...(classified.quotaExceeded ? { quotaExceeded: true } : {}),
-        });
+        this.fail(
+          this.adapter.isDashScope && rawReason === 'response_idle_timeout'
+            ? 'native_idle_timeout'
+            : classified.quotaExceeded
+              ? 'quota_exceeded'
+              : 'socket_close',
+          {
+            closeCode: typeof code === 'number' ? code : undefined,
+            ...(classified.closeReasonToken ? { closeReasonToken: classified.closeReasonToken } : {}),
+            ...(classified.quotaExceeded ? { quotaExceeded: true } : {}),
+          },
+        );
       });
       socket.on('pong', () => {
         clearTimeout(this.pong);
@@ -840,6 +885,7 @@ export class RealtimeVoiceSession {
         if (this.stopped) return;
         try {
           this.deps.assertCurrent();
+          if (this.muteKeepalive) this.muteKeepalive.lastDataAt = performance.now();
           const events = this.adapter.decodeEvents(raw.toString());
           this.dispatchingEvents = true;
           try {
@@ -866,6 +912,13 @@ export class RealtimeVoiceSession {
               }
               if (event.type === 'session.updated' && !this.ready) {
                 this.adapter.checkCallAcknowledgement(event);
+                for (const turn of resumeTurns ?? []) {
+                  if (turn.role === 'user' || turn.role === 'assistant') {
+                    this.send(this.adapter.dashScopeMessage(turn.role, turn.content), {
+                      historyReplay: true,
+                    });
+                  }
+                }
                 this.ready = true;
                 const readyAt = this.now();
                 this.startedAt = readyAt;
@@ -900,12 +953,13 @@ export class RealtimeVoiceSession {
                 this.ping = setInterval(() => {
                   try {
                     this.deps.assertCurrent();
+                    this.keepMutedSocketAlive(socket);
                     socket.ping();
                     this.pong = setTimeout(() => this.fail('pong_timeout'), 10_000);
                   } catch (error) {
                     this.failFromError('ping_failed', error);
                   }
-                }, 25_000);
+                }, PING_INTERVAL_MS);
               } else if (
                 !this.ready &&
                 event.type === 'error' &&
@@ -939,7 +993,7 @@ export class RealtimeVoiceSession {
     });
   }
 
-  private send(event: Record<string, unknown>): void {
+  private send(event: Record<string, unknown>, options?: { historyReplay?: boolean }): void {
     this.deps.assertCurrent();
     if (
       this.stopped ||
@@ -947,10 +1001,29 @@ export class RealtimeVoiceSession {
       this.socket.bufferedAmount > MAX_BUFFER
     )
       throw new Error('realtime_unavailable');
-    const encoded = this.adapter.encode(event);
-    if (encoded === null) return;
+    const frames = this.adapter.encodeEvents(event, options);
+    if (!frames.length) return;
     this.deps.onWireEvent?.('send', event);
-    this.socket.send(encoded);
+    for (const frame of frames) {
+      this.socket.send(frame);
+    }
+    if (this.muteKeepalive) this.muteKeepalive.lastDataAt = performance.now();
+  }
+  private keepMutedSocketAlive(socket: WebSocket): void {
+    const keepalive = this.muteKeepalive;
+    const now = performance.now();
+    if (
+      !this.ready || this.stopped ||
+      this.mutedSince === undefined || !keepalive || keepalive.rejected ||
+      now - this.mutedSince >= MUTE_KEEPALIVE_MAX_MS ||
+      now - keepalive.lastDataAt < MUTE_KEEPALIVE_IDLE_MS ||
+      socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 0
+    ) return;
+    this.send({
+      type: 'session.update',
+      event_id: MUTE_KEEPALIVE_EVENT_PREFIX + crypto.randomUUID(),
+      session: this.adapter.isDashScope ? {} : { type: 'realtime' },
+    });
   }
   private startGate(): void {
     this.gate = this.deps.createAudioGate?.();
@@ -982,6 +1055,7 @@ export class RealtimeVoiceSession {
   setMuted(muted: boolean): void {
     if (this.muted === muted) return;
     this.muted = muted;
+    this.mutedSince = muted ? performance.now() : undefined;
     this.gate?.abort();
     if (muted) {
       this.acceptAudioAfterMs = this.inputAudioMs;
@@ -1025,7 +1099,12 @@ export class RealtimeVoiceSession {
       this.deps.emit({ type: 'realtime-interrupt', throughResponse: this.responseSequence });
       return;
     }
-    if (type === 'gemini.go_away' || type === 'gemini.usage' || type === 'gemini.noop') {
+    if (
+      type === 'gemini.go_away' ||
+      type === 'gemini.usage' ||
+      type === 'gemini.noop' ||
+      type === 'dashscope.noop'
+    ) {
       return;
     }
     const id = typeof e.item_id === 'string' && e.item_id.length <= 256 ? e.item_id : '';
@@ -1042,12 +1121,54 @@ export class RealtimeVoiceSession {
       }
       const errorCode = safeDiagToken(e.error?.code);
       const errorType = safeDiagToken(e.error?.type);
+      if (this.adapter.isDashScope && errorCode === 'response_idle_timeout') {
+        this.fail('native_idle_timeout', { errorCode, errorType });
+        return;
+      }
+      if (
+        !isRealtimeQuotaErrorPayload(e.error?.message, e.error?.code, e.error?.type) &&
+        this.muteKeepalive &&
+        errorType === 'invalid_request_error' &&
+        typeof e.error?.event_id === 'string' &&
+        e.error.event_id.startsWith(MUTE_KEEPALIVE_EVENT_PREFIX)
+      ) {
+        this.muteKeepalive.rejected = true;
+        this.adapter.dashScopeBridge?.consumeLastErrorRejectedResponse();
+        return;
+      }
+      if (this.ready && this.adapter.isDashScope && errorType === 'invalid_request_error') {
+        const attribution = this.adapter.dashScopeBridge?.consumeLastErrorRejectedResponse();
+        const lostResponse = this.awaitingResponse && attribution !== 'other';
+        if (lostResponse) {
+          this.awaitingResponse = false;
+          this.explicitResponse = false;
+          this.awaitingExplicitKind = null;
+          this.awaitingToolChainInputId = null;
+          this.requestedInput = null;
+        }
+        (this.deps.log?.warn ?? this.deps.log?.info)?.('native realtime request rejected', {
+          errorCode,
+          errorType,
+          attribution,
+          lostResponse,
+        });
+        this.deps.emit({ type: 'realtime-request-rejected' });
+        if (lostResponse) this.continueResponse();
+        return;
+      }
       const quotaExceeded = isRealtimeQuotaErrorPayload(e.error?.message, e.error?.code, e.error?.type);
-      throw new RealtimeSessionError(quotaExceeded ? 'quota_exceeded' : 'provider_error', {
-        errorCode,
-        errorType,
-        ...(quotaExceeded ? { quotaExceeded: true } : {}),
-      });
+      throw new RealtimeSessionError(
+        quotaExceeded
+          ? 'quota_exceeded'
+          : this.adapter.isDashScope && errorType === 'server_error'
+            ? 'native_server_error'
+            : 'provider_error',
+        {
+          errorCode,
+          errorType,
+          ...(quotaExceeded ? { quotaExceeded: true } : {}),
+        },
+      );
     }
     if (type === 'input_audio_buffer.speech_started' && id) {
       if (this.inputs.has(id)) return;
@@ -1065,6 +1186,7 @@ export class RealtimeVoiceSession {
       if (this.adapter.untaggedToolResults && this.latestInput !== id) this.latestInput = null;
       this.speakingInput = id;
       this.toolChainDepth = 0;
+      this.disabledTurnToolRefusals = 0;
       this.pendingLockTools = false;
       this.pendingToolChainInputId = null;
       this.awaitingToolChainInputId = null;
@@ -1096,6 +1218,7 @@ export class RealtimeVoiceSession {
       input.committed = true;
       this.latestInput = id;
       this.toolChainDepth = 0;
+      this.disabledTurnToolRefusals = 0;
       this.pendingLockTools = false;
       this.pendingToolChainInputId = null;
       if (this.adapter.requestsUserResponses && !input.suppressed) {
@@ -1166,6 +1289,9 @@ export class RealtimeVoiceSession {
       const responseKind = this.explicitResponse ? (this.awaitingExplicitKind ?? 'tool') : 'user';
       this.awaitingExplicitKind = null;
       this.responseKinds.set(this.response!, responseKind);
+      if (responseKind === 'user' || responseKind === 'tool-read') {
+        this.disabledTurnToolRefusals = 0;
+      }
       if (
         responseKind === 'greeting' &&
         this.inputs.size === 0 &&
@@ -1227,6 +1353,7 @@ export class RealtimeVoiceSession {
       const wasBusy = now < this.playbackBusyUntilMs;
       const deltaDurationMs = pcm.length / 48;
       this.playbackBusyUntilMs = Math.max(now, this.playbackBusyUntilMs) + deltaDurationMs;
+      output.playbackEndMs = this.playbackBusyUntilMs;
       const chunkKind = this.responseKinds.get(output.response) === 'progress' ? 'progress' : 'other';
       if (!wasBusy || this.activePlaybackKind !== 'other') {
         this.activePlaybackKind = chunkKind;
@@ -1284,8 +1411,11 @@ export class RealtimeVoiceSession {
           output.done = true;
           output.wake?.();
           if (output.discarded) {
-            const event = this.adapter.finishDiscardedItem(itemId);
-            if (event) this.send(event);
+            if (output.nativeInterruption) this.repairNativeInterruptedItem(itemId, output);
+            else {
+              const event = this.adapter.finishDiscardedItem(itemId);
+              if (event) this.send(event);
+            }
           }
         }
       if (this.pendingGreetingCapture && this.pendingGreetingCapture.responseId === responseId) {
@@ -1487,6 +1617,7 @@ export class RealtimeVoiceSession {
         chunks: [],
         bytes: 0,
         total: 0,
+        playbackEndMs: 0,
         text: '',
         done: false,
         discarded: this.question || this.rejectedResponses.has(response),
@@ -1540,16 +1671,31 @@ export class RealtimeVoiceSession {
       output.bytes = 0;
       output.chunks = [];
       output.wake?.();
-      this.deps.interrupted(id);
-      if (!output.localOnly) {
-        const event = this.adapter.interruptItem(
-          id,
-          output,
-          id === position?.itemId ? position.playedMs : 0,
-        );
+      if (this.adapter.isDashScope) this.deps.interrupted(id, true);
+      else this.deps.interrupted(id);
+      if (output.localOnly) continue;
+      const playedMs = id === position?.itemId ? position.playedMs : 0;
+      if (this.adapter.isDashScope) {
+        output.nativeInterruption = {
+          playedMs: Math.min(Math.floor(output.total / 48), Math.max(0, Math.floor(playedMs))),
+        };
+        if (output.done) this.repairNativeInterruptedItem(id, output);
+      } else {
+        const event = this.adapter.interruptItem(id, output, playedMs);
         if (event) this.send(event);
       }
     }
+  }
+
+  private repairNativeInterruptedItem(id: string, output: Output): void {
+    const interruption = output.nativeInterruption;
+    if (!interruption || interruption.repaired) return;
+    interruption.repaired = true;
+    this.send(this.adapter.deleteItem(id));
+    const note = interruption.playedMs
+      ? `The previous assistant reply was interrupted after ${interruption.playedMs} ms of playback. Its exact spoken words are unknown. Do not assume the listener heard the rest; answer their latest request without referring to the unfinished reply.`
+      : 'The previous assistant reply was interrupted before any playback was confirmed. Do not assume the listener heard it; answer their latest request.';
+    this.send(this.adapter.dashScopeMessage('system', note));
   }
 
   private async executeTool(tool: Tool): Promise<void> {
@@ -1572,10 +1718,24 @@ export class RealtimeVoiceSession {
     clearTimeout(tool.timer);
     const id = tool.inputId;
     tool.handled = true;
-    this.runningTools.add(tool);
     const responseKind = this.responseKinds.get(tool.responseId);
-    const isBackgroundNarration =
-      responseKind === 'greeting' || responseKind === 'result' || responseKind === 'progress';
+    const isToolsDisabledTurn =
+      responseKind === 'greeting' ||
+      responseKind === 'result' ||
+      responseKind === 'progress' ||
+      responseKind === 'tool';
+    const allowDisabledTurnContinuation = isToolsDisabledTurn
+      ? ++this.disabledTurnToolRefusals <= MAX_DISABLED_TURN_TOOL_REFUSALS
+      : true;
+    if (this.adapter.isGeminiLive && isToolsDisabledTurn && !allowDisabledTurnContinuation) {
+      if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
+      (this.deps.log?.warn ?? this.deps.log?.info)?.('realtime disabled-turn tool call dropped', {
+        responseId: tool.responseId,
+        tool: tool.name,
+      });
+      return;
+    }
+    this.runningTools.add(tool);
     const alreadySpoke = this.spokenResponses.has(tool.responseId);
     try {
       this.deps.assertCurrent();
@@ -1584,14 +1744,14 @@ export class RealtimeVoiceSession {
         !!id &&
         !input?.suppressed &&
         !this.question &&
-        !isBackgroundNarration;
+        !isToolsDisabledTurn;
 
       if (tool.name === 'get_chat_state') {
         const allowed =
           !this.rejectedResponses.has(tool.responseId) &&
           !this.question &&
           !input?.suppressed &&
-          !isBackgroundNarration &&
+          !isToolsDisabledTurn &&
           Boolean(this.deps.getChatState);
         const snapshot = allowed
           ? await (tool.targetSessionId
@@ -1619,14 +1779,18 @@ export class RealtimeVoiceSession {
                   session: snapshot.session,
                   recentMessages: snapshot.recentMessages,
                 }
-              : { status: 'not_accepted', reason: snapshot?.reason ?? 'UNAVAILABLE' },
+              : {
+                  status: 'not_accepted',
+                  reason: isToolsDisabledTurn ? 'NOT_ALLOWED' : (snapshot?.reason ?? 'UNAVAILABLE'),
+                },
             {
               toolName: tool.name,
-              triggerResponse: true,
+              triggerResponse: !isToolsDisabledTurn || (!alreadySpoke && allowDisabledTurnContinuation),
               allowToolsOnContinue: Boolean(
-                snapshotOk && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
+                !isToolsDisabledTurn && snapshotOk && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
               ),
-              chainInputId: snapshotOk ? id : null,
+              lockTools: isToolsDisabledTurn,
+              chainInputId: !isToolsDisabledTurn && snapshotOk ? id : null,
             },
           );
         }
@@ -1638,7 +1802,7 @@ export class RealtimeVoiceSession {
           !this.rejectedResponses.has(tool.responseId) &&
           !this.question &&
           !input?.suppressed &&
-          !isBackgroundNarration &&
+          !isToolsDisabledTurn &&
           Boolean(this.deps.listTasks);
         const res = allowed
           ? await this.deps.listTasks!({
@@ -1667,14 +1831,18 @@ export class RealtimeVoiceSession {
                   ...(res.queryMatched === false ? { queryMatched: false } : {}),
                   ...(res.recentInView?.length ? { recentInView: res.recentInView } : {}),
                 }
-              : { status: 'not_accepted', reason: res?.reason ?? 'UNAVAILABLE' },
+              : {
+                  status: 'not_accepted',
+                  reason: isToolsDisabledTurn ? 'NOT_ALLOWED' : (res?.reason ?? 'UNAVAILABLE'),
+                },
             {
               toolName: tool.name,
-              triggerResponse: true,
+              triggerResponse: !isToolsDisabledTurn || (!alreadySpoke && allowDisabledTurnContinuation),
               allowToolsOnContinue: Boolean(
-                res?.ok && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
+                !isToolsDisabledTurn && res?.ok && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
               ),
-              chainInputId: res?.ok ? id : null,
+              lockTools: isToolsDisabledTurn,
+              chainInputId: !isToolsDisabledTurn && res?.ok ? id : null,
             },
           );
         }
@@ -1709,11 +1877,12 @@ export class RealtimeVoiceSession {
             },
             {
               toolName: tool.name,
-              triggerResponse: true,
+              triggerResponse: !isToolsDisabledTurn || (!alreadySpoke && allowDisabledTurnContinuation),
               allowToolsOnContinue: Boolean(
-                res.ok && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
+                !isToolsDisabledTurn && res.ok && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
               ),
-              chainInputId: res.ok ? id : null,
+              lockTools: isToolsDisabledTurn,
+              chainInputId: !isToolsDisabledTurn && res.ok ? id : null,
             },
           );
         }
@@ -1743,7 +1912,9 @@ export class RealtimeVoiceSession {
             },
             {
               toolName: tool.name,
-              triggerResponse: !res.ok || res.confirmed === false || !alreadySpoke,
+              triggerResponse: isToolsDisabledTurn
+                ? !alreadySpoke && allowDisabledTurnContinuation
+                : !res.ok || res.confirmed === false || !alreadySpoke,
               lockTools: true,
             },
           );
@@ -1785,7 +1956,13 @@ export class RealtimeVoiceSession {
               ...(res.position !== undefined ? { position: res.position } : {}),
               ...(res.reason ? { reason: res.reason } : {}),
             },
-            { toolName: tool.name, triggerResponse: !res.ok || !alreadySpoke, lockTools: true },
+            {
+              toolName: tool.name,
+              triggerResponse: isToolsDisabledTurn
+                ? !alreadySpoke && allowDisabledTurnContinuation
+                : !res.ok || !alreadySpoke,
+              lockTools: true,
+            },
           );
         }
         return;
@@ -1794,7 +1971,11 @@ export class RealtimeVoiceSession {
       if (tool.name !== 'handoff_task') {
         if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
         if (!this.stopped && this.canAnswerTool(tool)) {
-          this.functionResult(tool.wireId, false, { toolName: tool.name, triggerResponse: true });
+          this.functionResult(tool.wireId, false, {
+            toolName: tool.name,
+            triggerResponse: !isToolsDisabledTurn || (!alreadySpoke && allowDisabledTurnContinuation),
+            lockTools: isToolsDisabledTurn,
+          });
         }
         return;
       }
@@ -1840,7 +2021,9 @@ export class RealtimeVoiceSession {
       if (!this.stopped && this.canAnswerTool(tool))
         this.functionResult(tool.wireId, outputPayload, {
           toolName: tool.name,
-          triggerResponse: !accepted || !alreadySpoke,
+          triggerResponse: isToolsDisabledTurn
+            ? !alreadySpoke && allowDisabledTurnContinuation
+            : !accepted || !alreadySpoke,
           lockTools: true,
         });
     } catch (error) {
@@ -2209,6 +2392,8 @@ export class RealtimeVoiceSession {
           ),
         );
       }
+      const now = this.now();
+      const playbackEndMs = Math.max(now, this.playbackBusyUntilMs) + cachedPcm.byteLength / 48;
       const output: Output = {
         response: itemId,
         sequence: seq,
@@ -2216,6 +2401,7 @@ export class RealtimeVoiceSession {
         chunks,
         bytes: cachedPcm.byteLength,
         total: cachedPcm.byteLength,
+        playbackEndMs,
         done: true,
         discarded: false,
         localOnly: true,
@@ -2223,9 +2409,7 @@ export class RealtimeVoiceSession {
       };
       this.outputs.set(itemId, output);
       this.totalBuffered += cachedPcm.byteLength;
-      const now = this.now();
-      this.playbackBusyUntilMs =
-        Math.max(now, this.playbackBusyUntilMs) + cachedPcm.byteLength / 48;
+      this.playbackBusyUntilMs = playbackEndMs;
       this.activePlaybackKind = 'other';
       this.deps.beginTurn(itemId, 'assistant');
       this.deps.turn(itemId, 'assistant', text, true);
@@ -2502,7 +2686,11 @@ export class RealtimeVoiceSession {
     const uptimeMs = this.startedAt ? Math.max(0, Date.now() - this.startedAt) : 0;
     const info: RealtimeDisconnectInfo = {
       reason,
-      recoverable: reason !== 'realtime_guide_outdated' && isRecoverableDisconnect(reason, details),
+      recoverable:
+        reason !== 'realtime_guide_outdated' &&
+        reason !== 'native_idle_timeout' &&
+        reason !== 'native_server_error' &&
+        isRecoverableDisconnect(reason, details),
       wasReady,
       uptimeMs,
       stage,
@@ -2516,6 +2704,13 @@ export class RealtimeVoiceSession {
       ...(details?.retryAfterMs !== undefined ? { retryAfterMs: details.retryAfterMs } : {}),
     };
     this.lastDisconnect = info;
+    if (this.adapter?.isDashScope) {
+      for (const [id, output] of this.outputs) {
+        if (!output.discarded && !this.hasFinishedPlayback(output)) {
+          this.deps.interrupted(id, true);
+        }
+      }
+    }
     this.stop();
     const callId = this.deps.callId;
     const route = this.routeDiagnostics;
@@ -2537,7 +2732,8 @@ export class RealtimeVoiceSession {
           : info.quotaExceeded
             ? 'quota'
             : '';
-      this.deps.emit({ type: 'error', text: errorText });
+      if (reason === 'native_idle_timeout') this.deps.emit({ type: 'realtime-idle-ended' });
+      else this.deps.emit({ type: 'error', text: errorText });
     }
   }
   stop(): void {
@@ -2577,6 +2773,7 @@ export class RealtimeVoiceSession {
     this.awaitingToolChainInputId = null;
     this.pendingLockTools = false;
     this.toolChainDepth = 0;
+    this.disabledTurnToolRefusals = 0;
     this.runningTools.clear();
     this.pendingChatSync = null;
     this.syncedRollingMessages = [];

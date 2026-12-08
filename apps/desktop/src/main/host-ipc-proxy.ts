@@ -15,6 +15,7 @@ import {
   HOST_IPC_MANIFEST_PATH,
   HOST_IPC_MANIFEST_TIMEOUT_MS,
   HOST_IPC_PROTOCOL,
+  PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES,
   HOST_IPC_REJECTION,
   checkHostIpcValue,
   findHostIpcEntry,
@@ -351,7 +352,17 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) throw unsupported(entry);
     let wireEnd = args.length;
     while (wireEnd > 0 && args[wireEnd - 1] === undefined) wireEnd -= 1;
-    const trimmed = wireEnd === args.length ? args : args.slice(0, wireEnd);
+    let trimmed = wireEnd === args.length ? args : args.slice(0, wireEnd);
+    if (entry.channel === PROFILE_UPDATE_CHANNEL) {
+      const input = trimmed[0] as { avatar?: { type?: unknown; data?: unknown } } | null;
+      if (input?.avatar?.type === 'set') {
+        const { data } = input.avatar;
+        if (!(data instanceof Uint8Array) || data.byteLength > PROFILE_AVATAR_MAX_BYTES) {
+          throw createIpcError('INVALID_PARAMS', 'Profile avatar bytes are invalid');
+        }
+        trimmed = [{ ...input, avatar: { ...input.avatar, data: Buffer.from(data).toString('base64') } }, ...trimmed.slice(1)];
+      }
+    }
     const wireArgs = trimmed.map((value, index) => {
       const schema = entry.params[index];
       return schema ? encodeNullableUndefined(schema, value) : value;

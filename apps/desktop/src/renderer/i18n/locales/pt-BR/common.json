@@ -1522,6 +1522,7 @@
     "openPermissionInNewWindow": "Abrir em outra janela"
   },
   "ipcError": {
+    "TERMINAL_JOB_LIMIT": "O limite de terminais em execução foi atingido. Feche um terminal em execução e tente novamente.",
     "taskActionSourceControlOff": "O controle remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nela.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está usando a conexão remota. Feche-a e esta instância assumirá automaticamente.",
     "DEVICE_LINK_NOT_CONNECTED": "A conexão remota não está pronta. Verifique sua rede e tente novamente.",
@@ -3068,7 +3069,8 @@
           "zoomOut": "Diminuir zoom",
           "exportFailed": "Não foi possível exportar o avatar ajustado"
         }
-      }
+      },
+      "myQrCode": "Meu código QR"
     },
     "contactChange": {
       "phone": {
@@ -12685,6 +12687,7 @@
       "processExited": "Processo encerrado (código {{code}})",
       "processKilled": "Processo finalizado (sinal {{signal}})",
       "restart": "Reiniciar",
+      "capacityReached": "O limite de terminais em execução foi atingido. Feche um terminal em execução e tente novamente.",
       "shellNotFound": "Shell não encontrado: {{detail}}",
       "spawnFailed": "Falha ao iniciar o terminal: {{detail}}",
       "restoreFailed": "Não foi possível restaurar a saída do terminal.",
@@ -14489,6 +14492,9 @@
           "myProfile": "Meu perfil neste grupo",
           "groupAvatar": "Alterar avatar do grupo",
           "groupAvatarHint": "Exibido apenas neste grupo. Sua conta e os outros grupos não serão alterados. Redefina para usar o avatar da sua conta.",
+          "groupPicture": "Foto do grupo",
+          "changeGroupPicture": "Alterar foto do grupo",
+          "groupPictureHint": "Todos no grupo veem. Redefina para mostrar os avatares dos membros.",
           "editProfile": "Editar nome e foto",
           "nickname": "Meu nome neste grupo",
           "nicknameHint": "Exibido apenas aqui. Deixe em branco para usar o nome do seu perfil.",
@@ -15091,6 +15097,30 @@
         "backupFailed": "Não foi possível salvar uma cópia do perfil original. A correção não foi aplicada. Verifique o espaço livre e tente novamente.",
         "saveFailed": "O companheiro ainda não foi restaurado. Suas alterações continuam aqui; tente novamente.",
         "reload": "Recarregar"
+      },
+      "sync": {
+        "label": "Sincronização na nuvem",
+        "onHint": "Guarda uma cópia das conversas, do perfil e das memórias na nuvem para continuar em outro computador ou quando este estiver offline",
+        "offHint": "Funciona só neste computador. Conversas e perfil nunca passam pela nuvem",
+        "clearing": "Só neste computador · Apagando o que ficou na nuvem…",
+        "cleared": "Só neste computador · O que ficou na nuvem foi apagado",
+        "clearAction": "Apagar o que ficou na nuvem",
+        "offTitle": "Desativar a sincronização na nuvem de “{{name}}”?",
+        "offDescription": "{{name}} vai funcionar só neste computador. Conversas, perfil, memórias e habilidades deixam de ser enviados; seus outros dispositivos o acessam pela conexão entre dispositivos.",
+        "offDescriptionClear": "{{name}} vai funcionar só neste computador. Conversas, perfil, memórias e habilidades deixam de ser enviados; seus outros dispositivos o acessam pela conexão entre dispositivos. Os arquivos anexados às mensagens só serão removidos por completo quando o servidor permitir.",
+        "offLimits": "Enquanto estiver desativada, {{name}} não pode entrar em chats em grupo nem mudar de computador, e seus outros dispositivos não o veem quando este computador estiver offline.",
+        "offClear": "Apagar também as conversas e o perfil que já estão na nuvem",
+        "offConfirm": "Desativar",
+        "onTitle": "Ativar a sincronização na nuvem de “{{name}}”?",
+        "onDescription": "Perfil, memórias e habilidades são enviados de novo. Só as conversas a partir de agora são sincronizadas.",
+        "onConfirm": "Ativar",
+        "clearTitle": "Apagar o que a nuvem guardou de “{{name}}”?",
+        "clearDescription": "Apaga as conversas, o perfil, as memórias e as habilidades guardados na nuvem. Os registros deste computador continuam. Os arquivos anexados às mensagens só serão removidos por completo quando o servidor permitir.",
+        "clearConfirm": "Apagar",
+        "notHere": "A sincronização na nuvem só pode ser alterada no computador em que {{name}} funciona",
+        "offline": "Não foi possível conectar à nuvem. Tente novamente mais tarde",
+        "stillClearing": "Ainda apagando o que ficou na nuvem. Ative a sincronização de novo quando terminar",
+        "failed": "Não foi possível alterar a sincronização na nuvem de {{name}}. Tente novamente mais tarde"
       }
     },
     "market": {
@@ -19500,6 +19530,7 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (somente leitura)",
       "mailLegacy": "Histórico de rascunhos (somente leitura)",
+      "mailSending": "Enviando…",
       "taskAutoArchived": "“{{title}}” arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",
@@ -19615,6 +19646,14 @@
       "untitled": "Tarefa sem título",
       "startedOne": "Iniciada",
       "handedToOne": "Repassada a",
+      "orcaHandedTo": "Atribuído a",
+      "orcaSeparator": ", ",
+      "orcaAnd": " e ",
+      "orcaUnnamed_one": "{{count}} Worker sem nome",
+      "orcaUnnamed_many": "{{count}} Workers sem nome",
+      "orcaUnnamed_other": "{{count}} Workers sem nome",
+      "orcaMore": "{{count}} Workers no total",
+      "orcaCollapse": "Mostrar menos",
       "status": {
         "running": "Em execução",
         "needsAction": "Aguardando você",
@@ -19776,7 +19815,19 @@
       "costHint": "Uma janela maior comporta mais conteúdo e pode custar mais.",
       "technical": "Detalhes técnicos",
       "auto": "Compactação automática",
-      "autoHelp": "O Codex compacta o contexto automaticamente perto do limite de compactação."
+      "autoHelp": "O Codex compacta o contexto automaticamente perto do limite de compactação.",
+      "breakdownTitle": "Distribuição",
+      "breakdownEstimated": "Estimado",
+      "breakdownTopItems": "Principais itens",
+      "breakdownNote": "Os valores por categoria e os principais itens são estimados a partir do histórico local. O total de tokens é informado pelo runtime do modelo.",
+      "breakdownCategoryUser": "Usuário",
+      "breakdownCategoryAssistant": "Assistente",
+      "breakdownCategoryTools": "Ferramentas",
+      "breakdownCategoryMedia": "Mídia",
+      "breakdownCategoryUnattributed": "Não atribuído",
+      "breakdownTruncatedBadge": "Truncado",
+      "breakdownTruncatedNote": "Algumas saídas de ferramentas salvas foram truncadas e são estimadas parcialmente; o uso restante em execução é exibido em Não atribuído.",
+      "breakdownJumpHint": "Ir para a mensagem no chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Janela de contexto da tarefa",
@@ -20197,6 +20248,7 @@
       "taskInfo": {
         "harness": "Ícone do harness",
         "project": "Ícone do projeto",
+        "projectPinnedHint": "Sempre visível em Fixados",
         "projectName": "Nome do projeto",
         "automation": "Ícone de automação",
         "teammate": "Avatar do amigo",
@@ -21279,6 +21331,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Desconhecido",
     "off": "Desativado",
     "minimal": "Mínimo",
     "low": "Baixo",
@@ -26704,6 +26757,7 @@
     "refresh": "Atualizar cota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Atualizar cota restante",
     "managementUnavailable": "Não é possível gerenciar contas de assinatura nesta janela.",
     "pluginLoginTimeout": "O tempo para fazer login acabou. Tente novamente.",
     "pluginLoginBusy": "Já há um login em andamento. Aguarde a conclusão.",
@@ -27261,7 +27315,32 @@
     "keepEditing": "Continuar editando",
     "discard": "Descartar",
     "colors": {
-      "default": "Padrão (seguir tema)"
+      "default": "Padrão (seguir tema)",
+      "soft": "Suaves",
+      "vivid": "Vivas",
+      "gradient": "Gradiente",
+      "peach": "Pêssego",
+      "apricot": "Damasco",
+      "butter": "Manteiga",
+      "lime": "Lima",
+      "mint": "Menta",
+      "aqua": "Água",
+      "sky": "Céu",
+      "periwinkle": "Pervinca",
+      "lilac": "Lilás",
+      "orchid": "Orquídea",
+      "sakura": "Sakura",
+      "rosy": "Rosado",
+      "gradient-sunset": "Pôr do sol",
+      "gradient-glow": "Crepúsculo",
+      "gradient-grape": "Uva",
+      "gradient-ocean": "Oceano",
+      "gradient-forest": "Floresta",
+      "gradient-lime": "Lima",
+      "gradient-rainbow": "Arco-íris",
+      "gradient-holo": "Holográfico",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Diretórios do projeto",
     "directoriesHint": "Aplica-se a todas as tarefas deste projeto a partir do próximo turno. Os diretórios específicos de cada tarefa são mantidos.",

@@ -1277,6 +1277,65 @@ describe("native plugin card deliberate actions", () => {
     expect(sendButton().disabled).toBe(true);
     expect(sendButton().style.opacity).toBe('0.45');
   });
+
+  it('shows immediate mailSending status on Send/Send Now and holds Send Now lock until revision changes', async () => {
+    const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
+    h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+      if (args[0].actionId === 'open-interaction') return { result: { pageId: 'mail-page' } };
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const key = '22345678-1234-1234-1234-123456789abc';
+    const fields = ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name }));
+    const sendId = `mail:send:${key}`;
+    const cancelId = `mail:cancel:${key}`;
+    const nowId = `mail:now:${key}`;
+    const baseMail = { accountId: 'a', draftId: 'd', key, from: 'a@example.test', fields, sendLabel: 'Send', fromLabel: 'From', attachments: [] };
+
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'mail-smooth', callId: 'draft-smooth',
+      data: {
+        pluginId: 'google-gmail', revision: '1', form: fields, changeAction: `mail:change:${key}`,
+        items: [{ id: sendId, label: 'Send', disabled: false, submit: true }],
+        mail: { ...baseMail, state: 'draft', status: 'Synced to Gmail' },
+      },
+    })));
+    await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Send')!.click());
+    expect(container.textContent).toContain('plugins.mailSending');
+    expect([...container.querySelectorAll('button')].find(b => b.textContent === 'Send')!.disabled).toBe(true);
+
+    const pendingSend = { deadline: Date.now() + 10000, label: 'Sending in {seconds}s', cancelLabel: 'Undo', sendNowLabel: 'Send now' };
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'mail-smooth', callId: 'draft-smooth',
+      data: {
+        pluginId: 'google-gmail', revision: '2', form: fields,
+        items: [
+          { id: cancelId, label: 'Undo', disabled: false },
+          { id: nowId, label: 'Send now', disabled: false },
+        ],
+        mail: { ...baseMail, state: 'sending', status: 'Sending in 10s', pendingSend },
+      },
+    })));
+    const nowButton = () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Send now')!;
+    const undoButton = () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Undo')!;
+    expect(nowButton().disabled).toBe(false);
+    await act(async () => nowButton().click());
+    expect(container.textContent).toContain('plugins.mailSending');
+    expect(nowButton().disabled).toBe(true);
+    expect(undoButton().disabled).toBe(true);
+
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'mail-smooth', callId: 'draft-smooth',
+      data: {
+        pluginId: 'google-gmail', revision: '3', form: fields,
+        items: [],
+        mail: { ...baseMail, state: 'sending', status: 'Sending…' },
+      },
+    })));
+    expect(container.textContent).toContain('Sending…');
+  });
 });
 
 it('hides empty recipient add controls in sent mail but keeps existing addresses readable', async () => {
