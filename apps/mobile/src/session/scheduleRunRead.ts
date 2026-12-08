@@ -3,11 +3,12 @@ import type { ScheduleEventProjection } from '@cindy/maker-shared/schedule-event
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
-import { loadSharedSessionScheduleIndex } from '@/session/scheduleIndex';
+import { invalidateScheduleIndexForDevice, loadSharedSessionScheduleIndex } from '@/session/scheduleIndex';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import {
   confirmMobileScheduleRunRead,
   markMobileScheduleRunsReadOptimistically,
+  publishMobileReplayedScheduleReads,
   revertMobileScheduleRunRead,
 } from '@/session/remoteReadReplay';
 
@@ -24,7 +25,7 @@ import {
 type ScheduleReadTransport = Pick<MobileMakerTransport, 'schedule'>;
 
 /**
- * 拉一次 schedule index,把 `sessionId` 名下的未读 run 全部标记已读。
+ * 有已知 run ID 就直接标记；否则从 schedule index 查找该会话的未读 run。
  * 返回成功标记的 runId 列表(空数组 = 无未读或全部失败)。单个非瞬态 run 标记失败不影响其它 run;
  * 瞬态失败向外抛给调用方的 withTransientRemoteRetry。
  */
@@ -35,6 +36,7 @@ export async function markSessionScheduleRunsRead(
   isActive: () => boolean = () => true,
   options: {
     archived?: boolean;
+    knownUnreadRunIds?: readonly string[];
     onIndex?: (index: Map<string, RemoteSessionScheduleInfo>) => void;
     queueTransientReplay?: boolean;
   } = {},
@@ -42,23 +44,24 @@ export async function markSessionScheduleRunsRead(
   if (!sessionId || !deviceId || !isActive()) return [];
   const owner = getMobileAuthOwner();
   const queueTransientReplay = options.queueTransientReplay ?? true;
-  const index = await loadSharedSessionScheduleIndex(deviceId, maker, isActive, {
+  const index = options.knownUnreadRunIds ? undefined : await loadSharedSessionScheduleIndex(deviceId, maker, isActive, {
     includeHistory: options.archived,
     coalesceEvents: false,
   });
   if (!isActive() || !isMobileAuthOwnerCurrent(owner)) return [];
-  options.onIndex?.(index);
-  const info = index.get(sessionId);
-  const unreadRunIds = info?.unreadRunIds ?? [];
+  if (index) options.onIndex?.(index);
+  const info = index?.get(sessionId);
+  const unreadRunIds = options.knownUnreadRunIds ?? info?.unreadRunIds ?? [];
   if (unreadRunIds.length === 0) return [];
   // Optimistically clear the unread schedule badges immediately before the tunnel round-trip settles.
   markMobileScheduleRunsReadOptimistically(deviceId, sessionId, unreadRunIds);
   // 单个永久失败不阻塞其它 run;瞬态失败需要抛出,让外层 retry 重新探测并补标。
   // allSettled 后按原 unreadRunIds 顺序收集成功项,返回值保序。
   const results = await Promise.allSettled(
-    unreadRunIds.map((runId) => !isActive() || !isMobileAuthOwnerCurrent(owner)
-      ? Promise.reject(new Error('READ_INACTIVE'))
-      : maker.schedule.markRunRead(runId)),
+    unreadRunIds.map(async (runId) => {
+      if (!isActive() || !isMobileAuthOwnerCurrent(owner)) throw new Error('READ_INACTIVE');
+      await maker.schedule.markRunRead(runId);
+    }),
   );
   if (isMobileAuthOwnerCurrent(owner)) {
     results.forEach((result, i) => {
@@ -73,17 +76,22 @@ export async function markSessionScheduleRunsRead(
       }
     });
   }
-  const transientError = results.find(
-    (result): result is PromiseRejectedResult => result.status === 'rejected' && isTransientRemoteError(result.reason),
-  )?.reason;
-  if (transientError) throw transientError;
   const marked = unreadRunIds.filter((_, i) => results[i].status === 'fulfilled');
   // The host does not broadcast `read` when the run was already read elsewhere (no-op). Apply
   // the same event locally so the shared index cache drops its stale unread runs and Home
   // refreshes (or, while covered, records) this device's badges either way.
-  if (marked.length > 0 && info && isMobileAuthOwnerCurrent(owner)) {
-    remoteScheduleEventStore.apply(deviceId, { type: 'read', scheduleId: info.scheduleId });
+  if (marked.length > 0 && isMobileAuthOwnerCurrent(owner)) {
+    if (info) {
+      remoteScheduleEventStore.apply(deviceId, { type: 'read', scheduleId: info.scheduleId });
+    } else {
+      invalidateScheduleIndexForDevice(deviceId);
+      publishMobileReplayedScheduleReads(deviceId);
+    }
   }
+  const transientError = results.find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected' && isTransientRemoteError(result.reason),
+  )?.reason;
+  if (transientError) throw transientError;
   return marked;
 }
 

@@ -506,6 +506,50 @@ describe('task list mark-read', () => {
     expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('devices.list.alert.actionFailed', 'schedule unavailable');
   });
 
+  it.each(['success', 'superseded', 'transient', 'denied'] as const)('settles the exact cached run after a swipe (%s)', async outcome => {
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'task', phase: 'completed', attention: true, completionToken: 'previous-turn',
+    });
+    let finishRun!: () => void;
+    const sentRuns: unknown[] = [];
+    mocks.invoke.mockImplementation(async (
+      _device: string, channel: string, args: unknown[], options?: { preSend?: () => void },
+    ) => {
+      if (channel !== 'maker:schedule:mark-run-read') {
+        options?.preSend?.();
+        return [];
+      }
+      await new Promise<void>((resolve) => { finishRun = resolve; });
+      options?.preSend?.();
+      sentRuns.push(args[0]);
+      if (outcome === 'transient') throw Object.assign(new Error('Timed out'), { code: 'INVOKE_TIMEOUT' });
+      if (outcome === 'denied') throw new Error('FORBIDDEN');
+    });
+    function Probe() {
+      actions = useSessionListActions({ getCachedUnreadRunIds: () => ['cached-run'] });
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    await markRead({ ...task, source: 'scheduler' });
+    expect(getOptimisticallyReadMobileRunIds('host').has('cached-run')).toBe(true);
+    expect(mocks.invoke.mock.calls.map(call => call[1])).toEqual(['maker:schedule:mark-run-read']);
+
+    if (outcome === 'superseded') {
+      remoteSessionStore.applySessionActivity('host', {
+        sessionId: 'task', phase: 'completed', attention: true, completionToken: 'new-turn',
+      });
+    }
+    await act(async () => finishRun());
+
+    expect(sentRuns).toEqual(outcome === 'superseded' ? [] : ['cached-run']);
+    expect(getOptimisticallyReadMobileRunIds('host').has('cached-run')).toBe(outcome === 'success' || outcome === 'transient');
+    expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(outcome === 'transient');
+    if (outcome === 'superseded') {
+      expect(remoteSessionStore.getSessionLiveActivity('task')).toMatchObject({ attention: true, completionToken: 'new-turn' });
+      expect(Alert.alert).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['none', 'timeout', 'malformed'] as const)('replays offline attention and refreshes the cached run after reconnect (%s)', async failure => {
     remoteSessionStore.applySessionActivity('host', {
       sessionId: 'task',

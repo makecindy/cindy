@@ -52,11 +52,9 @@ import { playHaptic, type HapticKind } from '@/platform/haptics';
 import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import {
   clearMobileRemoteAttentionReplay,
-  confirmMobileScheduleRunRead,
   enqueueMobileRemoteAttentionReplay,
   isMobileRemoteAttentionReceiptCurrent,
   markMobileScheduleRunsReadOptimistically,
-  revertMobileScheduleRunRead,
 } from '@/session/remoteReadReplay';
 import type {
   SessionRemovalAdvanceHandle,
@@ -814,11 +812,8 @@ export function useSessionListActions(options?: {
       }
       return Promise.resolve(true);
     }
-    if (cachedRunIds.length > 0) {
-      markMobileScheduleRunsReadOptimistically(devices.rpcDeviceId, session.id, cachedRunIds);
-    }
     let scheduleReadFailed = false;
-    let scheduleSucceeded = !mayHaveSchedules;
+    let scheduleIndexLoaded = false;
     let attentionSucceeded = false;
     const maker = createMobileMakerTransport({
       deviceId: devices.rpcDeviceId,
@@ -847,13 +842,12 @@ export function useSessionListActions(options?: {
               },
         ),
     });
-    const scheduleRead = mayHaveSchedules
+    const scheduleRead = cachedRunIds.length > 0 || mayHaveSchedules
       ? markSessionScheduleRunsRead(maker, session.id, devices.rpcDeviceId, isCurrent, {
         archived,
+        knownUnreadRunIds: cachedRunIds.length > 0 ? cachedRunIds : undefined,
         queueTransientReplay: options?.allowOfflineQueue === true,
-      }).then((markedRunIds) => {
-        scheduleSucceeded = true;
-        return markedRunIds;
+        onIndex: () => { scheduleIndexLoaded = true; },
       }).catch((err: unknown) => {
         scheduleReadFailed = true;
         if (!isCurrent()) throw superseded;
@@ -879,9 +873,6 @@ export function useSessionListActions(options?: {
         if (!isMobileAuthOwnerCurrent(owner)) return false;
         clearMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe, receiptVersion);
         remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(session.id, incomingEpochAtSwipe, receiptVersion);
-        for (const runId of markedRunIds ?? []) {
-          confirmMobileScheduleRunRead(devices.rpcDeviceId, runId);
-        }
         if (options?.clearAttentionLocally) {
           if (isCurrent()) {
             const currentActivity = remoteSessionStore.getSessionLiveActivity(session.id);
@@ -913,10 +904,10 @@ export function useSessionListActions(options?: {
             if (!attentionSucceeded) {
               enqueueMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe, receiptVersion);
             }
-            if (!scheduleSucceeded && (scheduleReadFailed || cachedRunIds.length > 0)) {
-              markMobileScheduleRunsReadOptimistically(devices.rpcDeviceId, session.id, cachedRunIds, {
+            if (cachedRunIds.length === 0 && scheduleReadFailed && !scheduleIndexLoaded) {
+              markMobileScheduleRunsReadOptimistically(devices.rpcDeviceId, session.id, [], {
                 pendingReplay: true,
-                needsIndexScan: cachedRunIds.length === 0 && scheduleReadFailed && mayHaveSchedules,
+                needsIndexScan: true,
                 incomingEpoch: incomingEpochAtSwipe,
               });
             }
@@ -925,11 +916,6 @@ export function useSessionListActions(options?: {
         }
         if (optimistic.cleared && !attentionSucceeded) {
           remoteSessionStore.revertOptimisticSessionAttention?.(session.id, incomingEpochAtSwipe, receiptVersion);
-        }
-        if (!scheduleSucceeded) {
-          for (const runId of cachedRunIds) {
-            revertMobileScheduleRunRead(devices.rpcDeviceId, runId);
-          }
         }
         Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
         return false;
