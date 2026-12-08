@@ -594,12 +594,12 @@
 | `layout:get` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 3 | `layout/index.ts` |
 | `layout:reset` | invoke | contract | — | 0 | `layout/index.ts` |
 | `layout:set` | invoke | contract | — | 0 | `layout/index.ts` |
-| `learn:apply` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:cancel` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:discard` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:get-proposal-diff` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
-| `learn:list-runs` | invoke | A（记忆、学习与钩子） | — | 18 | `learn-host/registerIpc.ts` |
-| `learn:start` | invoke | A（记忆、学习与钩子） | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:apply` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:cancel` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:discard` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:get-proposal-diff` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
+| `learn:list-runs` | invoke | contract | — | 18 | `learn-host/registerIpc.ts` |
+| `learn:start` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
 | `legacy-migration:confirm` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `legacyUserDataMigration.ts` |
 | `legacy-migration:get-state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `legacyUserDataMigration.ts` |
 | `live-screen-embed:channel-reply` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop-viewer/windows.ts` |
