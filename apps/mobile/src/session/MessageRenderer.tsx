@@ -1,5 +1,5 @@
-import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
-import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import type { OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
+import { isWallpaperActive, useWallpaper, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { SettingsLinkSpan } from './SettingsLinkSpan';
@@ -662,6 +662,8 @@ interface MessageActions {
   onLoadEarlier?: () => void | Promise<void>;
   onOpenForkOrigin?: () => void;
   onOpenOriginSession?: (sessionId: string, focusClientId?: string) => void;
+  onOpenOrcaWorker?: (sessionId: string) => void;
+  orcaWorkers?: readonly OrcaDispatchWorkerRef[];
   onOpenSourceGroup?: (group: { groupId: string; messageId?: string; threadRootId?: string }) => void;
   viewerDeviceId?: string | null;
   onOpenSourceDevice?: (deviceId: string) => void;
@@ -743,6 +745,8 @@ export function MessageRenderer({
   onRetryImageDelivery,
   onOpenForkOrigin,
   onOpenOriginSession,
+  onOpenOrcaWorker,
+  orcaWorkers,
   onOpenSourceGroup,
   viewerDeviceId,
   onOpenSourceDevice,
@@ -1808,6 +1812,7 @@ export function MessageRenderer({
   const stableDeleteMessage = useLatestHandler(onDeleteMessage);
   const stableOpenForkOrigin = useLatestHandler(onOpenForkOrigin);
   const stableOpenOriginSession = useLatestHandler(onOpenOriginSession);
+  const stableOpenOrcaWorker = useLatestHandler(onOpenOrcaWorker);
   const stableOpenSourceGroup = useLatestHandler(onOpenSourceGroup);
   const stableOpenSourceDevice = useLatestHandler(onOpenSourceDevice);
   const stableOpenSessionLink = useLatestHandler(onOpenSessionLink);
@@ -1841,6 +1846,8 @@ export function MessageRenderer({
     onDeleteMessage: stableDeleteMessage,
     onOpenForkOrigin: stableOpenForkOrigin,
     onOpenOriginSession: stableOpenOriginSession,
+    onOpenOrcaWorker: stableOpenOrcaWorker,
+    orcaWorkers,
     onOpenSourceGroup: stableOpenSourceGroup,
     viewerDeviceId,
     onOpenSourceDevice: stableOpenSourceDevice,
@@ -1903,6 +1910,8 @@ export function MessageRenderer({
     stableForkMessage,
     stableOpenForkOrigin,
     stableOpenOriginSession,
+    stableOpenOrcaWorker,
+    orcaWorkers,
     stableOpenSourceGroup,
     viewerDeviceId,
     stableOpenSourceDevice,
@@ -3164,13 +3173,11 @@ export function MessageRenderer({
 const RenderItemView = memo(function RenderItemView({
   item,
   groupTimestamp,
-  readingSurface,
   actions,
   focused = false,
 }: {
   item: MobileMessageRenderItem | MobileWorkChildItem;
   groupTimestamp?: number;
-  readingSurface?: ViewStyle;
   actions: MessageActions & { firstUserMessageClientId?: string };
   focused?: boolean;
 }) {
@@ -3371,7 +3378,7 @@ const RenderItemView = memo(function RenderItemView({
       aligned
     );
   return (
-    <View style={focused ? styles.focusedItem : readingSurface} testID={focused ? 'message.focusedItem' : undefined}>
+    <View style={focused ? styles.focusedItem : undefined} testID={focused ? 'message.focusedItem' : undefined}>
       {groupTimestamp !== undefined ? (
         <CompanionTimeGroupStamp timestamp={groupTimestamp} />
       ) : null}
@@ -3391,7 +3398,6 @@ const RenderListItemView = memo(function RenderListItemView({
   focused: boolean;
   companionTurnContinuation: boolean;
 }) {
-  const readingSurface = useWallpaperReadingSurface(useWallpaper());
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = focused || isViewable;
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
@@ -3405,7 +3411,7 @@ const RenderListItemView = memo(function RenderListItemView({
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
     <TableDocumentRow rowKey={item.key}>
-      <RenderItemView actions={itemActions} readingSurface={readingSurface} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
+      <RenderItemView actions={itemActions} focused={focused} item={item} groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
     </TableDocumentRow>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
@@ -4046,6 +4052,7 @@ function MessageBubble({
   const ownBubbleColors = isUser && !item.message.systemCardType && userBubbleColors
     && isOwnUserBubble(item.message, { accountId: viewer?.id, remoteDeviceId: actions.remoteDeviceId })
     ? userBubbleColors : undefined;
+  const wallpaperActive = isWallpaperActive(wallpaper, paperAppearance);
   const tableFallbackBackground = ownBubbleColors?.background
     ?? (isUser || hookSource ? colors.surfaceElevated : colors.surface);
   const bubble = (
@@ -4056,11 +4063,11 @@ function MessageBubble({
         presentation.density === 'rich' && styles.bubbleRich,
         isUser ? styles.userBubble : styles.agentBubble,
         actions.companion && !isUser && !item.message.systemCardType && styles.companionAnswer,
-        !isUser && !item.message.systemCardType && wallpaper !== 'none' && { backgroundColor: 'transparent' },
+        !isUser && !item.message.systemCardType && wallpaperActive && { backgroundColor: 'transparent' },
         actions.companionTurnContinuation && !isUser && item.message.kind === 'assistant' && styles.companionContinuedAnswer,
         actions.intermediateProcess && { paddingVertical: 0 },
         hookSource && styles.hookSourceBubble,
-        (isUser || hookSource) && wallpaper !== 'none' && !item.message.systemCardType && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance) },
+        (isUser || hookSource) && wallpaperActive && !item.message.systemCardType && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance) },
         ownBubbleColors && { backgroundColor: ownBubbleColors.background, borderColor: ownBubbleColors.border },
       ]}
       testID={isUser ? 'message.userBubble' : 'message.agentBubble'}
@@ -4422,6 +4429,9 @@ function MessageBubble({
       {item.message.kind === 'assistant' && item.message.botStartedTasks?.length ? (
         <CompanionStartedTasks
           tasks={item.message.botStartedTasks}
+          messageKey={item.key}
+          orcaWorkers={actions.orcaWorkers}
+          onOpenOrcaWorker={actions.onOpenOrcaWorker}
           hostDeviceId={actions.remoteDeviceId}
           onOpenSession={actions.onOpenOriginSession}
           onOpenSessionLink={actions.onOpenSessionLink}
@@ -6351,7 +6361,12 @@ function MarkdownBodyBase({
   streaming?: boolean;
   text: string;
 }) {
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
+  const tableSurface = useMemo(
+    () => wallpaperTableSurface(wallpaper, colors, mode, paperAppearance),
+    [wallpaper, colors, mode, paperAppearance],
+  );
   const { t } = useTranslation();
   const styles = useMessageReadingStyles();
   const chatFilePathContext = useContext(ChatFilePathContext);
@@ -6733,8 +6748,8 @@ function MarkdownBodyBase({
             style={styles.markdownTableScroll}
             testID="message.markdownTable"
           >
-            <View style={styles.markdownTable}>
-              <View style={[styles.markdownTableRow, styles.markdownTableHeaderRow]}>
+            <View style={[styles.markdownTable, tableSurface && { backgroundColor: tableSurface.bodyFill }]}>
+              <View style={[styles.markdownTableRow, styles.markdownTableHeaderRow, tableSurface && { backgroundColor: tableSurface.headerFill }]}>
                 {columnWidths.map((columnWidth, index) => {
                   const cell = block.header[index] ?? [];
                   return (
@@ -6790,7 +6805,7 @@ function MarkdownBodyBase({
         {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
       </MarkdownSelectableText>
     );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderInlines, selectable, settledTextStyle, spanFor, streaming, styles, t]);
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderInlines, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
   return <MarkdownLinkActivationContext.Provider value={linkActivation}>
     <View
       collapsable={false}

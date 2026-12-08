@@ -1,9 +1,11 @@
 import { Button } from '@/components/ui/button';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
 import { AvatarCropEditor } from './AvatarCropEditor';
@@ -21,6 +23,8 @@ interface ProfileEditDialogProps {
   avatarEditor?: {
     title: string;
     hint: string;
+    saveLabel?: string;
+    placeholder?: ReactNode;
     getState(): Promise<ProfileState>;
     save(avatar: Parameters<Window['electronAPI']['profileUpdate']>[0]['avatar']): Promise<void>;
   };
@@ -59,7 +63,8 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
   const savingRef = useRef(false);
   const exportingRef = useRef(false);
   const choosingRef = useRef(false);
-  const chooseGenerationRef = useRef(0);
+  const dialogGenerationRef = useRef(0);
+  const saveAttemptRef = useRef(0);
   const openRef = useRef(open);
   openRef.current = open;
   const draftRef = useRef<AvatarDraft>(avatarDraft);
@@ -119,7 +124,7 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
 
   useEffect(() => {
     if (!open) {
-      chooseGenerationRef.current += 1;
+      dialogGenerationRef.current += 1;
       choosingRef.current = false;
       releaseAll();
       return;
@@ -142,7 +147,7 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
 
   useEffect(
     () => () => {
-      chooseGenerationRef.current += 1;
+      dialogGenerationRef.current += 1;
       releaseAll();
     },
     [releaseAll],
@@ -161,10 +166,15 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
   const handleChooseAvatar = useCallback(async () => {
     if (choosingRef.current) return;
     choosingRef.current = true;
-    const generation = chooseGenerationRef.current;
-    const isCurrent = () => generation === chooseGenerationRef.current && openRef.current;
+    const generation = dialogGenerationRef.current;
+    const owner = getDataOwnerGeneration();
+    const isCurrent = () => generation === dialogGenerationRef.current && openRef.current
+      && isDataOwnerGenerationCurrent(owner);
     try {
-      const result = await window.electronAPI.profileChooseAvatar();
+      const result = await window.electronAPI.profileChooseAvatar({
+        dataOwnerId: owner.dataOwnerId,
+        ownerGeneration: owner.generation,
+      });
       if (!isCurrent() || result.canceled || !result.previewDataUrl) return;
       const source = await loadAvatarSource(result.previewDataUrl);
       if (!isCurrent()) {
@@ -175,7 +185,7 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
     } catch {
       if (isCurrent()) toast.error(t('settings.userProfile.edit.avatarInvalid'));
     } finally {
-      if (generation === chooseGenerationRef.current) choosingRef.current = false;
+      if (generation === dialogGenerationRef.current) choosingRef.current = false;
     }
   }, [startCropSession, t]);
 
@@ -217,21 +227,33 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
     if (!state || savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
+    const owner = getDataOwnerGeneration();
+    const generation = dialogGenerationRef.current;
+    const attempt = ++saveAttemptRef.current;
+    const isCurrent = () => openRef.current && generation === dialogGenerationRef.current
+      && attempt === saveAttemptRef.current && isDataOwnerGenerationCurrent(owner);
+    const trimmed = name.trim();
+    const draft = draftRef.current;
+    const avatar = draft.type === 'set'
+      ? { type: 'set' as const, data: draft.exported.bytes, mimeType: draft.exported.mimeType }
+      : { type: draft.type };
     try {
-      const trimmed = name.trim();
-      const draft = draftRef.current;
-      const avatar = draft.type === 'set'
-        ? { type: 'set' as const, data: draft.exported.bytes, mimeType: draft.exported.mimeType }
-        : { type: draft.type };
       if (avatarEditor) await avatarEditor.save(avatar);
       else await window.electronAPI.profileUpdate({ name: trimmed === '' ? null : trimmed, avatar });
-      savingRef.current = false;
-      setSaving(false);
-      onOpenChange(false);
-    } catch {
-      savingRef.current = false;
-      setSaving(false);
+      if (isCurrent()) onOpenChange(false);
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (!avatarEditor && extractIpcError(error)?.code === 'RESULT_UNKNOWN') {
+        toast.error(t('settings.ghosts.remote.settingsWriteUnconfirmed'));
+        void window.electronAPI.profileGetState().then(current => {
+          if (isCurrent()) setState(current);
+        }).catch(() => undefined);
+        return;
+      }
       toast.error(t('settings.userProfile.edit.saveFailed'));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   }, [state, name, onOpenChange, t, avatarEditor]);
 
@@ -247,6 +269,7 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
       if (!exportingRef.current) leaveCrop();
       return;
     }
+    dialogGenerationRef.current += 1;
     onOpenChange(false);
   };
 
@@ -296,7 +319,7 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
       open={open}
       onOpenChange={handleOpenChange}
       title={avatarEditor?.title ?? t('settings.userProfile.edit.title')}
-      confirmText={t('settings.userProfile.edit.save')}
+      confirmText={avatarEditor?.saveLabel ?? t('settings.userProfile.edit.save')}
       cancelText={t('settings.userProfile.edit.cancel')}
       autoFocusConfirm
       loading={saving}
@@ -313,6 +336,10 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
                   'border border-[var(--settings-profile-card-border)]',
                 )}
               />
+            ) : avatarEditor?.placeholder ? (
+              <span aria-hidden className="flex h-[52px] w-[52px] shrink-0 items-center justify-center">
+                {avatarEditor.placeholder}
+              </span>
             ) : (
               <div
                 className={cn(

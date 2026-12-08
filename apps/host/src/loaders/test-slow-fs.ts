@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 
 export const SLOW_FS_MARK = Symbol.for('cindy.testSlowFs');
-export const SLOW_FS_OPS = ['rm', 'rename', 'writeFile', 'unlink', 'copyFile', 'mkdir'] as const;
+export const SLOW_FS_OPS = ['rm', 'rename', 'writeFile', 'unlink', 'copyFile', 'mkdir', 'appendFile', 'cp'] as const;
+export const SLOW_FS_FD_OPS = ['write', 'writev', 'fsync'] as const;
+export const SLOW_FS_HANDLE_OPS = ['write', 'writev', 'writeFile', 'appendFile', 'sync', 'datasync'] as const;
 
 type AnyFunction = (this: unknown, ...args: unknown[]) => unknown;
 
@@ -46,16 +48,15 @@ function install(): void {
   const mark = (wrapper: AnyFunction, original: AnyFunction) =>
     Object.defineProperty(wrapper, SLOW_FS_MARK, { value: original });
   const promises = fs.promises as unknown as Record<string, AnyFunction>;
-  for (const op of SLOW_FS_OPS) {
-    const asyncOp = promises[op];
-    promises[op] = mark(async function (this: unknown, ...args: unknown[]) {
-      const delay = next();
-      try {
-        return await asyncOp.apply(this, args);
-      } finally {
-        await new Promise(resolve => later(resolve, delay));
-      }
-    }, asyncOp);
+  const slowAsync = (asyncOp: AnyFunction) => mark(async function (this: unknown, ...args: unknown[]) {
+    const delay = next();
+    try {
+      return await asyncOp.apply(this, args);
+    } finally {
+      await new Promise(resolve => later(resolve, delay));
+    }
+  }, asyncOp);
+  const wrapCallbackAndSync = (op: string) => {
     const callbackOp = callbacks[op];
     callbacks[op] = mark(function (this: unknown, ...args: unknown[]) {
       const done = args.at(-1);
@@ -76,7 +77,18 @@ function install(): void {
         if (delay > 0) Atomics.wait(sleeper, 0, 0, delay);
       }
     }, syncOp);
+  };
+  for (const op of SLOW_FS_OPS) {
+    promises[op] = slowAsync(promises[op]);
+    wrapCallbackAndSync(op);
   }
+  for (const op of SLOW_FS_FD_OPS) wrapCallbackAndSync(op);
+  const open = promises.open;
+  promises.open = mark(async function (this: unknown, ...args: unknown[]) {
+    const handle = await open.apply(this, args) as Record<string, AnyFunction>;
+    for (const op of SLOW_FS_HANDLE_OPS) handle[op] = slowAsync(handle[op]);
+    return handle;
+  }, open);
   syncBuiltinESMExports();
 }
 

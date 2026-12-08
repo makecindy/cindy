@@ -187,7 +187,7 @@ export interface HostedStartInput {
   guest?: boolean;
   guestHome?: string;
   guestProvider?: { providerId: string; modelIds: string[]; routeToken: string };
-  controllerManagedSkills?: { claudePluginRoots: string[] };
+  controllerManagedSkills?: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] };
   onClaudeConfigDir?: (configDir: string) => void;
 }
 
@@ -1639,7 +1639,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     hostSessionId: string,
     trust: RemoteAgentControllerTrust,
     kind: RemoteAgentEngineKind,
-  ): Promise<{ shadowDir: string; mirrorRoot: string; shortcutLayout: ExecServerShortcutLayout; sessionRoot: string; extraDirs: string[]; writableDirs: string[]; projectText(text: string): string; controllerManagedSkills?: { claudePluginRoots: string[] } }> {
+  ): Promise<{ shadowDir: string; mirrorRoot: string; shortcutLayout: ExecServerShortcutLayout; sessionRoot: string; extraDirs: string[]; writableDirs: string[]; projectText(text: string): string; controllerManagedSkills?: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] } }> {
     const sessionRoot = shadowSessionRoot(controller, hostSessionId);
     const instructionBytes = (data: Buffer, fileDir: string): Buffer => (
       trust === 'guest'
@@ -1783,9 +1783,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (!allowed) continue;
       await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));
     }
-    let controllerManagedSkills: { claudePluginRoots: string[] } | undefined;
+    let controllerManagedSkills: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] } | undefined;
     if (personal.managedSkills) {
       const pluginRoots = new Set<string>();
+      const hostedManagedSkillDirs = kind === 'acp'
+        ? personal.managedSkills.map((skill) => skill.dir).filter(Boolean)
+        : undefined;
       for (const skill of kind === 'claude-code' ? personal.managedSkills : []) {
         const parts = parseManagedSkillCommand(skill.command);
         const layout = managedSkillPluginLayout(skill.command);
@@ -1805,7 +1808,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         await fsp.rename(from, path.join(shadowDir, ...layout.dir.split('/')));
       }
-      controllerManagedSkills = { claudePluginRoots: [...pluginRoots] };
+      controllerManagedSkills = {
+        claudePluginRoots: [...pluginRoots],
+        ...(hostedManagedSkillDirs?.length ? { hostedManagedSkillDirs } : {}),
+      };
     }
     if (personal.permissions) await mergeLocalPermissions(path.join(shadowDir, '.claude', 'settings.local.json'), Object.fromEntries(Object.entries(personal.permissions).map(([key, rules]) => [key, rules?.map(projectText)])));
     const shortcutLayout: ExecServerShortcutLayout = { mirrorRoot, mappedRoot: virtualParent, ancestorAbsence, taskAncestorAbsence };
@@ -3842,6 +3848,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     switch (request.op) {
       case 'worker-archive': {
         const scope = key(controller, request.sessionId);
+        const unclosed = request.acceptsArchiveReasons ? 'REMOTE_AGENT_WORKER_UNCLOSED' : 'REMOTE_AGENT_UNAVAILABLE';
         const assertNoAdmissions = () => {
           for (const pending of admitting) {
             if (pending.controller === controller && deps.isOwnerCurrent(pending.owner)
@@ -3861,9 +3868,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const live = liveRuns();
           if (live.length) {
             const run = live[0]!;
+            if (request.runId && request.runId !== run.id) fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
             if (live.length !== 1 || !run.archiveMarker || run.trust !== 'owner' || run.relay || run.relayKey
-              || !deps.isOwnerCurrent(run.owner) || (request.runId && request.runId !== run.id)) {
-              fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+              || !deps.isOwnerCurrent(run.owner)) {
+              fail(unclosed, 'Worker provider run cannot be confirmed');
             }
             if (startingRuns.has(run)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is starting');
             generation = { owner: run.owner, runId: run.id, marker: run.archiveMarker, restored: true };
@@ -3910,13 +3918,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
           if (blockedMarkers.length && (pinned.recovery || pinned.restored || pinned.outcome === 'denied'
             || liveRuns().some(run => run.id !== pinned.runId))) {
-            fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+            fail(unclosed, 'Worker provider run cannot be confirmed');
           }
           const ownMarker = path.basename(pinned.marker);
           if (markers.some(marker => marker !== ownMarker)) {
-            fail('REMOTE_AGENT_UNAVAILABLE', 'Earlier Worker provider run is unconfirmed');
+            fail(unclosed, 'Earlier Worker provider run is unconfirmed');
           }
-          if (pinned.outcome ? markers.length !== 0 : !markers.includes(ownMarker)) {
+          if (pinned.outcome && markers.length !== 0) fail(unclosed, 'Worker provider stop is unconfirmed');
+          if (!pinned.outcome && !markers.includes(ownMarker)) {
             fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
           }
           assertGeneration();
@@ -3972,7 +3981,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         assertGeneration();
         if (workerArchiveRuns.get(scope)?.outcome !== 'closed') {
-          fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
+          fail(unclosed, 'Worker provider stop is unconfirmed');
         }
         await clearEarlierMarkers(await assertOnlyGeneration());
         assertGeneration();
@@ -4352,7 +4361,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(!guest && deps.nativeHistory ? { nativeHistoryTransfer: true, nativeHistoryBackup: true } : {}),
           ...(deps.imageArtifacts ? { imageRecovery: true, imageRecoveryRelay: true } : {}),
           ...(deps.generateSharedImage ? { sharedImageGeneration: true, sharedBuiltinOpenAiImage: true as const } : {}),
-          ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true) ? { pluginEngines: true as const } : {}),
+          ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true)
+            ? { pluginEngines: true as const, pluginEngineHostedSkills: true as const } : {}),
           ...(!guest && deps.pluginEngines?.supportsHostToolsOnly ? { pluginEngineLocalApplication: true as const } : {}),
           ...(deps.providerAccess && deps.bindGuestProviderRoute ? { guestRelay: true } : {}),
           ...(deps.directGuestExecution && deps.providerAccess && deps.bindGuestProviderRoute

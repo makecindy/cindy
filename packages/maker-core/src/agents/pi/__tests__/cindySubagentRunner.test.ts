@@ -151,6 +151,7 @@ async function makeFixture(options: {
   chain?: boolean;
   approval?: boolean;
   cacheQueries?: boolean;
+  thinkingChange?: { level: string } | { thinkingLevel: string };
   approvalIds?: string[];
   approvalMethod?: 'confirm' | 'input';
   modelError?: boolean;
@@ -367,6 +368,14 @@ process.stdin.on('data', (chunk) => {
     if (!line) continue;
     const command = JSON.parse(line);
     fs.appendFileSync(process.env.CINDY_TEST_PI_COMMANDS, JSON.stringify(command) + '\\n');
+    if (command.type === 'get_state') {
+      process.stdout.write(JSON.stringify({
+        type: 'response', id: command.id, command: 'get_state', success: true,
+        data: { thinkingLevel: 'low', systemPrompt: 'PRIVATE_STATE_FIXTURE' },
+      }) + '\\n');
+      const change = ${JSON.stringify(options.thinkingChange ?? null)};
+      if (change) process.stdout.write(JSON.stringify({ type: 'thinking_level_changed', ...change }) + '\\n');
+    }
     if (command.type === 'prompt') {
       fs.appendFileSync(process.env.CINDY_TEST_PI_PROMPTS, JSON.stringify(command.message) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'response', command: 'prompt', success: true }) + '\\n');
@@ -661,6 +670,18 @@ describe('Cindy durable PI Subagent runner', () => {
     expect(run?.state).toBe(state);
   });
 
+  it.each([{ level: 'high' }, { thinkingLevel: 'high' }])(
+    'persists a change from low to high after get_state for %j',
+    async (thinkingChange) => {
+      const fixture = await makeFixture({ thinkingChange });
+      const completed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'completed' ? run : null;
+      });
+      expect(completed.tasks[0]?.observedThinking).toBe('high');
+    },
+  );
+
   it('uses unique exact child session ids and persists terminal output/usage', async () => {
     const fixture = await makeFixture({ tasks: 2 });
     const completed = await waitFor(async () => {
@@ -668,6 +689,7 @@ describe('Cindy durable PI Subagent runner', () => {
       return run?.state === 'completed' ? run : null;
     });
     expect(completed.tasks).toHaveLength(2);
+    expect(completed.tasks.map(task => task.observedThinking)).toEqual(['low', 'low']);
     expect(new Set(completed.tasks.map((task) => task.sessionId)).size).toBe(2);
     expect(completed.tasks.every((task) => task.output === 'fixture result')).toBe(true);
     expect(completed.totalTokens).toBe(10);
@@ -684,7 +706,9 @@ describe('Cindy durable PI Subagent runner', () => {
       expect(args).toContain('high');
     }
     expect(await readFile(path.join(fixture.runDir, 'result.json'), 'utf8')).toContain('fixture result');
-    expect(await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8')).toContain('child_event');
+    const transcript = await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8');
+    expect(transcript).toContain('child_event');
+    expect(transcript).not.toContain('PRIVATE_STATE_FIXTURE');
     expect(
       (await readFile(fixture.tokensFile, 'utf8'))
         .trim()

@@ -5494,11 +5494,13 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     await vi.waitFor(() => expect(events.some((e) => e.type === 'done')).toBe(true));
 
     const planEvents = events.filter((e) => e.type === 'tool_use' && (e.data as AcpRecord).toolName === 'update_plan');
+    const owner = (events.find(e => e.type === 'done')!.data as AcpRecord).acpPlanTurnId;
+    expect(owner).toEqual(expect.any(String));
     expect(planEvents).toEqual([
       {
         type: 'tool_use',
         data: {
-          toolUseId: 'plan:acp-sess-1-plan-1',
+          toolUseId: `plan:${owner}`,
           toolName: 'update_plan',
           runtimeActivity: 'snapshot',
           input: {
@@ -5513,7 +5515,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       {
         type: 'tool_use',
         data: {
-          toolUseId: 'plan:custom-plan',
+          toolUseId: `plan:${owner}`,
           toolName: 'update_plan',
           runtimeActivity: 'snapshot',
           input: {
@@ -5525,6 +5527,21 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
         },
       },
     ]);
+    await session.send({ type: 'user', content: 'no plan' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.filter(e => e.type === 'done')).toHaveLength(2));
+    expect(events.filter(e => e.type === 'done')[1]!.data).not.toHaveProperty('acpPlanTurnId');
+
+    await session.send({ type: 'user', content: 'next' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    agent.update({ sessionUpdate: 'plan_update', plan: { planId: 'custom-plan', entries: [{ content: 'Next' }] } });
+    agent.prompts[2]!.settle.resolve({ stopReason: 'cancelled' });
+    await vi.waitFor(() => expect(events.filter(e => e.type === 'done')).toHaveLength(3));
+    const nextOwner = (events.filter(e => e.type === 'done')[2]!.data as AcpRecord).acpPlanTurnId;
+    expect(nextOwner).toEqual(expect.any(String));
+    expect(nextOwner).not.toBe(owner);
+    expect(events.filter(e => e.type === 'tool_use').at(-1)?.data).toMatchObject({ toolUseId: `plan:${nextOwner}` });
     await session.close();
   });
 

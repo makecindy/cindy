@@ -106,6 +106,14 @@ describe('buildOrcaDispatchCard', () => {
     });
   });
 
+  it('keeps the empty batch title distinct from the body fallback', () => {
+    expect(buildOrcaDispatchCard('mcp__cindy_orca__create_workers', { workers: [] })).toEqual({
+      variant: 'dispatch',
+      title: '批量派活给多个 Worker',
+      body: '批量创建 Worker',
+    });
+  });
+
   it('summarizes send_to_worker with the message body', () => {
     const card = buildOrcaDispatchCard('mcp__cindy_orca__send_to_worker', {
       target_session_id: 'sess-123',
@@ -175,6 +183,7 @@ describe('normalizeRemoteMessages with orca collaboration', () => {
     const dispatch = items.find((item) => item.source.id === 'dispatch');
     expect(dispatch?.kind).toBe('system');
     expect(dispatch?.orcaCard).toEqual({ variant: 'dispatch', title: '派活给 Worker api', body: '建接口' });
+    expect(dispatch?.orcaDispatchEvidence).toBeUndefined();
 
     const report = items.find((item) => item.source.id === 'report');
     expect(report?.kind).toBe('user');
