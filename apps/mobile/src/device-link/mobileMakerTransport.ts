@@ -1085,6 +1085,13 @@ export function createMobileMakerTransport({
       if (complete) return complete;
       if (peerStreamTransport(deviceId)) return cache.lookupVideoStart(deviceId, cacheUrl);
     }).catch(() => undefined);
+    const canPrepareThumbnailMetadata = () => {
+      try {
+        return !new URLSearchParams(url.match(/^[^?#]*\?([^#]*)/)?.[1]).has("maxBytes");
+      } catch {
+        return false;
+      }
+    };
     const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = opts?.thumbnail, cacheValidation = false) => {
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       await opts?.beforeFetch?.();
@@ -1252,7 +1259,7 @@ export function createMobileMakerTransport({
           prepare: async cacheValidation => {
             const hit = await cachedVideo;
             const prepare = (validate?: boolean) => stage("prepare", () =>
-              !stream && opts?.thumbnail && opts?.revalidate && !isSharedTaskPeer(deviceId)
+              !stream && opts?.thumbnail && opts?.revalidate && !isSharedTaskPeer(deviceId) && canPrepareThumbnailMetadata()
                 ? fetch(true, true, false, validate)
                 : fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail, opts?.thumbnail, validate), describeResult);
             const metadata = await prepare(cacheValidation || !!hit);
