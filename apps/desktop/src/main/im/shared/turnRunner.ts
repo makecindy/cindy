@@ -2048,16 +2048,13 @@ export function createTurnRunner(
                 agentDeviceId: landed.agentDeviceId,
               });
               if (remoteRejection) {
-                if (item.turn.queueMode === 'internal') {
-                  const consumed = (await item.onEarlyReject?.(remoteRejection.reason, remoteRejection.notice)) ?? false;
-                  if (!consumed) await sendTextClaimingOpener(userId, remoteRejection.notice, item.turn.scopeKey);
-                }
                 await handleSendPreDispatchFailure(state, userId, {
                   turn: item.turn,
                   source: `${channel}-runner`,
                   reason: remoteRejection.reason,
                   context: buildSendContext(rowId),
-                  onEarlyReject: async () => true,
+                  directMessage: remoteRejection.notice,
+                  onEarlyReject: item.onEarlyReject,
                 });
                 return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
               }
@@ -3675,7 +3672,9 @@ export function createTurnRunner(
   function showRecoveryNotice(turn: TurnState, notice: string): void {
     if (!setActivityNotice(turn.presenter.activity, notice)) return;
     ensureActivityTicker(turn);
-    void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
+    void ensureStreamingHandle(turn).then((h) => {
+      if (!turn.done) h?.replace(composeStreamingView(turn));
+    });
   }
 
   function handleRetryNoticeEvent(turn: TurnState, event: AgentEvent): void {
@@ -4191,6 +4190,7 @@ export function createTurnRunner(
       error?: SanitizedSendOutcomeError;
       rawError?: unknown;
       localizedError?: string;
+      directMessage?: string;
       onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
     },
   ): Promise<void> {
@@ -4211,7 +4211,20 @@ export function createTurnRunner(
     if (index >= 0) {
       state.queue.splice(index, 1);
     }
+    clearOverloadRetryTimer(failure.turn);
+    clearSilentStopSettleWait(failure.turn);
+    clearPendingInteractionNotices(failure.turn);
+    failure.turn.done = true;
+    clearActivityTicker(failure.turn);
+    clearRunningIndicators(failure.turn.presenter.activity);
+    if (!failure.turn.streamingHandle && failure.turn.streamingHandlePromise) {
+      try {
+        await failure.turn.streamingHandlePromise;
+      } catch {
+      }
+    }
     await completeTurnCallbackAfterAck(failure.turn);
+    let streamSettled = false;
     if (failure.turn.queueMode === 'internal') {
       try {
         const policyUnsupported = failure.reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED');
@@ -4222,10 +4235,11 @@ export function createTurnRunner(
             : adapter.ui.error?.permissionModeUnsupported;
         const movedNotice = taskMoveImNotice(state.makerSession.id);
         const friendlyError =
-          !movedNotice && !policyUnsupported && failure.rawError !== undefined
+          !failure.directMessage && !movedNotice && !policyUnsupported && failure.rawError !== undefined
             ? await formatPersonalImFailureMessage(failure.rawError, state.makerSession.id)
             : null;
-        const message = movedNotice
+        const message = failure.directMessage
+          ?? movedNotice
           ?? (policyUnsupported && unsupportedCopy
             ? typeof unsupportedCopy === 'function'
               ? unsupportedCopy(rejectedMode)
@@ -4236,10 +4250,36 @@ export function createTurnRunner(
         const consumed =
           (await failure.onEarlyReject?.(failure.reason, message)) ?? false;
         if (!consumed) {
-          if (
+          if (failure.turn.streamingOutputInvalidated) {
+            streamSettled = true;
+          } else if (
+            output.kind === 'rich-card' &&
+            failure.turn.streamingHandle &&
+            output.commitFinal &&
+            failure.turn.userMessageId
+          ) {
+            failure.turn.streamingHandle.close();
+            streamSettled = true;
+            await output.commitFinal({
+              userId,
+              text: message,
+              terminal: 'error',
+              errorCode: failure.reason,
+              inputMessageId: failure.turn.userMessageId,
+              progressMessageId: failure.turn.streamingHandle.messageId,
+              mediaAbsPaths: failure.turn.mediaAbsPaths,
+              allowedFileRoots: failure.turn.allowedFileRoots,
+              threadTs: failure.turn.scopeKey,
+            });
+          } else if (output.kind === 'rich-card' && failure.turn.streamingHandle) {
+            streamSettled = true;
+            await finalizeTurnStream(failure.turn, message);
+          } else if (
             output.kind === 'chunked-text' &&
             failure.turn.chunkedReplyBegun
           ) {
+            failure.turn.streamingHandle?.close();
+            streamSettled = true;
             await output.commitFinal({
               userId,
               text: message,
@@ -4248,6 +4288,8 @@ export function createTurnRunner(
               errorCode: failure.reason,
             });
           } else {
+            failure.turn.streamingHandle?.close();
+            streamSettled = true;
             await sendTextClaimingOpener(userId, message, failure.turn.scopeKey);
           }
         }
@@ -4281,6 +4323,16 @@ export function createTurnRunner(
           }
         }
       } catch {
+      }
+    }
+    if (!streamSettled && failure.turn.streamingHandle && !failure.turn.streamingOutputInvalidated) {
+      if (output.kind === 'rich-card') {
+        try {
+          await finalizeTurnStream(failure.turn, '');
+        } catch {
+        }
+      } else {
+        failure.turn.streamingHandle.close();
       }
     }
     if (finishDeferredDetachIfIdle(state)) return;

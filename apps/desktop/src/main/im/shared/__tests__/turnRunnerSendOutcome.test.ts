@@ -8433,5 +8433,187 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         });
       }
     });
+
+    it('settles recovery stream and stops activity ticker when pre-dispatch remote-auth fallback fails or is consumed', async () => {
+      vi.useFakeTimers();
+      const restoreBinding = bindImRuntimeFixture({
+        maker: getMaker,
+        createSession: options => getMaker().createSession(options),
+        sessionControl: control,
+        listProviders: mocks.listProviders,
+        persistUserMessage,
+        readGatewayKey: readXdGatewayApiKey,
+        interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+        pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+        readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+        resolveDeviceName: (id) => (id === 'peer-mac-mini' ? 'Cindy’s Mac mini' : null),
+        resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+      });
+      try {
+        const offlineErr = new Error(
+          '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1',
+        );
+        const companionRow: ImSessionRow = {
+          id: 'sess-recovery-stream-settle',
+          agentKind: 'claude-code',
+          workingDir: 'F:\\XDMaker',
+          model: 'claude-opus-4-6',
+          effort: '',
+          permissionMode: 'bypassPermissions',
+          fastMode: false,
+          sdkSessionId: null,
+          providerId: 'anthropic',
+          agentDeviceId: 'peer-mac-mini',
+        };
+        let remoteOnline = true;
+        const harness = createSessionHarness(async () => ({ accepted: true }), companionRow.id);
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => harness.session),
+          createSession: vi.fn(async () => harness.session),
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        mocks.readRemoteProviderRoute.mockImplementation(async () => {
+          if (remoteOnline) return { provider: { id: 'anthropic', name: 'Anthropic' } };
+          throw offlineErr;
+        });
+        const repo: ImSessionRepo = {
+          ...fakeRepo,
+          findActiveSession: vi.fn(async () => null),
+          peekSessionById: vi.fn(async () => companionRow),
+        };
+        const makeStreamHandle = (id: string) => ({
+          messageId: id,
+          append: vi.fn((_text?: string) => {}),
+          replace: vi.fn((_text?: string) => {}),
+          finalize: vi.fn(async (_text?: string) => {}),
+          close: vi.fn(),
+        });
+        const internalRecoveryHandle = makeStreamHandle('msg-recovery-internal');
+        const externalRecoveryHandle = makeStreamHandle('msg-recovery-external');
+        const lateRecoveryHandle = makeStreamHandle('msg-recovery-late');
+        const lateDeferred: { resolve?: (handle: ReturnType<typeof makeStreamHandle>) => void } = {};
+        const tryFallback = vi.fn(async () => ({ outcome: 'exhausted' as const }));
+        const companionAdapter = {
+          ...fakeAdapter,
+          companionLane: () => ({ kind: 'owner-dm' as const }),
+        };
+        const runner = createTurnRunner(companionAdapter, repo, fakeCards, {
+          prepareUnhealthySession: vi.fn(async () => false),
+          acquirePendingAgentSwitch: vi.fn(async () => () => {}),
+          canUseModelGroupOverloadFallback: vi.fn(async () => false),
+          canUseBotRuntimeFallback: vi.fn(async () => true),
+          tryModelGroupOverloadFallback: tryFallback,
+          companion: {
+            readBinding: () => 'bot-comp-settle',
+            resolveSession: vi.fn(async () => ({ ok: true as const, sessionId: companionRow.id, created: false })),
+            archiveLane: vi.fn(async () => []),
+          },
+        });
+        try {
+          const turn1 = await runner.dispatchAgentTurn({
+            botContextId: 'bot-comp-settle',
+            userId: 'ou_comp_settle',
+            text: '首轮在线',
+            attachments: [],
+            userMessageId: 'msg-settle-1',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          expect(turn1.kind).toBe('accepted');
+          harness.emit({ type: 'text', data: { delta: 'ok' } });
+          harness.emit({ type: 'done', data: {} });
+          if (turn1.kind === 'accepted') await turn1.terminal;
+
+          remoteOnline = false;
+          mocks.feishuIm.sendText.mockClear();
+          mocks.feishuIm.startStreamingText.mockResolvedValueOnce(internalRecoveryHandle);
+          await runner.runAgentTurn({
+            botContextId: 'bot-comp-settle',
+            userId: 'ou_comp_settle',
+            text: '内部队列切源耗尽',
+            attachments: [],
+            userMessageId: 'msg-settle-2',
+          });
+          expect(internalRecoveryHandle.finalize).toHaveBeenCalledTimes(1);
+          expect(String(internalRecoveryHandle.finalize.mock.calls[0]?.[0] ?? '')).toContain(
+            '运行 Agent 的电脑「Cindy’s Mac mini」当前离线',
+          );
+          expect(mocks.feishuIm.sendText).not.toHaveBeenCalled();
+          const internalReplaceCount = internalRecoveryHandle.replace.mock.calls.length;
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(internalRecoveryHandle.replace).toHaveBeenCalledTimes(internalReplaceCount);
+
+          mocks.feishuIm.startStreamingText.mockResolvedValueOnce(externalRecoveryHandle);
+          const turn3 = await runner.dispatchAgentTurn({
+            botContextId: 'bot-comp-settle',
+            userId: 'ou_comp_settle',
+            text: '外部队列切源耗尽',
+            attachments: [],
+            userMessageId: 'msg-settle-3',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          expect(turn3.kind).toBe('rejected');
+          if (turn3.kind === 'rejected') {
+            expect(turn3.reason).toBe('remote_agent_offline');
+            expect(turn3.notice).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+          }
+          expect(externalRecoveryHandle.finalize).toHaveBeenCalledTimes(1);
+          expect(externalRecoveryHandle.finalize).toHaveBeenCalledWith('');
+          const externalReplaceCount = externalRecoveryHandle.replace.mock.calls.length;
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(externalRecoveryHandle.replace).toHaveBeenCalledTimes(externalReplaceCount);
+
+          mocks.feishuIm.startStreamingText.mockImplementationOnce(
+            () =>
+              new Promise<ReturnType<typeof makeStreamHandle>>((resolve) => {
+                lateDeferred.resolve = resolve;
+              }),
+          );
+          const turn4Promise = runner.dispatchAgentTurn({
+            botContextId: 'bot-comp-settle',
+            userId: 'ou_comp_settle',
+            text: '延迟流句柄在失败后才解析',
+            attachments: [],
+            userMessageId: 'msg-settle-4',
+            queueMode: 'external',
+            beforeProviderStart: async () => {},
+          });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(lateDeferred.resolve).toBeDefined();
+          lateDeferred.resolve?.(lateRecoveryHandle);
+          const turn4 = await turn4Promise;
+          expect(turn4.kind).toBe('rejected');
+          expect(lateRecoveryHandle.replace).not.toHaveBeenCalled();
+          expect(lateRecoveryHandle.finalize).toHaveBeenCalledTimes(1);
+          expect(lateRecoveryHandle.finalize).toHaveBeenCalledWith('');
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(lateRecoveryHandle.replace).not.toHaveBeenCalled();
+        } finally {
+          await runner.disposeAllSessions();
+        }
+      } finally {
+        vi.useRealTimers();
+        restoreBinding();
+        bindImRuntimeFixture({
+          maker: getMaker,
+          createSession: options => getMaker().createSession(options),
+          sessionControl: control,
+          listProviders: mocks.listProviders,
+          persistUserMessage,
+          readGatewayKey: readXdGatewayApiKey,
+          interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+          pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+          readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+          resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+        });
+      }
+    });
   });
 });
