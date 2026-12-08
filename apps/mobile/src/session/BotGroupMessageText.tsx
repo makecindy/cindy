@@ -18,7 +18,8 @@ import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import type { BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 import { Text } from '@/components/AppText';
 import { MarkdownSelectableText, MarkdownSelectableSpan } from './MarkdownSelectableText';
-import { fontWeight, monoFont, type ThemeColors } from '@/theme';
+import { fontWeight, monoFont, useTheme, type ThemeColors } from '@/theme';
+import { useWallpaper, wallpaperTableSurface } from '@/theme/wallpaper';
 import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { createReadingStyles } from '@/theme/useReadingStyles';
 import { mobileMarkdownListMarkerText, mobileMarkdownTableToTsv, parseMobileMarkdown, parseMobileMarkdownDocument, type MobileMarkdownBlock, type MobileMarkdownInline } from './messageMarkdown';
@@ -170,6 +171,12 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
   context?: BotGroupMentionContext;
 }) {
   const screenWidth = useWindowWidth();
+  const { colors, mode } = useTheme();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
+  const tableSurface = useMemo(
+    () => wallpaperTableSurface(wallpaper, colors, mode, paperAppearance),
+    [wallpaper, colors, mode, paperAppearance],
+  );
   const [availableWidth, setAvailableWidth] = useState(0);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
     setAvailableWidth(event.nativeEvent.layout.width);
@@ -188,7 +195,7 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
     [measured, availableWidth, minWidth, linkText]);
   const tableSelectable = options.selectable !== false;
   const renderRow = (cells: readonly MobileMarkdownInline[][], key: string, header = false) => (
-    <View key={key} style={[styles.tableRow, header && styles.tableHeaderRow]}>
+    <View key={key} style={[styles.tableRow, header && styles.tableHeaderRow, header && tableSurface && { backgroundColor: tableSurface.headerFill }]}>
       {widths.map((width, index) => (
         <View key={index} style={[styles.tableCell, { width }]}>
           <MarkdownSelectableText selectable={tableSelectable} allowIosUITextView={tableSelectable} style={[styles.tableText, header && styles.tableHeaderText]}>
@@ -200,7 +207,7 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
   );
   return <View style={styles.tableScroll}>
     <ScrollView horizontal style={styles.tableScroll} onLayout={onLayout}>
-      <View style={styles.table}>
+      <View style={[styles.table, tableSurface && { backgroundColor: tableSurface.bodyFill }]}>
         {renderRow(block.header, `${block.key}:header`, true)}
         {block.rows.map(row => renderRow(row.cells, row.key))}
       </View>

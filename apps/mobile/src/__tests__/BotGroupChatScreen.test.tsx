@@ -12,7 +12,7 @@ import { clearDeviceAccessRevoked, markDeviceAccessRevoked } from '@/device-link
 import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
-import { useWallpaper, WallpaperContext, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
+import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 
 const testThemeContext = createContext('light');
@@ -1646,7 +1646,7 @@ describe('group timeline', () => {
     expect(steps[1]?.textContent).toContain('groupChat.plan.stepExecuting');
   });
 
-  it.each(['dark', 'light'] as const)('backs group timeline content over wallpaper in %s mode', async mode => {
+  it.each(['dark', 'light'] as const)('keeps group timeline rows transparent over wallpaper while tinting user bubbles in %s mode', async mode => {
     const actual = await vi.importActual<typeof import('@/session/BotGroupSpeakerRow')>('@/session/BotGroupSpeakerRow');
     const speaker = vi.spyOn(await import('@/session/BotGroupSpeakerRow'), 'BotGroupSpeakerRow').mockImplementation(actual.BotGroupSpeakerRow);
     onTestFinished(() => { speaker.mockRestore(); });
@@ -1662,21 +1662,19 @@ describe('group timeline', () => {
       return el(WallpaperContext.Provider, { value: { ...wallpaper, selected, appearance } },
         el(BotGroupChatScreen, { deviceId: 'mac', deviceName: 'Mac', groupId: 'g1' }));
     }
-    const fill = wallpaperReadingFill(palettes[mode].surface, mode, appearance);
+    const readingFill = wallpaperReadingFill(palettes[mode].surface, mode, appearance);
+    const raisedFill = wallpaperRaisedFill(palettes[mode].surfaceElevated, mode, appearance);
     for (const selected of ['custom', 'none'] as const) {
       await act(async () => root.render(el(testThemeContext.Provider, { value: mode }, el(Chat, { selected }))));
       const speakers = all('botGroup.speaking');
       expect(speakers.map(row => row.textContent).join(' ')).toContain('groupChat.waitingConfirm');
       expect(speakers.map(row => row.textContent).join(' ')).toContain('groupChat.speaking.planning');
-      for (const row of [...speakers, byId('botGroup.message.bot')!, byId('botGroup.notice')!, byId('botGroup.message.userBubble')!]) {
-        const surface = row.closest(`[data-fill="${fill}"]`);
-        expect(Boolean(surface), row.getAttribute('data-testid') ?? '').toBe(selected !== 'none');
-        if (surface) {
-          expect(surface.parentElement?.closest(`[data-fill="${fill}"]`)).toBeNull();
-          expect(surface.querySelector(`[data-fill="${fill}"]`)).toBeNull();
-          expect(surface.closest('[style*="padding-bottom"]')).not.toBe(surface);
-        }
+      const userBubble = byId('botGroup.message.userBubble')!;
+      for (const row of [...speakers, byId('botGroup.message.bot')!, byId('botGroup.notice')!, userBubble]) {
+        expect(row.closest(`[data-fill="${readingFill}"]`), row.getAttribute('data-testid') ?? '').toBeNull();
       }
+      expect(userBubble.getAttribute('data-fill')).toBe(selected === 'none' ? palettes[mode].surfaceElevated : raisedFill);
+      expect(userBubble.parentElement?.closest('[data-fill]')).toBeNull();
     }
   });
 
