@@ -6,6 +6,8 @@ const state: AwayGuardState = {
   available: true,
   enabled: false,
   delaySeconds: null,
+  externalRemoteAvailable: true,
+  externalRemoteEnabled: false,
   permission: 'missing',
   permissionAppPath: '/Applications/Cindy Personal.app',
 };

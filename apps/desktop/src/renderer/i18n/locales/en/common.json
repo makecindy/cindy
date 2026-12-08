@@ -2830,6 +2830,10 @@
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "System"
         },
+        "externalRemote": {
+          "label": "Show privacy screen after external remote control ends",
+          "hint": "Automatically shows the privacy screen when Apple Screen Sharing, Apple Remote Desktop, or RustDesk disconnects. Other remote tools without a reliable system session signal continue to follow the idle delay above."
+        },
         "hintWindows": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Windows Hello or your password. After a remote session ends, the privacy screen protects this computer too.",
         "hintLinux": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with your password. After a remote session ends, the privacy screen protects this computer too.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",

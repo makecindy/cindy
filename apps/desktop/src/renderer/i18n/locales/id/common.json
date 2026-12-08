@@ -2827,6 +2827,10 @@
           "hint": "Berapa lama keyboard dan mouse tidak disentuh saat AI bekerja sebelum penutup layar muncul. Default sama dengan waktu mati layar sistem.",
           "system": "Ikuti sistem"
         },
+        "externalRemote": {
+          "label": "Tampilkan penutup layar setelah kendali jarak jauh eksternal berakhir",
+          "hint": "Menampilkan penutup layar secara otomatis saat Apple Screen Sharing, Apple Remote Desktop, atau RustDesk terputus. Alat jarak jauh lain tanpa sinyal sesi sistem yang andal tetap mengikuti jeda diam di atas."
+        },
         "hintWindows": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan Windows Hello atau kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
         "hintLinux": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
         "permissionMissing": "Layar privasi belum aktif. Cindy butuh izin sistem untuk mengunci Mac saat ada orang menekan tombol atau mengklik.",

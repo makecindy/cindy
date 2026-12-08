@@ -2878,6 +2878,10 @@
           "hint": "Tiempo sin tocar el teclado ni el mouse antes de mostrar la pantalla de privacidad. De forma predeterminada, el tiempo en que el sistema apaga la pantalla.",
           "system": "Sistema"
         },
+        "externalRemote": {
+          "label": "Mostrar pantalla de privacidad al finalizar control remoto externo",
+          "hint": "Muestra automáticamente la pantalla de privacidad cuando se desconectan Compartir pantalla de Apple, Apple Remote Desktop o RustDesk. Otras herramientas remotas sin una señal de sesión del sistema fiable siguen usando el tiempo de inactividad anterior."
+        },
         "hintWindows": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con Windows Hello o tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
         "hintLinux": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
         "permissionMissing": "La pantalla de privacidad está desactivada. Cindy necesita permiso para bloquear el Mac cuando alguien haga clic o pulse una tecla.",

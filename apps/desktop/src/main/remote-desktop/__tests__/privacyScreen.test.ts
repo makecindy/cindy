@@ -135,7 +135,13 @@ import {
   onLocalPrivacyScreenChange,
   resetLocalPrivacyScreenPresenceForTests,
 } from '../privacyScreenPresence';
-import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL, AWAY_GUARD_PREVIEW_DELAY_MS } from '../../../shared/awayGuard';
+import {
+  AWAY_GUARD_GET_STATE_CHANNEL,
+  AWAY_GUARD_PREVIEW_CHANNEL,
+  AWAY_GUARD_PREVIEW_DELAY_MS,
+  AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL,
+  type ExternalRemoteProviderId,
+} from '../../../shared/awayGuard';
 import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
@@ -735,6 +741,8 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     }),
   );
   let enabled = true;
+  let externalRemoteEnabled = false;
+  let externalProviders: ExternalRemoteProviderId[] = [];
   away.lock.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
   away.helperLock.mockResolvedValue(false);
   try {
@@ -744,19 +752,33 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
       needsDisplay: () => false,
       enabled: () => enabled,
       delaySeconds: () => 30,
+      externalRemoteEnabled: () => externalRemoteEnabled,
+      cindyRemoteActive: () => false,
       screenLocked: () => false,
       seedScreenLocked: () => {},
       msSinceOwnerInput: () => Infinity,
+      probeExternalRemote: async () => [...externalProviders],
     });
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }), writeEnabled: vi.fn(), writeDelay: vi.fn(),
+      read: () => ({ enabled, delaySeconds: 30, externalRemoteEnabled }),
+      writeEnabled: vi.fn(),
+      writeDelay: vi.fn(),
+      writeExternalRemote: (next) => {
+        externalRemoteEnabled = next;
+      },
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
+    const setExternalRemote = vi.mocked(ipcMain.handle).mock.calls.find(
+      ([key]) => key === AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL,
+    )![1];
     const event = {} as Electron.IpcMainInvokeEvent;
     away.permission.mockResolvedValue('unknown');
     const readState = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
     await expect(readState(event)).resolves.toMatchObject({
-      permission: 'unknown', permissionAppPath: '/Applications/Cindy Personal.app',
+      permission: 'unknown',
+      permissionAppPath: '/Applications/Cindy Personal.app',
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: false,
     });
     expect(await preview(event)).toEqual({ ok: false, reason: 'checkFailed' });
     away.permission.mockResolvedValue('missing');
@@ -843,6 +865,23 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     await settle();
     expect(slow.destroyed).toBe(true);
     expect(away.lock).toHaveBeenCalledTimes(lateCalls);
+
+    const beforeExternalWindows = state.windows.length;
+    await expect(setExternalRemote(event, true)).resolves.toMatchObject({
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: true,
+    });
+    externalProviders = ['apple-screen-sharing'];
+    await vi.advanceTimersByTimeAsync(4_000);
+    externalProviders = [];
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(state.windows.length).toBeGreaterThan(beforeExternalWindows);
+    expect(state.windows.at(-1)?.destroyed).toBe(false);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    await expect(setExternalRemote(event, false)).resolves.toMatchObject({
+      externalRemoteEnabled: false,
+    });
   } finally {
     away.quit();
     powerMonitor.removeAllListeners();

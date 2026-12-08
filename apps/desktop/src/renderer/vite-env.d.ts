@@ -2254,6 +2254,7 @@ interface ElectronAPI {
     setAwayGuardDelay: (
       delaySeconds: import('../shared/awayGuard').AwayGuardDelaySeconds | null,
     ) => Promise<import('../shared/awayGuard').AwayGuardState>;
+    setAwayGuardExternalRemote: (enabled: boolean) => Promise<import('../shared/awayGuard').AwayGuardState>;
     previewAwayGuard: () => Promise<import('../shared/awayGuard').AwayGuardPreviewResult>;
     setSwallowActivationClick: (enabled: boolean) => Promise<{ ok: true }>;
     getWindowsCloseBehavior: () => Promise<'quit' | 'tray' | null>;

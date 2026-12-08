@@ -28,12 +28,18 @@ import {
   AWAY_GUARD_PREVIEW_DELAY_MS,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL,
   isAwayGuardDelaySeconds,
   type AwayGuardDelaySeconds,
   type AwayGuardFailure,
   type AwayGuardPreviewResult,
   type AwayGuardState,
+  type ExternalRemoteProviderId,
 } from '../../shared/awayGuard';
+import {
+  ExternalRemoteSessionWatcher,
+  probeMacExternalRemoteSessions,
+} from './externalRemoteDetector';
 
 const log = createLogger('remote-desktop:away-guard');
 const exec = promisify(execFile);
@@ -47,10 +53,13 @@ export interface AwayGuardServiceDeps {
   notifyFailure(reason: AwayGuardFailure): void;
   enabled(): boolean;
   delaySeconds(): AwayGuardDelaySeconds | null;
+  externalRemoteEnabled(): boolean;
+  cindyRemoteActive(): boolean;
   screenLocked(): boolean;
   seedScreenLocked(locked: boolean): void;
   msSinceOwnerInput(): number | null;
   needsDisplay(): boolean;
+  probeExternalRemote?: () => Promise<readonly ExternalRemoteProviderId[]>;
 }
 
 export function supportsAwayGuard(): boolean {
@@ -70,6 +79,10 @@ export const WINDOWS_PRIVACY_SCREEN_ENABLED = false;
 
 export function supportsRemoteExitPrivacy(): boolean {
   return supportsAwayGuard();
+}
+
+export function supportsExternalRemotePrivacy(): boolean {
+  return process.platform === 'darwin' && supportsAwayGuard();
 }
 
 let linuxPrivacyReady = false;
@@ -97,6 +110,8 @@ async function readWindowsDisplayOff(): Promise<number[]> {
 }
 
 let controller: AwayGuardController | null = null;
+let externalWatcher: ExternalRemoteSessionWatcher | null = null;
+let lastExternalFailure: AwayGuardFailure | undefined;
 let hostPolicy: { enabled(): boolean; awayAfterMs(): number; needsDisplay(): boolean } | null =
   null;
 
@@ -266,6 +281,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     lockScreenUp = true;
     releaseHeld();
     controller?.screenLockedNow();
+    externalWatcher?.screenLockedNow();
   });
   holdLockFailure = holdUntilLocked;
 
@@ -384,13 +400,46 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     log: (event, detail) => log.info(event, detail ?? {}),
   });
 
+  externalWatcher = supportsExternalRemotePrivacy()
+    ? new ExternalRemoteSessionWatcher({
+        enabled: () => supportsExternalRemotePrivacy() && deps.enabled() && deps.externalRemoteEnabled(),
+        screenLocked: deps.screenLocked,
+        cindyRemoteActive: deps.cindyRemoteActive,
+        msSinceOwnerInput: deps.msSinceOwnerInput,
+        probe: deps.probeExternalRemote ?? probeMacExternalRemoteSessions,
+        cover: async () => {
+          if (!controller || controller.inputShielded) return;
+          await controller.coverRemoteExit();
+          lastExternalFailure = undefined;
+        },
+        onCoverFailure: (error) => {
+          const reason = awayGuardFailure(error);
+          if (
+            deps.enabled() &&
+            deps.externalRemoteEnabled() &&
+            !deps.screenLocked() &&
+            reason !== lastExternalFailure
+          ) {
+            lastExternalFailure = reason;
+            deps.notifyFailure(reason);
+          }
+        },
+        now: Date.now,
+        log: (event, detail) => log.info(event, detail ?? {}),
+      })
+    : null;
+
   screen.on('display-added', () => void controller?.displaysChanged());
-  const timer = setInterval(() => void controller?.tick(), TICK_MS);
+  const timer = setInterval(() => {
+    void controller?.tick();
+    void externalWatcher?.tick();
+  }, TICK_MS);
   timer.unref();
   onQuit('away-guard', () => {
     clearInterval(timer);
     stopUnlockScreen();
     stopLockScreen();
+    externalWatcher?.reset();
     monitor?.lockOnExit();
   });
 }
@@ -398,6 +447,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
 interface AwayGuardSettings {
   enabled: boolean;
   delaySeconds: AwayGuardDelaySeconds | null;
+  externalRemoteEnabled: boolean;
 }
 
 export async function readAwayGuardState(
@@ -405,14 +455,24 @@ export async function readAwayGuardState(
   knownPermission?: DesktopPermissionStatus,
 ): Promise<AwayGuardState> {
   if (!privacyScreenAvailable())
-    return { available: false, enabled: false, delaySeconds: null, permission: 'unknown' };
+    return {
+      available: false,
+      enabled: false,
+      delaySeconds: null,
+      externalRemoteAvailable: false,
+      externalRemoteEnabled: false,
+      permission: 'unknown',
+    };
   const status = knownPermission ?? await readDesktopInputPermission();
+  const externalRemoteAvailable = supportsExternalRemotePrivacy();
   return {
     available: true,
     enabled: settings.enabled,
     permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
-    backgroundFailure: settings.enabled ? controller?.backgroundFailure : undefined,
+    backgroundFailure: settings.enabled ? (controller?.backgroundFailure ?? lastExternalFailure) : undefined,
     delaySeconds: settings.delaySeconds,
+    externalRemoteAvailable,
+    externalRemoteEnabled: externalRemoteAvailable && settings.externalRemoteEnabled,
     permission:
       status === 'granted' || status === 'notRequired'
         ? 'granted'
@@ -435,6 +495,7 @@ export function registerAwayGuardIpc(settings: {
   read(): AwayGuardSettings;
   writeEnabled(enabled: boolean): void;
   writeDelay(delaySeconds: AwayGuardDelaySeconds | null): void;
+  writeExternalRemote(enabled: boolean): void;
 }): void {
   ipcMain.handle(AWAY_GUARD_GET_STATE_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);
@@ -445,9 +506,14 @@ export function registerAwayGuardIpc(settings: {
     const next = requireBoolean(enabled, 'enabled');
     if (!privacyScreenAvailable()) return readAwayGuardState(settings.read());
     const permission = next && supportsAwayGuard() ? await prepareAwayGuardPermission() : undefined;
+    if (!next) {
+      lastExternalFailure = undefined;
+      externalWatcher?.reset();
+    }
     settings.writeEnabled(next);
     keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
     void controller?.tick();
+    void externalWatcher?.tick();
     return readAwayGuardState(settings.read(), permission);
   });
   ipcMain.handle(AWAY_GUARD_SET_DELAY_CHANNEL, async (event, delaySeconds: unknown) => {
@@ -456,6 +522,19 @@ export function registerAwayGuardIpc(settings: {
       throwIpcError('INVALID_PARAMS', 'delaySeconds must be one of the offered choices or null');
     settings.writeDelay(delaySeconds);
     return readAwayGuardState(settings.read());
+  });
+  ipcMain.handle(AWAY_GUARD_SET_EXTERNAL_REMOTE_CHANNEL, async (event, enabled: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const next = requireBoolean(enabled, 'enabled');
+    if (!supportsExternalRemotePrivacy()) return readAwayGuardState(settings.read());
+    const permission = next ? await prepareAwayGuardPermission() : undefined;
+    if (!next) {
+      lastExternalFailure = undefined;
+      externalWatcher?.reset();
+    }
+    settings.writeExternalRemote(next);
+    void externalWatcher?.tick();
+    return readAwayGuardState(settings.read(), permission);
   });
   ipcMain.handle(AWAY_GUARD_PREVIEW_CHANNEL, async (event): Promise<AwayGuardPreviewResult> => {
     assertTrustedAppRendererEvent(event);

@@ -19,17 +19,27 @@ vi.mock('@/hooks/useKeepAwakeSetting', () => ({
 
 const awayGuard = vi.hoisted(() => ({
   available: true,
-  state: { available: true, enabled: false, delaySeconds: null, permission: 'granted' } as {
+  state: {
+    available: true,
+    enabled: false,
+    delaySeconds: null,
+    externalRemoteAvailable: true,
+    externalRemoteEnabled: false,
+    permission: 'granted',
+  } as {
     available: boolean;
     enabled: boolean;
     delaySeconds: null;
+    externalRemoteAvailable: boolean;
+    externalRemoteEnabled: boolean;
     permission: string;
   },
   busy: false,
   preview: null,
-  setEnabled: () => {},
-  setDelay: () => {},
-  startPreview: () => {},
+  setEnabled: vi.fn(),
+  setDelay: vi.fn(),
+  setExternalRemote: vi.fn(),
+  startPreview: vi.fn(),
 }));
 vi.mock('@/hooks/useAwayGuardSetting', () => ({ useAwayGuardSetting: () => awayGuard }));
 
@@ -318,7 +328,12 @@ describe('WindowBehaviorSection close behavior', () => {
 
 describe('AwayFromComputerSection', () => {
   it.each([false, true])('shows keep-awake as included when the privacy screen is %s', (enabled) => {
-    awayGuard.state = { ...awayGuard.state, enabled };
+    awayGuard.state = {
+      ...awayGuard.state,
+      enabled,
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: false,
+    };
     render(<AwayFromComputerSection />);
     const keepAwake = document
       .getElementById(awayFromComputerSettings.devicesKeepAwake.targetId)
@@ -329,5 +344,39 @@ describe('AwayFromComputerSection', () => {
     expect(document.getElementById(awayFromComputerSettings.awayGuardDelay.targetId) !== null).toBe(
       enabled,
     );
+    expect(
+      document.getElementById(awayFromComputerSettings.awayGuardExternalRemote.targetId) !== null,
+    ).toBe(enabled);
+  });
+
+  it('toggles external remote privacy protection when available and hides it when unavailable', () => {
+    awayGuard.setExternalRemote.mockClear();
+    awayGuard.state = {
+      ...awayGuard.state,
+      enabled: true,
+      externalRemoteAvailable: true,
+      externalRemoteEnabled: false,
+    };
+    const { rerender } = render(<AwayFromComputerSection />);
+    const toggle = document
+      .getElementById(awayFromComputerSettings.awayGuardExternalRemote.targetId)
+      ?.querySelector('[role="switch"]');
+    expect(toggle?.getAttribute('data-setting-id')).toBe(
+      awayFromComputerSettings.awayGuardExternalRemote.id,
+    );
+    expect(toggle?.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle!);
+    expect(awayGuard.setExternalRemote).toHaveBeenCalledWith(true);
+
+    awayGuard.state = {
+      ...awayGuard.state,
+      enabled: true,
+      externalRemoteAvailable: false,
+      externalRemoteEnabled: false,
+    };
+    rerender(<AwayFromComputerSection />);
+    expect(
+      document.getElementById(awayFromComputerSettings.awayGuardExternalRemote.targetId),
+    ).toBeNull();
   });
 });

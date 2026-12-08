@@ -193,6 +193,23 @@ export function AwayFromComputerSection() {
         />
       ),
     });
+    if (state.externalRemoteAvailable) {
+      rows.push({
+        key: 'away-guard-external-remote',
+        node: (
+          <BehaviorRow
+            id={awayFromComputerSettings.awayGuardExternalRemote.targetId}
+            data-setting-id={awayFromComputerSettings.awayGuardExternalRemote.id}
+            label={t(awayFromComputerSettings.awayGuardExternalRemote.titleKey)}
+            hint={t(awayFromComputerSettings.awayGuardExternalRemote.descriptionKey)}
+            checked={state.externalRemoteEnabled}
+            disabled={awayGuard.busy || !awayGuard.available}
+            onCheckedChange={(enabled) => void awayGuard.setExternalRemote(enabled)}
+            ariaLabel={t(awayFromComputerSettings.awayGuardExternalRemote.titleKey)}
+          />
+        ),
+      });
+    }
   }
 
   return (

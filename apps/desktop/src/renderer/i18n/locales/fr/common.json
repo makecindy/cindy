@@ -2878,6 +2878,10 @@
           "hint": "Durée sans toucher le clavier ni la souris avant d'afficher l'écran de confidentialité. Par défaut, le délai d'extinction de l'écran du système.",
           "system": "Système"
         },
+        "externalRemote": {
+          "label": "Afficher l’écran de confidentialité après une prise en main externe",
+          "hint": "Affiche automatiquement l’écran de confidentialité lorsque Partage d’écran Apple, Apple Remote Desktop ou RustDesk se déconnecte. Les autres outils distants sans signal de session système fiable continuent de suivre le délai d’inactivité ci-dessus."
+        },
         "hintWindows": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec Windows Hello ou votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
         "hintLinux": "Lorsque cette option est activée, cet ordinateur n'éteint pas l'écran et ne se verrouille pas automatiquement. Un écran de confidentialité le masque en votre absence pour que l'IA puisse travailler derrière à tout moment. Une touche ou un clic le verrouille aussitôt ; déverrouillez avec votre mot de passe. À la fin d'une prise en main à distance, l'écran de confidentialité protège aussi cet ordinateur.",
         "permissionMissing": "L’écran de confidentialité est inactif. Cindy a besoin de votre autorisation pour verrouiller le Mac en cas de clic ou de pression sur une touche.",

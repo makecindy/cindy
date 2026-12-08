@@ -85,6 +85,17 @@ export function useAwayGuardSetting() {
     (seconds: AwayGuardDelaySeconds | null) => save(() => window.electronAPI.windowBehavior.setAwayGuardDelay(seconds)),
     [save],
   );
+  const setExternalRemote = useCallback(
+    async (enabled: boolean) => {
+      setBusy(true);
+      try {
+        await save(() => window.electronAPI.windowBehavior.setAwayGuardExternalRemote(enabled));
+      } finally {
+        if (mounted.current) setBusy(false);
+      }
+    },
+    [save],
+  );
 
   const startPreview = useCallback(async () => {
     setPreview('starting');
@@ -104,6 +115,7 @@ export function useAwayGuardSetting() {
     busy,
     setEnabled,
     setDelay,
+    setExternalRemote,
     preview,
     startPreview,
     refresh,
