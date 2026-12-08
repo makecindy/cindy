@@ -576,6 +576,8 @@ interface ChatInputProps {
     opts?: {
       deliveryMode?: MessageDeliveryMode;
       builtInSkillIntent?: BuiltInSkillDraftIntent;
+      independent?: boolean;
+      literalText?: boolean;
       providerId?: string | null;
       baselineRecovery?: boolean;
       managedSourceRecovery?: boolean;
@@ -5620,6 +5622,7 @@ export function ChatInput({
             {
               deliveryMode,
               providerId: sendProviderId,
+              ...(independent ? { independent: true, literalText: true } : {}),
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
               ...(canAttemptBaselineRecovery ? { baselineRecovery: true } : {}),
               ...(builtInSkillIntent

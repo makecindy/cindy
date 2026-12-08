@@ -4,6 +4,11 @@ import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as slash from '../../../lib/slashCommands';
 import { rebaseQueueComposerEditContentAfterSlashCommandRewrite } from '../../../lib/queueComposerEdit';
+import {
+  clearSentBotReplyQuote,
+  getPendingBotReplyQuote,
+  setPendingBotReplyQuote,
+} from '../../bots/botDmQuote';
 
 const source = ts.createSourceFile('CCAgentSessionView.tsx', readFileSync(
   new URL('../CCAgentSessionView.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -254,4 +259,62 @@ it.each([undefined, 'controlled-device'])('resumes directory selection with the 
   expect(h.create.mock.calls[0]).toEqual(remoteDeviceId
     ? [remoteDeviceId, 'maker:session:prewarm', ['cold', createOpts]]
     : ['cold', createOpts]);
+});
+
+it('sends an independent literal hand-back once without consuming or clearing a pending bot replyQuote', async () => {
+  const h = harness('claude-code');
+  const replyQuote = { clientId: 'quoted-bot-msg', role: 'assistant' as const, excerpt: 'original bot message' };
+  const dispatchDeferredUiAssignment = vi.fn(async () => {});
+  h.send.mockResolvedValue(true);
+  Object.assign(h.environment, {
+    botChatIdentity: { botId: 'bot-1' },
+    getPendingBotReplyQuote,
+    clearSentBotReplyQuote,
+    dispatchDeferredUiAssignment,
+  });
+  setPendingBotReplyQuote(h.environment.sessionId, replyQuote);
+
+  try {
+    const handBackAccepted = await h.handleSend(
+      'I have completed the operation on the remote desktop. Please continue.',
+      'chosen-model',
+      'medium',
+      'ask',
+      undefined,
+      undefined,
+      {
+        deliveryMode: 'queue',
+        independent: true,
+        literalText: true,
+        slashCommandRanges: [],
+      },
+    );
+
+    expect(handBackAccepted).toBe(true);
+    expect(h.send).toHaveBeenCalledTimes(1);
+    expect(h.send.mock.calls[0][0]).toBe(
+      'I have completed the operation on the remote desktop. Please continue.',
+    );
+    expect(h.send.mock.calls[0][5]).toBeUndefined();
+    expect(h.send.mock.calls[0][7]?.replyQuote).toBeUndefined();
+    expect(getPendingBotReplyQuote(h.environment.sessionId)).toEqual(replyQuote);
+
+    const manualAccepted = await h.handleSend(
+      'manual reply using pending quote',
+      'chosen-model',
+      'medium',
+      'ask',
+      undefined,
+      undefined,
+      { deliveryMode: 'queue', slashCommandRanges: [] },
+    );
+
+    expect(manualAccepted).toBe(true);
+    expect(h.send).toHaveBeenCalledTimes(2);
+    expect(h.send.mock.calls[1][0]).toBe('manual reply using pending quote');
+    expect(h.send.mock.calls[1][7]?.replyQuote).toEqual(replyQuote);
+    expect(getPendingBotReplyQuote(h.environment.sessionId)).toBeNull();
+  } finally {
+    setPendingBotReplyQuote(h.environment.sessionId, null);
+  }
 });

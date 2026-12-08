@@ -1279,6 +1279,11 @@ it('sends remote-hand-back once as pure text without leaking mounted draft attac
     expect(onSend.mock.calls[0][0]).not.toContain('my unsent dictated draft');
     expect(onSend.mock.calls[0][4]).toBeUndefined();
     expect(onSend.mock.calls[0][6]?.voiceDictation).toBeUndefined();
+    expect(onSend.mock.calls[0][6]).toMatchObject({
+      independent: true,
+      literalText: true,
+      slashCommandRanges: [],
+    });
     expect(clearFiles).not.toHaveBeenCalled();
     expect(h.editor!.getText()).toBe('my unsent dictated draft');
     expect(JSON.stringify(getComposerDraft(key)?.text)).toContain('my unsent dictated draft');
