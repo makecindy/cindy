@@ -8,9 +8,6 @@ import { useNewSessionRemotePluginEngines } from '@/session/useNewSessionRemoteP
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-// Unit: mount the new-task discovery hook with the real cache and backoff.
-// A failed first locations read and a reopen within 5s (same relay epoch)
-// must yield a remote model, without polling while open or closed.
 it('rediscovers remote models once on reopen even when the first read left the picker empty', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('new-task-discovery-test');
