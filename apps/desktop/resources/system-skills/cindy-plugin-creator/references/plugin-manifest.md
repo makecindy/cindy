@@ -229,10 +229,6 @@ v3 直接用顶层字段声明插件贡献项与自主 Host 能力，不再有 `
 `harnesses` 声明插件提供的任务执行引擎(ACP Agent),每项指向 `node.entries` 里的一个入口,见
 [§4.6.4](plugin-harnesses.md)。
 `fileOpener` 声明插件接管打开的文件类型(须同时声明 `node`),见 [§4.25](plugin-file-opener.md)。
-上文 v3.1.0 产物包含可选的 `linkHosts`，可声明 1–32 个适合用该插件处理的精确主机名，例如 `["docs.example.com"]`。
-审核会展示声明。Cindy 对主机名做大小写、IDNA 和末尾根点规范化，按完整主机名匹配，
-不匹配其子域。只填写主机名，不填写通配符、IP 地址、localhost、URL、路径或端口。
-该声明只用于在任务中发现插件，不注册链接打开动作，也不授予 `network` 权限。
 `deviceSync` 的声明与调用约定见 [§4.10.2 资料同步](plugin-files-and-library.md#4102-同账号电脑间的插件资料同步)。
 邮件插件声明 `mail: true`，调用 Cindy 内置 `cindyMail.register(adapter)`
 （version 1），不生成卡片 HTML、不打包公共流程；纯邮件插件不需要 `card`。

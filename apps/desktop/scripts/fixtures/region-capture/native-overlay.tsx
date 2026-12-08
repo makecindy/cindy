@@ -1,6 +1,3 @@
-// Native black-box runner supplies captured pixels and live helper replies.
-// Only the transport is adapted; selection, pointer/wheel handling and painting
-// all run through the production overlay. No expected rectangle enters the UI.
 import { mountPage } from '../../ui-page/harness';
 import { RegionScreenshotOverlay } from '../../../src/renderer/features/region-screenshot/RegionScreenshotOverlay';
 import type { RegionScreenshotBegin, RegionScreenshotHit } from '../../../src/shared/regionScreenshot';

@@ -21,7 +21,6 @@ export interface ToolMediaPorts {
 }
 export function createToolProcessMedia(ports: ToolMediaPorts) {
   const { ingestMedia, materializeSshRemoteMedia } = ports;
-  /** Native bytes never enter chat history. Store one managed copy for all clients. */
   return async function materializeToolProcessMedia(
     items: NativeToolMedia[],
     db: LedgerDb,
@@ -68,7 +67,6 @@ export function createToolProcessMedia(ports: ToolMediaPorts) {
         const media = await ingestMedia({ buffer, mimeType, refs: [], assertStillValid }, db);
         result.push({ kind: item.kind, url: media.url });
       } catch {
-        // One unavailable attachment must not hide the rest; owner changes still abort.
         assertStillValid();
         log.warn('Native tool attachment could not be stored', { kind: item.kind });
       }

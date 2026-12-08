@@ -5,26 +5,9 @@ import type {
   PluginAuthorizationInput,
 } from '../plugin-oauth/deviceCard.js';
 import { parseDeviceAuthorizationUrl } from '@cindy/device-link';
-import { AgentStartupCleanupPendingError, AgentStartupStoppedError } from '@cindy/maker-core';
+import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError } from '@cindy/maker-core';
 import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { bindDeviceAuthorizationTarget, bindPluginAuthorizationTarget } from '../plugin-oauth/targetPolicy.js';
-/**
- * nodeRuntimeBroker — 随意识安装的本地 Node 工作进程守门与 stdio 中继。
- *
- * 安全边界：
- * - 只执行已安装目录内、ghost.json 明确声明的单个 JS 入口；无 command / args / shell；
- * - 子进程拥有当前系统用户级本机权限，绝不把它描述成系统沙箱；
- * - 子进程不能直接拿到 Cindy IPC。宿主工具走引导层私有通道进入与逻辑页相同的
- *   host-tool-request 守门；其它能力仍由 main.js 经 contextBridge 进入对应 slot；
- * - 一段启用的意识最多一个 Node 进程，多会话复用；按需启动、闲置关闭，
- *   停用/更新/卸载/主机退出时由上层 stop；原位更新另用 stopAndWait，等旧进程
- *   真正退出后才可替换其安装目录；
- * - MCP 只开放 client→server 调用。server 反向请求 Cindy 能力恒回 -32601。
- * - 代启子进程(childSpawn)不是上述铁律的例外:控制帧走引导层私藏的
- *   parentPort(插件代码摸不到),能要到的唯一东西是"再跑一个包内申报过的
- *   JS"——没有任何 Cindy 能力面;子进程原样 stdio 由主机纯字节中继,不参与
- *   协议;worker 死/停即级联收全家。
- */
 
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -54,41 +37,23 @@ import {
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
   GHOST_HARNESS_HOST_TOOLS_ONLY_ARG,
   GHOST_HARNESS_HOST_MODEL_ID_ENV,
+  GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV,
+  GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV,
   GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
-  type GhostHarnessModelProtocol,
 } from '@cindy/plugin-protocol';
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_START_TIMEOUT_MS = 10_000;
-/** 停止后先给进程自行收尾的窗口；到点再 SIGKILL。 */
 const PROCESS_STOP_GRACE_MS = 2_000;
-/** 原位更新绝不能无限等退出；给 SIGKILL 的 exit 事件留足缓冲，避免高负载下误判超时。 */
 const PROCESS_STOP_WAIT_TIMEOUT_MS = PROCESS_STOP_GRACE_MS + 1_000;
-/**
- * 启动失败重试(2026-07-24):Windows 上杀软实时扫描刚写入的 .vite 产物 /
- * 刚更新的 app.asar 时,子进程读引导入口会瞬时 ACCESS_DENIED(表现为
- * "EPERM: operation not permitted, open …nodeRuntimeWorkerProcess.js" 后
- * 立即退出)。这类失败几百毫秒内自愈,给"fork 抛错 / 就绪前退出"留有界
- * 重试;启动超时不重试——进程活着只是没就绪,重跑只会成倍拉长等待。
- */
 const WORKER_START_ATTEMPTS = 3;
 const WORKER_START_RETRY_DELAYS_MS = [250, 750] as const;
-/** 启动期 stderr 只留头部这么多字符,够提取一行诊断,不给日志灌洪。 */
 const STARTUP_STDERR_CAP = 4_096;
-/**
- * 意外死亡诊断(2026-07-26):引导层先发 ready、后 require 插件入口,所以"插件
- * 模块加载期抛错"这类崩溃落在启动期之后——startupStderr 那条路截不到,在途
- * 请求只会收到干巴巴的"已退出(code=1)"。真实案例:某插件在 Windows 上
- * defineProperty(process, 'stdin') 抛 TypeError,主进程日志里有完整栈,插件与
- * Agent 侧却一无所知,只能翻日志才知道为什么。这里另留 stderr **尾部**——崩溃
- * 摘要出现在最后,与启动期的头部截存互补。
- */
 const EXIT_STDERR_CAP = 4_096;
-/** 尾部 stderr 只在紧邻退出时可信;更早的日志与本次死亡无关,拼进错误只会误导。 */
 const EXIT_STDERR_LOOKBACK_MS = 5_000;
 const MAX_REQUEST_TIMEOUT_MS = 120_000;
 const MAX_PENDING_REQUESTS = 32;
@@ -106,18 +71,14 @@ interface NodeWorkerWritable {
   write(chunk: string): boolean;
 }
 
-/** 生产使用 utilityProcess 适配器；最小接口便于纯单测注入假进程。 */
 export interface NodeWorkerProcess {
   stdin: NodeWorkerWritable;
   stdout: NodeWorkerReadable;
   stderr: NodeWorkerReadable;
-  /** 宿主日志消费者须隐藏原始 stderr；不改变字节流或业务中继。 */
   redactStderr?: boolean;
-  /** Host-only stop context, bound to this process; never supplied by the plugin. */
-  hostStopReason?: 'plugin-update';
+  hostStopReason?: 'plugin-update' | 'byok-model-relay-revoked';
   pid?: number;
   killed?: boolean;
-  /** Confirm OS absence and emit the existing exit lifecycle once, when supported. */
   reconcileExit?(): boolean;
   on(event: 'exit', listener: (code: number | null, signal: string | null) => void): this;
   on(event: 'error', listener: (error: Error) => void): this;
@@ -126,16 +87,9 @@ export interface NodeWorkerProcess {
   once(event: 'exit', listener: (code: number | null, signal: string | null) => void): this;
   off?(event: 'exit', listener: (code: number | null, signal: string | null) => void): this;
   kill(signal?: NodeJS.Signals): boolean;
-  /**
-   * 诊断-only 的 main 侧观测；不得用于放行业务请求。晚订阅只安全回放已
-   * 观测的 utility-process-spawned。
-   */
   onStartupObservation?(listener: (observation: NodeWorkerStartupObservation) => void): void;
-  /** Diagnostic-only adapter facts; absent on test/custom process implementations. */
   readStartupState?(): NodeWorkerStartupState;
-  /** 订阅 worker 引导层就绪后经 parentPort 上行的控制帧(代启子进程用;可选)。 */
   onControl?(listener: (message: unknown) => void): void;
-  /** 给 worker 引导层下行一条控制帧(代启结果/子进程输出等;可选)。 */
   sendControl?(message: unknown): boolean;
 }
 
@@ -146,7 +100,6 @@ export interface NodeWorkerStartupObservation {
   pid?: number;
 }
 
-/** Main-only facts sampled at a failed startup deadline; never gate readiness. */
 export interface NodeWorkerStartupState {
   messageCount: number;
   readySeen: boolean;
@@ -183,38 +136,25 @@ export type ResolvePluginChildExtraEnv = (baseEnv: NodeJS.ProcessEnv) => Record<
 
 export interface GhostNodeRuntimeBrokerDeps {
   getGhost(id: string): InstalledGhost | null;
-  /** 宿主要求这个实例暂不启动时返回原因(如换库后缓存没清掉、需要重启应用)。 */
   startBlockedReason?(id: string): string | null;
   openSecretInput?: (input: import('./nodeSecretSetup.js').NodeSecretSetupInput) => Promise<boolean>;
-  /** Main's exact live tool-call lookup; a plugin cannot select another call's owner. */
   getCallSignal?: (ghostId: string, callId: string) => AbortSignal | null;
   getCallSessionId?: (ghostId: string, callId: string) => string | null;
   openDeviceAuthorization?: (input: DeviceAuthorizationInput) => DeviceAuthorizationHandle;
   openAuthorization?: (input: PluginAuthorizationInput) => PluginAuthorizationHandle;
   ownerScope?: GhostOwnerScope;
-  /**
-   * 读取当前插件自己声明的 Node 凭证。生产接 safeStorage；返回 null =
-   * 未保存或保险库不可用。调用方不得记录返回值。
-   */
   readSecret?: (ghostId: string, secretKey: string) => string | null;
   authenticatedFetch?: (ghostId: string, request: Record<string, unknown>, authorization: string,
     assertCurrent: () => void, signal: AbortSignal) => Promise<unknown>;
   hostToolRequest?: (ghostId: string, payload: unknown, current: () => boolean) => Promise<unknown>;
-  /** Explicit disable/update/uninstall releases Host-owned resources; idle worker exit does not. */
   onStopped?(ghostId: string): void;
-  /**
-   * stopAndWait 超时后，旧进程最终都已退出，且没有更新的 stop 接手。宿主据此恢复插件的
-   * 在场状态(解除执行引擎启动闸、常驻实例重新点火)，自查启用与可用性。
-   */
   onStopSettledLate?(ghostId: string): void;
   networkRequest?: (ghostId: string, payload: Record<string, unknown>) => Promise<unknown>;
   secretSaved?: (ghostId: string, secretKey: string) => boolean;
-  /** 只解析本插件显式引用的 OAuth 槽；不交付 refresh token。 */
   resolveOauthSecret?: (ghostId: string, secretKey: string, accountId?: string) => Promise<
     { ok: true; accessToken: string } | { ok: false; error: string }
   >;
   spawnProcess: (entryPath: string, cwd: string, ghostId: string, inheritEnv?: boolean) => NodeWorkerProcess;
-  /** 代启原样 stdio 子进程(childSpawn;缺省用 utilityProcess 适配器)。 */
   spawnChildProcess: (
     entryPath: string,
     cwd: string,
@@ -225,28 +165,17 @@ export interface GhostNodeRuntimeBrokerDeps {
     resolveExtraEnv?: ResolvePluginChildExtraEnv,
     overrideEnv?: Readonly<Record<string, string>>,
   ) => NodeWorkerProcess;
-  /** Desktop local ACP only. Resolve the loopback listener before the synchronous checked fork. */
   prepareLocalHarnessProxy?: () => Promise<string | undefined> | undefined;
-  /**
-   * Local ACP harness spawns only (skipped for remote/guest workspaces and non-harness workers).
-   * Resolves toolchain thread caps against the prepared child env without overwriting existing keys.
-   */
   resolveLocalHarnessExtraEnv?: ResolvePluginChildExtraEnv;
   sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
-  /** Optional host activity timestamp hook for interactive RPC calls. */
   onActivity?(ghostId: string): void;
-  /** Optional hook for plugin-initiated autonomous network/host-tool requests (falls back to onActivity). */
   onAutonomousActivity?(ghostId: string): void;
   now?: () => number;
-  /** 测试注入；生产诊断时钟与业务计时分离。 */
   diagnosticNow?: () => number;
   setTimer?: (callback: () => void, delayMs: number) => NodeJS.Timeout;
   clearTimer?: (timer: NodeJS.Timeout) => void;
-  /** 每次启动尝试恰好读取一次的粗粒度宿主快照；异常不得影响 fork。 */
   getStartAttemptContext?: () => NodeRuntimeStartAttemptContext;
-  /** 生产由 main 单例注入；测试可显式注入。 */
   appRunId?: string;
-  /** 测试注入；生产每次 startWorkerOnce 生成随机 128-bit 标识。 */
   createAttemptId?: () => string;
   log?: {
     debug?(message: string, meta?: Record<string, unknown>): void;
@@ -263,7 +192,6 @@ function debugDiagnostic(
   try {
     log?.debug?.(message, meta);
   } catch {
-    // 诊断输出永不影响进程生命周期。
   }
 }
 
@@ -275,7 +203,6 @@ function warnDiagnostic(
   try {
     log?.warn(message, meta);
   } catch {
-    // 诊断输出永不影响进程生命周期。
   }
 }
 
@@ -310,17 +237,14 @@ function readDiagnosticStartupState(child: NodeWorkerProcess): NodeWorkerStartup
       const value = state.messageCount;
       messageCount = Number.isSafeInteger(value) && value >= 0 ? value : 'unknown';
     } catch {
-      // A custom adapter may expose throwing diagnostic fields.
     }
     try {
       readySeen = typeof state.readySeen === 'boolean' ? state.readySeen : 'unknown';
     } catch {
-      // A custom adapter may expose throwing diagnostic fields.
     }
     try {
       adapterReady = typeof state.adapterReady === 'boolean' ? state.adapterReady : 'unknown';
     } catch {
-      // A custom adapter may expose throwing diagnostic fields.
     }
     return {
       messageCount,
@@ -332,8 +256,6 @@ function readDiagnosticStartupState(child: NodeWorkerProcess): NodeWorkerStartup
   }
 }
 
-/** Best-effort state exposed by Electron's UtilityProcess adapter, not OS polling. */
-/** Adapter fact only; false means the adapter has not marked it killed, not OS liveness. */
 function readDiagnosticAdapterKilled(child: NodeWorkerProcess): boolean | 'unknown' {
   try {
     return typeof child.killed === 'boolean' ? child.killed : 'unknown';
@@ -350,11 +272,8 @@ interface PendingRpc {
   resolve(value: unknown): void;
   reject(error: Error): void;
   timer: NodeJS.Timeout;
-  /** 沉默窗口(毫秒;续命重臂时用)。 */
   timeoutMs: number;
-  /** 绝对截止时刻(this.now() 口径);null = 不续命(旧语义,总时长即 timeoutMs)。 */
   deadlineAt: number | null;
-  /** 超时收尾(初臂/续命共用同一段收尾逻辑)。 */
   expire(): void;
   ownerScopeSnapshot: unknown;
   signal?: AbortSignal;
@@ -365,7 +284,6 @@ interface PendingRpc {
   cleanup(): void;
 }
 
-/** 宿主代启的原样 stdio 子进程(childSpawn;挂在某个 worker 名下)。 */
 interface ChildProcEntry {
   childId: string;
   rpcId?: string;
@@ -375,8 +293,8 @@ interface ChildProcEntry {
   stopping: boolean;
 }
 
-/** Cindy 主进程启动的任务执行引擎进程(harness;不挂在任何 worker 名下)。 */
 interface HarnessProcEntry {
+  revokeModelRelay?: () => void;
   ghostId: string;
   harnessId: string;
   proc: NodeWorkerProcess;
@@ -384,15 +302,12 @@ interface HarnessProcEntry {
   stopping: boolean;
 }
 
-/** 每个引擎进程写入插件日志的 stderr 字符总量上限。 */
 const HARNESS_STDERR_LOG_CAP = 64 * 1024;
 
-/** 安装身份:目录 + 批准版本。语言切换只换清单视图,不算变化。 */
 function harnessIdentity(ghost: InstalledGhost): string {
   return `${ghost.dir}\u0000${ghost.approval?.state === 'approved' ? ghost.approval.revision : ''}`;
 }
 
-/** 已 fork 但尚未完成 spawn 握手的代启子进程。 */
 interface StartingChildProcEntry {
   exited: boolean;
   ghostId: string;
@@ -403,48 +318,33 @@ interface StartingChildProcEntry {
 
 interface WorkerEntry {
   ghost: InstalledGhost;
-  /** The approved install is stable; the manifest is a locale-dependent view. */
   hostToolIdentity: { dir: string; approvalRevision: string | undefined };
   ownerScopeSnapshot: unknown;
-  /** 本进程对应的入口(相对路径;主入口 = manifest.node.entry)。 */
   entryRel: string;
   child: NodeWorkerProcess;
-  /** 就绪握手完成前为 true:此阶段的退出由 ensureWorker 统一报告(可能重试),handleExit 不发 crashed。 */
   startupPhase: boolean;
-  /** 诊断-only 启动阶段；不参与 ready 放行。 */
   startupStages: Set<NodeWorkerStartupStage>;
-  /** 诊断相关性；不参与任何生命周期判定。 */
   appRunId: string;
   attemptId: string;
   diagnosticPid?: number;
-  /** 主动停止开始时间，仅供既有 exit 回调计算观测延迟。 */
   stoppingStartedAt?: number;
-  /** 启动期 stderr 头部截存,失败时提取一行诊断拼进错误消息(如杀软拦截的 EPERM)。 */
   startupStderr: string;
-  /** stderr 尾部按段带时间戳截存,退出时只取回看窗口内的段拼接诊断。 */
   stderrSegments: Array<{ text: string; at: number }>;
-  /** segments 总字符数(增量维护,避免每次 reduce)。 */
   stderrTotalChars: number;
-  /** stderr 也可能把多字节字符切在两个 Buffer 之间,与 stdout 同理需流式解码。 */
   stderrDecoder: StringDecoder;
-  /** stdout 的 UTF-8 字节可能把一个汉字切在两个 chunk 之间，必须流式解码。 */
   stdoutDecoder: StringDecoder;
   stdoutBuffer: string;
   nextId: number;
   pending: Map<string, PendingRpc>;
-  /** Autonomous Host calls can wait for native consent without an Agent RPC. */
   hostToolRequests: number;
   networkRequests: number;
-  /** 本 worker 名下代启的子进程(childId → 记账;级联生死)。 */
   children: Map<string, ChildProcEntry>;
   idleTimer: NodeJS.Timeout | null;
   hardKillTimer: NodeJS.Timeout | null;
   mcpInitPromise: Promise<void> | null;
   stopping: boolean;
-  /** 曾发给本 worker 的凭证明文(stderr 及退出诊断脱敏用;settleExit 后立即清空)。 */
   exposedSecretValues: Set<string>;
   privateSecretValues: Set<string>;
-  /** exit 后 stderr drain 用:非 null 表示进程已退出、正在等待管道排空。 */
   exitDrain: {
     code: number | null;
     signal: string | null;
@@ -466,10 +366,6 @@ class NodeRpcError extends Error {
   }
 }
 
-/**
- * 工作进程启动失败:retryable 决定 ensureWorker 是否值得再试一次;
- * silent = 状态已由别处如实播报(如 stop 时的 'stopped'),不再补发 'crashed'。
- */
 class WorkerStartError extends Error {
   constructor(
     message: string,
@@ -512,11 +408,6 @@ const STARTUP_STAGE_ORDER: readonly NodeWorkerStartupStage[] = [
   'parent-port-ready',
 ];
 
-/**
- * 从 stderr 里挑最有诊断价值的一行(优先含 error 的行),截短拼进失败消息。
- * preferLast: true 时从末尾向前搜索(退出诊断,最后的 error 行更可能是死因);
- *             false 时从头向后搜索(启动诊断,首条 error 最相关)。
- */
 function stderrHint(text: string, preferLast = false): string | null {
   const lines = text
     .split(/\r?\n|\r/)
@@ -535,15 +426,11 @@ function stderrHint(text: string, preferLast = false): string | null {
 function sanitizePathsInHint(hint: string): string {
   const basename = (p: string) => p.split(/[/\\]/).pop() ?? p;
   return hint
-    // 双引号包裹(内部允许 ')
     .replace(/"((?:[A-Za-z]:[/\\]|\\\\[^"]+|\/)[^"]+)"/g, (_, p) => `"${basename(p)}"`)
-    // 单引号包裹(内部允许 ")
     .replace(/'((?:[A-Za-z]:[/\\]|\\\\[^']+|\/)[^']+)'/g, (_, p) => `'${basename(p)}'`)
     .replace(/[A-Za-z]:[/\\][^")\]\n]*/g, basename)
     .replace(/\\\\[^")\]\n]*/g, basename)
-    // 多段 POSIX 路径;(?<![:/]) 排除 URL scheme 和连续斜杠
     .replace(/(?<![:/])\/(?:[^/")\]\n]+\/)+[^")\]\n]*/g, basename)
-    // 单段 POSIX 绝对路径(/.ssh、/_private、/123mount 等)
     .replace(/(?<![:/])\/[^\s/")\]\n:,][^\s")\]\n:,]*(?=[\s")\]\n:,]|$)/g, basename);
 }
 
@@ -561,18 +448,8 @@ function clearHostSecrets(secrets: Record<string, string> | undefined): void {
   for (const key of Object.keys(secrets)) secrets[key] = '';
 }
 
-/**
- * 每意识的本地 Node 工作进程生命周期与 JSON-RPC stdio 中继。
- * 多进程窄版(2026-07-23):主入口之外,manifest.node.entries 申报的每个额外
- * 入口各占一个进程(按 ghostId+entry 记账);仍只能跑包内申报过的 JS,不是
- * 任意命令执行。stop(ghostId) 收掉该意识全部进程。
- */
 export class GhostNodeRuntimeBroker {
   private readonly secretInputCalls = new Set<string>();
-  /**
-   * key = `ghostId::entryRel`(entryRel = 主入口或申报的额外入口;ghostId 与
-   * 安全相对路径的字符集都不含 ":",拼接无歧义)。
-   */
   private readonly workers = new Map<string, WorkerEntry>();
   private readonly appRunId: string;
 
@@ -606,14 +483,12 @@ export class GhostNodeRuntimeBroker {
         observedScreenState = observed.observedScreenState;
       }
     } catch {
-      // 诊断快照或其只读字段失败不能影响 fork。
     }
     let attemptId: string | undefined;
     try {
       const candidate = this.deps.createAttemptId?.();
       if (candidate && /^[0-9a-f]{16,64}$/.test(candidate)) attemptId = candidate;
     } catch {
-      // 测试注入异常同样不得影响启动。
     }
     return {
       appRunId: this.appRunId,
@@ -668,7 +543,6 @@ export class GhostNodeRuntimeBroker {
     return false;
   }
 
-  /** Whether any Node worker of this plugin currently has in-flight RPCs or autonomous host/network requests. */
   hasPendingRequestsFor(ghostId: string): boolean {
     for (const entry of this.workers.values()) {
       if (GhostNodeRuntimeBroker.instanceId(entry.ghost) !== ghostId) continue;
@@ -679,8 +553,6 @@ export class GhostNodeRuntimeBroker {
     return false;
   }
 
-  /** resident 档在插件启用/启动时调用；按需档保持零进程。常驻只覆盖主入口。
-   *  同时也是 stop() 的对称点:上层完成更新/重启后调用此方法,清除停止标记。 */
   async startResident(ghost: InstalledGhost): Promise<void> {
     this.stoppedGhosts.delete(GhostNodeRuntimeBroker.instanceId(ghost));
     if (ghost.enabled) this.resumeHarnesses(GhostNodeRuntimeBroker.instanceId(ghost));
@@ -691,7 +563,6 @@ export class GhostNodeRuntimeBroker {
     if (ghost.manifest.node.protocol === 'mcp-stdio') await this.ensureMcpInitialized(entry);
   }
 
-  /** Recovery-only restart for a runtime that was already running on demand. */
   async startForRecovery(ghost: InstalledGhost): Promise<void> {
     this.stoppedGhosts.delete(GhostNodeRuntimeBroker.instanceId(ghost));
     if (ghost.enabled) this.resumeHarnesses(GhostNodeRuntimeBroker.instanceId(ghost));
@@ -702,11 +573,6 @@ export class GhostNodeRuntimeBroker {
     if (ghost.manifest.node.protocol === 'mcp-stdio') await this.ensureMcpInitialized(entry);
   }
 
-  /**
-   * Best-effort pre-warm for an on-demand Node worker before latency-sensitive
-   * runtime hooks (`will-model-request` / `did-tool-result`) fire. Respects
-   * explicit stop, approval, and start-block state without clearing `stoppedGhosts`.
-   */
   async warmOnDemand(ghost: InstalledGhost): Promise<void> {
     if (this.destroyed || !ghost.enabled || ghost.approval.state !== 'approved' || !ghost.manifest.node) return;
     const id = GhostNodeRuntimeBroker.instanceId(ghost);
@@ -718,7 +584,6 @@ export class GhostNodeRuntimeBroker {
     if (ghost.manifest.node.protocol === 'mcp-stdio') await this.ensureMcpInitialized(entry);
   }
 
-  /** main.js 的 node-request 入口。 */
   async handleRequest(
     ghostId: string,
     payload: unknown,
@@ -729,8 +594,6 @@ export class GhostNodeRuntimeBroker {
     if (!ghost?.enabled || !ghost.manifest.node) {
       return errorResult('PERMISSION_DENIED', '插件未申请本地 Node 权限，或当前未启用');
     }
-    // getGhost 确认插件当前已启用——这是按需插件的"后更新/重启边界",
-    // 清除 stop() 留下的停止标记,使按需进程可以恢复启动。
     this.stoppedGhosts.delete(ghostId);
     const requestGeneration = this.stopGeneration.get(ghostId)?.value ?? 0;
     const requestManifest = JSON.stringify(ghost.manifest);
@@ -763,8 +626,6 @@ export class GhostNodeRuntimeBroker {
       return errorResult('INVALID_REQUEST', '请求类型必须是 node-request');
     }
     let signal: AbortSignal | undefined;
-    // callId alone was ignored by older Hosts. Only the new explicit contract
-    // changes a legacy RPC's lifetime or grants access to authorization cards.
     if (request.cancelWithCall === true) {
       if (typeof request.callId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(request.callId)) {
         return errorResult('INVALID_REQUEST', 'callId must identify the current tool call');
@@ -788,8 +649,6 @@ export class GhostNodeRuntimeBroker {
     ) {
       return errorResult('INVALID_REQUEST', 'timeoutMs 必须是 1000–120000 的整数');
     }
-    // 长任务续命(构建等):声明 maxTotalMs 后 timeoutMs 变为"沉默窗口",
-    // worker 有动静就续期,绝对上限 15 分钟。不声明 = 旧语义零变化。
     const effectiveTimeoutMs = (request.timeoutMs as number | undefined) ?? DEFAULT_REQUEST_TIMEOUT_MS;
     if (
       request.maxTotalMs !== undefined &&
@@ -812,8 +671,6 @@ export class GhostNodeRuntimeBroker {
     if (Buffer.byteLength(paramsJson, 'utf8') > MAX_REQUEST_BYTES) {
       return errorResult('INVALID_REQUEST', `params 不能超过 ${MAX_REQUEST_BYTES} 字节`);
     }
-    // 目标入口(多进程窄版):缺省主入口;指定时必须逐字命中申报清单——
-    // 这是"只能跑包内申报过的 JS"的代码边界,不靠作者自觉。
     let entryRel = ghost.manifest.node.entry;
     if (request.entry !== undefined) {
       if (
@@ -853,8 +710,6 @@ export class GhostNodeRuntimeBroker {
     if (request.promptSecrets === true && manualBindings.length === 0) {
       return errorResult('INVALID_REQUEST', 'This Node method has no manual credential binding');
     }
-    // A missing optional credential can prompt only inside the exact live tool
-    // call. No account, key or URL can be selected by the plugin's params.
     let needsSecretInput = request.promptSecrets === true;
     try {
       if (signal && !needsSecretInput && this.deps.openSecretInput && this.deps.secretSaved) {
@@ -923,8 +778,6 @@ export class GhostNodeRuntimeBroker {
             if (!resolved.ok) {
               clearHostSecrets(hostSecrets);
               if (resolved.error === 'HOST_INJECTION_REQUIRED') return errorResult('HOST_INJECTION_REQUIRED', 'Use cindy.fetch for reused accounts');
-              // NETWORK also covers resolver timeouts. Keep the existing Node error
-              // envelope and never expose resolver details or invalidate the account.
               if (resolved.error === 'NETWORK') return errorResult('INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试');
               if (resolved.error === 'REFRESH_FAILED') return errorResult('INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试');
               return errorResult('PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权');
@@ -1010,8 +863,6 @@ export class GhostNodeRuntimeBroker {
         signal ? request.callId as string : undefined,
         secretInputCompleted,
       );
-      // writeLine/JSON.stringify 在 sendRpc 内同步完成；随即抹掉本次临时对象，
-      // 不让凭证明文跟随 Promise 生命周期常驻在 broker 闭包里。
       if (hostSecrets) {
         clearHostSecrets(hostSecrets);
         hostSecrets = undefined;
@@ -1033,9 +884,6 @@ export class GhostNodeRuntimeBroker {
     }
   }
 
-  /* ── 宿主代启子进程(childSpawn,2026-07-23)──────────────────────── */
-
-  /** worker 引导层上行控制帧的总入口:形状不合静默丢,资格逐项查。 */
   private handleWorkerControl(entry: WorkerEntry, raw: unknown): void {
     if (!this.ownerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), entry.ownerScopeSnapshot)) return;
     const message = parseGhostNodeChildToHostMessage(raw);
@@ -1240,7 +1088,6 @@ export class GhostNodeRuntimeBroker {
     }
   }
 
-  /** 某插件当前在世的代启子进程总数(跨该插件全部 worker)。 */
   private childCountOf(ghostId: string): number {
     let count = 0;
     for (const entry of this.workers.values()) {
@@ -1253,10 +1100,6 @@ export class GhostNodeRuntimeBroker {
     for (const proc of [...(this.liveProcesses.get(ghostId) ?? [])]) proc.reconcileExit?.();
   }
 
-  /**
-   * 代生在途预约(ghostId → 数量):spawn 要等子进程就绪才记账,并发申请会在
-   * 记账前一起挤过数量顶——预约位在检查的同一同步段占坑,堵死这条竞态。
-   */
   private readonly childReservations = new Map<string, number>();
 
   private replyToWorker(entry: WorkerEntry, message: GhostNodeChildToWorkerMessage): void {
@@ -1264,12 +1107,6 @@ export class GhostNodeRuntimeBroker {
     entry.child.sendControl?.(message);
   }
 
-  /**
-   * 代生一个原样 stdio 子进程。守门四连:childSpawn 开关(现查清单,停用即失效)
-   * → 入口必须已申报(entry / entries 逐字命中)→ 数量顶 → 路径不越安装目录。
-   * 全过才 fork;就绪后先记账、再挂字节中继、最后回执——worker 拿到 ok 时
-   * 输出零丢失(Readable 在挂上 data 前自缓冲)。
-   */
   private async spawnChildForWorker(
     entry: WorkerEntry,
     message: Extract<GhostNodeChildToHostMessage, { type: 'spawn-child' }>,
@@ -1285,9 +1122,6 @@ export class GhostNodeRuntimeBroker {
         message: reason,
       });
     };
-    // stopAndWait 已开始后不得再 fork 新 child；否则它会落在本轮快照之外，
-    // 又把目录替换竞态带回来。仍在世的 worker 必须收到拒绝回执，避免它白等
-    // 到自己的请求超时；已被移除的 worker 则不再可安全回信。
     if (this.workers.get(GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel)) !== entry) {
       return;
     }
@@ -1329,7 +1163,6 @@ export class GhostNodeRuntimeBroker {
     }
   }
 
-  /** 预约位已占的代生主体(spawnChildForWorker 的续段;失败路径自行回执)。 */
   private async spawnChildReserved(
     entry: WorkerEntry,
     message: Extract<GhostNodeChildToHostMessage, { type: 'spawn-child' }>,
@@ -1364,9 +1197,6 @@ export class GhostNodeRuntimeBroker {
       fail(error instanceof Error ? error.message : '子进程启动失败');
       return;
     }
-    // fork 已经产生真实 OS 进程，但它要等 child-mode ready 才会写进
-    // entry.children。原位更新不能漏掉这段空窗，否则 Windows rename 仍可能
-    // 撞上子进程持有的插件文件句柄。
     const startingChild = this.trackStartingChild(ghostId, proc);
     const signal = message.rpcId === undefined ? undefined : entry.pending.get(message.rpcId)?.signal;
     const abortStarting = () => this.stopStartingChild(startingChild, true);
@@ -1393,8 +1223,6 @@ export class GhostNodeRuntimeBroker {
         if (proc.reconcileExit?.()) settle(() => reject(new Error('子进程已退出')));
       });
     } catch (error) {
-      // error 只表示进程通道失败，不保证 OS 进程已经退出。保留 starting
-      // 记账直到真实 exit，并立即强杀；否则后续更新会漏掉仍持有文件句柄的进程。
       this.stopStartingChild(startingChild, true);
       fail(error instanceof Error ? error.message : '子进程启动失败');
       return;
@@ -1402,14 +1230,11 @@ export class GhostNodeRuntimeBroker {
       signal?.removeEventListener('abort', abortStarting);
     }
 
-    // ready resolves asynchronously: an exit in the same turn must not promote
-    // a dead process back into children, including custom adapters without probes.
     if (startingChild.exited || proc.reconcileExit?.()) {
       fail('子进程就绪后已退出');
       return;
     }
 
-    // worker 在等待答复期间死了/被停:孩子不能变孤儿,就地收掉。
     if (
       this.workers.get(GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel)) !== entry
       || !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
@@ -1418,12 +1243,10 @@ export class GhostNodeRuntimeBroker {
       try {
         proc.kill('SIGKILL');
       } catch {
-        // no-op
       }
       return;
     }
 
-    // 之后没有 await，先从启动中集合移到正式 children 不会留下可观察空窗。
     this.forgetStartingChild(startingChild);
     const child: ChildProcEntry = {
       childId: randomUUID(),
@@ -1434,7 +1257,6 @@ export class GhostNodeRuntimeBroker {
       stopping: false,
     };
     entry.children.set(child.childId, child);
-    // 子进程在世期间 worker 不许被空闲回收(代理常驻正是这个形态)。
     this.clearIdleTimer(entry);
     proc.stdout.on('data', (chunk) => {
       this.replyToWorker(entry, {
@@ -1451,8 +1273,6 @@ export class GhostNodeRuntimeBroker {
       });
     });
     proc.on('exit', (code) => this.handleChildExit(entry, child, code));
-    // error 只说明进程通道失败，不证明 OS 进程已经退出。开始有界停止，
-    // 但继续保留 children 记账直到真实 exit，供 stopAndWait 快照覆盖。
     proc.on('error', () => this.stopChild(entry, child, false));
     this.deps.log?.info('ghost node child spawned', {
       ghostId,
@@ -1478,12 +1298,10 @@ export class GhostNodeRuntimeBroker {
     }
     if (!entry.stopping) {
       this.replyToWorker(entry, { type: 'child-exit', childId: child.childId, code });
-      // 最后一个孩子走了,worker 恢复正常的空闲回收节奏。
       this.scheduleIdleStop(entry);
     }
   }
 
-  /** silent = 级联收尾(worker 已死,孩子不必也无法再收到 child-exit)。 */
   private stopChild(entry: WorkerEntry, child: ChildProcEntry, silent: boolean): void {
     if (child.stopping) return;
     child.stopping = true;
@@ -1497,42 +1315,25 @@ export class GhostNodeRuntimeBroker {
         try {
           child.proc.kill('SIGKILL');
         } catch {
-          // already gone
         }
       }, PROCESS_STOP_GRACE_MS);
       child.hardKillTimer.unref?.();
     } catch {
-      // 已退出即视为停止成功。
     }
   }
 
-  /* ── 任务执行引擎进程(harnesses,2026-11-18)──────────────────────────── */
-
-  /** 当前在世的执行引擎进程(ghostId → 记账;只认真实 exit 移除)。 */
   private readonly harnessProcesses = new Map<string, Set<HarnessProcEntry>>();
-  /**
-   * stop()/stopAndWait() 置入的启动闸:停用、更新、卸载开始后不得再起引擎进程,直到上层在
-   * 「该在场了」的统一入口(启用、更新/回滚完成、应用启动)调用 resumeHarnesses。与
-   * stoppedGhosts 分开:后者会被 main.js 的 node-request 清掉,而引擎由 Cindy 主进程发起,
-   * 不能借插件页面的请求越过更新窗口。
-   */
   private readonly harnessSpawnBlocked = new Set<string>();
 
-  /** 上层确认插件已在场(启用/更新换代/回滚完成)后解除 stop 留下的引擎启动闸。 */
   resumeHarnesses(ghostId: string): void {
     this.harnessSpawnBlocked.delete(ghostId);
     this.cancelProcessDrainWaiters(ghostId);
   }
 
-  /** 某插件当前在世的执行引擎进程数。 */
   harnessProcessCount(ghostId: string): number {
     return this.harnessProcesses.get(ghostId)?.size ?? 0;
   }
 
-  /**
-   * 只读运行态诊断快照(供同账号主控/跨电脑诊断使用)。
-   * 只返回进程计数、入口相对路径与启动闸状态，绝不含凭证、环境变量或宿主绝对路径。
-   */
   getDiagnosticsSnapshot(): GhostNodeRuntimeDiagnosticsSnapshot {
     const byGhost: Record<string, GhostNodePluginRuntimeDiagnostics> = Object.create(null);
     const ensure = (ghostId: string): GhostNodePluginRuntimeDiagnostics => {
@@ -1579,10 +1380,6 @@ export class GhostNodeRuntimeBroker {
     return { destroyed: this.destroyed, byGhost };
   }
 
-  /**
-   * Returns OS PIDs of currently live ACP plugin harness processes (dedicated per-task
-   * raw-stdio child processes; never includes shared JSON-RPC plugin workers).
-   */
   listHarnessProcessPids(): number[] {
     const pids: number[] = [];
     for (const entries of this.harnessProcesses.values()) {
@@ -1594,22 +1391,6 @@ export class GhostNodeRuntimeBroker {
     return pids;
   }
 
-  /**
-   * 以原样 stdio 模式启动插件声明的任务执行引擎入口(Cindy 主进程发起,一个任务一个进程)。
-   *
-   * 与 childSpawn 走同一条 utilityProcess「原样 stdio」通道(`spawnChildProcess`),但不经
-   * main.js、不挂在任何 worker 名下,因此不要求 `node.childSpawn`:能启动的只有 manifest
-   * `harnesses[].entry` 指向、且在 `node.entries` 里申报过的包内 JS,没有命令或参数面。
-   *
-   * 守门(fork 前同步现查,fork 就绪后再核一次):未在停止/更新窗口、owner 代次可用、插件已
-   * 启用且整包批准有效、声明了 node 与该引擎、协议为 `acp`、receipt `approvedHarnesses`
-   * 明确批准、入口逐字命中 node.entries、解析后的路径不越出安装目录。引擎由 Cindy 主进程按
-   * 用户任务发起(不同于插件自主 childSpawn),与内置引擎一致不设每插件固定进程数上限。
-   *
-   * 返回的进程:stdin.write 只收 base64 字节串;stdout 是未消费的原始字节流(调用方挂
-   * 'data' 前自缓冲);stderr 已由 broker 有界写入插件日志,调用方后挂的监听只看到之后的
-   * 片段。插件停用、更新、卸载与账号切换时,broker 在替换安装目录前结束这些进程。
-   */
   async spawnHarness(
     ghostId: string,
     harnessId: string,
@@ -1618,7 +1399,7 @@ export class GhostNodeRuntimeBroker {
       guestWorkspace?: boolean;
       hostToolsOnly?: boolean;
       accountDir?: string;
-      hostModelProxy?: { url: string; token: string; protocol: GhostHarnessModelProtocol; modelId: string };
+      hostModelProxy?: import('./pluginHarnesses.js').PluginHarnessHostModelProxyConfig;
     },
   ): Promise<NodeWorkerProcess> {
     const readGhostSafely = (): InstalledGhost | null => {
@@ -1656,6 +1437,17 @@ export class GhostNodeRuntimeBroker {
       logRejection(detailed, ghost);
       throw new AgentStartupStoppedError(new Error(publicMessage ?? detailed));
     };
+    const byokRelay = options?.hostModelProxy?.byokRelay;
+    const revokedStartup = () => new AcpConnectionClosedError({
+      reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
+    });
+    const rejectRevokedStartup = (): never => {
+      const error = revokedStartup();
+      logRejection(error.message, readGhostSafely());
+      throw new AgentStartupStoppedError(error);
+    };
+    if (byokRelay && this.stopGeneration.get(ghostId)?.blockingReason !== 'plugin-update'
+      && !byokRelay.current()) rejectRevokedStartup();
     if (this.destroyed) reject('Plugin runtime is shutting down', null);
     if (this.harnessSpawnBlocked.has(ghostId)) {
       reject('The plugin is stopping or updating; try again after it is enabled', readGhostSafely(), undefined,
@@ -1676,7 +1468,6 @@ export class GhostNodeRuntimeBroker {
       );
     }
     const identity = harnessIdentity(ghost);
-    // Keep this opening's epoch: later stops/resumes must not overwrite its first cause.
     const openingGeneration = this.stopGeneration.get(ghostId) ?? { value: 0 };
     this.stopGeneration.set(ghostId, openingGeneration);
     const generation = openingGeneration.value;
@@ -1690,8 +1481,6 @@ export class GhostNodeRuntimeBroker {
     };
     let proc: NodeWorkerProcess;
     try {
-      // 唯一的启动参数由宿主固定给出(任务的文件与命令在另一台电脑，以及是否为跨账号分享访客),插件仍然没有参数面。
-      // 账号目录同样由宿主给出(注册表已核对它是这个引擎的账号目录),插件不能自选路径。
       const entryArgs = [
         ...(options?.guestWorkspace
           ? [GHOST_HARNESS_REMOTE_WORKSPACE_ARG, GHOST_HARNESS_GUEST_WORKSPACE_ARG]
@@ -1705,7 +1494,7 @@ export class GhostNodeRuntimeBroker {
       const pendingProxy = isLocalWorkspace
         ? this.deps.prepareLocalHarnessProxy?.() : undefined;
       const harnessProxy = pendingProxy ? await pendingProxy : undefined;
-      if (pendingProxy && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
+      if (pendingProxy && !byokRelay && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
       let resolveExtraEnv: ResolvePluginChildExtraEnv | undefined;
       if (isLocalWorkspace && this.deps.resolveLocalHarnessExtraEnv) {
         resolveExtraEnv = (baseEnv) => {
@@ -1721,29 +1510,37 @@ export class GhostNodeRuntimeBroker {
           }
         };
       }
-      const hostModelEnv = options?.hostModelProxy
-        ? {
-            [GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV]: options.hostModelProxy.url,
-            [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: options.hostModelProxy.token,
-            [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: options.hostModelProxy.protocol,
-            [GHOST_HARNESS_HOST_MODEL_ID_ENV]: options.hostModelProxy.modelId,
-          }
-        : undefined;
-      proc = hostModelEnv
-        ? this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
-            ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv, hostModelEnv)
-        : this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
-            ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv);
+      if (byokRelay && (!isLocalWorkspace || !stillApproved() || !byokRelay.current()
+        || !ghost.approvedByokModelRelay?.includes(harnessId))) {
+        throw revokedStartup();
+      }
+      const hostModelProxy = options?.hostModelProxy;
+      const hostModelEnv: Record<string, string> = hostModelProxy ? {
+        [GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV]: hostModelProxy.url,
+        [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: hostModelProxy.token,
+        [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: hostModelProxy.protocol,
+        [GHOST_HARNESS_HOST_MODEL_ID_ENV]: hostModelProxy.modelId,
+        ...(hostModelProxy.contextWindow !== undefined
+          ? { [GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV]: String(hostModelProxy.contextWindow) } : {}),
+        ...(hostModelProxy.maxOutputTokens !== undefined
+          ? { [GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV]: String(hostModelProxy.maxOutputTokens) } : {}),
+      } : {};
+      proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
+        ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv, hostModelEnv);
     } catch (error) {
       if (openingGeneration.reason === 'plugin-update') {
         logRejection(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
         throw new AgentStartupStoppedError(new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, { cause: error }));
       }
+      if (error instanceof AcpConnectionClosedError && error.info.hostStopReason === 'byok-model-relay-revoked') {
+        logRejection(error.message, ghost);
+        throw new AgentStartupStoppedError(error);
+      }
       return reject(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
     }
-    // fork 已产生真实 OS 进程:先记账再等握手,stop/stopAndWait 在启动空窗内也能收掉它。
     this.trackLiveProcess(ghostId, proc);
-    const entry: HarnessProcEntry = { ghostId, harnessId, proc, hardKillTimer: null, stopping: false };
+    const entry: HarnessProcEntry = { ghostId, harnessId, proc, hardKillTimer: null, stopping: false,
+      ...(byokRelay ? { revokeModelRelay: byokRelay.revoke } : {}) };
     const processes = this.harnessProcesses.get(ghostId) ?? new Set<HarnessProcEntry>();
     processes.add(entry);
     this.harnessProcesses.set(ghostId, processes);
@@ -1755,10 +1552,9 @@ export class GhostNodeRuntimeBroker {
         resolve();
       });
     });
-    // error 不是退出证明:开始有界停止,记账保留到真实 exit。
     proc.on('error', () => this.stopHarnessProcess(entry, true));
     try {
-      proc.redactStderr = ghost.manifest.node?.inheritEnv === true;
+      proc.redactStderr = !!byokRelay || ghost.manifest.node?.inheritEnv === true;
       this.logHarnessStderr(entry);
       await new Promise<void>((resolve, fail) => {
         let settled = false;
@@ -1774,15 +1570,16 @@ export class GhostNodeRuntimeBroker {
         proc.once('error', (error) => settle(() => fail(error)));
         proc.once('exit', (code) => settle(() => fail(new Error(`Task engine exited before it was ready (code=${code}) ${contextDetail(ghost)}`))));
       });
-      // Recheck admission after the handshake, before yielding the process.
-      if (exited || entry.stopping || !stillApproved()) {
+      if (exited || entry.stopping || !stillApproved() || (byokRelay && !byokRelay.current())) {
         throw new Error(`The plugin changed while the task engine was starting ${contextDetail(ghost)}`);
       }
     } catch (error) {
+      const revoked = byokRelay && (proc.hostStopReason === 'byok-model-relay-revoked'
+        || (!exited && !byokRelay.current()));
       if (!exited) this.stopHarnessProcess(entry, true);
-      // With a real child, only an accepted update signal explains its stop.
       const cause = proc.hostStopReason === 'plugin-update'
         ? new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, { cause: error })
+        : revoked ? revokedStartup()
         : error instanceof Error ? error : new Error(`Task engine failed to start ${contextDetail(ghost)}`);
       logRejection(cause.message, ghost);
       if (exited) throw new AgentStartupStoppedError(cause);
@@ -1792,7 +1589,7 @@ export class GhostNodeRuntimeBroker {
         retryCleanup: async () => {
           if (exited) return;
           const stopped = this.waitForProcessExit(proc, ghostId);
-          try { proc.kill('SIGKILL'); } catch { /* Wait for the exit event. */ }
+          try { proc.kill('SIGKILL'); } catch { }
           await stopped;
         },
       });
@@ -1801,7 +1598,6 @@ export class GhostNodeRuntimeBroker {
     return proc;
   }
 
-  /** 现查守门:返回可启动的入口绝对路径,任一条件不满足返回 null。 */
   private resolveHarness(ghost: InstalledGhost, harnessId: string): { entryPath: string; root: string } | null {
     const node = ghost.manifest.node;
     if (!ghost.enabled || ghost.approval?.state !== 'approved' || !node) return null;
@@ -1813,10 +1609,6 @@ export class GhostNodeRuntimeBroker {
     return { entryPath, root };
   }
 
-  /**
-   * 引擎 stderr 进插件日志:每段最多 4096 字符;每个进程收到的 stderr 累计到上限后只记一条
-   * 截断说明,之后不再写日志,不给日志灌洪。
-   */
   private logHarnessStderr(entry: HarnessProcEntry): void {
     const decoder = new StringDecoder('utf8');
     let seen = 0;
@@ -1836,6 +1628,7 @@ export class GhostNodeRuntimeBroker {
   }
 
   private forgetHarnessProcess(entry: HarnessProcEntry): void {
+    entry.revokeModelRelay?.();
     if (entry.hardKillTimer) {
       this.clearTimer(entry.hardKillTimer);
       entry.hardKillTimer = null;
@@ -1846,9 +1639,13 @@ export class GhostNodeRuntimeBroker {
     if (processes.size === 0) this.harnessProcesses.delete(entry.ghostId);
   }
 
-  private stopHarnessProcess(entry: HarnessProcEntry, force = false, reason?: 'plugin-update'): void {
+  private stopHarnessProcess(entry: HarnessProcEntry, force = false, reason?: 'plugin-update', revokeAuthority = false): void {
     if (entry.stopping) return;
     entry.stopping = true;
+    if (revokeAuthority && !reason && entry.revokeModelRelay) {
+      entry.proc.hostStopReason = 'byok-model-relay-revoked';
+    }
+    entry.revokeModelRelay?.();
     const kill = (signal: NodeJS.Signals): void => {
       const previousReason = entry.proc.hostStopReason;
       let signalled = false;
@@ -1856,7 +1653,6 @@ export class GhostNodeRuntimeBroker {
         if (reason) entry.proc.hostStopReason = reason;
         signalled = entry.proc.kill(signal);
       } finally {
-        // A rejected/throwing kill is not evidence that an update stopped this process.
         if (reason && !signalled) {
           if (previousReason) entry.proc.hostStopReason = previousReason;
           else delete entry.proc.hostStopReason;
@@ -1870,16 +1666,13 @@ export class GhostNodeRuntimeBroker {
         try {
           kill('SIGKILL');
         } catch {
-          // already gone
         }
       }, PROCESS_STOP_GRACE_MS);
       entry.hardKillTimer.unref?.();
     } catch {
-      // 已退出即视为停止成功；stopAndWait 会以 exit 或有界超时收口。
     }
   }
 
-  /** 停用、更新或卸载一个插件时立即停止其名下**全部** Node 进程。 */
   stop(ghostId: string, reason?: 'plugin-update'): void {
     const previousGeneration = this.stopGeneration.get(ghostId);
     if (previousGeneration) previousGeneration.reason = reason;
@@ -1889,7 +1682,7 @@ export class GhostNodeRuntimeBroker {
     this.harnessSpawnBlocked.add(ghostId);
     this.deps.onStopped?.(ghostId);
     for (const harness of [...(this.harnessProcesses.get(ghostId) ?? [])]) {
-      this.stopHarnessProcess(harness, false, reason);
+      this.stopHarnessProcess(harness, false, reason, true);
     }
     for (const starting of [...(this.startingChildren.get(ghostId) ?? [])]) {
       this.stopStartingChild(starting);
@@ -1899,21 +1692,9 @@ export class GhostNodeRuntimeBroker {
     }
   }
 
-  /**
-   * 停止并等待当前已运行的 Node 进程退出。
-   *
-   * 原位更新会把整个插件目录 rename 到备份位。在 Windows 上，即使已经向
-   * utilityProcess 发出 SIGTERM，只要旧进程尚未触发 exit，目录中的入口文件
-   * 仍可能被占用而让 rename 报 EPERM。已 fork 但尚未 ready 的 child 也在
-   * 等待集合内；先订阅 exit、再 stop，避免在两步之间漏掉极快退出的事件。
-   */
   async stopAndWait(ghostId: string, reason?: 'plugin-update'): Promise<void> {
-    // 先封住新的 child spawn；这段没有 await，随后快照可覆盖所有已 fork 的进程。
     this.stoppedGhosts.add(ghostId);
     this.reconcileProcessExits(ghostId);
-    // 以真实进程账本为准，而不是 workers/children 的业务状态。错误事件、父进程
-    // 退出或上一次停止超时都可能先移除业务记账；只要没有真实 exit，重试更新
-    // 仍必须等待同一 OS 进程，不能绕过 Windows 文件锁保护。
     const processes = new Set(this.liveProcesses.get(ghostId) ?? []);
     const exited = [...processes].map((process) => this.waitForProcessExit(process, ghostId));
     this.stop(ghostId, reason);
@@ -1926,11 +1707,6 @@ export class GhostNodeRuntimeBroker {
     }
   }
 
-  /**
-   * stopAndWait 超时后，调用方按约定保持停止态(不替换目录、不起第二份进程)，执行引擎
-   * 启动闸也随之关闭。旧进程之后真正退出时，若期间没有新的 stop 接手，就请宿主按
-   * 「该在场了」入口恢复；否则插件仍是启用状态，却会一直拒绝启动任务，直到重启应用。
-   */
   private notifyWhenStopSettlesLate(
     ghostId: string,
     processes: ReadonlySet<NodeWorkerProcess>,
@@ -1940,7 +1716,6 @@ export class GhostNodeRuntimeBroker {
     const pending = [...processes].filter((process) => live?.has(process));
     const exits = pending.map((process) => new Promise<void>((resolve) => process.once('exit', () => resolve())));
     void Promise.all(exits).then(() => {
-      // 放到下一轮：失败的那次更新/卸载先走完自己的 finally，释放变更锁。
       this.setTimer(() => {
         if (this.destroyed || (this.stopGeneration.get(ghostId)?.value ?? 0) !== generation) return;
         this.deps.onStopSettledLate?.(ghostId);
@@ -1948,7 +1723,6 @@ export class GhostNodeRuntimeBroker {
     });
   }
 
-  /** 原位更新时，进程异常或强杀后仍不退出都必须阻止目录替换。 */
   private waitForProcessExit(process: NodeWorkerProcess, ghostId: string): Promise<void> {
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -1973,21 +1747,12 @@ export class GhostNodeRuntimeBroker {
       );
       timer.unref?.();
       process.once('exit', () => settle(resolve));
-      // error 不是进程退出证明。记住诊断，但继续等 exit 或有界超时，让
-      // stopWorker / stopStartingChild 的 SIGKILL 兜底保持生效。
       process.once('error', (error) => {
         processError = error;
       });
     });
   }
 
-  /**
-   * 注册一次性“当前停止代次下已滞留旧进程全部真实 exit”回调。
-   * 仅用于 stopAndWait 超时放弃更新后的安全恢复：
-   * - 按注册瞬间的 liveProcesses 快照等待，不受后续新起的按需 worker 拖延；
-   * - 若期间收到新的 stop() / resumeHarnesses() / destroyAll()，立即摘监听并作废；
-   * - 若调用时快照已空，立刻执行（并捕获回调异常，避免掩盖上游 stopAndWait 报错）。
-   */
   whenProcessesExited(ghostId: string, onDrained: () => void): void {
     if (this.destroyed) return;
     const generation = this.stopGeneration.get(ghostId)?.value ?? 0;
@@ -2045,9 +1810,7 @@ export class GhostNodeRuntimeBroker {
     for (const waiter of waiters) waiter.cleanup();
   }
 
-  /** 所有已创建的 OS 进程：只认真实 exit 移除，error 不算退出证明。 */
   private readonly liveProcesses = new Map<string, Set<NodeWorkerProcess>>();
-  /** stopAndWait 超时后等待旧进程快照退出的恢复句柄。 */
   private readonly processDrainWaiters = new Map<string, Set<{ cleanup: () => void }>>();
 
   private trackLiveProcess(ghostId: string, process: NodeWorkerProcess): void {
@@ -2071,7 +1834,6 @@ export class GhostNodeRuntimeBroker {
     const children = this.startingChildren.get(ghostId) ?? new Set<StartingChildProcEntry>();
     children.add(entry);
     this.startingChildren.set(ghostId, children);
-    // error 不是进程已退出的证明，任何路径都保留记账直到真实 exit。
     proc.once('exit', () => {
       entry.exited = true;
       this.forgetStartingChild(entry);
@@ -2100,12 +1862,10 @@ export class GhostNodeRuntimeBroker {
         try {
           entry.proc.kill('SIGKILL');
         } catch {
-          // already gone
         }
       }, PROCESS_STOP_GRACE_MS);
       entry.hardKillTimer.unref?.();
     } catch {
-      // 已退出即视为停止成功；stopAndWait 会以 exit/error 或有界超时收口。
     }
   }
 
@@ -2114,7 +1874,6 @@ export class GhostNodeRuntimeBroker {
     this.workers.delete(key);
     this.exitGen.set(key, (this.exitGen.get(key) ?? 0) + 1);
     this.clearIdleTimer(entry);
-    // 级联:先收孩子再收本体,不留孤儿进程。
     for (const child of [...entry.children.values()]) this.stopChild(entry, child, true);
     for (const pending of entry.pending.values()) {
       pending.cleanup();
@@ -2124,7 +1883,6 @@ export class GhostNodeRuntimeBroker {
     entry.pending.clear();
     entry.exposedSecretValues.clear();
     entry.privateSecretValues.clear();
-    // PID 是启动期已经捕获的只读 fact；停止关键路径前不再调用诊断 getter/logger。
     const stopPid = entry.diagnosticPid;
     let sigtermKillReturned = false;
     try {
@@ -2143,7 +1901,6 @@ export class GhostNodeRuntimeBroker {
             killReturned,
           });
         } catch {
-          // already gone
           debugDiagnostic(this.deps.log, 'ghost node process lifecycle', {
             ghostId: entry.ghost.manifest.id,
             entry: entry.entryRel,
@@ -2157,10 +1914,8 @@ export class GhostNodeRuntimeBroker {
       }, PROCESS_STOP_GRACE_MS);
       entry.hardKillTimer.unref?.();
     } catch {
-      // 已退出即视为停止成功。
     }
     this.sendStatus(entry.ghost, 'stopped', undefined, entry.entryRel);
-    // 诊断计时从 HEAD 停止动作全部完成后开始；不得推迟 signal/grace timer/status。
     if (entry.stoppingStartedAt === undefined) entry.stoppingStartedAt = Date.now();
     debugDiagnostic(this.deps.log, 'ghost node process lifecycle', {
       ghostId: entry.ghost.manifest.id,
@@ -2173,7 +1928,6 @@ export class GhostNodeRuntimeBroker {
     });
   }
 
-  /** Cindy 退出时收掉全部随包 Node 进程。 */
   destroyAll(): void {
     this.destroyed = true;
     for (const ghostId of [...this.processDrainWaiters.keys()]) {
@@ -2185,23 +1939,18 @@ export class GhostNodeRuntimeBroker {
     for (const [key, entry] of [...this.workers]) this.stopWorker(key, entry);
   }
 
-  /** 同 key 在途启动去重:重试退避窗口内的并发请求共享同一次启动,不双开进程。 */
   private readonly startingWorkers = new Map<string, Promise<WorkerEntry>>();
   private readonly startingWorkerScopes = new Map<string, unknown>();
 
-  /** stop(ghostId) 置入:在途重试检测到后立即中止,不继续拉新进程。 */
   private readonly stoppedGhosts = new Set<string>();
-  /** 阻止刷新 OAuth 令牌期间跨停用/升级边界交付旧调用。 */
   private readonly stopGeneration = new Map<string, {
     value: number;
     reason?: 'plugin-update';
     blockingReason?: 'plugin-update';
   }>();
 
-  /** 每次 handleExit 递增,settleExit 仅在世代未推进时发布 crashed。 */
   private readonly exitGen = new Map<string, number>();
 
-  /** destroyAll(主机退出)后置真:退避中的重试不得再拉新进程。 */
   private destroyed = false;
 
   private async ensureWorker(
@@ -2253,12 +2002,9 @@ export class GhostNodeRuntimeBroker {
       if (attempt > 1) {
         await this.delay(WORKER_START_RETRY_DELAYS_MS[attempt - 2] ?? 750);
         this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), ownerScopeSnapshot);
-        // 退避期间插件可能被停用/卸载/更新/停止,主机也可能正在退出:
-        // 现查现用;已停用/已收摊/已停止就不再拉进程,也不补发状态事件。
         if (this.destroyed || this.stoppedGhosts.has(GhostNodeRuntimeBroker.instanceId(ghost))) throw lastError;
         const fresh = this.deps.getGhost(GhostNodeRuntimeBroker.instanceId(ghost));
         if (!fresh?.enabled) throw lastError;
-        // 跨更新边界时重验入口:新 manifest 可能已不再申报该 entry。
         if (!fresh.manifest.node) throw lastError;
         const declaredEntries = [fresh.manifest.node.entry, ...(fresh.manifest.node.entries ?? [])];
         if (!declaredEntries.includes(entryRel)) throw lastError;
@@ -2420,7 +2166,6 @@ export class GhostNodeRuntimeBroker {
         attemptId: attemptDiagnostic.attemptId,
         ...(observedPid !== undefined ? { pid: observedPid } : {}),
         stage: observation.stage,
-        // main 从 fork 调用开始到观测该阶段的延迟；不是 worker 源侧阶段耗时。
         ...(forkStartedAt !== undefined && observedAt !== undefined
           ? { elapsedMs: observedAt - forkStartedAt }
           : {}),
@@ -2433,29 +2178,24 @@ export class GhostNodeRuntimeBroker {
         }
       });
     } catch {
-      // 诊断订阅失败不能改变 ready / retry 语义。
     }
     this.workers.set(key, entry);
     if (this.destroyed || this.stoppedGhosts.has(GhostNodeRuntimeBroker.instanceId(ghost))) {
       this.workers.delete(key);
-      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      try { child.kill('SIGKILL'); } catch { }
       throw new WorkerStartError('Node 工作进程启动已取消', false, true);
     }
-    // 代启子进程的控制帧入口(childSpawn):帧形状严格把关,资格在 handle 里查。
     child.onControl?.((message) => this.handleWorkerControl(entry, message));
     child.stdout.on('data', (chunk) => this.handleStdout(entry, chunk));
     child.stderr.on('data', (chunk) => {
-      // stop/排空结算已清掉令牌集合，不能把迟到输出当作无凭据的新进程日志。
       if (entry.stopping || (this.workers.get(key) !== entry && !entry.exitDrain)) return;
       const decoded = this.redactStderrChunk(entry,
         entry.stderrDecoder.write(typeof chunk === 'string' ? Buffer.from(chunk) : chunk));
       if (entry.startupPhase && entry.startupStderr.length < STARTUP_STDERR_CAP) {
         entry.startupStderr = (entry.startupStderr + decoded).slice(0, STARTUP_STDERR_CAP);
       }
-      // 按段带时间戳截存,退出时只取回看窗口内的段,不让老日志被新 chunk 携带。
       if (decoded) entry.stderrSegments.push({ text: decoded, at: this.now() });
       entry.stderrTotalChars += decoded.length;
-      // 总量控制:保留尾部 EXIT_STDERR_CAP 字符——部分裁剪最老段的头部。
       if (entry.stderrTotalChars > EXIT_STDERR_CAP) {
         let excess = entry.stderrTotalChars - EXIT_STDERR_CAP;
         while (excess > 0 && entry.stderrSegments.length > 0) {
@@ -2472,12 +2212,10 @@ export class GhostNodeRuntimeBroker {
       }
       const text = decoded.trim().slice(0, 4_096);
       if (text) this.deps.log?.warn('ghost node stderr', { ghostId: ghost.manifest.id, text });
-      // 进程已退出后不再续命——定时器已冻结,由 settleExit 统一结算。
       if (
         !entry.exitDrain
         && this.ownerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), entry.ownerScopeSnapshot)
       ) {
-        // stderr 是手册钦定的日志口——构建刷日志就是活着的证据,给续命请求重置沉默窗口。
         this.renewPendingOnActivity(entry);
       }
     });
@@ -2520,7 +2258,6 @@ export class GhostNodeRuntimeBroker {
         );
         startTimer.unref?.();
         child.once('spawn', () => {
-          // HEAD 的 ready 结算必须先完成；PID/getter/clock/logger 都只能在其后旁路。
           settle(resolve);
           const pid = readChildDiagnosticPid();
           recordStartupObservation({
@@ -2538,8 +2275,6 @@ export class GhostNodeRuntimeBroker {
           ),
         );
         child.once('exit', (code, signal) => {
-          // stderr 管道字节可能晚于 exit 事件到达:给在途 chunk 一个极短的
-          // 落地窗口,诊断行(如杀软拦截的 EPERM)才截得到。
           const drainTimer = this.setTimer(() => {
             settle(() => {
               if (entry.stopping) {
@@ -2566,7 +2301,6 @@ export class GhostNodeRuntimeBroker {
       try {
         child.kill('SIGKILL');
       } catch {
-        // no-op
       }
       const failedPid = readChildDiagnosticPid();
       if (failedPid !== undefined) attemptDiagnostic.pid = failedPid;
@@ -2635,7 +2369,6 @@ export class GhostNodeRuntimeBroker {
         hostAbort: new AbortController(),
         resolve,
         reject,
-        // 先占位,armPendingTimer 里立即赋真值(expire 闭包要先于 timer 存在)。
         timer: null as unknown as NodeJS.Timeout,
         timeoutMs,
         deadlineAt: maxTotalMs !== undefined ? this.now() + maxTotalMs : null,
@@ -2654,9 +2387,8 @@ export class GhostNodeRuntimeBroker {
           pending.authorization?.dispose();
           signal?.removeEventListener('abort', abort);
           if (!signal) return;
-          // Only explicitly call-bound work ends here; autonomous/background work is unchanged.
           try { entry.child.sendControl?.({ type: 'request-settled', rpcId: id }); }
-          catch { /* A closed worker pipe must not prevent child cleanup or settlement. */ }
+          catch { }
           for (const child of entry.children.values()) {
             if (child.rpcId === id) this.stopChild(entry, child, false);
           }
@@ -2702,7 +2434,6 @@ export class GhostNodeRuntimeBroker {
     return signal !== undefined && !signal.aborted;
   }
 
-  /** 初臂/续命共用:按沉默窗口与绝对截止的较小者上闹钟。 */
   private armPendingTimer(pending: PendingRpc): void {
     const delay =
       pending.deadlineAt === null
@@ -2712,12 +2443,6 @@ export class GhostNodeRuntimeBroker {
     pending.timer.unref?.();
   }
 
-  /**
-   * 续命(2026-07-23,长构建):worker 有任何动静(stdout 协议消息 / stderr
-   * 日志)时,给声明了 maxTotalMs 的在途请求重置沉默窗口。手册要求日志走
-   * stderr,所以只盯 stdout 会漏掉"边干活边打日志"的正常构建。未声明
-   * maxTotalMs 的请求不碰——旧语义(总时长 = timeoutMs)零变化。
-   */
   private renewPendingOnActivity(entry: WorkerEntry): void {
     if (entry.pending.size === 0) return;
     const now = this.now();
@@ -2757,12 +2482,10 @@ export class GhostNodeRuntimeBroker {
         this.failProtocol(entry, 'Node stdout 不是合法的逐行 JSON-RPC');
         return;
       }
-      // stdout 每条合法协议消息(进度 notification / 别单的 response)都算动静。
       this.renewPendingOnActivity(entry);
       this.handleRpcMessage(entry, message);
       if (this.workers.get(key) !== entry) return;
     }
-    // 只限制“还没遇到换行的一条消息”，同一 chunk 里很多合法短消息不会误伤。
     if (Buffer.byteLength(entry.stdoutBuffer, 'utf8') > MAX_STDIO_LINE_BYTES) {
       this.failProtocol(entry, 'Node stdout 单行超过 4MB');
     }
@@ -2775,8 +2498,6 @@ export class GhostNodeRuntimeBroker {
       return;
     }
     let msg = message as Record<string, unknown>;
-    // Only the private authenticated upload API adds this result boundary; legacy
-    // Node replies retain their existing behavior. Reject rather than mutate data.
     const serialized = JSON.stringify(message);
     if ([...entry.privateSecretValues].some(value => serialized.includes(JSON.stringify(value).slice(1, -1)))) {
       if (msg.id === undefined) return;
@@ -2788,7 +2509,7 @@ export class GhostNodeRuntimeBroker {
     }
     if (msg.id !== undefined && typeof msg.method !== 'string') {
       const pending = entry.pending.get(String(msg.id));
-      if (!pending) return; // 迟到或未知 response，静默丢弃。
+      if (!pending) return;
       const value = msg.result as {
         isError?: unknown;
         ok?: unknown;
@@ -2828,8 +2549,6 @@ export class GhostNodeRuntimeBroker {
       return;
     }
     if (typeof msg.method === 'string' && msg.id !== undefined) {
-      // MCP server→client 反向请求不接 Cindy 能力，明确回“不支持”。这条是
-      // Node 不能直接控制 Cindy 的代码边界，不靠作者自觉。
       this.writeLine(entry, {
         jsonrpc: '2.0',
         id: msg.id,
@@ -2864,7 +2583,6 @@ export class GhostNodeRuntimeBroker {
     try {
       entry.child.kill('SIGKILL');
     } catch {
-      // exit handler still converges state when available
     }
   }
 
@@ -2875,9 +2593,6 @@ export class GhostNodeRuntimeBroker {
   private ownerScopeUsable(ghostId: string, captured: unknown): boolean {
     if (isGhostOwnerScopeUsable(this.deps.ownerScope, captured)) return true;
     let hasCurrentWorker = false;
-    // Tear down every stale worker for this ghost, but preserve a worker that
-    // already belongs to the new owner. The runtime-level invalidation callback
-    // is only safe when no fresh generation exists for the same ghost.
     for (const [key, entry] of [...this.workers]) {
       if (GhostNodeRuntimeBroker.instanceId(entry.ghost) !== ghostId) continue;
       if (isGhostOwnerScopeUsable(this.deps.ownerScope, entry.ownerScopeSnapshot)) {
@@ -2917,20 +2632,14 @@ export class GhostNodeRuntimeBroker {
     const ghostId = GhostNodeRuntimeBroker.instanceId(entry.ghost);
     const key = GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel);
     if (this.workers.get(key) !== entry) {
-      // stopWorker 已先移除 map。只有真实 exit 才能取消强杀；error 仍可能
-      // 对应一个活着并占用插件目录的 utilityProcess。
       if (!error && entry.hardKillTimer) {
         this.clearTimer(entry.hardKillTimer);
         entry.hardKillTimer = null;
       }
-      // stopWorker 或先到的 error 已完成业务收口；真实 exit 日志只能在其后。
-      // error 路径没有 stopping baseline，但仍须记录随后到达的真实进程退出。
       if (!error) this.debugProcessExit(entry, code, signal, Date.now());
       return;
     }
     if (error && !entry.stopping && !entry.hardKillTimer) {
-      // error 只说明 utilityProcess 通道失效。业务状态可以立即收口，但 OS
-      // 进程仍须主动终止，并由 liveProcesses 保留到真实 exit。
       try {
         entry.child.kill('SIGTERM');
         entry.hardKillTimer = this.setTimer(() => {
@@ -2938,12 +2647,10 @@ export class GhostNodeRuntimeBroker {
           try {
             entry.child.kill('SIGKILL');
           } catch {
-            // already gone
           }
         }, PROCESS_STOP_GRACE_MS);
         entry.hardKillTimer.unref?.();
       } catch {
-        // stopAndWait 仍会以真实 exit 或有界超时收口。
       }
     }
     if (!error && entry.hardKillTimer) {
@@ -2952,12 +2659,8 @@ export class GhostNodeRuntimeBroker {
     }
     this.workers.delete(key);
     this.clearIdleTimer(entry);
-    // worker 意外死亡:孩子级联收掉,不留孤儿(silent——收件人已经不在了)。
     for (const child of [...entry.children.values()]) this.stopChild(entry, child, true);
-    // 立即冻结所有 pending 请求的超时定时器,防止在 drain 窗口内误报 TIMEOUT。
     for (const pending of entry.pending.values()) this.clearTimer(pending.timer);
-    // stderr stream 'end' 是权威排空信号——所有管道字节已到达。
-    // 定时器仅作为"end 永远不来"的兜底安全网(500ms),不做 debounce。
     const gen = (this.exitGen.get(key) ?? 0) + 1;
     this.exitGen.set(key, gen);
     const settle = () => this.settleExit(entry, code, signal, error);
@@ -2985,7 +2688,6 @@ export class GhostNodeRuntimeBroker {
     const { exitedAt, exitObservedAt, gen } = entry.exitDrain;
     this.clearTimer(entry.exitDrain.timer);
     entry.exitDrain = null;
-    // flush stderrDecoder 残留字节(多字节字符被切在最后一个 chunk 边界时)
     const tail = this.redactStderrChunk(entry, entry.stderrDecoder.end());
     if (tail) {
       entry.stderrSegments.push({ text: tail, at: this.now() });
@@ -3004,19 +2706,14 @@ export class GhostNodeRuntimeBroker {
     entry.pending.clear();
     entry.exposedSecretValues.clear();
     entry.privateSecretValues.clear();
-    // 启动期退出不在这里报 crashed:ensureWorker 统一收口(可能还要重试,
-    // 重试成功时插件不该看到一次假 crash)。
     if (!entry.stopping && !entry.startupPhase) {
       this.deps.log?.warn('ghost node process exited', { ghostId, entry: entry.entryRel, detail });
-      // 抑制 crashed 广播:替代 worker 已启动(key 被占);drain 期间插件被
-      // 主动停止/禁用;或同 key 有更新世代退出(本次已过时)。
       const key = GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel);
       const isLatest = this.exitGen.get(key) === gen;
       if (!this.workers.has(key) && !this.stoppedGhosts.has(ghostId) && isLatest) {
         this.sendStatus(entry.ghost, 'crashed', detail, entry.entryRel);
       }
     }
-    // pending reject、状态广播与所有 HEAD exit 收口完成后才允许诊断 logger 运行。
     if (!error) this.debugProcessExit(entry, code, signal, exitObservedAt);
   }
 
@@ -3036,23 +2733,14 @@ export class GhostNodeRuntimeBroker {
       stage: 'exit',
       code,
       signal,
-      // 基线在 signal/grace/status 完成后建立；elapsed 不包含诊断 logger 自身耗时。
       ...(entry.stoppingStartedAt !== undefined
         ? { stoppingElapsedMs: exitObservedAt - entry.stoppingStartedAt }
         : {}),
     });
   }
 
-  /**
-   * 意外死亡时的 stderr 诊断行:补上 startupStderr 那条路截不到的"就绪之后才崩"
-   * (插件模块加载期抛错最典型)。绝对路径已由 stderrHint 收敛为文件名。
-   * 主动 stop 不参与——那是预期内的收摊,拼诊断只会把无关日志说成死因;陈旧
-   * 段同理,只认回看窗口内的段。
-   */
   private exitStderrHint(entry: WorkerEntry, exitedAt: number): string | null {
     if (entry.stopping) return null;
-    // 以退出时刻为锚点(而非结算时刻),避免兜底定时器延迟导致回看窗口偏移。
-    // drain 期间到达的 chunk 时间戳 >= exitedAt,自然在窗口内。
     const recent = entry.stderrSegments
       .filter((seg) => exitedAt - seg.at <= EXIT_STDERR_LOOKBACK_MS)
       .map((seg) => seg.text)
@@ -3078,9 +2766,6 @@ export class GhostNodeRuntimeBroker {
   }
 
   private redactStderrChunk(entry: WorkerEntry, chunk: string): string {
-    // 继承完整环境或接收过凭据的 Worker 可能打印截断、分块或编码后的令牌，字符串匹配
-    // 无法保证安全。整个 stderr 不落日志/诊断缓存，仅保留输出发生的标记；
-    // 未注入凭据的 Worker 保留原始诊断，RPC 返回结果不受影响。
     return chunk && (entry.ghost.manifest.node?.inheritEnv === true || entry.exposedSecretValues.size > 0) ? '[REDACTED]' : chunk;
   }
 
@@ -3088,16 +2773,13 @@ export class GhostNodeRuntimeBroker {
     const key = GhostNodeRuntimeBroker.keyOf(GhostNodeRuntimeBroker.instanceId(entry.ghost), entry.entryRel);
     if (this.workers.get(key) !== entry) return;
     if (entry.ghost.manifest.node?.lifecycle === 'resident' || entry.pending.size > 0 || entry.hostToolRequests > 0 || entry.networkRequests > 0) return;
-    // 有代启子进程在世时不空闲回收——收 worker 会级联杀掉正在干活的代理。
     if (entry.children.size > 0) return;
     this.clearIdleTimer(entry);
     const timeoutMs =
       (entry.ghost.manifest.node?.idleTimeoutSeconds ?? DEFAULT_IDLE_TIMEOUT_MS / 1_000) * 1_000;
-    // 空闲只收本入口的进程,不牵连同插件其它入口。
     entry.idleTimer = this.setTimer(() => {
       if (this.workers.get(key) === entry) {
         const pid = entry.diagnosticPid;
-        // 先执行 HEAD 的 stopWorker；idle reason 日志不能推迟 SIGTERM/grace timer。
         this.stopWorker(key, entry);
         debugDiagnostic(this.deps.log, 'ghost node process lifecycle', {
           ghostId: entry.ghost.manifest.id,
@@ -3124,7 +2806,6 @@ export class GhostNodeRuntimeBroker {
     message?: string,
     entryRel?: string,
   ): void {
-    // entry 字段只在非主入口时携带("缺省 = 主入口"的协议语义;老包零变化)。
     const isExtraEntry = entryRel !== undefined && entryRel !== ghost.manifest.node?.entry;
     this.deps.sendToGhost?.(GhostNodeRuntimeBroker.instanceId(ghost), {
       type: 'event',

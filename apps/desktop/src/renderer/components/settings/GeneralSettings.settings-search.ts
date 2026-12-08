@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const generalSettings = defineSettings({
   general: {
     id: 'general',
@@ -17,8 +16,6 @@ export const generalSettings = defineSettings({
     titleKey: 'settings.sections.user',
     sectionKey: 'settings.sections.user',
   },
-  // 换绑登录联系方式：国内版换手机号、国际版换邮箱（与登录页同一构建区域判断）。
-  // 入口是用户卡片 ID 行后的文字按钮；SSO 等会话不显示该按钮，搜索结果回落到「用户」区块。
   contactChange: {
     id: 'general.contactChange',
     tab: 'general',
@@ -34,6 +31,16 @@ export const generalSettings = defineSettings({
         ? 'settings.contactChange.email.rowHint'
         : 'settings.contactChange.phone.rowHint',
     keywordKeys: ['settings.contactChange.codeLabel'],
+  },
+  myQrCode: {
+    id: 'general.myQrCode',
+    tab: 'general',
+    targetId: 'settings-search-target-general-my-qr-code',
+    fallbackTargetId: 'settings-search-target-general-user',
+    titleKey: 'settings.userProfile.myQrCode',
+    sectionKey: 'settings.sections.user',
+    keywordKeys: ['sidebar.mobileDownload.scanToLogin', 'sidebar.mobileDownload.scanAnotherToLogin'],
+    aliases: ['qr', 'qr code', 'scan to sign in', '二维码', '扫码', '扫码登录'],
   },
   firstRunGuide: {
     id: 'general.firstRunGuide',

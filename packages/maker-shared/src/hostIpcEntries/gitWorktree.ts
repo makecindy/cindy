@@ -1,8 +1,5 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
-/** Local Git/Worktree reads and the explicit manual restore command. */
-
-
 const text = { type: 'string' } as const;
 const number = { type: 'number' } as const;
 const boolean = { type: 'boolean' } as const;

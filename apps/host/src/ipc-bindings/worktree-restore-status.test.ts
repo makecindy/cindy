@@ -1,9 +1,3 @@
-/*
- * Production path: Desktop proxy -> loopback HTTP -> Git worktree binding -> shared planner.
- * A linked checkout, missing checkout, backup registry and small journals exercise the gap in
- * the desktop-only restore tests: account/DB changes and filesystem admission during a held read.
- * Tier: headless integration with real Git, temporary profiles and SQLite.
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -122,7 +116,11 @@ async function fixture(context: TestContext, writable = false) {
   t.after(() => clearCurrentDbClient(client));
   let owner = { dataOwnerId: OWNER, ownerGeneration: 1, canEnterApp: true };
   const lifecycle = createHostWorktreeLifecycle(profile);
-  const bindings = gitWorktreeIpcBindings({ getWorktree: () => lifecycle,
+  let holdGeneration = 0;
+  let changeAtRead = false;
+  const bindings = gitWorktreeIpcBindings({
+    assertWritable: () => { assert.ok(writable); if (changeAtRead) { holdGeneration++; changeAtRead = false; } },
+    profileHoldGeneration: () => holdGeneration, getWorktree: () => lifecycle,
     isOwnerCurrent: current => current.dataOwnerId === owner.dataOwnerId && current.ownerGeneration === owner.ownerGeneration,
     isOwnerBoundaryPending: () => false });
   const instanceId = 'restore-status-fixture';
@@ -166,7 +164,7 @@ async function fixture(context: TestContext, writable = false) {
   const record = await newRecycleRecord(meta('missing', missing));
   const saved = { ...record, phase: 'removed',
     snapshot: { head: git('rev-parse', 'HEAD'), ref: snapshotRefForSession('missing'), untracked: true } };
-  return { root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, registry, writeRegistry, saved, client,
+  return { changeHoldDuringRestore: () => { changeAtRead = true; }, root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, registry, writeRegistry, saved, client,
     routeResult: () => received, outcomes,
     changes: () => db.prepare('SELECT total_changes()').pluck().get(),
     switchOwner: (id: string) => { owner = { dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1, canEnterApp: true }; },
@@ -187,7 +185,7 @@ test('hold reads match the desktop planner and do not repair the registry, Git, 
   const live = { state: 'present', worktreePath: f.live, hasSnapshot: false };
   const restorable = { state: 'restorable', worktreePath: f.missing, hasSnapshot: false };
   assert.deepEqual(await getWorktreeRestoreStatus('live'), live);
-  assert.deepEqual(await getWorktreeRestoreStatus('missing'), restorable);
+  assert.deepEqual(await getWorktreeRestoreStatus('missing'), { ...restorable, autoRestoreFailed: false });
   fs.renameSync(f.registry, f.registry + '.bak');
   const before = fingerprint(f.root);
   const changes = f.changes();
@@ -481,6 +479,10 @@ test('local client restores an archived task and its untracked bytes through the
   assert.deepEqual(fs.readFileSync(journalPath), foreignJournal);
   assert.equal(fs.existsSync(checkout), false);
   fs.writeFileSync(journalPath, originalJournal);
+  f.changeHoldDuringRestore();
+  await assert.rejects(f.restore(id), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.existsSync(checkout), false);
+  assert.deepEqual(fs.readFileSync(journalPath), originalJournal);
   assert.deepEqual(await f.restore(id), { ok: true, snapshotApplied: true });
   assert.deepEqual(fs.readFileSync(path.join(checkout, 'draft16139.txt')), bytes);
   assert.equal(f.git('-C', checkout, 'branch', '--show-current'), branch);

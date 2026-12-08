@@ -23,9 +23,6 @@ vi.mock('../../logger.js', () => ({
 const warnMock = h.warn;
 
 describe('sendToSessionLock', () => {
-  // Unit: a cancelled sender queued behind a live lease must settle promptly,
-  // never execute later, and must not release that predecessor or its successor.
-  // Existing throw/watchdog tests only cancel work after it has acquired the lock.
   it('removes a cancelled waiting send without breaking FIFO', async () => {
     const reason = 'cancelled';
     const id = 'cancel-wait';
@@ -103,7 +100,6 @@ describe('sendToSessionLock', () => {
     expect(warnMock.mock.calls[0][0]).toBe('sendToSession lock still held after expected budget');
     expect(warnMock.mock.calls[0][1]).toMatchObject({ sessionId: 's1', stage: 'queue-restore' });
 
-    // 泄漏告警后 5min 强制 bail:条目从 map 释放,后续发送不再排队等死。
     stage = 'live-send';
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(warnMock).toHaveBeenCalledTimes(2);
@@ -113,12 +109,10 @@ describe('sendToSessionLock', () => {
     expect(warnMock.mock.calls[1][1]).toMatchObject({ sessionId: 's1', stage: 'live-send' });
     expect(hasSendToSessionLock('s1')).toBe(false);
 
-    // bail 后新链不再被僵尸条目阻塞。
     const nextRun = Promise.resolve('next');
     trackSendToSessionLockRun('s1', nextRun, () => 'done');
     await expect(nextRun).resolves.toBe('next');
 
-    // 僵尸最终结算:不得删掉/覆盖后来者的条目,也不产生额外日志。
     settleRun();
     await expect(observed).resolves.toBeUndefined();
     expect(warnMock).toHaveBeenCalledTimes(2);
@@ -145,7 +139,6 @@ describe('sendToSessionLock', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(hasSendToSessionLock('s3')).toBe(false);
     expect(warnMock).not.toHaveBeenCalled();
-    // 下一个 waiter 无需等待即成为新队头。
     const next = withSendToSessionLock('s3', async () => 'next');
     await expect(next).resolves.toBe('next');
   });
@@ -175,11 +168,9 @@ describe('sendToSessionLock', () => {
       release();
     });
     await vi.advanceTimersByTimeAsync(30_000 + 5 * 60_000);
-    // 第二个持有者越过僵尸条目拿到锁并正常释放。
     await second;
     expect(secondReleased).toBe(true);
     expect(hasSendToSessionLock('s5')).toBe(false);
-    // 僵尸的迟到 release 不得把后继条目复活/误删。
     first();
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => expect(hasSendToSessionLock('s5')).toBe(false));
@@ -288,7 +279,6 @@ describe('sendToSessionLock', () => {
   it('same-chain reentry runs the nested task without deadlocking (reentrancy fix)', async () => {
     let innerRan = false;
     const result = await withSendToSessionLock('s-reentry', async () => {
-      // 同链内再取同一把锁：修复前这里会等到 300s bail，修复后直接放行。
       const nested = await withSendToSessionLock('s-reentry', async () => {
         innerRan = true;
         return 'inner-ok';
@@ -301,13 +291,10 @@ describe('sendToSessionLock', () => {
     expect(innerRan).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(hasSendToSessionLock('s-reentry')).toBe(false);
-    // 重入走静默放行（同 ghostInstallLock 惯例）：不应产生任何 bail 类警告。
     expect(warnMock.mock.calls.some((call) => String(call[0]).includes('bailed out'))).toBe(false);
   });
 
   it('a detached background send spawned inside the critical section re-queues after the outer release', async () => {
-    // 模拟 enqueueQueuedMessage 的未等待后台任务：继承 ALS 上下文，但在外层
-    // 释放后才取锁；此时另一个请求已持有同一会话锁，它必须排队而非绕过。
     let openGate!: () => void;
     const gate = new Promise<void>((resolve) => {
       openGate = resolve;
@@ -341,9 +328,6 @@ describe('sendToSessionLock', () => {
   });
 
   it('same-chain reentry still passes when another acquisition is queued behind the holder', async () => {
-    // sendToSessionLocks 存的是队尾：持锁期间到达的另一个请求会立即把自己的
-    // 条目装成队尾。归属判定不能读锁表，否则持锁者的嵌套调用会被排到这个
-    // 等待者之后，重新变成自锁（外层等嵌套、等待者等外层 → 300s bail）。
     let innerRan = false;
     let queuedAcquired = false;
     let releaseQueued!: () => void;
@@ -353,7 +337,6 @@ describe('sendToSessionLock', () => {
     let queuedDone!: Promise<void>;
 
     await withSendToSessionLock('s-queue', async () => {
-      // 另一个请求（lease 形态，不参与重入放行）在持锁期间开始排队。
       queuedDone = (async () => {
         const release = await acquireSendToSessionLock('s-queue');
         queuedAcquired = true;
@@ -363,14 +346,12 @@ describe('sendToSessionLock', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(queuedAcquired).toBe(false);
 
-      // 持锁者的同链嵌套必须立即执行，不能排到已排队的请求之后。
       await withSendToSessionLock('s-queue', async () => {
         innerRan = true;
       });
       expect(innerRan).toBe(true);
     });
 
-    // 外层释放后，排队请求才取得锁。
     releaseQueued();
     await queuedDone;
     expect(innerRan).toBe(true);
@@ -378,8 +359,6 @@ describe('sendToSessionLock', () => {
   });
 
   it('same-chain reentry is refused once a session restart is queued', async () => {
-    // withSessionRestartLock 先登记重启标记再排队；“重启已在等待”与持锁无关，
-    // 重入放行必须继续守栅栏，否则嵌套发送会在重启开始后执行。
     let nestedRan = false;
     let releaseRestart!: () => void;
     const restartHolding = new Promise<void>((resolve) => {
@@ -392,7 +371,6 @@ describe('sendToSessionLock', () => {
         const result = await withSessionRestartLock('s-restart', () => restartHolding);
         return result;
       })();
-      // 重启在排队等外层释放，标记已登记。
       await vi.advanceTimersByTimeAsync(0);
 
       await expect(withSendToSessionLock('s-restart', async () => {

@@ -1,20 +1,10 @@
 // @vitest-environment jsdom
 
-/**
- * PermissionSelector × MorphPopover(容器形变试点)行为回归:
- * - 点击 trigger 打开 listbox(portal 渲染,四档全在)
- * - 选项点击回调 onPermissionModeChange 并收合
- * - Esc / outside pointerdown 关闭
- * - 形变期间 trigger wrapper 隐形,收合后复形(「不是盖一层」的核心语义)
- * jsdom 无布局引擎(rect 全 0),几何/丝滑度不在此测——那部分靠 docs/design-rules/cindy-design-system.md
- * §14.4 的实测要求与人工走查兜底。
- */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    // triggerAria 这类 key 用 {label} 插值,mock 直接回吐 label,让按钮可及名可断言
     t: (_key: string, opts?: { defaultValue?: string; label?: string }) =>
       opts?.defaultValue ?? (opts?.label ? String(opts.label) : _key),
   }),
@@ -53,8 +43,6 @@ function getTrigger(): HTMLElement {
 }
 
 describe('PermissionSelector (MorphPopover pilot)', () => {
-  // 2026-07-22:PermissionSelector 只在 composer 使用,已统一为「恒走脱身上浮 morph」——
-  // 移除 origin/main 的 useMorphPopover opt-in/Radix 回退开关,故删去原「默认用 Radix」用例。
   it('点击 trigger 打开 listbox,四档选项齐全,aria-expanded 同步', async () => {
     renderSelector();
     const trigger = getTrigger();
@@ -65,7 +53,6 @@ describe('PermissionSelector (MorphPopover pilot)', () => {
     expect(listbox).toBeTruthy();
     expect(screen.getAllByRole('option')).toHaveLength(4);
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
-    // 选中档正确标记
     const selected = screen
       .getAllByRole('option')
       .find((o) => o.getAttribute('aria-selected') === 'true');
@@ -141,7 +128,6 @@ describe('PermissionSelector (MorphPopover pilot)', () => {
 
     fireEvent.click(screen.getByText('完全访问'));
     expect(onChange).toHaveBeenCalledWith('bypassPermissions');
-    // 收合动画(300ms+20)后 portal 卸载
     await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull(), { timeout: 1500 });
   });
 
@@ -166,7 +152,6 @@ describe('PermissionSelector (MorphPopover pilot)', () => {
 
     fireEvent.click(trigger);
     await screen.findByRole('listbox');
-    // 脱身上浮语义(2026-07-22 定稿):chip 不隐藏,保住「原地再点一下收起」
     expect(wrap.style.visibility).not.toBe('hidden');
 
     fireEvent.click(trigger);
@@ -181,11 +166,6 @@ describe('PermissionSelector (MorphPopover pilot)', () => {
   });
 });
 
-/**
- * field 形态(设置页表单字段)—— 由「IM 机器人 → 工作目录映射」引入。trigger 换成
- * 与 ModelSelector 的 field trigger 逐字对齐的输入面,选项列表与权限语义不分叉;
- * chip 形态(composer)必须逐字不变。
- */
 describe('PermissionSelector triggerVariant', () => {
   it('默认 chip 形态:composer 胶囊,无输入面边框', () => {
     renderSelector();
@@ -198,7 +178,6 @@ describe('PermissionSelector triggerVariant', () => {
   it('普通会话的超窄态也收成图标，field 形态不受影响', () => {
     const { unmount } = renderSelector({ iconOnly: true });
     const compactTrigger = getTrigger();
-    // Actual icon spacing is measured in the permission-composer browser fixture.
     expect(compactTrigger.textContent).toBe('');
     expect(compactTrigger.getAttribute('aria-label')).toContain('默认权限');
 
@@ -210,8 +189,6 @@ describe('PermissionSelector triggerVariant', () => {
   it('field 形态:输入面样式,与 ModelSelector 的 field trigger 同规格(pill,§4 Select 触发器)', () => {
     renderSelector({ triggerVariant: 'field' });
     const cls = getTrigger().className;
-    // DESIGN.md §4 Select & Dropdown:单行 select trigger 同单行输入,胶囊形(9999px),
-    // 不是 8px 内圆角(那一档只留给穿不了 pill 的控件)。
     expect(cls).toContain('rounded-full');
     expect(cls).toContain('border-[var(--border-default)]');
     expect(cls).toContain('bg-[var(--settings-input-bg)]');
@@ -225,10 +202,6 @@ describe('PermissionSelector triggerVariant', () => {
     expect(getTrigger().className).toContain('h-9');
   });
 
-  // 弹层原语按形态分叉(权限语义共用一份):chip = MorphPopover(容器形变是 composer
-  // 专属类目,§14.4,恒向上);field = **Radix Popover**(锚点随设置页滚动跟随、collision
-  // 自动翻转)。此前两版尝试(恒 bottom / morph 动态选侧)都被实测打回:morph 只在打开时
-  // 测一次 fixed 几何,恒定侧在页面首/末行截断,且滚动时面板脱锚 —— 设置页一律走 Radix。
   it('chip 走 morph(向上);field 走 Radix Popover,不再是 morph', async () => {
     const { unmount } = renderSelector();
     fireEvent.click(getTrigger());
@@ -242,11 +215,9 @@ describe('PermissionSelector triggerVariant', () => {
     renderSelector({ triggerVariant: 'field' });
     fireEvent.click(getTrigger());
     const fieldPanel = await screen.findByRole('listbox');
-    // Radix PopoverContent 而非 morph 面板:无 data-morph-side 祖先,有 Radix 定位包装
     expect(fieldPanel.closest('[data-morph-side]')).toBeNull();
     const popperWrapper = fieldPanel.closest('[data-radix-popper-content-wrapper]');
     expect(popperWrapper).not.toBeNull();
-    // DESIGN.md §4:下拉面板带登记的浮层阴影(2026-11-07 用户裁决,取代曾压掉阴影的旧规则)。
     const content = popperWrapper?.firstElementChild as HTMLElement;
     expect(content.className).toContain('shadow-[shadow:var(--shadow-menu)]');
     expect(content.className).not.toContain('shadow-none');
@@ -311,7 +282,6 @@ describe('PermissionSelector triggerVariant', () => {
     expect(screen.getByRole('button', { name: '权限模式 · chat:默认权限' })).toBeTruthy();
   });
 
-  // 用户要求切换前直接看到差别，不再依赖悬停提示；复用真实选择器验证。
   it('shows every mode description before selection', async () => {
     renderSelector({ triggerVariant: 'field' });
     fireEvent.click(getTrigger());

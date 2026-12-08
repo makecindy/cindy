@@ -1,8 +1,3 @@
-/*
- * Integration. Desktop proxy → real loopback HTTP → production SkillHub binding
- * and a loopback Hub/OSS fixture. A single renamed project Skill is enough to
- * reproduce a committed remote publication whose local profile becomes held.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -174,7 +169,7 @@ test('publish keeps the remote success through hold and reconciles the verified 
       stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
     assertWritable, profileHoldGeneration: () => holdGeneration, onUsageRefreshed() {}, onLocalStateChanged() {},
     publication: {
-      owner: () => ({ id: owner.dataOwnerId, authorId: orgMode ? 'member-acme' : 'fixture-author' }),
+      owner: () => ({ id: owner.dataOwnerId, authorId: orgMode ? 'acme' : 'fixture-author' }),
       canPublish: () => true, policy: () => ({ canWrite: true, allowedVisibilities: ['PUBLIC', 'PRIVATE', 'DEPARTMENT_SCOPED'] }),
       upload: (url, init, check) => { check(); assert.ok(url.startsWith(hubUrl + '/')); return fetch(url, init); },
       pollIntervalMs: 5,
@@ -234,7 +229,6 @@ test('publish keeps the remote success through hold and reconciles the verified 
   assert.equal((await reviewDone.promise).status, 'pending');
   assert.ok(progress.some(event => event.phase === 'done'));
   assert.equal(commits.length, 1);
-  // The same replay cursor exposes progress only to authenticated native Main.
   async function replay(native) {
     const controller = new AbortController();
     const runtime = events.replay({ since: null, runtime: null }).runtime;
@@ -258,8 +252,6 @@ test('publish keeps the remote success through hold and reconciles the verified 
   assert.match(nativeReplay, /skillhub:publish-progress/);
   assert.doesNotMatch(await replay(false), /skillhub:publish-progress/);
 
-  // A fresh binding has no in-memory acknowledgement and must prove the exact
-  // published version through Hub GETs rather than sending the commit again.
   route = newRoute();
   held = false;
   holdGeneration++;
@@ -303,8 +295,11 @@ test('publish keeps the remote success through hold and reconciles the verified 
   holdGeneration++;
   holdAtVisibility = false;
   assert.equal((await scan()).success, true);
-  assert.equal((await invoke('registry:get-by-name', [{ name }])).manifest.installs[absolutePath].catalogScope, 'team');
+  assert.equal((await invoke('registry:get-by-name', [{ name }])).manifest.installs[absolutePath].catalogScope, undefined);
   assert.equal(requests.filter(([, request]) => request.endsWith('/set-visibility')).length, 1);
+  assert.equal((await invoke('set-published-visibility', [{ name, visibility: 'shared' }], null)).success, true);
+  assert.equal((await invoke('registry:get-by-name', [{ name }])).manifest.installs[absolutePath].catalogScope, 'team');
+  assert.equal(requests.filter(([, request]) => request.endsWith('/set-visibility')).length, 2);
   rejectVisibility = true;
   const rejectedVisibility = await invoke('set-published-visibility', [{ name, visibility: 'private' }], null);
   assert.equal(rejectedVisibility.success, false);
@@ -316,8 +311,6 @@ test('publish keeps the remote success through hold and reconciles the verified 
   assert.equal(commits.length, 2);
   assert.equal((await invoke('unpublish-published', [{ name }])).success, true);
   assert.equal((await invoke('delete-published', [{ name }], null)).success, true);
-  // A confirmed remote delete is a terminal journal outcome. A fresh publish
-  // must be accepted immediately and remain accepted after the next binding.
   holdAtCommit = false;
   assert.deepEqual(await publish('1.1.0'), { success: true, result: { name, version: '1.1.0' } });
   route = newRoute();
@@ -346,8 +339,6 @@ test('publish keeps the remote success through hold and reconciles the verified 
   assert.equal(commits.length, 6);
   await assert.rejects(publish('1.2.0'), { code: 'REMOTE_RESULT_UNKNOWN' });
   assert.equal(commits.length, 6);
-  // A detached response never triggers replay. The unproved receipt blocks a
-  // rerun for this Skill until authoritative facts reconcile it.
   owner = { ...owner, ownerGeneration: 2 };
   await assert.rejects(invoke('stop-scan-poll'), { code: 'OWNER_CHANGED' });
   assert.equal(logs.at(-1).outcome, 'owner_scope_changed');
@@ -362,8 +353,6 @@ test('publish keeps the remote success through hold and reconciles the verified 
   blockedCommit = { seen: Promise.withResolvers(), release: Promise.withResolvers() };
   const staleResult = assert.rejects(publish(), { code: 'OWNER_CHANGED' });
   await blockedCommit.seen.promise;
-  // A later owner/version in the shared project is the registry baseline that
-  // a delayed A recovery must never overwrite.
   await registryService.addInstall(name, absolutePath, { authorId: 'acme-b', version: '2.0.0', folderHash: 'b'.repeat(64), installedAt: 2, updatedAt: 2, origin: 'published' }, { strict: false });
   const beforeHandoff = fingerprint(root);
   const beforeProgress = progress.length;
@@ -373,8 +362,6 @@ test('publish keeps the remote success through hold and reconciles the verified 
   assert.equal(commits.length, 7);
   assert.equal(progress.length, beforeProgress);
   assert.deepEqual(fingerprint(root), beforeHandoff);
-  // Re-open A after B's successor exists. The delayed A journal must observe
-  // the per-skill baseline and leave B's registry row untouched.
   owner = { dataOwnerId: 'fixture-a', ownerGeneration: 4 };
   windowOwner = owner;
   route = newRoute();

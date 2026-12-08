@@ -14,22 +14,10 @@ export interface ProjectBulkArchiveCandidates<T extends ProjectBulkArchiveSessio
   skippedRunning: number;
 }
 
-/**
- * The archived bucket is the only view whose project-level action restores
- * sessions. The active and all buckets keep the existing archive-active-only
- * behavior so the all view never toggles already archived sessions.
- */
 export function projectBulkArchiveActionForStatus(status: FilterStatus): ProjectBulkArchiveAction {
   return status === 'archived' ? 'unarchive' : 'archive';
 }
 
-/**
- * Select the sessions affected by a project-level archive action.
- *
- * Archiving preserves the existing safety rules for running and pinned
- * sessions. Restoring only targets archived sessions; archived sessions have
- * no running query to stop and restoring them does not clear pin metadata.
- */
 export function selectProjectBulkArchiveCandidates<T extends ProjectBulkArchiveSession>(
   sessions: readonly T[],
   action: ProjectBulkArchiveAction,

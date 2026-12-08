@@ -2,9 +2,6 @@
 
 Use the v3.1.0 [TypeScript declaration](v3.1.0/ghost.d.ts) and
 [JSON Schema](v3.1.0/ghost.schema.json) together when writing a v3 `ghost.json`.
-This revision includes optional `linkHosts` for declaring 1–32 exact hostnames
-for plugin discovery. Projects pinned to v3.0.0 can keep using its
-[declaration](v3.0.0/ghost.d.ts) and [schema](v3.0.0/ghost.schema.json).
 You can copy the standalone declaration to your project and import
 `GhostManifest` with `import type`. In an editor that supports JSON Schema,
 set `"$schema"` to the schema's published URL shown in the

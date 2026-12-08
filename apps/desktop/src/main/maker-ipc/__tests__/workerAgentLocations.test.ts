@@ -1,18 +1,10 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：插件模型缓存调用真实 readWorkerAgentLocations；失败时省略 locations，重试显示当前设备；同账号并发读取只发一次设备查询
- * - Bug／规则依据：makecindy/cindy#7452 SC1；makecindy/cindy#7472 Greptile 的失败位置缓存与并发重复请求；plugin-agent-models.md §4.0.3a
- * - 现有覆盖缺口：原用例只验证降级列表，没有覆盖插件缓存失败恢复或同账号并发合并
- * - 最小失败输入：同账号两个并发读取，handleListDevices 先拒绝、重试再返回一台远程电脑
- * - tier：unit
- * - 实测耗时：4.02 s（修复后单文件运行，macOS arm64）
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc.js';
 
 const io = vi.hoisted(() => ({
   canUseDeviceLink: true,
   boundaryPending: false,
+  revokedByRemote: new Set<string>(),
   handleListDevices: vi.fn(),
   getReceivedShares: vi.fn(() => [] as Array<{
     shareId: string;
@@ -34,6 +26,9 @@ vi.mock('../../appSessionState.js', () => ({
 vi.mock('../../device-link/ipc.js', () => ({
   handleListDevices: io.handleListDevices,
   defaultDeps: vi.fn(() => ({})),
+}));
+vi.mock('../../device-link/index.js', () => ({
+  isAccessRevokedByPeer: (id: string) => io.revokedByRemote.has(id),
 }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   getReceivedShares: io.getReceivedShares,
@@ -63,6 +58,7 @@ describe('listWorkerAgentLocations', () => {
   beforeEach(() => {
     io.canUseDeviceLink = true;
     io.boundaryPending = false;
+    io.revokedByRemote.clear();
     io.handleListDevices.mockReset();
     io.getReceivedShares.mockReset();
     io.providerShareAgentDeviceId.mockClear();
@@ -70,8 +66,21 @@ describe('listWorkerAgentLocations', () => {
     io.getReceivedShares.mockReturnValue([]);
   });
 
-  // Cold-start / signed-out callers (e.g. model-groups startup catalog refresh)
-  // must not hit /api/device-link/devices before a cloud session commits.
+  it('uses the outbound grant when an online directory arrives after revocation', async () => {
+    const directory = { devices: [device({}), device({ deviceId: 'other', name: 'Other' })] };
+    let finish!: (value: typeof directory) => void;
+    io.handleListDevices.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    io.handleListDevices.mockResolvedValue(directory);
+    const pending = listWorkerAgentLocations();
+    io.revokedByRemote.add('mac-mini');
+    finish(directory);
+    const other = { agentDeviceId: 'other', name: 'Other' };
+    await expect(pending).resolves.toEqual([other]);
+    await expect(listWorkerAgentLocations()).resolves.toEqual([other]);
+    io.revokedByRemote.delete('mac-mini');
+    await expect(listWorkerAgentLocations()).resolves.toEqual([{ agentDeviceId: 'mac-mini', name: 'Mac mini' }, other]);
+  });
+
   it.each([
     { label: 'signed-out or local mode', boundaryPending: false, expectedStatus: 'complete' as const },
     { label: 'owner boundary switch', boundaryPending: true, expectedStatus: 'degraded' as const },
@@ -91,8 +100,6 @@ describe('listWorkerAgentLocations', () => {
     expect(io.getReceivedShares).not.toHaveBeenCalled();
   });
 
-  // #8028 / unit: only the same-account controlled picker requests favorite identity.
-  // Existing plugin/model-list callers must not receive extra membership metadata.
   it('projects minimal favorite identity only when explicitly requested', async () => {
     io.getReceivedShares.mockReturnValue([{ shareId: 's1', memberId: 'm1', providerId: 'p1',
       status: 'active', providerLabel: 'Provider', owner: { displayName: 'Owner', region: 'global' } }]);

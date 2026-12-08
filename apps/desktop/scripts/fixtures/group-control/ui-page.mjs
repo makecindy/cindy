@@ -6,7 +6,6 @@ const members = [
 ];
 const base = { name: 'Design review', members, messages: 0, sidebar: true };
 const QUEUE_CROWD = ['Aster', 'Nova', 'Mira', 'Orin', 'Pax', 'Quill', 'Rhea'].map((name, i) => ({ botId: 'abcdefg'[i], name }));
-/** Nine members across three accounts, as in a real cross-account group (owner request 2026-10-26). */
 const CROWD = [
   { botId: 'a', name: 'Aster', ownerName: 'Ada', isOwned: false, actorKind: 'bot' },
   { botId: 'b', name: 'Nova', ownerName: 'Leo', isOwned: false, actorKind: 'bot' },
@@ -20,16 +19,11 @@ const CROWD = [
 ];
 const LONG_DEVICE = 'Mac Studio · A very long device name for layout verification';
 
-/** Migrated from check-group-control-layout.mjs (remote-control notice above the composer). */
 export default {
   name: 'group-chat',
-  // Voice capture is outside this fixture.
   stubs: {
-    // Rich component bodies read account context, but sign-in is not under test.
     'src/renderer/contexts/AuthContext': { partial: `export const useAuth = () => ({ mode: 'local', dataOwnerId: 'fixture-account', user: null });` },
-    // The group voice hook resolves its URL on render; capture is not exercised.
     'src/renderer/voice-input/workletUrl': 'export function getVoiceInputWorkletUrl() { return ""; }',
-    // The file preview pulls in pdf.js' and draw.io's workers through Vite's ?url, which the single-page builder does not implement; no group case opens a file.
     'src/renderer/features/cc-agent/workdir-browse/FileBodyView': 'export const FileBodyView = () => null;',
   },
   entry: './group-control-fixture.tsx',
@@ -339,8 +333,6 @@ export default {
       assert.deepEqual(await row.boundingBox(), before, 'opening the selector keeps the message in place');
       assert.ok(await picker.evaluate(el => el === document.activeElement), 'pointer entry focuses the palette');
       await ui.capture('reaction-picker');
-      // Visual regression: translucent text ink also fades native color emoji.
-      // jsdom cannot paint color fonts; sample the actual computed ink alpha in Electron.
       const inkAlpha = element => {
         const canvas = document.createElement('canvas');
         canvas.width = canvas.height = 1;
@@ -426,7 +418,6 @@ export default {
       assert.equal(await glyph.evaluate(inkAlpha), 255, 'hover and focus preserve emoji colors');
       await page.keyboard.press('Escape');
       await picker.waitFor({ state: 'hidden' });
-      // The popover restores focus after its close lifecycle finishes.
       await page.waitForFunction(el => el === document.activeElement, await trigger.elementHandle(), { timeout: 2000 });
       await second.hover();
       assert.equal(await toolbar.evaluate(el => getComputedStyle(el).pointerEvents), 'auto', 'keyboard focus keeps its toolbar accessible');
@@ -443,7 +434,6 @@ export default {
       if (definition.data.noAssistantComputers) assert.equal(await continueButton.count(), 0);
       else await continueButton.waitFor();
       await card.getByRole('button', { name: await ui.t('bots.groupChat.assistantDevice.cancel'), exact: true }).waitFor();
-      // A wait is not group activity: no progress entry or stop control.
       assert.equal(await page.getByTestId('bot-group-work').count(), 0);
       assert.equal(await page.getByRole('button', { name: await ui.t('bots.groupChat.composer.stop'), exact: true }).count(), 0);
       await ui.capture('device-card');
@@ -498,8 +488,6 @@ export default {
       await page.getByText('任务与 PR 的进展已整理，以下是需要跟进的事项。').waitFor();
       if (definition.data.processOtherOwner) { assert.equal(await journal.count(), 0); return; }
       await journal.waitFor();
-      // 2026-11-09: one group-message identity precedes its process and reply.
-      // Use the real group row; private-chat MessageStream is outside this scenario.
       const assertReplyOwnership = async () => {
         const row = page.locator('[data-bot-group-message-id="process-answer"]');
         const portrait = row.locator('article > div').first();
@@ -581,7 +569,6 @@ export default {
       return;
     }
     if (ui.case === 'send-status') {
-      // Renderer integration: jsdom's send tests cannot measure the 600ms layout jump.
       const input = page.locator('textarea');
       const outbox = page.getByTestId('bot-group-outbox');
       const content = 'A message awaiting its receipt';
@@ -697,8 +684,6 @@ export default {
       assert.ok(text.includes('图片说明保留') && text.includes('图片标题保留'));
       assert.equal(await timeline.getByText(await ui.t('richAnswer.invalidImageReference'), { exact: true }).count(), 1, 'invalid managed image references have an explicit recovery state');
       assert.equal(await timeline.locator('a[href^="cindy-media:"], a[href^="/private/"], img[src^="/private/"]').count(), 0, 'unavailable references must not become privileged links or file requests');
-      // Group replies now render rich media instead of the former text-only projection.
-      // Serve checked-in assets from the fixture origin; never relax its network CSP.
       const picture = timeline.locator('img[alt="public-image"]');
       await picture.waitFor();
       assert.equal(await picture.evaluate(img => img.complete && img.naturalWidth > 0), true);
@@ -714,7 +699,6 @@ export default {
       assert.equal(await marks.count(), 11, 'every sent message of mine has a check, no one else\'s');
       assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-read'))),
         ['true', 'false', 'true', 'true', 'false', 'true', 'true', 'false', 'true', 'false', 'true']);
-      // The check is a 24px button inside the bubble's bottom right corner and never covers its text.
       const geometry = await page.evaluate(() => [...document.querySelectorAll('[data-bot-group-message-id]')].flatMap(row => {
         const mark = row.querySelector('[data-testid=read-receipt]');
         const bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
@@ -733,8 +717,6 @@ export default {
         return [{ id: row.getAttribute('data-bot-group-message-id'), button: mark.tagName === 'BUTTON', size: Math.round(m.width), inside: m.right <= b.right && m.bottom <= b.bottom + 1 && m.left >= b.left, covers, height: Math.round(b.height) }];
       }));
       assert.ok(geometry.length >= 9 && geometry.every(item => item.button && item.size >= 24 && item.inside && !item.covers), `checks sit in the bubble corner: ${JSON.stringify(geometry)}`);
-      // A short message does not grow a row for its check.
-      // The text keeps one line (the check shares it) and the bubble is that line plus its own padding and border.
       const oneLine = await page.evaluate(() => {
         const bubble = document.querySelector('[data-bot-group-message-id="rr-short-read"] [data-testid=bot-group-self-bubble]');
         const text = bubble.querySelector('p');
@@ -744,7 +726,6 @@ export default {
       });
       assert.ok(oneLine.text <= oneLine.line + 1 && oneLine.bubble <= oneLine.text + oneLine.chrome + 1, `a one-line bubble stays one line: ${JSON.stringify(oneLine)}`);
       await ui.capture('checks');
-      // A one-line bubble is where the hover toolbar (level with the top) comes closest to the check's click area.
       const short = page.locator('[data-bot-group-message-id="rr-short-read"]');
       await short.hover();
       await short.locator('[data-bot-group-message-actions]').waitFor({ state: 'visible' });
@@ -755,11 +736,9 @@ export default {
       });
       assert.ok(apart, 'the toolbar and the check\'s click area do not overlap');
       await ui.capture('hover-short');
-      // Keyboard focus lands on the check and shows a ring.
       await page.mouse.move(0, 0);
       await short.getByTestId('read-receipt').focus();
       await ui.capture('focus');
-      // Two checks: who has read it (never who has not).
       const many = page.locator('[data-bot-group-message-id="rr-many"]');
       await many.getByTestId('read-receipt').click();
       const popover = page.getByRole('dialog');
@@ -769,7 +748,6 @@ export default {
       await page.keyboard.press('Escape');
       await popover.waitFor({ state: 'detached' });
       assert.ok(await many.getByTestId('read-receipt').evaluate(node => node === document.activeElement), 'focus returns to the check');
-      // A very large group: the counts only, no names.
       await page.mouse.move(0, 0);
       await page.locator('[data-bot-group-message-id="rr-list"]').getByTestId('read-receipt').click();
       const big = page.getByRole('dialog');
@@ -778,20 +756,17 @@ export default {
       await ui.capture('read-count-only');
       await page.keyboard.press('Escape');
       await big.waitFor({ state: 'detached' });
-      // One check: nobody has read it yet.
       await page.mouse.move(0, 0);
       await page.locator('[data-bot-group-message-id="rr-short-sent"]').getByTestId('read-receipt').click();
       await page.getByRole('dialog').getByText(await ui.t('bots.groupChat.server.readersNone'), { exact: true }).waitFor();
       await ui.capture('no-readers');
       await page.keyboard.press('Escape');
       await page.mouse.move(0, 0);
-      // Share mode: the checks are only marks, still outside the image.
       await many.hover();
       await many.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true }).click();
       await page.getByRole('menuitem', { name: await ui.t('chat.shareImage.entry'), exact: true }).click();
       await page.mouse.move(0, 0);
       await ui.capture('share-mode');
-      // UI regression: the group share actions used to sit flush against the window.
       const copyImage = page.getByRole('button', { name: await ui.t('chat.shareImage.copy'), exact: true });
       assert.equal(await copyImage.evaluate(button => innerHeight - button.getBoundingClientRect().bottom), 20,
         'group share actions keep the same bottom inset as the session composer');
@@ -842,7 +817,6 @@ export default {
       await ui.capture('read-list');
       await page.keyboard.press('Escape');
       await popover.waitFor({ state: 'detached' });
-      // A person and a teammate in one list.
       await page.mouse.move(0, 0);
       await marks.nth(2).click();
       await popover.getByText('Ada', { exact: true }).waitFor();
@@ -912,7 +886,6 @@ export default {
 
     if (ui.case === 'settings') {
       const drawer = page.getByRole('dialog');
-      // Group-wide defaults live in 群管理, which owners and admins open from the settings tab.
       await drawer.getByRole('button', { name: new RegExp(`^${await ui.t('bots.groupChat.server.settings.manage')}`) }).click();
       const replyMode = drawer.getByRole('combobox', { name: await ui.t('bots.groupChat.settings.replyMode'), exact: true });
       await replyMode.waitFor();
@@ -924,7 +897,6 @@ export default {
       return;
     }
     if (ui.case === 'division-waiting' || ui.case === 'division-auto') {
-      // You started this 分工: its card footer switches 做完一步自动交给下一位 (bot-group-chat.md §7.4).
       const auto = ui.case === 'division-auto';
       const toggle = page.getByTestId('bot-group-plan-auto');
       await toggle.waitFor();
@@ -947,12 +919,9 @@ export default {
     if (ui.case.startsWith('arrangement')) {
       const card = page.getByTestId('bot-group-arrangement');
       await card.waitFor();
-      // The card is its own row, never part of a teammate's answer.
       assert.equal(await card.locator('xpath=ancestor::article').count(), 0);
-      // Only a queue past its first five waits for 继续; a long queue folds to three turns until expanded.
       assert.equal(await page.getByTestId('bot-group-plan-follow-up').count(), ui.case === 'arrangement-long' ? 1 : 0);
       assert.equal(await card.locator('li').count(), ui.case === 'arrangement-long' ? 3 : 2);
-      // A queue waiting for 继续 takes a new request: the composer does not offer to revise the last answer.
       const placeholder = await input.getAttribute('placeholder');
       assert.ok(ui.case === 'arrangement' ? placeholder.includes('正在说') : !placeholder.includes('改改'), placeholder);
       return;
@@ -1005,7 +974,6 @@ export default {
     }
     if (ui.case === 'thread-unread') {
       await page.getByText('Android 更新卡那个 PR', { exact: false }).waitFor();
-      // One unread reply used to add a second count to the entry and its accessible name.
       const newReply = await ui.t('bots.groupChat.server.thread.newReplies', { count: 1 });
       const mentioned = await ui.t('bots.groupChat.server.thread.mentionedYou');
       for (const [id, count] of [['q2', 1], ['q3', 3]]) {
@@ -1029,7 +997,6 @@ export default {
         return { aboveComposer: box.bottom <= composer.top + 1, inside: box.right <= timeline.right + 1 && box.left >= timeline.left };
       });
       assert.ok(geometry.inside, 'the hint stays inside the chat column');
-      // The separate hint still alerts the reader to mentions and replies in followed threads.
       const label = await hint.textContent();
       assert.ok(label.includes('3'), `the hint counts the two Threads that mention the reader and the one they follow (${label})`);
       await ui.capture('hint');
@@ -1049,7 +1016,6 @@ export default {
       await ui.capture('off');
       await follow.click();
       await page.locator('[data-thread-follow][aria-pressed="true"]').waitFor();
-      // The resting state, not the hover the click leaves behind.
       await page.mouse.move(0, 0);
       await ui.capture('on');
       return;
@@ -1110,7 +1076,6 @@ export default {
         assert.equal(hovered.bg, 'rgba(0, 0, 0, 0)', 'hovered row stays transparent (no grey fill)');
         assert.equal(hovered.deco, 'underline', 'hovering blank space underlines reply count');
 
-        // Active press on blank area: still transparent, keeps underline, opens thread on release.
         await page.mouse.down();
         const pressed = await readState('a1', a1CountLabel);
         assert.equal(pressed.bg, 'rgba(0, 0, 0, 0)', 'pressed row stays transparent (no grey fill)');
@@ -1120,7 +1085,6 @@ export default {
         await page.keyboard.press('Escape');
         await page.locator('aside.thread-panel').waitFor({ state: 'hidden' });
 
-        // Escape restores keyboard focus (:focus-visible): transparent bg, underline, visible focus ring, Enter reopens.
         await page.mouse.move(0, 0);
         const focused = await readState('a1', a1CountLabel);
         assert.equal(focused.focused, true, 'Escape returns focus to the thread row button');
@@ -1132,7 +1096,6 @@ export default {
         await page.keyboard.press('Escape');
         await page.locator('aside.thread-panel').waitFor({ state: 'hidden' });
 
-        // Self-authored long root: blank space right of timestamp under the bubble also opens the thread.
         const selfRow = page.locator('[data-bot-group-message-id="q2"]');
         await selfRow.scrollIntoViewIfNeeded();
         const selfHit = await selfRow.evaluate(row => {
@@ -1177,14 +1140,12 @@ export default {
     if (ui.case.startsWith('bubbles')) {
       const answer = page.getByText('Android 更新卡那个 PR', { exact: false });
       await answer.waitFor();
-      // Three recent responders stay visible; only the newest two summaries are spoken.
       const preview = page.locator('[data-thread-preview="a1"]');
       assert.equal(await preview.locator(':scope > span[aria-hidden="true"] > *').count(), 3);
       const description = await preview.getAttribute('aria-describedby');
       const summary = await page.locator(`[id="${description}"]`).textContent();
       assert.equal(summary.match(/You:/g)?.length, 2);
       assert.ok(!summary.includes('Aster:') && !summary.includes('Nova:'));
-      // Older hosts omit responders: the existing replies-only preview still works.
       assert.equal(await page.locator('[data-thread-preview="q4"] > span[aria-hidden="true"] > *').count(), 3);
       const row = '[data-bot-group-message-id="a1"]';
       const toolbar = page.locator(`${row} [data-bot-group-message-actions]`);
@@ -1205,7 +1166,6 @@ export default {
         `toolbar stays below narrow content or beside wide content: ${JSON.stringify(geometry)}`);
       assert.ok(geometry.inside, 'toolbar stays inside the timeline');
       assert.ok(await toolbar.isVisible());
-      // Many reactions share a single corner badge and leave message geometry unchanged.
       const corners = await page.evaluate(() => ['a2', 'q3'].map((id) => {
         const row = `[data-bot-group-message-id="${id}"]`;
         const reactions = document.querySelector(`${row} [data-message-reactions]`);
@@ -1236,8 +1196,6 @@ export default {
           `${c.id} toolbar follows the available content width (${c.toolbarTop}px)`);
         assert.equal(c.stack, 1, `${c.id} has one stack`);
       }
-      // r4324819612: the opposite of the long-root case — the entry is wider
-      // than this short message's text, and must still share the bubble's left edge.
       const shortThread = await page.evaluate(() => {
         const row = document.querySelector('[data-bot-group-message-id="q3"]');
         const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
@@ -1251,7 +1209,6 @@ export default {
       assert.ok(shortThread.entryWiderThanText, 'short root exercises an entry wider than its text');
       assert.ok(Math.abs(shortThread.offset) <= 1, `short self thread entry aligns with bubble left (${shortThread.offset}px)`);
       assert.ok(Math.abs(shortThread.right) <= 1, `short self bubble stays right-aligned (${shortThread.right}px)`);
-      // A self-authored share anchors both its thread entry and its reaction badge.
       for (const id of ['q4', 'q5']) {
         const shared = page.locator(`[data-bot-group-message-id="${id}"]`);
         await shared.scrollIntoViewIfNeeded();
@@ -1275,10 +1232,7 @@ export default {
       await ui.capture('shared-reply');
       await answer.hover();
       await ui.capture('hover');
-      // A mention reads in the link color and, rested on, shows who it names.
       await page.locator('[data-bot-group-message-id="q2"]').scrollIntoViewIfNeeded();
-      // PR #6549 r4323960180: a self-authored long root keeps its thread entry
-      // at the bubble's left edge, while the message itself stays right-aligned.
       const thread = await page.evaluate(() => {
         const row = document.querySelector('[data-bot-group-message-id="q2"]');
         const bubble = row.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
@@ -1334,8 +1288,6 @@ export default {
         await action();
         assert.ok((await bottomGap()) < 1, `${step} keeps the thread pinned to the bottom`);
       }
-      // Use the reader's upward wheel gesture. A synthetic scroll after a
-      // banner resize can legitimately remain in automatic-follow mode.
       const top = await scroller.evaluate((el) => el.scrollTop);
       await scroller.hover();
       await page.mouse.wheel(0, 180 - top);
@@ -1368,7 +1320,6 @@ export default {
         .fill('Layout check only; never sent.')
         .join('\n'),
     );
-    // BotGroupComposer labels its send button with bots.send (not the shared SendButton default).
     const sendLabel = await ui.t('bots.send');
     const layout = await page.evaluate((sendLabel) => {
       const notice = document.querySelector('[data-controlled-banner-chip]');
@@ -1416,7 +1367,6 @@ export default {
     assert.ok(dot.centerDelta < 1 && dot.above && dot.reachable, 'collapsed indicator placement');
     await ui.capture('collapsed');
     await expand();
-    // Reach the notice through normal tab order; both activation keys toggle it.
     const viaKeyboard = async (selector, key) => {
       await input.focus();
       await page.keyboard.press('Shift+Tab');

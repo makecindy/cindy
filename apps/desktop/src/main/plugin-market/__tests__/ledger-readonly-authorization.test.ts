@@ -6,17 +6,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { LEDGER_PENDING_FILE, PluginMarketLedger, type PluginMarketInstallationRecord } from '../ledger';
 
-/**
- * 测试价值
- * - 被测生产入口：PluginMarketLedger.installationForAuthorizationReadOnly（Host 的 setup-status 在 hold 中判
- *   tokenBroker 资格时读市场账本用它），对照同一份文件上的 installationForAuthorization（修复型读取）。
- * - 用户可观察结果：桌面占用 profile 时，Host 的显示查询读到与修复型读取相同的安装记录，但账本目录逐文件
- *   （名称、字节、mtime）不变；证据读不了时同样拒绝，不把它当成“没有记录”。
- * - 现有覆盖缺口：4B-5 收敛复验 P1-2——资格判定经 readFiles 恢复读取，只剩 .bak 时改名为主账本，有 pending
- *   journal 时写出三份账本并删除 journal；现有账本测试只覆盖修复型读取。
- * - 最小失败输入与 tier：主账本缺失只剩 .bak；有效 pending（快照与主账本不同）；pending 不可读；主账本损坏。unit。
- */
-
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
@@ -52,7 +41,6 @@ const ledgerText = (records: PluginMarketInstallationRecord[], main = false) => 
   ...(main ? { defaultInstallOptOuts: {} } : {}),
 }, null, 2) + '\n';
 
-/** Every file in the ledger directory with its bytes and mtime (ns). */
 function snapshot(dir: string): string[] {
   return fs.readdirSync(dir).sort().map((name) => {
     const file = path.join(dir, name);
@@ -74,7 +62,6 @@ describe('installationForAuthorizationReadOnly', () => {
     expect(snapshot(dir)).toEqual(before);
     expect(readOnly).toMatchObject({ ghostId: 'cindy-test', version: '1.0.0' });
 
-    // Control: the repairing read gives the same answer and restores the backup.
     expect(ledger.installationForAuthorization(target)).toEqual(readOnly);
     expect(fs.readdirSync(dir).sort()).toEqual(['ledger.v1.json']);
   });
@@ -93,7 +80,6 @@ describe('installationForAuthorizationReadOnly', () => {
     expect(snapshot(dir)).toEqual(before);
     expect(readOnly).toMatchObject({ version: '2.0.0', releaseId: 'release-2' });
 
-    // Control: the repairing read replays the journal and lands on the same record.
     expect(ledger.installationForAuthorization(target)).toEqual(readOnly);
     expect(fs.existsSync(path.join(dir, LEDGER_PENDING_FILE))).toBe(false);
   });

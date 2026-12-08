@@ -1,9 +1,3 @@
-/**
- * pluginTaskPrefsStore.test.ts — 派活配置存储的 normalize 单测。
- * 存储真身经 createOverrideSettingsFile 落 userData,依赖 electron;这里
- * 只测纯函数(坏形态清洗与权限档白名单),读写链路由 IPC 层与 runner 测试覆盖。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/never-used-here' } }));
@@ -83,8 +77,6 @@ describe('normalizeConfig(单插件配置清洗)', () => {
     });
   });
 
-  // 规则(2026-11-29):智能路由此刻预览到插件引擎(acp)时，落盘配置仍保留 modelGroup，
-  // 下次打开设置与新建插件任务仍按路由本身生效。tier: unit。
   it('插件引擎(acp)兜底与智能路由 modelGroup 一同保留', () => {
     expect(__testing.normalizeConfig({
       agentKind: 'acp',
@@ -103,8 +95,6 @@ describe('normalizeConfig(单插件配置清洗)', () => {
     });
   });
 
-  // 规则(2026-11-16):运行位置只随完整模型组合保存;单独的位置或 'local' 不能让
-  // 之后的解析把本机同名供应商当成远程来源。tier: unit。
   it('运行位置只随完整模型组合保留', () => {
     const choice = { agentKind: 'codex', providerId: 'anthropic', model: 'm' } as const;
     expect(__testing.normalizeConfig({ ...choice, agentDeviceId: 'share:abc' }))

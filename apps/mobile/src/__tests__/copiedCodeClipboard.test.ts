@@ -4,7 +4,6 @@ const h = vi.hoisted(() => ({
   os: "ios",
   text: "",
   count: 0,
-  // Simulates another app writing between our write and the next version read.
   interleave: false,
   version: vi.fn(async () => String(h.count)),
   sync: vi.fn(async (json: string, version: string) => {

@@ -184,7 +184,6 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
           const file = new File(uri);
           if (file.exists) file.delete();
         } catch {
-          /* cache reclaimed */
         }
       }
       if (!request?.signal.aborted) setSharing(false);
@@ -196,7 +195,6 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
     <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
       <SafeAreaProvider>
         <SafeAreaView
-          // 流程图与图片一样是画布,铺满整屏、浮动按钮盖在图上;文字类正文仍让出顶栏与底栏,首行不被挡。
           edges={canvas ? [] : ['bottom', 'left', 'right']}
           style={[styles.fill, { backgroundColor: colors.surface,
               paddingTop: canvas ? 0 : previewChrome.documentContentTop,

@@ -16,8 +16,6 @@ import { readHostWorktreeRestorePlan } from './worktree-restore-status.js';
 
 type ReadScope = Parameters<typeof readHostWorktreeRestorePlan>[2];
 
-// The PID comes from the singleton window while Chromium's startup mutex is held.
-// A stale registration or a client in another profile cannot establish ownership.
 export async function isPackagedWorktreeClient(
   profile: string, pid: number, readIdentity = readDesktopProcessIdentity,
 ): Promise<boolean> {
@@ -73,12 +71,13 @@ export async function restoreHostWorktree(
     extractRecoveryArchive: (archive, target, keep = false) =>
       withKey(archive, key => archiveIO.extractRecoveryArchive(archive, target, keep, archiveDir, key)),
     async withRuntimeGuard(task) {
-      if (process.platform !== 'win32') return task(() => true);
+      const check = () => { assertCurrent(); return true; };
+      if (process.platform !== 'win32') return task(check);
       const lease = await acquireWindowsPackagedInstanceBarrier({
         userDataDir: profile, programName: BRAND_IDENTITY.executableName,
         verifyClientOwner: pid => isPackagedWorktreeClient(profile, pid),
       });
-      try { return await task(() => lease.isHeld()); } finally { await lease.release(); }
+      try { assertCurrent(); return await task(() => check() && lease.isHeld()); } finally { await lease.release(); }
     },
   });
   return withWorktreeRestoreMutation(sessionId, async () => {

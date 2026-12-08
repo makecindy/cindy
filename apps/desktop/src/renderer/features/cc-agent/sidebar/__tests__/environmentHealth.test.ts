@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：调用 buildEnvironmentHealthAlerts / filterDismissedEnvironmentHealthAlerts，验证收件箱环境健康告警的聚合、排序、降噪过滤与指纹忽略恢复逻辑。
- * - Bug／规则依据：桌面收件箱环境健康收敛（健康态零占位、不因瞬时网络抖动或限流打扰、致命鉴权错误优先、修复/指纹变化自动重新浮现）。
- * - 现有覆盖缺口：TaskInbox.test.tsx 仅测任务分桶，未覆盖环境级健康信号聚合与降噪边界。
- * - 最小失败输入：全健康输入、仅含瞬时 network/rate-limit 失败输入、以及同时存在供应商过期 + gh 未登录 + 自动化缺插件的复合输入。
- * - tier：unit（纯函数 node 环境）。
- */
 import { describe, expect, it } from 'vitest';
 import {
   AUTOMATIONS_PAGE_PATH,
@@ -418,7 +410,6 @@ describe('buildEnvironmentHealthAlerts', () => {
     expect(alerts[2].titleKey).toBe('ccAgent.sidebar.inbox.health.gitlabNotLoggedInTitle');
     expect(alerts[2].fingerprint).toBe('gitlab-auth:glab-not-logged-in:gitlab.xd.com');
 
-    // Dismissed gitlab-auth alert stays dismissed when additional MRs on the same host fail.
     const moreAffected = buildEnvironmentHealthAlerts({
       prAuth: {
         gitlab: {
@@ -431,7 +422,6 @@ describe('buildEnvironmentHealthAlerts', () => {
     });
     expect(filterDismissedEnvironmentHealthAlerts(moreAffected, new Set([alerts[2].fingerprint]))).toEqual([]);
 
-    // A newly expired second GitLab host changes the fingerprint so the alert resurfaces.
     const secondHostExpired = buildEnvironmentHealthAlerts({
       prAuth: {
         gitlab: {
@@ -526,7 +516,6 @@ describe('buildEnvironmentHealthAlerts', () => {
       'automation-stalled',
     ]);
 
-    // When a third provider fails, the fingerprint changes and the alert resurfaces.
     const next = buildEnvironmentHealthAlerts({
       providers: [
         { id: 'anthropic', name: 'Claude', connected: true, modelDiscoveryFailure: { kind: 'unauthorized' } },

@@ -1,5 +1,3 @@
-// Unit tier: real settings persistence must preserve other projects and isolate accounts.
-// Minimal input: two projects, a reset, then an account switch; no user's profile is opened.
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,7 +34,6 @@ it('rejects arbitrary content before persisting it', async () => {
   expect(readProjectIcons()).toEqual({ 'local:/two': '🎨' });
 });
 
-// A colored symbol used to fail validation and disappear on disk readback.
 it('persists color-only edits and restores the theme default without changing the shape', async () => {
   await setProjectIcon('local:/color', 'symbol:Rocket:blue');
   expect(readProjectIcons()['local:/color']).toBe('symbol:Rocket:blue');

@@ -163,8 +163,6 @@ describe('LiteLlmTextModelClient', () => {
   });
 
   it('accepts a long refinement whose SSE framing exceeds the output limit', async () => {
-    // Real gateways send one or two characters per event wrapped in ~180 chars
-    // of JSON; a 1,000-character refinement streams over 100,000 bytes.
     const refined = '长'.repeat(1_000);
     const deltas = ['{"text":"', ...refined, '"}'];
     undiciFetchMock.mockImplementation(async () => makeChatCompletionSseResponse(deltas.map((content) => ({
@@ -298,13 +296,10 @@ describe('LiteLlmTextModelClient', () => {
     expect(undiciFetchMock.mock.calls[1]?.[1]).toMatchObject({
       headers: expect.objectContaining({ Authorization: 'Bearer fresh-token' }),
     });
-    // Managed voice tokens are not Cindy AI keys.
     expect(reportKeyRejectedMock).not.toHaveBeenCalled();
   });
 
   it('keeps the first target URL when the auth retry resolves a newer session', async () => {
-    // An ASR reconnect replaced the managed session between the two attempts;
-    // the retry must still go to the session the request was counted against.
     const requestTargetProvider = vi.fn(async (options?: { forceRefresh?: boolean }) => ({
       url: `https://voice.example.com/api/voice/sessions/${options?.forceRefresh ? 'session-2' : 'session-1'}/refine`,
       authorization: options?.forceRefresh ? 'Bearer fresh-token' : 'Bearer stale-token',
@@ -372,8 +367,6 @@ describe('LiteLlmTextModelClient', () => {
     expect(snapshots).toEqual(['长', '长文本', '长文本完成']);
   });
 
-  // #10105: existing coverage only sends useful deltas. Heartbeats must not
-  // keep requestJson pending indefinitely. Unit tier; real client, fake stream/time.
   it('times out a managed stream that only sends heartbeats and empty deltas', async () => {
     vi.useFakeTimers();
     const encoder = new TextEncoder();
