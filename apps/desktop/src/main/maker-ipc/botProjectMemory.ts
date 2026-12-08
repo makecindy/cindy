@@ -7,7 +7,7 @@ import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-projec
 
 import { botProfileDir, botProfileMemoryDir } from './botProfileFolder.js';
 import { TEAMMATE_PROJECT_MEMORY_SEGMENTS } from './botProjectGitignore.js';
-import { legacyPublicationRoot, publishLegacyBotFile } from './legacyBotFilePublication.js';
+import { legacyPublicationRoot, publishLegacyMemoryShard, type PendingMemoryShards } from './legacyBotFilePublication.js';
 
 export const TEAMMATE_V2_RECEIPT_FILE = 'v2-migration.json';
 export const TEAMMATE_MEMORY_MOVE_RECEIPT_FILE = 'project-memory-move.json';
@@ -87,7 +87,7 @@ export async function migrateHostTeammateProjectMemory(ownerRoot: string, botId:
   const [target, ...old] = await teammateMemoryDirs(ownerRoot, botId, true, workspace, logicalWorkspace);
   if (await exists(path.join(target, HOST_MEMORY_IMPORT_RECEIPT))) return;
   let found = false;
-  let pending = false;
+  const pending: PendingMemoryShards = new Map();
   const root = botProfileDir(ownerRoot, botId);
   const intentRoot = legacyPublicationRoot(ownerRoot);
   for (const dir of old) {
@@ -103,13 +103,12 @@ export async function migrateHostTeammateProjectMemory(ownerRoot: string, botId:
       assertWritable();
       unlinkedTeammateProjectMemoryDir(workspace);
       const stat = lstatSync(source, { throwIfNoEntry: false });
-      if (!stat?.isFile()) { pending = true; continue; }
+      if (!stat?.isFile()) { if (!pending.has(record.name)) pending.set(record.name, undefined); continue; }
       mkdirSync(target, { recursive: true });
-      if (publishLegacyBotFile(source, destination, assertWritable, intentRoot, stat)) found = true;
-      else pending = true;
+      if (publishLegacyMemoryShard(source, destination, assertWritable, intentRoot, stat, pending)) found = true;
     }
   }
-  if (pending) return 'pending';
+  if (pending.size) return pending;
   if (!found) return;
   assertWritable();
   for (const receipt of [path.join(target, MEMORY_STORAGE_MIGRATION_RECEIPT),

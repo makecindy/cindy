@@ -178,6 +178,7 @@ export class MemoryStorage {
     public readonly config: MemoryConfig = DEFAULT_MEMORY_CONFIG,
     private readonly beforeFileWrite?: () => void,
     private readonly nativeFileEdits = false,
+    private readonly prepareRead?: (file: string) => (bytes: Buffer) => boolean,
   ) {}
 
   async init(absWorkdir: string): Promise<void> {
@@ -701,8 +702,10 @@ export class MemoryStorage {
     try {
       const st = await fs.lstat(fullPath);
       if (st.isSymbolicLink() || !st.isFile()) return null;
-      const raw = await fs.readFile(fullPath, 'utf8');
-      return { raw, mtimeMs: st.mtimeMs };
+      if (!this.prepareRead) return { raw: await fs.readFile(fullPath, 'utf8'), mtimeMs: st.mtimeMs };
+      const accept = this.prepareRead(fullPath);
+      const bytes = await fs.readFile(fullPath);
+      return accept(bytes) ? { raw: bytes.toString('utf8'), mtimeMs: st.mtimeMs } : null;
     } catch (e) {
       if (isENOENT(e)) return null;
       throw new MemoryError('io-error', `read failed: ${(e as Error).message}`);

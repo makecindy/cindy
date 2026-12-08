@@ -119,7 +119,8 @@ export class MakerMemoryManager {
   }
 
   readStore(scope: string, projectDirs?: readonly string[],
-    extraSources: readonly { directory: string; filenames: readonly string[] }[] = []): Pick<MakerMemoryStore, 'list' | 'read' | 'search'> {
+    extraSources: readonly { directory: string; filenames: readonly string[] }[] = [],
+    prepareRead?: (file: string) => (bytes: Buffer) => boolean): Pick<MakerMemoryStore, 'list' | 'read' | 'search'> {
     this.ensureOwnerScope();
     const root = this.resolvedBasePath!;
     const previous = path.join(root, MEMORY_SUBDIR, memoryScopeDirName(scope));
@@ -129,7 +130,9 @@ export class MakerMemoryManager {
     const sources = new Map<string, readonly string[] | undefined>(dirs.map(dir => [dir, undefined]));
     for (const { directory, filenames } of extraSources) if (!sources.has(directory)) sources.set(directory, filenames);
     const native = !!projectDirs || this.getProjectMemoryDirectory(scope) !== undefined;
-    const readers = [...sources].map(([dir, filenames]) => ({ storage: new MemoryStorage(dir, undefined, undefined, native), filenames }));
+    const readers = [...sources].map(([dir, filenames]) => ({
+      storage: new MemoryStorage(dir, undefined, undefined, native, prepareRead), filenames,
+    }));
     const list = async () => {
       const records = new Map<string, Awaited<ReturnType<MemoryStorage['read']>>>();
       for (const { storage, filenames } of readers) {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -487,35 +488,44 @@ test('Host preserves an ambiguous interrupted workspace copy and a late external
   await fsp.mkdir(source, { recursive: true });
   await fsp.writeFile(path.join(source, 'interrupted.txt'), legacy);
   const link = fs.linkSync;
-  const copy = fs.copyFileSync;
+  const { openSync, writeSync } = fs;
   const unlink = fs.unlinkSync;
   let interruptedStage: string | undefined;
+  let interruptedFd: number | undefined;
   let interrupt = true;
   let collisions = 0;
   const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
     if (to !== interrupted && to !== collision) return link(from, to);
+    if (to === interrupted) interruptedStage = from;
     throw Object.assign(new Error('links unsupported'), { code: 'ENOTSUP' });
   });
-  const copyMock = t.mock.method(fs, 'copyFileSync', (from: string, to: string, mode?: number) => {
-    if (to === interrupted && interrupt) {
-      assert.equal(mode, fs.constants.COPYFILE_EXCL);
-      assert.equal(fs.readFileSync(from, 'utf8'), legacy);
+  const openMock = t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
+    const [file, flags] = args;
+    if (file === interrupted && interrupt && isExclusiveWrite(flags)) {
+      assert.equal(fs.readFileSync(interruptedStage!, 'utf8'), legacy);
       const intents = fs.readdirSync(intentRoot);
       assert.equal(intents.length, 1);
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(intentRoot, intents[0]), 'utf8')), {
-        target: interrupted, stage: path.basename(from), size: Buffer.byteLength(legacy),
+        target: interrupted, stage: path.basename(interruptedStage!), size: Buffer.byteLength(legacy),
         sha256: createHash('sha256').update(legacy).digest('hex'),
       });
-      interruptedStage = from;
-      fs.writeFileSync(to, partial, { flag: 'wx' });
-      throw Object.assign(new Error('interrupted copy'), { code: 'EIO' });
+      interruptedFd = openSync(...args);
+      return interruptedFd;
     }
-    if (to === collision) {
-      assert.equal(mode, fs.constants.COPYFILE_EXCL);
-      fs.writeFileSync(to, 'External file arrived at publication', { flag: 'wx' });
+    if (file === collision && isExclusiveWrite(flags)) {
+      fs.writeFileSync(file, 'External file arrived at publication', { flag: 'wx' });
       collisions++;
     }
-    return copy(from, to, mode);
+    return openSync(...args);
+  });
+  const writeMock = t.mock.method(fs, 'writeSync', (fd: number, buffer: NodeJS.ArrayBufferView | string,
+    offset?: number | null, length?: number | BufferEncoding | null, position?: number | null) => {
+    if (interrupt && fd === interruptedFd) {
+      writeSync(fd, partial, 0, partial.length, null);
+      throw Object.assign(new Error('interrupted copy'), { code: 'EIO' });
+    }
+    return typeof buffer === 'string' ? writeSync(fd, buffer, offset, length as BufferEncoding | undefined)
+      : writeSync(fd, buffer, offset, length as number | null | undefined, position);
   });
   const unlinkMock = t.mock.method(fs, 'unlinkSync', (file: string) => {
     if (!interrupt || file !== interruptedStage) unlink(file);
@@ -545,11 +555,17 @@ test('Host preserves an ambiguous interrupted workspace copy and a late external
     assert.equal(collisions, 1);
   } finally {
     unlinkMock.mock.restore();
-    copyMock.mock.restore();
+    openMock.mock.restore();
+    writeMock.mock.restore();
     linkMock.mock.restore();
     syncBuiltinESMExports();
   }
 });
+
+function isExclusiveWrite(flags: Parameters<typeof fs.openSync>[1]): boolean {
+  const exclusive = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
+  return typeof flags === 'number' && (flags & exclusive) === exclusive;
+}
 
 for (const interruption of ['missing', 'complete', 'created by user', 'edited by user', 'unreadable different size', 'unreadable same size', 'mode 000', 'I/O error'] as const) {
   const noReadMode = interruption === 'mode 000';
@@ -569,22 +585,25 @@ for (const interruption of ['missing', 'complete', 'created by user', 'edited by
     const receipt = path.join(botProfileDir(host.root, bot), '.cindy-home-migration-v1.json');
     await fsp.mkdir(path.dirname(source), { recursive: true });
     await fsp.writeFile(source, legacy);
-    const { linkSync, copyFileSync, openSync } = fs;
+    const { linkSync, openSync, writeSync } = fs;
     let interrupted = false;
     let rejectedReads = 0;
     const linkMock = testContext.mock.method(fs, 'linkSync', (from: string, to: string) => {
       if (to === target) throw Object.assign(new Error('links unsupported'), { code: 'ENOTSUP' });
       return linkSync(from, to);
     });
-    const copyMock = testContext.mock.method(fs, 'copyFileSync', (from: string, to: string, mode?: number) => {
-      if (to !== target || interrupted) return copyFileSync(from, to, mode);
-      assert.equal(mode, fs.constants.COPYFILE_EXCL);
-      interrupted = true;
-      if (interruption === 'complete') copyFileSync(from, to, mode);
-      if (interruption === 'edited by user') fs.writeFileSync(to, 'partial', { flag: 'wx' });
-      throw Object.assign(new Error('interrupted copy'), { code: 'EIO' });
-    });
     const openMock = testContext.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
+      if (args[0] === target && !interrupted && isExclusiveWrite(args[1])) {
+        interrupted = true;
+        if (interruption === 'complete' || interruption === 'edited by user') {
+          const descriptor = openSync(...args);
+          try {
+            const bytes = Buffer.from(interruption === 'complete' ? legacy : 'partial');
+            writeSync(descriptor, bytes, 0, bytes.length, null);
+          } finally { fs.closeSync(descriptor); }
+        }
+        throw Object.assign(new Error('interrupted copy'), { code: 'EIO' });
+      }
       if (args[0] === target && (unreadable || ioError)) {
         rejectedReads++;
         throw Object.assign(new Error('workspace document cannot be opened'), { code: ioError ? 'EIO' : 'EACCES' });
@@ -645,7 +664,6 @@ for (const interruption of ['missing', 'complete', 'created by user', 'edited by
     } finally {
       if (noReadMode && fs.existsSync(target)) await fsp.chmod(target, 0o600);
       openMock.mock.restore();
-      copyMock.mock.restore();
       linkMock.mock.restore();
       syncBuiltinESMExports();
     }
@@ -1246,6 +1264,174 @@ for (const kind of ['project Home', 'misplaced Host'] as const) {
   });
 }
 
+test('legacy memory publication preserves a concurrent Cindy process write', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot, true);
+  const legacy = await writePreviousHostMemory(h, h.legacyHostCwd);
+  const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
+  const target = path.join(project, legacy.filename);
+  const { openSync, linkSync, renameSync } = fs;
+  let childCommitted = false;
+  const writeFromOtherProcess = () => {
+    assert.equal(fs.existsSync(target), false);
+    const result = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
+      'import { MemoryStorage } from "../../packages/maker-core/src/memory/storage.ts"; const record = await new MemoryStorage(process.argv[1]).write(JSON.parse(process.argv[2])); console.log(record.filename);',
+      project, JSON.stringify({ ...seedMemory, body: 'New Cindy value' })],
+    { cwd: new URL('../..', import.meta.url), encoding: 'utf8', timeout: 15_000 });
+    assert.equal(result.trim(), legacy.filename);
+    assert.match(fs.readFileSync(target, 'utf8'), /New Cindy value/);
+    childCommitted = true;
+  };
+  const openMock = t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
+    if (args[0] === target && isExclusiveWrite(args[1]) && !fs.existsSync(target)) writeFromOtherProcess();
+    return openSync(...args);
+  });
+  const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
+    if (to === target) throw Object.assign(new Error('links unsupported'), { code: 'ENOTSUP' });
+    return linkSync(from, to);
+  });
+  const renameMock = t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+    if (to === target && path.basename(from).startsWith('.cindy.migration-')) writeFromOtherProcess();
+    return renameSync(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await h.migrate();
+    assert.equal(childCommitted, true);
+    assert.equal((await new MemoryStorage(project).read(legacy.filename)).body, 'New Cindy value');
+    assert.equal((await new MemoryStorage(legacy.directory).read(legacy.filename)).body, seedMemory.body);
+    assert.equal(fs.existsSync(path.join(botProfileMemoryDir(h.root, bot), '.cindy-host-memory-path-v1.json')), false);
+  } finally { renameMock.mock.restore(); linkMock.mock.restore(); openMock.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test('pending legacy memory does not block unrelated edits or settle its receipt', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot, true);
+  const home = botProfileMemoryDir(h.root, bot);
+  const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
+  await fsp.mkdir(home, { recursive: true });
+  const legacy = await new MemoryStorage(home).write(seedMemory);
+  const occupied = path.join(project, legacy.filename);
+  await fsp.mkdir(occupied, { recursive: true });
+  const current = await new MemoryStorage(project).write({ ...seedMemory, name: 'already-here', body: 'Confirmed' });
+  const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, current.filename);
+  const written = await h.invoke<BotMemoryDetail>('memory:update', { botId: bot, filename: current.filename,
+    title: detail.title, body: 'Edited confirmed', expectedUpdatedAt: detail.updatedAt });
+  assert.equal(written.body, 'Edited confirmed');
+  assert.ok((await fsp.lstat(occupied)).isDirectory());
+  assert.equal(fs.existsSync(path.join(project, '.cindy-host-resource-memory-v1.json')), false);
+  assert.equal((await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename)).body, seedMemory.body);
+  await fsp.rmdir(occupied);
+  await h.reopen();
+  await h.migrate();
+  assert.equal((await new MemoryStorage(project).read(legacy.filename)).body, seedMemory.body);
+  assert.equal((await new MemoryStorage(project).read(current.filename)).body, 'Edited confirmed');
+});
+
+for (const replacement of [false, true]) {
+  test('interrupted exclusive memory write retains ' + (replacement ? 'concurrent replacement' : 'partial destination'),
+    { timeout: 60_000 }, async t => {
+      const h = await fixture(t);
+      await h.addBot(bot, true);
+      const legacy = await writePreviousHostMemory(h, h.legacyHostCwd);
+      const source = path.join(legacy.directory, legacy.filename);
+      const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
+      const target = path.join(project, legacy.filename);
+      const receipt = path.join(botProfileMemoryDir(h.root, bot), '.cindy-host-memory-path-v1.json');
+      const intent = path.join(h.root, '.cindy-legacy-file-publication-v1', createHash('sha256').update(target).digest('hex') + '.json');
+      const content = await fsp.readFile(source);
+      const partial = content.subarray(0, content.length - 5);
+      const newValue = content.toString('utf8').replace(seedMemory.body, 'New Cindy value');
+      const { linkSync, openSync, writeSync, copyFileSync, unlinkSync } = fs;
+      let descriptor: number | undefined;
+      const fail = (): never => { throw Object.assign(new Error('Injected mid-write failure'), { code: 'EIO' }); };
+      const replaceTarget = () => {
+        const competing = path.join(project, '.competing');
+        fs.writeFileSync(competing, newValue, { flag: 'wx' });
+        fs.renameSync(competing, target);
+      };
+      const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
+        if (to === target) throw Object.assign(new Error('links unsupported'), { code: 'ENOTSUP' });
+        return linkSync(from, to);
+      });
+      const openMock = t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
+        const fd = openSync(...args);
+        if (args[0] === target && isExclusiveWrite(args[1])) descriptor = fd;
+        return fd;
+      });
+      const writeMock = t.mock.method(fs, 'writeSync', (fd: number, buffer: NodeJS.ArrayBufferView | string,
+        offset?: number | null, length?: number | BufferEncoding | null, position?: number | null) => {
+        if (fd !== descriptor) return typeof buffer === 'string' ? writeSync(fd, buffer, offset, length as BufferEncoding | undefined)
+          : writeSync(fd, buffer, offset, length as number | null | undefined, position);
+        writeSync(fd, partial, 0, partial.length, null);
+        descriptor = undefined;
+        if (replacement) replaceTarget();
+        return fail();
+      });
+      const copyMock = t.mock.method(fs, 'copyFileSync', (from: string, to: string, flags?: number) => {
+        if (to !== target) return copyFileSync(from, to, flags);
+        fs.writeFileSync(target, partial, { flag: 'wx' });
+        if (replacement) replaceTarget();
+        unlinkSync(target);
+        fail();
+      });
+      syncBuiltinESMExports();
+      let failure: Error | undefined;
+      try {
+        await assert.rejects(h.migrate(), (error: unknown) => {
+          if (!(error instanceof AggregateError) || error.errors[0]?.code !== 'EIO') return false;
+          failure = error.errors[0];
+          return true;
+        });
+      } finally {
+        copyMock.mock.restore(); writeMock.mock.restore(); openMock.mock.restore(); linkMock.mock.restore(); syncBuiltinESMExports();
+      }
+      assert.deepEqual(await fsp.readFile(target), replacement ? Buffer.from(newValue) : partial);
+      assert.match(failure!.message, /original was retained/);
+      assert.deepEqual(await fsp.readFile(source), content);
+      assert.equal(fs.existsSync(receipt), false);
+      assert.ok(fs.existsSync(intent));
+      for (const cold of [false, true]) {
+        if (cold) { await h.reopen(); await h.migrate(); }
+        const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename);
+        assert.equal(detail.body, seedMemory.body);
+        const rows = await h.invoke<BotMemorySummary[]>('memory:list', bot, 'durable preference');
+        assert.ok(rows.some(row => row.filename === legacy.filename));
+        assert.deepEqual(await fsp.readFile(target), replacement ? Buffer.from(newValue) : partial);
+        assert.equal(fs.existsSync(receipt), false);
+        assert.ok(fs.existsSync(intent));
+      }
+      if (!replacement) {
+        const readFile = fsp.readFile;
+        let completedDuringRead = false;
+        const readMock = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
+          const bytes = await readFile(...args);
+          if (args[0] === target && !completedDuringRead) {
+            completedDuringRead = true;
+            await fsp.writeFile(target, content);
+            await h.migrate();
+            assert.equal(fs.existsSync(intent), false);
+          }
+          return bytes;
+        });
+        try {
+          const detail = await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename);
+          assert.equal(completedDuringRead, true);
+          assert.equal(detail.body, seedMemory.body);
+        } finally { readMock.mock.restore(); }
+        assert.deepEqual(await fsp.readFile(target), content);
+        assert.ok(fs.existsSync(receipt));
+        return;
+      }
+      await fsp.rename(target, path.join(project, '.preserved'));
+      await h.reopen();
+      await h.migrate();
+      assert.deepEqual(await fsp.readFile(target), content);
+      assert.ok(fs.existsSync(receipt));
+      assert.equal(fs.existsSync(intent), false);
+    });
+}
+
 for (const linkFailure of ['EXDEV', 'EPERM'] as const) {
   test('legacy memory stays writable when hard links fail with ' + linkFailure, { timeout: 60_000 }, async t => {
     const h = await fixture(t);
@@ -1260,51 +1446,73 @@ for (const linkFailure of ['EXDEV', 'EPERM'] as const) {
     const target = path.join(project, filename);
     const occupied = path.join(project, conflict);
     const content = await fsp.readFile(source);
-    const external = '# Newer file\n\nContent from outside Cindy\n';
+    const external = Buffer.from(await fsp.readFile(path.join(home, conflict)));
+    external[0] ^= 1;
     const copy = fs.copyFileSync;
+    const { openSync, closeSync } = fs;
     const link = fs.linkSync;
     const rename = fs.renameSync;
     let staged = 0;
     let committed = 0;
+    let injectCollision = true;
+    let occupiedFd: number | undefined;
+    let targetFd: number | undefined;
     const copyMock = t.mock.method(fs, 'copyFileSync', (from: string, to: string, mode?: number) => {
+      assert.notEqual(to, target);
+      assert.notEqual(to, occupied);
       if (from !== source || fs.existsSync(target)) return copy(from, to, mode);
       assert.equal(path.dirname(to), project);
       assert.notEqual(to, target);
       assert.equal(mode, fs.constants.COPYFILE_EXCL);
       fs.writeFileSync(to, content.subarray(0, 5), { flag: 'wx' });
-      assert.equal(fs.existsSync(target), false, 'a reader never sees the partial stage at the final name');
+      assert.equal(fs.existsSync(target), false, 'the staging copy is not visible at the final name');
       fs.writeFileSync(to, content);
       staged++;
     });
-    let injectCollision = true;
-    const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
-      if (to !== target && to !== occupied) return link(from, to);
-      if (to === occupied && injectCollision) {
-        fs.writeFileSync(occupied, external, { flag: 'wx' });
+    const openMock = t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
+      const fd = openSync(...args);
+      if (isExclusiveWrite(args[1])) {
+        if (args[0] === occupied) occupiedFd = fd;
+        if (args[0] === target) targetFd = fd;
+      }
+      return fd;
+    });
+    const closeMock = t.mock.method(fs, 'closeSync', (fd: number) => {
+      closeSync(fd);
+      if (fd === targetFd) {
+        targetFd = undefined;
+        assert.deepEqual(fs.readFileSync(target), content);
+        committed++;
+      }
+      if (fd === occupiedFd) {
+        occupiedFd = undefined;
+        if (!injectCollision) return;
+        const competing = path.join(project, '.competing');
+        fs.writeFileSync(competing, external, { flag: 'wx' });
+        rename(competing, occupied);
         injectCollision = false;
       }
+    });
+    const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
+      if (to !== target && to !== occupied) return link(from, to);
       throw Object.assign(new Error('links unsupported'), { code: linkFailure });
     });
     const renameMock = t.mock.method(fs, 'renameSync', (from: string, to: string) => {
-      if (to === occupied) assert.equal(fs.existsSync(occupied), false, 'do not rename over an existing target');
-      if (to !== target || !path.basename(from).startsWith('.cindy.migration-')) return rename(from, to);
-      assert.equal(fs.existsSync(target), false);
-      assert.deepEqual(fs.readFileSync(from), content);
-      rename(from, to);
-      assert.deepEqual(fs.readFileSync(target), content);
-      committed++;
+      assert.ok((to !== target && to !== occupied) || !path.basename(from).startsWith('.cindy.migration-'),
+        'the fallback never renames staging over a public memory shard');
+      return rename(from, to);
     });
     syncBuiltinESMExports();
     try {
       await h.migrate();
       assert.equal(staged, 1);
       assert.equal(committed, 1);
-      assert.equal(await fsp.readFile(occupied, 'utf8'), external);
+      assert.deepEqual(await fsp.readFile(occupied), external);
       assert.equal((await new MemoryStorage(home).read(conflict)).body, seedMemory.body);
       assert.equal(fs.existsSync(receipt), false);
       await h.reopen();
       await h.migrate();
-      assert.equal(await fsp.readFile(occupied, 'utf8'), external);
+      assert.deepEqual(await fsp.readFile(occupied), external);
       assert.equal(fs.existsSync(receipt), false, 'cold open must not settle the conflicting journal');
       await fsp.rename(occupied, path.join(project, 'retained-external.md'));
       const revision = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
@@ -1313,7 +1521,10 @@ for (const linkFailure of ['EXDEV', 'EPERM'] as const) {
       assert.equal(written.body, 'Saved without hard links');
       assert.ok(fs.existsSync(receipt));
       assert.equal((await h.invoke<BotMemoryDetail>('memory:read', bot, conflict)).body, seedMemory.body);
-    } finally { renameMock.mock.restore(); linkMock.mock.restore(); copyMock.mock.restore(); syncBuiltinESMExports(); }
+    } finally {
+      renameMock.mock.restore(); linkMock.mock.restore(); closeMock.mock.restore(); openMock.mock.restore(); copyMock.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
 }
 

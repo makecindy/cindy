@@ -5,7 +5,7 @@ import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 import { botProfileMemoryDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { teammateWorkspaceDir, unlinkedTeammateProjectMemoryDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { assertBotSkillDirectory, BotSkillStoreError } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
-import { legacyPublicationRoot, publishLegacyBotFile } from '../../../desktop/src/main/maker-ipc/legacyBotFilePublication.js';
+import { legacyPublicationRoot, publishLegacyMemoryShard, type PendingMemoryShards } from '../../../desktop/src/main/maker-ipc/legacyBotFilePublication.js';
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 
 const receiptName = '.cindy-host-memory-path-v1.json';
@@ -102,7 +102,7 @@ export async function recoverMisplacedBotMemory(launchDirs: readonly string[], o
   assertBotSkillDirectory(workspace ?? ownerRoot, destination);
   const processed = processedSources(receipt);
   const intentRoot = legacyPublicationRoot(ownerRoot);
-  let pendingPublication = false;
+  const pendingPublication: PendingMemoryShards = new Map();
   for (const { cwd, candidate, directory, filenames } of sources) {
     const previous = processed.get(directory);
     const pending = unprocessedFilenames(filenames ?? [], previous);
@@ -112,12 +112,11 @@ export async function recoverMisplacedBotMemory(launchDirs: readonly string[], o
     for (const filename of pending) {
       const source = path.join(directory, filename);
       const stat = lstatSync(source, { throwIfNoEntry: false });
-      if (!stat?.isFile()) { pendingPublication = true; continue; }
+      if (!stat?.isFile()) { if (!pendingPublication.has(filename)) pendingPublication.set(filename, undefined); continue; }
       assertWritable();
       mkdirSync(destination, { recursive: true });
       const file = path.join(destination, filename);
-      if (publishLegacyBotFile(source, file, assertWritable, intentRoot, stat)) names.add(filename);
-      else pendingPublication = true;
+      if (publishLegacyMemoryShard(source, file, assertWritable, intentRoot, stat, pendingPublication)) names.add(filename);
     }
     if (previous !== null && names.size === (previous?.size ?? 0)) continue;
     assertWritable();
@@ -126,5 +125,5 @@ export async function recoverMisplacedBotMemory(launchDirs: readonly string[], o
     mkdirSync(target, { recursive: true });
     atomicWriteFileSync(receipt, `${JSON.stringify({ schemaVersion: 3, sources: storedSources })}\n`, { durable: true });
   }
-  if (pendingPublication) return 'pending';
+  if (pendingPublication.size) return pendingPublication;
 }

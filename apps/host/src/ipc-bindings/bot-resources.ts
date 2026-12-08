@@ -16,6 +16,7 @@ import { botProfileDir, migrateHostBotSkillHome, migrateLegacyBotProfileFolder, 
 import { isBotSkillTouched } from '../../../desktop/src/main/maker-ipc/botSkillMigrationState.js';
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { migrateHostTeammateProjectMemory, teammateMemoryDirs, teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { validateLegacyMemoryRead } from '../../../desktop/src/main/maker-ipc/legacyBotFilePublication.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { BotMemoryDeleteInput, BotMemoryDetail, BotMemorySummary, BotMemoryUpdateInput } from '../../../desktop/src/shared/botMemory.js';
@@ -119,7 +120,11 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         ? await migrateHostTeammateProjectMemory(scope.root, bot.botId, bot.assertWritable, bot.workspace) : undefined;
       const misplacedMigration = await recoverMisplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId,
         bot.projectMode, bot.assertWritable, bot.workspace);
-      return projectMigration ?? misplacedMigration;
+      const pending = projectMigration ?? new Map<string, Error | undefined>();
+      for (const [filename, error] of misplacedMigration ?? []) {
+        if (error || !pending.has(filename)) pending.set(filename, error);
+      }
+      return pending;
     });
   }
 
@@ -133,7 +138,11 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     for (const { id, status } of rows) {
       scope.assertWritable();
       if (status === 'deleting') continue;
-      try { await migrate(scope, await readBot(scope, id)); }
+      try {
+        for (const error of (await migrate(scope, await readBot(scope, id))).values()) {
+          if (error) errors.push(error);
+        }
+      }
       catch (error) { errors.push(error); }
     }
     scope.assertWritable();
@@ -166,22 +175,23 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       scope.assertCurrent();
       bot.assertWorkspaceCurrent?.();
       for (const dir of dirs) assertResourceDirectory(scope, bot, dir);
-      return manager.readStore(scopeKey, bot.projectMode ? dirs : undefined, previous);
+      return manager.readStore(scopeKey, bot.projectMode ? dirs : undefined, previous,
+        file => validateLegacyMemoryRead(scope.root, file));
     },
     async requestRefresh(id) { ports.refreshRuntime(id); },
   }, 'immediate');
 
-  async function withMemory<T>(ctx: HostIpcHandlerContext, id: string, write: boolean, work: () => Promise<T>) {
-    const scope = capture(ctx, write);
+  async function withMemory<T>(ctx: HostIpcHandlerContext, id: string, mutation: { filename: string } | null, work: () => Promise<T>) {
+    const scope = capture(ctx, !!mutation);
     const bot = await readBot(scope, id.trim());
     const manager = ports.memory();
     if (!manager) throwIpcError('PRECONDITION_FAILED', 'Companion memory is not ready');
-    if (write && await migrate(scope, bot) === 'pending') {
+    if (mutation && (await migrate(scope, bot)).has(mutation.filename)) {
       throwIpcError('PRECONDITION_FAILED', 'Legacy memory could not be safely imported; check the destination and retry');
     }
     const run = () => call.run({ scope, bot, manager }, work);
-    const result = await (write ? manager.withWriteAdmission(bot.assertWritable, run) : run());
-    if (!write) bot.assertWorkspaceCurrent?.();
+    const result = await (mutation ? manager.withWriteAdmission(bot.assertWritable, run) : run());
+    if (!mutation) bot.assertWorkspaceCurrent?.();
     scope.assertCurrent();
     return result;
   }
@@ -230,15 +240,15 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
   }
 
   const bindings: Record<string, HostIpcBinding> = {
-    [base + 'memory:list']: ([id, query], ctx) => withMemory(ctx, id as string, false, () => memory.list((id as string).trim(), query)),
-    [base + 'memory:read']: ([id, filename], ctx) => withMemory(ctx, id as string, false, () => memory.read((id as string).trim(), filename)),
+    [base + 'memory:list']: ([id, query], ctx) => withMemory(ctx, id as string, null, () => memory.list((id as string).trim(), query)),
+    [base + 'memory:read']: ([id, filename], ctx) => withMemory(ctx, id as string, null, () => memory.read((id as string).trim(), filename)),
     [base + 'memory:update']: ([args], ctx) => {
       const input = args as BotMemoryUpdateInput;
-      return withMemory(ctx, input.botId, true, () => memory.update({ ...input, botId: input.botId.trim() }));
+      return withMemory(ctx, input.botId, input, () => memory.update({ ...input, botId: input.botId.trim() }));
     },
     [base + 'memory:delete']: ([args], ctx) => {
       const input = args as BotMemoryDeleteInput;
-      return withMemory(ctx, input.botId, true, () => memory.delete({ ...input, botId: input.botId.trim() }));
+      return withMemory(ctx, input.botId, input, () => memory.delete({ ...input, botId: input.botId.trim() }));
     },
     [base + 'skills:core']: (_args, ctx) => { capture(ctx, false); return readBotCoreSkill(); },
     [base + 'skills:list']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) =>
