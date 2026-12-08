@@ -286,6 +286,44 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     lastSourceUpdatedAtByScopeSession.delete(key);
   }
 
+  function recordSourceUpdatedAt(
+    scopeSessionKey: string,
+    sourceKey: string,
+    clientUpdatedAt: number | undefined,
+  ): void {
+    if (clientUpdatedAt === undefined) {
+      lastSourceUpdatedAtByScopeSession.delete(scopeSessionKey);
+      return;
+    }
+    const prev = lastSourceUpdatedAtByScopeSession.get(scopeSessionKey);
+    const updatedAt =
+      prev?.sourceKey === sourceKey ? Math.max(prev.updatedAt, clientUpdatedAt) : clientUpdatedAt;
+    lastSourceUpdatedAtByScopeSession.set(scopeSessionKey, { sourceKey, updatedAt });
+  }
+
+  function isStaleAgainstExisting(
+    existing: ComposerDraftRecord,
+    scopeSessionKey: string,
+    sourceKey: string,
+    baseRevision: number | undefined,
+    clientUpdatedAt: number | undefined,
+    opUpdatedAt: number,
+  ): boolean {
+    if (baseRevision === undefined || baseRevision >= existing.revision) {
+      return false;
+    }
+    const sameSource = (existing.sourceDeviceId ?? '__local__') === sourceKey;
+    const lastSourceTs = lastSourceUpdatedAtByScopeSession.get(scopeSessionKey);
+    if (
+      sameSource &&
+      clientUpdatedAt !== undefined &&
+      lastSourceTs?.sourceKey === sourceKey
+    ) {
+      return clientUpdatedAt < lastSourceTs.updatedAt;
+    }
+    return opUpdatedAt < existing.updatedAt;
+  }
+
   async function cleanupSupersededMaterialized(
     attachment: ComposerDraftAttachment | undefined,
   ): Promise<void> {
@@ -616,33 +654,29 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const existingClearedAt = state.clearedAt[sessionKey];
       const existingClearedRevision = state.clearedRevision[sessionKey];
       const opUpdatedAt = parsed.updatedAt ?? currentNow;
+      const sourceKey = effectiveSourceDeviceId ?? '__local__';
+      const scopeSessionKey = clearEpochKey(target.scope, sessionKey);
 
       if (parsed.op === 'setText') {
         if (utf16ByteLength(parsed.text) > COMPOSER_DRAFT_MAX_TEXT_BYTES) {
           throwIpcError('INVALID_PARAMS', 'draft text exceeds size limit');
         }
-        const sourceKey = effectiveSourceDeviceId ?? '__local__';
-        const scopeSessionKey = clearEpochKey(target.scope, sessionKey);
         if (
           existing &&
-          parsed.baseRevision !== undefined &&
-          parsed.baseRevision < existing.revision
+          isStaleAgainstExisting(
+            existing,
+            scopeSessionKey,
+            sourceKey,
+            parsed.baseRevision,
+            parsed.updatedAt,
+            opUpdatedAt,
+          )
         ) {
-          const sameSource = (existing.sourceDeviceId ?? '__local__') === sourceKey;
-          const lastSourceTs = lastSourceUpdatedAtByScopeSession.get(scopeSessionKey);
-          const staleTimestamp =
-            sameSource &&
-            parsed.updatedAt !== undefined &&
-            lastSourceTs?.sourceKey === sourceKey
-              ? parsed.updatedAt < lastSourceTs.updatedAt
-              : opUpdatedAt < existing.updatedAt;
-          if (staleTimestamp) {
-            return {
-              applied: false,
-              draft: cloneRecord(existing),
-              revision: existing.revision,
-            };
-          }
+          return {
+            applied: false,
+            draft: cloneRecord(existing),
+            revision: existing.revision,
+          };
         }
         if (!existing && existingClearedRevision !== undefined) {
           const supersededByClear =
@@ -686,14 +720,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           delete state.drafts[sessionKey];
           state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
           delete state.clearedRevision[sessionKey];
-          if (parsed.updatedAt !== undefined) {
-            lastSourceUpdatedAtByScopeSession.set(scopeSessionKey, {
-              sourceKey,
-              updatedAt: parsed.updatedAt,
-            });
-          } else {
-            lastSourceUpdatedAtByScopeSession.delete(scopeSessionKey);
-          }
+          recordSourceUpdatedAt(scopeSessionKey, sourceKey, parsed.updatedAt);
           const pruned = pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
           await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
@@ -749,14 +776,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         state.drafts[sessionKey] = nextRecord;
         delete state.clearedAt[sessionKey];
         delete state.clearedRevision[sessionKey];
-        if (parsed.updatedAt !== undefined) {
-          lastSourceUpdatedAtByScopeSession.set(scopeSessionKey, {
-            sourceKey,
-            updatedAt: parsed.updatedAt,
-          });
-        } else {
-          lastSourceUpdatedAtByScopeSession.delete(scopeSessionKey);
-        }
+        recordSourceUpdatedAt(scopeSessionKey, sourceKey, parsed.updatedAt);
         const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
         await reclaimUnreferencedAttachments(target, state, pruned.evictedAttachments);
@@ -829,6 +849,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         state.drafts[sessionKey] = nextRecord;
         delete state.clearedAt[sessionKey];
         delete state.clearedRevision[sessionKey];
+        recordSourceUpdatedAt(scopeSessionKey, sourceKey, parsed.updatedAt);
         const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
         await reclaimUnreferencedAttachments(target, state, [
@@ -877,6 +898,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           delete state.drafts[sessionKey];
           state.clearedAt[sessionKey] = Math.max(currentNow, (existingClearedAt ?? 0) + 1);
           delete state.clearedRevision[sessionKey];
+          recordSourceUpdatedAt(scopeSessionKey, sourceKey, parsed.updatedAt);
           const pruned = pruneInPlace(state, currentNow);
           await atomicWriteJson(target.filePath, state);
           await reclaimUnreferencedAttachments(target, state, [
@@ -911,6 +933,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
         };
         state.drafts[sessionKey] = nextRecord;
+        recordSourceUpdatedAt(scopeSessionKey, sourceKey, parsed.updatedAt);
         const pruned = pruneInPlace(state, currentNow);
         await atomicWriteJson(target.filePath, state);
         await reclaimUnreferencedAttachments(target, state, [
@@ -937,9 +960,14 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       if (
         clearReason !== 'deleted' &&
         existing &&
-        parsed.baseRevision !== undefined &&
-        existing.revision > parsed.baseRevision &&
-        opUpdatedAt < existing.updatedAt
+        isStaleAgainstExisting(
+          existing,
+          scopeSessionKey,
+          sourceKey,
+          parsed.baseRevision,
+          parsed.updatedAt,
+          opUpdatedAt,
+        )
       ) {
         return {
           applied: false,

@@ -894,4 +894,120 @@ describe('composerDraftsCore', () => {
       readSpy.mockRestore();
     }
   });
+
+  it('accepts same-controller clears that supersede overlapping in-flight text or attachment writes while rejecting stale or foreign clears', async () => {
+    const store = makeStore({
+      materializeAttachment: async () => ({
+        stagedPath: '/tmp/drafts/overlap-att.pdf',
+        mimeType: 'application/pdf',
+      }),
+    });
+
+    clock = 1000;
+    const rev1 = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-clear-causal', text: 'A', updatedAt: 1000 },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(rev1.revision).toBe(1);
+
+    clock = 2000;
+    const rev2 = await store.mutate(
+      {
+        op: 'setText',
+        sessionKey: 'sess-clear-causal',
+        text: 'AB',
+        baseRevision: 1,
+        updatedAt: 1800,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(rev2.applied).toBe(true);
+    expect(rev2.revision).toBe(2);
+    expect(rev2.draft?.updatedAt).toBe(2000);
+
+    const staleSameSourceClear = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-clear-causal',
+        reason: 'manual',
+        baseRevision: 1,
+        updatedAt: 1700,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(staleSameSourceClear.applied).toBe(false);
+    expect(staleSameSourceClear.draft?.text).toBe('AB');
+
+    const foreignStaleClear = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-clear-causal',
+        reason: 'sent',
+        baseRevision: 1,
+        updatedAt: 1900,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-2' },
+    );
+    expect(foreignStaleClear.applied).toBe(false);
+    expect(foreignStaleClear.draft?.text).toBe('AB');
+
+    const sameSourceSupersedingClear = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-clear-causal',
+        reason: 'sent',
+        baseRevision: 1,
+        updatedAt: 1900,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(sameSourceSupersedingClear.applied).toBe(true);
+    expect(sameSourceSupersedingClear.draft).toBeNull();
+    expect((await store.get('sess-clear-causal')).draft).toBeNull();
+
+    clock = 3000;
+    const attBase = await store.mutate(
+      { op: 'setText', sessionKey: 'sess-clear-att-causal', text: 'hello', updatedAt: 3000 },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    clock = 4000;
+    const attAdded = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-clear-att-causal',
+        baseRevision: attBase.revision,
+        updatedAt: 3800,
+        attachment: {
+          id: 'att-causal',
+          name: 'doc.pdf',
+          mimeType: 'application/pdf',
+          size: 128,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: buildAttachmentOssRef({
+            ossKey: 'cindy/device-link/att/doc.pdf',
+            mimeType: 'application/pdf',
+            originalName: 'doc.pdf',
+            size: 128,
+            sha256: 'e'.repeat(64),
+          }),
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(attAdded.applied).toBe(true);
+
+    const clearAfterAtt = await store.mutate(
+      {
+        op: 'clear',
+        sessionKey: 'sess-clear-att-causal',
+        reason: 'sent',
+        baseRevision: attBase.revision,
+        updatedAt: 3900,
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(clearAfterAtt.applied).toBe(true);
+    expect(clearAfterAtt.draft).toBeNull();
+  });
 });
