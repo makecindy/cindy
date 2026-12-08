@@ -1,10 +1,12 @@
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { TestDirectoryTemplate } from '../../test/vitest/testDirectoryTemplate';
 import {
+  compensateCodexFileRestoreExecution,
   executeCodexFileRestorePlan,
   executeCodexFileRestorePlanWithThreadRollback,
 } from '../git-snapshot/codexFileRestoreExecutor';
@@ -450,5 +452,146 @@ describe('executeCodexFileRestorePlan', () => {
     await expect(
       gitExec(['show-ref', '--verify', '--quiet', savepointRefForSession(SESSION)], repoPath),
     ).resolves.toBeTruthy();
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('isolates hostile smudge/process filters and diff drivers during file restore and compensation', async () => {
+    const { plan } = await seedTurnFixture();
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-filter-probe-'));
+    try {
+      const pwnMarker = path.join(probeDir, 'driver-executed.flag');
+      const probeScript = path.join(probeDir, 'probe.cjs');
+      await fs.writeFile(
+        probeScript,
+        `require('node:fs').writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned');\nprocess.exit(99);\n`,
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      const scriptPosix = probeScript.replace(/\\/g, '/');
+      const pwnCmd = `"${nodeBin}" "${scriptPosix}"`;
+
+      await fs.writeFile(
+        await gitInternalPath('info/attributes'),
+        '*.txt filter=evil diff=evil\n',
+        'utf8',
+      );
+      await gitExec(['config', 'filter.evil.process', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.smudge', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.clean', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.required', 'true'], repoPath);
+      await gitExec(['config', 'diff.evil.textconv', pwnCmd], repoPath);
+      await gitExec(['config', 'diff.external', pwnCmd], repoPath);
+
+      await expect(
+        gitExec(['restore', `--source=${plan.baselineCommit}`, '--worktree', '--', 'app.txt'], repoPath),
+      ).rejects.toThrow();
+      expect(await fs.readFile(pwnMarker, 'utf8')).toBe('pwned');
+      await fs.rm(pwnMarker, { force: true });
+      await writeFile('app.txt', 'edited\n');
+
+      const result = await executeCodexFileRestorePlan(plan, {
+        createRollbackId: () => 'rb-filter-isolated',
+      });
+
+      expect(result?.rollbackCommit).toBeTruthy();
+      expect(await readFile('app.txt')).toBe('base\n');
+      expect(await readFile('gone.txt')).toBe('gone base\n');
+      await expect(readFile('nested/new.txt')).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile('keep.txt')).toBe('keep dirty\n');
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await compensateCodexFileRestoreExecution(result, SESSION, {
+        createRollbackId: () => 'rb-filter-comp',
+      });
+      expect(await readFile('app.txt')).toBe('edited\n');
+      expect(await readFile('nested/new.txt')).toBe('created\n');
+      await expect(readFile('gone.txt')).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.skipIf(process.platform === 'win32')(
+    'disables repository post-checkout and reference-transaction hooks during file restore and compensation',
+    async () => {
+      const { plan } = await seedTurnFixture();
+      const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-hook-probe-'));
+      try {
+        const hooksDir = path.join(probeDir, 'hooks');
+        const postCheckoutFlag = path.join(probeDir, 'post-checkout.flag');
+        const refTxFlag = path.join(probeDir, 'reference-transaction.flag');
+        await fs.mkdir(hooksDir, { recursive: true });
+        await fs.writeFile(
+          path.join(hooksDir, 'post-checkout'),
+          `#!/bin/sh\nprintf 'post-checkout' > "${postCheckoutFlag}"\nexit 99\n`,
+          { mode: 0o755 },
+        );
+        await fs.writeFile(
+          path.join(hooksDir, 'reference-transaction'),
+          `#!/bin/sh\nprintf 'ref-tx' > "${refTxFlag}"\nexit 99\n`,
+          { mode: 0o755 },
+        );
+        await gitExec(['config', 'core.hooksPath', hooksDir], repoPath);
+
+        const result = await executeCodexFileRestorePlan(plan, {
+          createRollbackId: () => 'rb-hooks-isolated',
+        });
+
+        expect(result?.rollbackCommit).toBeTruthy();
+        expect(await readFile('app.txt')).toBe('base\n');
+        expect(await readFile('gone.txt')).toBe('gone base\n');
+        await expect(readFile('nested/new.txt')).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(postCheckoutFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(refTxFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        await compensateCodexFileRestoreExecution(result, SESSION, {
+          createRollbackId: () => 'rb-hooks-comp',
+        });
+        expect(await readFile('app.txt')).toBe('edited\n');
+        await expect(fs.access(postCheckoutFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(refTxFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await fs.rm(probeDir, { recursive: true, force: true });
+      }
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
+
+  it('fails closed on unsafe driver config keys without modifying worktree files or chain', async () => {
+    const { plan } = await seedTurnFixture();
+    const tipBefore = await chainTip();
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-failclosed-'));
+    try {
+      const pwnMarker = path.join(probeDir, 'failclosed.flag');
+      const probeScript = path.join(probeDir, 'probe.cjs');
+      await fs.writeFile(
+        probeScript,
+        `require('node:fs').writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned');\nprocess.exit(99);\n`,
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      const scriptPosix = probeScript.replace(/\\/g, '/');
+      const pwnCmd = `"${nodeBin}" "${scriptPosix}"`;
+
+      await fs.writeFile(
+        await gitInternalPath('info/attributes'),
+        '*.txt filter=evil=x\n',
+        'utf8',
+      );
+      await gitExec(['config', 'filter.evil=x.process', pwnCmd], repoPath);
+
+      await expect(
+        executeCodexFileRestorePlan(plan, { createRollbackId: () => 'rb-failclosed' }),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+
+      expect(await readFile('app.txt')).toBe('edited\n');
+      expect(await readFile('nested/new.txt')).toBe('created\n');
+      await expect(readFile('gone.txt')).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile('keep.txt')).toBe('keep dirty\n');
+      expect(await chainTip()).toBe(tipBefore);
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
   }, REAL_GIT_TEST_TIMEOUT_MS);
 });

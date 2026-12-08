@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
@@ -319,4 +320,119 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await gitStdout(['show', 'HEAD:app.txt'])).toBe('base\n');
     expect(await refExists('refs/xdt/pre-undo-rollback/rb-comp-fail')).toBe(false);
   }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('isolates hostile filters and drivers during file rewind and fails closed on unsafe driver keys', async () => {
+    const savepoint = await editedSavepoint();
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-filter-probe-'));
+    try {
+      const pwnMarker = path.join(probeDir, 'driver-executed.flag');
+      const probeScript = path.join(probeDir, 'probe.cjs');
+      await fs.writeFile(
+        probeScript,
+        `require('node:fs').writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned');\nprocess.exit(99);\n`,
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      const scriptPosix = probeScript.replace(/\\/g, '/');
+      const pwnCmd = `"${nodeBin}" "${scriptPosix}"`;
+
+      await fs.writeFile(
+        await gitInternalPath('info/attributes'),
+        '*.txt filter=evil diff=evil merge=evil\n',
+        'utf8',
+      );
+      await gitExec(['config', 'filter.evil.process', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.smudge', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.clean', pwnCmd], repoPath);
+      await gitExec(['config', 'filter.evil.required', 'true'], repoPath);
+      await gitExec(['config', 'diff.evil.textconv', pwnCmd], repoPath);
+      await gitExec(['config', 'diff.external', pwnCmd], repoPath);
+      await gitExec(['config', 'merge.evil.driver', pwnCmd], repoPath);
+
+      const result = await executeCodexFileRewindPlan(await plan(savepoint), {
+        createRollbackId: () => 'rb-rewind-isolated',
+      });
+      expect(result?.rollbackCommit).toBeTruthy();
+      expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('base\n');
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await compensateCodexFileRewindExecution(result, 'sess-1', {
+        createRollbackId: () => 'rb-rewind-comp-isolated',
+      });
+      expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('edited\n');
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const headBeforeFailClosed = await head();
+      await gitExec(['config', 'filter.evil=x.process', pwnCmd], repoPath);
+      await expect(
+        executeCodexFileRewindPlan(await plan(savepoint), {
+          createRollbackId: () => 'rb-rewind-failclosed',
+        }),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+
+      expect(await head()).toBe(headBeforeFailClosed);
+      expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('edited\n');
+      expect(await refExists('refs/xdt/pre-rollback/rb-rewind-failclosed')).toBe(false);
+      await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.skipIf(process.platform === 'win32')(
+    'disables post-checkout and reference-transaction hooks across file rewind, compensation, and conflict abort',
+    async () => {
+      const savepoint = await editedSavepoint('snapshot\n');
+      const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-hook-probe-'));
+      try {
+        const hooksDir = path.join(probeDir, 'hooks');
+        const postCheckoutFlag = path.join(probeDir, 'post-checkout.flag');
+        const refTxFlag = path.join(probeDir, 'reference-transaction.flag');
+        await fs.mkdir(hooksDir, { recursive: true });
+        await fs.writeFile(
+          path.join(hooksDir, 'post-checkout'),
+          `#!/bin/sh\nprintf 'post-checkout' > "${postCheckoutFlag}"\nexit 99\n`,
+          { mode: 0o755 },
+        );
+        await fs.writeFile(
+          path.join(hooksDir, 'reference-transaction'),
+          `#!/bin/sh\nprintf 'ref-tx' > "${refTxFlag}"\nexit 99\n`,
+          { mode: 0o755 },
+        );
+        await gitExec(['config', 'core.hooksPath', hooksDir], repoPath);
+
+        const result = await executeCodexFileRewindPlan(await plan(savepoint), {
+          createRollbackId: () => 'rb-rewind-hooks',
+        });
+        expect(result?.rollbackCommit).toBeTruthy();
+        expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('base\n');
+        await expect(fs.access(postCheckoutFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(refTxFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        await compensateCodexFileRewindExecution(result, 'sess-1', {
+          createRollbackId: () => 'rb-rewind-hooks-comp',
+        });
+        expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('snapshot\n');
+        await expect(fs.access(postCheckoutFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(refTxFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        await gitExec(['config', '--unset', 'core.hooksPath'], repoPath);
+        await commitFile('app.txt', 'user conflict\n', 'user conflict');
+        await gitExec(['config', 'core.hooksPath', hooksDir], repoPath);
+
+        await expect(
+          executeCodexFileRewindPlan(await plan(savepoint), {
+            createRollbackId: () => 'rb-rewind-hooks-conflict',
+          }),
+        ).rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
+        expect(await fs.readFile(path.join(repoPath, 'app.txt'), 'utf8')).toBe('user conflict\n');
+        expect(await refExists('refs/xdt/pre-rollback/rb-rewind-hooks-conflict')).toBe(false);
+        await expect(fs.access(postCheckoutFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(fs.access(refTxFlag)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await fs.rm(probeDir, { recursive: true, force: true });
+      }
+    },
+    REAL_GIT_TEST_TIMEOUT_MS,
+  );
 });

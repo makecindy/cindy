@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { createLogger } from '../logger';
-import { gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
+import { GitExecError, type GitExecResult } from '../worktree/gitExec';
 import { CodexFileRewindExecutionError } from './codexFileRewindExecutor';
 import type { CodexRewindPlan, CodexFileRestorePlan } from './codexFileRewindPlanner';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
@@ -17,6 +17,7 @@ import {
   type CreateShadowSavepointInput,
   type ShadowSavepointResult,
 } from './gitSnapshotService';
+import { isolatedGitExec } from './isolatedGitExec';
 import { resolveSnapshotGitPath } from './snapshotFileFilter';
 
 const log = createLogger('git-snapshot');
@@ -51,7 +52,7 @@ export interface CodexFileRestoreLockedRollbackHooks<T> {
 }
 
 const defaultDeps: CodexFileRestoreExecutorDeps = {
-  gitExec,
+  gitExec: isolatedGitExec,
   createRollbackId: randomUUID,
   createShadowSavepoint,
   createShadowMarker,
@@ -477,7 +478,12 @@ async function ensureNoActiveGitOperation(
   deps: CodexFileRestoreExecutorDeps,
 ): Promise<void> {
   for (const marker of BLOCKED_GIT_STATE_MARKERS) {
-    const markerPath = await resolveGitInternalPath(repoRoot, marker, deps);
+    let markerPath: string | null;
+    try {
+      markerPath = await resolveGitInternalPath(repoRoot, marker, deps);
+    } catch (err) {
+      throw toRewindGitFailed(err);
+    }
     if (markerPath && (await pathExists(markerPath))) {
       throw new CodexFileRewindExecutionError(
         'REWIND_GIT_FAILED',

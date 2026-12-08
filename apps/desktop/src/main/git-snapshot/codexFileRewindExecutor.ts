@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
-import { gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
+import { GitExecError, type GitExecResult } from '../worktree/gitExec';
 import { buildCommitMessage, type SnapshotMeta } from './snapshotTrailers';
 import { getHead } from './gitSnapshotService';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
+import { isolatedGitExec } from './isolatedGitExec';
 import type { CodexRewindPlan } from './codexFileRewindPlanner';
 
 export class CodexFileRewindExecutionError extends Error {
@@ -25,7 +25,7 @@ export interface CodexFileRewindLockedRollbackHooks<T> {
   onCompensationError?: (error: unknown, execution: CompletedCodexFileRewindExecutionResult) => void;
 }
 
-const defaultDeps: CodexFileRewindExecutorDeps = { gitExec, getHead, createRollbackId: randomUUID };
+const defaultDeps: CodexFileRewindExecutorDeps = { gitExec: isolatedGitExec, getHead, createRollbackId: randomUUID };
 const BLOCKED_GIT_STATE_MARKERS = ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'] as const;
 
 export async function executeCodexFileRewindPlan(plan: CodexRewindPlan, deps: Partial<CodexFileRewindExecutorDeps> = {}): Promise<CodexFileRewindExecutionResult | null> {
@@ -68,7 +68,11 @@ async function executeCodexFileRewindPlanLocked(plan: Extract<CodexRewindPlan, {
 
   if (await d.getHead(plan.repoRoot) !== plan.currentHead) throw new CodexFileRewindExecutionError('REWIND_GIT_FAILED', 'Git HEAD 已变化，已中止 Codex 文件 rewind');
   await ensureCleanWorktree(plan.repoRoot, d);
-  await d.gitExec(['update-ref', protectRef, 'HEAD'], plan.repoRoot);
+  try {
+    await d.gitExec(['update-ref', protectRef, 'HEAD'], plan.repoRoot);
+  } catch (err) {
+    throw toRewindGitFailed(err);
+  }
 
   const applied = await applyProtectedReverts(plan.repoRoot, protectRef, plan.revertCommitsNewestFirst, 'Codex 文件 rewind 遇到 Git 冲突，已中止，当前工作区未改变', d);
   const revertedCommits = plan.revertCommitsNewestFirst.filter((commit) => !applied.skippedCommits.includes(commit));
@@ -94,7 +98,11 @@ async function compensateCodexFileRewindExecutionLocked(execution: CompletedCode
   const protectRef = `refs/xdt/pre-undo-rollback/${rollbackId}`;
 
   await ensureCleanWorktree(execution.repoRoot, d);
-  await d.gitExec(['update-ref', protectRef, 'HEAD'], execution.repoRoot);
+  try {
+    await d.gitExec(['update-ref', protectRef, 'HEAD'], execution.repoRoot);
+  } catch (err) {
+    throw toRewindGitFailed(err);
+  }
   await applyProtectedReverts(execution.repoRoot, protectRef, [execution.rollbackCommit], 'Codex 文件 rewind 补偿遇到 Git 冲突，已中止', d);
   if (!(await hasStagedChanges(execution.repoRoot, d))) { await abortAndDeleteProtectRef(execution.repoRoot, protectRef, d); return; }
 
@@ -128,17 +136,8 @@ async function applyRevertsNoCommit(repoRoot: string, commitsNewestFirst: readon
 }
 
 async function commitXdtRewind(repoRoot: string, label: string, meta: SnapshotMeta, deps: CodexFileRewindExecutorDeps): Promise<string> {
-  await withDisabledHooks((hooksPath) => deps.gitExec(['-c', `core.hooksPath=${toGitConfigPath(hooksPath)}`, 'commit', '--no-verify', '--no-gpg-sign', '-m', buildCommitMessage(label, meta)], repoRoot));
+  await deps.gitExec(['commit', '--no-verify', '--no-gpg-sign', '-m', buildCommitMessage(label, meta)], repoRoot);
   return deps.getHead(repoRoot);
-}
-
-async function withDisabledHooks<T>(fn: (hooksPath: string) => Promise<T>): Promise<T> {
-  const hooksPath = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-hooks-'));
-  try { return await fn(hooksPath); } finally { await fs.rm(hooksPath, { recursive: true, force: true }); }
-}
-
-function toGitConfigPath(filePath: string): string {
-  return filePath.replace(/\\/g, '/');
 }
 
 async function commitProtectedRewind(repoRoot: string, label: string, meta: SnapshotMeta, protectRef: string, deps: CodexFileRewindExecutorDeps): Promise<string> {
