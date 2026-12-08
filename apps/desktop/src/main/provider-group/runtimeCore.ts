@@ -1,10 +1,11 @@
+import { pluginGroupDirectoryPorts, type PluginGroupLocalPorts } from './pluginGroupRuntime.js';
 import { createLocalAgentLoadRegistry } from '../local-agent/load.js';
 import { REMOTE_AGENT_CHANNEL, parseRemoteAgentCaps } from '@cindy/device-link';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { isMobilePlatform } from '../device-link/controllerPlatform.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog.js';
-import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
+import { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINES_PUSH, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import type { ProviderGroupBinding } from './bindings.js';
 import type { ProviderGroupPersistedCooling } from './cooling.js';
 import { createProviderGroupDirectory, type ProviderGroupDirectory, type ProviderGroupDirectoryDeps } from './directory.js';
@@ -39,6 +40,7 @@ export interface ProviderGroupRuntimePorts {
   getReceivedShares: ReceivedShares['getReceivedShares'];
   providerShareAccessEpoch: ReceivedShares['providerShareAccessEpoch'];
   listLocalProviders(): Promise<ProviderView[]>;
+  pluginGroups: PluginGroupLocalPorts | null;
   localDeviceName(): string;
   localAppVersion(): string;
   listDevices: ProviderGroupDirectoryDeps['listDevices'];
@@ -111,7 +113,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       });
       ports.onRemotePushChannel((deviceId, channel, payload) => {
         if (current?.owner !== ports.ownerKey()) return;
-        if (channel === DEVICE_LINK_PUSH.ACCESS_REVOKED || isModelCatalogSourceChange(channel)) {
+        if (channel === DEVICE_LINK_PUSH.ACCESS_REVOKED || channel === PLUGIN_ENGINES_PUSH.CHANGED || isModelCatalogSourceChange(channel)) {
           current.directory.invalidate(deviceId);
           return;
         }
@@ -294,6 +296,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
     };
     const directory = createProviderGroupDirectory({
       listLocalProviders: async () => rememberPools('', await ports.listLocalProviders()),
+      pluginGroups: pluginGroupDirectoryPorts(ports, isCurrent),
       localDeviceName: () => ports.localDeviceName(),
       localAppVersion: () => ports.localAppVersion(),
       listDevices: () => ports.listDevices(),
@@ -441,7 +444,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
 
   const directoryFacade: ProviderGroupDirectory = {
     resolveMembers: (providerId, config, options) => runtimeForActiveOwner().directory.resolveMembers(providerId, config, options),
-    listCandidates: (providerId, config) => runtimeForActiveOwner().directory.listCandidates(providerId, config),
+    listCandidates: (providerId, config, options) => runtimeForActiveOwner().directory.listCandidates(providerId, config, options),
     readDeviceCatalog: (agentDeviceId) => runtimeForActiveOwner().directory.readDeviceCatalog(agentDeviceId),
     readDeviceCatalogState: (agentDeviceId) => runtimeForActiveOwner().directory.readDeviceCatalogState!(agentDeviceId),
     probe: (agentDeviceId, providerId, options) => runtimeForActiveOwner().directory.probe(agentDeviceId, providerId, options),

@@ -25,6 +25,7 @@ export interface HostProviderGroupRuntimeDeps {
   isBoundaryPending(): boolean;
   deviceLink(): HostGroupDeviceLink | null;
   listLocalProviders(): Promise<ProviderView[]>;
+  pluginGroups: ProviderGroupRuntimePorts['pluginGroups'];
   localDeviceName(): string;
   localAppVersion(): string;
   deviceLinkEndpoint(): string | undefined;
@@ -116,6 +117,7 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
     getReceivedShares: options => deps.receivedShares?.list(options) ?? [],
     providerShareAccessEpoch: shareId => deps.receivedShares?.accessEpoch(shareId) ?? 0,
     listLocalProviders: deps.listLocalProviders,
+    pluginGroups: deps.pluginGroups,
     localDeviceName: deps.localDeviceName,
     localAppVersion: deps.localAppVersion,
     listDevices: async () => {

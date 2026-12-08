@@ -1,3 +1,6 @@
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
+import { createPluginGroupDirectory, unsupportedPluginGroupDirectory, type PluginGroupDirectoryPorts } from './pluginGroupDirectory.js';
+import type { PluginGroupQuotaFacts } from './pluginGroupRoutingFacts.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { readProviderRunningTurns, readProviderShareGuestRunning, type ProviderMetadataContinuity, type ProviderShareReceived } from '@cindy/device-link';
 import { resolveRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.js';
@@ -13,6 +16,7 @@ import {
   type ProviderGroupConfig,
   type ProviderGroupMember,
   type ProviderGroupUnavailableReason,
+  type PluginGroupUnavailableReason,
 } from '../../shared/providerGroup.js';
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage.js';
@@ -23,6 +27,7 @@ import type { ProviderGroupCodexUsageSnapshot, ProviderGroupShareQuotaSnapshot, 
 
 export interface ProviderGroupDirectoryDeps {
   listLocalProviders(): Promise<ProviderView[]>;
+  pluginGroups?: Pick<PluginGroupDirectoryPorts, 'listLocalEngines' | 'readRemoteEngines' | 'readCaps' | 'readQuota' | 'captureScope' | 'captureLink'>;
   localDeviceName(): string;
   localAppVersion?(): string;
   listDevices(): Promise<readonly DeviceLinkDeviceView[]>;
@@ -61,7 +66,10 @@ export interface ResolvedProviderGroupMember {
   appVersion?: string;
   state: ResolvedMemberState;
   reason?: ProviderGroupUnavailableReason;
+  pluginGroupReason?: PluginGroupUnavailableReason;
   view?: ProviderView;
+  pluginEngine?: PluginEngineView;
+  pluginQuota?: PluginGroupQuotaFacts;
   reportedRunning?: number;
   providerContinuity?: ProviderMetadataContinuity;
   claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
@@ -99,7 +107,7 @@ export interface ProviderGroupDirectory {
     config: ProviderGroupConfig,
     options?: ResolveMembersOptions,
   ): Promise<ResolvedProviderGroupMember[]>;
-  listCandidates(providerId: string, config: ProviderGroupConfig | null): Promise<ProviderGroupCandidate[]>;
+  listCandidates(providerId: string, config: ProviderGroupConfig | null, options?: { fresh?: true }): Promise<ProviderGroupCandidate[]>;
   readDeviceCatalog(agentDeviceId: string): Promise<ProviderView[]>;
   readDeviceCatalogState?(agentDeviceId: string): Promise<ProviderGroupCatalogRead>;
   probe(
@@ -188,6 +196,11 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     return device.online && device.remoteControlEnabled && device.controlEnabled && !device.isSelf
       && !deps.isMobilePlatform(device.platform);
   }
+
+  const pluginGroups = deps.pluginGroups ? createPluginGroupDirectory({
+    ...deps.pluginGroups, now: deps.now, localName: deps.localDeviceName,
+    localVersion: () => deps.localAppVersion?.(), isControllable,
+  }) : null;
 
   async function localGroupProvider(providerId: string): Promise<ProviderView | null> {
     const views = await deps.listLocalProviders();
@@ -345,6 +358,15 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
 
   return {
     async resolveMembers(_providerId, config, options) {
+      if (isPluginGroupProviderId(_providerId)) {
+        if (!pluginGroups) return unsupportedPluginGroupDirectory();
+        if (options?.fresh) {
+          devices = null;
+          for (const member of config.members) if (member.agentDeviceId) pluginGroups.invalidate(member.agentDeviceId);
+        }
+        const peers = config.members.some(member => member.kind === 'device') ? await readDevices().catch(() => []) : [];
+        return pluginGroups.resolve(_providerId, config, peers, options?.skipUsage === true);
+      }
       if (options?.fresh) {
         devices = null;
         for (const member of config.members) deps.invalidateUsage?.({
@@ -397,7 +419,12 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
       return Number.isFinite(lastSeen) ? Math.max(0, deps.now() - lastSeen) : null;
     },
 
-    async listCandidates(providerId, config) {
+    async listCandidates(providerId, config, options) {
+      if (isPluginGroupProviderId(providerId)) {
+        if (!pluginGroups) return unsupportedPluginGroupDirectory();
+        if (options?.fresh) { devices = null; pluginGroups.invalidate(); }
+        return pluginGroups.candidates(providerId, config, await readDevices().catch(() => []), options?.fresh === true);
+      }
       const isCurrent = deps.captureCandidateScope?.() ?? (() => true);
       const local = await localGroupProvider(providerId);
       if (!local || !isCurrent()) return [];
@@ -562,6 +589,7 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     },
 
     invalidate(agentDeviceId, options) {
+      pluginGroups?.invalidate(agentDeviceId);
       deps.invalidateUsage?.({ ...options, agentDeviceId });
       if (agentDeviceId === undefined) {
         catalogs.clear();
