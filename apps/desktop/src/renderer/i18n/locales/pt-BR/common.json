@@ -14492,6 +14492,9 @@
           "myProfile": "Meu perfil neste grupo",
           "groupAvatar": "Alterar avatar do grupo",
           "groupAvatarHint": "Exibido apenas neste grupo. Sua conta e os outros grupos não serão alterados. Redefina para usar o avatar da sua conta.",
+          "groupPicture": "Foto do grupo",
+          "changeGroupPicture": "Alterar foto do grupo",
+          "groupPictureHint": "Todos no grupo veem. Redefina para mostrar os avatares dos membros.",
           "editProfile": "Editar nome e foto",
           "nickname": "Meu nome neste grupo",
           "nicknameHint": "Exibido apenas aqui. Deixe em branco para usar o nome do seu perfil.",
@@ -20244,6 +20247,7 @@
       "taskInfo": {
         "harness": "Ícone do harness",
         "project": "Ícone do projeto",
+        "projectPinnedHint": "Sempre visível em Fixados",
         "projectName": "Nome do projeto",
         "automation": "Ícone de automação",
         "teammate": "Avatar do amigo",
@@ -21326,6 +21330,7 @@
     }
   },
   "effortLevels": {
+    "unknown": "Desconhecido",
     "off": "Desativado",
     "minimal": "Mínimo",
     "low": "Baixo",
@@ -26751,6 +26756,7 @@
     "refresh": "Atualizar cota"
   },
   "subscriptionAccounts": {
+    "refreshUsage": "Atualizar cota restante",
     "managementUnavailable": "Não é possível gerenciar contas de assinatura nesta janela.",
     "pluginLoginTimeout": "O tempo para fazer login acabou. Tente novamente.",
     "pluginLoginBusy": "Já há um login em andamento. Aguarde a conclusão.",

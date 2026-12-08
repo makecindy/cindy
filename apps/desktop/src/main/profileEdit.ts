@@ -314,7 +314,7 @@ export async function updateProfile(
     nextAvatarUrl = null;
   }
 
-  if (!forcePatch && nextDisplayName === undefined && nextAvatarUrl === undefined) {
+  if (nextDisplayName === undefined && nextAvatarUrl === undefined) {
     return { ok: true };
   }
   requireSameAccount(deps, accountScope);

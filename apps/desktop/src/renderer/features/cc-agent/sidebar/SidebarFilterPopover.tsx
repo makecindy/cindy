@@ -1178,6 +1178,7 @@ export function SidebarFilterPopover({
                     checked={taskInfoFields.includes(option.value)}
                     onToggle={() => toggleTaskInfoField(option.value)}
                     Icon={option.Icon}
+                    tip={option.value === 'project' ? t('ccAgent.sidebar.taskInfo.projectPinnedHint') : undefined}
                   />
                 ))}
                 <DropdownMenuSeparator />
