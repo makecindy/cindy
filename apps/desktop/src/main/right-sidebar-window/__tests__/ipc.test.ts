@@ -698,6 +698,88 @@ describe('right-sidebar-window IPC', () => {
     expect(() => setDetached({ sender: sidebarWebContents }, true, handoff)).toThrow(/main window/);
   });
 
+  it('validates pluginFilePreviews in tab handoff and rejects mismatched inputs or invalid scope/session pairs', () => {
+    const controller = makeController();
+    const sidebarWebContents = { id: 3 };
+    controller.getState.mockReturnValue({ detached: true, lastOpen: true, open: true });
+    controller.getSidebarWebContents.mockReturnValue(sidebarWebContents);
+    registerController(controller);
+    const handlers = (
+      ipcMain as unknown as {
+        __handlers: Map<string, (e: unknown, p: unknown, h?: unknown) => unknown>;
+      }
+    ).__handlers;
+    const setDetached = handlers.get(MAKER_INVOKE.RSB_WINDOW_SET_DETACHED);
+    if (!setDetached) throw new Error('RSB_WINDOW_SET_DETACHED handler not registered');
+    const fileOpenerAuth = {
+      filePath: '/repo/docs/spec.docx',
+      workingDir: '/repo',
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 2 },
+      approvalToken: 'approved:v1',
+      prefRevision: 4,
+    };
+    const validHandoff = {
+      snapshots: [],
+      pluginFilePreviews: [
+        {
+          sessionId: 's1',
+          instanceId: 'sim',
+          resourceViewId: 'board',
+          scope: 'task' as const,
+          resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+          fileOpenerAuth,
+        },
+        {
+          sessionId: null,
+          instanceId: 'sim',
+          resourceViewId: 'viewer',
+          scope: 'global' as const,
+          resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+          fileOpenerAuth,
+        },
+      ],
+    };
+
+    setDetached({ sender: sidebarWebContents }, false, validHandoff);
+    expect(controller.setDetached).toHaveBeenCalledWith(false, validHandoff);
+
+    expect(() =>
+      setDetached({ sender: sidebarWebContents }, false, {
+        snapshots: [],
+        pluginFilePreviews: [
+          {
+            ...validHandoff.pluginFilePreviews[0],
+            resourceInput: { path: 'docs/spec.docx', filePath: '/etc/passwd' },
+          },
+        ],
+      }),
+    ).toThrow(/authorized filePath/);
+
+    expect(() =>
+      setDetached({ sender: sidebarWebContents }, false, {
+        snapshots: [],
+        pluginFilePreviews: [
+          {
+            ...validHandoff.pluginFilePreviews[0],
+            sessionId: null,
+          },
+        ],
+      }),
+    ).toThrow(/sessionId/);
+
+    expect(() =>
+      setDetached({ sender: sidebarWebContents }, false, {
+        snapshots: [],
+        pluginFilePreviews: [
+          {
+            ...validHandoff.pluginFilePreviews[1],
+            sessionId: 's1',
+          },
+        ],
+      }),
+    ).toThrow(/sessionId/);
+  });
+
   it('requires an explicit allowOpen boolean in the IPC envelope', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);

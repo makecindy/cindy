@@ -169,4 +169,93 @@ describe('mergeSidebarWindowBack', () => {
       }),
     ).toBeNull();
   });
+
+  it('forwards ephemeral pluginFilePreviews and clears local entries on whole-sidebar merge even when snapshot is null', async () => {
+    mocks.getTabSnapshot.mockReturnValue(null);
+    const fileOpenerAuth = {
+      filePath: '/repo/docs/spec.docx',
+      workingDir: '/repo',
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      approvalToken: 'approved:v1',
+    };
+    setEphemeralPluginResourceInput(
+      taskPluginResourceKey('session-1', 'org:sim', 'board'),
+      'org:sim',
+      { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      'approved:v1',
+      fileOpenerAuth,
+    );
+    setEphemeralPluginResourceInput(
+      globalPluginResourceKey('org:sim', 'viewer'),
+      'org:sim',
+      { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      'approved:v1',
+      fileOpenerAuth,
+    );
+
+    await mergeSidebarWindowBack('session-1');
+
+    expect(setDetached).toHaveBeenCalledWith(false, {
+      snapshots: [],
+      pluginFilePreviews: [
+        {
+          sessionId: 'session-1',
+          instanceId: 'org:sim',
+          resourceViewId: 'board',
+          scope: 'task',
+          resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+          fileOpenerAuth,
+        },
+        {
+          sessionId: null,
+          instanceId: 'org:sim',
+          resourceViewId: 'viewer',
+          scope: 'global',
+          resourceInput: { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+          fileOpenerAuth,
+        },
+      ],
+    });
+    expect(
+      readEphemeralPluginFilePreviewPayload({
+        sessionId: 'session-1',
+        instanceId: 'org:sim',
+        resourceViewId: 'board',
+      }),
+    ).toBeNull();
+    expect(
+      readEphemeralPluginFilePreviewPayload({
+        sessionId: null,
+        instanceId: 'org:sim',
+        resourceViewId: 'viewer',
+      }),
+    ).toBeNull();
+  });
+
+  it('preserves local ephemeral pluginFilePreviews when whole-sidebar merge fails', async () => {
+    mocks.getTabSnapshot.mockReturnValue(null);
+    setDetached.mockRejectedValueOnce(new Error('merge failed'));
+    const fileOpenerAuth = {
+      filePath: '/repo/docs/spec.docx',
+      workingDir: '/repo',
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
+      approvalToken: 'approved:v1',
+    };
+    setEphemeralPluginResourceInput(
+      taskPluginResourceKey('session-1', 'sim', 'board'),
+      'sim',
+      { path: 'docs/spec.docx', filePath: '/repo/docs/spec.docx' },
+      'approved:v1',
+      fileOpenerAuth,
+    );
+
+    await expect(mergeSidebarWindowBack('session-1')).rejects.toThrow('merge failed');
+    expect(
+      readEphemeralPluginFilePreviewPayload({
+        sessionId: 'session-1',
+        instanceId: 'sim',
+        resourceViewId: 'board',
+      }),
+    ).not.toBeNull();
+  });
 });

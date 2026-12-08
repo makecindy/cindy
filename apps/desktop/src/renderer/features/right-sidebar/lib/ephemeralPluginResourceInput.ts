@@ -13,7 +13,10 @@ import {
   type PluginFileOpenerChangedPayload,
 } from '../../../../shared/ghost';
 import type { DataOwnerPushStamp } from '../../../../shared/dataOwnerPush';
-import type { RsbPluginFileOpenerAuth } from '../../../../shared/rightSidebarWindow';
+import type {
+  RsbPluginFileOpenerAuth,
+  RsbWindowPluginFilePreviewHandoff,
+} from '../../../../shared/rightSidebarWindow';
 import type { SidebarTabPluginFilePreviewPayload } from '../../../../shared/sidebarTabWindow';
 import { absoluteToWorkdirRelative } from './lastTurnChangedFiles';
 
@@ -177,6 +180,59 @@ export function setEphemeralPluginResourceInput(
   notify();
 }
 
+function parseEphemeralPluginResourceTarget(
+  key: string,
+  instanceId: string,
+): { scope: 'global' | 'task'; sessionId: string | null; resourceViewId: string } | null {
+  const globalPrefix = `global:${instanceId}:`;
+  if (key.startsWith(globalPrefix)) {
+    const resourceViewId = key.slice(globalPrefix.length);
+    if (!resourceViewId || resourceViewId.includes(':')) return null;
+    return { scope: 'global', sessionId: null, resourceViewId };
+  }
+  if (!key.startsWith('task:')) return null;
+  const lastColon = key.lastIndexOf(':');
+  if (lastColon <= 'task:'.length) return null;
+  const resourceViewId = key.slice(lastColon + 1);
+  if (!resourceViewId || resourceViewId.includes(':')) return null;
+  const beforeView = key.slice(0, lastColon);
+  const instanceSuffix = `:${instanceId}`;
+  if (!beforeView.endsWith(instanceSuffix)) return null;
+  const sessionId = beforeView.slice('task:'.length, beforeView.length - instanceSuffix.length);
+  if (!sessionId) return null;
+  return { scope: 'task', sessionId, resourceViewId };
+}
+
+function buildValidatedPreviewPayload(
+  entry: EphemeralPluginResourceEntry,
+  scope: 'global' | 'task',
+  resourceViewId: string,
+): SidebarTabPluginFilePreviewPayload | null {
+  if (!entry.fileOpenerAuth) return null;
+  if (!isDataOwnerGenerationCurrent(entry.ownerGeneration)) return null;
+  if (isEntryRevokedByPreference(entry)) return null;
+  if (entry.fileOpenerAuth.approvalToken !== entry.approvalToken) return null;
+  if (
+    !matchesAuthorizedPluginFilePreviewInput(
+      entry.input,
+      entry.fileOpenerAuth.filePath,
+      entry.fileOpenerAuth.workingDir,
+    )
+  ) {
+    return null;
+  }
+  return {
+    instanceId: entry.instanceId,
+    resourceViewId,
+    scope,
+    resourceInput: buildAuthorizedPluginFilePreviewInput(
+      entry.fileOpenerAuth.filePath,
+      entry.fileOpenerAuth.workingDir,
+    ),
+    fileOpenerAuth: entry.fileOpenerAuth,
+  };
+}
+
 export function readEphemeralPluginFilePreviewPayload(params: {
   sessionId: string | null;
   instanceId: string;
@@ -191,29 +247,27 @@ export function readEphemeralPluginFilePreviewPayload(params: {
       ? taskPluginResourceKey(sessionId!, instanceId, resourceViewId)
       : globalPluginResourceKey(instanceId, resourceViewId);
   const entry = entries.get(key);
-  if (!entry || entry.instanceId !== instanceId || !entry.fileOpenerAuth) return null;
-  if (!isDataOwnerGenerationCurrent(entry.ownerGeneration)) return null;
-  if (isEntryRevokedByPreference(entry)) return null;
-  if (entry.fileOpenerAuth.approvalToken !== entry.approvalToken) return null;
-  if (
-    !matchesAuthorizedPluginFilePreviewInput(
-      entry.input,
-      entry.fileOpenerAuth.filePath,
-      entry.fileOpenerAuth.workingDir,
-    )
-  ) {
-    return null;
+  if (!entry || entry.instanceId !== instanceId) return null;
+  return buildValidatedPreviewPayload(entry, scope, resourceViewId);
+}
+
+export function listEphemeralPluginFilePreviewHandoffs(
+  maxItems = 20,
+): RsbWindowPluginFilePreviewHandoff[] {
+  ensureFileOpenerPushSubscribed();
+  const results: RsbWindowPluginFilePreviewHandoff[] = [];
+  for (const [key, entry] of entries) {
+    if (results.length >= maxItems) break;
+    const target = parseEphemeralPluginResourceTarget(key, entry.instanceId);
+    if (!target) continue;
+    const payload = buildValidatedPreviewPayload(entry, target.scope, target.resourceViewId);
+    if (!payload) continue;
+    results.push({
+      sessionId: target.sessionId,
+      ...payload,
+    });
   }
-  return {
-    instanceId,
-    resourceViewId,
-    scope,
-    resourceInput: buildAuthorizedPluginFilePreviewInput(
-      entry.fileOpenerAuth.filePath,
-      entry.fileOpenerAuth.workingDir,
-    ),
-    fileOpenerAuth: entry.fileOpenerAuth,
-  };
+  return results;
 }
 
 export function clearEphemeralPluginResourceInput(key: string): void {

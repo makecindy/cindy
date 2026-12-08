@@ -9,6 +9,11 @@ import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLin
 import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
+import {
+  globalPluginResourceKey,
+  taskPluginResourceKey,
+} from '@/features/right-sidebar/lib/ephemeralPluginResourceInput';
+import { applyPoppedOutPluginFilePreview } from '@/features/right-sidebar/lib/openPluginFilePreview';
 import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
@@ -77,6 +82,29 @@ export function SidebarWindowLayout() {
     });
     const offTabHandoff = window.electronAPI.rightSidebarWindow.onTabHandoff((handoff) => {
       for (const snapshot of handoff.snapshots) importTabSnapshot(snapshot);
+      for (const preview of handoff.pluginFilePreviews ?? []) {
+        const handoffKey =
+          preview.scope === 'task' && preview.sessionId
+            ? taskPluginResourceKey(preview.sessionId, preview.instanceId, preview.resourceViewId)
+            : globalPluginResourceKey(preview.instanceId, preview.resourceViewId);
+        void applyPoppedOutPluginFilePreview({
+          tabId: `rsb-handoff:${handoffKey}`,
+          sessionId: preview.scope === 'task' ? preview.sessionId : null,
+          payload: {
+            instanceId: preview.instanceId,
+            resourceViewId: preview.resourceViewId,
+            scope: preview.scope,
+            resourceInput: preview.resourceInput,
+            fileOpenerAuth: preview.fileOpenerAuth,
+          },
+        }).catch((err) => {
+          log.warn('apply detached sidebar plugin file preview failed', {
+            instanceId: preview.instanceId,
+            resourceViewId: preview.resourceViewId,
+            err,
+          });
+        });
+      }
     });
     const sidebar = window.electronAPI.rightSidebarWindow;
     const offYield = sidebar.onYieldToSecondaryWindow?.((payload) => {

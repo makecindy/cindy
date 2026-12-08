@@ -5,6 +5,7 @@ import { browserWebviewPool } from './browserWebviewPool';
 import {
   clearEphemeralPluginResourceInput,
   globalPluginResourceKey,
+  listEphemeralPluginFilePreviewHandoffs,
   readEphemeralPluginFilePreviewPayload,
   taskPluginResourceKey,
 } from './ephemeralPluginResourceInput';
@@ -73,6 +74,20 @@ export async function mergeSidebarWindowBack(
     return;
   }
   const snapshot = getTabSnapshot(sessionId);
-  const handoff = snapshot ? { snapshots: [snapshot] } : undefined;
+  const pluginFilePreviews = listEphemeralPluginFilePreviewHandoffs();
+  const handoff =
+    snapshot || pluginFilePreviews.length > 0
+      ? {
+          snapshots: snapshot ? [snapshot] : [],
+          ...(pluginFilePreviews.length > 0 ? { pluginFilePreviews } : {}),
+        }
+      : undefined;
   await window.electronAPI.rightSidebarWindow.setDetached(false, handoff);
+  for (const preview of pluginFilePreviews) {
+    clearEphemeralPluginResourceInput(
+      preview.scope === 'task' && preview.sessionId
+        ? taskPluginResourceKey(preview.sessionId, preview.instanceId, preview.resourceViewId)
+        : globalPluginResourceKey(preview.instanceId, preview.resourceViewId),
+    );
+  }
 }

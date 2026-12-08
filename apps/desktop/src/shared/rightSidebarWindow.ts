@@ -120,8 +120,18 @@ export interface RsbWindowTabSnapshot {
   persistable: boolean;
 }
 
+export interface RsbWindowPluginFilePreviewHandoff {
+  sessionId: string | null;
+  instanceId: string;
+  resourceViewId: string;
+  scope: 'global' | 'task';
+  resourceInput: Record<string, unknown>;
+  fileOpenerAuth: RsbPluginFileOpenerAuth;
+}
+
 export interface RsbWindowTabHandoff {
   snapshots: RsbWindowTabSnapshot[];
+  pluginFilePreviews?: RsbWindowPluginFilePreviewHandoff[];
 }
 
 export const RSB_WINDOW_RENDERER_READY_CHANNEL = 'rsb-window:renderer-ready';

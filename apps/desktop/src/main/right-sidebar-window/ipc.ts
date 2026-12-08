@@ -18,6 +18,7 @@ import {
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
   RSB_WINDOW_REFRESH_CONTEXT_CHANNEL,
   RSB_WINDOW_RENDERER_READY_CHANNEL,
+  type RsbWindowPluginFilePreviewHandoff,
   type RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import { parseConversationSearchJump } from '../../shared/conversationSearchJump.js';
@@ -468,7 +469,71 @@ function parseTabHandoff(raw: unknown): RsbWindowTabHandoff | undefined {
     });
     return { sessionId, tabs, activeTabId, persistable: false };
   });
-  return { snapshots };
+  const pluginFilePreviews = parseTabHandoffPluginFilePreviews(root.pluginFilePreviews);
+  return {
+    snapshots,
+    ...(pluginFilePreviews && pluginFilePreviews.length > 0 ? { pluginFilePreviews } : {}),
+  };
+}
+
+function parseTabHandoffPluginFilePreviews(
+  raw: unknown,
+): RsbWindowPluginFilePreviewHandoff[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > MAX_HANDOFF_TABS) {
+    throwIpcError('INVALID_PARAMS', 'tab handoff pluginFilePreviews must be an array');
+  }
+  return raw.map((rawItem, index) => {
+    const item = requireObject(rawItem, `tab handoff pluginFilePreviews[${index}]`);
+    const scope = requireEnum(item.scope, ['global', 'task'] as const, 'pluginFilePreview.scope');
+    let sessionId: string | null = null;
+    if (scope === 'task') {
+      if (
+        typeof item.sessionId !== 'string' ||
+        item.sessionId.length === 0 ||
+        item.sessionId.length > MAX_CONTEXT_SESSION_ID_LENGTH
+      ) {
+        throwIpcError('INVALID_PARAMS', 'task pluginFilePreview requires a valid sessionId');
+      }
+      sessionId = item.sessionId;
+    } else if (item.sessionId !== null && item.sessionId !== undefined) {
+      throwIpcError('INVALID_PARAMS', 'global pluginFilePreview must not include sessionId');
+    }
+    if (typeof item.instanceId !== 'string' || !item.instanceId || item.instanceId.length > 256) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin instance in tab handoff');
+    }
+    if (
+      typeof item.resourceViewId !== 'string' ||
+      !/^[a-z][a-z0-9_-]{0,63}$/.test(item.resourceViewId)
+    ) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin resource view in tab handoff');
+    }
+    if (item.fileOpenerAuth === undefined) {
+      throwIpcError('INVALID_PARAMS', 'tab handoff pluginFilePreview requires fileOpenerAuth');
+    }
+    const fileOpenerAuth = parsePluginFileOpenerAuth(item.fileOpenerAuth);
+    if (!fileOpenerAuth) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin file opener authorization context');
+    }
+    if (
+      !item.resourceInput ||
+      typeof item.resourceInput !== 'object' ||
+      Array.isArray(item.resourceInput) ||
+      Buffer.byteLength(JSON.stringify(item.resourceInput), 'utf8') > MAX_STATE_JSON_BYTES
+    ) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin resource input in tab handoff');
+    }
+    const resourceInput = item.resourceInput as Record<string, unknown>;
+    assertFileOpenerInputMatchesAuth(resourceInput, fileOpenerAuth.filePath);
+    return {
+      sessionId,
+      instanceId: item.instanceId,
+      resourceViewId: item.resourceViewId,
+      scope,
+      resourceInput,
+      fileOpenerAuth,
+    };
+  });
 }
 
 export function registerRsbWindowIpc(opts: {

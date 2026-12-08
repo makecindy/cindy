@@ -1049,6 +1049,29 @@ export function MainLayout() {
     if (isSecondaryWindow()) return;
     return window.electronAPI.rightSidebarWindow.onTabHandoff((handoff) => {
       for (const snapshot of handoff.snapshots) importTabSnapshot(snapshot);
+      for (const preview of handoff.pluginFilePreviews ?? []) {
+        const handoffKey =
+          preview.scope === 'task' && preview.sessionId
+            ? taskPluginResourceKey(preview.sessionId, preview.instanceId, preview.resourceViewId)
+            : globalPluginResourceKey(preview.instanceId, preview.resourceViewId);
+        void applyPoppedOutPluginFilePreview({
+          tabId: `rsb-handoff:${handoffKey}`,
+          sessionId: preview.scope === 'task' ? preview.sessionId : null,
+          payload: {
+            instanceId: preview.instanceId,
+            resourceViewId: preview.resourceViewId,
+            scope: preview.scope,
+            resourceInput: preview.resourceInput,
+            fileOpenerAuth: preview.fileOpenerAuth,
+          },
+        }).catch((err) => {
+          applicationMenuLog.warn('apply merged sidebar plugin file preview failed', {
+            instanceId: preview.instanceId,
+            resourceViewId: preview.resourceViewId,
+            err,
+          });
+        });
+      }
     });
   }, []);
 
