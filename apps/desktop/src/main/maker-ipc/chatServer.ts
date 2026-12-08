@@ -3232,6 +3232,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         const room = await groupRoom(i.groupId);
         if (!selfId) await ensureRegistered();
         const invalidateMessage = (messageId: string, threadRootId: string | null | undefined, deleted: boolean) => {
+          failureSourceCache.delete(`${room}\0${messageId}`);
           threads.invalidate(room, messageId);
           backfilledThreadMessages.get(room)?.delete(messageId);
           mentionThreadMessages.get(room)?.delete(messageId);
@@ -4099,7 +4100,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         const parsed = id.safeParse(roomId);
         if (parsed.success) {
           const resolvedRoom = await groupRoom(parsed.data).catch(() => undefined);
-          if (resolvedRoom) cancelRoomPendingEditReruns(resolvedRoom);
+          if (resolvedRoom) {
+            const inFlight = Array.from(pendingEditReruns.values())
+              .filter(entry => entry.room === resolvedRoom && entry.inFlightContinue)
+              .map(entry => entry.inFlightContinue!);
+            cancelRoomPendingEditReruns(resolvedRoom);
+            if (inFlight.length > 0) await Promise.all(inFlight);
+          }
         }
       }
       return executionCore.stopRound(roomId, scopeInput);
@@ -4126,7 +4133,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const preExistingOpIds = resolvedRoom
         ? new Set(
           Array.from(pendingEditReruns.values())
-            .filter(entry => entry.room === resolvedRoom)
+            .filter(entry => entry.room === resolvedRoom && entry.patchInFlight !== true)
             .map(entry => entry.continueOpId),
         )
         : null;

@@ -1080,10 +1080,14 @@ describe('server group feature parity', () => {
     });
     await vi.waitFor(() => expect(releaseRefresh).not.toBeNull());
     expect(continueOps).toHaveLength(12);
-    const stopDuringRefresh = await service.stopRound(roomId);
-    expect(stopDuringRefresh).toEqual({ ok: true });
+    const stopDuringRefreshPromise = service.stopRound(roomId);
+    await Promise.resolve();
     releaseRefresh!(true);
-    const authRetryEdit = await authRetryEditPromise;
+    const [stopDuringRefresh, authRetryEdit] = await Promise.all([
+      stopDuringRefreshPromise,
+      authRetryEditPromise,
+    ]);
+    expect(stopDuringRefresh).toEqual({ ok: true });
     expect(authRetryEdit).toEqual({ ok: true, revision: 23, rerun: 'skipped' });
     expect(continueOps).toHaveLength(12);
 
@@ -1168,6 +1172,41 @@ describe('server group feature parity', () => {
     const stopOnlyDelayedPatch = await stopOnlyDelayedPatchPromise;
     expect(stopOnlyDelayedPatch).toEqual({ ok: true, revision: 30 });
     expect(continueOps).toHaveLength(17);
+
+    releaseHeldContinue = null;
+    executionStatus = 'running';
+    holdNextContinue = 'ok_running';
+    const continueBeforeStopPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v31 continue on wire when stop pressed', expectedRevision: 30, clientId: 'edit-stop-waits-continue-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldContinue).not.toBeNull());
+    expect(executionStatus).toBe('cancelled');
+    const stopWaitingForContinuePromise = service.stopRound(roomId);
+    await Promise.resolve();
+    releaseHeldContinue!();
+    const [continueBeforeStop, stopWaitingForContinue] = await Promise.all([
+      continueBeforeStopPromise,
+      stopWaitingForContinuePromise,
+    ]);
+    expect(continueBeforeStop).toEqual({ ok: true, revision: 31, rerun: 'restarted' });
+    expect(stopWaitingForContinue).toEqual({ ok: true });
+    expect(executionStatus).toBe('stopping');
+    expect(continueOps).toHaveLength(18);
+
+    releaseHeldPatch = null;
+    executionStatus = 'running';
+    holdNextPatch = true;
+    const delayedPatchDuringManualContinuePromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v32 delayed patch survives manual continue', expectedRevision: 31, clientId: 'edit-patch-survives-manual-continue-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
+    const manualContinueBeforePatch = await service.continueRound(roomId);
+    expect(manualContinueBeforePatch).toEqual({ ok: true });
+    expect(continueOps).toHaveLength(19);
+    releaseHeldPatch!();
+    const delayedPatchDuringManualContinue = await delayedPatchDuringManualContinuePromise;
+    expect(delayedPatchDuringManualContinue).toEqual({ ok: true, revision: 32, rerun: 'restarted' });
+    expect(continueOps).toHaveLength(20);
   });
 
   it('confirms server execution status instead of trusting a retained local running entry stopped remotely', async () => {
