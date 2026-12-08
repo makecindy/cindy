@@ -1338,5 +1338,16 @@ function productionHarness(options: {
       const reply = findMobileLatestTurnReply([makeMessageItem('u1', 'user', 'Show snippet'), item]);
       expect(reply?.imageCount ?? 0).toBe(0);
     });
+    it('preserves code blocks containing markdown table pipes without slicing them', () => {
+      const codeTable = '```markdown\n| ' + 'x'.repeat(120) + ' | ' + 'y'.repeat(120) + ' |\n```';
+      const visible = visibleMarkdownTextForHeightEstimate(codeTable);
+      expect(visible.length).toBeGreaterThan(240);
+    });
+
+    it('extracts visible text props from cindy-ui blocks', () => {
+      const cindyUi = '```cindy-ui\n{"seq":1,"op":"create","id":"t1","kind":"markdown","props":{"text":"' + 'Line of text\\n'.repeat(50) + '"}}\n```';
+      const visible = visibleMarkdownTextForHeightEstimate(cindyUi);
+      expect(visible.split('\n').length).toBeGreaterThan(40);
+    });
   });
 });
