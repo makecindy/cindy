@@ -1778,4 +1778,98 @@ describe('sidebarSettingsStore', () => {
     ).rejects.toThrow('untrusted renderer');
     expect(fs.existsSync(ownerFile())).toBe(false);
   });
+
+  describe('when the Host reports that it changed the sidebar file', () => {
+    function hostWrite(value: object, ownerId = harness.session.dataOwnerId): void {
+      const file = ownerFile(ownerId);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(`${file}.host`, JSON.stringify(value));
+      fs.renameSync(`${file}.host`, file);
+    }
+
+    async function seedDesktopState(): Promise<string[]> {
+      await hiddenHandler(request({ projectKey: 'C:/workspace/Alpha', hidden: true }));
+      const hidden = loadSnapshot().hiddenProjectKeys;
+      harness.send.mockClear();
+      harness.sendSecond.mockClear();
+      return hidden;
+    }
+
+    it('rereads the file and pushes all three lists with the Desktop owner stamp', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      const hidden = await seedDesktopState();
+      const host = { pinnedOrder: ['session-host'], hiddenMainViewGhostIds: ['xd-sites'] };
+      hostWrite({ ...host, hiddenProjectKeys: hidden });
+
+      broadcastSidebarSettingsFromFile();
+
+      const stamp = { dataOwnerId: 'owner-a', ownerGeneration: harness.session.generation };
+      expect(harness.send.mock.calls).toEqual([
+        ['sidebar-settings:pinned-order-changed', ['session-host'], stamp],
+        ['sidebar-settings:hidden-project-keys-changed', hidden, stamp],
+        ['sidebar-settings:hidden-main-view-ghost-ids-changed', ['xd-sites'], stamp],
+      ]);
+    });
+
+    it('keeps the displayed settings when the changed file is unreadable', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      await seedDesktopState();
+      fs.writeFileSync(ownerFile(), '{');
+
+      broadcastSidebarSettingsFromFile();
+
+      expect(harness.send).not.toHaveBeenCalled();
+      expect(harness.sendSecond).not.toHaveBeenCalled();
+    });
+
+    it('pushes nothing while the account is switching or signed out', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      const hidden = await seedDesktopState();
+      hostWrite({ pinnedOrder: ['session-host'], hiddenProjectKeys: hidden });
+
+      harness.boundaryPending = true;
+      broadcastSidebarSettingsFromFile();
+      harness.boundaryPending = false;
+      setSession('signed-out', null);
+      broadcastSidebarSettingsFromFile();
+
+      expect(harness.send).not.toHaveBeenCalled();
+      expect(harness.sendSecond).not.toHaveBeenCalled();
+    });
+
+    it("reads only the current account's file", async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      const hidden = await seedDesktopState();
+      hostWrite(
+        { pinnedOrder: ['owner-b-session'], hiddenMainViewGhostIds: ['owner-b-ghost'] },
+        'owner-b',
+      );
+
+      broadcastSidebarSettingsFromFile();
+
+      const stamp = { dataOwnerId: 'owner-a', ownerGeneration: harness.session.generation };
+      expect(harness.send.mock.calls).toEqual([
+        ['sidebar-settings:pinned-order-changed', [], stamp],
+        ['sidebar-settings:hidden-project-keys-changed', hidden, stamp],
+        ['sidebar-settings:hidden-main-view-ghost-ids-changed', [], stamp],
+      ]);
+    });
+
+    it('refreshes the project catalog only when the hidden projects changed', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      const { onProjectCatalogChanged } = await import('../projectCatalogEvents');
+      const hidden = await seedDesktopState();
+      const catalogChanged = vi.fn();
+      const unsubscribe = onProjectCatalogChanged(catalogChanged);
+
+      hostWrite({ pinnedOrder: ['session-host'], hiddenProjectKeys: hidden });
+      broadcastSidebarSettingsFromFile();
+      expect(catalogChanged).not.toHaveBeenCalled();
+
+      hostWrite({ pinnedOrder: ['session-host'], hiddenProjectKeys: [] });
+      broadcastSidebarSettingsFromFile();
+      expect(catalogChanged).toHaveBeenCalledTimes(1);
+      unsubscribe();
+    });
+  });
 });

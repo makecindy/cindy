@@ -360,6 +360,8 @@ import {
   ghostUnknownV3FieldsWithinCap,
   isGhostInstallApprovalToken,
   ghostAppContextLanguages,
+  ghostAppContextOrganization,
+  ghostAppContextSessionUser,
   unreviewedGhostPermissionItems,
   ghostWebviewEntryPaths,
   ghostRequiresCindyAccount,
@@ -613,6 +615,7 @@ import {
 import { GhostPipeDispatcher } from './pipeDispatcher.js';
 import { GhostCardService, parseCardHeightReport } from './cardService.js';
 import { MailCardService } from './mailCards.js';
+import { createMailDraftRecordStore } from './mailRecordStore.js';
 import { prepareMailAttachmentSelection, prepareMailAttachmentUpload } from './mailAttachmentUpload.js';
 import { GhostCardActionDispatcher } from './cardActionDispatch.js';
 import { GhostSessionActivityTracker } from './ghostSessionActivity.js';
@@ -1074,11 +1077,24 @@ function sendGhostTrustedWindowPush(
   return sent;
 }
 
+function currentGhostAppContextUser() {
+  const state = getAuthState();
+  return ghostAppContextSessionUser({
+    user: state.isAuthenticated ? state.user : null,
+    boundaryPending: isAppSessionBoundaryPending(),
+    session: getActiveAppSession(),
+  });
+}
+
 function currentGhostAppContext() {
   const region: GhostAppRegion = CURRENT_CINDY_REGION === 'global' ? 'global' : 'cn';
   return {
     ok: true as const,
-    context: { region, ...ghostAppContextLanguages(getResolvedMainLocale()) },
+    context: {
+      region,
+      ...ghostAppContextLanguages(getResolvedMainLocale()),
+      ...ghostAppContextOrganization(currentGhostAppContextUser()),
+    },
   };
 }
 
@@ -1838,6 +1854,8 @@ function cleanupRetiredGhostData(id: string): void {
   }
   for (const target of [
     ownerScopedUserDataPath('ghost-kv', `${id}.json`),
+    ownerScopedUserDataPath('ghost-mail-records', `${id}.json`),
+    ownerScopedUserDataPath('ghost-mail-records', `${id}.json.bak`),
     ownerScopedUserDataPath('ghost-fs', id),
   ]) {
     try {
@@ -3278,6 +3296,22 @@ export function getGhostCardService(): GhostCardService {
   return cardServiceSingleton;
 }
 
+const mailRecordsStore = () => createMailDraftRecordStore({
+  getRootDir: () => ownerScopedUserDataPath('ghost-mail-records'),
+  log,
+});
+
+function mailLegacyKvStore(): Pick<GhostKvStore, 'readStrict' | 'write'> {
+  const fallback = createGhostKvStore({
+    getRootDir: () => ownerScopedUserDataPath('ghost-kv'),
+    log,
+  });
+  return {
+    readStrict: (instanceId) => (ghostSetupKvStore ?? fallback).readStrict(instanceId),
+    write: (instanceId, value) => (ghostSetupKvStore ?? fallback).write(instanceId, value),
+  };
+}
+
 let cardActionDispatcherSingleton: GhostCardActionDispatcher | null = null;
 let mailCardServiceSingleton: MailCardService | null = null;
 function getMailCardService(): MailCardService {
@@ -3285,6 +3319,9 @@ function getMailCardService(): MailCardService {
     cards: getGhostCardService(), read: getGhostCard, list: listGhostCardsBySession,
     persist: persistGhostCardWithRemoteChange,
     broadcast: payload => broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, payload),
+    records: mailRecordsStore(),
+    legacyKv: mailLegacyKvStore(),
+    log,
   });
 }
 
@@ -10353,12 +10390,18 @@ export function registerGhostIpc(
     if (type === 'schedule-request') {
       return getGhostScheduleSlot().handleRequest(id, payload);
     }
-    if (type === 'mail-draft-update' || type === 'mail-draft-read') {
+    if (type === 'mail-draft-update' || type === 'mail-draft-read' || type === 'mail-draft-records') {
       const scope = captureDataOwnerBroadcastScope();
-      const current = () => isDataOwnerBroadcastScopeCurrent(scope) && ghostIdForLogicWebContents(event.sender.id) === id;
       const ghost = findGhostForInstanceId(id);
       if (!ghost?.enabled || (ghost.manifest as { mail?: unknown }).mail !== true) return { ok: false };
-      return type === 'mail-draft-read' ? getMailCardService().restore(id, payload, current) : getMailCardService().handle(id, payload, current);
+      const current = () => {
+        if (!isDataOwnerBroadcastScopeCurrent(scope) || ghostIdForLogicWebContents(event.sender.id) !== id) return false;
+        const live = findGhostForInstanceId(id);
+        return Boolean(live?.enabled && (live.manifest as { mail?: unknown }).mail === true);
+      };
+      if (type === 'mail-draft-read') return getMailCardService().restore(id, payload, current);
+      if (type === 'mail-draft-records') return getMailCardService().handleRecords(id, payload, current);
+      return getMailCardService().handle(id, payload, current);
     }
     if (type === 'card-update') {
       const card = payload as { callId?: unknown; sourceCallId?: unknown };
@@ -12081,8 +12124,10 @@ export function setGhostsChangedObserver(
 export function refreshGhostLocalization(previousLocale: SupportedLocale): void {
   if (!managerSingleton) return;
   const manager = managerSingleton;
+  const { region, organization } = currentGhostAppContext().context;
   refreshGhostLocalizationIfChanged({
-    region: currentGhostAppContext().context.region,
+    region,
+    ...(organization ? { organization } : {}),
     previousLocale,
     currentLocale: getResolvedMainLocale(),
     list: () => manager.list(),

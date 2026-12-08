@@ -4,6 +4,11 @@ import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import { captureReplyIdentity } from './reply-scope.js';
 
 export type HostBotResourceAssemblyPorts = Omit<HostBotResourcePorts, 'profileDir' | 'assertWritable'>;
+
+declare module './family-ports.js' {
+  interface HostFamilySources { readonly botResources: HostBotResourceAssemblyPorts; }
+}
+
 const services = new WeakMap<HostAssemblyContext, ReturnType<typeof createHostBotResources>>();
 
 function resources(ctx: HostAssemblyContext) {
@@ -15,8 +20,9 @@ function resources(ctx: HostAssemblyContext) {
   return service;
 }
 
-export const botResourcesFamily: HostFamilyAssembly = {
+export const botResourcesFamily = {
   family: 'bot-resources',
+  ports: { botResources: 'lazy' },
   resultFields: BOT_RESOURCES_RESULT_FIELDS,
   bind: ctx => resources(ctx).bindings,
   replyChannels: [
@@ -24,6 +30,6 @@ export const botResourcesFamily: HostFamilyAssembly = {
     'local-db:bots:skills:save', 'local-db:bots:skills:set-enabled', 'local-db:bots:skills:delete',
   ],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
-};
+} satisfies HostFamilyAssembly;
 
 export const migrateAssembledBotResources = (ctx: HostAssemblyContext) => resources(ctx).migrateOwner();
