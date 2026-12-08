@@ -3892,11 +3892,6 @@ export function ChatInput({
   const slashContextReady = !sessionId || runtimeAgentKind != null || !!pluginEngineSession;
   const slashWorkingDir = sessionId ? initialWorkingDir : workingDir;
   const isRemoteSession = !!remoteHostId;
-  const pluginEngineDeviceId = pluginEngineSession
-    ? (pluginEngineSession.engine?.deviceId ?? pluginEngineSession.agentDeviceId ?? undefined)
-    : !sessionId ? pluginEngines?.active?.deviceId : undefined;
-  const pluginEngineSkillsListed = pluginEngineActive
-    && (!pluginEngineDeviceId || pluginEngineDeviceId === deviceLinkDeviceId);
   const slashCommandContextKey = JSON.stringify([
     slashWorkingDir ?? null,
     slashContextReady,
@@ -3904,7 +3899,7 @@ export function ChatInput({
     isRemoteSession,
     sessionId ?? null,
     deviceLinkDeviceId ?? null,
-    ...(pluginEngineActive ? ['plugin-engine', pluginEngineSkillsListed] : []),
+    ...(pluginEngineActive ? ['plugin-engine'] : []),
   ]);
   const [slashCommandLoadState, setSlashCommandLoadState] = useState<SlashCommandRosterState>({
     contextKey: '',
@@ -3950,7 +3945,7 @@ export function ChatInput({
         {
           ...opts,
           contextReady: slashContextReady,
-          skipAgentSkills: isRemoteSession || (pluginEngineActive && !pluginEngineSkillsListed),
+          skipAgentSkills: isRemoteSession,
           ...(pluginEngineActive ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
           sessionId,
           allowManagedPiPackagePreview: !isRemoteSession,
@@ -3986,7 +3981,6 @@ export function ChatInput({
       deviceLinkDeviceId,
       slashCommandContextKey,
       pluginEngineActive,
-      pluginEngineSkillsListed,
     ],
   );
   useEffect(() => {

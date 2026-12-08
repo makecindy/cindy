@@ -16,6 +16,7 @@ import type {
   McpProvider,
   PiExtraSpawnConfig,
   PiExtraSpawnConfigContext,
+  PluginEngineBriefingSkill,
   StartSessionOptions,
 } from '@cindy/maker-core';
 import {
@@ -101,6 +102,7 @@ export interface DeviceAgentServiceDeps {
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   onRemotePluginEngineReset?(sessionId: string): void;
+  listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   logger: Logger;
 }
 
@@ -771,6 +773,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       ...(deps.onRemotePluginEngineReset
         ? { onRemotePluginEngineReset: (sid: string) => deps.onRemotePluginEngineReset?.(sid) }
         : {}),
+      ...(deps.listPluginEngineSkills ? { listPluginEngineSkills: deps.listPluginEngineSkills } : {}),
       invoke: poller.invoke,
       poller,
       pool: poolFor(target),
