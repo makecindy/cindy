@@ -77,6 +77,7 @@ import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProvider
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
+import { refreshReceivedShares, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import { remoteAgentLinkError } from '../../remote-agent/controller/runClient.js';
 import { createInboundDispatch } from '../dispatch.js';
@@ -986,7 +987,10 @@ it.each(['paused', 'removed'])('publishes received %s evidence before another so
     hostDeviceId: 'remote-host', deviceName: 'Owner', owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
     status: 'active', hostOnline: true, hostCapable: true };
   state.card.mockImplementation(async (path: string) => path.endsWith('/received') ? { shares: [row] } : unitIdentityCard());
-  await providerShareApi.listReceived();
+  startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+  await refreshReceivedShares('initial-membership');
+  const target = 'share:' + row.shareId;
+  expect(await resolveRemoteAgentTargetWhenReady(target)).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
   const slow = Promise.withResolvers<void>();
   state.http.mockImplementation(async (url: string) => {
     if (String(url).endsWith('/sharing-origins')) return Response.json({ origins: [] });
@@ -996,11 +1000,18 @@ it.each(['paused', 'removed'])('publishes received %s evidence before another so
     ? { shares: status === 'removed' ? [] : [{ ...row, status: 'paused' }] } : unitIdentityCard());
   let observed = false, finished = false;
   const stop = onProviderShareAuthorityObservation(event => { if (event.receivedList) observed = true; });
-  const reading = providerShareApi.listReceived().then(() => { finished = true; });
+  const reading = refreshReceivedShares('changed-membership').then(() => { finished = true; });
   try {
     await vi.waitFor(() => expect(observed).toBe(true));
     expect(finished).toBe(false);
-  } finally { slow.resolve(); await reading; stop(); }
+    if (status === 'removed') {
+      expect(() => resolveRemoteAgentTarget(target)).toThrow('REMOTE_AGENT_SHARE_REMOVED');
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+      await expect(resolveRemoteAgentTargetWhenReady(target, { retryDirectory: true })).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+    }
+    slow.resolve(); await reading;
+    await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow(status === 'removed' ? 'REMOTE_AGENT_SHARE_REMOVED' : 'REMOTE_AGENT_SHARE_PAUSED');
+  } finally { slow.resolve(); await reading; stop(); stopProviderShareGuest(); }
 });
 
 it('keeps a completed source from restoring a leave while another source is pending', async () => {

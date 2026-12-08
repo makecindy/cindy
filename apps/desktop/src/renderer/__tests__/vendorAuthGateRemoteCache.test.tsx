@@ -157,6 +157,30 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
     }));
   });
 
+  it.each(['local', 'controlled'])('blocks Pi sends with the confirmed removal reason on the %s catalog', async catalog => {
+    const source = 'share:b-only';
+    const removal = new Error('[REMOTE_AGENT_SHARE_REMOVED] this shared provider is no longer available');
+    const assertReceivedShareNotRemoved = vi.fn(() => { throw removal; });
+    const sourceRead = vi.fn(async (): Promise<never> => { throw new Error('unexpected source read'); });
+    const read = createControlledModelCatalogReader({
+      assertCaller: () => {}, captureOwner: () => () => {}, assertReceivedShareNotRemoved,
+      locations: async () => ({ status: 'degraded', locations: [] }),
+      retryShareDirectory: async () => ({}), invoke: sourceRead,
+    });
+    invoke.mockImplementation(async (_host, _channel, args) => {
+      if (catalog === 'controlled') return read(args[0]);
+      throw removal;
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+    const deviceId = catalog === 'controlled' ? modelCatalogKey(source, 'host-b') : source;
+    await expect(result.current.checkAndConfirm('pi', { deviceId })).resolves.toEqual({ proceed: false });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      description: 'chat.remoteError.REMOTE_AGENT_SHARE_REMOVED',
+    }));
+    if (catalog === 'controlled') expect(assertReceivedShareNotRemoved).toHaveBeenCalledWith('b-only');
+    expect(sourceRead).not.toHaveBeenCalled();
+  });
+
   it('rejects a fresh-window continuity provider snapshot when live share status fails offline', async () => {
     invoke.mockImplementation(async (_device, channel) => (
       channel === 'maker:agent:status'

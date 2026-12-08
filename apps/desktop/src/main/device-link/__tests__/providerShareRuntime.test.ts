@@ -2015,6 +2015,35 @@ describe('provider share guest routing', () => {
     await vi.waitFor(() => expect(changed.mock.calls.at(-1)?.[0]).toEqual([]));
   });
 
+  it('requires a current same-source removal receipt and discards it when the share returns', async () => {
+    const row = received('active');
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () =>
+      Object.assign([row], { authoritySource: () => 'original' }));
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('initial-grant');
+      const snapshot = (sourceKey: string, shares: typeof row[], isCurrent = () => true) =>
+        publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: false, isCurrent,
+          receivedList: { sourceKey, previousShareIds: new Set([row.shareId]), shares,
+            confirmedAt: { wall: Date.now(), mono: performance.now() } } });
+      const target = providerShareAgentDeviceId(row.shareId);
+      snapshot('unrelated', []);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      let current = true;
+      snapshot('original', [], () => current);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+      current = false;
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      snapshot('original', []);
+      snapshot('replacement', [{ ...row, memberId: 'new-member' }]);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      snapshot('original', [{ ...row, memberId: 'new-member' }]);
+      list.mockResolvedValue(Object.assign([{ ...row, memberId: 'new-member' }], { authoritySource: () => 'original' }));
+      await refreshReceivedShares('reapproved');
+      expect(await resolveRemoteAgentTargetWhenReady(target)).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+    } finally { stopProviderShareGuest(); list.mockRestore(); }
+  });
+
   it('retains a signed standby directory only for the affected share’s original budget', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
