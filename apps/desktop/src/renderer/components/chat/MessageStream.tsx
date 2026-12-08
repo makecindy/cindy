@@ -5154,10 +5154,18 @@ export function MessageStream({
     syncMessageViewport,
   ]);
 
+  const initialUnreadSeededRef = useRef(false);
+
   useEffect(() => {
     const prev = prevMessageIdsRef.current;
     const currentIds = new Set<string>();
     for (const m of messages) currentIds.add(m.clientId);
+
+    if (!initialUnreadSeededRef.current) {
+      initialUnreadSeededRef.current = true;
+      prevMessageIdsRef.current = currentIds;
+      return;
+    }
 
     const { keys: addedKeys, supersedes } = collectUnreadKeys({
       prevIds: prev,

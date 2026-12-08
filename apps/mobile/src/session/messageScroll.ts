@@ -552,7 +552,7 @@ export function findMobileLatestTurnReply(
 
 export function visibleMarkdownTextForHeightEstimate(markdown: string): string {
   if (!markdown) return '';
-  const withoutCindyUi = markdown.replace(/```cindy-ui\n([\s\S]*?)\n```/g, (_, body) => {
+  const withoutCindyUi = markdown.replace(/```cindy-ui\n([\s\S]*?)(?:\n```|$)/g, (_, body) => {
     const lines: string[] = [];
     for (const rawLine of body.split('\n')) {
       const trimmed = rawLine.trim();
