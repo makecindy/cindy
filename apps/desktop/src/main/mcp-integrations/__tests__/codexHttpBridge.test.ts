@@ -4,8 +4,6 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { z } from 'zod';
 import { ANTIGRAVITY_TOTAL_DECLARATION_BYTES } from '../antigravityToolCatalog.js';
 import { COMPANION_CONNECTIONS_MCP_NAME, createCompanionConnectionsProvider } from '../../bot-import/connectionProvider.js';
-// The companion provider's catalog code is real; only its import-setup host and session store are
-// replaced, because loading them costs ~15 s of collection and no case here has a companion session.
 vi.mock('../../bot-import/host.js', () => ({ continueCompanionImport: vi.fn(), getCompanionImportSetupStatus: vi.fn(), useCindyImportSettings: vi.fn() }));
 vi.mock('../../bot-import/runtime.js', () => ({ readCompanionSessionDiscovery: vi.fn(async () => undefined), readCompanionSessionEnvironment: vi.fn(async () => undefined), readCompanionSessionScope: vi.fn(async () => undefined) }));
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -86,11 +84,6 @@ async function readRpcResponse(resp: Response): Promise<unknown> {
   return JSON.parse(eventPayload ?? text);
 }
 
-/**
- * Every JSON-RPC response in the reply, not just the first. A batched request
- * comes back as one SSE `data:` event per response, so `readRpcResponse`
- * (first event only) cannot see the whole batch.
- */
 async function readAllRpcResponses(resp: Response): Promise<unknown[]> {
   const text = await resp.text();
   const payloads = text
@@ -103,8 +96,6 @@ async function readAllRpcResponses(resp: Response): Promise<unknown[]> {
 }
 
 describe('remote injection shared pure functions (R4 P3)', () => {
-  // 这两个函数是 CC 注入 / Codex ensure / Codex drift 三条路径的唯一真源,
-  // 间接测试出错时定位困难 — 这里直接锁 gate 组合与指纹敏感性。
   const AVAILABLE = ['cindy_orca', 'orca_worker_bridge', 'cindy_memory', 'cindy_ssh'];
 
   it('selectRemoteInjectableServerNames: gate 组合与白名单过滤', () => {
@@ -112,13 +103,10 @@ describe('remote injection shared pure functions (R4 P3)', () => {
       .toEqual(['cindy_orca', 'orca_worker_bridge', 'cindy_memory']);
     expect(selectRemoteInjectableServerNames(AVAILABLE, { collabEnabled: true, memoryEnabled: false }))
       .toEqual(['cindy_orca', 'orca_worker_bridge']);
-    // collab 关 + memory 开 → 只出 cindy_memory。
     expect(selectRemoteInjectableServerNames(AVAILABLE, { collabEnabled: false, memoryEnabled: true }))
       .toEqual(['cindy_memory']);
     expect(selectRemoteInjectableServerNames(AVAILABLE, { collabEnabled: false, memoryEnabled: false }))
       .toEqual([]);
-    // cindy_ssh 等非白名单 server 任何 gate 组合下都不可选(上面四例已隐含,
-    // 这里显式断言防未来放宽)。
     for (const collabEnabled of [true, false]) {
       for (const memoryEnabled of [true, false]) {
         expect(
@@ -126,7 +114,6 @@ describe('remote injection shared pure functions (R4 P3)', () => {
         ).not.toContain('cindy_ssh');
       }
     }
-    // memory 开但 bridge 没挂 cindy_memory → 不凭空注入。
     expect(
       selectRemoteInjectableServerNames(['cindy_orca'], { collabEnabled: true, memoryEnabled: true }),
     ).toEqual(['cindy_orca']);
@@ -136,11 +123,8 @@ describe('remote injection shared pure functions (R4 P3)', () => {
     const base = { token: 'tok', bridgeInstanceId: 'b1', remotePort: 47921 };
     const fp = computeRemoteMcpFingerprint({ ...base, serverNames: ['cindy_orca', 'cindy_memory'] });
     expect(fp).toMatch(/^[0-9a-f]{12}$/);
-    // 顺序不敏感 — 调用方无需预排序。
     expect(computeRemoteMcpFingerprint({ ...base, serverNames: ['cindy_memory', 'cindy_orca'] })).toBe(fp);
-    // 集合敏感 — memory 开关翻转必须构成新代际。
     expect(computeRemoteMcpFingerprint({ ...base, serverNames: ['cindy_orca'] })).not.toBe(fp);
-    // 其余成分敏感 — token 轮换 / bridge 换代 / 端口重绑都构成新代际。
     expect(computeRemoteMcpFingerprint({ ...base, token: 'tok2', serverNames: ['cindy_orca', 'cindy_memory'] })).not.toBe(fp);
     expect(computeRemoteMcpFingerprint({ ...base, bridgeInstanceId: 'b2', serverNames: ['cindy_orca', 'cindy_memory'] })).not.toBe(fp);
     expect(computeRemoteMcpFingerprint({ ...base, remotePort: 47922, serverNames: ['cindy_orca', 'cindy_memory'] })).not.toBe(fp);
@@ -174,9 +158,6 @@ describe('codexHttpBridge', () => {
     bridge = null;
   });
 
-  // Regression: lazy bridge startup inside an admitted action must not attach that
-  // action to later requests. Existing routing tests started outside any action.
-  // Real HTTP/MCP entry, loopback ephemeral port, unit tier; no account or device IO.
   it('isolates a stale bridge creator while enforcing each current tool authorization', async () => {
     let creatorCurrent = true;
     let allowCurrent = true;
@@ -245,16 +226,6 @@ describe('codexHttpBridge', () => {
     expect(JSON.stringify(await invoke())).toContain('TASK_ACTION_AUTHORIZATION_EXPIRED');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：startCodexHttpBridge 的真实 HTTP/MCP 入口；agy（clientInfo 为
-  //   antigravity-client）看到的 tools/list 总量与直接声明的入口，以及 describe_tool / run_tool 的回包。
-  // - Bug／规则依据：agy 把 ACP 传入的所有 MCP 工具放进约 16 KB 的共享预算，超出时整个删掉最大的工具
-  //   （google-antigravity/antigravity-cli#1530），ghost_call、cindy_scheduler.call_tool 因此不可调用。
-  // - 现有覆盖缺口：其他用例只验证普通客户端的完整目录。
-  // - 最小失败输入：16 个服务、每个都有几 KB 声明的目录；旧实现原样下发，总量远超预算。
-  //   自己安装 tools/list / tools/call 处理器的服务（companion_connections 的生产 provider、
-  //   与 mcp-apps/serverProxy.ts 同样写法的代理）在 agy 下曾因 registerTool 冲突而初始化失败。
-  // - tier：unit（回环端口、内存服务器，无外部进程）。实测约 1 秒。
   it('keeps every agy catalog within the shared budget while full help and normal calls still work', async () => {
     const run = vi.fn(async (args: Record<string, unknown>) => ({ content: [{ type: 'text' as const, text: `ran ${String(args.plugin)}` }] }));
     const long = (topic: string) => `${topic}. ${'Detailed guidance for this tool. '.repeat(40)}`;
@@ -272,7 +243,6 @@ describe('codexHttpBridge', () => {
         return (createCompanionConnectionsProvider().toClaudeSdkConfig!({} as never) as { instance: McpServer }).instance;
       }
       if (name === 'app_proxy') {
-        // Same construction as the MCP App proxy: its own discovery and execution handlers.
         const server = new McpServer({ name, version: '1.0.0' }, { capabilities: { tools: {} } });
         server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: proxied }));
         server.server.setRequestHandler(CallToolRequestSchema, proxyCall);
@@ -335,7 +305,6 @@ describe('codexHttpBridge', () => {
         expect.objectContaining({ name: 'cindy_rare_0', declared: false }),
       ]));
 
-      // run_tool becomes the original tools/call: the real schema still rejects bad input.
       expect((await agy.callTool({ name: 'run_tool', arguments: { name: 'cindy_rare_0', arguments: { plugin: '' } } })).isError).toBe(true);
       expect((await agy.callTool({ name: 'run_tool', arguments: { name: 'missing_tool' } })).isError).toBe(true);
       expect((await agy.callTool({ name: 'ghost_call', arguments: { plugin: '' } })).isError).toBe(true);
@@ -400,9 +369,6 @@ describe('codexHttpBridge', () => {
     expect(await readRpcResponse(execution)).toMatchObject({ result: { content: [{ text: 'bot-parent' }] } });
   });
 
-  // Transport regression: ordinary helper tests do not pass a startup task
-  // into a server factory. The first cindy initialize must capture the same
-  // workdir that its subsequent registered task uses.
   it('builds the cindy server from the bound startup task before Codex registers its thread', async () => {
     const create = vi.fn((ctx?: import('@cindy/mcps').LiziMcpSessionContext) => {
       const server = createTestServer();
@@ -499,11 +465,8 @@ describe('codexHttpBridge', () => {
     }));
     expect(result).toMatchObject({ result: { content: [{ type: 'text', text: expect.stringContaining('remote-task') }] } });
     expect(start).toHaveBeenCalledWith({ callerSessionId: 'remote-bot' });
-    // The ordinary remote surface retains Cindy introspection, but not local controls or Bot-only tasks.
     surface = 'default';
     expect((await list()).result.tools.map(t => t.name).sort()).toEqual(['call_tool', 'list_machines', 'list_tools']);
-    // #8406: a bound ordinary SSH task can discover and invoke the direct tool,
-    // while the existing live surface continues to reject Bot-only operations.
     const machineResult = await readRpcResponse(await request('tools/call', {
       name: 'list_machines', arguments: {},
       ...(agentKind === 'codex' ? { _meta: { threadId: 'remote-thread' } } : {}),
@@ -521,7 +484,6 @@ describe('codexHttpBridge', () => {
     await request('tools/call', { name: 'list_agents', arguments: {} }).then(readRpcResponse);
     expect(start).toHaveBeenCalledTimes(1);
     if (agentKind === 'codex') {
-      // A remote token cannot borrow a local or Pi context to get the broad helper surface.
       for (const invalid of [{ ...ctx, remoteHostId: undefined }, { ...ctx, agentKind: 'pi' as const }]) {
         current.registerThreadContext('remote-thread', invalid);
         const denied = await request('tools/list');
@@ -550,7 +512,6 @@ describe('codexHttpBridge', () => {
         expect(response.status).toBe(200);
         await response.text();
       }
-      // Stale session within the cap is reclaimed on the periodic idle sweep.
       await open();
       vi.setSystemTime(Date.now() + 10 * 60_000);
       await open();
@@ -558,7 +519,6 @@ describe('codexHttpBridge', () => {
       vi.advanceTimersByTime(2 * 60_000);
       expect(bridge.mcpSessionCount()).toBe(1);
 
-      // Opening past the orphan cap enforces the 128 ceiling immediately and stays bounded across sweeps.
       vi.setSystemTime(Date.now() + 10 * 60_000);
       for (let i = 0; i < 129; i++) await open();
       expect(bridge.mcpSessionCount()).toBe(128);
@@ -606,7 +566,6 @@ describe('codexHttpBridge', () => {
         body: initBody,
       });
 
-    // 主 token (per-run, 本地 codex 子进程) 全通 — 白名单与非白名单都可用。
     const mainResp = await postInit('cindy_orca', bridge.token);
     expect(mainResp.status).toBe(200);
     await mainResp.text();
@@ -614,14 +573,9 @@ describe('codexHttpBridge', () => {
     expect(mainNonCollab.status).toBe(200);
     await mainNonCollab.text();
 
-    // additional token (远端常驻 daemon 的 persistent token) 仅限协同白名单:
-    // 同一 remote-forward 能摸到完整 /mcp/<name> 路由, 拿到 token 的远端
-    // 进程不得初始化本机非协同 server (codex-connector P1 回归)。
     const remoteResp = await postInit('cindy_orca', 'remote-persistent-token');
     expect(remoteResp.status).toBe(200);
     await remoteResp.text();
-    // cindy_memory 属远端白名单 (Maker Memory 经 bridge 回本机 store) — scoped
-    // token 放行;其余 in-process server (cindy_test 代表) 仍 403。
     const remoteMemory = await postInit('cindy_memory', 'remote-persistent-token');
     expect(remoteMemory.status).toBe(200);
     await remoteMemory.text();
@@ -629,15 +583,12 @@ describe('codexHttpBridge', () => {
     expect(remoteNonCollab.status).toBe(403);
     await remoteNonCollab.text();
 
-    // 未知 token 一律 401 (防呆过滤)。
     const badResp = await postInit('cindy_orca', 'not-a-real-token');
     expect(badResp.status).toBe(401);
     await badResp.text();
     const warningsBeforeProbe = [...warnings];
     expect(warningsBeforeProbe).toContain('rejected unauthenticated request');
 
-    // 401 后客户端不带 token 探测 OAuth 元数据并反复重试;一台机器 6 小时记下近 4 千条
-    // warn。本桥没有 OAuth:404 结束探测,不写 warn。
     const origin = new URL(bridge.url('cindy_orca')).origin;
     for (const probe of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp/cindy_orca', '/.well-known/oauth-authorization-server']) {
       const probed = await fetch(`${origin}${probe}`);
@@ -815,8 +766,6 @@ describe('codexHttpBridge', () => {
     expect(staleWithoutThreadId.status).toBe(401);
     await staleWithoutThreadId.text();
 
-    // An old unbound URL keeps ordinary session-aware tools compatible, but
-    // deliberately removes the capability needed for Full Access auto-grants.
     const legacySession = await call(bridge.url('cindy_test'), 4, 'current_session');
     expect(legacySession.status).toBe(200);
     expect(await readRpcResponse(legacySession)).toMatchObject({
@@ -830,12 +779,6 @@ describe('codexHttpBridge', () => {
   });
 
   it('keeps the thread context when a batch sibling omits the thread id', async () => {
-    // Regression: a JSON-RPC batch carrying a notification (no
-    // params._meta.threadId) alongside a well-attributed tools/call used to
-    // collapse extractCodexThreadId() to undefined for the WHOLE batch, so the
-    // transport ran without runWithLiziMcpSessionContext. Providers reading the
-    // context (cindy_browser's __mcpSessionId) then fell back to host-side
-    // UI-focus inference — the cross-session routing bug, via batches.
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_test: createTestServer },
       logger: noopLogger(),
@@ -874,7 +817,6 @@ describe('codexHttpBridge', () => {
       method: 'POST',
       headers: { ...baseHeaders, 'mcp-session-id': mcpSessionId ?? '' },
       body: JSON.stringify([
-        // Contextless sibling — legitimate per MCP, must be ignored here.
         { jsonrpc: '2.0', method: 'notifications/progress', params: {} },
         {
           jsonrpc: '2.0',
@@ -890,7 +832,6 @@ describe('codexHttpBridge', () => {
     });
 
     expect(callResp.status).toBe(200);
-    // 'no-session' here would mean the ALS context was dropped.
     expect(await readRpcResponse(callResp)).toMatchObject({
       id: 2,
       result: { content: [{ type: 'text', text: 'session-batch' }] },
@@ -898,10 +839,6 @@ describe('codexHttpBridge', () => {
   });
 
   it('drops the thread context when a batched tool call itself lacks a thread id', async () => {
-    // The permissiveness above stops at tools/call: an unattributed tool call
-    // must NOT inherit a sibling's session. findBlockedToolCall fail-closes
-    // this shape only for servers with a pluginId, so this server (no pluginId)
-    // proves the guard also lives in extractCodexThreadId.
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_test: createTestServer },
       logger: noopLogger(),
@@ -954,7 +891,6 @@ describe('codexHttpBridge', () => {
           jsonrpc: '2.0',
           id: 3,
           method: 'tools/call',
-          // No _meta.threadId — poisons the batch on purpose.
           params: { name: 'current_session', arguments: {} },
         },
       ]),
@@ -966,20 +902,15 @@ describe('codexHttpBridge', () => {
       result?: { content?: Array<{ text?: string }> };
     }>;
     expect(results.length).toBeGreaterThan(0);
-    // No response may report the sibling's session — the batch is unattributed.
     for (const entry of results) {
       expect(entry.result?.content?.[0]?.text).not.toBe('session-batch');
     }
-    // And the well-formed call did run, just without a context.
     expect(
       results.find((entry) => entry.id === 2)?.result?.content?.[0]?.text,
     ).toBe('no-session');
   });
 
   it('a sibling naming another thread cannot degrade a well-attributed call', async () => {
-    // Sibling attribution must never win over the tool call's own: otherwise a
-    // stray notification carrying some other threadId would strip the ALS
-    // context and re-open the UI-focus fallback.
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_test: createTestServer },
       logger: noopLogger(),
@@ -1022,7 +953,6 @@ describe('codexHttpBridge', () => {
       method: 'POST',
       headers: { ...baseHeaders, 'mcp-session-id': mcpSessionId ?? '' },
       body: JSON.stringify([
-        // Notification pointing at a DIFFERENT registered thread.
         {
           jsonrpc: '2.0',
           method: 'notifications/progress',
@@ -1049,10 +979,6 @@ describe('codexHttpBridge', () => {
   });
 
   it('siblings disagreeing among themselves still cannot strip a call context', async () => {
-    // Two non-tool siblings naming DIFFERENT threads used to short-circuit the
-    // scan to undefined before the tools/call could claim the request — and
-    // hasAmbiguousThreadContext ignores non-tool messages, so nothing rejected
-    // it either: it just ran contextless, back to UI focus.
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_test: createTestServer },
       logger: noopLogger(),
@@ -1273,10 +1199,6 @@ describe('codexHttpBridge', () => {
   });
 
   it('fail-closes a batch whose tool calls name two different threads', async () => {
-    // Two registered+enabled threads coalesced into one batch: the per-call
-    // policy checks pass, and extractCodexThreadId rightly refuses to pick a
-    // context — but running contextless would route through the focused UI
-    // session. Refusing to pick must therefore mean refusing to run.
     bridge = await startCodexHttpBridge({
       serverFactories: { lizi_test: createTestServer },
       pluginIdByServerName: { lizi_test: 'ssh' },
@@ -1290,8 +1212,6 @@ describe('codexHttpBridge', () => {
         agentKind: 'codex',
         sessionId: sessionId!,
         workingDir: '/repo',
-        // Plugin enabled on BOTH threads — findBlockedToolCall has no reason to
-        // block either call on its own.
         vendorOptions: {},
       });
     }
@@ -1342,8 +1262,6 @@ describe('codexHttpBridge', () => {
     }>;
     expect(results).toHaveLength(2);
     for (const entry of results) {
-      // Rejected outright — and in particular NOT executed contextless, which
-      // is what 'no-session' (or either session id) here would mean.
       expect(entry.result?.isError).toBe(true);
       expect(entry.result?.content?.[0]?.text).toMatch(/more than one session/);
     }
@@ -1351,8 +1269,6 @@ describe('codexHttpBridge', () => {
 
   it('keeps legacy ?session= routing compatible without exposing the Session instance', async () => {
     bridge = await startCodexHttpBridge({
-      // remote cc 走 persistent token, 仅限协同白名单 — 用白名单内的
-      // cindy_orca 模拟真实 cc 流量 (scope 收窄后 cindy_test 会被 403)。
       serverFactories: { cindy_orca: createTestServer },
       additionalBearerTokens: () => ['remote-persistent-token'],
       logger: noopLogger(),
@@ -1392,7 +1308,6 @@ describe('codexHttpBridge', () => {
     expect(mcpSessionId).toBeTruthy();
     await initResp.text();
 
-    // tools/call 不带 _meta.threadId —— ?session= query 即身份。
     const callResp = await fetch(sessionUrl, {
       method: 'POST',
       headers: { ...headers, 'mcp-session-id': mcpSessionId ?? '' },
@@ -1423,7 +1338,6 @@ describe('codexHttpBridge', () => {
       result: { content: [{ type: 'text', text: 'no-instance' }] },
     });
 
-    // 注销后 ?session= 未命中立刻 401 (fail-closed)。
     bridge.unregisterSessionCtx('cc-session-1');
     const after = await fetch(sessionUrl, {
       method: 'POST',
@@ -1496,10 +1410,6 @@ describe('codexHttpBridge', () => {
     await stale.text();
   });
 
-  // Regression (2026-11 personal build): Pi exits without DELETE, so its MCP sessions
-  // (each a full McpServer with every tool schema) stayed forever — 77 opened, 0 closed
-  // in 40 minutes. Ending the Session must close them; a reattach that re-registers the
-  // same Session must not, and local Codex sessions (no ?session=) are never owned.
   it('closes MCP sessions owned by a Session once its registration really ends', async () => {
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_orca: createTestServer },
@@ -1532,7 +1442,6 @@ describe('codexHttpBridge', () => {
     await piInit.text();
     expect(bridge.mcpSessionCount()).toBe(2);
 
-    // Reattach: a newer registration replaces the ctx; the old dispose arrives late.
     const reattached = { ...ctx };
     bridge.registerSessionCtx('pi-session', reattached);
     bridge.unregisterSessionCtx('pi-session', ctx);
@@ -1548,9 +1457,6 @@ describe('codexHttpBridge', () => {
     expect(bridge.mcpSessionCount()).toBe(1);
   });
 
-  // Regression: real HTTP initialize can pass routing and miss the cleanup scan.
-  // The server factory gives a deterministic pause before insertion. Unit tier with
-  // a loopback bridge, covering both task removal and an instance close with its task alive.
   it.each(['task', 'instance'] as const)('closes a handshake crossing %s cleanup', async scope => {
     let closeDuringInitialize = true;
     const ctx = { agentKind: 'pi' as const, sessionId: 'pi-session', sessionInstanceId: 'pi-instance', workingDir: '/repo', vendorOptions: {} };
@@ -1588,7 +1494,6 @@ describe('codexHttpBridge', () => {
     await init.text();
     expect(bridge.mcpSessionCount()).toBe(0);
     if (scope === 'instance') {
-      // A reconnect can reuse the same instance ID after the cleanup.
       const next = await initialize();
       expect(next.status).toBe(200);
       await next.text();
@@ -1617,7 +1522,6 @@ describe('codexHttpBridge', () => {
       'content-type': 'application/json',
     };
 
-    // 声称了 session 但未注册 → 401 fail-closed (sessionId 是明文路由参数)。
     const forged = await fetch(`${bridge.url('cindy_test')}?session=nobody`, {
       method: 'POST',
       headers: { ...headers, authorization: 'Bearer remote-persistent-token' },
@@ -1626,7 +1530,6 @@ describe('codexHttpBridge', () => {
     expect(forged.status).toBe(401);
     await forged.text();
 
-    // 不带 ?session= 的请求不受影响 (本地 codex 子进程的主 token 路径)。
     const plain = await fetch(bridge.url('cindy_test'), {
       method: 'POST',
       headers: { ...headers, authorization: `Bearer ${bridge.token}` },
@@ -1638,15 +1541,11 @@ describe('codexHttpBridge', () => {
 
   it('applies the frozen plugin policy to ?session= ctx tool calls (remote cc)', async () => {
     bridge = await startCodexHttpBridge({
-      // server 名用白名单内的 cindy_orca 模拟真实 remote cc 流量
-      // (persistent token scope 收窄后非白名单 server 会被 403)。
       serverFactories: { cindy_orca: createTestServer },
       pluginIdByServerName: { cindy_orca: 'ssh' },
       additionalBearerTokens: () => ['remote-persistent-token'],
       logger: noopLogger(),
     });
-    // cc 远端不带 _meta.threadId,policy 边界必须从 ?session= ctx 取,
-    // 否则禁用插件的 tools/call 会被 missing_thread_context 以外的路径漏过。
     bridge.registerSessionCtx('cc-disabled', {
       agentKind: 'claude-code',
       sessionId: 'cc-disabled',
@@ -1697,18 +1596,12 @@ describe('codexHttpBridge', () => {
   });
 
   it('ignores a forged _meta.threadId on ?session= requests for the policy check', async () => {
-    // sec P1 回归:?session= 路由下请求体携带一个已注册且未禁用 plugin 的
-    // threadId 时, policy 判定不得按那个 thread ctx 放行 —— 执行态身份与
-    // policy ctx 都必须是 ?session= 强优先。
     bridge = await startCodexHttpBridge({
-      // server 名用白名单内的 cindy_orca 模拟真实 remote cc 流量
-      // (persistent token scope 收窄后非白名单 server 会被 403)。
       serverFactories: { cindy_orca: createTestServer },
       pluginIdByServerName: { cindy_orca: 'ssh' },
       additionalBearerTokens: () => ['remote-persistent-token'],
       logger: noopLogger(),
     });
-    // 伪造目标:一个已注册、未禁用 ssh plugin 的 codex thread。
     bridge.registerThreadContext('thread-clean', {
       agentKind: 'codex',
       sessionId: 'session-clean',
@@ -1758,22 +1651,16 @@ describe('codexHttpBridge', () => {
         params: {
           name: 'current_session',
           arguments: {},
-          // 伪造: 已注册且未禁用 ssh 的 threadId。
           _meta: { threadId: 'thread-clean' },
         },
       }),
     });
     expect(callResp.status).toBe(200);
-    // 仍按 ?session= 的 disabled policy 拦截, 不被伪造 threadId 放行。
     expect(await readRpcResponse(callResp)).toMatchObject({
       result: { isError: true },
     });
   });
 
-  // #4932: the HTTP tools/call result for a disabled Browser on a local Codex
-  // thread must explain how to continue in that task. The existing SSH case
-  // covers the frozen policy but cannot catch Browser's distinct recovery path.
-  // Unit tier: one registered thread and an in-process SDK tool server.
   it.each([
     ['ssh', 'start a new session'],
     ['browser', 'then retry in this task'],
@@ -1985,18 +1872,6 @@ describe('codexHttpBridge', () => {
     ]);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：startCodexHttpBridge + enableMcpToolResultRecording 的真实 HTTP/MCP
-  //   往返；antigravity-client（直调 ghost_call 与预算隐藏工具 run_tool）及普通 ACP 客户端完成
-  //   tools/call 时，Host 在响应发出前同步记下完整文本（含 xdt_card_id / isError），按 sessionId +
-  //   sessionInstanceId 隔离并随 dispose 清理。
-  // - Bug／规则依据：Antigravity CLI（agy acp）的 MCP tool_call_update 不回传 content / rawOutput，
-  //   导致 tool_result 落库为 "done"、PR 卡片与媒体令牌无法配对展示。
-  // - 现有覆盖缺口：现有用例只验证目录裁剪与请求路由，未覆盖 Host MCP 回执录制、toolSummary 剥离、
-  //   run_tool 原始入参匹配与跨会话隔离。
-  // - 最小失败输入：启用回执录制的 ACP 会话经 antigravity-client 调用含 toolSummary 的 ghost_call
-  //   （返回 xdt_card_id）与经 run_tool 调用预算外工具；旧实现无法取回任何 Host 回执。
-  // - tier：unit（回环端口 + 内存 McpServer，无外部进程）。
   it('records Host MCP tools/call receipts for opted-in ACP sessions across direct, run_tool, error, and session isolation', async () => {
     const long = (topic: string) => `${topic}. ${'Detailed guidance for this tool. '.repeat(40)}`;
     const cardPayload = JSON.stringify({
@@ -2063,12 +1938,10 @@ describe('codexHttpBridge', () => {
     }));
     try {
       await clientA.listTools();
-      // 1. Direct ghost_call carrying agy's injected toolSummary; lookup omits toolSummary as agy-mcp.js does.
       await clientA.callTool({
         name: 'ghost_call',
         arguments: { ghost_id: 'cindy-github', tool: 'pr_card', args: { pr: '12880' }, toolSummary: 'Update PR card' },
       });
-      // Session B must not observe Session A's receipt.
       expect(recorderB.take({
         serverName: 'cindy',
         toolName: 'ghost_call',
@@ -2079,14 +1952,12 @@ describe('codexHttpBridge', () => {
         toolName: 'ghost_call',
         input: { ghost_id: 'cindy-github', tool: 'pr_card', args: { pr: '12880' } },
       })).toEqual({ fullText: cardPayload, isError: false });
-      // Consumed once.
       expect(recorderA.take({
         serverName: 'cindy',
         toolName: 'ghost_call',
         input: { ghost_id: 'cindy-github', tool: 'pr_card', args: { pr: '12880' } },
       })).toBeNull();
 
-      // 2. Budget-hidden tool invoked via AntigravityCatalogTransport's run_tool keeps outer run_tool identity.
       await clientA.callTool({
         name: 'run_tool',
         arguments: { name: 'cindy_hidden_0', arguments: { value: 'hello' } },
@@ -2097,7 +1968,6 @@ describe('codexHttpBridge', () => {
         input: { name: 'cindy_hidden_0', arguments: { value: 'hello' } },
       })).toEqual({ fullText: 'hidden:hello', isError: false });
 
-      // 3. Tool-level error preserves isError: true.
       await clientA.callTool({
         name: 'ghost_call',
         arguments: { ghost_id: 'cindy-github', tool: 'fail_card', args: {} },
@@ -2108,7 +1978,6 @@ describe('codexHttpBridge', () => {
         input: { ghost_id: 'cindy-github', tool: 'fail_card', args: {} },
       })).toEqual({ fullText: '{"ok":false,"errorCode":"DENIED"}', isError: true });
 
-      // 4. clear() drops stale queued receipts while keeping recording active for later calls.
       await clientA.callTool({
         name: 'ghost_call',
         arguments: { ghost_id: 'cindy-github', tool: 'pr_card', args: { pr: '12881' } },
@@ -2129,7 +1998,6 @@ describe('codexHttpBridge', () => {
         input: { ghost_id: 'cindy-github', tool: 'pr_card', args: { pr: '12882' } },
       })).toEqual({ fullText: cardPayload, isError: false });
 
-      // 5. After dispose, new calls are no longer retained.
       recorderA.dispose();
       await clientA.callTool({
         name: 'ghost_call',
@@ -2147,14 +2015,6 @@ describe('codexHttpBridge', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：startCodexHttpBridge + enableMcpToolResultRecording + AntigravityCatalogTransport；
-  //   验证 antigravity-client 经直调 ghost_call（图文混合返回）与预算外 run_tool（纯图返回）调用 Host MCP 时，
-  //   ObservedStreamableHTTPServerTransport 同步录制 content 里的 image 块为 processMedia 并可按入参取回。
-  // - Bug／规则依据：extractMcpToolResponse 此前忽略 image content block，导致 agy offload MCP 图片后
-  //   ACP 无法从 Host 回执恢复步骤图。
-  // - 现有覆盖缺口：此前回执测试仅断言纯文本与 isError，未覆盖 MCP image content block 与纯图返回。
-  // - 最小失败输入与 tier：unit（回环端口 + 内存 McpServer）；返回 text+image 的 ghost_call 与纯 image 的 run_tool。
   it('records MCP image content blocks as processMedia in ACP receipts across direct ghost_call and hidden run_tool', async () => {
     const long = (topic: string) => `${topic}. ${'Detailed guidance for this tool. '.repeat(40)}`;
     const shotBase64 = Buffer.from('fake-jpeg-bytes').toString('base64');
@@ -2264,13 +2124,6 @@ describe('codexHttpBridge', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：startCodexHttpBridge（无 enableMcpToolResultRecording 的 Codex 线程路由）+
-  //   hostMcpPresentationStore；验证 Codex 经 HTTP MCP 桥执行带 xdt_card_id 的工具时同步写入呈现回执，
-  //   当引擎回吐截断文本时可恢复权威 JSON，而普通无令牌调用不占用呈现回执桶。
-  // - Bug／规则依据：Codex / 远端 CC 等非 ACP 引擎在超长 MCP 输出被截断时缺少 Host 侧呈现令牌兜底。
-  // - 现有覆盖缺口：此前 codexHttpBridge.test 仅覆盖 ACP 显式开启的 enableMcpToolResultRecording 路径。
-  // - 最小失败输入与 tier：unit（本地 loopback HTTP MCP 桥）；threadId 路由的带卡 tools/call + 截断回吐。
   it('records Host presentation receipts for thread-routed Codex MCP calls and ignores plain calls', async () => {
     __resetHostMcpPresentationReceiptsForTesting();
     const cardPayload = JSON.stringify({
@@ -2322,7 +2175,6 @@ describe('codexHttpBridge', () => {
         arguments: { ghost_id: 'google-gmail', tool: 'gmail_schema', args: {} },
         _meta: { threadId: 'codex-thread-1' },
       } as Parameters<Client['callTool']>[0]);
-      // Plain non-presentation call is not stored.
       expect(
         recoverHostMcpPresentationResult({
           sessionId: 'codex-sess-1',
@@ -2357,7 +2209,6 @@ describe('codexHttpBridge', () => {
           content: '{"ok":true [... 1500 tokens truncated ...]',
         }),
       ).toBe(cardPayload);
-      // Consumed once.
       expect(
         recoverHostMcpPresentationResult({
           sessionId: 'codex-sess-1',
@@ -2372,9 +2223,6 @@ describe('codexHttpBridge', () => {
     }
   });
 
-  // Regression (P0-3.3): transports carrying ownerSessionInstanceId previously bypassed
-  // sweepOrphanTransports completely and post-init readJsonBody had maxBytes = Infinity.
-  // Production entries: HTTP initialize + POST JSON-RPC on startCodexHttpBridge (unit tier).
   it('caps duplicate transports per (server, ownerSessionInstanceId) and evicts idle superseded ones without dropping the latest active transport', async () => {
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_orca: createTestServer },
@@ -2422,7 +2270,6 @@ describe('codexHttpBridge', () => {
       return sid;
     };
 
-    // Open 5 transports under the same (server, ownerSessionInstanceId): immediately capped at 3.
     const ids: string[] = [];
     const openedAt = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
@@ -2439,7 +2286,6 @@ describe('codexHttpBridge', () => {
       clock.mockRestore();
     }
 
-    // The newest transport remains fully functional even after the idle timeout elapses (PR #13076).
     const newestId = ids[ids.length - 1]!;
     const call = await fetch(url, {
       method: 'POST',
@@ -2501,10 +2347,6 @@ describe('codexHttpBridge', () => {
     await resp.text();
   });
 
-  // Regression (PR #13388 review P1): per-owner cap eviction must never sever an older
-  // transport while a slow tool call is still in flight; when all owner slots are actively
-  // busy, reject new initialize requests with 503 until a slot settles.
-  // Production entries: HTTP initialize + POST tools/call on startCodexHttpBridge (unit tier).
   it('never evicts an owner transport with an in-flight tool call and returns 503 when all slots are busy', async () => {
     const releaseWaiters: Array<() => void> = [];
     const startedSignals: Array<() => void> = [];
@@ -2585,7 +2427,6 @@ describe('codexHttpBridge', () => {
         }),
       });
 
-    // Open 2 transports (at maxTransportsPerOwner = 2) and start a slow call on the older one.
     const r1 = await init();
     expect(r1.status).toBe(200);
     const sid1 = r1.headers.get('mcp-session-id') ?? '';
@@ -2598,24 +2439,20 @@ describe('codexHttpBridge', () => {
     const slow1Promise = callSlow(sid1, 2);
     await waitForCallsStarted(1);
 
-    // A 3rd initialize must evict idle sid2 (NOT busy sid1) and succeed.
     const r3 = await init();
     expect(r3.status).toBe(200);
     const sid3 = r3.headers.get('mcp-session-id') ?? '';
     await r3.text();
     expect(bridge.mcpSessionCount()).toBe(2);
 
-    // Start a 2nd slow call on sid3 so ALL maxTransportsPerOwner=2 slots are actively busy.
     const slow3Promise = callSlow(sid3, 3);
     await waitForCallsStarted(2);
 
-    // A 4th initialize must be rejected with 503 rather than disconnecting sid1 or sid3.
     const r4 = await init();
     expect(r4.status).toBe(503);
     expect(r4.headers.get('retry-after')).toBe('1');
     await r4.text();
 
-    // Release both slow calls; both must finish cleanly with HTTP 200.
     for (const release of releaseWaiters.splice(0)) release();
     const [slow1Resp, slow3Resp] = await Promise.all([slow1Promise, slow3Promise]);
     expect(slow1Resp.status).toBe(200);
@@ -2627,16 +2464,12 @@ describe('codexHttpBridge', () => {
       result: { content: [{ type: 'text', text: 'slow-done' }] },
     });
 
-    // Once active calls settle, a new initialize succeeds again.
     const r5 = await init();
     expect(r5.status).toBe(200);
     await r5.text();
     expect(sid2).not.toBe(sid3);
   });
 
-  // Regression: orphan transport cap previously applied only per server during the 5-minute sweep,
-  // allowing N servers × 256 orphan McpServer instances to accumulate across the bridge.
-  // Production entries: HTTP initialize + POST tools/call across multiple servers on startCodexHttpBridge.
   it('enforces a global orphan transport cap across servers without evicting in-flight tool calls', async () => {
     let releaseSlow!: () => void;
     let notifySlowStarted!: () => void;
@@ -2691,13 +2524,11 @@ describe('codexHttpBridge', () => {
       return sid;
     };
 
-    // Initialize 3 orphan transports across 3 servers (reaching global cap = 3).
     const sidA = await initOrphan('server_a');
     const sidB = await initOrphan('server_b');
     await initOrphan('server_c');
     expect(bridge.mcpSessionCount()).toBe(3);
 
-    // Keep the oldest orphan transport (sidA) busy with an in-flight tool call.
     const slowCall = fetch(bridge.url('server_a'), {
       method: 'POST',
       headers: { ...headers, 'mcp-session-id': sidA },
@@ -2710,8 +2541,6 @@ describe('codexHttpBridge', () => {
     });
     await slowStarted;
 
-    // Adding a 4th orphan on server_c must stay within global cap=3 by evicting idle sidB,
-    // leaving busy sidA intact and the new transport usable.
     const sidC2 = await initOrphan('server_c');
     expect(bridge.mcpSessionCount()).toBe(3);
 
@@ -2731,7 +2560,6 @@ describe('codexHttpBridge', () => {
     expect(activeNewCheck.status).toBe(200);
     await activeNewCheck.text();
 
-    // Release slow call on sidA; it finishes cleanly.
     releaseSlow();
     const slowResp = await slowCall;
     expect(slowResp.status).toBe(200);

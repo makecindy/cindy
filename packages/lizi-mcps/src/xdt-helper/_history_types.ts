@@ -1,17 +1,8 @@
-/**
- * xdt-helper/_history_types.ts —— history 类工具的 host-injected deps 类型契约。
- *
- * 与 apps/desktop/src/main/localDb/chatHistoryReader.ts 的返回值形态 1:1 对齐;
- * @cindy/mcps 不能反向 import desktop, 所以在这里独立定义 (host 注入时把 reader
- * 结果适配到这层类型即可)。
- */
-
 import type { ControlResult } from '../types.js';
 
 export type HistoryAgentKind = 'cc' | 'codex' | 'pi' | 'acp';
 export type HistoryOrder = 'asc' | 'desc';
 
-/** Stable business errors exposed by cross-device history readers. */
 export type HistoryReadErrorCode =
   | 'INVALID_ARGS'
   | 'NOT_FOUND'
@@ -25,14 +16,6 @@ export type HistoryReadErrorCode =
   | 'REMOTE_TIMEOUT'
   | 'REMOTE_PAYLOAD_TOO_LARGE';
 
-/**
- * history 读取侧可读的 message role 全集。
- * 'error' 是技术性 role: 由 terminal error 诊断行落库(messagePersistBroadcaster
- * 写入 role: 'error', content 内 message / sdkError 已过 redactSensitiveText 脱敏,
- * reason 等其余字段是入库原样内容), 与 tool_use / tool_result / thinking 一样仅在
- * 调用方显式列出时(roles 数组里包含该项)才返回。跨设备出口会再对 error 行 content
- * 整体过 redactSensitiveTextDeep, 因此读取侧拿到的是脱敏后的内容。
- */
 export type HistoryRole =
   | 'user'
   | 'assistant'
@@ -44,10 +27,8 @@ export type HistoryRole =
   | 'error';
 
 export interface HistoryCursor {
-  /** unix ms */
   createdAt: number;
   id: string;
-  /** SQLite insertion-order tie-breaker for message history cursors. */
   rowid?: number;
 }
 
@@ -60,13 +41,12 @@ export interface HistoryPage<T> {
 export interface HistoryWorkdir {
   workingDir: string;
   sessionCount: number;
-  firstSessionAt: number; // unix ms
-  lastSessionAt: number; // unix ms
+  firstSessionAt: number;
+  lastSessionAt: number;
   agentKinds: string[];
 }
 
 export interface HistoryCompanion {
-  /** Task-list membership only; never the execution directory. */
   taskProjectDir?: string;
   id: string;
   role: string;
@@ -93,7 +73,7 @@ export interface HistorySession {
     releasedAt?: number;
   };
   parentSessionId: string | null;
-  createdAt: number; // unix ms
+  createdAt: number;
   updatedAt: number;
   userSendAt: number | null;
   hiddenAt?: number | null;
@@ -104,7 +84,6 @@ export interface HistorySession {
 
 export interface HistoryMessage {
   id: string;
-  /** Stable UI/native history anchor; older hosts may omit it. */
   clientId?: string;
   sessionId: string;
   sessionWorkingDir: string | null;
@@ -114,14 +93,11 @@ export interface HistoryMessage {
   content: unknown;
   toolUseId: string | null;
   agentMeta: unknown;
-  createdAt: number; // unix ms
+  createdAt: number;
   rewindAt: number | null;
 }
 
-// ── Reader 调用参数 (host 端把 tool 解析后的参数透传给 reader) ───────────────
-
 export interface ListWorkdirsArgs {
-  /** Host-owned ownership scope. null = account history; [] = deny all. */
   sessionIds: string[] | null;
   limit: number;
   cursor: HistoryCursor | null;
@@ -129,11 +105,9 @@ export interface ListWorkdirsArgs {
 }
 
 export interface ListSessionsArgs {
-  /** Optional filters, intersected with the host-authorized scope. */
   teammateId?: string;
   source?: string;
   timeField?: 'created' | 'activity';
-  /** Host-owned ownership scope. null = account history; [] = deny all. */
   sessionIds: string[] | null;
   workdir: string | null;
   fromMs: number | null;
@@ -152,7 +126,6 @@ export interface GetMessagesArgs {
   toMs: number | null;
   agentKind: HistoryAgentKind | null;
   roles: HistoryRole[] | null;
-  /** Whether roles were filled from get_chat_history's default role set. */
   rolesDefaulted?: boolean;
   includeRewound: boolean;
   limit: number;
@@ -160,44 +133,30 @@ export interface GetMessagesArgs {
   order: HistoryOrder;
 }
 
-// ── search_chat_history (混合检索: FTS5 + 向量 RRF 融合) ─────────────────────
-//
-// 与 GetMessagesArgs 的关系: GetMessages 是"按元数据精确捞", SearchChatHistory 是
-// "按内容语义找"。后者输入多一个 query(自然语言)+ contextRadius(上下文窗口半径),
-// 结构化过滤维度对齐 GetMessages。host 侧引擎做 FTS arm + vector arm + RRF 融合 +
-// 上下文窗口拼装; 向量不可用 / 未开 embedding 时静默退化为纯 FTS。
-
 export interface SearchChatHistoryArgs {
   teammateId?: string;
   source?: string;
-  /** 自然语言查询(必填)。 */
   query: string;
   sessionIds: string[] | null;
   workdir: string | null;
   fromMs: number | null;
   toMs: number | null;
   agentKind: HistoryAgentKind | null;
-  /** 命中消息的 role 过滤(缺省 = 问答四类); 也用于上下文窗口的 role 过滤。 */
   roles: HistoryRole[] | null;
-  /** 每条命中前后各取多少条同 session 邻居(0 = 不带上下文)。 */
   contextRadius: number;
-  /** 融合后返回的命中条数。 */
   limit: number;
-  /** 物化候选池内的偏移(由 cursor 解码而来); 0 = 第一页。 */
   offset: number;
 }
 
-/** 命中消息周边的一条上下文消息(含命中本身)。createdAt 为 unix ms, 由 tool 层转 ISO。 */
 export interface SearchChatHistoryContextMessage {
   id: string;
   sessionId: string;
   role: string;
-  content: unknown; // JSON.parse 后原样
+  content: unknown;
   toolUseId: string | null;
-  agentMeta: unknown; // JSON.parse 后原样(可能 null)
-  createdAt: number; // unix ms
+  agentMeta: unknown;
+  createdAt: number;
   rewindAt: number | null;
-  /** 是否是命中本身(用于区分命中行与上下文行)。 */
   isHit: boolean;
 }
 
@@ -205,18 +164,12 @@ export interface SearchChatHistoryHit {
   messageId: string;
   sessionId: string;
   role: string;
-  createdAt: number; // unix ms
-  /** FTS 命中时的高亮 snippet; 纯向量命中(FTS 未召回)时为 null。 */
+  createdAt: number;
   snippet: string | null;
-  /** RRF 融合分(越大越相关)。 */
   score: number;
-  /** 该命中在 FTS arm 的 1-based 排名; 未被 FTS 召回则 null。 */
   ftsRank: number | null;
-  /** 该命中在向量 arm 的 1-based 排名; 未被向量召回则 null。 */
   vectorRank: number | null;
-  /** 向量 arm 的余弦/L2 距离(越小越近); 未被向量召回则 null。 */
   vectorDistance: number | null;
-  /** 上下文窗口(含命中本身), 按 createdAt asc。 */
   context: SearchChatHistoryContextMessage[];
 }
 
@@ -230,22 +183,14 @@ export interface SearchChatHistorySessionMeta {
 
 export interface SearchChatHistoryResult {
   hits: SearchChatHistoryHit[];
-  /** 涉及到的 session 元数据(按 id 索引一次, 避免逐条命中重复)。 */
   sessions: Record<string, SearchChatHistorySessionMeta>;
-  /** 本次是否真正用上了向量 arm。 */
   vectorUsed: boolean;
-  /** 向量 arm 被跳过的原因(vectorUsed=false 时给出, 满足无静默降级)。 */
   vectorSkipReason: string | null;
-  /** 下一页在候选池内的 offset; null = 无下一页。tool 层 encode 成 cursor。 */
   nextOffset: number | null;
   hasMore: boolean;
-  /** 实际融合候选池大小。 */
   poolSize: number;
-  /** 候选池是否触达硬上限被截断(true 时提示可能有更靠后的相关结果未进池)。 */
   poolCapped: boolean;
 }
-
-// ── Deps interface ─────────────────────────────────────────────────────────
 
 export interface XdtHelperHistoryDeps {
   readSharedTaskProgress?: (
@@ -262,10 +207,8 @@ export interface XdtHelperHistoryDeps {
     context?: import('../types.js').LiziMcpSessionContext) => Promise<ControlResult<Record<string, unknown>, string>>;
   listTeammates?: (args: { teammateId?: string; limit: number; cursor: HistoryCursor | null },
     callerSessionId?: string) => Promise<ControlResult<{ page: HistoryPage<Record<string, unknown>> }>>;
-  /** Host-built task link; accepts local ids or deviceId::sessionId. No lookup or permission grant. */
   sessionUrl?: (sessionId: string) => string;
   remote?: import('./_history_devices.js').HistoryRemoteDeps;
-  /** Resolve the maximum history scope for the current runtime Session. */
   resolveSessionScope?: (args: {
     callerSessionId?: string;
     callerMemoryScopeKey?: string;
@@ -278,7 +221,6 @@ export interface XdtHelperHistoryDeps {
   searchChatHistory: (
     args: SearchChatHistoryArgs,
   ) => Promise<ControlResult<{ result: SearchChatHistoryResult }>>;
-  /** 主力电脑在别处的伙伴的云端房间；调用方不能看时返回 null。 */
   searchCompanionRooms?: (args: {
     query: string;
     teammateId?: string;
@@ -291,7 +233,6 @@ export interface XdtHelperHistoryDeps {
     failed: Array<{ teammateId: string; teammateName: string; code: string }>;
     incomplete: boolean;
   } | null>;
-  /** get_task_digest:一件任务的短摘要(本机 id 或 deviceId::sessionId)。不注入则不注册该工具。 */
   taskDigest?: (args: {
     sessionId: string;
     callerSessionId?: string;

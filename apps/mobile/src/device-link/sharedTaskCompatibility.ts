@@ -1,4 +1,3 @@
-/** Transport codes and anchored serialized host IPC codes, never arbitrary text. */
 export function sharedTaskErrorKey(error: unknown, context: 'join' | 'operation' = 'operation') {
   let code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
   if (code === undefined || code === 'IPC_ERROR') {

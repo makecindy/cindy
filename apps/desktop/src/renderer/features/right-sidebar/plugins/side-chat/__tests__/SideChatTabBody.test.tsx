@@ -54,9 +54,6 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); m.local.clear(); m.remote.clear(); });
 
-// Unit regression: deleting on another controller must immediately remove the side-chat composer.
-// Existing opener tests exercise tab creation only, not the mounted editor.
-// Minimal inputs: a deleted host snapshot or a deletion push while GET is in flight.
 it.each([null, 'host'])('removes a deleted branch without another confirmation (%s)', async deviceId => {
   mount(deviceId);
   await act(async () => {});

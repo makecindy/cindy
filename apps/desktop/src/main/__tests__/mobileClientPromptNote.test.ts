@@ -1,8 +1,3 @@
-/**
- * 客户端说明(远程设备):来源判据(体验分流用,**非**安全边界 —— 平台值由对端自报,见
- * device-link/invoke-context 的可信度说明)、设备盖章、wire 注入形态、以及「只进喂给
- * agent 的内容、不进落库原话」这条不变量的源码级守卫。
- */
 import { describe, it, expect, beforeEach } from 'vitest';
 
 import {
@@ -46,12 +41,11 @@ describe('isMobilePlatform(平台判据)', () => {
   });
 
   it('未知 / 缺失一律为假(fail-closed,不能靠 !isDesktopPlatform 取反)', () => {
-    // presence 未到、旧客户端报了别的字符串时,平台是「未知」而不是「手机」。
     expect(isMobilePlatform(undefined)).toBe(false);
     expect(isMobilePlatform(null)).toBe(false);
     expect(isMobilePlatform('')).toBe(false);
     expect(isMobilePlatform('freebsd')).toBe(false);
-    expect(isMobilePlatform('iOS')).toBe(false); // 大小写敏感,presence 报的是小写
+    expect(isMobilePlatform('iOS')).toBe(false);
   });
 });
 
@@ -107,7 +101,6 @@ describe('isMobileControllerInvoke(来源判据)', () => {
     const seen = await runDeviceLinkInvokeContext(
       { controllerDeviceId: 'dev-phone', channel: 'maker:send', controllerPlatform: 'ios' },
       async () => {
-        // 模拟 withSendToSessionLock:先 await 一个别处 resolve 的锁,再读来源。
         let release: (() => void) | null = null;
         const lock = new Promise<void>((r) => {
           release = r;
@@ -238,8 +231,6 @@ describe('buildMobileClientPromptNote(送进模型的文本)', () => {
   });
 
   it('不写「不要给本地路径」—— 手机端本就能打开路径,那样写会和已有能力打架', () => {
-    // 路径在手机上可点、可渲染、同目录资源会被取回(见 mobile 的 HtmlFileReader /
-    // htmlLocalResources)。这里只要求「别只回一个路径」,不否定给路径本身。
     expect(note).not.toContain('不要给出路径');
     expect(note).not.toContain('不要给本地路径');
     expect(note).toContain('不要只回一个路径');
@@ -266,7 +257,6 @@ describe('prependNoteToWireUserMessage(wire 注入形态)', () => {
     const blocks = [{ type: 'image', url: 'x' }, { type: 'text', text: '原话' }];
     expect(prependNoteToWireUserMessage({ type: 'user', content: blocks }, 'NOTE'))
       .toEqual({ type: 'user', content: [{ type: 'text', text: 'NOTE' }, ...blocks] });
-    // 不原地改入参(调用方还要用 normalized 去落库)。
     expect(blocks[0]).toEqual({ type: 'image', url: 'x' });
   });
 
@@ -314,16 +304,11 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
     expect(shouldPrependMobileClientPromptNote('/compact', 'codex')).toBe(true);
   });
 
-  // Issue 11637, regression: 行首 /subtask-fork 是只由用户手打的命令(disable-model-invocation),
-  // 模型看不到它;前置 [客户端说明] 后 CLI 不再把整行当命令派发。命令清单来自会话本身,
-  // 只认完整名字 —— 未注册的相似词、路径和带附件的消息保持旧行为。
   it('会话命令清单里的自定义 Skill 保持在消息开头，清单外的相似输入照常加说明', () => {
     const names = ['subtask-fork', 'compact', 'cindy:learn', 'worktree:create', '123-review', 'demo:123-review'];
     expect(shouldPrependMobileClientPromptNote('/subtask-fork ping', 'claude-code', names)).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/subtask-fork', 'claude-code', names)).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/worktree:create fix', 'claude-code', names)).toBe(false);
-    // SkillHub 允许数字开头的名字（`^[a-z0-9-]{1,200}$`），插件 Skill 会挂成 `ns:123-review` ——
-    // 斜杠后的整名与清单比，不另加比引擎更窄的命名限制。
     expect(shouldPrependMobileClientPromptNote('/123-review 看看这次改动', 'claude-code', names)).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/demo:123-review', 'claude-code', names)).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/compactness', 'claude-code', names)).toBe(true);
@@ -342,15 +327,11 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
       'claude-code',
       names,
     )).toBe(true);
-    // 清单未知(远端或不支持上报)时保持旧行为:只豁免内置命令与 Learn 别名。
     expect(shouldPrependMobileClientPromptNote('/subtask-fork ping', 'claude-code')).toBe(true);
     expect(shouldPrependMobileClientPromptNote('/subtask-fork ping', 'claude-code', [])).toBe(true);
     expect(shouldPrependMobileClientPromptNote('/subtask-fork ping', 'codex', names)).toBe(true);
   });
 
-  // Review (Codex P1): 队列消息引用文件时是 `[text, mention…]`（agentInputQueue 的
-  // buildMakerUserMessage），正文仍在第一块；Claude 侧把它们折叠回纯文本时命令仍在开头。
-  // 之前这里要求 content.length === 1，取不到正文 → 照旧加说明 → 命令被顶开。
   it('引用文件的命令消息仍按行首命令处理，mention 只是元数据', () => {
     const names = ['subtask-fork'];
     expect(shouldPrependMobileClientPromptNote(
@@ -364,12 +345,10 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
       'claude-code',
       names,
     )).toBe(false);
-    // 内置命令同样不受 mention 影响。
     expect(shouldPrependMobileClientPromptNote(
       { type: 'user', content: [{ type: 'text', text: '/compact' }, { type: 'mention', path: 'a.md' }] },
       'claude-code',
     )).toBe(false);
-    // 清单外的命令、正文不在行首、图片 / 文件块仍照旧加说明。
     expect(shouldPrependMobileClientPromptNote(
       { type: 'user', content: [{ type: 'text', text: '/subtask-forked' }, { type: 'mention', path: 'a.md' }] },
       'claude-code',
@@ -394,9 +373,6 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
     expect(shouldPrependMobileClientPromptNote('排查一下 /learn 为什么自动触发', 'acp')).toBe(true);
   });
 
-  // Review (#12732, Greptile P1)：插件引擎的 `/<skill>` 由 maker-core 在发给引擎前展开，只认消息开头的文字。
-  // 此前这里只放过 Pi，手机首发、切换引擎后首条或插话的 `/pr` 被说明顶到后面，引擎收到的是没展开的一行字。
-  // 覆盖缺口：maker-core 测试直接调 handle.send，不经过这道说明判定。最小失败输入：acp 的 '/pr'（unit）。
   it('插件引擎的 slash 输入同 Pi 一样不带说明，普通消息照常带', () => {
     expect(shouldPrependMobileClientPromptNote('/pr fix the build', 'acp')).toBe(false);
     expect(shouldPrependMobileClientPromptNote(
@@ -407,9 +383,6 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
   });
 });
 
-// Review (Codex P2)：`/compact` 与 Learn 别名本来就无条件不加说明，却仍先等一次
-// `supportedCommands()`（上限 5s）；那段时间在进 send/steer 之前，用户看到的是发送卡住。
-// 最小失败输入：内置命令 + 一个记账的 readSessionCommandNames（修复前被调用一次）。
 describe('readSessionCommandNamesForInput(会话命令清单读取)', () => {
   const countingSession = (names: readonly string[] | undefined) => {
     let calls = 0;
@@ -430,8 +403,6 @@ describe('readSessionCommandNamesForInput(会话命令清单读取)', () => {
     }
   });
 
-  // Review (Codex P2)：判定只看「行首是斜杠 + 非空白 token」，缩进的斜杠与单独的斜杠
-  // 永远不会命中清单，却仍会等一次 `supportedCommands()`。
   it('行首不是命令 token 的输入不读清单', async () => {
     for (const input of ['  /subtask-fork ping', '/', '/ ', '\t/subtask-fork']) {
       const probe = countingSession(['subtask-fork']);
@@ -457,8 +428,6 @@ describe('readSessionCommandNamesForInput(会话命令清单读取)', () => {
 
 describe('stampMobileClientOrigin(IPC 边界盖章)', () => {
   it('手机来源盖上标记,返回新对象不改入参', () => {
-    // 显式标出可选字段:真实入参是 AgentInputQueuedMessage(该字段是可选的),
-    // 字面量不写这一项会让 TS 判「与约束无公共属性」(TS2559)而拒收。
     const item: { clientId: string; text: string; fromMobileClient?: boolean } = { clientId: 'a', text: 'hi' };
     const out = stampMobileClientOrigin(item, true);
     expect(out).toEqual({ clientId: 'a', text: 'hi', fromMobileClient: true });
@@ -466,7 +435,6 @@ describe('stampMobileClientOrigin(IPC 边界盖章)', () => {
   });
 
   it('非手机来源:客户端自填的标记必须被剥掉(wire 值一律不生效)', () => {
-    // item 来自 wire,客户端可以自己填 true —— 必须无条件覆盖。
     const forged = { clientId: 'a', text: 'hi', fromMobileClient: true };
     expect(stampMobileClientOrigin(forged, false)).toEqual({ clientId: 'a', text: 'hi' });
     expect(stampMobileClientOrigin(forged, false)).not.toHaveProperty('fromMobileClient');

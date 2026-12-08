@@ -1,10 +1,3 @@
-/**
- * useMemorySettings — React 包装, 订阅 memorySettingsStore 的变化。
- *
- * 真正的 storage 实现在 lib/memorySettingsStore.ts, 本 hook 只负责接入 React 状态。
- * 非 React 路径 (ChatInput 启 session 时透传) 应直接用 store 的 getMakerMemoryEnabled()。
- */
-
 import { useCallback, useEffect, useState } from 'react';
 
 import {

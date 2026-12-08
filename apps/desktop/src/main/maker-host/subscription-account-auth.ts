@@ -19,12 +19,10 @@ let onInvalidated: (providerId: string) => void = () => {};
 export function setSubscriptionAccountInvalidatedHandler(handler: typeof onInvalidated): void {
   onInvalidated = handler;
 }
-/** Account replacement/removal invalidates membership, never another connection's catalog. */
 export function clearSubscriptionAccountDiscoveredModels(providerId: string): Promise<void> {
   setDiscoveredProviderModels(providerId, 'claude-code', []);
   setXaiDiscoveredModels(null, providerId);
   if (subscriptionAccountKind(providerId) === 'xai') {
-    // Share the discovery writer's queue so an older pending write cannot recreate the LKG.
     return discardXaiModelsDiskCache({
       getScopeKey: () => `${activeOwnerScopeKey()}:${providerId}`,
       cacheFilePath: () => ownerScopedUserDataPath('model-discovery', `${providerId}-models.json`),
@@ -135,7 +133,6 @@ export async function loginSubscriptionAccount(
         return { ok: false, reason: 'login_cancelled' };
       }
     }
-    // Profile backfill is deferred to the account refresher after the login transaction commits.
     return { ...result, firstLogin: before === null, rollbackCredentials };
   } catch (error) {
     restoreWrittenCredentials();

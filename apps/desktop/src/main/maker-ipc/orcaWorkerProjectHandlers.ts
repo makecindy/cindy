@@ -5,6 +5,7 @@ import type {
   WorkerWorktreeRequest,
 } from '../../shared/orca-worker-project';
 import { throwIpcError } from '../utils/ipcValidate';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context';
 
 interface ProjectSession {
   id: string;
@@ -21,20 +22,22 @@ interface WorkerProjectHandlerDeps<Event, Owner> {
   getOwner(): Owner | null;
   getSession(owner: Owner, id: string): Promise<ProjectSession | undefined>;
   getTeamByWorkerSession(id: string): Promise<{ leadSessionId: string } | null>;
-  readContext(lead: ProjectSession): Promise<WorkerProjectContext>;
+  readContext(lead: ProjectSession, remote: boolean): Promise<WorkerProjectContext>;
   probe(directory: string, details: boolean): Promise<WorkerProjectInfo>;
   remember(directory: string, ownerId: string): Promise<void>;
   log: { warn(message: string, meta: Record<string, unknown>): void };
 }
 
-/** Local project IPC adapters. Legacy requests bypass local-only reads and retain their wire semantics. */
 export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: string }>(
   deps: WorkerProjectHandlerDeps<Event, Owner>,
 ) {
-  // Local-only project reads. These channels intentionally do not enter device-link's allowlist.
-  async function localWorkerProjectLead(event: Event, id: unknown) {
-    if (deps.isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local project UI required');
-    deps.assertTrustedAppRendererEvent(event);
+  async function workerProjectLead(event: Event, id: unknown) {
+    if (deps.isDeviceLinkInvoke()) {
+      if (getDeviceLinkInvokeContext()?.sharedTask)
+        throwIpcError('PERMISSION_DENIED', 'not available to shared task guests');
+    } else {
+      deps.assertTrustedAppRendererEvent(event);
+    }
     if (typeof id !== 'string' || !id || id.length > 128)
       throwIpcError('INVALID_PARAMS', 'leadSessionId required');
     const owner = deps.getOwner();
@@ -46,28 +49,28 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
   }
 
   async function context(event: Event, id: unknown, directory?: unknown) {
-    const { lead, owner } = await localWorkerProjectLead(event, id);
+    const { lead, owner } = await workerProjectLead(event, id);
     if (
       directory !== undefined &&
       (typeof directory !== 'string' || !path.isAbsolute(directory) || directory.length > 32768)
     ) {
       throwIpcError('INVALID_PARAMS', 'Absolute project directory required');
     }
-    // A project change reads only its target; the renderer retains this opening's list.
     const context =
       typeof directory === 'string'
         ? await deps.probe(directory, true)
-        : await deps.readContext(lead);
+        : await deps.readContext(lead, deps.isDeviceLinkInvoke());
     if (deps.getOwner() !== owner) throwIpcError('PERMISSION_DENIED', 'Account changed');
     return context;
   }
 
   async function label(event: Event, workerSessionId: unknown) {
-    const { lead: worker, owner } = await localWorkerProjectLead(event, workerSessionId);
-    if (worker.orcaRole !== 'worker') return null;
+    if (deps.isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local project UI required');
+    const { lead: worker, owner } = await workerProjectLead(event, workerSessionId);
+    if (worker.orcaRole !== 'worker' || worker.workspaceKind === 'dialogue') return null;
     const team = await deps.getTeamByWorkerSession(worker.id);
     if (!team) return null;
-    const { lead } = await localWorkerProjectLead(event, team.leadSessionId);
+    const { lead } = await workerProjectLead(event, team.leadSessionId);
     if (!worker.workingDir || !lead.workingDir) return null;
     const [workerProject, leadProject] = await Promise.all([
       deps.probe(worker.workingDir, false),
@@ -83,19 +86,26 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
     return sameProject ? null : { name: path.basename(workerBase), path: workerBase };
   }
 
-  // Parse only the local project extension; callers retain legacy request parsing and
-  // lifecycle dispatch, and invoke remember only after successful Worker creation.
-  async function localWorkerProjectOptions(
+  async function workerProjectOptions(
     event: Event,
     id: string,
     body: Record<string, unknown>,
   ) {
     const requested =
+      body.workerDialogue !== undefined ||
       body.worktree !== undefined ||
       body.projectPath !== undefined ||
       (body.workingDir !== undefined && !body.executionDeviceId);
     if (!requested) return { fields: {}, remember: async () => {} };
-    const { lead, owner } = await localWorkerProjectLead(event, id);
+    const { lead, owner } = await workerProjectLead(event, id);
+    const remote = deps.isDeviceLinkInvoke();
+    if (body.workerDialogue !== undefined) {
+      if (body.workerDialogue !== true || body.workingDir !== undefined
+        || body.projectPath !== undefined || body.worktree !== undefined
+        || body.executionDeviceId !== undefined)
+        throwIpcError('INVALID_PARAMS', 'Worker dialogue requires local execution without project or worktree options');
+      return { fields: { workerDialogue: true as const }, remember: async () => {} };
+    }
     if (body.executionDeviceId)
       throwIpcError('INVALID_PARAMS', 'Worker project options require local execution');
     if (
@@ -141,12 +151,12 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
           await deps.remember(body.projectPath, owner.userId);
         } catch (error) {
           deps.log.warn('Worker project history could not be saved', {
-            error: error instanceof Error ? error.message : String(error),
+            ...(remote ? {} : { error: error instanceof Error ? error.message : String(error) }),
           });
         }
       },
     };
   }
 
-  return { context, label, options: localWorkerProjectOptions };
+  return { context, label, options: workerProjectOptions };
 }

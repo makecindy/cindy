@@ -4,7 +4,6 @@ import { captureTaskActionDeliveryGuard } from './taskActionAuthorization.js';
 
 export class RemoteTaskActionSourceControlDisabled extends Error {}
 
-/** Keep the delivery guard's existing semantics after the initial check. */
 export async function verifyTaskActionReceiptRemotely(
   invoke: () => Promise<InvokeResultPayload>,
   release: boolean | undefined,
@@ -29,7 +28,6 @@ export async function verifyTaskActionReceiptRemotely(
   return result?.valid === true && (!release || result.released === true);
 }
 
-/** Ephemeral handoff receipts. A restart cannot resurrect a remote queued intervention. */
 const receipts = new Map<
   string,
   {
@@ -66,7 +64,6 @@ export function issueRemoteTaskActionReceipt(
   return id;
 }
 
-/** Called only on the authenticated source Host, bound to the consuming computer and body. */
 export async function validateRemoteTaskActionReceipt(
   deviceId: string,
   input: {

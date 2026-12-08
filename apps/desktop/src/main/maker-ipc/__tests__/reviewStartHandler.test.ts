@@ -430,8 +430,6 @@ describe('maker:review:start IPC lifecycle', () => {
 
     expect(control.noteReviewerStopRequested('reviewer-1')).toBe(true);
     expect(control.noteReviewerStopRequested('reviewer-1')).toBe(true);
-    // Pi and some Claude stop paths close with an ordinary done event, so the
-    // host-owned stop marker must win over any partial provider result.
     reviewer.emit({ type: 'done', data: {} });
     await vi.waitFor(() => expect(deps.updateSourceCard).toHaveBeenCalledTimes(1));
 
@@ -1169,10 +1167,6 @@ describe('maker:review:start IPC lifecycle', () => {
     );
   });
 
-  // 生产入口：registerReviewStartHandler 在来源任务为插件引擎(acp)时的真实启动、结果回写与清理流程。
-  // 规则依据：docs/dev-rules/protocol-compatibility/plugin-harnesses.md（/review 保留 acp 引擎、providerId、model、effort 与 reviewReadPaths）。
-  // 覆盖缺口：此前 reviewStartHandler 仅接受内置三引擎 sourceAgentKind，未覆盖 acp 审查会话的创建与完结。
-  // 最小失败输入与 tier：unit；acp 来源任务的审查请求丢失 providerId / agentKind 被改写或 sourceAgentKind 未保留 acp。
   it('runs a read-only review on an acp plugin engine source task while preserving engine identity and reviewReadPaths', async () => {
     const harness = new IpcHarness();
     const reviewer = new FakeReviewer();

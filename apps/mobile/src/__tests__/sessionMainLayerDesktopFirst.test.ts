@@ -4,9 +4,6 @@ import ts from 'typescript';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-// Execute the page's callbacks with its host boundaries injected. Pure card
-// copy/layout assertions were duplicates of rendering, i18n and layout suites.
-// These regressions need the page's async scope and returned-message handling.
 const page = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function findNode<T extends ts.Node>(find: (node: ts.Node) => node is T): T {
   let result: T | undefined;

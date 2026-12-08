@@ -5,7 +5,6 @@ import type { IncomingMessage } from 'node:http';
 import { createAgentNetSharing, type SharingHost } from './sharing.js';
 import { verifyRequestProof } from './identity.js';
 
-/** A physically separate resource book. A local key never inherits an account service identity. */
 export function createPrivateSharing(host: SharingHost, storage: SharingStorage) {
   const verified = new WeakMap<IncomingMessage, Awaited<ReturnType<SharingHost['member']>>>();
   const denied = () => new AppError('PRIVATE_IDENTITY_INVALID', 401, 'Private sharing identity required');
@@ -31,8 +30,6 @@ export function createPrivateSharing(host: SharingHost, storage: SharingStorage)
       return { accountId: id, networkId, deviceId: id };
     },
     providers: { hostCapability: 'provider-share-v1', identityCards: {
-      // The signed request binds the complete action and body. Only a locally authenticated
-      // principal reaches this service; display a key fingerprint, never an official user profile.
       async verify(value, expected) {
         if (value !== 'private-device') throw denied();
         return { displayName: expected.subject, avatarUrl: null, region: 'global' };

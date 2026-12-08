@@ -3,7 +3,6 @@ import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { resolveRemoteText } from '@cindy/device-link';
 import type { RemoteSession } from './types';
 
-/** Display attribution only; never used as authorization for a task. */
 export interface TaskTeammate {
   id: string;
   name: string;
@@ -28,7 +27,6 @@ export function taskTeammateOptions(rows: readonly HostedRemoteCollectionItem[],
   return [...options.values()];
 }
 
-/** The teammate a task belongs to: the one test shared by the teammate filter and the inbox. */
 export function taskTeammateId(session: Pick<RemoteSession, 'taskTeammate' | 'companion'>): string | undefined {
   return session.taskTeammate?.id ?? session.companion?.id ?? undefined;
 }
@@ -55,7 +53,6 @@ export function parseTaskTeammate(value: unknown): TaskTeammate | undefined {
     ? { avatar: { kind: avatar.kind, value: avatar.value, fallbackText: avatar.fallbackText } } : {}) };
 }
 
-/** Cached device-specific selections keep matching when cloud/preset identity arrives later. */
 export function normalizeTaskTeammateSelection(selection: 'all' | 'none' | readonly string[], cloudIds: ReadonlySet<string>, cindyIds: ReadonlySet<string> = new Set()): 'all' | 'none' | string[] {
   if (selection === 'all' || selection === 'none') return selection;
   return [...new Set(selection.map(key => {

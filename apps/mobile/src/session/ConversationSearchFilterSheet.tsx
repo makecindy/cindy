@@ -1,7 +1,3 @@
-/**
- * 搜索筛选面板。对照桌面 SearchFilterMenu:
- * 排序 / 状态 / 项目 / Agent / 最近活动。排序不计入红点。
- */
 import { Check } from 'lucide-react-native';
 import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';

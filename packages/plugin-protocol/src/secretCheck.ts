@@ -1,4 +1,3 @@
-/** A settings-only check of a transient user credential; no raw response projection. */
 export interface GhostSecretCheckDecl {
   url: string;
   bodyFormat: string;

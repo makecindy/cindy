@@ -16,6 +16,7 @@ import {
 } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { readBranchSyncStatus, readOriginDefaultBranch, type BranchSyncReadOptions } from '../../../desktop/src/main/worktree/branchSync.js';
 import { createReadOnlyGitBudget, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { detectCwdForHostRead } from '../../../desktop/src/main/worktree/detectCwd.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
 import type { BranchSyncRequest } from '../../../desktop/src/shared/worktreeBranchSync.js';
 import { configureWorktreeStoreDbSync } from '../../../desktop/src/main/worktree/worktreeStoreCore.js';
@@ -23,6 +24,8 @@ import { getDbClient, type CurrentDbClientSnapshot } from '../../../desktop/src/
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { eq } from 'drizzle-orm';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { createWorktreeBrowseReads } from './worktree-browse.js';
+import { readHostWorktreeRestoreStatus } from './worktree-restore-status.js';
 import {
   projectWorktreeRegistry,
   readOwnerWorktreeScope,
@@ -33,24 +36,13 @@ export type HostBranchSyncReadOptions = ReadOnlyGitBudget & Required<Pick<Branch
 
 export function detectHostWorktreeForRead(cwd: string, options?: ReadOnlyGitBudget) {
   const budget = createReadOnlyGitBudget(options);
-  return detectCwd(cwd, {
-    repairSafeDirectory: false,
+  return detectCwdForHostRead(cwd, {
     signal: budget.signal,
     deadlineAtMs: budget.deadlineAtMs,
   });
 }
 
-/**
- * Bind the shared Git lifecycle to this Host's profile. The general archive/recovery
- * recycler remains Desktop-only; the narrow precreated flow uses preserveDirty and
- * never enters that port.
- *
- * Browse reads use a separate read-only contract: no profile directory is created, no Git
- * ownership/config repair, and the shared registry is projected onto the current owner.
- */
 export function createHostWorktreeLifecycle(profileDir: string) {
-  // runtimeLeases.readWorktreeRuntimePaths requires the registry directory, but only a
-  // mutation needs it: a browse read must leave a fresh profile byte-for-byte unchanged.
   let registryDirectoryReady = false;
   const ensureWriteEntry = () => {
     if (registryDirectoryReady) return;
@@ -72,7 +64,6 @@ export function createHostWorktreeLifecycle(profileDir: string) {
     },
   });
 
-  /** Entries this account may see; anything unattributable in the shared registry stays hidden. */
   const registryForOwner = async (
     owner: OwnerStampLike,
     client?: CurrentDbClientSnapshot | null,
@@ -85,6 +76,9 @@ export function createHostWorktreeLifecycle(profileDir: string) {
   };
 
   return {
+    browse: createWorktreeBrowseReads(profileDir),
+    restoreStatus: (sessionId: string, input: Parameters<typeof readHostWorktreeRestoreStatus>[2]) =>
+      readHostWorktreeRestoreStatus(profileDir, sessionId, input),
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
       const result = await detectCwd(cwd, options);
       return { ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
@@ -99,7 +93,6 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       return { ...branches, remoteDefaultBranch };
     },
     suggestName,
-    /** Read-only Worktree state for the local client windows (no store or git mutation). */
     async getForSession(
       sessionId: string,
       owner: OwnerStampLike,
@@ -139,7 +132,6 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       const { canDiscardChanges: _discard, ...preview } = await getRemovalPreview(sessionId);
       return preview;
     },
-    /** A precreated Worktree is registered before its session row exists. */
     async backfillWorktreePath(sessionId: string): Promise<void> {
       ensureWriteEntry();
       const meta = getForSession(sessionId);

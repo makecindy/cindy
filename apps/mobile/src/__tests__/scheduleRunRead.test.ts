@@ -26,7 +26,6 @@ function transientError(message = 'target timed out'): Error & { code: string } 
 describe('markSessionScheduleRunsRead', () => {
   beforeEach(resetScheduleIndexThrottleForTesting);
   it('applies the read locally so Home reconciles badges even when the host sends no broadcast', async () => {
-    // Already read elsewhere: the host's markRunRead is a no-op and broadcasts nothing.
     remoteScheduleEventStore.clearDevice('dev-echo');
     const maker = makerWith(
       [{ id: 'run-1', scheduleId: 'sched-1', sessionId: 'session-1', status: 'success', firedAt: 1 }],
@@ -39,7 +38,6 @@ describe('markSessionScheduleRunsRead', () => {
     expect(after.lastProjection?.runPatch.status).toBe('read');
     expect(getScheduleIndexInvalidationVersion('dev-echo')).toBeGreaterThan(0);
 
-    // Nothing to mark: no local event.
     await expect(markSessionScheduleRunsRead(makerWith([], async () => undefined), 'session-2', 'dev-echo')).resolves.toEqual([]);
     expect(remoteScheduleEventStore.getSnapshot('dev-echo').sessionIndexVersion).toBe(before + 1);
     remoteScheduleEventStore.clearDevice('dev-echo');
@@ -51,7 +49,6 @@ describe('markSessionScheduleRunsRead', () => {
     ]);
     const maker = makerWith([], mark, listRuns);
     await loadSharedSessionScheduleIndex('dev-1', maker);
-    // No completed push arrives during disconnection. Recovery alone must refresh.
     invalidateScheduleIndexesAfterLinkRecovery();
     const home = loadSharedSessionScheduleIndex('dev-1', maker);
     await expect(markSessionScheduleRunsRead(maker, 'session-1', 'dev-1')).resolves.toEqual(['run-offline']);
@@ -163,7 +160,6 @@ describe('markSessionScheduleRunsRead', () => {
 
   it('returns marked run ids in the original unread order regardless of resolution timing', async () => {
     const markRunRead = vi.fn((runId: string) => new Promise<void>((resolve) => {
-      // run-a 比 run-b 晚 resolve,返回值仍应保持 unreadRunIds 原序。
       setTimeout(resolve, runId === 'run-a' ? 20 : 0);
     }));
     const maker = makerWith([

@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Regression: plugin picks lost nonselected effort/Fast and wrote persistent
- * engine/favorite preferences even when cancelled. Mount the production plugin,
- * shared selector and preference hook; only native view/transport are replaced.
- * Minimal inputs: edit an ordinary row, edit the initial selection, cancel edits.
- * Observable results are the full host reply and zero persistent writes. Tier: unit.
- * Existing native-view tests replace ModelPickerSheet; unifiedMobilePicker tests
- * replace the preferences hook. This file needs both real layers in one environment.
- * Standalone wall time: 2.24s (2026-10-28).
- */
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -30,8 +20,6 @@ const state = vi.hoisted(() => ({
     refreshPluginEngines: vi.fn(async () => {}),
   },
 }));
-// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
-// 混合余额是面板的辅助读取，不在这几条用例的范围里：读不到时面板照旧按单个账号显示。
 vi.mock('@/session/useMobileMixedBalances', () => ({ useMobileMixedBalances: () => new Map() }));
 vi.mock('react-native-svg', () => ({
   default: ({ children, ...props }: any) => createElement('svg', props, children),
@@ -149,8 +137,6 @@ it('discards engine and favorite edits on cancellation and starts the next reque
   expectNoWrites();
 });
 
-// Bug: mobile plugin selection did not expose or return the execution source. Unlike the
-// local cases above, a share and the host deliberately offer the same provider+model. Tier: unit.
 it('retains the share source when editing and selecting a remote model', async () => {
   state.remoteCatalogs = [{ deviceId: 'share:fixture', name: 'Shared', status: 'ready',
     providers: [{ id: 'account', name: 'Shared account', connected: true, models: {} }] }];
@@ -200,8 +186,6 @@ it('keeps ACP effort adjustments in draft until the user taps the plugin engine 
   expectNoWrites();
 });
 
-// A host and a share offer identical ACP provider/model IDs. Exercise the real
-// picker with only the Host catalog mocked. Tier: unit.
 it('restores the shared ACP row, edits its effort, and returns its share ID', async () => {
   const engine: MobilePluginEngine = {
     key: 'fixture:engine', providerId: 'acp-plugin:fixture:engine', name: 'Engine',
@@ -223,7 +207,6 @@ it('restores the shared ACP row, edits its effort, and returns its share ID', as
   const rows = () => state.view.pluginEngines.groups.flatMap((group: any) => group.rows);
   const shared = () => rows().find((row: any) => row.deviceId === initial.agentDeviceId);
   expect(shared()).toMatchObject({ selected: true, effort: 'low' });
-  // The picker opens on the selected share; search shows both matching sources.
   await act(async () => state.view.onQuery('Model'));
   expect(rows().find((row: any) => !row.deviceId && row.modelId === initial.model)).toMatchObject({ selected: false });
   expect(shared()).toMatchObject({ selected: true, effort: 'low' });
@@ -249,4 +232,37 @@ it('reads each catalog once when opening with only a shared engine and no initia
   await mount(undefined, 'reopened', true);
   expect(state.invoke).toHaveBeenCalledTimes(2);
   expect(state.view.pluginEngines?.groups.flatMap((group: any) => group.rows) ?? []).toHaveLength(0);
+});
+
+it('preserves existing selection when onAnswer rejects a new choice', async () => {
+  state.maker.listPluginEngines.mockResolvedValue([{
+    key: 'demo:acp',
+    providerId: 'acp-plugin:demo:acp',
+    name: 'Demo ACP',
+    availability: { state: 'available' },
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+    models: [{ id: 'acp-m1', displayName: 'ACP M1', efforts: [] }],
+  }]);
+  state.answer.mockResolvedValueOnce({ handled: true, accepted: false });
+  await mount({
+    agentKind: 'codex',
+    providerId: 'account',
+    model: 'codex/model',
+    effort: 'high',
+    fastMode: false,
+  }, 'reject-preserves');
+  await act(async () => state.view.onFilter('all'));
+  const selectedBefore = state.view.groups
+    .flatMap((g: any) => g.rows)
+    .find((r: any) => r.selected);
+  expect(selectedBefore?.entry.modelId).toBe('model');
+  const acpRow = state.view.pluginEngines.groups.flatMap((g: any) => g.rows)[0];
+  expect(acpRow).toBeTruthy();
+  await act(async () => state.view.pluginEngines.onSelect(acpRow));
+  const selectedAfter = state.view.groups
+    .flatMap((g: any) => g.rows)
+    .find((r: any) => r.selected);
+  expect(selectedAfter?.entry.modelId).toBe('model');
+  expect(state.view.pluginEngines.groups.flatMap((g: any) => g.rows)[0].selected).toBe(false);
 });

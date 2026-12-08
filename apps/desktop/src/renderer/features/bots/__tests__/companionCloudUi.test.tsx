@@ -1,46 +1,53 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Tooltip } from '@/components/ui/tooltip';
+import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
 
 const h = vi.hoisted(() => ({
-  owner: { dataOwnerId: 'test-owner', generation: 0 },
   navigate: vi.fn(),
   toast: vi.fn(),
+  realAttachments: false,
   ensureLoaded: vi.fn(async (): Promise<Array<{ id: string; status: string }>> => []),
-  profiles: [] as Array<{ id: string; status: string }>,
+  profiles: [] as Array<{ id: string; status: string; sessions?: Array<{ id: string; role: string }> }>,
   devices: [{ deviceId: 'tablet', name: 'Tablet', isSelf: false }],
 }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({
-  getDataOwnerGeneration: () => h.owner,
-  isDataOwnerGenerationCurrent: (owner: unknown) => owner === h.owner,
-  isDataOwnerPushCurrent: () => true,
-}));
 vi.mock('react-router-dom', () => ({ useNavigate: () => h.navigate }));
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async original => ({
+  ...(await original<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string, opts?: Record<string, unknown>) => opts ? `${key}:${JSON.stringify(opts)}` : key }),
 }));
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div> }));
 vi.mock('../BotSessionContentHeader', () => ({ BotSessionContentHeaderRegistration: () => null }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span /> }));
-vi.mock('../BotGroupMessageAttachments', () => ({
-  BotGroupMessageAttachments: ({ attachments }: { attachments: Array<{ name: string; state?: string; url?: string | null }> }) =>
-    <ul>{attachments.map((file) => <li key={file.name}>{`${file.name}:${file.state ?? file.url}`}</li>)}</ul>,
-}));
+vi.mock('../BotGroupMessageAttachments', async (original) => {
+  const { BotGroupMessageAttachments } = await original<typeof import('../BotGroupMessageAttachments')>();
+  return { BotGroupMessageAttachments: (props: Parameters<typeof BotGroupMessageAttachments>[0]) => h.realAttachments
+    ? <Tooltip.Provider><BotGroupMessageAttachments {...props} /></Tooltip.Provider>
+    : <StubAttachments {...props} /> };
+});
+
+const StubAttachments = ({ attachments }: { attachments: ReadonlyArray<{ name: string; state?: string; url?: string | null }> }) =>
+    <ul>{attachments.map((file) => <li key={file.name}>{`${file.name}:${file.state ?? file.url}`}</li>)}</ul>;
 vi.mock('../botStore', () => ({ ensureBotProfilesLoaded: h.ensureLoaded, useBotProfiles: () => h.profiles }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => h.devices }));
-vi.mock('@/lib/toast', () => ({ toast: { info: h.toast, error: h.toast } }));
+vi.mock('@/lib/toast', () => ({ toast: { info: h.toast, error: h.toast, success: h.toast } }));
 
 import { CLOUD_ATTACHMENT_LOADS, CloudCompanionOfflineView } from '../CloudCompanionOfflineView';
 import { BotHomeComputerSetting, companionArrivedHere, useCompanionHomeSwitch } from '../BotHomeComputerSetting';
-import { resetCompanionCloudStoreForTests, useCompanionCloud } from '../companionCloudStore';
+import { refreshCompanionCloudSettled, resetCompanionCloudStoreForTests, useCompanionCloud } from '../companionCloudStore';
 import { cloudOnlyRemoteBots, cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from '../companionCloudPresentation';
 import { BotConnectionStatus } from '../BotConnectionStatus';
 
 const maker = {
   chatDisplayCache: vi.fn(),
   getCompanionCloudState: vi.fn(),
-  onCompanionCloudChanged: vi.fn(() => () => undefined),
+  onCompanionCloudChanged: vi.fn((_listener: (payload: CompanionCloudSnapshot | null) => void): (() => void) => () => undefined),
   getCompanionTranscript: vi.fn(),
   getCompanionAttachment: vi.fn(),
   takeOverCompanion: vi.fn(),
@@ -56,7 +63,8 @@ const snapshot = (home: string | null, enabled = true): CompanionCloudSnapshot =
 });
 
 beforeEach(() => {
-  h.owner = { dataOwnerId: 'test-owner', generation: h.owner.generation + 1 };
+  h.realAttachments = false;
+  setDataOwnerGeneration('test-owner');
   for (const fn of Object.values(maker)) fn.mockReset();
   maker.chatDisplayCache.mockResolvedValue(null);
   maker.onCompanionCloudChanged.mockImplementation(() => () => undefined);
@@ -67,7 +75,6 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); });
 
-// Integration tier: slow/failing IPC must not obscure a locally saved transcript.
 it('renders the saved cloud transcript before the remote read and preserves it on failure', async () => {
   maker.chatDisplayCache.mockResolvedValue({ messages: [{ id: 'saved', seq: '1', text: 'Saved cloud chat', role: 'user', createdAt: 1 }] });
   let fail!: (error: Error) => void;
@@ -79,8 +86,6 @@ it('renders the saved cloud transcript before the remote read and preserves it o
 });
 
 describe('presentation helpers', () => {
-  // #8585, unit: same-home installation demotion has no profileFailure. Keep a
-  // cloud recovery row without exposing a runnable local copy or auto-taking it.
   it('retains same-home installation shadows as read-only recovery rows until restored', () => {
     const cloud = snapshot('desk');
     cloud.demotedBotIds = ['mia'];
@@ -94,7 +99,6 @@ describe('presentation helpers', () => {
     expect(cloudRemoteBots(cloud, [])).toEqual([]);
     expect(withoutShadowedBots([{ id: 'mia' }], cloud)).toEqual([{ id: 'mia' }]);
   });
-  // #10112, unit tier: a rejected shadow must have a recovery entry, never a runnable copy.
   it('retains a read-only entry for a rejected local restore, then removes it on recovery', () => {
     const cloud = snapshot('desk');
     cloud.demotedBotIds = ['mia'];
@@ -109,7 +113,6 @@ describe('presentation helpers', () => {
   it('hides demoted copies and adds unseen cloud homes as offline rows', () => {
     const cloud = { ...snapshot('laptop'), demotedBotIds: ['mia'] };
     expect(withoutShadowedBots([{ id: 'mia' }, { id: 'ada' }], cloud)).toEqual([{ id: 'ada' }]);
-    // Persisted demotion holds with the feature off or the server unreachable.
     expect(withoutShadowedBots([{ id: 'mia' }], { ...cloud, enabled: false })).toEqual([]);
     const extra = cloudOnlyRemoteBots(cloud, []);
     expect(extra).toMatchObject([{ id: 'mia', deviceId: 'laptop', deviceName: 'Laptop', online: false }]);
@@ -123,7 +126,6 @@ describe('presentation helpers', () => {
     expect(withoutShadowedBots([{ id: 'mia' }, { id: 'ada' }], snapshot('laptop'))).toEqual([{ id: 'ada' }]);
     expect(withoutShadowedBots([{ id: 'mia' }], snapshot('desk'))).toEqual([{ id: 'mia' }]);
     expect(withoutShadowedBots([{ id: 'mia' }], snapshot(null))).toEqual([{ id: 'mia' }]);
-    // Feature off: per-computer behaviour unchanged.
     expect(withoutShadowedBots([{ id: 'mia' }], snapshot('laptop', false))).toEqual([{ id: 'mia' }]);
   });
 
@@ -135,11 +137,9 @@ describe('presentation helpers', () => {
   it('lists a companion once, on its main computer, dropping old computers\' cached copies', () => {
     const row = (deviceId: string, id = 'mia') => ({ id, deviceId, deviceName: deviceId, name: id, avatar: '', avatarColor: 'violet',
       description: '', preview: '', activityAt: 0, sessionId: null, online: false, connectionKnown: true }) as const;
-    // The old computer is offline and only its cached row is left: replaced by the main computer's row.
     expect(cloudRemoteBots(snapshot('laptop'), [row('old-mac'), row('old-mac', 'ada')]).map((bot) => `${bot.deviceId}/${bot.id}`))
       .toEqual(['old-mac/ada', 'laptop/mia']);
     expect(cloudRemoteBots(snapshot('laptop'), [row('old-mac'), row('laptop')]).map((bot) => bot.deviceId)).toEqual(['laptop']);
-    // Homed here: other computers' copies are not separate entries.
     expect(cloudRemoteBots(snapshot('desk'), [row('old-mac')])).toEqual([]);
     expect(cloudRemoteBots(snapshot('laptop', false), [row('old-mac')])).toHaveLength(1);
   });
@@ -153,9 +153,6 @@ describe('presentation helpers', () => {
 });
 
 describe('CloudCompanionOfflineView', () => {
-  // #8585, unit: the real cloud view exposes the existing shadow recovery action
-  // for a same-home install conflict, without calling takeOver on mount. Existing
-  // tests cover remote/offline homes and profile rejection, not this input.
   it('shows local shadow recovery without announcing an offline computer or taking over on mount', async () => {
     const cloud = snapshot('desk');
     cloud.demotedBotIds = ['mia'];
@@ -177,8 +174,6 @@ describe('CloudCompanionOfflineView', () => {
     expect(maker.takeOverCompanion).toHaveBeenCalledTimes(2);
     expect(maker.takeOverCompanion).toHaveBeenLastCalledWith('mia');
   });
-  // #10112, integration tier: enter through the failed companion, edit the complete
-  // 12001-character source, retain edits on a failed save, then return to the recovered buddy.
   it('corrects the rejected profile through its real form and preserves edits when saving fails', async () => {
     maker.getCompanionTranscript.mockResolvedValue({ messages: [] });
     const source = 'x'.repeat(12001);
@@ -220,14 +215,12 @@ describe('CloudCompanionOfflineView', () => {
     let resolve!: (value: unknown) => void;
     maker.repairCompanionProfile.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
     fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.repair.reload' }));
-    h.owner = { dataOwnerId: 'other', generation: h.owner.generation + 1 };
+    setDataOwnerGeneration('other');
     await act(async () => resolve({ ok: true, draft: { token: 'obsolete', fields: [{ field: 'identitySource', source: 'private old account text', maxLength: 12000 }] } }));
     expect(screen.queryByDisplayValue('private old account text')).toBeNull();
     expect(h.navigate).not.toHaveBeenCalled();
   });
 
-  // #10112, integration tier: actual error UI and retry API; an unchanged source
-  // stays visible, a corrected source returns to the local companion.
   it('shows the permanent source rejection and retries without losing the cloud conversation', async () => {
     const failure = { field: 'identitySource' as const, maxLength: 12000 };
     maker.getCompanionTranscript.mockResolvedValue({ messages: [{ id: 'kept', seq: '1', role: 'user', text: 'Keep this conversation', createdAt: 1 }] });
@@ -295,6 +288,362 @@ describe('CloudCompanionOfflineView', () => {
     while (pending.length) await act(async () => { pending.shift()!(); });
   });
 
+  it('reopens an evicted file once on demand, but never for an old owner', async () => {
+    h.realAttachments = true;
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-companion-click-'));
+    const filePath = path.join(directory, 'report.html');
+    const reopened = path.join(directory, 'reopened.html');
+    const descriptor = { id: 'media-1', name: 'report.html', category: 'file', mimeType: 'text/html', size: 6, url: null, path: filePath };
+    const openFileInBrowser = vi.fn(async (file: string) => {
+      await fs.access(file);
+      return { success: true };
+    });
+    const statPath = vi.fn(async (file: string) => ({ kind: await fs.stat(file).then(() => 'file', () => 'missing') }));
+    Object.assign(window.electronAPI, { openFileInBrowser, fsBrowse: { statPath } });
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [
+      { id: 'old', seq: '1', role: 'user', text: 'old message', createdAt: 1, attachments: [{ mediaId: 'media-1', name: 'report.html' }] },
+    ] });
+    const fetchDone = Promise.withResolvers<void>();
+    maker.getCompanionAttachment.mockResolvedValueOnce(descriptor).mockImplementationOnce(async () => {
+      try {
+        await fs.writeFile(reopened, 'report');
+        return { ...descriptor, path: reopened };
+      } finally { fetchDone.resolve(); }
+    });
+    try {
+      await fs.writeFile(filePath, 'report');
+      renderView();
+      const button = await screen.findByRole('button', { name: 'report.html' });
+      await fs.unlink(filePath);
+      fireEvent.scroll(screen.getByText('old message').closest('article')!);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(1);
+      fireEvent.click(button);
+      await waitFor(() => expect(openFileInBrowser).toHaveBeenCalledWith(reopened));
+      expect(statPath).toHaveBeenCalledExactlyOnceWith(filePath);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+      await fs.unlink(reopened);
+      setDataOwnerGeneration(getDataOwnerGeneration().dataOwnerId);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'report.html' })); });
+      expect(openFileInBrowser).toHaveBeenCalledTimes(1);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+    } finally {
+      cleanup();
+      if (maker.getCompanionAttachment.mock.calls.length > 1) await fetchDone.promise;
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers a failed local image once without looping on another load error', async () => {
+    h.realAttachments = true;
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [
+      { id: 'old', seq: '1', role: 'user', text: '', createdAt: 1, attachments: [{ mediaId: 'media-1', name: 'cat.png' }] },
+    ] });
+    maker.getCompanionAttachment.mockResolvedValue({ id: 'media-1', name: 'cat.png', category: 'image', mimeType: 'image/png',
+      size: 3, url: 'xdt-file://local/?path=%2Ftmp%2Fcat.png', path: null });
+    renderView();
+    const initial = await screen.findByAltText('cat.png', {}, { timeout: 2000 });
+    await act(async () => { fireEvent.error(initial); });
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+    const restored = await screen.findByAltText('cat.png');
+    expect(restored).not.toBe(initial);
+    await act(async () => { fireEvent.error(restored); });
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+  });
+
+  const imageAttachment = { id: 'media-1', name: 'cat.png', category: 'image', mimeType: 'image/png',
+    size: 3, url: 'xdt-file://local/?path=%2Ftmp%2Fcat.png', path: null };
+  const restagedImage = { ...imageAttachment, url: 'xdt-file://local/?path=%2Ftmp%2Frestaged%2Fcat.png' };
+  const showImageMessage = (attachment = imageAttachment, withSession = false) => {
+    h.realAttachments = true;
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [
+      { id: 'old', seq: '1', role: 'user', text: '', createdAt: 1, attachments: [{ mediaId: 'media-1', name: 'cat.png' }] },
+    ] });
+    maker.getCompanionAttachment.mockResolvedValueOnce(attachment);
+    if (withSession) {
+      render(<ChatSessionFileProvider value={{ sessionId: 'preview-attachment-fixture', workingDir: '/fixture', origin: { kind: 'local' } }}>
+        <CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />
+      </ChatSessionFileProvider>);
+    } else renderView();
+    return screen.findByAltText('cat.png');
+  };
+
+  it.each([
+    ['chat.shareImage.download', 'saveMediaAs', { url: restagedImage.url }],
+    ['chat.media.copyImage', 'copyMediaToClipboard', { filePath: '/tmp/restaged/cat.png' }],
+    ['chat.media.revealImage', 'showItemInFolder', { filePath: '/tmp/restaged/cat.png' }],
+  ])('recovers an evicted image for its %s menu action', async (label, method, params) => {
+    const action = vi.fn(async () => ({ success: true, canceled: false }));
+    const statPath = vi.fn(async () => ({ kind: 'missing' }));
+    Object.assign(window.electronAPI, { [method]: action, fsBrowse: { statPath } });
+    maker.getCompanionAttachment.mockResolvedValue(restagedImage);
+    const image = await showImageMessage();
+    fireEvent.load(image);
+    fireEvent.contextMenu(image);
+    const item = await screen.findByRole('menuitem', { name: label });
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(1);
+    fireEvent.click(item);
+    await waitFor(() => expect(action).toHaveBeenCalledWith(params));
+    expect(statPath).toHaveBeenCalledExactlyOnceWith('/tmp/cat.png');
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows a new user retry after temporarily failing to recover an evicted image', async () => {
+    const image = await showImageMessage();
+    maker.getCompanionAttachment.mockRejectedValueOnce(new Error('temporarily offline')).mockResolvedValue(restagedImage);
+    await act(async () => { fireEvent.error(image); });
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    const remounted = await screen.findByAltText('cat.png');
+    await act(async () => { fireEvent.error(remounted); });
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry: cat.png' }));
+    expect((await screen.findByAltText('cat.png')).getAttribute('src')).toBe(restagedImage.url);
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['chat.media.copyImage', 'copyMediaToClipboard'],
+    ['chat.media.revealImage', 'showItemInFolder'],
+    ['chat.media.saveAs', 'saveMediaAs'],
+    ['chat.media.openWithApp', 'openMediaWithDefaultApp'],
+    ['chat.media.sendToChat', 'cacheMediaForSession'],
+  ])('recovers an evicted companion image for its fullscreen %s action', async (label, method) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-companion-preview-'));
+    const original = path.join(directory, 'original.png');
+    const fresh = path.join(directory, 'fresh.png');
+    const url = (filePath: string) => 'xdt-file://local/?path=' + encodeURIComponent(filePath);
+    const statPath = vi.fn(async (filePath: string) => ({ kind: await fs.stat(filePath).then(() => 'file', () => 'missing') }));
+    const action = vi.fn(async (params: { url?: string; filePath?: string }) => {
+      const selected = params.filePath ?? new URL(params.url!).searchParams.get('path')!;
+      return { path: selected, bytes: await fs.readFile(selected, 'utf8').catch(() => null), success: true, canceled: true,
+        name: 'cat.png', ext: '.png', size: 15, mimeType: 'image/png', url: 'xdt-image://fixture/cat.png' };
+    });
+    Object.assign(window.electronAPI, { fsBrowse: { statPath }, [method]: action });
+    try {
+      await fs.writeFile(original, 'original pixels');
+      const initial = await showImageMessage({ ...imageAttachment, url: url(original) }, method === 'cacheMediaForSession');
+      maker.getCompanionAttachment.mockImplementation(async () => {
+        await fs.writeFile(fresh, 'restaged pixels');
+        return { ...imageAttachment, url: url(fresh) };
+      });
+      fireEvent.load(initial);
+      fireEvent.click(initial);
+      const preview = await waitFor(() => {
+        const image = document.querySelector<HTMLImageElement>('[data-lightbox-layer] img');
+        expect(image).not.toBeNull();
+        return image!;
+      });
+      fireEvent.load(preview);
+      expect(statPath).toHaveBeenCalledExactlyOnceWith(original);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(1);
+      await fs.unlink(original);
+
+      fireEvent.contextMenu(preview, { clientX: 23, clientY: 25 });
+      fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+      await waitFor(() => expect(action).toHaveBeenCalledTimes(1));
+      const result = await action.mock.results[0]!.value;
+      expect(result).toMatchObject({ path: fresh, bytes: 'restaged pixels' });
+      expect(statPath).toHaveBeenNthCalledWith(2, original);
+      expect(statPath).toHaveBeenCalledTimes(2);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+    } finally {
+      cleanup();
+      await Promise.allSettled([...maker.getCompanionAttachment.mock.results, ...action.mock.results].map(result => result.value));
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(([
+    ['chat.media.copyImage', 'copyMediaToClipboard'],
+    ['chat.media.revealImage', 'showItemInFolder'],
+    ['chat.media.saveAs', 'saveMediaAs'],
+  ] as const).flatMap(([label, method]) => [
+    [label, 'current', method],
+    [label, 'changed', method],
+  ] as const))('resolves the paged companion image for %s under a %s owner generation', async (label, owner, method) => {
+    h.realAttachments = true;
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-companion-gallery-'));
+    const firstPath = path.join(directory, 'cat.png');
+    const secondPath = path.join(directory, 'dog.png');
+    const freshPath = path.join(directory, 'restaged.png');
+    const url = (filePath: string) => 'xdt-file://local/?path=' + encodeURIComponent(filePath);
+    const first = { ...imageAttachment, url: url(firstPath) };
+    const second = { ...imageAttachment, id: 'media-2', name: 'dog.png', url: url(secondPath) };
+    const statPath = vi.fn(async (filePath: string) => ({ kind: await fs.stat(filePath).then(() => 'file', () => 'missing') }));
+    const action = vi.fn(async (_params: { url?: string; filePath?: string }) => ({ success: true, canceled: true }));
+    Object.assign(window.electronAPI, { fsBrowse: { statPath }, [method]: action });
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [{
+      id: 'gallery', seq: '1', role: 'user', text: '', createdAt: 1,
+      attachments: [first, second].map(({ id, name }) => ({ mediaId: id, name })),
+    }] });
+    maker.getCompanionAttachment.mockImplementation(async (_bot: string, mediaId: string) => mediaId === first.id ? first : second);
+    const previewImage = (src: string) => waitFor(() => {
+      const image = document.querySelector<HTMLImageElement>('[data-lightbox-layer] img');
+      expect(image?.getAttribute('src')).toContain(src);
+      return image!;
+    });
+    try {
+      await Promise.all([fs.writeFile(firstPath, 'cat'), fs.writeFile(secondPath, 'dog')]);
+      renderView();
+      const thumbnail = await screen.findByAltText(first.name);
+      await screen.findByAltText(second.name);
+      fireEvent.load(thumbnail);
+      fireEvent.click(thumbnail);
+      fireEvent.load(await previewImage(first.url));
+      fireEvent.keyDown(document, { key: 'ArrowRight' });
+      const preview = await previewImage(second.url);
+      fireEvent.load(preview);
+      expect(statPath).toHaveBeenCalledExactlyOnceWith(firstPath);
+      expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+      statPath.mockClear();
+      maker.getCompanionAttachment.mockClear();
+      await fs.unlink(secondPath);
+      maker.getCompanionAttachment.mockImplementation(async (_bot: string, mediaId: string) => {
+        if (mediaId !== second.id) throw new Error('Wrong gallery attachment');
+        await fs.writeFile(freshPath, 'restaged dog');
+        return { ...second, url: url(freshPath) };
+      });
+
+      if (owner === 'changed') setDataOwnerGeneration(getDataOwnerGeneration().dataOwnerId);
+      expect(preview.isConnected).toBe(true);
+      fireEvent.contextMenu(preview, { clientX: 23, clientY: 25 });
+      const item = await screen.findByRole('menuitem', { name: label });
+      await act(async () => { fireEvent.click(item); });
+      if (owner === 'changed') {
+        expect(action).not.toHaveBeenCalled();
+        expect(statPath).not.toHaveBeenCalled();
+        expect(maker.getCompanionAttachment).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(action).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(
+          method === 'saveMediaAs' ? { url: url(freshPath) } : { filePath: freshPath },
+        )));
+        expect(statPath).toHaveBeenCalledExactlyOnceWith(secondPath);
+        expect(maker.getCompanionAttachment).toHaveBeenCalledExactlyOnceWith('mia', second.id);
+      }
+    } finally {
+      cleanup();
+      await Promise.allSettled([...statPath.mock.results, ...maker.getCompanionAttachment.mock.results, ...action.mock.results].map(result => result.value));
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['current', 'paged', 'paged back', 'closed', 'unmounted', 'owner changed'] as const)(
+    'recovers a gallery image only on explicit retry and discards late results when %s', async (outcome) => {
+      h.realAttachments = true;
+      const first = imageAttachment;
+      const second = { ...imageAttachment, id: 'media-2', name: 'dog.png', url: 'xdt-file://local/?path=%2Ftmp%2Fdog.png' };
+      const recovered = { ...second, url: 'xdt-file://local/?path=%2Ftmp%2Frestaged%2Fdog.png' };
+      const statPath = vi.fn().mockResolvedValue({ kind: 'file' });
+      Object.assign(window.electronAPI, { fsBrowse: { statPath } });
+      maker.getCompanionTranscript.mockResolvedValue({ messages: [{
+        id: 'gallery', seq: '1', role: 'user', text: '', createdAt: 1,
+        attachments: [first, second].map(({ id, name }) => ({ mediaId: id, name })),
+      }] });
+      maker.getCompanionAttachment.mockImplementation(async (_bot: string, mediaId: string) => mediaId === first.id ? first : second);
+      const pending = Promise.withResolvers<typeof recovered>();
+      const getPreview = () => document.querySelector<HTMLImageElement>('[data-lightbox-layer] img');
+      const expectPreview = (url: string) => expect(getPreview()?.getAttribute('src')).toBe(url);
+      try {
+        const view = renderView();
+        const thumbnail = await screen.findByAltText(first.name);
+        await screen.findByAltText(second.name);
+        fireEvent.load(thumbnail);
+        fireEvent.click(thumbnail);
+        await waitFor(() => expectPreview(first.url));
+        fireEvent.load(getPreview()!);
+        expect(statPath).toHaveBeenCalledTimes(1);
+        expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2);
+        statPath.mockReset().mockResolvedValue({ kind: 'missing' });
+        maker.getCompanionAttachment.mockReset().mockReturnValue(pending.promise);
+
+        fireEvent.keyDown(document, { key: 'ArrowRight' });
+        expectPreview(second.url);
+        fireEvent.error(getPreview()!);
+        const retry = screen.getByRole('button', { name: 'attachmentPreview.retry' });
+        expect(statPath).not.toHaveBeenCalled();
+        expect(maker.getCompanionAttachment).not.toHaveBeenCalled();
+        fireEvent.click(retry);
+        await waitFor(() => expect(maker.getCompanionAttachment).toHaveBeenCalledExactlyOnceWith('mia', second.id));
+        expect(statPath).toHaveBeenCalledExactlyOnceWith('/tmp/dog.png');
+
+        if (outcome === 'paged' || outcome === 'paged back') fireEvent.keyDown(document, { key: 'ArrowLeft' });
+        if (outcome === 'paged back') fireEvent.keyDown(document, { key: 'ArrowRight' });
+        if (outcome === 'unmounted') view.unmount();
+        if (outcome === 'owner changed') setDataOwnerGeneration(getDataOwnerGeneration().dataOwnerId);
+        await act(async () => {
+          if (outcome === 'closed') fireEvent.keyDown(document, { key: 'Escape' });
+          pending.resolve(recovered);
+        });
+
+        if (outcome === 'current') {
+          expectPreview(recovered.url);
+          expect(screen.queryByRole('button', { name: 'attachmentPreview.retry' })).toBeNull();
+        } else if (outcome === 'unmounted') {
+          expect(getPreview()).toBeNull();
+        } else if (outcome === 'closed') {
+          expectPreview(second.url);
+          await waitFor(() => expect(getPreview()).toBeNull());
+        } else {
+          expectPreview(outcome === 'paged' ? first.url : second.url);
+        }
+        expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(1);
+        expect(h.toast).not.toHaveBeenCalled();
+      } finally {
+        pending.resolve(recovered);
+        await Promise.allSettled(maker.getCompanionAttachment.mock.results.map(result => result.value));
+      }
+    },
+  );
+
+  it.each(['resolves', 'rejects'])('silently drops an image action when recovery %s after unmount', async (outcome) => {
+    const open = vi.fn();
+    const statPath = vi.fn().mockResolvedValueOnce({ kind: 'file' }).mockResolvedValue({ kind: 'missing' });
+    Object.assign(window.electronAPI, { fsBrowse: { statPath }, saveMediaAs: open });
+    const image = await showImageMessage();
+    const pending = Promise.withResolvers<typeof restagedImage>();
+    maker.getCompanionAttachment.mockReturnValueOnce(pending.promise);
+    fireEvent.click(image);
+    const preview = await waitFor(() => {
+      const element = document.querySelector<HTMLImageElement>('[data-lightbox-layer] img');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    fireEvent.load(preview);
+    fireEvent.contextMenu(preview, { clientX: 23, clientY: 25 });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'chat.media.saveAs' }));
+    await waitFor(() => expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(2));
+    cleanup();
+    await act(async () => {
+      if (outcome === 'resolves') pending.resolve(restagedImage);
+      else pending.reject(new Error('fixture temporarily offline'));
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(h.toast).not.toHaveBeenCalled();
+  });
+
+  it('remounts a readable embedded companion image when its display is retried', async () => {
+    h.realAttachments = true;
+    const url = 'cindy-media://blobs/embedded-cat.png';
+    const readCachedImageAsBase64 = vi.fn(async () => ({ base64: 'YWJj', mimeType: 'image/png' }));
+    Object.assign(window.electronAPI, { readCachedImageAsBase64 });
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [
+      { id: 'old', seq: '1', role: 'user', text: '', createdAt: 1, attachments: [{ mediaId: 'media-1', name: 'cat.png' }] },
+    ] });
+    maker.getCompanionAttachment.mockResolvedValue({ id: 'media-1', name: 'cat.png', category: 'image',
+      mimeType: 'image/png', size: 3, url, path: null });
+    renderView();
+    const initial = await screen.findByAltText('cat.png');
+    fireEvent.error(initial);
+    const retry = await screen.findByRole('button', { name: 'commonUi.retry: cat.png' });
+    expect(readCachedImageAsBase64).toHaveBeenCalledExactlyOnceWith({ url });
+    fireEvent.click(retry);
+    const remounted = await screen.findByAltText('cat.png');
+    expect(remounted).not.toBe(initial);
+    expect(remounted.getAttribute('src')).toBe(url);
+    expect(maker.getCompanionAttachment).toHaveBeenCalledTimes(1);
+  });
+
   it('loads older messages on request', async () => {
     maker.getCompanionTranscript.mockResolvedValueOnce({ ...page, nextBefore: '1' })
       .mockResolvedValueOnce({ messages: [{ id: 'm0', seq: '0', role: 'user', text: 'earlier', createdAt: 0 }] });
@@ -354,8 +703,6 @@ describe('CloudCompanionOfflineView', () => {
     expect(h.navigate).not.toHaveBeenCalled();
   });
 
-  // #9960: a demoted copy can still reserve this computer's singleton, but its settings
-  // are read-only in BotSettingsDrawer. Do not offer a route that cannot open that drawer.
   it.each(['already demoted', 'demoted during profile read'])('respects settings eligibility when the conflict is %s', async boundary => {
     const cloud = snapshot('laptop');
     if (boundary === 'already demoted') cloud.demotedBotIds = ['local-orphan'];
@@ -391,8 +738,19 @@ describe('CloudCompanionOfflineView', () => {
     fireEvent.click(screen.getByText('bots.cloud.continueHere'));
     fireEvent.click(await screen.findByRole('button', { name: 'bots.cloud.localCindyConflictAction' }));
     if (boundary === 'unmount') view.unmount();
-    else h.owner = { dataOwnerId: 'next-owner', generation: h.owner.generation + 1 };
+    else setDataOwnerGeneration('next-owner');
     await act(async () => finish([{ id: 'local-orphan', status: 'active' }]));
+    expect(h.navigate).not.toHaveBeenCalled();
+  });
+
+  it.each(['peer', 'host'] as const)('shows the unknown result of a take-over without replaying it (%s)', async boundary => {
+    maker.getCompanionTranscript.mockResolvedValue(page);
+    if (boundary === 'peer') maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'REMOTE_RESULT_UNKNOWN' });
+    else maker.takeOverCompanion.mockRejectedValue(new Error('[RESULT_UNKNOWN] Receipt lost'));
+    renderView();
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText(/bots.cloud.operationResultUnknown/)).toBeTruthy();
+    expect(maker.takeOverCompanion).toHaveBeenCalledTimes(1);
     expect(h.navigate).not.toHaveBeenCalled();
   });
 
@@ -458,7 +816,6 @@ describe('BotHomeComputerSetting', () => {
     openMenu();
     expect(await screen.findByText('bots.cloud.switchTo:{"device":"Tablet"}')).toBeTruthy();
     fireEvent.click(screen.getByText('bots.cloud.switchHere'));
-    // The move reaches this computer, which builds the companion before it opens.
     h.ensureLoaded.mockImplementation(async () => {
       resetCompanionCloudStoreForTests(arrived);
       return [{ id: 'mia', status: 'active' }];
@@ -476,8 +833,6 @@ describe('BotHomeComputerSetting', () => {
     expect(await screen.findByText('bots.cloud.homeOutdated:{"name":"Mia","device":"Laptop"}')).toBeTruthy();
   });
 
-  // #13976 follow-up, unit: the same outdated flag needs a different next step
-  // for a cloud target and for a desktop that can be upgraded.
   it.each([
     { target: cloud, item: 'projectUnavailableItem', note: 'projectUnavailableNote' },
     { target: laptop, item: 'targetOutdatedItem', note: 'olderTargetNote' },
@@ -494,8 +849,6 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', target.deviceId, undefined));
   });
 
-  // #14006 follow-up (unit): a cloud destination alone does not imply that its
-  // notification limit applies. The old confirmation always showed the caveat.
   it.each([
     { target: cloud, hasProjectAutomations: true, showNotice: true },
     { target: cloud, hasProjectAutomations: false, showNotice: false },
@@ -544,8 +897,6 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/local-orphan?settings=1'));
   });
 
-  // #12112 and #13976 follow-up, unit: preserve the refusal and skill detail,
-  // and offer an update only for a desktop destination.
   const skill = { slug: 'research-paper-writing', bodyBytes: 71_560 };
   it.each([
     { target: laptop, code: 'OFFLINE', key: 'switchOffline' },
@@ -614,6 +965,59 @@ describe('BotHomeComputerSetting', () => {
 });
 
 describe('companionCloudStore', () => {
+  it('keeps a persisted demotion when a cached roster still shows the previous home', async () => {
+    const { renderHook } = await import('@testing-library/react');
+    resetCompanionCloudStoreForTests(snapshot('desk'));
+    maker.getCompanionCloudState.mockResolvedValue({ enabled: false, selfDeviceId: null, humanActorId: null,
+      actors: [], demotedBotIds: ['mia'] });
+    const { result } = renderHook(() => useCompanionCloud());
+    await waitFor(() => expect(result.current.demotedBotIds).toEqual(['mia']));
+    expect(result.current.actors[0]?.externalId).toBe('mia');
+  });
+
+  it('re-reads the Host roster on invalidation and keeps the displayed roster while it waits', async () => {
+    const { renderHook } = await import('@testing-library/react');
+    resetCompanionCloudStoreForTests(snapshot('desk'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('desk'));
+    let invalidate = () => {};
+    maker.onCompanionCloudChanged.mockImplementation(listener => {
+      invalidate = () => listener(null);
+      return () => undefined;
+    });
+    const { result } = renderHook(() => useCompanionCloud());
+    await act(() => refreshCompanionCloudSettled());
+    expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(1);
+    const next = Promise.withResolvers<CompanionCloudSnapshot>();
+    maker.getCompanionCloudState.mockReturnValueOnce(next.promise);
+    act(invalidate);
+    await waitFor(() => expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(2));
+    expect(result.current.actors[0]?.homeDeviceId).toBe('desk');
+    await act(async () => next.resolve(snapshot('laptop')));
+    expect(result.current.actors[0]?.homeDeviceId).toBe('laptop');
+  });
+
+  it('coalesces eight invalidations during a roster read into exactly one follow-up', async () => {
+    const { renderHook } = await import('@testing-library/react');
+    resetCompanionCloudStoreForTests(snapshot('desk'));
+    let invalidate = () => {};
+    maker.onCompanionCloudChanged.mockImplementation(listener => {
+      invalidate = () => listener(null);
+      return () => undefined;
+    });
+    const first = Promise.withResolvers<CompanionCloudSnapshot>();
+    const next = Promise.withResolvers<CompanionCloudSnapshot>();
+    maker.getCompanionCloudState.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+    const { result } = renderHook(() => useCompanionCloud());
+    await waitFor(() => expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(1));
+    await act(async () => { for (let index = 0; index < 8; index++) invalidate(); });
+    expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(1);
+    await act(async () => first.resolve(snapshot('outdated')));
+    expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(2);
+    expect(result.current.actors[0]?.homeDeviceId).toBe('desk');
+    await act(async () => next.resolve(snapshot('laptop')));
+    expect(result.current.actors[0]?.homeDeviceId).toBe('laptop');
+  });
+
   it('keeps a newer push when an older refresh answers later', async () => {
     const { renderHook } = await import('@testing-library/react');
     resetCompanionCloudStoreForTests(snapshot('desk'));
@@ -631,7 +1035,27 @@ describe('companionCloudStore', () => {
 });
 
 describe('CompanionShadowBanner', () => {
-  // #13642, unit: a background model diagnosis arrives after an unsuccessful manual take-over.
+  it.each(['canonical', 'routine'])('offers recovery for the rejected local %s task without taking over or forwarding its input', async role => {
+    const { RejectedCompanionSessionBanner } = await import('../CompanionShadowBanner');
+    const cloud = snapshot('laptop');
+    resetCompanionCloudStoreForTests(cloud);
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    h.profiles = [{ id: 'mia', status: 'active', sessions: [{ id: 'old-chat', role }, { id: 'delegated', role: 'delegation' }] }];
+    try {
+      const view = render(<RejectedCompanionSessionBanner sessionId="unrelated" />);
+      expect(view.queryByTestId('companion-shadow-banner')).toBeNull();
+      view.rerender(<RejectedCompanionSessionBanner sessionId="delegated" />);
+      expect(view.queryByTestId('companion-shadow-banner')).toBeNull();
+      view.rerender(<RejectedCompanionSessionBanner sessionId="old-chat" />);
+      expect(view.getByText('bots.cloud.continueHere')).toBeTruthy();
+      fireEvent.click(view.getByText(/bots.cloud.openOnHome/));
+      expect(h.navigate).toHaveBeenCalledExactlyOnceWith('/bots/remote/laptop/mia');
+      expect(maker.takeOverCompanion).not.toHaveBeenCalled();
+    } finally {
+      h.profiles = [];
+    }
+  });
+
   it('replaces the previous take-over error when the local home needs a model', async () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
     const cloud = snapshot('desk');
@@ -675,7 +1099,6 @@ describe('CompanionShadowBanner', () => {
     await waitFor(() => expect(h.ensureLoaded).toHaveBeenCalledWith(true));
   });
 
-  // 2026-11-25 missing profile snapshot confirmation: another computer asks once before continuing with default profile.
   it('asks for confirmation on PROFILE_SNAPSHOT_MISSING and retries with allowMissingProfile', async () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
     resetCompanionCloudStoreForTests(snapshot('laptop'));

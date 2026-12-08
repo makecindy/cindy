@@ -2,6 +2,7 @@ import { beginScheduledFeishuDelivery, scheduledFeishuTarget } from './feishuDel
 import { beginScheduledCindyGroupDelivery, scheduledCindyGroupTarget } from './cindyGroupDelivery.js';
 import { terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import { t } from '../i18n.desktop.js';
+import { withChannelTurnSource } from '../maker-ipc/channelTurnSignal';
 import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-live.js';
 import { createMessage, rewindPersistedUserMessageAfterClear } from '../localDb/ipc/messages.js';
 import { getSessionRowSnapshot, getSessionFsSnapshot, touchUserSendInDb } from '../localDb/ipc/sessions.js';
@@ -11,6 +12,7 @@ import { workingDirectoryRecovery } from '../maker-ipc/workingDirectoryRecovery.
 import { resolveWorkingDir } from './workdir-resolver';
 import { WorktreePool } from '../worktree';
 import { isManagedScheduledTarget, restoreScheduledTarget } from './restore-target.desktop';
+import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
 import { MakerScheduleRunner as SharedScheduleRunner, type MakerScheduleRunnerDeps } from './runner.js';
 export * from './runner.js';
 
@@ -38,6 +40,7 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
       terminalErrorText: data => terminalErrorText(data),
       billingWaitMessage: () => t('scheduler.billingWait'),
       remotePiNotFoundHint: () => t('scheduler.remotePiNotFoundHint'),
+      withReplySource: (sessionId, request, send) => withChannelTurnSource(sessionId, 'scheduled-followup', send, request),
       shouldApplyExclusiveProviderRerouteLive: (...args) => shouldApplyExclusiveProviderRerouteLive(...args),
       createMessage: (...args) => createMessage(...args),
       rewindPersistedUserMessageAfterClear: (...args) => rewindPersistedUserMessageAfterClear(...args),
@@ -55,6 +58,10 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
       restoreScheduledTarget: (...args) => restoreScheduledTarget(...args),
       resolveRecoveredWorkingDir: (sessionId, workingDir) =>
         workingDirectoryRecovery.resolve(sessionId, workingDir),
+      taskMoveBlock: (sessionId) => {
+        const moved = readTaskMoveStateSafely(sessionId);
+        return moved ? { state: moved.state, message: taskMoveInputMessage(moved) } : null;
+      },
       peekWorkingDirectoryRecoveryNote: (sessionId, workingDir) =>
         workingDirectoryRecovery.peek(sessionId, workingDir),
       consumeWorkingDirectoryRecoveryNote: (sessionId, note) =>

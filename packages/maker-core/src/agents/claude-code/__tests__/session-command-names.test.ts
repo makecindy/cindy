@@ -1,8 +1,3 @@
-/**
- * Issue 11637: 宿主识别行首 `/name` 是否是本会话可派发的命令,靠会话暴露的命令名。
- * 清单来自 SDK 的 supportedCommands()(CLI init 时的 slash_commands),包括
- * `disable-model-invocation: true` 的 Skill —— 模型看不到它,但用户手打 `/name` 能派发。
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -56,7 +51,6 @@ function createDeps(): AgentDeps {
   return { auth, runtimeConfig: {}, binaryPath: process.execPath, logger: createLogger() };
 }
 
-/** 消息流永远挂起:本用例只读命令清单,不起 turn。 */
 function createFakeQuery(supportedCommands?: () => Promise<unknown>) {
   return {
     [Symbol.asyncIterator]() {

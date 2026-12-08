@@ -1,7 +1,3 @@
-/**
- * 向组所在电脑报告经它的组、在组里别的电脑上运行的用量(provider-groups.md §7)：启动后整份报一次，
- * 记账后防抖报从那天起的一份；送不到退避重报，旧版本隔得更久再试。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderGroupRemoteUsageRow } from '../../../shared/providerGroup';
@@ -53,7 +49,6 @@ describe('provider group usage reporter', () => {
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_USAGE_DEBOUNCE_MS);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]![1]).toMatchObject({ sinceDay: '2026-10-11', rows: [row('2026-10-11')] });
-    // 序号只增。
     expect(send.mock.calls[1]![1].seq).toBeGreaterThan(send.mock.calls[0]![1].seq);
     reporter.dispose();
   });
@@ -73,7 +68,6 @@ describe('provider group usage reporter', () => {
     expect(send).toHaveBeenCalledTimes(1);
     const firstSeq = send.mock.calls[0]![1].seq;
 
-    // 自动校时把系统时间改回了更早的点。
     now -= 10_000;
     reporter.notify('mini', '2026-10-11');
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_USAGE_DEBOUNCE_MS);
@@ -89,7 +83,6 @@ describe('provider group usage reporter', () => {
       owners: () => ['mini'],
       rows: () => [row('2026-10-11')],
       send,
-      // 重启后系统时间还很早，按时间戳算的序号远远小于持久化的上一次。
       now: () => 1,
       log: { warn: vi.fn() },
       loadLastSeq: () => persisted.last,
@@ -108,7 +101,6 @@ describe('provider group usage reporter', () => {
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_USAGE_DEBOUNCE_MS);
     expect(send).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledTimes(1);
-    // 等重试期间又记了更早一天的(跨午夜)：到点一起报，不提前。
     reporter.notify('mini', '2026-10-10');
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_USAGE_DEBOUNCE_MS);
     expect(send).toHaveBeenCalledTimes(1);

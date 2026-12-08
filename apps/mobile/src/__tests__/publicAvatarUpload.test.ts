@@ -1,5 +1,3 @@
-// New on the phone (群设置 → 本群头像): the same presign + signed PUT contract as Desktop's
-// ossPublicUpload.ts. Unit tier through the production function; the phone had no public upload before.
 import { expect, it, vi } from 'vitest';
 import { uploadPublicAvatar } from '@/chat/publicAvatarUpload';
 
