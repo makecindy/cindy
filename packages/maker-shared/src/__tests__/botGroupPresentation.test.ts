@@ -1231,6 +1231,7 @@ it('groups only viewer-relevant runtime failures onto live source messages', () 
     { id: 'm-self', authorKind: 'user' as const, isSelf: true, deleted: false },
     { id: 'm-peer-mine', authorKind: 'user' as const, isSelf: false, deleted: false },
     { id: 'm-peer-other', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-plan-own', authorKind: 'user' as const, isSelf: false, deleted: false },
     { id: 'm-deleted', authorKind: 'user' as const, isSelf: true, deleted: true },
   ];
   const failures = [
@@ -1239,11 +1240,13 @@ it('groups only viewer-relevant runtime failures onto live source messages', () 
     { executionId: 'e3', epoch: 1, sourceMessageId: 'm-peer-other', botId: 'peer-bot', botName: 'PeerBot', code: 'RUNTIME_ERROR' as const, planId: null },
     { executionId: 'e4', epoch: 1, sourceMessageId: 'm-peer-other', botId: 'group-cindy', botName: 'Cindy', code: 'RUNTIME_ERROR' as const, planId: null },
     { executionId: 'e5', epoch: 1, sourceMessageId: 'm-deleted', botId: 'my-bot', botName: '小满', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e6', epoch: 1, sourceMessageId: 'm-plan-own', botId: 'peer-bot', botName: 'PeerBot', code: 'RUNTIME_TIMEOUT' as const, planId: 'plan-1', requesterId: 'peer-actor', planCreatorId: 'self-actor' },
   ];
   const grouped = groupOwnBotGroupMessageFailures(messages, failures, members, 'self-actor');
-  expect([...grouped.keys()]).toEqual(['m-self', 'm-peer-mine']);
+  expect([...grouped.keys()]).toEqual(['m-self', 'm-peer-mine', 'm-plan-own']);
   expect(grouped.get('m-self')?.map(f => f.executionId)).toEqual(['e1']);
   expect(grouped.get('m-peer-mine')?.map(f => f.executionId)).toEqual(['e2']);
+  expect(grouped.get('m-plan-own')?.map(f => f.executionId)).toEqual(['e6']);
   expect(grouped.has('m-peer-other')).toBe(false);
   expect(grouped.has('m-deleted')).toBe(false);
 });

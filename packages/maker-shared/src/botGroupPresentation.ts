@@ -5,7 +5,7 @@ import { filterBotGroupMentionCandidates } from './botGroupMentions.js';
 import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
 import { isPrHost } from './sessionPrRefs.js';
-import { isOwnBotGroupWork } from './teammateStatus.js';
+import { isOwnBotGroupWork, isRelevantBotGroupFailure } from './teammateStatus.js';
 import {
   BOT_GROUP_ASSISTANT_NAME,
   isBotGroupPlanOpen,
@@ -642,9 +642,18 @@ export function groupOwnBotGroupMessageFailures(
     const isSelfRequested = failure.requesterId
       ? (!!selfActorId && failure.requesterId === selfActorId)
       : (source.isSelf === true || (source.isSelf === undefined && source.authorKind === 'user'));
-    const own = failure.maskOwnerId
-      ? Boolean(selfActorId && failure.maskOwnerId === selfActorId)
-      : (isSelfRequested || isOwnBotGroupWork(member, false));
+    const own = selfActorId
+      ? isRelevantBotGroupFailure({
+          bot_id: failure.botId,
+          requester_id: failure.requesterId ?? (source.isSelf === true ? selfActorId : undefined),
+          mask_owner_id: failure.maskOwnerId,
+          plan_id: failure.planId,
+        }, {
+          selfId: selfActorId,
+          member,
+          planCreatorId: failure.planCreatorId,
+        })
+      : (!failure.maskOwnerId && (isSelfRequested || isOwnBotGroupWork(member, false)));
     if (!own) continue;
     seen.add(dedupeKey);
     const list = result.get(source.id) ?? [];

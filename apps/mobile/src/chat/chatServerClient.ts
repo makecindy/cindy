@@ -658,11 +658,17 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
   });
   const mainRead = page.snapshot.reads?.find(read => read.thread_key === 'main');
   const last = messages.at(-1);
+  const planCreatorsById = new Map((page.plans ?? []).flatMap(plan => plan.id && plan.creator_id ? [[plan.id, plan.creator_id] as const] : []));
   const failures = (page.failures ?? []).flatMap(row => {
     const failure = readBotGroupExecutionFailure(row, room.id);
     if (!failure) return [];
     const member = members.find(candidate => candidate.id === failure.botId);
-    return [{ ...failure, botName: member ? memberName(member, ownerMembers, selfId) : '' }];
+    const planCreatorId = failure.planId ? planCreatorsById.get(failure.planId) : undefined;
+    return [{
+      ...failure,
+      botName: member ? memberName(member, ownerMembers, selfId) : '',
+      ...(planCreatorId ? { planCreatorId } : {}),
+    }];
   });
   const waitInput = (row: ChatExecution) => ({ assistant: members.some(member => member.id === row.bot_id && member.assistant === true),
     requesterId: row.requester_id, status: row.status });

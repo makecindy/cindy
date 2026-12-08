@@ -157,6 +157,7 @@ export interface BotGroupExecutionFailureView {
   updatedAt?: number;
   requesterId?: string;
   maskOwnerId?: string;
+  planCreatorId?: string;
 }
 
 export interface BotGroupFailureAlert {
