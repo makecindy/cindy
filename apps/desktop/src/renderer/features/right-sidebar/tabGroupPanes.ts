@@ -39,23 +39,11 @@ export interface TabGroupPanesInput {
   subagentsAvailable?: boolean;
 }
 
-/**
- * `useTabGroupPanes` 交给 MainLayout 的两件事，都来自它已有的订阅与可用性投影：
- * 右栏里还有没有全局具名页（无任务语境下的就绪来源），以及这一帧是不是刚刚关掉最后一个。
- */
 export interface TabGroupPanesState {
-  /** 全局具名页（`/plugins` 等无任务语境下唯一的就绪来源）还在不在右栏。 */
   namedGlobalPage: boolean;
-  /**
-   * 上一次提交还有全局具名页、这一次没有了：关掉最后一个全局具名页的自动收起。
-   * 面板要等 RightSidebarShell 的被动副作用才真正收起，而就绪（`globalViewAvailable`）
-   * 在这一帧就已经变 false；只看 `collapsed` 会把这次自动收起当成路由离开，
-   * 把用户亲手拉宽的窗口又收回去。
-   */
   lastNamedGlobalPageClosed: boolean;
 }
 
-/** 纯函数:哪些边组当前有可见页签。 */
 export function presentEdgeTabGroups(input: {
   sessionTabs: readonly { id: string }[];
   globalTabs: readonly { id: string }[];
@@ -88,10 +76,6 @@ function ensurePaneInTree(groupId: EdgeTabGroupId): void {
   }
 }
 
-/**
- * 挂在主窗口(MainLayout):随任务桶 / 全局页签 / 组归属 / 弹出状态的变化维护
- * 边组 pane 的注册与树里的在场。
- */
 export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState {
   const {
     sessionId,
@@ -117,7 +101,6 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
 
   const { present, globalViewGroups, namedGlobalTabIds, namedRightGlobalTabIds } = useMemo(() => {
     const globalViewGroups = new Set<TabGroupId>();
-    // 具名全局页的页签 id：用来区分「关掉最后一个」与「搬到另一边」（审查 P2）。
     const namedGlobalTabIds = new Set<string>();
     const namedRightGlobalTabIds = new Set<string>();
     if (!enabled) {
@@ -206,18 +189,12 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
       for (const groupId of EDGE_TAB_GROUP_IDS) unregisterPanelKind(tabGroupPanelKind(groupId));
     };
   }, []);
-  // MainLayout reuses this hook's existing subscriptions and availability projection.
   const namedGlobalPage = globalViewGroups.has('right');
-  // 「刚关掉最后一个」只能在当场记：收起发生在被动副作用里，下一次渲染就读不到这个边沿了。
-  // ref 在提交后更新，所以 StrictMode 的重复渲染读到的是同一个旧值。
   const seenNamedGlobalPage = useRef(false);
   const seenNamedRightGlobalTabIds = useRef<Set<string>>(new Set());
   const lostRightNamedTabs = [...seenNamedRightGlobalTabIds.current].filter(
     (id) => !namedRightGlobalTabIds.has(id),
   );
-  // 同一批页签被「移到」另一边（右键菜单 / 拖拽的 moveTabToGroup）不是关闭：它们还在
-  // 具名全局页里，只是换了组。按关掉处理会禁用收回，搬回来再展开就从已撑开的矩形继续长宽，
-  // 每来回一次窗口都宽一个侧栏（审查 P2）。
   const relocatedNamedGlobalPage = lostRightNamedTabs.length > 0
     && lostRightNamedTabs.every((id) => namedGlobalTabIds.has(id));
   const lastNamedGlobalPageClosed = seenNamedGlobalPage.current && !namedGlobalPage

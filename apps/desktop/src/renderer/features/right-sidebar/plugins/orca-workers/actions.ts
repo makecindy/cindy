@@ -53,7 +53,6 @@ export interface OrcaWorkersTabOptions {
   searchJump?: ConversationSearchJump | null;
   focusTab?: boolean;
   animate?: boolean;
-  /** 这次展开是不是用户当次手势要的；外部 MCP／team 自动开启传 false。 */
   userInitiated?: boolean;
 }
 

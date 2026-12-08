@@ -118,9 +118,6 @@ describe('useTabGroupPanes', () => {
     expect(result.current.namedGlobalPage).toBe(false);
   });
 
-  // Codex P1: 任务语境没有侧栏（/plugins）时，关掉最后一个全局具名页会让就绪在同一帧
-  // 变 false，而面板要等 RightSidebarShell 的被动副作用才收起。收起来源必须在就绪消失
-  // 的那一帧就记下，否则这次自动收起会被当成路由离开，把用户亲手拉宽的窗口收回去。
   it('records the last global page close on the frame readiness disappears', () => {
     installedGhostsMock.list = [{
       enabled: true,
@@ -134,13 +131,10 @@ describe('useTabGroupPanes', () => {
     const { result, rerender } = renderHook(() =>
       useTabGroupPanes({ sessionId: null, enabled: true, onChatRoute: false, remoteHostId: null }));
     expect(result.current).toEqual({ namedGlobalPage: true, lastNamedGlobalPageClosed: false });
-    // 同一个 store 更新里：就绪来源消失，收起还没发生（面板挂着，collapsed 仍是 false）。
     act(() => removeGlobalTab(tab.id));
     expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: true });
-    // 收起落地后的下一帧只是「已经没有全局具名页」，不再是关闭事件。
     rerender();
     expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: false });
-    // 重新打开一页再关掉，事件照样在关掉的那一帧出现。
     let again = '';
     act(() => { again = addGlobalPluginTab('alpha', { resourceViewId: 'board' })!.id; });
     expect(result.current).toEqual({ namedGlobalPage: true, lastNamedGlobalPageClosed: false });
@@ -148,8 +142,6 @@ describe('useTabGroupPanes', () => {
     expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: true });
   });
 
-  // 审查 P2：右键「移到左侧」走 moveTabToGroup，页签没关、只是换了组。若按「关掉最后一个」
-  // 处理，收回被禁用：搬回来时从已撑开的矩形继续展开，每来回一次窗口就宽一个侧栏。
   it('treats moving the last named global page to the other side as a move, not a close', () => {
     installedGhostsMock.list = [{
       enabled: true,
@@ -164,15 +156,12 @@ describe('useTabGroupPanes', () => {
       useTabGroupPanes({ sessionId: null, enabled: true, onChatRoute: false, remoteHostId: null }));
     expect(result.current).toEqual({ namedGlobalPage: true, lastNamedGlobalPageClosed: false });
 
-    // 搬到左侧：右侧组不再有具名全局页，但这是移动，不是关闭。
     act(() => setTabGroup(tab.id, 'left'));
     expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: false });
 
-    // 搬回右侧：照常展开，也不是关闭事件。
     act(() => setTabGroup(tab.id, 'right'));
     expect(result.current).toEqual({ namedGlobalPage: true, lastNamedGlobalPageClosed: false });
 
-    // 真的移除这个具名页签，关闭事件照旧出现。
     act(() => removeGlobalTab(tab.id));
     expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: true });
   });

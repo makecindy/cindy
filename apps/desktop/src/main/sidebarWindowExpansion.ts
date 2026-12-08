@@ -51,16 +51,7 @@ export class SidebarWindowExpansion {
     };
   }
 
-  /**
-   * A navigation-driven collapse hid the sidebar without changing the bounds.
-   * Forget the expansion so the live rect becomes the standalone base again:
-   * window-state persists it, and the next user open grows from it.
-   */
   settle(win: BrowserWindow): void {
-    // 只有真的收掉了一次「正在占宽的展开」才忘掉记住的增量。程序开→程序关之后右栏
-    // 已经不在这次展开名下，这时 settle 只是把当前矩形当独立基线；把增量一起删掉，
-    // 用户随后把那个被动面板拖宽（400→600）时，下次用户开栏就会按 600 长窗，而不是
-    // 复用 400（审查 P2）。
     const hadOwnedExpansion = this.expanded.delete(win);
     if (hadOwnedExpansion) this.lastExpansionDelta.delete(win);
   }

@@ -844,15 +844,10 @@ interface LayoutRootProps {
   suppressNonChatPanels?: boolean;
   rightTabsCollapsed?: boolean;
   sidebarExpansionReady?: boolean;
-  /** The latest visibility change came from the sidebar toggle; session switches keep the window width. */
   rightTabsUserToggle?: boolean;
-  /** The current open state was forced by the view (first-frame reveal), not restored or user-driven. */
   rightTabsPassiveReveal?: boolean;
-  /** 侧栏当前所属的任务（全局为 ''）：就绪空档前后换任务时不当成用户开栏。 */
   rightTabsSessionKey?: string;
-  /** 面板失去就绪时是否把宽度还给窗口；自动收起（最后一个页签关掉等）保留窗口矩形。 */
   rightTabsRetractOnUnready?: boolean;
-  /** 内容区当前停在确定没有任务侧栏的页面（启动重定向不算），用来区分启动恢复与落地。 */
   rightTabsTasklessRoute?: boolean;
 }
 
@@ -900,8 +895,6 @@ export function LayoutRoot({
   const sidebarPresentation = useSidebarPresentation(
     layoutRootRef,
     rightTabsCollapsed || suppressNonChatPanels,
-    // A Settings takeover hides the sidebar without a session change: treat it as a
-    // route exit so the expansion retracts instead of settling the expanded rect.
     sidebarExpansionReady && expandsRight && !suppressNonChatPanels,
     () => sidebarExpansionWidth(layoutRootRef.current?.getBoundingClientRect().width ?? 0,
       expansionEntries.filter((entry) => !containsChat(entry.node)).map((entry) => ({
@@ -912,8 +905,6 @@ export function LayoutRoot({
     rightTabsUserToggle,
     rightTabsSessionKey,
     rightTabsPassiveReveal,
-    // 面板被拖到聊天区左侧时 `expandsRight` 为 false：那次换位不再占窗口宽度，
-    // 「离开就绪」要照常收窄，不能把已拉宽的 live rect 当成新的独立基准（审查 P2）。
     rightTabsRetractOnUnready || !expandsRight,
     rightTabsTasklessRoute,
   );

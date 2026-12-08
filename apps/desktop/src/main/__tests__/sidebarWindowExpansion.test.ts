@@ -16,8 +16,6 @@ function fixture() {
 }
 
 describe('sidebar window expansion', () => {
-  // Bug: a session switch hides the sidebar without touching the window; the
-  // forgotten expansion then kept persisting the old rect and blocked the next open.
   it('settles the live rect as the standalone base when navigation hides the sidebar', () => {
     const { win, native, area } = fixture();
     const controller = new SidebarWindowExpansion();
@@ -30,17 +28,13 @@ describe('sidebar window expansion', () => {
     controller.update(native, 400, area);
     expect(win.getBounds().width).toBe(1600);
   });
-  // 审查 P2：程序开→程序关之后右栏已不在这次展开名下，settle 只该把当前矩形当独立基线；
-  // 把记住的增量一起删掉，用户随后拖宽那个被动面板时，下次用户开栏就会按新宽度长窗。
   it('keeps the remembered growth when settling without an owned expansion', () => {
     const { win, native, area } = fixture();
     const controller = new SidebarWindowExpansion();
     controller.update(native, 400, area);
     expect(win.getBounds().width).toBe(1300);
-    // 程序收起：增量记 400，窗口回到 900。
     controller.update(native, 0, area);
     expect(win.getBounds().width).toBe(900);
-    // 没有属于自己的展开，settle 不该忘掉那个 400。
     controller.settle(native);
     controller.update(native, 600, area);
     expect(win.getBounds().width).toBe(1300);

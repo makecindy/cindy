@@ -20,7 +20,6 @@ export function registerSidebarWindowExpansionIpc(): void {
   };
   BrowserWindow.getAllWindows().forEach(watch);
   app.on('browser-window-created', (_event, win) => watch(win));
-  // Local chrome only; never expose this through device-link.
   ipcMain.handle('window-sidebar-settle', (event) => {
     assertTrustedAppRendererEvent(event);
     const win = BrowserWindow.fromWebContents(event.sender);
