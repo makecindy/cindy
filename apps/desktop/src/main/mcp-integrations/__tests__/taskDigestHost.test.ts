@@ -171,6 +171,7 @@ describe('desktop task digest error sources', () => {
     const service = createSessionControlService({
       getLiveSession: () => ({ getTurnControlSnapshot: () => control }),
       getSessionActivitySnapshot: snapshot,
+      readQueueBlock: async () => undefined,
       getSessionRuntimeDetails: async () => ({}),
     } as unknown as SessionControlServiceDeps);
     vi.mocked(host.getSessionRuntime).mockImplementation(targetSessionId => service.getSessionRuntime({ targetSessionId }));
