@@ -551,8 +551,9 @@ export function findMobileLatestTurnReply(
 
 export function visibleMarkdownTextForHeightEstimate(markdown: string): string {
   if (!markdown) return '';
+  const withoutCindyUi = markdown.replace(/```cindy-ui[\s\S]*?```/g, '\n[cindy-ui]\n');
   const codeBlocks: string[] = [];
-  const withoutCode = markdown.replace(/(?:```[\s\S]*?```|`[^`\n]+`)/g, (match) => {
+  const withoutCode = withoutCindyUi.replace(/(?:```[\s\S]*?```|`[^`\n]+`)/g, (match) => {
     codeBlocks.push(match);
     return `__CODE_BLOCK_${codeBlocks.length - 1}__`;
   });
@@ -561,7 +562,17 @@ export function visibleMarkdownTextForHeightEstimate(markdown: string): string {
     .replace(/!\[([^\]\n]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
     .replace(/\[([^\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
     .replace(/<((?:https?|mailto):[^\s>]+)>/g, '$1');
-  return strippedProse.replace(/__CODE_BLOCK_(\d+)__/g, (_, idx) => codeBlocks[Number(idx)] ?? '');
+  const restored = strippedProse.replace(/__CODE_BLOCK_(\d+)__/g, (_, idx) => codeBlocks[Number(idx)] ?? '');
+  return restored
+    .split('\n')
+    .map((line) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+        return trimmed.slice(0, 40);
+      }
+      return line;
+    })
+    .join('\n');
 }
 
 export function doesMobileReplyOverflowViewport(input: {

@@ -2893,6 +2893,17 @@ export function MessageRenderer({
       setIsAwayFromBottom(false);
       setHasNewMessages(false);
     }
+    const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+      ? checkTurnTopAnchorRef.current
+      : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
+    if (typeof anchorChecker === 'function') {
+      const turnTopAction = anchorChecker(scrollMetricsRef.current.contentHeight);
+      if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+        acknowledgeCompanionReadRef.current();
+        markMobileMvcpSettle();
+        return;
+      }
+    }
     markMobileMvcpSettle();
     if (nearBottomRef.current) runStickToLatestVerify();
     else refreshReadingPositionAfterResize(previous);
