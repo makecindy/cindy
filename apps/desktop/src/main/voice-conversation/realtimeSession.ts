@@ -1305,6 +1305,10 @@ export class RealtimeVoiceSession {
     }
   }
   private retainPreRollAudio(pcm: ArrayBuffer, trace?: AudioTrace): void {
+    if (this.adapter.isGeminiLive) {
+      appendReconnectAudioChunk(this.preRollAudio, pcm, trace);
+      return;
+    }
     if (!this.gate) {
       appendPreRollAudioChunk(this.preRollAudio, pcm, trace);
       return;

@@ -58,6 +58,7 @@ async function fixture(
       received.push(e);
       if (e.type === 'session.update')
         socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      if (e.setup) socket.send(JSON.stringify({ setupComplete: {} }));
     });
   });
   const handoff = vi.fn(async () => true);
@@ -118,9 +119,9 @@ async function fixture(
   };
 }
 
-async function speakerGateFixture(gate: AudioGate) {
+async function reconnectAudioFixture(protocol: RealtimeProtocol, gate?: AudioGate) {
   const disconnected = Promise.withResolvers<ReconnectAudioBuffer | null>();
-  const connection = await fixture('openai-realtime', {}, {
+  const connection = await fixture(protocol, undefined, {
     createAudioGate: () => gate,
     onDisconnect: () => {
       disconnected.resolve(connection.session.takePendingUserAudio());
@@ -130,9 +131,47 @@ async function speakerGateFixture(gate: AudioGate) {
   return { ...connection, disconnected: disconnected.promise };
 }
 
-function speakerGateTone(sample: number): ArrayBuffer {
+function reconnectTone(sample: number): ArrayBuffer {
   return new Int16Array(6_400).fill(sample).buffer;
 }
+
+it.each(['before transcription', 'after transcription', 'after response', 'over capacity'] as const)(
+  'retains a bounded Gemini audio candidate across disconnect (%s)',
+  async (stage) => {
+    const call = await reconnectAudioFixture('gemini-live');
+    for (const sample of [900, 1_200, 1_500, 1_800]) call.session.audio(reconnectTone(sample));
+    call.session.audio(new ArrayBuffer(36_000));
+    if (stage === 'over capacity') {
+      for (let chunk = 0; chunk < 30; chunk += 1) call.session.audio(reconnectTone(2_100));
+    }
+    if (stage === 'after transcription' || stage === 'after response') {
+      call.send({ serverContent: { inputTranscription: { text: 'Keep the start' } } });
+    }
+    if (stage === 'after response') {
+      call.send({ serverContent: { outputTranscription: { text: 'Got it' } } });
+    }
+    await call.drainEvents();
+    call.closePeer(1001);
+    const pending = await call.disconnected;
+    if (stage === 'after response') {
+      expect(pending).toBeNull();
+    } else if (stage === 'over capacity') {
+      expect(pending).toMatchObject({ hasSpeech: true, overflowed: true, bytes: 0, chunks: [] });
+    } else {
+      expect(pending).toMatchObject({ bytes: 87_200, overflowed: false });
+      expect(pending?.inputId).toBe(stage === 'after transcription' ? 'gusr_1' : undefined);
+      expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual([900, 1_200, 1_500, 1_800, 0]);
+      const reconnect = await reconnectAudioFixture('gemini-live');
+      expect(reconnect.session.replayAudio(pending!)).toBe(87_200);
+      await reconnect.drainEvents();
+      const replayed = reconnect.received.flatMap(({ realtimeInput }) => {
+        const data = realtimeInput?.audio?.data;
+        return typeof data === 'string' ? [Buffer.from(data, 'base64').readInt16LE()] : [];
+      });
+      expect(replayed).toEqual([900, 1_200, 1_500, 1_800, 0]);
+    }
+  },
+);
 
 it.each(['none', 'question', 'text', 'mute'] as const)(
   'recovers speech still awaiting local verification (boundary: %s)',
@@ -147,11 +186,11 @@ it.each(['none', 'question', 'text', 'mute'] as const)(
       enrolledEmbedding: Float32Array.of(1),
     });
     try {
-      const call = await speakerGateFixture(gate);
-      call.session.audio(speakerGateTone(900));
+      const call = await reconnectAudioFixture('openai-realtime', gate);
+      call.session.audio(reconnectTone(900));
       if (boundary === 'question') {
         call.session.setQuestion(true);
-        call.session.audio(speakerGateTone(1000));
+        call.session.audio(reconnectTone(1000));
         call.session.setQuestion(false);
       } else if (boundary === 'text') {
         call.session.sendTextTurn('Use this input instead');
@@ -159,7 +198,7 @@ it.each(['none', 'question', 'text', 'mute'] as const)(
         call.session.setMuted(true);
         call.session.setMuted(false);
       }
-      call.session.audio(speakerGateTone(1200));
+      call.session.audio(reconnectTone(1200));
       await call.drainEvents();
       const appendEvents = call.received.filter(({ type }) => type === 'input_audio_buffer.append');
       expect(appendEvents).toHaveLength(0);
@@ -202,14 +241,14 @@ it.each([false, true])(
     };
     const firstGate = makeGate();
     const reconnectGate = makeGate();
-    const first = await speakerGateFixture(firstGate);
-    const reconnect = await speakerGateFixture(reconnectGate);
+    const first = await reconnectAudioFixture('openai-realtime', firstGate);
+    const reconnect = await reconnectAudioFixture('openai-realtime', reconnectGate);
     if (afterQuiet) {
-      first.session.audio(speakerGateTone(600));
+      first.session.audio(reconnectTone(600));
       for (let second = 0; second < 13; second += 1) first.session.audio(new ArrayBuffer(32_000));
       firstGate.release();
     }
-    for (const sample of [900, 1_200, 1_500, 1_800]) first.session.audio(speakerGateTone(sample));
+    for (const sample of [900, 1_200, 1_500, 1_800]) first.session.audio(reconnectTone(sample));
     firstGate.release(true);
     first.send({ type: 'input_audio_buffer.speech_started', item_id: 'before-drop' });
     await first.drainEvents();
@@ -219,7 +258,7 @@ it.each([false, true])(
     expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual([0, 1_200, 1_500, 1_800]);
 
     expect(reconnect.session.replayAudio(pending!)).toBe(51_200);
-    reconnect.session.audio(speakerGateTone(2_100));
+    reconnect.session.audio(reconnectTone(2_100));
     reconnectGate.release(false, 2);
     reconnect.send({ type: 'input_audio_buffer.speech_started', item_id: 'replayed', audio_start_ms: 0 });
     await reconnect.drainEvents();
