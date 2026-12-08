@@ -1957,7 +1957,6 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             || effort !== undefined
             || fast !== undefined;
           const recordCreation = targetSessionId ? null : await captureBotCreatedTaskResponsibility(dispatcherSessionId);
-          if (recordCreation && dispatcherSessionId) finishCreation = beginTeammateTaskCreation(dispatcherSessionId);
           const result = await svc.sendToSession({
             sourceFiles: filePaths,
             ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
@@ -1983,7 +1982,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
             ...(modelGroup !== undefined ? { modelGroup } : {}),
             ...(silent === true ? { silent: true } : {}),
-          }, true);
+          }, true, recordCreation ? (childId) => {
+            finishCreation = beginTeammateTaskCreation(childId);
+          } : undefined);
           const localCreated = result.ok && (result.wakeKind === 'created' || result.wakeKind === 'provisioning');
           if (localCreated && dispatcherSessionId)
             reportGroupTaskCreated(dispatcherSessionId, { taskId: result.targetSessionId, deviceId: null,

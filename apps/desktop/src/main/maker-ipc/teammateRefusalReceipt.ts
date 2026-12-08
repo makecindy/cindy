@@ -5,19 +5,14 @@ import type { BotAuthorizationInputGuard } from './botAuthorizationService.js';
 import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { readTaskResponsibilities } from './botTaskResponsibility.js';
 
-// A first turn can finish before send_to_session has returned and recorded its creator.
-// Only wait for creates already in flight for the same opener. Their result grants no access.
-const pending = new Map<string, Set<Promise<void>>>();
+const pendingCreations = new Map<string, Promise<void>>();
 
-export function beginTeammateTaskCreation(opener: string): () => void {
-  const creates = pending.get(opener) ?? new Set<Promise<void>>();
-  pending.set(opener, creates);
+export function beginTeammateTaskCreation(childId: string): () => void {
   let settle!: () => void;
-  const complete = new Promise<void>(resolve => { settle = resolve; });
-  creates.add(complete);
+  const completion = new Promise<void>(resolve => { settle = resolve; });
+  pendingCreations.set(childId, completion);
   return () => {
-    creates.delete(complete);
-    if (!creates.size) pending.delete(opener);
+    pendingCreations.delete(childId);
     settle();
   };
 }
@@ -33,8 +28,6 @@ async function refusalReceiptRecipient(
   `, [childId]);
   const origin = parseSessionCreatedBy(child?.origin);
   if (!origin || origin.deviceId || origin.sessionId === childId) return null;
-  const creates = pending.get(origin.sessionId);
-  if (creates) await Promise.all([...creates]);
   const recipient = await db.queryOne<{ id: string; botId: string }>(`
     SELECT target.id, b.id AS botId FROM bot_profiles b
     JOIN bot_session_links opener ON opener.bot_id = b.id AND opener.session_id = ?
@@ -47,8 +40,12 @@ async function refusalReceiptRecipient(
       AND target.source = 'bot' AND target.status = 'active' AND target.remote_host_id IS NULL
   `, [origin.sessionId]);
   if (!recipient || (origin.botId && origin.botId !== recipient.botId)) return null;
-  const attribution = (await readTaskResponsibilities(root, recipient.botId))[childId];
-  return attribution?.created ? recipient.id : null;
+  const creation = pendingCreations.get(childId);
+  const isRecorded = async () => (await readTaskResponsibilities(root, recipient.botId))[childId]?.created === true;
+  if (await isRecorded()) return recipient.id;
+  if (!creation) return null;
+  await creation;
+  return await isRecorded() ? recipient.id : null;
 }
 
 function refusalReceiptClientId(child: string, instance: string, generation: number): string {

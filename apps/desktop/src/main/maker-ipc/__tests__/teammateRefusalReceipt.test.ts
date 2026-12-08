@@ -36,7 +36,7 @@ beforeEach(async () => {
 afterEach(async () => { sql.close(); await rm(root, { force: true, recursive: true }); });
 
 it('delivers a minimal task link and reason to the verified creator after a fast refusal', async () => {
-  const finish = beginTeammateTaskCreation('opener');
+  const finish = beginTeammateTaskCreation('tiles');
   const notification = deliver();
   try {
     await setTaskResponsibility(root, 'teammate', 'tiles', true, () => {}, { created: true });
@@ -51,6 +51,20 @@ it('delivers a minimal task link and reason to the verified creator after a fast
   await deliver(2);
   expect(send.mock.calls[1]![0].clientId).toBe(receipt.clientId);
   expect(send.mock.calls[2]![0].clientId).not.toBe(receipt.clientId);
+});
+
+it('queues the receipt for a recorded child while its opener is still creating a sibling', async () => {
+  await setTaskResponsibility(root, 'teammate', 'tiles', true, () => {}, { created: true });
+  sql.exec(`INSERT INTO sessions(id, source, created_by_session)
+    SELECT 'other-task', source, created_by_session FROM sessions WHERE id='tiles'`);
+  const finishSibling = beginTeammateTaskCreation('other-task');
+  const receipt = deliver();
+  try {
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  } finally {
+    finishSibling();
+    await receipt;
+  }
 });
 
 it.each([
