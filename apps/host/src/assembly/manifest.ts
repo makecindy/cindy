@@ -8,6 +8,7 @@ import { companionCloudAssembly } from './companion-cloud.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
+import { gitReviewFamily } from './git-review.js';
 import { imBindingsAssembly } from './im-bindings.js';
 import { learnAssembly } from './learn.js';
 import { localDbRecordsAssembly } from './local-db-records.js';
@@ -31,6 +32,7 @@ const families = [
   companionCloudAssembly,
   ghostsFamily,
   gitGithubFamily,
+  gitReviewFamily,
   imBindingsAssembly,
   learnAssembly,
   localDbRecordsAssembly,

@@ -564,24 +564,24 @@
 | `git-context:pr-status` | invoke | contract | — | 0 | `git-context/ipc.ts` |
 | `git-context:unwatch` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
 | `git-context:watch` | invoke | A（git 与工作树） | — | 0 | `git-context/ipc.ts` |
-| `git-review:branch-diff` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
+| `git-review:branch-diff` | invoke | contract | — | 0 | `git-review/ipc.ts` |
 | `git-review:commit` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
-| `git-review:commit-diff` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
-| `git-review:commits` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
+| `git-review:commit-diff` | invoke | contract | — | 0 | `git-review/ipc.ts` |
+| `git-review:commits` | invoke | contract | — | 0 | `git-review/ipc.ts` |
 | `git-review:discard-all` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
 | `git-review:discard-file` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
 | `git-review:discard-hunk` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
-| `git-review:file-diff` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
-| `git-review:get` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
-| `git-review:image-preview` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
-| `git-review:markdown-preview` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
+| `git-review:file-diff` | invoke | contract | — | 0 | `git-review/ipc.ts` |
+| `git-review:get` | invoke | contract | — | 0 | `git-review/ipc.ts` |
+| `git-review:image-preview` | invoke | contract | — | 0 | `git-review/ipc.ts` |
+| `git-review:markdown-preview` | invoke | contract | — | 0 | `git-review/ipc.ts` |
 | `git-review:open-file` | invoke | C-两段式（窗口做界面动作，数据调 Host）（git 与工作树，但处理函数用到窗口 API：shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `git-review/ipc.ts` |
 | `git-review:push` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
 | `git-review:remote-op` | invoke | A（git 与工作树） | — | 0 | `git-review/device-op.ts` |
 | `git-review:stage-all` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
 | `git-review:stage-file` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
 | `git-review:stage-hunk` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
-| `git-review:summary` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
+| `git-review:summary` | invoke | contract | — | 0 | `git-review/ipc.ts` |
 | `git-review:unstage-all` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
 | `git-review:unstage-file` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
 | `git-review:unstage-hunk` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
