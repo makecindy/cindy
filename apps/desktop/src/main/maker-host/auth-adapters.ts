@@ -1,3 +1,4 @@
+import { spawnOwnedCodex } from '@cindy/maker-core/spawn-owned-codex';
 import { chatgptAccountIdFromIdToken, chatgptAccountIdFromTokens, currentCodexCredentialGeneration, captureCodexOAuthDispatchProof, parseCodexCredentialGeneration } from './codexCredentialRead.js';
 export { chatgptAccountIdFromIdToken, chatgptAccountIdFromTokens } from './codexCredentialRead.js';
 import { readCodexLocalAuthState } from './codex-local-auth-state.js';
@@ -15,7 +16,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsp, existsSync } from 'node:fs';
-import { spawn, execFile, type ChildProcess } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 
 import type {
@@ -1549,7 +1550,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
 
     return new Promise<AuthState>((resolve) => {
       const mode = opts?.mode === 'device-code' ? 'device-code' : 'browser';
-      const proc = spawn(binaryPath, codexLoginArgs(mode), {
+      const proc = spawnOwnedCodex(binaryPath, codexLoginArgs(mode), {
         shell: false,
         env: { ...process.env, CODEX_HOME: this.codexHome },
         stdio: ['ignore', 'pipe', 'pipe'],

@@ -1,5 +1,5 @@
+import { spawnOwnedCodex } from '@cindy/maker-core/spawn-owned-codex';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
-import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { codexAccountDisplayKey, codexWorkspaceIdFromTokens } from '../maker-host/codex-auth-identity.js';
@@ -358,7 +358,7 @@ function runCodexAccountRpcOnce(
     const args = ['app-server'];
     if (requests.some(request => request.method === 'account/rateLimits/read'))
       args.push('--disable', 'plugins', '--disable', 'remote_plugin');
-    const child = spawn(binary, args, {
+    const child = spawnOwnedCodex(binary, args, {
       cwd: homedir(),
       env: codexProfileEnv(directory),
       stdio: ['pipe', 'pipe', 'ignore'],
@@ -520,7 +520,7 @@ export async function loginNativeAccount(
   if (!binary) throw new Error('Codex CLI unavailable');
   if (signal.aborted) throw new Error('login_cancelled');
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(binary, ['login'], {
+    const child = spawnOwnedCodex(binary, ['login'], {
       cwd: homedir(),
       env: codexProfileEnv(directory),
       stdio: 'ignore',

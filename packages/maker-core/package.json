@@ -33,6 +33,7 @@
       "import": "./src/maker.ts",
       "default": "./src/maker.ts"
     },
+    "./spawn-owned-codex": "./src/agents/codex/spawn-owned-codex.ts",
     "./agents/codex": {
       "import": "./src/agents/codex/index.ts",
       "default": "./src/agents/codex/index.ts"

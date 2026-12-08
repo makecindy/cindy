@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   createInterface: vi.fn(),
 }));
 
-vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
+vi.mock('../spawn-owned-codex.js', () => ({ spawnOwnedCodex: mocks.spawn }));
 vi.mock('node:readline', () => ({ createInterface: mocks.createInterface }));
 
 import { createStdioTransport } from './stdioTransport.js';

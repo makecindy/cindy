@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawnOwnedCodex } from '@cindy/maker-core/spawn-owned-codex';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -383,7 +384,7 @@ export class ExecServerRelay {
     }
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(this.deps.codexPath, ['exec-server', '--listen', 'stdio://'], {
+      child = spawnOwnedCodex(this.deps.codexPath, ['exec-server', '--listen', 'stdio://'], {
         cwd: this.deps.cwd,
         env: this.deps.env ?? process.env,
         stdio: ['pipe', 'pipe', 'pipe'],

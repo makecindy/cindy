@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
   oldLogin: vi.fn<(...args: unknown[]) => Promise<{ ok: boolean; reason?: string }>>(async () => ({ ok: true })),
   oldCancel: vi.fn(),
 }));
-vi.mock('node:child_process', () => ({ spawn: h.spawn }));
+vi.mock('@cindy/maker-core/spawn-owned-codex', () => ({ spawnOwnedCodex: h.spawn }));
 vi.mock('@cindy/maker-core', () => ({
   cleanProcessEnv: () => ({
     PATH: '/fixture/bin',

@@ -1,9 +1,10 @@
+import { spawnOwnedCodex } from '@cindy/maker-core/spawn-owned-codex';
 import { parseCodexAccountIdentity, type AccountIdentity } from './codex-auth-identity.js';
 export { parseCodexAccountIdentity } from './codex-auth-identity.js';
 import { openManagementAuthorization, attachManagementAuthorization } from '../host-settings/managementAuthorization.js';
 import { cloudManagementExecution } from '../host-settings/managementCalls.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -180,7 +181,7 @@ async function loginCodexAccount(
     );
     if (!current()) return { ok: false, reason: 'login_cancelled' };
     const exitCode = await new Promise<number | null>((resolve, reject) => {
-      proc = spawn(binary.binaryPath!, codexLoginArgs(options?.mode), {
+      proc = spawnOwnedCodex(binary.binaryPath!, codexLoginArgs(options?.mode), {
         env: {
           ...process.env,
           CODEX_HOME: staging,
