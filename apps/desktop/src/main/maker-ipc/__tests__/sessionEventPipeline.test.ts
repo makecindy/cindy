@@ -192,6 +192,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
+  persistAcpPlanTerminal: effects.fn('persistAcpPlanTerminal'),
   persistCodexPlanOnDone: effects.fn('persistCodexPlanOnDone'),
   persistCodexPlanOnTerminalError: effects.fn('persistCodexPlanOnTerminalError'),
   preserveTurnPersistStateForBackground: effects.fn('preserveTurnPersistStateForBackground'),
@@ -1411,6 +1412,18 @@ describe('production Session event pipeline', () => {
       }
     },
   );
+
+  it('lets ACP settle only the plan owned by the terminal event', async () => {
+    const h = harness(undefined, 'acp');
+    try {
+      const previous = event('done', { acpPlanTurnId: 'previous', stopReason: 'end_turn' }, { source: undefined });
+      h.emit(previous);
+      expect(effects.fn('persistAcpPlanTerminal')).toHaveBeenCalledWith('task', expect.objectContaining(previous));
+      expect(effects.fn('clearCodexPlanRowsForSession')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
 
   it('preserves ordinary Pi text without the Host recovery marker', async () => {
     const h = harness();

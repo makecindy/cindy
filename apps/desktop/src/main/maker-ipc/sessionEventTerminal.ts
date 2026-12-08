@@ -21,6 +21,7 @@ import {
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
   clearCodexPlanRowsForSession,
+  persistAcpPlanTerminal,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   preserveTurnPersistStateForBackground,
@@ -404,6 +405,9 @@ export function finishSessionTerminalEvent(
           : null;
       persistCodexPlanOnTerminalError(session.id, errorTurnId);
     }
+    if (!isContinuationBoundary && session.agentKind === 'acp') {
+      persistAcpPlanTerminal(session.id, event);
+    }
     if (!isContinuationBoundary && event.source === 'codex' && event.type === 'done') {
       persistCodexPlanOnDone(
         session.id,
@@ -464,7 +468,7 @@ export function finishSessionTerminalEvent(
           }
         }
       }
-      clearCodexPlanRowsForSession(session.id);
+      if (session.agentKind !== 'acp') clearCodexPlanRowsForSession(session.id);
     }
     preserveTurnPersistStateForBackground(session.id);
     resetTurnPersistState(session.id);
