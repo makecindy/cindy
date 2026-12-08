@@ -29,6 +29,7 @@
 | [IM 轮次与续接回传](im-turn-flow.md) | 修改 IM 任务派发、插话、轮次回传或宿主续接之前 | 路径 |
 | [客户端日志上报与脱敏（红线）](log-upload-and-redaction.md) | 修改客户端日志采集、脱敏、上报、崩溃补传或手机诊断卡之前 | 路径 |
 | [maker-core 与 Agent 行为边界](maker-core-and-agent-behavior.md) | 修改 `packages/maker-core/**` 或进入模型 system 段的提示词之前 | 路径 |
+| [交互视图（MCP Apps）工程规则](mcp-apps.md) | 修改交互视图的沙箱、执行权限、本机与远程能力、跨版本协议或作者契约之前 | 路径 |
 | [Mobile 开发与冷更边界](mobile-development.md) | 开发/调试 `apps/mobile` 或修改原生配置/插件/模块之前 | 路径 |
 | [Orca 协同不可约简契约](orca-collaboration.md) | 修改 Orca 的派单、调用者身份、协同队列、回报结算或 Worker 运行态之前 | 路径 |
 | [Pi Harness 集成红线](pi-harness.md) | 修改 Pi harness 集成、权限/配置/system prompt 桥接之前 | 路径 |
@@ -64,6 +65,7 @@
 | [IM 轮次与续接回传](im-turn-flow.md) | `apps/desktop/src/main/im/**`<br>`apps/desktop/src/main/hook-control/**`<br>`apps/desktop/src/main/maker-ipc/channelTurnSignal.ts`<br>`apps/desktop/src/main/input-handoff/**` |
 | [客户端日志上报与脱敏（红线）](log-upload-and-redaction.md) | `apps/desktop/src/main/log-upload/**`<br>`apps/desktop/src/main/{logger,lifecycle}.ts`<br>`apps/desktop/src/shared/{mainLogRecordFormat,logUpload,logRetention}.ts`<br>`apps/mobile/src/debug/{mobileDebugLog,mobileDebugRecord,mobileDebugFiles,diagnosticEvents}*`<br>`apps/mobile/src/session/PhoneDiagnosticCard.tsx` |
 | [maker-core 与 Agent 行为边界](maker-core-and-agent-behavior.md) | `packages/maker-core/**`<br>`apps/desktop/src/main/maker-host/*prompt*.md` |
+| [交互视图（MCP Apps）工程规则](mcp-apps.md) | `apps/desktop/src/main/mcp-apps/**`<br>`packages/plugin-protocol/src/toolUi.ts`<br>`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`<br>`apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`<br>`apps/mobile/src/session/McpAppCard.tsx`<br>`apps/mobile/src/session/mcpAppNativeDocument.ts`<br>`packages/maker-shared/src/mcpAppController.ts` |
 | [Mobile 开发与冷更边界](mobile-development.md) | `apps/mobile/**` |
 | [Orca 协同不可约简契约](orca-collaboration.md) | `packages/orca-workflow/**`<br>`packages/lizi-mcps/src/orca/**`<br>`packages/lizi-mcps/src/xdt-helper/{*worker*,*_queued_message*,start_team,end_team}.ts`<br>`packages/{device-link,maker-shared}/src/orca*.ts`<br>`packages/maker-core/src/agents/shared/orca-report-policy.ts`<br>`apps/desktop/src/main/maker-ipc/{orca*,agent-input-coordinator,queuedAcceptedCallbacks}.ts`<br>`apps/desktop/src/main/localDb/**/orca*.ts`<br>`apps/desktop/src/main/maker-host/orca*.ts`<br>`apps/desktop/src/main/device-link/orca*.ts`<br>`apps/desktop/src/shared/orca*.ts`<br>`apps/desktop/src/main/mcp-integrations/{codexHttpBridge,codexMcpThreadContextStore,codexEnvironment,piEnvironment}*.ts`<br>`apps/host/src/agent/orca*.ts`<br>`apps/mobile/src/session/orca*.ts` |
 | [Pi Harness 集成红线](pi-harness.md) | `packages/maker-core/src/agents/pi/**`<br>`packages/maker-pi-manager/**`<br>`apps/desktop/src/main/maker-host/**/pi*` |
