@@ -21237,6 +21237,9 @@
     "remotePiNotFoundHint": "Die Pi-Sitzung auf dem ausgewählten Remotecomputer hat diesen Fehler während des Durchlaufs gemeldet. Prüfe dort die Pi-Protokolle und die Modellverbindung.",
     "billingWait": "Guthaben oder Abonnement noch nicht wieder verfügbar. Sende nach der Wiederherstellung über diese Verbindung eine Nachricht, damit geplante Aufgaben fortgesetzt werden.",
     "prTrigger": {
+      "githubReviewHint": "Review-Aktivität umfasst keine gewöhnlichen Kommentare in der PR-Unterhaltung. Ohne GitHub-App-Ereignisse können auch Antworten in bestehenden Review-Diskussionen fehlen.",
+      "githubHookTimedHint": "Geplante Prüfungen lesen nur den PR-Status. Das Prüfskript läuft bei der gewählten Änderung. Wähle Aktivität, um es bei jeder geplanten Prüfung auszuführen.",
+      "githubHookEventHint": "Das Prüfskript läuft nur bei der gewählten Änderung. Wähle Aktivität, damit das Skript PR-Ereignisse filtert, und aktiviere geplante Prüfungen für regelmäßige Durchläufe.",
       "fallback": "Ohne GitHub-App-Benachrichtigungen wird weiterhin regelmäßig geprüft.",
       "label": "PR / MR",
       "url": "PR- oder MR-URL",
@@ -21478,6 +21481,7 @@
       "boundPluginEngineTaskLocationRecovery": "Die Automatisierung kann am Standort der Plug-in-Engine der verknüpften Aufgabe nicht ausgeführt werden. Verschiebe die Engine der Aufgabe auf einen unterstützten Computer oder verknüpfe eine kompatible Aufgabe.",
       "boundPluginEngineModelRecovery": "Die Modelleinstellungen der Automatisierung passen nicht zur Plug-in-Engine der verknüpften Aufgabe. Stelle die Automatisierung so ein, dass sie das Modell der Aufgabe verwendet.",
       "queueWaitTimeoutRecovery": "Die Wartezeit ist abgelaufen, bevor die Eingabe gesendet wurde. Sobald die Zielsitzung frei ist, wähle {{action}}, um sie auszuführen.",
+      "prHookStatusOnlyRecovery": "In diesem Durchlauf wurde nur der PR-Status geprüft; das Prüfskript wurde nicht ausgeführt. Es läuft bei der gewählten Änderung. Wähle Aktivität als Auslöser, um es in jedem Durchlauf auszuführen.",
       "automationHost": {
         "notSelected": "Für dieses Plugin wurde noch kein Automatisierungsrechner ausgewählt.",
         "mismatch": "Dieser Rechner ist nicht der ausgewählte Automatisierungsrechner.",
@@ -25833,6 +25837,7 @@
     "pluginRevoked": "Das Plugin wurde deaktiviert oder geändert. Diese Seite ist nicht mehr verfügbar.",
     "invalidCspDomain": "Die Vorschau wurde blockiert, weil die Inhaltssicherheitsrichtlinie der App eine ungültige Domain enthält.",
     "pluginCspRejected": "Die Seite hat eine nicht deklarierte Domain angefordert und wurde blockiert.",
+    "openOnPluginComputer": "Öffne diese Seite auf dem Computer, auf dem dieses Plugin läuft.",
     "filesOnExecutionComputer": "Dateiinhalt auf dem ausführenden Computer anzeigen",
     "awaitingApproval": "Wartet auf deine Genehmigung",
     "pendingApprovals": "{{count}} ausstehende Genehmigungen",

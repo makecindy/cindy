@@ -1,3 +1,7 @@
+import { mkdtemp, mkdir, writeFile, symlink, rm, truncate, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createPluginAssets } from '../pluginAssets.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app, protocol, session, type WebContents } from 'electron';
 import { runInNewContext } from 'node:vm';
@@ -88,6 +92,137 @@ describe('MCP App local protocol isolation', () => {
     unmountRemoteAppDocument(id, 'renderer:1');
     clearMcpAppDocuments();
     expect(dispose).toHaveBeenCalledOnce();
+  });
+  it('serves only bounded files from a declared directory to its current resource frame', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'view-assets-'));
+    try {
+      await mkdir(path.join(dir, 'web'));
+      await writeFile(path.join(dir, 'web', 'data.json'), '[1]');
+      const wasmHeader = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+      await writeFile(path.join(dir, 'web', 'module.wasm'), wasmHeader);
+      await writeFile(path.join(dir, 'web', 'main.js'), 'private fixture');
+      await writeFile(path.join(dir, 'web', 'ghost.json'), '{}');
+      await writeFile(path.join(dir, 'web', '.cindy-trust.json'), '{}');
+      await writeFile(path.join(dir, 'outside.json'), 'private fixture');
+      await symlink(path.join(dir, 'outside.json'), path.join(dir, 'web', 'link.json'));
+      await writeFile(path.join(dir, 'web', 'oversize.json'), '');
+      await truncate(path.join(dir, 'web', 'oversize.json'), 4 * 1024 * 1024 + 1);
+      let current = true;
+      const assets = createPluginAssets(dir, 'web', 'web/page.html', 32 * 1024 * 1024 - 3, async () => {
+        if (!current) throw new Error('View closed');
+      });
+      let handler!: (request: Request) => Promise<Response> | Response;
+      vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+      registerMcpAppProtocol();
+      const origin = 'cindy-mcp-app://' + document.viewId + '-view';
+      const url = origin + '/__cindy/assets/data.json';
+      supplyMcpAppDocument(document, 'renderer:1');
+      expect((await handler(new Request(url))).status).toBe(404);
+      supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, assets);
+      expect((await handler(new Request(url))).status).toBe(404);
+      const callback = vi.fn();
+      const entryUrl = origin + assets.entryPath;
+      const requestFrom = (frameUrl: string) => state.beforeHeaders!({
+        url, method: 'GET', webContentsId: 1, frame: { url: frameUrl }, requestHeaders: {},
+      } as never, callback);
+      for (const otherPage of [entryUrl + '?preview#settings', origin + '/another.html#settings']) {
+        requestFrom(otherPage);
+        expect(callback).toHaveBeenCalledWith({ cancel: true });
+        callback.mockClear();
+      }
+      requestFrom(entryUrl + '#/settings');
+      const read = (file: string) => handler(new Request(origin + '/__cindy/assets/' + file, { headers: callback.mock.calls[0][0].requestHeaders }));
+      for (const forbidden of ['link.json', 'main.js', 'ghost.json', '.cindy-trust.json', '%252e%252e/outside.json', '../outside.json']) {
+        expect((await read(forbidden)).status).toBe(404);
+      }
+      expect(await (await read('data.json')).json()).toEqual([1]);
+      expect((await read('data.json')).status).toBe(413);
+      let pauseOnRead = false;
+      const fresh = createPluginAssets(dir, 'web', 'web/page.html', 0, async () => {
+        if (!current) throw new Error('View closed');
+        if (pauseOnRead) fresh.invalidatePending();
+      });
+      supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, fresh);
+      callback.mockClear();
+      state.beforeHeaders!({ url, method: 'GET', webContentsId: 1, frame: { url: origin + fresh.entryPath }, requestHeaders: {} } as never, callback);
+      const module = await read('module.wasm');
+      expect(module.status).toBe(200);
+      expect(module.headers.get('Content-Type')).toBe('application/wasm');
+      expect(new Uint8Array(await module.arrayBuffer())).toEqual(wasmHeader);
+      expect((await read('oversize.json')).status).toBe(413);
+      pauseOnRead = true;
+      expect((await read('data.json')).status).toBe(404);
+      pauseOnRead = false;
+      expect((await read('data.json')).status).toBe(200);
+      current = false;
+      expect((await read('data.json')).status).toBe(404);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  it('serves assets through a linked installation prefix and rejects linked package and asset roots', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'view-asset-roots-'));
+    try {
+      const installed = path.join(dir, 'installed');
+      const prefix = path.join(dir, 'alias');
+      const plugin = path.join(installed, 'plugin');
+      const web = path.join(plugin, 'web');
+      await mkdir(web, { recursive: true });
+      await writeFile(path.join(web, 'data.json'), '[42]');
+      await symlink(installed, prefix, 'junction');
+      await symlink(plugin, path.join(installed, 'linked-plugin'), 'junction');
+      await symlink(web, path.join(plugin, 'linked-web'), 'junction');
+      const read = (packageName: string, root: string) => {
+        const assets = createPluginAssets(path.join(prefix, packageName), root, root + '/page.html', 0, async () => {});
+        return assets.read('data.json', new Request('cindy-mcp-app://test-view/__cindy/assets/data.json'));
+      };
+      const response = await read('plugin', 'web');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([42]);
+      expect((await read('linked-plugin', 'web')).status).toBe(404);
+      expect((await read('plugin', 'linked-web')).status).toBe(404);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  it('reads the exact asset name after decoding each URL segment once', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'view-asset-names-'));
+    try {
+      const folder = '目录 一';
+      const nested = path.join(dir, 'web', folder);
+      await mkdir(nested, { recursive: true });
+      const assets = createPluginAssets(dir, 'web', 'web/page.html', 0, async () => {});
+      let handler!: (request: Request) => Promise<Response> | Response;
+      vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+      registerMcpAppProtocol();
+      supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, assets);
+      const origin = 'cindy-mcp-app://' + document.viewId + '-view';
+      const fetchAsset = async (suffix: string) => {
+        const request = new Request(origin + '/__cindy/assets/' + suffix);
+        const authorize = vi.fn();
+        state.beforeHeaders!({ url: request.url, method: 'GET', webContentsId: 1, frame: { url: origin + assets.entryPath }, requestHeaders: {} } as never, authorize);
+        return handler(new Request(request, { headers: authorize.mock.calls[0][0].requestHeaders }));
+      };
+      for (const name of ['plain', 'two words', '中文', '中 文']) {
+        await writeFile(path.join(nested, name + '.json'), JSON.stringify(name));
+        expect(await (await fetchAsset(folder + '/' + name + '.json?build=2#version')).json()).toBe(name);
+      }
+      for (const separator of ['%2F', '%5c', '%252F', '%255C', '//']) {
+        expect((await fetchAsset(folder + separator + 'plain.json')).status).toBe(404);
+      }
+      for (const suffix of ['%00.json', 'a%0A.json', 'a%7F.json', '%ZZ.json', '%E4.json', '%252e%252e/plain.json']) {
+        expect((await fetchAsset(folder + '/' + suffix)).status).toBe(404);
+      }
+
+      const composed = 'café.json';
+      const decomposed = composed.normalize('NFD');
+      await writeFile(path.join(nested, composed), 'composed');
+      const nativeLookup = await readFile(path.join(nested, decomposed), 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
+      });
+      const alternate = await fetchAsset(folder + '/' + decomposed);
+      expect(alternate.status).toBe(nativeLookup === undefined ? 404 : 200);
+      if (nativeLookup === undefined) await writeFile(path.join(nested, decomposed), 'decomposed', { flag: 'wx' });
+      expect(await (await fetchAsset(folder + '/' + composed)).text()).toBe('composed');
+      expect(await (await fetchAsset(folder + '/' + decomposed)).text()).toBe(nativeLookup ?? 'decomposed');
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
   it('authenticates the real sandbox frame, never the top Renderer or a forged channel key', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;

@@ -21491,6 +21491,9 @@
     "remotePiNotFoundHint": "A sessão do Pi no computador remoto selecionado comunicou este erro durante o turno. Verifique os registos do Pi e a ligação ao modelo nesse computador.",
     "billingWait": "A aguardar a reposição dos créditos ou da subscrição. Quando o acesso for reposto, envie uma mensagem através desta ligação para retomar as tarefas agendadas.",
     "prTrigger": {
+      "githubReviewHint": "A atividade de revisão não inclui comentários comuns na conversa do PR. Sem os eventos do GitHub App, novas respostas em discussões de revisão existentes também podem passar despercebidas.",
+      "githubHookTimedHint": "As verificações agendadas apenas consultam o estado do PR. O script de pré-verificação é executado quando ocorre a alteração selecionada. Escolha Atividade para o executar em todas as verificações agendadas.",
+      "githubHookEventHint": "O script de pré-verificação só é executado para a alteração selecionada. Escolha Atividade para que o script filtre eventos do PR e ative as verificações agendadas para o executar periodicamente.",
       "fallback": "As verificações agendadas continuam sem notificações da GitHub App.",
       "label": "PR / MR",
       "url": "URL de PR ou MR",
@@ -21732,6 +21735,7 @@
       "boundPluginEngineTaskLocationRecovery": "A automatização não pode ser executada na localização do motor de plugin da tarefa associada. Mova o motor da tarefa para um computador compatível ou associe uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As definições de modelo da automatização não são compatíveis com o motor de plugin da tarefa associada. Configure a automatização para usar o modelo da tarefa.",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes de a mensagem ser enviada. Quando a sessão de destino estiver livre, escolhe {{action}} para a executar.",
+      "prHookStatusOnlyRecovery": "Neste ciclo, apenas o estado do PR foi consultado; o script de pré-verificação não foi executado. É executado quando ocorre a alteração selecionada. Para o executar em todos os ciclos, altere a condição para Atividade.",
       "automationHost": {
         "notSelected": "Ainda não foi selecionado um computador de automação para este plugin.",
         "mismatch": "Este computador não é o computador de automação selecionado.",
@@ -26120,6 +26124,7 @@
     "pluginRevoked": "O plugin foi desativado ou alterado. Esta página já não está disponível.",
     "invalidCspDomain": "A pré-visualização foi bloqueada porque a política de segurança de conteúdos da aplicação inclui um domínio inválido.",
     "pluginCspRejected": "A página solicitou um domínio não declarado e foi bloqueada.",
+    "openOnPluginComputer": "Abra esta página no computador que está a executar este plugin.",
     "filesOnExecutionComputer": "Ver o conteúdo do ficheiro no computador de execução",
     "awaitingApproval": "A aguardar a sua aprovação",
     "pendingApprovals": "{{count}} aprovações pendentes",
