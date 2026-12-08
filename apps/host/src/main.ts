@@ -247,6 +247,7 @@ import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostProfile } from './ipc-bindings/profile.js';
 import { createHostAssemblyContext } from './assembly/context.js';
+import { hostBackgroundTaskReadSources } from './assembly/maker-background-task-control.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
 import { migrateAssembledBotResources } from './assembly/bot-resources.js';
@@ -3031,6 +3032,9 @@ const hostAssemblyContext = createHostAssemblyContext({
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   },
   auxiliaryModels: hostAuxiliaryModels.ipc,
+  backgroundTaskControl: { piSubagent: piSubagentControl, readSources: hostBackgroundTaskReadSources({
+    maker: () => agentGraph?.maker, db: getDbClient, homeDir: os.homedir,
+  }) },
   claudeOAuth: hostClaudeOAuthPorts({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },

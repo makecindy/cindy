@@ -18,6 +18,7 @@ import { LOCAL_DB_RECORDS_IPC } from './hostIpcEntries/localDbRecords.js';
 import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
 import { MAKER_AUXILIARY_MODELS_IPC } from './hostIpcEntries/makerAuxiliaryModels.js';
+import { MAKER_BACKGROUND_TASK_CONTROL_IPC } from './hostIpcEntries/makerBackgroundTaskControl.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
@@ -209,6 +210,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
   'maker-auxiliary-models': MAKER_AUXILIARY_MODELS_IPC,
+  'maker-background-task-control': MAKER_BACKGROUND_TASK_CONTROL_IPC,
   'maker-binary-version': MAKER_BINARY_VERSION_IPC,
   'maker-bot-group-outbox': MAKER_BOT_GROUP_OUTBOX_IPC,
   'maker-browser': MAKER_BROWSER_IPC,

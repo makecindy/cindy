@@ -753,7 +753,7 @@
 | `maker:agent-resource-settings:get` | invoke | contract | — | 2 | `maker-ipc/register.ts` |
 | `maker:agent-resource-settings:reset` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:agent-resource-settings:set` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
-| `maker:agent-task:stop` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/stopAgentTaskHandler.ts` |
+| `maker:agent-task:stop` | invoke | contract | — | 0 | `maker-ipc/stopAgentTaskHandler.ts` |
 | `maker:agent:binary-version` | invoke | contract | — | 3 | `maker-ipc/binary-version.ts` |
 | `maker:agent:pi-kernel-install` | invoke | contract | — | 0 | `maker-ipc/pi-kernel.ts` |
 | `maker:agent:pi-kernel-state` | invoke | contract | — | 2 | `maker-ipc/pi-kernel.ts` |
@@ -781,7 +781,7 @@
 | `maker:auxiliary-model-settings:get` | invoke | contract | — | 1 | `maker-ipc/auxiliary-model-settings.ts` |
 | `maker:auxiliary-model-settings:set` | invoke | contract | — | 0 | `maker-ipc/auxiliary-model-settings.ts` |
 | `maker:auxiliary-model-settings:test` | invoke | contract | — | 0 | `maker-ipc/auxiliary-model-settings.ts` |
-| `maker:background-task:output-tail` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:background-task:output-tail` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-delegation:cancel` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-delegations:list` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-direct-message-thread:get` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
@@ -910,7 +910,7 @@
 | `maker:get-plugin-write-access-recovery` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:get-session-agent-switch-intent` | invoke | contract | — | 16 | `maker-ipc/sessionAgentSwitchHandler.ts` |
 | `maker:get-session-tree` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
-| `maker:get-workflow-progress` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:get-workflow-progress` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:git-safety:get` | invoke | contract | — | 3 | `bootstrap-electron.ts` |
 | `maker:git-safety:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:git-safety:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
@@ -1072,7 +1072,7 @@
 | `maker:pi-compaction:set-pct` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:pi-packages:list` | invoke | contract | — | 1 | `maker-ipc/register.ts` |
 | `maker:pi-packages:mutate` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
-| `maker:pi-subagent:control` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:pi-subagent:control` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:plugin-setup:submit-inline` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:plugins:clear-enabled` | invoke | contract | — | 0 | `maker-ipc/pluginEnableHandlers.ts` |
 | `maker:plugins:clear-project-enabled` | invoke | contract | — | 0 | `maker-ipc/projectPluginPolicyHandlers.ts` |

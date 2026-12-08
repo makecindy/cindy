@@ -1076,3 +1076,32 @@ describe('registerHostIpcProxies event entries and main-shell sender admission',
     expect(fixture.host.ipc).toEqual([]);
   });
 });
+
+describe('host IPC proxy · background task control on mixed Host versions', () => {
+  const channels = ['maker:agent-task:stop', 'maker:pi-subagent:control', 'maker:background-task:output-tail', 'maker:get-workflow-progress'];
+  const entries = channels.map((channel) => findHostIpcEntry(channel)!);
+  const args = [['s', 't'], [{ sessionId: 's', taskId: 't', action: 'stop' }], ['s', 't'], ['s', 't']];
+
+  it('an older Host without the family gets no request and every channel stays unsupported', async () => {
+    const { host, proxy } = fakeHost();
+    const client = proxy();
+    for (const [index, entry] of entries.entries()) {
+      await expect(client.invoke(entry, args[index]!)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    }
+    expect(host.ipc).toHaveLength(0);
+  });
+
+  it('a mismatched fingerprint is not forwarded, while matching ones forward once with the owner stamp', async () => {
+    const { host, proxy } = fakeHost();
+    for (const entry of entries) host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    host.offered.set(entries[0]!.channel, 'tampered');
+    const client = proxy();
+    await expect(client.invoke(entries[0]!, args[0]!)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(host.ipc).toHaveLength(0);
+    host.replies.push(() => ({ status: 200, body: { ok: true, result: { ok: true, controlled: 1 } } }));
+    await expect(client.invoke(entries[1]!, args[1]!)).resolves.toEqual({ ok: true, controlled: 1 });
+    expect(host.ipc).toHaveLength(1);
+    expect(host.ipc[0]!.headers).toMatchObject({ 'x-cindy-ipc-contract': hostIpcFingerprint(entries[1]!) });
+    expect(host.ipc[0]!.body).toEqual({ args: args[1], owner: { dataOwnerId: 'owner-1', ownerGeneration: 1 } });
+  });
+});
