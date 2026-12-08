@@ -164,6 +164,7 @@ import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js'
 import { createSubscriptionFastPolicy } from './subscription-fast-policy.js';
 import { getProviderGroupGuestSwitch } from '../provider-group/guestSwitch.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
+import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChanges.js';
 import {
   captureRemoteControlTargetAccess,
   getSelfDeviceId,
@@ -180,7 +181,12 @@ import { tryGetSharedTaskHost } from '../device-link/sharedTaskRuntime.js';
 import { runWithSharedTaskCallerGuard } from '../device-link/sharedTaskApi.js';
 import { isCrossRegionProviderShareTarget, renewCrossRegionProviderShareLink } from '../device-link/providerShareCrossRegion.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
-import { parseProviderShareAgentDeviceId, skipsReceivedShareCredentialConsent } from '../device-link/providerShareGuest.js';
+import {
+  parseProviderShareAgentDeviceId,
+  receivedShareCredentialTrustInfo,
+  skipsReceivedShareCredentialConsent,
+  trustReceivedShareCredentialConsent,
+} from '../device-link/providerShareGuest.js';
 import { t } from '../i18n.desktop.js';
 import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
@@ -569,6 +575,7 @@ export function refreshSelectableModelsAndBroadcast(payload: Record<string, unkn
     }
   }
   tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, payload);
+  notifyLocalProvidersChanged();
   followReferenceModelPricingAfterProviderChange();
 }
 
@@ -1831,6 +1838,7 @@ export function getMaker(): Maker {
         } catch {
         }
       }
+      notifyLocalProvidersChanged();
       invalidatePiEnvironment();
     });
     desktopClaudeAuthAdapter.setOnInvalidatedBroadcast((reason) => {
@@ -1849,6 +1857,7 @@ export function getMaker(): Maker {
         } catch {
         }
       }
+      notifyLocalProvidersChanged();
       invalidatePiEnvironment();
     });
     void desktopCodexAuthAdapter.warmUp();
@@ -2214,8 +2223,12 @@ export function getMaker(): Maker {
         groupSwitch: getProviderGroupGuestSwitch(),
         isSharedProviderDevice: (deviceId) => parseProviderShareAgentDeviceId(deviceId) !== null,
         webFetch: guardedOutboundFetch,
-        sharedProviderCredentialNotice: () => t('newChat.sharedProviderCredential.description'),
+        sharedProviderCredentialNotice: (ownerName) => ownerName
+          ? t('newChat.sharedProviderCredential.descriptionWithOwner').replaceAll('{{name}}', ownerName)
+          : t('newChat.sharedProviderCredential.description'),
         skipSharedProviderCredentialConsent: skipsReceivedShareCredentialConsent,
+        sharedProviderCredentialTrustInfo: receivedShareCredentialTrustInfo,
+        trustSharedProviderCredentialConsent: trustReceivedShareCredentialConsent,
         logger: desktopMakerLogger,
       }),
       makerMemory: makerMemoryManager,
@@ -2865,6 +2878,7 @@ export async function broadcastCodexAuthStateChanged(): Promise<void> {
       } catch {
       }
     }
+    notifyLocalProvidersChanged();
   } catch (e) {
     desktopMakerLogger.warn('broadcastCodexAuthStateChanged: broadcast state failed', {
       error: e instanceof Error ? e.message : String(e),
@@ -2883,6 +2897,7 @@ export async function broadcastClaudeAuthStateChanged(): Promise<void> {
       } catch {
       }
     }
+    notifyLocalProvidersChanged();
   } catch (e) {
     desktopMakerLogger.warn('broadcastClaudeAuthStateChanged: broadcast state failed', {
       error: e instanceof Error ? e.message : String(e),
@@ -2898,6 +2913,7 @@ export function broadcastXaiAuthStateChanged(): void {
     } catch {
     }
   }
+  notifyLocalProvidersChanged();
 }
 
 export async function softCloseCcSessionsForHost(

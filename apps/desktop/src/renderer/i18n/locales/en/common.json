@@ -8032,7 +8032,26 @@
         "refusedNeedsApproval": "This device's Agent-Net identity doesn't match the cloud record, so it fell back to Device Link and other Agent-Net devices can't connect to it. Try rejoining below, or remove this device from My Devices on another device first, then rejoin here.",
         "refusedRejoin": "Rejoin Agent-Net",
         "refusedRejoining": "Rejoining…",
-        "refusedRejoinRequiresRemoval": "An older Agent-Net identity for this device is still active. Remove this device from My Devices on another device first, then select Rejoin Agent-Net here."
+        "refusedRejoinRequiresRemoval": "An older Agent-Net identity for this device is still active. Remove this device from My Devices on another device first, then select Rejoin Agent-Net here.",
+        "unreadableCredentials": {
+          "bannerMessage": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Regular shared providers continue over Device Link, while encrypted Agent-Net features are paused.",
+          "bannerMessageOnlyEncrypted": "This computer’s local encrypted Agent-Net credentials can’t be decrypted. Encrypted-only connections and sharing are paused until local credentials are reset.",
+          "bannerAction": "Back up & reset",
+          "bannerDismiss": "Dismiss notice",
+          "cardHint": "This computer’s local encrypted Agent-Net credential files can’t be decrypted by system secure storage (for example, after a Windows credential change). Regular Device Link connections and shared providers keep working; back up and reset local credentials to restore Agent-Net.",
+          "cardHintOnlyEncrypted": "This computer’s local encrypted Agent-Net credential files can’t be decrypted by system secure storage. Because encrypted-only mode is enabled, connections and sharing stay paused until you back up and reset local credentials.",
+          "cardAction": "Back up & reset local credentials",
+          "dialogTitle": "Back up & reset local Agent-Net credentials",
+          "dialogIntro": "System secure storage can’t decrypt the local encrypted Agent-Net files on this computer.",
+          "dialogStepBackup": "Unreadable encrypted files are renamed as .bak backups on this computer and won’t be deleted.",
+          "dialogStepRegenerate": "Cindy generates new local Agent-Net credentials and reconnects this device automatically.",
+          "dialogStepReshare": "Private encrypted shares previously joined on this device may need to be joined again; regular shared providers keep working.",
+          "dialogOnlyEncryptedNote": "Encrypted-only mode stays enforced until local credentials are reset.",
+          "confirmAction": "Back up & reset credentials",
+          "resetting": "Resetting…",
+          "resetDone": "Backed up unreadable credentials and started reconnecting",
+          "resetFailed": "Couldn’t reset local Agent-Net credentials"
+        }
       },
       "sshAccess": {
         "title": "Allow my other devices to connect to this computer over SSH",
@@ -13407,7 +13426,8 @@
       "unread": "Unread result",
       "outputs": "Outputs",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "Couldn't open the file"
+      "openFailed": "Couldn't open the file",
+      "tabTitle": "Glance"
     },
     "remoteSettings": {
       "empty": "Nothing here yet.",
@@ -14701,6 +14721,7 @@
       "unavailableHint": "Unavailable on this computer or execution target. Configure its connection or system access first.",
       "notOnThisComputer": "Not available on this computer",
       "empty_toolset": "No built-in tools are available on this execution target.",
+      "mcpLoadFailed": "Couldn’t load the MCP server list.",
       "empty_mcp": "No custom MCP servers have been added.",
       "empty_skill": "No skills are available to select.",
       "inputHandoff": {
@@ -15280,7 +15301,8 @@
         "standardOptionHint": "~{{price}}/min · Standard tier, fast response, billed by usage",
         "proOptionHint": "~{{price}}/min · Pro tier, stronger understanding, billed by usage",
         "byokHint": "You can also bring your own API key (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, or compatible proxies).",
-        "manageByok": "Bring Your Own Key"
+        "manageByok": "Bring Your Own Key",
+        "repeatAfterReconnect": "Connection restored. Repeat what you just said."
       },
       "openConversation": "Open conversation",
       "dragFloatingBar": "Drag to move, double-click to reset",
@@ -15474,6 +15496,55 @@
       "aria": "Buddy wallpaper selection",
       "followApp": "Follow app",
       "followAppHint": "Currently following app wallpaper: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Needs you",
+      "inProgress": "In progress",
+      "openInMain": "Open in main view",
+      "prevTask": "Previous task",
+      "nextTask": "Next task",
+      "summaryNeedsYou_one": "{{count}} needs you",
+      "summaryNeedsYou_other": "{{count}} needs you",
+      "summaryInProgress_one": "{{count}} in progress",
+      "summaryInProgress_other": "{{count}} in progress",
+      "summaryTotal_one": "{{count}} recent task",
+      "summaryTotal_other": "{{count}} recent tasks",
+      "summaryIdle": "No tasks in progress",
+      "emptyTitle": "No tasks yet",
+      "emptyHint": "Tasks handed off to this buddy appear here so you can watch progress or reply without leaving chat.",
+      "showMoreCount_one": "Show {{count}} more",
+      "showMoreCount_other": "Show {{count}} more",
+      "nestedCount_one": "{{count}} task",
+      "nestedCount_other": "{{count}} tasks",
+      "viewAllTasks_one": "View all {{count}}",
+      "viewAllTasks_other": "View all {{count}}",
+      "collapseNested": "Collapse buddy tasks",
+      "separateWindowNotice": "Open this task in the main window to view live progress.",
+      "addAutomation": "New",
+      "noAutomations": "No automations yet",
+      "channelsSubtitle": "Connected messaging platforms for {{name}}",
+      "manage": "Manage",
+      "channelsEmptyTitle": "No messaging platforms connected",
+      "channelsEmptyHint": "Connect Feishu, WeChat, Telegram, or Discord to collaborate from external chats.",
+      "connectChannel": "Connect",
+      "memorySubtitle": "Preferences and context remembered by {{name}}",
+      "memorySearchPlaceholder": "Search memory…",
+      "memoryEmptyTitle": "No saved memories yet",
+      "memoryEmptyHint": "Rules, preferences, and context learned from chat will appear here.",
+      "outputsEmptyTitle": "No outputs yet",
+      "outputsEmptyHint": "Pull requests and generated files produced by this buddy appear here.",
+      "viewAllShort": "All",
+      "prevShort": "Prev",
+      "nextShort": "Next",
+      "homeChat": "Home chat",
+      "homeChatWithPartner": "{{name}} home chat",
+      "done": "Completed",
+      "planned": "Planned",
+      "summaryDone_one": "{{count}} completed",
+      "summaryDone_other": "{{count}} completed",
+      "metaSource": "Source",
+      "metaWorkspace": "Workspace",
+      "metaGoal": "Goal"
     }
   },
   "common": {
@@ -17465,7 +17536,13 @@
       "saveEdit": "Save Text"
     },
     "sharedProviderCredential": {
-      "description": "This task uses a shared provider, so what the Agent reads passes through the sharer’s computer or another computer they arrange. This step may involve credentials (such as keys or .env) and needs your confirmation. “Always allow for this session” skips further shared-provider credential confirmations in this task. Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again."
+      "description": "This task uses a shared provider, so what the Agent reads passes through the sharer’s computer or another computer they arrange. This step may involve credentials (such as keys or .env) and needs your confirmation. “Always allow for this session” skips further shared-provider credential confirmations in this task. Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again.",
+      "descriptionWithOwner": "This task uses a provider shared by {{name}}, so what the Agent reads passes through their computer or another computer they arrange. This step may involve credentials (such as keys or .env) and needs your confirmation.",
+      "sessionApprovalHint": "Skips further credential confirmations in this task. Changing permission mode or Plan mode, or quitting Cindy, requires confirmation again.",
+      "trustHint": "Trust {{name}} to skip future prompts",
+      "trustHintWithProvider": "Trust {{name}} ({{provider}}) to skip future prompts",
+      "trustScope": "Applies to this share on this computer only. You can turn it off anytime in Settings → Providers.",
+      "trustAction": "Trust & allow"
     },
     "mediaDownload": {
       "title": "Download the generated media?",
@@ -19394,6 +19471,10 @@
       "expandFields": "Expand",
       "collapseFields": "Collapse",
       "formSyncFailed": "Card edits have not synced. Check the connection and continue editing; the message has not been sent.",
+      "actionSlow": "The network is slow. Still working…",
+      "actionUnconfirmed": "The last click wasn’t confirmed. You can try again.",
+      "actionRejected": "That action didn’t go through. Try again.",
+      "actionNotSent": "Couldn’t send that action. Check the connection and try again.",
       "attachmentNotAdded": "Attachment not added. Choose the file again.",
       "linkOpenFailed": "Failed to open link",
       "modelSelectFailed": "The model wasn’t changed. Choose again.",
@@ -19404,7 +19485,6 @@
       "mailRemoveAttachment": "Remove {{name}}",
       "mailUpdated": "Draft updated (read-only)",
       "mailLegacy": "Draft history (read-only)",
-      "mailSending": "Sending…",
       "taskAutoArchived": "Archived “{{title}}”",
       "taskAutoArchivedUndo": "Undo",
       "taskAutoArchivePending": "Will archive when you leave this task",
@@ -19494,6 +19574,17 @@
         "needsAction": "Waiting for you",
         "error": "Error",
         "idle": "Idle"
+      },
+      "replyAccess": {
+        "offSent": "Message sent, but this computer doesn't allow control from devices on the same account, so replies can't come back.",
+        "offNotSent": "Not sent. The other computer runs an older version and can only receive it if this computer allows control from devices on the same account.",
+        "revokedSent": "Message sent, but you revoked that computer's control of this one, so replies can't come back.",
+        "revokedNotSent": "Not sent. The other computer runs an older version and can only receive it after you restore its control of this computer.",
+        "allow": "Allow control",
+        "restore": "Restore control",
+        "grantedSent": "Allowed. Replies can now come back here.",
+        "grantedNotSent": "Allowed. Ask this task to send it again.",
+        "failed": "Couldn't change the setting. Try again later."
       }
     },
     "botTaskLetter": {
@@ -20004,10 +20095,11 @@
         "expand": "Expand this device"
       },
       "deviceView": {
-        "label": "List layout",
-        "list": "Single list",
         "devices": "By device",
-        "moreDevices": "More devices"
+        "moreDevices": "More devices",
+        "deviceBar": "Device bar",
+        "barShown": "Show",
+        "barHidden": "Hide"
       },
       "foldAll": {
         "collapseGroups": "Collapse all groups",
@@ -23662,10 +23754,10 @@
         "dirUnavailable": "The folder on {{device}} is temporarily unavailable. Check the connection or network drive, then try again. The Worker wasn't created."
       },
       "memberLabel": "Collaborator",
-      "temporaryWorker": "Temporary Worker",
+      "plainWorker": "Worker",
       "companionHint": "Uses this companion’s model, memory, skills, and capabilities.",
       "enableBotCollabTitle": "Start collaboration with {{name}}",
-      "enableBotCollabDescription": "Create a dedicated collaboration task led by {{name}}, and pick a companion or temporary Worker to join.",
+      "enableBotCollabDescription": "Create a dedicated collaboration task led by {{name}}, and pick a companion or Worker to join.",
       "companionLeadDefaultTitle": "{{name}} · Collaboration",
       "companionGoalLabel": "What should we work on together?",
       "carrySourceContext": "Include recent chat with {{name}} ({{count}} msgs)",

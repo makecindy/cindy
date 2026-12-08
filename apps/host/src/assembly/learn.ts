@@ -80,7 +80,12 @@ export function learnRuntimeFor(ctx: HostAssemblyContext) {
   return runtime;
 }
 
-export const learnAssembly: HostFamilyAssembly = {
+declare module './family-ports.js' {
+  interface HostFamilySources { readonly learn?: HostLearnAssemblyPorts; }
+}
+
+export const learnAssembly = {
+  ports: { learn: 'lazy' },
   family: 'learn',
   nativeOwnerPushChannels: ['learn:event'],
   replyChannels: ['learn:start', 'learn:list-runs', 'learn:get-proposal-diff', 'learn:apply', 'learn:discard', 'learn:cancel'],
@@ -126,7 +131,7 @@ export const learnAssembly: HostFamilyAssembly = {
       'learn:cancel': ([input], call) => learn().operations(call).cancel(runId(input)),
     };
   },
-};
+} satisfies HostFamilyAssembly;
 
 export type LearnCall = Pick<HostIpcHandlerContext, 'owner' | 'signal' | 'assertCallerAuthorized'>;
 

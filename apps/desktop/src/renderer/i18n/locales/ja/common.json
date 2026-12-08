@@ -7971,7 +7971,26 @@
         "refusedNeedsApproval": "このデバイスの Agent-Net ID がクラウド上の記録と一致しないため Device Link にフォールバックしました。下から再参加するか、他のデバイスの「マイデバイス」でこのデバイスを削除してから再参加してください。",
         "refusedRejoin": "Agent-Net に再参加",
         "refusedRejoining": "再参加中…",
-        "refusedRejoinRequiresRemoval": "このデバイスの古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこのデバイスを削除してから、ここで「Agent-Net に再参加」を押してください。"
+        "refusedRejoinRequiresRemoval": "このデバイスの古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこのデバイスを削除してから、ここで「Agent-Net に再参加」を押してください。",
+        "unreadableCredentials": {
+          "bannerMessage": "このパソコンに暗号化保存された Agent-Net 認証情報を復号できません。通常の共有プロバイダーは Device Link 経由で引き続き利用できますが、暗号化 Agent-Net 機能は一時停止しています。",
+          "bannerMessageOnlyEncrypted": "このパソコンに暗号化保存された Agent-Net 認証情報を復号できません。暗号化専用モードが有効なため、ローカル認証情報をリセットするまで接続と共有は一時停止します。",
+          "bannerAction": "バックアップしてリセット",
+          "bannerDismiss": "通知を閉じる",
+          "cardHint": "システムの安全なストレージがローカルの Agent-Net 暗号化ファイルを復号できません（Windows 認証情報の変更後などに発生します）。通常の Device Link 接続と共有プロバイダーは引き続き利用できます。Agent-Net を復旧するにはローカル認証情報をバックアップしてリセットしてください。",
+          "cardHintOnlyEncrypted": "システムの安全なストレージがローカルの Agent-Net 暗号化ファイルを復号できません。暗号化専用モードが有効なため、ローカル認証情報をバックアップしてリセットするまで接続と共有は一時停止します。",
+          "cardAction": "ローカル認証情報をバックアップしてリセット",
+          "dialogTitle": "ローカル Agent-Net 認証情報をバックアップしてリセット",
+          "dialogIntro": "システムの安全なストレージがこのパソコンのローカル Agent-Net 暗号化ファイルを復号できません。",
+          "dialogStepBackup": "読み取れない暗号化ファイルは削除せず、このパソコン上に .bak バックアップとして名前変更して残します。",
+          "dialogStepRegenerate": "Cindy が新しいローカル Agent-Net 認証情報を作成し、このデバイスを自動で再接続します。",
+          "dialogStepReshare": "以前プライベート暗号化共有で参加した共有は再参加が必要になる場合があります。通常の共有プロバイダーは引き続き利用できます。",
+          "dialogOnlyEncryptedNote": "ローカル認証情報をリセットするまで、暗号化専用モードの制限は維持されます。",
+          "confirmAction": "認証情報をバックアップしてリセット",
+          "resetting": "リセット中…",
+          "resetDone": "読み取れない認証情報をバックアップし、再接続を開始しました",
+          "resetFailed": "ローカル Agent-Net 認証情報をリセットできませんでした"
+        }
       },
       "sshAccess": {
         "title": "自分の他のデバイスから SSH でこのコンピューターに接続することを許可",
@@ -13339,7 +13358,8 @@
       "unread": "未読の結果",
       "outputs": "成果物",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "ファイルを開けませんでした"
+      "openFailed": "ファイルを開けませんでした",
+      "tabTitle": "近況"
     },
     "remoteSettings": {
       "empty": "まだ項目がありません。",
@@ -14633,6 +14653,7 @@
       "unavailableHint": "このコンピューターまたは実行環境では利用できません。先に接続やシステム権限を設定してください。",
       "notOnThisComputer": "このコンピューターでは利用できません",
       "empty_toolset": "この実行環境には利用できる内蔵ツールがありません。",
+      "mcpLoadFailed": "MCP サーバーの一覧を読み込めませんでした。",
       "empty_mcp": "カスタム MCP サーバーはまだ追加されていません。",
       "empty_skill": "選択できるスキルはありません。",
       "inputHandoff": {
@@ -15211,7 +15232,8 @@
         "standardOptionHint": "目安 {{price}}/分 · 標準プラン、高速応答・従量課金",
         "proOptionHint": "目安 {{price}}/分 · Pro プラン、理解力重視・従量課金",
         "byokHint": "OpenAI、Alibaba Cloud Model Studio、Zhipu GLM、または互換プロキシの独自 API キーも利用できます。",
-        "manageByok": "独自 API キー"
+        "manageByok": "独自 API キー",
+        "repeatAfterReconnect": "接続が復旧しました。先ほどの音声を補完できなかったため、もう一度お話しください。"
       },
       "openConversation": "会話を開く",
       "dragFloatingBar": "ドラッグして移動、ダブルクリックで位置をリセット",
@@ -15405,6 +15427,48 @@
       "aria": "仲間の壁紙を選択",
       "followApp": "アプリに従う",
       "followAppHint": "現在はアプリの壁紙に従っています：{{name}}"
+    },
+    "workspace": {
+      "needsYou": "対応待ち",
+      "inProgress": "進行中",
+      "openInMain": "メイン画面で開く",
+      "prevTask": "前のタスク",
+      "nextTask": "次のタスク",
+      "summaryNeedsYou_other": "対応待ち {{count}} 件",
+      "summaryInProgress_other": "進行中 {{count}} 件",
+      "summaryTotal_other": "最近のタスク {{count}} 件",
+      "summaryIdle": "進行中のタスクはありません",
+      "emptyTitle": "関連タスクはまだありません",
+      "emptyHint": "チャットで任せたタスクはここにまとまり、会話を離れずに進捗確認や返信ができます。",
+      "showMoreCount_other": "他 {{count}} 件を表示",
+      "nestedCount_other": "タスク {{count}} 件",
+      "viewAllTasks_other": "全 {{count}} 件を見る",
+      "collapseNested": "タスクを折りたたむ",
+      "separateWindowNotice": "リアルタイムの進捗はメインウィンドウで確認してください。",
+      "addAutomation": "新規",
+      "noAutomations": "関連する自動化はありません",
+      "channelsSubtitle": "{{name}} に接続されたメッセージプラットフォーム",
+      "manage": "管理",
+      "channelsEmptyTitle": "メッセージプラットフォーム未接続",
+      "channelsEmptyHint": "Feishu、WeChat、Telegram、Discord を接続すると外部チャットから連携できます。",
+      "connectChannel": "接続する",
+      "memorySubtitle": "{{name}} が記憶している好みと文脈",
+      "memorySearchPlaceholder": "記憶を検索…",
+      "memoryEmptyTitle": "保存された記憶はまだありません",
+      "memoryEmptyHint": "会話から蓄積されたルールや好みがここに保存されます。",
+      "outputsEmptyTitle": "出力はまだありません",
+      "outputsEmptyHint": "関連する PR や生成されたファイルがここにまとまります。",
+      "viewAllShort": "すべて",
+      "prevShort": "前へ",
+      "nextShort": "次へ",
+      "homeChat": "メインチャット",
+      "homeChatWithPartner": "{{name}} メインチャット",
+      "done": "完了",
+      "planned": "未開始",
+      "summaryDone_other": "{{count}} 件完了",
+      "metaSource": "元",
+      "metaWorkspace": "ワークスペース",
+      "metaGoal": "目標"
     }
   },
   "common": {
@@ -17389,7 +17453,13 @@
       "saveEdit": "テキストを保存"
     },
     "sharedProviderCredential": {
-      "description": "このタスクは共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。「このセッションで常に許可」を選ぶと、このタスクで共有に伴う認証情報の確認を繰り返しません。権限モードやプランモードを変更するか Cindy を終了すると、再度確認します。"
+      "description": "このタスクは共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。「このセッションで常に許可」を選ぶと、このタスクで共有に伴う認証情報の確認を繰り返しません。権限モードやプランモードを変更するか Cindy を終了すると、再度確認します。",
+      "descriptionWithOwner": "このタスクは {{name}} から共有されたプロバイダーを使うため、Agent が読み取った内容は共有元または共有元が手配したパソコンを経由します。この操作は認証情報（鍵や .env など）に関わる可能性があり、確認が必要です。",
+      "sessionApprovalHint": "このタスクでは以降の認証情報確認を省略します。権限モードやプランモードの変更、または Cindy の終了後は再度確認が必要です。",
+      "trustHint": "{{name}} を信頼して毎回確認しない",
+      "trustHintWithProvider": "{{name}}（{{provider}}）を信頼して毎回確認しない",
+      "trustScope": "このパソコンのこの共有にのみ適用されます。「設定 → プロバイダー」からいつでもオフにできます。",
+      "trustAction": "信頼して許可"
     },
     "mediaDownload": {
       "title": "生成されたメディアをダウンロードしますか？",
@@ -19293,6 +19363,10 @@
       "expandFields": "展開",
       "collapseFields": "折りたたむ",
       "formSyncFailed": "カードの変更を同期できませんでした。接続を確認して編集を続けてください。メッセージは未送信です。",
+      "actionSlow": "通信が遅くなっています。処理を続けています…",
+      "actionUnconfirmed": "前回のクリックを確認できませんでした。もう一度お試しください。",
+      "actionRejected": "この操作は実行されませんでした。もう一度お試しください。",
+      "actionNotSent": "この操作を送信できませんでした。接続を確認してもう一度お試しください。",
       "attachmentNotAdded": "添付ファイルを追加できませんでした。もう一度ファイルを選択してください。",
       "linkOpenFailed": "リンクを開けませんでした",
       "modelSelectFailed": "モデルを変更できませんでした。もう一度選択してください。",
@@ -19303,7 +19377,6 @@
       "mailRemoveAttachment": "{{name}}を削除",
       "mailUpdated": "更新済みの下書き（読み取り専用）",
       "mailLegacy": "下書きの履歴（読み取り専用）",
-      "mailSending": "送信中…",
       "taskAutoArchived": "「{{title}}」をアーカイブしました",
       "taskAutoArchivedUndo": "元に戻す",
       "taskAutoArchivePending": "このタスクを離れると自動アーカイブします",
@@ -19393,6 +19466,17 @@
         "needsAction": "確認待ち",
         "error": "エラー",
         "idle": "待機中"
+      },
+      "replyAccess": {
+        "offSent": "メッセージは送信されましたが、このコンピュータは同一アカウントのデバイスによる操作を許可していないため、返信が届きません。",
+        "offNotSent": "送信されていません。相手のコンピュータのバージョンが古いため、このコンピュータで同一アカウントのデバイスによる操作を許可する必要があります。",
+        "revokedSent": "メッセージは送信されましたが、相手のコンピュータによるこのコンピュータの操作を取り消しているため、返信が届きません。",
+        "revokedNotSent": "送信されていません。相手のコンピュータのバージョンが古いため、このコンピュータの操作権限を元に戻す必要があります。",
+        "allow": "操作を許可",
+        "restore": "操作権限を戻す",
+        "grantedSent": "許可しました。今後の返信はここに届きます。",
+        "grantedNotSent": "許可しました。このタスクにもう一度送信するよう依頼してください。",
+        "failed": "設定を変更できませんでした。しばらくしてからもう一度お試しください。"
       }
     },
     "botTaskLetter": {
@@ -19903,10 +19987,11 @@
         "expand": "このデバイスを展開"
       },
       "deviceView": {
-        "label": "リストの表示方法",
-        "list": "1 つのリスト",
         "devices": "デバイスごとに表示",
-        "moreDevices": "その他のデバイス"
+        "moreDevices": "その他のデバイス",
+        "deviceBar": "デバイスバー",
+        "barShown": "表示",
+        "barHidden": "非表示"
       },
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",
@@ -23534,10 +23619,10 @@
         "dirUnavailable": "{{device}} のフォルダーは一時的に使用できません。接続やネットワークドライブを確認して再試行してください。Worker は作成されていません。"
       },
       "memberLabel": "メンバー",
-      "temporaryWorker": "一時 Worker",
+      "plainWorker": "Worker",
       "companionHint": "この仲間のモデル、メモリ、スキル、能力を引き継ぎます。",
       "enableBotCollabTitle": "{{name}} で共同作業を開始",
-      "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または一時 Worker を選んで参加させます。",
+      "enableBotCollabDescription": "{{name}} がリードする独立した共同作業タスクを作成し、仲間または Worker を選んで参加させます。",
       "companionLeadDefaultTitle": "{{name}} · 共同作業",
       "companionGoalLabel": "今回の共同作業の内容",
       "carrySourceContext": "{{name}} との直近の会話を引き継ぐ（{{count}} 件）",

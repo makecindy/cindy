@@ -29,6 +29,7 @@ export function CindyDeviceRow({
   onPointerDown,
   onContextMenu,
   onKeyDown,
+  trailingAction,
   children,
 }: {
   current: CindyDeviceOption;
@@ -36,7 +37,7 @@ export function CindyDeviceRow({
   selected: boolean;
   status: TeammateStatus;
   subtitle: ReactNode;
-  timestamp: string;
+  timestamp: ReactNode;
   typing?: boolean;
   pinned?: boolean;
   onOpen: (event?: SidebarClickModifiers) => void;
@@ -45,6 +46,7 @@ export function CindyDeviceRow({
   onPointerDown?: PointerEventHandler<HTMLButtonElement>;
   onContextMenu?: MouseEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
+  trailingAction?: ReactNode;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -110,14 +112,17 @@ export function CindyDeviceRow({
             )}
           />
         </span>
-        <span data-teammate-timestamp className={cn('min-h-4 min-w-10 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', mutedClass)}>{timestamp}</span>
+        <span data-teammate-timestamp className={cn('min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', mutedClass)}>{timestamp}</span>
         <span
           className={cn('min-w-0 truncate text-12 leading-4', !showRunning && mutedClass)}
           title={typeof subtitle === 'string' ? subtitle : undefined}
         >
           {showRunning ? <TeammateRunningPreview>{subtitle}</TeammateRunningPreview> : subtitle}
         </span>
-        <span className="flex min-h-4 items-center justify-end"><TeammateRowStatus status={status} inline /></span>
+        <span className="flex min-h-4 items-center justify-end gap-1">
+          <TeammateRowStatus status={status} inline />
+          {trailingAction}
+        </span>
       </div>
       {children}
     </div>

@@ -8121,7 +8121,26 @@
         "refusedNeedsApproval": "A identidade Agent-Net deste dispositivo não corresponde ao registro na nuvem e ele voltou para o Device Link. Tente entrar novamente abaixo ou remova primeiro este dispositivo em Meus dispositivos em outro dispositivo.",
         "refusedRejoin": "Entrar novamente no Agent-Net",
         "refusedRejoining": "Entrando novamente…",
-        "refusedRejoinRequiresRemoval": "Uma identidade Agent-Net anterior deste dispositivo ainda está ativa. Remova este dispositivo em Meus dispositivos em outro dispositivo primeiro e depois selecione Entrar novamente no Agent-Net aqui."
+        "refusedRejoinRequiresRemoval": "Uma identidade Agent-Net anterior deste dispositivo ainda está ativa. Remova este dispositivo em Meus dispositivos em outro dispositivo primeiro e depois selecione Entrar novamente no Agent-Net aqui.",
+        "unreadableCredentials": {
+          "bannerMessage": "Não é possível descriptografar as credenciais locais do Agent-Net neste computador. Os provedores compartilhados comuns continuam pelo Device Link, enquanto os recursos criptografados do Agent-Net ficam pausados.",
+          "bannerMessageOnlyEncrypted": "Não é possível descriptografar as credenciais locais do Agent-Net neste computador. Conexões e compartilhamentos somente criptografados permanecem pausados até redefinir as credenciais locais.",
+          "bannerAction": "Fazer backup e redefinir",
+          "bannerDismiss": "Fechar aviso",
+          "cardHint": "O armazenamento seguro do sistema não consegue descriptografar os arquivos locais de credenciais do Agent-Net (por exemplo, após uma alteração de credenciais do Windows). As conexões pelo Device Link e os provedores compartilhados comuns continuam funcionando; faça backup e redefina as credenciais locais para restaurar o Agent-Net.",
+          "cardHintOnlyEncrypted": "O armazenamento seguro do sistema não consegue descriptografar os arquivos locais de credenciais do Agent-Net. Como o modo somente criptografado está ativado, conexões e compartilhamentos permanecem pausados até fazer backup e redefinir as credenciais locais.",
+          "cardAction": "Fazer backup e redefinir credenciais locais",
+          "dialogTitle": "Fazer backup e redefinir credenciais locais do Agent-Net",
+          "dialogIntro": "O armazenamento seguro do sistema não consegue descriptografar os arquivos locais criptografados do Agent-Net neste computador.",
+          "dialogStepBackup": "Os arquivos criptografados ilegíveis são renomeados como backups .bak neste computador e não são excluídos.",
+          "dialogStepRegenerate": "O Cindy cria novas credenciais locais do Agent-Net e reconecta este dispositivo automaticamente.",
+          "dialogStepReshare": "Compartilhamentos privados criptografados anteriores podem precisar ser aceitos novamente; os provedores compartilhados comuns continuam funcionando.",
+          "dialogOnlyEncryptedNote": "O modo somente criptografado permanece ativo até que as credenciais locais sejam redefinidas.",
+          "confirmAction": "Fazer backup e redefinir credenciais",
+          "resetting": "Redefinindo…",
+          "resetDone": "Backup das credenciais ilegíveis concluído; reconexão iniciada",
+          "resetFailed": "Não foi possível redefinir as credenciais locais do Agent-Net"
+        }
       },
       "sshAccess": {
         "title": "Permitir que meus outros dispositivos se conectem a este computador por SSH",
@@ -13526,7 +13545,8 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "Não foi possível abrir o arquivo",
       "offlineCount_many": "{{count}} offline",
-      "doneCount_many": "{{count}} concluídas"
+      "doneCount_many": "{{count}} concluídas",
+      "tabTitle": "Resumo"
     },
     "remoteSettings": {
       "empty": "Nada aqui ainda.",
@@ -14837,6 +14857,7 @@
       "unavailableHint": "Indisponível neste computador ou destino de execução. Configure primeiro a conexão ou o acesso ao sistema.",
       "notOnThisComputer": "Indisponível neste computador",
       "empty_toolset": "Nenhuma ferramenta integrada disponível neste destino de execução.",
+      "mcpLoadFailed": "Não foi possível carregar a lista de servidores MCP.",
       "empty_mcp": "Nenhum servidor MCP personalizado foi adicionado.",
       "empty_skill": "Nenhuma Skill disponível para selecionar.",
       "inputHandoff": {
@@ -15417,7 +15438,8 @@
         "standardOptionHint": "Cerca de {{price}}/min · Nível padrão, resposta rápida, cobrado por uso",
         "proOptionHint": "Cerca de {{price}}/min · Nível Pro, compreensão mais forte, cobrado por uso",
         "byokHint": "Você também pode usar sua própria chave de API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM ou proxies compatíveis).",
-        "manageByok": "Usar chave própria"
+        "manageByok": "Usar chave própria",
+        "repeatAfterReconnect": "Conexão restabelecida. Repita o que acabou de dizer."
       },
       "openConversation": "Abrir conversa",
       "dragFloatingBar": "Arraste para mover, clique duas vezes para redefinir",
@@ -15611,6 +15633,62 @@
       "aria": "Seleção de papel de parede do amigo",
       "followApp": "Seguir o app",
       "followAppHint": "Seguindo o papel de parede do app no momento: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Precisa de você",
+      "inProgress": "Em andamento",
+      "openInMain": "Abrir na tela principal",
+      "prevTask": "Tarefa anterior",
+      "nextTask": "Próxima tarefa",
+      "summaryNeedsYou_one": "{{count}} precisa de você",
+      "summaryNeedsYou_other": "{{count}} precisam de você",
+      "summaryNeedsYou_many": "{{count}} precisam de você",
+      "summaryInProgress_one": "{{count}} em andamento",
+      "summaryInProgress_other": "{{count}} em andamento",
+      "summaryInProgress_many": "{{count}} em andamento",
+      "summaryTotal_one": "{{count}} tarefa recente",
+      "summaryTotal_other": "{{count}} tarefas recentes",
+      "summaryTotal_many": "{{count}} tarefas recentes",
+      "summaryIdle": "Nenhuma tarefa ativa",
+      "emptyTitle": "Nenhuma tarefa ainda",
+      "emptyHint": "Tarefas delegadas aparecerão aqui para acompanhar o progresso ou responder sem sair da conversa.",
+      "showMoreCount_one": "Mostrar mais {{count}}",
+      "showMoreCount_other": "Mostrar mais {{count}}",
+      "showMoreCount_many": "Mostrar mais {{count}}",
+      "nestedCount_one": "{{count}} tarefa",
+      "nestedCount_other": "{{count}} tarefas",
+      "nestedCount_many": "{{count}} tarefas",
+      "viewAllTasks_one": "Ver todas ({{count}})",
+      "viewAllTasks_other": "Ver todas ({{count}})",
+      "viewAllTasks_many": "Ver todas ({{count}})",
+      "collapseNested": "Recolher tarefas",
+      "separateWindowNotice": "Abra esta tarefa na janela principal para ver o progresso ao vivo.",
+      "addAutomation": "Nova",
+      "noAutomations": "Nenhuma automação ainda",
+      "channelsSubtitle": "Plataformas de mensagem conectadas para {{name}}",
+      "manage": "Gerenciar",
+      "channelsEmptyTitle": "Nenhuma plataforma conectada",
+      "channelsEmptyHint": "Conecte Feishu, WeChat, Telegram ou Discord para colaborar por chats externos.",
+      "connectChannel": "Conectar",
+      "memorySubtitle": "Preferências e contexto lembrados por {{name}}",
+      "memorySearchPlaceholder": "Pesquisar memória…",
+      "memoryEmptyTitle": "Nenhuma memória salva ainda",
+      "memoryEmptyHint": "Regras e preferências aprendidas nas conversas aparecerão aqui.",
+      "outputsEmptyTitle": "Nenhuma saída ainda",
+      "outputsEmptyHint": "Pull requests e arquivos gerados aparecerão aqui.",
+      "viewAllShort": "Tudo",
+      "prevShort": "Anterior",
+      "nextShort": "Próximo",
+      "homeChat": "Chat principal",
+      "homeChatWithPartner": "Chat principal de {{name}}",
+      "done": "Concluídas",
+      "planned": "Planejadas",
+      "summaryDone_one": "{{count}} concluída",
+      "summaryDone_other": "{{count}} concluídas",
+      "summaryDone_many": "{{count}} concluídas",
+      "metaSource": "Origem",
+      "metaWorkspace": "Espaço",
+      "metaGoal": "Objetivo"
     }
   },
   "common": {
@@ -17619,7 +17697,13 @@
       "saveEdit": "Salvar texto"
     },
     "sharedProviderCredential": {
-      "description": "Esta tarefa usa um provedor compartilhado, portanto o que o Agent lê passa pelo computador de quem o compartilha ou por outro computador definido por essa pessoa. Esta etapa pode envolver credenciais (como chaves ou .env) e precisa da sua confirmação. “Sempre permitir nesta sessão” dispensa outras confirmações de credenciais do provedor compartilhado nesta tarefa. Alterar o modo de permissão ou o modo de planejamento, ou sair do Cindy, exige nova confirmação."
+      "description": "Esta tarefa usa um provedor compartilhado, portanto o que o Agent lê passa pelo computador de quem o compartilha ou por outro computador definido por essa pessoa. Esta etapa pode envolver credenciais (como chaves ou .env) e precisa da sua confirmação. “Sempre permitir nesta sessão” dispensa outras confirmações de credenciais do provedor compartilhado nesta tarefa. Alterar o modo de permissão ou o modo de planejamento, ou sair do Cindy, exige nova confirmação.",
+      "descriptionWithOwner": "Esta tarefa usa um provedor compartilhado por {{name}}, portanto o que o Agent lê passa pelo computador dessa pessoa ou por outro computador definido por ela. Esta etapa pode envolver credenciais (como chaves ou .env) e precisa da sua confirmação.",
+      "sessionApprovalHint": "Dispensa novas confirmações de credenciais nesta tarefa. Alterar o modo de permissão, o modo de planejamento ou sair do Cindy exige confirmação novamente.",
+      "trustHint": "Confiar em {{name}} para não perguntar sempre",
+      "trustHintWithProvider": "Confiar em {{name}} ({{provider}}) para não perguntar sempre",
+      "trustScope": "Aplica-se apenas a este compartilhamento neste computador. Você pode desativar em Configurações → Provedores.",
+      "trustAction": "Confiar e permitir"
     },
     "mediaDownload": {
       "title": "Baixar a mídia gerada?",
@@ -19561,6 +19645,10 @@
       "expandFields": "Expandir",
       "collapseFields": "Recolher",
       "formSyncFailed": "As edições do cartão não foram sincronizadas. Verifique a conexão e continue editando; a mensagem não foi enviada.",
+      "actionSlow": "A rede está lenta. Ainda processando…",
+      "actionUnconfirmed": "O último clique não foi confirmado. Você pode tentar de novo.",
+      "actionRejected": "Essa ação não foi concluída. Tente de novo.",
+      "actionNotSent": "Não foi possível enviar essa ação. Verifique a conexão e tente de novo.",
       "attachmentNotAdded": "O anexo não foi adicionado. Selecione o arquivo novamente.",
       "linkOpenFailed": "Falha ao abrir o link",
       "modelSelectFailed": "O modelo não foi alterado. Escolha novamente.",
@@ -19571,7 +19659,6 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (somente leitura)",
       "mailLegacy": "Histórico de rascunhos (somente leitura)",
-      "mailSending": "Enviando…",
       "taskAutoArchived": "“{{title}}” arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",
@@ -19700,6 +19787,17 @@
         "needsAction": "Aguardando você",
         "error": "Erro",
         "idle": "Inativa"
+      },
+      "replyAccess": {
+        "offSent": "Mensagem enviada, mas este computador não permite o controle por dispositivos da mesma conta, então as respostas não conseguem voltar.",
+        "offNotSent": "Não enviada. O outro computador usa uma versão antiga e só pode recebê-la se este computador permitir o controle por dispositivos da mesma conta.",
+        "revokedSent": "Mensagem enviada, mas você revogou o controle daquele computador sobre este, então as respostas não conseguem voltar.",
+        "revokedNotSent": "Não enviada. O outro computador usa uma versão antiga e só pode recebê-la depois que você restaurar o controle dele sobre este computador.",
+        "allow": "Permitir controle",
+        "restore": "Restaurar controle",
+        "grantedSent": "Permitido. As respostas já podem voltar para cá.",
+        "grantedNotSent": "Permitido. Peça a esta tarefa para enviar de novo.",
+        "failed": "Não foi possível alterar a configuração. Tente novamente mais tarde."
       }
     },
     "botTaskLetter": {
@@ -20215,10 +20313,11 @@
         "expand": "Expandir este dispositivo"
       },
       "deviceView": {
-        "label": "Exibição da lista",
-        "list": "Uma única lista",
         "devices": "Por dispositivo",
-        "moreDevices": "Mais dispositivos"
+        "moreDevices": "Mais dispositivos",
+        "deviceBar": "Barra de dispositivos",
+        "barShown": "Mostrar",
+        "barHidden": "Ocultar"
       },
       "foldAll": {
         "collapseGroups": "Recolher todos os grupos",
@@ -23929,10 +24028,10 @@
         "dirUnavailable": "A pasta em {{device}} está temporariamente indisponível. Verifique a conexão ou a unidade de rede e tente novamente. O Worker não foi criado."
       },
       "memberLabel": "Colaborador",
-      "temporaryWorker": "Worker temporário",
+      "plainWorker": "Worker",
       "companionHint": "Usa o modelo, a memória, as habilidades e os recursos deste parceiro.",
       "enableBotCollabTitle": "Iniciar colaboração com {{name}}",
-      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker temporário.",
+      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker.",
       "companionLeadDefaultTitle": "{{name}} · Colaboração",
       "companionGoalLabel": "No que vamos trabalhar juntos?",
       "carrySourceContext": "Incluir conversa recente com {{name}} ({{count}} msgs)",

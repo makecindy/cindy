@@ -7971,7 +7971,26 @@
         "refusedNeedsApproval": "本器之 Agent-Net 身分与云籍不符，今暂退 Device Link，余启 Agent-Net 者皆不得连。可试下方重入；若须先除籍，请于他器「我的设备」中除之，再归此重入。",
         "refusedRejoin": "重入 Agent-Net",
         "refusedRejoining": "方重入…",
-        "refusedRejoinRequiresRemoval": "云端尚存本器旧籍。请先于他器「我的设备」中移除本器，再归此点「重入 Agent-Net」。"
+        "refusedRejoinRequiresRemoval": "云端尚存本器旧籍。请先于他器「我的设备」中移除本器，再归此点「重入 Agent-Net」。",
+        "unreadableCredentials": {
+          "bannerMessage": "此机密存之 Agent-Net 凭据不能解。常例共享供应商仍可经 Device Link 供用，密道与私享暂止。",
+          "bannerMessageOnlyEncrypted": "此机密存之 Agent-Net 凭据不能解。既启唯密之禁，未重置本机凭据前，连结与共享皆暂止。",
+          "bannerAction": "备份而重置",
+          "bannerDismiss": "闭此提示",
+          "cardHint": "系统密库不能解此机 Agent-Net 加密文卷（多因 Windows 凭据或密钥更易）。今暂退归 Device Link，以保常连与共享供应商无碍；可备份而重置本机凭据，以复 Agent-Net。",
+          "cardHintOnlyEncrypted": "系统密库不能解此机 Agent-Net 加密文卷。既启唯密之禁，未备份重置前，连结与共享皆暂止。",
+          "cardAction": "备份而重置本机凭据",
+          "dialogTitle": "备份而重置本机 Agent-Net 凭据",
+          "dialogIntro": "系统密库不能解此机旧存之 Agent-Net 加密文卷。",
+          "dialogStepBackup": "不可读之加密文卷将易名为 .bak 存留本机，不径删削。",
+          "dialogStepRegenerate": "Cindy 将新立本机 Agent-Net 凭据，并自动复连。",
+          "dialogStepReshare": "昔经私密密道所入之共享或须重入；常例共享供应商无碍。",
+          "dialogOnlyEncryptedNote": "未毕重置之前，仍守唯密之约，不降归常道。",
+          "confirmAction": "备份而重置本机凭据",
+          "resetting": "方重置…",
+          "resetDone": "已备份不可读凭据，方启复连",
+          "resetFailed": "未能重置本机 Agent-Net 凭据"
+        }
       },
       "sshAccess": {
         "title": "许吾之他设备经 SSH 连此机",
@@ -13339,7 +13358,8 @@
       "unread": "未读之果",
       "outputs": "所出",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "不能启卷"
+      "openFailed": "不能启卷",
+      "tabTitle": "近况"
     },
     "remoteSettings": {
       "empty": "空空如也",
@@ -14633,6 +14653,7 @@
       "unavailableHint": "此机或今之运行环境暂不可用，请先设连接或系统授权。",
       "notOnThisComputer": "此机不可用",
       "empty_toolset": "今之运行环境无可用之内置器具。",
+      "mcpLoadFailed": "MCP 服务之目未能载入。",
       "empty_mcp": "尚未增自订 MCP 服务。",
       "empty_skill": "暂无可选之技艺。",
       "inputHandoff": {
@@ -15211,7 +15232,8 @@
         "standardOptionHint": "通常约每分钟 {{price}} · 常阶，应答迅捷、按实耗计费",
         "proOptionHint": "通常约每分钟 {{price}} · 上阶，听辨解意尤精、按实耗计费",
         "byokHint": "亦许自备 OpenAI、阿里云百炼、智谱 GLM 及诸兼容驿站之密钥。",
-        "manageByok": "自备密钥"
+        "manageByok": "自备密钥",
+        "repeatAfterReconnect": "连接已复，方才所言未尽录，烦再言之。"
       },
       "openConversation": "启言谈",
       "dragFloatingBar": "曳以移位，再击复原",
@@ -15405,6 +15427,48 @@
       "aria": "同伴壁纸之择",
       "followApp": "从应用",
       "followAppHint": "今从应用壁纸：{{name}}"
+    },
+    "workspace": {
+      "needsYou": "待君裁夺",
+      "inProgress": "方行",
+      "openInMain": "于主堂启之",
+      "prevTask": "前一务",
+      "nextTask": "后一务",
+      "summaryNeedsYou_other": "待裁 {{count}} 事",
+      "summaryInProgress_other": "方行 {{count}} 事",
+      "summaryTotal_other": "近务 {{count}} 事",
+      "summaryIdle": "此刻无行务",
+      "emptyTitle": "尚无所系之务",
+      "emptyHint": "凡托付伙伴之务皆聚于此，启之即可于侧览其进退并续问之。",
+      "showMoreCount_other": "展其余 {{count}} 事",
+      "nestedCount_other": "{{count}} 事",
+      "viewAllTasks_other": "览全数 {{count}} 事",
+      "collapseNested": "敛伙伴之务",
+      "separateWindowNotice": "请于主堂观实时进退。",
+      "addAutomation": "新设",
+      "noAutomations": "尚无所系之常行",
+      "channelsSubtitle": "{{name}} 所通之讯息诸道",
+      "manage": "治之",
+      "channelsEmptyTitle": "尚未通接讯息平台",
+      "channelsEmptyHint": "通接飞书、微信、Telegram 或 Discord 后，即可假外道共事。",
+      "connectChannel": "往接之",
+      "memorySubtitle": "{{name}} 所识之好恶与旧事",
+      "memorySearchPlaceholder": "寻记忆…",
+      "memoryEmptyTitle": "尚无所记",
+      "memoryEmptyHint": "平日对谈所定之规矩与情由皆录于此。",
+      "outputsEmptyTitle": "尚无所出",
+      "outputsEmptyHint": "伙伴所系 PR 与所成之卷帙皆聚于此。",
+      "viewAllShort": "尽览",
+      "prevShort": "前一项",
+      "nextShort": "后一项",
+      "homeChat": "主谈",
+      "homeChatWithPartner": "{{name}} 主谈",
+      "done": "已竟",
+      "planned": "待启",
+      "summaryDone_other": "{{count}} 事已竟",
+      "metaSource": "所出",
+      "metaWorkspace": "治所",
+      "metaGoal": "所期"
     }
   },
   "common": {
@@ -17389,7 +17453,13 @@
       "saveEdit": "存文"
     },
     "sharedProviderCredential": {
-      "description": "此差事所用乃分享而来之供方，Agent 所读之内容将经分享者或其所安排之机。此步或涉凭证（如密钥、.env），须君确认方续。择「此差事恒许」后，此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。"
+      "description": "此差事所用乃分享而来之供方，Agent 所读之内容将经分享者或其所安排之机。此步或涉凭证（如密钥、.env），须君确认方续。择「此差事恒许」后，此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。",
+      "descriptionWithOwner": "此差事所用乃 {{name}} 分享之供方，Agent 所读之内容将经其机或其所安排之机。此步或涉凭证（如密钥、.env），须君确认方续。",
+      "sessionApprovalHint": "此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。",
+      "trustHint": "信 {{name}}，此后不复逐次弹出",
+      "trustHintWithProvider": "信 {{name}}（{{provider}}），此后不复逐次弹出",
+      "trustScope": "仅及此机之此分享，随时可于「规制 → 模型供方」闭之。",
+      "trustAction": "信任并准许"
     },
     "mediaDownload": {
       "title": "许下载所生之媒体？",
@@ -19284,6 +19354,10 @@
       "expandFields": "展",
       "collapseFields": "收",
       "formSyncFailed": "卡之修改尚未同步，请察连接后续修；讯尚未遣。",
+      "actionSlow": "网路迟缓，犹在处置…",
+      "actionUnconfirmed": "前番所点未得回音，可再试之。",
+      "actionRejected": "此番之事未行，请再试之。",
+      "actionNotSent": "此番之事未能遣出，请察连接后再试。",
       "attachmentNotAdded": "附件未入，请重择其档",
       "linkOpenFailed": "链接未能启",
       "modelSelectFailed": "模型未易，请复择",
@@ -19294,7 +19368,6 @@
       "mailRemoveAttachment": "除 {{name}}",
       "mailUpdated": "草稿已更（唯读）",
       "mailLegacy": "旧稿（唯读）",
-      "mailSending": "方遣…",
       "taskAutoArchived": "「{{title}}」已封存",
       "taskAutoArchivedUndo": "撤",
       "taskAutoArchivePending": "离此差事后自封存",
@@ -19393,6 +19466,17 @@
         "needsAction": "候君示下",
         "error": "有误",
         "idle": "闲"
+      },
+      "replyAccess": {
+        "offSent": "书已发，然此机未许同名籍设备控之，彼之回书不得返。",
+        "offNotSent": "书未发：彼机版本旧，须此机先许同名籍设备控之。",
+        "revokedSent": "书已发，然汝尝撤彼机控此机之权，彼之回书不得返。",
+        "revokedNotSent": "书未发：彼机版本旧，须先复其控此机之权。",
+        "allow": "许控此机",
+        "restore": "复其控权",
+        "grantedSent": "已许，彼后之回书可返矣。",
+        "grantedNotSent": "已许，可令此差事再发之。",
+        "failed": "设置未改，稍后再试。"
       }
     },
     "botTaskLetter": {
@@ -19903,10 +19987,11 @@
         "expand": "展此设备"
       },
       "deviceView": {
-        "label": "陈列之式",
-        "list": "合为一列",
         "devices": "分机而观",
-        "moreDevices": "余机"
+        "moreDevices": "余机",
+        "deviceBar": "分机签列",
+        "barShown": "显",
+        "barHidden": "隐"
       },
       "foldAll": {
         "collapseGroups": "尽收诸组",
@@ -23534,10 +23619,10 @@
         "dirUnavailable": "{{device}} 上之目录暂不可达。请察相通或网络磁盘后再试。Worker 未立。"
       },
       "memberLabel": "与事者",
-      "temporaryWorker": "临时 Worker",
+      "plainWorker": "Worker",
       "companionHint": "沿用此伙伴之模型、记忆、技能与诸能。",
       "enableBotCollabTitle": "由 {{name}} 启协同",
-      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或临时 Worker 与事。",
+      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或 Worker 与事。",
       "companionLeadDefaultTitle": "{{name}} · 协同",
       "companionGoalLabel": "此番协同所谋何事",
       "carrySourceContext": "携与{{name}}近语脉络（{{count}}则）",
