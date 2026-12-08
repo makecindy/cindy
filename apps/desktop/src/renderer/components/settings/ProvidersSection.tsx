@@ -18,7 +18,7 @@ import { SubscriptionFastSetting } from '@/features/provider-share/SubscriptionF
 import { CodexResetCredits } from '../status/CodexResetCredits';
 import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
 
-import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
@@ -376,6 +376,10 @@ type WithdrawnModelsOwnedReview = WithdrawnModelsReview & {
 };
 
 type ProviderOwnerScope = { dataOwnerId: string | null; ownerGeneration: number };
+async function readProviderOwnerScope(pageApi: ProvidersPageSourceApi): Promise<ProviderOwnerScope> {
+  const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
+  return { dataOwnerId, ownerGeneration };
+}
 function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
   return (
     provider.source === 'builtin' &&
@@ -436,7 +440,8 @@ async function disconnectProvider(
   } else if (provider.auth.method === 'oauth') {
     return pageApi.maker.providerOAuthLogout(provider.id, scope, options);
   } else {
-    return pageApi.maker.disconnectCustomProvider(provider.id, scope, options);
+    const { dataOwnerId, ownerGeneration } = scope;
+    return pageApi.maker.disconnectCustomProvider(provider.id, { dataOwnerId, ownerGeneration }, options);
   }
 }
 
@@ -2252,7 +2257,7 @@ function CustomProviderHeader({
   const [disconnecting, setDisconnecting] = useState(false);
   const disconnect = async () => {
     try {
-      const scope = await pageApi.maker.listProviders();
+      const scope = await readProviderOwnerScope(pageApi);
       if (
         !(await confirm({
           title: t('settings.providers.genericOAuth.logoutConfirm.title', { name: provider.name }),
@@ -2537,9 +2542,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const [shareManageProviderId, setShareManageProviderId] = useState<string | null>(null);
   const [shareManageRemote, setShareManageRemote] = useState<OwnRemoteProvider | null>(null);
   const [shareManageRemoteEngine, setShareManageRemoteEngine] = useState<OwnRemotePluginEngine | null>(null);
+  const railId = useId();
+  const [railOpen, setRailOpen] = useState(false);
   const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
   useEffect(() => {
     if (searchEntry?.tab === 'providers') {
+      setRailOpen(searchEntry.id === providersSettings.addProvider.id || searchEntry.id === providersSettings.localImport.id);
       setShareManageProviderId(null);
       setShareManageRemote(null);
       setShareManageRemoteEngine(null);
@@ -2594,22 +2602,26 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const otherDeviceSelected = selectedShare !== null || retryCatalogShareId !== null || selectedRemote !== null || selectedEngine !== null
     || selectedRemoteEngine !== null;
   const selectProvider = useCallback((providerId: string) => {
+    setRailOpen(false);
     setSelectedShareId(null);
     setSelectedRemoteKey(null);
     setSelectedEngineKey(null);
     setSelectedId(providerId);
   }, []);
   const selectShare = useCallback((shareId: string) => {
+    setRailOpen(false);
     setSelectedRemoteKey(null);
     setSelectedEngineKey(null);
     setSelectedShareId(shareId);
   }, []);
   const selectRemote = useCallback((key: string) => {
+    setRailOpen(false);
     setSelectedShareId(null);
     setSelectedEngineKey(null);
     setSelectedRemoteKey(key);
   }, []);
   const selectEngine = useCallback((key: string) => {
+    setRailOpen(false);
     setSelectedShareId(null);
     setSelectedRemoteKey(null);
     setSelectedEngineKey(key);
@@ -3107,7 +3119,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const handleDelete = useCallback(
     async (p: ProviderView) => {
       try {
-        const scope = await pageApi.maker.listProviders();
+        const scope = await readProviderOwnerScope(pageApi);
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
           description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
@@ -3122,12 +3134,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
-    [confirm, confirmProviderChange, t],
+    [confirm, confirmProviderChange, pageApi, t],
   );
 
   const handleDeleteOllama = useCallback(async () => {
     try {
-      const scope = await pageApi.maker.listProviders();
+      const scope = await readProviderOwnerScope(pageApi);
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
         description: t('settings.providers.local.deleteConfirmBody'),
@@ -3140,7 +3152,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
     }
-  }, [confirm, t]);
+  }, [confirm, pageApi, t]);
 
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {
@@ -3703,7 +3715,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   return (
     <SubscriptionPoolViewCache.Provider value={subscriptionPoolViews}>
-    <div className="flex h-full min-h-0 flex-col gap-6" onPointerDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}
+    <div className="flex h-full min-h-0 flex-col gap-6 [container-type:inline-size]" onPointerDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}
       onKeyDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}>
       {shareManagePage}
       <Activity mode={shareManagePage ? 'hidden' : 'visible'}>
@@ -3718,10 +3730,25 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       {catalogError && <LocalModelCatalogNotice failure={catalogError} onRetry={refetch} />}
       {!loading && (
         <div
-          className="flex min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]"
+          className="flex min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] [@container(max-width:520px)]:flex-col"
         >
+          <button
+            type="button"
+            data-settings-search-action="Expand or collapse the provider list in narrow settings panels"
+            aria-controls={railId}
+            aria-expanded={railOpen}
+            onClick={() => setRailOpen(open => !open)}
+            className="hidden shrink-0 items-center gap-2 border-b border-[var(--settings-theme-card-border)] px-3 py-2 text-13 font-medium hover:bg-[var(--settings-menu-bg-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)] [@container(max-width:520px)]:flex"
+          >
+            <ChevronRight size={14} aria-hidden className={cn(railOpen && 'rotate-90')} />
+            {t('settings.tabs.providers')}
+          </button>
           <div
-            className="flex w-[224px] shrink-0 flex-col border-r"
+            id={railId}
+            className={cn(
+              'flex w-[224px] shrink-0 flex-col border-r [@container(max-width:520px)]:max-h-[60%] [@container(max-width:520px)]:w-full [@container(max-width:520px)]:overflow-y-auto [@container(max-width:520px)]:border-b [@container(max-width:520px)]:border-r-0',
+              !railOpen && '[@container(max-width:520px)]:hidden',
+            )}
             style={{ borderColor: 'var(--settings-theme-card-border)' }}
           >
             {smartRouting && <div
@@ -3735,6 +3762,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 type="button"
                 aria-current={effectiveRouting ? 'true' : undefined}
                 onClick={() => {
+                  setRailOpen(false);
                   setOpenOnRouting(false);
                   onRoutingChange?.(true);
                 }}
@@ -3760,7 +3788,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             </div>}
             <div
               data-testid="provider-list-scroll"
-              className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
+              className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2 [@container(max-width:520px)]:flex-none"
               onClickCapture={(event) => {
                 if ((effectiveRouting || openOnRouting) && !(event.target as HTMLElement).closest(
                   '[aria-expanded],[aria-haspopup]',

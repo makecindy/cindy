@@ -145,7 +145,7 @@ export const COMPANION_CLOUD_RESULT_FIELDS = {
   'maker:companion-cloud:take-over': ACTION_OBJECTS,
   'maker:companion-cloud:state': {
     result: { enabled: 'required', selfDeviceId: 'required', humanActorId: 'required', actors: 'required',
-      demotedBotIds: 'required' } satisfies ResultFields<CompanionCloudSnapshot>,
+      demotedBotIds: 'required' } satisfies ResultFields<Omit<CompanionCloudSnapshot, 'localOnly'>>,
     'result.actors[]': { id: 'required', externalId: 'required', name: 'required', avatar: 'required',
       homeDeviceId: 'required', homeDevice: 'optional', arrivalNotices: 'optional',
       profileFailure: 'optional', needsModelSetup: 'optional' } satisfies ResultFields<CompanionCloudActor>,

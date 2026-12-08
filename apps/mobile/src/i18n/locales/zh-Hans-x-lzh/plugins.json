@@ -52,6 +52,7 @@
   "notConnected": "未连",
   "loadFailed": "法器之资未能载，请稍后再试。",
   "actionFailed": "此举未竟，请察连接后再试。",
+  "mailSending": "方遣…",
   "reinstallCleanupPending": "此法器尚未卸毕，请稍后再纳",
   "reinstallStartupCleanupPending": "此法器尚未卸毕。Cindy 下次启动时续理，清毕可复纳",
   "noResults": "无相合之法器。",

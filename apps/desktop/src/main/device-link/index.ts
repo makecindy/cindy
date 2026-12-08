@@ -245,7 +245,7 @@ import { normalizeAgentNetReportedName, providerShareGuestPeer, providerShareHos
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
 import { broadcast } from './windowBroadcast.js';
 export { broadcast };
-import { parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
+import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
 import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
@@ -1609,7 +1609,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     });
     return handlers;
   } });
-  setFilePeerStreamTransport((peer) => !isScopedPeer(peer) && outboundOnSession(routedClient, sessionLinks, peer));
+  setFilePeerStreamTransport(
+    (peer) => !isScopedPeer(peer) && outboundOnSession(routedClient, sessionLinks, peer),
+    (peer) => agentNetPeerRoute(peer).path,
+  );
   setLinkedShareControlTransport((peer) => parseProviderSharePeer(peer)?.role === 'host'
     ? outboundOnSession(routedClient, sessionLinks, peer) : sessionLinks.ownsInbound(peer));
   setAgentNetPendingScopedSocket({
@@ -3543,12 +3546,15 @@ export async function remoteBackgroundInvoke(
       ?? { ok: false, error: { code: 'IPC_ERROR', message: PROVIDER_SHARE_UNAVAILABLE_MESSAGE } };
   }
 
+  const liveShareCatalog = peer?.role === 'host' && isLiveShareCatalogRead(channel, args);
+  const ownerArgs = liveShareCatalog ? [] : args;
+  const ownerOptions = liveShareCatalog ? { ...options, liveProviderMetadata: true as const } : options;
   const refusedOwnerShare = peer?.role === 'host' && getReceivedShares({ retainUnavailable: true }).some(share =>
     share.shareId === peer.shareId && share.hostDeviceId === peer.deviceId) ? peer.shareId : undefined;
   try {
     const result = isCrossRegionProviderShareTarget(deviceId)
-      ? await crossRegionInvoke(deviceId, channel, args, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), options)
-      : await backgroundInvokeDevice(deviceId, channel, args, options);
+      ? await crossRegionInvoke(deviceId, channel, ownerArgs, resolveRemoteInvokeTimeoutMs(channel, ownerArgs, 'desktop'), ownerOptions)
+      : await backgroundInvokeDevice(deviceId, channel, ownerArgs, ownerOptions);
     assertCurrent();
     options?.preSend?.();
     if (result.ok) return result;

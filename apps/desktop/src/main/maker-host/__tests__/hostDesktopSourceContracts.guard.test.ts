@@ -196,12 +196,14 @@ describe('Host main.ts wiring', () => {
   it('builds every Cindy auth client on hostAuthFetch', () => {
     for (const [file, count] of [['main.ts', 3], ['login-cli.mjs', 1]] as const) {
       const source = read(path.join(hostSrc, file));
+      const profileReads = file === 'main.ts' ? 1 : 0;
       assert.equal(source.split('new CindyAuthClient(').length - 1, count, file);
-      assert.equal(source.split('fetch: (input, init) => hostAuthFetch(input, init),').length - 1, count, file);
+      assert.equal(source.split('fetch: (input, init) => hostAuthFetch(input, init),').length - 1, count - profileReads, file);
+      assert.equal(source.split("fetch: (input, init) => hostAuthFetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),").length - 1, profileReads, file);
       assert.equal(source.includes('globalThis.fetch'), false, file);
     }
     const helper = read(path.join(hostSrc, 'auth-fetch.mjs'));
-    assert.ok(helper.includes('export const hostAuthFetch = (input, init) => hostOutbound.outboundFetch(input, init);'));
+    assert.ok(helper.includes('export const hostAuthFetch = hostOutbound.outboundFetch;'));
   });
 
   it('reads the macOS system proxy settings at startup, with the system scutil', () => {

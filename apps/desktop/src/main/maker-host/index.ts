@@ -1312,6 +1312,11 @@ export function getMaker(): Maker {
       log: desktopMakerLogger.child('command-gate'),
     });
     const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
+    const desktopPluginEngineSkillLister = createPluginEngineSkillLister({
+      listManagedSkills: listCindyManagedSkills,
+      scanCustomizations: scanLocalCustomizations,
+      readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
+    });
     const claudeAgent = new ClaudeCodeAgent({
       resolveLocalMcpDuplicateChoices,
       toolLifecycleControl: ghostToolLifecycleControl,
@@ -2164,6 +2169,7 @@ export function getMaker(): Maker {
       agents: makerAgents,
       storage: desktopSessionStorage,
       logger: desktopMakerLogger,
+      listFallbackPluginEngineSkills: desktopPluginEngineSkillLister,
       startDeviceAgentSession: createDeviceAgentStarter({
         readImageDeliveryEpoch: readGeneratedImageEpoch,
         attachmentPreservation: sessionId => attachmentPreservation(sessionId),
@@ -2173,6 +2179,7 @@ export function getMaker(): Maker {
         backgroundContinuation: () => _remoteExecBackgroundContinuation,
         backgroundCommandWork: noteExecutorBackgroundCommandWork,
         onRemotePluginEngineReset: clearPluginEngineBackgroundActivity,
+        listPluginEngineSkills: desktopPluginEngineSkillLister,
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),
@@ -2513,11 +2520,7 @@ export function getMaker(): Maker {
         noteOpaqueWrite: noteOpaqueTurnChange,
       },
       getGhostRosterPrompt,
-      listSessionSkills: createPluginEngineSkillLister({
-        listManagedSkills: listCindyManagedSkills,
-        scanCustomizations: scanLocalCustomizations,
-        readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
-      }),
+      listSessionSkills: desktopPluginEngineSkillLister,
     });
     botRuntimeResourcePreflight = async (opts) => {
       const preflightOpts = { ...opts };

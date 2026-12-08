@@ -31,7 +31,7 @@ import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../pro
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
 
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
@@ -135,6 +135,7 @@ const CREDENTIAL_SWITCH_RETRY_DELAY_MS = 10_000;
 const BOT_CAPABILITY_REFRESH_RETRY_DELAY_MS = 2_000;
 const TERMINAL_DONE_FALLBACK_DELAY_MS = 250;
 const REWIND_BOUNDARY_POLL_INTERVAL_MS = 100;
+const RESTORED_INPUT_AUTO_RESUME_MAX_AGE_MS = 60 * 60_000;
 
 type QueuedAttachment = NonNullable<AgentInputQueuedMessage['files']>[number];
 
@@ -1471,7 +1472,15 @@ export class AgentInputCoordinator {
     return this.projectQueueInspection(state);
   }
 
-  getQueueBlockAfterResume(sessionId: string) {
+  getVisibleQueueBlock(sessionId: string) {
+    const state = this.states.get(sessionId);
+    const head = state?.pendingQueue[0];
+    if (!state || !head || state.queuePaused || state.queueInteractionLocks.length
+      || head.held || head.silent || head.botTaskCoordination || head.sharedTaskAuthor) return;
+    return visibleSessionQueueBlock(this.getQueueBlock(sessionId));
+  }
+
+  getQueueBlock(sessionId: string) {
     const state = this.states.get(sessionId);
     if (state?.recovery?.kind !== 'queue-head' || this.isDispatchBoundaryBusy(sessionId, state)) return;
     const head = state.pendingQueue[0];
@@ -1897,6 +1906,7 @@ export class AgentInputCoordinator {
 
   private canAutoReleaseRestorePausedQueue(state: SessionInputState): boolean {
     const head = state.pendingQueue[0];
+    const now = this.deps.now?.() ?? Date.now();
     return Boolean(
       state.queuePaused &&
       state.queuePausedByRestore &&
@@ -1907,7 +1917,13 @@ export class AgentInputCoordinator {
       !state.error &&
       !state.autoResumePending &&
       !state.queueAbortPending &&
-      state.queueInteractionLocks.length === 0,
+      state.queueInteractionLocks.length === 0 &&
+      state.pendingQueue.every(item => {
+        if (isAutomaticOriginItem(item)) return true;
+        const acceptedAt = item.hostAcceptedAtMs;
+        return typeof acceptedAt === 'number' && Number.isSafeInteger(acceptedAt) && acceptedAt > 0 &&
+          acceptedAt <= now && now - acceptedAt <= RESTORED_INPUT_AUTO_RESUME_MAX_AGE_MS;
+      }),
     );
   }
 
