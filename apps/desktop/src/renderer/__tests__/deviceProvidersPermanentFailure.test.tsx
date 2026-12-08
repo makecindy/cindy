@@ -1595,6 +1595,55 @@ describe('provider share catalog identity changes', () => {
     }
   });
 
+  it.each(['before', 'after'])(
+    'restores locations when a task remounts %s an in-flight catalog refresh completes',
+    async (remountTiming) => {
+      vi.useFakeTimers();
+      let remotePush: ((push: { deviceId: string; channel: string }) => void) | undefined;
+      let finishRefresh!: (value: unknown) => void;
+      const locationsResult = (name: string) => ({
+        status: 'complete', locations: [{ agentDeviceId: 'host', name }],
+      });
+      const invoke = vi.fn().mockResolvedValue(locationsResult('Latest'))
+        .mockResolvedValueOnce(locationsResult('Initial'))
+        .mockReturnValueOnce(new Promise((resolve) => { finishRefresh = resolve; }));
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        value: { deviceLink: {
+          invoke,
+          onRemotePush: (callback: typeof remotePush) => {
+            remotePush = callback;
+            return () => { remotePush = undefined; };
+          },
+        } },
+      });
+      const offWatcher = registerControlledCatalogPushWatcher();
+      try {
+        const first = await renderHookFixture(() => useControlledModelLocations('host'));
+        expect(first.result.current?.map(({ name }) => name)).toEqual(['Initial']);
+        await act(async () => {
+          remotePush?.({ deviceId: 'host', channel: CONTROLLED_MODEL_CATALOG_CHANGED });
+        });
+        expect(first.result.current).toEqual([]);
+        expect(invoke).toHaveBeenCalledTimes(2);
+        await first.unmount();
+
+        const completeRefresh = () => act(async () => { finishRefresh(locationsResult('Refreshed')); });
+        if (remountTiming === 'after') await completeRefresh();
+        const next = await renderHookFixture(() => useControlledModelLocations('host'));
+        if (remountTiming === 'before') await completeRefresh();
+
+        const keptRefresh = remountTiming === 'before';
+        expect(invoke).toHaveBeenCalledTimes(keptRefresh ? 2 : 3);
+        expect(next.result.current?.map(({ name }) => name)).toEqual([keptRefresh ? 'Refreshed' : 'Latest']);
+        await next.unmount();
+      } finally {
+        offWatcher();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('ignores a late initial share list from the previous owner', async () => {
     const f = await mountSharePicker({ deferInitial: true });
     setDataOwnerGeneration('new-owner', 1);

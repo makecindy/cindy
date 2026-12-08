@@ -360,7 +360,9 @@ function createEntry(
     } finally {
       if (activeRequest === request) {
         activeRequest = null;
-        if (queuedRequest !== null && subscribers.size > 0) {
+        if (subscribers.size === 0 && detachTimer !== null) {
+          performDetach();
+        } else if (queuedRequest !== null && subscribers.size > 0) {
           const next = queuedRequest;
           queuedRequest = null;
           void refresh(next);
