@@ -12157,6 +12157,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       stage = 'direct-send:applyPendingAgentSwitchIfIdle';
+      // A route recovered from an unavailable scheduled baseline can remain
+      // staged after IM sync defers it. On a later send the generic switch
+      // helper checks only isTurnRunning(), which misses native background
+      // work and pending interactions. Keep this recovery intent staged until
+      // the same full idle boundary used by Bot route reconciliation is clear.
+      if (
+        agentSwitchPending.get(sessionId)?.preserveScheduledBaseline === true &&
+        !isSessionIdleForRouteApply(sessionId)
+      ) {
+        deferPendingApply = true;
+      }
       if (!deferPendingApply) {
         await applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, {
           bootstrapAfterSwitch: true,
