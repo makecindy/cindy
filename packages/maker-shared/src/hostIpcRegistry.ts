@@ -10,7 +10,7 @@ import { COMPANION_CLOUD_IPC } from './hostIpcEntries/companionCloud.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { GIT_GITHUB_IPC } from './hostIpcEntries/gitGithub.js';
-import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
+import { GIT_WORKTREE_IPC, WORKTREE_LIFECYCLE_IPC } from './hostIpcEntries/gitWorktree.js';
 import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
 import { LEARN_IPC } from './hostIpcEntries/learn.js';
 import { LOCAL_DB_RECORDS_IPC } from './hostIpcEntries/localDbRecords.js';
@@ -31,6 +31,7 @@ import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.
 import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
 import { MAKER_PI_PACKAGES_IPC } from './hostIpcEntries/makerPiPackages.js';
 import { MAKER_PLUGINS_IPC } from './hostIpcEntries/makerPlugins.js';
+import { MAKER_PROJECT_AUTOMATION_IPC } from './hostIpcEntries/makerProjectAutomation.js';
 import { MAKER_PROVIDER_AUTH_IPC } from './hostIpcEntries/makerProviderAuth.js';
 import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js';
 import { MAKER_SCHEDULE_IPC } from './hostIpcEntries/makerSchedule.js';
@@ -41,6 +42,7 @@ import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscript
 import { MAKER_SUBSCRIPTION_POOL_IPC } from './hostIpcEntries/makerSubscriptionPool.js';
 import { MAKER_TASK_PROJECTIONS_IPC } from './hostIpcEntries/makerTaskProjections.js';
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
+import { MAKER_WORKER_PERMISSION_IPC } from './hostIpcEntries/makerWorkerPermission.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
 import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
@@ -118,6 +120,7 @@ export interface HostIpcEntry {
   readonly ipcKind?: 'invoke' | 'event';
   readonly readActions?: readonly string[];
   readonly sender: HostIpcSenderKind;
+  readonly nativeOnly?: true;
   readonly params: readonly HostIpcSchema[];
   readonly result: HostIpcSchema;
   readonly timeoutMs?: number;
@@ -217,6 +220,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
   'maker-pi-packages': MAKER_PI_PACKAGES_IPC,
   'maker-plugins': MAKER_PLUGINS_IPC,
+  'maker-project-automation': MAKER_PROJECT_AUTOMATION_IPC,
   'maker-provider-auth': MAKER_PROVIDER_AUTH_IPC,
   'maker-runtime-routes': MAKER_RUNTIME_ROUTES_IPC,
   'maker-schedule': MAKER_SCHEDULE_IPC,
@@ -227,6 +231,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-subscription-pool': MAKER_SUBSCRIPTION_POOL_IPC,
   'maker-task-projections': MAKER_TASK_PROJECTIONS_IPC,
   'maker-usage': MAKER_USAGE_IPC,
+  'maker-worker-permission': MAKER_WORKER_PERMISSION_IPC,
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
   'owner-location-resets': OWNER_LOCATION_RESETS_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
@@ -236,6 +241,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
   'skillhub': SKILLHUB_IPC,
+  'worktree-lifecycle': WORKTREE_LIFECYCLE_IPC,
 };
 
 const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0);

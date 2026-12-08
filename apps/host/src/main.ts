@@ -69,7 +69,7 @@ import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/bot
 import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import {
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
-  REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers, type DeviceView,
+  REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers,
   remoteDesktopVideoIcePath, resolveDesktopVideoIceConfig,
 } from '@cindy/device-link';
 import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
@@ -119,7 +119,7 @@ import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
-import { createHostServerApi } from './server-api.js';
+import { createHostServerApi, requestAccountDeviceDirectory, type DeviceDirectoryReadGuard } from './server-api.js';
 import { hostCindyCodexHome, scanHostLocalCli } from './agent/local-cli-scan.js';
 import { createHostEnterpriseQuotaReader, HOST_USAGE_CLAUDE_ACCOUNT_CHANGED } from './agent/enterprise-quota.js';
 import {
@@ -3047,6 +3047,13 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
   getGhostsIpcService: () => ghostsIpcService,
+  worktreeWrites: {
+    ...taskWriteAdmission,
+    getLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
+    hasLiveSession: sessionId => Boolean(agentGraph?.maker.getSession(sessionId)),
+    publishProgress: (payload, ownerStamp) =>
+      eventHub.publish({ type: 'plugin_push', channel: 'worktree:create-progress', payload, ownerStamp }),
+  },
 });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
 const ipcRoute = createSkillhubHostIpcRoute({
@@ -3271,6 +3278,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       },
     }),
     getPiPackages: () => agentGraph?.piPackages ?? null,
+    getScheduleGhosts: () => plugins,
     getScheduleOperations: access => access === 'write'
       ? hostScheduler.localWriteOperations
       : hostScheduler.localOperations,
@@ -3279,6 +3287,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     refreshCodexMcpEnvironment: reason =>
       agentGraph ? agentGraph.refreshCodexMcpEnvironment(reason) : Promise.resolve({ codexMcpRefreshed: true }),
     getGhostSetupInteractionBridge: () => plugins?.authorization.bridge ?? null,
+    getWorkerPermissionSeed: () => orca,
   }, hostAssemblyContext),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -4332,12 +4341,10 @@ async function readDeviceLinkDeviceIds(realm: 'cn' | 'global' = account.realm ==
     ? listed.devices.map(device => device?.deviceId).filter((id): id is string => typeof id === 'string') : null;
 }
 
-async function readDeviceLinkDeviceViews(realm: 'cn' | 'global'):
-  Promise<{ devices?: DeviceView[]; partial?: boolean } | null> {
+async function readDeviceLinkDeviceViews(realm: 'cn' | 'global', guard?: DeviceDirectoryReadGuard) {
   const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
   if (!baseUrl || !account.authenticated) return null;
-  return serverApi<{ devices?: DeviceView[]; partial?: boolean }>('/api/device-link/devices', {
-    baseUrl, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true });
+  return requestAccountDeviceDirectory(serverApi, baseUrl, guard);
 }
 
 function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentNet'] {
@@ -5269,7 +5276,7 @@ function startDeviceLink(): void {
     canRegister: () => remoteIdentityReady && account.authenticated && !authClosed,
     agentNet: hostAgentNetPorts(),
     deviceDirectory: () => readDeviceLinkDeviceIds(),
-    listAccountDeviceViews: () => readDeviceLinkDeviceViews(realm),
+    listAccountDeviceViews: guard => readDeviceLinkDeviceViews(realm, guard),
     sshAccessMachine: nodeSshAccessMachine(),
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
