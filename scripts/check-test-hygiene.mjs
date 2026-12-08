@@ -32,6 +32,7 @@ const ROOT_SOURCE_CONTRACTS = new Map([
   ['scripts/__tests__/restart-desktop-remote.test.mjs', 'restart and bootstrap isolation contracts'],
   ['scripts/__tests__/host-skill-projection-owner.test.mjs', 'Host projection owner-commit injection'],
   ['scripts/__tests__/host-agent-deps-contract.test.mjs', 'Host engine wiring and maker-core dependency keys'],
+  ['scripts/__tests__/host-aggregate-lists.test.mts', 'Host IPC family registry, assembly manifest and binding table layout'],
   ['scripts/__tests__/host-server-hold-classification.test.mjs', 'Host server paths classified for a desktop hold'],
   ['scripts/__tests__/third-party-notices.test.mjs', 'cross-platform bundled license contracts'],
 ]);

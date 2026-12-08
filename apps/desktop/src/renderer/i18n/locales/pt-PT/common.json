@@ -26124,6 +26124,7 @@
     "pluginRevoked": "O plugin foi desativado ou alterado. Esta página já não está disponível.",
     "invalidCspDomain": "A pré-visualização foi bloqueada porque a política de segurança de conteúdos da aplicação inclui um domínio inválido.",
     "pluginCspRejected": "A página solicitou um domínio não declarado e foi bloqueada.",
+    "openOnPluginComputer": "Abra esta página no computador que está a executar este plugin.",
     "filesOnExecutionComputer": "Ver o conteúdo do ficheiro no computador de execução",
     "awaitingApproval": "A aguardar a sua aprovação",
     "pendingApprovals": "{{count}} aprovações pendentes",
