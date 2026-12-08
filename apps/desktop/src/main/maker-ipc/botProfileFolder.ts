@@ -519,9 +519,10 @@ function isRealSkillSlot(home: string, slot: string): boolean {
 
 async function mergeLegacySkillSlots(
   source: string, home: string, assertWritable: () => void, projectMode?: boolean, workspace?: string,
-): Promise<boolean> {
-  if (!isRealLegacyDirectory(home)) return false;
+): Promise<{ changed: boolean; deferredForWorkspace: boolean }> {
+  if (!isRealLegacyDirectory(home)) return { changed: false, deferredForWorkspace: false };
   let changed = false;
+  let deferredForWorkspace = false;
   for (const slot of BOT_SKILL_SLOTS) {
     if (!isRealSkillSlot(source, slot)) continue;
     const incoming = path.join(source, slot);
@@ -543,7 +544,10 @@ async function mergeLegacySkillSlots(
       if (occupied()) continue;
       assertWritable();
       const [targetRoot, targetRelative] = botSkillSlot(home, targetSlot, workspace);
-      if (!isRealLegacyDirectory(targetRoot)) continue;
+      if (!isRealLegacyDirectory(targetRoot)) {
+        if (projectMode && targetSlot === PROJECT_SKILLS_SLOT) deferredForWorkspace = true;
+        continue;
+      }
       let cursor = targetRoot;
       for (const segment of targetRelative.split('/')) {
         cursor = path.join(cursor, segment);
@@ -565,7 +569,7 @@ async function mergeLegacySkillSlots(
       }
     }
   }
-  return changed;
+  return { changed, deferredForWorkspace };
 }
 
 export async function readLegacyBotSkillHomes(ownerRoot: string, profileRoot: string, botId: string) {
@@ -596,9 +600,10 @@ export async function migrateHostBotSkillHome(
     if (claim === 'current') {
       assertWritable();
       mkdirSync(home, { recursive: true });
-      const imported = await mergeLegacySkillSlots(source, home, assertWritable, projectMode, workspace);
+      const { changed: imported, deferredForWorkspace } = await mergeLegacySkillSlots(source, home, assertWritable, projectMode, workspace);
       changed ||= imported;
       if (!homeSource && !await importLegacySkillPlugin(source, home, assertWritable)) continue;
+      if (deferredForWorkspace) continue;
     }
     if (claim === 'current' || claim === 'foreign') writeSourceReceipt(receipt, assertWritable);
   }

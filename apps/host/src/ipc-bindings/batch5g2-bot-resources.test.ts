@@ -230,6 +230,36 @@ test('legacy Home and project skills survive Host reopen and can be edited in pl
   assert.equal(await h.invoke('skills:read', bot, 'legacy-skill'), null);
 });
 
+test('Host keeps legacy project skills visible until the workspace exists', { timeout: 60_000 }, async t => {
+  const host = await fixture(t);
+  await host.addBot(projectBot, true);
+  const home = botProfileDir(host.root, projectBot);
+  const workspace = teammateWorkspaceDir(host.root, projectBot);
+  const shelf = path.join(host.root, 'bot-skills', projectBot);
+  const original = await writeShelfSkill(shelf, 'legacy-project-skill', 'Use the existing project procedure');
+  const source = await fsp.readFile(original, 'utf8');
+  const receipt = path.join(home, '.cindy-bot-skill-scoped-v1.json');
+  const target = path.join(workspace, '.agents', 'skills', 'legacy-project-skill', 'SKILL.md');
+
+  await host.migrate();
+  assert.equal(fs.existsSync(workspace), false);
+  const beforeRead = host.fingerprint();
+  const skills = await host.invoke<BotSkillSummary[]>('skills:list', projectBot);
+  assert.deepEqual(skills.map(skill => skill.slug), ['legacy-project-skill']);
+  const legacy = await host.invoke<BotSkillDetail>('skills:read', projectBot, 'legacy-project-skill');
+  assert.equal(legacy.body, 'Use the existing project procedure');
+  assert.deepEqual(host.fingerprint(), beforeRead);
+  assert.equal(fs.existsSync(receipt), false);
+
+  await fsp.mkdir(workspace, { recursive: true });
+  await host.reopen();
+  await host.migrate();
+  assert.equal(await fsp.readFile(target, 'utf8'), source);
+  assert.equal(await fsp.readFile(original, 'utf8'), source);
+  assert.deepEqual(JSON.parse(await fsp.readFile(receipt, 'utf8')), { schemaVersion: 1 });
+  assert.deepEqual((await host.invoke<BotSkillSummary[]>('skills:list', projectBot)).map(skill => skill.slug), ['legacy-project-skill']);
+});
+
 test('Host uses one verified physical workspace for relocated project skills', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   await h.addBot(projectBot, true);
