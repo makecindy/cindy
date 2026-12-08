@@ -1,4 +1,4 @@
-import { constants, copyFileSync, lstatSync, mkdirSync, promises as fs, utimesSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, promises as fs, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { CORE_MEMORY_INDEX_MAX_BYTES, isSafeMemoryMarkdownFilename, MEMORY_STORAGE_MIGRATION_RECEIPT, MemoryError,
@@ -7,6 +7,7 @@ import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-projec
 
 import { botProfileDir, botProfileMemoryDir } from './botProfileFolder.js';
 import { TEAMMATE_PROJECT_MEMORY_SEGMENTS } from './botProjectGitignore.js';
+import { legacyPublicationRoot, publishLegacyBotFile } from './legacyBotFilePublication.js';
 
 export const TEAMMATE_V2_RECEIPT_FILE = 'v2-migration.json';
 export const TEAMMATE_MEMORY_MOVE_RECEIPT_FILE = 'project-memory-move.json';
@@ -86,7 +87,9 @@ export async function migrateHostTeammateProjectMemory(ownerRoot: string, botId:
   const [target, ...old] = await teammateMemoryDirs(ownerRoot, botId, true, workspace, logicalWorkspace);
   if (await exists(path.join(target, HOST_MEMORY_IMPORT_RECEIPT))) return;
   let found = false;
+  let pending = false;
   const root = botProfileDir(ownerRoot, botId);
+  const intentRoot = legacyPublicationRoot(ownerRoot);
   for (const dir of old) {
     if ((await fs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
@@ -99,18 +102,14 @@ export async function migrateHostTeammateProjectMemory(ownerRoot: string, botId:
       const destination = path.join(target, record.name);
       assertWritable();
       unlinkedTeammateProjectMemoryDir(workspace);
-      const stat = lstatSync(source);
-      if (!stat.isFile()) continue;
-      found = true;
+      const stat = lstatSync(source, { throwIfNoEntry: false });
+      if (!stat?.isFile()) { pending = true; continue; }
       mkdirSync(target, { recursive: true });
-      try { copyFileSync(source, destination, constants.COPYFILE_EXCL); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
-        throw error;
-      }
-      utimesSync(destination, stat.atime, stat.mtime);
+      if (publishLegacyBotFile(source, destination, assertWritable, intentRoot, stat)) found = true;
+      else pending = true;
     }
   }
+  if (pending) return 'pending';
   if (!found) return;
   assertWritable();
   for (const receipt of [path.join(target, MEMORY_STORAGE_MIGRATION_RECEIPT),

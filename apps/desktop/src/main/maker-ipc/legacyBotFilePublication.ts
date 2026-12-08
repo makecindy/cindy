@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, copyFileSync, fstatSync, linkSync, lstatSync, openSync, readSync,
-  renameSync, unlinkSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, copyFileSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readSync,
+  renameSync, unlinkSync, utimesSync, type BigIntStats, type Stats } from 'node:fs';
 import path from 'node:path';
 import { createLogger } from '../logger.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
@@ -18,13 +18,15 @@ function sameVersion(before: BigIntStats, after: BigIntStats | undefined): boole
     && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
 }
 
-function fingerprint(file: string) {
+function fingerprint(file: string, flush = false) {
   const entry = fileStat(file);
   if (!entry?.isFile()) throw new Error('Legacy migration requires a regular file');
-  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  const access = flush && process.platform === 'win32' ? constants.O_RDWR : constants.O_RDONLY;
+  const fd = openSync(file, access | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const before = fstatSync(fd, { bigint: true });
     if (!sameVersion(entry, before)) throw new Error('Legacy migration file changed before verification');
+    if (flush) fsyncSync(fd);
     const size = Number(before.size);
     if (!Number.isSafeInteger(size)) throw new Error('Legacy migration file is too large to verify');
     const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, size));
@@ -83,7 +85,14 @@ function confirmsPublishedTarget(intent: PublishIntent, entry: BigIntStats): boo
   }
 }
 
-function recover(file: string, intent: PublishIntent, assertWritable: () => void): boolean {
+export function legacyPublicationRoot(ownerRoot: string): string {
+  const root = path.join(ownerRoot, '.cindy-legacy-file-publication-v1');
+  const status = fileStat(root);
+  if (status && !status.isDirectory()) throw new Error('Invalid legacy file publication directory');
+  return root;
+}
+
+function recover(file: string, intent: PublishIntent, assertWritable: () => void): 'missing' | 'conflict' | 'settled' {
   const entry = fileStat(intent.target);
   const conflict = entry && !confirmsPublishedTarget(intent, entry);
   assertWritable();
@@ -92,16 +101,27 @@ function recover(file: string, intent: PublishIntent, assertWritable: () => void
     log.warn('Legacy publication conflict: retained destination, legacy source and recovery journal', {
       publicationId: path.basename(file, '.json'),
     });
+    return 'conflict';
   } else clearIntent(file);
-  return entry !== undefined;
+  return entry ? 'settled' : 'missing';
 }
 
-export function publishLegacyBotFile(source: string, target: string, assertWritable: () => void, intentRoot?: string): void {
+export function publishLegacyBotFile(source: string, target: string, assertWritable: () => void, intentRoot?: string,
+  preserveMemoryTimes?: Stats): boolean {
   assertWritable();
+  const existingTarget = () => {
+    const entry = fileStat(target);
+    return entry ? !preserveMemoryTimes || entry.isFile() : undefined;
+  };
   const intentFile = intentRoot && path.join(intentRoot, createHash('sha256').update(target).digest('hex') + '.json');
   const intent = intentFile ? readIntent(intentFile, target) : undefined;
-  if (intent && intentFile && recover(intentFile, intent, assertWritable)) return;
-  if (fileStat(target) || !fileStat(source)?.isFile()) return;
+  if (intent && intentFile) {
+    const recovered = recover(intentFile, intent, assertWritable);
+    if (recovered !== 'missing') return recovered === 'settled' || !preserveMemoryTimes;
+  }
+  const existing = existingTarget();
+  if (existing !== undefined) return existing;
+  if (!fileStat(source)?.isFile()) return false;
 
   const stageName = '.cindy.migration-' + randomUUID();
   const stage = path.join(path.dirname(target), stageName);
@@ -109,32 +129,53 @@ export function publishLegacyBotFile(source: string, target: string, assertWrita
   try {
     copyFileSync(source, stage, constants.COPYFILE_EXCL);
     staged = true;
+    const checkedStage = (flush = false) => {
+      const publication = fingerprint(stage, flush);
+      if (!matches(publication, fingerprint(source))) throw new Error('Legacy stage does not match its source');
+      return publication;
+    };
+    if (preserveMemoryTimes) utimesSync(stage, preserveMemoryTimes.atime, preserveMemoryTimes.mtime);
+    const verified = preserveMemoryTimes ? checkedStage(true) : undefined;
     assertWritable();
-    try { linkSync(stage, target); return; }
+    try { linkSync(stage, target); return true; }
     catch (error) {
-      if (errno(error) === 'EEXIST') return;
+      if (errno(error) === 'EEXIST') return existingTarget() ?? false;
       if (!unsupportedLink.has(errno(error) ?? '') || (errno(error) === 'EISDIR' && process.platform !== 'win32')) throw error;
     }
-
-    const { size, sha256 } = fingerprint(stage);
-    if (!matches({ size, sha256 }, fingerprint(source))) throw new Error('Legacy stage does not match its source');
+    const { size, sha256 } = verified ?? checkedStage();
     assertWritable();
-    if (fileStat(target)) return;
+    if (!preserveMemoryTimes) {
+      const concurrent = existingTarget();
+      if (concurrent !== undefined) return concurrent;
+    }
     if (!intentFile) {
       renameSync(stage, target);
-      return;
+      return true;
     }
     const publication = { target, stage: stageName, size, sha256 } satisfies PublishIntent;
     atomicWriteFileSync(intentFile, JSON.stringify(publication), { durable: true });
     assertWritable();
+    if (preserveMemoryTimes) {
+      if (fileStat(target)) return false;
+      try { renameSync(stage, target); }
+      catch (error) {
+        if (fileStat(target)) return false;
+        throw error;
+      }
+      const published = fileStat(target);
+      if (!published || !confirmsPublishedTarget(publication, published)) return false;
+      clearIntent(intentFile);
+      return true;
+    }
     try { copyFileSync(stage, target, constants.COPYFILE_EXCL); }
     catch (error) {
       if (errno(error) !== 'EEXIST') throw error;
       clearIntent(intentFile);
-      return;
+      return existingTarget() ?? false;
     }
     if (!matches(publication, fingerprint(target))) throw new Error('Legacy destination does not match its source');
     assertWritable();
     clearIntent(intentFile);
+    return true;
   } finally { if (staged) unlinkIfPresent(stage); }
 }

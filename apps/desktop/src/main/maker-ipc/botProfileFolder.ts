@@ -8,7 +8,7 @@ import {
 import { readBuddyWorkspaceRootForOwner } from '../buddy-workspace-settings.js';
 import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
-import { publishLegacyBotFile } from './legacyBotFilePublication.js';
+import { legacyPublicationRoot, publishLegacyBotFile } from './legacyBotFilePublication.js';
 import { BOT_SKILL_SLOTS, botSkillSlot, isBotSkillTouched, logBotSkillMigrationConflict } from './botSkillMigrationState.js';
 
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
@@ -506,13 +506,6 @@ async function mergeLegacyDirectory(source: string, target: string, assertWritab
       skip && (relative => skip(`${entry.name}/${relative}`)));
     else if (entry.isFile()) publishLegacyBotFile(from, to, assertWritable, intentRoot);
   }
-}
-
-function legacyPublicationRoot(ownerRoot: string): string {
-  const root = path.join(ownerRoot, '.cindy-legacy-file-publication-v1');
-  const status = lstatSync(root, { throwIfNoEntry: false });
-  if (status && !status.isDirectory()) throw new Error('Invalid legacy file publication directory');
-  return root;
 }
 
 function missingLegacyPath(error: NodeJS.ErrnoException): undefined {

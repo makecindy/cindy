@@ -115,8 +115,11 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       const movedWorkspace = bot.workspace === teammateWorkspaceDir(scope.root, bot.botId) ? undefined : bot.workspace;
       await migrateLegacyBotProfileFolder(scope.root, ports.profileDir, bot.botId, bot.assertWritable, bot.projectMode, movedWorkspace);
       await migrateHostBotSkillHome(scope.root, ports.profileDir, bot.botId, bot.projectMode, check, movedWorkspace);
-      if (bot.projectMode) await migrateHostTeammateProjectMemory(scope.root, bot.botId, bot.assertWritable, bot.workspace);
-      await recoverMisplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId, bot.projectMode, bot.assertWritable, bot.workspace);
+      const projectMigration = bot.projectMode
+        ? await migrateHostTeammateProjectMemory(scope.root, bot.botId, bot.assertWritable, bot.workspace) : undefined;
+      const misplacedMigration = await recoverMisplacedBotMemory(ports.legacyHostCwds(), scope.root, bot.botId,
+        bot.projectMode, bot.assertWritable, bot.workspace);
+      return projectMigration ?? misplacedMigration;
     });
   }
 
@@ -173,7 +176,9 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     const bot = await readBot(scope, id.trim());
     const manager = ports.memory();
     if (!manager) throwIpcError('PRECONDITION_FAILED', 'Companion memory is not ready');
-    if (write) await migrate(scope, bot);
+    if (write && await migrate(scope, bot) === 'pending') {
+      throwIpcError('PRECONDITION_FAILED', 'Legacy memory could not be safely imported; check the destination and retry');
+    }
     const run = () => call.run({ scope, bot, manager }, work);
     const result = await (write ? manager.withWriteAdmission(bot.assertWritable, run) : run());
     if (!write) bot.assertWorkspaceCurrent?.();

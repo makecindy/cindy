@@ -1200,6 +1200,123 @@ test('a parent write during rollback adds a new shard without restoring a delete
     assert.equal((await new MemoryStorage(deleted.directory).read(deleted.filename)).body, 'Deleted after migration');
   });
 
+for (const kind of ['project Home', 'misplaced Host'] as const) {
+  test('legacy memory stays pending until fully published from ' + kind, { timeout: 60_000 }, async t => {
+    const h = await fixture(t);
+    await h.addBot(bot, true);
+    const home = botProfileMemoryDir(h.root, bot);
+    const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
+    const fromHome = kind === 'project Home';
+    const legacy = fromHome
+      ? { directory: home, ...(await (await h.memory().getStore(buildBotMemoryScopeKey(bot), { skipDisabledCheck: true })).write(seedMemory)) }
+      : await writePreviousHostMemory(h, h.legacyHostCwd);
+    const source = path.join(legacy.directory, legacy.filename);
+    const destination = path.join(project, legacy.filename);
+    const receipt = fromHome ? path.join(project, '.cindy-host-resource-memory-v1.json')
+      : path.join(home, '.cindy-host-memory-path-v1.json');
+    const copy = fs.copyFileSync;
+    const mock = t.mock.method(fs, 'copyFileSync', (from: string, to: string, mode?: number) => {
+      if (from !== source) return copy(from, to, mode);
+      fs.writeFileSync(to, 'Partial migration', { flag: 'wx' });
+      throw Object.assign(new Error('Interrupted legacy memory copy'), { code: 'EIO' });
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(h.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
+      assert.equal(fs.existsSync(destination), false, 'a failed copy never reaches a readable shard name');
+      assert.equal(fs.existsSync(receipt), false);
+    } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+
+    await fsp.mkdir(destination, { recursive: true });
+    const external = path.join(destination, 'keep.txt');
+    await fsp.writeFile(external, 'External directory');
+    await h.reopen();
+    await h.migrate();
+    assert.equal(fs.existsSync(receipt), false, 'a non-file collision must not settle the source');
+    assert.equal(await fsp.readFile(external, 'utf8'), 'External directory');
+    assert.equal((await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename)).body, seedMemory.body);
+    const conflicting = await h.invoke<BotMemoryDetail>('memory:read', bot, legacy.filename);
+    await assert.rejects(h.invoke('memory:update', { botId: bot, filename: legacy.filename, title: conflicting.title, body: 'New body',
+      expectedUpdatedAt: conflicting.updatedAt }), { code: 'PRECONDITION_FAILED' });
+    await fsp.rename(destination, path.join(project, 'retained-external'));
+    await h.reopen();
+    await h.migrate();
+    assert.equal(await fsp.readFile(destination, 'utf8'), await fsp.readFile(source, 'utf8'));
+    assert.ok(fs.existsSync(receipt));
+  });
+}
+
+for (const linkFailure of ['EXDEV', 'EPERM'] as const) {
+  test('legacy memory stays writable when hard links fail with ' + linkFailure, { timeout: 60_000 }, async t => {
+    const h = await fixture(t);
+    await h.addBot(bot, true);
+    const home = botProfileMemoryDir(h.root, bot);
+    const project = teammateProjectMemoryDir(teammateWorkspaceDir(h.root, bot));
+    const receipt = path.join(project, '.cindy-host-resource-memory-v1.json');
+    const store = await h.memory().getStore(buildBotMemoryScopeKey(bot), { skipDisabledCheck: true });
+    const { filename } = await store.write(seedMemory);
+    const { filename: conflict } = await store.write({ ...seedMemory, name: 'collision' });
+    const source = path.join(home, filename);
+    const target = path.join(project, filename);
+    const occupied = path.join(project, conflict);
+    const content = await fsp.readFile(source);
+    const external = '# Newer file\n\nContent from outside Cindy\n';
+    const copy = fs.copyFileSync;
+    const link = fs.linkSync;
+    const rename = fs.renameSync;
+    let staged = 0;
+    let committed = 0;
+    const copyMock = t.mock.method(fs, 'copyFileSync', (from: string, to: string, mode?: number) => {
+      if (from !== source || fs.existsSync(target)) return copy(from, to, mode);
+      assert.equal(path.dirname(to), project);
+      assert.notEqual(to, target);
+      assert.equal(mode, fs.constants.COPYFILE_EXCL);
+      fs.writeFileSync(to, content.subarray(0, 5), { flag: 'wx' });
+      assert.equal(fs.existsSync(target), false, 'a reader never sees the partial stage at the final name');
+      fs.writeFileSync(to, content);
+      staged++;
+    });
+    let injectCollision = true;
+    const linkMock = t.mock.method(fs, 'linkSync', (from: string, to: string) => {
+      if (to !== target && to !== occupied) return link(from, to);
+      if (to === occupied && injectCollision) {
+        fs.writeFileSync(occupied, external, { flag: 'wx' });
+        injectCollision = false;
+      }
+      throw Object.assign(new Error('links unsupported'), { code: linkFailure });
+    });
+    const renameMock = t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+      if (to === occupied) assert.equal(fs.existsSync(occupied), false, 'do not rename over an existing target');
+      if (to !== target || !path.basename(from).startsWith('.cindy.migration-')) return rename(from, to);
+      assert.equal(fs.existsSync(target), false);
+      assert.deepEqual(fs.readFileSync(from), content);
+      rename(from, to);
+      assert.deepEqual(fs.readFileSync(target), content);
+      committed++;
+    });
+    syncBuiltinESMExports();
+    try {
+      await h.migrate();
+      assert.equal(staged, 1);
+      assert.equal(committed, 1);
+      assert.equal(await fsp.readFile(occupied, 'utf8'), external);
+      assert.equal((await new MemoryStorage(home).read(conflict)).body, seedMemory.body);
+      assert.equal(fs.existsSync(receipt), false);
+      await h.reopen();
+      await h.migrate();
+      assert.equal(await fsp.readFile(occupied, 'utf8'), external);
+      assert.equal(fs.existsSync(receipt), false, 'cold open must not settle the conflicting journal');
+      await fsp.rename(occupied, path.join(project, 'retained-external.md'));
+      const revision = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
+      const written = await h.invoke<BotMemoryDetail>('memory:update', { botId: bot, filename, title: revision.title,
+        body: 'Saved without hard links', expectedUpdatedAt: revision.updatedAt });
+      assert.equal(written.body, 'Saved without hard links');
+      assert.ok(fs.existsSync(receipt));
+      assert.equal((await h.invoke<BotMemoryDetail>('memory:read', bot, conflict)).body, seedMemory.body);
+    } finally { renameMock.mock.restore(); linkMock.mock.restore(); copyMock.mock.restore(); syncBuiltinESMExports(); }
+  });
+}
+
 test('project memory imports new rollback shards after the project receipt without restoring deletions', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   await h.addBot(bot, true);
