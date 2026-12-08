@@ -203,6 +203,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ branch: 'cindy/wt1', sourceBranch: 'cindy/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -272,6 +273,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ branch: 'cindy/wt1', sourceBranch: 'cindy/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -313,6 +315,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ sessionId: 's1', path: wtPath, branch: 'xdt/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -477,6 +480,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ name: 'scheduled-task', branch: 'xdt/scheduled-task' }),
+      expect.any(Function),
     );
   });
 
@@ -561,6 +565,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ sessionId: 's1', path: wtPath, branch: 'xdt/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -638,7 +643,7 @@ describe('worktree restore', () => {
       ok: true,
       snapshotApplied: false,
     });
-    expect(storeDelMock).toHaveBeenCalledWith('s1');
+    expect(storeDelMock).toHaveBeenCalledWith('s1', undefined, expect.any(Function));
     expect(storeSetMock).not.toHaveBeenCalled();
 
     await expect(mod.restoreWorktreeForSession('s1')).resolves.toEqual({
@@ -654,6 +659,7 @@ describe('worktree restore', () => {
         multibox: true,
         multiboxEnv: { UNITY_PROJECT_PATH: '/wt/Client' },
       }),
+      expect.any(Function),
     );
   });
 
@@ -820,6 +826,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       'owner',
       expect.objectContaining({ sessionId: 'owner', path: wtPath }),
+      expect.any(Function),
     );
   });
 
@@ -956,6 +963,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ sessionId: 's1', path: wtPath, branch: 'xdt/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -1125,6 +1133,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ sessionId: 's1', path: wtPath, branch: 'xdt/wt1' }),
+      expect.any(Function),
     );
   });
 
@@ -1184,7 +1193,7 @@ describe('worktree restore', () => {
 
     const result = await mod.restoreWorktreeForSession('s1');
     expect(result).toEqual({ ok: true, snapshotApplied: false });
-    expect(storeDelMock).toHaveBeenCalledWith('s1');
+    expect(storeDelMock).toHaveBeenCalledWith('s1', undefined, expect.any(Function));
     expect(storeSetMock).not.toHaveBeenCalled();
     expect(copyClaudeSiviDirsMock).not.toHaveBeenCalled();
     expect(applyIncludeMock).not.toHaveBeenCalled();

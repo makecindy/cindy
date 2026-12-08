@@ -200,7 +200,7 @@ async function finishRestoredWorktree(
     );
   });
   assertWritable();
-  await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras));
+  await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras), assertWritable);
 }
 
 export async function restoreWorktreeFromPlan(
@@ -254,7 +254,7 @@ export async function restoreWorktreeFromPlan(
     );
     if (!snapshotApplied) {
       assertWritable();
-      await store.del(sessionId);
+      await store.del(sessionId, undefined, assertWritable);
       return { ok: true, snapshotApplied: false };
     }
     if (!store.get(sessionId) && plan.branch) {
@@ -292,7 +292,7 @@ export async function restoreWorktreeFromPlan(
         pendingRestoredExtras.delete(extrasKey);
       }
       assertWritable();
-      await store.del(sessionId);
+      await store.del(sessionId, undefined, assertWritable);
       return { ok: true, snapshotApplied: false };
     }
     await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch, restoredExtras, assertWritable);

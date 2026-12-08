@@ -357,7 +357,9 @@ export async function restoreRecordedWorktreeWith(
     if (!legacyGuardHeld()) return false;
     await store.set(sessionId, { ...record.meta, sessionId,
       ...(headRef ? { branch: headRef.slice('refs/heads/'.length) } : {}),
-      generation: record.restoredGeneration, quarantinePath: undefined });
+      generation: record.restoredGeneration, quarantinePath: undefined }, () => {
+      if (!legacyGuardHeld()) throw new Error('Worktree recovery lost write admission');
+    });
     return finishRestore(record, legacyGuardHeld);
   }));
 }
