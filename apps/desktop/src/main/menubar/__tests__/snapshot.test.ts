@@ -2267,4 +2267,19 @@ describe('buildMenubarView All models tab', () => {
       expect.objectContaining({ detailId: providerId, detailGroupId: proGroup!.id }),
     ]);
   });
+
+  it('keeps cycleFill unchanged when only a short window is spent with unknown reset and cycle has remaining quota', () => {
+    const view = tabbed([
+      codex('alpha', 50, {
+        windows: [
+          { kind: 'week', usedPercent: 50, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+          { kind: 'session', usedPercent: 100, resetsAtMs: null, windowMinutes: 300 },
+        ],
+      }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', when: '', resetsAtMs: null });
+    expect(cell?.cycleFill).toBeUndefined();
+  });
 });

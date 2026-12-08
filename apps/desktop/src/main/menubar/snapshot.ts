@@ -1571,7 +1571,9 @@ class Builder {
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
     const resetsAtMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
       ? null : (limit.window.resetsAtMs ?? fallbackCycleResetMs);
-    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, resetsAtMs);
+    const recoveryResetMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
+      ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
+    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, recoveryResetMs);
     return {
       ...base,
       name,
