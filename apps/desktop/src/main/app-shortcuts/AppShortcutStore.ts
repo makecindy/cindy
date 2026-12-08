@@ -46,6 +46,7 @@ export interface AppShortcutStoreOptions {
   getFilePath: () => string;
   platform: string;
   linuxX11?: boolean;
+  osRelease?: string;
   onChanged?: (overrides: AppShortcutOverrides) => void;
 }
 
@@ -95,6 +96,7 @@ export class AppShortcutStore {
         const reason = this.validateOverride(id, combo, current);
         if (reason) throw new Error(`Shortcut ${reason}`);
       }
+      if (this.restoredDefaultConflicts(current, editableIds).length) throw new Error('Shortcut conflict');
       return { set: { version: 1, overrides: current } };
     }, options);
     this.overrides = normalizeAppShortcutOverrides(result.value.overrides, this.options.platform);
@@ -134,12 +136,12 @@ export class AppShortcutStore {
   }
 
   getEffectiveCombos(id: AppShortcutId): AppShortcutCombo[] {
-    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11)) return [];
+    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11, this.options.osRelease)) return [];
     return this.getEffectiveMap().get(id) ?? [];
   }
 
   getEffectiveMap(yieldToCombos?: readonly AppShortcutCombo[]): Map<AppShortcutId, AppShortcutCombo[]> {
-    return getEffectiveAppShortcuts(this.load(), this.options.platform, yieldToCombos, this.options.linuxX11);
+    return getEffectiveAppShortcuts(this.load(), this.options.platform, yieldToCombos, this.options.linuxX11, this.options.osRelease);
   }
 
   setOverride(id: unknown, combo: unknown): AppShortcutOverrideRejection | null {
@@ -153,7 +155,7 @@ export class AppShortcutStore {
     if (!isAppShortcutId(id)) return 'unknown-id';
     const def = getAppShortcutDefinition(id);
     if (!def.rebindable) return 'not-rebindable';
-    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11)) return 'platform-unavailable';
+    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11, this.options.osRelease)) return 'platform-unavailable';
     if (combo === null) {
       return null;
     }
@@ -173,7 +175,7 @@ export class AppShortcutStore {
     if (def.scope === 'global' && !isGlobalAppShortcutComboUsable(normalized, this.options.platform)) {
       return 'global-unusable';
     }
-    if (findAppShortcutConflict(id, normalized, current, this.options.platform, this.options.linuxX11)) {
+    if (findAppShortcutConflict(id, normalized, current, this.options.platform, this.options.linuxX11, this.options.osRelease)) {
       return 'conflict';
     }
     return null;
@@ -185,13 +187,32 @@ export class AppShortcutStore {
     if (!(id in current)) return;
     const next = { ...current };
     delete next[id];
+    if (this.restoredDefaultConflicts(next, [id]).length) throw new Error('Shortcut conflict');
     this.replaceOverrides(next);
+  }
+
+  private restoredDefaultConflicts(overrides: AppShortcutOverrides, ids: readonly AppShortcutId[]): AppShortcutId[] {
+    const effective = getEffectiveAppShortcuts(overrides, this.options.platform, [], true);
+    return ids.filter(id => !Object.hasOwn(overrides, id) && (effective.get(id) ?? []).some(combo =>
+      findAppShortcutConflict(id, combo, overrides, this.options.platform, true) !== null,
+    ));
   }
 
   resetAll(): void {
     const current = this.load();
-    if (Object.keys(current).length === 0) return;
-    this.replaceOverrides({});
+    const next = { ...current };
+    const resetIds: AppShortcutId[] = [];
+    for (const id of Object.keys(current)) {
+      if (!isAppShortcutId(id) || !isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11, this.options.osRelease)) continue;
+      delete next[id];
+      resetIds.push(id);
+    }
+    for (;;) {
+      const conflicts = this.restoredDefaultConflicts(next, resetIds);
+      if (!conflicts.length) break;
+      for (const id of conflicts) next[id] = current[id];
+    }
+    if (resetIds.some(id => !Object.hasOwn(next, id))) this.replaceOverrides(next);
   }
 
   portableSettings(): PortableOverrideSettings {

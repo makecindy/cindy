@@ -9049,6 +9049,10 @@
         "globalOccupied": "Sudah dipakai aplikasi lain. Pilih kombinasi lain."
       },
       "items": {
+        "away-guard": {
+          "label": "Buka Layar privasi",
+          "description": "Tutupi layar agar pekerjaan tetap berjalan saat Anda pergi. Aktif setelah 3 detik; input di komputer ini mengunci Mac. macOS 14+."
+        },
         "region-screenshot": {
           "label": "Tangkapan layar",
           "description": "Ambil tangkapan layar di aplikasi mana pun, lalu beri anotasi, tempelkan ke layar, atau kirim ke {{appName}}"
