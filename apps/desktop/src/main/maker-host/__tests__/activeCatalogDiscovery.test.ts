@@ -298,6 +298,49 @@ describe('active-catalog discovered augment', () => {
     expect(mediaModel()?.modalities?.input).toEqual(['text', 'image']);
   });
 
+  it('projects image-input declarations into custom video media modalities', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    const config = (
+      supportsImageInput?: boolean,
+      input: ('text' | 'image' | 'video')[] = ['text'],
+    ) => ({
+      id: 'custom-video',
+      name: 'Custom video provider',
+      auth: { method: 'apiKey' as const },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://video.example.invalid/v1',
+          videoApi: 'xai-videos' as const,
+          models: [{
+            id: 'video-model',
+            name: 'Video model',
+            mode: 'video_generation' as const,
+            modalities: { input, output: ['video'] as ('text' | 'image' | 'video')[] },
+            ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
+          }],
+        },
+      },
+    });
+    const mediaModel = () => getActiveCatalog().providers.find((provider) => provider.id === 'custom-video')
+      ?.videoModels?.find((model) => model.id === 'video-model');
+
+    setCustomProviderConfigs([config(true)]);
+    expect(mediaModel()?.modalities).toEqual({
+      input: ['text', 'image'],
+      output: ['video'],
+    });
+    setCustomProviderConfigs([config(false, ['text', 'image', 'video'])]);
+    expect(mediaModel()?.modalities).toEqual({
+      input: ['text', 'video'],
+      output: ['video'],
+    });
+    setCustomProviderConfigs([config(undefined, ['text', 'image', 'video'])]);
+    expect(mediaModel()?.modalities).toEqual({
+      input: ['text', 'image', 'video'],
+      output: ['video'],
+    });
+  });
+
   it('preserves public media modalities when projecting a custom image-input declaration', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     setLocalCatalogOverrides({
