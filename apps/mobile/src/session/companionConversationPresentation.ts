@@ -1,5 +1,5 @@
 import { collectOrcaDispatchEvidence, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
-import { collapseLegacyIdleGapCards, groupTeammateProcess } from '@cindy/maker-shared/message-render';
+import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow } from '@cindy/maker-shared/message-render';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
@@ -248,7 +248,8 @@ function isVisibleCompanionReply(
 
 function isStartedTaskTurnBoundary(item: MobileMessageRenderItem): boolean {
   if (item.type === 'pending_send' || item.type === 'fork_origin') return true;
-  return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType;
+  return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType
+    && !isSteerUserRow(item.message.source);
 }
 
 export function attachCompanionStartedTasks(items: MobileMessageRenderItem[]): MobileMessageRenderItem[];

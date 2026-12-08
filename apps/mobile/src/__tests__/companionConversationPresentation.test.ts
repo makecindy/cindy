@@ -431,6 +431,7 @@ it('adds known successes from a batch error and its same-turn wait, never from a
       ] },
     }) }] }),
     call(3, 'create_workers'), result(4, 3, waiting('slow')),
+    row('u5', 'user', 'Also run the smoke tests', { delivery: 'steer' }),
     call(5, 'list_workers', { wait_for_batch: 'slow' }), result(6, 5, complete('different', 'wrong')),
     call(7, 'list_workers', { wait_for_batch: 'slow' }), result(8, 7, complete('slow', 'already-queued', 'in_progress')),
     call(9, 'list_workers', { wait_for_batch: 'slow' }), result(10, 9, complete('slow', 'before-interruption', 'interrupted')),
