@@ -8,7 +8,6 @@ import {
 
 interface WriteBody { operationId: string; key: string; expectedRevision: number; value: unknown }
 
-/** A Chat Server that keeps rows in memory and checks the revision on every write. */
 function chatServer(initial: Record<string, { value: unknown; revision: number }> = {}) {
   const rows = new Map(Object.entries(initial));
   const writes: WriteBody[] = [];
@@ -16,7 +15,6 @@ function chatServer(initial: Record<string, { value: unknown; revision: number }
   let beforeWrite: ((body: WriteBody) => void) | undefined;
   const request: AccountPreferenceRequest = async (path, init) => {
     paths.push(`${init.method} ${path}`);
-    // Like an older server: `?key=` is ignored and every row comes back.
     if (init.method === 'GET') return [null, ...[...rows].map(([key, row]) => ({ key, ...row }))];
     const body = init.body as WriteBody;
     beforeWrite?.(body);
@@ -47,7 +45,6 @@ describe('account preferences', () => {
     await expect(preferences.write('key', 3, 4)).rejects.toMatchObject({ code: 'REVISION_CONFLICT', status: 409 });
     await expect(preferences.write('key', 3, 5)).resolves.toBe(6);
     expect(server.rows.get('key')).toEqual({ value: 3, revision: 6 });
-    // Each write is its own operation for the server.
     expect(server.writes.map((body) => body.operationId.startsWith('test.'))).toEqual([true, true]);
     expect(new Set(server.writes.map((body) => body.operationId)).size).toBe(2);
 
@@ -57,7 +54,6 @@ describe('account preferences', () => {
 
   it('re-reads and re-applies the change when another device wrote first', async () => {
     const server = chatServer({ list: { value: ['a'], revision: 1 } });
-    // Another device adds its item between this device's read and its write, once.
     let raced = false;
     server.beforeWrite(() => {
       if (raced) return;

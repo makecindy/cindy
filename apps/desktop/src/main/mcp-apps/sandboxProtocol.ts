@@ -38,8 +38,6 @@ const documents = new Map<
     bridge?: { key: string; frame?: WebFrameMain; invoke(input: unknown): Promise<unknown> };
   }
 >();
-// This value is intentionally generated per process so authored plugin content cannot
-// accidentally contain it and be rewritten during per-View URL substitution.
 const viewIdPlaceholder = `__CINDY_VIEW_ID_${randomUUID()}__`;
 const preparedHtmlCache = new OwnerScopedAppResourceCache<{ html: string }>();
 const sdkAssetHashes = new WeakMap<object, string>();
@@ -95,7 +93,6 @@ const themeScript = (context: McpAppThemeContext): string => {
   return `<script data-cindy-theme>\n(()=>{\nconst initial=${encoded};\nconst root=document.documentElement;\nconst both=()=>{\n const scheme=getComputedStyle(root).colorScheme.toLowerCase().split(/\\s+/);\n if(scheme.includes('light')&&scheme.includes('dark'))return true;\n return [...document.querySelectorAll('meta[name="color-scheme"]')].some(meta=>\n  meta.getAttribute('content')?.toLowerCase().split(/\\s+/).includes('light')&&\n  meta.getAttribute('content')?.toLowerCase().split(/\\s+/).includes('dark'));\n};\nconst supportsBoth=both();\nconst colorName=/^--color-[a-zA-Z0-9_-]+$/;\nconst written=new Set();\nconst apply=context=>{\n if(!supportsBoth||(context?.theme!=='light'&&context?.theme!=='dark'))return;\n root.style.colorScheme=context.theme;\n for(const [name,value] of Object.entries(context.variables||{})){\n  if(!name.startsWith('--color-')||!colorName.test(name)||typeof value!=='string')continue;\n  if(!written.has(name)&&getComputedStyle(root).getPropertyValue(name).trim()!=='')continue;\n  root.style.setProperty(name,value);\n  written.add(name);\n }\n};\nconst context={theme:initial.theme,variables:initial.variables};\napply(context);\naddEventListener('message',event=>{\n if(event.source!==parent)return;\n const message=event.data;\n if(message?.jsonrpc==='2.0'&&message.method==='ui/notifications/host-context-changed'&&message.params){\n  if(message.params.theme!==undefined)context.theme=message.params.theme;\n  if(message.params.styles?.variables)Object.assign(context.variables,message.params.styles.variables);\n  apply(context);\n }\n});\n})();\n</script>`;
 };
 
-/** Inject the first-frame theme separately from SDK/document preparation. */
 export function withMcpAppTheme(html: string, context: McpAppThemeContext, reportDocumentLoad = false): string {
   const resourceScript = reportDocumentLoad ? MCP_APP_RESOURCE_PRESENTED_SCRIPT : '';
   if (context.theme !== 'light' && context.theme !== 'dark') return html.replace(headEndMarker, resourceScript);
@@ -104,7 +101,6 @@ export function withMcpAppTheme(html: string, context: McpAppThemeContext, repor
     for (const value of match[1].toLowerCase().split(/\s+/))
       if (value === 'light' || value === 'dark') declared.add(value);
   }
-  // Find each terminator once, including for repeated, unterminated tag openers.
   const metaTags = /<meta\b/gi;
   for (let match = metaTags.exec(html); match; match = metaTags.exec(html)) {
     const end = html.indexOf('>', match.index + match[0].length);
@@ -119,10 +115,6 @@ export function withMcpAppTheme(html: string, context: McpAppThemeContext, repor
   }
   return html.replace(headEndMarker, () => resourceScript + (declared.size === 1 ? '' : themeScript(context)));
 }
-// Electron throws this from any WebFrameMain getter (`contents.focusedFrame`, `frame.url`,
-// `frame.parent`, `event.frame`) once the render frame is gone, which is routine while an
-// App iframe is being torn down or recreated. It must not escape a WebContents event
-// callback: that surfaces as a top-level uncaughtException and quits the whole app.
 function isDisposedFrameError(error: unknown): boolean {
   return error instanceof Error && error.message.includes('Render frame was disposed');
 }
@@ -197,14 +189,11 @@ export function assertMcpAppDocumentCaller(id: string, caller: string): void {
   if (!entry || entry.owner !== getCurrentDbClientSnapshot() || entry.caller !== caller)
     throw new Error('MCP_APP_VIEW_UNAVAILABLE');
 }
-// Only the scheme hint may vary on a bridge's exact per-View wrapper URL.
 function isSandboxFrameUrl(url: string | undefined, id: string): boolean {
   return url?.replace(/\?scheme=[^&#?]*$/, '') === `cindy-mcp-app://${id}/sandbox`;
 }
 
 export function registerMcpAppProtocol(): void {
-  // Only Chromium's actual requesting frame can acquire this Main-only channel key.
-  // It never appears in HTML, a renderer IPC response, or a JavaScript Request object.
   session.defaultSession.webRequest.onBeforeSendHeaders(
     { urls: ['cindy-mcp-app://*/*'] },
     (details, callback) => {
@@ -241,22 +230,15 @@ export function registerMcpAppProtocol(): void {
       callback({ requestHeaders: { ...headers, [frameHeader]: entry.bridge.key } });
     },
   );
-  // The main window shares the default session. Preserve its existing permission
-  // behavior, but never grant undeclared capabilities to an App or its descendants.
   session.defaultSession.setPermissionRequestHandler((contents, _permission, callback, details) => {
     callback(!isMcpAppPermissionRequest(contents, details));
   });
   session.defaultSession.setPermissionCheckHandler(
     (contents, permission, origin, details) =>
-      // Electron 42 grants ordinary host checks by default, but explicitly denies
-      // this legacy clipboard read. Installing a handler must retain that denial.
       permission !== 'deprecated-sync-clipboard-read' &&
       !isMcpAppPermissionRequest(contents, details, origin),
   );
-  // CSP does not restrict a frame's own location navigation. Keep the policy-bearing
-  // document in place; external navigation goes through standard ui/open-link.
   app.on('web-contents-created', (_event, contents) => {
-    // A crashed/reloaded renderer cannot unmount its old documents; reload reuses its caller ID.
     const caller = `renderer:${contents.id}`;
     const releaseCaller = () => {
       for (const [id, entry] of documents) if (entry.caller === caller) removeMcpAppDocument(id);
@@ -267,8 +249,6 @@ export function registerMcpAppProtocol(): void {
     contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) releaseCaller();
     });
-    // DOM keyboard events do not bubble out of a cross-origin App frame. Deliver
-    // Escape to the trusted sandbox, which relays the exit to its own controller.
     contents.on('before-input-event', (event, input) => {
       if (
         input.type !== 'keyDown' ||
@@ -295,16 +275,12 @@ export function registerMcpAppProtocol(): void {
           return;
         }
       } catch (error) {
-        // The focused frame vanished mid-walk: there is nothing left to relay Escape to.
         if (!isDisposedFrameError(error)) throw error;
       }
     });
     contents.on('will-frame-navigate', (event) => {
       try {
         const source = event.frame?.url || event.initiator?.url || '';
-        // A declared nested iframe is allowed to load its approved origin. Only
-        // descendants of the actual App resource get this grant, never the App
-        // itself or its trusted sandbox proxy.
         let nestedDomains: readonly string[] | undefined;
         for (let ancestor = event.frame?.parent; ancestor; ancestor = ancestor.parent) {
           if (!ancestor.url.startsWith('cindy-mcp-app:')) continue;
@@ -321,8 +297,6 @@ export function registerMcpAppProtocol(): void {
           event.preventDefault();
       } catch (error) {
         if (!isDisposedFrameError(error)) throw error;
-        // Source and ancestry can no longer be established, so the navigation policy
-        // cannot approve it. Fail closed rather than let it bypass the checks.
         event.preventDefault();
       }
     });
@@ -361,12 +335,10 @@ export function registerMcpAppProtocol(): void {
         return new Response(null, { status: 403 });
       try {
         const text = await readBridgeBody(request);
-        // The document can be revoked while its body is arriving.
         if (documents.get(id) !== entry || entry.owner !== getCurrentDbClientSnapshot())
           return new Response(null, { status: 403 });
         return Response.json(await bridge.invoke(JSON.parse(text)), { headers: { 'Cache-Control': 'no-store' } });
       } catch (error) {
-        // A live poll can observe plugin revocation before the document is removed.
         const code = error instanceof Error ? (extractIpcError(error)?.message ?? error.message) : undefined;
         if (code === 'MCP_PLUGIN_UNAVAILABLE' || code === 'MCP_APP_SERVER_CHANGED')
           return Response.json({ code }, { status: 410 });
@@ -413,8 +385,6 @@ export function isMcpAppPermissionRequest(
   if (sources.some((value) => value?.startsWith('cindy-mcp-app:'))) return true;
   if (!contents && !details.isMainFrame) return true;
   const frames = contents?.mainFrame.framesInSubtree ?? [];
-  // Match real frame ancestry as well: a nested frame can itself have an HTTPS
-  // origin. Missing subframe identity must not become a permission bypass.
   return frames.some((frame) => {
     if (details.isMainFrame || (details.requestingUrl && frame.url !== details.requestingUrl))
       return false;

@@ -37,7 +37,6 @@ import {
   subscribeSharedTaskPeerRecovery,
 } from './sharedTaskVisibility';
 
-/** Uses the existing session mirror; choosing a task must not reconnect or fetch it again. */
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 const ignoreTaskAction = () => {};
 type SharedTaskSessionAction = 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive';
@@ -115,7 +114,6 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
       const bypassRemoteDisabledCooldown = bypassNextPoll;
       bypassNextPoll = false;
       try {
-        // Event-driven reads skip Main's short list reuse; timed polls share it.
         const items = await window.electronAPI.sharedTask.account({
           action: 'owned',
           ...(fresh ? { fresh: true } : {}),
@@ -128,7 +126,6 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
         if (current()) setOwned(visible);
         return items.length;
       } catch {
-        /* Retain the last confirmed list during transient network failures. */
         return null;
       }
     };
@@ -140,8 +137,6 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
       clearAllSharedTaskRemoteDisabled();
       poller.refresh();
     };
-    // Window focus is deliberately ignored (matches useSharedTaskTasks):
-    // switching windows is too frequent and amplifies /api/device-link/shared-tasks HTTP polls.
     window.addEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
     document.addEventListener('visibilitychange', visibilityChanged);
     const offRecovery = subscribeSharedTaskPeerRecovery(() => {
@@ -262,7 +257,6 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
   if (!isAuthenticated) return null;
   return <>{(owned.length > 0 || joined.length > 0) && <section className="ml-3 mr-0 mb-2 border-b border-[var(--border-default)] pb-3" aria-label={t('sharedTask.title')}
     onContextMenu={event => {
-      // Task rows handle their own menus; group whitespace must not open the sidebar menu.
       event.preventDefault();
       event.stopPropagation();
     }}>
@@ -309,8 +303,6 @@ export function SharedTasksSection({ activeSessionId, localSessions = [], runnin
           }, row.key, false, 'owned', item.sharedTaskId)}
         </div>;
       }
-      // Account discovery can precede the host's session mirror. Keep navigation available
-      // without inventing a preview, activity timestamp or Agent identity.
       return <button key={row.key} type="button"
         aria-current={item.sessionId === activeSessionId ? 'page' : undefined} disabled={!!opening} aria-busy={opening === item.sharedTaskId || undefined}
         onMouseDown={preventMiddleClickAutoscroll}

@@ -1,16 +1,12 @@
 export interface MobileHistoryAnchor {
   key: string;
-  /** Stable child identity used when a prepend changes an aggregate row's outer key. */
   identityKey?: string;
-  /** Item top relative to the viewport top before older rows are prepended. */
   viewportOffset: number;
-  /** Nearby rows captured at the same time, used if a live render group replaces the primary key. */
   fallbacks?: readonly MobileHistoryAnchorCandidate[];
 }
 
 export interface MobileHistoryAnchorCandidate {
   key: string;
-  /** Stable child identity used when a prepend changes an aggregate row's outer key. */
   identityKey?: string;
   viewportOffset: number;
 }
@@ -20,23 +16,18 @@ export interface MobileHistoryAnchorCaptureState<ItemT> {
   positionAtIndex(index: number): number | undefined;
   scroll: number;
   start: number;
-  /** Header, content padding, and align-at-end spacer before the data coordinate space. */
   topOffsetAdjustment?: number;
 }
 
 export interface MobileHistoryAnchorResolveState {
   positionByKey(key: string): number | undefined;
-  /** Resolve a captured child identity to its current top-level row key. */
   keyByIdentity?(identityKey: string): string | undefined;
-  /** LegendList can briefly omit a key from its position cache while committing a prepend. */
   data?: readonly { key: string }[];
   positionAtIndex?(index: number): number | undefined;
-  /** Header, content padding, and align-at-end spacer before the data coordinate space. */
   topOffsetAdjustment?: number;
 }
 
 export interface MobileHistoryAnchorPendingCorrection {
-  /** Native scroll-event sequence observed immediately before issuing the correction. */
   requestedAfterNativeScrollSequence: number;
   targetOffset: number;
 }
@@ -55,20 +46,10 @@ const MAX_MOBILE_HISTORY_ANCHOR_CANDIDATES = 8;
 const MAX_MOBILE_HISTORY_ANCHOR_POSITION_PROBES = 24;
 const MOBILE_HISTORY_SHORT_LIST_TOLERANCE = 2;
 
-/**
- * Android needs the app-owned prepend transaction because its native MVCP can commit the new cell
- * coordinates before the ScrollView offset. iOS keeps the native path, which applies the data and
- * offset change atomically and must not be followed by imperative app scrolls.
- */
 export function mobileHistoryPrependUsesAppOwnedAnchor(platformOS: string): boolean {
   return platformOS === 'android';
 }
 
-/**
- * Distinguish LegendList's optimistic internal scroll bookkeeping from a native ScrollView ack.
- * `LegendList.getState().scroll` moves to the requested offset before the native command lands, so
- * only a later `onScroll` sequence can prove that the physical viewport caught up.
- */
 export function mobileHistoryAnchorCorrectionStatus(
   correction: MobileHistoryAnchorPendingCorrection,
   state: {
@@ -87,14 +68,6 @@ export function mobileHistoryAnchorCorrectionStatus(
     : 'missed';
 }
 
-/**
- * Translate LegendList's data-relative item positions into its raw ScrollView coordinates.
- *
- * LegendList does not expose its align-at-end spacer through `getState()`. For an under-one-screen
- * list every row is measured, so the leading space can be recovered from the content length and
- * the measured end of the final row. Overflowing lists have no align spacer and use the explicit
- * header + content-padding baseline instead.
- */
 export function mobileHistoryTopOffsetAdjustment(
   state: MobileHistoryTopOffsetState,
   input: {
@@ -141,8 +114,6 @@ function findClosestMobileHistoryAnchorIndex<ItemT>(
     return state.start;
   }
 
-  // Item positions are monotonic. When LegendList has not published `start` yet, locate the
-  // viewport with O(log n) position reads instead of scanning the whole retained history.
   let lower = 0;
   let upper = state.data.length - 1;
   let containingIndex: number | null = null;
@@ -152,8 +123,6 @@ function findClosestMobileHistoryAnchorIndex<ItemT>(
     const index = Math.floor((lower + upper) / 2);
     const position = state.positionAtIndex(index);
     if (!Number.isFinite(position)) break;
-    // Anchor the row containing the viewport top, not the next row whose top
-    // happens to be closer. That next row can be offscreen and still estimated.
     if ((position as number) <= dataScroll) {
       containingIndex = index;
       lower = index + 1;
@@ -165,13 +134,6 @@ function findClosestMobileHistoryAnchorIndex<ItemT>(
   return containingIndex ?? firstFollowingIndex;
 }
 
-/**
- * Capture the first visible row in LegendList's own coordinate space.
- *
- * Native `contentOffset` is deliberately not used here: during a prepend,
- * Android may report the old physical offset while LegendList has already
- * moved its item positions to the new data coordinates.
- */
 export function captureMobileHistoryAnchor<ItemT>(
   state: MobileHistoryAnchorCaptureState<ItemT>,
   keyOf: (item: ItemT) => string,
@@ -235,7 +197,6 @@ export function captureMobileHistoryAnchor<ItemT>(
   };
 }
 
-/** Resolve the non-animated scroll offset that keeps the captured row in place. */
 export function resolveMobileHistoryAnchorOffset(
   anchor: MobileHistoryAnchor,
   state: MobileHistoryAnchorResolveState,
@@ -252,8 +213,6 @@ export function resolveMobileHistoryAnchorOffset(
       const index = state.data.findIndex((item) => item.key === currentKey);
       if (index >= 0) position = state.positionAtIndex(index);
     }
-    // Most prepends preserve the outer row key. Only scan aggregate children after both of
-    // LegendList's direct-key paths miss, keeping the per-frame settle verifier O(1) normally.
     if (!Number.isFinite(position) && candidate.identityKey && state.keyByIdentity) {
       const replacementKey = state.keyByIdentity(candidate.identityKey);
       if (replacementKey) {

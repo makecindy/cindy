@@ -1,8 +1,3 @@
-/**
- * Geometry primitives for colleague gamepad SVGs (viewBox 0 0 1050 660).
- * Layout components own stroke/fill theming; these files are coordinates only.
- */
-
 export type GamepadPaint = 'stroke' | 'fill';
 
 interface GamepadGeomBase {

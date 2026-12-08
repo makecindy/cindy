@@ -28,17 +28,12 @@ export function isSupportedUiLanguage(value: unknown): value is SupportedLocale 
   return typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value);
 }
 
-/** Accept only a supported locale. Arbitrary wire text never becomes prompt text. */
 export function readClaimedUiLanguage(value: unknown): SupportedLocale | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const claimed = (value as { uiLanguage?: unknown }).uiLanguage;
   return isSupportedUiLanguage(claimed) ? claimed : null;
 }
 
-/**
- * Local turns use the desktop interface language. Remote controllers may name
- * their own interface language; an invalid or missing claim falls back.
- */
 export function resolveTurnUiLanguage(input: {
   remote: boolean;
   claimed: SupportedLocale | null;
@@ -51,17 +46,10 @@ export interface TurnLanguageStampInput {
   remote: boolean;
   claimed: SupportedLocale | null;
   fallback: SupportedLocale;
-  /** The remote client's classical output style, if it sent one. */
   claimedClassicalStyle?: ClassicalReplyStyleId | null;
-  /** This computer's own classical output style. */
   fallbackClassicalStyle?: ClassicalReplyStyleId;
 }
 
-/**
- * The output style travels with the language it belongs to: a remote client that
- * named its own language also brings its own style (or that language's default);
- * otherwise this computer's choice applies.
- */
 export function resolveTurnClassicalStyle(input: TurnLanguageStampInput): ClassicalReplyStyleId {
   const locale = resolveTurnUiLanguage(input);
   const claimed = input.remote && input.claimed ? input.claimedClassicalStyle : input.fallbackClassicalStyle;
@@ -75,7 +63,6 @@ export function stampTurnUiLanguage<T extends { uiLanguage?: string; classicalSt
   return { ...item, uiLanguage: resolveTurnUiLanguage(input), classicalStyle: resolveTurnClassicalStyle(input) };
 }
 
-/** Accept only a known style id from the wire. */
 export function readClaimedClassicalStyle(value: unknown): ClassicalReplyStyleId | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const claimed = (value as { classicalStyle?: unknown }).classicalStyle;
@@ -86,7 +73,6 @@ export function turnUiLanguageFromSendOpts<T extends SupportedLocale | null>(
   sendOpts: { uiLanguage?: unknown } | null | undefined,
   fallback: T,
 ): SupportedLocale | T {
-  // Present only after main stamps a supported locale. Wire values are stripped first.
   return isSupportedUiLanguage(sendOpts?.uiLanguage) ? sendOpts.uiLanguage : fallback;
 }
 
@@ -97,7 +83,6 @@ export function turnClassicalStyleFromSendOpts(
   return isClassicalReplyStyle(sendOpts?.classicalStyle) ? sendOpts.classicalStyle : fallback;
 }
 
-/** Only an active literary choice adds a note, scoped to this turn alone. */
 export function buildUiLanguageErrorNote(
   locale: SupportedLocale,
   opts: { readonly replyStyle?: boolean; readonly classicalStyle?: ClassicalReplyStyleId } = {},
@@ -110,7 +95,6 @@ export function buildUiLanguageErrorNote(
 }
 
 function buildClassicalNote(locale: SupportedLocale, stylePrompt: string): string {
-  // Only explicitly selected classical editions reach this note.
   const script = locale === 'zh-Hans-x-lzh' ? 'Simplified' : 'Traditional';
   return (
     '[UI language] System note appended each turn. This is not a user message. ' +

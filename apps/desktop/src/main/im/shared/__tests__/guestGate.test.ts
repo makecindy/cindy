@@ -1,12 +1,3 @@
-/**
- * 个人 IM 机器人的「群成员也能提问」门(2026-11-24 产品裁决, 照微信插件)。
- *
- * 生产入口: messageHandler 对群里非本人 / 用户的消息调用 createPersonalGuestGate 的 admit / ownerSpoke;
- * 设置存在真实文件(临时目录)。覆盖缺口: 设置页用例只验证读写, 不验证消息进来时谁能被回答、何时暂停。
- * 最小失败输入: 没勾的群里一条成员 @; 勾了的群里成员连续 11 条; 中途用户说一句。
- * tier: unit。
- */
-
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +13,6 @@ vi.mock('../../ownerScopedStorage', () => ({
 vi.mock('../../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
-// 只测飞书(原本只认绑定用户, 不走升级整理), 不碰任务记录。
 vi.mock('../chatSources', () => ({ imChatSource: () => null, locallyUsedImChats: async () => [] }));
 
 const { createPersonalGuestGate, __testing } = await import('../guestGate');
@@ -66,9 +56,7 @@ describe('personal guest gate', () => {
     for (let i = 1; i <= 10; i += 1) expect(await gate.admit(event(false), notify)).toBe(true);
     expect(notify).toHaveBeenCalledExactlyOnceWith('paused-notice');
     expect(readImChatSettings('feishu', 'cli_bot', 'oc_g1')?.membersPaused).toBe(true);
-    // 暂停存在设置里: 换一个门(重启)也照样不回答。
     expect(await createPersonalGuestGate('feishu', () => 'x').admit(event(false), notify)).toBe(false);
-    // 别的群不受影响(没勾的照旧不回答, 计数也不串)。
     expect(await gate.admit(event(false, 'oc_other'), notify)).toBe(false);
 
     gate.ownerSpoke(event(true));

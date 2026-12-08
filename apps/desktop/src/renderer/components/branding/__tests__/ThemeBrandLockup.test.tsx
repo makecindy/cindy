@@ -3,8 +3,6 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-// Chromium has AnimationEvent; without it React DOM listens for the webkit
-// alias and never sees the standard `animationend`. Defined before React loads.
 vi.hoisted(() => {
   if (!('AnimationEvent' in globalThis)) Object.assign(globalThis, { AnimationEvent: class AnimationEvent extends Event {} });
 });
@@ -104,8 +102,6 @@ describe('ThemeBrandLockup', () => {
     );
   });
 
-  // A package signature replaces the logo with the same vector the startup
-  // stage writes; the new-chat page shows it static. Unit, real component.
   it('renders a theme signature statically in place of the logo', () => {
     const theme: Theme = { id: 'signed-local', name: 'Signed', type: 'light', colors: {},
       brand: { logo: { src: 'logo.png' } }, decorations: { signature } };
@@ -118,12 +114,6 @@ describe('ThemeBrandLockup', () => {
   });
 });
 
-/**
- * Real-client regression 2026-12-04: writing ended on a timer before the last
- * pen stroke finished, cutting the final dot short. The mask must stay until
- * every stroke reports its end, and a missed animationend must not leave the
- * signature masked. Unit, jsdom, fake timers only for the fallback.
- */
 describe('ThemeSignature writing', () => {
   it('keeps writing until the last pen stroke ends, then drops the mask', () => {
     const view = render(<ThemeSignature signature={signature} write label="Cindy" />);

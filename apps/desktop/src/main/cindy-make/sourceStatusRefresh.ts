@@ -1,7 +1,6 @@
 import type { MakeSourceStatus } from '../../shared/cindyMakeDoctor.js';
 import type { CindyMakeManager } from './manager.js';
 
-/** Publish the disk summary before tool discovery, Git inspection and network lookup. */
 export function refreshCindySourceStatus(
   manager: CindyMakeManager,
   readers: {
@@ -13,7 +12,6 @@ export function refreshCindySourceStatus(
   const previous = manager.getState().source;
   return manager.refreshSourceStatus(async (publish) => {
     let summary = await readers.readSummary();
-    // Reopening Settings keeps the last known details while checking them again.
     if (
       previous?.status === 'ready' &&
       summary.status === 'ready' &&
@@ -26,7 +24,6 @@ export function refreshCindySourceStatus(
     if (!publish(summary) || summary.status !== 'ready') return summary;
 
     let local = await readers.readLocal();
-    // A previous comparison is only meaningful for the same local main commit.
     if (
       local.status === 'ready' &&
       local.path === summary.path &&

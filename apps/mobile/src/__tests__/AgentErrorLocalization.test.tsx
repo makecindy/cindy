@@ -61,8 +61,6 @@ const clickText = (text: string) => {
   expect(button).toBeTruthy(); button!.click();
 };
 
-// #10161, unit: an older history row with a bare deadline does not establish
-// whether the message was sent. Keep its generic summary on a cold task.
 it('keeps a legacy snapshot deadline in cold history generic', async () => {
   await i18n.changeLanguage('zh-CN');
   const message = 'Snapshot operation deadline exceeded';
@@ -71,8 +69,6 @@ it('keeps a legacy snapshot deadline in cold history generic', async () => {
   expect(historical.rawError).toBe(message);
 });
 
-// #14989 · unit: real live/tail components and history projection must expose the Host update cause
-// before opening details. Previous core tests only observed the hidden raw English diagnostic.
 it.each([
   { surface: 'live', startup: false }, { surface: 'tail', startup: false },
   { surface: 'live', startup: true }, { surface: 'tail', startup: true },
@@ -96,8 +92,6 @@ it.each([
   expect(normalizeRemoteMessages([errorRow])[0]!.body).toBe(copy);
 });
 
-// #10854, unit: live and persisted mobile errors share the known-reason copy;
-// the host cause stays available to diagnosis instead of becoming a false claim.
 it.each(['live', 'tail'] as const)('keeps silent-stop %s copy neutral and preserves diagnosis', async surface => {
   await i18n.changeLanguage('en');
   const message = '检测到空响应，自动续跑已暂停。自动续跑请求未派发。\nsilentStopFailureCause=dispatch-not-accepted';
@@ -116,8 +110,6 @@ it.each(['live', 'tail'] as const)('keeps silent-stop %s copy neutral and preser
   expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ details: message, reason }));
 });
 
-// Unit · a reconnect deadline can precede any assistant output. Live and restored
-// errors must offer continuation, and an accepted automatic attempt owns the tail.
 it('offers continuation for a reconnect stall until automatic recovery takes over', async () => {
   await i18n.changeLanguage('en');
   const reason = 'codex_reconnect_stalled';
@@ -144,7 +136,6 @@ it('offers continuation for a reconnect stall until automatic recovery takes ove
   })).toBeNull();
 });
 
-// 诊断入口只在展开详情后出现；预填给新任务的提示带出错任务链接，且与详情同样脱敏。
 it('offers diagnosis after expanding details with a redacted prompt for the failed session', async () => {
   await i18n.changeLanguage('en');
   const onDiagnose = vi.fn();
@@ -222,9 +213,6 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  // An account usage limit showed only "reply failed" on the phone, so the cause was hidden
-  // behind the details toggle. Entries: history projection and the live queue section.
-  // Minimal inputs: explicit limit text; an armed wait whose upstream text is not recognizable.
   it('names an account usage limit instead of a generic reply failure', async () => {
     await i18n.changeLanguage(locale);
     const summary = i18n.t('session.tail.usageLimitReached');
@@ -239,8 +227,6 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(host.querySelector('[data-testid="queue.inline.usageLimitWait"]')).toBeTruthy();
   });
 
-  // Plugin-engine account errors (`acp-usage-limit` / `acp-overloaded` / `acp-auth-required` and quota-reached copy)
-  // must localize across history and live surfaces instead of collapsing into replyFailed.
   it('localizes plugin-engine quota, overload and auth errors in history and live surfaces', async () => {
     await i18n.changeLanguage(locale);
     const quotaRaw =
@@ -259,9 +245,7 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(quotaByText.body).toBe(i18n.t('session.tail.usageLimitReached'));
     expect(overloaded.body).toBe(i18n.t('interaction.contextSheet.goalStatus.capacityLimited'));
     expect(authRequired.body).toBe(i18n.t('chat.subscriptionAccountError.loginRequired'));
-    // Antigravity's Google account check needs verification guidance, not "sign in again".
     expect(verification.body).toBe(i18n.t('chat.subscriptionAccountError.verificationRequired'));
-    // Google #3501 (no product license) explains the license instead of a bare "sign in again".
     expect(license.body).toBe(i18n.t('chat.subscriptionAccountError.licenseRequired'));
     await act(async () => root.render(<InlineQueueSection
       projection={{ error: quotaRaw, errorReason: 'acp-usage-limit', errorRetryText: 'original' } as InputProjection}
@@ -286,8 +270,6 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
 
 
 describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
-  // #7356 follow-up, component: the runtime cause must reach live, tail and
-  // history summaries in the active locale, without exposing reviewer text.
   it.each([
     ['User instructions changed; retry against the latest authorization.', 'INSTRUCTIONS_CHANGED'],
     ['Plugin or task Auto authorization is no longer active.', 'AUTHORIZATION_INACTIVE'],
@@ -320,8 +302,6 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     }
     expect(retry).not.toHaveBeenCalled();
   });
-  // #10187, unit: existing code-only cases missed the guest resume refusal.
-  // Exercise the real history, tail and live queue surfaces; no queue mutation.
   it('explains guest resume rejection without offering the same failed send', async () => {
     await i18n.changeLanguage(locale);
     const error = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
@@ -352,8 +332,6 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(retry).not.toHaveBeenCalled();
     expect(clear).not.toHaveBeenCalled();
   });
-  // New member-budget refusal can be wrapped by the proxy; old cases only cover top-level codes.
-  // Minimal input is a 403 wrapper. Verify the production history projection in every locale; unit.
   it('keeps a wrapped member budget pause understandable in history and action errors', async () => {
     await i18n.changeLanguage(locale);
     const message = '403 proxy: [REMOTE_AGENT_MEMBER_BUDGET_PAUSED] technical fallback';
@@ -385,8 +363,6 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(normalized.body).toBe(i18n.t(key));
   });
 
-  // The fork action showed the raw "[IPC_ERROR] [REMOTE_AGENT_FORK_FAILED] …" string; it must use
-  // the localized remote copy, while unknown codes keep the caller's own fallback.
   it('localizes a remote fork failure in one-shot action errors', async () => {
     await i18n.changeLanguage(locale);
     expect(remoteActionErrorI18nKey('[IPC_ERROR] [REMOTE_AGENT_FORK_FAILED] the conversation could not be forked'))
@@ -411,8 +387,6 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(unclassifiedAgentErrorI18nKey('[CUSTOM_ERROR] private diagnostic')).toBe('session.tail.replyFailed');
   });
 
-  // #14699, unit: a missing expanded route has no display name. Keep a route
-  // explanation in live and restored errors instead of a provider/model error.
   it('explains a blocked selected route even when its name is unavailable', async () => {
     await i18n.changeLanguage(locale);
     const message = '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":[]}';
@@ -521,9 +495,6 @@ describe.each(SUPPORTED_LOCALES)('WeChat auto-review guidance in %s', locale => 
     expect(host.textContent).not.toContain(i18n.t(genericKey));
   });
 
-  // #10301, unit in every locale: 电脑端 Codex 已登录,但 Windows 普通权限下建不出指向
-  // 那份凭证的共享链接,宿主把稳定 reason 包在 LAZY_CREATE_FAILED 里送到手机端。文案要说清
-  // 卡点与能执行的动作 —— 未分类摘要只会叫人重新登录,而重登解决不了链接权限。
   it('explains an unreachable shared Codex login instead of an unclassified failure', async () => {
     await i18n.changeLanguage(locale);
     const error =
@@ -542,8 +513,6 @@ describe.each(SUPPORTED_LOCALES)('WeChat auto-review guidance in %s', locale => 
       onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
     expect(host.textContent).toContain(localized);
     expect(host.textContent).not.toContain(reason);
-    // 电脑上把链接权限修好就能重试：这条不是「登录失效」，历史错误提示条必须留着「重试」
-    // 按钮，用户修好权限后才有地方再试一次（#10301 review P2）。
     const state = resolveSessionTailBanner({
       messages: [row(error)], session: null, projection: { error: null, credentialSwitchWait: null },
       isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true,
@@ -558,8 +527,6 @@ describe.each(SUPPORTED_LOCALES)('WeChat auto-review guidance in %s', locale => 
   });
 });
 
-// Unit: model switching on mobile can leave a failed send at the queue head.
-// Exercise the visible banner, including its retry time and optional sign-in hint.
 it('explains a mixed subscription pool failure in the mobile queue', async () => {
   await i18n.changeLanguage('zh-CN');
   const until = Date.now() + 3_600_000;
@@ -573,7 +540,6 @@ it('explains a mixed subscription pool failure in the mobile queue', async () =>
   expect(host.textContent).not.toContain('LAZY_CREATE_FAILED');
 });
 
-// Unit regression: both live and historical mobile errors share this presenter.
 it('localizes bound-account exhaustion and old ambiguous startup errors', async () => {
   await i18n.changeLanguage('zh-CN');
   const error = 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic\nresetAtMs=1900000000000';
@@ -593,8 +559,6 @@ it('localizes bound-account exhaustion and old ambiguous startup errors', async 
     .toBe(i18n.t('chat.subscriptionAccountError.legacy'));
 });
 
-// #10187, unit: a wrapped guest resume failure has recovery guidance on both
-// surfaces, rather than repeating the same failed queue item or suggesting updates.
 it.each(['live', 'tail'] as const)('explains rejected shared history on mobile %s without unchanged retry', async surface => {
   await i18n.changeLanguage('zh-CN');
   const error = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
@@ -614,7 +578,6 @@ it.each(['live', 'tail'] as const)('explains rejected shared history on mobile %
   expect(retry).not.toHaveBeenCalled();
 });
 
-// #8706 unit: mobile live and persisted history must both choose the quota translation.
 it.each(['live', 'tail'] as const)('renders quota guidance in the mobile %s surface', async surface => {
   await i18n.changeLanguage('zh-CN');
   const message = '[AUTO_REVIEW_UNAVAILABLE_QUOTA] PRIVATE_PROVIDER_BODY';
@@ -674,7 +637,6 @@ it.each([
   }
 });
 
-// #14915 unit: remote message history and live input projection receive the original Pi error.
 it('shows certificate guidance on mobile for remote history and live errors', async () => {
   await i18n.changeLanguage('zh-CN');
   const error = 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)';

@@ -79,7 +79,6 @@ function sameExceptLevel(a: VoiceCallStatus, b: VoiceCallStatus): boolean {
   );
 }
 
-/** Mirrors the host's call to the other windows, coalescing level-only updates. */
 function useVoiceCallPublisher() {
   const last = useRef<VoiceCallStatus | null>(null);
   const levelTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -110,7 +109,6 @@ type HostedCallProps = {
   onStatus(status: VoiceCallStatus): void;
 };
 
-/** Reads task state from the shared store, because the task page may not be mounted. */
 function HostedVoiceCall({
   bot,
   sessionId,
@@ -146,12 +144,9 @@ function HostedVoiceCall({
     light.pendingInputHandoff ||
     binding.attached || binding.unavailable ||
     isQueueEffectivelyPaused(light) ||
-    // Page-local reasons stay part of the live state, so Resume cannot outrun them.
     pageBlocked,
   );
   const questionAsked = light.pendingAskUser !== null;
-  // Only a card visible in this window can take a voice answer; a settings
-  // drawer or another window covering it does not count.
   const questionVisible = !!slot?.questionBridge;
   const questionElsewhere = questionAsked && !questionVisible;
   useEffect(() => {
@@ -175,7 +170,6 @@ function HostedVoiceCall({
       questionPending={questionAsked && questionVisible}
       questionElsewhere={questionElsewhere}
       questionBridge={slot?.questionBridge}
-      // Calls hand work over through submitTurn, which tracks its own activity.
       taskBusy={false}
       onSend={async () => false}
       onClose={onClose}
@@ -202,10 +196,6 @@ function HostedVoiceCall({
 
 type Hosted = { bot: VoiceCallBot; sessionId: string; phase: 'mounting' | 'open' | 'closing' };
 
-/**
- * The one live call of this app. It stays mounted across every route, so moving between
- * tasks, pages and windows only changes where the toolbar is drawn.
- */
 export function GlobalVoiceCallHost() {
   const [hosted, setHosted] = useState<Hosted | null>(null);
   const hostedRef = useRef(hosted);
@@ -220,9 +210,7 @@ export function GlobalVoiceCallHost() {
     (command: VoiceCallCommand): boolean => {
       const current = hostedRef.current;
       if (command.type === 'start') {
-        // The call in progress keeps the line until the user ends it.
         if (current && current.phase !== 'closing') return false;
-        // Reserve before React renders, so a second batched start sees this one.
         const next: Hosted = { bot: command.bot, sessionId: command.sessionId, phase: 'mounting' };
         hostedRef.current = next;
         setHosted(next);
@@ -244,7 +232,6 @@ export function GlobalVoiceCallHost() {
   useEffect(() => {
     const dispose = installVoiceCallHost(handleCommand);
     const removeCommands = window.electronAPI.voiceConversation.onCallCommand?.(handleCommand);
-    // Only now can Main hand this window a start without it being dropped.
     window.electronAPI.voiceConversation.publishCallStatus?.({ ready: true });
     return () => {
       removeCommands?.();
@@ -255,7 +242,6 @@ export function GlobalVoiceCallHost() {
   }, [handleCommand, publishRemote]);
   const phase = hosted?.phase;
   useEffect(() => {
-    // Mount collapsed first, so the toolbar plays its normal entrance.
     if (phase === 'mounting') setHosted((value) => (value ? { ...value, phase: 'open' } : value));
     if (phase !== 'closing') return;
     const timer = setTimeout(() => {
@@ -285,7 +271,6 @@ export function GlobalVoiceCallHost() {
   ) : null;
 }
 
-/** A window without the call's capture draws the same toolbar and forwards its operations. */
 export function RemoteVoiceCallSurface() {
   const navigate = useNavigate();
   const status = useVoiceCallStatus();
@@ -338,11 +323,6 @@ export function RemoteVoiceCallSurface() {
 
 const FLOATING_TRANSITION_CLEAR_MS = 260;
 
-/**
- * Out-of-flow, draggable window overlay where the voice toolbar renders while its own task
- * is not on screen. Because it is fixed-positioned outside document flow, entering Settings
- * or switching routes never shifts page layout or the Settings back button.
- */
 export function VoiceCallFloatingSlot() {
   const summary = useVoiceCallSummary();
   const slot = useVoiceCallSlot(summary.sessionId);
@@ -359,7 +339,6 @@ export function VoiceCallFloatingSlot() {
   const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clickResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Reset custom drag offset whenever a call ends or a new session call starts.
   useEffect(() => {
     customPositionRef.current = null;
   }, [summary.sessionId]);
@@ -473,7 +452,6 @@ export function VoiceCallFloatingSlot() {
         try {
           if (node.hasPointerCapture?.(pointerId)) node.releasePointerCapture(pointerId);
         } catch {
-          // Ignore environments without active pointer capture.
         }
         clearClickResetTimer();
         clickResetTimerRef.current = setTimeout(() => {
@@ -500,7 +478,6 @@ export function VoiceCallFloatingSlot() {
         try {
           node.setPointerCapture?.(pointerId);
         } catch {
-          // Ignore synthetic pointer events in tests or unsupported environments.
         }
         notifyFloatingVoiceDragStart();
       }
@@ -623,7 +600,6 @@ export function VoiceCallFloatingSlot() {
   );
 }
 
-/** Marks this task page's composer as the place to draw the call of its task. */
 export function VoiceCallComposerSlot({
   sessionId,
   questionBridge,

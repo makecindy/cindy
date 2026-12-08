@@ -51,9 +51,6 @@ describe('native history transfer', () => {
     expect(h.restore).not.toHaveBeenCalled();
   });
 
-  // Unit: the live export must verify a completed Pi reply and its exact prefix.
-  // Offline restore (2026-11-18) needs an immutable snapshot even if the writer has
-  // already appended the next user entry. The closed-source tests cannot catch this.
   it('negotiates only the verified tail and refuses a Pi file that started the next turn', async () => {
     const h = setup();
     const first = '{"type":"session"}\n';

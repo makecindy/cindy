@@ -21,9 +21,7 @@ export interface BotRemoteSettingsDeps {
   lifecycle(botId: string, operation: 'restart' | 'delete' | 'resume', confirmName: string | undefined, guard: () => Promise<void>): Promise<{ warnings?: string[] }>;
   skills(botId: string): Promise<Array<{ slug: string; name: string; description: string; updatedAt: string | number }>>;
   directHistory?(botId: string): Promise<string>;
-  /** This computer's model groups, offered in the model picker of the controller (model-groups.md §6.2). */
   modelGroups?(): ModelGroupsConfig;
-  /** Fill a chosen group's saved model with its current pick before saving. */
   fillModelGroups?(chain: BotModelRoute[]): Promise<BotModelRoute[]>;
   now?: () => number;
 }
@@ -56,21 +54,16 @@ const copy = {
   deleted: text('Buddy deleted', '伙伴已删除', '夥伴已刪除', '仲間を削除しました', '동반자를 삭제했습니다', {"es":"Amigo eliminado","fr":"Ami supprimé","de":"Freund gelöscht","pt-PT":"Amigo eliminado","pt-BR":"Amigo excluído","id":"Buddy dihapus","zh-Hant-x-lzh":"同伴已刪","zh-Hans-x-lzh":"同伴已删"}),
   warning: text('Operation completed with cleanup warnings. Check this buddy on your computer.', '操作已完成，但清理有待检查。请在电脑上检查此伙伴。', '操作已完成，但清理有待檢查。請在電腦上檢查此夥伴。', '操作は完了しましたが、クリーンアップの確認が必要です。パソコンでこの仲間を確認してください。', '작업은 완료되었지만 정리 내용을 확인해야 합니다. 컴퓨터에서 이 동반자를 확인하세요.', {"es":"Operación completada con advertencias de limpieza. Revisa este amigo en tu equipo.","fr":"Opération terminée avec des avertissements de nettoyage. Vérifiez cet ami sur votre ordinateur.","de":"Vorgang mit Warnungen bei der Bereinigung abgeschlossen. Überprüfe diesen Freund auf deinem Computer.","pt-PT":"Operação concluída com avisos de limpeza. Verifique este amigo no seu computador.","pt-BR":"Operação concluída com avisos de limpeza. Verifique este amigo no seu computador.","id":"Operasi selesai dengan peringatan pembersihan. Periksa buddy ini di komputer kamu.","zh-Hant-x-lzh":"操作已畢，然清理尚待察驗。請於機上察此同伴。","zh-Hans-x-lzh":"操作已毕，然清理尚待察验。请于机上察此同伴。"}),
 };
-// Name/avatar changes do not advance the runtime version. Include settings facts,
-// while excluding chat activity so an arriving reply cannot invalidate a settings draft.
 const settingsRevision = ({ source, ...settings }: Settings) => createHash('sha256').update(JSON.stringify([
   source.currentVersion, source.name, source.description, source.avatar, source.status, settings,
 ])).digest('hex');
 
-/** Bounded, expiring, owner/controller/version-bound opaque actions. No raw IPC or filesystem grants. */
 export function createBoundBotResourceActions(
   deps: Pick<BotRemoteSettingsDeps, 'owner' | 'assertOwner' | 'now'>,
   submitting = new Set<string>(),
 ) {
   const now = deps.now ?? Date.now;
   const bound = new Map<string, BoundGrant>();
-  /** All module-specific actions use this same opaque admission boundary.
-   * The fixed inner action ids are display semantics only, never public mutation authority. */
   const bind = (context: RemoteResourceHostContext, resource: RemoteResource,
     check: BoundGrant['check'], run: BoundGrant['run']) => {
     const owner = deps.owner();
@@ -125,8 +118,6 @@ export function botDeleteAction(id: string) {
     fields: [{ id: 'confirmName', label: copy.name, kind: 'text', required: true }] } satisfies RemoteActionDescriptor;
 }
 
-// Keep the trusted receipt identity in this process. The response carries only
-// static copy and a collection refresh, so it can outlive the deleted resource.
 const botDeletionReceipts = new WeakMap<object, string>();
 
 export function botDeleteResponse(botId: string, cleanupPending: boolean): RemoteActionInvokeResponse {
@@ -177,14 +168,11 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
     const resource = botRemoteResourceFromSource(source);
     resource.revision = settingsRevision(settings);
     const actions: RemoteActionDescriptor[] = [];
-    // Older controllers ignore the extra field and keep showing the saved model of a group entry.
     const modelGroupsData = () => {
       const groups = deps.modelGroups?.();
       return groups?.routes.length ? { modelGroups: groups } : {};
     };
     const form = (operation: Operation, fields: RemoteActionDescriptor['fields'], values: Record<string, unknown>) => {
-      // A file-imported personality can exceed the portable editor's limit. Never expose a
-      // truncated draft as editable: retaining the original is more important than a save button.
       if (Object.values(values).some(value => typeof value === 'string' && value.length > 12_000)) {
         return { id: operation, primitive: 'markdown', title: copy[operation], fallbackMarkdown: Object.values(values).filter(value => typeof value === 'string').join('\n\n').slice(0, 60_000) };
       }
@@ -203,11 +191,9 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       form('models', [{ id: 'followsDefault', label: copy.followsDefault, kind: 'toggle' }, { id: 'modelChain', label: copy.models, kind: 'multiline' }],
         { followsDefault: settings.followsDefault, modelChain: serializeModelRoutes(settings.modelChain) }),
       ...(settings.projectMode ? [] : [{ id: 'connections', primitive: 'markdown' as const, fallbackMarkdown: [...settings.skills, ...settings.connections, ...settings.toolsets].join('\n') }]),
-      // The teammate project's automations (`settings:<id>/automations`), as on the desktop settings page.
       ...(settings.projectMode ? [{ id: 'automations', primitive: 'list', fallbackMarkdown: '',
         data: { entries: [{ id: 'automations', title: automationsTitle, resourceId: `settings:${source.id}/automations` }] } }] : []),
     ];
-    // A failed shelf read must not turn into an empty shelf or prevent profile recovery.
     try {
       const skills = await deps.skills(botId);
       deps.assertOwner(owner);
@@ -285,8 +271,6 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
         chain = submitted;
         if (deps.fillModelGroups) { chain = await deps.fillModelGroups(chain); deps.assertOwner(grant.owner); }
       }
-      // The retired task model fields (`taskFollowsPrimary`, `taskModel`) of an older controller are
-      // accepted and ignored; sent alone they change nothing and are refused as an empty change.
       const acceptsModelSelection = 'followsDefault' in input || 'modelChain' in input;
       patch = acceptsModelSelection ? {
         capabilities: { modelChainOverride: followsDefault ? null : chain, modelOverride: null },
@@ -298,7 +282,6 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       if (!['ask', 'auto', 'trusted'].includes(String(input.permissions))) throwIpcError('INVALID_PARAMS', 'Invalid permissions');
       patch = { capabilities: { permissions: input.permissions } };
     }
-    // Consume before any side effect: ambiguous responses must be reconciled by a new read, never replayed.
     if (grants.get(request.actionId) !== grant)
       throwIpcError('PRECONDITION_FAILED', 'Action already submitted; refresh buddy settings');
     grants.delete(request.actionId);

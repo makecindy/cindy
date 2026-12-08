@@ -1,19 +1,6 @@
 import { useMemo, useRef } from 'react';
 import type { GestureResponderEvent } from 'react-native';
 
-/**
- * 听写期间「点输入区 = 想打字 → 停止听写」只认真正的轻点。
- *
- * 听写时用户常会边说边划动屏幕翻看对话,手指落点经常就在(随文字长高的)输入区上。
- * 按下即停会把这种划动误判成「想打字」,听写说到一半就被掐断。因此改为松手才停,
- * 且这次触摸里手指明显移动过就视为划动、不停止。
- *
- * 划动判定跟随原始触摸(touchstart → touchend / touchcancel),不跟 onPressIn:
- * 手指移出按压区再移回会再次派发 onPressIn,按它重置会把划动误当轻点。
- * 触摸结束时延后一拍清掉状态:正常松手的 onPress 与 touchend 在同一次事件分发里
- * 先到,仍能读到划动标记;手势被滚动或系统接走时不会再有 onPress,清掉后
- * 之后的无障碍激活(TalkBack 只派发 onPress、没有触摸)不会读到上次的残留。
- */
 export const VOICE_DRAFT_TAP_MAX_DRIFT_PT = 10;
 
 export interface VoiceDraftTapTracker {
@@ -75,7 +62,6 @@ export function useVoiceDraftTapToStop(onTap: () => void): VoiceDraftTapHandlers
     const tracker = createVoiceDraftTapTracker(() => onTapRef.current());
     return {
       onTouchStart: (event) => {
-        // 追加的手指不重新起算这次触摸。
         if ((event.nativeEvent.touches?.length ?? 1) > 1) return;
         tracker.touchStart(event.nativeEvent.pageX, event.nativeEvent.pageY);
       },

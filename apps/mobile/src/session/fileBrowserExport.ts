@@ -1,7 +1,3 @@
-/**
- * 浏览页与预览页共用文件读取接口，转换为分享/下载地址。
- * 完整文件由共用读取层优先返回本地缓存、后台复验；流式地址保留独立有效期。
- */
 import { i18n } from "@/i18n";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import {
@@ -14,16 +10,13 @@ import { errorText } from "@/debug/fileDiagnostics";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 
 export interface ExportRemoteFileDeps {
-  /** Retained preview URLs must not reuse short-lived full-file peer results. */
   stream?: boolean;
   maker: Pick<MobileMakerTransport, "fileBrowser">;
   deviceId: string;
   openLink: (deviceId: string) => Promise<unknown>;
   presignGet: (ossKey: string) => Promise<MobileRemoteMediaPresignResult>;
   deleteOssObject?: (key: string) => void;
-  /** 取消信号(如页面卸载)，转成文件读取接口的 AbortSignal。 */
   isCancelled?: () => boolean;
-  /** 电脑上传到云存储期间的真实字节进度(缓存命中与直连不回调)。 */
   onProgress?: (uploaded: number, total: number) => void;
 }
 

@@ -1,21 +1,3 @@
-/**
- * macOS 原生应用菜单的四语标签。
- *
- * 单独成模块是为了**能被术语门禁扫到**。它和 i18next 的 locale JSON 一样是用户可见
- * 文案,但不走 i18next,check-i18n-glossary.mjs 只读 locale JSON 扫不到它——引入术语表
- * 时这里就漏掉了「议题」(Issue 的禁用译法)和三处 ASCII 省略号,而这是 macOS 上一直
- * 挂在屏幕顶端的菜单栏。
- *
- * 覆盖它的是 __tests__/applicationMenuLabels.test.ts,与 mobile 影子 catalog 同一套路子:
- * vitest 直接 import 运行时对象,复用 scripts/shared/glossary-rules.mjs 的判定。
- * 之所以要抽出来,是因为原先它嵌在 bootstrap-electron.ts 里,测试一 import 就会拉起
- * 整个 Electron 主进程模块。
- *
- * `installCli*` 一组里的 `{{cmd}}` 是**命令名占位符**,由调用侧按本构建 edition 品牌
- * 替换(global/cn → `cindy`,dev → `cindydev`,见 installCliCommand.ts 的
- * CLI_COMMAND_NAME);`{{path}}` 替换为 symlink 安装路径。文案里的 “Cindy” 指产品/应用
- * 本身,不随命令名变化,故保留。
- */
 import type { SupportedLocale } from '../shared/locale.js';
 
 export type ApplicationMenuLocale = SupportedLocale;

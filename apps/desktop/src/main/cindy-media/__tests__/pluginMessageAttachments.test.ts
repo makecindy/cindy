@@ -15,7 +15,6 @@ vi.mock('../blobStore.desktop.js', () => ({
   resolveSafe: (url: string) => ({ absPath: `/media/${url.slice('cindy-media://blobs/'.length)}` }),
 }));
 vi.mock('../ingest.js', () => ({ ingestMedia: state.ingest }));
-// The IM file tree, rooted in a temporary folder: staging, then the task's own folder.
 vi.mock('../../im/shared/inboundFileStaging.js', async () => {
   const { default: nodeFs } = await import('node:fs');
   const { default: nodePath } = await import('node:path');
@@ -44,7 +43,6 @@ const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const base64 = bytes.toString('base64');
 const hash = createHash('sha256').update(bytes).digest('hex');
 const url = `cindy-media://blobs/${hash}.png`;
-// Minimal ISO BMFF header: ftyp isom/mp41 → video/mp4.
 const video = Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypisom'), 0, 0, 2, 0, ...Buffer.from('isommp41')]);
 const document = Buffer.from('%PDF-1.7 quarterly report');
 const withImages = <T>(deliver: (files: AgentInputSerializedFile[]) => Promise<T>) =>
@@ -63,7 +61,6 @@ afterEach(() => {
 });
 
 describe('plugin message attachment delivery', () => {
-  // Production boundary: withParsedPluginMessageAttachments. No URL/path reads or caller MIME trust.
   it.each([
     [{ url }], [{ path: '/private/window.png', base64 }], [{ base64, mimeType: 'image/png' }],
     [{ base64: 'not image===' }], [{ base64: 'AB==' }],
@@ -89,8 +86,6 @@ describe('plugin message attachment delivery', () => {
     expect(result).toBe('persisted');
     expect(state.ingest).toHaveBeenCalledWith(expect.objectContaining({ refs: [], isCache: false }), state.owner.client.drizzle);
   });
-  // Like Cindy's IM channels: media enters cindy-media, other bytes are files in the task folder,
-  // and model-only references stay reclaimable (media cache, staging files).
   it('routes video and documents like IM inbound attachments, keeping context reclaimable', async () => {
     state.root = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-attachments-'));
     state.ingest.mockImplementation(async (input: { buffer: Buffer; mimeType: string }) => ingested(input));
@@ -129,7 +124,6 @@ describe('plugin message attachment delivery', () => {
     const deliver = vi.fn(async () => { throw new Error(code); });
     await expect(withImages(deliver)).rejects.toThrow(code);
     expect(deliver).toHaveBeenCalledOnce();
-    // Any adopted queue/message is protected by the existing queue and chat ref owners.
     expect(collectPluginAttachmentPayloadTexts()).toEqual([]);
   });
   it('rejects a stale owner after ingestion and never submits to the new account', async () => {
@@ -150,12 +144,10 @@ describe('plugin message attachment delivery', () => {
     expect(await withImages(deliver)).toBe('accepted');
     expect(deliver).toHaveBeenCalledOnce();
   });
-  // Hold the real production boundary before receipt admission, without importing or sending.
   it('bounds aggregate decoding before allocation and releases successful and failed requests', async () => {
     const large = Buffer.alloc(PLUGIN_ATTACHMENT_MAX_BYTES / 2);
     bytes.copy(large);
     const encoded = large.toString('base64');
-    // Each request carries the whole per-send budget, split across shown and context attachments.
     const value = [{ base64: encoded }];
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });

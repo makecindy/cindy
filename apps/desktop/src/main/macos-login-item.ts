@@ -28,8 +28,6 @@ export function createMacLoginItemSettings(perform: Perform = performNative) {
         reject(createIpcError('INTERNAL', 'Login startup request timed out'));
       }, 3000);
 
-      // A timeout ends the UI wait. Keep ownership of the underlying request
-      // until smd replies so repeated focus events cannot exhaust native threads.
       Promise.resolve().then(() => perform(operation)).then((status) => {
         if (!['enabled', 'requires-approval', 'not-registered'].includes(status)) {
           throwIpcError('INTERNAL', 'Unable to read login startup settings');

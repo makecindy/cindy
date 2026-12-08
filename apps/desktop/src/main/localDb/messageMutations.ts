@@ -3,7 +3,6 @@ import type { DbClient } from './client/DbClient.js';
 import { messages, sessions } from './schema.js';
 import { safeStringify, serializePersistedAgentMeta } from './mapper.js';
 
-/** Owner is captured by the caller. Do not reacquire a database after an await. */
 export async function writeMessageContentRow(
   client: DbClient,
   sessionId: string,
@@ -30,7 +29,6 @@ export async function writeMessageContentRow(
         ),
       );
   } else await client.tx('message.updateContent', { sessionId, clientId, content: serialized }, undefined, assertCommit);
-  // Do not send an MB-sized tool result through the worker twice.
   const [row] = await db
     .select({
       id: messages.id,
@@ -49,7 +47,6 @@ export async function writeMessageContentRow(
   return row ? { ...row, content: serialized } : undefined;
 }
 
-/** Mark only the original visible input and preserve concurrent unrelated metadata. */
 export async function markOversizedInputSkippedRow(
   client: DbClient,
   sessionId: string,
@@ -78,7 +75,6 @@ export async function markOversizedInputSkippedRow(
   return row;
 }
 
-/** Exact publication rollback: a late correction cannot remove a replacement row. */
 export async function rollbackAssistantMessageRow(
   client: DbClient,
   sessionId: string,
@@ -150,10 +146,8 @@ export async function patchMessageAgentMetaWithResultRow(
     .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
     .limit(1);
   if (rows.length === 0) return null;
-  // 损坏的 JSON 以 {} 为底重建(补丁字段仍写入,旧字段无法挽救)。
   const previous = parseAgentMetaRecord(rows[0].agentMeta) ?? {};
   const next = { ...previous, ...patch };
-  // Keep the read and write on the same owner even if login changes across await.
   await db
     .update(messages)
     .set({ agentMeta: serializePersistedAgentMeta(next) })

@@ -19,7 +19,6 @@ import {
 } from '../../shared/pluginEngines.js';
 import { GHOST_REMOTE_AGENT_MODELS } from './ghostAgentModels.js';
 
-/** Read the exact execution location; an unavailable remote source never borrows local models. */
 export async function readPluginModelRouteCatalog(
   route: { agentDeviceId?: string },
   sources: {
@@ -35,8 +34,6 @@ export async function readPluginModelRouteCatalog(
   return { views: await sources.local(), agents: sources.localAgents() };
 }
 
-// The host supplies a live reader without making the plugin module load Maker.
-// Read on confirmation, so an account reset or disabled engine is reflected.
 let agentProvider: () => readonly string[] = () => [];
 export function setPluginModelPickerAgentProvider(provider: () => readonly string[]): void {
   agentProvider = provider;
@@ -53,10 +50,6 @@ export function getPluginModelPickerPluginEngines(): readonly PluginEngineView[]
   return pluginEnginesProvider();
 }
 
-/**
- * 选择器只发给用户看得见的应用窗口:优先当前聚焦的那个。预热的隐藏窗口也是应用窗口,
- * 发给它们时选择器看不见,插件只能等到超时(表现为「点了没反应」)。
- */
 export function chooseModelPickerWindow<W>(
   focused: W | null,
   all: readonly W[],
@@ -73,12 +66,6 @@ export function setPluginRouteAgentStatusProvider(provider: AgentBinaryStatus): 
   agentBinaryStatus = provider;
 }
 
-/**
- * A plugin may route to another Harness. If that Harness is not installed the send gate would stop the
- * message with a dialog, so the route must fall back instead. Only a definite "missing" counts: when the
- * check itself fails, the send gate still has the final say. Local Claude Code ships with the app;
- * a remote route must query its own execution source and never use the plugin computer's status.
- */
 export async function isPluginRouteHarnessInstalled(
   agent: string,
   agentDeviceId?: string,
@@ -97,16 +84,13 @@ export async function isPluginRouteHarnessInstalled(
 
 export interface PluginModelPickerTarget {
   id: string | number;
-  /** Captured from this controller's page-open declaration; absent means a legacy picker. */
   supportsRemoteRoutes?: boolean;
-  /** Local page picker requested an explicit clear/reset option (never enabled on remote targets). */
   allowClear?: boolean;
   isCurrent?(): boolean;
   send(request: PluginModelPickerRequest, cancel: () => void): boolean;
   dismiss(requestId: string): void;
 }
 
-/** Recheck an exact plugin-engine (`acp`) route against the offered engines of that computer. */
 export function isPluginEngineModelRouteAvailable(
   route: PluginModelPickerRoute,
   engines: readonly PluginEngineView[],
@@ -131,7 +115,6 @@ export function isPluginEngineModelRouteAvailable(
   return true;
 }
 
-/** Recheck the exact route without discovery, credential claims or inference. */
 export function isPluginModelPickerRouteAvailable(
   route: PluginModelPickerRoute,
   views: ProviderView[],
@@ -157,10 +140,6 @@ export function isPluginModelPickerRouteAvailable(
   );
 }
 
-/**
- * 卡内模型下拉框选中的模型当前是否可用:本机的按本机目录;带运行位置(另一台电脑或分享来的供应商)的,
- * 那个位置必须是现在可选的,模型也必须在那里允许远程调用的目录里。执行时那台电脑还会再校验一次。
- */
 export async function isGhostCardModelRouteAvailable(
   route: PluginModelPickerRoute,
   sources: {
@@ -186,7 +165,6 @@ export async function isGhostCardModelRouteAvailable(
   if (!sources.locations || !sources.remoteViews) return false;
   const { locations } = await sources.locations();
   if (!locations.some((location) => location.agentDeviceId === agentDeviceId)) return false;
-  // 远程位置上的引擎是否就绪由那里的目录决定,这里不按本机安装情况过滤。
   return isPluginModelPickerRouteAvailable(base, await sources.remoteViews(agentDeviceId), GHOST_REMOTE_AGENT_MODELS);
 }
 
@@ -197,7 +175,6 @@ interface Pending {
   finish(result: PluginModelPickerResult): void;
 }
 
-/** One Host-owned picker, bound to its originating installation, page and answering window. */
 export class GhostModelPicker {
   private pending?: Pending;
 
@@ -248,8 +225,6 @@ export class GhostModelPicker {
     )
       return fail('INVALID_REQUEST', 'Invalid model picker options');
     if (this.pending) return fail('BUSY', 'A model picker is already open');
-    // Selection is UI, not inference. The active-request guard prevents overlapping pickers;
-    // closing one must not impose a cooldown on the next user interaction.
     const now = this.deps.now?.() ?? Date.now();
     let target: PluginModelPickerTarget | null;
     try {
@@ -258,8 +233,6 @@ export class GhostModelPicker {
       target = null;
     }
     if (!target) return fail('UNAVAILABLE', 'No active Host page is available');
-    // A legacy controller reconstructs a source-less answer from initial. A local namesake
-    // would then pass availability, so do not deliver the remote initial to that controller.
     if ((options.initial as PluginModelPickerRoute | undefined)?.agentDeviceId && target.supportsRemoteRoutes !== true)
       return fail('UNAVAILABLE', 'Update Cindy on the controller to edit a remote model selection');
     const requestCurrent = () => current() && (target.isCurrent?.() ?? true);
@@ -282,7 +255,6 @@ export class GhostModelPicker {
         try {
           target.dismiss(request.requestId);
         } catch {
-          /* The page may already have closed. */
         }
         resolve(result);
       };
@@ -337,7 +309,6 @@ export class GhostModelPicker {
     try {
       available = await this.deps.available(selection);
     } catch {
-      /* Keep the picker open for retry. */
     }
     if (this.pending !== pending) return { handled: false, accepted: false };
     if (!pending.current()) {

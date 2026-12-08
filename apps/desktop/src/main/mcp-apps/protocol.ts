@@ -9,12 +9,9 @@ import type { McpAppRecord } from '../../shared/mcpApps.js';
 
 export const MCP_APPS_EXTENSION = 'io.modelcontextprotocol/ui';
 export const MCP_APPS_MAX_BYTES = 4 * 1024 * 1024;
-// Bound serialized remote results, reserving space for invoke and routing metadata.
 export const MCP_APPS_MAX_REMOTE_BYTES = MCP_APPS_MAX_BYTES - 64 * 1024;
-// Leave room for JSON-escaped history rows, initialization and input/result envelopes.
 export const MCP_APPS_MAX_CARD_BYTES = MCP_APPS_MAX_BYTES / 4;
 
-/** Bound the complete persisted card; never change the result returned to the model. */
 export function boundedAppRecord(record: McpAppRecord): McpAppRecord {
   const fits = (value: McpAppRecord) =>
     Buffer.byteLength(JSON.stringify({ mcpApp: value })) <= MCP_APPS_MAX_CARD_BYTES;
@@ -27,7 +24,6 @@ export function boundedAppRecord(record: McpAppRecord): McpAppRecord {
       content: [{ type: 'text', text: 'MCP_APP_RESULT_TOO_LARGE' }],
     },
   };
-  // Input or tool metadata can exceed the budget even after removing the result.
   if (!fits(bounded)) throw new Error('MCP_APP_CARD_TOO_LARGE');
   return bounded;
 }
@@ -100,7 +96,6 @@ export function readAppResource(
   const html = 'text' in item ? item.text : Buffer.from(item.blob, 'base64').toString('utf8');
   if (Buffer.byteLength(html) > MCP_APPS_MAX_BYTES) throw new Error('MCP_APP_RESOURCE_TOO_LARGE');
   const meta = McpUiResourceMetaSchema.parse(item._meta?.ui ?? fallbackMeta ?? {});
-  // Validate before any document is supplied to a renderer.
   appCsp(meta);
   return { html, meta, hostFullscreenButton: item._meta?.['cindy/host-fullscreen-button'] !== false };
 }

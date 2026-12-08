@@ -1,14 +1,3 @@
-/**
- * localFileProtocolDoubleDecode.test.ts
- * ---------------------------------------------------------------------------
- * Regression: the xdt-file:// handler used to call decodeURIComponent() on a
- * value already decoded by URLSearchParams.get(), which threw URIError → 500
- * for any filename containing a literal `%` (e.g. "100% done.png").
- *
- * Mirrors the test setup of audioFileProtocolRange.test.ts (electron + fs
- * mocked, handler captured from protocol.handle).
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'node:stream';
 
@@ -22,17 +11,11 @@ vi.mock('electron', () => ({
 
 vi.mock('node:fs/promises', () => ({
   stat: vi.fn(),
-  // Sandbox realpath (identity): /tmp targets aren't inside any sensitive
-  // root, so confinement is a no-op and the % / double-decode behavior under
-  // test is unchanged.
   realpath: vi.fn(async (p: string) => p),
 }));
 
-// handler 的 body 走 node:fs createReadStream 流式(不再 readFile 整读)。
 vi.mock('node:fs', () => ({
   createReadStream: vi.fn(() => Readable.from([Buffer.from('FAKE_PNG')])),
-  // buildSensitiveMediaBlocklist realpath's existing roots; identity keeps the
-  // roots verbatim without touching a real filesystem.
   realpathSync: { native: (p: string) => p },
 }));
 
@@ -53,9 +36,6 @@ function makeRequest(url: string): Request {
   return new Request(url);
 }
 
-// path.resolve / path.normalize agree only on platform-native absolute paths,
-// and the handler enforces that equality. Use a Windows-style path on win32
-// and a POSIX path elsewhere so the test isn't tripped by that check.
 const ABS_DIR = process.platform === 'win32' ? 'C:\\tmp\\' : '/tmp/';
 function urlFor(filename: string): string {
   return `xdt-file://local/?path=${encodeURIComponent(ABS_DIR + filename)}`;
@@ -67,9 +47,6 @@ describe('localFileProtocol — no double-decode regression', () => {
   });
 
   it('serves filename containing a literal % as 200 (not 500)', async () => {
-    // URLSearchParams.get already percent-decodes; a second
-    // decodeURIComponent on "100% done.png" sees `% d` as an invalid escape
-    // and throws URIError, which used to surface as 500.
     (fs.stat as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
       isFile: () => true,
       size: 8,

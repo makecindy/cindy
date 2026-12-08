@@ -128,8 +128,6 @@ describe('Chat Server cloud companions', () => {
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.restoreAllMocks(); });
 
-  // PR #7242, unit: production transcript paging must reuse a scan, but still
-  // observe delta edits, reset and revoked access. Existing room tests bypassed this injection.
   it('reuses a checked transcript for older pages and revalidates changes before reusing it', async () => {
     claimed = true;
     const scans = vi.spyOn(chatRoom, 'readAllRoomMessages');
@@ -206,9 +204,6 @@ describe('Chat Server cloud companions', () => {
     expect(calls('/executions/claim')).toHaveLength(0);
   });
 
-  // PR #7919 / chat-work-polling.md: the fallback-avatar branch must honor the same
-  // background gate as ordinary profile writes. Existing avatar tests only covered success.
-  // Unit: two renamed fallback profiles; the first restriction must stop the second HTTP write.
   it.each([401, 429])('stops fallback profile writes after a background %s', async status => {
     const other = '20000000-0000-4000-8000-000000000002';
     home = 'desk-1'; claimed = true;
@@ -269,7 +264,7 @@ describe('Chat Server cloud companions', () => {
       return respond(route, method, body);
     });
     await vi.advanceTimersByTimeAsync(2000);
-    expect(calls('/preferences', 'GET')).toHaveLength(2); // both sent before the restriction arrived
+    expect(calls('/preferences', 'GET')).toHaveLength(2);
     finish({ body: [] }); await vi.advanceTimersByTimeAsync(0);
     expect(calls('/preferences', 'POST')).toHaveLength(0);
     expect(calls('/executions/claim')).toHaveLength(0);
@@ -302,8 +297,6 @@ describe('Chat Server cloud companions', () => {
       expect(calls('/preferences', 'GET')).toHaveLength(2);
     }
     renewed = true; finish(true); await vi.advanceTimersByTimeAsync(0);
-    // Once each claim succeeds, the immediate first snapshot pass also reads upload
-    // revisions. Assert each install still replays exactly once before that extra read.
     for (const id of [botActor, other]) {
       const requests = calls('/preferences').filter(([, , , actor]) => actor === id);
       expect(requests.map(([, method]) => method)).toEqual(['GET', 'GET', 'POST', 'GET']);
@@ -315,7 +308,6 @@ describe('Chat Server cloud companions', () => {
 
   it.each(['handover', 'create', 'members', 'organizer'] as const)('lets explicit %s wait for shared renewal and finish registration', async action => {
     home = 'desk-1'; claimed = true;
-    // A hand-over requires the real, complete profile snapshot after renewal, not an empty fixture.
     const profile = { key: 'companion.profile.v1', value: { name: 'Mia', description: '', soul: '', user: '', systemPrompt: '' } };
     if (action === 'handover') host.readValues = async () => [profile];
     host.listDevices = async () => [{ deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null,
@@ -440,8 +432,6 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls(`/actors/${botActor}`, 'PATCH').length).toBeGreaterThan(0);
     expect(calls('/executions/claim')).toHaveLength(0);
-    // Registration is retried by the 60s actor refresh, not the former 5s cadence.
-    // A failed home registration must still fence claims throughout that interval.
     patch = () => { home = 'desk-1'; return { body: { id: botActor, homeDeviceId: 'desk-1' } }; };
     await vi.advanceTimersByTimeAsync(20_000);
     expect(calls('/executions/claim')).toHaveLength(0);
@@ -455,15 +445,12 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(host.homes.homeOf('local-bot')).toBe('laptop');
     expect(host.homes.isHomeHere('local-bot')).toBe(false);
-    // The local copy is demoted: hidden from the roster, no routines, no uploads.
     expect(host.homes.snapshot().demotedBotIds).toEqual(['local-bot']);
     expect(host.homes.isShadowed('local-bot')).toBe(true);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls('/executions/claim')).toHaveLength(0);
   });
 
-  // A reset skips the compacted actor.changed that announced a home move; the server only emits
-  // it for home changes. Re-read before claiming from the new head, not after the 60s refresh.
   it('re-reads companion homes before claiming after an owner event reset', async () => {
     claimed = true;
     await vi.advanceTimersByTimeAsync(2000);
@@ -481,8 +468,6 @@ describe('Chat Server cloud companions', () => {
     expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `actor:${selfId}`, after: '42' }));
   });
 
-  // #6897: the profile survives a lost/corrupt sync file and an unsuccessful bookkeeping write.
-  // Exercise real registration and the outbound actor payload, not a cached flag alone.
   it.each(['missing', 'corrupt', 'write-failed'])(
     'preserves the cloud avatar after restart with %s sync bookkeeping', async failure => {
     service.dispose();
@@ -500,7 +485,6 @@ describe('Chat Server cloud companions', () => {
     deps = { ...deps, companionCloud: host } as BotGroupChatServiceDeps;
     service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
     fixture.profiles = [{ id: 'local-bot', displayName: 'Old local copy', avatar: '🦊', status: 'active' }];
-    // Reconciliation can replace the initially read roster before publication.
     fixture.savedProfiles = [{ id: 'local-bot', displayName: 'Mia (renamed)', avatar: '🤖', status: 'active' }];
     home = 'desk-1';
     claimed = true;
@@ -511,7 +495,6 @@ describe('Chat Server cloud companions', () => {
     expect(calls(`/actors/${botActor}/profile`, 'POST').map(call => call[2])).toEqual([
       { name: 'Mia (renamed)', avatar: 'https://cdn.example/old.png', avatarSource: 'cloud' },
     ]);
-    // A deliberate portable avatar with no fallback provenance remains publishable.
     fixture.capabilitiesJson = '{}';
     fixture.handle.mockClear();
     await vi.advanceTimersByTimeAsync(65_000);
@@ -557,7 +540,6 @@ describe('Chat Server cloud companions', () => {
     deps = { ...deps, companionCloud: host } as BotGroupChatServiceDeps;
     home = 'desk-1';
     fixture.profiles = [{ id: 'local-bot', displayName: 'Mia (other install)', avatar: null, status: 'active' }];
-    // The other Cindy installation on this computer runs the companion.
     fixture.handle.mockImplementation((route, method, body) => route === '/preferences' && method === 'GET'
       ? { body: [{ key: 'companion.install.v1', value: { installationId: 'install-a', deviceId: 'desk-1' }, revision: 1 }] }
       : respond(route, method, body));
@@ -593,7 +575,6 @@ describe('Chat Server cloud companions', () => {
     patch = () => { home = 'laptop'; return { status: 409, body: { error: { code: 'HOME_DEVICE_CONFLICT', details: { homeDeviceId: 'laptop' } } } }; };
     service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
     await vi.advanceTimersByTimeAsync(2000);
-    // Hidden right away even though the list could not be saved.
     expect(host.homes.isShadowed('local-bot')).toBe(true);
     expect(writes).toContainEqual(['local-bot']);
     failing = false;
@@ -601,7 +582,6 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect(writes.length).toBeGreaterThan(attempts);
     expect(writes.at(-1)).toEqual(['local-bot']);
-    // Saved: not written again while unchanged.
     const saved = writes.length;
     await vi.advanceTimersByTimeAsync(120_000);
     expect(writes).toHaveLength(saved);
@@ -620,7 +600,6 @@ describe('Chat Server cloud companions', () => {
   it('delivers a 1:1 room message to the canonical Session and completes without content', async () => {
     await vi.advanceTimersByTimeAsync(2000);
     await vi.advanceTimersByTimeAsync(0);
-    // The server only hands 1:1 room work to a claim that declares it can run it.
     expect(calls('/executions/claim')[0]![2]).toMatchObject({ directRoomVersion: 1, accessPolicyVersion: 1, planVersion: 1 });
     expect(host.deliverToCanonical).toHaveBeenCalledWith('local-bot', 'hi\n[附件: a.png]', `chat-direct:${execution.id}:${sourceId}`, [expect.objectContaining({ name: 'a.png', url: 'cindy-media://image' })]);
     expect(deps.ensureLane).not.toHaveBeenCalled();
@@ -633,9 +612,6 @@ describe('Chat Server cloud companions', () => {
     expect(results[0]![3]).toBe(botActor);
   });
 
-  // PR #14263 / cloud-companions.md §4, unit: after the irreversible hand-off
-  // has started, a lease stop and its in-flight receipt do not change the
-  // Desktop completion payload. Existing tests only deliver without that race.
   it('preserves direct-room completion when the canonical task accepts during cancellation', async () => {
     const canonical = Promise.withResolvers<void>();
     const cancellation = Promise.withResolvers<void>();

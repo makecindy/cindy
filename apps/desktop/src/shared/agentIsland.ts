@@ -13,41 +13,24 @@ export type AgentIslandInteractionKind =
   | 'input_handoff';
 export type AgentIslandActivityLineKind = 'user' | 'assistant' | 'status' | 'tool';
 
-/**
- * Compact terminal-style preview line shown inside the expanded island card.
- */
 export interface AgentIslandActivityLine {
   id: string;
   kind: AgentIslandActivityLineKind;
   text: string;
 }
 
-/**
- * The companion a Bot Session speaks for. The island draws this identity instead
- * of the task's title, working directory and agent mark.
- */
 export interface AgentIslandCompanionSnapshot {
   name: string;
-  /** Group the member speaks in; absent for the companion's own chat. */
   groupName?: string;
-  /** BotAvatar hue family member; the island resolves it to its dark tint. */
   hue: BotAvatarHue;
-  /** Bounded JPEG thumbnail (base64) when the companion has artwork. */
   imageJpeg?: string;
-  /** Emoji, or the name's initial, painted when there is no artwork. */
   glyph: string;
   glyphIsInitial: boolean;
 }
 
-/**
- * Renderer-facing session snapshot for the macOS Agent Island overlay.
- */
 export interface AgentIslandSessionSnapshot {
-  /** Group-message UI only; never a maker task or a remotely relayed activity. */
   groupChat?: { avatars: AgentIslandCompanionSnapshot[]; mentionLabel?: string };
-  /** Opaque identity of the completed card, issued by its owning process. */
   completionToken?: string;
-  /** This completion preserves older unread state without requesting a new alert. */
   completionNotification?: 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
   sessionId: string;
@@ -73,11 +56,6 @@ export interface AgentIslandPermissionActionSnapshot {
   canAllowForSession: boolean;
 }
 
-/**
- * 轻量 per-session 活动快照——桥接给 renderer 侧栏卡片(置顶卡片/列表)用,
- * 让卡片在任务执行中显示与灵动岛同源的逐步活动 + 等待交互态。只取卡片要的字段
- * (不含 activityLines 多行,控体积)。
- */
 export interface AgentIslandSessionActivity
   extends Omit<SessionActivitySnapshot, 'phase' | 'interactionKind'> {
   completionToken?: string;
@@ -85,9 +63,7 @@ export interface AgentIslandSessionActivity
   turnInboxPolicy?: 'silent' | 'notify';
   phase: AgentIslandSessionPhase;
   interactionKind?: AgentIslandInteractionKind;
-  /** Compatibility/display alias; canonical probe field is currentActionSummary. */
   compactDetail: string;
-  /** Only marked summaries can bypass legacy Markdown recovery on another host. */
   summaryFormat?: 'plain-text';
 }
 
@@ -114,7 +90,6 @@ export type AgentIslandDisplayTarget =
   | {
       mode: 'display';
       displayId: number;
-      /** Best-effort identity used to remap Electron display ids after reboot. */
       displayName?: string;
       displayIndex?: number;
       displayInternal?: boolean;
@@ -159,7 +134,6 @@ export interface AgentIslandDisplayOption {
   };
 }
 
-/** 顺序即设置页「图标皮肤」列表的展示顺序。 */
 export const AGENT_ISLAND_MASCOT_SKINS: readonly AgentIslandMascotSkin[] = [
   'cindy',
   'blackcat',
@@ -193,11 +167,6 @@ export const AGENT_ISLAND_SOUND_OPTIONS: readonly AgentIslandSoundId[] = [
   'secret-chime',
 ] as const;
 
-/**
- * 2026-07 内置音效改用中性命名后,旧持久化设置(main settings 与 renderer
- * localStorage)里仍可能存着老 ID;normalize 时映射到新 ID,避免用户已选音效被
- * 静默重置回默认值。
- */
 const LEGACY_AGENT_ISLAND_SOUND_ID_ALIASES: Readonly<Record<string, AgentIslandSoundId>> = {
   'gameboy-startup': 'startup-chime',
   'sonic-ring': 'ring-chime',
@@ -228,7 +197,7 @@ export const DEFAULT_AGENT_ISLAND_SOUND_SETTINGS: AgentIslandSoundSettings = {
 
 export const DEFAULT_AGENT_ISLAND_MASCOT_SKIN: AgentIslandMascotSkin = 'cindy';
 export const DEFAULT_AGENT_ISLAND_DISPLAY_TARGET: AgentIslandDisplayTarget = { mode: 'all' };
-export const AGENT_ISLAND_MIN_DARWIN_MAJOR = 23; // macOS 14 Sonoma.
+export const AGENT_ISLAND_MIN_DARWIN_MAJOR = 23;
 
 export function isAgentIslandSupportedPlatform(
   platform: string | undefined,
@@ -305,7 +274,6 @@ export function isSilentAgentIslandSoundChoice(choice: AgentIslandSoundChoice): 
   return choice.type === 'builtin' && choice.id === 'none';
 }
 
-/** Whether Cindy plays an event sound for this alert kind (used to avoid double sounds on fallback OS toasts). */
 export function hasAgentIslandNotificationSound(
   settings: AgentIslandSoundSettings,
   kind: 'done' | 'needs-reply' | 'error',
@@ -374,10 +342,6 @@ export function normalizeAgentIslandDisplayTarget(raw: unknown): AgentIslandDisp
   return cloneAgentIslandDisplayTarget(DEFAULT_AGENT_ISLAND_DISPLAY_TARGET);
 }
 
-/**
- * Normalizes persisted or IPC-provided Agent Island sound settings. Unknown
- * event/sound values are ignored so older clients can safely read newer data.
- */
 export function normalizeAgentIslandSoundSettings(raw: unknown): AgentIslandSoundSettings {
   const fallback = cloneAgentIslandSoundSettings(DEFAULT_AGENT_ISLAND_SOUND_SETTINGS);
   if (typeof raw !== 'object' || raw === null) return fallback;
@@ -401,20 +365,13 @@ function fileNameFromPath(filePath: string): string {
   return parts.at(-1) ?? filePath;
 }
 
-/**
- * Vibe-style priority summary for the closed/peek pill. The session list can be
- * long; this snapshot is the single product answer for what the notch should
- * represent while compact.
- */
 export interface AgentIslandPillSnapshot {
   priorityId: string | null;
   priorityStatus: AgentIslandPillStatus;
   priorityMicroTitle: string;
   priorityCompactTitle: string;
   sessionCount: number;
-  /** Running and not waiting on the user; disjoint from `attentionCount`. */
   runningSessionCount: number;
-  /** Sessions blocked on the user (question / permission). */
   pendingInteractionCount: number;
   unreadCompletedCount: number;
   deferredRevealCount: number;
@@ -436,12 +393,6 @@ export function createEmptyAgentIslandPillSnapshot(): AgentIslandPillSnapshot {
   };
 }
 
-/**
- * User-visible strings rendered by the native macOS Agent Island helper.
- *
- * Main owns localization and sends concrete strings with every display state
- * so the Swift helper can stay renderer-agnostic.
- */
 export interface AgentIslandStrings {
   appName: string;
   markRead?: string;
@@ -460,10 +411,8 @@ export interface AgentIslandStrings {
   input: string;
   done: string;
   running: string;
-  /** `{{attempt}}` / `{{maxAttempts}}` are interpolated by the main-process reducer. */
   networkReconnecting: string;
   updatingTasks: string;
-  /** 等待交互摘要(按 interactionKind 出人话,替代过期 tool 状态行;文案与侧栏卡片 awaiting* 对齐)。 */
   awaitingPermission: string;
   awaitingQuestion: string;
   awaitingPlan: string;
@@ -514,27 +463,12 @@ export const AGENT_ISLAND_COMPACT_SIMULATED_ACTIVE_EXTRA_WIDTH = 88;
 export const AGENT_ISLAND_COMPACT_HARDWARE_IDLE_EXTRA_WIDTH = 64;
 export const AGENT_ISLAND_COMPACT_HARDWARE_ACTIVE_EXTRA_WIDTH = 64;
 export const AGENT_ISLAND_COMPACT_HARDWARE_HIDDEN_PULL_DISTANCE = 48;
-// Compact count-badge metrics, kept in sync with `PillBadge` in
-// `native/agent-island/macos-agent-island-helper.swift`. These describe the *nominal*
-// width used to reserve carrier space — the native helper computes the same nominal
-// value (it does not measure the font for layout), while the badge itself is still
-// drawn by SwiftUI with the real font. The nominal value is an upper bound of what
-// gets drawn, so reserved space is never short.
 export const AGENT_ISLAND_COMPACT_BADGE_MIN_WIDTH = 22;
 export const AGENT_ISLAND_COMPACT_BADGE_PAIR_MIN_WIDTH = 30;
 export const AGENT_ISLAND_COMPACT_BADGE_CONTENT_INSET = 2;
 export const AGENT_ISLAND_COMPACT_BADGE_TEXT_SPACING = 1;
-/** Generous upper bound for one monospaced 10pt digit (real advance is ~6pt). */
 export const AGENT_ISLAND_COMPACT_BADGE_CHAR_WIDTH_BOUND = 7;
-/**
- * Per-segment rounding slack, mirroring `PillBadge.segmentRoundingSlack` in the Swift
- * helper (`ceil(measured + 1)` per `Text`). SwiftUI lays out and rounds every `Text`
- * run separately, so the slack is added once per segment — not once per badge. Dropping
- * it would make this estimate fall below the native width and let the badge get clipped
- * again; `agentIslandCompactBadgeWidth.test.ts` guards that.
- */
 export const AGENT_ISLAND_COMPACT_BADGE_SEGMENT_ROUNDING_SLACK = 1;
-/** Upper bound of the native `hardwareNotchSideInset` beside the badge. */
 export const AGENT_ISLAND_COMPACT_HARDWARE_BADGE_RESERVED_INSET = 9;
 export const AGENT_ISLAND_MAX_EXPANDED_HEIGHT = 560;
 export const AGENT_ISLAND_SCREEN_EDGE_GUTTER = 112;
@@ -552,18 +486,9 @@ export const AGENT_ISLAND_EXPANDED_MEASURED_HEIGHT_OFFSET = 8;
 export const AGENT_ISLAND_EXPANDED_HARDWARE_NOTCH_SIDE_WIDTH = 96;
 export const AGENT_ISLAND_EXPANDED_HARDWARE_NOTCH_HORIZONTAL_PADDING = 36;
 
-/**
- * Half width of the macOS Dynamic Island at its largest (an opened Live Activity,
- * ~261pt wide, measured on macOS 27.3). It draws above our panel and passes clicks
- * through, so our island starts clear of it on those displays.
- */
 export const AGENT_ISLAND_SYSTEM_ISLAND_EXPANDED_HALF_WIDTH = 131;
 export const AGENT_ISLAND_SYSTEM_ISLAND_GAP = 12;
 
-/**
- * Default compact center on a Dynamic Island display: right of the system island,
- * far enough that an active compact island (the widest compact state) stays clear.
- */
 export function computeAgentIslandSystemIslandDefaultCenterXRatio(displayWidth: number): number {
   if (!(displayWidth > 0)) return 0.5;
   const offset = AGENT_ISLAND_SYSTEM_ISLAND_EXPANDED_HALF_WIDTH
@@ -589,15 +514,6 @@ export type AgentIslandCompactBadgeCounts = Pick<
   'attentionCount' | 'runningSessionCount' | 'sessionCount'
 >;
 
-/**
- * Text segments of the compact count badge, mirroring `PillBadge.segments` in
- * `macos-agent-island-helper.swift`:
- *
- * - only running tasks → `running`
- * - something needs attention and tasks are running → `attention · running`
- * - only attention → `attention`
- * - neither (e.g. read completions still on the island) → session count
- */
 export function getAgentIslandCompactBadgeSegments(input: AgentIslandCompactBadgeCounts): string[] {
   if (input.attentionCount > 0 && input.runningSessionCount > 0) {
     return [`${input.attentionCount}`, '·', `${input.runningSessionCount}`];
@@ -607,16 +523,6 @@ export function getAgentIslandCompactBadgeSegments(input: AgentIslandCompactBadg
   return [`${Math.max(1, input.sessionCount)}`];
 }
 
-/**
- * Upper-bound width of the compact count badge the native helper draws, mirroring
- * `PillBadge.intrinsicWidth` in `macos-agent-island-helper.swift`.
- *
- * The carrier window sizes itself from this, so the native side can only ever clamp
- * the island *down* to its own exact measurement — never get clipped for lack of room.
- * That is why the per-character advance below is deliberately generous: the real
- * monospaced 10pt advance is ~6pt, and overestimating only leaves invisible slack
- * inside the carrier's transparent inset.
- */
 export function getAgentIslandCompactBadgeWidth(input: AgentIslandCompactBadgeCounts): number {
   const segments = getAgentIslandCompactBadgeSegments(input);
   const segmentsWidth = segments.reduce(
@@ -635,44 +541,21 @@ export function getAgentIslandCompactBadgeWidth(input: AgentIslandCompactBadgeCo
   );
 }
 
-/**
- * One plan's remaining quota, projected from the menu bar quota panel (same sources, order,
- * visibility and privacy masking). Main decides the text; the helper only draws it.
- */
 export interface AgentIslandQuotaItem {
   id: string;
-  /** Complete monochrome SVG, drawn as a template image. */
   logoSvg: string;
-  /** "72%", a balance like "$12.30", or a short label when only extra credits are left. */
   text: string;
   level: 'normal' | 'warn' | 'error';
-  /** The last reading of a computer that cannot be reached now. */
   stale: boolean;
   accessibilityLabel: string;
-  /**
-   * The plan the menu bar's "lowest" status text names. When not every chip fits it keeps
-   * its place, and when not even one fits it is shown as its bare percentage.
-   */
   lowest: boolean;
-  /**
-   * What the lowest plan shows when only its bare reading fits: the menu bar's own text, which
-   * can differ from `text` (extra credits left, the menu bar says "0%"). Set on that plan only.
-   */
   compactText?: string;
-  /**
-   * Nominal upper-bound widths of the chip and of its text alone. The island never widens
-   * for quota (its width is the user's); the helper picks what fits from these, without
-   * measuring fonts.
-   */
   width: number;
   textWidth: number;
 }
 
-// Quota chip metrics, mirrored by `AgentIslandQuotaRow` in
-// `native/agent-island/macos-agent-island-helper.swift`.
 export const AGENT_ISLAND_QUOTA_LOGO_SIZE = 10;
 export const AGENT_ISLAND_QUOTA_LOGO_GAP = 3;
-/** Upper bound for one monospaced 10pt character; wide (CJK) characters take the second. */
 export const AGENT_ISLAND_QUOTA_CHAR_WIDTH_BOUND = 7;
 export const AGENT_ISLAND_QUOTA_WIDE_CHAR_WIDTH_BOUND = 11;
 export const AGENT_ISLAND_QUOTA_ROUNDING_SLACK = 1;
@@ -720,7 +603,6 @@ export function getAgentIslandDefaultContentWidth(input: {
     const baseExtra = input.hasSession
       ? AGENT_ISLAND_COMPACT_HARDWARE_ACTIVE_EXTRA_WIDTH
       : AGENT_ISLAND_COMPACT_HARDWARE_IDLE_EXTRA_WIDTH;
-    // Both notch sides are symmetric, so a wide badge costs twice its side width.
     const badgeExtra = input.hasSession && input.pillSnapshot
       ? (getAgentIslandCompactBadgeWidth(input.pillSnapshot)
         + AGENT_ISLAND_COMPACT_HARDWARE_BADGE_RESERVED_INSET) * 2
@@ -772,8 +654,6 @@ export function snapAgentIslandCompactHardwareContentWidth(input: {
     return input.clampedWidth;
   }
   const hiddenWidth = Math.min(input.maxWidth, Math.max(1, input.screenMetrics.notchWidth));
-  // hidden/basic 的分类必须锚在与徽标无关的 basic 宽度上。否则计数一变多、basic 宽度被撑大后,
-  // 用户此前停在 basic 的持久化宽度会突然落到 hidden 阈值以下,整个 compact 岛被收起。
   const baseBasicWidth = Math.min(
     input.maxWidth,
     Math.max(hiddenWidth, getAgentIslandDefaultContentWidth({
@@ -802,18 +682,12 @@ export function snapAgentIslandCompactHardwareContentWidth(input: {
   if (input.desiredWidth <= hiddenThreshold) {
     return hiddenWidth;
   }
-  // 只有落在与徽标无关的 basic 吸附位及以下的宽度才升级到当前(可能更宽的)basic。
-  // 用 basicWidth 判定会把介于两个吸附点之间的自由宽度(如旧 basic 264 与 11/12 的 306
-  // 之间的 280)一并吞掉,再被 native 的持久化归一化改写成 264,永久覆盖用户偏好。
   if (input.desiredWidth <= baseBasicWidth) {
     return basicWidth;
   }
   return input.clampedWidth;
 }
 
-/**
- * Full display payload pushed from main to the native Agent Island helper.
- */
 export interface AgentIslandDisplayState {
   visible: boolean;
   mode: AgentIslandDisplayMode;
@@ -830,9 +704,7 @@ export interface AgentIslandDisplayState {
   sessions: AgentIslandSessionSnapshot[];
   totalCount: number;
   measuredContentHeight: number;
-  /** Local presentation only; absent on older hosts. Never relayed as task activity. */
   compactReminder?: { phase: AgentIslandSessionPhase; until: number };
-  /** Remaining quota in the menu bar's order; absent or empty when there is none to show. */
   quota?: AgentIslandQuotaItem[];
   strings: AgentIslandStrings;
   soundSettings: AgentIslandSoundSettings;
@@ -888,19 +760,12 @@ export function computeAgentIslandContentHeight(input: {
   );
 }
 
-/** main → renderer:per-session 活动快照(侧栏卡片用)。 */
 export const AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL = 'agent-island:session-snapshots';
 export const AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL = 'agent-island:set-visible-session';
-/**
- * renderer(主窗)→ main:灵动岛点击的目标地址已提交,且目标没有处置控件(群专线所在的群、
- * 只读历史、不可用的委派任务),请求处置被点的那张卡。参数为 sessionId 与这次点击的
- * islandEntryId;main 只认最近一次点击、且卡片身份未变。
- */
 export const AGENT_ISLAND_CONSUME_ENTRY_ALERT_CHANNEL = 'agent-island:consume-entry-alert';
 export const AGENT_ISLAND_SET_ENABLED_CHANNEL = 'agent-island:set-enabled';
 export const AGENT_ISLAND_SET_SOUND_SETTINGS_CHANNEL = 'agent-island:set-sound-settings';
 export const AGENT_ISLAND_SET_MASCOT_SKIN_CHANNEL = 'agent-island:set-mascot-skin';
-/** Show task status as a macOS Live Activity (system Dynamic Island / menu bar). */
 export const AGENT_ISLAND_SET_LIVE_ACTIVITY_CHANNEL = 'agent-island:set-live-activity';
 export const AGENT_ISLAND_GET_LIVE_ACTIVITY_SUPPORT_CHANNEL = 'agent-island:get-live-activity-support';
 export const DEFAULT_AGENT_ISLAND_LIVE_ACTIVITY = true;
@@ -909,9 +774,7 @@ export const AGENT_ISLAND_SET_DISPLAY_TARGET_CHANNEL = 'agent-island:set-display
 export const AGENT_ISLAND_GET_DISPLAY_OPTIONS_CHANNEL = 'agent-island:get-display-options';
 export const AGENT_ISLAND_PREVIEW_SOUND_CHANNEL = 'agent-island:preview-sound';
 export const AGENT_ISLAND_SELECT_SOUND_FILE_CHANNEL = 'agent-island:select-sound-file';
-/** renderer(主窗)→ main:按侧栏「任务范围」筛过的远程设备任务活动。 */
 export const AGENT_ISLAND_SET_REMOTE_SESSIONS_CHANNEL = 'agent-island:set-remote-sessions';
-// Local main-window presentation only; never exposed through device-link.
 export const AGENT_ISLAND_SET_SIDEBAR_VISIBILITY_CHANNEL = 'agent-island:set-sidebar-visibility';
 export const AGENT_ISLAND_SET_COMPANION_CHATS_CHANNEL = 'agent-island:set-companion-chats';
 export const AGENT_ISLAND_READ_COMPANION_CHAT_CHANNEL = 'agent-island:read-companion-chat';
@@ -924,11 +787,8 @@ export interface AgentIslandSidebarVisibilityFallbackRules {
 }
 
 export interface AgentIslandSidebarVisibilitySnapshot {
-  /** Active local sessions currently hidden by the left-sidebar display rules. */
   hiddenSessionIds: string[];
-  /** Active local sessions evaluated by the renderer snapshot (visible and hidden). */
   knownSessionIds: string[];
-  /** Fallback rules evaluated by main for brand-new local sessions not yet in knownSessionIds. */
   fallbackRules: AgentIslandSidebarVisibilityFallbackRules;
 }
 
@@ -1038,10 +898,6 @@ export function parseAgentIslandCompanionChats(raw: unknown): AgentIslandCompani
   return chats;
 }
 
-/**
- * 远程设备(device-link「我控制它」)任务的活动镜像,供本机灵动岛与桌面通知使用。
- * 只含 running / needs-interaction / 未读终态;范围由 renderer 按侧栏「任务范围」裁剪。
- */
 export interface AgentIslandRemoteSessionInput {
   summaryFormat?: 'plain-text';
   completionToken?: string;
@@ -1053,30 +909,24 @@ export interface AgentIslandRemoteSessionInput {
   workingDir: string | null;
   projectDir?: string | null;
   workspaceKind: string | null;
-  /** DB 形态('cc' | 'codex' | 'pi')。 */
   agentKind: string | null;
   phase: AgentIslandSessionPhase;
   detail: string;
   workingPhase?: string;
   interactionKind?: AgentIslandInteractionKind;
-  /** The companion this chat speaks for, when its main computer is the other device. */
   companion?: AgentIslandRemoteCompanionInput;
-  /** Hidden by this window's active left-sidebar display/filter rules (running & question still surface). */
   sidebarHidden?: boolean;
 }
 
 export interface AgentIslandRemoteCompanionInput {
   name: string;
-  /** Stored avatar value as the other computer reports it (grapheme, preset, its blob or a cloud image). */
   avatar: string;
   avatarColor: string;
 }
 
-/** Upper bound the IPC parser accepts; builders trim to it so one extra entry never voids the payload. */
 export const AGENT_ISLAND_REMOTE_SESSIONS_MAX = 500;
 const AGENT_ISLAND_REMOTE_ID_MAX_LENGTH = 256;
 const AGENT_ISLAND_REMOTE_TEXT_MAX_LENGTH = 1024;
-/** Longest stored companion avatar value (a cloud image address); anything longer is dropped. */
 const AGENT_ISLAND_REMOTE_AVATAR_MAX_LENGTH = 2048;
 const AGENT_ISLAND_SESSION_PHASES: readonly AgentIslandSessionPhase[] = [
   'running',
@@ -1092,7 +942,6 @@ const AGENT_ISLAND_INTERACTION_KINDS: readonly AgentIslandInteractionKind[] = [
   'input_handoff',
 ];
 
-/** renderer payload 的运行时校验:整体形状非法返回 null,单条非法条目丢弃。 */
 export function parseAgentIslandRemoteSessions(raw: unknown): AgentIslandRemoteSessionInput[] | null {
   if (!Array.isArray(raw) || raw.length > AGENT_ISLAND_REMOTE_SESSIONS_MAX) return null;
   const out: AgentIslandRemoteSessionInput[] = [];
@@ -1142,12 +991,10 @@ function readRemoteCompanion(value: unknown): AgentIslandRemoteCompanionInput | 
   const record = value as Record<string, unknown>;
   const name = readBoundedString(record.name, AGENT_ISLAND_REMOTE_TEXT_MAX_LENGTH);
   if (!name) return null;
-  // Bound the raw value before trimming or grapheme parsing: an oversized one is never an avatar.
   const rawAvatar = typeof record.avatar === 'string' && record.avatar.length <= AGENT_ISLAND_REMOTE_AVATAR_MAX_LENGTH
     ? record.avatar
     : '';
   const avatar = rawAvatar.trim();
-  // Only values a companion avatar can hold: never an arbitrary local path or data URI.
   const supportedAvatar = (avatar.startsWith('https://') && avatar.length <= AGENT_ISLAND_REMOTE_AVATAR_MAX_LENGTH)
     || isSupportedBotAvatarValue(avatar);
   return {

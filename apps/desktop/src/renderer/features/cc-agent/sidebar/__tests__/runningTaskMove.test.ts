@@ -6,10 +6,6 @@ import { moveTaskAfterTurn } from '../runningTaskMove';
 import { moveTaskNow } from '../taskMoveDispatch';
 import { retainWorkerProjection, revalidateWorkersProjection } from '../../hooks/workerProjectionStore';
 
-// Unit, fake clock: the production scheduler against a controllable running-state store. Covers the
-// move-after-turn contract added with running-task moves (no earlier coverage): it never moves while
-// any member runs, survives the stop's wind-down, waits through a queued turn and reports only a
-// refusal that outlasts its retries.
 const store = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   let running = new Map<string, { isRunning: boolean }>();
@@ -32,7 +28,6 @@ vi.mock('@/lib/makerChatStore', () => ({
     subscribeAll: store.subscribeAll,
     stopSession: (id: string, options: unknown) => {
       if (store.stop(id, options) === false) return;
-      // The stop button shows the task idle at once; the computer may still be winding down.
       store.setRunning([...store.getRunningSnapshot().keys()].filter((runningId) => runningId !== id));
     },
   },
@@ -107,7 +102,6 @@ it('stops the running members like the stop button and retries while the compute
 it('waits through a turn a queued message starts, and reports a refusal that outlasts the retries', async () => {
   const refused = new Error('refused');
   const move = vi.fn(async () => {
-    // The first attempt meets the queued message's turn; later ones are refused for good.
     if (move.mock.calls.length === 1) store.setRunning(['lead']);
     throw refused;
   });

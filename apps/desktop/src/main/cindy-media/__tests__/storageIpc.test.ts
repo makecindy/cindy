@@ -1,10 +1,3 @@
-/**
- * storageIpc.test.ts — 存储空间卡片 IPC 业务体单测(第 5 步,规则 14)。
- * 依赖注入的内存 harness 直接调 handler body:内存 SQLite 账本 + os.tmpdir
- * 字节仓 + 假的队列/快照取证。覆盖:stats 统计、scan 的草稿保护贯通、cleanup
- * 全类别执行与执行时重新取证、reconcile 只报不删、查询型失败 fallback。
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -69,9 +62,6 @@ afterEach(() => {
 
 const OLD_MS = 100 * 60 * 60 * 1000;
 
-// PR #7442: shared remote-media refs were excluded from both cleanup paths (unit).
-// One blob with remote + other cache refs must lose only its remote index, free no
-// shared bytes, and remain reclaimable later. Existing assertions checked blobs only.
 it('clears remote cache indexes while preserving attachments, shared bytes and other integrations', async () => {
   const remote = await seedBlob('remote', { isCache: true });
   const other = await seedBlob('other', { isCache: true });
@@ -207,7 +197,7 @@ describe('stats(占用总览)', () => {
     expect(res.blobs.totalCount).toBe(2);
     expect(res.blobs.totalBytes).toBe(a.bytes + c.bytes);
     expect(res.blobs.cacheBytes).toBe(c.bytes);
-    expect(res.legacy.bytes).toBe(0); // Settings mount never walks the legacy image root.
+    expect(res.legacy.bytes).toBe(0);
     expect(res.deadDirs).toHaveLength(3);
   });
 });
@@ -269,7 +259,7 @@ describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
   it('执行时草稿里新增的指纹被重新取证保护(不吃 scan 时的旧活引用集)', async () => {
     const b = await seedBlob('clean-late-draft', { aged: true });
     const result = await makeHandlers().cleanup({
-      draftUrls: [b.url], // 确认弹出后用户又把这张图粘进了草稿
+      draftUrls: [b.url],
       zeroRefHashes: [b.hash],
       evictCacheHashes: [],
       deadDirNames: [],
@@ -302,7 +292,6 @@ describe('reconcile(体检只报不删)', () => {
     expect(res.success).toBe(true);
     expect(res.missingCount).toBe(1);
     expect(res.missingSamples).toEqual([`${missing.hash}${missing.ext}`]);
-    // 账本行仍在(只报不删)。
     expect(await ledger.getBlobInfo(missing.hash, db)).not.toBeNull();
   });
 });

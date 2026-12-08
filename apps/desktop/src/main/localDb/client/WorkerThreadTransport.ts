@@ -2,6 +2,7 @@ import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
+import { ACTIVE_REMOTE_WORKER_PROXY_SQL, activeRemoteWorkerArchiveError } from '../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
@@ -70,6 +71,8 @@ const COMMITTED_SIDE_CHAT_WORKER_SQL = ${JSON.stringify(COMMITTED_SIDE_CHAT_WORK
 const ORCA_WORKER_LINK_TEAM_SQL = ${JSON.stringify(ORCA_WORKER_LINK_TEAM_SQL)};
 const assertSessionDeleteTarget = ${assertSessionDeleteTarget.toString()};
 const SIDE_CHAT_CLOSE_TARGET_SQL = ${JSON.stringify(SIDE_CHAT_CLOSE_TARGET_SQL)};
+const ACTIVE_REMOTE_WORKER_PROXY_SQL = ${JSON.stringify(ACTIVE_REMOTE_WORKER_PROXY_SQL)};
+const activeRemoteWorkerArchiveError = ${activeRemoteWorkerArchiveError.toString()};
 const runPluginUsageTransaction = ${runPluginUsageTransaction.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
 const runTaskTagsTransaction = ${runTaskTagsTransaction.toString()};
@@ -1294,6 +1297,9 @@ function sessionsSetStatus(readyDb, args) {
           code: 'PRECONDITION_FAILED',
         });
       }
+      if (status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) {
+        throw activeRemoteWorkerArchiveError(sessionId);
+      }
       // Restoring history never makes it the live receiver again. Detach in
       // the same transaction, before a later trigger can create its successor.
       if (existing.source === 'bot' && (status === 'archived' || existing.status === 'archived')) {
@@ -1368,6 +1374,7 @@ function sessionsSetTerminalStatus(readyDb, args) {
     }
     // Routine/channel lanes are listed with ordinary tasks and follow their lifecycle.
     if (existing.source === 'bot' && !readyDb.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
+    if (status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
     const now = Date.now();
     if (existing.source === 'bot') {
       readyDb.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
@@ -2681,7 +2688,6 @@ interface PendingRpc extends RpcDispatch {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
-  /** 当前预算窗口的起点(挂钟)。跨睡眠重武装时会重置,见 evaluateRpcTimeout。 */
   sentAtMs: number;
   background: boolean;
 }
@@ -2702,31 +2708,16 @@ interface QueuedRpc {
   transferList: unknown[];
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
-  /** RPC 总预算从进入 transport 开始计,而不是等 dispatch 后才开始。 */
   budgetStartedAtMs: number;
   queueTimeout?: ReturnType<typeof setTimeout>;
   background: boolean;
 }
 
-/**
- * 睡眠判定余量:超时定时器实际触发时刻比预算晚出这么多,只可能是进程被整体
- * 挂起过(系统睡眠 / dark wake 间隙),不是事件循环正常的毫秒级调度延迟。
- */
 const SLEEP_DETECTION_SLACK_MS = 5_000;
 
-/** RPC 超时评估结果:reject = 真超时;rearm = 定时器横跨系统睡眠,应重置预算续等。 */
 export type RpcTimeoutVerdict =
   { kind: 'reject'; wallElapsedMs: number } | { kind: 'rearm'; wallElapsedMs: number };
 
-/**
- * 判定一次 RPC 超时是真超时还是「跨睡眠假超时」。
- *
- * 背景(2026-07-15 实锤):睡前发出的 RPC,其 30s setTimeout 会在系统睡眠期间
- * 继续计时(Apple Silicon 连续时钟)或在 dark wake 时集中触发,唤醒瞬间成批
- * "超时"——但 worker 从头到尾没得到过 30s 清醒的处理机会。这批假超时曾把
- * LocalDbGate 打进 fatal 造成白屏。语义修正:预算指「30s 清醒时间」,
- * 挂钟耗时远超预算说明中途睡过,重置预算重等;只有真实清醒窗口耗满才拒绝。
- */
 export function evaluateRpcTimeout(
   sentAtMs: number,
   nowMs: number,
@@ -2747,23 +2738,14 @@ export interface WorkerThreadTransportOptions {
   drizzleDir?: string;
   sqliteVecExtPath?: string;
   nativeBinding?: string;
-  /** better-sqlite3 入口 JS 绝对路径，供 worker 在 packaged 下绕开 bare require 解析差异。 */
   betterSqliteModulePath?: string;
-  /** 测试或回滚时可显式指定 worker 文件路径。生产默认解析 .vite/build/dbWorker.js。 */
   workerScriptPath?: string;
-  /** 临时回滚口：跳过真实 worker 文件，走旧 inline worker。 */
   useInlineWorker?: boolean;
-  /** DB worker 同时在途 RPC 上限。默认值覆盖正常 burst，测试可缩小。 */
   maxInFlightRpcs?: number;
-  /** 背压等待队列上限；超出后快速拒绝，避免异常生产者耗尽主进程内存。 */
   maxQueuedRpcs?: number;
-  /** 单个 RPC 从入队到完成的总预算；生产默认 30s，测试可缩短。 */
   rpcTimeoutMs?: number;
-  /** 后台读（侧栏/对账）在途上限；写入和发消息走主配额。 */
   maxBackgroundInFlightRpcs?: number;
-  /** 后台读排队上限；超出只拒后台读，不挡写入。 */
   maxBackgroundQueuedRpcs?: number;
-  /** Synchronous notification after admission is closed; never requests a restart. */
   onCorruption?: (error: Error) => void;
 }
 
@@ -2772,20 +2754,16 @@ export class WorkerThreadTransport implements DbTransport {
   private static readonly MAX_TIMED_OUT_RPCS = 128;
   private static readonly DEFAULT_MAX_IN_FLIGHT_RPCS = 128;
   private static readonly DEFAULT_MAX_QUEUED_RPCS = 512;
-  /** 一次侧栏索引大约 4 路 rawAll；16 够几路对账并行，占不满 128。 */
   private static readonly DEFAULT_MAX_BACKGROUND_IN_FLIGHT_RPCS = 16;
   private static readonly DEFAULT_MAX_BACKGROUND_QUEUED_RPCS = 32;
 
   private worker: Worker;
-  // Logs from different workers share a process, including after a worker restart.
   private static nextId = 1;
   private closed = false;
   private closing = false;
   private corruptionError: Error | null = null;
   private vecLoaded = false;
   private readonly pending = new Map<number, PendingRpc>();
-  // Unlike timing diagnostics these entries survive caller timeout and are
-  // released only on a worker reply, failed post or transport termination.
   private readonly postedReplans = new Map<number, string>();
   private readonly replanCounts = new Map<string, number>();
   private readonly timedOut = new Map<number, TimedOutRpc>();
@@ -2864,13 +2842,10 @@ export class WorkerThreadTransport implements DbTransport {
     if (this.closed || this.closing) return;
     const canCloseGracefully = this.pending.size === 0 && this.queued.length === 0 && this.postedReplans.size === 0;
     const gracefulClose = canCloseGracefully ? this.send('closeDb') : null;
-    // closeDb 仅在 transport 空闲时直发。已有 backlog 时不再把关闭请求排到队尾,
-    // 直接拒绝遗留工作并 terminate,避免登出 / 退出被慢 RPC 拖住。
     this.closing = true;
     try {
       await gracefulClose;
     } catch {
-      // Worker may already be down; terminate below still releases resources.
     } finally {
       this.closed = true;
       this.rejectAllPending(
@@ -2995,7 +2970,6 @@ export class WorkerThreadTransport implements DbTransport {
       if (!pending) return;
       const verdict = evaluateRpcTimeout(pending.sentAtMs, Date.now(), this.rpcTimeoutMs);
       if (verdict.kind === 'rearm') {
-        // 跨睡眠假超时:重置预算续等,请求在唤醒后照常完成或在真超时时拒绝。
         this.emitClientLog('warn', {
           event: 'rpc.timeout.rearmedAfterSleep',
           op,
@@ -3012,7 +2986,6 @@ export class WorkerThreadTransport implements DbTransport {
       const { enqueuedAt, dispatchedAt } = pending;
       const timedOutAt = performance.timeOrigin + performance.now();
       const dispatch = { op, enqueuedAt, dispatchedAt, timedOutAt };
-      // Keep only timing metadata, capped independently of in-flight admission.
       if (this.timedOut.size >= WorkerThreadTransport.MAX_TIMED_OUT_RPCS) {
         const oldest = this.timedOut.keys().next().value;
         if (oldest !== undefined) this.timedOut.delete(oldest);
@@ -3109,7 +3082,6 @@ export class WorkerThreadTransport implements DbTransport {
 
   private createWorker(): Worker {
     const { onCorruption: _onCorruption, ...workerData } = this.opts;
-    // 显式 workerScriptPath 用于真实文件 worker 校验，不能被临时 inline fallback 覆盖。
     if (this.opts.workerScriptPath) {
       return new Worker(this.resolveWorkerScriptPath(), { workerData });
     }
@@ -3147,17 +3119,13 @@ export class WorkerThreadTransport implements DbTransport {
   private handleMessage(msg: WorkerMessage): void {
     if ('id' in msg) {
       this.releaseReplan(msg.id);
-      // A timed-out response still reports the health of this connection. Close
-      // admission before resolving/rejecting promises or draining queued work.
       if (!msg.ok && isSqliteCorruption(msg.error) && !this.corruptionError) {
         this.corruptionError = Object.assign(new Error(msg.error.message), { code: msg.error.code });
         for (const queued of this.queued.splice(0)) {
           if (queued.queueTimeout) clearTimeout(queued.queueTimeout);
           queued.reject(createCorruptDbUnavailableError(this.corruptionError));
         }
-        // Keep already-posted requests pending: some may have committed. The
-        // worker rejects unstarted work and returns actual completed outcomes.
-        try { this.opts.onCorruption?.(this.corruptionError); } catch { /* Admission remains closed. */ }
+        try { this.opts.onCorruption?.(this.corruptionError); } catch { }
       }
       const pending = this.pending.get(msg.id);
       const receivedAt = performance.timeOrigin + performance.now();
@@ -3199,7 +3167,6 @@ export class WorkerThreadTransport implements DbTransport {
 
   private replyTiming(msg: RpcResponse, rpc: RpcDispatch, receivedAt: number) {
     if (!msg.timing) return { ok: msg.ok, workerTiming: 'unknown' };
-    // Execution covers the entire worker operation. Delivery also includes main-loop scheduling.
     const { startedAt, finishedAt } = msg.timing;
     return {
       ok: msg.ok,
@@ -3227,14 +3194,9 @@ export class WorkerThreadTransport implements DbTransport {
         ...fields,
       });
     } catch {
-      // Debug sinks must not prevent settling the RPC or draining the queue.
     }
   }
 
-  /**
-   * 客户端侧(非 worker)产生的日志走同一条 'log' 事件通道,由 DbClient 汇入
-   * 统一 logger —— transport 自身不 import logger,保持零 Electron 依赖可测。
-   */
   private emitClientLog(level: LogEvent['level'], payload: unknown): void {
     const listeners = this.eventListeners.get('log');
     if (!listeners) return;

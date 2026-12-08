@@ -57,16 +57,11 @@ describe('ListDisclosureScope', () => {
       );
     });
 
-    // Open and commit level 2 so React currently holds level = 2.
     act(() => {
       openDisclosureWindow(controller, 2, true);
     });
     expect(controller.registered).toBe(2);
 
-    // Advance the close timer AND immediately call runDisclosure(2) inside the same React
-    // batch: controller resets registered/requested to 0 and calls setLevel(0), then
-    // runDisclosure queues apply and calls setLevel(2). Without a revision bump, React's
-    // Object.is(2, 2) bailout would skip useLayoutEffect and leave pending stuck.
     const apply = vi.fn();
     act(() => {
       vi.advanceTimersByTime(DISCLOSURE_WINDOW_TAIL_MS);

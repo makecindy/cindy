@@ -1,10 +1,3 @@
-/**
- * memory/errors.ts + _shared.ts 回归 — issue #2341:
- * manager 的 owner 作用域守卫抛的 memory:not-ready 必须翻译成
- * MAKER_MEMORY_NOT_READY, 与「真空库返回 ok+[]」在响应层面可区分;
- * withStore 在 store 操作完成后复核 scope (review #2388 Codex 4th P1)。
- */
-
 import { MemoryError, type MakerMemoryManager } from '@cindy/maker-core';
 import { describe, expect, it } from 'vitest';
 
@@ -71,7 +64,6 @@ describe('withStore · 操作后 scope 复核 (review #2388 Codex 4th P1)', () =
       currentOwnerScopeKey: () => scope,
     };
     const deps = depsWithManager(manager);
-    // fn 执行中模拟登出/切账号: scope 前进
     const result = await withStore(deps, async () => {
       scope = 'cloud:new:2';
       return mockStore.list();

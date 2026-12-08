@@ -173,7 +173,6 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
         const notSent = !accepted && error instanceof DeviceLinkError && error.inFlight === false;
         const rejected = !accepted && error instanceof RemotePluginError
           && ['INVALID_PARAMS', 'NOT_FOUND', 'UNSUPPORTED_CAPABILITY'].includes(code);
-        // Once a positive answer may have reached the target, retain its actual outcome.
         if (operationId && (selectingHost || request.kind === 'uninstall') && !approvalMayHaveBeenSent && !notSent && !rejected) {
           void call('cancel', { operationId }, undefined, {
             preSend: options.assertCleanupCurrent ?? options.assertCurrent,
@@ -221,7 +220,6 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
             if (receipt.value?.status === 'update-committed') {
               return { ...receipt.value, ok: true, operation_id: operationId };
             }
-            // Older targets return only the phase and need a separate runtime read.
             const after = await invokePlugin(identity, { kind: 'inspect', observeRuntime: true });
             const observed = after.ok === true && after.installed_version === detail.version;
             return {
@@ -255,7 +253,6 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
           return { ok: false, errorCode: code, delivery: 'not-sent' };
         }
         if (started) {
-          // Cancel the exact operation if it is still open. A committed update remains committed.
           void call('cancel', { operationId }, undefined, { preSend: options.assertCurrent }).catch(() => {});
           return { ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN', reason: code, operation_id: operationId };
         }

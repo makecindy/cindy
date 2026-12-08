@@ -11,10 +11,6 @@ const TRANSIENT_RESET_CODES = new Set([
 
 const TRANSIENT_RESET_PATTERN = /\b(ECONNRESET|EPIPE|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_HTTP2_PROTOCOL_ERROR|ERR_HTTP2_PING_FAILED|ERR_HTTP2_SERVER_REFUSED_STREAM|ERR_SOCKET_NOT_CONNECTED)\b|socket hang up/i;
 
-/**
- * True only for transient socket/HTTP2 stream resets that occur before a response
- * completes, making a single retry safe for idempotent GET requests.
- */
 export function isTransientGetTransportReset(error: unknown): boolean {
   let cursor: unknown = error;
   for (let depth = 0; depth < 3 && cursor && typeof cursor === 'object'; depth += 1) {
