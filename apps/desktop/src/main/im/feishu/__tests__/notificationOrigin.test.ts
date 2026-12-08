@@ -36,7 +36,7 @@ vi.mock('../../../localDb/client/current', () => ({
   } }),
 }));
 import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
-import { readFeishuReplyInput, resolveFeishuReplyInput, resolveFeishuNotificationReply, sendFeishuSessionNotification } from '../notificationOrigin';
+import { hasFeishuOutputAssociation, readFeishuReplyInput, resolveFeishuReplyInput, resolveFeishuNotificationReply, sendFeishuSessionNotification } from '../notificationOrigin';
 
 const sendNotification = vi.fn();
 const im = {
@@ -146,6 +146,13 @@ describe('Feishu notification origins', () => {
     expect(mocks.where).not.toHaveBeenCalled();
     mocks.origin = null;
     await expect(resolveFeishuNotificationReply(im, event)).resolves.toBeNull();
+  });
+
+  it('does not treat a past notification receipt as a Feishu output route', async () => {
+    await expect(hasFeishuOutputAssociation('original')).resolves.toBe(false);
+    await expect(hasFeishuOutputAssociation('original', { includeNotifications: true })).resolves.toBe(true);
+    mocks.session = { ...mocks.session, source: 'feishu' };
+    await expect(hasFeishuOutputAssociation('original')).resolves.toBe(true);
   });
 
   it('rejects a deleted original without treating its notification as unlinked', async () => {
