@@ -2,11 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Eye, FolderOpen, Upload } from 'lucide-react';
 
-import { officialCommunityGroupAddress } from '@cindy/maker-shared/official-community-group';
+import {
+  officialCommunityGroupAddress,
+  officialCommunityGroupShareUrl,
+} from '@cindy/maker-shared/official-community-group';
 import { Button } from '@/components/ui/button';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
-import { requestPublicGroup } from '@/features/bots/ChatInviteHost';
+import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
@@ -131,6 +135,20 @@ export function UploadLogsActionRow({
     }
     toast.error(t('settings.about.legal.openFailed'));
   };
+  const openOfficialGroup = async () => {
+    if (!isSecondaryWindow()) {
+      requestPublicGroup(officialCommunityGroupAddress(CURRENT_CINDY_REGION));
+      return;
+    }
+    try {
+      const result = await window.electronAPI.openExternal(
+        officialCommunityGroupShareUrl(CURRENT_CINDY_REGION),
+      );
+      if (result.success) return;
+    } catch {
+    }
+    toast.error(t('settings.about.social.openFailed'));
+  };
   const descriptionClassName = inDialog
     ? 'text-12 leading-normal text-[var(--confirm-desc)]'
     : 'text-12 leading-[1.4] text-[var(--text-secondary)]';
@@ -179,9 +197,7 @@ export function UploadLogsActionRow({
                   variant="secondary"
                   size="sm"
                   type="button"
-                  onClick={() =>
-                    requestPublicGroup(officialCommunityGroupAddress(CURRENT_CINDY_REGION))
-                  }
+                  onClick={() => void openOfficialGroup()}
                   className="px-2.5"
                 >
                   {t('logSupport.openOfficialGroup')}

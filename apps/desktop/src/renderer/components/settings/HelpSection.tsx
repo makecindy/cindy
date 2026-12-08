@@ -5,7 +5,8 @@ import {
 } from '@cindy/maker-shared/official-community-group';
 import { Button } from '@/components/ui/button';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
-import { requestPublicGroup } from '@/features/bots/ChatInviteHost';
+import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { toast } from '@/lib/toast';
 import { GitBranch, MessageSquareText, Sparkles, Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -26,7 +27,7 @@ export function HelpSection({ onAskHelp }: HelpSectionProps) {
   const isLinux = window.electronAPI?.platform === 'linux';
 
   const handleOpenCommunityGroup = async () => {
-    if (authUser) {
+    if (authUser && !isSecondaryWindow()) {
       requestPublicGroup(officialCommunityGroupAddress(CURRENT_CINDY_REGION));
       return;
     }

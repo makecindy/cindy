@@ -37,7 +37,7 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => mocks.auth,
   useOptionalAuthUser: () => (mocks.auth.isAuthenticated ? { id: 'user-1' } : null),
 }));
-vi.mock('@/features/bots/ChatInviteHost', () => ({
+vi.mock('@/features/bots/chatInviteQueue', () => ({
   requestPublicGroup: mocks.requestPublicGroup,
 }));
 vi.mock('@/contexts/AppShellCoverContext', () => ({ useAppShellCover: () => mocks.db }));

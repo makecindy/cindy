@@ -18,7 +18,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => authUserRef.current,
 }));
-vi.mock('@/features/bots/ChatInviteHost', () => ({
+vi.mock('@/features/bots/chatInviteQueue', () => ({
   requestPublicGroup,
 }));
 vi.mock('@/lib/toast', () => ({
@@ -29,15 +29,6 @@ import { HelpSection } from '../HelpSection';
 
 const openExternal = vi.fn();
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：HelpSection；帮助页「Cindy 反馈交流群」卡在已登录时调用 requestPublicGroup('cindy') 原地加入，
- *   未登录时回退用系统浏览器打开对应区域 /g/cindy 链接并在失败时弹 toast。
- * - Bug／规则依据：产品需求（帮助页与日志反馈形成官方交流群闭环）。
- * - 现有覆盖缺口：HelpSection 此前无独立行为单测。
- * - 最小失败输入：已登录误跳浏览器，或未登录点击未打开区域分享链接。
- * - tier：unit（jsdom）。
- */
 describe('HelpSection community group card', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -59,6 +50,24 @@ describe('HelpSection community group card', () => {
       officialCommunityGroupAddress(CURRENT_CINDY_REGION),
     );
     expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it('falls back to opening the regional share link externally in secondary windows', async () => {
+    authUserRef.current = { id: 'user-1' };
+    const originalUrl = window.location.href;
+    window.history.replaceState({}, '', '/?secondaryWindow=1');
+    try {
+      render(<HelpSection onAskHelp={vi.fn()} />);
+      fireEvent.click(screen.getByRole('button', { name: 'settings.help.joinCommunity' }));
+      await waitFor(() =>
+        expect(openExternal).toHaveBeenCalledExactlyOnceWith(
+          officialCommunityGroupShareUrl(CURRENT_CINDY_REGION),
+        ),
+      );
+      expect(requestPublicGroup).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState({}, '', originalUrl);
+    }
   });
 
   it('falls back to opening the regional share link externally when signed out', async () => {
