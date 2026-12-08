@@ -1565,6 +1565,8 @@
     "SSH_CONFIG_OWNERSHIP_REQUIRED": "Cindy no puede gestionar de forma segura esta configuración de SSH. Vuelve a cargarla y luego comprueba el marcador de propiedad de Cindy y que el alias del host sea único.",
     "SSH_CONFIG_AUTH_UNSUPPORTED": "Cindy no puede reproducir de forma segura algunas reglas de configuración SSH de este servidor. La conexión SSH desde la terminal podría funcionar. Revisa Match, Include condicional, IdentityAgent, IdentitiesOnly y la configuración de claves públicas.",
     "SSH_AGENT_UNAVAILABLE": "El agente local de claves SSH (ssh-agent) no está disponible. Comprueba que esté en ejecución y que ssh-add -l muestre la clave necesaria. Consulta Administrar claves para resolver el problema.",
+    "SSH_HOST_UNVERIFIED": "Aún no se ha confirmado la huella digital de este servidor. Conéctate una vez desde Conexión remota en Configuración y confirma la huella digital; después vuelve aquí para revisar los cambios.",
+    "SSH_PASSPHRASE_REQUIRED": "La clave de este servidor necesita su frase de contraseña. Conéctate una vez desde Conexión remota en Configuración y escribe la frase de contraseña; después vuelve aquí para revisar los cambios.",
     "SSH_HOST_PREFS_WRITE_FAILED": "El host sigue guardado, pero no se pudo guardar su nombre para mostrar ni la configuración del proxy Agent. Revisa los permisos de almacenamiento local e inténtalo de nuevo.",
     "RIGHT_SIDEBAR_TOO_MANY_TABS": "Esta tarea ha alcanzado su límite de pestañas. Cierra algunas pestañas primero",
     "RIGHT_SIDEBAR_STATE_TOO_LARGE": "El contenido de la pestaña es demasiado grande para agregarlo",

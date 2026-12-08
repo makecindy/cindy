@@ -132,6 +132,7 @@ import { getGitApplyCopyAvailability } from './gitApplyCommand';
 import { getRichMarkdownPreviewEligibility } from './markdownPreview';
 import { REVIEW_TURN_LOCAL_ONLY_ERROR, useReviewSource } from './useReviewSource';
 import { useReviewCommits, useReviewFileDiff } from './useReviewGitState';
+import { reviewGitErrorText } from './reviewGitErrorCopy';
 
 interface ReviewTabBodyProps {
   state: ReviewState;
@@ -1333,7 +1334,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       <CenteredState
         icon={<AlertTriangle size={24} />}
         title={t('rightSidebar.review.errorTitle')}
-        desc={sourceState.gitError}
+        desc={reviewGitErrorText(t, errorCode, sourceState.gitError)}
         actionLabel={t('rightSidebar.review.refresh')}
         onAction={refresh}
       />
