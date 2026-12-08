@@ -25,6 +25,7 @@ import {
   BOT_GROUP_CHAT_PRIMITIVE,
   BOT_GROUP_READ_ONLY_PRIMITIVE,
   BOT_GROUP_EXECUTION_PRIMITIVE,
+  BOT_GROUP_ASSISTANT_SESSION_LINK_REL,
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
@@ -281,14 +282,20 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       ...(group.serverBacked ? {} : { lastReadAt: readPosition(group.id) }),
       ...(group.external === true ? { badges: [{ tone: 'external', label: localized(COPY.externalBadge), accessibilityLabel: localized(COPY.externalBadge) }] } : {}),
     },
-    links: group.members.map((member) => ({
-      rel: BOT_GROUP_MEMBER_LINK_REL,
-      target: {
-        kind: 'resource' as const,
-        ref: { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, kind: BOT_REMOTE_RESOURCE_KIND, id: member.botId },
-      },
-      label: member.name,
-    })),
+    links: [
+      ...group.members.map((member) => ({
+        rel: BOT_GROUP_MEMBER_LINK_REL,
+        target: {
+          kind: 'resource' as const,
+          ref: { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, kind: BOT_REMOTE_RESOURCE_KIND, id: member.botId },
+        },
+        label: member.name,
+      })),
+      ...(group.assistantSessionIds ?? []).map((sessionId) => ({
+        rel: BOT_GROUP_ASSISTANT_SESSION_LINK_REL,
+        target: { kind: 'session' as const, sessionId },
+      })),
+    ],
     revision: JSON.stringify([
       activity.phase,
       group.updatedAt,
@@ -304,6 +311,7 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       group.speakingBotIds,
       group.planningBotId,
       group.serverBacked ? null : readPosition(group.id),
+      group.assistantSessionIds ?? [],
     ]),
   };
 }

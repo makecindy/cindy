@@ -340,6 +340,10 @@ import {
 } from '@/session/shareSelectionStore';
 import { ComposerRichInput, type ComposerRichInputHandle } from '@/session/ComposerRichInput';
 import { createComposerDraftSource, useComposerVoiceDraftWriter, type ComposerDraftSource } from '@/session/composerDraftSource';
+import {
+  createComposerVoiceDictationMarks,
+  type ComposerVoiceDictationRun,
+} from '@/session/composerVoiceDictation';
 import { InlineQueueSection } from '@/session/InlineQueueSection';
 import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
 import { remoteActionErrorI18nKey } from '@/session/agentErrorI18n';
@@ -3306,6 +3310,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setKeyboardAreaHeight((current) => (current === next ? current : next));
   }, []);
 
+  const [voiceDictationMarks] = useState(createComposerVoiceDictationMarks);
+  const voiceDictationScope = useCallback(() => {
+    const queueEdit = queueEditingRef.current;
+    if (queueEdit) return `${sessionId}\u0000queue:${queueEdit.clientId}`;
+    return messageEditingRef.current ? `${sessionId}\u0000message-edit` : sessionId;
+  }, [sessionId]);
+
   const applyComposerDocument = useCallback((
     value: ComposerDocument,
     options?: { persist?: boolean },
@@ -3320,11 +3331,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     composerDraftSource.setDocument(value);
     voiceDictionaryLearningTrackerRef.current?.inspectDraft(projected);
+    voiceDictationMarks.noteDraft(voiceDictationScope(), projected);
     if (options?.persist !== false) {
       saveComposerDocumentDraft(sessionId, value);
       saveComposerDraft(sessionId, projected);
     }
-  }, [composerDraftSource, sessionId]);
+  }, [composerDraftSource, sessionId, voiceDictationMarks, voiceDictationScope]);
 
   const applyComposerDraft = useCallback((value: string, options?: { persist?: boolean }) => {
     const document = reconcileComposerProjectedText(composerDocumentRef.current, value);
@@ -3405,6 +3417,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [prewarmAgentOnTyping, setComposerDraft]);
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
     setTypedComposerDraft(action.text);
+    voiceDictationMarks.mark(voiceDictationScope());
     if (action.type === 'send') {
       void sendLatestRef.current?.({ draftOverride: action.text });
       return;
@@ -3416,10 +3429,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         input.applyDocumentAndFocusSelection(composerDocumentRef.current, action.text.length);
       }
     });
-  }, [setTypedComposerDraft]);
+  }, [setTypedComposerDraft, voiceDictationMarks, voiceDictationScope]);
 
-  const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (update: ComposerVoiceDraftUpdate) => {
+  const writeVoiceDraft = useComposerVoiceDraftWriter(sessionId, (
+    { voiceRun, ...update }: ComposerVoiceDraftUpdate & { voiceRun: ComposerVoiceDictationRun },
+  ) => {
     applyRichComposerChange(reconcileComposerVoiceDraft(composerDocumentRef.current, update));
+    voiceDictationMarks.noteVoiceDraft(voiceRun, update.draft);
   });
 
   useEffect(() => {
@@ -5561,6 +5577,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const startController = async () => {
         const initialDraft = draftRef.current;
         const initialDocument = composerDocumentRef.current;
+        const voiceRun = voiceDictationMarks.beginVoiceRun(voiceDictationScope(), initialDraft);
         const input = composerInputRef.current;
         const initialSelection = input?.getSelection(initialDraft)
           ?? { start: initialDraft.length, end: initialDraft.length };
@@ -5584,7 +5601,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           readCurrentDraft: () => draftRef.current,
           onDraftChanged: (text, selection, replacement) => {
             if (selection) input?.rememberSelection(text, selection);
-            writeVoiceDraft({ draft: text, initialDocument, initialSelection, insertionEnd: selection?.end, replacement });
+            writeVoiceDraft({ draft: text, initialDocument, initialSelection, insertionEnd: selection?.end, replacement, voiceRun });
           },
           onStateChanged: (next) => {
             if (voiceStartupSeqRef.current !== startupSeq) return;
@@ -5668,7 +5685,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setVoiceState('error');
       setVoiceError(formatRemoteError(err));
     }
-  }, [clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, openLink, prewarmAgentOnTyping, renderItems, showVoiceSpeakerFiltered, t, voiceIsProcessing, voiceState, writeVoiceDraft]);
+  }, [clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, openLink, prewarmAgentOnTyping, renderItems, showVoiceSpeakerFiltered, t, voiceDictationMarks, voiceDictationScope, voiceIsProcessing, voiceState, writeVoiceDraft]);
 
   const cancelVoiceForAppBackground = useCallback(() => {
     voiceRetryRunSeqRef.current += 1;
@@ -5833,6 +5850,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (voiceRetryRunSeqRef.current !== retryRunSeq) return;
       const initialDraft = draftRef.current;
       const initialDocument = composerDocumentRef.current;
+      const voiceRun = voiceDictationMarks.beginVoiceRun(voiceDictationScope(), initialDraft);
       const input = composerInputRef.current;
       const initialSelection = input?.getSelection(initialDraft)
         ?? { start: initialDraft.length, end: initialDraft.length };
@@ -5855,7 +5873,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         onDraftChanged: (text, selection, replacement) => {
           if (voiceRetryRunSeqRef.current !== retryRunSeq) return;
           if (selection) input?.rememberSelection(text, selection);
-          writeVoiceDraft({ draft: text, initialDocument, initialSelection, insertionEnd: selection?.end, replacement });
+          writeVoiceDraft({ draft: text, initialDocument, initialSelection, insertionEnd: selection?.end, replacement, voiceRun });
         },
         onStateChanged: (next) => {
           if (voiceRetryRunSeqRef.current !== retryRunSeq) return;
@@ -5901,7 +5919,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (voiceRetryAbortRef.current === retryAbort) voiceRetryAbortRef.current = null;
       voiceStopInFlightRef.current = false;
     }
-  }, [auth, clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, renderItems, setVoiceState, voiceIsProcessing, voiceState, writeVoiceDraft]);
+  }, [auth, clearVoiceSpeakerFiltered, deviceId, failedVoiceRetry, renderItems, setVoiceState, voiceDictationMarks, voiceDictationScope, voiceIsProcessing, voiceState, writeVoiceDraft]);
 
   const openVoiceSettings = useCallback(() => {
     void Linking.openSettings().catch((err) => {
@@ -6583,6 +6601,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     independentText?: string;
     clientIdOverride?: string;
     messageEditResend?: boolean;
+    voiceDictation?: boolean;
     onMessageEntered?: () => void;
     onMessageAccepted?: () => void;
   } = {}) {
@@ -6655,6 +6674,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let agentReferencesAtSend = queueEditSubmission?.agentReferences ?? serializedAtSend.agentReferences;
     const pastedTextRangesAtSend = queueEditSubmission?.pastedTextRanges ?? serializedAtSend.pastedTextRanges;
     const slashCommandRangesAtSend = independent ? [] : (queueEditSubmission?.slashCommandRanges ?? serializedAtSend.slashCommandRanges);
+    const voiceDictationScopeAtSend = voiceDictationScope();
+    const voiceDictationAtSend = !independent
+      && (options.voiceDictation ?? voiceDictationMarks.has(voiceDictationScopeAtSend));
     if (!canUseComposer) {
       if (options.documentOverride) applyComposerDocument(options.documentOverride);
       else if (options.draftOverride !== undefined) setComposerDraft(options.draftOverride);
@@ -6886,10 +6908,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           );
         }
         applyComposerDocument(restoredDocument);
+        if (voiceDictationAtSend) voiceDictationMarks.mark(voiceDictationScopeAtSend);
         return;
       }
       if (composerDocumentsEqual(composerDocumentRef.current, documentAfterOptimisticClear)) {
         applyComposerDocument(documentBeforeSend);
+        if (voiceDictationAtSend) voiceDictationMarks.mark(voiceDictationScopeAtSend);
       }
     };
     const restoreDirectSendDraftAfterFailure = () => {
@@ -6910,6 +6934,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         document: currentDocument,
       });
       applyComposerDocument(recovery.document);
+      if (voiceDictationAtSend) voiceDictationMarks.mark(voiceDictationScopeAtSend);
     };
     let scopeExitDraftRecovered = false;
     const sendScopeStillAlive = () => outboxSessionAliveRef.current === sessionId;
@@ -6987,6 +7012,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             pastedTextRanges: pastedTextRangesAtSend, slashCommandRanges: slashCommandRangesAtSend ?? [],
             ...(replyQuoteAtSend ? { replyQuote: replyQuoteAtSend } : {}),
             permissionModeAtSend, planModeAtSend, readyAttachments, readyPreviews,
+            ...(voiceDictationAtSend ? { voiceDictation: true } : {}),
             attachmentOrder: incomingShareSlotOrder([
               ...readyAttachments.map(
                   (attachment) => getUploadedSource(attachment.id)?.incomingShareOrder),
@@ -7144,6 +7170,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               pastedTextRanges: pastedTextRangesAtSend,
               slashCommandRanges: slashCommandRangesAtSend,
               replyQuote: queuedMessageReplyQuote(original),
+              voiceDictation: original.voiceDictation === true || voiceDictationAtSend,
             }),
             ...(original.sessionRefs && original.sessionRefs.length > 0
               ? { sessionRefs: [...original.sessionRefs] }
@@ -7337,6 +7364,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           pastedTextRanges: pastedTextRangesAtSend,
           slashCommandRanges: slashCommandRangesAtSend,
           replyQuote: replyQuoteAtSend,
+          voiceDictation: voiceDictationAtSend,
         });
         if (!sendScopeStillAlive()) {
           recoverCapturedDraftForScopeExit();
@@ -8240,6 +8268,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     };
     messageEditSeqRef.current += 1;
     messageEditingRef.current = next;
+    voiceDictationMarks.clear(voiceDictationScope());
     setMessageEditing(next);
     setError(null);
     applyComposerDocument(editDocument, { persist: false });
@@ -8248,7 +8277,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setAttachments(files);
     setAttachmentError(null);
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(editDocument);
-  }, [applyComposerDocument, canUseComposer, deviceId, getPendingUploadCount, sessionId, t]);
+  }, [applyComposerDocument, canUseComposer, deviceId, getPendingUploadCount, sessionId, t, voiceDictationMarks, voiceDictationScope]);
 
   const messageEditPreviewSeqRef = useRef(-1);
   useEffect(() => {
@@ -8352,6 +8381,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
         return;
       }
+      const editVoiceDictationScope = voiceDictationScope();
+      const editVoiceDictation = voiceDictationMarks.has(editVoiceDictationScope);
+      voiceDictationMarks.clear(editVoiceDictationScope);
       messageEditSeqRef.current += 1;
       messageEditingRef.current = null;
       setMessageEditing(null);
@@ -8362,7 +8394,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         );
         applyComposerDocument(resendDocument, { persist: false });
       }
-      const accepted = await send({ documentOverride: resendDocument, messageEditResend: true });
+      const accepted = await send({
+        documentOverride: resendDocument,
+        messageEditResend: true,
+        voiceDictation: editVoiceDictation,
+      });
       await requestSync({ reason: 'rewind-commit', replaceMessages: true }).catch(() => undefined);
       if (outboxSessionAliveRef.current !== sessionId) {
         persistMessageEditDraft(sessionId, {
@@ -11530,6 +11566,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         remoteSessionStore.invalidateSessionMessageWindow(sessionId, deviceId);
         return;
       }
+      voiceDictationMarks.clear(voiceDictationScope());
       applyComposerDocument(state.draftDocument ?? migrateLegacyComposerDraft(
         state.draftText,
         state.draftQuotes,
@@ -11553,7 +11590,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       if (rewindRequestSeqRef.current === seq) setMessageActionBusy(null);
     }
-  }, [applyComposerDocument, deviceId, maker, messageActionBusy, requestSync, rewindState, sessionId]);
+  }, [
+    applyComposerDocument, deviceId, maker, messageActionBusy, requestSync, rewindState, sessionId,
+    voiceDictationMarks, voiceDictationScope,
+  ]);
 
   const pinPermissionActions = activePendingKind === 'permission' && !activePendingCollapsed;
   const expandedPendingSurface = pendingInteractionFullHeight && activePendingKind !== 'issue_confirm';
@@ -12594,6 +12634,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     continuationInFlightProjectionCapability={
                       inputProjection.continuationInFlightProjectionCapability
                     }
+                    hasPendingInteraction={Boolean(companionInlineInteraction && !shareSelectionActive)}
                     items={messageListItems}
                     itemsStructureKey={messageListStructureKey}
                     readingTail={renderWindow.readingTail}

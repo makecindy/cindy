@@ -790,6 +790,7 @@ const fanOutGhostRuntimeChanged = createIpcFanOut('ghosts:runtime-changed');
 const fanOutGhostLibraryReplaced = createIpcFanOut('ghosts:library-replaced');
 const fanOutGhostPreviewMedia = createIpcFanOut('ghosts:preview-media');
 const fanOutGhostCardUpdated = createIpcFanOut('ghosts:card-updated');
+const fanOutGhostCardPending = createIpcFanOut('ghosts:card-pending');
 const fanOutGhostSessionActivity = createIpcFanOut('ghosts:session-activity');
 const fanOutGhostMessageBlocked = createIpcFanOut('ghosts:user-message-blocked');
 const fanOutGhostMessageRewritten = createIpcFanOut('ghosts:user-message-rewritten');
@@ -1688,6 +1689,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onLibraryReplaced: fanOutGhostLibraryReplaced,
     onPreviewMedia: fanOutGhostPreviewMedia,
     onCardUpdated: fanOutGhostCardUpdated,
+    onCardPending: fanOutGhostCardPending,
+    getCardPendingSnapshot: () => ipcRenderer.invoke('ghosts:card:pending-snapshot'),
     onSessionActivity: fanOutGhostSessionActivity,
     onUserMessageBlocked: fanOutGhostMessageBlocked,
     onUserMessageRewritten: fanOutGhostMessageRewritten,
@@ -1756,7 +1759,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       sessionId: string,
       callId: string,
     ): Promise<{
-      card: { ghostId: string; html: string; height: number; revision: string; externalLinks: boolean; mailUpload?: boolean } | null;
+      card: { ghostId: string; html: string; height: number; revision: string; externalLinks: boolean; mailUpload?: boolean;
+        pending?: import('@cindy/maker-shared/ghost-card-action').GhostCardPendingView | null } | null;
       unsupported?: true;
       failed?: true;
     }> => ipcRenderer.invoke('ghosts:card:get-remote', deviceId, sessionId, callId),
