@@ -1857,6 +1857,7 @@ function CCAgentSessionContent({
     taskUpdates,
     agentStatus,
     isStreaming,
+    isPlanTurnWorking,
     isAgentBusy,
     sendMessage,
     compactSession,
@@ -6353,6 +6354,7 @@ function CCAgentSessionContent({
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
       isSessionStreaming={isStreaming || pluginEngineBackgroundWork}
+      isPlanTurnWorking={isPlanTurnWorking}
       continuationTurnClientId={continuationTurnClientId}
       continuationInFlightProjectionCapability={continuationInFlightProjectionCapability}
       onLoadMore={loadOlderMessages}
@@ -6406,7 +6408,7 @@ function CCAgentSessionContent({
       <PinnedPlanPanel
         sessionId={sessionId ?? null}
         messages={sideChatMessages}
-        animated={isStreaming}
+        animated={isPlanTurnWorking}
         streaming={isStreaming}
         width={inputWidth}
         inlinePlanVisibility={inlinePlanVisibility}

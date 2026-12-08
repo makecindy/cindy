@@ -44,6 +44,7 @@ import {
 } from '@/lib/makerChatStore';
 import type { ChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import { clampReorderAcrossStop } from '@/components/new-chat/pendingQueueHold';
+import { isPlanTurnWorking } from '@/features/cc-agent/lib/planTurnActivity';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
@@ -76,6 +77,7 @@ interface UseCCAgentChatReturn {
   taskUpdates: ReadonlyMap<string, AgentTaskUpdate>;
   agentStatus: AgentStatus;
   isStreaming: boolean;
+  isPlanTurnWorking: boolean;
   isAgentBusy: boolean;
   pendingQueueLength: number;
   pendingQueue: QueuedMessage[];
@@ -813,6 +815,7 @@ export function useCCAgentChat(
     taskUpdates: heavyState.taskUpdates ?? EMPTY_TASK_UPDATES,
     agentStatus: lightState.agentStatus,
     isStreaming: lightState.isStreaming,
+    isPlanTurnWorking: isPlanTurnWorking(lightState),
     isAgentBusy,
     pendingQueueLength,
     pendingQueue: lightState.pendingQueue,

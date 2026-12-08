@@ -7,7 +7,7 @@ export default {
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ dataOwnerId: "fixture", isAuthenticated: false });' },
   },
-  real: 'MessageStream and its message locator, shared work-run grouping and process fold, WorkGroupBlock summary, rhythm bar with phase cards, overview line and headless current group, Markdown, theme and i18n',
+  real: 'MessageStream and its message locator, shared work-run grouping and process fold, WorkGroupBlock summary, rhythm bar with phase cards, overview line and headless current group, Markdown, todo animation and desktop turn event projection, theme and i18n',
   notCovered: 'Full CCAgentSessionView, live streaming updates, remote Host lines, #msg= navigation and the mobile renderer',
   cases: {
     default: { about: 'Running: finished phases fold under one working line; the current narration and live steps stay below' },
@@ -15,8 +15,33 @@ export default {
     stopped: { about: 'Stopped without an answer: the last narration and group stay out of the fold' },
     single: { about: 'One phase so far: no outer fold, the running group keeps its own header' },
     focus: { about: 'Locating folded narration in a running turn expands the summary and highlights the exact message' },
+    'todo-activity': { about: 'The inline todo indicator animates for foreground work, not during questions, after Stop, after completion, or with reduced motion' },
   },
   async check(page, ui) {
+    if (ui.case === 'todo-activity') {
+      const dot = page.locator('[data-inline-plan-step-active] [data-plan-step-light-dot]');
+      const animationCount = () => dot.evaluate((element) => element.getAnimations().length);
+      await dot.waitFor({ state: 'visible' });
+      assert.equal(await animationCount(), 0, 'reduced motion keeps the working dot steady');
+      await ui.capture('reduced-motion');
+
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      for (const [action, capture] of [
+        ['Wait for input', 'waiting'],
+        ['Stop work', 'stopped'],
+        ['Complete turn', 'completed'],
+        ['Render sealed plan', 'sealed'],
+      ]) {
+        await page.getByRole('button', { name: 'Resume work' }).click();
+        assert.equal(await dot.evaluate((element) => element.getAnimations()[0]?.playState), 'running');
+        if (capture === 'waiting') await ui.capture('working');
+        await page.getByRole('button', { name: action }).click();
+        assert.equal(await animationCount(), 0, `${action} keeps the dot steady`);
+        await ui.capture(capture);
+      }
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      return;
+    }
     const summary = page.locator('[data-work-summary]');
     if (ui.case === 'single') {
       assert.equal(await summary.count(), 0);

@@ -450,6 +450,7 @@ interface MessageStreamProps {
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
   isSessionStreaming?: boolean;
+  isPlanTurnWorking?: boolean;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   onLoadMore?: (automatic?: boolean) => Promise<boolean>;
@@ -1867,6 +1868,7 @@ export function buildRenderItems(
             todos: insertion.todos,
             sourceClientIds: insertion.sourceClientIds,
             createdAt: msg.createdAt,
+            ...(insertion.sealed && { sealed: true }),
           });
         }
         let j = i + 1;
@@ -2810,6 +2812,7 @@ export function MessageStream({
   taskUpdates,
   subagentRunStatuses,
   isSessionStreaming = false,
+  isPlanTurnWorking = false,
   continuationTurnClientId = null,
   continuationInFlightProjectionCapability = 'unknown',
   onLoadMore,
@@ -5977,7 +5980,8 @@ export function MessageStream({
                             <InlinePlanCard
                               todos={item.todos}
                               animated={
-                                isSessionStreaming &&
+                                isPlanTurnWorking &&
+                                !item.sealed &&
                                 latestInlinePlanBelongsToActiveTurn &&
                                 item.key === latestInlinePlanKey
                               }

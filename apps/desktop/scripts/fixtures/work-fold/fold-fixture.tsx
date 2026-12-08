@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { MessageStream } from '../../../src/renderer/components/chat/MessageStream';
-import type { ChatMessage } from '../../../src/renderer/lib/makerChatStore';
+import { isPlanTurnWorking } from '../../../src/renderer/features/cc-agent/lib/planTurnActivity';
+import { EMPTY_SESSION_STATE, handleStreamEvent, type ChatMessage } from '../../../src/renderer/lib/makerChatStore';
 
 const startedAt = Date.now() - 95_000;
 const at = (seconds: number) => new Date(startedAt + seconds * 1000).toISOString();
@@ -39,6 +40,45 @@ function rowsFor(scenario: string): ChatMessage[] {
   return phases;
 }
 
+const todoSessionId = 'todo-activity-fixture';
+const todoPlan = call('todo-plan', 1, 'update_plan', {
+  plan: [
+    { step: 'Read the source data', status: 'completed' },
+    { step: 'Generate the summary', status: 'in_progress' },
+    { step: 'Check the output', status: 'pending' },
+  ],
+});
+const runningTodo = { ...EMPTY_SESSION_STATE, isStreaming: true, messages: [phases[0], todoPlan] };
+
+function TodoActivityFixture() {
+  const [state, setState] = useState(runningTodo);
+  const settle = (cancelled: boolean) => setState((current) => handleStreamEvent(current, {
+    sessionId: todoSessionId, type: 'done', source: 'claude-code', data: { cancelled },
+  }));
+
+  return (
+    <div className="flex h-screen w-full min-w-0 flex-col bg-[var(--surface)]" data-ui-page-subject>
+      <div data-ui-page-control>
+        <button type="button" onClick={() => setState(runningTodo)}>Resume work</button>
+        <button type="button" onClick={() => setState((current) => handleStreamEvent(current, {
+          sessionId: todoSessionId, type: 'ask_user_question', source: 'codex', persistId: 'question',
+          data: {
+            requestId: 'question',
+            questions: [{ id: 'scope', header: 'Scope', question: 'Which report?', multiSelect: false }],
+          },
+        }))}>Wait for input</button>
+        <button type="button" onClick={() => settle(true)}>Stop work</button>
+        <button type="button" onClick={() => settle(false)}>Complete turn</button>
+        <button type="button" onClick={() => setState({
+          ...runningTodo, messages: [phases[0], { ...todoPlan, terminalPlanSnapshot: true }],
+        })}>Render sealed plan</button>
+      </div>
+      <MessageStream workingDir="/repo" historyLoaded sessionId={todoSessionId} messages={state.messages}
+        isSessionStreaming isPlanTurnWorking={isPlanTurnWorking(state)} contentWidth={720} />
+    </div>
+  );
+}
+
 function WorkFoldFixture({ scenario }: { scenario: string }) {
   const [focus, setFocus] = useState<{ clientId: string; requestId: number }>();
   const locate = (clientId: string) => setFocus((current) => ({ clientId, requestId: (current?.requestId ?? 0) + 1 }));
@@ -64,5 +104,7 @@ void mountPage({
     maker: { polishWorkingStatus: async () => null },
     onSelectionContextMenuAddToChat: subscription('selection'),
   }),
-  render: (ctx) => <WorkFoldFixture scenario={ctx.case} />,
+  render: (ctx) => ctx.case === 'todo-activity'
+    ? <TodoActivityFixture />
+    : <WorkFoldFixture scenario={ctx.case} />,
 });
