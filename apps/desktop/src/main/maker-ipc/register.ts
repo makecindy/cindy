@@ -1,4 +1,8 @@
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
+import {
+  registerComposerDraftIpc,
+  resetDesktopComposerDraftCaches,
+} from './composerDraftSync.js';
 import { confirmInWindow } from '../mainConfirmation.js';
 import { withScheduledModelDispatch } from '../remote-agent/controller/scheduledModelDispatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
@@ -4731,6 +4735,7 @@ const mcpSetupBridge = new McpSetupBridge({
 onAppSessionInvalidated(() => {
   mcpSetupBridge.cleanupAll();
   clearAllLocalDeltaBroadcasts();
+  resetDesktopComposerDraftCaches();
 });
 
 export function requestMcpSetupForSession(
@@ -8430,6 +8435,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.GET_NEW_MAKER_DEFAULTS, (_e, agentKind: unknown) => {
     return getRemoteNewMakerDefaults(requireAgentKind(agentKind));
   });
+
+  registerComposerDraftIpc({ broadcastToAllWindows });
 
   ipcMain.handle(MAKER_INVOKE.APPLY_NEW_MAKER_DRAFT_PREF, (_e, pref: unknown) => {
     if (!pref || typeof pref !== 'object') throwIpcError('INVALID_PARAMS', 'pref required');

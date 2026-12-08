@@ -4527,6 +4527,33 @@ interface ElectronAPI {
     ): Promise<import('../shared/projectsRoot').CreateProjectFromTaskResult>;
   };
 
+  composerDraft?: {
+    get: (sessionKey: string) => Promise<import('@cindy/device-link').ComposerDraftGetResult>;
+    list: () => Promise<import('@cindy/device-link').ComposerDraftListResult>;
+    mutate: (
+      mutation: import('@cindy/device-link').ComposerDraftMutation,
+    ) => Promise<import('@cindy/device-link').ComposerDraftMutateResult>;
+    onChanged: (
+      callback: (
+        event: import('@cindy/device-link').ComposerDraftChangedEvent,
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
+      ) => void,
+    ) => () => void;
+  };
+
+  remoteOutbox?: {
+    list: () => Promise<import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord[]>;
+    upsert: (
+      record: import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord,
+    ) => Promise<import('../main/maker-host/remoteOutboxStoreCore').DesktopRemoteOutboxRecord>;
+    remove: (params: {
+      sessionId: string;
+      clientId: string;
+      kind?: 'message' | 'creation';
+    }) => Promise<boolean>;
+    removeSession: (sessionId: string) => Promise<number>;
+  };
+
   cindyMediaStorage: {
     /** 本窗口草稿附件 URL 变化时上报(fire-and-forget;多窗口防误删取证)。 */
     reportDraftUrls: (urls: string[]) => void;
