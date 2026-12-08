@@ -981,7 +981,7 @@ it.each(['denied', 'paused', 'removed'])('withdraws %s evidence while another so
   } finally { slow.resolve(); await refreshing; }
 });
 
-it.each(['paused', 'removed'])('publishes received %s evidence before another source completes', async status => {
+it.each(['paused', 'removed', 'removed-after-outage'])('publishes received %s evidence before another source completes', async status => {
   await authorityHostFixture();
   const row = { shareId: 'received-legacy', memberId: 'guest-member', providerId: 'claude', providerLabel: 'Remote',
     hostDeviceId: 'remote-host', deviceName: 'Owner', owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
@@ -991,26 +991,34 @@ it.each(['paused', 'removed'])('publishes received %s evidence before another so
   await refreshReceivedShares('initial-membership');
   const target = 'share:' + row.shareId;
   expect(await resolveRemoteAgentTargetWhenReady(target)).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+  if (status === 'removed-after-outage') {
+    state.card.mockImplementation(async (path: string) => {
+      if (path.endsWith('/received')) throw { status: 503 };
+      return unitIdentityCard();
+    });
+    await refreshReceivedShares('directory-offline');
+    expect(await resolveRemoteAgentTargetWhenReady(target)).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+  }
   const slow = Promise.withResolvers<void>();
   state.http.mockImplementation(async (url: string) => {
     if (String(url).endsWith('/sharing-origins')) return Response.json({ origins: [] });
     await slow.promise; return Response.json({ shares: [] });
   });
   state.card.mockImplementation(async (path: string) => path.endsWith('/received')
-    ? { shares: status === 'removed' ? [] : [{ ...row, status: 'paused' }] } : unitIdentityCard());
+    ? { shares: status === 'paused' ? [{ ...row, status: 'paused' }] : [] } : unitIdentityCard());
   let observed = false, finished = false;
   const stop = onProviderShareAuthorityObservation(event => { if (event.receivedList) observed = true; });
   const reading = refreshReceivedShares('changed-membership').then(() => { finished = true; });
   try {
     await vi.waitFor(() => expect(observed).toBe(true));
     expect(finished).toBe(false);
-    if (status === 'removed') {
+    if (status !== 'paused') {
       expect(() => resolveRemoteAgentTarget(target)).toThrow('REMOTE_AGENT_SHARE_REMOVED');
       await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
       await expect(resolveRemoteAgentTargetWhenReady(target, { retryDirectory: true })).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
     }
     slow.resolve(); await reading;
-    await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow(status === 'removed' ? 'REMOTE_AGENT_SHARE_REMOVED' : 'REMOTE_AGENT_SHARE_PAUSED');
+    await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow(status === 'paused' ? 'REMOTE_AGENT_SHARE_PAUSED' : 'REMOTE_AGENT_SHARE_REMOVED');
   } finally { slow.resolve(); await reading; stop(); stopProviderShareGuest(); }
 });
 

@@ -2026,7 +2026,8 @@ describe('provider share guest routing', () => {
       const snapshot = (sourceKey: string, shares: typeof row[], isCurrent = () => true, known = true) =>
         publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: false, isCurrent,
           receivedList: { sourceKey, previousShareIds: new Set(known ? [row.shareId] : []), shares,
-            confirmedAt, previousConfirmation: known ? confirmedAt : undefined } });
+            confirmedAt, previouslyListedShareIds: new Set(known ? [row.shareId] : []),
+            previousConfirmation: known ? confirmedAt : undefined } });
       const target = providerShareAgentDeviceId(row.shareId);
       snapshot('unrelated', []);
       await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');

@@ -755,7 +755,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
             }
           }
           if (snapshot && next) {
-            if (omission && snapshot.previousConfirmation) for (const id of snapshot.previousShareIds) {
+            if (omission && snapshot.previouslyListedShareIds) for (const id of snapshot.previouslyListedShareIds) {
               if (!next.has(id) && rt.shareAuthorities.get(id) === snapshot.sourceKey) rt.removalReceipts.set(id, omission);
             }
             renewed = rt.received.filter(share => {

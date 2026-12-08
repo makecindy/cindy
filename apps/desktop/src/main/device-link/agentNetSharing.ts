@@ -1622,6 +1622,8 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       ]) };
       publishProviderShareAuthorityObservation({ received, shareIds: new Set(), incomplete: !remaining, isCurrent,
         ...(received ? { receivedList: { ...snapshot, shares: result.value as ProviderShareReceived[],
+          previouslyListedShareIds: currentHealth.directoryScope === directoryScope
+            ? new Set(previous.map(item => (item as ProviderShareReceived).shareId)) : undefined,
           previousConfirmation: currentHealth.directoryScope === directoryScope && !currentHealth.failed
             && (currentHealth.invalidatedRevision ?? 0) <= (currentHealth.evidenceRevision ?? 0) ? currentHealth.confirmed : undefined } }
           : { owned: { ...snapshot, shares: result.value as ProviderShareOwned[] } }),
