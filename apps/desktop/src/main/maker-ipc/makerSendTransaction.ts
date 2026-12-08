@@ -1,5 +1,6 @@
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
+import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
@@ -161,6 +162,7 @@ type IpcUserMessage =
 
 
 type MakerSendOptions = {
+  readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
@@ -1386,6 +1388,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       let outgoingMessage = message;
       let outgoingSendOpts: unknown = requestedSendOpts;
+      const projectQueuedMessage = requestedSendOpts[QUEUED_MESSAGE_PROJECTION];
+      if (projectQueuedMessage) {
+        const projected = projectQueuedMessage({
+          sendToSession: requestedSendOpts.toolsDisabled ? undefined : sess.sendToSessionHint,
+          sessionRead: requestedSendOpts.toolsDisabled ? undefined : sess.sessionReadHint,
+        });
+        outgoingMessage = projected.message;
+        outgoingSendOpts = {
+          ...requestedSendOpts,
+          ...(requestedSendOpts.persistUserMessage ? { persistUserMessage: {
+            ...requestedSendOpts.persistUserMessage, agentFacingWireContent: projected.agentFacingWireContent,
+          } } : {}),
+        };
+      }
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
