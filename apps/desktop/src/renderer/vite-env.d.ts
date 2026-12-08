@@ -4771,6 +4771,12 @@ interface ElectronAPI {
     cloudComputerReconnect(
       computerId: string,
     ): Promise<import('../shared/cloudComputer').CloudComputerReconnectResult>;
+    cloudComputerHostUpdateStatus(
+      computerId: string,
+    ): Promise<import('../shared/cloudComputer').CloudHostUpdateStatusResult>;
+    cloudComputerHostUpdate(
+      request: import('../shared/cloudComputer').CloudHostUpdateRequest,
+    ): Promise<import('../shared/cloudComputer').CloudHostUpdateResult>;
     confirmSkillMutation: (deviceId: string, operationId: string) => Promise<import('../shared/remoteSkills').RemoteSkillReceipt>;
     pickPluginPackage: (deviceId: string) => Promise<{ attachment: string } | null>;
     taskMigration: (deviceId: string | null, request: import('@cindy/device-link').TaskMigrationRequest) => Promise<import('@cindy/device-link').TaskMigrationView>;
