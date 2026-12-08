@@ -18,7 +18,12 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   view: HistoryViewController<T>;
   snapshot: HistoryViewSnapshot<T>;
   liveMessages: readonly T[];
-  build(messages: readonly T[], streaming: boolean, artifacts?: readonly HistoryFileArtifact[]): TItem[];
+  build(
+    messages: readonly T[],
+    streaming: boolean,
+    artifacts: readonly HistoryFileArtifact[],
+    partialWorkBySourceId: ReadonlyMap<string, HistoryWorkSummary>,
+  ): TItem[];
   streaming: boolean;
   isLive?(message: T): boolean;
   pendingHandoff?: ReadonlySet<string>;
@@ -47,6 +52,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   const seen = new Set<string>();
   const placeholders = new Set<string>();
   const references = new Map<string, HistoryWorkSummary>();
+  const partialWorkBySourceId = new Map<string, HistoryWorkSummary>();
   const isPendingHandoff = (row: T) => row.role === 'assistant' && options.pendingHandoff?.has(row.clientId) === true;
   const isEphemeral = (row: T) => options.isLocalMessage?.(row) === true;
   const isLocal = (row: T) => (row.role === 'user' && options.isLocalUser?.(row) === true)
@@ -102,9 +108,12 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       placeholders.add(placeholder.clientId);
     }
     references.set(placeholder.clientId, summary);
+    const partial = !summary.isStreaming && last < first
+      && !(state?.complete && state.revision === range.revision);
     for (const row of body) {
       rows.push(row);
       references.set(row.clientId, summary);
+      if (partial) partialWorkBySourceId.set(row.clientId, summary);
       seen.add(row.clientId);
     }
     endMs = Math.max(endMs, summary.endedAtMs);
@@ -205,5 +214,5 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
         readsPreview(summary, view.getSnapshot()) ? summary.preview! : summary); },
     });
   };
-  return options.build(rows, options.streaming, historyArtifactsFor(snapshot)).map(bind);
+  return options.build(rows, options.streaming, historyArtifactsFor(snapshot), partialWorkBySourceId).map(bind);
 }

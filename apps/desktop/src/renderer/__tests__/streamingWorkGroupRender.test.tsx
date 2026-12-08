@@ -10,7 +10,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock('@/components/chat/AgentActionRow', () => ({
+vi.mock('@/components/chat/AgentActionRow', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/chat/AgentActionRow')>(),
   AgentActionRow: (props: { toolResult?: string }) =>
     createElement('div', { 'data-testid': 'tool-result' }, props.toolResult),
 }));
@@ -24,7 +25,7 @@ vi.mock('@/lib/agent-actions/workActivityProjection', async (importOriginal) => 
   return { ...actual, projectWorkActivities: vi.fn(actual.projectWorkActivities) };
 });
 
-import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, mapHistoryViewMessages, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { buildMessageStreamRenderProjection, WorkGroupRenderItemView, snapRenderWindowStartIdx, RENDER_WINDOW_INITIAL_ITEMS } from '@/components/chat/MessageStream';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -291,6 +292,102 @@ describe('remote running work preview', () => {
       await waitFor(() => expect(screen.getByText('Checking the build')).toBeTruthy());
       const summary = container.querySelector('[data-render-item-key="work-summary-c2"]');
       expect(summary?.querySelector('[data-work-fold-tail]')?.textContent).toContain('step 8');
+    } finally {
+      mounted.unmount();
+      view.setActive(false);
+    }
+  });
+});
+
+describe('completed lazy work history', () => {
+  it.each([
+    { idleGap: false, withoutReply: false },
+    { idleGap: true, withoutReply: false },
+    { idleGap: false, withoutReply: true },
+  ])('keeps completed work stable during paging ($idleGap, $withoutReply)', async ({ idleGap, withoutReply }) => {
+    const row = (index: number, role: HistoryChatMessage['role'], content: string): HistoryChatMessage => ({
+      id: `id-${index}`, clientId: `history-${index}`, role, content,
+      createdAt: new Date(Date.UTC(2026, 9, 30) + (index * 3 + (idleGap && index >= 20 ? 40 : 0)) * 60_000).toISOString(),
+    });
+    const call = (index: number, toolName: string, toolInput: Record<string, unknown>): HistoryChatMessage => ({
+      ...row(index, 'tool_use', JSON.stringify({ toolName, toolUseId: `tool-${index}`, input: toolInput })),
+      toolUseId: `tool-${index}`, toolName, toolInput,
+    });
+    const start = row(1, 'thinking', 'Planning');
+    const pages = [[start], ...Array.from({ length: 6 }, (_, index) => {
+      const step = index * 3 + 2;
+      return [call(step, 'Read', { file_path: '/project/sample' }),
+        { ...row(step + 1, 'tool_result', 'a'.repeat(220_000)), toolUseId: `tool-${step}` },
+        row(step + 2, 'thinking', `Thought ${step}`)];
+    })];
+    const helper = call(20, 'mcp__cindy_helper__call_tool', { name: 'send_to_session' });
+    const redacted = (index: number) => ({ ...row(index, 'thinking', ''), thinkingRedacted: true });
+    const rows = [row(0, 'user', 'Check the build'), ...pages.flat(), ...(withoutReply ? [] : [helper, redacted(21),
+      { ...row(22, 'tool_result', JSON.stringify({ ok: true, target_session_id: 'fixture', wake_kind: 'queued' })), toolUseId: helper.toolUseId },
+      { ...row(23, 'assistant', 'Build checked.'), turnCompleted: true }, redacted(24)])];
+    const byId = new Map(rows.map(message => [message.id, message]));
+    const items = mapHistoryViewMessages(projectHistoryView(rows.map(message => ({ ...message,
+      agentMeta: { turnCompleted: message.turnCompleted },
+      content: message.role === 'tool_use'
+        ? { toolName: message.toolName, toolUseId: message.toolUseId, input: message.toolInput }
+        : message.thinkingRedacted ? { isRedacted: true } : message.content,
+    })), false, true), source => source.map(message => byId.get(message.id)!));
+    const requests: { key: string; after?: string; finish: () => void }[] = [];
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({ version: 1, items, hasMore: false, nextCursor: null }),
+      details: (ref, after) => new Promise(resolve => {
+        const index = after ? pages.findIndex(page => page.at(-1)?.id === after) + 1 : 0;
+        const messages = ref.firstMessageId === start.id ? pages[index] : [];
+        const hasMore = messages.length > 0 && index < pages.length - 1;
+        requests.push({ key: ref.key, after, finish: () => resolve({
+          version: 1, messages, hasMore, nextCursor: hasMore ? messages.at(-1)!.id : null,
+        }) });
+      }),
+      expanded: async () => undefined,
+    });
+    const project = (snapshot = view.getSnapshot()) => buildMessageStreamRenderProjection({
+      historyView: view, historySnapshot: snapshot, historyLiveMessages: [], isSessionStreaming: false,
+      generatedFilesItemCache: new Map(), buildRaw: () => ({ items: [], singleResultMap: new Map() }),
+    });
+    function Replay() {
+      const snapshot = useSyncExternalStore(view.subscribe, view.getSnapshot);
+      return project(snapshot).items.map(item => item.type === 'work_group'
+        ? <WorkGroupRenderItemView key={item.key} item={item} context={context} compact={false} />
+        : <div key={item.key}>{item.type === 'message' ? item.message.content : null}</div>);
+    }
+    await view.refresh();
+    const workKey = `work-${start.clientId}`;
+    const workGroups = (projection = project()) => projection.items.flatMap(item => item.type === 'work_group' ? [item] : []);
+    const groups = () => workGroups().map(item => item.key);
+    const initialGroups = idleGap ? [workKey, `work-${helper.clientId}`] : [workKey];
+    const initialDuration = workGroups()[0]?.durationMs;
+    const mounted = render(<Replay />, { wrapper: ChatProviders });
+    try {
+      expect(groups()).toEqual(initialGroups);
+      if (!idleGap && !withoutReply) {
+        const staleSnapshot = { ...view.getSnapshot(), details: new Map([[workKey, {
+          revision: 'older-revision', lastMessageId: start.id, messages: [start],
+          loading: false, complete: true, error: null,
+        }]]) };
+        expect(workGroups(project(staleSnapshot)).map(item => item.key)).toEqual(initialGroups);
+      }
+      if (withoutReply) expect(initialDuration).toBe(57 * 60_000);
+      fireEvent.click(mounted.container.querySelector('[data-scroll-disclosure-header]')!);
+      const observedGroups = [];
+      for (let index = 0; index < pages.length + 2 && index < requests.length; index++) {
+        await act(async () => { requests[index].finish(); });
+        observedGroups.push(groups());
+        if (withoutReply) expect(workGroups()[0]?.durationMs).toBe(initialDuration);
+      }
+      expect(requests.filter(request => request.key === workKey).map(request => request.after)).toEqual([
+        undefined, ...pages.slice(0, -1).map(page => page.at(-1)!.id),
+      ]);
+      expect(observedGroups).toEqual(Array.from({ length: requests.length }, () => initialGroups));
+      expect(view.getSnapshot().details.get(workKey)?.complete).toBe(true);
+      if (!withoutReply) expect(screen.getByText('Build checked.')).toBeTruthy();
+      mounted.unmount();
+      expect(view.getSnapshot().expanded.size).toBe(0);
+      expect(view.getSnapshot().details.has(workKey)).toBe(false);
     } finally {
       mounted.unmount();
       view.setActive(false);
