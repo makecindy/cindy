@@ -1,3 +1,4 @@
+import type { HostBillingPorts } from '../ipc-bindings/billing.js';
 import type { createHostProfile } from '../ipc-bindings/profile.js';
 import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
@@ -31,6 +32,7 @@ export interface HostAssemblyEvent {
 }
 
 export interface HostAssemblyContext {
+  readonly billing: HostBillingPorts | undefined;
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
   readonly goal: MakerGoalDeps['goal'];
@@ -59,6 +61,7 @@ export interface HostAssemblyContext {
 }
 
 export interface HostAssemblySources {
+  readonly billing?: HostBillingPorts;
   readonly profileDir: string;
   readonly github: HostGithubAssemblyPorts;
   readonly goal: MakerGoalDeps['goal'];
@@ -88,6 +91,9 @@ export interface HostAssemblySources {
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
   return {
+    get billing() {
+      return sources.billing;
+    },
     profileDir: sources.profileDir,
     github: sources.github,
     goal: sources.goal,

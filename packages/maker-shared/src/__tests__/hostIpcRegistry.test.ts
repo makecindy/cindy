@@ -11,6 +11,16 @@ import {
 } from '../hostIpcRegistry';
 
 const LOCKED_FINGERPRINTS: Record<string, string> = {
+  'billing:get-balance': 'eca62724b83b5008',
+  'billing:get-catalog': 'a47718767f839c19',
+  'billing:get-credit-usage': '2c223022b38cd463',
+  'billing:get-current-subscription': '467c3e62a53a02a1',
+  'billing:get-gift-card-purchase-policy': '0f7055e176f6c6f2',
+  'billing:get-order': '3bd903f72725dc6d',
+  'billing:list-orders': '4608bab9165548fd',
+  'billing:list-payment-history': 'ee1295597815b115',
+  'billing:list-purchased-gift-cards': '6155771fd4d559d8',
+  'billing:preview-gift-card': 'ab502b7a88bfec2b',
   'binding:list-attached': '250dd675cb37438c',
   'binding:resolve-session': 'f590945c3a4ed832',
   'binding:revoke': 'e1b36e7807097fc5',

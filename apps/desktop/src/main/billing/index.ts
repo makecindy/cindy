@@ -26,7 +26,7 @@ export type BillingIpcDependencies = {
 type BillingInvokeEvent = Pick<IpcMainInvokeEvent, 'sender' | 'senderFrame'>;
 type BillingHandler = (event: BillingInvokeEvent, payload?: unknown) => Promise<unknown>;
 
-function assertMainWindowSender(
+export function assertBillingMainWindowSender(
   event: BillingInvokeEvent,
   getMainWindow: () => BrowserWindow | null,
 ): void {
@@ -80,11 +80,12 @@ export function createBillingHandlers(
     getBaseUrl: deps.getBaseUrl ?? (() => getClientEndpoint('modelAccessApiBaseUrl')),
     getShareBaseUrl: deps.getShareBaseUrl ?? (() => getClientEndpoint('shareBaseUrl')),
     now: deps.now ?? (() => Date.now()),
+    paymentHistoryFallbacks: new Map(),
   });
   const protect =
     (handler: BillingOperation): BillingHandler =>
     async (event, payload) => {
-      assertMainWindowSender(event, deps.getMainWindow);
+      assertBillingMainWindowSender(event, deps.getMainWindow);
       deps.requirePersonalAccount();
       return handler(payload);
     };
