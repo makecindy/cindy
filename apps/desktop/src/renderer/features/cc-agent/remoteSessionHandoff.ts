@@ -61,6 +61,7 @@ export interface RemoteSessionHandoffParams {
   markFirstSend?: boolean;
   worktree?: DesktopRemoteOutboxWorktreeIntent;
   mentions?: MentionedResource[];
+  collabOptions?: Record<string, unknown>;
 }
 
 export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void {
@@ -118,6 +119,7 @@ export function previewRemoteCreation(p: RemoteSessionHandoffParams, title: stri
       ...(p.createArgs.planMode !== undefined ? { planModeAtSend: p.createArgs.planMode } : {}),
     },
     ...(p.worktree ? { worktree: p.worktree } : {}),
+    ...(p.collabOptions ? { collabOptions: p.collabOptions } : {}),
   });
   const preview = buildTaskCreationPreview(p.remoteSessionId, p.workDir, p.createArgs, p.nowIso, title, message, files);
   remoteProjectsStore.setCreationPreview({
@@ -242,11 +244,13 @@ export async function createRemoteSessionForPreview(
 export async function resumePersistedRemoteCreation(
   record: DesktopRemoteOutboxCreationRecord,
   dispatchFirstMessage: (input: {
+    deviceId: string;
     sessionId: string;
     workingDir: string;
     createArgs: DeviceLinkCreateArgs;
     firstMessage: DesktopRemoteOutboxCreationRecord['firstMessage'];
     files: AttachedFile[] | undefined;
+    collabOptions?: Record<string, unknown>;
   }) => Promise<boolean>,
   options?: {
     onEditAfterFailureNavigate?: (sessionId: string) => void;
@@ -294,6 +298,7 @@ export async function resumePersistedRemoteCreation(
       ...(record.firstMessage.mentions?.length
         ? { mentions: record.firstMessage.mentions as MentionedResource[] }
         : {}),
+      ...(record.collabOptions ? { collabOptions: record.collabOptions } : {}),
     },
     record.title || null,
     message,
@@ -489,11 +494,13 @@ export async function resumePersistedRemoteCreation(
     let accepted = false;
     if (workDir) {
       accepted = await dispatchFirstMessage({
+        deviceId: record.deviceId,
         sessionId: record.sessionId,
         workingDir: workDir,
         createArgs: effectiveCreateArgs,
         firstMessage: record.firstMessage,
         files,
+        ...(record.collabOptions ? { collabOptions: record.collabOptions } : {}),
       });
     }
     if (!isDataOwnerGenerationCurrent(owner)) return;

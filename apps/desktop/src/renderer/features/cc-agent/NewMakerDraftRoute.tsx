@@ -6596,10 +6596,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               builtInSkillIntent,
             };
             if (!isCurrentDataOwner()) return;
+            const remoteCollabOptions = shouldEnableCollab
+              ? draftEnableOrcaOptions(
+                  effectiveCollab,
+                  agentCatalogProviders,
+                  !deviceProvidersLoading,
+                  true,
+                  effectiveAgentDeviceId ?? null,
+                )
+              : undefined;
             previewRemoteCreation({
               deviceId, deviceName, remoteSessionId: presetSessionId, createArgs, workDir: selectedWorkingDir,
               nowIso, logTag: 'draft send',
               ...(mentions?.length ? { mentions } : {}),
+              ...(remoteCollabOptions ? { collabOptions: remoteCollabOptions } : {}),
               ...(usesWorktree
                 ? {
                     worktree: {
@@ -6865,18 +6875,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
               files: rehydratedFiles,
               mentions,
-              ...(shouldEnableCollab
+              ...(remoteCollabOptions
                 ? {
                     remoteCollab: {
                       deviceId,
                       pendingLeadInput: message,
-                      options: draftEnableOrcaOptions(
-                        effectiveCollab,
-                        agentCatalogProviders,
-                        !deviceProvidersLoading,
-                        true,
-                        effectiveAgentDeviceId ?? null,
-                      ),
+                      options: remoteCollabOptions,
                     },
                   }
                 : {}),

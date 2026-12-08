@@ -145,6 +145,7 @@ export function recordPendingRemoteCreation(input: {
   createArgs: Record<string, unknown>;
   firstMessage: DesktopRemoteOutboxMessagePayload;
   worktree?: DesktopRemoteOutboxCreationRecord['worktree'];
+  collabOptions?: Record<string, unknown>;
   hostCreateStarted?: boolean;
 }): DesktopRemoteOutboxCreationRecord {
   const now = Date.now();
@@ -164,6 +165,7 @@ export function recordPendingRemoteCreation(input: {
     createArgs: input.createArgs,
     firstMessage: input.firstMessage,
     ...(input.worktree ? { worktree: input.worktree } : {}),
+    ...(input.collabOptions ? { collabOptions: input.collabOptions } : {}),
     ...(input.hostCreateStarted || existing?.hostCreateStarted ? { hostCreateStarted: true } : {}),
   };
   pendingCreations.set(input.sessionId, record);

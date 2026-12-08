@@ -30,6 +30,8 @@ import {
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { DeviceLinkCreateArgs } from '@/features/cc-agent/deviceLinkCreateArgs';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { dispatchRecoveredRemoteCreationFirstMessage } from '@/state/useComposerDraftHost';
 
 describe('desktopRemoteOutbox and offline remote creation', () => {
   let storedRecords: DesktopRemoteOutboxRecord[] = [];
@@ -516,5 +518,172 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       'must restore on false dispatch',
     );
     expect(hasPendingRemoteCreation('sess-dispatch-false')).toBe(false);
+  });
+
+  it('persists collabOptions and restores remote collaboration before replaying recovered first message', async () => {
+    setComposerDraftOwner('owner-1');
+    const collabOptions = {
+      workerAgent: 'codex',
+      role: 'reviewer',
+      label: 'reviewer',
+      delegateTask: 'Audit auth boundaries',
+      deferDelegateTask: true,
+    };
+    const createArgs: DeviceLinkCreateArgs = {
+      id: 'sess-collab-recover',
+      agentKind: 'claude-code',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+      permissionMode: 'default',
+    };
+    previewRemoteCreation(
+      {
+        deviceId: 'mac-mini',
+        deviceName: 'Mac mini',
+        remoteSessionId: 'sess-collab-recover',
+        workDir: '/repo',
+        createArgs,
+        nowIso: '2026-12-09T00:00:00.000Z',
+        logTag: 'test-collab-recover',
+        collabOptions,
+      },
+      'Collab task',
+      {
+        clientId: 'm-collab-recover',
+        role: 'user',
+        content: 'Coordinate the refactor',
+        isStreaming: false,
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    );
+
+    const saved = getPendingRemoteCreation('sess-collab-recover')!;
+    expect(saved.collabOptions).toEqual(collabOptions);
+
+    const callOrder: string[] = [];
+    let enableOrcaArgs: unknown[] | undefined;
+    let dispatchAssignmentArgs: unknown[] | undefined;
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      callOrder.push(channel);
+      if (channel === 'maker:create-session') {
+        return { sessionId: 'sess-collab-recover', workDir: '/repo' };
+      }
+      if (channel === 'local-db:orca-workflows:list-workers-by-lead') {
+        return [];
+      }
+      if (channel === 'maker:get-capabilities') {
+        return {
+          supportsOrcaWorkerPermissionMode: true,
+          supportsDeferredOrcaUiAssignment: true,
+        };
+      }
+      if (channel === 'maker:session:enable-orca') {
+        enableOrcaArgs = args;
+        return {
+          teamId: 'team-1',
+          workerSessionId: 'worker-sess-1',
+          workerId: 'worker-1',
+          dispatched: false,
+          uiAssignmentSnapshotBeforeMs: 12345,
+        };
+      }
+      if (channel === 'maker:worker:dispatch-ui-assignment') {
+        dispatchAssignmentArgs = args;
+        return { ok: true };
+      }
+      return undefined;
+    });
+    (window.electronAPI as unknown as Record<string, unknown>).deviceLink = { invoke };
+
+    const setRuntimeSpy = vi.spyOn(makerChatStore, 'setSessionRuntime').mockImplementation(() => {});
+    const sendSpy = vi.spyOn(makerChatStore, 'sendMessage').mockImplementation(async () => {
+      callOrder.push('makerChatStore.sendMessage');
+      return true;
+    });
+
+    try {
+      await resumePersistedRemoteCreation(saved, dispatchRecoveredRemoteCreationFirstMessage);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(callOrder.indexOf('maker:session:enable-orca')).toBeGreaterThan(-1);
+      expect(callOrder.indexOf('makerChatStore.sendMessage')).toBeGreaterThan(
+        callOrder.indexOf('maker:session:enable-orca'),
+      );
+      expect(callOrder.indexOf('maker:worker:dispatch-ui-assignment')).toBeGreaterThan(
+        callOrder.indexOf('makerChatStore.sendMessage'),
+      );
+      expect(enableOrcaArgs?.[0]).toBe('sess-collab-recover');
+      expect(enableOrcaArgs?.[1]).toMatchObject({
+        workerAgent: 'codex',
+        role: 'reviewer',
+        deferDelegateTask: true,
+      });
+      expect(dispatchAssignmentArgs).toEqual([
+        'sess-collab-recover',
+        'worker-sess-1',
+        'Audit auth boundaries',
+        12345,
+        true,
+      ]);
+      expect(hasPendingRemoteCreation('sess-collab-recover')).toBe(false);
+    } finally {
+      setRuntimeSpy.mockRestore();
+      sendSpy.mockRestore();
+    }
+  });
+
+  it('skips duplicate enableOrca when recovered remote creation already has a committed worker', async () => {
+    setComposerDraftOwner('owner-1');
+    const createArgs: DeviceLinkCreateArgs = {
+      id: 'sess-collab-existing',
+      agentKind: 'claude-code',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      fastMode: false,
+      permissionMode: 'default',
+    };
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'local-db:orca-workflows:list-workers-by-lead') {
+        return [{ sessionId: 'worker-existing-1', workerId: 'wk-1' }];
+      }
+      return undefined;
+    });
+    (window.electronAPI as unknown as Record<string, unknown>).deviceLink = { invoke };
+
+    const setRuntimeSpy = vi.spyOn(makerChatStore, 'setSessionRuntime').mockImplementation(() => {});
+    const sendSpy = vi.spyOn(makerChatStore, 'sendMessage').mockResolvedValue(true);
+
+    try {
+      const accepted = await dispatchRecoveredRemoteCreationFirstMessage({
+        deviceId: 'mac-mini',
+        sessionId: 'sess-collab-existing',
+        workingDir: '/repo',
+        createArgs,
+        firstMessage: {
+          clientId: 'm-collab-existing',
+          content: 'Continue task',
+          createdAt: '2026-12-09T00:00:00.000Z',
+        },
+        files: undefined,
+        collabOptions: { workerAgent: 'codex', role: 'reviewer' },
+      });
+
+      expect(accepted).toBe(true);
+      expect(invoke).not.toHaveBeenCalledWith(
+        'mac-mini',
+        'maker:session:enable-orca',
+        expect.anything(),
+      );
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      setRuntimeSpy.mockRestore();
+      sendSpy.mockRestore();
+    }
   });
 });
