@@ -69,7 +69,8 @@ import { CLOUD_GROUP_TITLE_KEYS, NativeCloudSections } from './NativeCloudSectio
 import type { CloudBotNotificationPreferences } from './CloudBotNotificationSettings';
 import { cloudSearchEntryAllowed } from './search';
 import type { SettingsSearchEntry } from '@/components/settings/settingsSearchTypes';
-import { CloudDesktopFallback } from './CloudDesktopFallback';
+import { CloudDesktopFallback, CloudRemoteDesktopContext } from './CloudDesktopFallback';
+import { canBeControlledPlatform } from '@/components/settings/myDevicesModel';
 import { cloudRefusalKey } from './refusal';
 import { CLOUD_INSTANCES_SETTINGS_PATH, cloudInstanceDevicePath } from './cloudInstancesLink';
 import {
@@ -105,9 +106,11 @@ export function CloudSettingsPanel({
   connecting = false,
   ignoreCisPause = false,
   target = 'device',
+  canOpenRemoteDesktop = true,
 }: {
   name: string;
   target?: 'device' | 'cloud';
+  canOpenRemoteDesktop?: boolean;
   client: CloudSettingsClient;
   online: boolean;
   connecting?: boolean;
@@ -589,7 +592,8 @@ export function CloudSettingsPanel({
     searchNavigation.entry?.fallbackTargetId,
   );
   return (
-    <SettingsSearchNavigationContext.Provider value={searchNavigation}>
+    <CloudRemoteDesktopContext.Provider value={canOpenRemoteDesktop}>
+      <SettingsSearchNavigationContext.Provider value={searchNavigation}>
       <div
         className="h-full w-full overflow-hidden bg-[var(--settings-bg)]"
         role="main"
@@ -816,6 +820,7 @@ export function CloudSettingsPanel({
                           deviceId={deviceId}
                           name={name}
                           description={t('bots.remoteSettings.finishOnHost', { device: name })}
+                          canOpenRemoteDesktop={canOpenRemoteDesktop}
                         />
                       )
                     ) : group === 'providers' ? (
@@ -921,6 +926,7 @@ export function CloudSettingsPanel({
                           name={name}
                           description={t('cloudSettings.moreSettingsFallback', { name })}
                           disabled={!online || !deviceId}
+                          canOpenRemoteDesktop={canOpenRemoteDesktop}
                         />
                       </SettingsCard>
                     </SettingsSection>
@@ -931,7 +937,8 @@ export function CloudSettingsPanel({
           </div>
         </div>
       </div>
-    </SettingsSearchNavigationContext.Provider>
+      </SettingsSearchNavigationContext.Provider>
+    </CloudRemoteDesktopContext.Provider>
   );
 }
 
@@ -1028,6 +1035,9 @@ function DeviceLinkSettingsView({
       version={device?.appVersion ?? undefined}
       initialTab={initialTab}
       visibility={visibility}
+      canOpenRemoteDesktop={
+        device ? device.remoteDesktopEnabled !== false && canBeControlledPlatform(device.platform, device.app) : false
+      }
       onOpenDeviceCard={() => navigate(cloudInstanceDevicePath(selected))}
     />
   );
