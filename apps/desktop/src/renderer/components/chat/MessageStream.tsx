@@ -4917,10 +4917,33 @@ export function MessageStream({
       }
       if (fromLayout) reconcileMessageViewport();
       else syncMessageViewport();
-      refreshViewportAnchor();
+      const applyAnchoredReplyTopSnapshot = () => {
+        if (!span || !itemsRef.current) {
+          refreshViewportAnchor();
+          return;
+        }
+        const startTarget = findRenderItemElement(itemsRef.current, span.startKey);
+        if (!startTarget || !el) {
+          refreshViewportAnchor();
+          return;
+        }
+        const startTargetRect = startTarget.getBoundingClientRect();
+        const containerRect = el.getBoundingClientRect();
+        const rootCId = readViewportChildAnchorClientId(startTarget);
+        lastViewportTopRef.current = {
+          viewportTopKey: span.startKey,
+          offset: containerRect.top - startTargetRect.top,
+          ...(rootCId ? { messageClientId: rootCId, messageOffset: containerRect.top - startTargetRect.top } : {}),
+        };
+      };
+      applyAnchoredReplyTopSnapshot();
       requestAnimationFrame(() => {
         if (finishProgrammaticScroll(generation) === false && !isNearBottomRef.current) {
-          refreshViewportAnchor();
+          if (turnTopAnchoredKeyRef.current !== null && span) {
+            applyAnchoredReplyTopSnapshot();
+          } else {
+            refreshViewportAnchor();
+          }
         }
       });
       return;
