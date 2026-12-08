@@ -6,6 +6,10 @@ import { createContext, runInContext } from "node:vm";
 import { test } from "vitest";
 import { JSDOM } from 'jsdom';
 import { isSyntheticTriggerText, syntheticTriggerKind } from "@cindy/maker-shared/synthetic-trigger";
+import { parseMailCard } from "@cindy/maker-shared/ghost-card-form";
+import { MailCardService, renderMailCard } from "../src/main/cindy-brain/mailCards.ts";
+import { GhostCardService } from "../src/main/cindy-brain/cardService.ts";
+import { sanitizeGhostCardHtml } from "../src/main/cindy-brain/cardSanitizer.ts";
 
 const source = fs.readFileSync(new URL("../src/main/cindy-brain/runtime/mailComposeRuntime.js", import.meta.url), "utf8");
 const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -27,19 +31,74 @@ function fixture({
   acceptCard = true,
   richText = false,
   allowCardRead = true,
+  initialKv = {},
+  initialCards = {},
+  kvMaxBytes = Number.POSITIVE_INFINITY,
+  recordLimits,
+  continueAgent,
 } = {}) {
-  let kv = {},
+  let kv = copy(initialKv),
+    hostRecordDoc = null,
     revision = 1,
     timerId = 0,
     clock = 100000,
     flow;
   const cards = [],
+    receipts = [],
     continuations = [],
     writes = [],
     reads = [],
     deletes = [],
     timers = new Map(),
     locks = new Map();
+  const readRenderedCard = (callId) => {
+    const stored = cards.findLast(c => c.draft && c.callId === callId);
+    let draft = stored ? copy(stored.draft) : initialCards[callId] ? copy(initialCards[callId]) : null;
+    if (!draft) return null;
+    if (stored) {
+      for (const update of cards.slice(cards.indexOf(stored) + 1)) {
+        if (update.callId === callId && update.statusOnly) {
+          const next = copy(update.statusOnly);
+          draft = { ...draft, status: next.status, state: next.state };
+          if (next.continueLabel) draft.continueLabel = next.continueLabel;
+          else delete draft.continueLabel;
+          if (next.pendingSend) draft.pendingSend = next.pendingSend;
+          else delete draft.pendingSend;
+          if (next.cancelLabel) draft.cancelLabel = next.cancelLabel;
+          else delete draft.cancelLabel;
+        }
+      }
+    }
+    const parsed = parseMailCard(draft);
+    if (!parsed) return null;
+    return { callId, ghostId: 'mail-plugin', sessionId: 'sess', html: renderMailCard(parsed), height: 100, v: 2 };
+  };
+  const mailCardHost = new MailCardService({
+    cards: new GhostCardService({
+      hasCardSlot: () => false,
+      sanitize: sanitizeGhostCardHtml,
+      persist: async () => {},
+      broadcast: () => {},
+    }),
+    read: async callId => readRenderedCard(callId),
+    list: async () => [],
+    persist: async () => {},
+    broadcast: () => {},
+    records: {
+      readStrict: () => (hostRecordDoc ? copy(hostRecordDoc) : null),
+      write: (_id, doc) => { hostRecordDoc = copy(doc); },
+      remove: () => { hostRecordDoc = null; },
+    },
+    legacyKv: {
+      readStrict: () => copy(kv),
+      write: (_id, value) => {
+        const text = JSON.stringify(value);
+        if (Buffer.byteLength(text, "utf8") > kvMaxBytes) throw new Error("KV_TOO_LARGE");
+        kv = JSON.parse(text);
+      },
+    },
+    recordLimits,
+  });
   let current = {
     status: "read_back",
     draftId: "logical-draft",
@@ -99,12 +158,24 @@ function fixture({
         };
       }
       assert.equal(url, "/kv");
-      if (options.method === "PUT") kv = JSON.parse(options.body);
+      if (options.method === "PUT") {
+        if (Buffer.byteLength(options.body, "utf8") > kvMaxBytes) {
+          return { ok: false, status: 413, json: async () => ({ error: "KV_TOO_LARGE" }) };
+        }
+        kv = JSON.parse(options.body);
+      }
       return { ok: true, json: async () => copy(kv) };
     },
     cindy: {
       onHostMessage() {},
       async send(card) {
+        if (card.type === 'card-action-ack') {
+          receipts.push(copy(card));
+          return { ok: true };
+        }
+        if (card.type === 'mail-draft-records') {
+          return mailCardHost.handleRecords('mail-plugin', copy(card), () => true);
+        }
         if (card.type === 'mail-draft-read') {
           const stored = cards.findLast(c => c.draft && c.callId === card.callId);
           if (!stored || !allowCardRead) return { ok: false };
@@ -115,11 +186,12 @@ function fixture({
           return { ok: true, draft };
         }
         cards.push(copy(card));
-        return { ok: acceptCard || !card.statusOnly?.pendingSend };
+        return { ok: acceptCard || !(card.statusOnly?.pendingSend || card.draft?.pendingSend) };
       },
       agent: {
         async run(event) {
           continuations.push(copy(event));
+          if (continueAgent) return continueAgent(copy(event), continuations.length);
           return { ok: true };
         },
       },
@@ -225,6 +297,7 @@ function fixture({
   };
   return {
     cards,
+    receipts,
     continuations,
     writes,
     reads,
@@ -234,6 +307,7 @@ function fixture({
     restart,
     current: () => copy(current),
     kv: () => copy(kv),
+    records: () => copy(hostRecordDoc?.records ?? {}),
     relocate: () => {
       current.locator = { ...current.locator, uid: current.locator.uid + 10 };
     },
@@ -245,8 +319,8 @@ function fixture({
         else current.editor[name] = value;
       }
     },
-    present: extra =>
-      flow.present({ callId: "card-call" }, account, { ...copy(current), ...extra }),
+    present: (extra, callId = 'card-call') =>
+      flow.present({ callId }, account, { ...copy(current), ...extra }),
     tool: (operation, extra = {}) =>
       flow.beforeTool({
         operation,
@@ -365,7 +439,7 @@ test('a newly requested missing quote is saved and verified before the shared se
   assert.ok((await f.tool('send')).ok);
   assert.deepEqual(f.writes.map(w => w.send), [false, true]);
   assert.equal(f.writes.at(-1).fields.quote, original.quote);
-  assert.ok(f.cards.some(c => c.statusOnly?.pendingSend));
+  assert.ok(f.cards.some(c => c.draft?.pendingSend || c.statusOnly?.pendingSend));
 });
 
 for (const losesAgain of [false, true]) test('a confirmed save that drops the quote is repaired only once: ' + losesAgain, async () => {
@@ -381,7 +455,7 @@ for (const losesAgain of [false, true]) test('a confirmed save that drops the qu
   assert.equal(result.ok, !losesAgain);
   assert.equal(f.writes.filter(w => !w.send).length, 2);
   assert.equal(f.writes.filter(w => w.send).length, losesAgain ? 0 : 1);
-  assert.equal(f.cards.some(c => c.statusOnly?.pendingSend), !losesAgain);
+  assert.equal(f.cards.some(c => Boolean(c.draft?.pendingSend || c.statusOnly?.pendingSend)), !losesAgain);
 });
 
 test('a provider that keeps reintroducing intentionally removed history cannot send it', async () => {
@@ -393,7 +467,7 @@ test('a provider that keeps reintroducing intentionally removed history cannot s
   await f.card('change', { ...f.values(), quote: '', quoteHtml: '' });
   assert.equal((await f.tool('send')).ok, false);
   assert.deepEqual(f.writes.map(w => w.send), [false, false]);
-  assert.ok(!f.cards.some(c => c.statusOnly?.pendingSend));
+  assert.ok(!f.cards.some(c => c.draft?.pendingSend || c.statusOnly?.pendingSend));
 });
 
 test('an adapter can return a custom quote inside the verified body without duplicating it on send', async () => {
@@ -483,6 +557,34 @@ for (const name of ['bodyHtml', 'quoteHtml']) for (const syntax of ['css', 'srcs
       assert.equal(f.writes.length, 0);
     });
 
+test('a rejected card send reports its error without waiting for the countdown', async () => {
+  const f = fixture({ richText: true, autoSend: false });
+  f.externalEdit({ bodyHtml: '<p>Invalid image <img src="cid:missing@test"></p>' });
+  await f.present();
+  const clickId = 'send-click-0001';
+  const fields = Object.fromEntries(f.cards.findLast(card => card.draft).draft.fields.map(field => [field.name, field.value]));
+  await f.card('send', fields, { clickId });
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.receipts.length, 1);
+  assert.equal(f.receipts[0].clickId, clickId);
+  assert.equal(f.receipts[0].status, 'rejected');
+  assert.ok(f.receipts[0].note);
+  await f.card('send', fields);
+  assert.equal(f.receipts.length, 1);
+});
+
+test('Send now answers its own click after the provider refuses the send', async () => {
+  const note = 'Provider refused sending';
+  const f = fixture({ autoSend: false, write: request => request.send
+    ? { ok: false, execution: 'not_executed', message: note } : undefined });
+  await f.present();
+  const queued = f.card('send');
+  await f.waitCountdown();
+  await f.card('now', f.values(), { clickId: 'send-now-click' });
+  await queued;
+  assert.deepEqual(f.receipts, [{ type: 'card-action-ack', clickId: 'send-now-click', status: 'rejected', note }]);
+});
+
 test('shared formatting preserves styles and srcset descriptors while reconnecting image bytes', async () => {
   const f = fixture({ richText: true });
   const html = '<style>.photo{background:url("cindy-media://image")}</style><picture><source srcset="data:image/png;base64,AAAA 1x, cindy-media://image 2x"><img src="cid:photo@test"></picture>';
@@ -566,6 +668,7 @@ for (const [providerName, shape] of [
           "david@example.test",
         ]);
       assert.doesNotMatch(JSON.stringify(f.kv()), /Latest edit|copy@example/);
+      assert.doesNotMatch(JSON.stringify(f.records()), /Latest edit|copy@example/);
       assert.ok(
         f.cards.some((card) => card.draft?.status.includes("已同步到 " + providerName)),
       );
@@ -1009,7 +1112,9 @@ for (const action of ['cancel', 'now']) test(`stale countdown ${action} restores
   await f.present();
   void f.tool('send');
   await f.waitCountdown();
-  assert.equal(f.cards.at(-1).statusOnly.state, 'sending');
+  const latest = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(latest.state, 'sending');
+  assert.ok(latest.pendingSend);
   f.restart();
   await f.card(action, undefined, { formValues: undefined });
   assert.equal(f.reads.length, 1);
@@ -1103,7 +1208,8 @@ test('delete reports progress before slow reads and failed preparation stays ret
   await f.card('delete');
   assert.equal(f.deletes.length, 0);
   assert.equal(f.cards.at(-1).statusOnly.state, 'error');
-  assert.equal(Object.values(f.kv().mailDraftCards)[0].state, 'draft');
+  assert.equal(Object.values(f.records())[0].state, 'draft');
+  assert.equal(f.kv().mailDraftCards, undefined);
   fail = false;
   await f.card('delete');
   assert.equal(f.deletes.length, 1);
@@ -1176,7 +1282,7 @@ test('clicking Send during rich-text sync shows cancellable preparing state imme
   assert.equal(f.writes.filter(w => w.send).length, 0);
   const transitions = f.cards.slice(beforeRelease);
   assert.equal(transitions.some(c => (c.draft?.state || c.statusOnly?.state) === 'draft'), false);
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  assert.ok(f.cards.at(-1).draft?.pendingSend || f.cards.at(-1).statusOnly?.pendingSend);
 
   await f.advance(10000);
   await Promise.all([firstSend, secondSend]);
@@ -1212,7 +1318,7 @@ test('cancelling a preparing send during an in-flight sync cancels sending while
   assert.equal(f.cards.at(-1).draft.state, 'draft');
   assert.equal(f.current().editor.body, 'Keep saving');
   assert.equal(f.writes.filter(w => w.send).length, 0);
-  assert.equal(f.cards.some(c => c.statusOnly?.pendingSend), false);
+  assert.equal(f.cards.some(c => Boolean(c.draft?.pendingSend || c.statusOnly?.pendingSend)), false);
 });
 
 test('a slower change event never clobbers an immediate Send, and Send retries transient not_executed save errors', async () => {
@@ -1237,8 +1343,9 @@ test('a slower change event never clobbers an immediate Send, and Send retries t
   const retry = f.card('send', edited);
   await f.waitCountdown();
   assert.equal(f.writes.filter(w => !w.send).length, 2);
-  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  const retryCountdown = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(retryCountdown?.state, 'sending');
+  assert.ok(retryCountdown?.pendingSend);
   await f.advance(10000);
   await retry;
   assert.equal(f.writes.filter(w => w.send).length, 1);
@@ -1268,8 +1375,9 @@ test('prepare() restores a retryable error state when runMailDraft fails early a
   const retry = f.card('send', edited);
   await f.waitCountdown();
   assert.equal(f.writes.filter(w => !w.send).length, 1);
-  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  const recoverCountdown = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(recoverCountdown?.state, 'sending');
+  assert.ok(recoverCountdown?.pendingSend);
   await f.advance(10000);
   await retry;
   assert.equal(f.writes.filter(w => w.send).length, 1);
@@ -1342,45 +1450,341 @@ test('delayed mailCopy inside showMailDraft never overwrites a live send countdo
 
   const sendPromise = f.card('send', edited);
   await f.waitCountdown();
-  const countdownUpdate = f.cards.at(-1);
-  assert.equal(countdownUpdate.statusOnly?.state, 'sending');
-  assert.ok(countdownUpdate.statusOnly?.pendingSend);
+  const countdownUpdate = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(countdownUpdate?.state, 'sending');
+  assert.ok(countdownUpdate?.pendingSend);
 
   heldContexts.shift()();
   await changePromise;
-  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
-  assert.ok(f.cards.at(-1).statusOnly?.pendingSend);
+  const afterStaleChange = f.cards.at(-1).draft || f.cards.at(-1).statusOnly;
+  assert.equal(afterStaleChange?.state, 'sending');
+  assert.ok(afterStaleChange?.pendingSend);
 
   await f.card('cancel');
   await sendPromise;
   assert.equal(f.cards.at(-1).draft?.state, 'draft');
 
   let selectCount = 0;
+  const heldSelects = [];
   const f2 = fixture({
     autoSend: false,
     selectAccount: async () => {
       selectCount++;
-      if (selectCount === 2) holdAfter = 1;
+      if (selectCount === 1) {
+        await new Promise((resolve) => heldSelects.push(resolve));
+      }
       return undefined;
-    },
-    appContext: async () => {
-      if (holdAfter < 0) return;
-      if (holdAfter > 0) { holdAfter--; return; }
-      holdAfter = -1;
-      await new Promise((resolve) => heldContexts.push(resolve));
     },
   });
   await f2.present();
   const send2 = f2.card('send', f2.values());
-  while (heldContexts.length === 0) await new Promise((r) => setImmediate(r));
+  while (heldSelects.length === 0) await new Promise((r) => setImmediate(r));
 
   await f2.card('cancel');
   assert.equal(f2.cards.at(-1).draft?.state, 'draft');
   const countAfterCancel = f2.cards.length;
 
-  heldContexts.shift()();
+  heldSelects.shift()();
   await send2;
   assert.equal(f2.cards.length, countAfterCancel);
   assert.equal(f2.cards.at(-1).draft?.state, 'draft');
   assert.equal(f2.writes.filter(w => w.send).length, 0);
+});
+
+test('losslessly migrates oversized legacy /kv mailDraftCards into host storage and frees /kv', async () => {
+  const prefilled = {
+    accountNicknames: { gmail_account: { 'account-a': 'Work' } },
+    mailDraftCards: {},
+  };
+  for (let i = 0; i < 270; i++) {
+    const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    prefilled.mailDraftCards[id] = {
+      account: 'account-a',
+      draftId: `r-legacy-sent-${i}`,
+      fingerprint: 'f'.repeat(64),
+      callId: `call-legacy-${i}`,
+      state: 'sent',
+      receipt: { messageId: `msg-${i}`, threadId: `thr-${i}` },
+    };
+  }
+  const pendingKey = '11111111-1111-4111-8111-111111111111';
+  prefilled.mailDraftCards[pendingKey] = {
+    account: 'account-a',
+    draftId: 'r-pending-write',
+    fingerprint: 'p'.repeat(64),
+    callId: 'call-pending',
+    state: 'pending',
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(prefilled), 'utf8') > 64 * 1024);
+
+  const f = fixture({ initialKv: prefilled, kvMaxBytes: 64 * 1024, shape: 'native' });
+  const ok1 = await f.present({ draftId: 'r-live-1', fingerprint: 'live-1' });
+  assert.equal(ok1, true);
+  const liveKey1 = f.cards.at(-1).draft.key;
+
+  const ok2 = await f.present({ draftId: 'r-live-2', fingerprint: 'live-2' });
+  assert.equal(ok2, true);
+  const liveKey2 = f.cards.at(-1).draft.key;
+
+  const afterKv = f.kv();
+  assert.equal(afterKv.mailDraftCards, undefined, 'mailDraftCards must be removed from /kv after migration');
+  assert.deepEqual(afterKv.accountNicknames, prefilled.accountNicknames, 'unrelated KV keys must remain intact');
+  assert.ok(Buffer.byteLength(JSON.stringify(afterKv), 'utf8') < 1024);
+
+  const stored = f.records();
+  assert.equal(Object.keys(stored).length, 273);
+  assert.equal(stored[pendingKey]?.state, 'pending', 'pending writes must never be evicted');
+  assert.equal(stored[liveKey1]?.draftId, 'r-live-1', 'live drafts must be preserved');
+  assert.equal(stored[liveKey2]?.draftId, 'r-live-2', 'newly written draft must be preserved');
+  assert.equal(stored['00000000-0000-4000-8000-000000000000']?.draftId, 'r-legacy-sent-0');
+  assert.ok(typeof stored[liveKey2].updatedAt === 'number');
+});
+
+test('many open drafts never overflow /kv and preserve unsynced card edits across restart', async () => {
+  const mailDraftCards = Object.fromEntries(Array.from({ length: 260 }, (_, index) => [
+    '00000000-0000-4000-8000-' + String(index).padStart(12, '0'),
+    { account: 'account-a', draftId: 'other-' + index, fingerprint: 'd'.repeat(64), callId: 'other-' + index, state: 'draft', updatedAt: 200000 },
+  ]));
+  const f = fixture({ initialKv: { accountNicknames: { 'account-a': 'Work' }, mailDraftCards }, kvMaxBytes: 64 * 1024 });
+  assert.equal(await f.present(), true);
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Keep my typing' });
+  assert.equal(f.writes.length, 0);
+  f.restart();
+  assert.equal(await f.present({ draftId: 'new-draft' }, 'new-card-call'), true);
+  assert.equal(f.kv().mailDraftCards, undefined);
+  assert.ok(f.records()[key]);
+  assert.equal((await f.tool('get')).data.readBack.editor.body, 'Keep my typing');
+});
+
+test('sent card awaiting Continue survives host pruning across restart and becomes prunable after Continue succeeds', async () => {
+  let allowContinue = false;
+  const f = fixture({
+    shape: 'native',
+    recordLimits: { softMaxEntries: 4, softMaxBytes: 64 * 1024, hardMaxBytes: 512 * 1024 },
+    continueAgent: async () => (allowContinue ? { ok: true } : { ok: false }),
+  });
+  assert.equal(await f.present({ draftId: 'draft-need-continue', fingerprint: 'revision-1' }, 'continue-call'), true);
+  const continueKey = f.cards.at(-1).draft.key;
+  await f.card('send', f.values(), { callId: 'continue-call', actionId: `mail:send:${continueKey}` });
+  assert.equal(f.continuations.length, 1);
+  assert.equal(f.cards.at(-1).statusOnly?.continueLabel, '继续处理');
+  assert.equal(f.records()[continueKey]?.continuePending, true);
+
+  f.restart();
+  for (let i = 0; i < 6; i++) {
+    const draftId = `settled-${i}`;
+    f.externalEdit({});
+    assert.equal(await f.present({ draftId }, `settled-call-${i}`), true);
+    const settledRes = await f.tool('send', { draftId, sourceCallId: `tool-send-${i}` });
+    assert.equal(settledRes.ok, true);
+  }
+  assert.ok(f.records()[continueKey], 'sent card awaiting Continue must survive host pruning');
+  assert.equal(f.records()[continueKey].continuePending, true);
+
+  allowContinue = true;
+  await f.card('continue', f.values(), { callId: 'continue-call', actionId: `mail:continue:${continueKey}` });
+  assert.equal(f.continuations.length, 2);
+  assert.equal(f.continuations.at(-1).event.draftId, 'draft-need-continue');
+  assert.equal(f.continuations.at(-1).event.receipt.message_id, '<sent@example.test>');
+  assert.equal(f.cards.at(-1).statusOnly?.continueLabel, undefined);
+  assert.equal(f.records()[continueKey]?.continuePending, false);
+
+  for (let i = 0; i < 4; i++) {
+    assert.equal(await f.present({ draftId: `live-after-continue-${i}` }, `after-continue-call-${i}`), true);
+  }
+  assert.equal(f.records()[continueKey], undefined, 'completed Continue record becomes eligible for pruning');
+});
+
+test('migrated legacy sent card with visible Continue button survives host pruning and still continues', async () => {
+  const legacyContinueKey = '77777777-7777-4777-8777-777777777777';
+  const legacyCard = {
+    accountId: 'account-a',
+    draftId: 'legacy-sent-continue',
+    key: legacyContinueKey,
+    from: 'self@example.test',
+    fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: '' })),
+    attachments: [],
+    state: 'sent',
+    status: '邮件已发送，但未能继续任务。可点击“继续处理”。',
+    sendLabel: '发送',
+    fromLabel: '发件人',
+    continueLabel: '继续处理',
+  };
+  const legacyKv = {
+    mailDraftCards: {
+      [legacyContinueKey]: {
+        account: 'account-a',
+        draftId: 'legacy-sent-continue',
+        callId: 'legacy-continue-call',
+        state: 'sent',
+        receipt: { message_id: '<legacy@example.test>' },
+        updatedAt: 1,
+      },
+      ...Object.fromEntries(Array.from({ length: 6 }, (_, i) => [
+        `88888888-8888-4888-8888-${String(i).padStart(12, '0')}`,
+        { account: 'account-a', draftId: `legacy-done-${i}`, callId: `legacy-done-call-${i}`, state: 'sent', receipt: { id: i }, updatedAt: 10 + i },
+      ])),
+    },
+  };
+  const f = fixture({
+    initialKv: legacyKv,
+    initialCards: { 'legacy-continue-call': legacyCard },
+    recordLimits: { softMaxEntries: 4, softMaxBytes: 64 * 1024, hardMaxBytes: 512 * 1024 },
+  });
+  assert.equal(await f.present({ draftId: 'fresh-draft' }, 'fresh-call'), true);
+  assert.equal(f.kv().mailDraftCards, undefined);
+  assert.equal(f.records()[legacyContinueKey]?.continuePending, true);
+
+  await f.card('continue', f.values(), { callId: 'legacy-continue-call', actionId: `mail:continue:${legacyContinueKey}` });
+  assert.equal(f.continuations.length, 1);
+  assert.equal(f.continuations[0].event.draftId, 'legacy-sent-continue');
+  assert.equal(f.continuations[0].event.receipt.message_id, '<legacy@example.test>');
+  assert.equal(f.records()[legacyContinueKey]?.continuePending, false);
+});
+
+test('restores unsynced edits when a full HTML baseline only fits after formatting', async () => {
+  const f = fixture({ richText: true, shape: 'native' });
+  const padding = 'x'.repeat(63850);
+  const metaHeader = '<meta name="generator" content="' + 'm'.repeat(300) + '">';
+  const fullDoc = `<!DOCTYPE html><html><head><title>Newsletter</title>${metaHeader}</head><body><p>${padding}</p></body></html>`;
+  assert.ok(fullDoc.length > 64000);
+  f.externalEdit({ body: 'Summary', bodyHtml: fullDoc });
+
+  assert.equal(await f.present(), true);
+  const draft = parseMailCard(f.cards.at(-1).draft);
+  assert.ok(draft);
+  const values = Object.fromEntries(draft.fields.map(field => [field.name, field.value]));
+  const edited = { ...values, subject: 'Local subject', body: 'Local body', bodyHtml: '<p>Local body</p>' };
+  await f.card('change', edited);
+  assert.equal(f.writes.length, 0);
+  const unsynced = parseMailCard(f.cards.at(-1).draft);
+  assert.equal(unsynced?.state, 'draft');
+
+  f.restart();
+  f.externalEdit({ cc: 'copy@example.test' });
+  assert.equal((await f.tool('send')).ok, true);
+  const sent = f.writes.find(write => write.send);
+  assert.equal(sent?.fields.subject, edited.subject);
+  assert.equal(sent.fields.body, edited.body);
+  assert.equal(sent.fields.bodyHtml, edited.bodyHtml);
+  assert.equal(sent.fields.cc, 'copy@example.test');
+  assert.equal(unsynced.baseValues?.bodyHtml, values.bodyHtml);
+});
+
+test('a missing baseline preserves local content and blocks writes across repeated restarts', async () => {
+  const f = fixture({ richText: true });
+  const largeHtml = '<p>' + '"'.repeat(53000) + '</p>';
+  f.externalEdit({ bodyHtml: largeHtml, quote: 'Original quote', quoteHtml: largeHtml });
+  assert.equal(await f.present(), true);
+  const edited = { ...f.values(), subject: 'Local subject', body: 'Local body', bodyHtml: '<p>Local body</p>' };
+  await f.card('change', edited);
+  const draft = parseMailCard(f.cards.at(-1).draft);
+  assert.equal(draft?.state, 'draft');
+  assert.equal(draft.baseValues, undefined);
+  f.externalEdit({ subject: 'Remote subject' });
+
+  for (let restart = 0; restart < 2; restart++) {
+    f.restart();
+    assert.equal((await f.tool('send')).stale, true);
+    const read = await f.tool('get');
+    assert.equal(read.data.cardEdits.subject, edited.subject);
+    assert.equal(read.data.cardEdits.bodyHtml, edited.bodyHtml);
+    assert.equal(read.data.readBack.headers.subject, 'Remote subject');
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test('clean Send enters countdown atomically without intermediate flash, and Send Now never flashes back to draft', async () => {
+  let selectCalls = 0;
+  const f = fixture({
+    autoSend: false,
+    selectAccount: async () => { selectCalls++; return undefined; },
+  });
+  await f.present();
+  const beforeSend = f.cards.length;
+  selectCalls = 0;
+
+  const sendPromise = f.card('send', f.values());
+  await f.waitCountdown();
+  const sendTransitions = f.cards.slice(beforeSend);
+  assert.equal(sendTransitions.length, 1);
+  assert.equal(selectCalls, 1);
+  assert.equal(sendTransitions[0].draft?.state, 'sending');
+  assert.ok(sendTransitions[0].draft?.pendingSend);
+
+  const beforeNow = f.cards.length;
+  await f.card('now', undefined, { formValues: undefined });
+  await sendPromise;
+  const nowTransitions = f.cards.slice(beforeNow);
+  assert.equal(nowTransitions.some(c => (c.draft?.state || c.statusOnly?.state) === 'draft'), false);
+  assert.equal(nowTransitions[0].draft?.state, 'sending');
+  assert.equal(nowTransitions[0].draft?.pendingSend, undefined);
+  assert.equal(nowTransitions[0].draft?.status, '正在发送…');
+  assert.equal(f.writes.filter(w => w.send).length, 1);
+});
+
+test('cold-plugin Send shows cancellable preparingSend before slow readDraft, supports cancel, and recovers on failure', async () => {
+  let releaseRead;
+  let readStarted;
+  const onReadStart = () => new Promise((resolve) => { readStarted = resolve; });
+  let failRead = false;
+  const f = fixture({
+    autoSend: false,
+    read: async () => {
+      readStarted?.();
+      await new Promise((resolve) => { releaseRead = resolve; });
+      if (failRead) return { ok: false, message: 'Mailbox timeout' };
+      return undefined;
+    },
+  });
+  await f.present();
+
+  f.restart();
+  let readGate = onReadStart();
+  const sendCancelled = f.card('send', f.values());
+  await readGate;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
+  assert.equal(f.cards.at(-1).statusOnly?.cancelLabel, '撤销');
+  const cancelPromise = f.card('cancel', undefined, { formValues: undefined });
+  releaseRead();
+  await Promise.all([sendCancelled, cancelPromise]);
+  assert.equal(f.cards.at(-1).draft?.state, 'draft');
+  assert.equal(f.writes.length, 0);
+
+  f.restart();
+  failRead = true;
+  readGate = onReadStart();
+  const sendFailed = f.card('send', f.values());
+  await readGate;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'sending');
+  releaseRead();
+  await sendFailed;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'error');
+  assert.equal(f.writes.length, 0);
+});
+
+test('account failure during Send Now recovers card to retryable error state', async () => {
+  let rejectAccount = false;
+  const f = fixture({
+    autoSend: false,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: '账号授权已过期' } : undefined),
+  });
+  await f.present();
+  const sendPromise = f.card('send', f.values());
+  await f.waitCountdown();
+
+  rejectAccount = true;
+  await f.card('now', undefined, { formValues: undefined });
+  await sendPromise;
+  assert.equal(f.cards.at(-1).statusOnly?.state, 'error');
+  assert.equal(f.cards.at(-1).statusOnly?.status, '账号授权已过期');
+  assert.equal(f.writes.length, 0);
+
+  rejectAccount = false;
+  const retry = f.card('send', f.values());
+  await f.waitCountdown();
+  await f.card('now', undefined, { formValues: undefined });
+  await retry;
+  assert.equal(f.writes.filter(w => w.send).length, 1);
 });

@@ -467,7 +467,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       listDevices: deviceLink.listCompanionDevices, receiveVersion: deviceLink.getCompanionReceiveVersion, uploadAvatar: async () => { throw new Error('This fixture uses an emoji avatar'); },
     },
     supportsProjectAutomation: () => projectAutomation && scheduler.supportsProjectAutomation(),
-    changed: () => hub.publish({ type: 'companion_roster_changed' }), accountPreferenceChanged() {}, log,
+    changed: () => hub.publish({ type: 'companion_roster_changed' }), accountPreferenceChanged() {}, accountChangesResumed() {}, log,
   });
   t.after(async () => {
     current = false;

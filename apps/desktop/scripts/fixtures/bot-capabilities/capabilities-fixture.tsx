@@ -40,6 +40,7 @@ mountPage({
   host: (ctx) => {
     const learned = ctx.case === 'empty' || ctx.case === 'official' ? [] : LEARNED;
     let payloadPluginEnabled = false;
+    let mcpUnavailable = ctx.case === 'mcp-retry' || ctx.case === 'mcp-unavailable';
     return {
       ghosts: {
         listControlPointCandidates: async () => [
@@ -52,7 +53,7 @@ mountPage({
         },
       },
       localDb: {
-        sessions: { get: async () => ({ id: 'session-1', agentKind: 'pi', workingDir: '/fixture' }) },
+        sessions: { get: async () => ({ id: 'session-1', agentKind: ctx.case === 'mcp-retry' ? 'acp' : 'pi', workingDir: '/fixture' }) },
         sessionsPush: { onPatched: subscription('sessions') },
         bots: {
           listSkills: async () => learned,
@@ -68,7 +69,14 @@ mountPage({
       },
       maker: {
         onMcpChanged: subscription('mcp'),
-        listCustomMcpServers: async () => ({ agentKind: 'pi', servers: [{ id: 'search-gateway', name: 'Search Gateway', available: true }] }),
+        listCustomMcpServers: async () => {
+          if (mcpUnavailable) {
+            mcpUnavailable = false;
+            throw new Error('[INVALID_PARAMS] Invalid MCP catalog context');
+          }
+          return { agentKind: 'pi', engineKind: ctx.case === 'mcp-retry' ? 'acp' : undefined,
+            servers: [{ id: 'search-gateway', name: 'Search Gateway', available: true }] };
+        },
         listAgentSkills: async () => ({ success: true, skills: ctx.case === 'official' ? [
           { name: 'pr', description: 'Follow a pull request through review and merge', enabled: true, cindyOfficial: true },
           { name: 'cindy-skill-creator', description: 'Create a Cindy Skill', enabled: false, cindyOfficial: true },
@@ -79,6 +87,7 @@ mountPage({
     };
   },
   render: ctx => <Page payload={ctx.case === 'payload'} initial={{
+    projectMode: ctx.case === 'mcp-retry' || ctx.case === 'mcp-unavailable',
     modelChain: [], modelChainOverride: null, skillMode: 'allowlist', skillsExcluded: [], mcpMode: 'inherit', mcpServers: [],
     toolsetMode: 'inherit', toolsets: [], memory: true, permissions: 'ask',
   } as unknown as BotCapabilities} />,

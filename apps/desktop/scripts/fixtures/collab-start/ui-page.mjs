@@ -17,6 +17,7 @@ export default {
     'permission-default-unavailable': { about: 'A rejected permission reset tells the user how to retry' },
     'permission-remote-window-unavailable': { about: 'A remote reset with no writable window tells the user where to open Cindy' },
     'permission-default': { about: 'Restore the task computer’s current Worker default, with Full access confirmation and a reopen check' },
+    buddies: { about: 'Buddies available: the plain Worker option with its bot mark comes first and keeps roles; picking a buddy hides roles' },
   },
   async ready(page) {
     await page.getByRole('dialog').waitFor();
@@ -33,6 +34,28 @@ export default {
       ),
       exact: true,
     });
+
+    if (ui.case === 'buddies') {
+      const members = page.getByRole('radiogroup', { name: await ui.t('orca.createWorker.memberLabel') });
+      await members.waitFor();
+      const worker = members.getByRole('radio').first();
+      assert.equal(await worker.getAttribute('aria-checked'), 'true');
+      await (await template('developer')).waitFor();
+      await ui.capture('worker-selected');
+
+      await members.getByRole('radio', { name: '日程助手', exact: true }).click();
+      await (await template('developer')).waitFor({ state: 'detached' });
+      assert.equal(await worker.getAttribute('aria-checked'), 'false');
+      await ui.capture('buddy-selected');
+
+      assert.deepEqual(await members.getByRole('radio').allTextContents(), [
+        await ui.t('orca.createWorker.plainWorker'),
+        '日程助手',
+        '写作伙伴',
+      ]);
+      assert.equal(await worker.locator('svg').count(), 1, 'the plain Worker option carries the bot mark');
+      return;
+    }
 
     if (ui.case === 'permission-remote-window-unavailable') {
       const permission = page.getByTestId('worker-permission-mode').getByRole('button');

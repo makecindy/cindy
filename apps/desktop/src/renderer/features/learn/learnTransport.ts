@@ -1,6 +1,8 @@
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
+import { extractIpcError } from '@/utils/ipcError';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 
 import type { LearnEventPayload } from '../../../shared/learnTypes';
 
@@ -18,11 +20,17 @@ function resolveDeviceId(contextSessionId: string | null | undefined): string | 
   return getStickySessionDeviceId(contextSessionId);
 }
 
-export function learnApiFor(contextSessionId: string | null | undefined): RoutableLearn {
+export function learnApiFor(contextSessionId: string | null | undefined, options?: { pinAction: true }): RoutableLearn {
+  const pinned = options?.pinAction ? {
+    deviceId: resolveDeviceId(contextSessionId), owner: getDataOwnerGeneration(),
+  } : undefined;
   const t =
     (channel: string, local: (...args: never[]) => unknown) =>
     (...args: unknown[]): Promise<unknown> => {
-      const deviceId = resolveDeviceId(contextSessionId);
+      if (pinned && !isDataOwnerGenerationCurrent(pinned.owner)) {
+        return Promise.reject(new Error('[OWNER_CHANGED] Active account changed'));
+      }
+      const deviceId = pinned ? pinned.deviceId : resolveDeviceId(contextSessionId);
       if (!deviceId) return Promise.resolve(local(...(args as never[])));
       return window.electronAPI.deviceLink.invoke(deviceId, channel, args);
     };
@@ -34,6 +42,19 @@ export function learnApiFor(contextSessionId: string | null | undefined): Routab
     discard: t('learn:discard', localApi.discard) as FullLearn['discard'],
     cancel: t('learn:cancel', localApi.cancel) as FullLearn['cancel'],
   };
+}
+
+export function isLearnResultUnknown(error: unknown): boolean {
+  const code = extractIpcError(error)?.code;
+  return code === 'RESULT_UNKNOWN' || code === 'REMOTE_RESULT_UNKNOWN';
+}
+
+export async function readLearnRunAfterUnknown(
+  api: RoutableLearn, error: unknown, runId: string,
+) {
+  if (!isLearnResultUnknown(error)) return undefined;
+  const snapshot = await api.listRuns().catch(() => undefined);
+  return snapshot?.ready ? snapshot.runs.find(run => run.runId === runId) : undefined;
 }
 
 export function subscribeLearnEvents(
