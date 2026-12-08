@@ -49,6 +49,8 @@ export function createClosedProjectSettlement(ports: LocalProjectPorts) {
           if (!config || typeof config !== 'object' || !('schedules' in config) || !Array.isArray(config.schedules))
             throw createIpcError('INVALID_PARAMS', 'Invalid project schedule configuration');
           for (const schedule of config.schedules) {
+            if (!schedule || typeof schedule !== 'object' || Array.isArray(schedule))
+              throw createIpcError('INVALID_PARAMS', 'Invalid project schedule entry');
             if (schedule.preRunHook != null && (!hook || schedule.id !== hook.action ||
                 schedule.preRunHook.command !== hook.definition.command || schedule.preRunHook.timeoutMs !== hook.definition.timeoutMs))
               throw createIpcError('PERMISSION_DENIED', 'Project schedule hook has no matching local grant');

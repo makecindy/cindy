@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -97,8 +98,8 @@ test('unknown database outcome preserves the file and blocks subsequent writes u
     await assert.rejects(write(), { code: 'RESULT_UNKNOWN' });
     await assert.rejects(write(), { code: 'RESULT_UNKNOWN' });
     assert.equal(attempts, 1);
-    await assert.rejects(reconcileProjectSettlement(a.ports, async () => false), { code: 'RESULT_UNKNOWN' });
-    await reconcileProjectSettlement(a.ports, async bytes => bytes?.toString() === 'pending');
+    await assert.rejects(reconcileProjectSettlement(a.ports, async () => 'unknown'), { code: 'RESULT_UNKNOWN' });
+    await reconcileProjectSettlement(a.ports, async (_record, bytes) => bytes?.toString() === 'pending' ? 'committed' : 'unknown');
     await assert.rejects(write(), { code: 'RESULT_UNKNOWN' });
     assert.equal(attempts, 2);
   });
@@ -135,6 +136,7 @@ test('closed assembly refuses a shared hook and stores a new draft without invok
     assert.deepEqual([prepared, rows, dispatched], [0, 0, 0]);
     await assert.rejects(local.settle(prepare), { code: 'PERMISSION_DENIED' });
     assert.equal(fs.existsSync(fresh.file), false);
+    await assert.rejects(local.settle(async () => ({ ...await prepare(), next: '{"schedules":[null]}' })), { code: 'INVALID_PARAMS' });
     const ready = createClosedProjectSettlement({
       ...fresh.ports, stateDirectory, owner: 'owner', device: 'device', managedScriptRoot: fresh.dir,
       captureExecutorFence: () => () => {},
@@ -142,7 +144,7 @@ test('closed assembly refuses a shared hook and stores a new draft without invok
     const result = await ready.settle(prepare, { ...action, grant, source: 'new' });
     assert.deepEqual(result, { kind: 'settled', value: undefined });
     assert.equal(fs.readFileSync(fresh.file, 'utf8'), bytes);
-    assert.deepEqual([prepared, rows, dispatched], [2, 1, 1]);
+    assert.deepEqual([prepared, rows, dispatched], [3, 1, 1]);
   });
 
 test('expired writer fence preserves pending bytes and blocks a second write to the same project',
@@ -158,3 +160,149 @@ test('expired writer fence preserves pending bytes and blocks a second write to 
     current = true;
     await assert.rejects(settleProjectConfiguration(ports, async () => assert.fail('pending write repeated')), { code: 'RESULT_UNKNOWN' });
   });
+
+const localVolume = { skip: process.platform === 'win32' };
+const noCommit = () => true;
+
+for (const committed of [false, true]) {
+  test('external edit after DB outcome: committed=' + committed, localVolume, async t => {
+    const a = fixture(t)('project');
+    fs.mkdirSync(path.dirname(a.file), { recursive: true });
+    fs.writeFileSync(a.file, 'original');
+    let rows = 0;
+    await assert.rejects(settleProjectConfiguration(a.ports, async () => ({
+      next: 'original', definitelyNotCommitted: noCommit, async apply() {
+        fs.writeFileSync(a.file, 'external');
+        if (!committed) throw new Error('db refused');
+        rows++;
+      },
+    })), { code: committed ? 'RESULT_UNKNOWN' : 'PRECONDITION_FAILED' });
+    assert.equal(rows, Number(committed));
+    assert.equal(fs.readFileSync(a.file, 'utf8'), 'external');
+    assert.equal(await reconcileProjectSettlement(a.ports, async () => committed ? 'committed' : 'not-committed'), 'external-edit');
+    await settleProjectConfiguration(a.ports, async () => ({ next: 'external', definitelyNotCommitted: noCommit, async apply() {} }));
+  });
+}
+
+for (const phase of ['prepare', 'publish'] as const) {
+  test('reject external edit before ' + phase + ' completes without leaving pending state', localVolume, async t => {
+    const a = fixture(t)('project');
+    fs.mkdirSync(path.dirname(a.file), { recursive: true });
+    let links = 0, calls = 0;
+    const link = fs.linkSync;
+    const mock = t.mock.method(fs, 'linkSync', (...args: Parameters<typeof link>) => {
+      if (String(args[1]).endsWith('.pending')) {
+        links++;
+        if (phase === 'publish') fs.writeFileSync(a.file, 'external');
+      }
+      return link(...args);
+    });
+    await assert.rejects(settleProjectConfiguration(a.ports, async () => {
+      if (phase === 'prepare') fs.writeFileSync(a.file, 'external');
+      return { next: 'new', definitelyNotCommitted: noCommit, async apply() { calls++; } };
+    }), { code: 'PRECONDITION_FAILED' });
+    mock.mock.restore();
+    assert.equal(links, Number(phase === 'publish'));
+    assert.equal(calls, 0);
+    assert.equal(fs.readFileSync(a.file, 'utf8'), 'external');
+    await settleProjectConfiguration(a.ports, async () => ({ next: 'retry', definitelyNotCommitted: noCommit, async apply() {} }));
+  });
+}
+
+test('replacement lock inode stops compensation', localVolume, async t => {
+  const a = fixture(t)('project');
+  const domain = lockDomainKey('project-automations', a.ports.accountInfo);
+  assert.equal(domain.kind, 'key');
+  await assert.rejects(settleProjectConfiguration(a.ports, async () => ({
+    next: 'published', definitelyNotCommitted: noCommit, async apply() {
+      fs.renameSync(domain.lockPath, domain.lockPath + '.old');
+      fs.writeFileSync(domain.lockPath, 'other owner');
+      throw new Error('db refused');
+    },
+  })), { code: 'RESULT_UNKNOWN' });
+  assert.equal(fs.readFileSync(a.file, 'utf8'), 'published');
+  assert.equal(fs.readFileSync(domain.lockPath, 'utf8'), 'other owner');
+});
+
+for (const phase of ['before publish', 'before apply', 'after commit'] as const) {
+  test('recover interrupted settlement ' + phase, localVolume, async t => {
+    const a = fixture(t)('project');
+    fs.mkdirSync(path.dirname(a.file), { recursive: true });
+    fs.writeFileSync(a.file, 'old');
+    fs.chmodSync(a.file, 0o644);
+    let admitted = true, calls = 0, appliedId: string | undefined;
+    const ports = { ...a.ports, assertWritable() { if (!admitted) throw new Error('expired'); } };
+    const link = fs.linkSync, rename = fs.renameSync;
+    t.mock.method(fs, 'linkSync', (...args: Parameters<typeof link>) => {
+      link(...args);
+      if (phase === 'before publish' && String(args[1]).endsWith('.pending')) throw new Error('interrupted');
+    });
+    t.mock.method(fs, 'renameSync', (...args: Parameters<typeof rename>) => {
+      rename(...args);
+      if (phase === 'before apply' && args[1] === a.file) admitted = false;
+    });
+    await assert.rejects(settleProjectConfiguration(ports, async () => ({
+      next: 'new', definitelyNotCommitted: () => false, async apply(_check, id) {
+        calls++;
+        appliedId = id;
+        throw new Error('receipt lost');
+      },
+    })));
+    t.mock.restoreAll();
+    admitted = true;
+    assert.equal(calls, Number(phase === 'after commit'));
+    assert.equal(fs.readFileSync(a.file, 'utf8'), phase === 'before publish' ? 'old' : 'new');
+    assert.equal(fs.statSync(a.file).mode & 0o777, 0o644);
+    const outcome = await reconcileProjectSettlement(ports, async ({ before, after, transactionId }) => {
+      assert.equal(before, createHash('sha256').update('old').digest('hex'));
+      assert.equal(after, createHash('sha256').update('new').digest('hex'));
+      return appliedId === transactionId ? 'committed' : 'not-committed';
+    });
+    assert.equal(outcome, appliedId ? 'committed' : 'not-committed');
+    assert.equal(fs.readFileSync(a.file, 'utf8'), appliedId ? 'new' : 'old');
+    assert.equal(fs.statSync(a.file).mode & 0o777, 0o644);
+    await settleProjectConfiguration(ports, async () => ({ next: 'open', definitelyNotCommitted: noCommit, async apply() {} }));
+  });
+}
+
+test('new config follows Desktop create mode and apply deadline fences late work', localVolume, async t => {
+  const project = fixture(t), a = project('project'), b = project('other');
+  const started = latch(), finish = latch(), drained = latch();
+  let lateWrites = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const task = settleProjectConfiguration(a.ports, async () => ({
+    next: 'pending', definitelyNotCommitted: noCommit, async apply(check) {
+      started.release();
+      await finish.ready;
+      try { check(); lateWrites++; } finally { drained.release(); }
+    },
+  }));
+  try {
+    await started.ready;
+    fs.writeFileSync(path.join(a.dir, 'desktop-default'), '');
+    assert.equal(fs.statSync(a.file).mode, fs.statSync(path.join(a.dir, 'desktop-default')).mode);
+    t.mock.timers.tick(30_000);
+    await assert.rejects(task, { code: 'RESULT_UNKNOWN' });
+    await assert.rejects(settleProjectConfiguration(a.ports, async () => assert.fail('replayed')), { code: 'RESULT_UNKNOWN' });
+    await settleProjectConfiguration(b.ports, async () => ({ next: 'ok', definitelyNotCommitted: noCommit, async apply() {} }));
+    assert.equal(fs.readFileSync(a.file, 'utf8'), 'pending');
+  } finally { finish.release(); await drained.ready; }
+  assert.equal(lateWrites, 0);
+});
+
+test('an explicit DB rejection restores prior bytes and permissions after replacing or deleting a config', localVolume, async t => {
+  const a = fixture(t)('modes');
+  fs.mkdirSync(path.dirname(a.file), { recursive: true });
+  fs.writeFileSync(a.file, 'original');
+  fs.chmodSync(a.file, 0o644);
+  for (const next of ['different', null]) {
+    await assert.rejects(settleProjectConfiguration(a.ports, async () => ({
+      next, definitelyNotCommitted: noCommit, async apply() {
+        if (next !== null) assert.equal(fs.statSync(a.file).mode & 0o777, 0o644);
+        throw new Error('db rejected');
+      },
+    })), /db rejected/);
+    assert.equal(fs.readFileSync(a.file, 'utf8'), 'original');
+    assert.equal(fs.statSync(a.file).mode & 0o777, 0o644);
+  }
+});

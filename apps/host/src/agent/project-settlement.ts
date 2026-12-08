@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { stageExclusiveFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
-import { readBoundedFileNoFollowSync } from '../../../desktop/src/main/utils/readBoundedFile.js';
+import { readBoundedFileNoFollowSync, readBoundedFileNoFollowSyncWithStat } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../desktop/src/shared/projectAutomationPaths.js';
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -20,11 +20,12 @@ export interface ProjectSettlementPorts {
 
 export interface SettlementPlan<T> {
   next: string | null;
-  apply(assertCurrent: () => void): Promise<T>;
+  apply(assertCurrent: () => void, transactionId: string): Promise<T>;
   definitelyNotCommitted(error: unknown): boolean;
 }
 
 const resource = 'project-automations';
+const holdLimitMs = 30_000;
 const conflict = () => createIpcError('PRECONDITION_FAILED', 'Project configuration changed; reload the project');
 const uncertain = () => createIpcError('RESULT_UNKNOWN', 'Project settlement requires reconciliation');
 const unavailable = () => createIpcError('UNSUPPORTED_CAPABILITY', 'Project write ownership cannot be verified');
@@ -46,11 +47,12 @@ function configSnapshot(root: string) {
     let parent = root;
     for (const segment of PROJECT_AUTOMATION_REL_SEGMENTS.slice(0, -1)) parent = safeDirectory(parent, segment, false);
     const file = path.join(root, ...PROJECT_AUTOMATION_REL_SEGMENTS);
-    const bytes = readBoundedFileNoFollowSync(file, 4 * 1024 * 1024, { containWithin: root });
+    const snapshot = readBoundedFileNoFollowSyncWithStat(file, 4 * 1024 * 1024, { containWithin: root });
+    const bytes = snapshot?.bytes;
     if (!bytes || !Buffer.from(bytes.toString('utf8')).equals(bytes)) throw unavailable();
-    return { bytes, hash: digest(bytes) };
+    return { bytes, hash: digest(bytes), mode: Number(snapshot.stat.mode & 0o777n) };
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { bytes: null, hash: null };
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { bytes: null, hash: null, mode: null };
     throw err;
   }
 }
@@ -60,17 +62,19 @@ function syncDirectory(dir: string) {
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
-function publish(root: string, expected: string | null, content: string | null, check: () => void) {
+function publish(root: string, expected: string | null, content: string | null, mode: number | null, check: () => void, published?: () => void) {
   check();
   let dir = root;
   for (const segment of PROJECT_AUTOMATION_REL_SEGMENTS.slice(0, -1)) dir = safeDirectory(dir, segment, true);
   const file = path.join(root, ...PROJECT_AUTOMATION_REL_SEGMENTS);
-  const temporary = content === null ? undefined : stageExclusiveFileSync(file, content, 0o600);
+  const temporary = content === null ? undefined : stageExclusiveFileSync(file, content, mode ?? 0o666);
   try {
+    if (temporary && mode !== null) fs.chmodSync(temporary, mode);
     check();
     if (configSnapshot(root).hash !== expected) throw conflict();
     if (temporary) fs.renameSync(temporary, file);
     else if (expected !== null) fs.unlinkSync(file);
+    published?.();
     syncDirectory(dir);
   } finally {
     if (temporary && fs.realpathSync.native(dir) === dir) fs.rmSync(temporary, { force: true });
@@ -84,7 +88,7 @@ function assertRoot(ports: ProjectSettlementPorts) {
   if (current.kind !== 'current') throw unavailable();
 }
 
-function withProjectLock<T>(ports: ProjectSettlementPorts, run: (journal: string, check: () => void) => Promise<T>) {
+function withProjectLock<T>(ports: ProjectSettlementPorts, run: (journal: string, check: () => void, checkLock: () => void) => Promise<T>) {
   const check = () => {
     ports.assertWritable();
     ports.assertWritersCompatible();
@@ -101,20 +105,28 @@ function withProjectLock<T>(ports: ProjectSettlementPorts, run: (journal: string
   return withSecurityBoundaryLock(lock, { label: resource, beforeAttempt: check }, async status => {
     if (!status.held) throw createIpcError('PRECONDITION_FAILED', 'Project settlement lock is unavailable');
     const acquired = fs.lstatSync(lock, { bigint: true });
-    const checkHeld = () => {
-      check();
+    let active = true;
+    const deadline = performance.now() + holdLimitMs;
+    const checkLock = () => {
+      if (!active || performance.now() >= deadline) throw uncertain();
       const stat = fs.lstatSync(lock, { bigint: true, throwIfNoEntry: false });
       if (!acquired.isFile() || !acquired.ino || stat?.dev !== acquired.dev || stat.ino !== acquired.ino) throw uncertain();
     };
+    const checkHeld = () => { check(); checkLock(); };
     checkHeld();
-    return run(journal, checkHeld);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { active = false; reject(uncertain()); }, holdLimitMs);
+    });
+    try { return await Promise.race([run(journal, checkHeld, checkLock), expired]); }
+    finally { active = false; clearTimeout(timer); }
   });
 }
 
 export async function settleProjectConfiguration<T>(
   ports: ProjectSettlementPorts, prepare: (current: Buffer | null) => Promise<SettlementPlan<T>>,
 ) {
-  return withProjectLock(ports, async (journal, check) => {
+  return withProjectLock(ports, async (journal, check, checkLock) => {
     if (fs.lstatSync(journal, { bigint: true, throwIfNoEntry: false })) throw uncertain();
     const root = ports.root.physicalPath;
     const original = configSnapshot(root);
@@ -123,50 +135,102 @@ export async function settleProjectConfiguration<T>(
     if (configSnapshot(root).hash !== original.hash) throw conflict();
     if (plan.next !== null && Buffer.byteLength(plan.next, 'utf8') > 4 * 1024 * 1024) throw unavailable();
     const next = plan.next === null ? null : digest(plan.next);
-    const marker = stageExclusiveFileSync(journal, JSON.stringify({ before: original.hash, after: next }), 0o600);
-    try {
-      fs.linkSync(marker, journal);
-    } finally { fs.unlinkSync(marker); }
-    syncDirectory(path.dirname(journal));
+    const transactionId = randomUUID();
+    const record = { transactionId, before: original.hash, after: next, mode: original.mode,
+      original: original.bytes?.toString('base64') ?? null };
+    const marker = stageExclusiveFileSync(journal, JSON.stringify(record), 0o600);
     const checkPending = () => {
       try { check(); } catch { throw uncertain(); }
     };
-    if (original.hash !== next) publish(root, original.hash, plan.next, checkPending);
     const clearJournal = () => {
-      checkPending();
+      checkLock();
       fs.unlinkSync(journal);
       syncDirectory(path.dirname(journal));
     };
+    let linked = false, published = false;
+    try {
+      try {
+        fs.linkSync(marker, journal);
+        linked = true;
+      } finally { fs.unlinkSync(marker); }
+      syncDirectory(path.dirname(journal));
+      if (original.hash !== next) publish(root, original.hash, plan.next, original.mode, checkPending, () => { published = true; });
+      checkPending();
+    } catch (error) {
+      if (published) throw uncertain();
+      if (linked) clearJournal();
+      throw error;
+    }
     let result: T;
     try {
-      checkPending();
-      result = await plan.apply(checkPending);
+      result = await plan.apply(checkPending, transactionId);
     } catch (error) {
       if (!plan.definitelyNotCommitted(error)) throw uncertain();
       checkPending();
       if (configSnapshot(root).hash !== next) throw conflict();
-      if (original.hash !== next) publish(root, next, original.bytes?.toString('utf8') ?? null, checkPending);
+      if (original.hash !== next) publish(root, next, original.bytes?.toString('utf8') ?? null, original.mode, checkPending);
       clearJournal();
       throw error;
     }
     checkPending();
-    if (configSnapshot(root).hash !== next) throw conflict();
-    clearJournal();
+    try {
+      if (configSnapshot(root).hash !== next) throw uncertain();
+      clearJournal();
+    } catch { throw uncertain(); }
     return result;
   });
 }
 
+interface SettlementRecord {
+  transactionId?: string;
+  before: string | null;
+  after: string | null;
+  original?: string | null;
+  mode?: number | null;
+}
+
+function readRecord(journal: string): SettlementRecord {
+  try {
+    const bytes = readBoundedFileNoFollowSync(journal, 6 * 1024 * 1024, { containWithin: path.dirname(journal) });
+    if (!bytes) throw uncertain();
+    const row = JSON.parse(bytes.toString('utf8'));
+    const isHash = (v: unknown) => v === null || (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v));
+    if (!isHash(row.before) || !isHash(row.after)) throw uncertain();
+    if ('transactionId' in row || 'original' in row || 'mode' in row) {
+      if (typeof row.transactionId !== 'string' || !row.transactionId) throw uncertain();
+      if (row.before === null ? row.original !== null || row.mode !== null :
+          typeof row.original !== 'string' || digest(Buffer.from(row.original, 'base64')) !== row.before ||
+          !Number.isInteger(row.mode) || row.mode < 0 || row.mode > 0o777) throw uncertain();
+    }
+    return row;
+  } catch { throw uncertain(); }
+}
+
 export async function reconcileProjectSettlement(
   ports: ProjectSettlementPorts,
-  proveDatabaseMatches: (bytes: Buffer | null, check: () => void) => Promise<boolean>,
+  proveTerminalOutcome: (record: Readonly<Pick<SettlementRecord, 'transactionId' | 'before' | 'after'>>,
+    current: Buffer | null, check: () => void) => Promise<'committed' | 'not-committed' | 'unknown'>,
 ) {
   return withProjectLock(ports, async (journal, check) => {
     if (!fs.lstatSync(journal, { bigint: true, throwIfNoEntry: false })) return;
-    const current = configSnapshot(ports.root.physicalPath);
-    if (!await proveDatabaseMatches(current.bytes, check)) throw uncertain();
+    const record = readRecord(journal);
+    const root = ports.root.physicalPath;
+    const current = configSnapshot(root);
+    const { transactionId, before, after } = record;
+    const outcome = await proveTerminalOutcome({ transactionId, before, after }, current.bytes, check);
+    if (outcome !== 'committed' && outcome !== 'not-committed') throw uncertain();
     check();
-    if (configSnapshot(ports.root.physicalPath).hash !== current.hash) throw conflict();
+    if (configSnapshot(root).hash !== current.hash) throw conflict();
+    const rollback = outcome === 'not-committed' && before !== after && current.hash === after;
+    if (rollback) {
+      if (before !== null && (typeof record.original !== 'string' || record.mode == null)) throw uncertain();
+      const content = record.original == null ? null : Buffer.from(record.original, 'base64').toString('utf8');
+      publish(root, after, content, record.mode ?? null, check);
+    }
+    check();
     fs.unlinkSync(journal);
     syncDirectory(path.dirname(journal));
+    if (!rollback && current.hash !== (outcome === 'committed' ? after : before)) return 'external-edit' as const;
+    return outcome;
   });
 }

@@ -24,10 +24,16 @@ it('requires the original local owner, device, action, physical root and exact m
   try {
     const { authority, config: { preRunHook: hook } } = f;
     const grant = grantLocalScheduleHook(authority, hook);
-    const current = prepareProjectHook({ source: 'new', authority, hook, grant, plan: f.config, executionFence: () => () => {} });
+    let available = true;
+    const current = prepareProjectHook({ source: 'new', authority, hook, grant, plan: f.config, executionFence: () => () => { if (!available) throw new Error('executor changed'); } });
     expect(current.kind).toBe('authorized');
     if (current.kind !== 'authorized') throw new Error('missing authorization');
     current.beforeDispatch();
+    available = false;
+    expect(current.beforeDispatch).toThrow('executor changed');
+    available = true;
+    expect(() => assertLocalScheduleHook(authority, grant, { ...hook, timeoutMs: 42 })).toThrow();
+
     for (const key of ['owner', 'device', 'action', 'rootIdentity'] as const)
       expect(() => assertLocalScheduleHook({ ...authority, [key]: 'other' }, grant, hook)).toThrow();
     fs.writeFileSync(path.join(f.root, 'check.mjs'), 'void 1');
