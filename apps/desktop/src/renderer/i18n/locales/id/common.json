@@ -21205,6 +21205,9 @@
     "remotePiNotFoundHint": "Sesi Pi di komputer jarak jauh yang dipilih melaporkan galat ini selama giliran. Periksa log Pi dan koneksi model di komputer itu.",
     "billingWait": "Menunggu kredit atau pemulihan langganan. Setelah akses pulih, kirim pesan memakai koneksi ini untuk melanjutkan jalan terjadwal.",
     "prTrigger": {
+      "githubReviewHint": "Aktivitas tinjauan tidak mencakup komentar biasa dalam percakapan PR. Tanpa peristiwa GitHub App, balasan baru di utas tinjauan yang ada juga dapat terlewat.",
+      "githubHookTimedHint": "Pemeriksaan terjadwal hanya membaca status PR. Skrip pemeriksaan awal dijalankan ketika perubahan yang dipilih terjadi. Pilih “Ada aktivitas baru di PR” untuk menjalankannya pada setiap pemeriksaan terjadwal.",
+      "githubHookEventHint": "Skrip pemeriksaan awal hanya berjalan untuk perubahan yang dipilih. Pilih “Ada aktivitas baru di PR” agar skrip menyaring peristiwa PR dan aktifkan pemeriksaan terjadwal untuk menjalankannya secara berkala.",
       "fallback": "Notifikasi GitHub App belum terhubung; pemeriksaan tetap berjalan sesuai jadwal.",
       "label": "PR",
       "url": "Tautan PR",
@@ -21446,6 +21449,7 @@
       "boundPluginEngineTaskLocationRecovery": "Lokasi mesin plugin tugas tertaut tidak dapat menjalankan otomasi ini. Pindahkan mesin tugas ke komputer yang didukung atau hubungkan tugas yang kompatibel.",
       "boundPluginEngineModelRecovery": "Pengaturan model otomasi tidak cocok dengan mesin plugin tugas tertaut. Atur otomasi agar mengikuti model tugas.",
       "queueWaitTimeoutRecovery": "Waktu tunggu dalam antrean habis dan prompt tidak terkirim. Setelah tugas tujuan menganggur, klik “{{action}}” untuk menjalankannya lagi.",
+      "prHookStatusOnlyRecovery": "Putaran ini hanya memeriksa status PR; skrip pemeriksaan awal tidak dijalankan. Skrip berjalan saat perubahan yang dipilih terjadi. Untuk menjalankannya setiap putaran, pilih “Ada aktivitas baru di PR”.",
       "automationHost": {
         "notSelected": "Belum ada komputer Otomasi yang dipilih untuk Plugin ini.",
         "mismatch": "Komputer ini bukan komputer Otomasi yang dipilih.",
