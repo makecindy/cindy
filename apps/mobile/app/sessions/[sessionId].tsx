@@ -7402,9 +7402,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const renderSessionPermissionButton = () => {
     if (isSharedTaskPeer(deviceId)) return null;
     if (currentSession?.localAppToolPolicy) {
-      return <Text style={styles.composerActivityMetaText} testID="session.permissionIndicator">
-        {t(currentSession.localAppToolPolicy === 'native' ? 'models.picker.nativePermissions' : 'models.picker.clientPermissions')}
-      </Text>;
+      const label = t(currentSession.localAppToolPolicy === 'native' ? 'models.picker.nativePermissions' : 'models.picker.clientPermissions');
+      return (
+        <Text accessibilityLabel={label} numberOfLines={1} ellipsizeMode="tail"
+          style={[styles.composerActivityMetaText, styles.appPermissionLabel]} testID="session.permissionIndicator">
+          {label}
+        </Text>
+      );
     }
     const presentation = permissionPresentation(displayPermissionMode, displayPermissionLabel);
     const accent = presentation.accent !== 'neutral'
@@ -15693,6 +15697,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: 4,
     minWidth: 0,
   },
+  appPermissionLabel: { flexShrink: 1, minWidth: 0 },
   composerActivityMetaText: {
     color: colors.textSecondary,
     fontSize: typeScale.caption,
