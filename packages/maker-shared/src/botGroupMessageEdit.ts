@@ -147,18 +147,19 @@ export function classifyBotGroupMessageActiveWork(
     hasOpenPlan?: boolean;
   },
 ): BotGroupEditActiveWorkMode {
-  const hasActiveSpeaker = Boolean(
-    state.speakers?.some(
-      speaker =>
-        speaker.sourceMessageId === messageId
-        && speaker.stopping !== true
-        && speaker.executionStatus !== 'stopping',
-    ),
-  );
-  if (hasActiveSpeaker) {
+  const matchingSpeakers = state.speakers?.filter(
+    speaker =>
+      speaker.sourceMessageId === messageId
+      && speaker.stopping !== true
+      && speaker.executionStatus !== 'stopping',
+  ) ?? [];
+  if (matchingSpeakers.some(speaker => speaker.executionStatus !== 'needs_input')) {
     return state.hasOpenPlan ? 'stop_only' : 'rerun';
   }
-  if (state.assistantDeviceWaits?.some(wait => wait.sourceMessageId === messageId)) {
+  if (
+    matchingSpeakers.some(speaker => speaker.executionStatus === 'needs_input')
+    || state.assistantDeviceWaits?.some(wait => wait.sourceMessageId === messageId)
+  ) {
     return 'stop_only';
   }
   return 'none';

@@ -759,6 +759,7 @@ describe('server group feature parity', () => {
       origin: 'user',
     };
     const continueOps: string[] = [];
+    let executionId = '90000000-0000-4000-8000-000000000099';
     let executionStatus: 'running' | 'stopping' | 'succeeded' | 'cancelled' = 'running';
     let failExecutionsLookup = false;
     let failNextPatchBeforeCommit = false;
@@ -792,7 +793,7 @@ describe('server group feature parity', () => {
         }
         return {
           body: [{
-            id: '90000000-0000-4000-8000-000000000099',
+            id: executionId,
             bot_id: '30000000-0000-4000-8000-000000000009',
             requester_id: selfId,
             source_message_id: msgId,
@@ -1207,6 +1208,38 @@ describe('server group feature parity', () => {
     const delayedPatchDuringManualContinue = await delayedPatchDuringManualContinuePromise;
     expect(delayedPatchDuringManualContinue).toEqual({ ok: true, revision: 32, rerun: 'restarted' });
     expect(continueOps).toHaveLength(20);
+
+    executionStatus = 'running';
+    failNextPatchAfterCommit = true;
+    const committedTimedOutRemoteFulfilled = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v33 remotely fulfilled before retry', expectedRevision: 32, clientId: 'edit-remote-fulfilled-1',
+    });
+    expect(committedTimedOutRemoteFulfilled.ok).toBe(false);
+    expect(storedMessage.revision).toBe(33);
+    executionId = '90000000-0000-4000-8000-000000000101';
+    executionStatus = 'succeeded';
+    const retryAfterRemoteFulfilled = await service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v33 remotely fulfilled before retry', expectedRevision: 32, clientId: 'edit-remote-fulfilled-1',
+    });
+    expect(retryAfterRemoteFulfilled).toEqual({ ok: true, revision: 33, unchanged: true });
+    expect(continueOps).toHaveLength(20);
+
+    releaseHeldPatch = null;
+    executionStatus = 'running';
+    holdNextPatch = true;
+    const delayedPatchManualContinueAfterCommitPromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v34 manual continue fulfills after commit', expectedRevision: 33, clientId: 'edit-manual-after-commit-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldPatch).not.toBeNull());
+    const manualContinueAfterCommit = await service.continueRound(roomId);
+    expect(manualContinueAfterCommit).toEqual({ ok: true });
+    expect(continueOps).toHaveLength(21);
+    executionId = '90000000-0000-4000-8000-000000000102';
+    executionStatus = 'succeeded';
+    releaseHeldPatch!();
+    const delayedPatchManualContinueAfterCommit = await delayedPatchManualContinueAfterCommitPromise;
+    expect(delayedPatchManualContinueAfterCommit).toEqual({ ok: true, revision: 34, rerun: 'skipped' });
+    expect(continueOps).toHaveLength(21);
   });
 
   it('confirms server execution status instead of trusting a retained local running entry stopped remotely', async () => {

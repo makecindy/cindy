@@ -125,6 +125,8 @@ describe('botGroupMessageEdit', () => {
     expect(classifyBotGroupMessageActiveWork(id, { speakers: [{ sourceMessageId: id }] })).toBe('rerun');
     expect(classifyBotGroupMessageActiveWork(id, { speakers: [{ sourceMessageId: id, stopping: true }] })).toBe('none');
     expect(classifyBotGroupMessageActiveWork(id, { speakers: [{ sourceMessageId: id, executionStatus: 'stopping' }] })).toBe('none');
+    expect(classifyBotGroupMessageActiveWork(id, { speakers: [{ sourceMessageId: id, executionStatus: 'needs_input' }] })).toBe('stop_only');
+    expect(classifyBotGroupMessageActiveWork(id, { speakers: [{ sourceMessageId: id, executionStatus: 'needs_input' }, { sourceMessageId: id, executionStatus: 'running' }] })).toBe('rerun');
     expect(classifyBotGroupMessageActiveWork(id, { speakers: [{ sourceMessageId: id }], hasOpenPlan: true })).toBe('stop_only');
     expect(classifyBotGroupMessageActiveWork(id, { assistantDeviceWaits: [{ sourceMessageId: id }] })).toBe('stop_only');
     expect(botGroupMessageHasActiveWork(id, { speakers: [], assistantDeviceWaits: [] })).toBe(false);
