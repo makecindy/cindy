@@ -335,6 +335,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     callbacks[0](peer, 'accepted-stream');
 
     expect(broadcast).toHaveBeenCalledWith(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: peer });
+    expect(broadcast).toHaveBeenCalledTimes(1);
 
     // Exact target matters: losing the peer argument would replay healthy peers.
     // Ordinary/guest peers and an unchanged shared-host stream must still replay
