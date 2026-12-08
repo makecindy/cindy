@@ -2178,6 +2178,7 @@ const inputQueue = createInputQueue({
   goalInputIdle: (id: string) => hostGoal.inputIdle(id),
   retireGoals: () => { hostGoal.retire(); },
   isLearnRevisionIsolated: (id: string) => hostLearn.isRevisionIsolated(id),
+  captureLearnRevisionInput: (id: string) => hostLearn.captureRevisionInput(id),
   supportsScheduledDeviceAgent: true,
   isWorktreeProvisioningBlocked: (id: string) => hostWorktreeProvisioning?.isBlocked(id) ?? false,
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>

@@ -1156,7 +1156,9 @@ export function createTurnExecutor(deps) {
     });
   }
 
-  function openTurn(sessionId, createOpts, sendOpts, clientId) {
+  function openTurn(sessionId, createOpts, sendOpts, clientId,
+    assertLearnRevisionCommit = deps.captureLearnRevisionCommit?.(sessionId)) {
+    assertLearnRevisionCommit?.();
     assertExclusiveMarkerCanBeReplaced(sessionId);
     const group = deps.groupInput?.(sessionId);
     const turn = { running: true, terminal: false, dbKind: dbKind(createOpts.agentKind),
@@ -1170,6 +1172,7 @@ export function createTurnExecutor(deps) {
     turn.check = () => {
       if (getActiveAppSession().generation !== ownerGeneration) throw new Error('input runtime owner changed');
       deps.assertCurrent();
+      assertLearnRevisionCommit?.();
       group?.assertCurrent();
       sendOpts.signal?.throwIfAborted();
       sendOpts.assertOrcaAuthority?.();
@@ -1199,15 +1202,16 @@ export function createTurnExecutor(deps) {
   }
 
   function send(sessionId, message, createOpts, sendOpts, lockSignal) {
-    return withSendToSessionLock(sessionId, () => sendUnlocked(sessionId, message, createOpts, sendOpts),
+    const assertCommit = deps.captureLearnRevisionCommit?.(sessionId);
+    return withSendToSessionLock(sessionId, () => sendUnlocked(sessionId, message, createOpts, sendOpts, assertCommit),
       undefined, lockSignal);
   }
 
-  async function sendUnlocked(sessionId, message, createOpts, sendOpts) {
+  async function sendUnlocked(sessionId, message, createOpts, sendOpts, assertCommit) {
     createOpts = { ...createOpts, id: sessionId };
     sendOpts = sendOpts ?? {};
     if (deps.isStoppingRuntime?.()) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
-    const turn = openTurn(sessionId, createOpts, sendOpts, sendOpts.persistUserMessage?.clientId);
+    const turn = openTurn(sessionId, createOpts, sendOpts, sendOpts.persistUserMessage?.clientId, assertCommit);
     if (sendOpts.persistUserMessage?.autoResume === true) turn.resumeOf = deps.resumeOriginOf?.(sessionId);
     const check = turn.check;
     turn.preparing = (async () => {

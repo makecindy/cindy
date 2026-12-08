@@ -256,10 +256,12 @@ export function createInputQueue(deps) {
     function refuseWhileHeld() {
       if (profileHold) throw holdError(profileHold.reason);
     }
-    function assertLearnRevisionAvailable(id) {
-      if (deps.isLearnRevisionIsolated?.(id)) {
-        throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
-      }
+    function captureLearnRevisionCommit(id) {
+      return deps.captureLearnRevisionInput?.(id) ?? (() => {
+        if (deps.isLearnRevisionIsolated?.(id)) {
+          throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
+        }
+      });
     }
     function holdIfHeld(id) {
       if (profileHold) holdTaskForProfile(coordinator, id);
@@ -414,7 +416,7 @@ export function createInputQueue(deps) {
     });
     setTurnSilenceProbe(sessionId => turnNotificationRegistry.isSilenced(sessionId));
     const isAutoResumeHeld = id => coordinator.isAutoResumePending(id) || coordinator.isAutoResumeDeferred(id);
-    const executor = createTurnExecutor({ ...deps, storedSessionOptions,
+    const executor = createTurnExecutor({ ...deps, storedSessionOptions, captureLearnRevisionCommit,
       turnNotificationRegistry,
       runtimeOwner: () => owner ?? null,
       getAutoResume: () => autoResume,
@@ -506,7 +508,7 @@ export function createInputQueue(deps) {
         finishGroupInput({ sessionId: id, activeInputClientId: item.clientId, outcome: 'error',
           resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
       },
-      mayStartQueuedDispatch,
+      mayStartQueuedDispatch, captureLearnRevisionCommit,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
       restoreQueueAttachments, acceptedCallbacks,
@@ -611,10 +613,11 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
-    async function mutate(id, fn, boundary) {
+    async function mutate(id, fn, boundary, assertCommit) {
       return command(id, async state => {
         refuseWhileHeld();
         if (boundary) assertControlBoundary(id, boundary);
+        assertCommit?.();
         const pausedBeforeWrite = pauseForWrite(id);
         try {
           const result = await fn();
@@ -890,9 +893,11 @@ export function createInputQueue(deps) {
         return coordinator.rememberDirectWorkerInput(runtime, generation, item, signal);
       },
       enqueueOrca(id, item, onQueueOwned, assertAdmission) {
+        const assertCommit = captureLearnRevisionCommit(id);
         return command(id, async () => {
           api.assertOrcaDispatchAllowed();
           assertAdmission();
+          assertCommit();
           await coordinator.enqueueDurably(id, item, () => {
             api.assertOrcaDispatchAllowed();
             assertAdmission();
@@ -1097,7 +1102,8 @@ export function createInputQueue(deps) {
         forgetGroupInput(id, clientId);
       },
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
-        assertLearnRevisionAvailable(id);
+        const assertCommit = captureLearnRevisionCommit(id);
+        assertCommit();
         assertTaskNotBeingRemoved(id);
         assertTaskAcceptsInput(id);
         const continuationNotQueued = () => throwIpcError(
@@ -1146,7 +1152,7 @@ export function createInputQueue(deps) {
         const assertAdmitted = state => {
           assertCurrent();
           refuseWhileHeld();
-          assertLearnRevisionAvailable(id);
+          assertCommit();
           assertTaskAcceptsInput(id);
           assertDeliveryAccess?.();
           if (closing || state.closed || admission !== state.admission
@@ -1340,11 +1346,12 @@ export function createInputQueue(deps) {
         });
       },
       send(id, message, createOpts, sendOpts) {
-        assertLearnRevisionAvailable(id);
+        const assertCommit = captureLearnRevisionCommit(id);
+        assertCommit();
         const signal = inputRouteSignal(id);
         return command(id, () => {
           refuseWhileHeld();
-          assertLearnRevisionAvailable(id);
+          assertCommit();
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
@@ -1386,10 +1393,10 @@ export function createInputQueue(deps) {
       }),
       clearError: id => command(id, () => coordinator.clearError(id)),
       steer(id, item, control) {
-        assertLearnRevisionAvailable(id);
+        const assertCommit = captureLearnRevisionCommit(id);
+        assertCommit();
         return command(id, async (state, admission) => {
           refuseWhileHeld();
-          assertLearnRevisionAvailable(id);
           assertTaskAcceptsInput(id);
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
@@ -1402,13 +1409,17 @@ export function createInputQueue(deps) {
           let accepted = false;
           try {
             await control?.beforeMutation?.();
-            accepted = await coordinator.steer(id, prepared.item, control?.expectedTurn ? {
-              expectedTurnSession: control.expectedTurn.session,
-              expectedTurnGeneration: control.expectedTurn.turnGeneration,
-              beforeMutation: control.beforeMutation,
-              touchUserSend: true,
-              fallbackToTurn: false,
-            } : undefined);
+            assertCommit();
+            accepted = await coordinator.steer(id, prepared.item, {
+              assertInputCommit: assertCommit,
+              ...(control?.expectedTurn && {
+                expectedTurnSession: control.expectedTurn.session,
+                expectedTurnGeneration: control.expectedTurn.turnGeneration,
+                beforeMutation: control.beforeMutation,
+                touchUserSend: true,
+                fallbackToTurn: false,
+              }),
+            });
             if (accepted) {
               await flushed(id);
               await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
@@ -1496,9 +1507,11 @@ export function createInputQueue(deps) {
           remote ? updated => {
             const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
             return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-          } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices)), parseControlBoundary(id, opts));
+          } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices)), parseControlBoundary(id, opts),
+          captureLearnRevisionCommit(id));
       },
       updateContent(id, clientId, item) {
+        const assertCommit = captureLearnRevisionCommit(id);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
           const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
@@ -1509,6 +1522,7 @@ export function createInputQueue(deps) {
           let accepted = false;
           const pausedBeforeWrite = pauseForWrite(id);
           try {
+            assertCommit();
             const result = coordinator.updateContentWithResult(id, clientId, prepared.item);
             accepted = result.updated;
             if (accepted) {

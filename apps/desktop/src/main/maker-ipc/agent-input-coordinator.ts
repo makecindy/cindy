@@ -322,6 +322,7 @@ export interface AgentInputCoordinatorDeps {
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
   sessionReadHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSessionReadHint | undefined;
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
+  captureInputCommit?: (sessionId: string) => () => void;
   assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
   canRestoreOrcaReport?: (sessionId: string, item: AgentInputQueuedMessage) => Promise<boolean>;
   awaitQueuePersistence?: (sessionId: string) => Promise<void>;
@@ -910,6 +911,7 @@ interface SteerObservation {
 
 interface SteerOptions {
   beforeMutation?: () => Promise<void>;
+  assertInputCommit?: () => void;
   removeFromQueue?: boolean;
   touchUserSend?: boolean;
   fallbackToTurn?: boolean;
@@ -2026,6 +2028,7 @@ export class AgentInputCoordinator {
     },
     sharedReconnectTarget?: Session,
   ): AgentInputProjection {
+    this.deps.captureInputCommit?.(sessionId)();
     const state = this.getState(sessionId);
     item = captureOriginalSyntheticTrigger(stripHostOwnedQueueMarkers(item));
     stampHostWakeInput(sessionId, item);
@@ -2356,7 +2359,9 @@ export class AgentInputCoordinator {
     target: { item: AgentInputQueuedMessage } | { queuedClientId: string },
     expectedTurn: { session: object; turnGeneration: number; beforeMutation?: () => Promise<void> },
   ): Promise<ControlSteerOutcome> {
+    const assertInputCommit = this.deps.captureInputCommit?.(sessionId);
     await this.ensureQueueRestored(sessionId).catch(() => undefined);
+    assertInputCommit?.();
     const state = this.getState(sessionId);
     const fromQueue = 'queuedClientId' in target;
     const item = fromQueue
@@ -2377,6 +2382,7 @@ export class AgentInputCoordinator {
       expectedTurnSession: expectedTurn.session,
       expectedTurnGeneration: expectedTurn.turnGeneration,
       beforeMutation: expectedTurn.beforeMutation,
+      assertInputCommit,
     });
     if (observed.providerAccepted) return 'steered';
     if (observed.policyBlocked) return 'rejected';
@@ -2457,6 +2463,8 @@ export class AgentInputCoordinator {
     opts: SteerOptions | undefined,
     observation: SteerObservation,
   ): Promise<boolean> {
+    const assertInputCommit = opts?.assertInputCommit ?? this.deps.captureInputCommit?.(sessionId);
+    assertInputCommit?.();
     const matchesExpectedTurn = () =>
       (opts?.expectedTurnSession === undefined ||
         this.deps.getTurnSessionIdentity?.(sessionId) === opts.expectedTurnSession) &&
@@ -2685,6 +2693,7 @@ export class AgentInputCoordinator {
     const assertSteerAuthority = async () => {
       try {
         await beforeMutation?.();
+        assertInputCommit?.();
       } catch (error) {
         authorizationFailed = true;
         throw error;
@@ -2777,8 +2786,8 @@ export class AgentInputCoordinator {
         sendToSession: this.deps.sendToSessionHint?.(sessionId, 'live'),
         sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
       }), {
-        ...(opts?.beforeMutation ? { beforeProviderStart: async () => {
-          try { await opts.beforeMutation!(); }
+        ...(opts?.beforeMutation || assertInputCommit ? { beforeProviderStart: async () => {
+          try { await opts?.beforeMutation?.(); assertInputCommit?.(); }
           catch (error) { authorizationFailed = true; throw error; }
         } } : {}),
         ...(appMessageGuard ? { [MCP_APP_MESSAGE_GUARD]: appMessageGuard } : {}),

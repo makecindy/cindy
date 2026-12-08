@@ -71,6 +71,8 @@ export interface LearnSessionLike {
     opts?: { onAccepted?: (signal?: AbortSignal) => Promise<void> | void },
   ): Promise<LearnSessionSendResult>;
   onEvent(listener: (ev: LearnTurnEvent & { turnContinuationId?: number }) => void): () => void;
+  onStatusChange?(listener: (status: string) => void): () => void;
+  getStatus?(): string;
   abort(): Promise<void>;
 }
 
@@ -187,6 +189,7 @@ interface RevisionWatcher {
 
 interface PendingSessionDrain {
   stop(): Promise<void>;
+  revision?: LearnSessionLike;
   task?: Promise<void>;
 }
 
@@ -506,8 +509,8 @@ export class LearnController {
     return session;
   }
 
-  private drainSession(runId: string, stop: () => Promise<void>): Promise<void> {
-    const pending = this.pendingSessionDrains.get(runId) ?? { stop };
+  private drainSession(runId: string, stop: () => Promise<void>, revision?: LearnSessionLike): Promise<void> {
+    const pending = this.pendingSessionDrains.get(runId) ?? { stop, revision };
     this.pendingSessionDrains.set(runId, pending);
     return pending.task ??= Promise.resolve().then(pending.stop).then(() => {
       this.pendingSessionDrains.delete(runId);
@@ -702,6 +705,7 @@ export class LearnController {
 
   private attachRevisionWatcher(runId: string, session: LearnSessionLike): void {
     this.detachWatcher(runId);
+    if (session.getStatus?.() === 'closed') return;
     let settling = false;
     let rescanPending = false;
     const scheduleRescan = (): void => {
@@ -738,7 +742,7 @@ export class LearnController {
       }
       void this.turnDriver.revisionSettled(session, ev).then(current => {
         const active = this.revisionTurnActive.get(runId);
-        if (current && this.watchers.get(runId)?.stopListening === off
+        if (current && this.watchers.get(runId)?.stopListening === stopListening
           && (active === undefined || active === ev.sessionTurnGeneration)) observed();
       }).catch(error => this.deps.logger.warn('[learn] revision settlement unavailable', { runId, error: String(error) }));
     };
@@ -759,7 +763,24 @@ export class LearnController {
         scheduleRescan();
       });
     });
-    this.watchers.set(runId, { session, stopListening: off });
+    const offStatus = session.onStatusChange?.(status => {
+      if (status === 'closed' && this.watchers.get(runId)?.session === session) this.detachWatcher(runId);
+    });
+    const stopListening = () => { off(); offStatus?.(); };
+    this.watchers.set(runId, { session, stopListening });
+  }
+
+  revisionSession(sessionId: string): LearnSessionLike | undefined {
+    for (const watcher of this.watchers.values()) {
+      if (watcher.session.id === sessionId) return watcher.session;
+    }
+  }
+
+  isRevisionRetiring(sessionId: string): boolean {
+    for (const pending of this.pendingSessionDrains.values()) {
+      if (pending.revision?.id === sessionId) return true;
+    }
+    return false;
   }
 
   private detachWatcher(runId: string): RevisionWatcher | null {
@@ -1151,11 +1172,10 @@ export class LearnController {
     }
     for (const [runId, watcher] of this.watchers) {
       aborts.push(driver
-        ? this.drainSession(runId, () => driver.retireRevision(watcher.session))
+        ? this.drainSession(runId, () => driver.retireRevision(watcher.session), watcher.session)
         : watcher.session.abort().catch(() => undefined));
-      watcher.stopListening();
+      this.detachWatcher(runId);
     }
-    this.watchers.clear();
     const pendingReviewWork = [
       ...this.revisionRescans.values(),
       ...this.reviewActionPromises.values(),

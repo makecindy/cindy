@@ -23,7 +23,6 @@ type Active = {
   startup: Promise<unknown>;
   off(): void;
   starting: boolean;
-  revisionSessions: Set<string>;
 };
 
 type Retirement = {
@@ -71,6 +70,19 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     });
   }
 
+  function revisionRetirement(owner: LearnCall['owner'], sessionId: string) {
+    const retirement = owner.dataOwnerId ? retiring.get(owner.dataOwnerId) : undefined;
+    if (retirement?.previous.controller.isRevisionRetiring(sessionId)) return retirement;
+  }
+
+  function retryIsolated(owner: LearnCall['owner'], retirement: Retirement): never {
+    if (canRecover(owner)) {
+      deferredOwner = owner;
+      if (!retirement.attempt) drain(retirement, 'retry');
+    }
+    throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
+  }
+
   async function retire() {
     storage.retire();
     deferredOwner = undefined;
@@ -91,22 +103,15 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     const maker = deps.maker();
     if (!maker || !deps.isReady()) throwIpcError('PRECONDITION_FAILED', 'Learn runtime is not ready');
     if (active && !active.scope.isCurrentWriter(owner)) void retire();
-    if (owner.dataOwnerId && retiring.has(owner.dataOwnerId)) {
-      throwIpcError('PRECONDITION_FAILED', 'Previous Learn work has not drained; retry shortly');
-    }
+    const retirement = owner.dataOwnerId ? retiring.get(owner.dataOwnerId) : undefined;
+    if (retirement) retryIsolated(owner, retirement);
     const scope = storage.writer(owner);
     signal?.throwIfAborted();
     scope.assertWrite();
     if (!active) {
       const ports = createLearnPorts(deps.ports, maker, scope, deps.input.profileRouteStartupSignal(), deps.log);
-      const revisionSessions = new Set<string>();
       const controller = new LearnController({
         ...ports,
-        async createSession(options) {
-          const session = await ports.createSession(options);
-          revisionSessions.add(session.id);
-          return session;
-        },
         isTerminalErrorEvent: event => isTerminalAgentErrorEvent(event as AgentEvent),
         store: scope.store,
         applyProposal: createHostLearnApply(scope, scope.ownerId),
@@ -125,16 +130,11 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
         }),
       }, createHostLearnTurnDriver(deps.input, scope.assertWrite));
       const started: Active = {
-        scope, controller, starting: false, revisionSessions,
+        scope, controller, starting: false,
         startup: Promise.resolve(deps.ports.recoverInstalls(owner)).then(() => {
           scope.assertWrite();
           return controller.resume();
-        }).then(keep => {
-          for (const run of scope.store.list()) {
-            if (run.sessionId) revisionSessions.add(run.sessionId);
-          }
-          return scope.staging.sweepOrphans(keep);
-        }),
+        }).then(keep => scope.staging.sweepOrphans(keep)),
         off: maker.on(event => { if (event.type === 'session:created') controller.notifySessionAlive(event.session); }),
       };
       active = started;
@@ -279,10 +279,19 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
   return {
     operations, retire,
     tools: { authorizeSkillLearning, skillLearning },
-    isRevisionIsolated(sessionId: string) {
-      const { dataOwnerId } = deps.readOwnerStamp();
-      const retirement = dataOwnerId ? retiring.get(dataOwnerId) : undefined;
-      return retirement?.previous.revisionSessions.has(sessionId) ?? false;
+    isRevisionIsolated: (sessionId: string) => !!revisionRetirement(deps.readOwnerStamp(), sessionId),
+    captureRevisionInput(sessionId: string) {
+      const current = active;
+      const session = current?.controller.revisionSession(sessionId);
+      return () => {
+        const owner = deps.readOwnerStamp();
+        const retirement = revisionRetirement(owner, sessionId);
+        if (retirement) retryIsolated(owner, retirement);
+        if (session && (active !== current || !current?.scope.isCurrentWriter(owner)
+          || current.controller.revisionSession(sessionId) !== session)) {
+          throwIpcError('PRECONDITION_FAILED', 'The Learn revision session changed; retry shortly');
+        }
+      };
     },
     recover() {
       const owner = deps.readOwnerStamp();

@@ -10,6 +10,9 @@ import { readHostMemorySettings } from '../agent/memory-settings.js';
 import { recoverSkillInstalls } from '../../../desktop/src/main/skillhub/installTransaction.js';
 import { withLock as withSkillRegistryLock } from '../../../desktop/src/main/skillhub/registry/lock.js';
 import { collectLearnProposalFiles } from '../../../desktop/src/main/learn-host/stagingCore.js';
+import { LearnController } from '../../../desktop/src/main/learn-host/controllerCore.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { saveAgentInputQueueSnapshot } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { computeProposalFingerprint } from '../../../desktop/src/main/learn-host/stagingValidation.pure.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import fs from 'node:fs';
@@ -157,6 +160,15 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
     assertWritable: gate, eventHub: events, learn: learnPorts,
   });
   const learn = learnRuntimeFor(assembly);
+  const removals = new Map<string, () => void>();
+  const rm = fs.rmSync;
+  t.mock.method(fs, 'rmSync', (...args: Parameters<typeof rm>) => {
+    rm(...args);
+    if (typeof args[0] === 'string') {
+      removals.get(args[0])?.();
+      removals.delete(args[0]);
+    }
+  });
   void provider.promise.catch(() => {});
   t.after(async () => { acceptTurn.resolve(); await learn.retire(); });
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly).learn;
@@ -217,7 +229,14 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
     return dir;
   };
   return {
-    server, proposalRequested: proposalRequested.promise,
+    client, server, proposalRequested: proposalRequested.promise,
+    whenRemoved(directory: string) {
+      assert.ok(fs.existsSync(directory));
+      assert.equal(removals.has(directory), false);
+      const removed = Promise.withResolvers<void>();
+      removals.set(directory, removed.resolve);
+      return removed.promise;
+    },
     root, home, raw, owner: () => owner, url, eventRuntime: events.replay({}).runtime, learn, observed, when, invoke, seed, proposal, history, fake,
     events, proxy,
     collectProfile: () => {
@@ -252,14 +271,6 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
 const list = (f: Awaited<ReturnType<typeof fixture>>) =>
   f.invoke<{ ready: boolean; runs: LearnRunPublic[] }>('list-runs');
 
-async function until(description: string, ready: () => boolean | Promise<boolean>) {
-  const deadline = performance.now() + 3_000;
-  while (!await ready()) {
-    assert.ok(performance.now() < deadline, description);
-    await delay(10);
-  }
-}
-
 test('Learn history is read-only during hold and cold recovery never dispatches interrupted work', async t => {
   const f = await fixture(t);
   f.setReady(false);
@@ -289,12 +300,13 @@ test('Learn recovery keeps a running turn’s staging until a failed retirement 
     { input: 'learn this', sourceKind: 'freetext', originSessionId: origin.id });
   const { cwd } = await f.provider;
   let attempts = 0;
-  f.setDrainGate(async () => { attempts++; throw new Error('abort failed'); });
+  const second = Promise.withResolvers<void>();
+  f.setDrainGate(async () => { if (++attempts === 2) second.resolve(); throw new Error('abort failed'); });
   t.after(() => f.setDrainGate(async () => {}));
   await f.hold();
   assert.equal(attempts, 1);
   await f.release();
-  await until('the held Learn turn is retried', () => attempts === 2);
+  await second.promise;
   await assert.rejects(f.invoke('get-proposal-diff', { runId }), { code: 'PRECONDITION_FAILED' });
   assert.equal((await list(f)).runs[0]?.status, 'distilling');
   assert.ok(fs.existsSync(cwd));
@@ -307,10 +319,10 @@ test('Learn recovery keeps a running turn’s staging until a failed retirement 
   await drainStarted.promise;
   assert.ok(fs.existsSync(cwd));
   assert.equal((await list(f)).runs[0]?.status, 'distilling');
+  const swept = f.whenRemoved(cwd);
   confirmDrain.resolve();
   await recovery;
-  await until('the interrupted run is recovered and swept', async () =>
-    !fs.existsSync(cwd) && (await list(f)).runs[0]?.status === 'failed');
+  await swept;
   assert.equal((await list(f)).runs[0]?.status, 'failed');
   assert.equal(fs.existsSync(cwd), false);
   assert.equal(f.creations(), 1);
@@ -329,8 +341,9 @@ test('Learn cancel returns its durable receipt while turn drain still needs retr
   assert.ok(fs.existsSync(cwd));
 
   f.setDrainGate(async () => {});
+  const swept = f.whenRemoved(cwd);
   await f.learn.recover();
-  await until('cancelled staging is swept after its drain', () => !fs.existsSync(cwd));
+  await swept;
   assert.equal((await list(f)).runs[0]?.status, 'cancelled');
   assert.equal(fs.existsSync(cwd), false);
 });
@@ -372,10 +385,10 @@ test('Learn retirement waits for the original revision session to close before s
   assert.equal(f.fake.getSession(run.sessionId), session);
   assert.equal((await list(f)).runs[0]?.status, 'awaiting-review');
   assert.ok(fs.existsSync(path.join(workingCopy, 'SKILL.md')));
+  const swept = f.whenRemoved(path.dirname(workingCopy));
   confirmClose.resolve();
   await recovery;
-  await until('the expired proposal is recovered and swept after close', async () =>
-    !fs.existsSync(workingCopy) && (await list(f)).runs[0]?.status === 'expired');
+  await swept;
   assert.equal(f.fake.getSession(run.sessionId), null);
   assert.equal((await list(f)).runs[0]?.status, 'expired');
   assert.equal(fs.existsSync(workingCopy), false);
@@ -399,10 +412,10 @@ test('Learn retries a failed old-owner drain during recovery without reopening t
   assert.deepEqual((await list(f)).runs, []);
   assert.deepEqual(fs.readFileSync(f.history), original);
   assert.ok(fs.existsSync(cwd));
+  const swept = f.whenRemoved(cwd);
   await f.switchOwner(ownerId);
   await f.learn.recover();
-  await until('the previous owner recovers only after its turn has drained', async () =>
-    !fs.existsSync(cwd) && (await list(f)).runs[0]?.status === 'failed');
+  await swept;
   assert.equal(attempts, 2);
   assert.equal((await list(f)).runs[0]?.status, 'failed');
   assert.equal(fs.existsSync(cwd), false);
@@ -531,12 +544,12 @@ test('a hung Learn revision close isolates every entry without blocking owner bo
     await bounded('pauseOwnerRequests after reentry', pause);
     preserve();
     assert.equal(attempts, 2);
+    const swept = f.whenRemoved(path.dirname(workingCopy));
     confirmClose.resolve();
     await Promise.allSettled(pending);
     f.server.resumeOwnerRequests();
     await f.learn.recover();
-    await until('A recovers its history and sweeps staging only after close', async () =>
-      !fs.existsSync(workingCopy) && (await list(f)).runs[0]?.status === 'expired');
+    await swept;
     assert.equal(f.fake.getSession(run.sessionId), null);
     assert.equal((await list(f)).runs[0]?.status, 'expired');
     assert.equal(fs.existsSync(workingCopy), false);
@@ -575,8 +588,283 @@ test('Learn discard returns its durable receipt when staging cleanup fails after
   assert.equal((await list(f)).runs[0]?.status, 'discarded');
   assert.ok(refusedCleanup);
   assert.ok(fs.existsSync(staging));
+  const swept = f.whenRemoved(staging);
   await f.learn.recover();
-  await until('discarded staging is swept after cleanup failure', () => !fs.existsSync(staging));
+  await swept;
+});
+
+async function revisionFixture(t: TestContext, seedCompleted = false) {
+  const f = await fixture(t);
+  if (seedCompleted) f.seed({ ...seedRun('previously-applied', 'applied'), sessionId: 'finished-task' });
+  const origin = await f.fake.createSession({ id: 'origin', agentKind: 'claude-code', workingDir: f.root });
+  const { runId } = await f.invoke<{ runId: string }>('start',
+    { input: 'Learn the release workflow', sourceKind: 'freetext', originSessionId: origin.id });
+  await f.provider;
+  const working = f.proposal(runId, 'workflow');
+  f.end();
+  const run = await f.when('awaiting-review').promise;
+  const session = f.fake.getSession(run.sessionId);
+  assert.ok(session);
+  await session.send('Revise the proposal');
+  const closeStarted = Promise.withResolvers<void>();
+  const closeAllowed = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  const finishClose = () => {
+    session.running = false;
+    session.emitStatus('closed');
+    closed.resolve();
+  };
+  t.after(() => closeAllowed.resolve());
+  session.close = async () => {
+    closeStarted.resolve();
+    await closeAllowed.promise;
+    finishClose();
+  };
+  return { f, runId, working, session, closeStarted, closeAllowed, closed, finishClose };
+}
+
+function revisionQueue(f: Awaited<ReturnType<typeof fixture>>, ports: Partial<Parameters<typeof createInputQueue>[0]> = {}) {
+  return createInputQueue({
+    getMaker: () => f.fake, hub: f.events,
+    isLearnRevisionIsolated: (id: string) => f.learn.isRevisionIsolated(id),
+    captureLearnRevisionInput: (id: string) => f.learn.captureRevisionInput?.(id),
+    readSession: async (id: string) => ({ id, status: 'active', model: 'm', agentKind: 'claude-code', workingDir: f.root }),
+    ...ports,
+  });
+}
+
+test('a public Learn retry restarts a settled retirement without another lifecycle recovery', { timeout: 15_000 }, async t => {
+  const { f, runId, session, working, finishClose } = await revisionFixture(t);
+  const secondFailed = Promise.withResolvers<void>();
+  const thirdStarted = Promise.withResolvers<void>();
+  const thirdAllowed = Promise.withResolvers<void>();
+  t.after(() => thirdAllowed.resolve());
+  const originalDispose = LearnController.prototype.dispose;
+  let attempts = 0;
+  session.close = async () => {
+    if (++attempts <= 2) throw new Error('temporarily unavailable');
+    thirdStarted.resolve();
+    await thirdAllowed.promise;
+    finishClose();
+  };
+  t.mock.method(LearnController.prototype, 'dispose', async function (
+    this: LearnController, options: Parameters<LearnController['dispose']>[0],
+  ) {
+    try { await originalDispose.call(this, options); }
+    catch (error) {
+      if (attempts === 2) secondFailed.resolve();
+      throw error;
+    }
+  });
+  const file = path.join(working, 'SKILL.md');
+  const bytes = fs.readFileSync(file);
+  const history = fs.readFileSync(f.history);
+  await f.hold();
+  await f.release();
+  await secondFailed.promise;
+  await assert.rejects(f.invoke('get-proposal-diff', { runId }), { code: 'PRECONDITION_FAILED' });
+  assert.equal(attempts, 3, 'a request must start one new attempt after two failures');
+  await thirdStarted.promise;
+  await assert.rejects(f.invoke('get-proposal-diff', { runId }), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(fs.readFileSync(file), bytes);
+  assert.deepEqual(fs.readFileSync(f.history), history);
+  assert.equal(attempts, 3);
+  thirdAllowed.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.ok(await f.invoke('get-proposal-diff', { runId }));
+  assert.equal(attempts, 3);
+});
+
+test('only a revision actually waiting to close blocks input; completed and detached sessions do not', { timeout: 15_000 }, async t => {
+  const { f, session, closeStarted, closeAllowed } = await revisionFixture(t, true);
+  const runtime = f.learn;
+  await f.learn.retire();
+  await closeStarted.promise;
+  assert.equal(runtime.isRevisionIsolated(session.id), true);
+  const queue = revisionQueue(f);
+  for (const id of ['finished-task', 'another-task']) {
+    queue.orcaCoordinator().setExecutionPaused(id, true);
+    await queue.enqueue(id, { clientId: 'ordinary-follow-up', text: 'Continue the ordinary task' });
+    assert.equal(queue.projection(id).pendingQueue[0]?.clientId, 'ordinary-follow-up');
+  }
+  assert.equal(runtime.isRevisionIsolated('finished-task'), false);
+  await assert.rejects(queue.enqueue(session.id, { clientId: 'blocked', text: 'Continue revision' }), { code: 'PRECONDITION_FAILED' });
+  closeAllowed.resolve();
+});
+
+test('a closed revision is removed synchronously from Learn retirement tracking', { timeout: 15_000 }, async t => {
+  const { f, session, finishClose } = await revisionFixture(t);
+  const ordinaryInput = f.learn.captureRevisionInput?.(session.id);
+  finishClose();
+  if (ordinaryInput) assert.throws(ordinaryInput, { code: 'PRECONDITION_FAILED' });
+  let retirementCloses = 0;
+  session.close = async () => { retirementCloses++; };
+  await f.learn.retire();
+  assert.equal(f.learn.isRevisionIsolated(session.id), false);
+  assert.equal(retirementCloses, 0);
+});
+
+test('Device Link and the Learn tool share isolation without waiting for the old revision', { timeout: 15_000 }, async t => {
+  const { f, runId, session, closeStarted, closeAllowed } = await revisionFixture(t);
+  const origin = f.fake.getSession('origin');
+  const request = { input: 'Learn again', sourceKind: 'freetext' as const, callerSessionId: origin.id };
+  const context = { sessionId: origin.id, sessionInstanceId: origin.instanceId, agentKind: 'claude-code' as const, workingDir: f.root };
+  try {
+    await f.learn.retire();
+    await closeStarted.promise;
+    assert.equal((await f.invokeFromDevice('learn:list-runs', []) as { runs: LearnRunPublic[] }).runs[0]?.runId, runId);
+    for (const name of ['get-proposal-diff', 'apply', 'discard', 'cancel']) {
+      await assert.rejects(f.invokeFromDevice('learn:' + name, [{ runId }]), /PRECONDITION_FAILED/);
+    }
+    await assert.rejects(f.invokeFromDevice('learn:start', [{ input: 'Learn again', sourceKind: 'freetext' }]), /PRECONDITION_FAILED/);
+    const result = await f.learn.tools.authorizeSkillLearning(request, context);
+    assert.equal(!result.ok && result.errorCode, 'PRECONDITION_FAILED');
+    const queue = revisionQueue(f);
+    assert.throws(() => queue.send(session.id, 'Direct revision'), { code: 'PRECONDITION_FAILED' });
+  } finally {
+    closeAllowed.resolve();
+  }
+});
+
+for (const sqlite of [false, true]) {
+  test('steer rechecks after asynchronous preparation before ' + (sqlite ? 'SQLite' : 'queue persistence'),
+    { timeout: 15_000 }, async t => {
+      const { f, session, closeStarted, closeAllowed } = await revisionFixture(t);
+      const reading = Promise.withResolvers<void>();
+      const readAllowed = Promise.withResolvers<void>();
+      const snapshots: string[] = [];
+      if (sqlite) {
+        setCurrentDbClient(f.client, ownerId);
+        t.after(() => clearCurrentDbClient(f.client));
+      }
+      const queue = revisionQueue(f, {
+        async readSession(id: string) {
+          reading.resolve();
+          await readAllowed.promise;
+          return { id, status: 'active', model: 'm', agentKind: 'claude-code', workingDir: f.root };
+        },
+        persistQueueSnapshot: sqlite ? saveAgentInputQueueSnapshot : async (_id: string, rows: unknown) => {
+          snapshots.push(JSON.stringify(rows));
+        },
+      });
+      const clientId = 'steer-during-retirement';
+      const sentBefore = session.sent.length;
+      const steering = queue.steer(session.id, { clientId, text: 'Revise after isolation' })
+        .then(() => 'accepted', (error: {code?: string}) => error.code);
+      try {
+        await reading.promise;
+        await f.learn.retire();
+        await closeStarted.promise;
+        assert.equal(f.learn.isRevisionIsolated(session.id), true);
+        readAllowed.resolve();
+        assert.equal(await steering, 'PRECONDITION_FAILED');
+        const rows = f.raw.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id=?').all(session.id);
+        assert.doesNotMatch(JSON.stringify({ rows, snapshots, queue: queue.projection(session.id).pendingQueue }), new RegExp(clientId));
+        assert.equal(session.sent.length, sentBefore);
+      } finally {
+        readAllowed.resolve();
+        closeAllowed.resolve();
+      }
+    });
+}
+
+test('an isolated revision cannot replace an already durable queued input', { timeout: 15_000 }, async t => {
+  const { f, session, closeStarted, closeAllowed } = await revisionFixture(t);
+  setCurrentDbClient(f.client, ownerId);
+  t.after(() => clearCurrentDbClient(f.client));
+  const queue = revisionQueue(f, { persistQueueSnapshot: saveAgentInputQueueSnapshot });
+  queue.orcaCoordinator().setExecutionPaused(session.id, true);
+  await queue.enqueue(session.id, { clientId: 'original-revision', text: 'before edit' });
+  const payload = () => f.raw.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id=?').get(session.id);
+  const before = payload();
+  assert.match(JSON.stringify(before), /before edit/);
+  try {
+    await f.learn.retire();
+    await closeStarted.promise;
+    await assert.rejects(queue.updateText(session.id, 'original-revision', 'replacement'), { code: 'PRECONDITION_FAILED' });
+    await assert.rejects(queue.updateContent(session.id, 'original-revision', { text: 'replacement' }), { code: 'PRECONDITION_FAILED' });
+    assert.throws(() => queue.orcaCoordinator().enqueue(session.id, { clientId: 'late-internal-revision', text: 'late' }),
+      { code: 'PRECONDITION_FAILED' });
+    await assert.rejects(queue.orcaCoordinator().steerControlInput(session.id, { queuedClientId: 'original-revision' },
+      { session, turnGeneration: session.getTurnGeneration() }), { code: 'PRECONDITION_FAILED' });
+    assert.deepEqual(payload(), before);
+  } finally {
+    closeAllowed.resolve();
+  }
+});
+
+test('queued revision dispatch rechecks isolation after asynchronous route preparation', { timeout: 15_000 }, async t => {
+  const { f, session, closeStarted, closeAllowed } = await revisionFixture(t);
+  setCurrentDbClient(f.client, ownerId);
+  t.after(() => clearCurrentDbClient(f.client));
+  session.running = false;
+  const preparing = Promise.withResolvers<void>();
+  const continueDispatch = Promise.withResolvers<void>();
+  const outcome = Promise.withResolvers<string>();
+  const sentBefore = session.sent.length;
+  const queue = revisionQueue(f, {
+    hub: { publish(event: { type: string; projection?: { error?: unknown } }) {
+      if (event.type === 'input_projection' && event.projection?.error) {
+        outcome.resolve(JSON.stringify(event.projection.error));
+      }
+    } },
+    async readModelGroupAutoSwitchMode() {
+      preparing.resolve();
+      await continueDispatch.promise;
+      return null;
+    },
+    async readSession(id: string) {
+      if (f.learn.isRevisionIsolated(id)) {
+        outcome.resolve('entered the turn executor after isolation');
+        throw new Error('fixture refuses any late session restoration');
+      }
+      return { id, status: 'active', agentKind: 'claude-code', model: 'm', workingDir: f.root };
+    },
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+  });
+  const clientId = 'queued-revision-at-dispatch';
+  try {
+    await queue.enqueue(session.id, { clientId, text: 'Revise from the queue' });
+    await preparing.promise;
+    await f.learn.retire();
+    await closeStarted.promise;
+    continueDispatch.resolve();
+    assert.match(await outcome.promise, /Previous Learn work has not drained/);
+    assert.equal(session.sent.length, sentBefore);
+    assert.deepEqual(f.raw.prepare('SELECT id FROM messages WHERE client_id=?').all(clientId), []);
+  } finally {
+    continueDispatch.resolve();
+    closeAllowed.resolve();
+  }
+});
+
+test('old revision is not swept by a different owner after close confirmation', { timeout: 15_000 }, async t => {
+  const { f, session, working, closeStarted, closeAllowed, closed } = await revisionFixture(t);
+  const renamed = path.join(path.dirname(working), 'unpublished-revision');
+  fs.renameSync(working, renamed);
+  const file = path.join(renamed, 'SKILL.md');
+  const original = fs.readFileSync(file);
+  const history = fs.readFileSync(f.history);
+  await f.switchOwner('fixture-b');
+  await f.learn.recover();
+  await closeStarted.promise;
+  await f.switchOwner(ownerId);
+  await f.learn.recover();
+  assert.equal(f.learn.isRevisionIsolated(session.id), true);
+  await f.switchOwner('fixture-c');
+  await f.learn.recover();
+  closeAllowed.resolve();
+  await closed.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(fs.readFileSync(file), original);
+  assert.deepEqual(fs.readFileSync(f.history), history);
+  assert.deepEqual((await list(f)).runs, []);
+  const swept = f.whenRemoved(path.dirname(renamed));
+  await f.switchOwner(ownerId);
+  await f.learn.recover();
+  await swept;
+  assert.equal((await list(f)).runs[0]?.status, 'expired');
+  assert.equal(f.learn.isRevisionIsolated(session.id), false);
 });
 
 test('Learn finalizes a list reply against the owner generation after the handler resolves', async t => {
