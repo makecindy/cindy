@@ -8987,7 +8987,7 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         },
       };
       res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
-      res.end(`event: ${event.type}\\ndata: ${JSON.stringify(event)}\\n\\n`);
+      res.end(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const host = await freshCodexProxyHost();
@@ -9037,9 +9037,9 @@ describe('createModelRoutingTransform —— custom Provider native imagegen pre
         lastResponseBody = await response.text(); return response.status;
       };
       expect(await post(namespace)).toBe(200);
-      const markedFrame = lastResponseBody.split('\\n\\n').find(frame => frame.includes('data: '));
+      const markedFrame = lastResponseBody.split('\n\n').find(frame => frame.includes('data: '));
       expect(markedFrame).toBeDefined();
-      const markedEvent = JSON.parse(markedFrame!.split('\\n').find(line => line.startsWith('data: '))!.slice(6));
+      const markedEvent = JSON.parse(markedFrame!.split('\n').find(line => line.startsWith('data: '))!.slice(6));
       expect(markedEvent.item).toMatchObject({
         type: 'function_call',
         namespace: 'multi_agent_v1',
