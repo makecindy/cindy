@@ -630,6 +630,7 @@ interface CCAgentSessionViewProps {
   compact?: boolean;
   orcaMode?: boolean;
   compactToolbar?: boolean;
+  embeddedDetail?: boolean;
   hideRuntimeControls?: boolean;
   showRsbToggle?: boolean;
   viewVisible?: boolean;
@@ -953,6 +954,7 @@ function CCAgentSessionContent({
   compact,
   orcaMode,
   compactToolbar = false,
+  embeddedDetail = false,
   hideRuntimeControls = false,
   showRsbToggle = false,
   viewVisible = true,
@@ -6978,7 +6980,7 @@ function CCAgentSessionContent({
                     writableDirsChangeSupported ? handleWritableDirRemove : undefined
                   }
                   compactToolbar={compactToolbar}
-                  denseToolbar={isCompactRail}
+                  denseToolbar={isCompactRail || embeddedDetail}
                   disableAutofocus={(isCompactRail && !focusComposerOnOpen) || disableAutofocus || !paneFocused}
                   focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}
                   collaboration={

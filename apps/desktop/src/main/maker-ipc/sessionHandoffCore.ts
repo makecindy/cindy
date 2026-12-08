@@ -218,6 +218,12 @@ function boundedString(value: unknown, name: string, max: number): string {
   return value as string;
 }
 
+function optionalBoundedId(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= max ? trimmed : undefined;
+}
+
 function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
   const sender = requireObject(raw, 'sender');
   const plugin = sender.kind === 'plugin';
@@ -227,11 +233,19 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
   if (actorId.includes('::') || /[\s()「」]/.test(actorId) || (plugin && (sender.sessionId !== undefined || hasRequestSource))) {
     throwIpcError('INVALID_PARAMS', 'Invalid sender.sessionId');
   }
+  const senderBotId = plugin ? undefined : optionalBoundedId(sender.botId, 128);
+  const senderBotName = senderBotId ? sanitizeSourceName(sender.botName) : undefined;
+  const senderGroupId = plugin || senderBotId ? undefined : optionalBoundedId(sender.groupId, 128);
+  const senderGroupName = senderGroupId ? sanitizeSourceName(sender.groupName) : undefined;
   return {
     plugin,
     senderPluginId,
     senderSessionId,
     senderSessionTitle: sanitizeSourceName(sender.title),
+    senderBotId,
+    senderBotName,
+    senderGroupId,
+    senderGroupName,
     senderMessageClientId: plugin ? undefined : sanitizeSourceMessageClientId(sender.messageClientId),
     senderPluginName: plugin ? sanitizeSourceName(sender.name) : undefined,
     actor: plugin ? { pluginId: senderPluginId! } : { sessionId: senderSessionId! },
@@ -296,8 +310,19 @@ export function createSessionHandoffHandler(deps: {
       throwIpcError('INVALID_PARAMS', 'silent must be a boolean');
     }
     const silent = request.silent === true;
-    const { plugin, senderPluginId, senderSessionId, senderSessionTitle, senderMessageClientId, senderPluginName, actor } =
-      parseHandoffSender(request.sender, request.requestSource !== undefined);
+    const {
+      plugin,
+      senderPluginId,
+      senderSessionId,
+      senderSessionTitle,
+      senderBotId,
+      senderBotName,
+      senderGroupId,
+      senderGroupName,
+      senderMessageClientId,
+      senderPluginName,
+      actor,
+    } = parseHandoffSender(request.sender, request.requestSource !== undefined);
     if (typeof request.taskActionReceipt !== 'string' || !deps.validate) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization is required; update the sending computer.' };
     }
@@ -345,6 +370,10 @@ export function createSessionHandoffHandler(deps: {
             title: senderSessionTitle,
             deviceId: controllerDeviceId,
             deviceName: controllerDeviceName,
+            botId: senderBotId,
+            botName: senderBotName,
+            groupId: senderGroupId,
+            groupName: senderGroupName,
             messageClientId: senderMessageClientId,
           })
         : null;
@@ -378,6 +407,7 @@ export function createSessionHandoffHandler(deps: {
         ...(senderMessageClientId ? { senderMessageClientId } : {}),
         displayText: message,
         ...(senderSessionTitle ? { senderSessionTitle } : {}),
+        ...(senderBotId ? { senderBotId, ...(senderBotName ? { senderBotName } : {}) } : {}),
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
       resumeWithStoredPermissionMode: true,
       ...(silent
