@@ -12,7 +12,7 @@ import { notificationKeyPayload, delegationPayload, MAX_GRANT_LIFETIME_MS, type 
 import { AgentNetClient, createDelegationApprover, submitJoin, uploadEncryptedMedia, openEncryptedMedia } from '@cindy/agent-net-relay/client';
 import { DeviceLinkClient, PROTOCOL_VERSION, issueRelayDeviceCert, sharedTaskHostPeer, providerShareHostPeer,
   sharedTaskGuestPeer, providerShareGuestPeer, isSharedTaskAttachment, buildAttachmentOssRef, type Envelope, type InvokePayload } from '@cindy/device-link';
-import { createProviderShareApi, createSharedTaskApi } from '@cindy/device-link';
+import { authorizeSharedTaskOperation, createProviderShareApi, createSharedTaskApi, probeSharedTaskHost } from '@cindy/device-link';
 import { AgentNetSharingClient } from '../sharingClient.js';
 import { AgentNetSharingTransport } from '../sharingTransport.js';
 import { grantAgentNetSharingExecutor, revokeAgentNetSharingExecutor, checkAgentNetSharingExecutor } from '../sharingExecutors.js';
@@ -398,17 +398,21 @@ it('binds inbound src and enforces target remote-control preference without trus
 
 it.each([
   { kind: 'shared-task', ownerOffline: false, purpose: 'revokes only that guest' },
+  { kind: 'shared-task', ownerOffline: false, purpose: 'reads the host task with the same physical ID', sameDevice: true },
   { kind: 'provider-share', ownerOffline: false, purpose: 'revokes only that guest' },
   { kind: 'provider-share', ownerOffline: true, purpose: 'connects to the executor after the owner disconnects' },
-] as const)('carries $kind requests with host-signed member scope and $purpose', async ({ kind, ownerOffline }) => {
+] as const)('carries $kind requests with host-signed member scope and $purpose', async scenario => {
+  const { kind, ownerOffline } = scenario;
+  const sameDevice = 'sameDevice' in scenario && scenario.sameDevice;
   const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const issuer = 'https://auth.example.test';
   const keys = createLocalJWKSet({ keys: [{ ...pair.publicKey.export({ format: 'jwk' }), kid: 'unit-auth', alg: 'RS256' }] });
   const sharing = createAgentNetSharingAuth({ issuer }, keys);
   sharing.providers.identityCards = { async verify() { return { displayName: 'Unit identity', avatarUrl: null, region: 'global' }; },
     async inspect() { throw new Error('No cross-region fixture'); } };
-  const f = await network(false, undefined, true, true, sharing); serve(f.host);
-  const guest = generateIdentity('external-guest');
+  const f = await network(false, undefined, !sameDevice, true, sharing);
+  if (!sameDevice) serve(f.host);
+  const guest = generateIdentity(sameDevice ? f.a.identity.deviceId : 'external-guest');
   let guestOwnSocket: AgentNetWorkerSocket | undefined;
   if (kind === 'shared-task') {
     const dataDir = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-guest-own-'));
@@ -493,6 +497,33 @@ it.each([
     return;
   }
   const peer = kind === 'shared-task' ? sharedTaskHostPeer(resourceId, 'a-host') : providerShareHostPeer(resourceId, 'a-host');
+  if (sameDevice) {
+    const guestSocket = f.sockets.at(-1)!;
+    const hostSocket = f.sockets.find(socket => socket.deviceId === f.a.identity.deviceId)!;
+    const hostTask = await hostTasks.get(resourceId);
+    const guestPeer = sharedTaskGuestPeer(resourceId, memberId, guest.deviceId);
+    const caller = { accountId: delegation.scope!.guestSubject, deviceId: delegation.guestDeviceId };
+    expect(hostSocket.scopedPeerTarget(sharedTaskGuestPeer(resourceId, 'other-member', guest.deviceId))).toBeNull();
+    expect(guestSocket.scopedPeerTarget(sharedTaskHostPeer('other-task', f.a.identity.deviceId))).toBeNull();
+    expect(guestSocket.scopedPeerTarget(peer)).toMatchObject({ relayId: f.a.identity.deviceId, transportKey: f.a.identity.transportKey });
+    f.host.onFrame(frame => {
+      if (frame.src !== guestPeer || !frame.id) return;
+      if (frame.kind === 'link-open') f.host.sendLinkAccept(guestPeer, frame.id, { appVersion: 'test', allowlistHash: 'test' });
+      if (frame.kind !== 'invoke') return;
+      const { channel, args } = frame.payload as InvokePayload;
+      if (channel === 'local-db:sessions:get' && typeof args[0] === 'string'
+        && authorizeSharedTaskOperation(hostTask, caller, args[0], 'history.read').allowed) {
+        f.host.sendInvokeResult(guestPeer, frame.id, { ok: true, result: hostTask.title });
+      }
+    });
+    await expect(probeSharedTaskHost(peer, {
+      isCurrent: () => true, get: createSharedTaskApi(adapter(guestBusiness)).get,
+      openLink: () => visitor.openLink(peer, openPayload), invoke: (channel, args) => visitor.invoke(peer, { channel, args }),
+    })).resolves.toMatchObject({ ok: true, result: 'Unit shared task' });
+    await hostTasks.remove(resourceId, memberId);
+    await vi.waitFor(() => expect(visitor.getStatus()).not.toBe('online'));
+    return;
+  }
   await visitor.openLink(peer, openPayload);
   expect(await visitor.invoke(peer, { channel: 'test:echo', args: ['scoped confidential value'] })).toMatchObject({
     ok: true, result: 'scoped confidential value',
