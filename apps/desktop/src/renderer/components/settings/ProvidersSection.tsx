@@ -376,6 +376,10 @@ type WithdrawnModelsOwnedReview = WithdrawnModelsReview & {
 };
 
 type ProviderOwnerScope = { dataOwnerId: string | null; ownerGeneration: number };
+async function readProviderOwnerScope(pageApi: ProvidersPageSourceApi): Promise<ProviderOwnerScope> {
+  const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
+  return { dataOwnerId, ownerGeneration };
+}
 function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
   return (
     provider.source === 'builtin' &&
@@ -2252,7 +2256,7 @@ function CustomProviderHeader({
   const [disconnecting, setDisconnecting] = useState(false);
   const disconnect = async () => {
     try {
-      const scope = await pageApi.maker.listProviders();
+      const scope = await readProviderOwnerScope(pageApi);
       if (
         !(await confirm({
           title: t('settings.providers.genericOAuth.logoutConfirm.title', { name: provider.name }),
@@ -3114,7 +3118,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const handleDelete = useCallback(
     async (p: ProviderView) => {
       try {
-        const scope = await pageApi.maker.listProviders();
+        const scope = await readProviderOwnerScope(pageApi);
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
           description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
@@ -3129,12 +3133,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
-    [confirm, confirmProviderChange, t],
+    [confirm, confirmProviderChange, pageApi, t],
   );
 
   const handleDeleteOllama = useCallback(async () => {
     try {
-      const scope = await pageApi.maker.listProviders();
+      const scope = await readProviderOwnerScope(pageApi);
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
         description: t('settings.providers.local.deleteConfirmBody'),
@@ -3147,7 +3151,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
     }
-  }, [confirm, t]);
+  }, [confirm, pageApi, t]);
 
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {
