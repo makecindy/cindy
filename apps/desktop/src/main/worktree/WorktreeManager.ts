@@ -804,6 +804,23 @@ async function settleFailedCreate(
   return kept?.generation === receipt.generation ? { ...failure, recoverable: true, meta: kept } : failure;
 }
 
+function scopesCreateReceipt(options: CreateWorktreeOptions | undefined, owner: DataOwnerPushStamp): boolean {
+  return Boolean(options?.assertWriteAllowed && options?.awaitFullCheckout && owner.dataOwnerId);
+}
+
+function withUnsettledCreateReceipt(
+  sessionId: string,
+  owner: DataOwnerPushStamp,
+  recoveryKey: string | undefined,
+  failure: Extract<CreateWorktreeResp, { ok: false }>,
+): CreateWorktreeResp {
+  if (!recoveryKey || failure.recoverable) return failure;
+  const kept = store.getForRead(sessionId);
+  return kept?.ownerStamp?.dataOwnerId === owner.dataOwnerId && kept.recoveryKey === recoveryKey
+    ? { ...failure, recoverable: true, meta: kept }
+    : failure;
+}
+
 async function failedCreateResidueGeneration(
   meta: WorktreeMeta,
   ownerId: string,
@@ -1135,8 +1152,9 @@ export async function createWorktree(req: CreateWorktreeReq, options?: CreateWor
   };
   activePrecreatedCreates.set(req.sessionId, activeEntry);
   const create = async (): Promise<CreateWorktreeResp> => {
+    let result: CreateWorktreeResp;
     try {
-      return await withRepoWorktreeQueue(
+      result = await withRepoWorktreeQueue(
         req.baseRepo,
         (releaseRepoQueue) => {
           options?.assertWriteAllowed?.();
@@ -1153,11 +1171,12 @@ export async function createWorktree(req: CreateWorktreeReq, options?: CreateWor
         },
       );
     } catch (err) {
-      if (controller.signal.aborted) {
-        return { ok: false, error: classifyError(classifyAny(err)) };
-      }
-      throw err;
+      if (!controller.signal.aborted) throw err;
+      result = { ok: false, error: classifyError(classifyAny(err)) };
     }
+    return result.ok || !scopesCreateReceipt(options, owner)
+      ? result
+      : withUnsettledCreateReceipt(req.sessionId, owner, normalizedRecoveryKey, result);
   };
   try {
     const run = () => withPrecreatedWorktreeOperationQueue(req.sessionId, create, {
@@ -1183,7 +1202,7 @@ async function createWorktreeInner(
 ): Promise<CreateWorktreeResp> {
   const signal = activeEntry?.controller.signal;
   const assertWriteAllowed = options?.assertWriteAllowed;
-  const scopedReceipt = Boolean(assertWriteAllowed && options?.awaitFullCheckout && owner.dataOwnerId);
+  const scopedReceipt = scopesCreateReceipt(options, owner);
   const assertPublish = () => {
     throwIfCreateAborted(signal);
     assertWriteAllowed?.();

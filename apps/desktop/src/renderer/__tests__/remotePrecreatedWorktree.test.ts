@@ -40,6 +40,9 @@ const RECOVERABLE_HOST_REPLIES = [
   ['a failed checkout', { ok: false, error: { kind: 'unknown', message: 'checkout failed' }, recoverable: true, meta: KEPT_RECEIPT }],
   ['a repeated delivery', { ok: false, error: { kind: 'unknown', message: 'Worktree creation already has a receipt for this task' },
     recoverable: true, meta: KEPT_RECEIPT }],
+  ['a replay whose source branch was removed', { ok: false,
+    error: { kind: 'unknown', message: '源分支 "topic" 不存在', hint: '请刷新分支列表或选择其他源分支' },
+    recoverable: true, meta: KEPT_RECEIPT }],
 ] as const;
 let ledgerRecords: PendingRemotePrecreatedWorktree[] = [];
 let ledgerReadable = true;

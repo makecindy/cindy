@@ -35,6 +35,7 @@ import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { gitWorktreeIpcBindings } from './git-worktree.ts';
 import { parseReleasedRemoteWorktreeCreateResult } from '../../../desktop/src/renderer/features/cc-agent/__tests__/releasedRemoteWorktreeCreateParser.ts';
+import { parseReleasedMobileWorktreeCreateResult } from '../../../mobile/src/__tests__/releasedMobileWorktreeCreateParser.ts';
 
 function fingerprint(root: string) {
   return fs.readdirSync(root, { recursive: true }).map(String).sort().map(file => {
@@ -576,24 +577,29 @@ test('a create that arrives after the Host acknowledged a cancel by recovery key
   assert.equal(execFileSync('git', ['-C', f.repo, 'branch', '--list', `*${request.name}*`], { encoding: 'utf8' }), '');
 });
 
-test('a replayed create refuses a checkout moved since its receipt', async t => {
+test('a replayed create refuses a checkout moved since its receipt and keeps the receipt for cancellation', async t => {
   const f = await fixture(t);
   const request = creation(f.repo);
   const created = await f.read('create', request);
   assert.equal(created.ok, true);
+  const receipt = await f.read('get-for-session', request.sessionId);
   fs.renameSync(created.meta.path, `${created.meta.path}-moved`);
   const replay = await f.read('create', request);
-  assert.equal(replay.ok, false, JSON.stringify(replay));
+  assert.match(replay.error.message, /目录已不可用/, f.explain(replay));
+  assertReservationKept(replay, request, receipt, f.explain);
   assert.equal(fs.existsSync(created.meta.path), false);
+  assert.equal((await f.read('cancel-precreated', { sessionId: request.sessionId, recoveryKey: request.recoveryKey })).discarded, true);
+  assert.equal(await f.read('get-for-session', request.sessionId), null);
 });
 
-test('a replayed create refuses another source branch for the same recovery key', async t => {
+test('a replayed create refuses another source branch for the same recovery key and keeps the receipt', async t => {
   const f = await fixture(t);
   const request = creation(f.repo);
   const created = await f.read('create', request);
   assert.equal(created.ok, true);
+  const receipt = await f.read('get-for-session', request.sessionId);
   const replay = await f.read('create', { ...request, sourceBranch: 'other-branch' });
-  assert.equal(replay.ok, false, JSON.stringify(replay));
+  assertReservationKept(replay, request, receipt, f.explain);
 });
 
 test('a replay that meets a hold after checking its checkout leaves the registry backup untouched', async t => {
@@ -749,6 +755,7 @@ for (const change of ['hold', 'owner'] as const) {
         const foreign = await f.read('create', request);
         assert.equal(foreign.ok, false, f.explain(foreign));
         assert.match(foreign.error.message, /already has a receipt/);
+        assert.deepEqual([foreign.recoverable, foreign.meta], [undefined, undefined], f.explain(foreign));
         const foreignCancel = await f.invoke('worktree:cancel-precreated', [claimed
           ? { sessionId: request.sessionId, path: target } : { sessionId: request.sessionId, recoveryKey }]);
         assert.deepEqual([foreignCancel.status, foreignCancel.body.error?.code],
@@ -763,6 +770,7 @@ for (const change of ['hold', 'owner'] as const) {
       if (!claimed) {
         const otherTask = await f.read('create', { ...request, recoveryKey: 'fixture-recovery-key-0002' });
         assert.equal(otherTask.ok, false, f.explain(otherTask));
+        assert.deepEqual([otherTask.recoverable, otherTask.meta], [undefined, undefined], f.explain(otherTask));
         assert.equal((await f.read('get-for-session', request.sessionId)).generation, receipt.generation);
       }
       if (change === 'owner') {
@@ -810,3 +818,117 @@ for (const reuse of ['recreated', 'checked out elsewhere'] as const) {
     });
   }
 }
+
+function assertReservationKept(
+  wire: { ok: boolean; recoverable?: unknown; meta?: { sessionId?: unknown; recoveryKey?: unknown } },
+  request: ReturnType<typeof creation>, receipt: unknown, explain: (value: unknown) => string,
+) {
+  assert.equal(wire.ok, false, explain(wire));
+  assert.deepEqual([wire.recoverable, wire.meta], [true, receipt], explain(wire));
+  assert.deepEqual([wire.meta?.sessionId, wire.meta?.recoveryKey], [request.sessionId, request.recoveryKey]);
+  assert.equal(parseReleasedRemoteWorktreeCreateResult(wire, request), null);
+  assert.equal(parseReleasedMobileWorktreeCreateResult(wire, request), null);
+}
+
+test('reclaiming by recovery key keeps a same-name branch checked out elsewhere with a user draft', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const broken = breakableCheckout(f);
+  const request = creation(f.repo, 'borrowed-elsewhere');
+  await failWhileClearing(t, f, broken, request, 'hold');
+  f.setHeld(false);
+  const git = (...args: string[]) => execFileSync('git', ['-C', f.repo, ...args], { encoding: 'utf8' }).trim();
+  const branch = `cindy/${request.name}`;
+  if (broken.branches(request.name)) git('branch', '-D', branch);
+  const checkout = path.join(f.root, 'borrowed');
+  git('worktree', 'add', '-b', branch, checkout, 'main');
+  fs.writeFileSync(path.join(checkout, 'user-draft'), 'keep');
+  const status = git('-C', checkout, 'status', '--porcelain=v1');
+  const tip = git('rev-parse', branch);
+  const cancel = () => f.read('cancel-precreated', { sessionId: request.sessionId, recoveryKey: request.recoveryKey });
+  assert.deepEqual(await cancel(), { discarded: true, branchDeleted: false });
+  assert.equal(await f.read('get-for-session', request.sessionId), null);
+  assert.equal(git('rev-parse', branch), tip);
+  assert.equal(git('-C', checkout, 'symbolic-ref', 'HEAD'), `refs/heads/${branch}`);
+  assert.equal(git('-C', checkout, 'status', '--porcelain=v1'), status);
+  assert.equal(fs.readFileSync(path.join(checkout, 'user-draft'), 'utf8'), 'keep');
+  assert.equal((await cancel()).discarded, true);
+});
+
+test('an unchanged replay of a kept receipt reads as unknown to released clients and recoverable to the current one', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const broken = breakableCheckout(f);
+  const request = creation(f.repo, 'pending');
+  broken.fail({ strayFile: true });
+  const first = await f.read('create', request);
+  broken.fix();
+  const second = await f.read('create', request);
+  const receipt = await f.read('get-for-session', request.sessionId);
+  for (const wire of [first, second]) assertReservationKept(wire, request, receipt, f.explain);
+});
+
+test('a pending receipt replayed after its source branch was removed stays recoverable until cancelled', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const broken = breakableCheckout(f);
+  const git = (...args: string[]) => execFileSync('git', ['-C', f.repo, ...args]);
+  git('branch', 'topic');
+  const request = { ...creation(f.repo, 'residue-source'), sourceBranch: 'topic' };
+  await failWhileClearing(t, f, broken, request, 'hold');
+  f.setHeld(false);
+  const receipt = await f.read('get-for-session', request.sessionId);
+  assert.equal(receipt.backgroundCheckoutPending, true);
+  git('branch', '-D', 'topic');
+  const wire = await f.read('create', request);
+  assert.match(wire.error.message, /topic/, f.explain(wire));
+  assertReservationKept(wire, request, receipt, f.explain);
+  assert.deepEqual(await f.read('get-for-session', request.sessionId), receipt);
+  const unrelated = await f.read('create', { ...request, sessionId: 'unreserved-fixture', recoveryKey: 'fixture-recovery-key-0003' });
+  assert.match(unrelated.error.message, /topic/, f.explain(unrelated));
+  assert.deepEqual([unrelated.recoverable, unrelated.meta], [undefined, undefined], f.explain(unrelated));
+  assert.equal((await f.read('cancel-precreated', { sessionId: request.sessionId, recoveryKey: request.recoveryKey })).discarded, true);
+  assert.equal(await f.read('get-for-session', request.sessionId), null);
+});
+
+test('a pending receipt whose generation changes before its replacement stays recoverable with the newer receipt', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const broken = breakableCheckout(f);
+  const request = creation(f.repo, 'replaced-meanwhile');
+  const target = await failWhileClearing(t, f, broken, request, 'hold');
+  f.setHeld(false);
+  t.mock.restoreAll();
+  const registry = path.join(f.profile, 'worktrees.json');
+  const lockPath = path.join(os.tmpdir(), `cindy-worktree-registry-${process.getuid?.() ?? 0}.lock`);
+  let rewritten = false;
+  const open = fsp.open;
+  t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+    if (!rewritten && args[0] === lockPath) {
+      rewritten = true;
+      const stored = JSON.parse(fs.readFileSync(registry, 'utf8'));
+      stored.worktrees[request.sessionId].generation = 'generation-written-meanwhile';
+      fs.writeFileSync(registry, JSON.stringify(stored));
+    }
+    return open(...args);
+  });
+  const wire = await f.read('create', request);
+  assert.equal(rewritten, true, f.explain(wire));
+  const receipt = await f.read('get-for-session', request.sessionId);
+  assert.equal(receipt.generation, 'generation-written-meanwhile');
+  assertReservationKept(wire, request, receipt, f.explain);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('replays the binding refuses throw, so clients keep the reservation and the receipt stays cancellable', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const broken = breakableCheckout(f);
+  const request = creation(f.repo, 'refused-replay');
+  await failWhileClearing(t, f, broken, request, 'hold');
+  f.setHeld(false);
+  const receipt = await f.read('get-for-session', request.sessionId);
+  for (const refused of [{ ...request, name: '../escape' }, { ...request, sourceBranch: '-x' }, { ...request, baseRepo: f.outside }]) {
+    const reply = await f.invoke('worktree:create', [refused]);
+    assert.notEqual(reply.status, 200, f.explain(reply.body));
+    assert.equal(typeof reply.body.error?.code, 'string', f.explain(reply.body));
+    assert.deepEqual(await f.read('get-for-session', request.sessionId), receipt);
+  }
+  assert.equal((await f.read('cancel-precreated', { sessionId: request.sessionId, recoveryKey: request.recoveryKey })).discarded, true);
+  assert.equal(await f.read('get-for-session', request.sessionId), null);
+});
