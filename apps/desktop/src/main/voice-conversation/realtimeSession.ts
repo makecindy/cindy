@@ -868,9 +868,7 @@ export class RealtimeVoiceSession {
   }
 
   private capturePendingUserAudio(): ReconnectAudioBuffer | null {
-    const buffered = this.pendingUserAudio ?? (
-      !this.response && !this.awaitingResponse ? this.preRollAudio : createReconnectAudioBuffer()
-    );
+    const buffered = this.pendingUserAudio ?? this.preRollAudio;
     let skipBytes = this.gateRecoverySkipBytes;
     for (const { pcm, trace } of this.gate?.pendingAudioChunks?.() ?? []) {
       const offset = Math.min(skipBytes, pcm.byteLength);
@@ -1604,10 +1602,6 @@ export class RealtimeVoiceSession {
       if (responseKind === 'user' || responseKind === 'tool-read') {
         this.disabledTurnToolRefusals = 0;
       }
-      if (responseKind === 'user') {
-        this.preRollAudio = createReconnectAudioBuffer();
-        this.clearPendingUserAudio();
-      }
       if (
         responseKind === 'greeting' &&
         this.inputs.size === 0 &&
@@ -1632,6 +1626,12 @@ export class RealtimeVoiceSession {
           : this.explicitResponse
             ? null
             : this.latestInput;
+      if (responseKind === 'user') {
+        if (!input) this.preRollAudio = createReconnectAudioBuffer();
+        if (!input || this.pendingUserAudio?.inputId === this.canonicalInputId(input)) {
+          this.clearPendingUserAudio();
+        }
+      }
       this.requestedInput = null;
       this.explicitResponse = false;
       this.responseInputs.set(this.response!, input);

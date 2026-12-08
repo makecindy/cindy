@@ -135,6 +135,42 @@ function reconnectTone(sample: number): ArrayBuffer {
   return new Int16Array(6_400).fill(sample).buffer;
 }
 
+it.each([
+  { protocol: 'openai-realtime', stage: 'active' },
+  { protocol: 'openai-realtime', stage: 'awaiting' },
+  { protocol: 'openai-realtime', stage: 'late response' },
+  { protocol: 'openai-realtime', stage: 'late response with recognized input' },
+  { protocol: 'openai-realtime', stage: 'silence' },
+  { protocol: 'gemini-live', stage: 'active' },
+] as const)('retains only new speech around an earlier $protocol response ($stage)', async ({ protocol, stage }) => {
+  const call = await reconnectAudioFixture(protocol);
+  expect(call.session.sendTextTurn('First request')).toBeTruthy();
+  const startResponse = () => call.send(protocol === 'gemini-live'
+    ? { serverContent: { outputTranscription: { text: 'First reply' } } }
+    : { type: 'response.created', response: { id: 'first-response' } });
+  if (stage === 'active' || stage === 'silence') {
+    startResponse();
+    await call.drainEvents();
+  }
+  const isRecognized = stage === 'late response with recognized input';
+  call.session.audio(stage === 'silence' ? new ArrayBuffer(12_800) : reconnectTone(1_500));
+  if (isRecognized) {
+    call.send({ type: 'input_audio_buffer.speech_started', item_id: 'new-input' });
+    await call.drainEvents();
+  }
+  if (stage === 'late response' || isRecognized) startResponse();
+  await call.drainEvents();
+  call.closePeer(1001);
+  const pending = await call.disconnected;
+  if (stage === 'silence') {
+    expect(pending).toBeNull();
+  } else {
+    expect(pending).toMatchObject({ bytes: 12_800, hasSpeech: true, overflowed: false });
+    expect(pending?.inputId).toBe(isRecognized ? 'new-input' : undefined);
+    expect(pending?.chunks.map(({ pcm }) => new Int16Array(pcm)[0])).toEqual([1_500]);
+  }
+});
+
 it.each(['waiting', 'response', 'new input', 'mute'] as const)(
   'keeps response scheduling separate from pending audio recovery (%s)',
   async (stage) => {
