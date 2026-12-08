@@ -19,6 +19,7 @@ import { createHostServer } from '../server.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { sshDirectoryPaths } from '../ssh/directory-write-lease.js';
 import { createHostSshPool } from '../ssh/pool.js';
+import { createHostSshAdmission } from '../ssh/host-key-store.js';
 
 const INSTANCE = 'fixture-host';
 const TOKEN = 'synthetic-prefs-token';
@@ -51,6 +52,8 @@ async function fixture(t: TestContext) {
   const paths = sshDirectoryPaths(profileDir, homeDir);
   await fsp.mkdir(path.dirname(paths.userConfig), { recursive: true });
   await fsp.mkdir(profileDir);
+  const stateDir = path.join(root, 'host-state');
+  await fsp.mkdir(stateDir);
   let dials = 0;
   let prompts = 0;
   const endpoint = createServer(socket => { dials++; socket.destroy(); });
@@ -71,6 +74,7 @@ async function fixture(t: TestContext) {
   let held = false;
   let authorization: object | null = {};
   let launchGeneration = 0;
+  let connection = {};
   let onRequestAbort: (() => void) | undefined;
   let beforeReply: (() => Promise<void>) | undefined;
   let beforeNotification: (() => Promise<void>) | undefined;
@@ -114,7 +118,7 @@ async function fixture(t: TestContext) {
     ...identityPorts, pool, homeDir, authorization: () => authorization,
     captureLaunchFence() {
       const generation = launchGeneration;
-      return { profileDirs: [], assertCurrent() {
+      return { stateDir, profileDirs: [], assertCurrent() {
         if (generation !== launchGeneration) throw createIpcError('PRECONDITION_FAILED', 'SSH writer lease changed');
       } };
     },
@@ -202,6 +206,24 @@ async function fixture(t: TestContext) {
     raw() { return fs.readFileSync(paths.preferences, 'utf8'); },
     desktopRead() { return readSshHostPrefsSnapshot(profileDir, quiet).prefs; },
     lastStatus: () => lastStatus,
+    replaceConnection() { connection = {}; },
+    async captureProxyApply(signal: AbortSignal) {
+      const assertAdmission = createHostSshAdmission(identityPorts)();
+      const grant = authorization;
+      const admittedConnection = connection;
+      const assertTarget = await pool.capturePreferenceTarget('one');
+      const { prefs, revision } = readSshHostPrefsSnapshot(profileDir, quiet, true);
+      return <T>(accept: (proxy: NonNullable<typeof prefs.one>['agentProxy']) => T) => {
+        signal.throwIfAborted();
+        assertAdmission();
+        assertTarget();
+        if (!grant || authorization !== grant || connection !== admittedConnection
+          || readSshHostPrefsSnapshot(profileDir, quiet, true).revision !== revision) {
+          throw createIpcError('PRECONDITION_FAILED', 'Proxy application is stale');
+        }
+        return accept(prefs.one?.agentProxy);
+      };
+    },
     counts() { return { commits, requests, dials, prompts, readsInProxy, writesInProxy }; },
   };
 }
@@ -414,4 +436,183 @@ test('SSH preferences: cancellation while the preference lock is pending refuses
   assert.equal(f.raw(), bytes);
   assert.equal(f.counts().commits, 0);
   assert.deepEqual(f.notifications, []);
+});
+
+for (const include of ['*.conf', 'conf.d/*.conf', 'conf.d/sites.conf']) {
+  test(`SSH preferences: all three saves work with Include ${include}`, { timeout: 15_000 }, async t => {
+    const f = await fixture(t);
+    const dir = path.dirname(f.paths.userConfig);
+    const site = path.join(dir, include.startsWith('conf.d/') ? 'conf.d/sites.conf' : 'sites.conf');
+    await fsp.mkdir(path.dirname(site), { recursive: true });
+    const content = await fsp.readFile(f.paths.userConfig, 'utf8');
+    await fsp.writeFile(site, content);
+    await fsp.writeFile(f.paths.userConfig, `Include ${include}\n`);
+    assert.equal((await f.read('one')).displayName, 'Old label');
+    const sshWrites: string[] = [];
+    const link = fsp.link;
+    t.mock.method(fsp, 'link', async (source: fs.PathLike, target: fs.PathLike) => {
+      for (const file of [source, target]) {
+        if (String(file).startsWith(dir + path.sep)) sshWrites.push(String(file));
+      }
+      return link(source, target);
+    });
+    const proxy = { enabled: true, mode: 'env', proxyUrl: 'http://127.0.0.1:8080' };
+    const results = [];
+    for (const [channel, payload] of [
+      [UPDATE_SSH_PREFERENCES, { displayName: 'Included One' }],
+      [SET_SSH_AUTO_CONNECT, { autoConnect: true }],
+      [UPDATE_SSH_PREFERENCES, { agentProxy: proxy }],
+    ] as const) {
+      try { await f.mutate(channel, payload); results.push('ok'); }
+      catch (error) { results.push((error as { code?: unknown }).code); }
+    }
+    assert.deepEqual(results, ['ok', 'ok', 'ok']);
+    assert.deepEqual(await f.read('one'), { displayName: 'Included One', autoConnect: true, agentProxy: proxy });
+    assert.deepEqual(sshWrites, []);
+    assert.equal(await fsp.readFile(site, 'utf8'), content);
+    assert.deepEqual(f.notifications, ['one', 'one', 'one']);
+    assert.deepEqual(f.counts(), { commits: 3, requests: 3, dials: 0, prompts: 0, readsInProxy: 0, writesInProxy: 0 });
+  });
+}
+
+for (const matches of [true, false]) {
+  test(`SSH preferences: an added ${matches ? 'matching' : 'unmatched'} file during commit`, { timeout: 15_000 }, async t => {
+    const f = await fixture(t);
+    const content = await fsp.readFile(f.paths.userConfig, 'utf8');
+    const dir = path.dirname(f.paths.userConfig);
+    await fsp.writeFile(path.join(dir, 'sites.conf'), content);
+    await fsp.writeFile(f.paths.userConfig, 'Include *.conf\n');
+    const gate = f.makeLatch();
+    const link = fsp.link;
+    t.mock.method(fsp, 'link', async (source: fs.PathLike, target: fs.PathLike) => {
+      if (target === `${f.paths.preferences}.lock`) await gate.wait();
+      return link(source, target);
+    });
+    const pending = f.mutate(SET_SSH_AUTO_CONNECT, { autoConnect: true });
+    const settled = Promise.allSettled([pending]);
+    await Promise.race([gate.entered, settled.then(() => assert.fail('save settled before preference lock'))]);
+    await fsp.writeFile(path.join(dir, matches ? 'earlier.conf' : 'notes.txt'), 'Host unrelated\n  HostName 127.0.0.1\n');
+    gate.release();
+    const [result] = await settled;
+    if (matches) {
+      assert.ok(result?.status === 'rejected');
+      assert.equal(result.reason.code, 'PRECONDITION_FAILED');
+    } else {
+      assert.deepEqual(result, { status: 'fulfilled', value: { ok: true, autoConnect: true } });
+    }
+    assert.equal(f.counts().commits, matches ? 0 : 1);
+    assert.deepEqual(f.notifications, matches ? [] : ['one']);
+  });
+}
+
+for (const boundary of ['unchanged', 'hold', 'owner', 'db', 'authorization'] as const) {
+  test(`SSH preferences: ${boundary} before HTTP writes an admitted missing-alias error`, { timeout: 15_000 }, async t => {
+    const f = await fixture(t);
+    const gate = f.makeLatch();
+    f.setReplyHook(gate.wait);
+    const pending = f.mutate(SET_SSH_AUTO_CONNECT, { id: 'missing', autoConnect: true });
+    const keepBusinessError = boundary === 'unchanged' || boundary === 'hold';
+    const checked = assert.rejects(pending, { code: keepBusinessError ? 'SSH_HOST_NOT_FOUND' : 'OWNER_CHANGED' });
+    await gate.entered;
+    if (boundary === 'hold') f.changeHold(true);
+    if (boundary === 'owner') boundaries.owner(f);
+    if (boundary === 'db') f.replaceDb();
+    if (boundary === 'authorization') f.revokeAuthorization();
+    gate.release();
+    await checked;
+    assert.equal(f.lastStatus(), keepBusinessError ? 500 : 409);
+    assert.equal(f.counts().commits, 0);
+    assert.deepEqual(f.notifications, []);
+  });
+}
+
+test('SSH preferences: Desktop-compatible long names and proxy URLs can be saved and edited', { timeout: 15_000 }, async t => {
+  const f = await fixture(t);
+  const displayName = '名'.repeat(513);
+  const base = 'http://127.0.0.1:8888/';
+  const proxyUrl = base.padEnd(4097, 'x');
+  const agentProxy = { enabled: true, mode: 'env', proxyUrl };
+  const outcomes = [];
+  for (const payload of [{ displayName }, { agentProxy }]) {
+    try { await f.mutate(UPDATE_SSH_PREFERENCES, payload); outcomes.push('ok'); }
+    catch (error) { outcomes.push((error as { code?: unknown }).code); }
+  }
+  assert.deepEqual(outcomes, ['ok', 'ok']);
+  assert.deepEqual(f.desktopRead().one, { displayName, autoConnect: false, agentProxy });
+  const editedName = displayName + '更新';
+  assert.deepEqual(await f.mutate(UPDATE_SSH_PREFERENCES, { displayName: editedName }), {
+    displayName: editedName, autoConnect: false, agentProxy,
+  });
+  assert.equal(f.counts().commits, 3);
+  assert.equal(f.counts().dials, 0);
+});
+
+test('SSH preferences: a live turn defers the substitute application until fresh admission', { timeout: 15_000 }, async t => {
+  const f = await fixture(t);
+  const turn = f.makeLatch();
+  const oldProxy = { enabled: true, mode: 'env', proxyUrl: 'http://127.0.0.1:8081' };
+  const newProxy = { ...oldProxy, proxyUrl: 'http://127.0.0.1:8082' };
+  const signal = new AbortController().signal;
+  await f.mutate(UPDATE_SSH_PREFERENCES, { agentProxy: oldProxy });
+  const delayed = await f.captureProxyApply(signal);
+  const accepted: unknown[] = [];
+  const waiting = turn.wait().then(() => delayed(proxy => accepted.push(proxy)));
+  const rejected = assert.rejects(waiting, { code: 'PRECONDITION_FAILED' });
+  await turn.entered;
+  assert.equal(accepted.length, 0);
+  f.changeHold(true);
+  f.changeHold(false);
+  f.replaceConnection();
+  await f.mutate(UPDATE_SSH_PREFERENCES, { agentProxy: newProxy });
+  turn.release();
+  await rejected;
+  assert.equal(accepted.length, 0);
+  const fresh = await f.captureProxyApply(signal);
+  fresh(proxy => accepted.push(proxy));
+  await f.drain();
+  assert.deepEqual(accepted, [newProxy]);
+  assert.deepEqual(f.notifications, ['one', 'one']);
+  assert.deepEqual(f.counts(), { commits: 2, requests: 2, dials: 0, prompts: 0, readsInProxy: 0, writesInProxy: 0 });
+});
+
+test('SSH preferences: accepted substitute application with a lost receipt is queried without replay', { timeout: 15_000 }, async t => {
+  const f = await fixture(t);
+  const proxy = { enabled: true, mode: 'env', proxyUrl: 'http://127.0.0.1:8081' };
+  const receipt = f.makeLatch();
+  await f.mutate(UPDATE_SSH_PREFERENCES, { agentProxy: proxy });
+  const admit = await f.captureProxyApply(new AbortController().signal);
+  let installed: unknown;
+  let dispatches = 0;
+  let queued: (() => Promise<void>) | undefined = () => admit(async current => {
+    dispatches++;
+    installed = current;
+    await receipt.wait();
+    throw createIpcError('RESULT_UNKNOWN', 'Fixture lost the application receipt');
+  });
+  const resume = async () => {
+    const pending = queued;
+    queued = undefined;
+    await pending?.();
+  };
+  const result = assert.rejects(resume(), { code: 'RESULT_UNKNOWN' });
+  await receipt.entered;
+  assert.equal(dispatches, 1);
+  receipt.release();
+  await result;
+  for (const [event, apply] of [
+    ['window reopens', () => {}],
+    ['connection reopens', () => f.replaceConnection()],
+    ['hold lifts', () => { f.changeHold(true); f.changeHold(false); }],
+    ['turn ends', () => {}],
+    ['next message sends', () => {}],
+  ] as const) {
+    apply();
+    assert.deepEqual((await f.read('one')).agentProxy, proxy, event);
+    await resume();
+    assert.equal(dispatches, 1, event);
+  }
+  assert.deepEqual(installed, proxy);
+  await f.drain();
+  assert.deepEqual(f.notifications, ['one']);
+  assert.deepEqual(f.counts(), { commits: 1, requests: 1, dials: 0, prompts: 0, readsInProxy: 0, writesInProxy: 0 });
 });

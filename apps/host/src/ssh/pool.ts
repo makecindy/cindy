@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync, statSync } from 'node:fs';
 import {
   ConnectionPool, connectionFieldsChanged, defaultManagedSshConfigPath, defaultSshConfigPath,
-  readSshConfigDetailed, redactSshSensitiveText, type HostConfig, type RemoteHost,
+  readSshConfigDetailed, redactSshSensitiveText, type HostConfig, type ReadSshConfigOptions, type RemoteHost,
 } from '@cindy/maker-remote-ssh';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import {
@@ -47,10 +47,10 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     if (!catalogProbe.getStore()) ports.logger[level](...args);
   };
   const logger = { debug: log('debug'), info: log('info'), warn: log('warn'), error: log('error') };
-  async function readTarget(id: string, observePath?: (file: string) => void) {
+  async function readTarget(id: string, observations?: Omit<ReadSshConfigOptions, 'managedConfigPath'>) {
     const config = await readSshConfigDetailed(ports.configFiles?.user ?? defaultSshConfigPath(), {
       managedConfigPath: ports.configFiles?.managed ?? defaultManagedSshConfigPath(),
-      observePath,
+      ...observations,
     });
     if (config.diagnostic) throw createIpcError('SSH_CONFIG_IO_FAILED', 'Cannot read SSH configuration');
     const targets = config.hosts.filter(host => host.id === id);
@@ -62,13 +62,18 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   const targetChanged = () => createIpcError('PRECONDITION_FAILED', 'SSH connection configuration changed; disconnect and reconnect');
   async function captureConfiguredTarget(id: string, changed: () => Error, expected?: HostConfig) {
     const revisions = new Map<string, string | null>();
+    const includes: (() => void)[] = [];
+    const assertBudget = () => {
+      if (revisions.size + includes.length >= 256) throw changed();
+    };
     const observe = (file: string) => {
       if (revisions.has(file)) return;
-      if (revisions.size >= 256) throw changed();
+      assertBudget();
       revisions.set(file, pathRevision(file));
     };
     const assertCurrent = () => {
       try {
+        for (const checkInclude of includes) checkInclude();
         for (const [file, revision] of revisions) {
           if (pathRevision(file) !== revision) throw changed();
         }
@@ -78,7 +83,18 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     };
     try {
       if (expected) observe(trust.filePath);
-      const current = await readTarget(id, observe);
+      const current = await readTarget(id, expected ? { observePath: observe } : {
+        observePath: observe,
+        observeIncludeMatches(matches, reread) {
+          assertBudget();
+          includes.push(() => {
+            const currentMatches = reread();
+            if (currentMatches.length !== matches.length || currentMatches.some((file, i) => file !== matches[i])) {
+              throw changed();
+            }
+          });
+        },
+      });
       if (expected && connectionFieldsChanged(expected, current)) throw changed();
       if (current.authMethod === 'key' && current.identityFile) observe(current.identityFile);
       assertCurrent();

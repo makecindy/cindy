@@ -20,7 +20,8 @@ function fixture(t) {
   const homeDir = path.join(root, 'home');
   const profileDir = path.join(root, 'one');
   const other = path.join(root, 'two');
-  for (const dir of [path.join(homeDir, '.ssh'), profileDir, other]) fs.mkdirSync(dir, { recursive: true });
+  const stateDir = path.join(root, 'host-state');
+  for (const dir of [path.join(homeDir, '.ssh'), profileDir, other, stateDir]) fs.mkdirSync(dir, { recursive: true });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let generation = 0;
   let launchGeneration = 0;
@@ -35,7 +36,7 @@ function fixture(t) {
     captureLaunchFence() {
       const captured = launchGeneration;
       return {
-        profileDirs: [profileDir, other],
+        stateDir, profileDirs: [profileDir, other],
         assertCurrent() {
           if (launchGeneration !== captured) throw new Error('Launch exclusion lost');
         },
@@ -43,7 +44,7 @@ function fixture(t) {
     },
   };
   return {
-    homeDir, profileDir, other, options,
+    homeDir, profileDir, other, stateDir, options,
     files: sshDirectoryPaths(profileDir, homeDir),
     revokeWrite: () => generation++,
     revokeFence: () => launchGeneration++,
@@ -76,7 +77,11 @@ test('SSH directory: default off and a clear scan cannot replace launch exclusio
     { reason: 'disabled' });
   await assert.rejects(withSshDirectoryWriteLease({ ...f.options, captureLaunchFence: () => null }, reject),
     { reason: 'disabled' });
-  assert.deepEqual(fs.readdirSync(path.dirname(f.files.userConfig)), []);
+  const sshDir = path.dirname(f.files.userConfig);
+  await assert.rejects(withSshDirectoryWriteLease({
+    ...f.options, captureLaunchFence: () => ({ stateDir: sshDir, profileDirs: [], assertCurrent() {} }),
+  }, reject), { reason: 'unavailable' });
+  assert.deepEqual(fs.readdirSync(sshDir), []);
   assert.deepEqual(fs.readdirSync(f.profileDir), []);
 });
 
@@ -85,16 +90,22 @@ test('SSH directory: profiles in the same HOME contend across processes and a re
   let expired;
   await withSshDirectoryWriteLease(f.options, async lease => {
     expired = lease;
+    const sshDir = path.dirname(f.files.userConfig);
+    const { dev, ino } = fs.statSync(sshDir, { bigint: true });
+    assert.deepEqual(fs.readdirSync(sshDir), []);
+    assert.deepEqual(fs.readdirSync(f.stateDir), [`ssh-directory-writer-${dev}-${ino}.lock`]);
+    const homeAlias = path.join(path.dirname(f.homeDir), 'home-alias');
+    fs.symlinkSync(f.homeDir, homeAlias, 'junction');
     const contender = await child(t, `
-      const [, moduleUrl, homeDir, profileDir] = process.argv;
+      const [, moduleUrl, homeDir, profileDir, stateDir] = process.argv;
       const { withSshDirectoryWriteLease } = await import(moduleUrl);
       try {
         await withSshDirectoryWriteLease({
           homeDir, profileDir, captureWriteAdmission: () => () => {},
-          captureLaunchFence: () => ({ profileDirs: [], assertCurrent() {} }),
+          captureLaunchFence: () => ({ stateDir, profileDirs: [], assertCurrent() {} }),
         }, async () => process.send('entered'));
       } catch (error) { process.send(error.reason); }
-    `, [new URL('./directory-write-lease.ts', import.meta.url).href, f.homeDir, f.other]);
+    `, [new URL('./directory-write-lease.ts', import.meta.url).href, homeAlias, f.other, f.stateDir]);
     assert.equal(contender.message, 'busy');
     await contender.exited;
     lease.assertCurrent();

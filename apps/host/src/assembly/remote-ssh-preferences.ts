@@ -3,6 +3,7 @@ import {
   CLOSED_REMOTE_SSH_PREFERENCES_IPC, SET_SSH_AUTO_CONNECT, UPDATE_SSH_PREFERENCES,
 } from '../../../../packages/maker-shared/src/hostIpcEntries/remoteSsh.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
+import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import { createHostSshPreferences, type SshPreferencePorts } from '../ssh/preferences.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import { assembleHostFamilies, createHostReplyScopes } from './manifest.js';
@@ -14,6 +15,15 @@ export function createClosedSshPreferencesRoute(
   assertWritable: () => void,
 ) {
   const preferences = createHostSshPreferences(ports);
+  async function checkErrorReply(request: HostIpcHandlerContext, save: () => Promise<unknown>) {
+    const isCurrent = preferences.captureReplyScope();
+    try {
+      return await save();
+    } catch (error) {
+      request.registerReplyCheck?.(isCurrent);
+      throw error;
+    }
+  }
   const assembly: HostFamilyAssembly = {
     family: 'remote-ssh',
     resultFields: {
@@ -25,11 +35,11 @@ export function createClosedSshPreferencesRoute(
     bind: () => ({
       [SET_SSH_AUTO_CONNECT]([arg], request) {
         const { id, autoConnect } = arg as { id: string; autoConnect: boolean };
-        return preferences.setAutoConnect(id, autoConnect, request.signal);
+        return checkErrorReply(request, () => preferences.setAutoConnect(id, autoConnect, request.signal));
       },
       [UPDATE_SSH_PREFERENCES]([arg], request) {
         const input = arg as { id: string; displayName?: string; agentProxy?: unknown };
-        return preferences.update(input.id, input, request.signal);
+        return checkErrorReply(request, () => preferences.update(input.id, input, request.signal));
       },
     }),
   };

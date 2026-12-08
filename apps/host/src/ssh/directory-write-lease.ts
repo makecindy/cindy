@@ -18,6 +18,7 @@ export function sshDirectoryPaths(profileDir: string, homeDir: string) {
 }
 
 interface LaunchFence {
+  stateDir: string;
   profileDirs: readonly string[];
   assertCurrent(): void;
 }
@@ -65,20 +66,33 @@ export async function withSshDirectoryWriteLease<T>(
   const sshPath = path.dirname(defaultSshConfigPath(homeDir));
   const sshDir = fs.realpathSync(sshPath);
   const root = fs.statSync(sshDir, { bigint: true });
-  if (!root.isDirectory()) throw new SshDirectoryWriteUnavailableError('unavailable');
+  if (!root.isDirectory() || root.ino === 0n) throw new SshDirectoryWriteUnavailableError('unavailable');
   const fence = options.captureLaunchFence(sshDir);
   if (!fence) throw new SshDirectoryWriteUnavailableError('disabled');
+  const stateDir = fs.realpathSync(fence.stateDir);
+  const insideSshDirectory = (directory: string) => {
+    const relative = path.relative(sshDir, directory);
+    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+  };
+  if (insideSshDirectory(stateDir) || insideSshDirectory(fs.realpathSync(profileDir))) {
+    throw new SshDirectoryWriteUnavailableError('unavailable');
+  }
+  const state = fs.statSync(stateDir, { bigint: true });
+  if (!state.isDirectory() || state.ino === 0n) throw new SshDirectoryWriteUnavailableError('unavailable');
   const profiles = [...new Set([profileDir, ...fence.profileDirs])];
+  const lock = path.join(stateDir, `ssh-directory-writer-${root.dev}-${root.ino}.lock`);
   const assertFence = () => {
     assertWritable();
     fence.assertCurrent();
     const current = fs.statSync(sshPath, { bigint: true });
-    if (current.dev !== root.dev || current.ino !== root.ino) {
+    const currentState = fs.statSync(fence.stateDir, { bigint: true });
+    if (current.dev !== root.dev || current.ino !== root.ino
+        || currentState.dev !== state.dev || currentState.ino !== state.ino) {
       throw new SshDirectoryWriteUnavailableError('expired');
     }
   };
 
-  return withSecurityBoundaryLock(path.join(sshDir, '.cindy-directory-writer.lock'), {
+  return withSecurityBoundaryLock(lock, {
     label: 'ssh-directory-writer',
     waitMs: 0,
     beforeAttempt: assertFence,
